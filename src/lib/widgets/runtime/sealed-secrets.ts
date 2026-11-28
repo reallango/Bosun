@@ -1,5 +1,5 @@
-import { isSecretKey } from './mask-secrets';
-import crypto, { CipherGCM, DecipherGCM } from 'crypto';
+import { isSecretKey, maskArgs, maskCommandLine, maskEnvText, maskComposeText, type Replacer } from './mask-secrets';
+import crypto from 'crypto';
 
 export interface SealScope { serverId: string; target: string } // target: the container or stack name ('' when none)
 
@@ -33,7 +33,7 @@ export function sealValue(value: string, scope: SealScope, masterKey: string, tt
   
   const json = JSON.stringify(payload);
   const iv = crypto.randomBytes(12);
-  const cipher = crypto.createCipherGCM('aes-256-gcm', key);
+  const cipher = crypto.createCipherGCM('aes-256-gcm', key, iv);
   
   let encrypted = cipher.update(json, 'utf8', 'binary');
   encrypted += cipher.final('binary');
@@ -60,7 +60,7 @@ export function openSealed(body: string, scope: SealScope, masterKey: string): s
     const ciphertext = combined.subarray(28);
     
     // Decrypt
-    const decipher = crypto.createDecipherGCM('aes-256-gcm', key);
+    const decipher = crypto.createDecipherGCM('aes-256-gcm', key, iv);
     decipher.setAuthTag(authTag);
     decipher.setAAD(Buffer.from(''));
     
@@ -100,7 +100,7 @@ export function openSealed(body: string, scope: SealScope, masterKey: string): s
  *  - any other string -> maskCommandLine(s, replace)
  *  - a string that already contains 'bosun-sealed:' is returned unchanged
  *  numbers, booleans, null unchanged. Do not modify the input. */
-export function maskDeep<T>(data: T, replace: (value: string, name: string) => string): T {
+export function maskDeep<T>(data: T, replace: Replacer): T {
   if (data === null || typeof data !== 'object') {
     return data;
   }
