@@ -62,6 +62,8 @@ export interface RestToolSpec {
   keepConfirm?: boolean;
   /** Binary requests/responses that need special encoding. */
   binary?: 'form-file' | 'raw';
+  /** The tool takes `offset`/`limit` and pages the result's main list itself (for results too long to return at once). */
+  paging?: boolean;
 }
 
 /** A tool plus the Bosun metadata needed to run it. */

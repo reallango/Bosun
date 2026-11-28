@@ -5,6 +5,7 @@ import { requirePermission } from '@/lib/permissions/authorize';
 import crypto from 'crypto';
 import { DASHBOARD_NAME_MAX } from '@/lib/dashboards/events';
 import { visibleDashboards } from '@/lib/widgets/visibility';
+import { planDashboardOrder, type DashboardRef } from '@/lib/dashboards/order';
 
 export async function GET(request: NextRequest) {
   const auth = await requireAuth(request);
@@ -57,16 +58,14 @@ export async function PATCH(request: NextRequest) {
     if (!Array.isArray(order) || order.length === 0 || !order.every(id => typeof id === 'string') || new Set(order).size !== order.length) {
       return NextResponse.json({ error: { message: 'order must be a list of unique dashboard ids' } }, { status: 400 });
     }
-    const existing = await rqlite.query("SELECT id FROM dashboards WHERE type = 'custom'");
-    const known = new Set(existing.values.map(r => String(r[0])));
-    if (order.some(id => !known.has(id))) {
-      return NextResponse.json({ error: { message: 'Unknown dashboard in order' } }, { status: 400 });
-    }
+    const existing = rowsToObjects(await rqlite.query('SELECT id, type FROM dashboards')) as unknown as DashboardRef[];
+    const plan = planDashboardOrder(order, existing);
+    if (!plan.ok) return NextResponse.json({ error: { message: plan.error } }, { status: 400 });
     await rqlite.executeBatch(
-      order.map((id, i) => ({ sql: "UPDATE dashboards SET sort_order = ? WHERE id = ? AND type = 'custom'", params: [i + 1, id] })),
+      plan.ordered.map((id, i) => ({ sql: "UPDATE dashboards SET sort_order = ? WHERE id = ? AND type = 'custom'", params: [i + 1, id] })),
       { transaction: true }
     );
-    return NextResponse.json({ data: { success: true } });
+    return NextResponse.json({ data: { success: true, ordered: plan.ordered, ignored: plan.ignored } });
   } catch (error) {
     return NextResponse.json({ error: { message: String(error) } }, { status: 500 });
   }

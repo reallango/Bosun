@@ -107,6 +107,17 @@ describe('terminal sessions', () => {
     expect(stripAnsi('\u001b[1;32mok\u001b[0m\r\n')).toBe('ok\n');
   });
 
+  it('strips OSC window-title sequences ended by BEL or ST', () => {
+    expect(stripAnsi('\u001b]0;bosun-user@ai-nuc: /tmp\u0007uptime\n')).toBe('uptime\n');
+    expect(stripAnsi('\u001b]2;title\u001b\\done')).toBe('done');
+    expect(stripAnsi('\u009d0;title\u0007after')).toBe('after');
+    expect(stripAnsi('\u001b]2;title\u009cnext')).toBe('next');
+  });
+
+  it('strips an unterminated OSC sequence at the end of the output', () => {
+    expect(stripAnsi('visible\u001b]0;half a title')).toBe('visible');
+  });
+
   it('flags a password prompt and masks later input in the audit log', async () => {
     const { deps, state, stream } = fakeDeps();
     const manager = new TerminalSessionManager(deps);
