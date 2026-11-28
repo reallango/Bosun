@@ -123,3 +123,14 @@ describe('sealed values sent back', () => {
     expect(unsealDeep(`API_TOKEN=${t}\nTZ=UTC`, scope, 'mk')).toBe('API_TOKEN=abc\nTZ=UTC');
   });
 });
+
+describe('fields that are about a secret are not one', () => {
+  it('keeps credential names, ids, methods and paths', async () => {
+    const { isSecretField, maskDeep } = await import('./sealed-secrets');
+    for (const k of ['credential', 'credential_id', 'token_id', 'auth_method', 'password_file', 'api_key_name', 'has_password', 'secret_set'])
+      expect(isSecretField(k), k).toBe(false);
+    for (const k of ['password', 'token', 'api_key', 'MASTER_KEY', 'client_secret', 'authToken'])
+      expect(isSecretField(k), k).toBe(true);
+    expect(maskDeep({ credential: 'cred-1', password: 'p' }, () => 'X')).toEqual({ credential: 'cred-1', password: 'X' });
+  });
+});

@@ -51,11 +51,20 @@ export function maskDeep<T>(data: T, replace: Replacer): T {
     if (Array.isArray(x)) return x.length && x.every(i => typeof i === 'string') ? maskArgs(x as string[], keep) : x.map(walk);
     if (x && typeof x === 'object') {
       return Object.fromEntries(Object.entries(x as Record<string, unknown>).map(([k, v]) => [k,
-        typeof v === 'string' && v !== '' && isSecretKey(k) ? keep(v, k) : walk(v)]));
+        typeof v === 'string' && v !== '' && isSecretField(k) ? keep(v, k) : walk(v)]));
     }
     return x;
   };
   return walk(data) as T;
+}
+
+/**
+ * A field of structured data whose whole value is a secret: a secret-looking name that is not about one (a credential's name or
+ * id, an auth method, a token file path, a key count). Environment entries and arguments use the wider isSecretKey rule.
+ */
+export function isSecretField(key: string): boolean {
+  if (!isSecretKey(key)) return false;
+  return !/credential|(^|[_.-])(id|ids|name|names|type|kind|method|mode|ref|count|file|path|set|enabled|required|hint|label|source|expires?|at)$|^has[_A-Z]|^is[_A-Z]/i.test(key);
 }
 
 export function sealDeep<T>(data: T, scope: SealScope, masterKey: string): T {
