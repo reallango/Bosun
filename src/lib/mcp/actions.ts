@@ -5,7 +5,7 @@
 import type { NextResponse } from 'next/server';
 import type { TokenPayload } from '@/lib/auth/jwt';
 import type { LoadedSpec } from '@/lib/widgets/runtime/execute';
-import type { ActionSpec } from '@/lib/widgets/runtime/spec';
+import { fillTemplate, type ActionSpec } from '@/lib/widgets/runtime/spec';
 import type { ResourceContext } from '@/lib/permissions/evaluate';
 import type { ActionBody } from '@/lib/widgets/runtime/run-action';
 import type { ResourceFields, ResourceTarget } from '@/lib/widgets/runtime/resources';
@@ -41,11 +41,13 @@ function requiredString(value: unknown, name: string): string {
 }
 
 /** The same confirmation rule as the REST action route: a confirmed action needs `confirm: true`. */
-export function confirmProblem(action: Pick<ActionSpec, 'confirm'>, confirm: unknown): string | null {
+export function confirmProblem(action: Pick<ActionSpec, 'confirm'>, confirm: unknown, context?: unknown): string | null {
   if (!action.confirm) return null;
   if (confirm === true) return null;
-  const detail = action.confirm.text ? ` — ${action.confirm.text}` : '';
-  return `Confirmation required: ${action.confirm.title}${detail} (send confirm: true)`;
+  // Titles and text are templates such as "Stop stack {name}?"; fill them from the call's arguments.
+  const title = fillTemplate(action.confirm.title, context ?? {});
+  const detail = action.confirm.text ? ` — ${fillTemplate(action.confirm.text, context ?? {})}` : '';
+  return `Confirmation required: ${title}${detail} (send confirm: true)`;
 }
 
 function actionBody(action: ActionSpec, args: Record<string, unknown>): ActionBody {
@@ -151,7 +153,7 @@ export async function callWidgetAction(
     return result;
   }
 
-  const confirm = confirmProblem(action, body.confirm);
+  const confirm = confirmProblem(action, body.confirm, body.params);
   if (confirm) return errorResult(confirm);
 
   if (!deps.consumeActionRateLimit(ctx.auth.userId).allowed) return errorResult('Too many actions, slow down (RATE_LIMITED).');

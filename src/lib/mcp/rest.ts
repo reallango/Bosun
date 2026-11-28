@@ -9,7 +9,7 @@
 import { NextRequest } from 'next/server';
 import type { ActionContext } from './actions';
 import type { CatalogTool, RestQueryParam, ToolResult } from './types';
-import { errorResult, textResult, truncate } from './format';
+import { errorResult, fitJsonText, pageValue, textResult, truncate } from './format';
 import { toolErrorFromBody } from './errors';
 import { ROUTE_MODULES } from './rest-routes';
 
@@ -28,12 +28,12 @@ function queryValue(value: unknown, spec: RestQueryParam): string | null {
   return String(value);
 }
 
-function buildQuery(args: Record<string, unknown>, specs: Array<string | RestQueryParam> | undefined): string {
+function buildQuery(args: Record<string, unknown>, specs: Array<string | RestQueryParam> | undefined, override: Record<string, string> = {}): string {
   if (!specs?.length) return '';
   const params = new URLSearchParams();
   for (const raw of specs) {
     const spec: RestQueryParam = typeof raw === 'string' ? { arg: raw } : raw;
-    const value = queryValue(args[spec.arg], spec);
+    const value = override[spec.arg] ?? queryValue(args[spec.arg], spec);
     if (value !== null) params.set(spec.param ?? spec.arg, value);
   }
   const s = params.toString();
@@ -141,7 +141,15 @@ export async function callRestTool(
     }
   }
 
-  const path = `/api/${buildPath(spec.route, args, spec.path)}${buildQuery(args, spec.query)}`;
+  // A route that has its own `limit` must return enough rows for the requested page: ask for offset+limit (up to
+  // the route's cap) and let pageValue below pick the page out of it.
+  const pageOffset = countArg(args.offset, 0) ?? 0;
+  const pageLimit = countArg(args.limit, undefined);
+  const routeHasLimit = (spec.query ?? []).some(q => (typeof q === 'string' ? q : q.arg) === 'limit');
+  const queryOverride: Record<string, string> = spec.paging && routeHasLimit
+    ? { limit: String(Math.min(500, pageOffset + (pageLimit ?? 100))) }
+    : {};
+  const path = `/api/${buildPath(spec.route, args, spec.path)}${buildQuery(args, spec.query, queryOverride)}`;
   const origin = ctx.origin ?? 'http://localhost';
   const headers = authHeaders(ctx);
   if (contentType) headers['content-type'] = contentType;
@@ -173,21 +181,30 @@ export async function callRestTool(
   if (!responseType.includes('application/json')) return binaryResult(response);
 
   const json = await response.json().catch(() => null);
-  const structured = json && typeof json === 'object' && !Array.isArray(json)
+  let structured = json && typeof json === 'object' && !Array.isArray(json)
     ? ('data' in json ? (json as { data?: unknown }).data : json)
     : json;
-  const text = formatRestResult(structured);
-  return textResult(text, structured && typeof structured === 'object' && !Array.isArray(structured)
-    ? structured as Record<string, unknown>
-    : { data: structured });
+  if (structured === null || structured === undefined) return textResult('Done.', { data: null });
+
+  // A long list can be paged locally: `offset`/`limit` are tool arguments, not query parameters the route must know.
+  let offset = 0;
+  let total: number | undefined;
+  if (spec.paging) {
+    const paged = pageValue(structured, pageOffset, pageLimit);
+    structured = paged.value;
+    offset = paged.offset;
+    total = paged.total;
+  }
+
+  const fit = fitJsonText(structured, { offset, ...(total === undefined ? {} : { total }) });
+  const value = fit.value;
+  return textResult(fit.text, value && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : { data: value });
 }
 
-function formatRestResult(data: unknown): string {
-  if (data === null || data === undefined) return 'Done.';
-  if (typeof data !== 'object') return String(data);
-  try {
-    return truncate(JSON.stringify(data, null, 2), 8000);
-  } catch {
-    return truncate(String(data), 8000);
-  }
+function countArg(value: unknown, fallback: number | undefined): number | undefined {
+  if (value === undefined || value === null || value === '') return fallback;
+  const n = Number(value);
+  return Number.isFinite(n) ? Math.max(0, Math.round(n)) : fallback;
 }

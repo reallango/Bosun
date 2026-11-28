@@ -29,6 +29,9 @@ export async function GET(request: NextRequest) {
   const serverId = sp.get('serverId');
   if (!serverId) return fail('serverId is required');
   try {
+    // A server that does not exist is a 404 (and not an empty history): Full access may "see" any id.
+    const known = await rqlite.query('SELECT 1 FROM servers WHERE id = ?', [serverId]);
+    if (!known.values?.length) return NextResponse.json({ error: { message: 'Server not found' } }, { status: 404 });
     if (!(await serverVisible(auth, serverId))) return NextResponse.json({ error: { message: 'Server not found' } }, { status: 404 });
     const defs = await definitions();
     const describe = (m: string) => describeFromDefinitions(defs, m, describeMetric(m));

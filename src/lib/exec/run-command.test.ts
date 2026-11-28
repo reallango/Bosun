@@ -50,7 +50,7 @@ describe('runServerCommand', () => {
     const r = await runServerCommand({ serverId: 'srv-1', command: '  uptime  ', as: 'user', timeoutMs: 5_000, userId: 'u1', ip: '10.0.0.1' });
     expect(h.userRuns).toHaveLength(1);
     expect(h.userRuns[0].timeoutMs).toBe(5_000);
-    expect(h.userRuns[0].command).toContain(`timeout -k 5 5 sh -c 'uptime'`);
+    expect(h.userRuns[0].command).toContain(`timeout -k 5 5 "$S" -c 'uptime'`);
     expect(h.serviceRuns).toHaveLength(0);
     expect(r).toMatchObject({ stdout: 'user out', stderr: '', exitCode: 0, as: 'user', account: 'deploy' });
     expect(h.audits[0]).toMatchObject({ action: 'server.shell_exec', status: 'success', serverId: 'srv-1', userId: 'u1' });
@@ -61,7 +61,7 @@ describe('runServerCommand', () => {
     const r = await runServerCommand({ serverId: 'srv-1', command: 'id', as: 'service', timeoutMs: 1_000, userId: 'u1' });
     expect(h.serviceRuns).toHaveLength(1);
     expect(h.serviceRuns[0].timeoutMs).toBe(1_000);
-    expect(h.serviceRuns[0].command).toContain(`timeout -k 5 1 sh -c 'id'`);
+    expect(h.serviceRuns[0].command).toContain(`timeout -k 5 1 "$S" -c 'id'`);
     expect(h.userRuns).toHaveLength(0);
     expect(r).toMatchObject({ stdout: 'root out', stderr: 'warn', exitCode: 3, as: 'service', account: 'root' });
     expect(h.audits[0]).toMatchObject({ action: 'server.exec', status: 'failure' });
@@ -177,8 +177,19 @@ describe('runContainerCommand', () => {
 describe('withRemoteTimeout', () => {
   it('wraps a POSIX command so the remote shell stops it, and keeps the command as one argument', () => {
     const wrapped = withRemoteTimeout('linux', 'sleep 20; id', 3_000);
-    expect(wrapped).toContain('timeout -k 5 3 sh -c');
+    expect(wrapped).toContain('timeout -k 5 3 "$S" -c');
     expect(wrapped).toContain(`'sleep 20; id'`);
+  });
+
+  it('uses bash when the host has it and falls back to sh', () => {
+    const wrapped = withRemoteTimeout('linux', '[[ -f /etc/hostname ]] && echo yes', 5_000);
+    expect(wrapped).toContain('if command -v bash >/dev/null 2>&1; then S=bash; else S=sh; fi');
+    expect(wrapped).toContain('timeout -k 5 5 "$S" -c');
+  });
+
+  it.runIf(existsSync('/bin/bash'))('runs bash-only syntax through the wrapper', () => {
+    const wrapped = withRemoteTimeout('linux', 'if [[ -n "x" ]]; then echo bash-ok; fi', 5_000);
+    expect(execFileSync('/bin/sh', ['-c', wrapped], { encoding: 'utf8' })).toContain('bash-ok');
   });
 
   it('does not wrap a Windows command', () => {

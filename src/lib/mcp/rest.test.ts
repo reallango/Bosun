@@ -141,4 +141,64 @@ describe('REST adapter', () => {
     expect(textOf(result)).toContain('Not permitted');
     expect(textOf(result)).toContain('To request access, POST /api/access-requests with:');
   });
+
+  it('pages a long list locally and keeps the text valid JSON', async () => {
+    const { modules, ctx } = harness();
+    const items = Array.from({ length: 400 }, (_, i) => ({ id: `item-${i}`, payload: 'x'.repeat(120) }));
+    modules['fake/list'] = async () => ({ GET: async () => Response.json({ data: { items, success: true } }) });
+    const t = tool({
+      name: 'fake_list',
+      rest: { route: 'fake/list', method: 'GET', paging: true },
+      inputSchema: {
+        type: 'object',
+        properties: { offset: { type: 'integer' }, limit: { type: 'integer' } },
+        additionalProperties: false,
+      },
+    });
+
+    const first = await callRestTool(ctx, t, {}, modules);
+    const page = JSON.parse(textOf(first));
+    expect(page).toMatchObject({ success: true, truncated: true, total: 400, offset: 0 });
+    expect(page.limit).toBeLessThan(400);
+    expect(page.next_offset).toBe(page.limit);
+    expect(page.items).toEqual(items.slice(0, page.limit));
+
+    const next = await callRestTool(ctx, t, { offset: page.next_offset, limit: 5 }, modules);
+    const second = JSON.parse(textOf(next));
+    expect(second.offset).toBe(page.next_offset);
+    expect(second.limit).toBe(5);
+    expect(second.items).toEqual(items.slice(page.next_offset, page.next_offset + 5));
+    expect(second.truncated).toBe(true);
+  });
+
+  it('asks a paged route with its own limit for enough rows to reach the requested page', async () => {
+    const { modules, ctx } = harness();
+    const items = Array.from({ length: 300 }, (_, i) => ({ id: i }));
+    let seen = '';
+    modules['fake/limited'] = async () => ({
+      GET: async (request: Request) => {
+        seen = request.url;
+        const limit = Number(new URL(request.url).searchParams.get('limit')) || 0;
+        return Response.json({ data: { requests: items.slice(0, limit) } });
+      },
+    });
+    const t = tool({
+      name: 'fake_limited',
+      rest: { route: 'fake/limited', method: 'GET', query: ['limit'], paging: true },
+      inputSchema: { type: 'object', properties: { offset: { type: 'integer' }, limit: { type: 'integer' } }, additionalProperties: false },
+    });
+    const page = JSON.parse(textOf(await callRestTool(ctx, t, { offset: 120, limit: 10 }, modules)));
+    expect(new URL(seen).searchParams.get('limit')).toBe('130');
+    // `total` is what the route returned (it cannot know how many more exist past its own limit).
+    expect(page).toMatchObject({ offset: 120, limit: 10, total: 130, next_offset: 130 });
+    expect(page.requests).toEqual(items.slice(120, 130));
+  });
+
+  it('leaves a small result unmarked', async () => {
+    const { modules, ctx } = harness();
+    modules['fake/small'] = async () => ({ GET: async () => Response.json({ data: { items: [1, 2, 3] } }) });
+    const t = tool({ rest: { route: 'fake/small', method: 'GET', paging: true } });
+    const page = JSON.parse(textOf(await callRestTool(ctx, t, {}, modules)));
+    expect(page).toEqual({ items: [1, 2, 3] });
+  });
 });

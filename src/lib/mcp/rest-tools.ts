@@ -19,6 +19,12 @@ const arr = (description: string, items: Schema, extra: Schema = {}): Schema => 
 const SERVER_ID = str('Server id (call servers_list to find one).', { minLength: 1, maxLength: 128 });
 const ID = (what: string): Schema => str(`${what} id.`, { minLength: 1, maxLength: 128 });
 
+/** `offset`/`limit` for a list tool whose result can be paged; a truncated result says `next_offset`. */
+const paging = (): Record<string, Schema> => ({
+  offset: int('Rows to skip (use next_offset from a truncated result to get the rest).', { minimum: 0 }),
+  limit: int('Maximum rows to return.', { minimum: 1, maximum: 500 }),
+});
+
 interface Def {
   name: string;
   title: string;
@@ -37,6 +43,8 @@ interface Def {
   destructive?: boolean;
   openWorld?: boolean;
   confirmText?: string;
+  /** The tool takes `offset`/`limit` and pages the result's main list locally. */
+  paging?: boolean;
   /** Extra route+method pairs this one tool covers (e.g. server_command covers both exec routes). */
   extraRoutes?: string[];
 }
@@ -74,6 +82,7 @@ function def(d: Def): CatalogTool {
       ...(d.bodyRoot ? { bodyRoot: d.bodyRoot } : {}),
       ...(d.keepConfirm ? { keepConfirm: true } : {}),
       ...(d.binary ? { binary: d.binary } : {}),
+      ...(d.paging ? { paging: true } : {}),
     },
     routes: [`${d.method} ${d.route}`, ...(d.extraRoutes ?? [])],
     ...(d.confirmText ? { requiresConfirm: true, confirmText: d.confirmText } : {}),
@@ -179,7 +188,7 @@ export function restTools(): CatalogTool[] {
       name: 'server_provision', title: 'Provision a server', method: 'POST', route: 'servers/provision',
       openWorld: true, destructive: true,
       confirmText: 'Provisioning creates or repairs accounts and installs keys on the target host.',
-      description: 'Provision a new server: create the service and non-admin accounts and install Bosun keys (same body as POST /api/servers/provision). Full access only.',
+      description: 'Provision a host: create the service and non-admin accounts and install Bosun keys (same body as POST /api/servers/provision). Full access only. This does NOT add the server to Bosun: the response returns the service and shell key ids, so call server_create next with the same address and accounts. To repair or re-provision a server that is already added, pass its server_id instead.',
       properties: {
         name: str('Display name.'), hostname: str('Hostname or IP address.'), port: int('SSH port.', { minimum: 1, maximum: 65535 }),
         admin_username: str('Administrator login.'), admin_password: str('Administrator password (never stored).'),
@@ -198,10 +207,11 @@ export function restTools(): CatalogTool[] {
       properties: {
         hostname: str('Hostname or IP address.'), port: int('SSH port.', { minimum: 1, maximum: 65535 }),
         admin_username: str('Administrator login.'), admin_password: str('Administrator password (never stored).'),
-        platform: str('Platform.', { enum: ['linux', 'windows'] }), service_account: str('Service account name.'),
-        keep_key_id: str('Key to keep.'), fingerprints: arr('Host key fingerprints to accept.', { type: 'string' }),
+        platform: str('Platform.', { enum: ['linux', 'windows'] }),
+        service_account: str('Service account name (default bosun-svc).'),
+        keep_key_id: str('Key to keep (the host\'s Bosun key id).'), fingerprints: arr('Host key fingerprints to accept.', { type: 'string' }),
       },
-      required: ['hostname', 'admin_username', 'admin_password'],
+      required: ['hostname', 'admin_username', 'admin_password', 'keep_key_id', 'fingerprints'],
     }),
     def({
       name: 'portainer_get', title: 'Get Portainer settings', method: 'GET', route: 'servers/[serverId]/portainer',
@@ -229,7 +239,8 @@ export function restTools(): CatalogTool[] {
       name: 'portainer_stacks_list', title: 'List Portainer stacks', method: 'GET', route: 'servers/[serverId]/portainer/stacks',
       path: { serverId: 'server_id' }, readOnly: true, openWorld: true,
       description: 'Stacks Portainer manages for a server. Full access (signed-in).',
-      properties: { server_id: SERVER_ID }, required: ['server_id'],
+      paging: true,
+      properties: { ...paging(), server_id: SERVER_ID }, required: ['server_id'],
     }),
     def({
       name: 'portainer_import', title: 'Import a stack from Portainer', method: 'POST', route: 'servers/[serverId]/portainer/import',
@@ -368,7 +379,8 @@ export function restTools(): CatalogTool[] {
       name: 'alert_rules_list', title: 'List alert rules', method: 'GET', route: 'alert-rules',
       query: [{ arg: 'enabled', trueValue: 'true' }], readOnly: true,
       description: 'Alert rules for the servers the caller may see.',
-      properties: { enabled: bool('Only enabled rules.') },
+      paging: true,
+      properties: { ...paging(), enabled: bool('Only enabled rules.') },
     }),
     def({
       name: 'alert_rule_create', title: 'Create an alert rule', method: 'POST', route: 'alert-rules',
@@ -410,11 +422,11 @@ export function restTools(): CatalogTool[] {
     // ---- Access requests -------------------------------------------------------------------------------------
     def({
       name: 'access_requests_list', title: 'List access requests', method: 'GET', route: 'access-requests',
-      query: [{ arg: 'mine', trueValue: '1' }, 'status', 'limit'], readOnly: true,
-      description: 'Access requests the caller may see: their own, plus everyone\'s for people who can decide.',
+      query: [{ arg: 'mine', trueValue: '1' }, 'status', 'limit'], readOnly: true, paging: true,
+      description: 'Access requests the caller may see: their own, plus everyone\'s for people who can decide. A long list is paged: pass offset/limit.',
       properties: {
         mine: bool('Only my requests.'), status: str('Filter by status.', { enum: ['pending', 'approved', 'denied', 'expired', 'cancelled', 'failed'] }),
-        limit: int('Page size.', { minimum: 1, maximum: 500 }),
+        ...paging(),
       },
     }),
     def({
@@ -628,9 +640,9 @@ export function restTools(): CatalogTool[] {
     // ---- Dashboards ------------------------------------------------------------------------------------------
     def({
       name: 'dashboards_list', title: 'List dashboards', method: 'GET', route: 'dashboards',
-      query: ['type'], readOnly: true,
-      description: 'Dashboards the caller may see.',
-      properties: { type: str('Filter by dashboard type.', { enum: ['home', 'server', 'custom'] }) },
+      query: ['type'], readOnly: true, paging: true,
+      description: 'Dashboards the caller may see. A long list is paged: pass offset/limit.',
+      properties: { type: str('Filter by dashboard type.', { enum: ['home', 'server', 'custom'] }), ...paging() },
     }),
     def({
       name: 'dashboard_create', title: 'Create a dashboard', method: 'POST', route: 'dashboards',
@@ -640,7 +652,7 @@ export function restTools(): CatalogTool[] {
     }),
     def({
       name: 'dashboards_reorder', title: 'Reorder dashboards', method: 'PATCH', route: 'dashboards',
-      description: 'Reorder custom dashboards. Needs dashboards.edit.',
+      description: 'Reorder custom dashboards (first id shown first). Home and server dashboards in the list are ignored; an id that does not exist is an error. Needs dashboards.edit.',
       properties: { order: arr('Dashboard ids, first shown first.', { type: 'string' }, { minItems: 1 }) },
       required: ['order'],
     }),
@@ -680,23 +692,30 @@ export function restTools(): CatalogTool[] {
       name: 'dashboard_widgets_list', title: 'List a dashboard\'s widgets', method: 'GET', route: 'dashboards/[dashboardId]/widgets',
       path: { dashboardId: 'dashboard_id' }, readOnly: true,
       description: 'Widgets on one dashboard.',
-      properties: { dashboard_id: ID('Dashboard') }, required: ['dashboard_id'],
+      paging: true,
+      properties: { ...paging(), dashboard_id: ID('Dashboard') }, required: ['dashboard_id'],
     }),
     def({
       name: 'dashboard_widget_add', title: 'Add a widget to a dashboard', method: 'POST', route: 'dashboards/[dashboardId]/widgets',
       path: { dashboardId: 'dashboard_id' },
       description: 'Add a widget instance to a dashboard. Needs dashboards.edit and the widget\'s data permission.',
       properties: {
-        dashboard_id: ID('Dashboard'), widget_type: str('Widget type.'), server_id: str('Server id.'),
+        dashboard_id: ID('Dashboard'), widget_type: str('Widget type.'), server_id: SERVER_ID,
         config: obj('Widget config.'), title_override: str('Title.'), grid_x: int('X.'), grid_y: int('Y.'), grid_w: int('Width.'), grid_h: int('Height.'),
       },
-      required: ['dashboard_id', 'widget_type'],
+      required: ['dashboard_id', 'widget_type', 'server_id'],
     }),
 
     // ---- Widget instances ------------------------------------------------------------------------------------
     def({
       name: 'widget_instances_list', title: 'List widget instances', method: 'GET', route: 'widgets/instances',
-      readOnly: true, description: 'Widget instances the caller may see.',
+      query: ['type'], readOnly: true, paging: true,
+      description: 'Every placement of one widget type that the caller may open, across the servers and dashboards they may see. A long list is paged: pass offset/limit.',
+      properties: {
+        type: str('The widget type whose placements to list (see widget_definitions_list).', { minLength: 1, maxLength: 64 }),
+        ...paging(),
+      },
+      required: ['type'],
     }),
     def({
       name: 'widget_screens_list', title: 'List widget screens', method: 'GET', route: 'widgets/screens',
@@ -745,7 +764,8 @@ export function restTools(): CatalogTool[] {
       name: 'widget_data_get', title: 'Get widget data', method: 'GET', route: 'widgets/[widgetId]/data',
       path: { widgetId: 'widget_id' }, query: [{ arg: 'force', trueValue: 'true' }], readOnly: true,
       description: 'The data a widget renders. Pass force=true to refresh (needs servers.refresh).',
-      properties: { widget_id: ID('Widget'), force: bool('Force a refresh.') },
+      paging: true,
+      properties: { ...paging(), widget_id: ID('Widget'), force: bool('Force a refresh.') },
       required: ['widget_id'],
     }),
 
@@ -754,7 +774,8 @@ export function restTools(): CatalogTool[] {
       name: 'credentials_list', title: 'List package credentials', method: 'GET', route: 'widgets/[widgetId]/credentials',
       path: { widgetId: 'widget_type' }, query: ['kind', 'server_id'], readOnly: true,
       description: 'Credential entries of a widget package (for example Git access or backup destinations): public fields, whether each secret is set, the server scope and last use. Never a secret value.',
-      properties: {
+      paging: true,
+      properties: { ...paging(),
         widget_type: str('The widget type of the package (see widget_instances_list).', { minLength: 1, maxLength: 64 }),
         kind: str('One credential kind; leave out for every kind you may view.'),
         server_id: SERVER_ID,
@@ -765,7 +786,8 @@ export function restTools(): CatalogTool[] {
       name: 'credentials_servers_list', title: 'List credential server choices', method: 'GET', route: 'widgets/[widgetId]/credentials/servers',
       path: { widgetId: 'widget_type' }, readOnly: true,
       description: 'The servers a credential entry may be scoped to (the ones the caller may see).',
-      properties: { widget_type: str('The widget type of the package.', { minLength: 1, maxLength: 64 }) },
+      paging: true,
+      properties: { ...paging(), widget_type: str('The widget type of the package.', { minLength: 1, maxLength: 64 }) },
       required: ['widget_type'],
     }),
     def({
@@ -815,9 +837,9 @@ export function restTools(): CatalogTool[] {
     // ---- Widget definitions and runtime ----------------------------------------------------------------------
     def({
       name: 'widget_definitions_list', title: 'List widget definitions', method: 'GET', route: 'widget-definitions',
-      query: ['serverId'], readOnly: true,
-      description: 'Built-in and custom widget definitions (optionally for one server\'s platform).',
-      properties: { serverId: str('Optional server id.') },
+      query: ['serverId'], readOnly: true, paging: true,
+      description: 'Built-in and custom widget definitions (optionally for one server\'s platform). A long list is paged: pass offset/limit.',
+      properties: { serverId: str('Optional server id.'), ...paging() },
     }),
     def({
       name: 'widget_definition_get', title: 'Get a widget definition', method: 'GET', route: 'widget-definitions/[type]',
@@ -847,7 +869,9 @@ export function restTools(): CatalogTool[] {
     // ---- Widget jobs -----------------------------------------------------------------------------------------
     def({
       name: 'widget_jobs_list', title: 'List widget jobs', method: 'GET', route: 'widget-jobs',
-      readOnly: true, description: 'Recent widget jobs (tasks) the caller may see.',
+      readOnly: true, paging: true,
+      description: 'Recent widget jobs (tasks) the caller may see. A long list is paged: pass offset/limit.',
+      properties: { ...paging() },
     }),
     def({
       name: 'widget_job_get', title: 'Get a widget job', method: 'GET', route: 'widget-jobs/[jobId]',
@@ -907,7 +931,8 @@ export function restTools(): CatalogTool[] {
       name: 'widget_package_secrets_list', title: 'List a package\'s secrets', method: 'GET', route: 'widget-packages/[id]/secrets',
       path: { id: 'package_id' }, readOnly: true,
       description: 'The secrets a widget package declares and whether each is set. Values are never returned. Full access (signed-in).',
-      properties: { package_id: ID('Package') }, required: ['package_id'],
+      paging: true,
+      properties: { ...paging(), package_id: ID('Package') }, required: ['package_id'],
     }),
     def({
       name: 'widget_package_secret_set', title: 'Set a package secret', method: 'PUT', route: 'widget-packages/[id]/secrets',
@@ -1089,7 +1114,7 @@ export function restTools(): CatalogTool[] {
     // ---- Custom widgets --------------------------------------------------------------------------------------
     def({
       name: 'custom_widgets_list', title: 'List custom widgets', method: 'GET', route: 'custom-widgets',
-      readOnly: true, description: 'Custom widget definitions.',
+      readOnly: true, paging: true, properties: { ...paging() }, description: 'Custom widget definitions.',
     }),
   ];
 }

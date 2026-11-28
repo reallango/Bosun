@@ -62,12 +62,14 @@ function timeoutOf(ms: number | undefined, fallback = 60_000): number {
  * Give the command itself a deadline on the host. Closing the SSH channel from here does not reliably stop the remote
  * process (a `sleep 20` keeps the channel open until it exits), so a command that ignores the timeout would hold the
  * call — and an approved one-time run — open far longer than declared. `timeout` also kills the children it started.
+ * `bash` runs the command when the host has it (so bash-only syntax such as `[[ ]]` works), `sh` otherwise.
  * Hosts without `timeout` run the command as before (no stronger guarantee than the channel close).
  */
 export function withRemoteTimeout(platform: 'linux' | 'windows', command: string, timeoutMs: number): string {
   if (platform === 'windows') return command;
   const seconds = Math.max(1, Math.ceil(timeoutMs / 1000));
-  return `if command -v timeout >/dev/null 2>&1; then timeout -k 5 ${seconds} sh -c ${shq(command)}; else sh -c ${shq(command)}; fi`;
+  const shell = 'if command -v bash >/dev/null 2>&1; then S=bash; else S=sh; fi';
+  return `${shell}; if command -v timeout >/dev/null 2>&1; then timeout -k 5 ${seconds} "$S" -c ${shq(command)}; else "$S" -c ${shq(command)}; fi`;
 }
 
 /** `timeout` exits 124 when it stopped the command; the channel close is the local backstop. */
