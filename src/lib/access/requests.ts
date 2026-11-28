@@ -374,10 +374,20 @@ export async function decideRequest(approver: TokenPayload, id: string, decision
     const { loadWidgetSpec } = await import('@/lib/widgets/runtime/execute');
     const loaded = await loadWidgetSpec(action.widgetType);
     const a = loaded?.spec.actions.find(x => x.id === action.actionId);
+    // The run uses the action as the package declares it now: refuse when it needs another permission than the one this
+    // request asked for, or when its target no longer resolves to the stack/container the request named (#76). Denying is
+    // always possible.
+    if (decision === 'approve' && a && a.permission !== def.id) {
+      throw new RequestError(`"${a.label ?? action.actionId}" now needs "${permissionDef(a.permission, defs)?.label ?? a.permission}", not "${def.label}": the request must be made again`, 409, 'ACTION_CHANGED');
+    }
     if (loaded && a?.target) {
       const { resolveTarget } = await import('@/lib/widgets/runtime/resource-check');
       const params = action.params ?? {};
-      ctx = await resolveTarget(serverId, loaded, a.target, params[a.target.param], 'byKind' in a.target ? (params[a.target.byKind] ?? a.params[a.target.byKind]?.default) : undefined).catch(() => ctx);
+      const now = await resolveTarget(serverId, loaded, a.target, params[a.target.param], 'byKind' in a.target ? (params[a.target.byKind] ?? a.params[a.target.byKind]?.default) : undefined).catch(() => null);
+      if (decision === 'approve' && resource && (!now || now.kind !== resource.kind || now.name !== resource.name)) {
+        throw new RequestError(`The action's target is no longer ${resource.kind} ${resource.name}: the request must be made again`, 409, 'ACTION_CHANGED');
+      }
+      if (now) ctx = now;
     }
   }
   if (decision === 'approve' && !(await hasPermission(approver, def.id, serverId, resource && !ctx ? null : ctx))) {

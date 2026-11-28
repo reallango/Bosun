@@ -118,6 +118,8 @@ const h = vi.hoisted(() => {
     defs: [
       { id: 'shell.user', label: 'Host shell (non-admin)', description: 'Run commands as the non-admin account.', group: 'Shell', source: 'core', defaultLevel: 'operator', risk: 'high', scope: 'server' },
       { id: 'exec.service', label: 'Service account exec', description: 'Run commands as the service account.', group: 'Shell', source: 'core', defaultLevel: 'admin', risk: 'high', scope: 'server' },
+      { id: 'docker.manage', label: 'Manage containers', description: 'Change containers.', group: 'Docker', source: 'package:docker', defaultLevel: 'operator', risk: 'medium', scope: 'server' },
+      { id: 'docker.admin', label: 'Docker admin', description: 'Everything Docker.', group: 'Docker', source: 'package:docker', defaultLevel: 'admin', risk: 'high', scope: 'server' },
       { id: 'docker.shell', label: 'Container shell', description: 'Open a shell in a container.', group: 'Docker', source: 'core', defaultLevel: 'operator', risk: 'high', scope: 'server' },
     ],
     reset() {
@@ -141,6 +143,18 @@ vi.mock('@/lib/notifications/store', () => ({ notify: async () => {}, resolveByK
 vi.mock('@/lib/audit/logger', () => ({ logAudit: async () => {} }));
 vi.mock('@/lib/access/requester', () => ({ requesterPayload: async () => h.state.requester }));
 vi.mock('@/lib/exec/run-command', () => ({ runServerCommand: h.runServerCommand }));
+// One widget action whose declared permission and target a test can change between the request and the approval.
+const w = vi.hoisted(() => ({ permission: 'docker.manage', targetName: 'web' }));
+vi.mock('@/lib/widgets/runtime/execute', () => ({
+  loadWidgetSpec: async () => ({ type: 'docker_containers', spec: { actions: [{ id: 'restart', kind: 'script', label: 'Restart', permission: w.permission, params: {}, target: { kind: 'container', param: 'name' } }] } }),
+}));
+vi.mock('@/lib/widgets/runtime/resource-check', () => ({
+  resolveTarget: async () => ({ kind: 'container', name: w.targetName }),
+  TargetError: class extends Error {},
+}));
+vi.mock('@/lib/widgets/runtime/run-action', () => ({
+  runWidgetAction: async () => new Response(JSON.stringify({ data: { ok: true } }), { status: 200 }),
+}));
 vi.mock('@/lib/terminal/mcp-sessions', () => ({
   getMcpTerminalManager: () => ({ open: h.openTerminal }),
   principalKey: (auth: { userId?: string }) => `user:${String(auth.userId)}`,
@@ -262,5 +276,36 @@ describe('getRequest after a decision', () => {
     const read = await getRequest(approver(), created.id);
     expect(read?.status).toBe('approved');
     expect(read?.result).toMatchObject({ stdout: 'hi\n', exitCode: 0 });
+  });
+});
+
+describe('one-time widget action approvals check the action as it is now (#76)', () => {
+  beforeEach(() => { h.reset(); w.permission = 'docker.manage'; w.targetName = 'web'; });
+  const ask = () => createRequest(requester(), { kind: 'one_time', serverId: 'srv-1', widgetType: 'docker_containers', actionId: 'restart', params: { name: 'web' }, reason: null } as never);
+
+  it('runs when nothing changed', async () => {
+    const created = await ask();
+    expect(created.permission).toBe('docker.manage');
+    const approved = await decideRequest(approver(), created.id, 'approve', null);
+    expect(approved.status).toBe('approved');
+  });
+
+  it('refuses when the action now needs another permission', async () => {
+    const created = await ask();
+    w.permission = 'docker.admin';
+    await expect(decideRequest(approver(), created.id, 'approve', null)).rejects.toMatchObject({ code: 'ACTION_CHANGED', status: 409 });
+    expect((await getRequest(approver(), created.id))?.status).toBe('pending');
+  });
+
+  it('refuses when the target no longer resolves to the container that was named', async () => {
+    const created = await ask();
+    w.targetName = 'other';
+    await expect(decideRequest(approver(), created.id, 'approve', null)).rejects.toMatchObject({ code: 'ACTION_CHANGED' });
+  });
+
+  it('still lets a changed request be denied', async () => {
+    const created = await ask();
+    w.permission = 'docker.admin';
+    expect((await decideRequest(approver(), created.id, 'deny', null)).status).toBe('denied');
   });
 });
