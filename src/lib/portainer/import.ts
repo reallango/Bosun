@@ -16,6 +16,7 @@ import { ownContainerIds } from '@/lib/network/node-host';
 import { loadDataset, loadRuntimeData, loadWidgetSpec, type LoadedSpec } from '@/lib/widgets/runtime/execute';
 import { runWidgetAction } from '@/lib/widgets/runtime/run-action';
 import { getJob } from '@/lib/widgets/jobs/store';
+import { STACK_WIDGET, WIDGETS_SETTINGS_PATH } from '@/lib/widgets/core-dependencies';
 import { deleteStack, getConnection, listStacks, stackFile, type PortainerStack } from './client';
 import { advanceSelfImport, beginSelfImport, cancelSelfImport } from './self-import';
 import { adaptCopiedCompose, envText, gitSourceOf, mergeComposeExports, STACK_NAME, type DeploySource } from './import-spec';
@@ -71,9 +72,19 @@ function isOwn(rows: Row[], idField: string): boolean {
   return rows.some(r => { const id = str(r[idField]); return !!id && mine.some(m => id.startsWith(m) || m.startsWith(id)); });
 }
 
-export async function listCandidates(serverId: string): Promise<{ candidates: ImportCandidate[]; detachable: DetachCandidate[]; portainer: { configured: boolean; error: string | null } }> {
+export interface StackManagerStatus {
+  available: boolean;
+  requires: { name: string; install: string } | null;
+}
+
+export async function listCandidates(serverId: string): Promise<{ candidates: ImportCandidate[]; detachable: DetachCandidate[]; portainer: { configured: boolean; error: string | null } } & StackManagerStatus> {
   const loaded = await stackManager();
-  if (!loaded?.spec.stacks) throw new ImportError('No installed widget manages Compose stacks', 409, 'NO_STACK_MANAGER');
+  if (!loaded?.spec.stacks) {
+    return {
+      candidates: [], detachable: [], portainer: { configured: false, error: null },
+      available: false, requires: { name: STACK_WIDGET.name, install: WIDGETS_SETTINGS_PATH },
+    };
+  }
   const s = loaded.spec.stacks;
   const rows = await containerRows(serverId, loaded);
   const listed = await loadDataset(serverId, loaded, s.list, {}).catch(() => null);
@@ -101,7 +112,7 @@ export async function listCandidates(serverId: string): Promise<{ candidates: Im
     const own = isOwn(mine, s.fields.id);
     let reason: string | null = null;
     if (!STACK_NAME.test(name)) reason = 'The stack name is not one Bosun can use (lower-case letters, digits, - and _)';
-    else if (own && !(s.deployLater || s.deployPrivilegedLater)) reason = 'This Bosun runs in this stack: import it from another node\'s Bosun, or update the stack widget to a version that can start it in the background';
+    else if (own && !(s.deployLater || s.deployPrivilegedLater)) reason = `This Bosun runs in this stack: import it from another node's Bosun, or update the ${STACK_WIDGET.name} widget to a version that can start it in the background`;
     else if (!from.length) reason = 'Nothing to import from (no Portainer record and no containers)';
     out.push({
       name,
@@ -130,7 +141,7 @@ export async function listCandidates(serverId: string): Promise<{ candidates: Im
       reason,
     });
   }
-  return { candidates: out, detachable, portainer: { configured: !!conn?.hasKey, error: perror } };
+  return { candidates: out, detachable, portainer: { configured: !!conn?.hasKey, error: perror }, available: true, requires: null };
 }
 
 /** What to deploy for one candidate. */
@@ -199,7 +210,7 @@ export async function detachStack(
  */
 export async function startDetach(auth: TokenPayload, serverId: string, name: string, ip?: string): Promise<{ name: string }> {
   const loaded = await stackManager();
-  if (!loaded?.spec.stacks) throw new ImportError('No installed widget manages Compose stacks', 409, 'NO_STACK_MANAGER');
+  if (!loaded?.spec.stacks) throw new ImportError(`Importing stacks needs the ${STACK_WIDGET.name} widget (install it under Settings → Widgets)`, 409, 'NO_STACK_MANAGER');
   const { detachable, portainer } = await listCandidates(serverId);
   if (!portainer.configured) throw new ImportError('Connect Portainer for this server first', 400, 'NO_PORTAINER');
   if (portainer.error) throw new ImportError(`Portainer: ${portainer.error}`, 502, 'PORTAINER_ERROR');
@@ -238,7 +249,7 @@ export interface ImportStarted { name: string; jobId: string | null; notes: stri
  */
 export async function startImport(auth: TokenPayload, serverId: string, name: string, from: 'portainer' | 'containers', detach: boolean, ip?: string): Promise<ImportStarted> {
   const loaded = await stackManager();
-  if (!loaded?.spec.stacks) throw new ImportError('No installed widget manages Compose stacks', 409, 'NO_STACK_MANAGER');
+  if (!loaded?.spec.stacks) throw new ImportError(`Importing stacks needs the ${STACK_WIDGET.name} widget (install it under Settings → Widgets)`, 409, 'NO_STACK_MANAGER');
   const s = loaded.spec.stacks;
   const { candidates } = await listCandidates(serverId);
   const c = candidates.find(x => x.name === name);

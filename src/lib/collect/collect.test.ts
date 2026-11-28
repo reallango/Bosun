@@ -106,7 +106,7 @@ describe('linux collector', () => {
     const t0 = 1_000_000;
     // a full poll (disks included), then a fast poll without the df probe
     const a = linux.buildSnapshot(linux.splitSections(output('cpu 100 0 100 800 0 0 0 0', 1000, 2000)), null, t0);
-    const { df: _skip, ...fast } = linux.splitSections(output('cpu 150 0 150 900 0 0 0 0', 11000, 4000));
+    const { df: _skip, ...fast } = linux.splitSections(output('cpu 150 0 150 900 0 0 0 0', 11000, 4000)) as Record<string, unknown>;
     const b = linux.buildSnapshot(fast, a.state, t0 + 10_000);
     expect(b.sections.disks).toBeUndefined();                        // the disks section is only written when df ran
     expect(b.sections.metrics.disk).toEqual({ root_used_pct: 50, max_used_pct: 90, read_bps: 0, write_bps: 0 }); // the snapshot keeps them

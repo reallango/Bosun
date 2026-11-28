@@ -194,7 +194,7 @@ export default function UpdatesPage() {
             <Card>
               <CardHeader><CardTitle>Where updates come from</CardTitle></CardHeader>
               <CardContent className="space-y-3 text-sm">
-                <p className="text-xs text-muted-foreground">Images are built by the repository&apos;s image workflow and published for the main and dev branches. Each node&apos;s Bosun stack must be a Bosun stack (imported) so its service can be moved to the new image.</p>
+                <p className="text-xs text-muted-foreground">Images are built by the repository&apos;s image workflow and published for the main and dev branches. Bosun recreates its own container on each node from the settings Docker reports for it, so no widget or imported stack is needed.</p>
                 <div className="grid gap-3 sm:grid-cols-3">
                   <div className="space-y-1.5"><Label htmlFor="u-ch">Channel (branch)</Label><Input id="u-ch" value={form.channel} onChange={e => setForm({ ...form, channel: e.target.value })} placeholder="main" /></div>
                   <div className="space-y-1.5 sm:col-span-2"><Label htmlFor="u-img">Image</Label><Input id="u-img" value={form.image} onChange={e => setForm({ ...form, image: e.target.value })} placeholder="ghcr.io/reallango/bosun" /></div>

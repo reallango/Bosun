@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'fs';
 import path from 'path';
+import { CORE_WIDGET_DEPENDENCIES, WIDGETS_SETTINGS_PATH } from './core-dependencies';
 
 /**
  * Guard rail for the rule behind widget packages: nothing in Bosun's own code is made for one widget. A widget is a package
@@ -82,6 +83,67 @@ describe('nothing in Bosun itself is made for one widget', () => {
       if (!fs.existsSync(f)) { stale.push(`${a.file} does not exist`); continue; }
       const text = fs.readFileSync(f, 'utf8');
       for (const n of a.names) if (!text.includes(n)) stale.push(`${a.file} no longer mentions ${n}`);
+    }
+    expect(stale).toEqual([]);
+  });
+});
+
+
+/**
+ * The second guard rail: a core feature may not rely on what a widget package can do. The few exceptions are listed in
+ * core-dependencies.ts with the package, the reason and the GUI that names it. A new use of one of those capabilities in
+ * a core file that is not on that list fails here.
+ */
+describe('core features that need what a widget package can do', () => {
+  const deps = CORE_WIDGET_DEPENDENCIES;
+  const markerFiles = new Map<string, Set<string>>();
+  for (const d of deps) for (const marker of d.markers) {
+    const files = markerFiles.get(marker) ?? new Set<string>();
+    for (const f of d.files) files.add(f);
+    markerFiles.set(marker, files);
+  }
+
+  it('every exception names the package, says why, and names the GUI that disables it until installed', () => {
+    const names = new Set<string>();
+    for (const id of fs.readdirSync(path.join(root, 'widgets'))) {
+      const f = path.join(root, 'widgets', id, 'manifest.json');
+      if (fs.existsSync(f)) names.add(JSON.parse(fs.readFileSync(f, 'utf8')).name);
+    }
+    expect(names.has('Docker Containers')).toBe(true);
+    for (const d of deps) {
+      expect(names.has(d.package.name), `${d.id}: ${d.package.name} is not a bundled package`).toBe(true);
+      expect(d.reason.length, `${d.id}: a reason is required`).toBeGreaterThan(20);
+      expect(d.capability.length, `${d.id}: say what capability is used`).toBeGreaterThan(10);
+      expect(d.files.length, `${d.id}: name the core files`).toBeGreaterThan(0);
+      expect(d.markers.length, `${d.id}: name the markers`).toBeGreaterThan(0);
+      expect(d.gui.length, `${d.id}: name the GUI`).toBeGreaterThan(0);
+      expect(WIDGETS_SETTINGS_PATH).toBe('/settings/widgets');
+    }
+  });
+
+  it('no core file uses a package capability without being on the exception list', () => {
+    const offenders: string[] = [];
+    for (const file of coreSources()) {
+      const rel = path.relative(root, file).replace(/\\/g, '/');
+      // The widget engine defines these capabilities; it does not depend on a package.
+      if (rel.startsWith('src/lib/widgets/')) continue;
+      const text = fs.readFileSync(file, 'utf8');
+      for (const [marker, files] of Array.from(markerFiles)) {
+        if (text.includes(marker) && !files.has(rel)) offenders.push(`${rel} uses "${marker}" but is not on the core-dependency exception list`);
+      }
+    }
+    expect(offenders, `\n${offenders.join('\n')}\n`).toEqual([]);
+  });
+
+  it('every exception is still needed', () => {
+    const stale: string[] = [];
+    for (const d of deps) {
+      for (const rel of d.files) {
+        const f = path.join(root, rel);
+        if (!fs.existsSync(f)) { stale.push(`${d.id}: ${rel} does not exist`); continue; }
+        const text = fs.readFileSync(f, 'utf8');
+        if (!d.markers.some(m => text.includes(m))) stale.push(`${d.id}: ${rel} no longer uses any of its markers`);
+      }
     }
     expect(stale).toEqual([]);
   });

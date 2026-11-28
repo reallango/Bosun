@@ -88,7 +88,7 @@ describe('satisfiers (implied permissions)', () => {
       { id: 'x.b', label: 'Level B', description: 'Middle of the chain.', group: 'X', source: 'package:x', defaultLevel: 'admin', risk: 'low', scope: 'server', implies: ['x.c'] },
       { id: 'x.c', label: 'Level C', description: 'Bottom of the chain.', group: 'X', source: 'package:x', defaultLevel: 'admin', risk: 'low', scope: 'server' },
     ];
-    expect([...satisfiers('x.c', extra)].sort()).toEqual(['x.a', 'x.b', 'x.c']);
+    expect(Array.from(satisfiers('x.c', extra)).sort()).toEqual(['x.a', 'x.b', 'x.c']);
   });
 });
 
@@ -153,7 +153,8 @@ describe('allowedServerIds', () => {
     expect(allowedServerIds([all('power.restart')], 'power.restart', servers)).toBe('*');
   });
   it('lists the servers a scoped grant reaches', () => {
-    expect(allowedServerIds([onGroup('power.restart', 'lab'), onServer('power.restart', 's2')], 'power.restart', servers).sort()).toEqual(['s1', 's2', 's3']);
+    const ids = allowedServerIds([onGroup('power.restart', 'lab'), onServer('power.restart', 's2')], 'power.restart', servers);
+expect(Array.isArray(ids) ? ids.sort() : ids).toEqual(['s1', 's2', 's3']);
     expect(allowedServerIds([onServer('power.restart', 's2')], 'power.restart', servers)).toEqual(['s2']);
     expect(allowedServerIds([], 'power.restart', servers)).toEqual([]);
   });
@@ -180,7 +181,7 @@ describe('routes use real permission ids', () => {
     const used: string[] = [];
     for (const f of files) {
       const text = readFileSync(f, 'utf8');
-      for (const m of text.matchAll(/\b(?:authorize|hasPermission)\(\s*[^,()]+,\s*'([a-z0-9_.]+)'/g)) used.push(m[1]);
+      for (const m of Array.from(text.matchAll(/\b(?:authorize|hasPermission)\(\s*[^,()]+,\s*'([a-z0-9_.]+)'/g))) used.push(m[1]);
     }
     for (const id of used) expect(known.has(id), `unknown permission "${id}" used in a route`).toBe(true);
   });
