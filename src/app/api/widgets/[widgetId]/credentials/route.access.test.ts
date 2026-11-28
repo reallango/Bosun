@@ -16,6 +16,8 @@ const S2 = '2bd60a24-0737-4dc3-b43d-5afa8320529c';   // "AI-OTHER"
 
 const h = vi.hoisted(() => ({
   auth: null as unknown,
+  /** The stored (fake-encrypted) secrets of every entry. */
+  secretsEnc: '{}',
   /** Rows of `permission_grants` the caller holds through its groups: [permission, scope, id, effect]. */
   grants: [] as [string, 'all' | 'server' | 'server_group', string | null, 'allow' | 'deny'][],
 }));
@@ -39,7 +41,7 @@ vi.mock('@/lib/db/rqlite-client', () => ({
       if (q.includes('JOIN api_key_groups') || q.includes('JOIN user_groups')) {
         return result(grantColumns, h.grants.map(([p, scope, id, effect]) => [p, scope, id, effect, null, null, null]));
       }
-      if (q.includes('FROM widget_credentials') && q.includes('secrets_enc')) return result(['secrets_enc'], [['{}']]);
+      if (q.includes('FROM widget_credentials') && q.includes('secrets_enc')) return result(['secrets_enc'], [[h.secretsEnc]]);
       if (q.includes('FROM widget_credentials')) {
         // One entry per server of the cluster, plus one that applies everywhere and one of the other kind.
         const [packageId, kind] = params as string[];
@@ -113,6 +115,7 @@ const names = (body: Awaited<ReturnType<typeof list>>['body'], kind = 'backup_de
 beforeEach(() => {
   h.auth = null;
   h.grants = [];
+  h.secretsEnc = '{}';
   invalidatePermissionCache();   // the store caches grants per principal and definitions for 30 s
 });
 
@@ -171,6 +174,19 @@ describe('the credentials list a caller sees', () => {
     const all = await list('');
     expect(all.status).toBe(200);
     expect(all.body.data!.kinds.map(k => k.id)).toEqual([]);
+  });
+
+  it('shows the last characters of a secret only to people who manage the kind (#76)', async () => {
+    h.secretsEnc = JSON.stringify({ password: 'enc:correct-horse-battery' });
+    h.auth = apiKey();
+    const viewer = await list('?kind=backup_destination');
+    const v = viewer.body.data!.kinds[0].entries[0] as unknown as { secrets: Record<string, { set: boolean; hint: string | null }> };
+    expect(v.secrets.password).toEqual({ set: true, hint: null });
+    h.auth = apiKey({ role: 'admin' });
+    const admin = await list('?kind=backup_destination');
+    const a = admin.body.data!.kinds[0].entries[0] as unknown as { secrets: Record<string, { set: boolean; hint: string | null }> };
+    expect(admin.body.data!.kinds[0].canManage).toBe(true);
+    expect(a.secrets.password).toEqual({ set: true, hint: 'tery' });
   });
 
   it('shows every entry, of every kind, to Full access', async () => {
