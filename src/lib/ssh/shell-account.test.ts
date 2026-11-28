@@ -13,7 +13,8 @@ describe('shellAccountScript', () => {
   });
 
   it('locks the password so only the key works', () => {
-    expect(shellAccountScript(opts)).toContain('passwd -l "$U"');
+    expect(shellAccountScript(opts)).toContain(`usermod -p '*' "$U"`);
+    expect(shellAccountScript(opts)).not.toContain('passwd -l');
   });
 
   it('closes the admin account home to other users', () => {
