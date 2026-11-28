@@ -50,7 +50,7 @@ export function redactCommandText(text: string): string {
   result = result.replace(/AKIA[0-9A-Z]{16}/g, MASK);
   
   // JWT tokens (three base64url parts separated by dots)
-  result = result.replace(/[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}/g, MASK);
+  result = result.replace(/([a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,}\.[a-zA-Z0-9_-]{10,})/g, MASK);
   
   // Rule 6: Lowercase assignments outside env syntax
   result = result.replace(/([^=]*[?&])(password|token|secret|key)=([^&\s]*)/gi, (match, prefix, key, value) => {
