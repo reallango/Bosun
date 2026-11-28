@@ -48,7 +48,8 @@ restic_prepare() {
   restic_add_docker -v; restic_add_docker "$RESTIC_STATE/password:/bosun/secret/password:ro"
   case "$BACKUP_REPOSITORY" in
     /*)
-      mkdir -p "$BACKUP_REPOSITORY" 2>/dev/null || fail "the backup folder $BACKUP_REPOSITORY cannot be created"
+      [ -d "$BACKUP_REPOSITORY" ] || mkdir -p "$BACKUP_REPOSITORY" 2>/dev/null || restic_mkdir_root "$BACKUP_REPOSITORY" ||
+        fail "the backup folder $BACKUP_REPOSITORY cannot be created: this account may not write to its parent folder and cannot become root"
       [ -d "$BACKUP_REPOSITORY" ] || fail "the backup folder $BACKUP_REPOSITORY is not a folder"
       restic_add_docker -v; restic_add_docker "$BACKUP_REPOSITORY:/bosun/repo"
       RESTIC_REPO_ARG=/bosun/repo ;;
@@ -86,6 +87,15 @@ restic_prepare() {
     echo '[step] Pulling the backup engine'
     $D pull "$RESTIC_IMAGE" >/dev/null 2>&1 || fail 'the backup engine could not be pulled (restic/restic:0.17.3)'
   fi
+}
+# A new backup folder under a folder only root may write to (/srv): created as root with sudo, or else by a one-off engine
+# container (it runs as root) that sees only the nearest folder that exists.
+restic_mkdir_root() {
+  if command -v sudo >/dev/null 2>&1 && sudo -n mkdir -p "$1" 2>/dev/null; then [ -d "$1" ]; return; fi
+  base=$1; while [ ! -d "$base" ]; do base=$(dirname "$base"); done
+  rel=${1#"$base"}; [ "$base" != / ] || rel=$1
+  $D image inspect "$RESTIC_IMAGE" >/dev/null 2>&1 || $D pull "$RESTIC_IMAGE" >/dev/null 2>&1 || return 1
+  $D run --rm --label bosun.backup=1 -v "$base:/bosun/base" --entrypoint /bin/mkdir "$RESTIC_IMAGE" -p "/bosun/base$rel" >/dev/null 2>&1 && [ -d "$1" ]
 }
 restic_run() {
   : > "$RESTIC_STATE/restic-cmd" || fail 'cannot prepare a restic call'
@@ -639,6 +649,13 @@ if [ "$mode" = list ]; then
   size_bytes=0; snapshots=0; rows='[]'; errf="$tmp/err"; : > "$errf"
   if restic_configured; then
     configured=true; state='Not initialised'; message='The repository is not initialised yet: open Backups and run Initialise repository.'
+    # A problem preparing the repository (a folder that cannot be created) is reported as the list's status, not as a failure.
+    exec 3>&1
+    fail() {
+      printf '{"status":{"configured":true,"initialised":false,"repository":%s,"snapshots":0,"size":"","size_bytes":0,"state":"Problem","message":%s,"destination":%s,"destination_name":%s},"rows":[]}\n' \
+        "$(jstr "$BACKUP_REPOSITORY")" "$(jstr "$*")" "$(jstr "$BACKUP_REPOSITORY")" "$(jstr "$(restic_destination_name)")" >&3
+      exit 0
+    }
     if restic_prepare >/dev/null 2>"$errf"; then
       if restic_run -r "$RESTIC_REPO_ARG" cat config >/dev/null 2>"$errf"; then
         initialised=true; state='Ready'; message=''
