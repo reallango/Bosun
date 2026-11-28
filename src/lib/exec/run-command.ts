@@ -65,10 +65,25 @@ function timeoutOf(ms: number | undefined, fallback = 60_000): number {
  * call — and an approved one-time run — open far longer than declared. `timeout` also kills the children it started.
  * `bash` runs the command when the host has it (so bash-only syntax such as `[[ ]]` works), `sh` otherwise.
  * Hosts without `timeout` run the command as before (no stronger guarantee than the channel close).
+ * On Windows the command runs as a child `powershell.exe -EncodedCommand` (no quoting to get wrong); when it outlives the
+ * deadline its whole process tree is ended with `taskkill /T /F` and the call exits 124, like `timeout` does.
  */
 export function withRemoteTimeout(platform: 'linux' | 'windows', command: string, timeoutMs: number): string {
-  if (platform === 'windows') return command;
   const seconds = Math.max(1, Math.ceil(timeoutMs / 1000));
+  if (platform === 'windows') {
+    const encoded = Buffer.from(command, 'utf16le').toString('base64');
+    return [
+      `$bt = [IO.Path]::GetTempFileName(); $bo = "$bt.out"; $be = "$bt.err"`,
+      `$bp = Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','${encoded}' -NoNewWindow -PassThru -RedirectStandardOutput $bo -RedirectStandardError $be`,
+      `$null = $bp.Handle`, // without this ExitCode stays empty for a redirected process
+      `if ($bp.WaitForExit(${seconds * 1000})) { $bx = $bp.ExitCode } else { & taskkill.exe /PID $bp.Id /T /F 2>&1 | Out-Null; $bx = 124 }`,
+      `$bout = Get-Content -LiteralPath $bo -Raw -ErrorAction SilentlyContinue; if ($bout) { [Console]::Out.Write($bout) }`,
+      `$berr = Get-Content -LiteralPath $be -Raw -ErrorAction SilentlyContinue; if ($berr) { [Console]::Error.Write($berr) }`,
+      `if ($bx -eq 124) { [Console]::Error.WriteLine('Stopped after ${seconds} s (timeout)') }`,
+      `Remove-Item -LiteralPath $bt, $bo, $be -Force -ErrorAction SilentlyContinue`,
+      `exit $bx`,
+    ].join('\n');
+  }
   const shell = 'if command -v bash >/dev/null 2>&1; then S=bash; else S=sh; fi';
   return `${shell}; if command -v timeout >/dev/null 2>&1; then timeout -k 5 ${seconds} "$S" -c ${shq(command)}; else "$S" -c ${shq(command)}; fi`;
 }

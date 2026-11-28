@@ -1,6 +1,6 @@
 /** `runServerCommand`: the non-admin and service accounts, the same library calls as the REST exec routes, and audit. */
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, chmodSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -73,10 +73,11 @@ describe('runServerCommand', () => {
     expect(r.timedOut).toBe(true);
   });
 
-  it('leaves a Windows command unwrapped', async () => {
+  it('gives a Windows command its deadline too', async () => {
     h.platform = 'windows';
     await runServerCommand({ serverId: 'srv-1', command: 'Get-Process', as: 'service', timeoutMs: 3_000 });
-    expect(h.serviceRuns[0].command).toBe('Get-Process');
+    expect(h.serviceRuns[0].command).toContain(`'-EncodedCommand','${Buffer.from('Get-Process', 'utf16le').toString('base64')}'`);
+    expect(h.serviceRuns[0].command).toContain('WaitForExit(3000)');
   });
 
   it('records the approver and request on an approved run', async () => {
@@ -192,9 +193,32 @@ describe('withRemoteTimeout', () => {
     expect(execFileSync('/bin/sh', ['-c', wrapped], { encoding: 'utf8' })).toContain('bash-ok');
   });
 
-  it('does not wrap a Windows command', () => {
-    expect(withRemoteTimeout('windows', 'Get-Process', 3_000)).toBe('Get-Process');
+  it('gives a Windows command a deadline: a child PowerShell, its tree ended with taskkill (#76)', () => {
+    const wrapped = withRemoteTimeout('windows', 'Get-Process', 3_000);
+    expect(wrapped).toContain(`'-EncodedCommand','${Buffer.from('Get-Process', 'utf16le').toString('base64')}'`);
+    expect(wrapped).toContain('WaitForExit(3000)');
+    expect(wrapped).toContain('taskkill.exe /PID $bp.Id /T /F');
+    expect(wrapped).toContain('exit $bx');
   });
+
+  // Runs the wrapper in real PowerShell where there is one (a Windows development machine).
+  const hasPowerShell = process.platform === 'win32' && spawnSync('powershell.exe', ['-NoProfile', '-Command', 'exit 0']).status === 0;
+  it.skipIf(!hasPowerShell)('stops a Windows command at the deadline and keeps output and exit codes', () => {
+    const run = (cmd: string, ms: number) => {
+      const started = Date.now();
+      const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', withRemoteTimeout('windows', cmd, ms)], { encoding: 'utf8', timeout: 30_000 });
+      return { ...r, ms: Date.now() - started };
+    };
+    const slow = run("Write-Output 'started'; Start-Sleep -Seconds 20; Write-Output 'never'", 2_000);
+    expect(slow.status).toBe(124);
+    expect(slow.ms).toBeLessThan(15_000);
+    expect(slow.stdout).toContain('started');
+    expect(slow.stdout).not.toContain('never');
+    expect(slow.stderr).toContain('timeout');
+    const ok = run('Write-Output "hi `"quoted`" $([int]2+2)"; exit 3', 10_000);
+    expect(ok.status).toBe(3);
+    expect(ok.stdout).toContain('hi "quoted" 4');
+  }, 40_000);
 });
 
 describe('command rate limit', () => {
