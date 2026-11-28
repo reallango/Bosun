@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { clientIp, requireUserLevel } from '@/lib/auth/middleware';
 import { ok, fail, failFrom } from '@/lib/api/response';
-import { DeployError, detectBosunRunning, getDeploy, nodeNameFrom, startBosunDeploy } from '@/lib/servers/deploy-bosun';
+import { DeployError, detectBosunRunning, getDeploy, nodeNameFrom, stackWidget, startBosunDeploy } from '@/lib/servers/deploy-bosun';
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import * as clusterConfig from '@/lib/cluster/config';
 
@@ -19,10 +19,12 @@ export async function GET(request: NextRequest, { params }: Ctx) {
   try {
     const srv = rowsToObjects(await rqlite.query('SELECT name FROM servers WHERE id = ?', [serverId]))[0];
     if (!srv) return fail('Server not found', 404, 'NOT_FOUND');
-    const { running, check_error } = await detectBosunRunning(serverId);
+    const { running, docker, check_error } = await detectBosunRunning(serverId);
     return ok({
       deploy: await getDeploy(serverId),
       running,
+      docker,
+      requires: await stackWidget(),
       check_error,
       defaults: { node_name: nodeNameFrom(String(srv.name)), cluster: clusterConfig.effectiveClusterConfig().cluster_ready },
     }, { headers: { 'Cache-Control': 'no-store' } });

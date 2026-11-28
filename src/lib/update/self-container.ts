@@ -1,0 +1,396 @@
+/**
+ * Replacing this Bosun's own container, on its host, without a widget.
+ *
+ * Bosun always runs in Docker. A node records the server and container it runs in (`update.node.<node>`); core reads the
+ * container's settings from `docker inspect` on that server and recreates it from the same image name with the new image,
+ * keeping the compose project/service labels, environment, mounts, networks, labels and published ports. The old
+ * container is kept (stopped, renamed) until the new one is healthy, so a failed update is put back without rebuilding
+ * anything. Nothing here names a widget package.
+ */
+import { runOnServerId } from '@/lib/ssh/connection-pool';
+
+export interface BosunContainer {
+  id: string;
+  /** Container name, without Docker's leading slash. */
+  name: string;
+  /** The image reference the container runs (e.g. ghcr.io/owner/bosun:dev). */
+  image: string;
+  /** The compose project and service labels, when the container belongs to a Compose stack. */
+  project: string | null;
+  service: string | null;
+  running: boolean;
+}
+
+export interface InspectedBosunContainer extends BosunContainer {
+  /** The full `docker inspect` object, used to recreate the container with the same settings. */
+  raw: Record<string, unknown>;
+}
+
+export interface ReplaceOptions {
+  /** This node replaces itself: the work continues on the host after the SSH answer, because the old process dies. */
+  self: boolean;
+  /** How long the host waits for the new container before it puts the old one back. */
+  healthTimeoutSec?: number;
+  /** For a self update, the target commit the health endpoint must report. */
+  commit?: string;
+}
+
+export interface ReplaceResult {
+  name: string;
+  image: string;
+  /** Name of the stopped old container kept for a rollback (removed by the host once the new one is healthy). */
+  backup: string;
+  /** The old image reference. */
+  previous: string;
+  /** True when the host only started the replacement and returns before it finishes (a self update). */
+  detached: boolean;
+}
+
+const DEFAULT_SELF_HEALTH_SEC = 240;
+const NON_SELF_WAIT_SEC = 5;
+/** Use docker directly, or passwordless sudo when the SSH account is not in the docker group (as the widget does). */
+const DOCKER = `D=docker; $D ps >/dev/null 2>&1 || { command -v sudo >/dev/null 2>&1 && sudo -n docker ps >/dev/null 2>&1 && D='sudo -n docker'; }; `;
+
+const str = (v: unknown): string => (typeof v === 'string' ? v : v == null ? '' : String(v));
+const arr = (v: unknown): unknown[] => (Array.isArray(v) ? v : []);
+const obj = (v: unknown): Record<string, unknown> => (v && typeof v === 'object' && !Array.isArray(v) ? v as Record<string, unknown> : {});
+const num = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) ? v : Number(v) || 0);
+const isTrue = (v: unknown) => v === true;
+
+const COMPOSE_PROJECT = 'com.docker.compose.project';
+const COMPOSE_SERVICE = 'com.docker.compose.service';
+
+/** Single-quote a value for a POSIX shell. */
+export const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
+
+/** The name of the stopped old container kept for a rollback. */
+export const backupName = (name: string) => `${name}-bosun-prev`;
+
+/** The Docker arguments that recreate a container from an inspect object, with another image. Exported for the tests. */
+export function createArgs(raw: Record<string, unknown>, image: string): string[] {
+  const config = obj(raw.Config);
+  const host = obj(raw.HostConfig);
+  const labels = obj(config.Labels);
+  const args: string[] = [];
+
+  const name = str(raw.Name).replace(/^\//, '');
+  if (name) args.push(`--name=${name}`);
+
+  for (const e of arr(config.Env)) if (str(e)) args.push(`--env=${str(e)}`);
+  for (const [k, v] of Object.entries(labels)) args.push(`--label=${k}=${str(v)}`);
+
+  if (str(config.User)) args.push(`--user=${str(config.User)}`);
+  if (str(config.WorkingDir)) args.push(`--workdir=${str(config.WorkingDir)}`);
+
+  const entrypoint = arr(config.Entrypoint).map(str).filter(Boolean);
+  if (entrypoint.length) args.push(`--entrypoint=${entrypoint[0]}`);
+  const cmd = [...entrypoint.slice(1), ...arr(config.Cmd).map(str)];
+
+  // Ports: publish the bindings the old container had and expose the rest.
+  const bindings = obj(host.PortBindings);
+  const exposed = new Set(Object.keys(obj(config.ExposedPorts)));
+  for (const [port, list] of Object.entries(bindings)) {
+    exposed.delete(port);
+    const items = arr(list);
+    if (!items.length) { args.push(`--expose=${port}`); continue; }
+    for (const item of items) {
+      const b = obj(item);
+      const hostIp = str(b.HostIp);
+      const hostPort = str(b.HostPort);
+      const spec = !hostPort ? port : hostIp ? `${hostIp}:${hostPort}:${port}` : `${hostPort}:${port}`;
+      args.push(`--publish=${spec}`);
+    }
+  }
+  for (const port of Array.from(exposed)) args.push(`--expose=${port}`);
+
+  // Mounts: named volumes and bind mounts, with the same read/write mode.
+  const mounts = arr(raw.Mounts);
+  if (mounts.length) {
+    for (const m of mounts) {
+      const mount = obj(m);
+      const type = str(mount.Type);
+      const destination = str(mount.Destination);
+      if (!destination) continue;
+      if (type === 'tmpfs') { args.push(`--tmpfs=${destination}`); continue; }
+      const source = type === 'volume' ? str(mount.Name) : str(mount.Source);
+      if (!source) continue;
+      args.push(`--volume=${source}:${destination}${mount.RW === false ? ':ro' : ''}`);
+    }
+  } else {
+    for (const b of arr(host.Binds)) if (str(b)) args.push(`--volume=${str(b)}`);
+  }
+  if (!mounts.some(m => str(obj(m).Type) === 'tmpfs')) {
+    for (const [dest, options] of Object.entries(obj(host.Tmpfs))) args.push(`--tmpfs=${dest}${options ? `:${str(options)}` : ''}`);
+  }
+
+  // Networks and their DNS aliases (Compose's service names live here).
+  const networks = obj(obj(raw.NetworkSettings).Networks);
+  for (const [net, settings] of Object.entries(networks)) {
+    args.push(`--network=${net}`);
+    for (const alias of arr(obj(settings).Aliases).map(str).filter(Boolean)) args.push(`--network-alias=${alias}`);
+  }
+  if (!Object.keys(networks).length) {
+    const mode = str(host.NetworkMode);
+    if (mode && mode !== 'default' && mode !== 'bridge') args.push(`--network=${mode}`);
+  }
+
+  const restart = obj(host.RestartPolicy);
+  const policy = str(restart.Name);
+  if (policy && policy !== 'no') {
+    const retries = num(restart.MaximumRetryCount);
+    args.push(`--restart=${policy}${policy === 'on-failure' && retries > 0 ? `:${retries}` : ''}`);
+  }
+
+  for (const h of arr(host.ExtraHosts).map(str).filter(Boolean)) args.push(`--add-host=${h}`);
+  for (const c of arr(host.CapAdd).map(str).filter(Boolean)) args.push(`--cap-add=${c}`);
+  for (const c of arr(host.CapDrop).map(str).filter(Boolean)) args.push(`--cap-drop=${c}`);
+  for (const d of arr(host.Devices)) {
+    const device = obj(d);
+    const hostPath = str(device.PathOnHost);
+    if (!hostPath) continue;
+    const inPath = str(device.PathInContainer) || hostPath;
+    const perms = str(device.CgroupPermissions);
+    args.push(`--device=${hostPath}:${inPath}${perms ? `:${perms}` : ''}`);
+  }
+  for (const s of arr(host.SecurityOpt).map(str).filter(Boolean)) args.push(`--security-opt=${s}`);
+  if (isTrue(host.Privileged)) args.push('--privileged');
+  if (str(host.PidMode)) args.push(`--pid=${str(host.PidMode)}`);
+  if (str(host.IpcMode)) args.push(`--ipc=${str(host.IpcMode)}`);
+  const shm = num(host.ShmSize);
+  if (shm > 0 && shm !== 67108864) args.push(`--shm-size=${shm}`);
+  for (const u of arr(host.Ulimits)) {
+    const ulimit = obj(u);
+    const ulimitName = str(ulimit.Name);
+    if (ulimitName) args.push(`--ulimit=${ulimitName}=${num(ulimit.Soft)}:${num(ulimit.Hard)}`);
+  }
+  const log = obj(host.LogConfig);
+  if (str(log.Type) && str(log.Type) !== 'json-file') args.push(`--log-driver=${str(log.Type)}`);
+  for (const [k, v] of Object.entries(obj(log.Config))) args.push(`--log-opt=${k}=${str(v)}`);
+  for (const d of arr(host.Dns).map(str).filter(Boolean)) args.push(`--dns=${d}`);
+  for (const d of arr(host.DnsSearch).map(str).filter(Boolean)) args.push(`--dns-search=${d}`);
+  for (const d of arr(host.DnsOptions).map(str).filter(Boolean)) args.push(`--dns-option=${d}`);
+  for (const g of arr(host.GroupAdd).map(str).filter(Boolean)) args.push(`--group-add=${g}`);
+  const oom = num(host.OomScoreAdj);
+  if (oom !== 0) args.push(`--oom-score-adj=${oom}`);
+  if (isTrue(host.ReadonlyRootfs)) args.push('--read-only');
+  for (const [k, v] of Object.entries(obj(host.Sysctls))) args.push(`--sysctl=${k}=${str(v)}`);
+  if (str(host.Runtime) && str(host.Runtime) !== 'runc') args.push(`--runtime=${str(host.Runtime)}`);
+  if (isTrue(host.Init)) args.push('--init');
+  if (str(host.StopSignal)) args.push(`--stop-signal=${str(host.StopSignal)}`);
+  const stopTimeout = num(host.StopTimeout);
+  if (stopTimeout > 0) args.push(`--stop-timeout=${stopTimeout}`);
+  if (num(host.Memory) > 0) args.push(`--memory=${num(host.Memory)}`);
+  if (num(host.NanoCpus) > 0) args.push(`--cpus=${num(host.NanoCpus) / 1e9}`);
+  if (num(host.CpuShares) > 0) args.push(`--cpu-shares=${num(host.CpuShares)}`);
+  if (num(host.CpuQuota) !== 0) args.push(`--cpu-quota=${num(host.CpuQuota)}`);
+  if (num(host.CpuPeriod) > 0) args.push(`--cpu-period=${num(host.CpuPeriod)}`);
+  if (str(host.CpusetCpus)) args.push(`--cpuset-cpus=${str(host.CpusetCpus)}`);
+  if (num(host.PidsLimit) > 0) args.push(`--pids-limit=${num(host.PidsLimit)}`);
+  if (str(host.CgroupParent)) args.push(`--cgroup-parent=${str(host.CgroupParent)}`);
+  for (const r of arr(host.DeviceCgroupRules).map(str).filter(Boolean)) args.push(`--device-cgroup-rule=${r}`);
+  for (const [k, v] of Object.entries(obj(host.StorageOpt))) args.push(`--storage-opt=${k}=${str(v)}`);
+
+  const health = obj(config.Healthcheck);
+  const test = arr(health.Test).map(str);
+  if (test[0] === 'NONE') args.push('--no-healthcheck');
+  else if (test.length) {
+    const command = test[0] === 'CMD-SHELL' ? test[1] ?? '' : test.slice(1).join(' ');
+    if (command) args.push(`--health-cmd=${command}`);
+    const interval = duration(num(health.Interval));
+    const timeout = duration(num(health.Timeout));
+    const start = duration(num(health.StartPeriod));
+    if (interval) args.push(`--health-interval=${interval}`);
+    if (timeout) args.push(`--health-timeout=${timeout}`);
+    if (start) args.push(`--health-start-period=${start}`);
+    if (num(health.Retries) > 0) args.push(`--health-retries=${num(health.Retries)}`);
+  }
+
+  args.push(image);
+  for (const c of cmd) args.push(c);
+  return args;
+}
+
+/** A Go duration string from nanoseconds. */
+function duration(ns: number): string {
+  if (ns <= 0) return '';
+  if (ns % 1e9 === 0) return `${ns / 1e9}s`;
+  if (ns % 1e6 === 0) return `${ns / 1e6}ms`;
+  return `${ns}ns`;
+}
+
+function summarize(raw: Record<string, unknown>): InspectedBosunContainer {
+  const config = obj(raw.Config);
+  const labels = obj(config.Labels);
+  return {
+    id: str(raw.Id),
+    name: str(raw.Name).replace(/^\//, ''),
+    image: str(config.Image),
+    project: str(labels[COMPOSE_PROJECT]) || null,
+    service: str(labels[COMPOSE_SERVICE]) || null,
+    running: isTrue(obj(raw.State).Running),
+    raw,
+  };
+}
+
+/** Read a container's settings from its server, over SSH. */
+export async function inspectBosunContainer(serverId: string, containerId: string): Promise<InspectedBosunContainer> {
+  const r = await runOnServerId(serverId, `${DOCKER}$D inspect --type container --format '{{json .}}' ${shq(containerId)}`, { timeoutMs: 30_000 });
+  if (r.exitCode !== 0) throw new Error((r.stderr || r.stdout || `docker inspect exited ${r.exitCode}`).trim().slice(0, 300));
+  const text = r.stdout.trim();
+  if (!text) throw new Error('docker inspect returned nothing');
+  const raw = JSON.parse(text) as Record<string, unknown>;
+  const container = summarize(raw);
+  if (!container.id || !container.name) throw new Error('docker inspect did not describe a container');
+  return container;
+}
+
+/**
+ * The host script. It pulls the image, renames the old container, creates the new one from the arguments, starts it,
+ * waits for it and removes the old one; on any failure it removes the new one and puts the old one back.
+ *
+ * A self update cannot wait here: stopping the old container ends this process and the SSH session with it. In that
+ * mode the script starts the same work in a detached subshell, waits for the new container to be healthy on the host,
+ * and rolls back there if it is not.
+ */
+export function replaceScript(args: string[], opts: { self: boolean; healthTimeoutSec: number; name: string; image: string; commit?: string }): string {
+  const create = args.map(a => `  ${shq(a)} \\`).join('\n').replace(/ \\$/, '');
+  const health = opts.self ? Math.max(30, Math.floor(opts.healthTimeoutSec)) : NON_SELF_WAIT_SEC;
+  const commit = opts.commit ? shq(opts.commit) : "''";
+  return `#!/bin/sh
+set -u
+D=docker
+$D ps >/dev/null 2>&1 || { command -v sudo >/dev/null 2>&1 && sudo -n docker ps >/dev/null 2>&1 && D='sudo -n docker'; }
+$D ps >/dev/null 2>&1 || { echo 'ERROR: Docker is not available to this account'; exit 0; }
+errf=$(mktemp) || { echo 'ERROR: cannot create a temporary file'; exit 0; }
+trap 'rm -f "$errf"' EXIT
+lastline() { tr -d '\\r' < "$errf" | sed '/^$/d' | tail -n 3 | tr '\\n' ' ' | cut -c1-400; }
+fail() { printf 'ERROR: %s\\n' "$*"; exit 0; }
+NAME=${shq(opts.name)}
+IMG=${shq(opts.image)}
+COMMIT=${commit}
+BACKUP="$NAME-bosun-prev"
+NEWID=''
+WASRUN=false
+rollback() {
+  [ -z "$NEWID" ] || $D rm -f "$NEWID" >/dev/null 2>&1
+  if ! $D rename "$BACKUP" "$NAME" >/dev/null 2>"$errf"; then
+    fail "$1; and the old container could not be renamed back (it is still there as $BACKUP): $(lastline)"
+  fi
+  [ "$WASRUN" != true ] || $D start "$NAME" >/dev/null 2>&1
+  fail "$1 (the old container $NAME was restored)"
+}
+create_container() {
+$D create \\
+${create}
+}
+worker() {
+  WASRUN=$($D inspect --type container --format '{{.State.Running}}' "$NAME" 2>/dev/null || echo false)
+  if $D inspect --type container --format '{{.Id}}' "$BACKUP" >/dev/null 2>&1; then
+    if [ "$($D inspect --type container --format '{{.State.Running}}' "$BACKUP" 2>/dev/null)" = true ]; then
+      fail "a container named $BACKUP is still running; remove it first"
+    fi
+    $D rm -f "$BACKUP" >/dev/null 2>&1 || fail "the old backup container $BACKUP could not be removed: $(lastline)"
+  fi
+  $D rename "$NAME" "$BACKUP" >/dev/null 2>"$errf" || fail "the container could not be renamed: $(lastline)"
+  NEWID=$(create_container 2>"$errf") || { NEWID=''; rollback "creating the new container failed: $(lastline)"; }
+  NEWID=$(printf '%s\\n' "$NEWID" | tail -n 1)
+  case "$NEWID" in ''|*[!0-9a-f]*) NEWID=''; rollback 'docker create gave an unexpected answer' ;; esac
+  [ "$WASRUN" != true ] || $D stop "$BACKUP" >/dev/null 2>"$errf" || rollback "the old container could not be stopped: $(lastline)"
+  $D start "$NEWID" >/dev/null 2>"$errf" || rollback "the new container could not be started: $(lastline)"
+  st=$($D inspect --type container --format '{{.State.Status}}' "$NEWID" 2>/dev/null || echo gone)
+  case "$st" in running) ;; *) rollback "the new container did not stay running ($st)" ;; esac
+  if [ "${opts.self ? 'yes' : 'no'}" = yes ]; then
+    i=0
+    has_health=$($D inspect --type container --format '{{if .Config.Healthcheck}}yes{{else}}no{{end}}' "$NEWID" 2>/dev/null || echo no)
+    stable=0
+    while [ "$i" -lt ${health} ]; do
+      sleep 2; i=$((i + 2))
+      st=$($D inspect --type container --format '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$NEWID" 2>/dev/null || echo gone)
+      case "$st" in
+        gone|exited|dead) rollback "the new container stopped ($st)" ;;
+        'running healthy') break ;;
+        'running unhealthy') rollback 'the new container reported unhealthy' ;;
+        'running starting') ;;
+        'running none') stable=$((stable + 2)); [ "$stable" -lt 30 ] || break ;;
+      esac
+    done
+    case "$st" in
+      'running healthy') ;;
+      'running none') [ "$stable" -ge 30 ] || rollback 'the new container did not become healthy in time' ;;
+      *) rollback 'the new container did not become healthy in time' ;;
+    esac
+    if [ "$COMMIT" != '' ]; then
+      ok=0
+      for _ in 1 2 3 4 5 6 7 8 9 10; do
+        if $D exec "$NEWID" node -e "fetch('http://127.0.0.1:3042/api/health').then(r=>r.json()).then(j=>process.exit((j&&(j.status==='ok'||j.status==='degraded')&&String(j.version&&j.version.commit||'').startsWith($COMMIT))?0:1)).catch(()=>process.exit(1))" >/dev/null 2>&1; then ok=1; break; fi
+        sleep 2
+      done
+      [ "$ok" = 1 ] || rollback "the new Bosun did not answer as commit $COMMIT"
+    fi
+    $D rm -f "$BACKUP" >/dev/null 2>&1 || true
+  fi
+  echo "DONE replaced $NAME with $IMG"
+}
+$D pull "$IMG" >/dev/null 2>"$errf" || fail "pulling the image failed (the old container was not changed): $(lastline)"
+if [ "${opts.self ? 'yes' : 'no'}" = yes ]; then
+  trap - EXIT
+  ( trap '' HUP PIPE; worker ) </dev/null >/dev/null 2>&1 &
+  echo "DONE started replacing $NAME with $IMG"
+else
+  worker
+fi
+`;
+}
+
+/** Recreate a Bosun container on its server with another image, keeping the old one for a rollback. */
+export async function replaceBosunContainer(
+  serverId: string, container: InspectedBosunContainer, image: string, opts: ReplaceOptions,
+): Promise<ReplaceResult> {
+  const args = createArgs(container.raw, image);
+  const script = replaceScript(args, {
+    self: opts.self,
+    healthTimeoutSec: opts.healthTimeoutSec ?? DEFAULT_SELF_HEALTH_SEC,
+    name: container.name,
+    image,
+    commit: opts.commit,
+  });
+  const r = await runOnServerId(serverId, `printf %s ${shq(Buffer.from(script).toString('base64'))} | base64 -d | sh`, {
+    timeoutMs: (opts.self ? 20 : 15) * 60_000,
+  });
+  const out = `${r.stdout}\n${r.stderr}`.trim();
+  if (r.exitCode !== 0 || /(^|\n)ERROR:/.test(out) || !/(^|\n)DONE /.test(out)) {
+    throw new Error(out.split(/\r?\n/).filter(Boolean).slice(-3).join(' ').slice(0, 500) || `the host script exited ${r.exitCode}`);
+  }
+  return { name: container.name, image, backup: backupName(container.name), previous: container.image, detached: opts.self };
+}
+
+/** Remove the stopped old container once a non-self node answered on the new version. Never throws. */
+export async function removeBosunBackup(serverId: string, name: string): Promise<void> {
+  try {
+    await runOnServerId(serverId, `${DOCKER}$D rm -f ${shq(backupName(name))} >/dev/null 2>&1 || true`, { timeoutMs: 60_000 });
+  } catch { /* the next update removes a stale backup before it starts */ }
+}
+
+/** Put the old container back after a non-self node did not become healthy. Never throws; answers a sentence. */
+export async function restoreBosunContainer(serverId: string, name: string): Promise<string> {
+  const backup = backupName(name);
+  const script = `#!/bin/sh
+set -u
+D=docker
+$D ps >/dev/null 2>&1 || { command -v sudo >/dev/null 2>&1 && sudo -n docker ps >/dev/null 2>&1 && D='sudo -n docker'; }
+$D ps >/dev/null 2>&1 || { echo 'ERROR: Docker is not available to this account'; exit 0; }
+NAME=${shq(name)}
+BACKUP=${shq(backup)}
+$D rm -f "$NAME" >/dev/null 2>&1 || true
+$D rename "$BACKUP" "$NAME" >/dev/null 2>&1 || { echo "ERROR: the previous container $BACKUP is not there to restore"; exit 0; }
+$D start "$NAME" >/dev/null 2>&1 || { echo "ERROR: the previous container $NAME could not be started"; exit 0; }
+echo "DONE restored $NAME"
+`;
+  try {
+    const r = await runOnServerId(serverId, `printf %s ${shq(Buffer.from(script).toString('base64'))} | base64 -d | sh`, { timeoutMs: 5 * 60_000 });
+    const out = `${r.stdout}\n${r.stderr}`.trim();
+    return /(^|\n)DONE /.test(out) ? `rolled back to the previous image` : `could not roll back: ${out.slice(0, 300)}`;
+  } catch (e) {
+    return `could not roll back: ${e instanceof Error ? e.message : String(e)}`;
+  }
+}

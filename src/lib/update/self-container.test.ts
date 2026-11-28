@@ -1,0 +1,182 @@
+import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { spawnSync } from 'child_process';
+import { createArgs, replaceScript } from './self-container';
+
+const hasSh = (process.platform !== 'win32' || !!process.env.BOSUN_TEST_SH) && spawnSync('sh', ['-c', 'exit 0']).status === 0;
+
+const raw = {
+  Id: 'a'.repeat(64),
+  Name: '/bosun',
+  Config: {
+    Image: 'ghcr.io/reallango/bosun:dev',
+    Env: ['NODE_NAME=server-a', 'COOKIE_SECURE=false'],
+    Labels: { 'com.docker.compose.project': 'bosun', 'com.docker.compose.service': 'bosun', mine: '1' },
+    Entrypoint: ['/init'],
+    Cmd: null,
+    ExposedPorts: { '3042/tcp': {}, '4001/tcp': {}, '4002/tcp': {} },
+    Healthcheck: { Test: ['CMD-SHELL', 'wget -q -O /dev/null http://127.0.0.1:3000/api/health'], Interval: 30_000_000_000, Timeout: 10_000_000_000, StartPeriod: 60_000_000_000, Retries: 3 },
+  },
+  HostConfig: {
+    PortBindings: { '3042/tcp': [{ HostIp: '', HostPort: '3042' }], '4001/tcp': [{ HostIp: '127.0.0.1', HostPort: '4001' }] },
+    RestartPolicy: { Name: 'unless-stopped', MaximumRetryCount: 0 },
+    NetworkMode: 'bosun-net',
+    LogConfig: { Type: 'json-file', Config: { 'max-size': '1m' } },
+    ShmSize: 67_108_864,
+    OomScoreAdj: 0,
+  },
+  Mounts: [
+    { Type: 'volume', Name: 'bosun-data', Destination: '/data/rqlite', RW: true },
+    { Type: 'bind', Source: '/etc/localtime', Destination: '/etc/localtime', RW: false },
+  ],
+  NetworkSettings: { Networks: { 'bosun-net': { Aliases: ['bosun', 'server-a'] } } },
+  State: { Running: true },
+};
+
+describe('recreating Bosun from its Docker settings', () => {
+  it('keeps the compose labels, environment, mounts, networks and published ports', () => {
+    const args = createArgs(raw, 'ghcr.io/reallango/bosun:sha-abcdef1');
+    expect(args).toEqual(expect.arrayContaining([
+      '--name=bosun',
+      '--env=NODE_NAME=server-a',
+      '--env=COOKIE_SECURE=false',
+      '--label=com.docker.compose.project=bosun',
+      '--label=com.docker.compose.service=bosun',
+      '--label=mine=1',
+      '--volume=bosun-data:/data/rqlite',
+      '--volume=/etc/localtime:/etc/localtime:ro',
+      '--network=bosun-net',
+      '--network-alias=bosun',
+      '--network-alias=server-a',
+      '--publish=3042:3042/tcp',
+      '--publish=127.0.0.1:4001:4001/tcp',
+      '--expose=4002/tcp',
+      '--restart=unless-stopped',
+      '--log-opt=max-size=1m',
+      '--health-cmd=wget -q -O /dev/null http://127.0.0.1:3000/api/health',
+      '--health-interval=30s',
+      '--health-timeout=10s',
+      '--health-start-period=60s',
+      '--health-retries=3',
+      '--entrypoint=/init',
+    ]));
+    expect(args[args.length - 1]).toBe('ghcr.io/reallango/bosun:sha-abcdef1');
+    expect(args.filter(a => a.startsWith('--name='))).toHaveLength(1);
+  });
+
+  it('puts the image and command after the options', () => {
+    const withCmd = { ...raw, Config: { ...raw.Config, Cmd: ['--port', '3042'] } };
+    const args = createArgs(withCmd, 'bosun:next');
+    expect(args.slice(-3)).toEqual(['bosun:next', '--port', '3042']);
+  });
+});
+
+let bin = '';
+let log = '';
+const NEW = 'b'.repeat(64);
+
+beforeEach(() => {
+  bin = fs.mkdtempSync(path.join(os.tmpdir(), 'bosun-self-update-'));
+  log = path.join(bin, 'calls.log');
+  fs.writeFileSync(log, '');
+});
+afterEach(() => { fs.rmSync(bin, { recursive: true, force: true }); });
+
+const fakeDocker = (body: string) => fs.writeFileSync(path.join(bin, 'docker'), `#!/bin/sh
+[ "$1" = ps ] && [ $# -eq 1 ] && exit 0
+{ echo "CALL"; for a in "$@"; do printf 'ARG %s\\n' "$a"; done; } >> "$LOG"
+${body}
+`, { mode: 0o755 });
+
+const calls = (): string[][] => {
+  const out: string[][] = [];
+  for (const line of fs.readFileSync(log, 'utf8').split('\n')) {
+    if (line === 'CALL') out.push([]);
+    else if (line.startsWith('ARG ') && out.length) out[out.length - 1].push(line.slice(4));
+  }
+  return out;
+};
+
+const run = (script: string) => spawnSync('sh', ['-c', script], {
+  encoding: 'utf8', cwd: bin,
+  env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, LOG: log },
+});
+
+const script = (self = false) => replaceScript(createArgs(raw, 'ghcr.io/reallango/bosun:sha-abcdef1'), {
+  self, healthTimeoutSec: 30, name: 'bosun', image: 'ghcr.io/reallango/bosun:sha-abcdef1', commit: 'abcdef1',
+});
+
+describe('the host script', () => {
+  it.skipIf(!hasSh)('is valid POSIX shell', () => {
+    for (const self of [false, true]) {
+      const r = spawnSync('sh', ['-n'], { input: script(self), encoding: 'utf8' });
+      expect(r.status, r.stderr).toBe(0);
+    }
+  });
+
+  it.skipIf(!hasSh)('pulls, renames the old container, creates and starts the new one, and keeps the old one for a rollback', () => {
+    fakeDocker(`case "$1" in
+      pull) exit 0 ;;
+      inspect) case "$5" in
+        '{{.State.Running}}') echo true ;;
+        '{{.Id}}') exit 1 ;;
+        '{{.State.Status}}') echo running ;;
+      esac ;;
+      rename|stop|start|rm) exit 0 ;;
+      create) echo ${NEW} ;;
+    esac`);
+    const r = run(script(false));
+    expect(r.stdout).toContain('DONE replaced bosun with ghcr.io/reallango/bosun:sha-abcdef1');
+    const verbs = calls().map(c => c[0]);
+    expect(verbs).toEqual(expect.arrayContaining(['pull', 'rename', 'create', 'stop', 'start']));
+    expect(verbs).not.toContain('rm');
+    expect(calls().find(c => c[0] === 'rename')).toEqual(['rename', 'bosun', 'bosun-bosun-prev']);
+  });
+
+  it.skipIf(!hasSh)('puts the old container back when creating the new one fails', () => {
+    fakeDocker(`case "$1" in
+      pull) exit 0 ;;
+      inspect) case "$5" in
+        '{{.State.Running}}') echo true ;;
+        '{{.Id}}') exit 1 ;;
+      esac ;;
+      create) echo 'no such image' >&2; exit 1 ;;
+      rename|stop|start|rm) exit 0 ;;
+    esac`);
+    const r = run(script(false));
+    expect(r.stdout).toContain('ERROR: creating the new container failed');
+    expect(r.stdout).toContain('the old container bosun was restored');
+    const verbs = calls().map(c => c[0]);
+    expect(verbs.filter(v => v === 'rename')).toHaveLength(2);
+  });
+
+  it.skipIf(!hasSh)('replaces a node with itself, waits on the host and removes the old container once healthy', async () => {
+    fakeDocker(`case "$1" in
+      pull) exit 0 ;;
+      inspect) case "$5" in
+        '{{.State.Running}}') echo true ;;
+        '{{.Id}}') exit 1 ;;
+        '{{.State.Status}}') echo running ;;
+        '{{if .Config.Healthcheck}}yes{{else}}no{{end}}') echo yes ;;
+        '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}') echo 'running healthy' ;;
+      esac ;;
+      exec) exit 0 ;;
+      rename|stop|start|rm) exit 0 ;;
+      create) echo ${NEW} ;;
+    esac`);
+    const r = run(script(true));
+    expect(r.stdout).toContain('DONE started replacing bosun');
+    for (let i = 0; i < 100 && !calls().some(c => c[0] === 'rm'); i++) await new Promise(r2 => setTimeout(r2, 20));
+    const verbs = calls().map(c => c[0]);
+    expect(verbs).toEqual(expect.arrayContaining(['pull', 'rename', 'create', 'start', 'exec', 'rm']));
+  });
+
+  it.skipIf(!hasSh)('does not touch anything when the pull fails', () => {
+    fakeDocker(`case "$1" in pull) echo 'denied' >&2; exit 1 ;; esac`);
+    const r = run(script(false));
+    expect(r.stdout).toContain('ERROR: pulling the image failed');
+    expect(calls().map(c => c[0])).toEqual(['pull']);
+  });
+});

@@ -52,7 +52,7 @@ const verbs = () => dockerCalls().map((c) => c.slice(0, 2).join(' '));
 const run = (file: string, params: Record<string, string> = {}, extraEnv: Record<string, string> = {}) => {
   // like the runtime: the text parameters travel on stdin with the script, the rest on the command line
   const inv = buildScriptInvocation('linux', script(file), params, { stdinParams: ['settings', 'input', 'yaml', 'env', 'override'] });
-  const env: Record<string, string> = { ...process.env as Record<string, string>, PATH: `${bin}${path.delimiter}${process.env.PATH}`, LOG: log, HOME: home, CAPTURE: capture, BOSUN_RECREATE_WAIT: '0', ...extraEnv };
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, LOG: log, HOME: home, CAPTURE: capture, BOSUN_RECREATE_WAIT: '0', ...extraEnv };
   // The host scripts now read the resolved credential, not the legacy package secrets: turn the old keys into the
   // BOSUN_CRED_* environment the runtime would export, for the repository the call passes.
   const repo = params.repo ?? '';
@@ -3031,7 +3031,7 @@ describe('image_updates (dataset)', () => {
     const cids = lines(list.map((r) => r.cid));
     const cid = lines(list.map((r) => `${r.cid}|${r.imageId}`));
     const ident = (r: ImageRow) => (r.identity === 'pull' ? '{"Pull":[{"Repository":"o/app"}]}' : r.identity === 'build' ? '{"Build":[{"Ref":"abc"}]}' : 'null');
-    const imgs = lines([...new Map(list.map((r) => [r.imageId, `${r.repoDigests}|${ident(r)}`])).entries()].map(([id, d]) => `${id}|${d}`));
+    const imgs = lines(Array.from(new Map(list.map((r) => [r.imageId, `${r.repoDigests}|${ident(r)}`])).entries()).map(([id, d]) => `${id}|${d}`));
     const cases = [
       ...Object.entries(remote).map(([ref, json]) => `    ${ref}) printf '%s\\n' '${json}' ;;`),
       ...Object.entries(failures).map(([ref, msg]) => `    ${ref}) printf '%s\\n' '${msg}' >&2; exit 1 ;;`),

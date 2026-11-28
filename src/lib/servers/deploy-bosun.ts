@@ -20,11 +20,12 @@ import * as clusterConfig from '@/lib/cluster/config';
 import { createJoinCode } from '@/lib/cluster/control';
 import { getUpdateConfig } from '@/lib/update/rollout';
 import { getJob } from '@/lib/widgets/jobs/store';
-import { loadDataset, loadRuntimeData } from '@/lib/widgets/runtime/execute';
 import { runWidgetAction } from '@/lib/widgets/runtime/run-action';
 import { stackManager } from '@/lib/portainer/import';
+import { STACK_WIDGET, WIDGETS_SETTINGS_PATH } from '@/lib/widgets/core-dependencies';
 import { nodeName } from '@/lib/network/node-host';
 import { records, webAddress } from '@/lib/update/nodes';
+import { runOnServerId } from '@/lib/ssh/connection-pool';
 
 export type DeployMode = 'join' | 'standalone';
 
@@ -92,13 +93,15 @@ export type BosunRunning =
 
 export interface BosunRunningCheck {
   running: BosunRunning | null;
+  /** Docker answered on the server. */
+  docker: boolean;
   /** Set when the server could not be asked (no Docker, offline, ...): there is no answer either way. */
   check_error: string | null;
 }
 
-type Row = Record<string, unknown>;
-const str = (v: unknown) => (typeof v === 'string' ? v : v == null ? '' : String(v));
 const short = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 300);
+/** Use docker directly, or passwordless sudo when the SSH account is not in the docker group (as the widget does). */
+const DOCKER = `D=docker; $D ps >/dev/null 2>&1 || { command -v sudo >/dev/null 2>&1 && sudo -n docker ps >/dev/null 2>&1 && D='sudo -n docker'; }; `;
 /** The key node records use in app_config. */
 const nodeKey = (node: string) => node.replace(/[^A-Za-z0-9_.-]/g, '_');
 
@@ -110,6 +113,27 @@ export function isBosunImage(image: string, configured: string): boolean {
   const colon = ref.lastIndexOf(':');
   const repo = colon > slash ? ref.slice(0, colon) : ref;
   return repo === 'bosun' || (!!configured && repo === configured.replace(/\/+$/, ''));
+}
+
+export interface DockerContainer { name: string; image: string; project: string | null }
+
+/** The containers on a server, read from Docker itself (no widget): used to see whether Bosun already runs there. */
+export async function listDockerContainers(serverId: string): Promise<DockerContainer[]> {
+  const r = await runOnServerId(serverId, `${DOCKER}$D ps -a --format '{{.Names}}\t{{.Image}}\t{{.Label "com.docker.compose.project"}}'`, { timeoutMs: 30_000 });
+  if (r.exitCode !== 0) throw new Error((r.stderr || r.stdout || `docker ps exited ${r.exitCode}`).trim().slice(0, 300));
+  return r.stdout.split(/\r?\n/).map(line => line.split('\t')).filter(parts => parts[0]).map(([name, image, project]) => ({
+    name: name || '', image: image || '', project: project || null,
+  }));
+}
+
+/** The stack-managing widget that the deploy step still uses, when one is installed. */
+export async function stackWidget(): Promise<{ name: string; install: string } | null> {
+  try {
+    const loaded = await stackManager();
+    return loaded?.spec.stacks ? { name: STACK_WIDGET.name, install: WIDGETS_SETTINGS_PATH } : null;
+  } catch {
+    return null;
+  }
 }
 
 /** The node of this cluster that records this server, with its web address when it can be worked out. */
@@ -131,39 +155,26 @@ async function nodeOnServer(serverId: string): Promise<{ node: string; self: boo
 
 /**
  * Does Bosun already run on this server? A node of this cluster wins (it records its server in `update.node.<node>`);
- * otherwise a stack called "bosun" or a container running a Bosun image (the stack-managing widget's data). When the
- * server cannot be asked, `running` is null and `check_error` says why.
+ * otherwise Docker itself is asked for a stack called "bosun" or a container running a Bosun image. When the server
+ * cannot be asked, `running` is null and `check_error` says why.
  */
 export async function detectBosunRunning(serverId: string): Promise<BosunRunningCheck> {
   let node: Awaited<ReturnType<typeof nodeOnServer>>;
-  try { node = await nodeOnServer(serverId); } catch (e) { return { running: null, check_error: short(e) }; }
-  if (node) return { running: { kind: 'node', ...node }, check_error: null };
+  try { node = await nodeOnServer(serverId); } catch (e) { return { running: null, docker: false, check_error: short(e) }; }
+  if (node) return { running: { kind: 'node', ...node }, docker: true, check_error: null };
 
-  let loaded: Awaited<ReturnType<typeof stackManager>>;
-  try { loaded = await stackManager(); } catch (e) { return { running: null, check_error: short(e) }; }
-  if (!loaded?.spec.stacks) return { running: null, check_error: 'No installed widget manages Compose stacks (install one under Settings > Widgets)' };
-  const s = loaded.spec.stacks;
-
-  let stacks: Row[];
+  let containers: DockerContainer[];
   try {
-    const r = await loadDataset(serverId, loaded, s.list, {});
-    stacks = Array.isArray(r.data) ? r.data as Row[] : [];
+    containers = await listDockerContainers(serverId);
   } catch (e) {
-    return { running: null, check_error: short(e) };
+    return { running: null, docker: false, check_error: `Docker is not available on this server: ${short(e)}` };
   }
-  if (stacks.some(x => str(x.name) === STACK)) return { running: { kind: 'stack', name: STACK }, check_error: null };
+  if (containers.some(c => c.project === STACK)) return { running: { kind: 'stack', name: STACK }, docker: true, check_error: null };
 
-  let rows: Row[];
-  try {
-    const rt = await loadRuntimeData(serverId, loaded, true);
-    rows = Array.isArray(rt?.data) ? rt.data as Row[] : [];
-  } catch (e) {
-    return { running: null, check_error: short(e) };
-  }
   const cfg = await getUpdateConfig().catch(() => ({ image: '', webPort: 3042 }));
-  const c = rows.find(r => isBosunImage(str(r.image), cfg.image));
-  if (c) return { running: { kind: 'stack', name: str(c[s.fields.project]) || str(c[s.fields.name]) || STACK }, check_error: null };
-  return { running: null, check_error: null };
+  const c = containers.find(x => isBosunImage(x.image, cfg.image));
+  if (c) return { running: { kind: 'stack', name: c.project || c.name || STACK }, docker: true, check_error: null };
+  return { running: null, docker: true, check_error: null };
 }
 
 async function save(d: BosunDeploy): Promise<void> {
@@ -204,23 +215,21 @@ export async function startBosunDeploy(auth: TokenPayload, serverId: string, opt
   const node = await nodeOnServer(serverId);
   if (node) throw new DeployError(`This server already runs Bosun: it is node ${node.node} of this cluster`);
 
-  const loaded = await stackManager();
-  if (!loaded?.spec.stacks) throw new DeployError('No installed widget manages Compose stacks (install one that does, under Settings > Widgets)');
-  const deployAction = loaded.spec.actions.find(a => a.id === loaded.spec.stacks!.deploy);
-  if (!deployAction) throw new DeployError('The stack widget has no deploy action');
-  let stacks: Record<string, unknown>[];
-  try {
-    const r = await loadDataset(serverId, loaded, loaded.spec.stacks.list, {});
-    stacks = Array.isArray(r.data) ? r.data as Record<string, unknown>[] : [];
-  } catch (e) {
-    throw new DeployError(`Docker is not ready on this server (install it under "Set up this server"): ${e instanceof Error ? e.message : e}`.slice(0, 400));
-  }
-  if (stacks.some(x => x.name === STACK)) throw new DeployError(`This server already runs Bosun: stack ${STACK}`);
-
   const cfg = await getUpdateConfig();
-  const containers = await loadRuntimeData(serverId, loaded, true).catch(() => null);
-  const onImage = (Array.isArray(containers?.data) ? containers!.data as Row[] : []).find(r => isBosunImage(str(r.image), cfg.image));
-  if (onImage) throw new DeployError(`This server already runs Bosun: stack ${str(onImage[loaded.spec.stacks.fields.project]) || str(onImage[loaded.spec.stacks.fields.name]) || STACK}`);
+  let containers: DockerContainer[];
+  try {
+    containers = await listDockerContainers(serverId);
+  } catch (e) {
+    throw new DeployError(`Docker is not ready on this server (install it under "Set up this server"): ${short(e)}`.slice(0, 400));
+  }
+  if (containers.some(c => c.project === STACK)) throw new DeployError(`This server already runs Bosun: stack ${STACK}`);
+  const onImage = containers.find(c => isBosunImage(c.image, cfg.image));
+  if (onImage) throw new DeployError(`This server already runs Bosun: stack ${onImage.project || onImage.name || STACK}`);
+
+  const loaded = await stackManager();
+  if (!loaded?.spec.stacks) throw new DeployError(`Deploying Bosun needs the ${STACK_WIDGET.name} widget (install it under Settings → Widgets)`);
+  const deployAction = loaded.spec.actions.find(a => a.id === loaded.spec.stacks!.deploy);
+  if (!deployAction) throw new DeployError(`The ${STACK_WIDGET.name} widget has no deploy action (update it under Settings → Widgets)`);
 
   const mode: DeployMode = opts.mode === 'standalone' ? 'standalone' : 'join';
   const nodeName = (opts.nodeName?.trim() || nodeNameFrom(String(srv.name))).toLowerCase();

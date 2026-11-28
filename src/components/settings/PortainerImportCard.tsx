@@ -9,6 +9,7 @@ import { useToast } from '@/components/ui/toast';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { readJson } from '@/lib/api/readJson';
 import { ConfirmActionDialog } from '@/components/widgets/shared/ConfirmActionDialog';
+import Link from 'next/link';
 
 interface Candidate {
   name: string;
@@ -91,12 +92,14 @@ export function PortainerImportCard({ serverId }: { serverId: string }) {
   const [busy, setBusy] = useState<string | null>(null);
   const [detachable, setDetachable] = useState<DetachCandidate[]>([]);
   const [pending, setPending] = useState<Pending | null>(null);
+  const [requires, setRequires] = useState<{ name: string; install: string } | null>(null);
 
   const loadStacks = useCallback(async () => {
-    const r = await call<{ candidates: Candidate[]; detachable?: DetachCandidate[]; portainer: { configured: boolean; error: string | null } }>(`/api/servers/${serverId}/portainer/stacks`);
-    if (!r.ok) { setCandidates([]); setDetachable([]); setPerror(r.error ?? null); return; }
+    const r = await call<{ candidates: Candidate[]; detachable?: DetachCandidate[]; portainer: { configured: boolean; error: string | null }; available?: boolean; requires?: { name: string; install: string } | null }>(`/api/servers/${serverId}/portainer/stacks`);
+    if (!r.ok) { setCandidates([]); setDetachable([]); setRequires(null); setPerror(r.error ?? null); return; }
     setCandidates(r.data!.candidates);
     setDetachable(r.data!.detachable ?? []);
+    setRequires(r.data!.available === false ? r.data!.requires ?? null : null);
     setPerror(r.data!.portainer.error);
     setChoice(prev => Object.fromEntries(r.data!.candidates.map(c => [c.name, prev[c.name] ?? { from: c.from[0] ?? 'containers', detach: false }])));
   }, [serverId]);
@@ -173,6 +176,12 @@ export function PortainerImportCard({ serverId }: { serverId: string }) {
           Importing restarts the stack once (its containers are re-created from Bosun&apos;s copy). With Portainer&apos;s address and an API key (Portainer: My account &gt; Access tokens) Bosun copies the exact compose file,
           variables and git settings; otherwise it rebuilds the compose file from the running containers.
         </p>
+        {requires && (
+          <p className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+            Importing and detaching stacks is disabled: it needs the <strong>{requires.name}</strong> widget.
+            <Link className="ml-1 underline" href={requires.install}>Install it under Settings → Widgets</Link>, then reload this page.
+          </p>
+        )}
         <div className="grid gap-3 sm:grid-cols-2">
           <div className="space-y-1.5">
             <Label htmlFor="pt-url">Portainer address</Label>
@@ -211,7 +220,9 @@ export function PortainerImportCard({ serverId }: { serverId: string }) {
               If Portainer manages them, connect it above first.
             </p>
           )}
-          {candidates === null ? <p className="text-xs text-muted-foreground">Loading…</p> : candidates.length === 0 ? (
+          {candidates === null ? <p className="text-xs text-muted-foreground">Loading…</p> : requires ? (
+            <p className="text-xs text-muted-foreground">Import is unavailable until the widget above is installed.</p>
+          ) : candidates.length === 0 ? (
             <p className="text-xs text-muted-foreground">None: every stack on this server is already managed by Bosun.</p>
           ) : candidates.map(c => {
             const ch = choice[c.name] ?? { from: c.from[0] ?? 'containers', detach: false };

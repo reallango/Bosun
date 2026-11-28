@@ -3,8 +3,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 const config = new Map<string, string>();
 const actions: Array<{ id: string; params: Record<string, unknown> }> = [];
 const notices: string[] = [];
-let stacks: Array<{ name: string }> = [];
-let containers: Array<Record<string, unknown>> = [];
+let containers: Array<{ name: string; image: string; project: string | null }> = [];
 let nodeRows: Array<{ key: string; value: string }> = [];
 let me = 'nuc';
 let nodes: Array<{ id: string; addr: string; api_addr: string | null; voter: boolean; reachable: boolean }> = [];
@@ -34,9 +33,11 @@ vi.mock('@/lib/cluster/config', () => ({
 vi.mock('@/lib/cluster/control', () => ({ createJoinCode: async () => ({ code: 'BOSUN-JOIN-2.test' }) }));
 vi.mock('@/lib/update/rollout', () => ({ getUpdateConfig: async () => ({ image: 'ghcr.io/o/bosun', channel: 'dev', webPort: 3042 }) }));
 vi.mock('@/lib/widgets/jobs/store', () => ({ getJob: async () => ({ status: 'success', message: 'deployed bosun' }) }));
-vi.mock('@/lib/widgets/runtime/execute', () => ({
-  loadDataset: async () => { if (dockerError) throw new Error(dockerError); return { data: stacks }; },
-  loadRuntimeData: async () => { if (dockerError) throw new Error(dockerError); return { data: containers }; },
+vi.mock('@/lib/ssh/connection-pool', () => ({
+  runOnServerId: async () => {
+    if (dockerError) throw new Error(dockerError);
+    return { stdout: containers.map(c => `${c.name}\t${c.image}\t${c.project ?? ''}`).join('\n'), stderr: '', exitCode: 0, durationMs: 0, platform: 'linux' };
+  },
 }));
 vi.mock('@/lib/widgets/runtime/run-action', () => ({
   runWidgetAction: async (_a: unknown, _s: string, _l: unknown, action: { id: string }, body: { params: Record<string, unknown> }) => {
@@ -58,7 +59,7 @@ const settle = async (until: () => boolean) => { for (let i = 0; i < 100 && !unt
 
 beforeEach(() => {
   config.clear(); actions.length = 0; notices.length = 0; fetched.length = 0;
-  stacks = []; containers = []; nodeRows = []; me = 'nuc';
+  containers = []; nodeRows = []; me = 'nuc';
   nodes = [{ id: 'nuc', addr: '192.168.1.161:4002', api_addr: 'http://192.168.1.161:4001', voter: true, reachable: true }]; clusterReady = true; dockerError = null;
   vi.stubGlobal('fetch', vi.fn(async (url: string, init?: RequestInit) => {
     fetched.push({ url, body: init?.body ? JSON.parse(String(init.body)) : undefined });
@@ -111,9 +112,9 @@ describe('deploying Bosun to a server', () => {
     dockerError = 'Docker is not available to this account';
     await expect(startBosunDeploy(auth, 's1', { mode: 'join' })).rejects.toThrow(/Docker is not ready/);
     dockerError = null;
-    stacks = [{ name: 'bosun' }];
+    containers = [{ name: 'bosun', image: 'nginx:latest', project: 'bosun' }];
     await expect(startBosunDeploy(auth, 's1', { mode: 'join' })).rejects.toThrow(/already runs Bosun: stack bosun/);
-    stacks = [];
+    containers = [];
     clusterReady = false;
     await expect(startBosunDeploy(auth, 's1', { mode: 'join' })).rejects.toThrow(/not a cluster yet/);
     clusterReady = true;
@@ -135,37 +136,35 @@ describe('whether Bosun already runs on a server', () => {
     const { detectBosunRunning } = await import('./deploy-bosun');
     nodeRows = [{ key: 'update.node.nuc', value: JSON.stringify({ server_id: 's1', container_id: null, commit: 'abc', at: 'now' }) }];
     me = 'nuc';
-    expect(await detectBosunRunning('s1')).toEqual({ running: { kind: 'node', node: 'nuc', self: true, web: 'http://192.168.1.161:3042' }, check_error: null });
+    expect(await detectBosunRunning('s1')).toEqual({ running: { kind: 'node', node: 'nuc', self: true, web: 'http://192.168.1.161:3042' }, docker: true, check_error: null });
     me = 'another';
-    expect(await detectBosunRunning('s1')).toEqual({ running: { kind: 'node', node: 'nuc', self: false, web: 'http://192.168.1.161:3042' }, check_error: null });
+    expect(await detectBosunRunning('s1')).toEqual({ running: { kind: 'node', node: 'nuc', self: false, web: 'http://192.168.1.161:3042' }, docker: true, check_error: null });
   });
 
   it('detects a stack called bosun', async () => {
     const { detectBosunRunning } = await import('./deploy-bosun');
-    stacks = [{ name: 'bosun' }];
-    expect(await detectBosunRunning('s1')).toEqual({ running: { kind: 'stack', name: 'bosun' }, check_error: null });
+    containers = [{ name: 'bosun', image: 'nginx:latest', project: 'bosun' }];
+    expect(await detectBosunRunning('s1')).toEqual({ running: { kind: 'stack', name: 'bosun' }, docker: true, check_error: null });
   });
 
   it('detects a container running the configured image (any tag) or bosun:*', async () => {
     const { detectBosunRunning } = await import('./deploy-bosun');
-    stacks = [{ name: 'web' }];
-    containers = [{ ID: 'c1', name: 'bosun', compose: 'web', service: 'bosun', state: 'running', image: 'ghcr.io/o/bosun:sha-abcdef0' }];
-    expect(await detectBosunRunning('s1')).toEqual({ running: { kind: 'stack', name: 'web' }, check_error: null });
-    containers = [{ ID: 'c2', name: 'bosun', compose: 'bosun', service: 'bosun', state: 'running', image: 'bosun:latest' }];
-    expect(await detectBosunRunning('s1')).toEqual({ running: { kind: 'stack', name: 'bosun' }, check_error: null });
+    containers = [{ name: 'bosun', image: 'ghcr.io/o/bosun:sha-abcdef0', project: 'web' }];
+    expect(await detectBosunRunning('s1')).toEqual({ running: { kind: 'stack', name: 'web' }, docker: true, check_error: null });
+    containers = [{ name: 'bosun', image: 'bosun:latest', project: 'bosun' }];
+    expect(await detectBosunRunning('s1')).toEqual({ running: { kind: 'stack', name: 'bosun' }, docker: true, check_error: null });
   });
 
   it('finds nothing on a server that does not run Bosun', async () => {
     const { detectBosunRunning } = await import('./deploy-bosun');
-    stacks = [{ name: 'web' }];
-    containers = [{ ID: 'c1', name: 'web', compose: 'web', service: 'web', state: 'running', image: 'nginx:latest' }];
-    expect(await detectBosunRunning('s1')).toEqual({ running: null, check_error: null });
+    containers = [{ name: 'web', image: 'nginx:latest', project: 'web' }];
+    expect(await detectBosunRunning('s1')).toEqual({ running: null, docker: true, check_error: null });
   });
 
   it('says why when the server cannot be asked', async () => {
     const { detectBosunRunning } = await import('./deploy-bosun');
     dockerError = 'Docker is not available to this account';
-    expect(await detectBosunRunning('s1')).toEqual({ running: null, check_error: 'Docker is not available to this account' });
+    expect(await detectBosunRunning('s1')).toEqual({ running: null, docker: false, check_error: 'Docker is not available on this server: Docker is not available to this account' });
   });
 
   it('refuses to deploy to a node or to a stack already running Bosun', async () => {
@@ -173,8 +172,7 @@ describe('whether Bosun already runs on a server', () => {
     nodeRows = [{ key: 'update.node.nuc', value: JSON.stringify({ server_id: 's1', container_id: null, commit: 'abc', at: 'now' }) }];
     await expect(startBosunDeploy(auth, 's1', { mode: 'join' })).rejects.toThrow(/already runs Bosun: it is node nuc/);
     nodeRows = [];
-    stacks = [{ name: 'web' }];
-    containers = [{ ID: 'c1', name: 'bosun', compose: 'web', service: 'bosun', state: 'running', image: 'ghcr.io/o/bosun:dev' }];
+    containers = [{ name: 'bosun', image: 'ghcr.io/o/bosun:dev', project: 'web' }];
     await expect(startBosunDeploy(auth, 's1', { mode: 'standalone' })).rejects.toThrow(/already runs Bosun: stack web/);
     expect(actions).toEqual([]);
   });
