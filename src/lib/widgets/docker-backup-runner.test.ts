@@ -62,7 +62,7 @@ case "$1" in
     *' cat snapshot '*) echo '{"tags":["bosun:kind=container","bosun:container=web"]}' ;;
     *' cat config'*) exit \${FAKE_CONFIG_RC:-0} ;;
     *' init '*) echo init ;;
-    *' snapshots --json'*) echo '[]' ;;
+    *' snapshots --json'*) echo "\${FAKE_SNAPSHOTS:-[]}" ;;
     *' backup '*) echo '{"snapshot_id":"${SNAP}","data_added":1}' ;;
     *' forget '*) echo forget ;;
     *' restore '*) echo restore ;;
@@ -254,5 +254,40 @@ describe.skipIf(!hasSh)('the restic engine runs with the image after the docker 
     const shells = runCalls().filter(c => c.includes('--entrypoint'));
     expect(shells.length).toBeGreaterThan(0);
     for (const argv of shells) expectShellRun(argv);
+  });
+});
+
+describe.skipIf(!hasSh)('backup fixes from the test instance (#77)', () => {
+  it('reports a backup folder that cannot be created as the list status, in JSON', () => {
+    fakeDocker();
+    fs.writeFileSync(path.join(bin, 'afile'), 'x');
+    const repo = path.join(bin, 'afile', 'repo'); // a parent is a file: no account can create it
+    const r = run('backup_restore.sh', { mode: 'list', kind: 'all', name: '-', settings: 'mode=list' }, { ...local(), BOSUN_CRED_BACKUP_DESTINATION_REPOSITORY: repo });
+    const last = r.stdout.trim().split('
+').pop()!;
+    const out = JSON.parse(last) as { status: { state: string; message: string }; rows: unknown[] };
+    expect(out.status.state).toBe('Problem');
+    expect(out.status.message).toContain('cannot be created');
+    expect(out.rows).toEqual([]);
+  });
+
+  it('reports the snapshot id restic gives the snapshot after tagging it', () => {
+    fakeDocker();
+    const NEW = 'd'.repeat(64);
+    const r = run('backup_run.sh', { mode: 'run', kind: 'container', name: 'web', settings: 'volumes=true
+binds=false
+image=false' },
+      { ...local(), FAKE_SNAPSHOTS: `[{"id":"${NEW}","short_id":"dddddddd"}]` });
+    const done = parseScriptOutput(r.stdout).done ?? '';
+    expect(runCalls().some(c => c.includes('tag'))).toBe(true);
+    expect(done).toContain('snapshot dddddddd');
+    expect(done).not.toContain('cccccccc');
+  });
+
+  it('uses an existing local folder as it is (no root helper)', () => {
+    fakeDocker();
+    fs.mkdirSync(path.join(bin, 'repo'));
+    run('backup_run.sh', { mode: 'init', kind: 'container', name: '-' }, { ...local(), FAKE_CONFIG_RC: '1' });
+    expect(runCalls().some(c => c.join(' ').includes('--entrypoint /bin/mkdir'))).toBe(false);
   });
 });
