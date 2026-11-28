@@ -79,6 +79,47 @@ export interface ParityReport {
   sharedRoutes: Record<string, string[]>;
 }
 
+/**
+ * Arguments a route handler enforces itself, found statically so a tool schema cannot forget them: a query parameter
+ * read from `searchParams.get(...)` and then rejected by `if (!x) return 4xx`, and a JSON body field destructured from
+ * `request.json()` and rejected the same way. This is how a tool such as `widget_instances_list` advertised no required
+ * argument while the route answered "type is required".
+ */
+export interface RouteRequiredArgs {
+  /** Query parameter names the route rejects when missing. */
+  query: string[];
+  /** Body field names the route rejects when missing. */
+  body: string[];
+}
+
+function rejectsWhenMissing(source: string, from: number, variable: string): boolean {
+  const window = source.slice(from, from + 2000);
+  const condition = new RegExp(`!\\s*${variable}\\b`);
+  for (const match of Array.from(window.matchAll(/if\s*\(([^)]*)\)/g))) {
+    if (!condition.test(match[1])) continue;
+    const block = window.slice(match.index, match.index + 400);
+    if (/required|status:\s*4\d\d/i.test(block)) return true;
+  }
+  return false;
+}
+
+export function routeRequiredArgs(source: string): RouteRequiredArgs {
+  const query: string[] = [];
+  for (const match of Array.from(source.matchAll(/(?:const|let|var)\s+(\w+)\s*=[^;\n]*?\.get\(\s*['"]([\w-]+)['"]\s*\)/g))) {
+    const [whole, variable, param] = match;
+    if (rejectsWhenMissing(source, match.index + whole.length, variable) && !query.includes(param)) query.push(param);
+  }
+
+  const body: string[] = [];
+  for (const match of Array.from(source.matchAll(/(?:const|let|var)\s*\{([^}]*)\}\s*=\s*(?:await\s+)?(?:request|req)\.json\(\)/g))) {
+    const names = match[1].split(',').map((part: string) => part.split('=')[0].split(':').pop()!.trim()).filter(Boolean);
+    for (const name of names) {
+      if (rejectsWhenMissing(source, match.index + match[0].length, name) && !body.includes(name)) body.push(name);
+    }
+  }
+  return { query, body };
+}
+
 /** Compare the real routes with the declared tools and allow-list. Pure: the caller supplies the real route list. */
 export function checkParity(actualRoutes: string[], tools: CatalogTool[] = allDeclaredTools()): ParityReport {
   const mapped = mappedRoutes(tools);

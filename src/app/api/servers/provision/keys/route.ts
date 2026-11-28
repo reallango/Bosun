@@ -6,8 +6,7 @@ import { powershellCommand } from '@/lib/collect/windows';
 import { pruneWindowsKeysScript } from '@/lib/ssh/windows-keys';
 import { linuxPruneScript, linuxRemoveScript, windowsRemoveScript, parseCandidates, keyBody } from '@/lib/ssh/key-cleanup';
 import { sshExec, stripSudo, asRootCommand, pinnedHostKey, type SshAuth } from '@/lib/ssh/admin-exec';
-
-const SERVICE_ACCOUNT_RE = /^[A-Za-z_][A-Za-z0-9._-]{0,19}$/;
+import { parseProvisionKeysInput } from '@/lib/ssh/provision-keys-input';
 
 /**
  * Remove chosen leftover keys from a host after provisioning.
@@ -29,20 +28,9 @@ export async function POST(request: NextRequest) {
   const bad = (message: string, status = 400, code = 'VALIDATION_ERROR') => NextResponse.json({ error: { message, code } }, { status });
   let body: Record<string, unknown>;
   try { body = await request.json(); } catch { return bad('Invalid JSON body'); }
-  const hostname = typeof body.hostname === 'string' ? body.hostname.trim() : '';
-  const port = Number(body.port) || 22;
-  const adminUser = typeof body.admin_username === 'string' ? body.admin_username : '';
-  const adminPassword = typeof body.admin_password === 'string' ? body.admin_password : '';
-  const platform = body.platform === 'windows' ? 'windows' : 'linux';
-  const account = typeof body.service_account === 'string' ? body.service_account : '';
-  const keepKeyId = typeof body.keep_key_id === 'string' ? body.keep_key_id : '';
-  const fingerprints = Array.isArray(body.fingerprints) ? body.fingerprints : null;
-  if (!hostname || !adminUser || !adminPassword) return bad('hostname, admin_username and admin_password required');
-  if (!SERVICE_ACCOUNT_RE.test(account)) return bad('service_account is not valid');
-  if (!keepKeyId) return bad('keep_key_id required');
-  if (!fingerprints || fingerprints.length > 50 || fingerprints.some(f => typeof f !== 'string' || !/^SHA256:[A-Za-z0-9+/]{43}$/.test(f))) {
-    return bad('fingerprints must be a list of up to 50 SHA256 fingerprints');
-  }
+  const parsed = parseProvisionKeysInput(body);
+  if (!parsed.ok) return bad(parsed.message);
+  const { hostname, port, adminUser, adminPassword, platform, serviceAccount: account, keepKeyId, fingerprints } = parsed.value;
 
   try {
     // The key Bosun keeps: the one it generated for this host. Its label must match, so this cannot be

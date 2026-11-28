@@ -1,8 +1,9 @@
 import { describe, expect, it, vi } from 'vitest';
 import { NextResponse } from 'next/server';
 import { permissionRequestBody } from '@/lib/permissions/authorize';
+import type { WidgetSpec } from '@/lib/widgets/runtime/spec';
 import { buildWidgetTools } from './tools';
-import { callWidgetAction, type WidgetDeps } from './actions';
+import { callWidgetAction, confirmProblem, type WidgetDeps } from './actions';
 import { sampleSource } from '../../../test/mcp-fixtures';
 
 const loaded = { type: 'sample_widget', packageId: 'sample', spec: sampleSource.spec, network: [], credentials: [] };
@@ -40,6 +41,29 @@ describe('MCP widget actions', () => {
     expect(result.isError).toBeUndefined();
     expect(result.content[0].text).toContain('done');
     expect(d.runWidgetAction).toHaveBeenCalledOnce();
+  });
+
+  it('fills confirmation templates from the arguments instead of showing {name}', async () => {
+    const spec = JSON.parse(JSON.stringify(sampleSource.spec)) as WidgetSpec;
+    const restartAction = spec.actions.find(a => a.id === 'restart')!;
+    restartAction.confirm = { title: 'Restart stack {name}?', text: 'The stack {name} is stopped and started again.', destructive: true };
+    const source = { ...sampleSource, spec };
+    const tool = buildWidgetTools([source], () => true).find(t => t.actionId === 'restart')!;
+    const d = deps({ loadWidgetSpec: async () => ({ ...loaded, spec }) });
+
+    const result = await callWidgetAction(ctx, tool, { server_id: 's1', name: 'web', force: true }, d);
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toBe(
+      'Confirmation required: Restart stack web? — The stack web is stopped and started again. (send confirm: true)',
+    );
+    expect(result.content[0].text).not.toContain('{name}');
+    expect(d.runWidgetAction).not.toHaveBeenCalled();
+  });
+
+  it('leaves a confirmation without template fields as it is', () => {
+    expect(confirmProblem({ confirm: { title: 'Restart it?', destructive: false } }, undefined, { name: 'web' }))
+      .toBe('Confirmation required: Restart it? (send confirm: true)');
+    expect(confirmProblem({ confirm: { title: 'Restart {name}?', destructive: false } }, true, { name: 'web' })).toBeNull();
   });
 
   it('returns the REST access-request hint when permission is refused', async () => {

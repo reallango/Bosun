@@ -123,10 +123,12 @@ export function translateInput(input: string): string {
 }
 
 const ANSI_RE = /[\u001b\u009b][[\]()#;?]*(?:(?:(?:[a-zA-Z\d]*(?:;[-a-zA-Z\d/#&.:=?%@~_]+)*)?\u0007)|(?:(?:\d{1,4}(?:;\d{0,4})*)?[\dA-PR-TZcf-nq-uy=><~]))/g;
+/** Operating-system commands (window title, hyperlinks): ESC ] or C1 OSC, ended by BEL, ST (ESC \) or the C1 ST. */
+const OSC_RE = /(?:\u001b\]|\u009d)[^\u0007\u009b\u001b\u009c]*(?:\u0007|\u001b\\|\u009c|$)/g;
 
 /** Strip ANSI control sequences so the text an agent reads is plain. */
 export function stripAnsi(text: string): string {
-  return text.replace(ANSI_RE, '').replace(/\r/g, '');
+  return text.replace(OSC_RE, '').replace(ANSI_RE, '').replace(/\r/g, '');
 }
 
 const PASSWORD_RE = /(\[sudo\]\s*password|^password\s*:|password\s+for\s+[^:\n]+:)/im;

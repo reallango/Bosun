@@ -13,11 +13,8 @@ import {
     DEFAULT_SHELL_ACCOUNT, SHELL_ACCOUNT_RE, SHELL_VERIFY_COMMAND, parseShellVerification, shellAccountScript,
 } from '@/lib/ssh/shell-account';
 import { sshExec, sshExecWithKey, pinnedHostKey, stripSudo, shq, asRootCommand, type SshAuth } from '@/lib/ssh/admin-exec';
+import { DEFAULT_SERVICE_ACCOUNT, SERVICE_ACCOUNT_RE } from '@/lib/ssh/service-account';
 import crypto from 'crypto';
-
-// SAM account names on Windows are capped at 20 characters; the same bound is
-// safe everywhere and keeps the name from breaking the shell commands below.
-const SERVICE_ACCOUNT_RE = /^[A-Za-z_][A-Za-z0-9._-]{0,19}$/;
 
 /** Setup steps that start with this are shown as warnings, not successes. */
 const WARNING = 'Warning: ';
@@ -311,7 +308,7 @@ export async function POST(request: NextRequest) {
             hostname,
             port = 22,
             platform = 'linux',
-            service_account = 'bosun-svc',
+            service_account = DEFAULT_SERVICE_ACCOUNT,
             shell_account = DEFAULT_SHELL_ACCOUNT,
         } = body;
         const { admin_username, admin_password, replace_keys = true, create_shell_account = true } = body;

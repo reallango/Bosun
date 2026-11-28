@@ -8,6 +8,7 @@ import { loadWidgetSpec } from '@/lib/widgets/runtime/execute';
 import { lookConfigField, lookMinSize, withLookDefault } from '@/lib/widgets/runtime/looks';
 import { applyLookMinSize, parseMinSize } from '@/lib/widgets/instance-min-size';
 import { denyGuardedConfigChange } from '@/lib/widgets/config-guard-http';
+import { widgetSettingsProblem } from '@/lib/widgets/settings-validation';
 
 /**
  * Widget settings. Polling is per server (one batched collection per host),
@@ -71,6 +72,7 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
     const r = await rqlite.query('SELECT id, server_id, widget_type, config, grid_w, grid_h, grid_min_w, grid_min_h FROM widgets WHERE id = ?', [widgetId]);
     const widget = rowsToObjects(r)[0];
     if (!widget) return NextResponse.json({ error: { message: 'Widget not found' } }, { status: 404 });
+    const loaded = await loadWidgetSpec(String(widget.widget_type));
 
     const body = await request.json();
     const { display_name, title_override, poll_interval_sec, enabled, grid_w, grid_h, config } = body;
@@ -103,9 +105,19 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
       values.push(JSON.stringify(merged));
     }
 
+    // Only a save that changes the config can change the look; a rename or resize must not trip over a stored look.
+    const problem = widgetSettingsProblem({
+      looks: loaded?.spec.looks,
+      config: config !== undefined ? nextConfig : {},
+      gridW: grid_w !== undefined ? nextGridW : undefined,
+      gridH: grid_h !== undefined ? nextGridH : undefined,
+      minW: Number(widget.grid_min_w) || 4,
+      minH: Number(widget.grid_min_h) || 4,
+    });
+    if (problem) return NextResponse.json({ error: { message: problem } }, { status: 400 });
+
     // A look may set its own floor (bars need less room than tiles). The instance's minimum follows the selected
     // look; when the floor rises above the current size, the instance grows to fit it.
-    const loaded = await loadWidgetSpec(String(widget.widget_type));
     if (loaded?.spec.looks) {
       const baseRows = rowsToObjects(await rqlite.query('SELECT min_size FROM custom_widgets WHERE type = ?', [String(widget.widget_type)]));
       const baseMin = baseRows[0] ? parseMinSize(baseRows[0].min_size) : { w: Number(widget.grid_min_w) || 4, h: Number(widget.grid_min_h) || 4 };

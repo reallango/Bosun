@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { describe, expect, it } from 'vitest';
-import { allowList, checkParity, mappedRoutes, VALID_ALLOW_REASONS, allDeclaredTools } from './parity';
+import { allowList, checkParity, mappedRoutes, routeRequiredArgs, VALID_ALLOW_REASONS, allDeclaredTools } from './parity';
 
 const API_DIR = path.resolve(__dirname, '../../app/api');
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD'] as const;
@@ -22,6 +22,16 @@ function exportedMethods(source: string): string[] {
   return Array.from(source.matchAll(re)).map(m => m[1]);
 }
 
+/** One handler's source, so a check does not read another method's validations in the same file. */
+function methodSource(source: string, method: string): string {
+  const starts = Array.from(source.matchAll(new RegExp(`^export\\s+(?:async\\s+)?(?:function|const)\\s+(${METHODS.join('|')})\\b`, 'gm')));
+  const index = starts.findIndex(m => m[1] === method);
+  if (index === -1) return '';
+  const from = starts[index].index!;
+  const to = index + 1 < starts.length ? starts[index + 1].index! : source.length;
+  return source.slice(from, to);
+}
+
 /** Every real route+method, e.g. "GET servers/[serverId]". */
 function actualRoutes(): string[] {
   const out: string[] = [];
@@ -29,6 +39,16 @@ function actualRoutes(): string[] {
     const route = path.relative(API_DIR, file).replace(/\\/g, '/').replace(/\/route\.ts$/, '');
     const source = fs.readFileSync(file, 'utf8');
     for (const method of exportedMethods(source)) out.push(`${method} ${route}`);
+  }
+  return out;
+}
+
+/** The source of each real route file, keyed by route (e.g. "widgets/instances"). */
+function routeSources(): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const file of routeFiles(API_DIR)) {
+    const route = path.relative(API_DIR, file).replace(/\\/g, '/').replace(/\/route\.ts$/, '');
+    out.set(route, fs.readFileSync(file, 'utf8'));
   }
   return out;
 }
@@ -92,6 +112,46 @@ describe('MCP parity with the REST API', () => {
     const used = new Set(allDeclaredTools().filter(t => t.rest).map(t => t.rest!.route));
     const missing = Array.from(used).filter(route => !registered.has(route));
     expect(missing, `Add a loader to rest-routes.ts for:\n${missing.join('\n')}`).toEqual([]);
+  });
+
+  it('marks every argument the route itself requires as required in the tool schema', () => {
+    const sources = routeSources();
+    const problems: string[] = [];
+    for (const tool of allDeclaredTools()) {
+      if (!tool.rest) continue;
+      const required = new Set(tool.inputSchema.required ?? []);
+      for (const arg of Object.values(tool.rest.path ?? {})) {
+        if (!required.has(arg)) problems.push(`${tool.name}: path argument "${arg}" is not required`);
+      }
+      const source = sources.get(tool.rest.route) ?? '';
+      const declared = routeRequiredArgs(methodSource(source, tool.rest.method));
+      for (const param of declared.query) {
+        const spec = (tool.rest.query ?? []).map(q => (typeof q === 'string' ? { arg: q } : q))
+          .find(q => (q.param ?? q.arg) === param);
+        const arg = spec?.arg ?? param;
+        if (!required.has(arg)) problems.push(`${tool.name}: query "${param}" is required by GET/POST ${tool.rest.route} but not in the schema`);
+      }
+      for (const name of declared.body) {
+        if (!required.has(name)) problems.push(`${tool.name}: body field "${name}" is required by ${tool.rest.method} ${tool.rest.route} but not in the schema`);
+      }
+    }
+    expect(problems).toEqual([]);
+  });
+
+  it('derives the required arguments from a route source', () => {
+    const source = [
+      "const type = new URL(request.url).searchParams.get('type')?.trim();",
+      "if (!type) return NextResponse.json({ error: { message: 'type is required' } }, { status: 400 });",
+      'const { name, admin_password } = await request.json();',
+      "if (!name || !admin_password) return NextResponse.json({ error: { message: 'name required' } }, { status: 400 });",
+    ].join('\n');
+    expect(routeRequiredArgs(source)).toEqual({ query: ['type'], body: ['name', 'admin_password'] });
+  });
+
+  it('requires the type of widget_instances_list and points server_provision at server_create', () => {
+    const tools = allDeclaredTools();
+    expect(tools.find(t => t.name === 'widget_instances_list')!.inputSchema.required).toContain('type');
+    expect(tools.find(t => t.name === 'server_provision')!.description).toContain('server_create');
   });
 
   it('declares the package-secret tool without ever returning a value', () => {
