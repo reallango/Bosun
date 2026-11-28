@@ -10,7 +10,7 @@ describe('sealed-secrets', () => {
     const sealed = sealValue(originalValue, scope, masterKey);
     expect(sealed).toMatch(/^bosun-sealed:/);
     
-    const unsealed = openSealed(sealed.slice(12), scope, masterKey);
+    const unsealed = openSealed(sealed.slice("bosun-sealed:".length), scope, masterKey);
     expect(unsealed).toBe(originalValue);
   });
 
@@ -18,7 +18,7 @@ describe('sealed-secrets', () => {
     const originalValue = 'secret-value';
     const sealed = sealValue(originalValue, { ...scope, serverId: 'server-a' }, masterKey);
     
-    expect(() => openSealed(sealed.slice(12), { ...scope, serverId: 'server-b' }, masterKey))
+    expect(() => openSealed(sealed.slice("bosun-sealed:".length), { ...scope, serverId: 'server-b' }, masterKey))
       .toThrow('A hidden value can no longer be used: enter it again.');
   });
 
@@ -26,7 +26,7 @@ describe('sealed-secrets', () => {
     const originalValue = 'secret-value';
     const sealed = sealValue(originalValue, { ...scope, target: 'target-a' }, masterKey);
     
-    expect(() => openSealed(sealed.slice(12), { ...scope, target: 'target-b' }, masterKey))
+    expect(() => openSealed(sealed.slice("bosun-sealed:".length), { ...scope, target: 'target-b' }, masterKey))
       .toThrow('A hidden value can no longer be used: enter it again.');
   });
 
@@ -34,7 +34,7 @@ describe('sealed-secrets', () => {
     const originalValue = 'secret-value';
     const sealed = sealValue(originalValue, scope, masterKey, -1);
     
-    expect(() => openSealed(sealed.slice(12), scope, masterKey))
+    expect(() => openSealed(sealed.slice("bosun-sealed:".length), scope, masterKey))
       .toThrow('A hidden value can no longer be used: enter it again.');
   });
 
@@ -43,7 +43,7 @@ describe('sealed-secrets', () => {
     const sealed = sealValue(originalValue, scope, masterKey);
     const modifiedSealed = sealed.slice(0, -1) + (sealed.slice(-1) === 'A' ? 'B' : 'A');
     
-    expect(() => openSealed(modifiedSealed.slice(12), scope, masterKey))
+    expect(() => openSealed(modifiedSealed.slice("bosun-sealed:".length), scope, masterKey))
       .toThrow('A hidden value can no longer be used: enter it again.');
   });
 
@@ -105,5 +105,21 @@ describe('sealed-secrets', () => {
     
     // The structure should be preserved
     expect(unsealed).toEqual(data);
+  });
+});
+
+describe('sealed values sent back', () => {
+  const scope = { serverId: 's1', target: 'web' };
+  it('are not sealed a second time', () => {
+    const once = sealDeep({ env: ['API_TOKEN=abc'] }, scope, 'mk');
+    expect(sealDeep(once, scope, 'mk')).toEqual(once);
+  });
+  it('cannot be opened with another master key', () => {
+    const t = sealValue('abc', scope, 'mk');
+    expect(() => openSealed(t.slice('bosun-sealed:'.length), scope, 'other')).toThrow('enter it again');
+  });
+  it('unseal inside larger text', () => {
+    const t = sealValue('abc', scope, 'mk');
+    expect(unsealDeep(`API_TOKEN=${t}\nTZ=UTC`, scope, 'mk')).toBe('API_TOKEN=abc\nTZ=UTC');
   });
 });

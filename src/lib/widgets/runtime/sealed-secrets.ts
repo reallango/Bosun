@@ -1,187 +1,74 @@
-import { isSecretKey, maskArgs, maskCommandLine, maskEnvText, maskComposeText, type Replacer } from './mask-secrets';
+/**
+ * Sealed placeholders for secret values shown to people. A read output gets `bosun-sealed:<token>` instead of a secret: the
+ * token holds the value encrypted (AES-256-GCM with a key derived from the cluster's master key), bound to one server and one
+ * target (the container or stack it was read from) and valid for a day. An edit form can send the token back unchanged; the
+ * server opens it again only for the same server and target, so a token read from one container cannot be planted in another.
+ */
 import crypto from 'crypto';
+import { isSecretKey, maskArgs, maskCommandLine, maskComposeText, maskEnvText, type Replacer } from './mask-secrets';
 
-export interface SealScope { serverId: string; target: string } // target: the container or stack name ('' when none)
+export interface SealScope { serverId: string; target: string }
 
-export const SEALED_RE: RegExp = /bosun-sealed:([A-Za-z0-9_-]{16,})/g;
+export const SEALED_RE = /bosun-sealed:([A-Za-z0-9_-]{16,})/g;
+const PREFIX = 'bosun-sealed:';
+const DAY_MS = 24 * 60 * 60 * 1000;
+const UNUSABLE = 'A hidden value can no longer be used: enter it again.';
 
-// Cache for encryption keys
 const keyCache = new Map<string, Buffer>();
-
-function getEncryptionKey(masterKey: string): Buffer {
-  const cached = keyCache.get(masterKey);
-  if (cached) return cached;
-  
-  const key = crypto.createHash('sha256').update(`bosun-sealed-secrets:${masterKey}`).digest();
-  keyCache.set(masterKey, key);
-  return key;
+function keyFor(masterKey: string): Buffer {
+  let k = keyCache.get(masterKey);
+  if (!k) { k = crypto.createHash('sha256').update(`bosun-sealed-secrets:${masterKey}`).digest(); keyCache.set(masterKey, k); }
+  return k;
 }
 
-/** Encrypts JSON {v: value, s: scope.serverId, t: scope.target, e: expiry ms} with AES-256-GCM.
- *  Key = sha256 of ('bosun-sealed-secrets:' + masterKey) (crypto.createHash('sha256').update(...).digest()), computed once per masterKey and cached in a Map.
- *  Output: 'bosun-sealed:' + base64url(iv(12 bytes) + authTag(16 bytes) + ciphertext). Expiry = Date.now() + ttlMs (default 24 hours). */
-export function sealValue(value: string, scope: SealScope, masterKey: string, ttlMs: number = 24 * 60 * 60 * 1000): string {
-  const key = getEncryptionKey(masterKey);
-  
-  // Create JSON payload
-  const payload = {
-    v: value,
-    s: scope.serverId,
-    t: scope.target,
-    e: Date.now() + ttlMs
-  };
-  
-  const json = JSON.stringify(payload);
+export function sealValue(value: string, scope: SealScope, masterKey: string, ttlMs = DAY_MS): string {
   const iv = crypto.randomBytes(12);
-  
-  // Use the correct crypto API for GCM mode
-  const cipher = crypto.createCipherGCM('aes-256-gcm', key, iv);
-  
-  let encrypted = cipher.update(json, 'utf8', 'binary');
-  encrypted += cipher.final('binary');
-  const authTag = cipher.getAuthTag();
-  
-  // Combine iv + authTag + ciphertext and encode as base64url
-  const combined = Buffer.concat([iv, authTag, Buffer.from(encrypted, 'binary')]);
-  const encoded = combined.toString('base64url');
-  
-  return `bosun-sealed:${encoded}`;
+  const cipher = crypto.createCipheriv('aes-256-gcm', keyFor(masterKey), iv);
+  const data = Buffer.concat([cipher.update(JSON.stringify({ v: value, s: scope.serverId, t: scope.target, e: Date.now() + ttlMs }), 'utf8'), cipher.final()]);
+  return PREFIX + Buffer.concat([iv, cipher.getAuthTag(), data]).toString('base64url');
 }
 
-/** Decrypts one token body (the part after 'bosun-sealed:'). Throws Error('A hidden value can no longer be used: enter it again.') when it cannot be decrypted, is expired, or its serverId/target differ from scope. */
 export function openSealed(body: string, scope: SealScope, masterKey: string): string {
-  const key = getEncryptionKey(masterKey);
-  
+  let p: { v?: unknown; s?: unknown; t?: unknown; e?: unknown };
   try {
-    // Decode base64url
-    const combined = Buffer.from(body, 'base64url');
-    
-    // Extract components
-    const iv = combined.subarray(0, 12);
-    const authTag = combined.subarray(12, 28);
-    const ciphertext = combined.subarray(28);
-    
-    // Decrypt using the correct crypto API for GCM mode
-    const decipher = crypto.createDecipherGCM('aes-256-gcm', key, iv);
-    decipher.setAuthTag(authTag);
-    decipher.setAAD(Buffer.from(''));
-    
-    let decrypted = decipher.update(ciphertext, 'binary', 'utf8');
-    decrypted += decipher.final('utf8');
-    
-    // Parse JSON
-    const payload = JSON.parse(decrypted);
-    
-    // Validate scope
-    if (payload.s !== scope.serverId) {
-      throw new Error('A hidden value can no longer be used: enter it again.');
-    }
-    
-    if (payload.t !== scope.target) {
-      throw new Error('A hidden value can no longer be used: enter it again.');
-    }
-    
-    // Validate expiry
-    if (payload.e < Date.now()) {
-      throw new Error('A hidden value can no longer be used: enter it again.');
-    }
-    
-    return payload.v;
-  } catch (error) {
-    if (error instanceof Error && error.message.includes('A hidden value can no longer be used')) {
-      throw error;
-    }
-    throw new Error('A hidden value can no longer be used: enter it again.');
+    const raw = Buffer.from(body, 'base64url');
+    const decipher = crypto.createDecipheriv('aes-256-gcm', keyFor(masterKey), raw.subarray(0, 12));
+    decipher.setAuthTag(raw.subarray(12, 28));
+    p = JSON.parse(Buffer.concat([decipher.update(raw.subarray(28)), decipher.final()]).toString('utf8'));
+  } catch {
+    throw new Error(UNUSABLE);
   }
+  if (typeof p.v !== 'string' || p.s !== scope.serverId || p.t !== scope.target || typeof p.e !== 'number' || p.e < Date.now()) throw new Error(UNUSABLE);
+  return p.v;
 }
 
-/** Walk any JSON-like value and return a copy where secrets are replaced using `replace`:
- *  - an object property whose key passes isSecretKey and whose value is a non-empty string -> replace(value, key)
- *  - an array whose items are all strings -> maskArgs(array, replace)
- *  - any other string containing '\n' -> maskEnvText(maskComposeText(s, replace), replace)
- *  - any other string -> maskCommandLine(s, replace)
- *  - a string that already contains 'bosun-sealed:' is returned unchanged
- *  numbers, booleans, null unchanged. Do not modify the input. */
+/** A copy of any JSON-like value with the secrets in it replaced (see mask-secrets for the rules). Sealed values stay as they are. */
 export function maskDeep<T>(data: T, replace: Replacer): T {
-  if (data === null || typeof data !== 'object') {
-    return data;
-  }
-  
-  if (Array.isArray(data)) {
-    // Check if all items are strings
-    const allStrings = data.every(item => typeof item === 'string');
-    if (allStrings) {
-      return maskArgs(data as string[], replace) as unknown as T;
+  const keep: Replacer = (v, n) => (v.startsWith(PREFIX) ? v : replace(v, n));
+  const str = (s: string) => (s.includes('\n') ? maskEnvText(maskComposeText(s, keep), keep) : maskCommandLine(s, keep));
+  const walk = (x: unknown): unknown => {
+    if (typeof x === 'string') return str(x);
+    if (Array.isArray(x)) return x.length && x.every(i => typeof i === 'string') ? maskArgs(x as string[], keep) : x.map(walk);
+    if (x && typeof x === 'object') {
+      return Object.fromEntries(Object.entries(x as Record<string, unknown>).map(([k, v]) => [k,
+        typeof v === 'string' && v !== '' && isSecretKey(k) ? keep(v, k) : walk(v)]));
     }
-    
-    // Recursively process array elements
-    return data.map(item => maskDeep(item, replace)) as unknown as T;
-  }
-  
-  if (typeof data === 'object') {
-    const result: any = {};
-    for (const key in data) {
-      if (Object.prototype.hasOwnProperty.call(data, key)) {
-        const value = data[key];
-        if (typeof value === 'string') {
-          // Check if string already contains sealed secret
-          if (value.includes('bosun-sealed:')) {
-            result[key] = value;
-          } else if (isSecretKey(key) && value !== '') {
-            result[key] = replace(value, key);
-          } else if (value.includes('\n')) {
-            // For multiline strings, use maskEnvText and maskComposeText
-            result[key] = maskEnvText(maskComposeText(value, replace), replace);
-          } else {
-            // For single line strings, use maskCommandLine
-            result[key] = maskCommandLine(value, replace);
-          }
-        } else if (typeof value === 'object' && value !== null) {
-          result[key] = maskDeep(value, replace);
-        } else {
-          result[key] = value;
-        }
-      }
-    }
-    return result;
-  }
-  
-  return data;
+    return x;
+  };
+  return walk(data) as T;
 }
 
-/** maskDeep with replace = (v) => sealValue(v, scope, masterKey). */
 export function sealDeep<T>(data: T, scope: SealScope, masterKey: string): T {
-  return maskDeep(data, (value, key) => sealValue(value, scope, masterKey)) as T;
+  return maskDeep(data, v => sealValue(v, scope, masterKey));
 }
 
-/** Walk any JSON-like value (strings, arrays, object values; object keys are left alone) and replace every 'bosun-sealed:<body>' inside strings with openSealed(body, scope, masterKey). Returns a copy. */
+/** A copy with every sealed placeholder opened again. Throws when one cannot be opened for this scope. */
 export function unsealDeep<T>(data: T, scope: SealScope, masterKey: string): T {
-  if (data === null || typeof data !== 'object') {
-    return data;
-  }
-  
-  if (Array.isArray(data)) {
-    return data.map(item => unsealDeep(item, scope, masterKey)) as unknown as T;
-  }
-  
-  if (typeof data === 'object') {
-    const result: any = {};
-    for (const key in data) {
-      if (Object.prototype.hasOwnProperty.call(data, key)) {
-        const value = data[key];
-        if (typeof value === 'string') {
-          // Replace all sealed secrets in the string
-          const replaced = value.replace(SEALED_RE, (_, body) => openSealed(body, scope, masterKey));
-          result[key] = replaced;
-        } else if (typeof value === 'object' && value !== null) {
-          result[key] = unsealDeep(value, scope, masterKey);
-        } else {
-          result[key] = value;
-        }
-      }
-    }
-    return result;
-  }
-  
-  return data;
+  const walk = (x: unknown): unknown => {
+    if (typeof x === 'string') return x.includes(PREFIX) ? x.replace(SEALED_RE, (_m, body: string) => openSealed(body, scope, masterKey)) : x;
+    if (Array.isArray(x)) return x.map(walk);
+    if (x && typeof x === 'object') return Object.fromEntries(Object.entries(x as Record<string, unknown>).map(([k, v]) => [k, walk(v)]));
+    return x;
+  };
+  return walk(data) as T;
 }
