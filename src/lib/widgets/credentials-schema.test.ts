@@ -55,6 +55,17 @@ describe('validateCredentialKinds', () => {
     expect(b.migrate[0]).toMatchObject({ name: 'Backups (migrated)', defaultForPackageServers: true });
   });
 
+  it('refuses two fields that would reach scripts under the same variable (#76)', () => {
+    const clash = [
+      { id: 'a_b', label: 'A B', permission: 'docker.credentials', fields: [{ id: 'c', type: 'secret' }], servers: 'optional' },
+      { id: 'a', label: 'A', permission: 'docker.credentials', fields: [{ id: 'b_c', type: 'secret' }], servers: 'optional' },
+    ];
+    expect(credentialEnvName('a_b', 'c')).toBe(credentialEnvName('a', 'b_c'));
+    const r = validateCredentialKinds(clash, own, secrets);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toContain('BOSUN_CRED_A_B_C');
+  });
+
   it('allows no credentials at all', () => {
     expect(validateCredentialKinds(undefined, own)).toEqual({ ok: true, value: [] });
   });

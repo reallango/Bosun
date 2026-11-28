@@ -1,5 +1,5 @@
 {
-  "note": "REST routes that intentionally have no MCP tool. Every entry needs one of the valid reasons: browser-only auth flow, ws-token, mcp endpoint, covered by another tool, proxy catch-all.",
+  "note": "REST routes that intentionally have no MCP tool. Every entry needs one of the valid reasons: browser-only auth flow, ws-token, mcp endpoint, covered by another tool, proxy catch-all, never for API keys.",
   "routes": [
     {
       "route": "GET [...path]",
@@ -132,6 +132,36 @@
       "route": "GET openapi.json",
       "reason": "covered by another tool",
       "note": "The generated widget tools are built from the same specs."
+    },
+    {
+      "route": "POST access-requests/[id]/decision",
+      "reason": "never for API keys",
+      "note": "An API key may never manage API keys or decide access requests, whatever its level (#73)."
+    },
+    {
+      "route": "GET api-keys",
+      "reason": "never for API keys",
+      "note": "An API key may never manage API keys or decide access requests, whatever its level (#73)."
+    },
+    {
+      "route": "POST api-keys",
+      "reason": "never for API keys",
+      "note": "An API key may never manage API keys or decide access requests, whatever its level (#73)."
+    },
+    {
+      "route": "PATCH api-keys/[keyId]",
+      "reason": "never for API keys",
+      "note": "An API key may never manage API keys or decide access requests, whatever its level (#73)."
+    },
+    {
+      "route": "DELETE api-keys/[keyId]",
+      "reason": "never for API keys",
+      "note": "An API key may never manage API keys or decide access requests, whatever its level (#73)."
+    },
+    {
+      "route": "PUT api-keys/[keyId]/groups",
+      "reason": "never for API keys",
+      "note": "An API key may never manage API keys or decide access requests, whatever its level (#73)."
     }
   ]
 }

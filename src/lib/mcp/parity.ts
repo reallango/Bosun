@@ -23,6 +23,8 @@ export const VALID_ALLOW_REASONS = new Set([
   'mcp endpoint',
   'covered by another tool',
   'proxy catch-all',
+  // The route refuses every API key (requireUserSession): no MCP tool could ever succeed.
+  'never for API keys',
 ]);
 
 /**

@@ -190,6 +190,17 @@ export function validateCredentialKinds(
 
     out.push({ id, label, permission: k.permission, viewPermission, fields, ...(match ? { match } : {}), servers, defaultPerServer: k.default_per_server === true, migrate });
   }
+  // Two kind/field pairs must never reach a script under the same variable: kind a_b + field c and kind a + field b_c
+  // both make BOSUN_CRED_A_B_C, and one would silently replace the other (#76).
+  const envNames = new Map<string, string>();
+  for (const kind of out) {
+    for (const f of kind.fields) {
+      const env = credentialEnvName(kind.id, f.id);
+      const other = envNames.get(env);
+      if (other) return fail(`credential fields ${other} and ${kind.id}.${f.id} both reach scripts as ${env}: rename one`);
+      envNames.set(env, `${kind.id}.${f.id}`);
+    }
+  }
   return { ok: true, value: out };
 }
 

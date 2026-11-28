@@ -10,6 +10,7 @@ import { loadShellTarget, assertShellAccountSafe, runOnShellTarget } from '@/lib
 import { loadServerTarget, runOnServerId } from '@/lib/ssh/connection-pool';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { consumeActionRateLimit } from '@/lib/utils/rate-limiter';
+import { redactCommandText } from '@/lib/security/redact-command';
 
 export const MAX_COMMAND_LENGTH = 4000;
 export const CONTAINER_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
@@ -64,10 +65,25 @@ function timeoutOf(ms: number | undefined, fallback = 60_000): number {
  * call — and an approved one-time run — open far longer than declared. `timeout` also kills the children it started.
  * `bash` runs the command when the host has it (so bash-only syntax such as `[[ ]]` works), `sh` otherwise.
  * Hosts without `timeout` run the command as before (no stronger guarantee than the channel close).
+ * On Windows the command runs as a child `powershell.exe -EncodedCommand` (no quoting to get wrong); when it outlives the
+ * deadline its whole process tree is ended with `taskkill /T /F` and the call exits 124, like `timeout` does.
  */
 export function withRemoteTimeout(platform: 'linux' | 'windows', command: string, timeoutMs: number): string {
-  if (platform === 'windows') return command;
   const seconds = Math.max(1, Math.ceil(timeoutMs / 1000));
+  if (platform === 'windows') {
+    const encoded = Buffer.from(command, 'utf16le').toString('base64');
+    return [
+      `$bt = [IO.Path]::GetTempFileName(); $bo = "$bt.out"; $be = "$bt.err"`,
+      `$bp = Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','${encoded}' -NoNewWindow -PassThru -RedirectStandardOutput $bo -RedirectStandardError $be`,
+      `$null = $bp.Handle`, // without this ExitCode stays empty for a redirected process
+      `if ($bp.WaitForExit(${seconds * 1000})) { $bx = $bp.ExitCode } else { & taskkill.exe /PID $bp.Id /T /F 2>&1 | Out-Null; $bx = 124 }`,
+      `$bout = Get-Content -LiteralPath $bo -Raw -ErrorAction SilentlyContinue; if ($bout) { [Console]::Out.Write($bout) }`,
+      `$berr = Get-Content -LiteralPath $be -Raw -ErrorAction SilentlyContinue; if ($berr) { [Console]::Error.Write($berr) }`,
+      `if ($bx -eq 124) { [Console]::Error.WriteLine('Stopped after ${seconds} s (timeout)') }`,
+      `Remove-Item -LiteralPath $bt, $bo, $be -Force -ErrorAction SilentlyContinue`,
+      `exit $bx`,
+    ].join('\n');
+  }
   const shell = 'if command -v bash >/dev/null 2>&1; then S=bash; else S=sh; fi';
   return `${shell}; if command -v timeout >/dev/null 2>&1; then timeout -k 5 ${seconds} "$S" -c ${shq(command)}; else "$S" -c ${shq(command)}; fi`;
 }
@@ -92,7 +108,7 @@ export async function runServerCommand(opts: RunCommandOptions): Promise<RunComm
       await logAudit({
         userId: opts.userId, serverId: opts.serverId, ipAddress: opts.ip,
         action: AuditActions.SERVER_SHELL_EXEC, status: r.exitCode === 0 ? 'success' : 'failure',
-        details: `${target.config.username}: ${command.slice(0, 500)}${note}`.slice(0, 900), durationMs: Date.now() - started,
+        details: `${target.config.username}: ${redactCommandText(command).slice(0, 500)}${note}`.slice(0, 900), durationMs: Date.now() - started,
       });
       return { stdout: r.stdout.slice(0, 256 * 1024), stderr: r.stderr.slice(0, 64 * 1024), exitCode: r.exitCode, timedOut: stoppedByTimeout(r), account: target.config.username, as: 'user' };
     }
@@ -101,7 +117,7 @@ export async function runServerCommand(opts: RunCommandOptions): Promise<RunComm
     await logAudit({
       userId: opts.userId, serverId: opts.serverId, ipAddress: opts.ip,
       action: AuditActions.SERVER_EXEC, status: r.exitCode === 0 ? 'success' : 'failure',
-      details: `${command.slice(0, 500)}${note}`.slice(0, 900), durationMs: Date.now() - started,
+      details: `${redactCommandText(command).slice(0, 500)}${note}`.slice(0, 900), durationMs: Date.now() - started,
     });
     return { stdout: r.stdout.slice(0, 256 * 1024), stderr: r.stderr.slice(0, 64 * 1024), exitCode: r.exitCode, timedOut: stoppedByTimeout(r), account: target.config.username, as: 'service' };
   } catch (error) {
@@ -137,7 +153,7 @@ export async function runContainerCommand(opts: { serverId: string; container: s
     await logAudit({
       userId: opts.userId, serverId: opts.serverId, ipAddress: opts.ip,
       action: AuditActions.SERVER_EXEC, status: r.exitCode === 0 ? 'success' : 'failure',
-      details: `docker exec ${container}: ${command.slice(0, 400)}`, durationMs: Date.now() - started,
+      details: `docker exec ${container}: ${redactCommandText(command).slice(0, 400)}`, durationMs: Date.now() - started,
     });
     return { stdout: r.stdout.slice(0, 256 * 1024), stderr: r.stderr.slice(0, 64 * 1024), exitCode: r.exitCode, timedOut: stoppedByTimeout(r), account: 'service', as: 'service' };
   } catch (error) {

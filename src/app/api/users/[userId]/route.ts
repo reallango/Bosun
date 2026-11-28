@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { clientIp, requireUserLevel } from '@/lib/auth/middleware';
+import { clientIp, requireUserOrFullKey } from '@/lib/auth/middleware';
 import { hashPassword } from '@/lib/auth/password';
 import { invalidateUserStatus } from '@/lib/auth/user-status';
 import {
@@ -26,7 +26,7 @@ async function loadGuardUsers(): Promise<(UserForGuard & { username: string })[]
  * Disabling a user or setting a new password ends all of their sessions.
  */
 export async function PATCH(request: NextRequest, { params }: Params) {
-  const auth = await requireUserLevel(request, 'admin');
+  const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
   const { userId } = await params;
 
@@ -116,7 +116,7 @@ export async function PATCH(request: NextRequest, { params }: Params) {
 
 /** Delete a user (Full access). Not yourself, not the last enabled admin. */
 export async function DELETE(request: NextRequest, { params }: Params) {
-  const auth = await requireUserLevel(request, 'admin');
+  const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
   const { userId } = await params;
   try {

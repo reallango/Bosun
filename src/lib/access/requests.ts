@@ -26,6 +26,7 @@ import { audienceFor, describeRequest, MAX_PENDING_PER_REQUESTER, REQUEST_TTL_HO
 import { requesterPayload } from './requester';
 import { CONTAINER_SHELL_PERMISSION } from '@/lib/exec/container-permission';
 import { elevatedHint } from '@/lib/widgets/runtime/elevated';
+import { redactCommandText } from '@/lib/security/redact-command';
 
 export class RequestError extends Error {
   constructor(message: string, readonly status = 400, readonly code = 'INVALID_REQUEST') { super(message); }
@@ -224,14 +225,16 @@ export async function createRequest(auth: TokenPayload, input: RequestInput): Pr
     resource, durationHours: input.kind === 'grant' ? input.durationHours : null, actionLabel,
     command: commandText, commandAs, container,
   });
+  // The bell and the audit log keep a copy: secrets in the command are hidden there (the approver's view shows it whole).
+  const safeSummary = redactCommandText(summary);
   await notify({
     kind: 'access_request', severity: def.risk === 'high' ? 'critical' : 'warning',
     title: `${who.name}${who.type === 'api_key' ? ' (API key)' : ''} asks for access`,
-    message: `${who.name} asks to ${input.kind === 'grant' ? `get ${summary}` : summary}.${commandAs === 'service' ? ' This runs as the privileged service account.' : ''}${input.reason ? ` Reason: ${input.reason}` : ''}`,
+    message: `${who.name} asks to ${input.kind === 'grant' ? `get ${safeSummary}` : safeSummary}.${commandAs === 'service' ? ' This runs as the privileged service account.' : ''}${input.reason ? ` Reason: ${input.reason}` : ''}`,
     link: `/settings/access-requests?id=${id}`, dedupeKey: `access-request:${id}`, audience: audienceFor(def),
     serverId: input.serverId, data: { requestId: id },
   });
-  await logAudit({ userId: auth.userId, action: 'access.request', category: 'access', status: 'success', details: JSON.stringify({ id, kind: input.kind, summary }).slice(0, 900) }).catch(() => undefined);
+  await logAudit({ userId: auth.userId, action: 'access.request', category: 'access', status: 'success', details: JSON.stringify({ id, kind: input.kind, summary: safeSummary }).slice(0, 900) }).catch(() => undefined);
   const row = rowsToObjects(await rqlite.query('SELECT * FROM access_requests WHERE id = ?', [id]))[0];
   return toDto(row, defs, names);
 }
@@ -321,7 +324,7 @@ async function tellRequester(row: Record<string, unknown>, status: string, outco
     await notify({
       kind: 'access_decision', severity: status === 'approved' ? 'success' : status === 'denied' ? 'warning' : 'critical',
       title: `${whose} ${what}`.slice(0, 200),
-      message: `${dto.summary}: decided by ${approverName}.${note ? ` Note: ${note}` : ''}${result}`,
+      message: `${redactCommandText(dto.summary)}: decided by ${approverName}.${note ? ` Note: ${note}` : ''}${result}`,
       link: `/settings/access-requests?id=${String(row.id)}`, dedupeKey: `access-decision:${String(row.id)}`,
       serverId, recipientUserId: recipient,
     });
@@ -371,10 +374,20 @@ export async function decideRequest(approver: TokenPayload, id: string, decision
     const { loadWidgetSpec } = await import('@/lib/widgets/runtime/execute');
     const loaded = await loadWidgetSpec(action.widgetType);
     const a = loaded?.spec.actions.find(x => x.id === action.actionId);
+    // The run uses the action as the package declares it now: refuse when it needs another permission than the one this
+    // request asked for, or when its target no longer resolves to the stack/container the request named (#76). Denying is
+    // always possible.
+    if (decision === 'approve' && a && a.permission !== def.id) {
+      throw new RequestError(`"${a.label ?? action.actionId}" now needs "${permissionDef(a.permission, defs)?.label ?? a.permission}", not "${def.label}": the request must be made again`, 409, 'ACTION_CHANGED');
+    }
     if (loaded && a?.target) {
       const { resolveTarget } = await import('@/lib/widgets/runtime/resource-check');
       const params = action.params ?? {};
-      ctx = await resolveTarget(serverId, loaded, a.target, params[a.target.param], 'byKind' in a.target ? (params[a.target.byKind] ?? a.params[a.target.byKind]?.default) : undefined).catch(() => ctx);
+      const now = await resolveTarget(serverId, loaded, a.target, params[a.target.param], 'byKind' in a.target ? (params[a.target.byKind] ?? a.params[a.target.byKind]?.default) : undefined).catch(() => null);
+      if (decision === 'approve' && resource && (!now || now.kind !== resource.kind || now.name !== resource.name)) {
+        throw new RequestError(`The action's target is no longer ${resource.kind} ${resource.name}: the request must be made again`, 409, 'ACTION_CHANGED');
+      }
+      if (now) ctx = now;
     }
   }
   if (decision === 'approve' && !(await hasPermission(approver, def.id, serverId, resource && !ctx ? null : ctx))) {

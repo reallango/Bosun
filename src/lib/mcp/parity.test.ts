@@ -138,6 +138,29 @@ describe('MCP parity with the REST API', () => {
     expect(problems).toEqual([]);
   });
 
+  it('has no tool whose route refuses every API key (MCP only authenticates with API keys)', () => {
+    const sources = routeSources();
+    const never: string[] = [];
+    // Only tools served through their REST route: host tools (server_command) run their own way and only map the route.
+    for (const tool of allDeclaredTools()) {
+      if (!tool.rest) continue;
+      const src = methodSource(sources.get(tool.rest.route) ?? '', tool.rest.method);
+      if (/requireUserSession\(|requireUserLevel\(/.test(src)) never.push(`${tool.name}: ${tool.rest.method} ${tool.rest.route}`);
+    }
+    expect(never, 'These tools can never work for an API key: allow-list the route as "never for API keys" instead').toEqual([]);
+  });
+
+  it('lets Full access API keys use the admin routes, but never the API key and access-decision routes', () => {
+    const sources = routeSources();
+    for (const route of ['users', 'permission-groups', 'cluster/config', 'db/export', 'servers/[serverId]/bosun', 'system/update']) {
+      expect(sources.get(route), route).toMatch(/requireUserOrFullKey\(/);
+    }
+    for (const route of ['api-keys', 'api-keys/[keyId]', 'api-keys/[keyId]/groups', 'access-requests/[id]/decision']) {
+      expect(sources.get(route), route).toMatch(/requireUserSession\(|requireUserLevel\(/);
+      expect(sources.get(route), route).not.toMatch(/requireUserOrFullKey\(/);
+    }
+  });
+
   it('derives the required arguments from a route source', () => {
     const source = [
       "const type = new URL(request.url).searchParams.get('type')?.trim();",

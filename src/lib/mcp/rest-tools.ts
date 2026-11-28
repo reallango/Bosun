@@ -216,13 +216,13 @@ export function restTools(): CatalogTool[] {
     def({
       name: 'portainer_get', title: 'Get Portainer settings', method: 'GET', route: 'servers/[serverId]/portainer',
       path: { serverId: 'server_id' }, readOnly: true,
-      description: 'Portainer connection settings for a server (the API key is not returned). Full access (signed-in).',
+      description: 'Portainer connection settings for a server (the API key is not returned). Full access (a Full access API key or a signed-in user).',
       properties: { server_id: SERVER_ID }, required: ['server_id'],
     }),
     def({
       name: 'portainer_configure', title: 'Configure Portainer', method: 'PUT', route: 'servers/[serverId]/portainer',
       path: { serverId: 'server_id' }, openWorld: true,
-      description: 'Set the Portainer URL, API key and endpoint for a server. Full access (signed-in).',
+      description: 'Set the Portainer URL, API key and endpoint for a server. Full access (a Full access API key or a signed-in user).',
       properties: {
         server_id: SERVER_ID, url: str('Portainer URL.'), api_key: str('Portainer API key (never returned).'),
         insecure: bool('Allow an invalid TLS certificate.'), endpoint_id: int('Portainer endpoint id.'),
@@ -232,13 +232,13 @@ export function restTools(): CatalogTool[] {
     def({
       name: 'portainer_disconnect', title: 'Disconnect Portainer', method: 'DELETE', route: 'servers/[serverId]/portainer',
       path: { serverId: 'server_id' }, destructive: true, confirmText: 'The stored Portainer connection and API key are removed.',
-      description: 'Remove a server\'s Portainer connection. Full access (signed-in). Requires confirm: true.',
+      description: 'Remove a server\'s Portainer connection. Full access (a Full access API key or a signed-in user). Requires confirm: true.',
       properties: { server_id: SERVER_ID }, required: ['server_id'],
     }),
     def({
       name: 'portainer_stacks_list', title: 'List Portainer stacks', method: 'GET', route: 'servers/[serverId]/portainer/stacks',
       path: { serverId: 'server_id' }, readOnly: true, openWorld: true,
-      description: 'Stacks Portainer manages for a server. Full access (signed-in).',
+      description: 'Stacks Portainer manages for a server. Full access (a Full access API key or a signed-in user).',
       paging: true,
       properties: { ...paging(), server_id: SERVER_ID }, required: ['server_id'],
     }),
@@ -246,7 +246,7 @@ export function restTools(): CatalogTool[] {
       name: 'portainer_import', title: 'Import a stack from Portainer', method: 'POST', route: 'servers/[serverId]/portainer/import',
       path: { serverId: 'server_id' }, destructive: true, openWorld: true,
       confirmText: 'Importing creates or replaces a Bosun stack from Portainer.',
-      description: 'Import one Portainer stack (or a running container) into Bosun. Full access (signed-in). Requires confirm: true.',
+      description: 'Import one Portainer stack (or a running container) into Bosun. Full access (a Full access API key or a signed-in user). Requires confirm: true.',
       properties: {
         server_id: SERVER_ID, name: str('Stack or container name.'), from: str('Source.', { enum: ['portainer', 'containers'] }),
         detach: bool('Detach it from Portainer.'),
@@ -257,7 +257,7 @@ export function restTools(): CatalogTool[] {
       name: 'portainer_detach', title: 'Detach a Portainer stack', method: 'POST', route: 'servers/[serverId]/portainer/detach',
       path: { serverId: 'server_id' }, destructive: true, openWorld: true,
       confirmText: 'Detaching stops Portainer from managing the stack.',
-      description: 'Detach a Portainer-managed stack. Full access (signed-in). Requires confirm: true.',
+      description: 'Detach a Portainer-managed stack. Full access (a Full access API key or a signed-in user). Requires confirm: true.',
       properties: { server_id: SERVER_ID, name: str('Stack name.') }, required: ['server_id', 'name'],
     }),
     def({
@@ -442,17 +442,6 @@ export function restTools(): CatalogTool[] {
       description: 'Cancel your own pending access request.',
       properties: { request_id: ID('Request') }, required: ['request_id'],
     }),
-    def({
-      name: 'access_request_decide', title: 'Decide an access request', method: 'POST', route: 'access-requests/[id]/decision',
-      path: { id: 'request_id' }, destructive: true,
-      confirmText: 'Approving a command or action runs it immediately.',
-      description: 'Approve or deny an access request. Only a signed-in person who holds the permission can decide; high-risk ones need Full access.',
-      properties: {
-        request_id: ID('Request'), decision: str('Decision.', { enum: ['approve', 'deny'] }),
-        note: str('Optional note for the requester.', { maxLength: 500 }),
-      },
-      required: ['request_id', 'decision'],
-    }),
 
     // ---- Audit, permissions and groups -----------------------------------------------------------------------
     def({
@@ -466,15 +455,15 @@ export function restTools(): CatalogTool[] {
     }),
     def({
       name: 'permissions_list', title: 'List permissions', method: 'GET', route: 'permissions', readOnly: true,
-      description: 'Every permission that can be granted. Full access only (signed-in).',
+      description: 'Every permission that can be granted. Full access only (a Full access API key or a signed-in user).',
     }),
     def({
       name: 'permission_groups_list', title: 'List permission groups', method: 'GET', route: 'permission-groups',
-      readOnly: true, description: 'Permission groups. Full access only (signed-in).',
+      readOnly: true, description: 'Permission groups. Full access only (a Full access API key or a signed-in user).',
     }),
     def({
       name: 'permission_group_create', title: 'Create a permission group', method: 'POST', route: 'permission-groups',
-      description: 'Create a permission group. Full access only (signed-in).',
+      description: 'Create a permission group. Full access only (a Full access API key or a signed-in user).',
       properties: {
         name: str('Group name.', { minLength: 1, maxLength: 60 }), description: str('Description.'),
         grants: arr('Grants.', obj('A grant.')),
@@ -484,13 +473,13 @@ export function restTools(): CatalogTool[] {
     def({
       name: 'permission_group_get', title: 'Get a permission group', method: 'GET', route: 'permission-groups/[groupId]',
       path: { groupId: 'group_id' }, readOnly: true,
-      description: 'One permission group with its grants. Full access only (signed-in).',
+      description: 'One permission group with its grants. Full access only (a Full access API key or a signed-in user).',
       properties: { group_id: ID('Group') }, required: ['group_id'],
     }),
     def({
       name: 'permission_group_update', title: 'Update a permission group', method: 'PATCH', route: 'permission-groups/[groupId]',
       path: { groupId: 'group_id' },
-      description: 'Change a permission group\'s name, description or grants. Full access only (signed-in).',
+      description: 'Change a permission group\'s name, description or grants. Full access only (a Full access API key or a signed-in user).',
       properties: {
         group_id: ID('Group'), name: str('Group name.'), description: str('Description.'),
         grants: arr('Grants.', obj('A grant.')),
@@ -501,16 +490,16 @@ export function restTools(): CatalogTool[] {
       name: 'permission_group_delete', title: 'Delete a permission group', method: 'DELETE', route: 'permission-groups/[groupId]',
       path: { groupId: 'group_id' }, destructive: true,
       confirmText: 'Deleting a permission group removes the grants it holds.',
-      description: 'Delete a permission group. Full access only (signed-in). Requires confirm: true.',
+      description: 'Delete a permission group. Full access only (a Full access API key or a signed-in user). Requires confirm: true.',
       properties: { group_id: ID('Group') }, required: ['group_id'],
     }),
     def({
       name: 'server_groups_list', title: 'List server groups', method: 'GET', route: 'server-groups',
-      readOnly: true, description: 'Server groups. Full access only (signed-in).',
+      readOnly: true, description: 'Server groups. Full access only (a Full access API key or a signed-in user).',
     }),
     def({
       name: 'server_group_create', title: 'Create a server group', method: 'POST', route: 'server-groups',
-      description: 'Create a server group. Full access only (signed-in).',
+      description: 'Create a server group. Full access only (a Full access API key or a signed-in user).',
       properties: {
         name: str('Group name.', { minLength: 1, maxLength: 60 }), description: str('Description.'),
         server_ids: arr('Server ids.', { type: 'string' }),
@@ -520,7 +509,7 @@ export function restTools(): CatalogTool[] {
     def({
       name: 'server_group_update', title: 'Update a server group', method: 'PATCH', route: 'server-groups/[groupId]',
       path: { groupId: 'group_id' },
-      description: 'Change a server group\'s name, description or members. Full access only (signed-in).',
+      description: 'Change a server group\'s name, description or members. Full access only (a Full access API key or a signed-in user).',
       properties: {
         group_id: ID('Group'), name: str('Group name.'), description: str('Description.'),
         server_ids: arr('Server ids.', { type: 'string' }),
@@ -530,7 +519,7 @@ export function restTools(): CatalogTool[] {
     def({
       name: 'server_group_delete', title: 'Delete a server group', method: 'DELETE', route: 'server-groups/[groupId]',
       path: { groupId: 'group_id' }, destructive: true, confirmText: 'The group and its memberships are removed.',
-      description: 'Delete a server group. Full access only (signed-in). Requires confirm: true.',
+      description: 'Delete a server group. Full access only (a Full access API key or a signed-in user). Requires confirm: true.',
       properties: { group_id: ID('Group') }, required: ['group_id'],
     }),
 
@@ -569,11 +558,11 @@ export function restTools(): CatalogTool[] {
     // ---- Users and API keys ----------------------------------------------------------------------------------
     def({
       name: 'users_list', title: 'List users', method: 'GET', route: 'users', readOnly: true,
-      description: 'User accounts. Full access only (signed-in).',
+      description: 'User accounts. Full access only (a Full access API key or a signed-in user).',
     }),
     def({
       name: 'user_create', title: 'Create a user', method: 'POST', route: 'users',
-      description: 'Create a user. Full access only (signed-in).',
+      description: 'Create a user. Full access only (a Full access API key or a signed-in user).',
       properties: {
         username: str('Username.', { minLength: 1, maxLength: 64 }), password: str('Password.'),
         role: str('Access level.', { enum: ['viewer', 'operator', 'admin'] }), display_name: str('Display name.'), email: str('Email.'),
@@ -583,7 +572,7 @@ export function restTools(): CatalogTool[] {
     def({
       name: 'user_update', title: 'Update a user', method: 'PATCH', route: 'users/[userId]',
       path: { userId: 'user_id' },
-      description: 'Change a user\'s name, email, role, password or disabled state. Full access only (signed-in).',
+      description: 'Change a user\'s name, email, role, password or disabled state. Full access only (a Full access API key or a signed-in user).',
       properties: {
         user_id: ID('User'), display_name: str('Display name.'), email: str('Email.'), password: str('New password.'),
         role: str('Access level.', { enum: ['viewer', 'operator', 'admin'] }), disabled: bool('Disable the account.'),
@@ -593,48 +582,15 @@ export function restTools(): CatalogTool[] {
     def({
       name: 'user_delete', title: 'Delete a user', method: 'DELETE', route: 'users/[userId]',
       path: { userId: 'user_id' }, destructive: true, confirmText: 'The account and its sessions are removed.',
-      description: 'Delete a user. Full access only (signed-in). Requires confirm: true.',
+      description: 'Delete a user. Full access only (a Full access API key or a signed-in user). Requires confirm: true.',
       properties: { user_id: ID('User') }, required: ['user_id'],
     }),
     def({
       name: 'user_set_groups', title: 'Set a user\'s permission groups', method: 'PUT', route: 'users/[userId]/groups',
       path: { userId: 'user_id' },
-      description: 'Replace a user\'s permission groups. Full access only (signed-in).',
+      description: 'Replace a user\'s permission groups. Full access only (a Full access API key or a signed-in user).',
       properties: { user_id: ID('User'), group_ids: arr('Group ids.', { type: 'string' }) },
       required: ['user_id', 'group_ids'],
-    }),
-    def({
-      name: 'api_keys_list', title: 'List API keys', method: 'GET', route: 'api-keys', readOnly: true,
-      description: 'API keys. Full access only (signed-in).',
-    }),
-    def({
-      name: 'api_key_create', title: 'Create an API key', method: 'POST', route: 'api-keys',
-      description: 'Create an API key. Full access only (signed-in). The secret is returned once.',
-      properties: {
-        name: str('Key name.', { minLength: 1, maxLength: 100 }), role: str('Access level.', { enum: ['viewer', 'operator', 'admin'] }),
-        expires_in_days: int('Days until it expires.', { minimum: 1 }),
-      },
-      required: ['name', 'role'],
-    }),
-    def({
-      name: 'api_key_revoke', title: 'Revoke an API key', method: 'PATCH', route: 'api-keys/[keyId]',
-      path: { keyId: 'key_id' }, destructive: true, confirmText: 'The key stops working immediately.',
-      description: 'Revoke an API key. Full access only (signed-in). Requires confirm: true.',
-      properties: { key_id: ID('Key'), revoked: { type: 'boolean', const: true, description: 'Must be true.' } },
-      required: ['key_id', 'revoked'],
-    }),
-    def({
-      name: 'api_key_delete', title: 'Delete an API key', method: 'DELETE', route: 'api-keys/[keyId]',
-      path: { keyId: 'key_id' }, destructive: true, confirmText: 'The key is removed permanently.',
-      description: 'Delete an API key. Full access only (signed-in). Requires confirm: true.',
-      properties: { key_id: ID('Key') }, required: ['key_id'],
-    }),
-    def({
-      name: 'api_key_set_groups', title: 'Set an API key\'s permission groups', method: 'PUT', route: 'api-keys/[keyId]/groups',
-      path: { keyId: 'key_id' },
-      description: 'Replace an API key\'s permission groups. Full access only (signed-in).',
-      properties: { key_id: ID('Key'), group_ids: arr('Group ids.', { type: 'string' }) },
-      required: ['key_id', 'group_ids'],
     }),
 
     // ---- Dashboards ------------------------------------------------------------------------------------------
@@ -911,33 +867,33 @@ export function restTools(): CatalogTool[] {
     // ---- Widget packages -------------------------------------------------------------------------------------
     def({
       name: 'widget_packages_list', title: 'List widget packages', method: 'GET', route: 'widget-packages',
-      readOnly: true, description: 'Installed widget packages and where packages are listed from. Full access (signed-in).',
+      readOnly: true, description: 'Installed widget packages and where packages are listed from. Full access (a Full access API key or a signed-in user).',
     }),
     def({
       name: 'widget_package_delete', title: 'Remove a widget package', method: 'DELETE', route: 'widget-packages/[id]',
       path: { id: 'package_id' }, query: [{ arg: 'remove_widgets', trueValue: '1' }], destructive: true,
       confirmText: 'The package and its code are removed; pass remove_widgets=true to remove its widgets too.',
-      description: 'Remove an installed widget package. Full access (signed-in). Requires confirm: true.',
+      description: 'Remove an installed widget package. Full access (a Full access API key or a signed-in user). Requires confirm: true.',
       properties: { package_id: ID('Package'), remove_widgets: bool('Remove its widgets too.') },
       required: ['package_id'],
     }),
     def({
       name: 'widget_package_export', title: 'Export a widget package', method: 'GET', route: 'widget-packages/[id]/export',
       path: { id: 'package_id' }, readOnly: true, binary: 'raw',
-      description: 'Export an installed package as a zip, returned as base64 text (content_base64). Full access (signed-in).',
+      description: 'Export an installed package as a zip, returned as base64 text (content_base64). Full access (a Full access API key or a signed-in user).',
       properties: { package_id: ID('Package') }, required: ['package_id'],
     }),
     def({
       name: 'widget_package_secrets_list', title: 'List a package\'s secrets', method: 'GET', route: 'widget-packages/[id]/secrets',
       path: { id: 'package_id' }, readOnly: true,
-      description: 'The secrets a widget package declares and whether each is set. Values are never returned. Full access (signed-in).',
+      description: 'The secrets a widget package declares and whether each is set. Values are never returned. Full access (a Full access API key or a signed-in user).',
       paging: true,
       properties: { ...paging(), package_id: ID('Package') }, required: ['package_id'],
     }),
     def({
       name: 'widget_package_secret_set', title: 'Set a package secret', method: 'PUT', route: 'widget-packages/[id]/secrets',
       path: { id: 'package_id' },
-      description: 'Set one of a widget package\'s declared secrets. The value is stored encrypted and is never returned by any tool. Full access (signed-in).',
+      description: 'Set one of a widget package\'s declared secrets. The value is stored encrypted and is never returned by any tool. Full access (a Full access API key or a signed-in user).',
       properties: {
         package_id: ID('Package'), id: str('Secret id declared by the package.', { minLength: 1 }),
         value: str('Secret value. It is never echoed back.'),
@@ -948,21 +904,21 @@ export function restTools(): CatalogTool[] {
       name: 'widget_package_secret_delete', title: 'Delete a package secret', method: 'DELETE', route: 'widget-packages/[id]/secrets',
       path: { id: 'package_id' }, query: ['id'], destructive: true,
       confirmText: 'The stored secret is removed.',
-      description: 'Remove one of a widget package\'s declared secrets. Full access (signed-in). Requires confirm: true.',
+      description: 'Remove one of a widget package\'s declared secrets. Full access (a Full access API key or a signed-in user). Requires confirm: true.',
       properties: { package_id: ID('Package'), id: str('Secret id declared by the package.', { minLength: 1 }) },
       required: ['package_id', 'id'],
     }),
     def({
       name: 'widget_packages_available', title: 'List available widget packages', method: 'GET', route: 'widget-packages/available',
       query: [{ arg: 'refresh', trueValue: '1' }], readOnly: true,
-      description: 'Packages offered by the configured branch, with install/upgrade state. Full access (signed-in).',
+      description: 'Packages offered by the configured branch, with install/upgrade state. Full access (a Full access API key or a signed-in user).',
       properties: { refresh: bool('Skip the 5-minute cache.') },
     }),
     def({
       name: 'widget_package_import', title: 'Import a widget package', method: 'POST', route: 'widget-packages/import',
       query: [{ arg: 'replace', trueValue: '1' }, { arg: 'dry_run', trueValue: '1' }], binary: 'raw', destructive: true,
       confirmText: 'Importing installs the package\'s code and widgets on this Bosun.',
-      description: 'Import a widget package zip. Send the zip as base64 in content_base64. Full access (signed-in). Requires confirm: true.',
+      description: 'Import a widget package zip. Send the zip as base64 in content_base64. Full access (a Full access API key or a signed-in user). Requires confirm: true.',
       properties: {
         content_base64: str('The package zip, base64-encoded.', { minLength: 1 }), replace: bool('Replace an installed version.'),
         dry_run: bool('Validate and review without installing.'),
@@ -972,7 +928,7 @@ export function restTools(): CatalogTool[] {
     def({
       name: 'widget_package_install', title: 'Install a widget package', method: 'POST', route: 'widget-packages/install',
       destructive: true, confirmText: 'Installing runs the package\'s code on this Bosun.',
-      description: 'Install or upgrade a package from the configured branch, after reviewing it. Full access (signed-in). Requires confirm: true.',
+      description: 'Install or upgrade a package from the configured branch, after reviewing it. Full access (a Full access API key or a signed-in user). Requires confirm: true.',
       properties: {
         id: str('Package id.'), version: str('Reviewed version.'), manifestHash: str('Reviewed manifest hash (64 hex).'),
       },
@@ -980,7 +936,7 @@ export function restTools(): CatalogTool[] {
     }),
     def({
       name: 'widget_packages_settings_update', title: 'Set the widget package source', method: 'PUT', route: 'widget-packages/settings',
-      description: 'Choose the branch packages are listed from. Full access (signed-in).',
+      description: 'Choose the branch packages are listed from. Full access (a Full access API key or a signed-in user).',
       properties: { ref: str('Branch.', { enum: ['main', 'dev'] }) }, required: ['ref'],
     }),
 
@@ -1022,7 +978,7 @@ export function restTools(): CatalogTool[] {
     }),
     def({
       name: 'update_config', title: 'Configure updates', method: 'PUT', route: 'system/update',
-      description: 'Change the update channel, image or web port. Full access (signed-in).',
+      description: 'Change the update channel, image or web port. Full access (a Full access API key or a signed-in user).',
       properties: {
         image: str('Image.'), channel: str('Channel.'), web_port: int('Web port.', { minimum: 1, maximum: 65535 }),
       },
@@ -1031,7 +987,7 @@ export function restTools(): CatalogTool[] {
       name: 'update_action', title: 'Check, start or roll back an update', method: 'POST', route: 'system/update',
       destructive: true, keepConfirm: true,
       confirmText: 'Starting a rollout restarts Bosun nodes; a rollback replaces the running version.',
-      description: 'Check for an update, start a rollout or roll back. Full access (signed-in). Requires confirm: true (check ignores it).',
+      description: 'Check for an update, start a rollout or roll back. Full access (a Full access API key or a signed-in user). Requires confirm: true (check ignores it).',
       properties: {
         action: str('What to do.', { enum: ['check', 'start', 'rollback'] }), target: str('Target commit or version for a rollout.'),
       },
@@ -1047,13 +1003,13 @@ export function restTools(): CatalogTool[] {
     }),
     def({
       name: 'cluster_config', title: 'Cluster configuration', method: 'GET', route: 'cluster/config',
-      readOnly: true, description: 'Cluster configuration. Full access (signed-in).',
+      readOnly: true, description: 'Cluster configuration. Full access (a Full access API key or a signed-in user).',
     }),
     def({
       name: 'cluster_action', title: 'Change the cluster', method: 'POST', route: 'cluster/actions',
       destructive: true, keepConfirm: true, openWorld: true,
       confirmText: 'Enabling clustering or removing a node changes which database nodes serve requests.',
-      description: 'Enable clustering, add or remove a node. action and confirm: true required. Full access (signed-in).',
+      description: 'Enable clustering, add or remove a node. action and confirm: true required. Full access (a Full access API key or a signed-in user).',
       properties: {
         action: str('Action.', { enum: ['enable', 'add_node', 'remove_node'] }), adv_host: str('Advertise host.'),
         node_id: str('Node id.'), join_token: str('Join token.'),
@@ -1081,7 +1037,7 @@ export function restTools(): CatalogTool[] {
     def({
       name: 'db_export', title: 'Export the database', method: 'GET', route: 'db/export',
       query: ['format', 'tables', { arg: 'includeSecrets', trueValue: 'true' }, { arg: 'excludeLarge', trueValue: 'true' }], readOnly: true, binary: 'raw',
-      description: 'Export a database backup, returned as base64 text (content_base64) with its content type. includeSecrets=true includes credentials and keys, so treat the result as sensitive. Full access (signed-in).',
+      description: 'Export a database backup, returned as base64 text (content_base64) with its content type. includeSecrets=true includes credentials and keys, so treat the result as sensitive. Full access (a Full access API key or a signed-in user).',
       properties: {
         format: str('Format.', { enum: ['json', 'sqlite', 'sql'] }), tables: str('Comma-separated table names (JSON only).'),
         includeSecrets: bool('Include secrets (JSON only).'), excludeLarge: bool('Exclude large tables.'),
@@ -1092,7 +1048,7 @@ export function restTools(): CatalogTool[] {
       name: 'db_import', title: 'Import a database backup', method: 'POST', route: 'db/import',
       binary: 'form-file', destructive: true,
       confirmText: 'Restoring a backup can rewrite users, keys and every other table.',
-      description: 'Restore a backup from base64 content (content_base64), as a multipart upload. replace=true is required for sqlite/sql. Full access (signed-in). Requires confirm: true.',
+      description: 'Restore a backup from base64 content (content_base64), as a multipart upload. replace=true is required for sqlite/sql. Full access (a Full access API key or a signed-in user). Requires confirm: true.',
       properties: {
         content_base64: str('The backup file, base64-encoded.', { minLength: 1 }), filename: str('File name (optional).'),
         replace: bool('Clear each table first (required for sqlite/sql).'),

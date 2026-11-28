@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { clientIp, requireUserLevel } from '@/lib/auth/middleware';
+import { clientIp, requireUserOrFullKey } from '@/lib/auth/middleware';
 import { ok, fail, failFrom } from '@/lib/api/response';
 import { DeployError, detectBosunRunning, getDeploy, nodeNameFrom, stackWidget, startBosunDeploy } from '@/lib/servers/deploy-bosun';
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
@@ -13,7 +13,7 @@ type Ctx = { params: Promise<{ serverId: string }> };
  * for a new one. Signed-in Full access only.
  */
 export async function GET(request: NextRequest, { params }: Ctx) {
-  const auth = await requireUserLevel(request, 'admin');
+  const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
   const { serverId } = await params;
   try {
@@ -38,7 +38,7 @@ export async function GET(request: NextRequest, { params }: Ctx) {
  * progress is in GET and the outcome in the bell. Needs Docker on the server and a widget that manages stacks.
  */
 export async function POST(request: NextRequest, { params }: Ctx) {
-  const auth = await requireUserLevel(request, 'admin');
+  const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
   const { serverId } = await params;
   let body: { mode?: unknown; node_name?: unknown; confirm?: unknown };

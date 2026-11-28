@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { clientIp, requireUserLevel } from '@/lib/auth/middleware';
+import { clientIp, requireUserOrFullKey } from '@/lib/auth/middleware';
 import { createServerGroup, DuplicateNameError, listServerGroups } from '@/lib/permissions/groups';
 import { validateServerGroupInput } from '@/lib/permissions/validate';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
@@ -7,7 +7,7 @@ import { fail, internalError, ok } from '@/lib/api/response';
 
 /** List server groups with their member server ids. Full access, signed-in users only. */
 export async function GET(request: NextRequest) {
-  const auth = await requireUserLevel(request, 'admin');
+  const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
   try {
     return ok({ groups: await listServerGroups() });
@@ -19,7 +19,7 @@ export async function GET(request: NextRequest) {
 
 /** Create a server group: { name, description?, server_ids? }. Groups are optional; a grant can name one server instead. */
 export async function POST(request: NextRequest) {
-  const auth = await requireUserLevel(request, 'admin');
+  const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
 
   let body: unknown;

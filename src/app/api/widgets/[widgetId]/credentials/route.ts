@@ -55,8 +55,13 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         if (kindId) return fail('Not permitted to view these credentials', 403, 'FORBIDDEN');
         continue;
       }
+      const canManage = await canManageKind(auth, kind);
       const visible = (await listCredentialEntries(pkg.packageId, kind, serverId)).filter(e => entryViewable(e.servers, viewIds));
-      items.push({ ...publicKind(kind), entries: visible, canManage: await canManageKind(auth, kind) });
+      // The last characters of a secret are for the people who manage it; everyone else learns only that it is set (#76).
+      const entries = canManage ? visible : visible.map(e => ({
+        ...e, secrets: Object.fromEntries(Object.entries(e.secrets).map(([k, v]) => [k, { set: v.set, hint: null }])),
+      }));
+      items.push({ ...publicKind(kind), entries, canManage });
     }
     return ok({ kinds: items, server_id: serverId ?? null });
   } catch (error) {
