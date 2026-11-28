@@ -109,6 +109,27 @@ export async function requireLevel(request: NextRequest, requiredRole: Role): Pr
   return requireRole(auth, requiredRole) ?? auth;
 }
 
+/**
+ * Admin routes that MCP can reach: a signed-in user with `requiredRole`, or an API key at Full access (the key's own level,
+ * never more than its creator's). Routes that manage API keys, decide access requests or hand out terminal tokens keep
+ * requireUserSession: an API key can never do those, whatever its level.
+ */
+export async function requireUserOrFullKey(request: NextRequest, requiredRole: Role = 'viewer'): Promise<TokenPayload | NextResponse> {
+  if (bearerToken(request.headers.get('authorization'))) {
+    const auth = await requireAuth(request);
+    if (auth instanceof NextResponse) return auth;
+    if (auth.role !== 'admin') {
+      return authError('This endpoint needs a Full access API key (or a signed-in user)', 'API_KEY_NOT_ALLOWED', 403);
+    }
+    return auth;
+  }
+  const session = await sessionAuth(request);
+  if (session instanceof NextResponse) return session;
+  const hidden = await hiddenServerResponse(request, session);
+  if (hidden) return hidden;
+  return requireRole(session, requiredRole) ?? session;
+}
+
 /** requireUserSession + requireRole in one call. */
 export async function requireUserLevel(request: NextRequest, requiredRole: Role): Promise<TokenPayload | NextResponse> {
   const auth = await requireUserSession(request);

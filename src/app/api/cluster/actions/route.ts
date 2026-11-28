@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireUserLevel } from '@/lib/auth/middleware';
+import { requireUserOrFullKey } from '@/lib/auth/middleware';
 import { enableClustering, removeNode, convertToSingle, createJoinCode } from '@/lib/cluster/control';
 import { logAudit } from '@/lib/audit/logger';
 import { getConfig } from '@/lib/db/migrations';
@@ -16,7 +16,7 @@ export const dynamic = 'force-dynamic';
  */
 export async function POST(request: NextRequest) {
   // Signed-in admins only: join codes carry the cluster secrets, so API keys are refused.
-  const auth = await requireUserLevel(request, 'admin');
+  const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
 
   let body: { action?: string; adv_host?: string; node_id?: string; confirm?: boolean };

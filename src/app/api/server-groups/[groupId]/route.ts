@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { clientIp, requireUserLevel } from '@/lib/auth/middleware';
+import { clientIp, requireUserOrFullKey } from '@/lib/auth/middleware';
 import { deleteServerGroup, DuplicateNameError, listServerGroups, updateServerGroup } from '@/lib/permissions/groups';
 import { validateServerGroupInput } from '@/lib/permissions/validate';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
@@ -9,7 +9,7 @@ type Ctx = { params: Promise<{ groupId: string }> };
 
 /** Update { name?, description?, server_ids? }. Giving server_ids replaces the members. */
 export async function PATCH(request: NextRequest, { params }: Ctx) {
-  const auth = await requireUserLevel(request, 'admin');
+  const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
   const { groupId } = await params;
 
@@ -34,7 +34,7 @@ export async function PATCH(request: NextRequest, { params }: Ctx) {
 
 /** Delete a server group; permission grants that were scoped to it are removed with it. */
 export async function DELETE(request: NextRequest, { params }: Ctx) {
-  const auth = await requireUserLevel(request, 'admin');
+  const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
   const { groupId } = await params;
   try {

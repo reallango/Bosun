@@ -4,7 +4,7 @@
  */
 import { NextRequest, NextResponse } from 'next/server';
 import type { TokenPayload } from '@/lib/auth/jwt';
-import { requireUserLevel, clientIp } from '@/lib/auth/middleware';
+import { requireUserOrFullKey, clientIp } from '@/lib/auth/middleware';
 import { getConfig } from '@/lib/db/migrations';
 import { DEFAULT_REF, isAllowedRef, type SourceRef } from '@/lib/widgets/package-source';
 import { systemPackages } from '@/lib/widgets/system-packages';
@@ -15,7 +15,7 @@ import { listInstalledPackages } from '@/lib/widgets/package-store';
  * host exposes, so it is Full access (admin), signed-in users only: API keys are refused.
  */
 export async function requirePackageAdmin(request: NextRequest): Promise<TokenPayload | NextResponse> {
-  return requireUserLevel(request, 'admin');
+  return requireUserOrFullKey(request, 'admin');
 }
 
 export const requestIp = (request: NextRequest) => clientIp(request) ?? undefined;

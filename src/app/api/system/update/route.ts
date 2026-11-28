@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { clientIp, requireUserLevel } from '@/lib/auth/middleware';
+import { clientIp, requireUserOrFullKey } from '@/lib/auth/middleware';
 import { ok, fail, failFrom } from '@/lib/api/response';
 import { checkForUpdate, setUpdateConfig, startRollback, startRollout, updateStatus, UpdateError } from '@/lib/update/rollout';
 
@@ -7,7 +7,7 @@ export const dynamic = 'force-dynamic';
 
 /** Self-update (Settings → Updates). Signed-in Full access only. GET: versions, latest image, plan, problems, current update. */
 export async function GET(request: NextRequest) {
-  const auth = await requireUserLevel(request, 'admin');
+  const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
   try {
     return ok(await updateStatus(), { headers: { 'Cache-Control': 'no-store' } });
@@ -18,7 +18,7 @@ export async function GET(request: NextRequest) {
 
 /** Settings: { image?, channel?, web_port? }. */
 export async function PUT(request: NextRequest) {
-  const auth = await requireUserLevel(request, 'admin');
+  const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
   let body: { image?: unknown; channel?: unknown; web_port?: unknown };
   try { body = await request.json(); } catch { return fail('Invalid JSON body'); }
@@ -39,7 +39,7 @@ export async function PUT(request: NextRequest) {
  * { action: 'rollback', confirm: true } moves every node back to the commit the last finished rollout came from.
  */
 export async function POST(request: NextRequest) {
-  const auth = await requireUserLevel(request, 'admin');
+  const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
   let body: { action?: unknown; confirm?: unknown };
   try { body = await request.json(); } catch { return fail('Invalid JSON body'); }
