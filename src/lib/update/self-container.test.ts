@@ -4,7 +4,7 @@ import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
 import { composeTag, createArgs, HEALTH_JS, replaceScript, restoreScript } from './self-container';
-import { waitProblem } from './rollout';
+import { nodeWeb, waitProblem } from './rollout';
 
 const hasSh = (process.platform !== 'win32' || !!process.env.BOSUN_TEST_SH) && spawnSync('sh', ['-c', 'exit 0']).status === 0;
 
@@ -337,5 +337,17 @@ describe('a node that did not come back (diagnostics)', () => {
     expect(waitProblem(web, { healthy: true, commit: '25cbe2ad1cee' }, true, '1b40444abc')).toBe('it reports commit 25cbe2a, not 1b40444');
     expect(waitProblem(web, { healthy: true, commit: '1b40444abc' }, false, '1b40444abc')).toBe('its database node is not reachable from the cluster');
     expect(waitProblem(null, { healthy: false, commit: null }, false, 'x')).toContain('no web address');
+  });
+});
+
+describe('watching a node that another node replaced', () => {
+  it('keeps the web address read before the replacement while rqlite does not report one (AI-Laptop, 2026-11-28)', () => {
+    const known = 'http://192.168.1.130:3042';
+    // Right after the replacement the restarting node is unreachable, and rqlite gives no api_addr for it.
+    expect(nodeWeb(null, 3042, known)).toBe(known);
+    expect(nodeWeb('', 3042, known)).toBe(known);
+    // Once it is back, its reported address wins.
+    expect(nodeWeb('http://192.168.1.131:4001', 3042, known)).toBe('http://192.168.1.131:3042');
+    expect(nodeWeb(null, 3042, null)).toBeNull();
   });
 });
