@@ -24,6 +24,11 @@ export interface BosunContainer {
 export interface InspectedBosunContainer extends BosunContainer {
   /** The full `docker inspect` object, used to recreate the container with the same settings. */
   raw: Record<string, unknown>;
+  /**
+   * The `Config` of the image the container was created from. Settings equal to it came from the old image, not from
+   * whoever created the container, so they are left out and the new image supplies its own (BOSUN_COMMIT, PATH, CMD, …).
+   */
+  imageConfig?: Record<string, unknown>;
 }
 
 export interface ReplaceOptions {
@@ -63,32 +68,60 @@ const COMPOSE_SERVICE = 'com.docker.compose.service';
 /** Single-quote a value for a POSIX shell. */
 export const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
+/**
+ * The tag the container was created with (its compose file names it, e.g. ghcr.io/owner/bosun:dev), when it is a tag.
+ * After an update that tag is moved to the new image, as the old widget retag did, so a later `docker compose up` from
+ * the stored compose file keeps the new image instead of going back to the old one. Image ids and digests are left alone.
+ */
+export function composeTag(ref: string): string {
+  const r = ref.trim();
+  if (!r || r.startsWith('sha256:') || r.includes('@') || /[^a-z0-9._/:-]/.test(r)) return '';
+  return r;
+}
+
 /** The name of the stopped old container kept for a rollback. */
 export const backupName = (name: string) => `${name}-bosun-prev`;
 
-/** The Docker arguments that recreate a container from an inspect object, with another image. Exported for the tests. */
-export function createArgs(raw: Record<string, unknown>, image: string): string[] {
+const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+
+/**
+ * The Docker arguments that recreate a container from an inspect object, with another image. Exported for the tests.
+ *
+ * `docker inspect` merges the image's own settings into the container's `Config` (its ENV, labels, entrypoint, command,
+ * working directory, user, health check and exposed ports). Passing those back with `docker create` would pin the OLD
+ * image's values onto the new one: the new Bosun would report the old BOSUN_COMMIT, run the old command and keep the old
+ * revision label. With `imageConfig` (the old image's `Config`), every setting equal to the image's is left out.
+ */
+export function createArgs(raw: Record<string, unknown>, image: string, imageConfig?: Record<string, unknown>): string[] {
   const config = obj(raw.Config);
   const host = obj(raw.HostConfig);
-  const labels = obj(config.Labels);
+  const img = obj(imageConfig);
+  const fromImage = imageConfig !== undefined;
+  const imageEnv = new Set(arr(img.Env).map(str));
+  const imageLabels = obj(img.Labels);
+  const labels = Object.fromEntries(Object.entries(obj(config.Labels)).filter(([k, v]) => !(k in imageLabels && str(imageLabels[k]) === str(v))));
   const args: string[] = [];
 
   const name = str(raw.Name).replace(/^\//, '');
   if (name) args.push(`--name=${name}`);
 
-  for (const e of arr(config.Env)) if (str(e)) args.push(`--env=${str(e)}`);
+  for (const e of arr(config.Env)) if (str(e) && !imageEnv.has(str(e))) args.push(`--env=${str(e)}`);
   for (const [k, v] of Object.entries(labels)) args.push(`--label=${k}=${str(v)}`);
 
-  if (str(config.User)) args.push(`--user=${str(config.User)}`);
-  if (str(config.WorkingDir)) args.push(`--workdir=${str(config.WorkingDir)}`);
+  if (str(config.User) && !(fromImage && str(config.User) === str(img.User))) args.push(`--user=${str(config.User)}`);
+  if (str(config.WorkingDir) && !(fromImage && str(config.WorkingDir) === str(img.WorkingDir))) args.push(`--workdir=${str(config.WorkingDir)}`);
 
-  const entrypoint = arr(config.Entrypoint).map(str).filter(Boolean);
+  // The entrypoint and command only when the container overrode the image's: a new image may start differently.
+  const entrypointFromImage = fromImage && same(config.Entrypoint, img.Entrypoint);
+  const cmdFromImage = entrypointFromImage && same(config.Cmd, img.Cmd);
+  const entrypoint = entrypointFromImage ? [] : arr(config.Entrypoint).map(str).filter(Boolean);
   if (entrypoint.length) args.push(`--entrypoint=${entrypoint[0]}`);
-  const cmd = [...entrypoint.slice(1), ...arr(config.Cmd).map(str)];
+  const cmd = cmdFromImage ? [] : [...entrypoint.slice(1), ...arr(config.Cmd).map(str)];
 
   // Ports: publish the bindings the old container had and expose the rest.
   const bindings = obj(host.PortBindings);
-  const exposed = new Set(Object.keys(obj(config.ExposedPorts)));
+  const imageExposed = new Set(Object.keys(obj(img.ExposedPorts)));
+  const exposed = new Set(Object.keys(obj(config.ExposedPorts)).filter(port => !imageExposed.has(port)));
   for (const [port, list] of Object.entries(bindings)) {
     exposed.delete(port);
     const items = arr(list);
@@ -176,8 +209,9 @@ export function createArgs(raw: Record<string, unknown>, image: string): string[
   for (const [k, v] of Object.entries(obj(host.Sysctls))) args.push(`--sysctl=${k}=${str(v)}`);
   if (str(host.Runtime) && str(host.Runtime) !== 'runc') args.push(`--runtime=${str(host.Runtime)}`);
   if (isTrue(host.Init)) args.push('--init');
-  if (str(host.StopSignal)) args.push(`--stop-signal=${str(host.StopSignal)}`);
-  const stopTimeout = num(host.StopTimeout);
+  const stopSignal = str(config.StopSignal);
+  if (stopSignal && !(fromImage && stopSignal === str(img.StopSignal))) args.push(`--stop-signal=${stopSignal}`);
+  const stopTimeout = num(config.StopTimeout);
   if (stopTimeout > 0) args.push(`--stop-timeout=${stopTimeout}`);
   if (num(host.Memory) > 0) args.push(`--memory=${num(host.Memory)}`);
   if (num(host.NanoCpus) > 0) args.push(`--cpus=${num(host.NanoCpus) / 1e9}`);
@@ -190,7 +224,7 @@ export function createArgs(raw: Record<string, unknown>, image: string): string[
   for (const r of arr(host.DeviceCgroupRules).map(str).filter(Boolean)) args.push(`--device-cgroup-rule=${r}`);
   for (const [k, v] of Object.entries(obj(host.StorageOpt))) args.push(`--storage-opt=${k}=${str(v)}`);
 
-  const health = obj(config.Healthcheck);
+  const health = fromImage && same(config.Healthcheck, img.Healthcheck) ? {} : obj(config.Healthcheck);
   const test = arr(health.Test).map(str);
   if (test[0] === 'NONE') args.push('--no-healthcheck');
   else if (test.length) {
@@ -241,6 +275,14 @@ export async function inspectBosunContainer(serverId: string, containerId: strin
   const raw = JSON.parse(text) as Record<string, unknown>;
   const container = summarize(raw);
   if (!container.id || !container.name) throw new Error('docker inspect did not describe a container');
+  // The old image's own settings, so they are not pinned onto the new image (see createArgs).
+  const imageId = str(raw.Image);
+  if (imageId) {
+    const ir = await runOnServerId(serverId, `${DOCKER}$D image inspect --format '{{json .Config}}' ${shq(imageId)}`, { timeoutMs: 30_000 });
+    const out = ir.stdout.trim();
+    if (ir.exitCode !== 0 || !out) throw new Error(`the image of the Bosun container could not be read: ${(ir.stderr || ir.stdout).trim().slice(0, 200)}`);
+    container.imageConfig = JSON.parse(out) as Record<string, unknown>;
+  }
   return container;
 }
 
@@ -252,7 +294,7 @@ export async function inspectBosunContainer(serverId: string, containerId: strin
  * mode the script starts the same work in a detached subshell, waits for the new container to be healthy on the host,
  * and rolls back there if it is not.
  */
-export function replaceScript(args: string[], opts: { self: boolean; healthTimeoutSec: number; name: string; image: string; commit?: string }): string {
+export function replaceScript(args: string[], opts: { self: boolean; healthTimeoutSec: number; name: string; image: string; commit?: string; as?: string }): string {
   const create = args.map(a => `  ${shq(a)} \\`).join('\n').replace(/ \\$/, '');
   const health = opts.self ? Math.max(30, Math.floor(opts.healthTimeoutSec)) : NON_SELF_WAIT_SEC;
   const commit = opts.commit ? shq(opts.commit) : "''";
@@ -268,6 +310,7 @@ fail() { printf 'ERROR: %s\\n' "$*"; exit 0; }
 NAME=${shq(opts.name)}
 IMG=${shq(opts.image)}
 COMMIT=${commit}
+AS=${shq(composeTag(opts.as ?? ''))}
 BACKUP="$NAME-bosun-prev"
 NEWID=''
 WASRUN=false
@@ -329,6 +372,8 @@ worker() {
     fi
     $D rm -f "$BACKUP" >/dev/null 2>&1 || true
   fi
+  # Keep the compose file's tag on the image that now runs (see composeTag).
+  [ -z "$AS" ] || [ "$AS" = "$IMG" ] || $D tag "$IMG" "$AS" >/dev/null 2>&1 || true
   echo "DONE replaced $NAME with $IMG"
 }
 $D pull "$IMG" >/dev/null 2>"$errf" || fail "pulling the image failed (the old container was not changed): $(lastline)"
@@ -346,13 +391,14 @@ fi
 export async function replaceBosunContainer(
   serverId: string, container: InspectedBosunContainer, image: string, opts: ReplaceOptions,
 ): Promise<ReplaceResult> {
-  const args = createArgs(container.raw, image);
+  const args = createArgs(container.raw, image, container.imageConfig);
   const script = replaceScript(args, {
     self: opts.self,
     healthTimeoutSec: opts.healthTimeoutSec ?? DEFAULT_SELF_HEALTH_SEC,
     name: container.name,
     image,
     commit: opts.commit,
+    as: container.image,
   });
   const r = await runOnServerId(serverId, `printf %s ${shq(Buffer.from(script).toString('base64'))} | base64 -d | sh`, {
     timeoutMs: (opts.self ? 20 : 15) * 60_000,
@@ -372,7 +418,7 @@ export async function removeBosunBackup(serverId: string, name: string): Promise
 }
 
 /** Put the old container back after a non-self node did not become healthy. Never throws; answers a sentence. */
-export async function restoreBosunContainer(serverId: string, name: string): Promise<string> {
+export async function restoreBosunContainer(serverId: string, name: string, as = ''): Promise<string> {
   const backup = backupName(name);
   const script = `#!/bin/sh
 set -u
@@ -384,6 +430,11 @@ BACKUP=${shq(backup)}
 $D rm -f "$NAME" >/dev/null 2>&1 || true
 $D rename "$BACKUP" "$NAME" >/dev/null 2>&1 || { echo "ERROR: the previous container $BACKUP is not there to restore"; exit 0; }
 $D start "$NAME" >/dev/null 2>&1 || { echo "ERROR: the previous container $NAME could not be started"; exit 0; }
+AS=${shq(composeTag(as))}
+if [ -n "$AS" ]; then
+  PREV=$($D inspect --type container --format '{{.Image}}' "$NAME" 2>/dev/null)
+  [ -z "$PREV" ] || $D tag "$PREV" "$AS" >/dev/null 2>&1 || true
+fi
 echo "DONE restored $NAME"
 `;
   try {

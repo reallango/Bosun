@@ -262,7 +262,7 @@ async function run(r: Rollout, cfg: UpdateConfig): Promise<void> {
       await new Promise(res => setTimeout(res, 5000));
     }
     if (!ok) {
-      const restored = await restoreBosunContainer(step.server_id!, step.container!);
+      const restored = await restoreBosunContainer(step.server_id!, step.container!, step.as ?? '');
       step.status = 'failed'; step.message = `did not come back on the new version within 10 minutes (${restored})`;
       r.status = 'failed'; r.finished_at = new Date().toISOString();
       await saveRollout(r);

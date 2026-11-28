@@ -3,7 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
-import { createArgs, replaceScript } from './self-container';
+import { composeTag, createArgs, replaceScript } from './self-container';
 
 const hasSh = (process.platform !== 'win32' || !!process.env.BOSUN_TEST_SH) && spawnSync('sh', ['-c', 'exit 0']).status === 0;
 
@@ -64,6 +64,54 @@ describe('recreating Bosun from its Docker settings', () => {
     ]));
     expect(args[args.length - 1]).toBe('ghcr.io/reallango/bosun:sha-abcdef1');
     expect(args.filter(a => a.startsWith('--name='))).toHaveLength(1);
+  });
+
+  it('leaves out what came from the old image, so the new image supplies its own', () => {
+    const image = {
+      Env: ['PATH=/usr/local/bin:/usr/bin', 'NODE_ENV=production', 'BOSUN_COMMIT=0ldc0mm', 'BOSUN_CHANNEL=dev'],
+      Labels: { 'org.opencontainers.image.revision': '0ldc0mm', 'org.opencontainers.image.source': 'https://github.com/reallango/Bosun' },
+      Entrypoint: ['/init'],
+      Cmd: null,
+      WorkingDir: '/app',
+      User: '',
+      ExposedPorts: { '3042/tcp': {}, '4001/tcp': {}, '4002/tcp': {} },
+      Healthcheck: raw.Config.Healthcheck,
+    };
+    const container = {
+      ...raw,
+      Config: {
+        ...raw.Config,
+        Env: [...image.Env, 'NODE_NAME=server-a', 'NODE_ENV=staging'],
+        Labels: { ...raw.Config.Labels, ...image.Labels },
+        WorkingDir: '/app',
+      },
+    };
+    const args = createArgs(container, 'ghcr.io/reallango/bosun:sha-abcdef1', image);
+    // The old build's identity and defaults are not pinned onto the new image.
+    expect(args.some(a => a.includes('BOSUN_COMMIT'))).toBe(false);
+    expect(args.some(a => a.includes('BOSUN_CHANNEL'))).toBe(false);
+    expect(args.some(a => a.startsWith('--env=PATH='))).toBe(false);
+    expect(args.some(a => a.includes('org.opencontainers.image'))).toBe(false);
+    expect(args.some(a => a.startsWith('--entrypoint'))).toBe(false);
+    expect(args.some(a => a.startsWith('--workdir'))).toBe(false);
+    expect(args.some(a => a.startsWith('--health-'))).toBe(false);
+    expect(args.some(a => a.startsWith('--expose'))).toBe(false);
+    // What the person who created the container set is kept, including a changed image default.
+    expect(args).toEqual(expect.arrayContaining([
+      '--env=NODE_NAME=server-a', '--env=NODE_ENV=staging', '--label=com.docker.compose.project=bosun', '--label=mine=1',
+      '--publish=3042:3042/tcp', '--publish=127.0.0.1:4001:4001/tcp',
+    ]));
+    expect(args[args.length - 1]).toBe('ghcr.io/reallango/bosun:sha-abcdef1');
+  });
+
+  it('keeps an entrypoint or command the container overrode', () => {
+    const image = { Env: [], Labels: {}, Entrypoint: ['/init'], Cmd: null };
+    const container = { ...raw, Config: { ...raw.Config, Entrypoint: ['/init'], Cmd: ['--debug'] } };
+    expect(createArgs(container, 'bosun:next', image).slice(-2)).toEqual(['bosun:next', '--debug']);
+    const other = { ...raw, Config: { ...raw.Config, Entrypoint: ['/bin/sh', '-c'], Cmd: ['run'] } };
+    const args = createArgs(other, 'bosun:next', image);
+    expect(args).toContain('--entrypoint=/bin/sh');
+    expect(args.slice(-3)).toEqual(['bosun:next', '-c', 'run']);
   });
 
   it('puts the image and command after the options', () => {
@@ -133,6 +181,31 @@ describe('the host script', () => {
     expect(verbs).toEqual(expect.arrayContaining(['pull', 'rename', 'create', 'stop', 'start']));
     expect(verbs).not.toContain('rm');
     expect(calls().find(c => c[0] === 'rename')).toEqual(['rename', 'bosun', 'bosun-bosun-prev']);
+  });
+
+  it.skipIf(!hasSh)('moves the compose file tag to the new image, so a later compose up keeps it', () => {
+    fakeDocker(`case "$1" in
+      pull|tag) exit 0 ;;
+      inspect) case "$5" in
+        '{{.State.Running}}') echo true ;;
+        '{{.Id}}') exit 1 ;;
+        '{{.State.Status}}') echo running ;;
+      esac ;;
+      rename|stop|start|rm) exit 0 ;;
+      create) echo ${NEW} ;;
+    esac`);
+    const withTag = replaceScript(createArgs(raw, 'ghcr.io/reallango/bosun:sha-abcdef1'), {
+      self: false, healthTimeoutSec: 30, name: 'bosun', image: 'ghcr.io/reallango/bosun:sha-abcdef1', as: 'ghcr.io/reallango/bosun:dev',
+    });
+    expect(run(withTag).stdout).toContain('DONE replaced');
+    expect(calls().find(c => c[0] === 'tag')).toEqual(['tag', 'ghcr.io/reallango/bosun:sha-abcdef1', 'ghcr.io/reallango/bosun:dev']);
+  });
+
+  it('only moves real tags', () => {
+    expect(composeTag('ghcr.io/reallango/bosun:dev')).toBe('ghcr.io/reallango/bosun:dev');
+    expect(composeTag('sha256:' + 'a'.repeat(64))).toBe('');
+    expect(composeTag('ghcr.io/reallango/bosun@sha256:' + 'a'.repeat(64))).toBe('');
+    expect(composeTag('bad tag; rm -rf /')).toBe('');
   });
 
   it.skipIf(!hasSh)('puts the old container back when creating the new one fails', () => {
