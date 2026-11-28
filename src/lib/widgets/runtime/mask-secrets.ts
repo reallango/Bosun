@@ -22,7 +22,7 @@ const isReference = (v: string) => /^\$(\{[A-Za-z_][A-Za-z0-9_]*(:?[-?+][^}]*)?\
 
 /** Replace the value unless it is empty or a variable reference; quotes around the value are kept. */
 function hide(value: string, name: string, replace: Replacer): string {
-  const q = /^(["'])(.*)\1$/s.exec(value);
+  const q = /^(["'])(.*)\1$/.exec(value);
   const inner = q ? q[2] : value;
   if (inner === '' || isReference(inner)) return value;
   const r = replace(inner, name);
