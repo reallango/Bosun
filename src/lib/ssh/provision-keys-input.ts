@@ -29,7 +29,9 @@ export function parseProvisionKeysInput(body: Record<string, unknown>): Provisio
 
   if (!hostname || !adminUser || !adminPassword) return { ok: false, message: 'hostname, admin_username and admin_password required' };
   if (!SERVICE_ACCOUNT_RE.test(account)) return { ok: false, message: 'service_account is not valid' };
-  if (!keepKeyId) return { ok: false, message: 'keep_key_id required' };
+  if (!keepKeyId) {
+    return { ok: false, message: 'keep_key_id required: the id of the Bosun SSH key to keep on the host (the key the last server_provision installed; ssh_keys_list shows the ids). Every other Bosun key whose fingerprint is listed is removed.' };
+  }
   if (!fingerprints || fingerprints.length > 50 || fingerprints.some(f => typeof f !== 'string' || !/^SHA256:[A-Za-z0-9+/]{43}$/.test(f))) {
     return { ok: false, message: 'fingerprints must be a list of up to 50 SHA256 fingerprints' };
   }

@@ -40,7 +40,7 @@ describe('parseProvisionKeysInput', () => {
 
   it('requires the fields cleanup cannot work without', () => {
     expect(parseProvisionKeysInput({ ...base, hostname: '' })).toMatchObject({ ok: false });
-    expect(parseProvisionKeysInput({ ...base, keep_key_id: '' })).toEqual({ ok: false, message: 'keep_key_id required' });
+    expect(parseProvisionKeysInput({ ...base, keep_key_id: '' })).toEqual({ ok: false, message: expect.stringContaining('keep_key_id required: the id of the Bosun SSH key to keep') });
     expect(parseProvisionKeysInput({ ...base, fingerprints: undefined })).toMatchObject({ ok: false });
   });
 });
