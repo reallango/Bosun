@@ -15,6 +15,8 @@ export interface BosunContainer {
   name: string;
   /** The image reference the container runs (e.g. ghcr.io/owner/bosun:dev). */
   image: string;
+  /** The tag the stored compose file uses (the label an update left, else the image reference). */
+  composeImage: string;
   /** The compose project and service labels, when the container belongs to a Compose stack. */
   project: string | null;
   service: string | null;
@@ -84,8 +86,16 @@ export const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 export function composeTag(ref: string): string {
   const r = ref.trim();
   if (!r || r.startsWith('sha256:') || r.includes('@') || /[^a-z0-9._/:-]/.test(r)) return '';
+  // A commit tag (:sha-abc1234) names one build for good; it is never moved to another image.
+  if (/:sha-[0-9a-f]{7,40}$/.test(r)) return '';
   return r;
 }
+
+/**
+ * The label that remembers the compose file's tag on a container an update created. That container runs a commit tag
+ * (:sha-…), so without the label a later update or rollback would not know which tag the stored compose file uses.
+ */
+export const COMPOSE_IMAGE_LABEL = 'io.bosun.compose-image';
 
 /** The name of the stopped old container kept for a rollback. */
 export const backupName = (name: string) => `${name}-bosun-prev`;
@@ -100,14 +110,17 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stri
  * image's values onto the new one: the new Bosun would report the old BOSUN_COMMIT, run the old command and keep the old
  * revision label. With `imageConfig` (the old image's `Config`), every setting equal to the image's is left out.
  */
-export function createArgs(raw: Record<string, unknown>, image: string, imageConfig?: Record<string, unknown>): string[] {
+export function createArgs(raw: Record<string, unknown>, image: string, imageConfig?: Record<string, unknown>, extraLabels: Record<string, string> = {}): string[] {
   const config = obj(raw.Config);
   const host = obj(raw.HostConfig);
   const img = obj(imageConfig);
   const fromImage = imageConfig !== undefined;
   const imageEnv = new Set(arr(img.Env).map(str));
   const imageLabels = obj(img.Labels);
-  const labels = Object.fromEntries(Object.entries(obj(config.Labels)).filter(([k, v]) => !(k in imageLabels && str(imageLabels[k]) === str(v))));
+  const labels = {
+    ...Object.fromEntries(Object.entries(obj(config.Labels)).filter(([k, v]) => !(k in imageLabels && str(imageLabels[k]) === str(v)))),
+    ...extraLabels,
+  };
   const args: string[] = [];
 
   const name = str(raw.Name).replace(/^\//, '');
@@ -267,6 +280,7 @@ function summarize(raw: Record<string, unknown>): InspectedBosunContainer {
     id: str(raw.Id),
     name: str(raw.Name).replace(/^\//, ''),
     image: str(config.Image),
+    composeImage: str(labels[COMPOSE_IMAGE_LABEL]) || str(config.Image),
     project: str(labels[COMPOSE_PROJECT]) || null,
     service: str(labels[COMPOSE_SERVICE]) || null,
     running: isTrue(obj(raw.State).Running),
@@ -402,14 +416,15 @@ fi
 export async function replaceBosunContainer(
   serverId: string, container: InspectedBosunContainer, image: string, opts: ReplaceOptions,
 ): Promise<ReplaceResult> {
-  const args = createArgs(container.raw, image, container.imageConfig);
+  const tag = composeTag(container.composeImage);
+  const args = createArgs(container.raw, image, container.imageConfig, tag ? { [COMPOSE_IMAGE_LABEL]: tag } : {});
   const script = replaceScript(args, {
     self: opts.self,
     healthTimeoutSec: opts.healthTimeoutSec ?? DEFAULT_SELF_HEALTH_SEC,
     name: container.name,
     image,
     commit: opts.commit,
-    as: container.image,
+    as: container.composeImage,
   });
   const r = await runOnServerId(serverId, `printf %s ${shq(Buffer.from(script).toString('base64'))} | base64 -d | sh`, {
     timeoutMs: (opts.self ? 20 : 15) * 60_000,
