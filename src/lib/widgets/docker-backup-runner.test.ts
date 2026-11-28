@@ -263,8 +263,7 @@ describe.skipIf(!hasSh)('backup fixes from the test instance (#77)', () => {
     fs.writeFileSync(path.join(bin, 'afile'), 'x');
     const repo = path.join(bin, 'afile', 'repo'); // a parent is a file: no account can create it
     const r = run('backup_restore.sh', { mode: 'list', kind: 'all', name: '-', settings: 'mode=list' }, { ...local(), BOSUN_CRED_BACKUP_DESTINATION_REPOSITORY: repo });
-    const last = r.stdout.trim().split('
-').pop()!;
+    const last = r.stdout.trim().split('\n').pop()!;
     const out = JSON.parse(last) as { status: { state: string; message: string }; rows: unknown[] };
     expect(out.status.state).toBe('Problem');
     expect(out.status.message).toContain('cannot be created');
@@ -274,9 +273,7 @@ describe.skipIf(!hasSh)('backup fixes from the test instance (#77)', () => {
   it('reports the snapshot id restic gives the snapshot after tagging it', () => {
     fakeDocker();
     const NEW = 'd'.repeat(64);
-    const r = run('backup_run.sh', { mode: 'run', kind: 'container', name: 'web', settings: 'volumes=true
-binds=false
-image=false' },
+    const r = run('backup_run.sh', { mode: 'run', kind: 'container', name: 'web', settings: 'volumes=true\nbinds=false\nimage=false' },
       { ...local(), FAKE_SNAPSHOTS: `[{"id":"${NEW}","short_id":"dddddddd"}]` });
     const done = parseScriptOutput(r.stdout).done ?? '';
     expect(runCalls().some(c => c.includes('tag'))).toBe(true);
