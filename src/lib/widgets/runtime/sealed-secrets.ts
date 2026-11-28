@@ -33,6 +33,8 @@ export function sealValue(value: string, scope: SealScope, masterKey: string, tt
   
   const json = JSON.stringify(payload);
   const iv = crypto.randomBytes(12);
+  
+  // Use the correct crypto API for GCM mode
   const cipher = crypto.createCipherGCM('aes-256-gcm', key, iv);
   
   let encrypted = cipher.update(json, 'utf8', 'binary');
@@ -59,7 +61,7 @@ export function openSealed(body: string, scope: SealScope, masterKey: string): s
     const authTag = combined.subarray(12, 28);
     const ciphertext = combined.subarray(28);
     
-    // Decrypt
+    // Decrypt using the correct crypto API for GCM mode
     const decipher = crypto.createDecipherGCM('aes-256-gcm', key, iv);
     decipher.setAuthTag(authTag);
     decipher.setAAD(Buffer.from(''));
