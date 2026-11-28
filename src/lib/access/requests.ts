@@ -348,15 +348,14 @@ export const MAX_WAIT_SECONDS = 50;
 
 export async function decideRequest(approver: TokenPayload, id: string, decision: 'approve' | 'deny', note: string | null, ip?: string): Promise<AccessRequestDto> {
   await expireStale();
-  if (approver.authType === 'api_key') throw new RequestError('Requests are decided by a signed-in person, not an API key', 403, 'FORBIDDEN');
+  // Who may decide is a matter of rights, not of who made the key: a signed-in person who holds the permission there
+  // (checked below). An API key never decides anything, so a key can never approve its own request. The person who
+  // created a key may decide its requests: on a one-admin install nobody else could.
+  if (approver.authType === 'api_key' || approver.apiKeyId) throw new RequestError('Requests are decided by a signed-in person, not an API key', 403, 'FORBIDDEN');
   const row = rowsToObjects(await rqlite.query('SELECT * FROM access_requests WHERE id = ?', [id]))[0];
   if (!row) throw new RequestError('Request not found', 404, 'NOT_FOUND');
   if (row.status !== 'pending') throw new RequestError(`This request is already ${row.status}`, 409, 'NOT_PENDING');
   if (row.requester_type === 'user' && row.requester_id === String(approver.userId)) throw new RequestError('You cannot decide your own request', 403, 'FORBIDDEN');
-  // An API key has no bell of its own: its creator is the person it acts for, and they must not decide it either.
-  if (row.requester_type === 'api_key' && (await apiKeyCreator(String(row.requester_id))) === String(approver.userId)) {
-    throw new RequestError('You cannot decide a request from your own API key', 403, 'FORBIDDEN');
-  }
   const defs = await registeredPermissionDefs();
   const def = permissionDef(String(row.permission), defs);
   if (!def) throw new RequestError('That permission no longer exists', 409, 'UNKNOWN_PERMISSION');

@@ -212,11 +212,26 @@ describe('one-time command access requests', () => {
     expect(h.state.runCalls).toHaveLength(0);
   });
 
-  it('does not let the person who created an API key decide the key\'s own request', async () => {
+  it('lets the person who created an API key decide its request when they hold the permission (a one-admin install)', async () => {
     h.state.apiKeyOwners['key-1'] = 'u-admin';
     const created = await createRequest(apiKey(), { kind: 'command', serverId: 'srv-1', command: 'id', as: 'service', reason: 'look' });
-    await expect(decideRequest(approver(), created.id, 'approve', null)).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
+    const approved = await decideRequest(approver(), created.id, 'approve', null);
+    expect(approved.status).toBe('approved');
+    expect(h.state.runCalls).toHaveLength(1);
+  });
+
+  it('does not let the creator approve what they do not hold themselves', async () => {
+    h.state.apiKeyOwners['key-1'] = 'u-op';
+    const created = await createRequest(apiKey(), { kind: 'command', serverId: 'srv-1', command: 'id', as: 'service', reason: 'look' });
+    const operator = { userId: 'u-op', username: 'op', role: 'operator', authType: 'user' } as never;
+    await expect(decideRequest(operator, created.id, 'approve', null)).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
     expect(h.state.runCalls).toHaveLength(0);
+  });
+
+  it('never lets an API key decide, not even a Full access key deciding its own request', async () => {
+    const created = await createRequest(apiKey(), { kind: 'command', serverId: 'srv-1', command: 'id', as: 'service', reason: 'look' });
+    const fullKey = { userId: 'apikey:key-1', username: 'ci key', role: 'admin', authType: 'api_key', apiKeyId: 'key-1' } as never;
+    await expect(decideRequest(fullKey, created.id, 'approve', null)).rejects.toMatchObject({ code: 'FORBIDDEN', status: 403 });
     expect(h.state.requests.get(created.id)!.status).toBe('pending');
   });
 
