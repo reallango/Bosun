@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "disk_usage",
   "name": "Disk Usage",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "Per-mount disk usage as tiles, bars or a table. Tracks the fullest disk and the root disk as history.",
   "author": "Bosun",
   "requires": {
@@ -137,7 +137,30 @@
                   "thresholds": {
                     "warning": 80,
                     "danger": 90
-                  }
+                  },
+                  "when": {
+                    "field": "data.metrics.disk.root_used_pct",
+                    "exists": true
+                  },
+                  "alternatives": [
+                    {
+                      "label": "{data.disks.0.mountPoint}",
+                      "value": "{data.disks.0.usagePercent}",
+                      "unit": "%",
+                      "bar": "{data.disks.0.usagePercent}",
+                      "thresholds": {
+                        "warning": 80,
+                        "danger": 90
+                      },
+                      "sub": "largest disk (no / mount)",
+                      "when": {
+                        "count": {
+                          "path": "data.disks"
+                        },
+                        "gt": 0
+                      }
+                    }
+                  ]
                 },
                 {
                   "label": "Fullest",
