@@ -1,0 +1,69 @@
+import { describe, it, expect } from 'vitest';
+import { tileLayout, labelLinePx, HORIZONTAL_ASPECT } from './tile-layout';
+import { balancedArrangement, predictedTileValuePx } from './arrangement';
+import { fitTileValues } from './sizing';
+
+const all = { bar: true, trend: true, sub: false };
+const px = (css: string) => Number((/([\d.]+)px\)$/.exec(css) ?? [])[1]);
+
+describe('tile layout', () => {
+  it('keeps the label and drops the trend line in a short tile, so the value has room', () => {
+    const l = tileLayout(150, 60, all);
+    expect(l.horizontal).toBe(false);
+    expect(l.show.trend).toBe(false);
+    expect(l.show.bar).toBe(true);
+    expect(l.valueHeight).toBeGreaterThanOrEqual(21);
+    // The label line is always counted, so the value never pushes it out.
+    expect(l.valueHeight + labelLinePx(150, 60)).toBeLessThanOrEqual(60);
+  });
+
+  it('puts a metrics tile of a 285x103 cell side by side, its value no longer squeezing the label out', () => {
+    const l = tileLayout(263, 81, all);
+    expect(l.horizontal).toBe(true);
+    expect(l.valueHeight + labelLinePx(263, 81)).toBeLessThanOrEqual(81);
+    expect(l.valueHeight).toBeGreaterThan(30);
+  });
+
+  it('drops the bar too when even that leaves no readable value', () => {
+    const l = tileLayout(100, 40, all);
+    expect(l.show).toMatchObject({ trend: false, bar: false });
+  });
+
+  it('keeps every part in a tile with room for them', () => {
+    expect(tileLayout(260, 200, { bar: true, trend: true, sub: true }).show).toEqual({ bar: true, trend: true, sub: true });
+  });
+
+  it('lays a wide, short tile out side by side, the value sized from the height (16x3 widget, 420x70 cells)', () => {
+    const l = tileLayout(398, 48, all);
+    expect(398 / 48).toBeGreaterThan(HORIZONTAL_ASPECT);
+    expect(l.horizontal).toBe(true);
+    expect(l.show.trend).toBe(true);
+    expect(l.valueWidth).toBeLessThan(398 / 2);
+    const fit = fitTileValues([{ number: '45.3', unit: '%' }], { width: 398, height: 48, valueWidth: l.valueWidth, valueHeight: l.valueHeight });
+    expect(px(fit.fontSize)).toBeGreaterThan(16);
+    expect(px(fit.fontSize)).toBeLessThanOrEqual(l.valueHeight);
+  });
+
+  it('never sizes a value taller than the height it was given', () => {
+    const fit = fitTileValues([{ number: '7', unit: '' }], { width: 400, height: 300, valueHeight: 30 });
+    expect(px(fit.fontSize)).toBeLessThanOrEqual(30);
+  });
+});
+
+describe('the arrangement prefers the one that shows the values largest', () => {
+  it('stacks 5 metric tiles at 12x8 (635x484) instead of 5 across with ~17px values', () => {
+    const a = balancedArrangement(5, 635, 484, 'stat', 8, { valueChars: 5, parts: all });
+    expect(a.cols).toBe(1);
+    const across = predictedTileValuePx((635 - 32) / 5, 484, 5, all);
+    const stacked = predictedTileValuePx(a.cellWidth, a.cellHeight, 5, all);
+    expect(stacked).toBeGreaterThan(across * 1.25);
+  });
+
+  it('stacks server summary tiles at 12x8 too', () => {
+    expect(balancedArrangement(5, 635, 484, 'stat', 8, { valueChars: 7, maxCols: 5 }).cols).toBe(1);
+  });
+
+  it('still puts tiles side by side in a wide widget', () => {
+    expect(balancedArrangement(4, 800, 200, 'stat', 8, { valueChars: 4, parts: all }).rows).toBe(1);
+  });
+});

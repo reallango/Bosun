@@ -109,7 +109,7 @@ export const FILL_VALUE_COMPACT = 'whitespace-nowrap font-semibold leading-none 
 export const FILL_GAUGE_VALUE = 'whitespace-nowrap font-semibold leading-none tabular-nums [font-size:clamp(0.8rem,24cqmin,3.5rem)]';
 
 /** A tile's or gauge's label: never below 0.85rem, growing with the card up to 1.1rem. */
-export const FILL_LABEL = 'truncate text-muted-foreground [font-size:clamp(0.85rem,max(3.4cqw,5cqmin),1.1rem)]';
+export const FILL_LABEL = 'shrink-0 truncate text-muted-foreground [font-size:clamp(0.85rem,max(3.4cqw,5cqmin),1.1rem)]';
 
 /** The label under the value inside a ring, used when the card is too short to put it above the ring. */
 export const FILL_GAUGE_LABEL = 'truncate text-muted-foreground [font-size:clamp(0.75rem,15cqmin,1rem)]';

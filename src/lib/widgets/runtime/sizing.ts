@@ -102,6 +102,10 @@ export interface FitRoom {
 export interface TileFitOptions extends FitRoom {
   size?: BlockSize;
   compact?: boolean;
+  /** The width the value has when it is narrower than the card (the left column of a side-by-side tile). */
+  valueWidth?: number;
+  /** The most height the value's line(s) may take (what the label and the tile's other parts leave; see tile-layout). */
+  valueHeight?: number;
 }
 
 export interface GaugeFitOptions extends FitRoom {
@@ -137,7 +141,7 @@ export const unitOnOwnLine = (unit: string | undefined, fit: ValueFit): boolean 
  * largest size that fits, and the unit follows on a smaller line. `%` is part of the number, so it moves only when the
  * bare number itself cannot reach the floor. The decision is made once for the whole block, from its widest value.
  */
-function fitValues(values: readonly ValueText[], size: BlockSize, measured: boolean, fitPx: (chars: number) => number, roomPx: number, floorRem: number, maxRem: number, legacy: string): ValueFit {
+function fitValues(values: readonly ValueText[], size: BlockSize, measured: boolean, fitPx: (chars: number) => number, roomPx: number, floorRem: number, maxRem: number, legacy: string, heightPx = Number.POSITIVE_INFINITY): ValueFit {
   const fullChars = longestValueLength(values.map(v => withUnit(v.number, v.unit)));
   if (!measured) {
     return { fontSize: legacy, unitFontSize: `${UNIT_SCALE}em`, split: false, splitPercent: false };
@@ -149,7 +153,9 @@ function fitValues(values: readonly ValueText[], size: BlockSize, measured: bool
   const longestPercent = Math.max(0, ...percentNumbers);
   const splitPercent = split && longestPercent > 0 && fitPx(longestPercent) < floorPx;
   const chars = split ? Math.max(1, ...values.map(v => textLength(splitLine(v, splitPercent)))) : fullChars;
-  const valuePx = Math.max(floorPx, SIZE_SCALE[size] * Math.min(roomPx, fitPx(chars), maxRem * ROOT_FONT_PX));
+  // The value's line(s) never take more height than the card leaves them (a split value has a smaller unit line too).
+  const heightCap = split ? heightPx / (1 + UNIT_SCALE) : heightPx;
+  const valuePx = Math.max(floorPx, Math.min(heightCap, SIZE_SCALE[size] * Math.min(roomPx, fitPx(chars), maxRem * ROOT_FONT_PX)));
   return {
     fontSize: `max(${floorRem}rem, ${round2(valuePx)}px)`,
     unitFontSize: `max(${UNIT_FLOOR_REM}rem, ${round2(valuePx * UNIT_SCALE)}px)`,
@@ -161,16 +167,18 @@ function fitValues(values: readonly ValueText[], size: BlockSize, measured: bool
 /** Fit a `stat` block's values to its measured tile. */
 export function fitTileValues(values: readonly ValueText[], opts: TileFitOptions): ValueFit {
   const { width, height, size = 'md', compact = false } = opts;
-  const minSide = Math.min(width, height);
-  const roomPx = compact ? Math.min(0.15 * width, 0.22 * minSide) : Math.max(0.15 * width, 0.25 * minSide);
+  const valueWidth = opts.valueWidth ?? width;
+  const minSide = Math.min(valueWidth, height);
+  const roomPx = compact ? Math.min(0.15 * valueWidth, 0.22 * minSide) : Math.max(0.15 * valueWidth, 0.25 * minSide);
   const fullChars = longestValueLength(values.map(v => withUnit(v.number, v.unit)));
   return fitValues(
     values, size, width > 0 && height > 0,
-    chars => (tileFitCqw(chars) / 100) * width,
+    chars => (tileFitCqw(chars) / 100) * valueWidth,
     roomPx,
     TILE_VALUE_FLOOR_REM,
     TILE_VALUE_MAX_REM,
     tileValueFontSize(fullChars, size, compact),
+    opts.valueHeight,
   );
 }
 

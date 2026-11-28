@@ -45,13 +45,13 @@ export function Bar({ value, color, tone, className }: { value: number; color?: 
 }
 
 /** A small line of a metric's recent history. It draws nothing when the host has no history for it. */
-export function Sparkline({ trend, tone }: { trend: TrendSpec; tone?: StatToneName | null }) {
+export function Sparkline({ trend, tone, className }: { trend: TrendSpec; tone?: StatToneName | null; className?: string }) {
   const data = useTrendData();
   const points = data ? shapeSparkline(data.series[trend.metric] ?? [], trendWindowSec(trend.window), data.to) : [];
   if (points.length < 2) return null;
   const stroke = tone === 'danger' ? 'stroke-destructive' : tone === 'warning' ? 'stroke-warning' : tone === 'success' ? 'stroke-success' : 'stroke-primary';
   return (
-    <svg viewBox="0 0 100 30" preserveAspectRatio="none" className={SPARKLINE} aria-hidden="true">
+    <svg viewBox="0 0 100 30" preserveAspectRatio="none" className={className ?? SPARKLINE} aria-hidden="true">
       <path d={sparklinePath(points)} fill="none" strokeWidth={1.5} vectorEffect="non-scaling-stroke" className={stroke} />
     </svg>
   );

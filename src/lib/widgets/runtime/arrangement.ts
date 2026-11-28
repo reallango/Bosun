@@ -4,6 +4,7 @@
  * same number of items and no row is left half empty. Pure (no I/O), so the choice can be tested on its own.
  */
 import { TILE_FIT_CQW, TILE_VALUE_FLOOR_REM, type MinItemWidth } from './sizing';
+import { tileLayout, type TileParts } from './tile-layout';
 
 export type ArrangementKind = 'stat' | 'gauges';
 
@@ -26,6 +27,8 @@ export interface ArrangementOptions {
    * a tall, narrow widget, so it only caps the arrangement: fewer columns (more rows) stay possible.
    */
   maxCols?: number;
+  /** The optional parts of the block's tiles, so the predicted value size accounts for what shares the tile. */
+  parts?: TileParts;
 }
 
 /** A `minItemWidth` in px (the rem values the fallback grid used, at 16px per rem). */
@@ -45,6 +48,9 @@ const ROOT_FONT_PX = 16;
 
 const EPSILON = 1e-9;
 
+/** How much larger a tile arrangement's values must be to beat a better-shaped one. */
+const VALUE_WIN = 1.25;
+
 /** The divisors of `n`, ascending: the possible column counts of a balanced grid. */
 export function divisors(n: number): number[] {
   const out: number[] = [];
@@ -59,6 +65,25 @@ export function divisors(n: number): number[] {
 export function tileMinWidth(chars: number): number {
   if (!Number.isFinite(chars) || chars <= 0) return 0;
   return Math.ceil((chars * TILE_VALUE_FLOOR_REM * ROOT_FONT_PX * 100) / TILE_FIT_CQW) + TILE_PADDING_PX;
+}
+
+/** A tile card's padding and border around its content (p-2.5 and 1px), on each axis. */
+const CARD_INSET_PX = 22;
+const TILE_VALUE_MAX_PX = 6 * ROOT_FONT_PX;
+
+/**
+ * The value size (px) a tile in a `cellWidth` x `cellHeight` cell would get: the same rules as the renderer (fit to the
+ * value's length and the card's proportions, capped by the height the label and the other parts leave).
+ */
+export function predictedTileValuePx(cellWidth: number, cellHeight: number, chars: number, parts: TileParts = { bar: false, trend: false, sub: false }): number {
+  const w = cellWidth - CARD_INSET_PX;
+  const h = cellHeight - CARD_INSET_PX;
+  if (w <= 0 || h <= 0) return 0;
+  const layout = tileLayout(w, h, parts);
+  const vw = layout.valueWidth;
+  const room = Math.max(0.15 * vw, 0.25 * Math.min(vw, h));
+  const fit = (TILE_FIT_CQW / 100) * vw / Math.max(1, chars);
+  return Math.min(layout.valueHeight, room, fit, TILE_VALUE_MAX_PX);
 }
 
 /** How good one candidate is for its kind: a ring wants a square cell, a tile wants area near the target aspect. */
@@ -96,14 +121,18 @@ export function balancedArrangement(n: number, width: number, height: number, ki
   const floor = Math.max(opts.minItemWidth ?? 0, kind === 'stat' ? tileMinWidth(opts.valueChars ?? 0) : 0);
   const eligible = ordered.filter(c => c.cellWidth >= floor && c.cellHeight > 0);
   if (!eligible.length) return ordered.reduce((best, c) => (c.cellWidth > best.cellWidth ? c : best));
+  // Rings: the larger square cell. Tiles: the better shape, unless another arrangement shows the values clearly larger
+  // (at least VALUE_WIN times): a tall, narrow grid of tiles with 16px numbers loses to a stack that shows them at 45px.
+  const valueOf = (c: Arrangement) => kind === 'stat' ? predictedTileValuePx(c.cellWidth, c.cellHeight, opts.valueChars ?? 4, opts.parts) : 0;
   let best = eligible[0];
-  let bestScore = cellScore(kind, best.cellWidth, best.cellHeight);
   for (const candidate of eligible.slice(1)) {
+    const value = valueOf(candidate);
+    const bestValue = valueOf(best);
     const score = cellScore(kind, candidate.cellWidth, candidate.cellHeight);
-    if (score > bestScore + EPSILON) {
-      best = candidate;
-      bestScore = score;
-    }
+    const bestScore = cellScore(kind, best.cellWidth, best.cellHeight);
+    const clearlyLarger = kind === 'stat' && value > bestValue * VALUE_WIN;
+    const clearlySmaller = kind === 'stat' && value * VALUE_WIN < bestValue;
+    if (clearlyLarger || (!clearlySmaller && score > bestScore + EPSILON)) best = candidate;
   }
   return best;
 }
