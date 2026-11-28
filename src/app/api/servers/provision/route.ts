@@ -15,6 +15,7 @@ import {
 import { sshExec, sshExecWithKey, pinnedHostKey, stripSudo, shq, asRootCommand, type SshAuth } from '@/lib/ssh/admin-exec';
 import { DEFAULT_SERVICE_ACCOUNT, SERVICE_ACCOUNT_RE } from '@/lib/ssh/service-account';
 import crypto from 'crypto';
+import { sudoersScript, unlockScript } from '@/lib/ssh/provision-scripts';
 
 /** Setup steps that start with this are shown as warnings, not successes. */
 const WARNING = 'Warning: ';
@@ -30,19 +31,6 @@ function psQuote(value: string): string {
     return `'${value.replace(/'/g, "''")}'`;
 }
 
-/**
- * Shell script (run as root) that installs a validated sudoers drop-in giving
- * the service account passwordless sudo. Bosun runs its privileged actions
- * (OS updates, restart/shut down, installing wakeonlan, docker fallback) with
- * `sudo -n`, which fails rather than prompting. The rule is checked with
- * visudo before it is installed, so a bad rule can never break sudo. Only
- * characters allowed by SERVICE_ACCOUNT_RE reach the script.
- */
-function sudoersScript(serviceAccount: string): string {
-    const file = `bosun-${serviceAccount.replace(/[^A-Za-z0-9_-]/g, '_')}`;
-    return `f=$(mktemp) && echo "${serviceAccount} ALL=(ALL) NOPASSWD:ALL" > "$f" && `
-        + `visudo -cf "$f" >/dev/null && install -m 440 -o root -g root "$f" /etc/sudoers.d/${file}; rc=$?; rm -f "$f"; exit $rc`;
-}
 
 /** Add the Bosun public key to the service account's authorized_keys (idempotent). */
 function installKeyScript(serviceAccount: string, publicKey: string): string {
@@ -91,6 +79,9 @@ async function setupLinux(
     } else {
         steps.push(`Service account exists: ${serviceAccount}`);
     }
+    // A new (or earlier, locked) account without a password: key login must work on hosts without PAM too.
+    const unlock = await sshExec(sshConfig, asRoot(unlockScript(serviceAccount)));
+    if (unlock.exitCode !== 0) steps.push(`${WARNING}Could not unlock the service account for key login (${stripSudo(unlock.stderr) || `exit ${unlock.exitCode}`})`);
 
     // Only join the docker group if Docker is installed (the group exists). Without
     // it this is a warning, not an error: run Provision again once Docker is installed.
@@ -107,8 +98,10 @@ async function setupLinux(
     // but actions that need root will ask for sudo to be configured by hand.
     const sudoersResult = await sshExec(sshConfig, asRoot(sudoersScript(serviceAccount)));
     steps.push(sudoersResult.exitCode === 0
-        ? 'Enabled passwordless sudo for the service account'
-        : `${WARNING}Could not enable passwordless sudo (${stripSudo(sudoersResult.stderr) || `exit ${sudoersResult.exitCode}`}); restart, shut down and OS updates need it`);
+        ? 'Enabled passwordless sudo for the service account (checked with sudo -n)'
+        : sudoersResult.exitCode === 4
+            ? `${WARNING}Installed the sudo rule, but sudo -n still asks the service account for a password (another rule in /etc/sudoers or /etc/sudoers.d wins); restart, shut down and OS updates need it`
+            : `${WARNING}Could not enable passwordless sudo (${stripSudo(sudoersResult.stderr) || `exit ${sudoersResult.exitCode}`}); restart, shut down and OS updates need it`);
 
     const installResult = await sshExec(sshConfig, asRoot(installKeyScript(serviceAccount, publicKey)));
     if (installResult.exitCode !== 0) {
@@ -288,7 +281,7 @@ async function setupShellAccount(args: {
     );
     steps.push(windows
         ? `Created the non-admin shell account ${shellAccount}: standard user, not an administrator, random password nobody knows, key-only (verified by logging in as it)`
-        : `Created the non-admin shell account ${shellAccount}: no sudo, no Docker group, password locked, key-only (verified by logging in as it)`);
+        : `Created the non-admin shell account ${shellAccount}: no sudo, no Docker group, no password, key-only (verified by logging in as it)`);
     if (run.stdout.includes('BOSUN_SSHD_RESTRICTED')) steps.push(`Blocked port, agent, X11 and tunnel forwarding for ${shellAccount} in sshd`);
     else if (windows) steps.push(`${WARNING}sshd was not restricted for ${shellAccount} (the sshd_config change did not validate or could not be checked, so it was left unchanged); the account still has no admin rights.`);
     else steps.push(`${WARNING}sshd was not restricted for ${shellAccount} (${run.stdout.includes('BOSUN_SSHD_NOINCLUDE') ? 'sshd_config does not include sshd_config.d' : 'the new sshd configuration did not validate, so it was left unchanged'}); the account still has no admin rights.`);
@@ -515,7 +508,7 @@ export async function POST(request: NextRequest) {
         if (testSuccess && targetServerId && previousAccount && previousAccount !== service_account) {
             const how = isWindowsHost
                 ? 'remove it with Remove-LocalUser'
-                : `remove it with userdel -r ${previousAccount} and delete /etc/sudoers.d/bosun-${previousAccount.replace(/[^A-Za-z0-9_-]/g, '_')}`;
+                : `remove it with userdel -r ${previousAccount} and delete /etc/sudoers.d/zz-bosun-${previousAccount.replace(/[^A-Za-z0-9_-]/g, '_')}`;
             steps.push(`${WARNING}The old service account "${previousAccount}" still exists on this host (its Bosun key was ${replace_keys !== false ? 'retired' : 'not removed'}). It is not deleted automatically: ${how} if nothing else uses it.`);
         }
 

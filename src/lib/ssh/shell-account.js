@@ -20,7 +20,8 @@ const shq = (s) => `'${String(s).replace(/'/g, `'\\''`)}'`;
 /**
  * Script (run as root) that creates or repairs the shell account:
  *  - no sudo/wheel/docker/... membership, even if the account already existed with some;
- *  - password locked (only the key works);
+ *  - no password at all (`*`: nothing to log in with but the key). A locked account (`!`) is not used: OpenSSH without PAM
+ *    (Alpine) refuses key logins for locked accounts too;
  *  - its key installed (replacing earlier keys, or added next to them);
  *  - the admin account's home closed to everyone else;
  *  - sshd told never to forward ports, agents, X11 or tunnels for this account.
@@ -37,7 +38,7 @@ function shellAccountScript(opts) {
     `sh_path=/bin/sh; [ -x /bin/bash ] && sh_path=/bin/bash`,
     `if ! id "$U" >/dev/null 2>&1; then useradd -m -s "$sh_path" "$U" || exit 11; fi`,
     `for g in ${groups}; do if getent group "$g" >/dev/null 2>&1; then gpasswd -d "$U" "$g" >/dev/null 2>&1; fi; done`,
-    `passwd -l "$U" >/dev/null 2>&1 || usermod -L "$U" || exit 12`,
+    `usermod -p '*' "$U" || exit 12`,
     `home=$(getent passwd "$U" | cut -d: -f6); [ -n "$home" ] || exit 13`,
     `d="$home/.ssh"; ak="$d/authorized_keys"; mkdir -p "$d" || exit 14`,
     opts.replaceKeys
