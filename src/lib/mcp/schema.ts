@@ -49,11 +49,14 @@ function paramProperties(params: Record<string, ParamSpec>): { properties: JsonS
 }
 
 /** A dataset tool: server_id plus the dataset script's arguments. A parameter with a default may be left out. */
-export function datasetInputSchema(params: Record<string, ParamSpec>): ObjectJsonSchema {
+export function datasetInputSchema(params: Record<string, ParamSpec>, opts: { reveal?: boolean } = {}): ObjectJsonSchema {
   const { properties, required } = paramProperties(params);
+  const reveal = opts.reveal ? {
+    reveal_secrets: { type: 'boolean', description: 'Show the real values of secret-looking settings instead of sealed placeholders (written to the audit log).' },
+  } : {};
   return {
     type: 'object',
-    properties: { server_id: SERVER_ID, ...(properties as Record<string, JsonSchema>) },
+    properties: { server_id: SERVER_ID, ...(properties as Record<string, JsonSchema>), ...reveal },
     required: ['server_id', ...required],
     additionalProperties: false,
   };

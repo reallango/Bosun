@@ -6,6 +6,7 @@
  */
 import type { WidgetSpec } from '@/lib/widgets/runtime/spec';
 import { targetLabel } from '@/lib/widgets/runtime/resources';
+import { revealAllowed } from '@/lib/widgets/runtime/sealed-secrets';
 import type { CatalogTool, JsonSchema, ObjectJsonSchema } from './types';
 import { actionInputSchema, datasetInputSchema } from './schema';
 
@@ -81,9 +82,10 @@ export function buildWidgetTools(sources: WidgetToolSource[], canUse: CanUse, bl
           `Needs the "${label}" permission.`,
           ds.target ? `Acts on ${targetLabel(ds.target)}; pass "${ds.target.param}".` : undefined,
           ds.resources ? 'Rows are filtered to the stacks/containers you may see.' : undefined,
+          'Secret-looking values come back as bosun-sealed placeholders, which actions on the same target accept unchanged.',
           'Use servers_list to find server ids.',
         ].filter(Boolean).join(' '),
-        inputSchema: datasetInputSchema(script.params),
+        inputSchema: datasetInputSchema(script.params, { reveal: revealAllowed(ds.permission) }),
         annotations: { readOnlyHint: true, openWorldHint: false },
         widgetType: w.type,
         widgetDisplayName: w.displayName,

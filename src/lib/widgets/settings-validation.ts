@@ -5,14 +5,14 @@
 import { lookMinSize, type LooksSpec } from './runtime/looks';
 
 /** An unknown look cannot be saved: the dialog only offers the declared ones. */
-function lookProblem(looks: LooksSpec | undefined, look: unknown): string | null {
+export function lookProblem(looks: LooksSpec | undefined, look: unknown): string | null {
   if (!looks || look === undefined || look === null) return null;
   if (typeof look === 'string' && looks.options.some(o => o.id === look)) return null;
   return `Unknown look ${JSON.stringify(look)}; choose one of: ${looks.options.map(o => o.id).join(', ')}`;
 }
 
 /** A size below the floor the current look (or the instance) needs cannot be saved. */
-function sizeProblem(
+export function sizeProblem(
   looks: LooksSpec | undefined, look: unknown, gridW: number | undefined, gridH: number | undefined,
   minW: number, minH: number,
 ): string | null {

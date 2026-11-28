@@ -3,6 +3,7 @@ import { loadDataset, loadWidgetSpec } from '@/lib/widgets/runtime/execute';
 import { serverVisible } from '@/lib/permissions/effective';
 import { requirePermission } from '@/lib/permissions/authorize';
 import { filterRows, resolveTarget, viewFilter } from '@/lib/widgets/runtime/resource-check';
+import { auditReveal, sealForViewer } from '@/lib/widgets/runtime/dataset-secrets';
 import { runWidgetAction } from '@/lib/widgets/runtime/run-action';
 import { openTerminalAction } from '@/lib/widgets/runtime/terminal-action';
 import { consumeActionRateLimit } from '@/lib/utils/rate-limiter';
@@ -20,6 +21,8 @@ export const defaultWidgetDeps: WidgetDeps = {
   viewFilter,
   loadDataset,
   filterRows,
+  sealForViewer,
+  auditReveal,
   resolveTarget,
   runWidgetAction,
   openTerminalAction,
