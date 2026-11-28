@@ -10,7 +10,7 @@ export const ITEM_GAP_PX = 8;
 export const ITEM_GAP_COMPACT_PX = 6;
 
 export interface ItemGridBoxProps {
-  /** The measured arrangement; null before the box is measured, and when the block fixes its own columns. */
+  /** The measured arrangement; null before the box is measured. */
   arrangement: Arrangement | null;
   /** The cell gap in px; without it the class keeps its own gap. */
   gap?: number;
@@ -31,7 +31,7 @@ export function ItemGridBox({ arrangement, gap, className, children, innerRef }:
 export interface ItemGridProps {
   /** Inside a widget, filling its body (a dialog or page keeps the reading layout). */
   fill: boolean;
-  /** A fixed column count from the block, which wins over the arrangement. */
+  /** The block's `columns`: inside a widget the most columns the arrangement may use; elsewhere the fixed count. */
   columns?: number;
   minItemWidth?: MinItemWidth;
   kind: ArrangementKind;
@@ -46,14 +46,14 @@ export interface ItemGridProps {
 
 /**
  * A stat or gauge grid that fills a widget: it measures its own box and lays the items out in the balanced arrangement for
- * that box, so the tiles or rings rearrange as the widget is resized. Before the first measurement, and whenever the block
- * fixes a `columns` count, the class alone decides the layout.
+ * that box, so the tiles or rings rearrange as the widget is resized. A block's `columns` caps the columns (a tall,
+ * narrow widget still stacks its items). Before the first measurement the class alone decides the layout.
  */
 export function ItemGrid({ fill, columns, minItemWidth, kind, count, valueChars, compact, className, children }: ItemGridProps) {
   const { ref, info } = useMeasuredSize<HTMLDivElement>();
   const gap = compact ? ITEM_GAP_COMPACT_PX : ITEM_GAP_PX;
-  const arrangement = fill && !columns && info.width > 0 && info.height > 0
-    ? balancedArrangement(count, info.width, info.height, kind, gap, { minItemWidth: MIN_ITEM_WIDTH_PX[minItemWidth ?? 'md'], valueChars })
+  const arrangement = fill && info.width > 0 && info.height > 0
+    ? balancedArrangement(count, info.width, info.height, kind, gap, { minItemWidth: MIN_ITEM_WIDTH_PX[minItemWidth ?? 'md'], valueChars, maxCols: columns })
     : null;
   return <ItemGridBox innerRef={ref} arrangement={arrangement} gap={fill ? gap : undefined} className={className}>{children}</ItemGridBox>;
 }

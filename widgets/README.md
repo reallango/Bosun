@@ -597,7 +597,7 @@ makes each item largest:
 
 The block's own keys still decide first:
 
-- `columns` (a fixed count) wins over the arrangement and keeps that many columns.
+- `columns` caps the arrangement inside a widget: it never uses more columns than that, but a tall, narrow widget still stacks the items in fewer columns. In dialogs and pages (outside a widget) it is the fixed count.
 - `minItemWidth` is a lower bound: a candidate whose cells would be narrower than it is left out. If every candidate is
   narrower than the bound, the widest one wins, because width is then the binding constraint.
 - A compact widget (short height, or `density: "compact"`) uses the smaller gap, and the arrangement follows it.
@@ -615,7 +615,7 @@ package that uses any of these keys must declare `"requires": { "api": 8 }`.
 | --- | --- | --- | --- |
 | `size` | `stat`, `gauges` | `"md"` (default), `"sm"`, `"lg"` | Scales the value and the label together. |
 | `minItemWidth` | `stat`, `gauges` | `"md"` (default), `"xs"`, `"sm"`, `"lg"` | The smallest width of a tile or gauge cell: the arrangement drops candidates narrower than it, and the fallback grid uses it before the body is measured. |
-| `columns` | `stat`, `gauges` | the balanced arrangement (default), or a whole number 1-6 | A fixed number of columns instead of the arrangement. |
+| `columns` | `stat`, `gauges` | the balanced arrangement (default), or a whole number 1-6 | The most columns the arrangement may use inside a widget (the fixed count in dialogs and pages). |
 | `thickness` | `gauges` block or item | `"normal"` (default), `"thin"`, `"thick"` | The width of the ring stroke. An item overrides its block. |
 | `emphasis` | `stat` or `gauges` item | `"normal"` (default), `"muted"` | Dims the value of a secondary item. A tone still wins on the number. |
 | `decimals` | `stat` or `gauges` item | `%`: 1 (default); other values: as given; 0-3 | The most decimals the value shows; trailing zeros are dropped and a `%` value from 100 up is whole. |

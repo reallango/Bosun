@@ -98,6 +98,30 @@ describe('the arrangement of a stat or gauge block', () => {
   });
 });
 
+describe('a block that sets columns', () => {
+  it('stacks two tiles with columns: 2 in a tall, narrow widget (cpu_memory at 4x12)', () => {
+    const a = balancedArrangement(2, 190, 560, 'stat', 8, { maxCols: 2, valueChars: 5 });
+    expect([a.cols, a.rows]).toEqual([1, 2]);
+  });
+  it('stacks two rings with columns: 2 in a tall, narrow widget', () => {
+    const a = balancedArrangement(2, 190, 560, 'gauges', 8, { maxCols: 2 });
+    expect([a.cols, a.rows]).toEqual([1, 2]);
+  });
+  it('keeps them side by side when the widget is wide', () => {
+    const a = balancedArrangement(2, 600, 200, 'stat', 8, { maxCols: 2, valueChars: 5 });
+    expect([a.cols, a.rows]).toEqual([2, 1]);
+  });
+  it('stacks five tiles with columns: 5 in a tall widget (server_summary at 6x12)', () => {
+    const a = balancedArrangement(5, 300, 560, 'stat', 8, { maxCols: 5, valueChars: 4 });
+    expect(a.cols).toBe(1);
+  });
+  it('never uses more columns than the block allows', () => {
+    const a = balancedArrangement(6, 2000, 100, 'stat', 8, { maxCols: 3, valueChars: 3 });
+    expect(a.cols).toBeLessThanOrEqual(3);
+    expect(a.cols * a.rows).toBe(6);
+  });
+});
+
 describe('the lower bounds of a tile', () => {
   it('gives the width a value needs at the readable floor', () => {
     expect(tileMinWidth(0)).toBe(0);

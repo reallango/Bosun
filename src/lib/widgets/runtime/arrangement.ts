@@ -21,6 +21,11 @@ export interface ArrangementOptions {
   minItemWidth?: number;
   /** The widest value of the block in characters, so a tile is never narrower than that value at the readable floor. */
   valueChars?: number;
+  /**
+   * The most columns the block allows (its `columns`). Inside a widget a fixed count would keep two tiles side by side in
+   * a tall, narrow widget, so it only caps the arrangement: fewer columns (more rows) stay possible.
+   */
+  maxCols?: number;
 }
 
 /** A `minItemWidth` in px (the rem values the fallback grid used, at 16px per rem). */
@@ -77,7 +82,8 @@ export function balancedArrangement(n: number, width: number, height: number, ki
   const g = Math.max(0, gap);
   const boxWidth = Math.max(0, width);
   const boxHeight = Math.max(0, height);
-  const candidates = divisors(count).map(cols => {
+  const cap = opts.maxCols && opts.maxCols > 0 ? Math.floor(opts.maxCols) : count;
+  const candidates = divisors(count).filter(cols => cols <= cap).map(cols => {
     const rows = count / cols;
     return {
       cols, rows,
