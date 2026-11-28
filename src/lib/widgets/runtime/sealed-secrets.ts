@@ -62,13 +62,43 @@ export function sealDeep<T>(data: T, scope: SealScope, masterKey: string): T {
   return maskDeep(data, v => sealValue(v, scope, masterKey));
 }
 
-/** A copy with every sealed placeholder opened again. Throws when one cannot be opened for this scope. */
-export function unsealDeep<T>(data: T, scope: SealScope, masterKey: string): T {
+/** A copy with every sealed placeholder opened again; the opened values are added to `opened`. Throws when one cannot be opened for this scope. */
+export function unsealDeep<T>(data: T, scope: SealScope, masterKey: string, opened: string[] = []): T {
   const walk = (x: unknown): unknown => {
-    if (typeof x === 'string') return x.includes(PREFIX) ? x.replace(SEALED_RE, (_m, body: string) => openSealed(body, scope, masterKey)) : x;
+    if (typeof x === 'string') return x.includes(PREFIX) ? x.replace(SEALED_RE, (_m, body: string) => { const v = openSealed(body, scope, masterKey); opened.push(v); return v; }) : x;
     if (Array.isArray(x)) return x.map(walk);
     if (x && typeof x === 'object') return Object.fromEntries(Object.entries(x as Record<string, unknown>).map(([k, v]) => [k, walk(v)]));
     return x;
   };
   return walk(data) as T;
+}
+
+/** True when the value holds a sealed placeholder somewhere. */
+export function hasSealed(data: unknown): boolean {
+  return JSON.stringify(data ?? null).includes(PREFIX);
+}
+
+export const REVEAL_ARG = 'reveal_secrets';
+
+interface TargetLike { target?: { param: string } }
+
+/** The container or stack a dataset or action is about ('' when none). */
+export function targetName(spec: TargetLike, args: unknown): string {
+  const param = spec.target?.param;
+  if (!param || !args || typeof args !== 'object' || Array.isArray(args)) return '';
+  const v = (args as Record<string, unknown>)[param];
+  return typeof v === 'string' ? v : '';
+}
+
+/** The arguments without `reveal_secrets`, and whether it was asked for. */
+export function takeReveal(rawArgs: unknown): { args: Record<string, unknown>; reveal: boolean } {
+  const args = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? { ...(rawArgs as Record<string, unknown>) } : {};
+  const reveal = args[REVEAL_ARG] === true;
+  delete args[REVEAL_ARG];
+  return { args, reveal };
+}
+
+/** Real values may be shown only by datasets that already need more than a view permission. */
+export function revealAllowed(permission: string): boolean {
+  return !/(^|\.)view$/i.test(permission);
 }

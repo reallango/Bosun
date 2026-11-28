@@ -12,6 +12,7 @@ import type { ResourceFields, ResourceTarget } from '@/lib/widgets/runtime/resou
 import type { CatalogTool, ToolResult } from './types';
 import { errorResult, formatData, textResult, truncate } from './format';
 import { errorText, toolErrorFromBody, toolErrorFromResponse } from './errors';
+import { revealAllowed, takeReveal, targetName } from '@/lib/widgets/runtime/dataset-secrets';
 
 export interface WidgetDeps {
   loadWidgetSpec(type: string): Promise<LoadedSpec | null>;
@@ -24,6 +25,9 @@ export interface WidgetDeps {
   runWidgetAction(auth: TokenPayload, serverId: string, loaded: LoadedSpec, action: ActionSpec, body: ActionBody, opts?: { ip?: string }): Promise<NextResponse>;
   openTerminalAction(auth: TokenPayload, serverId: string, loaded: LoadedSpec, action: ActionSpec, ref: unknown): Promise<NextResponse>;
   consumeActionRateLimit(userId: string): { allowed: boolean };
+  /** Seal the secrets in data shown to the caller (dataset-secrets). */
+  sealForViewer<T>(data: T, scope: { serverId: string; target: string }): T;
+  auditReveal(userId: string, serverId: string, widgetType: string, datasetId: string, target: string, ip?: string): Promise<void>;
 }
 
 export interface ActionContext {
@@ -80,10 +84,12 @@ export async function callWidgetDataset(
   if (!ds) return errorResult(`Dataset "${datasetId}" is no longer available on ${tool.widgetType}.`);
   if (!(await deps.serverVisible(ctx.auth, serverId))) return errorResult(`Server not found: ${serverId}`);
 
-  const rawArgs: Record<string, unknown> = { ...args };
+  const { args: rawArgs, reveal } = takeReveal(args);
   delete rawArgs.server_id;
+  if (reveal && !revealAllowed(ds.permission)) return errorResult('Hidden values cannot be shown for this dataset: it needs more than a view permission.');
 
   let result: { data: unknown; collectedAt: string };
+  let plain = false;
   if (ds.target) {
     const resource = await deps.resolveTarget(serverId, loaded, ds.target, rawArgs[ds.target.param], 'byKind' in ds.target ? (rawArgs[ds.target.byKind] ?? loaded.spec.scripts?.[ds.script]?.params[ds.target.byKind]?.default) : undefined);
     const denied = await deps.requirePermission(ctx.auth, ds.permission, serverId, resource);
@@ -99,7 +105,12 @@ export async function callWidgetDataset(
     }
     result = await deps.loadDataset(serverId, loaded, datasetId, rawArgs);
     if (view !== 'all') result = { ...result, data: deps.filterRows(result.data, ds.resources!, view) };
+    // Server-wide manage data: the caller can already do anything there, nothing to seal.
+    plain = view === 'all' && revealAllowed(ds.permission);
   }
+  const target = targetName(ds, rawArgs);
+  if (reveal) await deps.auditReveal(ctx.auth.userId, serverId, tool.widgetType!, datasetId, target, ctx.ip);
+  else if (!plain) result = { ...result, data: deps.sealForViewer(result.data, { serverId, target }) };
 
   const formatted = formatData(result.data);
   const header = [

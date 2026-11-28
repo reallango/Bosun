@@ -16,6 +16,8 @@ import { ParamError } from '@/lib/widgets/runtime/command';
 import { decryptOrigin, editorFieldsOf, encryptOrigin, maskValues, resolveTokens, sanitizeOrigin } from '@/lib/widgets/jobs/origin';
 import { getJob, getOriginEnc, redactParams } from '@/lib/widgets/jobs/store';
 import { explainElevatedFor } from '@/lib/widgets/runtime/elevated';
+import { unsealParams } from '@/lib/widgets/runtime/dataset-secrets';
+import { targetName } from '@/lib/widgets/runtime/sealed-secrets';
 
 export interface ActionBody { params?: unknown; confirm?: unknown; ref?: unknown; widgetId?: unknown; origin?: unknown; savedFrom?: unknown }
 
@@ -29,6 +31,17 @@ export async function runWidgetAction(
     // What the audit log records: before saved secrets are put back, with text and secret-looking values masked.
     const auditParams = redactParams(body.params);
     const ip = opts.ip;
+
+    // Values the person saw sealed (dataset-secrets) and sent back unchanged: open them for this server and target only.
+    let unsealed: string[] = [];
+    try {
+      const target = targetName(action, body.params);
+      const p = unsealParams(body.params, { serverId, target });
+      const o = unsealParams(body.origin, { serverId, target });
+      body.params = p.params;
+      body.origin = o.params;
+      unsealed = [...p.opened, ...o.opened];
+    } catch (e) { return fail(e instanceof Error ? e.message : 'A hidden value can no longer be used', 409, 'SEALED_GONE'); }
 
     // Version 2 script action: the variant that applies to this host runs its package script. With `job: true` it runs
     // in the background (answers 202 with the job to follow), otherwise the answer comes when the script ends.
@@ -50,11 +63,11 @@ export async function runWidgetAction(
         if (action.job) {
           // Keep where it came from, with the secrets taken out and encrypted, so the screen can be reopened to correct it.
           let originEnc: string | null = null;
-          let scrub: string[] = [];
+          let scrub: string[] = [...unsealed];
           const origin = sanitizeOrigin(body.origin);
           if (origin && instance) {
             const masked = maskValues(editorFieldsOf(loaded.spec.screens?.[origin.screenId]), origin.values);
-            scrub = masked.secrets;
+            scrub = [...unsealed, ...masked.secrets];
             originEnc = encryptOrigin({ screenId: origin.screenId, context: origin.context, values: masked.values, secrets: masked.secrets });
           }
           const { job } = await startJob({ serverId, loaded, action, prepared, userId: auth.userId, params: (body.params && typeof body.params === 'object' ? body.params : {}) as Record<string, unknown>, instanceId: instance?.id, ip, originEnc, scrub });
