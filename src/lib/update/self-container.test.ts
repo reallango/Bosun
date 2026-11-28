@@ -3,7 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
-import { composeTag, createArgs, replaceScript } from './self-container';
+import { composeTag, createArgs, HEALTH_JS, replaceScript } from './self-container';
 
 const hasSh = (process.platform !== 'win32' || !!process.env.BOSUN_TEST_SH) && spawnSync('sh', ['-c', 'exit 0']).status === 0;
 
@@ -130,7 +130,8 @@ beforeEach(() => {
   log = path.join(bin, 'calls.log');
   fs.writeFileSync(log, '');
 });
-afterEach(() => { fs.rmSync(bin, { recursive: true, force: true }); });
+// A detached worker may still be exiting (Windows then refuses to remove its folder for a moment).
+afterEach(() => { try { fs.rmSync(bin, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 }); } catch { /* temp folder */ } });
 
 const fakeDocker = (body: string) => fs.writeFileSync(path.join(bin, 'docker'), `#!/bin/sh
 [ "$1" = ps ] && [ $# -eq 1 ] && exit 0
@@ -244,6 +245,47 @@ describe('the host script', () => {
     for (let i = 0; i < 100 && !calls().some(c => c[0] === 'rm'); i++) await new Promise(r2 => setTimeout(r2, 20));
     const verbs = calls().map(c => c[0]);
     expect(verbs).toEqual(expect.arrayContaining(['pull', 'rename', 'create', 'start', 'exec', 'rm']));
+  });
+
+  it.skipIf(!hasSh)('checks the commit of the new container with real code: passes on the target, rolls back on another', async () => {
+    // A fake "docker exec" that really runs the health check with node, against a mocked /api/health answer.
+    const mock = path.join(bin, 'mock-fetch.cjs');
+    fs.writeFileSync(mock, `globalThis.fetch = async () => ({ json: async () => ({ status: 'ok', version: { commit: process.env.FAKE_COMMIT } }) });`);
+    const exec = (reported: string) => fakeDocker(`case "$1" in
+      pull) exit 0 ;;
+      inspect) case "$5" in
+        '{{.State.Running}}') echo true ;;
+        '{{.Id}}') exit 1 ;;
+        '{{.State.Status}}') echo running ;;
+        '{{if .Config.Healthcheck}}yes{{else}}no{{end}}') echo yes ;;
+        '{{.State.Status}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}') echo 'running healthy' ;;
+      esac ;;
+      exec) shift; envs=''; while [ "$1" = -e ]; do envs="$envs $2"; shift 2; done; shift; shift; shift
+        env $envs FAKE_COMMIT=${reported} node --require ${JSON.stringify(mock)} -e "$1" ;;
+      rename|stop|start|rm) exit 0 ;;
+      create) echo ${NEW} ;;
+    esac`);
+    const waitFor = async (pred: () => boolean) => { for (let i = 0; i < 1600 && !pred(); i++) await new Promise(r2 => setTimeout(r2, 25)); };
+
+    exec('abcdef1234567890');
+    expect(run(script(true)).stdout).toContain('DONE started replacing bosun');
+    await waitFor(() => calls().some(c => c[0] === 'rm'));
+    expect(calls().find(c => c[0] === 'rm')).toEqual(['rm', '-f', 'bosun-bosun-prev']);
+
+    fs.writeFileSync(log, '');
+    exec('0000000deadbeef');
+    expect(run(script(true)).stdout).toContain('DONE started replacing bosun');
+    const restored = () => calls().some(c => c[0] === 'rename' && c[1] === 'bosun-bosun-prev' && c[2] === 'bosun');
+    await waitFor(restored);
+    expect(restored()).toBe(true);
+    expect(calls().some(c => c[0] === 'rm' && c[2] === 'bosun-bosun-prev')).toBe(false);
+  }, 60_000);
+
+  it('passes the commit to the health check as an environment variable, never inside the code', () => {
+    const s = script(true);
+    expect(s).toContain('-e BOSUN_EXPECT_COMMIT="$COMMIT"');
+    expect(s).not.toContain('startsWith($COMMIT)');
+    expect(HEALTH_JS).not.toContain('$');
   });
 
   it.skipIf(!hasSh)('does not touch anything when the pull fails', () => {
