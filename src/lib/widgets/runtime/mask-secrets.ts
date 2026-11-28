@@ -1,200 +1,99 @@
+/**
+ * Hide the values of secret-looking settings in text that is shown to people: environment lists, `.env` text, command lines and
+ * compose files. Names follow the same rule as editor fields with `mask: "secret-names"` (`isSecretName`), plus names ending in
+ * "key" (MASTER_KEY). A value that is only a variable reference (`${TOKEN}`, `$TOKEN`) is not a secret and stays as it is.
+ * A `Replacer` decides what stands in place of a value (by default `MASK`).
+ */
 import { isSecretName } from './layout';
 
 export const MASK = '********';
 
-/** A function that returns the text to show instead of a secret value. `name` is the variable or flag name. Default: () => MASK. */
+/** What to show instead of a secret value; `name` is the variable or flag name. */
 export type Replacer = (value: string, name: string) => string;
 
-/** True when a name is secret-looking: isSecretName(name) OR the name ends with "KEY" case-insensitively (MASTER_KEY, ACCESS_KEY, api-key). */
+const defaultReplace: Replacer = () => MASK;
+
+/** True when a name is secret-looking. */
 export function isSecretKey(name: string): boolean {
-  return isSecretName(name) || /KEY$/i.test(name);
+  return isSecretName(name) || /key$/i.test(name);
 }
 
-/** ["A=1", "API_TOKEN=abc"] -> ["A=1", "API_TOKEN=********"]. Entries without "=" or with an empty value stay unchanged. */
-export function maskEnvList(env: string[], replace?: Replacer): string[] {
-  return env.map(line => {
-    if (!line.includes('=')) return line;
-    
-    const [key, value] = line.split('=', 2);
-    if (value === '') return line;
-    
-    if (isSecretKey(key)) {
-      const replacement = replace ? replace(value, key) : MASK;
-      return `${key}=${replacement}`;
-    }
-    
-    return line;
-  });
+const isReference = (v: string) => /^\$(\{[A-Za-z_][A-Za-z0-9_]*(:?[-?+][^}]*)?\}|[A-Za-z_][A-Za-z0-9_]*)$/.test(v);
+
+/** Replace the value unless it is empty or a variable reference; quotes around the value are kept. */
+function hide(value: string, name: string, replace: Replacer): string {
+  const q = /^(["'])(.*)\1$/s.exec(value);
+  const inner = q ? q[2] : value;
+  if (inner === '' || isReference(inner)) return value;
+  const r = replace(inner, name);
+  return q ? `${q[1]}${r}${q[1]}` : r;
 }
 
-/** Multi-line .env text. Masks the value of each `KEY=value` line (also `export KEY=value`, and lines indented with spaces) whose KEY is secret. Comments (#) and blank lines unchanged. Keeps "\r\n" or "\n" line endings as they were. */
-export function maskEnvText(text: string, replace?: Replacer): string {
-  const lines = text.split(/\r?\n/);
-  const resultLines = lines.map(line => {
-    if (line.trim() === '' || line.trim().startsWith('#')) return line;
-    
-    // Match export KEY=value or KEY=value patterns
-    const match = /^(\s*)(export\s+)?([A-Z_][A-Z0-9_]*)=(.*)$/.exec(line);
-    if (!match) return line;
-    
-    const [, indent, , key, value] = match;
-    
-    // Skip if value is empty or only whitespace
-    if (value.trim() === '') return line;
-    
-    if (isSecretKey(key)) {
-      const replacement = replace ? replace(value, key) : MASK;
-      return `${indent}export ${key}=${replacement}`;
-    }
-    
-    return line;
-  });
-  
-  return resultLines.join('\n');
+/** `KEY=value` with a secret KEY gets its value hidden; anything else is returned unchanged. */
+function hidePair(s: string, replace: Replacer): string {
+  const eq = s.indexOf('=');
+  if (eq <= 0) return s;
+  const name = s.slice(0, eq);
+  if (!/^[A-Za-z_][A-Za-z0-9_.-]*$/.test(name) || !isSecretKey(name)) return s;
+  return `${name}=${hide(s.slice(eq + 1), name, replace)}`;
 }
 
-/** Command arguments array. ["--token", "abc"] -> ["--token", MASK]; ["--token=abc"] -> ["--token=********"]. A flag is secret when its name without leading dashes passes isSecretKey (--token, --password, --api-key, --secret). Also masks "KEY=value" elements whose KEY is secret. */
-export function maskArgs(args: string[], replace?: Replacer): string[] {
-  return args.map(arg => {
-    // Handle --key=value format
-    if (arg.includes('=')) {
-      const [key, value] = arg.split('=', 2);
-      if (key.startsWith('--')) {
-        const flagName = key.slice(2);
-        if (isSecretKey(flagName)) {
-          const replacement = replace ? replace(value, flagName) : MASK;
-          return `${key}=${replacement}`;
-        }
-      } else if (key.startsWith('-')) {
-        const flagName = key.slice(1);
-        if (isSecretKey(flagName)) {
-          const replacement = replace ? replace(value, flagName) : MASK;
-          return `${key}=${replacement}`;
-        }
-      } else {
-        // Handle KEY=value format
-        if (isSecretKey(key)) {
-          const replacement = replace ? replace(value, key) : MASK;
-          return `${key}=${replacement}`;
-        }
-      }
+/** ["A=1", "API_TOKEN=abc"] -> ["A=1", "API_TOKEN=********"]. */
+export function maskEnvList(env: string[], replace: Replacer = defaultReplace): string[] {
+  return env.map(e => (typeof e === 'string' ? hidePair(e, replace) : e));
+}
+
+/** `.env` text: `KEY=value`, `export KEY=value` and indented lines. Comments, blank lines and line endings stay as they were. */
+export function maskEnvText(text: string, replace: Replacer = defaultReplace): string {
+  return text.replace(/^([ \t]*(?:export[ \t]+)?)([^\r\n#=\s][^\r\n=]*=[^\r\n]*)$/gm, (_m, lead: string, pair: string) => lead + hidePair(pair, replace));
+}
+
+const flagName = (s: string) => (/^--?[A-Za-z][A-Za-z0-9_.-]*$/.test(s) ? s.replace(/^-+/, '') : null);
+
+/** Command arguments: `--token abc`, `--token=abc` and `KEY=value` elements. */
+export function maskArgs(args: string[], replace: Replacer = defaultReplace): string[] {
+  const out: string[] = [];
+  for (let i = 0; i < args.length; i++) {
+    const a = args[i];
+    if (typeof a !== 'string') { out.push(a); continue; }
+    const eq = a.indexOf('=');
+    const flag = flagName(eq > 0 ? a.slice(0, eq) : a);
+    if (flag !== null && eq > 0) {
+      out.push(isSecretKey(flag) ? `${a.slice(0, eq)}=${hide(a.slice(eq + 1), flag, replace)}` : a);
+    } else if (flag !== null) {
+      out.push(a);
+      const next = args[i + 1];
+      if (isSecretKey(flag) && typeof next === 'string' && !next.startsWith('-')) { out.push(hide(next, flag, replace)); i++; }
     } else {
-      // Handle --key value format
-      if (arg.startsWith('--')) {
-        const flagName = arg.slice(2);
-        // Check if next argument is a value (not a flag)
-        return arg;
-      } else if (arg.startsWith('-')) {
-        const flagName = arg.slice(1);
-        // Check if next argument is a value (not a flag)
-        return arg;
-      }
+      out.push(hidePair(a, replace));
     }
-    
-    return arg;
-  });
+  }
+  return out;
 }
 
-/** A whole command line string: same rules as maskArgs applied to the space-separated words, keeping the original spacing. */
-export function maskCommandLine(cmd: string, replace?: Replacer): string {
-  // Split by spaces but preserve quoted strings
-  const tokens = cmd.match(/(?:[^\s"']+|"[^"]*"|'[^']*')/g) || [];
-  
-  return tokens.map(token => {
-    if (token.startsWith('"') && token.endsWith('"')) {
-      // Handle quoted strings
-      const inner = token.slice(1, -1);
-      if (inner.includes('=')) {
-        const [key, value] = inner.split('=', 2);
-        if (isSecretKey(key)) {
-          const replacement = replace ? replace(value, key) : MASK;
-          return `"${key}=${replacement}"`;
-        }
-      }
-    } else if (token.includes('=')) {
-      // Handle KEY=value format
-      const [key, value] = token.split('=', 2);
-      if (isSecretKey(key)) {
-        const replacement = replace ? replace(value, key) : MASK;
-        return `${key}=${replacement}`;
-      }
-    } else if (token.startsWith('--')) {
-      // Handle --flag=value format
-      const flagName = token.slice(2);
-      if (flagName.includes('=')) {
-        const [key, value] = flagName.split('=', 2);
-        if (isSecretKey(key)) {
-          const replacement = replace ? replace(value, key) : MASK;
-          return `--${key}=${replacement}`;
-        }
-      }
-    } else if (token.startsWith('-')) {
-      // Handle -flag=value format
-      const flagName = token.slice(1);
-      if (flagName.includes('=')) {
-        const [key, value] = flagName.split('=', 2);
-        if (isSecretKey(key)) {
-          const replacement = replace ? replace(value, key) : MASK;
-          return `-${key}=${replacement}`;
-        }
-      }
-    }
-    
-    return token;
-  }).join(' ');
+/** A command line string, with the same rules as maskArgs; spacing and quoting stay as they were. */
+export function maskCommandLine(cmd: string, replace: Replacer = defaultReplace): string {
+  const parts = cmd.split(/(\s+)/); // words at even positions, whitespace at odd ones
+  const words = parts.filter((_, i) => i % 2 === 0);
+  const masked = maskArgs(words.map(w => w), replace);
+  return parts.map((p, i) => (i % 2 === 0 ? masked[i / 2] : p)).join('');
 }
 
-/** Docker compose YAML text, handled line by line (no YAML parser):
- *  - list form: `      - API_TOKEN=abc` -> `      - API_TOKEN=********`; quoted `- "API_TOKEN=abc"` -> `- "API_TOKEN=********"`
- *  - map form: `      API_TOKEN: abc` -> `      API_TOKEN: ********`; keep the quotes if the value was quoted
- *  - `command:` / `entrypoint:` lines with a string value: apply maskCommandLine to the value.
- *  Only mask a map-form `KEY: value` line when KEY is secret AND the value is a non-empty scalar (does not start with "{", "[", "|" or ">"). */
-export function maskComposeText(yaml: string, replace?: Replacer): string {
-  const lines = yaml.split(/\r?\n/);
-  const resultLines = lines.map(line => {
-    // Handle command and entrypoint lines
-    if (line.trim().startsWith('command:') || line.trim().startsWith('entrypoint:')) {
-      const match = /^(\s*)(command|entrypoint):\s*(.*)$/.exec(line);
-      if (match) {
-        const [, indent, key, value] = match;
-        return `${indent}${key}: ${maskCommandLine(value, replace)}`;
-      }
+/** Compose YAML text, line by line: environment entries in list and map form, and `command:` / `entrypoint:` strings. */
+export function maskComposeText(yaml: string, replace: Replacer = defaultReplace): string {
+  return yaml.split(/(\r?\n)/).map((line, i) => {
+    if (i % 2 === 1) return line;
+    let m = /^(\s*(?:command|entrypoint):[ \t]*)(\S.*)$/.exec(line);
+    if (m && !/^[[{|>]/.test(m[2])) {
+      const q = /^(["'])(.*)\1$/.exec(m[2]);
+      return m[1] + (q ? q[1] + maskCommandLine(q[2], replace) + q[1] : maskCommandLine(m[2], replace));
     }
-    
-    // Handle list form: `- KEY=value`
-    const listMatch = /^(\s*)-\s+([A-Z_][A-Z0-9_]*)=(.*)$/.exec(line);
-    if (listMatch) {
-      const [, indent, key, value] = listMatch;
-      if (isSecretKey(key)) {
-        const replacement = replace ? replace(value, key) : MASK;
-        return `${indent}- ${key}=${replacement}`;
-      }
+    m = /^(\s*-[ \t]+)(["']?)([^"'\s][^"'=]*=.*?)\2([ \t]*(?:#.*)?)$/.exec(line);
+    if (m) return m[1] + m[2] + hidePair(m[3], replace) + m[2] + m[4];
+    m = /^(\s*)(["']?)([A-Za-z_][A-Za-z0-9_.-]*)\2(:[ \t]+)(.*?)([ \t]+#.*)?$/.exec(line);
+    if (m && isSecretKey(m[3]) && m[5] !== '' && !/^[[{|>&*!]/.test(m[5])) {
+      return m[1] + m[2] + m[3] + m[2] + m[4] + hide(m[5], m[3], replace) + (m[6] ?? '');
     }
-    
-    // Handle quoted list form: `- "KEY=value"`
-    const quotedListMatch = /^(\s*)-\s+"([A-Z_][A-Z0-9_]*)=(.*)"$/.exec(line);
-    if (quotedListMatch) {
-      const [, indent, key, value] = quotedListMatch;
-      if (isSecretKey(key)) {
-        const replacement = replace ? replace(value, key) : MASK;
-        return `${indent}- "${key}=${replacement}"`;
-      }
-    }
-    
-    // Handle map form: `KEY: value`
-    const mapMatch = /^(\s*)([A-Z_][A-Z0-9_]*)\:\s*(.*)$/.exec(line);
-    if (mapMatch) {
-      const [, indent, key, value] = mapMatch;
-      
-      // Only mask if it's a scalar value (not starting with {, [, |, or >)
-      if (isSecretKey(key) && value.trim() !== '' && !/^[{\[|>]/.test(value)) {
-        const replacement = replace ? replace(value, key) : MASK;
-        return `${indent}${key}: ${replacement}`;
-      }
-    }
-    
     return line;
-  });
-  
-  return resultLines.join('\n');
+  }).join('');
 }
