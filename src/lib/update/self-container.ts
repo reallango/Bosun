@@ -52,6 +52,14 @@ export interface ReplaceResult {
 }
 
 const DEFAULT_SELF_HEALTH_SEC = 240;
+
+/**
+ * Run inside the new container: exits 0 when Bosun answers healthy on the expected commit (BOSUN_EXPECT_COMMIT).
+ * Exported for the tests, which run it against a fake health answer.
+ */
+export const HEALTH_JS = "const want=String(process.env.BOSUN_EXPECT_COMMIT||'');"
+  + "fetch('http://127.0.0.1:3042/api/health').then(r=>r.json()).then(j=>process.exit((want&&j&&(j.status==='ok'||j.status==='degraded')"
+  + "&&String(j.version&&j.version.commit||'').startsWith(want))?0:1)).catch(()=>process.exit(1))";
 const NON_SELF_WAIT_SEC = 5;
 /** Use docker directly, or passwordless sudo when the SSH account is not in the docker group (as the widget does). */
 const DOCKER = `D=docker; $D ps >/dev/null 2>&1 || { command -v sudo >/dev/null 2>&1 && sudo -n docker ps >/dev/null 2>&1 && D='sudo -n docker'; }; `;
@@ -310,6 +318,7 @@ fail() { printf 'ERROR: %s\\n' "$*"; exit 0; }
 NAME=${shq(opts.name)}
 IMG=${shq(opts.image)}
 COMMIT=${commit}
+HEALTH_JS=${shq(HEALTH_JS)}
 AS=${shq(composeTag(opts.as ?? ''))}
 BACKUP="$NAME-bosun-prev"
 NEWID=''
@@ -365,7 +374,9 @@ worker() {
     if [ "$COMMIT" != '' ]; then
       ok=0
       for _ in 1 2 3 4 5 6 7 8 9 10; do
-        if $D exec "$NEWID" node -e "fetch('http://127.0.0.1:3042/api/health').then(r=>r.json()).then(j=>process.exit((j&&(j.status==='ok'||j.status==='degraded')&&String(j.version&&j.version.commit||'').startsWith($COMMIT))?0:1)).catch(()=>process.exit(1))" >/dev/null 2>&1; then ok=1; break; fi
+        # The commit goes in as an environment variable: expanded into the script it would be a bare JS token
+        # (startsWith(1135f93…) is a syntax error), and the check would fail on every update.
+        if $D exec -e BOSUN_EXPECT_COMMIT="$COMMIT" "$NEWID" node -e "$HEALTH_JS" >/dev/null 2>&1; then ok=1; break; fi
         sleep 2
       done
       [ "$ok" = 1 ] || rollback "the new Bosun did not answer as commit $COMMIT"
