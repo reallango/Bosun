@@ -1,4 +1,4 @@
-import { maskCommandLine, maskEnvText, MASK } from './widgets/runtime/mask-secrets';
+import { maskCommandLine, maskEnvText, MASK } from '../widgets/runtime/mask-secrets';
 
 /** Command text with likely secrets replaced by '********'. Works on multi-line text. */
 export function redactCommandText(text: string): string {
