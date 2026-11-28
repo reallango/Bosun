@@ -19,7 +19,7 @@ import { notify } from '@/lib/notifications/store';
 import { nodeName } from '@/lib/network/node-host';
 import { imageRevision } from './registry';
 import { inspectBosunContainer, removeBosunBackup, replaceBosunContainer, restoreBosunContainer } from './self-container';
-import { health, listNodes, configuredWebPort, type NodeStatus } from './nodes';
+import { health, listNodes, configuredWebPort, recordSelf, type NodeStatus } from './nodes';
 import { bosunVersion, commitTag } from './version';
 import { UpdateError } from './errors';
 import { previousCommit, rollbackImageProblem, rollbackTarget, rolloutRunning, sameCommit, usableCommit, type RolloutKind } from './rollback';
@@ -111,6 +111,13 @@ export async function plan(nodes: NodeStatus[]): Promise<{ steps: PlanStep[]; pr
   const problems: string[] = [];
   const steps: PlanStep[] = [];
   for (const n of nodes) {
+    // This node's record is written at boot and every 30 minutes. Right after its server was added, or after its
+    // container was recreated, it is stale: write it again now instead of reporting a problem that is already solved.
+    if (n.self && n.reachable && n.healthy) {
+      const stale = !n.record?.server_id
+        || !(await inspectBosunContainer(n.record.server_id, n.record.container_id || '').then(() => true, () => false));
+      if (stale) n.record = await recordSelf().catch(() => n.record);
+    }
     const step: PlanStep = {
       node: n.id, self: n.self, server_id: n.record?.server_id ?? null, project: null, service: null, as: null, container: null,
       status: 'pending', message: null, from: usableCommit(n.commit),
@@ -123,7 +130,7 @@ export async function plan(nodes: NodeStatus[]): Promise<{ steps: PlanStep[]; pr
       step.container = c.name;
       step.project = c.project;
       step.service = c.service;
-      step.as = c.image || null;
+      step.as = c.composeImage || c.image || null;
       if (!c.image) problems.push(`${n.id}: the image of its container is unknown`);
     } catch (e) {
       problems.push(`${n.id}: its container was not found on its server (${e instanceof Error ? e.message : String(e)})`);

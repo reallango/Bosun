@@ -202,7 +202,17 @@ describe('the host script', () => {
     expect(calls().find(c => c[0] === 'tag')).toEqual(['tag', 'ghcr.io/reallango/bosun:sha-abcdef1', 'ghcr.io/reallango/bosun:dev']);
   });
 
+  it('remembers the compose file tag on the new container, and an update of an updated container keeps using it', () => {
+    const args = createArgs(raw, 'ghcr.io/reallango/bosun:sha-abcdef1', {}, { 'io.bosun.compose-image': 'ghcr.io/reallango/bosun:dev' });
+    expect(args).toContain('--label=io.bosun.compose-image=ghcr.io/reallango/bosun:dev');
+    // The updated container runs :sha-abcdef1 and carries the label; recreating it again keeps the label.
+    const updated = { ...raw, Config: { ...raw.Config, Image: 'ghcr.io/reallango/bosun:sha-abcdef1', Labels: { ...raw.Config.Labels, 'io.bosun.compose-image': 'ghcr.io/reallango/bosun:dev' } } };
+    expect(createArgs(updated, 'ghcr.io/reallango/bosun:sha-1234567', {})).toContain('--label=io.bosun.compose-image=ghcr.io/reallango/bosun:dev');
+  });
+
   it('only moves real tags', () => {
+    expect(composeTag('ghcr.io/reallango/bosun:sha-46faab8')).toBe('');
+    expect(composeTag('ghcr.io/reallango/bosun:sha-46faab82373cb54093c9f1085623fbbe792d2b61')).toBe('');
     expect(composeTag('ghcr.io/reallango/bosun:dev')).toBe('ghcr.io/reallango/bosun:dev');
     expect(composeTag('sha256:' + 'a'.repeat(64))).toBe('');
     expect(composeTag('ghcr.io/reallango/bosun@sha256:' + 'a'.repeat(64))).toBe('');
