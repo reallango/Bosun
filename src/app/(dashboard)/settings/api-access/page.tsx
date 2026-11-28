@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import { Ban, Check, Copy, KeySquare, Plus, ShieldCheck, Trash2, TriangleAlert } from 'lucide-react';
 import { PageHeader } from '@/components/settings/PageHeader';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
@@ -21,6 +22,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { readJson } from '@/lib/api/readJson';
 import { ACCESS_LEVELS, hasRole, type Role } from '@/lib/auth/levels';
+import { STACK_WIDGET, WIDGETS_SETTINGS_PATH } from '@/lib/widgets/core-dependencies';
 import { cn } from '@/lib/utils';
 
 interface ApiKey {
@@ -360,6 +362,10 @@ export default function ApiAccessPage() {
                 </ul>
                 <p className="text-muted-foreground">
                   Read + actions keys can run widget actions (containers, models, updates, wake) but cannot open shells or run arbitrary commands.
+                </p>
+                <p className="text-muted-foreground">
+                  Container shells and the <code>container_exec</code> MCP tool are disabled unless the <strong>{STACK_WIDGET.name}</strong> widget is
+                  installed (<Link className="underline" href={WIDGETS_SETTINGS_PATH}>Settings → Widgets</Link>): its container shell permission is what gates them.
                 </p>
                 <div className="overflow-x-auto rounded-md border">
                   <Table>

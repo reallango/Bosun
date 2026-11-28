@@ -198,7 +198,7 @@ describe('state output', () => {
     const many = Array.from({ length: 800 }, (_, i) => `k${i}=1`).join('\n');
     const f = Object.fromEntries(Array.from({ length: 800 }, (_, i) => [`k${i}`, 'number']));
     expect(Object.keys(parseStateOutput(many, f)).length).toBe(500);
-    expect((parseStateOutput(`s=${'x'.repeat(9000)}`, { s: 'string' }).s as string).length).toBe(4000);
+    expect(((parseStateOutput(`s=${'x'.repeat(9000)}`, { s: 'string' }) as Record<string, unknown>).s as string).length).toBe(4000);
   });
 });
 

@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import fs from 'fs';
+import path from 'path';
 
 const retry = vi.hoisted(() => vi.fn(async () => undefined));
 const store = vi.hoisted(() => new Map<string, string>());
@@ -23,9 +25,12 @@ vi.mock('@/lib/audit/logger', () => ({
 vi.mock('@/lib/network/node-host', () => ({
   nodeName: () => 'node-a', detectNodeHost: async () => null, ownContainerIds: () => [],
 }));
-vi.mock('@/lib/portainer/import', () => ({ stackManager: async () => null }));
-vi.mock('@/lib/widgets/runtime/execute', () => ({ loadDataset: async () => null, loadRuntimeData: async () => null }));
-vi.mock('@/lib/widgets/runtime/run-action', () => ({ runWidgetAction: async () => null }));
+vi.mock('./self-container', () => ({
+  inspectBosunContainer: async () => { throw new Error('not used'); },
+  replaceBosunContainer: async () => { throw new Error('not used'); },
+  restoreBosunContainer: async () => 'not used',
+  removeBosunBackup: async () => undefined,
+}));
 vi.mock('./registry', () => ({ imageRevision: async () => ({ commit: null, digest: null }) }));
 
 import { finishRolloutOnStart } from './rollout';
@@ -33,7 +38,7 @@ import { finishRolloutOnStart } from './rollout';
 const runningRollout = (stepStatus: 'restarting' | 'done' = 'restarting') => ({
   id: '1', kind: 'update', target: 'abcdef1', from: null, image: 'ghcr.io/x/bosun:sha-abcdef1',
   started_by: 'alice', started_at: new Date().toISOString(), finished_at: null, status: 'running', backup: null,
-  steps: [{ node: 'node-a', self: true, server_id: null, project: null, service: null, as: null, status: stepStatus, message: null, from: null }],
+  steps: [{ node: 'node-a', self: true, server_id: null, project: null, service: null, as: null, container: null, status: stepStatus, message: null, from: null }],
 });
 
 beforeEach(() => {
@@ -56,8 +61,24 @@ describe('a finished rollout retries the deferred bundled packages', () => {
     expect(retry).not.toHaveBeenCalled();
   });
 
+  it('does not ask a widget to retag stacks', () => {
+    const src = fs.readFileSync(path.join(process.cwd(), 'src/lib/update/rollout.ts'), 'utf8');
+    expect(src).not.toMatch(/stacks\.retag|stack_retag|runWidgetAction|stackManager/);
+  });
+
   it('does nothing when there is no rollout', async () => {
     await finishRolloutOnStart();
     expect(retry).not.toHaveBeenCalled();
+  });
+
+  it('records a failed self update when the old container was put back', async () => {
+    store.set('update.rollout', JSON.stringify(runningRollout()));
+    process.env.BOSUN_COMMIT = '9999999999999999999999999999999999999999';
+    await finishRolloutOnStart();
+    expect(retry).not.toHaveBeenCalled();
+    expect(JSON.parse(store.get('update.rollout')!)).toMatchObject({
+      status: 'failed',
+      steps: [expect.objectContaining({ status: 'failed', message: expect.stringContaining('previous image was restored') })],
+    });
   });
 });

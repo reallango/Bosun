@@ -77,18 +77,19 @@ describe('script data collectors', () => {
 
   it('an initial delay holds the first run back, then the interval applies', () => {
     const c = { intervalMs: 60_000, initialDelayMs: 120_000 };
-    expect(isDue(c, undefined, 1000, false, 1000)).toBe(false);
-    expect(isDue(c, undefined, 1000, true, 1000)).toBe(false);          // even a forced poll waits for the first run
-    expect(isDue(c, undefined, 121_000, false, 1000)).toBe(true);
-    expect(isDue(c, 1000, 30_000, false, 1000)).toBe(false);
-    expect(isDue(c, 1000, 61_000, false, 1000)).toBe(true);
-    expect(isDue({ intervalMs: 5000 }, undefined, 0, false)).toBe(true);   // unchanged for the old collectors
+    const due = isDue as unknown as (collector: unknown, last: number | undefined, now: number, force?: boolean, firstSeen?: number) => boolean;
+    expect(due(c, undefined, 1000, false, 1000)).toBe(false);
+    expect(due(c, undefined, 1000, true, 1000)).toBe(false);          // even a forced poll waits for the first run
+    expect(due(c, undefined, 121_000, false, 1000)).toBe(true);
+    expect(due(c, 1000, 30_000, false, 1000)).toBe(false);
+    expect(due(c, 1000, 61_000, false, 1000)).toBe(true);
+    expect(due({ intervalMs: 5000 }, undefined, 0, false)).toBe(true);   // unchanged for the old collectors
   });
 });
 
 describe('state probes', () => {
   it('are built from the widgets of a host, once per type, with the script text of both platforms', () => {
-    const p = stateProbesFrom([row(), row({ widget_id: 'w2' })]);
+    const p = stateProbesFrom([row(), row({ widget_id: 'w2' })]) as unknown as { type: string; periodMs: number; initialDelayMs: number; timeoutMs: number; script: { texts: { linux: string | null; windows: string | null } } }[];
     expect(p).toHaveLength(1);
     expect(p[0]).toMatchObject({ type: 'demo', periodMs: 60_000, initialDelayMs: 120_000, timeoutMs: 30_000 });
     expect(p[0].script.texts.linux).toContain('svc.up');
@@ -134,7 +135,7 @@ describe('state probes', () => {
 
 describe('helpers', () => {
   it('scriptSource gives the text per platform and resolveArgs falls back to defaults', () => {
-    const s = scriptSource(JSON.parse(spec()), 'run', files)!;
+    const s = scriptSource(JSON.parse(spec()), 'run', files) as unknown as { texts: { linux: string | null }; params: Record<string, unknown> };
     expect(s.texts.linux).toBe('echo "{}"\n');
     expect(scriptSource(JSON.parse(spec()), 'nope', files)).toBeNull();
     expect(scriptSource(JSON.parse(spec()), 'run', 'not json')).toBeNull();
