@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Loader2, RefreshCw } from 'lucide-react';
+import { Eye, EyeOff, Loader2, RefreshCw } from 'lucide-react';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { readJson } from '@/lib/api/readJson';
 import type { ScreenSpec } from '@/lib/widgets/runtime/spec-screens';
@@ -22,6 +22,10 @@ export function useScreenDatasets(serverId: string, widgetType: string, screen: 
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [loadedAt, setLoadedAt] = useState(0);
+  // Secret values come back sealed; with `reveal` the datasets are asked for the real values (audited on the server).
+  const [reveal, setReveal] = useState(false);
+  const [revealDenied, setRevealDenied] = useState(false);
+  const [loadedRevealed, setLoadedRevealed] = useState(false);
   const key = JSON.stringify(Object.entries(screen?.load ?? {}).map(([alias, l]) => [alias, l.dataset, screenArgs(l.args, context)]));
 
   const load = useCallback(async () => {
@@ -31,27 +35,50 @@ export function useScreenDatasets(serverId: string, widgetType: string, screen: 
     setLoading(true);
     const next: Datasets = {};
     const errs: Record<string, string> = {};
+    let denied = false;
+    const fetchOne = async (dataset: string, args: Record<string, unknown>) => {
+      const res = await fetchWithAuth(`/api/servers/${serverId}/widget-datasets/${encodeURIComponent(widgetType)}/${encodeURIComponent(dataset)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ args }),
+      });
+      return { res, json: await readJson<{ data?: { data: unknown }; error?: { message?: string; code?: string } }>(res) };
+    };
     await Promise.all(entries.map(async ([alias, l]) => {
       try {
-        const res = await fetchWithAuth(`/api/servers/${serverId}/widget-datasets/${encodeURIComponent(widgetType)}/${encodeURIComponent(l.dataset)}`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ args: screenArgs(l.args, context) }),
-        });
-        const json = await readJson<{ data?: { data: unknown }; error?: { message?: string } }>(res);
-        if (!res.ok || !json.data) errs[alias] = json.error?.message || `HTTP ${res.status}`;
-        else next[alias] = json.data.data;
+        const args = screenArgs(l.args, context);
+        let r = await fetchOne(l.dataset, reveal ? { ...args, reveal_secrets: true } : args);
+        if (reveal && r.res.status === 403 && r.json.error?.code === 'REVEAL_NOT_ALLOWED') { denied = true; r = await fetchOne(l.dataset, args); }
+        if (!r.res.ok || !r.json.data) errs[alias] = r.json.error?.message || `HTTP ${r.res.status}`;
+        else next[alias] = r.json.data.data;
       } catch (err) {
         errs[alias] = err instanceof Error ? err.message : String(err);
       }
     }));
     setDatasets(next);
     setErrors(errs);
+    setRevealDenied(denied);
+    setLoadedRevealed(reveal);
     setLoading(false);
     setLoadedAt(Date.now());
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [serverId, widgetType, screen, key]);
+  }, [serverId, widgetType, screen, key, reveal]);
 
   useEffect(() => { void load(); }, [load]);
-  return { datasets, errors, loading, loadedAt, reload: load };
+  const sealed = useMemo(() => JSON.stringify(datasets).includes('bosun-sealed:'), [datasets]);
+  return { datasets, errors, loading, loadedAt, reload: load, reveal, setReveal, sealed, revealDenied, loadedRevealed };
+}
+
+/** "Show hidden values" / "Hide values": shown when the screen's data has sealed secrets, or while they are shown. */
+function RevealButton({ reveal, sealed, denied, loading, onChange }: { reveal: boolean; sealed: boolean; denied: boolean; loading: boolean; onChange: (v: boolean) => void }) {
+  if (!reveal && !sealed) return null;
+  return (
+    <div className="flex items-center gap-2">
+      {reveal && denied && <span className="text-xs text-muted-foreground">Some values stay hidden: your permissions do not allow showing them.</span>}
+      <button type="button" className={buttonClass} disabled={loading} onClick={() => onChange(!reveal)}
+        title={reveal ? 'Hide secret values again' : 'Load the real values of hidden settings. Showing them is recorded in the audit log.'}>
+        {reveal ? <EyeOff className="size-3" aria-hidden /> : <Eye className="size-3" aria-hidden />} {reveal ? 'Hide values' : 'Show hidden values'}
+      </button>
+    </div>
+  );
 }
 
 interface Props {
@@ -72,7 +99,7 @@ interface Props {
 
 /** The body of a screen: its datasets, then its blocks. Shared by the pop-up and the full page. */
 export function ScreenView({ screen, context, serverId, widgetType, ui, onDone, reloadToken, hideReload, onStatus }: Props) {
-  const { datasets, errors, loading, loadedAt, reload } = useScreenDatasets(serverId, widgetType, screen, context);
+  const { datasets, errors, loading, loadedAt, reload, reveal, setReveal, sealed, revealDenied, loadedRevealed } = useScreenDatasets(serverId, widgetType, screen, context);
   useEffect(() => { if (reloadToken) void reload(); }, [reloadToken, reload]);
   useEffect(() => { onStatus?.({ loadedAt, loading }); }, [loadedAt, loading, onStatus]);
   const ctx: ViewContext = useMemo(() => ({ ...context, datasets }), [context, datasets]);
@@ -152,16 +179,20 @@ export function ScreenView({ screen, context, serverId, widgetType, ui, onDone, 
         <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden /> Loading from the host…</div>
       ) : (
         <div>
-          {screen.kind === 'page' && !hideReload && Object.keys(screen.load).length > 0 && (
-            <div className="mb-2 flex justify-end">
-              <button type="button" onClick={() => void reload()} disabled={loading}
-                className={buttonClass}>
-                <RefreshCw className={`size-3 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`} aria-hidden /> Reload
-              </button>
+          {((screen.kind === 'page' && !hideReload && Object.keys(screen.load).length > 0) || sealed || reveal) && (
+            <div className="mb-2 flex flex-wrap items-center justify-end gap-2">
+              <RevealButton reveal={reveal} sealed={sealed} denied={revealDenied} loading={loading} onChange={setReveal} />
+              {screen.kind === 'page' && !hideReload && Object.keys(screen.load).length > 0 && (
+                <button type="button" onClick={() => void reload()} disabled={loading}
+                  className={buttonClass}>
+                  <RefreshCw className={`size-3 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`} aria-hidden /> Reload
+                </button>
+              )}
             </div>
           )}
           <TrendProvider serverId={serverId} source={screen} refreshKey={context.data}>
-            <LayoutBlocks blocks={screen.blocks} ctx={ctx} ui={screenUi} />
+            {/* Remounted when hidden values are shown or hidden again, so editors start from the newly loaded values. */}
+            <LayoutBlocks key={loadedRevealed ? 'revealed' : 'sealed'} blocks={screen.blocks} ctx={ctx} ui={screenUi} />
           </TrendProvider>
         </div>
       )}

@@ -13,6 +13,9 @@ import type { LayoutUi } from './LayoutView';
 import { useDialogFooterSlot } from './dialog-footer-slot';
 import { buttonClass, dangerSubmitClass, DIALOG_FOOTER, iconButtonClass, inputClass, primarySubmitClass } from './styles';
 
+/** A secret the server sent sealed (see sealed-secrets): shown as hidden, and sent back unchanged. */
+const SEALED_PREFIX = 'bosun-sealed:';
+
 type EditorBlockSpec = Extract<Block, { type: 'editor' }>;
 type Option = { value: string; label: string };
 
@@ -355,10 +358,12 @@ export function EditorBlock({ block, ctx, ui, dialog }: { block: EditorBlockSpec
                   ? (
                     <>
                       <input className={`${field} basis-2/5 font-mono`} value={k} placeholder="name" spellCheck={false} aria-label={`${f.label} name ${i + 1}`} onChange={e => setRow(i, `${e.target.value}=${v}`)} />
-                      {f.mask && isSecretName(k) ? (
+                      {f.mask && (isSecretName(k) || v.startsWith(SEALED_PREFIX)) ? (
                         <>
-                          <input className={`${field} font-mono`} type={revealed.has(`${f.name}:${i}`) ? 'text' : 'password'} value={v} placeholder="value" spellCheck={false} autoComplete="off" aria-label={`${f.label} value ${i + 1}`} onChange={e => setRow(i, `${k}=${e.target.value}`)} />
-                          <button type="button" className="rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground" onClick={() => setRevealed(s => { const n = new Set(s); const key = `${f.name}:${i}`; if (n.has(key)) n.delete(key); else n.add(key); return n; })}>{revealed.has(`${f.name}:${i}`) ? 'Hide' : 'Show'}</button>
+                          <input className={`${field} font-mono`} type={revealed.has(`${f.name}:${i}`) && !v.startsWith(SEALED_PREFIX) ? 'text' : 'password'} value={v} placeholder="value" spellCheck={false} autoComplete="off" aria-label={`${f.label} value ${i + 1}`} onChange={e => setRow(i, `${k}=${e.target.value}`)} />
+                          {v.startsWith(SEALED_PREFIX)
+                            ? <span className="whitespace-nowrap px-1.5 text-[11px] text-muted-foreground" title="Kept as it is when you save. Use “Show hidden values” at the top to see it.">hidden</span>
+                            : <button type="button" className="rounded px-1.5 py-0.5 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground" onClick={() => setRevealed(s => { const n = new Set(s); const key = `${f.name}:${i}`; if (n.has(key)) n.delete(key); else n.add(key); return n; })}>{revealed.has(`${f.name}:${i}`) ? 'Hide' : 'Show'}</button>}
                         </>
                       ) : (
                         <input className={`${field} font-mono`} value={v} placeholder="value" spellCheck={false} aria-label={`${f.label} value ${i + 1}`} onChange={e => setRow(i, `${k}=${e.target.value}`)} />
