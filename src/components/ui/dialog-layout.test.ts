@@ -11,7 +11,14 @@ describe('dialog layout', () => {
     expect(body).toContain('overflow-y-auto');
     expect(body).toMatch(/\bpb-[0-9]/);
     const footer = src.slice(src.indexOf('function DialogFooter'));
-    expect(footer).toContain('sticky bottom-0');
+    // The footer is flush with the dialog edge, and its sticky inset matches that negative margin so it cannot ride
+    // up over the content above.
+    expect(footer).toContain('sticky -bottom-4');
+    expect(footer).toContain('-mb-4');
+    expect(footer).toContain('sm:-bottom-6');
+    expect(footer).toContain('sm:-mb-6');
+    expect(footer).toContain('bg-popover');
+    expect(footer).toContain('z-10');
     expect(src).toMatch(/DialogContent[\s\S]*?flex flex-col[\s\S]*?overflow-hidden/);
   });
 
