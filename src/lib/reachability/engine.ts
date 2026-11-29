@@ -88,7 +88,8 @@ async function pauseGate(row: GateRow, reason: string, opts: { userId?: string; 
     await notify({
       kind: 'alert', severity: 'warning', audience: 'admin', link: LINK,
       title: `Reachability gate paused: ${row.resource_name}`.slice(0, 200),
-      message: reason.slice(0, 2000), serverId: row.server_id,
+      message: `${reason} Open Settings → Reachability and choose "Run as me" (or turn the gate on again) to resume it as you.`.slice(0, 2000),
+      serverId: row.server_id,
       dedupeKey: `container-gate-paused:${row.id}:${at.slice(0, 10)}:${reason.slice(0, 60)}`,
       data: { gateId: row.id, container: row.resource_name },
     });

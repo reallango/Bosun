@@ -11,6 +11,7 @@ import { ErrorState } from '@/components/shared/ErrorState';
 import { ConfirmActionDialog } from '@/components/widgets/shared/ConfirmActionDialog';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { readJson } from '@/lib/api/readJson';
+import { useAuth } from '@/providers/AuthProvider';
 import type { ContainerGate } from '@/components/widgets/declarative/ReachabilityGateDialog';
 
 function when(iso: string | null): string {
@@ -46,19 +47,25 @@ export default function ReachabilitySettingsPage() {
   }, []);
   useEffect(() => { void load(); }, [load]);
 
-  const toggle = async (gate: ContainerGate, enabled: boolean) => {
-    setBusy(gate.id); setError(null);
-    try {
-      const res = await fetchWithAuth(`/api/servers/${encodeURIComponent(gate.server_id)}/container-gates/${encodeURIComponent(gate.resource.name)}`, {
-        method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ enabled }),
-      });
-      const json = await readJson<{ error?: { message?: string } }>(res);
-      if (!res.ok) throw new Error(json.error?.message || `HTTP ${res.status}`);
-      await load();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
-    } finally { setBusy(null); }
+  const { user } = useAuth();
+  // Saving a gate makes the person saving it the one it runs as (and resumes a paused gate), so "Run as me" is a save
+  // that changes nothing else.
+  const save = async (gate: ContainerGate, body: Record<string, unknown>) => {
+    const res = await fetchWithAuth(`/api/servers/${encodeURIComponent(gate.server_id)}/container-gates/${encodeURIComponent(gate.resource.name)}`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+    });
+    const json = await readJson<{ error?: { message?: string } }>(res);
+    if (!res.ok) throw new Error(json.error?.message || `HTTP ${res.status}`);
   };
+  const run = async (id: string, work: () => Promise<void>) => {
+    setBusy(id); setError(null);
+    try { await work(); await load(); } catch (err) { setError(err instanceof Error ? err.message : String(err)); } finally { setBusy(null); }
+  };
+  const toggle = (gate: ContainerGate, enabled: boolean) => run(gate.id, () => save(gate, { enabled }));
+  const notMine = (gate: ContainerGate) => gate.can_manage && !!user && (gate.created_by.type !== 'user' || gate.created_by.id !== user.id);
+  const others = (gates ?? []).filter(notMine);
+  const takeOver = (gate: ContainerGate) => run(gate.id, () => save(gate, {}));
+  const takeOverAll = () => run('all', async () => { for (const g of others) await save(g, {}); });
 
   const remove = async (gate: ContainerGate) => {
     const res = await fetchWithAuth(`/api/servers/${encodeURIComponent(gate.server_id)}/container-gates/${encodeURIComponent(gate.resource.name)}`, { method: 'DELETE' });
@@ -77,6 +84,14 @@ export default function ReachabilitySettingsPage() {
             <p className="text-sm text-muted-foreground">No gates yet. Open a container’s menu on a widget that supports reachability and choose “Run only while reachable…”.</p>
           ) : (
             <div className="overflow-x-auto">
+              {others.length > 1 && (
+                <div className="mb-2 flex items-center justify-between gap-2 rounded-md bg-muted/50 px-3 py-2 text-xs text-muted-foreground">
+                  <span>{others.length} gates run as someone else. They pause if that person or API key loses access.</span>
+                  <Button type="button" size="sm" variant="outline" disabled={busy !== null} onClick={() => void takeOverAll()}>
+                    {busy === 'all' ? <Loader2 className="size-3 animate-spin" aria-hidden /> : null} Run all as me
+                  </Button>
+                </div>
+              )}
               <Table>
                 <TableHeader>
                   <TableRow>
@@ -94,6 +109,13 @@ export default function ReachabilitySettingsPage() {
                       <TableCell>
                         <div className="font-mono text-xs">{gate.resource.name}</div>
                         <div className="text-[11px] text-muted-foreground">{gate.server_name || gate.server_id.slice(0, 8)}</div>
+                        <div className="text-[11px] text-muted-foreground">
+                          runs as {gate.created_by.name}{gate.created_by.type === 'api_key' ? ' (API key)' : ''}
+                          {notMine(gate) && (
+                            <button type="button" className="ml-1 underline underline-offset-2 hover:text-foreground disabled:opacity-50" disabled={busy !== null}
+                              onClick={() => void takeOver(gate)}>Run as me</button>
+                          )}
+                        </div>
                       </TableCell>
                       <TableCell className="max-w-[14rem] truncate font-mono text-xs" title={gate.url}>{gate.url}</TableCell>
                       <TableCell>
