@@ -230,7 +230,12 @@ export function WidgetSettingsDialog({ widgetId, open, onOpenChange, onSave }: W
                   }}
                 >
                   {showCurrent && (
-                    <option value="current">Current ({selectedSize.name} {selectedSize.description})</option>
+                    <option value="current">
+                      {selectedSize.id.startsWith('look-')
+                        // Picked for the look just chosen: the widget is not that size yet.
+                        ? `Suggested for this look (${selectedSize.description})`
+                        : `Current (${selectedSize.name} ${selectedSize.description})`}
+                    </option>
                   )}
                   {!selectedSize && <option value="custom">Current ({data?.grid_w}x{data?.grid_h})</option>}
                   {allowedPresets.map(preset => (
