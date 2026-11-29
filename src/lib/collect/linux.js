@@ -438,7 +438,8 @@ function buildSnapshot(raw, prev, now = Date.now()) {
   }
 
   if (raw.df !== undefined) {
-    const disks = parseDf(raw.df);
+    // `/` first, then the largest: a host without a `/` mount (a container) shows its biggest disk where the root disk would be.
+    const disks = parseDf(raw.df).sort((x, y) => (y.mountPoint === '/') - (x.mountPoint === '/') || (y.sizeMB || 0) - (x.sizeMB || 0));
     const rates = state.diskRates || {};
     const names = new Set(Object.keys(rates));
     sections.disks = disks.map(d => {

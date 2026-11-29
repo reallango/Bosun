@@ -1,6 +1,6 @@
 'use client';
 
-import { createContext, useCallback, useContext, useEffect, useId, useRef, useState } from 'react';
+import { createContext, useCallback, useContext, useEffect, useId, useLayoutEffect, useRef, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Dialog } from 'radix-ui';
 import { ChevronDown, ChevronRight, Loader2, X } from 'lucide-react';
@@ -23,6 +23,7 @@ import { useWidgetSize } from '@/components/dashboard/widget-size';
 import { useWidgetDensity, useWidgetFill } from './fill';
 import { CodeBlock, EditorBlock } from './EditorBlock';
 import { ItemGrid } from './ItemGrid';
+import { tileLayout, type TileParts } from '@/lib/widgets/runtime/tile-layout';
 import { CredentialsBlock } from './CredentialsBlock';
 import {
   buttonClass, DIALOG_CONTENT, DIALOG_FOOTER, DIALOG_HEADER, DIALOG_OVERLAY, DIALOG_TITLE, DIALOG_WIDTH, FILL_CARD, FILL_CARD_COMPACT, FILL_GAUGE_CARD,
@@ -360,14 +361,35 @@ const infoValue = (item: InfoItem, ctx: ViewContext): string => {
   return item.format ? formatValue(raw, item.format) : raw;
 };
 
-/** The footer of a `stat` or `gauges` block: one muted line of label/value pairs, pinned under the block. */
+/** The info line's font in a filling widget: it grows with the widget's width like the rest of its text (11-15px). */
+export const infoLineFontPx = (widgetWidth: number): number => Math.round(Math.min(15, Math.max(11, widgetWidth * 0.022)) * 10) / 10;
+
+/**
+ * The footer of a `stat` or `gauges` block: one muted line of label/value pairs, pinned under the block. The pairs are in
+ * order of importance: when they do not all fit, the last ones are left out (the full line stays in the tooltip) rather
+ * than the line being cut mid-text.
+ */
 function InfoLine({ items, ctx }: { items: InfoItem[]; ctx: ViewContext }) {
   const shown = visibleInfo(items, ctx);
-  if (!shown.length) return null;
+  const { width } = useWidgetSize();
+  const fill = useWidgetFill();
+  const ref = useRef<HTMLDivElement>(null);
   const title = shown.map(i => `${text(i.label, ctx)} ${infoValue(i, ctx)}`.trim()).join(' · ');
+  const [count, setCount] = useState(shown.length);
+  const key = `${shown.length}|${width}|${title.length}`;
+  const [measuredFor, setMeasuredFor] = useState(key);
+  // A new width or a different set of pairs starts again from all of them; then one is dropped per pass while it overflows.
+  if (measuredFor !== key) { setMeasuredFor(key); setCount(shown.length); }
+  // Before paint, so a pair that is about to be dropped is never seen cut off. Stops at one pair.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el && count > 1 && el.scrollWidth > el.clientWidth + 1) setCount(count - 1);
+  }, [count, measuredFor]);
+  if (!shown.length) return null;
   return (
-    <div className="mt-auto min-w-0 shrink-0 overflow-hidden text-ellipsis whitespace-nowrap text-[11px] leading-tight text-muted-foreground" title={title}>
-      {shown.map((item, i) => (
+    <div ref={ref} className="mt-auto min-w-0 shrink-0 overflow-hidden text-ellipsis whitespace-nowrap leading-tight text-muted-foreground" title={title}
+      style={{ fontSize: fill && width > 0 ? infoLineFontPx(width) : 11 }}>
+      {shown.slice(0, Math.max(1, count)).map((item, i) => (
         <span key={i}>
           {i > 0 && <span aria-hidden="true"> · </span>}
           <span>{text(item.label, ctx)}</span> <span className="text-foreground">{infoValue(item, ctx)}</span>
@@ -394,32 +416,52 @@ function StatBlock({ block, ctx }: { block: Extract<Block, { type: 'stat' }>; ct
     const raw = item.count ? String(countRows(item.count, ctx)) : text(item.value ?? '', ctx);
     return { item, ...formatStatValue(raw, item.format, item.unit, item.decimals) };
   });
+  // The parts the tiles have (a three-row tile never shows a trend line, a compact one no sub-line). Every tile of the
+  // block shares one layout, measured on the first: the parts that fit, side by side or stacked, and the value's room.
+  const parts: TileParts = {
+    bar: shown.some(({ item }) => !!item.bar),
+    trend: !tight && shown.some(({ item }) => !!item.trend),
+    sub: !compact && shown.some(({ item }) => !!item.sub),
+  };
+  const measured = fill && card.width > 0 && card.height > 0;
+  const layout = measured ? tileLayout(card.width, card.height, parts, tight ? 2 : 4) : null;
+  const show = layout?.show ?? parts;
   // Every item in the block takes the same size and the same split decision, chosen from its widest value, so
   // neighbours stay balanced.
   const fit = fitTileValues(shown.map(({ number, unit }) => ({ number, unit })), {
     size: blockSize, compact: tight, width: card.width, height: card.height,
+    ...(layout ? { valueWidth: layout.valueWidth, valueHeight: layout.valueHeight } : {}),
   });
   const valueChars = longestValueLength(shown.map(({ number, unit }) => withUnit(number, unit)));
   const grid = (
     <ItemGrid fill={fill} columns={block.columns} minItemWidth={block.minItemWidth} kind="stat" count={shown.length}
-      valueChars={valueChars} compact={tight} className={itemGridClass(fill, widgetSize, block)}>
+      valueChars={valueChars} parts={parts} compact={tight} className={itemGridClass(fill, widgetSize, block)}>
       {shown.map(({ item, number, unit }, i) => {
         const numeric = item.count ? countRows(item.count, ctx) : Number(fillTemplate(item.value ?? '', ctx));
         const tone = statTone(item.tone, ctx) ?? thresholdTone(numeric, item.thresholds);
         const bar = item.bar ? Number(fillTemplate(item.bar, ctx)) : NaN;
-        const cardClass = fill ? (tight ? FILL_CARD_COMPACT : FILL_CARD) : STAT_CARD;
+        const horizontal = !!layout?.horizontal;
+        const cardClass = fill ? `${tight ? FILL_CARD_COMPACT : FILL_CARD}${horizontal ? ' !flex-row items-stretch' : ''}` : STAT_CARD;
         const valueTone = tone ? STAT_TONE_CLASS[tone] : item.emphasis === 'muted' ? 'text-muted-foreground' : 'text-foreground';
         const valueSize = fill ? (tight ? FILL_VALUE_COMPACT : FILL_VALUE) : tileValueClass(blockSize, widgetSize);
-        const content = (
+        const label = <div className={fill ? FILL_LABEL : tileLabelClass(blockSize)} style={fill ? { fontSize: labelFontSize(blockSize) } : undefined}>{text(item.label, ctx)}</div>;
+        const value = fill
+          ? <ValueLines number={number} unit={unit} fit={fit} className={valueSize} tone={valueTone} />
+          : <div className={`${valueSize} font-semibold tabular-nums ${valueTone}`}>{withUnit(number, unit)}</div>;
+        const barEl = show.bar && Number.isFinite(bar) ? <Bar value={bar} tone={tone} /> : null;
+        // The label always stays; a short tile gives up its trend line first, then its sub-line, then its bar.
+        const content = horizontal ? (
           <>
-            <div className={fill ? FILL_LABEL : tileLabelClass(blockSize)} style={fill ? { fontSize: labelFontSize(blockSize) } : undefined}>{item.label}</div>
-            {fill
-              ? <ValueLines number={number} unit={unit} fit={fit} className={valueSize} tone={valueTone} />
-              : <div className={`${valueSize} font-semibold tabular-nums ${valueTone}`}>{withUnit(number, unit)}</div>}
-            {Number.isFinite(bar) && <Bar value={bar} tone={tone} />}
-            {/* A three-row tile has no room for a trend line; the number and bar are the parts that must stay. */}
-            {!tight && item.trend && <Sparkline trend={item.trend} tone={tone} />}
-            {!compact && item.sub && <div className={fill ? FILL_SUB : 'truncate text-xs text-muted-foreground'}>{text(item.sub, ctx)}</div>}
+            <div className="flex min-w-0 basis-1/2 flex-col justify-center gap-1">{label}{value}{barEl}</div>
+            <div className="flex min-w-0 flex-1 items-center">{item.trend && <Sparkline trend={item.trend} tone={tone} className="block h-full max-h-full w-full" />}</div>
+          </>
+        ) : (
+          <>
+            {label}
+            {value}
+            {barEl}
+            {show.trend && item.trend && <Sparkline trend={item.trend} tone={tone} />}
+            {show.sub && item.sub && <div className={fill ? FILL_SUB : 'truncate text-xs text-muted-foreground'}>{text(item.sub, ctx)}</div>}
           </>
         );
         return item.tab && selectTab
@@ -449,14 +491,15 @@ function Gauge({ item, ctx, fill, compact, fit, blockSize, thickness, cardRef }:
   const geometry = gaugeGeometry(numeric, item.max ?? 100, GAUGE_VIEWBOX, stroke);
   const { number, unit } = formatStatValue(value, item.format, item.unit, item.decimals);
   const valueText = withUnit(number, unit);
-  const label = `${item.label}: ${valueText}`;
+  const labelText = text(item.label, ctx);
+  const label = `${labelText}: ${valueText}`;
   const valueTone = tone ? STAT_TONE_CLASS[tone] : item.emphasis === 'muted' ? 'text-muted-foreground' : 'text-foreground';
   // A split value already has two lines; the in-ring label would make three, so it moves under the ring instead.
   const split = fill && fit.split;
   return (
     <div className={fill ? (compact ? FILL_GAUGE_CARD_COMPACT : FILL_GAUGE_CARD) : GAUGE_CARD}>
       {/* A short card puts the label inside the ring, under the value, so the ring can use the whole height. */}
-      {!compact && <div className={fill ? FILL_LABEL : tileLabelClass(blockSize)} style={fill ? { fontSize: labelFontSize(blockSize) } : undefined}>{item.label}</div>}
+      {!compact && <div className={fill ? FILL_LABEL : tileLabelClass(blockSize)} style={fill ? { fontSize: labelFontSize(blockSize) } : undefined}>{labelText}</div>}
       <div ref={cardRef} title={label} className={fill ? 'relative min-h-0 w-full flex-1 [container-type:size]' : 'relative mx-auto aspect-square w-full max-w-[9rem]'}>
         <svg viewBox={`0 0 ${GAUGE_VIEWBOX} ${GAUGE_VIEWBOX}`} preserveAspectRatio="xMidYMid meet" className="size-full" role="img" aria-label={label}>
           <circle cx={geometry.cx} cy={geometry.cy} r={geometry.r} fill="none" strokeWidth={stroke} className="stroke-muted" />
@@ -468,10 +511,10 @@ function Gauge({ item, ctx, fill, compact, fit, blockSize, thickness, cardRef }:
           {fill
             ? <ValueLines number={number} unit={unit} fit={fit} className={FILL_GAUGE_VALUE} tone={valueTone} />
             : <span className={`${gaugeValueClass(blockSize)} font-semibold tabular-nums ${valueTone}`}>{valueText}</span>}
-          {compact && !split && <span className={FILL_GAUGE_LABEL} style={fill ? { fontSize: gaugeLabelFontSize(blockSize) } : undefined}>{item.label}</span>}
+          {compact && !split && <span className={FILL_GAUGE_LABEL} style={fill ? { fontSize: gaugeLabelFontSize(blockSize) } : undefined}>{labelText}</span>}
         </div>
       </div>
-      {compact && split && <div className={`${FILL_GAUGE_LABEL} w-full shrink-0`} style={{ fontSize: gaugeLabelFontSize(blockSize) }}>{item.label}</div>}
+      {compact && split && <div className={`${FILL_GAUGE_LABEL} w-full shrink-0`} style={{ fontSize: gaugeLabelFontSize(blockSize) }}>{labelText}</div>}
       {!compact && item.sub && <div className={fill ? FILL_SUB : 'truncate text-xs text-muted-foreground'}>{text(item.sub, ctx)}</div>}
     </div>
   );

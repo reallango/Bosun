@@ -235,6 +235,9 @@ describe('conditions and templates', () => {
   it('fills row templates, treating missing fields as empty and never evaluating anything', () => {
     expect(fillTemplate('{name} · {nested.a}{nope}', { name: 'web', nested: { a: 1 } })).toBe('web · 1');
     expect(fillTemplate('{__proto__}{constructor}', {})).toBe('');
+    // An array index in the path (the disk tile's fallback to the first disk).
+    expect(fillTemplate('{data.disks.0.mountPoint} {data.disks.0.usagePercent}%', { data: { disks: [{ mountPoint: '/data', usagePercent: 22 }] } })).toBe('/data 22%');
+    expect(fillTemplate('{data.disks.1.mountPoint}', { data: { disks: [{ mountPoint: '/' }] } })).toBe('');
     // `{process.env.X}` is just a (missing) field reference; nothing is evaluated.
     expect(fillTemplate('${process.env.X} {a.b}', { a: { b: 'ok' } })).toBe('$ ok');
   });

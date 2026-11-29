@@ -4,6 +4,7 @@ import type { CSSProperties, ReactNode, Ref } from 'react';
 import { useMeasuredSize } from '@/components/dashboard/widget-size';
 import { balancedArrangement, gridTemplate, MIN_ITEM_WIDTH_PX, type Arrangement, type ArrangementKind } from '@/lib/widgets/runtime/arrangement';
 import type { MinItemWidth } from '@/lib/widgets/runtime/sizing';
+import type { TileParts } from '@/lib/widgets/runtime/tile-layout';
 
 /** The cell gap of a filling grid in px: the comfortable and the compact spacing (gap-2 and 0.375rem). */
 export const ITEM_GAP_PX = 8;
@@ -39,6 +40,8 @@ export interface ItemGridProps {
   count: number;
   /** The widest value of the block, in characters: a tile is never narrower than it needs at the readable floor. */
   valueChars: number;
+  /** The optional parts of the block's tiles (bar, trend line, sub-line): they share a tile with its value. */
+  parts?: TileParts;
   compact: boolean;
   className: string;
   children: ReactNode;
@@ -49,11 +52,11 @@ export interface ItemGridProps {
  * that box, so the tiles or rings rearrange as the widget is resized. A block's `columns` caps the columns (a tall,
  * narrow widget still stacks its items). Before the first measurement the class alone decides the layout.
  */
-export function ItemGrid({ fill, columns, minItemWidth, kind, count, valueChars, compact, className, children }: ItemGridProps) {
+export function ItemGrid({ fill, columns, minItemWidth, kind, count, valueChars, parts, compact, className, children }: ItemGridProps) {
   const { ref, info } = useMeasuredSize<HTMLDivElement>();
   const gap = compact ? ITEM_GAP_COMPACT_PX : ITEM_GAP_PX;
   const arrangement = fill && info.width > 0 && info.height > 0
-    ? balancedArrangement(count, info.width, info.height, kind, gap, { minItemWidth: MIN_ITEM_WIDTH_PX[minItemWidth ?? 'md'], valueChars, maxCols: columns })
+    ? balancedArrangement(count, info.width, info.height, kind, gap, { minItemWidth: MIN_ITEM_WIDTH_PX[minItemWidth ?? 'md'], valueChars, maxCols: columns, parts })
     : null;
   return <ItemGridBox innerRef={ref} arrangement={arrangement} gap={fill ? gap : undefined} className={className}>{children}</ItemGridBox>;
 }
