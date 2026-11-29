@@ -132,6 +132,7 @@ function widgetLevel(w: Obj): number {
   if (given(spec, 'schedules')) bump(5);
   if (given(spec, 'credentials')) bump(12);
   if (given(spec, 'reachability')) bump(15);
+  if (given(w, 'min_sizes')) bump(17);
   if (Array.isArray(spec.actions) && spec.actions.length > 40) bump(6);
   if (isObj(spec.stacks)) {
     const st = spec.stacks;
@@ -148,6 +149,7 @@ function widgetLevel(w: Obj): number {
       if (!isObj(o)) continue;
       const min = size(o.min_size);
       const dflt = size(o.default_size);
+      if (given(o, 'min_sizes')) bump(17);
       if (min || dflt) bump(11);
       // Level 13 lets a look ask for more room than the widget's own default size.
       if (widgetDefault && ((min && (min.w > widgetDefault.w || min.h > widgetDefault.h)) || (dflt && (dflt.w > widgetDefault.w || dflt.h > widgetDefault.h)))) bump(13);
@@ -208,8 +210,8 @@ describe('every bundled package declares the API level it uses', () => {
       const raw = JSON.parse(fs.readFileSync(path.join(widgetsDir(), id, 'manifest.json'), 'utf8')) as Obj;
       const needed = manifestLevel(raw);
       const declared = requiredApiLevel(isObj(raw.requires) ? (raw.requires as never) : undefined);
-      // Derived from the README's history table; 16 is the newest level this build knows.
-      expect(needed).toBeLessThanOrEqual(16);
+      // Derived from the README's history table; 17 is the newest level this build knows.
+      expect(needed).toBeLessThanOrEqual(17);
       expect(declared).toBeGreaterThanOrEqual(needed);
     });
   }
