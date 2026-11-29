@@ -226,7 +226,11 @@ A failure is a connection error, a timeout, or a status outside the accepted ran
 cannot run at all (SSH or Docker did not answer), the result is *unknown* and nothing is
 changed. The gate never starts a container it did not stop: a container someone stopped by
 hand stays stopped, and if someone starts a held container by hand the gate releases it.
-Disabling or deleting a gate leaves a container it stopped stopped. Gates are listed under
+A stop made by a gate survives the `unless-stopped` restart policy, not `always`: after a
+Docker daemon or host restart, `always` can bring the held container back, Bosun sees it
+running, and it treats that as a manual start that releases the gate. Disabling or deleting
+a gate leaves a container it stopped stopped. Saving a gate makes the person (or API key)
+saving it the creator, which is the identity its checks run as. Gates are listed under
 Settings → Reachability, and over the REST API at `/api/container-gates` and
 `/api/servers/{serverId}/container-gates/{container}` (also exposed as MCP tools). They
 need *Docker: manage* on the container's server.
