@@ -25,7 +25,7 @@ interface WidgetSettingsDialogProps {
   widgetId: string;
   open: boolean;
   onOpenChange: (open: boolean) => void;
-  onSave?: () => void;
+  onSave?: () => void | Promise<void>;
 }
 
 export function WidgetSettingsDialog({ widgetId, open, onOpenChange, onSave }: WidgetSettingsDialogProps) {
@@ -110,7 +110,7 @@ export function WidgetSettingsDialog({ widgetId, open, onOpenChange, onSave }: W
         throw new Error(json?.error?.message || `HTTP ${res.status}`);
       }
       toast('Widget settings saved', { variant: 'success' });
-      onSave?.();
+      await onSave?.();
       onOpenChange(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Failed to save settings');
@@ -153,7 +153,22 @@ export function WidgetSettingsDialog({ widgetId, open, onOpenChange, onSave }: W
                 const value = config[field.key] ?? field.default ?? '';
                 return (
                   <div key={field.key} className="space-y-1.5">
-                    {field.type === 'boolean' ? (
+                    {field.type === 'multiselect' ? (
+                  <div className="flex max-h-36 flex-wrap gap-1 overflow-auto rounded-md border p-1.5">
+                    {(field.options || []).length === 0 && <span className="text-xs text-muted-foreground">No options yet</span>}
+                    {(field.options || []).map(o => {
+                      const selected = Array.isArray(value) ? value.map(String) : value ? [String(value)] : [];
+                      const on = selected.includes(o);
+                      return (
+                        <label key={o} className={`flex cursor-pointer items-center gap-1 rounded-full border px-2 py-0.5 text-xs ${on ? 'border-primary bg-primary/10' : 'border-border'}`}>
+                          <input type="checkbox" className="size-3 accent-primary" checked={on}
+                            onChange={() => setConfigValue(field.key, on ? selected.filter(x => x !== o) : [...selected, o])} />
+                          {field.optionLabels?.[o] ?? o}
+                        </label>
+                      );
+                    })}
+                  </div>
+                ) : field.type === 'boolean' ? (
                       <label className="flex items-center gap-2 text-sm font-medium">
                         <input type="checkbox" className="size-4 accent-primary" checked={value === true || value === 'true'}
                           onChange={e => changeConfig(field, e.target.checked)} />

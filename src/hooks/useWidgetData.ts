@@ -72,6 +72,9 @@ export function useWidgetData(widgetId: string, refreshInterval: number = 15) {
   }, [fetchData]);
 
   const refresh = useCallback(() => fetchData(true), [fetchData]);
+  // A settings save changes the config (a look, a chart's metrics) but not the collected data: the cached row plus the
+  // new config is enough, so reload without forcing a live collection.
+  const reload = useCallback(() => fetchData(false), [fetchData]);
 
   // Let the frame's Refresh menu item drive a forced fetch for this widget.
   useEffect(() => {
@@ -79,5 +82,11 @@ export function useWidgetData(widgetId: string, refreshInterval: number = 15) {
     return frame.registerRefresh(refresh);
   }, [frame, refresh]);
 
-  return { data, isLoading, error, refresh, unavailable, extra };
+  // A settings save asks the widget to render again with the new config at once.
+  useEffect(() => {
+    if (!frame?.registerReload) return;
+    return frame.registerReload(reload);
+  }, [frame, reload]);
+
+  return { data, isLoading, error, refresh, reload, unavailable, extra };
 }

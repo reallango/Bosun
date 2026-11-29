@@ -101,6 +101,8 @@ export function WidgetFrame({ widgetId, widgetType, title, serverId, serverName,
 
   // Refresh handlers registered by the widget inside (via useWidgetData).
   const handlers = useRef(new Set<RefreshHandler>());
+  // Reload handlers: re-render from the cached row after settings change.
+  const reloadHandlers = useRef(new Set<RefreshHandler>());
   // Entries the widget inside adds to the ⋮ menu.
   const [menuItems, setMenuItems] = useState<FrameMenuItem[]>([]);
   const frameContext = useMemo(
@@ -113,6 +115,12 @@ export function WidgetFrame({ widgetId, widgetType, title, serverId, serverName,
         handlers.current.add(handler);
         return () => {
           handlers.current.delete(handler);
+        };
+      },
+      registerReload: (handler: RefreshHandler) => {
+        reloadHandlers.current.add(handler);
+        return () => {
+          reloadHandlers.current.delete(handler);
         };
       },
     }),
@@ -161,6 +169,11 @@ export function WidgetFrame({ widgetId, widgetType, title, serverId, serverName,
       setRefreshing(false);
     }
   }, [widgetId, toast]);
+
+  const handleSettingsSaved = useCallback(async () => {
+    onRefresh?.();
+    if (reloadHandlers.current.size > 0) await Promise.all(Array.from(reloadHandlers.current).map(fn => fn()));
+  }, [onRefresh]);
 
   return (
     <section
@@ -261,7 +274,7 @@ export function WidgetFrame({ widgetId, widgetType, title, serverId, serverName,
           </WidgetSizeContext.Provider>
         </WidgetFrameContext.Provider>
       </div>
-      <WidgetSettingsDialog widgetId={widgetId} open={settingsOpen} onOpenChange={setSettingsOpen} onSave={onRefresh} />
+      <WidgetSettingsDialog widgetId={widgetId} open={settingsOpen} onOpenChange={setSettingsOpen} onSave={handleSettingsSaved} />
       <DeleteConfirmDialog widgetTitle={displayTitle} open={deleteOpen} onOpenChange={setDeleteOpen} onConfirm={doRemove} loading={removing} />
     </section>
   );
