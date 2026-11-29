@@ -723,6 +723,41 @@ const V20_SCHEDULES: string[] = [
     // One run per schedule at a time, enforced by the database as well as by startRunRow.
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_schedule_runs_one_running ON schedule_runs(schedule_id) WHERE status = 'running'`,
 ];
+// V23: container gates. A gate keeps one container running only while a URL answers: it holds the check settings,
+// the consecutive counters and the last answer, and the person or API key that made it (like a schedule's creator).
+// `widget_type` names the installed package whose spec declares the check dataset and the start/stop actions.
+const V23_CONTAINER_GATES: string[] = [
+    `CREATE TABLE IF NOT EXISTS container_gates (
+        id TEXT PRIMARY KEY,
+        server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+        widget_type TEXT NOT NULL,
+        resource_kind TEXT NOT NULL DEFAULT 'container' CHECK (resource_kind IN ('container')),
+        resource_name TEXT NOT NULL,
+        url TEXT NOT NULL,
+        network TEXT NOT NULL DEFAULT '',
+        interval_s INTEGER NOT NULL DEFAULT 30,
+        timeout_s INTEGER NOT NULL DEFAULT 5,
+        fail_after INTEGER NOT NULL DEFAULT 3,
+        recover_after INTEGER NOT NULL DEFAULT 2,
+        accept TEXT NOT NULL DEFAULT '200-399',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        consecutive_fail INTEGER NOT NULL DEFAULT 0,
+        consecutive_ok INTEGER NOT NULL DEFAULT 0,
+        last_checked_at TEXT,
+        last_ok_at TEXT,
+        last_result TEXT,
+        held INTEGER NOT NULL DEFAULT 0,
+        held_at TEXT,
+        paused_reason TEXT,
+        created_by_type TEXT NOT NULL CHECK (created_by_type IN ('user', 'api_key')),
+        created_by_id TEXT NOT NULL,
+        created_by_name TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_container_gates_server ON container_gates(server_id)`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_container_gates_resource ON container_gates(server_id, resource_name)`,
+];
 const V22_WIDGET_CREDENTIALS: string[] = [
     // Entries of a widget package's credential kinds (a Git token for one owner, a backup destination for one host).
     // `secrets_enc` is never selected by a read path; only the runner decrypts one entry to hand it to its script.
@@ -811,6 +846,7 @@ export const MIGRATIONS: Migration[] = [
     { version: 20, name: 'schedules', statements: V20_SCHEDULES },
     { version: 21, name: 'access_request_kinds', statements: V21_ACCESS_REQUEST_KINDS },
     { version: 22, name: 'widget_credentials', statements: V22_WIDGET_CREDENTIALS },
+    { version: 23, name: 'container_gates', statements: V23_CONTAINER_GATES },
 ];
 
 /** The schema version this build expects. */
@@ -853,6 +889,7 @@ export const CORE_TABLES: string[] = [
     'schedules',
     'schedule_runs',
     'widget_credentials',
+    'container_gates',
 ];
 
 export class LegacySchemaError extends Error {
