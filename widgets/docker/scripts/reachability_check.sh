@@ -44,7 +44,8 @@ case "$url" in
   *) echo 'ERROR: the URL must start with http:// or https://'; exit 1 ;;
 esac
 authority=${rest%%/*}
-pathpart=/${rest#"$authority"}
+pathpart=${rest#"$authority"}
+[ -n "$pathpart" ] || pathpart=/
 authority=${authority##*@}
 case "$authority" in ''|*' '*) echo 'ERROR: the URL has no usable host'; exit 1 ;; esac
 case "$authority" in

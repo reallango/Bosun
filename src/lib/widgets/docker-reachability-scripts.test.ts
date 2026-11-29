@@ -40,6 +40,21 @@ esac`);
 const curl = () => fake('curl', `{ echo "CALL curl"; for a in "$@"; do printf 'ARG %s\\n' "$a"; done; } >> "$LOG"
 case "\${CURL_FAIL:-}" in 1) echo 'curl: (28) timed out' >&2; exit 28 ;; esac
 printf '%s' "\${CURL_STATUS:-200}"`);
+const wget = () => fake('wget', `{ echo "CALL wget"; for a in "$@"; do printf 'ARG %s\\n' "$a"; done; } >> "$LOG"
+echo '  HTTP/1.1 200 OK' >&2
+exit 0`);
+const python3 = () => fake('python3', `{ echo "CALL python3"; for a in "$@"; do printf 'ARG %s\\n' "$a"; done; } >> "$LOG"
+echo 'OK 200'
+exit 0`);
+/** Keep only the shell tools the script needs, plus whatever fakes the test installed. */
+const minimalPath = () => {
+  for (const tool of ['sh', 'cat', 'rm', 'sed', 'tr', 'date', 'tail', 'mktemp', 'awk']) {
+    const target = path.join(bin, tool);
+    if (fs.existsSync(target)) continue;
+    const found = spawnSync('sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim();
+    if (found) fs.symlinkSync(found, target);
+  }
+};
 
 const calls = (): string[][] => {
   const out: string[][] = [];
@@ -50,6 +65,8 @@ const calls = (): string[][] => {
   return out;
 };
 const curlCalls = () => calls().filter(c => c[0] === 'curl').map(c => c.slice(1));
+const wgetCalls = () => calls().filter(c => c[0] === 'wget').map(c => c.slice(1));
+const pythonCalls = () => calls().filter(c => c[0] === 'python3').map(c => c.slice(1));
 
 const run = (params: Record<string, string> = {}, extraEnv: Record<string, string> = {}) => {
   const values = { container: 'cloudflared', url: 'http://bosun:3042/api/health', network: '', timeout_s: '5', accept: '200-399', ...params };
@@ -80,6 +97,39 @@ describe('the reachability check script', () => {
     expect(parsed).toMatchObject({ ok: true, status: 200, resolved_via: 'example.com (not resolved)' });
     expect(curlCalls()[0]).toContain('http://example.com:8080/ping');
     expect(curlCalls()[0]).not.toContain('--resolve');
+  });
+
+  it.skipIf(!hasSh)('wget requests the exact path, including no path and a query string', () => {
+    fs.rmSync(path.join(bin, 'curl'), { force: true });
+    wget();
+    minimalPath();
+    const cases: [string, string][] = [
+      ['http://bosun:3042/api/health', 'http://172.18.0.9:3042/api/health'],
+      ['http://bosun:3042', 'http://172.18.0.9:3042/'],
+      ['http://bosun:3042/api/health?x=1', 'http://172.18.0.9:3042/api/health?x=1'],
+    ];
+    for (const [url, expected] of cases) {
+      fs.writeFileSync(log, '');
+      expect(row({ url, network: 'cnet' }, { RESOLVE_NAME: 'bosun', RESOLVE_IP: '172.18.0.9/16', PATH: bin })).toMatchObject({ ok: true, status: 200 });
+      expect(wgetCalls()[0].at(-1), url).toBe(expected);
+    }
+  });
+
+  it.skipIf(!hasSh)('python3 requests the exact path, including no path and a query string', () => {
+    fs.rmSync(path.join(bin, 'curl'), { force: true });
+    fs.rmSync(path.join(bin, 'wget'), { force: true });
+    python3();
+    minimalPath();
+    const cases: [string, string][] = [
+      ['http://bosun:3042/api/health', 'http://172.18.0.9:3042/api/health'],
+      ['http://bosun:3042', 'http://172.18.0.9:3042/'],
+      ['http://bosun:3042/api/health?x=1', 'http://172.18.0.9:3042/api/health?x=1'],
+    ];
+    for (const [url, expected] of cases) {
+      fs.writeFileSync(log, '');
+      expect(row({ url, network: 'cnet' }, { RESOLVE_NAME: 'bosun', RESOLVE_IP: '172.18.0.9/16', PATH: bin })).toMatchObject({ ok: true, status: 200 });
+      expect(pythonCalls()[0][1], url).toBe(expected);
+    }
   });
 
   it.skipIf(!hasSh)('accepts only the status ranges it was given', () => {
