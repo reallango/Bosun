@@ -3,6 +3,7 @@ import {
   ageSeconds,
   formatAge,
   instanceChoices,
+  instanceScreenHref,
   listInstances,
   noticeToastVariant,
   serverLabel,
@@ -124,5 +125,13 @@ describe('noticeToastVariant', () => {
     expect(noticeToastVariant('The saved values of that task are not available')).toBe('error');
     expect(noticeToastVariant('Pull started. Follow it with the bell at the top (Tasks)')).toBe('default');
     expect(noticeToastVariant('Prune: done')).toBe('default');
+  });
+});
+
+
+describe('instanceScreenHref', () => {
+  it('keeps the open tab when switching to another server', () => {
+    expect(instanceScreenHref('w2', 'manage', 'reachability')).toBe('/widgets/w2/manage?tab=reachability');
+    expect(instanceScreenHref('w2', 'manage', null)).toBe('/widgets/w2/manage');
   });
 });

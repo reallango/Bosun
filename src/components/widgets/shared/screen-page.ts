@@ -89,6 +89,11 @@ export function instanceChoices(instances: WidgetInstance[], currentId?: string)
   return choices.map(c => ((counts.get(c.label) ?? 0) > 1 ? { ...c, label: `${c.label} (${shortId(c.server_id || c.id)})` } : c));
 }
 
+/** The page of the same screen on another instance (another server), keeping the open tab. */
+export function instanceScreenHref(widgetId: string, screenId: string, tab?: string | null): string {
+  return `/widgets/${encodeURIComponent(widgetId)}/${encodeURIComponent(screenId)}${tab ? `?tab=${encodeURIComponent(tab)}` : ''}`;
+}
+
 /** "updated 5 s ago": a short, human age for the screen's loaded data. */
 export function formatAge(seconds: number): string {
   const s = Math.max(0, Math.floor(seconds));

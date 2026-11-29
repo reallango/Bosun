@@ -34,14 +34,38 @@ export function useScreenDatasets(serverId: string, widgetType: string, screen: 
     if (!entries.length) { setLoadedAt(Date.now()); return; }
     setLoading(true);
     const next: Datasets = {};
+    const shown: Datasets = {};
     const errs: Record<string, string> = {};
     let denied = false;
+    const base = `/api/servers/${serverId}/widget-datasets/${encodeURIComponent(widgetType)}/`;
     const fetchOne = async (dataset: string, args: Record<string, unknown>) => {
       const res = await fetchWithAuth(`/api/servers/${serverId}/widget-datasets/${encodeURIComponent(widgetType)}/${encodeURIComponent(dataset)}`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ args }),
       });
       return { res, json: await readJson<{ data?: { data: unknown }; error?: { message?: string; code?: string } }>(res) };
     };
+    const fetchStored = async (dataset: string, args: Record<string, unknown>) => {
+      const res = await fetchWithAuth(`${base}${encodeURIComponent(dataset)}?args=${encodeURIComponent(JSON.stringify(args))}`);
+      return { res, json: await readJson<{ data?: { data: unknown; collectedAt?: string } }>(res) };
+    };
+    if (!reveal) {
+      let storedAt = 0;
+      await Promise.all(entries.map(async ([alias, l]) => {
+        try {
+          const args = screenArgs(l.args, context);
+          const r = await fetchStored(l.dataset, args);
+          if (!r.res.ok || !r.json.data) return;
+          shown[alias] = r.json.data.data;
+          const at = r.json.data.collectedAt ? Date.parse(r.json.data.collectedAt) : NaN;
+          if (Number.isFinite(at)) storedAt = Math.max(storedAt, at);
+        } catch { /* the live load below is the source of truth */ }
+      }));
+      if (Object.keys(shown).length) {
+        setDatasets(shown);
+        setErrors({});
+        setLoadedAt(storedAt || Date.now());
+      }
+    }
     await Promise.all(entries.map(async ([alias, l]) => {
       try {
         const args = screenArgs(l.args, context);
@@ -53,7 +77,7 @@ export function useScreenDatasets(serverId: string, widgetType: string, screen: 
         errs[alias] = err instanceof Error ? err.message : String(err);
       }
     }));
-    setDatasets(next);
+    setDatasets({ ...shown, ...next });
     setErrors(errs);
     setRevealDenied(denied);
     setLoadedRevealed(reveal);
@@ -181,8 +205,13 @@ export function ScreenView({ screen, context, serverId, widgetType, ui, onDone, 
         <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden /> Loading from the host…</div>
       ) : (
         <div>
-          {((screen.kind === 'page' && !hideReload && Object.keys(screen.load).length > 0) || sealed || reveal) && (
+          {((screen.kind === 'page' && !hideReload && Object.keys(screen.load).length > 0) || sealed || reveal || (loading && loadedAt > 0)) && (
             <div className="mb-2 flex flex-wrap items-center justify-end gap-2">
+              {loading && loadedAt > 0 && (
+                <span className="mr-auto flex items-center gap-1 text-xs text-muted-foreground">
+                  <Loader2 className="size-3 animate-spin motion-reduce:animate-none" aria-hidden /> Refreshing…
+                </span>
+              )}
               <RevealButton reveal={reveal} sealed={sealed} denied={revealDenied} loading={loading} onChange={setReveal} />
               {screen.kind === 'page' && !hideReload && Object.keys(screen.load).length > 0 && (
                 <button type="button" onClick={() => void reload()} disabled={loading}
