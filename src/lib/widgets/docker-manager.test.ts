@@ -64,7 +64,7 @@ describe('the Docker manager package', () => {
     expect(tab('images').blocks[0]).toMatchObject({ type: 'form', open: 'dialog', label: 'Pull image' });
     expect(tab('volumes').blocks[0]).toMatchObject({ type: 'editor', open: 'dialog', label: 'New volume' });
     expect(tab('networks').blocks[0]).toMatchObject({ type: 'editor', open: 'dialog', label: 'New network' });
-    expect(manifest.requires).toEqual({ api: 14 }); // level 12: credential kinds; level 14: editor tabs, validation and the review panel
+    expect(manifest.requires).toEqual({ api: 15 }); // level 12: credential kinds; level 14: editor tabs, validation and the review panel; level 15: reachability gates
   });
 
   it('has a Backups tab over the backups dataset, with the destination state and the pinned image', () => {
