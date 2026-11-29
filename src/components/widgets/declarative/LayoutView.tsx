@@ -23,7 +23,7 @@ import { useWidgetSize } from '@/components/dashboard/widget-size';
 import { useWidgetDensity, useWidgetFill } from './fill';
 import { CodeBlock, EditorBlock } from './EditorBlock';
 import { ItemGrid } from './ItemGrid';
-import { tileLayout, type TileParts } from '@/lib/widgets/runtime/tile-layout';
+import { shortCardFromOuter, tileLayout, type TileParts } from '@/lib/widgets/runtime/tile-layout';
 import { CredentialsBlock } from './CredentialsBlock';
 import {
   buttonClass, DIALOG_CONTENT, DIALOG_FOOTER, DIALOG_HEADER, DIALOG_OVERLAY, DIALOG_TITLE, DIALOG_WIDTH, FILL_CARD, FILL_CARD_COMPACT, FILL_GAUGE_CARD,
@@ -318,7 +318,7 @@ function gaugeValueClass(blockSize: BlockSize): string {
  * measurement serves them all.
  */
 function useCardSize() {
-  const [size, setSize] = useState({ width: 0, height: 0 });
+  const [size, setSize] = useState({ width: 0, height: 0, outerHeight: 0 });
   // The card can arrive after the first commit (every item was hidden by `when`) or be replaced by another node (a
   // look with a different first item), so the measured node is state: the observer follows it instead of being
   // attached once on mount and left on a node that is no longer on the page.
@@ -327,16 +327,20 @@ function useCardSize() {
   useEffect(() => {
     if (!el || typeof ResizeObserver === 'undefined') return;
     const ro = new ResizeObserver(entries => {
-      const box = entries[0]?.contentRect;
+      const entry = entries[0];
+      const box = entry?.contentRect;
       if (!box) return;
       const width = Math.round(box.width * 10) / 10;
       const height = Math.round(box.height * 10) / 10;
-      setSize(prev => (prev.width === width && prev.height === height ? prev : { width, height }));
+      // The outer height does not change with the padding a layout picks, so decisions about the padding use it.
+      const outer = entry.borderBoxSize?.[0]?.blockSize ?? (entry.target as HTMLElement).offsetHeight ?? 0;
+      const outerHeight = Math.round(outer * 10) / 10;
+      setSize(prev => (prev.width === width && prev.height === height && prev.outerHeight === outerHeight ? prev : { width, height, outerHeight }));
     });
     ro.observe(el);
     return () => ro.disconnect();
   }, [el]);
-  return { ref, width: size.width, height: size.height };
+  return { ref, width: size.width, height: size.height, outerHeight: size.outerHeight };
 }
 
 /** A value in a filling card: one line normally, or the number and a smaller unit line when the fit says to split. */
@@ -406,7 +410,8 @@ function StatBlock({ block, ctx }: { block: Extract<Block, { type: 'stat' }>; ct
   const density = useWidgetDensity();
   const card = useCardSize();
   const compact = fill && (density === 'compact' || (height > 0 && height < COMPACT_HEIGHT));
-  const shortCard = fill && card.height > 0 && card.height < CARD_COMPACT_HEIGHT;
+  // From the outer height: the content box shrinks or grows with the padding this choice sets, which would flip it.
+  const shortCard = fill && shortCardFromOuter(card.outerHeight, CARD_COMPACT_HEIGHT);
   // A short card keeps its label, value and sub, but drops the trend line and uses the tight padding.
   const tight = compact || shortCard;
   const selectTab = useContext(TabSelectContext);

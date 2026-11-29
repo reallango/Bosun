@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { tileLayout, labelLinePx, HORIZONTAL_ASPECT } from './tile-layout';
+import { tileLayout, labelLinePx, HORIZONTAL_ASPECT, CARD_NORMAL_CHROME_PX, shortCardFromOuter } from './tile-layout';
 import { balancedArrangement, predictedTileValuePx } from './arrangement';
 import { fitTileValues } from './sizing';
 
@@ -65,5 +65,15 @@ describe('the arrangement prefers the one that shows the values largest', () => 
 
   it('still puts tiles side by side in a wide widget', () => {
     expect(balancedArrangement(4, 800, 200, 'stat', 8, { valueChars: 4, parts: all }).rows).toBe(1);
+  });
+});
+
+describe('shortCardFromOuter', () => {
+  it('decides from the outer height, so the padding it picks cannot flip it back', () => {
+    // Content 73px with the normal padding (short), 81px with the tight one: still short, every time.
+    const outer = 80 + CARD_NORMAL_CHROME_PX - 7;
+    expect(shortCardFromOuter(outer, 80)).toBe(true);
+    expect(shortCardFromOuter(80 + CARD_NORMAL_CHROME_PX, 80)).toBe(false);
+    expect(shortCardFromOuter(0, 80)).toBe(false);
   });
 });
