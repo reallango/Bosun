@@ -26,6 +26,23 @@ describe('sanitizeCustomWidget', () => {
       max_size: '{"w":12,"h":8}', phone_height: 6,
     } });
   });
+  it('serialises alternative minimum footprints and clears the single minimum', () => {
+    const r = sanitizeCustomWidget({
+      display_name: 'Chart', default_size: { w: 8, h: 6 },
+      min_sizes: [{ w: 6, h: 4 }, { w: 3, h: 7 }],
+    }, true);
+    expect(r).toEqual({ values: {
+      display_name: 'Chart', default_size: '{"w":8,"h":6}',
+      min_sizes: '[{"w":6,"h":4},{"w":3,"h":7}]',
+    } });
+  });
+  it('rejects a single and alternative minimum together, redundant shapes, a bad cap and an unreachable default', () => {
+    expect(sanitizeCustomWidget({ min_size: { w: 4, h: 4 }, min_sizes: [{ w: 6, h: 4 }] }, false)).toEqual({ error: expect.stringMatching(/cannot both be set/) });
+    expect(sanitizeCustomWidget({ min_sizes: [{ w: 6, h: 4 }, { w: 4, h: 4 }] }, false)).toEqual({ error: expect.stringMatching(/redundant/) });
+    expect(sanitizeCustomWidget({ min_sizes: [{ w: 6, h: 4 }], max_size: { w: 5, h: 4 } }, false)).toEqual({ error: expect.stringMatching(/max_size/) });
+    expect(sanitizeCustomWidget({ display_name: 'X', min_sizes: [{ w: 6, h: 4 }], default_size: { w: 4, h: 3 } }, true)).toEqual({ error: expect.stringMatching(/default_size/) });
+    expect(sanitizeCustomWidget({ min_sizes: [{ w: 1, h: 1 }, { w: 2, h: 2 }, { w: 3, h: 3 }, { w: 4, h: 4 }, { w: 5, h: 5 }] }, false)).toEqual({ error: expect.stringMatching(/1-4/) });
+  });
   it('rejects bad input', () => {
     expect('error' in sanitizeCustomWidget({ default_size: { w: 99, h: 1 } }, false)).toBe(true);
     expect('error' in sanitizeCustomWidget({ config_schema: [{ key: '1bad', type: 'string' }] }, false)).toBe(true);

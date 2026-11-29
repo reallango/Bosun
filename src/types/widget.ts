@@ -18,7 +18,7 @@ export interface WidgetConfigField {
   /** Labels for `options` (Bosun's own "Look" field uses them); an option without one shows its value. */
   optionLabels?: Record<string, string>;
   /** A look's own floor and suggested size (Bosun's "Look" field); the settings dialog applies them. */
-  lookSizes?: Record<string, { min?: { w: number; h: number }; default?: { w: number; h: number } }>;
+  lookSizes?: Record<string, { min?: { w: number; h: number }; mins?: { w: number; h: number }[]; default?: { w: number; h: number } }>;
   /** Changing this setting needs this permission (declared by the package). */
   requires_permission?: string;
 }
@@ -31,6 +31,8 @@ export interface WidgetDefinition {
   category: WidgetCategory;
   defaultSize: { w: number; h: number };
   minSize: { w: number; h: number };
+  /** Alternative minimum footprints; `minSize` is the loosest one when this is set. */
+  minSizes?: { w: number; h: number }[];
   maxSize?: { w: number; h: number };
   /** Rows to use when the widget is stacked on a phone; without it the 3-12 row clamp applies. */
   phoneHeight?: number;
@@ -69,6 +71,8 @@ export interface Widget {
   grid_h: number;
   grid_min_w: number;
   grid_min_h: number;
+  /** Alternative minimum footprints, as JSON text; null on rows written before options existed. */
+  grid_min_sizes?: string | null;
   /** Per-breakpoint layouts other than lg (lg lives in grid_*). */
   layouts?: WidgetLayouts;
   created_at: string;
