@@ -56,7 +56,11 @@ export function previewCommand(preview: EditorPreview, fields: EditorField[], va
     }
     const flag = preview.settings?.[key];
     if (!flag) continue;
-    parts.push(`${flag}=${shellQuote(shownValue(byKey.get(key), raw))}`);
+    const field = byKey.get(key);
+    const shown = shownValue(field, raw);
+    // The Docker script reads a bare memory number as bytes and appends "m"; the preview says what it will become.
+    const value = field?.validate === 'memory' && /^[0-9]+$/.test(shown) ? `${shown}m` : shown;
+    parts.push(`${flag}=${shellQuote(value)}`);
   }
 
   let entrypointWritten = false;

@@ -9,6 +9,7 @@ describe('validateValue', () => {
     for (const v of ['80', '1', '65535']) expect(validateValue('port', v)).toBeNull();
     for (const v of ['30s', '1m', '500ms', '2h']) expect(validateValue('duration', v)).toBeNull();
     expect(validateValue('number', '12')).toBeNull();
+    expect(validateValue('number', '0')).toBeNull();
   });
 
   it('explains a bad value in plain words', () => {
@@ -19,7 +20,13 @@ describe('validateValue', () => {
     expect(validateValue('port', '70000')).toBe('Use a port number from 1 to 65535.');
     expect(validateValue('port', '8a')).toBe('Use a port number from 1 to 65535.');
     expect(validateValue('duration', '30')).toBe('Use a duration such as 30s or 1m.');
-    expect(validateValue('number', 'x')).toBe('Use a number.');
+    expect(validateValue('number', 'x')).toBe('Use a whole number (up to 9 digits).');
+  });
+
+  it('takes only the digits the Docker script takes for a count (no sign, decimal or exponent)', () => {
+    for (const v of ['-5', '1.5', '1e3', '+2', '1234567890']) expect(validateValue('number', v), v).toBe('Use a whole number (up to 9 digits).');
+    expect(validateValue('number', '30')).toBeNull();
+    expect(validateValue('number', '123456789')).toBeNull();
   });
 
   it('lets an empty value through (required handles that)', () => {

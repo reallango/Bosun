@@ -11,11 +11,12 @@ const fields: EditorField[] = [
   { name: 'tty', label: 'TTY', input: 'checkbox' },
   { name: 'entrypoint', label: 'Entrypoint', input: 'lines' },
   { name: 'cmd', label: 'Command', input: 'lines' },
+  { name: 'memory', label: 'Memory', input: 'text', validate: 'memory' },
 ];
 
 const preview: EditorPreview = {
   program: 'docker run -d',
-  settings: { name: '--name', restart: '--restart', port: '--publish', env: '--env' },
+  settings: { name: '--name', restart: '--restart', port: '--publish', env: '--env', memory: '--memory' },
   flags: { tty: '--tty' },
   entrypoint: 'entrypoint',
   image: 'image',
@@ -38,6 +39,11 @@ describe('previewCommand', () => {
     expect(previewCommand(preview, fields, values as never)).toBe("docker run -d --name='my web' nginx:latest");
   });
 
+  it('adds the unit the script adds to a bare memory number', () => {
+    const base = { name: 'web', image: 'x', restart: '', port: [], env: [], tty: false, entrypoint: [], cmd: [] };
+    expect(previewCommand(preview, fields, { ...base, memory: '512' } as never)).toBe('docker run -d --name=web --memory=512m x');
+    expect(previewCommand(preview, fields, { ...base, memory: '2g' } as never)).toBe('docker run -d --name=web --memory=2g x');
+  });
   it('never writes a secret or a sealed value', () => {
     const values = { name: 'web', image: 'x', restart: '', port: [], env: ['PASSWORD=hunter2', 'PORT=8080', 'TOKEN=bosun-sealed:abc'], tty: false, entrypoint: [], cmd: [] };
     const command = previewCommand(preview, fields, values as never);

@@ -9,6 +9,7 @@ import { yamlProblems } from './yaml';
 
 const MEMORY_RE = /^[0-9]+[bkmgBKMG]?$/;
 const CPUS_RE = /^[0-9]+(\.[0-9]+)?$/;
+const WHOLE_RE = /^[0-9]{1,9}$/;
 const DURATION_RE = /^[0-9]+(ns|us|ms|s|m|h)$/;
 
 /** The message of one check, or null when the value passes. An empty value passes (use `required` for that). */
@@ -24,7 +25,7 @@ export function validateValue(kind: EditorValidator, raw: string): string | null
       return n >= 1 && n <= 65535 ? null : 'Use a port number from 1 to 65535.';
     }
     case 'duration': return DURATION_RE.test(v) ? null : 'Use a duration such as 30s or 1m.';
-    case 'number': return Number.isFinite(Number(v)) ? null : 'Use a number.';
+    case 'number': return WHOLE_RE.test(v) ? null : 'Use a whole number (up to 9 digits).';
     case 'yaml': {
       const problems = yamlProblems(v);
       return problems.length ? `Line ${problems[0].line}: ${problems[0].message}` : null;
