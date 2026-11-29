@@ -289,12 +289,19 @@ export async function upsertGate(viewer: TokenPayload, serverId: string, contain
   if (typeof enabled !== 'boolean') throw new ContainerGateError('enabled must be true or false');
 
   const at = nowIso();
+  const who = requesterOf(viewer);
   if (existing) {
+    const checkChanged = url !== existing.url || network !== (existing.network ?? '') || accept !== existing.accept;
     await rqlite.execute(
       `UPDATE container_gates SET widget_type = ?, url = ?, network = ?, interval_s = ?, timeout_s = ?, fail_after = ?, recover_after = ?,
-         accept = ?, enabled = ?, updated_at = ?, paused_reason = CASE WHEN ? = 1 THEN NULL ELSE paused_reason END
+         accept = ?, enabled = ?, consecutive_fail = ?, consecutive_ok = ?,
+         created_by_type = ?, created_by_id = ?, created_by_name = ?,
+         updated_at = ?, paused_reason = CASE WHEN ? = 1 THEN NULL ELSE paused_reason END
        WHERE id = ?`,
-      [widgetType, url, network, interval, timeout, failAfter, recoverAfter, accept, enabled ? 1 : 0, at, enabled ? 1 : 0, existing.id],
+      [widgetType, url, network, interval, timeout, failAfter, recoverAfter, accept, enabled ? 1 : 0,
+        checkChanged ? 0 : Number(existing.consecutive_fail) || 0,
+        checkChanged ? 0 : Number(existing.consecutive_ok) || 0,
+        who.type, who.id, who.name, at, enabled ? 1 : 0, existing.id],
     );
     await logAudit({
       userId: viewer.userId, serverId, action: AuditActions.CONTAINER_GATE_UPDATE, category: 'reachability', status: 'success', ipAddress: ip,
@@ -302,7 +309,6 @@ export async function upsertGate(viewer: TokenPayload, serverId: string, contain
     });
   } else {
     const id = crypto.randomUUID();
-    const who = requesterOf(viewer);
     await rqlite.execute(
       `INSERT INTO container_gates (id, server_id, widget_type, resource_kind, resource_name, url, network, interval_s, timeout_s,
          fail_after, recover_after, accept, enabled, created_by_type, created_by_id, created_by_name, created_at, updated_at)

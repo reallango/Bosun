@@ -9,6 +9,7 @@ import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, Dia
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { readJson } from '@/lib/api/readJson';
 import type { ReachabilitySpec } from '@/lib/widgets/runtime/spec-reachability';
+import { useAuth } from '@/hooks/useAuth';
 
 export interface ContainerGate {
   id: string;
@@ -35,6 +36,9 @@ export interface ContainerGate {
   held: boolean;
   held_at: string | null;
   paused_reason: string | null;
+  created_by: { type: 'user' | 'api_key'; id: string; name: string };
+  created_at: string;
+  updated_at: string;
   can_manage: boolean;
 }
 
@@ -109,6 +113,7 @@ interface Props {
 
 /** "Run only while reachable…": the gate form, its current state, and a read-only check of the URL. */
 export function ReachabilityGateDialog({ open, onOpenChange, serverId, widgetType, container, reachability, checkParam, canCreate, onChanged }: Props) {
+  const { user } = useAuth();
   const [gate, setGate] = useState<ContainerGate | null>(null);
   const [form, setForm] = useState<Form>(DEFAULTS);
   const [loading, setLoading] = useState(false);
@@ -258,7 +263,8 @@ export function ReachabilityGateDialog({ open, onOpenChange, serverId, widgetTyp
                 <label className="flex items-center gap-2 text-sm sm:col-span-2">
                   <input type="checkbox" checked={form.enabled} onChange={e => field('enabled', e.target.checked)} /> Check the URL on this interval
                 </label>
-                <p className="text-xs text-muted-foreground sm:col-span-2">Turning this off or deleting the gate leaves a container the gate stopped stopped.</p>
+                <p className="text-xs text-muted-foreground sm:col-span-2">Turning this off or deleting the gate leaves a container the gate stopped stopped. Runs as {gate?.created_by.name || user?.username || 'you'}; saving makes you the creator.</p>
+                <p className="text-xs text-muted-foreground sm:col-span-2">A stop made by a gate survives <code>unless-stopped</code>, not <code>always</code>: if Docker restarts the container anyway, Bosun treats it as a manual start and releases the gate.</p>
               </div>
 
               {gate && (
