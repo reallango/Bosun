@@ -115,7 +115,8 @@ in the widget's settings and through the API.
 ## 5. Install and try it
 
 1. Zip the folder (`manifest.json` at the top, or inside one folder) and import it in **Settings → Widgets**,
-   or push it to a branch of a GitHub repository and install it from there.
+   or push it to a folder in a public GitHub repository and add that repository under Settings → Widgets, then
+   install it from its Stable or Dev channel.
 2. Bosun shows every script, the account it runs as and the permissions it adds, and asks to confirm.
 3. Add the widget to a dashboard. Grant the permissions you declared to the groups that should have them.
 

@@ -1,13 +1,15 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { NextRequest } from 'next/server';
 
+const repository = { id: 'bosun', name: 'Bosun', repo: 'reallango/Bosun', path: 'widgets', stableRef: 'main', devRef: 'dev', builtin: true, createdBy: null, createdAt: '' };
 vi.mock('@/lib/widgets/package-routes', () => ({
   requirePackageAdmin: async () => ({ userId: 'u1' }),
-  configuredRef: async () => 'main',
+  configuredSource: async () => ({ repository, ref: 'main' }),
 }));
 vi.mock('@/lib/widgets/package-store', () => ({
   listInstalledPackages: async () => [],
   sameOrigin: () => true,
+  isDifferentRepository: () => false,
 }));
 vi.mock('@/lib/widgets/package-secrets', () => ({ packageSecretStatus: async () => ({}) }));
 

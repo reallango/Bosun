@@ -900,6 +900,33 @@ const V27_MIN_SIZE_OPTIONS: string[] = [
     `ALTER TABLE custom_widgets ADD COLUMN min_sizes TEXT`,
 ];
 
+
+// V28: widget repositories. Packages can come from more than the Bosun repository. A repository row names an
+// owner/name on github.com, the folder packages live in and the branches behind the Stable and Dev channels.
+// The built-in Bosun row cannot be deleted. Packages and their saved history remember the repository they came from.
+const V28_WIDGET_REPOSITORIES: string[] = [
+    `CREATE TABLE IF NOT EXISTS widget_repositories (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        repo TEXT NOT NULL,
+        path TEXT NOT NULL DEFAULT 'widgets',
+        stable_ref TEXT NOT NULL DEFAULT 'main',
+        dev_ref TEXT NOT NULL DEFAULT 'dev',
+        builtin INTEGER NOT NULL DEFAULT 0,
+        created_by TEXT,
+        created_at TEXT NOT NULL
+    )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_widget_repositories_repo ON widget_repositories(repo)`,
+    `INSERT OR IGNORE INTO widget_repositories (id, name, repo, path, stable_ref, dev_ref, builtin, created_by, created_at)
+        VALUES ('bosun', 'Bosun', 'reallango/Bosun', 'widgets', 'main', 'dev', 1, NULL, CURRENT_TIMESTAMP)`,
+    `INSERT OR IGNORE INTO app_config (key, value, description) VALUES ('widgets.source_repo', 'bosun', 'Repository widget packages are listed from (widget_repositories.id)')`,
+    `UPDATE app_config SET description = 'Branch of the selected widget repository that packages are listed from (Stable or Dev)' WHERE key = 'widgets.source_ref'`,
+    `ALTER TABLE widget_packages ADD COLUMN source_repo TEXT`,
+    `ALTER TABLE widget_package_history ADD COLUMN source_repo TEXT`,
+    `UPDATE widget_packages SET source_repo = 'reallango/Bosun' WHERE source = 'github' AND source_repo IS NULL`,
+    `UPDATE widget_package_history SET source_repo = 'reallango/Bosun' WHERE source = 'github' AND source_repo IS NULL`,
+];
+
 export const MIGRATIONS: Migration[] = [
     {
         version: 1,
@@ -936,6 +963,7 @@ export const MIGRATIONS: Migration[] = [
     { version: 25, name: 'widget_package_history', statements: V25_WIDGET_PACKAGE_HISTORY },
     { version: 26, name: 'reachability_gates', statements: V26_REACHABILITY_GATES },
     { version: 27, name: 'min_size_options', statements: V27_MIN_SIZE_OPTIONS },
+    { version: 28, name: 'widget_repositories', statements: V28_WIDGET_REPOSITORIES },
 ];
 
 /** The schema version this build expects. */
@@ -980,6 +1008,7 @@ export const CORE_TABLES: string[] = [
     'widget_credentials',
     'reachability_gates',
     'widget_package_history',
+    'widget_repositories',
 ];
 
 export class LegacySchemaError extends Error {

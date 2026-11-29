@@ -1,14 +1,19 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { ok, failFrom } from '@/lib/api/response';
-import { ALLOWED_REFS, SOURCE_REPO } from '@/lib/widgets/package-source';
-import { requirePackageAdmin, configuredRef, listAllInstalled } from '@/lib/widgets/package-routes';
+import { requirePackageAdmin, configuredSource, listAllInstalled } from '@/lib/widgets/package-routes';
+import { listRepositories } from '@/lib/widgets/repositories';
 
-/** Installed widget packages (System widgets first) and where packages are listed from. Full access, signed-in users only. */
+/** Installed widget packages (System widgets first), where packages are listed from, and the repository list. Full access. */
 export async function GET(request: NextRequest) {
   const auth = await requirePackageAdmin(request);
   if (auth instanceof NextResponse) return auth;
   try {
-    return ok({ installed: await listAllInstalled(), source: { repo: SOURCE_REPO, ref: await configuredRef(), refs: ALLOWED_REFS } });
+    const { repository, ref } = await configuredSource();
+    return ok({
+      installed: await listAllInstalled(),
+      source: { repo: repository.repo, ref, refs: [repository.stableRef, repository.devRef], repository },
+      repositories: await listRepositories(),
+    });
   } catch (error) {
     return failFrom(error);
   }

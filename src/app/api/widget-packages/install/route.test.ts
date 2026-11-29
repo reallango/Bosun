@@ -3,17 +3,19 @@ import { NextRequest } from 'next/server';
 
 const install = vi.hoisted(() => vi.fn());
 const clusterProblem = vi.hoisted(() => vi.fn());
+const store = vi.hoisted(() => ({ getInstalledPackage: vi.fn(), isDifferentRepository: vi.fn() }));
 
+const repository = { id: 'bosun', name: 'Bosun', repo: 'reallango/Bosun', path: 'widgets', stableRef: 'main', devRef: 'dev', builtin: true, createdBy: null, createdAt: '' };
 vi.mock('@/lib/widgets/package-routes', () => ({
   requirePackageAdmin: async () => ({ userId: 'u1' }),
-  configuredRef: async () => 'main',
+  configuredSource: async () => ({ repository, ref: 'main' }),
   requestIp: () => '127.0.0.1',
 }));
 vi.mock('@/lib/audit/logger', () => ({
   logAudit: async () => undefined,
   AuditActions: { WIDGET_PACKAGE_INSTALL: 'widget_package.install' },
 }));
-vi.mock('@/lib/widgets/package-store', () => ({ installPackage: install }));
+vi.mock('@/lib/widgets/package-store', () => ({ installPackage: install, getInstalledPackage: store.getInstalledPackage, isDifferentRepository: store.isDifferentRepository }));
 vi.mock('@/lib/widgets/cluster-level', () => ({ clusterInstallProblem: clusterProblem }));
 
 import { POST } from './route';
@@ -49,13 +51,15 @@ const hashOf = (raw: unknown): string => {
   return manifestHashOf(v.value);
 };
 
-const installRequest = (manifestHash: string) => POST(new NextRequest('http://localhost/api/widget-packages/install', {
+const installRequest = (manifestHash: string, extra: Record<string, unknown> = {}) => POST(new NextRequest('http://localhost/api/widget-packages/install', {
   method: 'POST', headers: { 'Content-Type': 'application/json' },
-  body: JSON.stringify({ id: 'alpha', version: '1.0.0', manifestHash }),
+  body: JSON.stringify({ id: 'alpha', version: '1.0.0', manifestHash, ...extra }),
 }));
 
 beforeEach(() => {
   clusterProblem.mockReset().mockResolvedValue(null);
+  store.getInstalledPackage.mockReset().mockResolvedValue(null);
+  store.isDifferentRepository.mockReset().mockReturnValue(false);
   install.mockReset().mockResolvedValue({
     id: 'alpha', version: '1.0.0', previousVersion: null, widgetTypes: ['alpha_w'], permissions: [], secretsCleared: false,
   });
@@ -80,6 +84,26 @@ describe('POST /api/widget-packages/install and the widget API level', () => {
       expect(res.status).toBe(201);
       expect(install).toHaveBeenCalledTimes(1);
     }
+  });
+});
+
+describe('POST /api/widget-packages/install and another repository', () => {
+  it('refuses to replace a package installed from a different repository until replace is true', async () => {
+    const raw = manifest();
+    vi.stubGlobal('fetch', fakeGithub(raw));
+    store.getInstalledPackage.mockResolvedValue({ pkg: { source: 'github', sourceRepo: 'acme/widgets' }, files: {} });
+    store.isDifferentRepository.mockReturnValue(true);
+
+    const refused = await installRequest(hashOf(raw));
+    expect(refused.status).toBe(409);
+    expect((await refused.json()).error).toMatchObject({ code: 'REPO_CHANGED' });
+    expect(install).not.toHaveBeenCalled();
+
+    const accepted = await installRequest(hashOf(raw), { replace: true });
+    expect(accepted.status).toBe(201);
+    expect(install).toHaveBeenCalledWith(expect.objectContaining({
+      source: 'github', sourceRepo: 'reallango/Bosun', allowSameOrOlder: true,
+    }));
   });
 });
 

@@ -12,6 +12,8 @@ import { readJson } from '@/lib/api/readJson';
 import WidgetTypeSettings, { WidgetTypeRow } from '@/components/settings/WidgetTypeSettings';
 import PackageSecrets from '@/components/settings/PackageSecrets';
 import { ConfirmActionDialog } from '@/components/widgets/shared/ConfirmActionDialog';
+import { WidgetRepositories, type WidgetRepository } from '@/components/settings/WidgetRepositories';
+import { channelName, channelOptionsWith } from '@/lib/channels';
 
 interface InstalledItem {
   id: string;
@@ -22,6 +24,8 @@ interface InstalledItem {
   system: boolean;
   source: 'system' | 'github' | 'upload' | 'bundled';
   sourceRef: string | null;
+  /** The GitHub repository a github package came from. */
+  sourceRepo: string | null;
   widgetTypes: string[];
   permissions: string[];
   secrets?: { id: string; label: string; description: string }[];
@@ -37,6 +41,9 @@ interface AvailableItem {
   permissions: string[];
   installedVersion: string | null;
   upgradable: boolean;
+  /** The repository the installed package came from, and whether this one is a different repository. */
+  installedRepository?: string | null;
+  differentRepository?: boolean;
   /** False when this Bosun is too old for the package; `blockedReason` says why. */
   installable: boolean;
   blockedReason: string | null;
@@ -61,10 +68,10 @@ interface PackageReview {
 
 /** What the admin confirms before a package is installed. */
 type Reviewing =
-  | { kind: 'github'; item: AvailableItem; name: string; version: string; upgrade: boolean; secretsWillBeCleared?: boolean; review: PackageReview }
+  | { kind: 'github'; item: AvailableItem; name: string; version: string; upgrade: boolean; replace?: boolean; secretsWillBeCleared?: boolean; review: PackageReview }
   | { kind: 'zip'; file: File; name: string; version: string; installedVersion: string | null; secretsWillBeCleared?: boolean; review: PackageReview };
 
-interface SourceInfo { repo: string; ref: string; refs: string[] }
+interface SourceInfo { repo: string; ref: string; refs: string[]; repository: WidgetRepository }
 
 type ApiResult<T> = { data?: T; error?: { message?: string; code?: string } };
 
@@ -97,6 +104,7 @@ export default function WidgetPackagesPage() {
   const fileRef = useRef<HTMLInputElement>(null);
 
   const [installed, setInstalled] = useState<InstalledItem[]>([]);
+  const [repositories, setRepositories] = useState<WidgetRepository[]>([]);
   const [source, setSource] = useState<SourceInfo | null>(null);
   const [available, setAvailable] = useState<AvailableItem[]>([]);
   const [skipped, setSkipped] = useState<{ dir: string; error: string }[]>([]);
@@ -108,20 +116,28 @@ export default function WidgetPackagesPage() {
   const [reviewing, setReviewing] = useState<Reviewing | null>(null);
   // A zip that is older than the installed version, held until the admin confirms replacing it.
   const [replacePrompt, setReplacePrompt] = useState<{ file: File; message: string } | null>(null);
+  // A package installed from another repository, held until the admin confirms replacing that code.
+  const [crossRepoPrompt, setCrossRepoPrompt] = useState<{ item: AvailableItem; upgrade: boolean } | null>(null);
   const [rows, setRows] = useState<Record<string, WidgetTypeRow>>({});
   const [openCog, setOpenCog] = useState<string | null>(null);
   const [openSecrets, setOpenSecrets] = useState<string | null>(null);
 
+  const proceedInstall = (p: AvailableItem, upgrade: boolean, replace = false) => {
+    if (p.review.commandCount === 0 && !p.secretsWillBeCleared) void install(p, upgrade, replace);
+    else setReviewing({ kind: 'github', item: p, name: p.name, version: p.version, upgrade, replace, secretsWillBeCleared: p.secretsWillBeCleared, review: p.review });
+  };
+
   const askInstall = (p: AvailableItem, upgrade: boolean) => {
-    if (p.review.commandCount === 0 && !p.secretsWillBeCleared) install(p, upgrade);
-    else setReviewing({ kind: 'github', item: p, name: p.name, version: p.version, upgrade, secretsWillBeCleared: p.secretsWillBeCleared, review: p.review });
+    if (p.differentRepository) setCrossRepoPrompt({ item: p, upgrade });
+    else proceedInstall(p, upgrade);
   };
 
   const loadInstalled = useCallback(async () => {
     try {
-      const d = await api<{ installed: InstalledItem[]; source: SourceInfo }>('/api/widget-packages');
+      const d = await api<{ installed: InstalledItem[]; source: SourceInfo; repositories: WidgetRepository[] }>('/api/widget-packages');
       setInstalled(d.installed);
       setSource(d.source);
+      setRepositories(d.repositories);
       const w = await api<{ widgets: WidgetTypeRow[] }>('/api/custom-widgets');
       setRows(Object.fromEntries(w.widgets.map(r => [r.type, r])));
     } catch (err) {
@@ -159,24 +175,37 @@ export default function WidgetPackagesPage() {
       await api('/api/widget-packages/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ ref }) });
       await refreshAll(true);
     } catch (err) {
-      toast('Could not change the branch', { variant: 'error', description: errText(err) });
+      toast('Could not change the channel', { variant: 'error', description: errText(err) });
     } finally {
       setBusy(null);
     }
   };
 
-  const install = async (p: AvailableItem, upgrade: boolean) => {
+  const changeRepository = async (repoId: string) => {
+    setBusy('repo');
+    try {
+      await api('/api/widget-packages/settings', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ repo_id: repoId }) });
+      await refreshAll(true);
+    } catch (err) {
+      toast('Could not change the repository', { variant: 'error', description: errText(err) });
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const install = async (p: AvailableItem, upgrade: boolean, replace = false) => {
     setBusy(p.id);
     try {
       // The version and fingerprint of what was reviewed: the server refuses the install if the branch now holds something else.
       const r = await api<{ secretsCleared?: boolean }>('/api/widget-packages/install', {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: p.id, version: p.version, manifestHash: p.manifestHash }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: p.id, version: p.version, manifestHash: p.manifestHash, replace }),
       });
       toast(upgrade ? 'Package upgraded' : 'Package installed', { variant: 'success', description: r?.secretsCleared ? 'The secrets stored for the previous package were cleared.' : undefined });
       await refreshAll();
     } catch (err) {
       toast(upgrade ? 'Upgrade failed' : 'Install failed', { variant: 'error', description: errText(err) });
       if (err instanceof ApiError && err.code === 'CHANGED_SINCE_REVIEW') await loadAvailable(true);
+      if (err instanceof ApiError && err.code === 'REPO_CHANGED') setCrossRepoPrompt({ item: p, upgrade });
     } finally {
       setBusy(null);
     }
@@ -203,7 +232,7 @@ export default function WidgetPackagesPage() {
     const r = reviewing;
     setReviewing(null);
     if (!r) return;
-    if (r.kind === 'github') await install(r.item, r.upgrade);
+    if (r.kind === 'github') await install(r.item, r.upgrade, r.replace);
     else await importZip(r.file, r.installedVersion !== null);
   };
 
@@ -258,18 +287,26 @@ export default function WidgetPackagesPage() {
       <PageHeader title="Widgets" description="Install, update and configure widget packages." />
       <div className="space-y-4">
         <p className="text-sm text-muted-foreground">
-          Widget packages add widgets and the permissions they need. Available packages come from the <code className="rounded bg-muted px-1">widgets/</code> folder
-          of the Bosun repository; you can also import a package zip. System widgets are built in to Bosun. Optional widgets come from that repository; custom ones were imported from a zip. Use the cog of an installed widget to change its sizes, refresh interval and platforms.
+          Widget packages add widgets and the permissions they need. Available packages come from the folder chosen under a repository&apos;s Stable or Dev channel;
+          you can also import a package zip. System widgets are built in to Bosun. Use the cog of an installed widget to change its sizes, refresh interval and platforms.
         </p>
+
+        <WidgetRepositories
+          repositories={repositories}
+          selectedId={source?.repository.id ?? null}
+          disabled={busy !== null || !source}
+          onSelect={changeRepository}
+          onChanged={() => refreshAll(true)}
+        />
 
         <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-card p-3 text-sm">
           <label className="flex items-center gap-2">
-            Source branch
-            <select className="form-select h-8 w-auto" value={source?.ref ?? 'main'} disabled={busy !== null || !source} onChange={e => changeRef(e.target.value)} aria-label="Source branch">
-              {(source?.refs ?? ['main', 'dev']).map(r => <option key={r} value={r}>{r}</option>)}
+            Channel
+            <select className="form-select h-8 w-auto" value={source?.ref ?? 'main'} disabled={busy !== null || !source} onChange={e => changeRef(e.target.value)} aria-label="Package channel">
+              {channelOptionsWith(source?.ref, source?.repository.stableRef, source?.repository.devRef).map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
             </select>
           </label>
-          <span className="text-xs text-muted-foreground">{source?.repo}</span>
+          <span className="text-xs text-muted-foreground">{source?.repository.repo} · folder <code className="rounded bg-muted px-1">{source?.repository.path}</code></span>
           <div className="ml-auto flex flex-wrap items-center gap-2">
             <Button variant="outline" size="sm" onClick={() => refreshAll(true)} disabled={busy !== null || loadingAvailable}>
               <RefreshCw className={loadingAvailable ? 'animate-spin motion-reduce:animate-none' : ''} /> Refresh
@@ -374,7 +411,7 @@ export default function WidgetPackagesPage() {
                 <div className="rounded-xl border border-dashed p-4 text-sm text-destructive" role="alert">{availableError}</div>
               ) : available.length === 0 ? (
                 <div className="rounded-xl border border-dashed py-10 text-center text-sm text-muted-foreground">
-                  No packages on the <strong>{source?.ref}</strong> branch yet
+                  No packages on the <strong>{channelName(source?.ref, source?.repository.stableRef, source?.repository.devRef)}</strong> channel yet
                 </div>
               ) : (
                 <ul className="space-y-3">
@@ -386,9 +423,14 @@ export default function WidgetPackagesPage() {
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="font-medium">{p.name}</span>
                             <span className="rounded bg-muted px-1 text-xs">v{p.version}</span>
-                            {p.installedVersion && !p.upgradable && <span className="rounded bg-green-500/15 px-1 text-[10px] uppercase text-green-700 dark:text-green-400">installed</span>}
+                            {p.installedVersion && !p.upgradable && !p.differentRepository && <span className="rounded bg-green-500/15 px-1 text-[10px] uppercase text-green-700 dark:text-green-400">installed</span>}
                           </div>
                           {p.description && <p className="mt-0.5 text-sm text-muted-foreground">{p.description}</p>}
+                          {p.differentRepository && (
+                            <p className="mt-1 text-xs text-amber-700 dark:text-amber-400">
+                              Installed from {p.installedRepository || 'another repository'}; this package is from {source?.repository.repo}.
+                            </p>
+                          )}
                           {!p.installable && p.blockedReason && (
                             <p className="mt-1 text-xs text-destructive" role="status">{p.blockedReason}</p>
                           )}
@@ -401,6 +443,10 @@ export default function WidgetPackagesPage() {
                         {p.installable && (p.upgradable ? (
                           <Button size="sm" onClick={() => askInstall(p, true)} disabled={busy !== null}>
                             {busy === p.id ? 'Upgrading…' : `Upgrade from ${p.installedVersion}`}
+                          </Button>
+                        ) : p.differentRepository ? (
+                          <Button size="sm" variant="outline" onClick={() => askInstall(p, false)} disabled={busy !== null}>
+                            {busy === p.id ? 'Replacing…' : 'Replace'}
                           </Button>
                         ) : !p.installedVersion ? (
                           <Button size="sm" onClick={() => askInstall(p, false)} disabled={busy !== null}>
@@ -435,7 +481,11 @@ export default function WidgetPackagesPage() {
                             <span className="font-medium">{p.name}</span>
                             <span className="rounded bg-muted px-1 text-xs">v{p.version}</span>
                             <span className={`rounded px-1 text-[10px] uppercase ${p.source === 'upload' ? 'bg-primary/10 text-primary' : 'bg-muted text-muted-foreground'}`}>{p.source === 'upload' ? 'custom' : 'optional'}</span>
-                            <span className="rounded bg-muted px-1 text-[10px] uppercase text-muted-foreground">{p.source === 'github' ? `github:${p.sourceRef}` : p.source === 'bundled' ? 'preinstalled' : 'zip import'}</span>
+                            <span className="rounded bg-muted px-1 text-[10px] uppercase text-muted-foreground">
+                              {p.source === 'github'
+                                ? `${p.sourceRepo ?? source?.repository.repo ?? 'github'} · ${channelName(p.sourceRef, source?.repository.stableRef, source?.repository.devRef)}`
+                                : p.source === 'bundled' ? 'preinstalled' : 'zip import'}
+                            </span>
                           </div>
                           {p.description && <p className="mt-0.5 text-sm text-muted-foreground">{p.description}</p>}
                         </div>
@@ -519,6 +569,25 @@ export default function WidgetPackagesPage() {
           </div>
         )}
       </div>
+
+      <ConfirmActionDialog
+        open={!!crossRepoPrompt}
+        onOpenChange={open => !open && setCrossRepoPrompt(null)}
+        title="Replace a package from another repository?"
+        description={
+          <>
+            <strong>{crossRepoPrompt?.item.name}</strong> is installed from {crossRepoPrompt?.item.installedRepository || 'another repository'}; this one is from {source?.repository.repo}.
+            Installing it replaces the installed code, and the secrets stored for the package are cleared. Only continue if you trust this repository.
+          </>
+        }
+        confirmLabel="Replace package"
+        destructive
+        onConfirm={async () => {
+          const prompt = crossRepoPrompt;
+          setCrossRepoPrompt(null);
+          if (prompt) proceedInstall(prompt.item, prompt.upgrade, true);
+        }}
+      />
 
       <ConfirmActionDialog
         open={!!replacePrompt}

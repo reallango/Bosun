@@ -166,7 +166,7 @@ export async function rollbackPackages(opts: {
     }
     try {
       await installPackage({
-        manifest: saved.manifest, files: saved.files, source: saved.source, sourceRef: saved.sourceRef,
+        manifest: saved.manifest, files: saved.files, source: saved.source, sourceRef: saved.sourceRef, sourceRepo: saved.sourceRepo,
         allowSameOrOlder: true, userId: userId ?? null,
       });
       restored.push(toResult(item, true, null));
