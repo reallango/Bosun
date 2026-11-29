@@ -22,7 +22,8 @@ function walk(dir: string): string[] {
   if (!fs.existsSync(full)) return [];
   const out: string[] = [];
   for (const entry of fs.readdirSync(full, { withFileTypes: true })) {
-    const next = path.join(dir, entry.name);
+    // Forward slashes on every OS, so the paths match the ROOTS and FILES above (path.join gives backslashes on Windows).
+    const next = path.posix.join(dir, entry.name);
     if (entry.isDirectory()) out.push(...walk(next));
     else if (/\.(ts|tsx)$/.test(entry.name) && !/\.test\.(ts|tsx)$/.test(entry.name)) out.push(next);
   }
