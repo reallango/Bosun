@@ -444,7 +444,7 @@ function StatBlock({ block, ctx }: { block: Extract<Block, { type: 'stat' }>; ct
         const cardClass = fill ? `${tight ? FILL_CARD_COMPACT : FILL_CARD}${horizontal ? ' !flex-row items-stretch' : ''}` : STAT_CARD;
         const valueTone = tone ? STAT_TONE_CLASS[tone] : item.emphasis === 'muted' ? 'text-muted-foreground' : 'text-foreground';
         const valueSize = fill ? (tight ? FILL_VALUE_COMPACT : FILL_VALUE) : tileValueClass(blockSize, widgetSize);
-        const label = <div className={fill ? FILL_LABEL : tileLabelClass(blockSize)} style={fill ? { fontSize: labelFontSize(blockSize) } : undefined}>{item.label}</div>;
+        const label = <div className={fill ? FILL_LABEL : tileLabelClass(blockSize)} style={fill ? { fontSize: labelFontSize(blockSize) } : undefined}>{text(item.label, ctx)}</div>;
         const value = fill
           ? <ValueLines number={number} unit={unit} fit={fit} className={valueSize} tone={valueTone} />
           : <div className={`${valueSize} font-semibold tabular-nums ${valueTone}`}>{withUnit(number, unit)}</div>;
@@ -491,14 +491,15 @@ function Gauge({ item, ctx, fill, compact, fit, blockSize, thickness, cardRef }:
   const geometry = gaugeGeometry(numeric, item.max ?? 100, GAUGE_VIEWBOX, stroke);
   const { number, unit } = formatStatValue(value, item.format, item.unit, item.decimals);
   const valueText = withUnit(number, unit);
-  const label = `${item.label}: ${valueText}`;
+  const labelText = text(item.label, ctx);
+  const label = `${labelText}: ${valueText}`;
   const valueTone = tone ? STAT_TONE_CLASS[tone] : item.emphasis === 'muted' ? 'text-muted-foreground' : 'text-foreground';
   // A split value already has two lines; the in-ring label would make three, so it moves under the ring instead.
   const split = fill && fit.split;
   return (
     <div className={fill ? (compact ? FILL_GAUGE_CARD_COMPACT : FILL_GAUGE_CARD) : GAUGE_CARD}>
       {/* A short card puts the label inside the ring, under the value, so the ring can use the whole height. */}
-      {!compact && <div className={fill ? FILL_LABEL : tileLabelClass(blockSize)} style={fill ? { fontSize: labelFontSize(blockSize) } : undefined}>{item.label}</div>}
+      {!compact && <div className={fill ? FILL_LABEL : tileLabelClass(blockSize)} style={fill ? { fontSize: labelFontSize(blockSize) } : undefined}>{labelText}</div>}
       <div ref={cardRef} title={label} className={fill ? 'relative min-h-0 w-full flex-1 [container-type:size]' : 'relative mx-auto aspect-square w-full max-w-[9rem]'}>
         <svg viewBox={`0 0 ${GAUGE_VIEWBOX} ${GAUGE_VIEWBOX}`} preserveAspectRatio="xMidYMid meet" className="size-full" role="img" aria-label={label}>
           <circle cx={geometry.cx} cy={geometry.cy} r={geometry.r} fill="none" strokeWidth={stroke} className="stroke-muted" />
@@ -510,10 +511,10 @@ function Gauge({ item, ctx, fill, compact, fit, blockSize, thickness, cardRef }:
           {fill
             ? <ValueLines number={number} unit={unit} fit={fit} className={FILL_GAUGE_VALUE} tone={valueTone} />
             : <span className={`${gaugeValueClass(blockSize)} font-semibold tabular-nums ${valueTone}`}>{valueText}</span>}
-          {compact && !split && <span className={FILL_GAUGE_LABEL} style={fill ? { fontSize: gaugeLabelFontSize(blockSize) } : undefined}>{item.label}</span>}
+          {compact && !split && <span className={FILL_GAUGE_LABEL} style={fill ? { fontSize: gaugeLabelFontSize(blockSize) } : undefined}>{labelText}</span>}
         </div>
       </div>
-      {compact && split && <div className={`${FILL_GAUGE_LABEL} w-full shrink-0`} style={{ fontSize: gaugeLabelFontSize(blockSize) }}>{item.label}</div>}
+      {compact && split && <div className={`${FILL_GAUGE_LABEL} w-full shrink-0`} style={{ fontSize: gaugeLabelFontSize(blockSize) }}>{labelText}</div>}
       {!compact && item.sub && <div className={fill ? FILL_SUB : 'truncate text-xs text-muted-foreground'}>{text(item.sub, ctx)}</div>}
     </div>
   );
