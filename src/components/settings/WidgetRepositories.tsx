@@ -166,7 +166,7 @@ export function WidgetRepositories({
       </div>
 
       <Dialog open={adding} onOpenChange={open => { if (!busy) setAdding(open); }}>
-        <DialogContent size={mode === 'file' ? 'lg' : 'md'}>
+        <DialogContent size="lg">
           <DialogHeader>
             <DialogTitle>Add a widget repository</DialogTitle>
             <DialogDescription>
