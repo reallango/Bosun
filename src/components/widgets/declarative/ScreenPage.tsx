@@ -111,6 +111,8 @@ function Inner({ widget, screenId }: { widget: WidgetRow; screenId: string }) {
   const screen = spec?.screens?.[screenId];
   const full: ViewContext = useMemo(() => ({ ...ctx, job: runner.job, screenId, context: restore?.context ?? undefined, restore: restore ? { values: restore.values, savedFrom: restore.savedFrom } : undefined }), [ctx, runner.job, screenId, restore]);
   const ui: LayoutUi = useMemo(() => ({
+    // A `gates` block opens the widget's reachability dialog, so the page passes the spec's reachability down.
+    reachability: spec?.reachability,
     actions: new Map((spec?.actions ?? []).map(a => [a.id, a])),
     allowed: runner.allowed, busy: runner.busy,
     onAction: (a, params) => runner.start(a, null, params),
