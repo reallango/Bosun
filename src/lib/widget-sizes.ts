@@ -1,5 +1,5 @@
 import type { GridBreakpoint, GridRect, WidgetLayouts } from '@/types/dashboard';
-import { loosest, readMinSizes, scaleOptions, type MinSize } from '@/lib/widgets/min-sizes';
+import { allows, loosest, readMinSizes, scaleOptions, type MinSize } from '@/lib/widgets/min-sizes';
 
 // Size presets for widgets based on a 24-column grid with rowHeight=50
 
@@ -32,6 +32,11 @@ export const SIZE_PRESETS: SizePreset[] = [
 ];
 
 export const DEFAULT_SIZE_PRESET = SIZE_PRESETS[2]; // Medium (S) 6x4
+
+/** The presets that reach one of a look's allowed footprints (no options means every preset is allowed). */
+export function sizePresetsFor(options: readonly MinSize[]): SizePreset[] {
+  return SIZE_PRESETS.filter(preset => allows(options, preset.gridW, preset.gridH));
+}
 
 // ---------------------------------------------------------------------------
 // Responsive grid scheme

@@ -15,7 +15,7 @@ import {
 } from '@/components/ui/dialog';
 import { useToast } from '@/components/ui/toast';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
-import { SIZE_PRESETS, SizePreset } from '@/lib/widget-sizes';
+import { SIZE_PRESETS, SizePreset, sizePresetsFor } from '@/lib/widget-sizes';
 import { nearestAllowed } from '@/lib/widgets/min-sizes';
 import { readJson } from '@/lib/api/readJson';
 import { WidgetConfigField } from '@/types/widget';
@@ -37,9 +37,6 @@ export function WidgetSettingsDialog({ widgetId, open, onOpenChange, onSave }: W
   const [data, setData] = useState<any>(null);
   const [selectedSize, setSelectedSize] = useState<SizePreset | null>(null);
   const [sizeTouched, setSizeTouched] = useState(false);
-  // A look may suggest a size that is not one of the presets; keep it selectable instead of falling back to the first one.
-  const presetMatch = selectedSize ? SIZE_PRESETS.find(p => p.id === selectedSize.id) : undefined;
-  const sizeValue = selectedSize ? (presetMatch ? selectedSize.id : 'look') : 'custom';
   const [config, setConfig] = useState<Record<string, unknown>>({});
   const [configSchema, setConfigSchema] = useState<WidgetConfigField[]>([]);
   const setConfigValue = (key: string, value: unknown) => setConfig(prev => ({ ...prev, [key]: value }));
@@ -50,6 +47,18 @@ export function WidgetSettingsDialog({ widgetId, open, onOpenChange, onSave }: W
   // The "Look" field Bosun adds carries each look's own floor and suggested size.
   const lookField = configSchema.find(f => f.lookSizes);
   const lookSize = (id: unknown) => lookField?.lookSizes?.[String(id ?? '')];
+  const chosenLook = lookField ? String(config[lookField.key] ?? lookField.default ?? '') : '';
+  const chosenLookSize = lookSize(chosenLook);
+  const lookOptions = chosenLookSize?.mins?.length
+    ? chosenLookSize.mins
+    : chosenLookSize?.min ? [chosenLookSize.min] : null;
+  const widgetMinSizes = Array.isArray(data?.widget_min_sizes) && data.widget_min_sizes.length
+    ? data.widget_min_sizes
+    : data?.widget_min_size ? [data.widget_min_size] : [];
+  const allowedPresets = sizePresetsFor(lookOptions ?? widgetMinSizes);
+  // Keep a current size that the look no longer allows visible, without offering that preset again.
+  const showCurrent = !!selectedSize && !allowedPresets.some(p => p.id === selectedSize.id);
+  const sizeValue = selectedSize ? (showCurrent ? 'current' : selectedSize.id) : 'custom';
   const changeConfig = (field: WidgetConfigField, value: unknown) => {
     setConfigValue(field.key, value);
     const look = field.lookSizes ? field.lookSizes[String(value)] : undefined;
@@ -214,16 +223,17 @@ export function WidgetSettingsDialog({ widgetId, open, onOpenChange, onSave }: W
                   value={sizeValue}
                   onChange={e => {
                     setSizeTouched(true);
-                    if (e.target.value === 'look') return;
+                    if (e.target.value === 'current') return;
+                    if (e.target.value === 'custom') { setSelectedSize(null); return; }
                     const preset = SIZE_PRESETS.find(p => p.id === e.target.value);
                     setSelectedSize(preset || null);
                   }}
                 >
-                  {selectedSize && !presetMatch && (
-                    <option value="look">{selectedSize.name} ({selectedSize.description})</option>
+                  {showCurrent && (
+                    <option value="current">Current ({selectedSize.name} {selectedSize.description})</option>
                   )}
-                  {!selectedSize && <option value="custom">Custom ({data?.grid_w}x{data?.grid_h})</option>}
-                  {SIZE_PRESETS.map(preset => (
+                  {!selectedSize && <option value="custom">Current ({data?.grid_w}x{data?.grid_h})</option>}
+                  {allowedPresets.map(preset => (
                     <option key={preset.id} value={preset.id}>
                       {preset.name} ({preset.description})
                     </option>

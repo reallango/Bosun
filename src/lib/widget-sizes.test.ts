@@ -1,8 +1,28 @@
 import { describe, it, expect } from 'vitest';
-import { layoutForBreakpoint, GRID_COLS, applyLayoutEdit, applyLayoutEverywhere, resetLayoutAt, toBaseRect, hasOwnLayout, type LayoutSource } from './widget-sizes';
+import { layoutForBreakpoint, GRID_COLS, applyLayoutEdit, applyLayoutEverywhere, resetLayoutAt, toBaseRect, hasOwnLayout, sizePresetsFor, type LayoutSource } from './widget-sizes';
 import type { GridBreakpoint } from '@/types/dashboard';
 
 const row = [0, 8, 16].map((x, i) => ({ id: `w${i}`, grid_x: x, grid_y: 0, grid_w: 8, grid_h: 5, grid_min_w: 2, grid_min_h: 2 }));
+
+describe('size presets for a look', () => {
+  it('lists only presets that reach one of the look\'s footprints', () => {
+    const ids = sizePresetsFor([{ w: 6, h: 4 }]).map(p => p.id);
+    expect(ids).not.toContain('tiny');
+    expect(ids).not.toContain('small');
+    expect(ids).toContain('medium-sm');
+  });
+
+  it('keeps a wide preset that reaches the wide-and-short shape, but not a short one that misses it', () => {
+    const ids = sizePresetsFor([{ w: 10, h: 4 }, { w: 6, h: 5 }, { w: 4, h: 8 }]).map(p => p.id);
+    expect(ids).toContain('medium');
+    expect(ids).not.toContain('wide-sm');
+    expect(ids).not.toContain('tiny');
+  });
+
+  it('allows every preset when the look has no floor', () => {
+    expect(sizePresetsFor([])).toHaveLength(12);
+  });
+});
 
 describe('layoutForBreakpoint', () => {
   it('keeps a full lg row side by side without overlaps on every multi-column breakpoint', () => {
