@@ -1,7 +1,10 @@
 # Widget packages
 
 Each folder here is one package that Bosun can offer under **Settings → Widgets** (Available).
-Bosun reads this folder from the branch chosen there (`main` by default, or `dev`).
+Bosun reads this folder from the built-in repository (`reallango/Bosun`) on the selected channel: **Stable** follows
+`main` and **Dev** follows `dev`. Settings → Widgets can also add other public GitHub repositories, each with its own
+package folder and Stable/Dev branches; a package installed from one repository is not silently replaced by a package
+with the same id from another one.
 
 A package folder is named after its package id and contains:
 
@@ -142,10 +145,10 @@ Each action is also an API endpoint, `POST /api/servers/:serverId/widget-actions
 System Services, Network, OS Info, CPU/Memory, GPU Monitoring, Server Summary, Metrics History,
 OS Update Check and Custom Command). They are ordinary packages: an admin can remove them (a removed one is not
 brought back at the next start, only by installing it again) and upgrade them from GitHub. A newer bundled
-version replaces an older one that came from the image or from GitHub — both are this same repository, so the
-package's secrets are kept; a zip upload is left alone. Widget changes are released through this GitHub channel,
-not through a new image: the image workflow skips widget-only commits, so the folder here can be newer than the
-image that installed the package. Every bundled widget has a `<id>.view` data permission at the `viewer` level, so
+version replaces an older one that came from the image or from this repository — both are the same repository, so
+the package's secrets are kept; a zip upload or a package from another repository is different code and needs an
+explicit replacement. Widget changes are released through this GitHub channel, not through a new image: the image
+workflow skips widget-only commits, so the folder here can be newer than the image that installed the package. Every bundled widget has a `<id>.view` data permission at the `viewer` level, so
 Read only users keep their dashboards unless a group denies it.
 
 Every one of them, including Ollama Status, OS Update Check, Docker Containers and Custom Command, is built only from

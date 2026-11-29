@@ -2,15 +2,18 @@
 
 import { useEffect, useState } from 'react';
 import Link from 'next/link';
-import { TriangleAlert } from 'lucide-react';
+import { Loader2, TriangleAlert } from 'lucide-react';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { readJson } from '@/lib/api/readJson';
+import { bannerNotice } from '@/lib/cluster/banner';
 
 interface Summary {
   state: 'ok' | 'reduced' | 'no_quorum' | 'single';
   voters: number;
   reachable_voters: number;
   quorum_size: number;
+  offline?: string[];
+  updating?: string[];
 }
 
 /**
@@ -32,16 +35,23 @@ export function ClusterBanner() {
     return () => { alive = false; clearInterval(t); };
   }, []);
 
-  if (!s || s.state === 'ok' || s.state === 'single') return null;
-  const down = s.voters - s.reachable_voters;
-  const red = s.state === 'no_quorum';
+  const notice = bannerNotice(s);
+  if (!s || notice.tone === 'none') return null;
+  const { down, updating } = notice;
+  const red = notice.tone === 'danger';
+  const neutral = notice.tone === 'info';
+  const tone = red
+    ? 'bg-destructive/10 text-destructive'
+    : neutral ? 'bg-muted/50 text-muted-foreground' : 'bg-yellow-500/10 text-yellow-800 dark:text-yellow-300';
   return (
-    <div role="status" className={`flex items-start gap-2 border-b px-4 py-2 text-sm ${red ? 'bg-destructive/10 text-destructive' : 'bg-yellow-500/10 text-yellow-800 dark:text-yellow-300'}`}>
-      <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />
+    <div role="status" className={`flex items-start gap-2 border-b px-4 py-2 text-sm ${tone}`}>
+      {neutral ? <Loader2 className="mt-0.5 size-4 shrink-0 animate-spin motion-reduce:animate-none" aria-hidden /> : <TriangleAlert className="mt-0.5 size-4 shrink-0" aria-hidden />}
       <p className="min-w-0">
         {red
           ? <>Database cluster has no leader ({s.reachable_voters} of {s.voters} nodes reachable, {s.quorum_size} needed). Bosun is read-only: data shown is from when quorum was lost and nothing is being polled. </>
-          : <>{down} of {s.voters} database nodes {down === 1 ? 'is' : 'are'} offline. Everything works, but one more failure would make Bosun read-only. </>}
+          : down > 0
+            ? <>{down} of {s.voters} database nodes {down === 1 ? 'is' : 'are'} offline. Everything works, but one more failure would make Bosun read-only.{updating.length > 0 && <> Updating {updating.join(', ')}…</>} </>
+            : <>Updating {updating.join(', ')}… The node restarts on the new version and will be back shortly. </>}
         <Link href="/settings/cluster" className="font-medium underline">Cluster status</Link>
       </p>
     </div>

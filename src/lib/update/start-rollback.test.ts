@@ -166,6 +166,16 @@ describe('starting a rollback', () => {
     ...over,
   });
 
+  it('does not report the node a fresh rollout is replacing, but still reports another offline node', async () => {
+    const down = node({ reachable: false, healthy: false });
+    const other = node({ id: 'n2', self: false, reachable: false, healthy: false, record: { server_id: 's2', container_id: 'x', commit: NEW, at } });
+    expect((await plan([down])).problems).toHaveLength(1);
+    expect((await plan([down], { updating: new Set(['n1']) })).problems).toEqual([]);
+    const both = await plan([down, other], { updating: new Set(['n1']) });
+    expect(both.problems).toHaveLength(1);
+    expect(both.problems[0]).toContain('n2');
+  });
+
   it('records the installed packages and both API levels when a rollback starts', async () => {
     m.config['update.rollout'] = finished({ from_api_level: 10, packages: [{ id: 'alpha', version: '1.0.0', source: 'bundled' }] });
     m.imageRevision.mockResolvedValue({ commit: OLD, digest: 'sha256:old', apiLevel: 9 });

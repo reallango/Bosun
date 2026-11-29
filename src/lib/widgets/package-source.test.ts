@@ -79,12 +79,13 @@ describe('listRemotePackages', () => {
     expect(r.packages.find(p => p.id === 'plain')).toMatchObject({ installable: true, blockedReason: null });
   });
 
-  it('only talks to the fixed repository', async () => {
-    const { f, calls } = fakeGithub({ 'widgets/alpha/manifest.json': manifest('alpha') });
-    await listRemotePackages('dev', f);
+  it('uses the selected repository, folder and branch', async () => {
+    const { f, calls } = fakeGithub({ 'packages/alpha/manifest.json': manifest('alpha') });
+    const r = await listRemotePackages('release', f, { repo: 'acme/widgets', path: 'packages' });
+    expect(r.packages.map(p => p.id)).toEqual(['alpha']);
     expect(calls.length).toBeGreaterThan(0);
-    for (const c of calls) expect(c).toMatch(/^https:\/\/(api\.github\.com\/repos|raw\.githubusercontent\.com)\/reallango\/Bosun\//);
-    expect(calls.some(c => c.includes('ref=dev') || c.includes('/dev/'))).toBe(true);
+    for (const c of calls) expect(c).toMatch(/^https:\/\/(api\.github\.com\/repos|raw\.githubusercontent\.com)\/acme\/widgets\//);
+    expect(calls.some(c => c.includes('ref=release') || c.includes('/release/'))).toBe(true);
   });
 });
 

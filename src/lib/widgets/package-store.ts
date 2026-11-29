@@ -20,6 +20,7 @@ import { historyStatements } from '@/lib/widgets/package-history';
 import { cancelJob } from '@/lib/widgets/jobs/runtime';
 import { finishJob, getJob } from '@/lib/widgets/jobs/store';
 import { minSizeStatements, parseMinSize, parseStoredMinSizes, type MinSizeRow } from '@/lib/widgets/instance-min-size';
+import { BUILTIN_REPO, packageRepository } from '@/lib/widgets/package-repository';
 
 export class PackageError extends Error {
   status: number;
@@ -39,6 +40,8 @@ export interface InstalledPackage {
   author: string;
   source: 'github' | 'upload' | 'bundled';
   sourceRef: string | null;
+  /** The GitHub repository a github package came from (owner/name), null for a zip or a bundled package. */
+  sourceRepo?: string | null;
   installedAt: string;
   updatedAt: string;
   widgetTypes: string[];
@@ -56,6 +59,7 @@ function toInstalled(row: Record<string, unknown>): InstalledPackage | null {
   return {
     id: String(row.id), name: String(row.name), version: String(row.version), description: String(row.description ?? ''),
     author: String(row.author ?? ''), source: row.source === 'github' ? 'github' : row.source === 'bundled' ? 'bundled' : 'upload', sourceRef: row.source_ref ? String(row.source_ref) : null,
+    sourceRepo: row.source_repo ? String(row.source_repo) : null,
     installedAt: String(row.installed_at), updatedAt: String(row.updated_at),
     widgetTypes: v.value.widgets.map(w => w.type), permissions: v.value.permissions.map(p => p.id), manifest: v.value,
   };
@@ -90,6 +94,8 @@ export interface InstallOptions {
   files: PackageFiles;
   source: 'github' | 'upload' | 'bundled';
   sourceRef?: string | null;
+  /** The GitHub repository (owner/name) a github package came from. */
+  sourceRepo?: string | null;
   userId?: string | null;
   /** Allow replacing an installed package with an older or equal version (re-import). Off by default. */
   allowSameOrOlder?: boolean;
@@ -107,12 +113,25 @@ export interface InstallResult {
 
 /**
  * Where a package comes from, for deciding whether a replacement may inherit the secrets stored for the installed one:
- * the Bosun repository (installed from GitHub or bundled with Bosun, any branch) or a zip upload, plus the author the
- * manifest names. A package with the same id from somewhere else is a different package and starts without secrets.
+ * one GitHub repository (or the bundled copy of the built-in repository) or a zip upload, plus the author the manifest
+ * names. A package with the same id from somewhere else is a different package and starts without secrets.
  */
-export function sameOrigin(installed: { source: string; author: string }, next: { source: string; author: string }): boolean {
-  const origin = (src: string) => (src === 'upload' ? 'upload' : 'repo');
-  return origin(installed.source) === origin(next.source) && installed.author.trim() === next.author.trim();
+export function sameOrigin(
+  installed: { source: string; author: string; sourceRepo?: string | null },
+  next: { source: string; author: string; sourceRepo?: string | null },
+): boolean {
+  if (installed.source === 'upload' || next.source === 'upload') return installed.source === next.source && installed.author.trim() === next.author.trim();
+  const installedRepo = packageRepository(installed);
+  return installedRepo !== null && installedRepo === packageRepository(next) && installed.author.trim() === next.author.trim();
+}
+
+/** Is this install replacing an installed package that came from a different repository? */
+export function isDifferentRepository(
+  installed: { source: string; sourceRepo?: string | null } | null | undefined,
+  nextRepo: string | null | undefined,
+): boolean {
+  const installedRepo = installed ? packageRepository(installed) : null;
+  return !!installedRepo && !!nextRepo && installedRepo !== nextRepo;
 }
 
 /** The SQL condition (and its parameters) that matches exactly the stored secrets of a package (no LIKE: "_" is a wildcard there). */
@@ -125,7 +144,7 @@ async function hasStoredSecrets(id: string): Promise<boolean> {
 }
 
 /** Would installing `next` over the installed package with the same id delete the secrets stored for it? */
-export async function secretsWouldBeCleared(next: { id: string; source: string; author: string }): Promise<boolean> {
+export async function secretsWouldBeCleared(next: { id: string; source: string; author: string; sourceRepo?: string | null }): Promise<boolean> {
   const existing = await getInstalledPackage(next.id);
   if (!existing || sameOrigin(existing.pkg, next)) return false;
   return hasStoredSecrets(next.id);
@@ -160,7 +179,8 @@ export async function installPackage(opts: InstallOptions): Promise<InstallResul
   const existing = await getInstalledPackage(manifest.id);
   const previousVersion = existing?.pkg.version ?? null;
   // A package with the same id from another source or author must not inherit the secrets an admin set for the installed one.
-  const secretsCleared = !!existing && !sameOrigin(existing.pkg, { source: opts.source, author: manifest.author }) && (await hasStoredSecrets(manifest.id));
+  const secretsCleared = !!existing && !sameOrigin(existing.pkg, { source: opts.source, author: manifest.author, sourceRepo: opts.sourceRepo })
+    && (await hasStoredSecrets(manifest.id));
   if (existing && !opts.allowSameOrOlder && compareVersions(manifest.version, existing.pkg.version) <= 0) {
     throw new PackageError(`Version ${existing.pkg.version} is already installed (this is ${manifest.version})`, 409, 'NOT_NEWER');
   }
@@ -198,13 +218,13 @@ export async function installPackage(opts: InstallOptions): Promise<InstallResul
   const manifestJson = JSON.stringify(manifestToJson(manifest));
   const contentHash = contentHashOf(manifestJson, files);
   stmts.push({
-    sql: `INSERT INTO widget_packages (id, name, version, description, author, source, source_ref, manifest, files, installed_by, content_hash)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    sql: `INSERT INTO widget_packages (id, name, version, description, author, source, source_ref, source_repo, manifest, files, installed_by, content_hash)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(id) DO UPDATE SET name = excluded.name, version = excluded.version, description = excluded.description,
-            author = excluded.author, source = excluded.source, source_ref = excluded.source_ref, manifest = excluded.manifest,
-            files = excluded.files, content_hash = excluded.content_hash, updated_at = CURRENT_TIMESTAMP`,
+            author = excluded.author, source = excluded.source, source_ref = excluded.source_ref, source_repo = excluded.source_repo,
+            manifest = excluded.manifest, files = excluded.files, content_hash = excluded.content_hash, updated_at = CURRENT_TIMESTAMP`,
     params: [manifest.id, manifest.name, manifest.version, manifest.description, manifest.author, opts.source, opts.sourceRef ?? null,
-      manifestJson, JSON.stringify(files), opts.userId ?? null, contentHash],
+      opts.sourceRepo ?? null, manifestJson, JSON.stringify(files), opts.userId ?? null, contentHash],
   });
   for (const w of manifest.widgets) {
     const c = w.columns;

@@ -1,4 +1,5 @@
 import { rqlite, ClusterNode } from '@/lib/db/rqlite-client';
+import { readActiveUpdatingNodes } from '@/lib/update/active-nodes';
 
 export interface ClusterSummary {
   /** This Bosun node (NODE_NAME / rqlite node id). */
@@ -12,6 +13,10 @@ export interface ClusterSummary {
   /** Voters that must be up for the cluster to have a leader. */
   quorum_size: number;
   nodes: ClusterNode[];
+  /** Voter ids rqlite reports as unreachable. */
+  offline: string[];
+  /** Voter ids a fresh rollout is restarting on purpose; the banner does not count them as offline. */
+  updating: string[];
   poller: { node: string; at: string; stale: boolean } | null;
   /** This node served reads from its local copy recently (no leader). */
   degraded: boolean;
@@ -49,6 +54,8 @@ export async function getClusterSummary(): Promise<ClusterSummary> {
   }
   const voters = nodes.filter(n => n.voter);
   const reachable = voters.filter(n => n.reachable).length;
+  const offline = voters.filter(n => !n.reachable).map(n => n.id);
+  const updating = await readActiveUpdatingNodes();
   const leader = nodes.find(n => n.leader) || null;
 
   let poller: ClusterSummary['poller'] = null;
@@ -70,6 +77,8 @@ export async function getClusterSummary(): Promise<ClusterSummary> {
     reachable_voters: reachable,
     quorum_size: quorumSize(voters.length || 1),
     nodes,
+    offline,
+    updating,
     poller,
     degraded: rqlite.isDegraded() || !hasLeader,
     state: clusterState(voters.length, reachable, hasLeader),

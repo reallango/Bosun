@@ -11,6 +11,7 @@ import { notify, resolveByKeyPrefix } from '@/lib/notifications/store';
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { requiredApiLevel } from '@/lib/widgets/api-level';
 import { clusterApiState, clusterCanRun } from '@/lib/widgets/cluster-level';
+import { packageRepository } from '@/lib/widgets/package-repository';
 
 const CHECK_EVERY_MS = 6 * 60 * 60 * 1000;
 const FIRST_CHECK_MS = 2 * 60 * 1000;
@@ -19,6 +20,11 @@ const LINK = '/settings/widgets';
 export interface InstalledVersion { id: string; name: string; version: string }
 export interface RemoteVersion { id: string; name: string; version: string }
 export interface PendingUpdate { id: string; name: string; installed: string; available: string }
+
+/** Installed packages that belong to the repository being compared (bundled = built-in; uploads never). Pure. */
+export function installedFromRepository<T extends { source: string; sourceRepo?: string | null }>(installed: T[], repository: string): T[] {
+  return installed.filter(p => packageRepository(p) === repository);
+}
 
 /** Installed packages for which the remote listing has a newer version. Pure. */
 export function pendingUpdates(installed: InstalledVersion[], remote: RemoteVersion[]): PendingUpdate[] {
@@ -94,12 +100,13 @@ async function isLeader(): Promise<boolean> {
 export async function checkWidgetUpdates(): Promise<number> {
   try {
     if (!(await isLeader())) return 0;
-    const [{ configuredRef }, { listRemotePackagesCached }, { listInstalledPackages }] = await Promise.all([
+    const [{ configuredSource }, { listRemotePackagesCached }, { listInstalledPackages }] = await Promise.all([
       import('@/lib/widgets/package-routes'), import('@/lib/widgets/package-source'), import('@/lib/widgets/package-store'),
     ]);
-    const ref = await configuredRef();
-    const listing = await listRemotePackagesCached(ref, true);
-    const installed = (await listInstalledPackages()).map(p => ({ id: p.id, name: p.name, version: p.version }));
+    const { repository, ref } = await configuredSource();
+    const listing = await listRemotePackagesCached(ref, true, repository);
+    const installed = installedFromRepository(await listInstalledPackages(), repository.repo)
+      .map(p => ({ id: p.id, name: p.name, version: p.version }));
     // Do not offer an upgrade that a node still on an older Bosun cannot run: it is deferred until the cluster catches up.
     const { minimum } = await clusterApiState();
     const remote = listing.packages

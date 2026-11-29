@@ -567,7 +567,11 @@ if it is ever found to have admin rights, API access is refused.
   WebSocket), maximum session length (60 min), idle timeout (10 min) and open terminals per API key (3).
   Values are clamped to sane ranges, so a bad value cannot switch a limit off.
 
-**Widget packages with a declarative `spec`** (Settings → Widgets) render in Bosun without any code in the package:
+**Widget packages with a declarative `spec`** (Settings → Widgets) render in Bosun without any code in the package.
+Packages can come from the built-in `reallango/Bosun` repository or from other public GitHub repositories you add
+(owner/name, a folder, and Stable/Dev branches); the list of repositories and the selected channel are under
+Settings → Widgets. Installing a package whose id is already installed from another repository asks for explicit
+confirmation, because the replacement runs different code. The spec format is documented in `widgets/README.md`:
 a list, table or text view over data from a poller section or a command, plus actions with strictly validated
 parameters. Each action names a permission the package declares and is also an API endpoint
 (`POST /api/servers/:id/widget-actions/:widgetType/:actionId`); `GET /api/openapi.json` describes every installed
@@ -598,7 +602,7 @@ Tools:
   Covered groups: servers (get/update/delete/test/detect/health/NICs/setup/Bosun/provision/Portainer), power, wake,
   refresh, metrics history, dashboards and layout, widget instances/settings/data/screens, widget definitions and
   runtime, widget jobs (list/get/cancel/origin), widget packages (list/available/install/import/export/settings/
-  delete and secrets), schedules (update/delete/runs/kinds), notifications (read/delete) and channels, alert rules,
+  delete and secrets) and repositories (list/create/import/delete), schedules (update/delete/runs/kinds), notifications (read/delete) and channels, alert rules,
   server groups, SSH keys, permission groups and permissions, users and API keys, audit logs, cluster
   (status/nodes/config/actions), database (health/settings/export/import), SMTP and WOL settings, system update and
   health (including rollout and rollback), and access requests.
@@ -708,7 +712,9 @@ Shared collector code lives in `src/lib/collect/` as dependency-free CommonJS so
 
 ## Self-update
 
-Settings → **Updates** keeps every node on the newest published image of a branch:
+Settings → **Updates** keeps every node on the newest published image of a channel: **Stable** follows `main`, **Dev`
+follows `dev`. While a rollout replaces a node, the Updates page and the cluster banner show that node as updating
+instead of warning that it is offline; a stale rollout record stops doing that after 15 minutes.
 
 - **Images.** The repository's image workflow (`.github/workflows/image.yml`) builds every push to `main` and `dev` (the
   build runs the tests, lint and the production build) and publishes `ghcr.io/<owner>/bosun:<branch>` and

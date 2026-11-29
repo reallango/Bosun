@@ -979,7 +979,7 @@ export function restTools(): CatalogTool[] {
     def({
       name: 'widget_packages_available', title: 'List available widget packages', method: 'GET', route: 'widget-packages/available',
       query: [{ arg: 'refresh', trueValue: '1' }], readOnly: true,
-      description: 'Packages offered by the configured branch, with install/upgrade state. Full access (a Full access API key or a signed-in user).',
+      description: 'Packages offered by the configured repository and branch, with install/upgrade state. Full access (a Full access API key or a signed-in user).',
       properties: { refresh: bool('Skip the 5-minute cache.') },
     }),
     def({
@@ -999,13 +999,45 @@ export function restTools(): CatalogTool[] {
       description: 'Install or upgrade a package from the configured branch, after reviewing it. Full access (a Full access API key or a signed-in user). Requires confirm: true.',
       properties: {
         id: str('Package id.'), version: str('Reviewed version.'), manifestHash: str('Reviewed manifest hash (64 hex).'),
+        replace: bool('Replace an installed package that came from another repository.'),
       },
       required: ['id', 'version', 'manifestHash'],
     }),
     def({
       name: 'widget_packages_settings_update', title: 'Set the widget package source', method: 'PUT', route: 'widget-packages/settings',
-      description: 'Choose the branch packages are listed from. Full access (a Full access API key or a signed-in user).',
-      properties: { ref: str('Branch.', { enum: ['main', 'dev'] }) }, required: ['ref'],
+      description: 'Choose the repository and/or branch packages are listed from. Full access (a Full access API key or a signed-in user).',
+      properties: {
+        repo_id: str('Repository id (see widget_repositories_list).'),
+        ref: str('Branch to list packages from.'),
+      },
+    }),
+    def({
+      name: 'widget_repositories_list', title: 'List widget repositories', method: 'GET', route: 'widget-repositories',
+      readOnly: true, description: 'The repositories widget packages can be listed from. Full access (a Full access API key or a signed-in user).',
+    }),
+    def({
+      name: 'widget_repository_create', title: 'Add a widget repository', method: 'POST', route: 'widget-repositories',
+      openWorld: true,
+      description: 'Add a public GitHub repository to the widget package sources. Full access (a Full access API key or a signed-in user).',
+      properties: {
+        name: str('Display name (defaults to owner/name).'), repo: str('GitHub repository as owner/name or a github.com URL.'),
+        path: str('Folder holding the packages (default widgets).'),
+        stable_ref: str('Branch behind the Stable channel (default main).'), dev_ref: str('Branch behind the Dev channel (default dev).'),
+      },
+      required: ['repo'],
+    }),
+    def({
+      name: 'widget_repositories_import', title: 'Import widget repositories', method: 'POST', route: 'widget-repositories/import',
+      openWorld: true,
+      description: 'Add repositories from text, one `[name =] owner/name-or-URL [path] [stable] [dev]` per line. Full access (a Full access API key or a signed-in user).',
+      properties: { text: str('Repository list.', { minLength: 1 }) }, required: ['text'],
+    }),
+    def({
+      name: 'widget_repository_delete', title: 'Remove a widget repository', method: 'DELETE', route: 'widget-repositories/[id]',
+      path: { id: 'repository_id' }, destructive: true,
+      confirmText: 'The repository leaves the list; packages already installed from it stay installed.',
+      description: 'Remove a repository from the widget package sources. The built-in Bosun repository cannot be removed. Full access (a Full access API key or a signed-in user). Requires confirm: true.',
+      properties: { repository_id: ID('Repository') }, required: ['repository_id'],
     }),
 
     // ---- Settings, system, database and cluster --------------------------------------------------------------

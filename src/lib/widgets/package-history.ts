@@ -24,6 +24,8 @@ export interface ReplacedPackage {
   manifest: PackageManifest;
   source: PackageSource;
   sourceRef: string | null;
+  /** The GitHub repository a github package came from. */
+  sourceRepo?: string | null;
 }
 
 export interface SavedPackageVersion {
@@ -32,6 +34,7 @@ export interface SavedPackageVersion {
   files: PackageFiles;
   source: PackageSource;
   sourceRef: string | null;
+  sourceRepo?: string | null;
 }
 
 /**
@@ -48,9 +51,9 @@ export function historyStatements(previous: ReplacedPackage, files: PackageFiles
       params: [previous.id, previous.version],
     },
     {
-      sql: `INSERT INTO widget_package_history (id, package_id, version, manifest, files, source, source_ref)
-            VALUES (?, ?, ?, ?, ?, ?, ?)`,
-      params: [crypto.randomUUID(), previous.id, previous.version, manifest, JSON.stringify(files), previous.source, previous.sourceRef ?? null],
+      sql: `INSERT INTO widget_package_history (id, package_id, version, manifest, files, source, source_ref, source_repo)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      params: [crypto.randomUUID(), previous.id, previous.version, manifest, JSON.stringify(files), previous.source, previous.sourceRef ?? null, previous.sourceRepo ?? null],
     },
     {
       sql: `DELETE FROM widget_package_history
@@ -76,6 +79,7 @@ export function parseHistoryRow(row: Record<string, unknown>): SavedPackageVersi
   return {
     version: String(row.version), manifest: v.value, files, source,
     sourceRef: row.source_ref ? String(row.source_ref) : null,
+    sourceRepo: row.source_repo ? String(row.source_repo) : null,
   };
 }
 
