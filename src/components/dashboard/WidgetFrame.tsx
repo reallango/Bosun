@@ -177,12 +177,14 @@ export function WidgetFrame({ widgetId, widgetType, title, serverId, serverName,
         )}
       >
         {editable && <GripVertical className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
-        <h2 className="min-w-0 flex-1 truncate text-sm font-medium" title={displayTitle}>
+        <h2 className="min-w-0 flex-1 truncate text-sm font-medium" title={serverName ? `${displayTitle} · ${serverName}` : displayTitle}>
           {displayTitle}
         </h2>
+        {/* Always shown: on a dashboard with several of the same widget it is what tells them apart, so the title gives
+            way first (it truncates from flex-1) and the server keeps at least half of a narrow header. */}
         {serverName && (
           <span
-            className="hidden max-w-[40%] shrink truncate rounded-full bg-muted px-2 py-0.5 text-[11px] leading-4 text-muted-foreground @[16rem]/frame:inline-block"
+            className="inline-block min-w-[2.5rem] max-w-[55%] shrink truncate rounded-full bg-muted px-2 py-0.5 text-[11px] leading-4 text-muted-foreground @[16rem]/frame:max-w-[40%]"
             title={serverName}
           >
             {serverName}
