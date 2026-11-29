@@ -4,10 +4,11 @@
  * MASTER_KEY (encrypts stored SSH keys, SMTP password, TOTP seeds) and
  * AUTH_SECRET (signs login/terminal tokens).
  *
- * Environment variables win. Without them the values live in
- * <data volume>/bosun/secrets.json: generated on first use for a new
- * deployment, or written from a join code when a node joins a cluster (every
- * node of a cluster must share them). The file is re-read when it changes, so
+ * Environment variables win, and are also saved to <data volume>/bosun/secrets.json
+ * so a node keeps them when recreated without them. Otherwise the file holds
+ * them: generated on first use for a new deployment (never for a node that
+ * already has a database), or written from a join code when a node joins a
+ * cluster (every node of a cluster must share them). The file is re-read when it changes, so
  * all processes pick up secrets written by a join without a restart.
  *
  * Dependency-free CommonJS: used by poller.js, ws-server.js and Next.js.
@@ -58,14 +59,48 @@ function writeFile(data, { exclusive = false } = {}) {
   return true;
 }
 
-/** Generate secrets for a brand-new deployment (no env, no file yet). */
-function ensureGenerated() {
-  if (readFile()) return readFile();
+/** True when this node already holds rqlite state, i.e. it has run (and had secrets) before. */
+function hasDatabaseState() {
+  try {
+    return fs.readdirSync(path.join(DATA_DIR, 'raft')).length > 0;
+  } catch {
+    return false;
+  }
+}
+
+const warned = new Set();
+function warnOnce(id, message) {
+  if (warned.has(id)) return;
+  warned.add(id);
+  process.stderr.write(`[secrets] ${message}\n`);
+}
+
+/**
+ * Make sure the secrets file exists and return it.
+ *
+ * Values set in the environment are saved into the file, so a node keeps them when its container is later
+ * recreated without those variables. Random values are generated only for a brand-new deployment: a node that
+ * already has database state but neither the file nor both variables has lost its secrets, and new random ones
+ * would give it a different cluster CA and rqlite password (cut off from its cluster) and a master key that
+ * cannot read what it stored. It then gets none, which keeps rqlite local and unclustered, and says why.
+ */
+function ensureFile() {
+  const existing = readFile();
+  if (existing) return existing;
+  const envMaster = process.env.MASTER_KEY || '';
+  const envAuth = process.env.AUTH_SECRET || '';
+  if (!(envMaster && envAuth) && hasDatabaseState()) {
+    warnOnce('lost', `${FILE} is missing and this node already has a database (${path.join(DATA_DIR, 'raft')}). `
+      + 'Not generating new secrets, since they would not match the cluster or the stored data. Copy secrets.json '
+      + 'from another node of the cluster (or a backup) to that path, or set MASTER_KEY and AUTH_SECRET, and restart.');
+    return null;
+  }
+  const fromEnv = Boolean(envMaster || envAuth);
   try {
     writeFile({
-      master_key: crypto.randomBytes(32).toString('base64'),
-      auth_secret: crypto.randomBytes(32).toString('base64'),
-      generated_at: new Date().toISOString(),
+      master_key: envMaster || crypto.randomBytes(32).toString('base64'),
+      auth_secret: envAuth || crypto.randomBytes(32).toString('base64'),
+      [fromEnv ? 'saved_from_env_at' : 'generated_at']: new Date().toISOString(),
     }, { exclusive: true });
   } catch {
     // Not writable (e.g. dev outside the container): fall through to null.
@@ -74,8 +109,15 @@ function ensureGenerated() {
 }
 
 function get(envName, key) {
-  if (process.env[envName]) return process.env[envName];
-  const f = ensureGenerated();
+  const f = ensureFile();
+  const env = process.env[envName];
+  if (env) {
+    if (f && f[key] && f[key] !== env) {
+      warnOnce(`differs:${envName}`, `${envName} in the environment differs from ${FILE}; using the environment. `
+        + 'Remove one of them so a later restart cannot switch between the two.');
+    }
+    return env;
+  }
   return (f && f[key]) || '';
 }
 
