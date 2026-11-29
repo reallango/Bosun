@@ -274,7 +274,7 @@
               },
               "url": {
                 "type": "string",
-                "pattern": "^https?://[^[:space:]]+$",
+                "pattern": "^https?://\\S+$",
                 "maxLength": 500
               },
               "network": {
