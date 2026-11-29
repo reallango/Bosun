@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "network",
   "name": "Network",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Network interfaces with their addresses and live traffic. Tracks total receive and transmit rates as history.",
   "author": "Bosun",
   "requires": {
@@ -79,7 +79,13 @@
             },
             {
               "id": "list",
-              "label": "Interfaces"
+              "label": "Interfaces",
+              "min_sizes": [
+                {
+                  "w": 4,
+                  "h": 3
+                }
+              ]
             }
           ]
         },
