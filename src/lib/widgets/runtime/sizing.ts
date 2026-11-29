@@ -169,7 +169,10 @@ export function fitTileValues(values: readonly ValueText[], opts: TileFitOptions
   const { width, height, size = 'md', compact = false } = opts;
   const valueWidth = opts.valueWidth ?? width;
   const minSide = Math.min(valueWidth, height);
-  const roomPx = compact ? Math.min(0.15 * valueWidth, 0.22 * minSide) : Math.max(0.15 * valueWidth, 0.25 * minSide);
+  // The same room the arrangement predicts with (predictedTileValuePx), so the grid it picks is the grid that renders.
+  // A tight tile is not smaller by rule: its measured value height (`valueHeight`, below) is what caps it. The old tight
+  // rule (min of 15% width, 22% of the short side) held a wide, short tile's value at the floor while it had room.
+  const roomPx = Math.max(0.15 * valueWidth, 0.25 * minSide);
   const fullChars = longestValueLength(values.map(v => withUnit(v.number, v.unit)));
   return fitValues(
     values, size, width > 0 && height > 0,
