@@ -22,8 +22,9 @@ class CacheMiss extends Error {}
  * permission the package names for it is required, and the arguments are validated against the script's declaration.
  * Secret-looking values come back sealed; `reveal_secrets: true` in args returns them (not for view-only datasets; audited).
  *
- * GET with ?args=<JSON> returns the last successful result for the same arguments, with its collection time. It goes through
- * the same permission, target and row filters as a live load; a screen shows it while the live POST runs.
+ * GET with ?args=<JSON> returns the last successful result for the same arguments, with its collection time. The stored
+ * copy is sealed; it goes through the same permission, target and row filters as a live load, and a reveal always falls
+ * back to a live POST so it is audited. A screen shows it while the live POST runs.
  */
 export async function POST(request: NextRequest, { params }: { params: Promise<{ serverId: string; widgetType: string; datasetId: string }> }) {
   const auth = await requireAuth(request);
@@ -91,15 +92,21 @@ async function respondWithDataset(
   };
   const raw = async (): Promise<{ data: unknown; collectedAt: string }> => {
     if (cached) {
+      // A reveal must do a live load so its audit entry is written; a stored copy is always sealed.
+      if (reveal) throw new CacheMiss();
       const hit = await readStoredDataset(datasetCacheKey(serverId, widgetType, datasetId, args));
       if (!hit) throw new CacheMiss();
       return hit;
     }
     const r = await loadDataset(serverId, loaded, datasetId, args);
-    // A manifest may mark a dataset sensitive; such a result is not kept. The current dataset schema has no such flag.
+    // Store the sealed copy, never the raw one: a secret value must not reach the cache, an export or a backup.
+    // Sealing is per server and target, not per person, so one stored copy is safe to share.
     if ((ds as DatasetSpec & { sensitive?: unknown }).sensitive !== true) {
-      await storeDataset({ serverId, widgetType, datasetId, args, data: r.data, collectedAt: r.collectedAt })
-        .catch(err => console.warn('Could not store screen dataset result:', err));
+      await storeDataset({
+        serverId, widgetType, datasetId, args,
+        data: sealForViewer(r.data, { serverId, target }),
+        collectedAt: r.collectedAt,
+      }).catch(err => console.warn('Could not store screen dataset result:', err));
     }
     return r;
   };

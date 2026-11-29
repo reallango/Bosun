@@ -1,8 +1,8 @@
 /**
  * The last successful result of a screen dataset, kept per server, widget type, dataset and arguments. A screen shows
  * it at once (with the time it was collected) and then replaces it with a fresh run, so opening a manage screen does
- * not wait for SSH. Results are stored before any per-person filtering or sealing; readers apply the same permission
- * checks as a live load.
+ * not wait for SSH. Results are stored sealed (secret values become placeholders) and before any per-person row
+ * filtering; readers apply the same permission and row checks as a live load.
  */
 import crypto from 'crypto';
 import { rqlite } from '@/lib/db/rqlite-client';
