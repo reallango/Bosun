@@ -32,7 +32,7 @@ describe('the arrangement of a stat or gauge block', () => {
     { n: 4, kind: 'gauges', wide: '4x1', square: '2x2', tall: '1x4' },
     { n: 4, kind: 'stat', wide: '4x1', square: '2x2', tall: '1x4' },
     { n: 5, kind: 'gauges', wide: '5x1', square: '5x1', tall: '1x5' },
-    { n: 5, kind: 'stat', wide: '5x1', square: '1x5', tall: '1x5' },
+    { n: 5, kind: 'stat', wide: '5x1', square: '2x3', tall: '1x5' },
     { n: 6, kind: 'gauges', wide: '6x1', square: '3x2', tall: '1x6' },
     { n: 6, kind: 'stat', wide: '3x2', square: '2x3', tall: '1x6' },
     { n: 8, kind: 'gauges', wide: '4x2', square: '4x2', tall: '2x4' },
@@ -49,27 +49,23 @@ describe('the arrangement of a stat or gauge block', () => {
     });
   }
 
-  it('never leaves a row half empty', () => {
+  it('leaves at most one partial row, and keeps every gauge row full', () => {
     for (const kind of ['stat', 'gauges'] as const) {
       for (const n of [1, 2, 3, 4, 5, 6, 7, 8, 9, 12, 16]) {
         for (const b of [WIDE, SQUARE, TALL, { width: 320, height: 240 }, { width: 240, height: 320 }]) {
           const a = arrange(n, b, kind);
-          expect(a.cols * a.rows).toBe(n);
-          expect(n % a.cols).toBe(0);
+          expect(a.rows).toBe(Math.ceil(n / a.cols));
+          expect(a.cols * a.rows - n).toBeLessThan(a.cols);
+          if (kind === 'gauges') expect(n % a.cols).toBe(0);
         }
       }
     }
   });
 
-  it('keeps a prime count in a single row or a single column', () => {
-    for (const kind of ['stat', 'gauges'] as const) {
-      for (const n of [5, 7]) {
-        for (const b of [WIDE, SQUARE, TALL]) {
-          const a = arrange(n, b, kind);
-          expect([1, n]).toContain(a.cols);
-        }
-      }
-    }
+  it('uses an unbalanced last row for a prime count when it shows the values larger', () => {
+    // Five tiles at 400 x 400 are 2 + 2 + 1, which is allowed; five rings stay 1 x 5 or 5 x 1.
+    expect(box(arrange(5, SQUARE, 'stat'))).toBe('2x3');
+    for (const b of [WIDE, SQUARE, TALL]) expect([1, 5]).toContain(arrange(5, b, 'gauges').cols);
   });
 
   it('stacks a tall, narrow two-gauge widget and keeps a wide one side by side', () => {
@@ -131,16 +127,16 @@ describe('the lower bounds of a tile', () => {
   });
 
   it('drops a candidate below the block\'s minItemWidth', () => {
-    // Four tiles fit in one row of 119px cells; a 168px minimum leaves only the 2x2 arrangement.
-    expect(box(arrange(4, { width: 500, height: 120 }, 'stat'))).toBe('4x1');
-    expect(box(balancedArrangement(4, 500, 120, 'stat', 8, { minItemWidth: MIN_ITEM_WIDTH_PX.lg }))).toBe('2x2');
+    // Four tiles in one row would have 119px cells; a 168px minimum leaves only the 2x2 arrangement.
+    expect((500 - 3 * 8) / 4).toBeLessThan(MIN_ITEM_WIDTH_PX.lg);
+    expect(box(balancedArrangement(4, 500, 300, 'stat', 8, { minItemWidth: MIN_ITEM_WIDTH_PX.lg }))).toBe('2x2');
     expect(MIN_ITEM_WIDTH_PX).toEqual({ xs: 88, sm: 112, md: 136, lg: 168 });
   });
 
   it('drops a candidate too narrow for the block\'s widest value', () => {
-    // A 10-character value needs 123px: three tiles in one row of 94px cells would be unreadable.
-    expect(box(arrange(4, { width: 500, height: 100 }, 'stat'))).toBe('4x1');
-    expect(box(balancedArrangement(4, 500, 100, 'stat', 8, { valueChars: 10 }))).toBe('2x2');
+    // A 10-character value needs 123px: four tiles in one row of 119px cells would be unreadable.
+    expect(tileMinWidth(10)).toBeGreaterThan((500 - 3 * 8) / 4);
+    expect(box(balancedArrangement(4, 500, 300, 'stat', 8, { valueChars: 10 }))).toBe('2x2');
     expect(box(balancedArrangement(3, 200, 200, 'stat', 8, { valueChars: 14 }))).toBe('1x3');
   });
 

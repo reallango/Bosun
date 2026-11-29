@@ -51,16 +51,25 @@ describe('tile layout', () => {
 });
 
 describe('the arrangement prefers the one that shows the values largest', () => {
-  it('stacks 5 metric tiles at 12x8 (635x484) instead of 5 across with ~17px values', () => {
+  it('gives 5 metric tiles at 12x8 a grid instead of 5 across with ~17px values', () => {
     const a = balancedArrangement(5, 635, 484, 'stat', 8, { valueChars: 5, parts: all });
-    expect(a.cols).toBe(1);
+    expect([2, 3]).toContain(a.cols);
     const across = predictedTileValuePx((635 - 32) / 5, 484, 5, all);
-    const stacked = predictedTileValuePx(a.cellWidth, a.cellHeight, 5, all);
-    expect(stacked).toBeGreaterThan(across * 1.25);
+    const arranged = predictedTileValuePx(a.cellWidth, a.cellHeight, 5, all);
+    expect(arranged).toBeGreaterThan(across * 1.25);
   });
 
-  it('stacks server summary tiles at 12x8 too', () => {
-    expect(balancedArrangement(5, 635, 484, 'stat', 8, { valueChars: 7, maxCols: 5 }).cols).toBe(1);
+  it('keeps server summary values readable at 12x8', () => {
+    const a = balancedArrangement(5, 635, 484, 'stat', 8, { valueChars: 7, maxCols: 5 });
+    expect(a.cols).toBeGreaterThan(1);
+    expect(predictedTileValuePx(a.cellWidth, a.cellHeight, 7, all)).toBeGreaterThanOrEqual(14.4);
+  });
+
+  it('never lays five tiles out as a single row too short for a readable value', () => {
+    // 12 x 6: one row of five would leave each tile ~24px of content, under the label plus the value floor.
+    const a = balancedArrangement(5, 635, 262, 'stat', 8, { valueChars: 7, maxCols: 5, minItemWidth: 136, parts: all });
+    expect(a.rows).toBeGreaterThan(1);
+    expect(predictedTileValuePx(a.cellWidth, a.cellHeight, 7, all)).toBeGreaterThanOrEqual(14.4);
   });
 
   it('still puts tiles side by side in a wide widget', () => {
