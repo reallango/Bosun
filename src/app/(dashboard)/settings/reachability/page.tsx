@@ -103,7 +103,7 @@ export default function ReachabilitySettingsPage() {
                           {!gate.paused_reason && !gate.held && <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">{gate.enabled ? 'checking' : 'off'}</span>}
                         </div>
                       </TableCell>
-                      <TableCell className="max-w-[16rem] text-xs text-muted-foreground" title={lastResult(gate)}>
+                      <TableCell className="max-w-[16rem] whitespace-normal text-xs text-muted-foreground" title={lastResult(gate)}>
                         <div className="line-clamp-2 break-words">{lastResult(gate)}</div>
                         <div className="text-[11px]">{when(gate.last_checked_at)}</div>
                       </TableCell>
