@@ -28,7 +28,6 @@ export const SETTINGS_NAV: SettingsNavGroup[] = [
     items: [
       { href: '/settings/servers', label: 'Servers' },
       { href: '/settings/schedules', label: 'Schedules' },
-      { href: '/settings/reachability', label: 'Reachability' },
       { href: '/settings/cluster', label: 'Cluster' },
       { href: '/settings/alerts', label: 'Alerts' },
     ],

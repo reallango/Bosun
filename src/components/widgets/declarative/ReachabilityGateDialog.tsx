@@ -224,7 +224,7 @@ export function ReachabilityGateDialog({ open, onOpenChange, serverId, widgetTyp
           <DialogDescription>
             Bosun checks the URL from {gate?.server_name || 'the host'} and stops the container after repeated failures.
             It starts it again after repeated successes, but only if this gate stopped it. A container you stop by hand
-            stays stopped.
+            stays stopped. The gates of this host are listed on the Reachability tab of Manage.
           </DialogDescription>
         </DialogHeader>
         <DialogBody className="space-y-3">

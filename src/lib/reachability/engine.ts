@@ -17,6 +17,7 @@ import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { notify } from '@/lib/notifications/store';
 import { hasPermission } from '@/lib/permissions/authorize';
 import { requesterPayload } from '@/lib/access/requester';
+import { gateLink } from './links';
 import { loadDataset, loadWidgetSpec, type LoadedSpec } from '@/lib/widgets/runtime/execute';
 import { runWidgetAction } from '@/lib/widgets/runtime/run-action';
 import { resolveTarget } from '@/lib/widgets/runtime/resource-check';
@@ -28,7 +29,6 @@ import {
   type ActionFailureState, type GateCheckResult, type GateRow, type GateState,
 } from './model';
 
-const LINK = '/settings/reachability';
 const TICK_MS = 5_000;
 const MAX_PARALLEL = 8;
 const MAX_GATES_PER_TICK = 200;
@@ -86,9 +86,9 @@ async function pauseGate(row: GateRow, reason: string, opts: { userId?: string; 
       [reason.slice(0, 500), at, row.id],
     );
     await notify({
-      kind: 'alert', severity: 'warning', audience: 'admin', link: LINK,
+      kind: 'alert', severity: 'warning', audience: 'admin', link: await gateLink(row.server_id, row.widget_type),
       title: `Reachability gate paused: ${row.resource_name}`.slice(0, 200),
-      message: `${reason} Open Settings → Reachability and choose "Run as me" (or turn the gate on again) to resume it as you.`.slice(0, 2000),
+      message: `${reason} Open the Reachability tab on this server's Manage page and choose "Run as me" (or turn the gate on again) to resume it as you.`.slice(0, 2000),
       serverId: row.server_id,
       dedupeKey: `container-gate-paused:${row.id}:${at.slice(0, 10)}:${reason.slice(0, 60)}`,
       data: { gateId: row.id, container: row.resource_name },
@@ -184,7 +184,7 @@ export async function runGate(row: GateRow): Promise<void> {
       actionFailure = { action: failure.action, count: failure.count, noticed_at: failure.noticed_at };
       if (failure.notify) {
         await notify({
-          kind: 'alert', severity: 'warning', audience: 'admin', link: LINK,
+          kind: 'alert', severity: 'warning', audience: 'admin', link: await gateLink(row.server_id, row.widget_type),
           title: `${row.resource_name} on ${await serverName(row.server_id)}: could not ${decision.action}`,
           message: `The gate could not ${decision.action} ${row.resource_name} after ${failure.count} checks in a row: ${outcome.message}`,
           serverId: row.server_id,
@@ -201,7 +201,7 @@ export async function runGate(row: GateRow): Promise<void> {
       actionFailure = { action: '', count: 0, noticed_at: null };
       const notice = actionNotice(row.resource_name, await serverName(row.server_id), decision.action, config, nextState);
       await notify({
-        kind: 'alert', severity: decision.action === 'stop' ? 'warning' : 'success', audience: 'admin', link: LINK,
+        kind: 'alert', severity: decision.action === 'stop' ? 'warning' : 'success', audience: 'admin', link: await gateLink(row.server_id, row.widget_type),
         title: notice.title, message: notice.message, serverId: row.server_id,
         dedupeKey: `container-gate-${decision.action}:${row.id}:${at}`,
         data: { gateId: row.id, container: row.resource_name, action: decision.action },
