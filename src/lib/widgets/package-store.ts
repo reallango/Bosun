@@ -20,7 +20,7 @@ import { historyStatements } from '@/lib/widgets/package-history';
 import { cancelJob } from '@/lib/widgets/jobs/runtime';
 import { finishJob, getJob } from '@/lib/widgets/jobs/store';
 import { minSizeStatements, parseMinSize, parseStoredMinSizes, type MinSizeRow } from '@/lib/widgets/instance-min-size';
-import { BUILTIN_REPO } from '@/lib/widgets/repositories';
+import { BUILTIN_REPO, packageRepository } from '@/lib/widgets/package-repository';
 
 export class PackageError extends Error {
   status: number;
@@ -121,16 +121,17 @@ export function sameOrigin(
   next: { source: string; author: string; sourceRepo?: string | null },
 ): boolean {
   if (installed.source === 'upload' || next.source === 'upload') return installed.source === next.source && installed.author.trim() === next.author.trim();
-  const repo = (src: { source: string; sourceRepo?: string | null }) => src.sourceRepo ?? BUILTIN_REPO;
-  return repo(installed) === repo(next) && installed.author.trim() === next.author.trim();
+  const installedRepo = packageRepository(installed);
+  return installedRepo !== null && installedRepo === packageRepository(next) && installed.author.trim() === next.author.trim();
 }
 
-/** Is this install replacing an installed GitHub package that came from a different repository? */
+/** Is this install replacing an installed package that came from a different repository? */
 export function isDifferentRepository(
   installed: { source: string; sourceRepo?: string | null } | null | undefined,
   nextRepo: string | null | undefined,
 ): boolean {
-  return !!installed && installed.source === 'github' && !!nextRepo && (installed.sourceRepo ?? BUILTIN_REPO) !== nextRepo;
+  const installedRepo = installed ? packageRepository(installed) : null;
+  return !!installedRepo && !!nextRepo && installedRepo !== nextRepo;
 }
 
 /** The SQL condition (and its parameters) that matches exactly the stored secrets of a package (no LIKE: "_" is a wildcard there). */

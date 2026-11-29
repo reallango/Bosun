@@ -396,7 +396,9 @@ export default function WidgetPackagesPage() {
             )}
             <div className="flex flex-wrap gap-2">
               <Button size="sm" onClick={confirmReview} disabled={busy !== null}>
-                {reviewing.kind === 'github' ? (reviewing.upgrade ? 'Upgrade' : 'Install') : reviewing.installedVersion ? 'Replace installed version' : 'Install'}
+                {reviewing.kind === 'github'
+                  ? (reviewing.replace ? 'Replace' : reviewing.upgrade ? 'Upgrade' : 'Install')
+                  : reviewing.installedVersion ? 'Replace installed version' : 'Install'}
               </Button>
               <Button size="sm" variant="outline" onClick={() => setReviewing(null)}>Cancel</Button>
             </div>
@@ -440,13 +442,13 @@ export default function WidgetPackagesPage() {
                             {p.author && <> · {p.author}</>}
                           </p>
                         </div>
-                        {p.installable && (p.upgradable ? (
+                        {p.installable && (p.differentRepository ? (
+                          <Button size="sm" variant="outline" onClick={() => askInstall(p, p.upgradable)} disabled={busy !== null}>
+                            {busy === p.id ? 'Replacing…' : `Replace (from ${p.installedRepository || 'another repository'})`}
+                          </Button>
+                        ) : p.upgradable ? (
                           <Button size="sm" onClick={() => askInstall(p, true)} disabled={busy !== null}>
                             {busy === p.id ? 'Upgrading…' : `Upgrade from ${p.installedVersion}`}
-                          </Button>
-                        ) : p.differentRepository ? (
-                          <Button size="sm" variant="outline" onClick={() => askInstall(p, false)} disabled={busy !== null}>
-                            {busy === p.id ? 'Replacing…' : 'Replace'}
                           </Button>
                         ) : !p.installedVersion ? (
                           <Button size="sm" onClick={() => askInstall(p, false)} disabled={busy !== null}>

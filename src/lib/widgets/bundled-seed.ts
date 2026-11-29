@@ -11,16 +11,17 @@ import { bundledIds, catalogIds, readBundledPackages, removedBundledIds } from '
 import { WIDGET_API_LEVEL, requiredApiLevel } from '@/lib/widgets/api-level';
 import { clusterApiState, clusterCanRun } from '@/lib/widgets/cluster-level';
 import { packageHoldApplies, readPackageHolds, type PackageHold } from '@/lib/widgets/package-hold';
+import { BUILTIN_REPO, packageRepository } from '@/lib/widgets/package-repository';
 
-export interface SeedInstalled { source: 'github' | 'upload' | 'bundled'; version: string }
+export interface SeedInstalled { source: 'github' | 'upload' | 'bundled'; version: string; sourceRepo?: string | null }
 export type SeedAction = 'install' | 'upgrade' | 'skip' | 'defer';
 
 /** What the cluster can run: the lowest voter API level, and the level the package version needs. */
 export interface SeedCluster { minimum: number | null; requiresApi: number }
 
 /**
- * What the seed does with one bundled package. Pure: a removed package stays removed, a zip upload is never touched,
- * and nothing is reinstalled at the same version or downgraded. A version that needs an API level above the cluster
+ * What the seed does with one bundled package. Pure: a removed package stays removed, a zip upload or a package from
+ * another repository is never touched, and nothing is reinstalled at the same version or downgraded. A version that needs an API level above the cluster
  * minimum is deferred: writing it would leave the nodes that are behind unable to use the widget. Deferral does not
  * change what is installed, so the same decision is made again when the retry runs. A package a rollback put back on
  * purpose (`held`) is not upgraded again while the cluster is still at or below the level the hold was taken at.
@@ -33,7 +34,7 @@ export function seedDecision(
   if (removed) return 'skip';
   let action: SeedAction;
   if (!installed) action = 'install';
-  else if (installed.source === 'upload') return 'skip';
+  else if (packageRepository(installed) !== BUILTIN_REPO) return 'skip';
   else action = compareVersions(bundledVersion, installed.version) > 0 ? 'upgrade' : 'skip';
   if (action === 'skip') return 'skip';
   if (action === 'upgrade' && packageHoldApplies(held, cluster.minimum)) return 'skip';
@@ -44,13 +45,14 @@ export function seedDecision(
  * Does the installed copy differ from the one this image ships, at the same version? A package installed from an
  * intermediate build can carry a manifest that was fixed before the release (a credential kind that predates its
  * `view_permission`, a permission that changed level) and the version comparison alone would keep it forever. Only the
- * manifest is compared: the image's files are re-written on every install anyway, and a zip upload is the admin's.
+ * manifest is compared: the image's files are re-written on every install anyway, and a zip upload or a package from
+ * another repository is the admin's.
  */
 export function seedManifestChanged(
   bundled: PackageManifest,
-  installed: { version: string; source: string; manifest: PackageManifest } | null,
+  installed: { version: string; source: string; sourceRepo?: string | null; manifest: PackageManifest } | null,
 ): boolean {
-  if (!installed || installed.source === 'upload') return false;
+  if (!installed || packageRepository(installed) !== BUILTIN_REPO) return false;
   if (compareVersions(bundled.version, installed.version) !== 0) return false;
   return JSON.stringify(manifestToJson(bundled)) !== JSON.stringify(manifestToJson(installed.manifest));
 }

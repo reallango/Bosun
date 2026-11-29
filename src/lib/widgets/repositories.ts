@@ -3,9 +3,9 @@ import crypto from 'crypto';
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { getConfig, setConfig } from '@/lib/db/migrations';
 import { normalizeRepositoryInput, type RepositoryInput } from './repository-input';
+import { BUILTIN_REPO_ID, BUILTIN_REPO } from './package-repository';
 
-export const BUILTIN_REPO_ID = 'bosun';
-export const BUILTIN_REPO = 'reallango/Bosun';
+export { BUILTIN_REPO_ID, BUILTIN_REPO } from './package-repository';
 
 export interface PackageRepository {
   id: string;

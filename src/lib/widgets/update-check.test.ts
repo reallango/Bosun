@@ -9,12 +9,26 @@ vi.mock('@/lib/db/rqlite-client', () => ({
 }));
 vi.mock('@/lib/permissions/effective', () => ({ serverVisible: async () => true }));
 
-import { pendingUpdates, announceUpdates, announceInstalled, updateKeyPrefix } from './update-check';
+import { pendingUpdates, announceUpdates, announceInstalled, installedFromRepository, updateKeyPrefix } from './update-check';
 import { safeLink, toDto, audienceAllows } from '@/lib/notifications/store';
 
 beforeEach(() => {
   execute.mockReset().mockResolvedValue({ rows_affected: 1 });
   query.mockReset().mockResolvedValue({ columns: ['username'], values: [['alice']] });
+});
+
+describe('installedFromRepository', () => {
+  it('compares only packages from the selected repository; bundled is the built-in one and uploads never count', () => {
+    const installed = [
+      { id: 'bundled', source: 'bundled' },
+      { id: 'old-github', source: 'github', sourceRepo: null },
+      { id: 'builtin-github', source: 'github', sourceRepo: 'reallango/Bosun' },
+      { id: 'acme', source: 'github', sourceRepo: 'acme/widgets' },
+      { id: 'zip', source: 'upload' },
+    ];
+    expect(installedFromRepository(installed, 'reallango/Bosun').map(p => p.id)).toEqual(['bundled', 'old-github', 'builtin-github']);
+    expect(installedFromRepository(installed, 'acme/widgets').map(p => p.id)).toEqual(['acme']);
+  });
 });
 
 describe('pendingUpdates', () => {

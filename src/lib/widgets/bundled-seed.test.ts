@@ -30,6 +30,12 @@ describe('seedDecision', () => {
     expect(seedDecision('1.2.0', { source: 'upload', version: '1.1.0' }, false)).toBe('skip');
   });
 
+  it('leaves a package from another repository alone, but upgrades one from the built-in repository', () => {
+    expect(seedDecision('1.2.0', { source: 'github', sourceRepo: 'acme/widgets', version: '1.1.0' }, false)).toBe('skip');
+    expect(seedDecision('1.2.0', { source: 'github', sourceRepo: 'reallango/Bosun', version: '1.1.0' }, false)).toBe('upgrade');
+    expect(seedDecision('1.2.0', { source: 'github', version: '1.1.0' }, false)).toBe('upgrade');
+  });
+
   it('does not bring back a removed bundled package', () => {
     expect(seedDecision('1.2.0', null, true)).toBe('skip');
     expect(seedDecision('1.2.0', { source: 'bundled', version: '1.1.0' }, true)).toBe('skip');
@@ -118,6 +124,8 @@ describe('seedManifestChanged', () => {
     expect(seedManifestChanged(bundled, { ...installedOlder, version: '9.9.9' })).toBe(false);
     expect(seedManifestChanged(bundled, { ...installedOlder, version: '0.0.1' })).toBe(false);
     expect(seedManifestChanged(bundled, { ...installedOlder, source: 'upload' })).toBe(false);
+    expect(seedManifestChanged(bundled, { ...installedOlder, source: 'github', sourceRepo: 'acme/widgets' })).toBe(false);
+    expect(seedManifestChanged(bundled, { ...installedOlder, source: 'github', sourceRepo: 'reallango/Bosun' })).toBe(true);
     expect(seedManifestChanged(bundled, null)).toBe(false);
   });
 });
