@@ -204,6 +204,33 @@ fixed server or the container.
 If `wakeonlan` is missing on the sending host, admins are offered to install it (needs
 passwordless sudo).
 
+### Run a container only while a URL answers
+
+Each Docker host in a cluster can run a `bosun` container and a `cloudflared` container
+that reaches it as `http://bosun:3042`. If Bosun stops answering, Cloudflare keeps sending
+users to that host and they get a 502. A reachability gate closes that gap: Bosun checks
+the URL from the Docker host and stops the container after a few failed checks, then starts
+it again after a few successful ones. Nothing runs inside the containers and no container
+name is special: a gate can watch any container and any http/https URL.
+
+On the Docker widget's **Manage → Containers** tab, open a container's ⋮ menu and choose
+**Run only while reachable…**. For the cloudflared example, use
+`http://bosun:3042/api/health`, leave the network on its default (every Docker network the
+container is attached to), and set **Stop after failures** to 3 and **Start after
+successes** to 2. The host resolves the URL's host name to the container's IP on the
+chosen Docker network, so the check works even while the gated container itself is
+stopped. **Check now** runs the same probe once without changing any state.
+
+A failure is a connection error, a timeout, or a status outside the accepted ranges
+(default `200-399`), so a container that is running but hung counts as down. If the check
+cannot run at all (SSH or Docker did not answer), the result is *unknown* and nothing is
+changed. The gate never starts a container it did not stop: a container someone stopped by
+hand stays stopped, and if someone starts a held container by hand the gate releases it.
+Disabling or deleting a gate leaves a container it stopped stopped. Gates are listed under
+Settings → Reachability, and over the REST API at `/api/container-gates` and
+`/api/servers/{serverId}/container-gates/{container}` (also exposed as MCP tools). They
+need *Docker: manage* on the container's server.
+
 ### Shutdown and restart
 
 The power button on a server's dashboard toolbar opens a menu with **Wake**, **Restart** and

@@ -28,6 +28,9 @@ export async function register() {
         // Schedules: the leader runs what widget packages declare (lib/schedules/engine.ts).
         const { startScheduleEngine } = await import('@/lib/schedules/engine');
         startScheduleEngine();
+        // Container gates: the leader checks the URLs they watch and stops or starts their containers (lib/reachability/engine.ts).
+        const { startReachabilityEngine } = await import('@/lib/reachability/engine');
+        startReachabilityEngine();
       })
       .catch(err => console.error('[db] initialisation failed:', err));
   }
