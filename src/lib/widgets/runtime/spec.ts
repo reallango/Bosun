@@ -1093,9 +1093,12 @@ export function getPath(obj: unknown, path: string): unknown {
   return cur;
 }
 
-/** Fill `{field}` references from a row (unknown fields become empty text). Single braces only; `{{` is not special here. */
+/**
+ * Fill `{field}` references from a row (unknown fields become empty text). Single braces only; `{{` is not special here.
+ * A segment after the first may be an array index (`{data.disks.0.mountPoint}`).
+ */
 export function fillTemplate(template: string, row: unknown): string {
-  return template.replace(/\{([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\}/g, (_, path: string) => {
+  return template.replace(/\{([A-Za-z_][A-Za-z0-9_]*(?:\.(?:[A-Za-z_][A-Za-z0-9_]*|\d+))*)\}/g, (_, path: string) => {
     const v = getPath(row, path);
     if (v === undefined || v === null) return '';
     if (Array.isArray(v) && v.every(x => typeof x !== 'object' || x === null)) return v.join(', ');
