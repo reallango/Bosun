@@ -98,7 +98,7 @@ type Fields = (raw: unknown, where: string) => Validated<FieldSpec[]>;
 
 export function validateScreens(
   raw: unknown, actions: ActionSpec[], datasets: Record<string, DatasetSpec>, scripts: Record<string, ScriptSpec>, innerView: InnerView, fields: Fields,
-  kinds: ReadonlySet<string> = new Set(),
+  kinds: ReadonlySet<string> = new Set(), allowGates = false,
 ): Validated<Record<string, ScreenSpec>> {
   if (raw === undefined) return { ok: true, value: {} };
   if (!isObj(raw)) return fail('"screens" must be an object');
@@ -140,7 +140,7 @@ export function validateScreens(
         load[alias] = { dataset: l.dataset, args };
       }
     }
-    const blocks = validateLayout(s.blocks, actionIds, innerView, fields, kinds);
+    const blocks = validateLayout(s.blocks, actionIds, innerView, fields, kinds, allowGates);
     if (!blocks.ok) return fail(`${where}: ${blocks.error}`);
     const bad = checkEditors(blocks.value, actions, datasets, scripts);
     if (bad) return fail(`${where}: ${bad}`);

@@ -354,6 +354,8 @@ export type Block = (
   | { type: 'view'; view: ViewSpec; path?: string; when?: Cond }
   /** The entries of one credential kind (public fields, secret status, last use), with add/edit/delete dialogs. */
   | { type: 'credentials'; kind: string; title?: string; description?: string; rowAction?: { action: string; label: string; icon?: string }; when?: Cond }
+  /** The container gates of the screen's server and widget type. The widget must declare `reachability`. */
+  | { type: 'gates'; empty?: string; when?: Cond }
 ) & { hideBelow?: WidgetSize };
 
 /** What the validators of version 1 give version 2 to work with. */
@@ -991,7 +993,7 @@ function validateInfoItems(raw: unknown, where: string): Validated<InfoItem[]> {
 
 export function validateLayout(
   rawBlocks: unknown, actionIds: ReadonlySet<string>, innerView: ViewValidator, validateFields: (raw: unknown, where: string) => Validated<FieldSpec[]>,
-  kinds: ReadonlySet<string> = new Set(),
+  kinds: ReadonlySet<string> = new Set(), allowGates = false,
 ): Validated<Block[]> {
   let count = 0;
   // Every tab id of this screen, and every stat tile that links to one; checked once the whole tree is known.
@@ -1303,6 +1305,13 @@ export function validateLayout(
           out.push({ type: 'view', view: v.value, ...(typeof b.path === 'string' ? { path: b.path } : {}), ...base });
           break;
         }
+        case 'gates': {
+          if (!allowGates) return fail(`${w}: needs the widget's "reachability" block, which declares the check and the start/stop actions`);
+          const empty = b.empty === undefined ? undefined : text(b.empty, 200);
+          if (empty === null) return fail(`${w}: "empty" must be text (max 200 characters)`);
+          out.push({ type: 'gates', ...(empty ? { empty } : {}), ...base });
+          break;
+        }
         case 'credentials': {
           if (typeof b.kind !== 'string' || !kinds.has(b.kind)) return fail(`${w}: "kind" must name a credential kind this package declares`);
           const title = b.title === undefined ? undefined : text(b.title, 80);
@@ -1321,7 +1330,7 @@ export function validateLayout(
           break;
         }
         default:
-          return fail(`${w}: unknown block type "${b.type}" (section, tabs, kv, stat, gauges, meters, text, code, notice, buttons, form, editor, select, jobProgress, credentials or view)`);
+          return fail(`${w}: unknown block type "${b.type}" (section, tabs, kv, stat, gauges, meters, text, code, notice, buttons, form, editor, select, jobProgress, credentials, gates or view)`);
       }
     }
     return { ok: true, value: out };
