@@ -9,7 +9,9 @@ describe('dialog layout', () => {
     const src = read('src/components/ui/dialog.tsx');
     const body = src.slice(src.indexOf('function DialogBody'), src.indexOf('function DialogFooter'));
     expect(body).toContain('overflow-y-auto');
-    expect(body).toMatch(/\bpb-[0-9]/);
+    // Bottom padding keeps the last body content clear of the sticky footer.
+    expect(body).toContain('pb-6');
+    expect(body).toContain('sm:pb-8');
     const footer = src.slice(src.indexOf('function DialogFooter'));
     // The footer is flush with the dialog edge, and its sticky inset matches that negative margin so it cannot ride
     // up over the content above.
