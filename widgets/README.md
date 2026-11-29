@@ -76,6 +76,7 @@ until the node is updated.
 | 14 | The easier editor: `tabs` on an `editor` block with a `tab` on its fields (grouped sections with a badge of how many fields are set, a picker on a phone, and a jump to the tab of the first problem), `validate` (memory, cpus, port, duration, number, yaml) on a field or a rows column, `default`, `suggest`, `defaultFrom`, `elevated`, `bulk: "env"`, `templates` on a text area, `advanced` and `custom` on a rows column, `conflict` on a rows field (a host port another container publishes), `onlyWhenElevated` on a submit (a plain submit always stays), `elevated` rules that follow a script's own risk classification, and `review` (the command the settings become, or the text of a field) as a last tab. |
 | 15 | `reachability` on a widget (`{ "check", "start", "stop", "target": "container" }`): Bosun's cluster leader runs the `check` dataset for each container someone gated and calls `stop` / `start` when its URL stops or starts answering (see the README, "Run a container only while a URL answers"). |
 | 16 | A `gates` layout block (`{ "type": "gates" }`, optional `empty`): the container gates of the screen's server and this widget type, with enable, delete, edit, Run as me and the empty hint. It needs the widget's `reachability` block, and opens gates on the Manage page instead of a Bosun settings page. |
+| 17 | Alternative minimum footprints: `min_sizes` on a widget or on `looks.options` (`[{ "w": 6, "h": 4 }, { "w": 3, "h": 7 }]`, 1-4 shapes). A size is allowed when it reaches one shape in both dimensions, so a widget can be wide and short or narrow and tall. `min_size` remains shorthand for one shape; `min_size` and `min_sizes` cannot both be set on the same object. Also `layout: "columns"` on a `meters` block: one horizontal line per item in as many 8rem columns as fit. A package that uses either sets `requires.api` to 17. |
 
 New spec keys that an older Bosun cannot honour raise the level in `src/lib/widgets/api-level.ts`; keys an older
 Bosun can safely ignore (because it renders the widget sensibly without them) do not.
@@ -256,6 +257,15 @@ stacks widgets on a phone:
 }]
 ```
 
+- `min_sizes` (level 17) lists 1-4 shapes instead of one minimum, so a widget can be wide and short or narrow and
+  tall: a size is allowed when it reaches one shape in both dimensions. `min_size` and `min_sizes` cannot both be set
+  on the same object, and no shape may be redundant (one reaching another in both dimensions). The dashboard uses the
+  smallest width and height as its floor and snaps an invalid resize to the nearest allowed shape:
+
+```jsonc
+"min_sizes": [{ "w": 6, "h": 4 }, { "w": 3, "h": 7 }]
+```
+
 - `max_size` is scaled per breakpoint like `min_size`; the dashboard grid stops a resize at that size. Without it a
   widget may grow to the whole grid.
 - `phone_height` replaces the 3-12 row clamp for widgets stacked on phones, so a stat tile can ask for 2 rows and a
@@ -434,8 +444,9 @@ automatically and exposes the saved value to conditions as `config.look`, so the
 
 - `looks.options` is 1-6 looks; each `id` is lowercase letters, digits and underscores and each `label` is what the
   settings dialog shows. `default` must be one of the ids.
-- A look may declare its own grid sizes (level 11): `min_size` replaces the widget's minimum while that look is
-  selected, and `default_size` is the size the settings dialog suggests for it. Both are `{ "w": 1-48, "h": 1-48 }`.
+- A look may declare its own grid sizes (level 11): `min_size` (or alternative `min_sizes`, level 17) replaces the
+  widget's minimum while that look is selected, and `default_size` is the size the settings dialog suggests for it.
+  All sizes are `{ "w": 1-48, "h": 1-48 }`; `min_size` and `min_sizes` are mutually exclusive on one object.
   A look minimum may be larger than the widget's `default_size` (level 13), up to the widget's `max_size` when it sets one;
   a look such as a per-core grid needs more room than the widget opens at. When a person switches look, Bosun lowers or raises
   the instance's `grid_min_w`/`grid_min_h` to the look's minimum, and grows the instance if its current size no longer
@@ -501,13 +512,16 @@ large tiles would waste the room.
 - `path` is a dotted path into the widget's data; the block draws one row per array item. An object is one row and a
   missing list draws the `empty` text.
 - `shape` is `bar` (default) or `ring` (a small ring at the left of each row).
-- `layout` is `rows` (default) or `grid` (level 11). `grid` packs many small meters into as many columns as fit, each a
-  thin vertical bar with its label underneath; it is what a per-core CPU widget needs (4 to 64 cores stay readable).
+- `layout` is `rows` (default), `grid` (level 11) or `columns` (level 17). `grid` packs many small meters into as many
+  columns as fit, each a thin vertical bar with its label underneath. `columns` draws one line per item — a narrow,
+  right-aligned label, a horizontal bar, then the value — in as many columns as fit, each at least 8rem wide. Rows share
+  the height evenly with a 1.1rem floor, so the list scrolls only when even that does not fit. It is what a per-core CPU
+  widget needs for many short items (4 to 64 cores stay readable).
 - `item.when` hides the rows whose condition does not hold (level 11), so a meter list can show only the cores above a
-  threshold, or only the mounts that are in use. `grid` and `item.when` together draw a per-core CPU widget:
+  threshold, or only the mounts that are in use. `columns` and `item.when` together draw a per-core CPU widget:
 
 ```jsonc
-{ "type": "meters", "path": "cores", "shape": "bar", "layout": "grid",
+{ "type": "meters", "path": "cores", "shape": "bar", "layout": "columns",
   "item": { "label": "{id}", "value": "{usagePercent}", "max": 100,
             "when": { "field": "usagePercent", "gt": 5 } } }
 ```
@@ -515,10 +529,10 @@ large tiles would waste the room.
   a full bar or ring stands for (default 100), and `unit`, `sub`, `thresholds`, `decimals` and `emphasis` work as they
   do on a stat tile.
 - A `meters` block is a list, so it takes the room the other blocks leave and scrolls; it does not use the filling
-  tile grid. `layout: rows` spreads its rows over the height they get, and the bar thickness and text scale a little
-  with the room. In a widget of about three rows it tightens its gaps and drops the `sub` line, keeping every row's label
-  and value. When it does fill the body, it scales its bar thickness and text modestly with the spare height (container
-  query units with a readable minimum and maximum), like tiles.
+  tile grid. `layout: rows` spreads its rows over the height they get, and `columns` does the same for each line in its
+  grid; the bar thickness and text scale a little with the room. In a widget of about three rows it tightens its gaps and
+  drops the `sub` line, keeping every row's label and value. When it does fill the body, it scales its bar thickness and
+  text modestly with the spare height (container query units with a readable minimum and maximum), like tiles.
 - The rows are plain text and theme tokens; the bar is the same one a stat tile uses and the ring is the same
   geometry, at a fixed small size.
 
@@ -566,8 +580,10 @@ A widget of about three grid rows switches these blocks to a compact layout: the
 its sparkline and sub-line (the number and bar stay), a gauge moves its label inside the ring under the value, and a
 `text` block is kept to one truncated line. When a compact gauge's value has split its unit, the label moves below the
 ring instead, so the ring keeps two lines; the ring's `title` and `aria-label` still name it. The result must fit
-without clipping the ring or the footer. Lowering a package's `min_size` in an upgrade also lowers the stored minimum
-of the widgets already on dashboards, so they can be made smaller without removing and adding them again.
+without clipping the ring or the footer. Lowering a package's `min_size` (or making its `min_sizes` more permissive)
+in an upgrade also lowers the stored minimum of the widgets already on dashboards, so they can be made smaller
+without removing and adding them again. An upgrade never raises a stored minimum, and an instance whose selected
+look has its own footprints follows that look rather than the widget's.
 
 Bosun applies these rules for every widget (they are not per widget). A spec only chooses the look and what each block
 shows; it does not need any layout CSS of its own.

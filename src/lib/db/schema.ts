@@ -61,6 +61,7 @@ export interface DBWidget {
   grid_h: number;
   grid_min_w: number;
   grid_min_h: number;
+  grid_min_sizes?: string | null;
   created_at: string;
   updated_at: string;
 }

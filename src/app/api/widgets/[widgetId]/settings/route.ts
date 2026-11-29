@@ -5,8 +5,9 @@ import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { widgetVisible } from '@/lib/widgets/visibility';
 import { resolveWidgetDefinition } from '@/components/widgets/registry-loader';
 import { loadWidgetSpec } from '@/lib/widgets/runtime/execute';
-import { lookConfigField, lookMinSize, withLookDefault } from '@/lib/widgets/runtime/looks';
-import { applyLookMinSize, parseMinSize } from '@/lib/widgets/instance-min-size';
+import { lookConfigField, withLookDefault } from '@/lib/widgets/runtime/looks';
+import { applyLookMinSize, parseMinSize, parseStoredMinSizes } from '@/lib/widgets/instance-min-size';
+import { effectiveMinSizes, type MinSize } from '@/lib/widgets/min-sizes';
 import { denyGuardedConfigChange } from '@/lib/widgets/config-guard-http';
 import { widgetSettingsProblem } from '@/lib/widgets/settings-validation';
 import { describeMetric, listMetrics } from '@/lib/metrics/query';
@@ -90,7 +91,7 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
   if (!(await widgetVisible(auth, widgetId))) return NextResponse.json({ error: { message: 'Widget not found' } }, { status: 404 });
 
   try {
-    const r = await rqlite.query('SELECT id, server_id, widget_type, config, grid_w, grid_h, grid_min_w, grid_min_h FROM widgets WHERE id = ?', [widgetId]);
+    const r = await rqlite.query('SELECT id, server_id, widget_type, config, grid_w, grid_h, grid_min_w, grid_min_h, grid_min_sizes FROM widgets WHERE id = ?', [widgetId]);
     const widget = rowsToObjects(r)[0];
     if (!widget) return NextResponse.json({ error: { message: 'Widget not found' } }, { status: 404 });
     const loaded = await loadWidgetSpec(String(widget.widget_type));
@@ -126,29 +127,45 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
       values.push(JSON.stringify(merged));
     }
 
+    // The options that apply to the look being saved: the package's widget-level footprints, overridden by the look.
+    const baseRows = rowsToObjects(await rqlite.query('SELECT min_size, min_sizes FROM custom_widgets WHERE type = ?', [String(widget.widget_type)]));
+    const instanceOptions = parseStoredMinSizes(widget.grid_min_sizes)
+      ?? [{ w: Number(widget.grid_min_w) || 4, h: Number(widget.grid_min_h) || 4 }];
+    const declaration: { min_size?: MinSize; min_sizes?: MinSize[] } = baseRows[0]
+      ? {
+        min_size: parseMinSize(baseRows[0].min_size),
+        ...(parseStoredMinSizes(baseRows[0].min_sizes) ? { min_sizes: parseStoredMinSizes(baseRows[0].min_sizes)! } : {}),
+      }
+      : { min_size: instanceOptions[0], min_sizes: instanceOptions };
+    const options = effectiveMinSizes(declaration, loaded?.spec.looks, nextConfig.look);
+
     // Only a save that changes the config can change the look; a rename or resize must not trip over a stored look.
     const problem = widgetSettingsProblem({
       looks: loaded?.spec.looks,
       config: config !== undefined ? nextConfig : {},
-      gridW: grid_w !== undefined ? nextGridW : undefined,
-      gridH: grid_h !== undefined ? nextGridH : undefined,
+      gridW: grid_w !== undefined || grid_h !== undefined ? nextGridW : undefined,
+      gridH: grid_w !== undefined || grid_h !== undefined ? nextGridH : undefined,
       minW: Number(widget.grid_min_w) || 4,
       minH: Number(widget.grid_min_h) || 4,
+      minSizes: options,
     });
     if (problem) return NextResponse.json({ error: { message: problem } }, { status: 400 });
 
-    // A look may set its own floor (bars need less room than tiles). The instance's minimum follows the selected
-    // look; when the floor rises above the current size, the instance grows to fit it.
-    if (loaded?.spec.looks) {
-      const baseRows = rowsToObjects(await rqlite.query('SELECT min_size FROM custom_widgets WHERE type = ?', [String(widget.widget_type)]));
-      const baseMin = baseRows[0] ? parseMinSize(baseRows[0].min_size) : { w: Number(widget.grid_min_w) || 4, h: Number(widget.grid_min_h) || 4 };
+    // A look may set its own footprints (bars need less room than tiles). The instance follows the selected look;
+    // an allowed shape is kept, and an invalid current size grows to the nearest one.
+    if (loaded?.spec.looks || widget.grid_min_sizes) {
       const applied = applyLookMinSize(
         { grid_min_w: Number(widget.grid_min_w) || 4, grid_min_h: Number(widget.grid_min_h) || 4, grid_w: nextGridW, grid_h: nextGridH },
-        lookMinSize(loaded.spec.looks, nextConfig.look) ?? baseMin,
+        options,
       );
       if (applied) {
         sets.push('grid_min_w = ?', 'grid_min_h = ?', 'grid_w = ?', 'grid_h = ?');
         values.push(applied.grid_min_w, applied.grid_min_h, applied.grid_w, applied.grid_h);
+      }
+      const storedOptions = parseStoredMinSizes(widget.grid_min_sizes);
+      if (!storedOptions || JSON.stringify(storedOptions) !== JSON.stringify(options)) {
+        sets.push('grid_min_sizes = ?');
+        values.push(JSON.stringify(options));
       }
     }
 

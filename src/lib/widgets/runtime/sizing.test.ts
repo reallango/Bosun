@@ -175,3 +175,13 @@ describe('item and widget keys', () => {
     expect(validateDensity('dense')).toEqual({ ok: false, error: 'spec: "density" must be one of comfortable, compact' });
   });
 });
+
+describe('a tight tile keeps a readable value when it has the room', () => {
+  it('sizes a wide, short tile value by its measured height, not the old 22% rule', () => {
+    // A horizontal tile in a stacked server summary: 320px of value width, 52px of value height, card 80px tall.
+    const fit = fitTileValues([{ number: '384', unit: 'B/s' }], { size: 'md', compact: true, width: 640, height: 80, valueWidth: 320, valueHeight: 52 });
+    const px = Number(/(\d+(?:\.\d+)?)px\)$/.exec(fit.fontSize)?.[1]);
+    expect(px).toBeGreaterThan(30);
+    expect(px).toBeLessThanOrEqual(52);
+  });
+});

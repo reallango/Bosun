@@ -16,6 +16,7 @@ import {
 import { useToast } from '@/components/ui/toast';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { SIZE_PRESETS, SizePreset } from '@/lib/widget-sizes';
+import { nearestAllowed } from '@/lib/widgets/min-sizes';
 import { readJson } from '@/lib/api/readJson';
 import { WidgetConfigField } from '@/types/widget';
 import { useAuth } from '@/hooks/useAuth';
@@ -51,10 +52,13 @@ export function WidgetSettingsDialog({ widgetId, open, onOpenChange, onSave }: W
   const lookSize = (id: unknown) => lookField?.lookSizes?.[String(id ?? '')];
   const changeConfig = (field: WidgetConfigField, value: unknown) => {
     setConfigValue(field.key, value);
-    const suggested = field.lookSizes ? field.lookSizes[String(value)]?.default : undefined;
+    const look = field.lookSizes ? field.lookSizes[String(value)] : undefined;
+    const suggested = look?.default;
     if (!suggested || sizeTouched) return;
-    const preset = SIZE_PRESETS.find(p => p.gridW === suggested.w && p.gridH === suggested.h);
-    setSelectedSize(preset ?? { id: `look-${String(value)}`, name: 'Look size', gridW: suggested.w, gridH: suggested.h, description: `${suggested.w}x${suggested.h}` });
+    const options = look?.mins ?? (look?.min ? [look.min] : []);
+    const near = nearestAllowed(options, suggested.w, suggested.h);
+    const preset = SIZE_PRESETS.find(p => p.gridW === near.w && p.gridH === near.h);
+    setSelectedSize(preset ?? { id: `look-${String(value)}`, name: 'Look size', gridW: near.w, gridH: near.h, description: `${near.w}x${near.h}` });
   };
 
   useEffect(() => {
@@ -91,15 +95,14 @@ export function WidgetSettingsDialog({ widgetId, open, onOpenChange, onSave }: W
       const editable = configSchema.filter(f => !locked(f));
       if (editable.length) payload.config = Object.fromEntries(editable.map(f => [f.key, config[f.key] ?? f.default ?? null]));
       // Always include grid_w and grid_h - use selectedSize if available, otherwise use current values from data.
-      // A look's own floor is never smaller than the size the person picked, so raise the size to it.
-      const min = lookSize(config[lookField?.key ?? ''] ?? lookField?.default);
-      if (selectedSize) {
-        payload.grid_w = Math.max(selectedSize.gridW, min?.min?.w ?? 1);
-        payload.grid_h = Math.max(selectedSize.gridH, min?.min?.h ?? 1);
-      } else if (data?.grid_w !== undefined) {
-        payload.grid_w = Math.max(Number(data.grid_w) || 4, min?.min?.w ?? 1);
-        payload.grid_h = Math.max(Number(data.grid_h) || 3, min?.min?.h ?? 1);
-      }
+      // Keep the chosen shape when a look's footprint allows it; otherwise grow to the nearest allowed one.
+      const look = lookSize(config[lookField?.key ?? ''] ?? lookField?.default);
+      const options = look?.mins ?? (look?.min ? [look.min] : []);
+      const width = selectedSize ? selectedSize.gridW : Number(data?.grid_w) || 4;
+      const height = selectedSize ? selectedSize.gridH : Number(data?.grid_h) || 3;
+      const near = nearestAllowed(options, width, height);
+      payload.grid_w = near.w;
+      payload.grid_h = near.h;
       const res = await fetchWithAuth(`/api/widgets/${widgetId}/settings`, {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },

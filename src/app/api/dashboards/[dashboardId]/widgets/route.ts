@@ -10,6 +10,7 @@ import { visibleWidgets } from '@/lib/widgets/visibility';
 import { serverVisible } from '@/lib/permissions/effective';
 import { loadWidgetSpec } from '@/lib/widgets/runtime/execute';
 import { viewFilter } from '@/lib/widgets/runtime/resource-check';
+import { effectiveMinSizes, loosest, nearestAllowed } from '@/lib/widgets/min-sizes';
 import crypto from 'crypto';
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ dashboardId: string }> }) {
@@ -47,9 +48,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       const newer = await widgetTypeApiProblem(String(widget_type)).catch(() => null);
       return NextResponse.json({ error: { message: newer ?? `Unknown widget type: ${widget_type}`, ...(newer ? { code: 'NEWER_BOSUN_REQUIRED' } : {}) } }, { status: newer ? 422 : 400 });
     }
+    const loaded = await loadWidgetSpec(widget_type);
     // A package widget needs its data permission for that server, so nobody can place a widget they could not see.
     if (def.packageId) {
-      const dataSpec = (await loadWidgetSpec(widget_type))?.spec.data;
+      const dataSpec = loaded?.spec.data;
       if (dataSpec?.permission && !(await viewFilter(auth, dataSpec.permission, String(server_id), dataSpec.resources))) {
         const denied = await requirePermission(auth, dataSpec.permission, server_id); if (denied) return denied;
       }
@@ -77,9 +79,17 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       ...(config && typeof config === 'object' ? config : {}),
     };
     const wid = crypto.randomUUID();
-    // Use user-provided grid_w/grid_h if explicitly passed, otherwise use widget definition defaults
-    const w = grid_w !== undefined ? grid_w : (def?.defaultSize?.w ?? 4);
-    const h = grid_h !== undefined ? grid_h : (def?.defaultSize?.h ?? 3);
+    // Use user-provided grid_w/grid_h if explicitly passed, otherwise use widget definition defaults. The initial
+    // look's footprints decide which shapes are allowed, so an explicit size that misses them grows to the nearest.
+    const options = effectiveMinSizes(
+      { min_size: def.minSize, min_sizes: def.minSizes },
+      loaded?.spec.looks,
+      initialConfig.look ?? loaded?.spec.looks?.default,
+    );
+    const target = nearestAllowed(options, grid_w !== undefined ? grid_w : (def?.defaultSize?.w ?? 4), grid_h !== undefined ? grid_h : (def?.defaultSize?.h ?? 3));
+    const w = target.w;
+    const h = target.h;
+    const floor = loosest(options) ?? { w: 1, h: 1 };
     // Without an explicit position, take the first free spot on the lg grid.
     let x = grid_x ?? 0;
     let y = grid_y ?? 0;
@@ -89,8 +99,8 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       x = spot.x;
       y = spot.y;
     }
-    await rqlite.execute("INSERT INTO widgets (id,dashboard_id,widget_type,server_id,title_override,config,grid_x,grid_y,grid_w,grid_h,grid_min_w,grid_min_h) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
-        [wid,dashboardId,widget_type,server_id,title_override||null,JSON.stringify(initialConfig),x,y,w,h,def?.minSize.w??2,def?.minSize.h??2]);
+    await rqlite.execute("INSERT INTO widgets (id,dashboard_id,widget_type,server_id,title_override,config,grid_x,grid_y,grid_w,grid_h,grid_min_w,grid_min_h,grid_min_sizes) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)",
+        [wid,dashboardId,widget_type,server_id,title_override||null,JSON.stringify(initialConfig),x,y,w,h,floor.w,floor.h,JSON.stringify(options)]);
     const r = await rqlite.query('SELECT * FROM widgets WHERE id=?', [wid]);
     return NextResponse.json({ data: { widget: rowsToObjects(r)[0] } }, { status: 201 });
   } catch (error) {

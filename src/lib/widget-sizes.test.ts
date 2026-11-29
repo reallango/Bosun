@@ -135,3 +135,33 @@ describe('optional max_size and phone_height hints', () => {
     expect(items[0].maxH).toBeUndefined();
   });
 });
+
+describe('alternative minimum footprints', () => {
+  const alternatives = (over: Partial<LayoutSource> = {}): LayoutSource => ({
+    id: 'w', grid_x: 0, grid_y: 0, grid_w: 8, grid_h: 5, grid_min_w: 3, grid_min_h: 4,
+    grid_min_sizes: JSON.stringify([{ w: 6, h: 4 }, { w: 3, h: 7 }]), ...over,
+  });
+
+  it('puts every scaled option on the item and uses the loosest floor for RGL', () => {
+    expect(layoutForBreakpoint([alternatives()], 'lg')[0]).toMatchObject({
+      minW: 3, minH: 4, minSizes: [{ w: 6, h: 4 }, { w: 3, h: 7 }],
+    });
+    expect(layoutForBreakpoint([alternatives()], 'xl')[0]).toMatchObject({
+      minW: 4, minH: 4, minSizes: [{ w: 8, h: 4 }, { w: 4, h: 7 }],
+    });
+    expect(layoutForBreakpoint([alternatives()], 'sm')[0]).toMatchObject({
+      minW: 2, minH: 4, minSizes: [{ w: 3, h: 4 }, { w: 2, h: 7 }],
+    });
+  });
+
+  it('uses the shortest option as the stacked height floor', () => {
+    expect(layoutForBreakpoint([alternatives({ grid_h: 1 })], 'xxs')[0]).toMatchObject({
+      w: GRID_COLS.xxs, minH: 4, minSizes: [{ w: 1, h: 4 }],
+    });
+  });
+
+  it('falls back to the single floor when a row has no option list', () => {
+    expect(layoutForBreakpoint([alternatives({ grid_min_sizes: null, grid_min_w: 4, grid_min_h: 3 })], 'lg')[0])
+      .toMatchObject({ minW: 4, minH: 3, minSizes: [{ w: 4, h: 3 }] });
+  });
+});

@@ -86,14 +86,41 @@ describe('per-look sizes', () => {
   it('allows a look to need more room than the widget default, but not more than its max', () => {
     expect(lookSizesProblem(sized, { w: 4, h: 3 })).toBeNull();
     expect(lookSizesProblem(sized, { w: 3, h: 3 })).toBeNull();
-    expect(lookSizesProblem(sized, { w: 8, h: 6 }, { w: 2, h: 2 })).toMatch(/max_size/);
+    expect(lookSizesProblem(sized, { w: 8, h: 6 }, { w: 2, h: 2 })).toMatch(/min_sizes cannot be larger than max_size/);
     expect(lookSizesProblem(undefined, { w: 1, h: 1 })).toBeNull();
+  });
+
+  it('refuses min_size together with min_sizes, redundant shapes and an unreachable default', () => {
+    expect(validateLooks({ default: 'a', options: [{
+      id: 'a', label: 'A', min_size: { w: 4, h: 3 }, min_sizes: [{ w: 6, h: 4 }],
+    }] }).ok).toBe(false);
+    expect(validateLooks({ default: 'a', options: [{
+      id: 'a', label: 'A', min_sizes: [{ w: 6, h: 4 }, { w: 4, h: 4 }],
+    }] }).ok).toBe(false);
+    expect(validateLooks({ default: 'a', options: [{
+      id: 'a', label: 'A', min_sizes: [{ w: 6, h: 4 }], default_size: { w: 4, h: 3 },
+    }] }).ok).toBe(false);
+    expect(validateLooks({ default: 'a', options: [{
+      id: 'a', label: 'A', min_sizes: [{ w: 6, h: 4 }, { w: 3, h: 7 }],
+    }] }).ok).toBe(true);
+  });
+
+  it('reads the loosest floor from min_sizes and exposes every option', () => {
+    const alternatives = {
+      default: 'a',
+      options: [{ id: 'a', label: 'A', min_sizes: [{ w: 6, h: 4 }, { w: 3, h: 7 }], default_size: { w: 6, h: 5 } }],
+    };
+    expect(lookMinSize(alternatives, 'a')).toEqual({ w: 3, h: 4 });
+    expect(lookSizesProblem(alternatives, { w: 6, h: 5 }, { w: 6, h: 8 })).toBeNull();
+    expect(lookConfigField(alternatives).lookSizes).toEqual({
+      a: { min: { w: 3, h: 4 }, mins: [{ w: 6, h: 4 }, { w: 3, h: 7 }], default: { w: 6, h: 5 } },
+    });
   });
 
   it('exposes the sizes on the settings field', () => {
     expect(lookConfigField(sized).lookSizes).toEqual({
-      tiles: { min: { w: 4, h: 3 } },
-      bars: { min: { w: 2, h: 2 }, default: { w: 3, h: 4 } },
+      tiles: { min: { w: 4, h: 3 }, mins: [{ w: 4, h: 3 }] },
+      bars: { min: { w: 2, h: 2 }, mins: [{ w: 2, h: 2 }], default: { w: 3, h: 4 } },
     });
     expect(lookConfigField(looks).lookSizes).toBeUndefined();
   });
