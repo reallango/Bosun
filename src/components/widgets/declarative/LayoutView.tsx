@@ -30,7 +30,8 @@ import type { ReachabilitySpec } from '@/lib/widgets/runtime/spec-reachability';
 import {
   buttonClass, DIALOG_CONTENT, DIALOG_FOOTER, DIALOG_HEADER, DIALOG_OVERLAY, DIALOG_TITLE, DIALOG_WIDTH, FILL_CARD, FILL_CARD_COMPACT, FILL_GAUGE_CARD,
   FILL_GAUGE_CARD_COMPACT, FILL_GAUGE_LABEL, FILL_GAUGE_VALUE, FILL_GRID_COLUMNS, FILL_GRID_MIN, FILL_LABEL, FILL_SUB, FILL_VALUE,
-  FILL_VALUE_COMPACT, METER_GRID, METER_GRID_CELL, METER_GRID_TRACK, METER_LIST, METER_LIST_COMPACT, METER_RING, METER_RING_COMPACT, METER_RING_TRACK, METER_ROW, METER_SUB, METER_VALUE,
+  FILL_VALUE_COMPACT, METER_COLUMNS, METER_COLUMNS_COMPACT, METER_COLUMNS_FILL, METER_COLUMN_ITEM, METER_COLUMN_LABEL, METER_COLUMN_VALUE,
+  METER_GRID, METER_GRID_CELL, METER_GRID_TRACK, METER_LIST, METER_LIST_COMPACT, METER_RING, METER_RING_COMPACT, METER_RING_TRACK, METER_ROW, METER_SUB, METER_VALUE,
   STAT_GRID_COLUMNS,
   iconButtonClass, inputClass, NOTICE_CLASS as NOTICE, primarySubmitClass, toolbarButtonClass,
 } from './styles';
@@ -592,7 +593,7 @@ function MeterRing({ pct, tone, label, compact }: { pct: number; tone: ReturnTyp
  * A compact list of one bar or small ring per row of a data list (mounts, GPUs, interfaces). The block names the list and
  * one template per row field, so a widget never needs code for its own list.
  */
-function MetersBlock({ block, ctx }: { block: Extract<Block, { type: 'meters' }>; ctx: ViewContext }) {
+export function MetersBlock({ block, ctx }: { block: Extract<Block, { type: 'meters' }>; ctx: ViewContext }) {
   const { height } = useWidgetSize();
   const fill = useWidgetFill();
   const density = useWidgetDensity();
@@ -602,6 +603,30 @@ function MetersBlock({ block, ctx }: { block: Extract<Block, { type: 'meters' }>
   if (!rows.length) return <div className="py-4 text-center text-xs text-muted-foreground">{block.empty || 'Nothing to show'}</div>;
   const views = rows.map(row => meterRowView(block.item, row));
   const ring = block.shape === 'ring';
+  // A list of many short items (one per CPU core): each item is one line of label, horizontal bar and value, in as many
+  // columns as fit. The row floor keeps a short list readable; only a list too tall for the room scrolls.
+  if (block.layout === 'columns') {
+    const rowFont = fill ? { fontSize: 'clamp(0.6rem, max(2.6cqw, 5cqh), 0.85rem)' } : undefined;
+    const barHeight = fill
+      ? (compact ? '[height:clamp(0.18rem,3.5cqh,0.6rem)]' : '[height:clamp(0.22rem,4.5cqh,0.8rem)]')
+      : 'h-1.5';
+    return (
+      <div className={fill ? 'h-full min-h-0 [container-type:size]' : undefined}>
+        <ul className={`${compact ? METER_COLUMNS_COMPACT : METER_COLUMNS} ${fill ? METER_COLUMNS_FILL : ''}`}>
+          {views.map((v, i) => {
+            const toneClass = v.tone ? STAT_TONE_CLASS[v.tone] : v.emphasis === 'muted' ? 'text-muted-foreground' : 'text-foreground';
+            return (
+              <li key={i} className={METER_COLUMN_ITEM} title={`${v.label}: ${v.valueText}`}>
+                <span className={METER_COLUMN_LABEL} style={rowFont}>{v.label}</span>
+                <Bar value={v.pct} tone={v.tone} className={`flex-1 ${barHeight}`} />
+                <span className={`${METER_COLUMN_VALUE} ${toneClass}`} style={rowFont}>{v.valueText}</span>
+              </li>
+            );
+          })}
+        </ul>
+      </div>
+    );
+  }
   // A grid of many small meters (one per CPU core): a thin vertical bar with its label under it, in as many columns as fit.
   if (fill && block.layout === 'grid') {
     return (

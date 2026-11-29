@@ -891,6 +891,15 @@ const V21_ACCESS_REQUEST_KINDS: string[] = [
     `CREATE INDEX IF NOT EXISTS idx_access_requests_requester ON access_requests(requester_type, requester_id)`,
 ];
 
+
+// V27: alternative minimum footprints. A look or widget may list up to four shapes it fits; the instance stores the
+// list it adopted and keeps grid_min_w/h as the component-wise loosest floor for react-grid-layout. Existing rows
+// have no list and behave as a one-entry list of their current floor.
+const V27_MIN_SIZE_OPTIONS: string[] = [
+    `ALTER TABLE widgets ADD COLUMN grid_min_sizes TEXT`,
+    `ALTER TABLE custom_widgets ADD COLUMN min_sizes TEXT`,
+];
+
 export const MIGRATIONS: Migration[] = [
     {
         version: 1,
@@ -926,6 +935,7 @@ export const MIGRATIONS: Migration[] = [
     { version: 24, name: 'container_gate_action_failures', statements: V24_CONTAINER_GATE_ACTION_FAILURES },
     { version: 25, name: 'widget_package_history', statements: V25_WIDGET_PACKAGE_HISTORY },
     { version: 26, name: 'reachability_gates', statements: V26_REACHABILITY_GATES },
+    { version: 27, name: 'min_size_options', statements: V27_MIN_SIZE_OPTIONS },
 ];
 
 /** The schema version this build expects. */

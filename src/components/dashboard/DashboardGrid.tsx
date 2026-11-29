@@ -24,6 +24,7 @@ import { EmptyState } from '@/components/shared/EmptyState';
 import { useWidgetDefinitions } from '@/hooks/useWidgetDefinitions';
 import { useWidgetNames } from '@/hooks/useWidgetNames';
 import { ensureArray } from '@/lib/api/ensureArray';
+import { allows, draggedDimension, nearestAllowed, type MinSize } from '@/lib/widgets/min-sizes';
 
 // The container is measured with a ResizeObserver (not WidthProvider, which only
 // listens to window resizes and misses sidebar collapse); never a fixed width.
@@ -125,6 +126,14 @@ export function DashboardGrid({
   breakpointRef.current = breakpoint;
   const coarse = useCoarsePointer();
 
+  // Every item's allowed shapes at the size being shown; RGL only knows the loosest floor, so a resize may land
+  // between options and is corrected here before it is persisted.
+  const minSizesByWidget = useMemo(() => {
+    const map = new Map<string, MinSize[]>();
+    for (const item of derived[breakpoint] ?? []) if (item.minSizes?.length) map.set(item.i, item.minSizes);
+    return map;
+  }, [derived, breakpoint]);
+
   const stacked = STACKED_BREAKPOINTS.includes(breakpoint);
   // No drag/resize on phones with touch: it fights with page scrolling.
   const interactive = editable && !(coarse && stacked);
@@ -134,6 +143,19 @@ export function DashboardGrid({
   const handleLayoutChange = useCallback((_current: Layout[], all: Layouts) => {
     setLayouts(all);
   }, []);
+
+  // Keep the shape the person is dragging where an option allows it; otherwise grow to the nearest allowed one.
+  const handleResize = useCallback((_layout: Layout[], oldItem: Layout, newItem: Layout, placeholder: Layout) => {
+    const options = minSizesByWidget.get(newItem.i);
+    if (!options || allows(options, newItem.w, newItem.h)) return;
+    const near = nearestAllowed(options, newItem.w, newItem.h, draggedDimension(oldItem, newItem));
+    newItem.w = near.w;
+    newItem.h = near.h;
+    if (placeholder) {
+      placeholder.w = near.w;
+      placeholder.h = near.h;
+    }
+  }, [minSizesByWidget]);
 
   // Persist only real user edits, matched to widgets by item id (`i`).
   const persist = useCallback(
@@ -188,6 +210,7 @@ export function DashboardGrid({
         compactType="vertical"
         onLayoutChange={handleLayoutChange}
         onDragStop={layout => persist(layout)}
+        onResize={handleResize}
         onResizeStop={layout => persist(layout)}
         draggableHandle=".drag-handle"
         draggableCancel=".no-drag"

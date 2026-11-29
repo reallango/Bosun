@@ -515,6 +515,7 @@ describe('level 11: adaptive items, footers and info lines', () => {
 
   it('accepts meters layout and row conditions', () => {
     expect(layout([{ type: 'meters', path: 'data.cores', shape: 'bar', layout: 'grid', item: { label: '{id}', value: '{usagePercent}', when: { field: 'usagePercent', gte: 50 } } }]).ok).toBe(true);
+    expect(layout([{ type: 'meters', path: 'data.cores', shape: 'bar', layout: 'columns', item: { label: '{id}', value: '{usagePercent}' } }]).ok).toBe(true);
     expect(layout([{ type: 'meters', shape: 'bar', layout: 'pie', item: { label: '{x}', value: '{y}' } }]).ok).toBe(false);
     expect(layout([{ type: 'meters', shape: 'ring', item: { label: '{x}', value: '{y}' } }]).ok).toBe(true);
   });

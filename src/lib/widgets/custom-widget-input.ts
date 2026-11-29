@@ -5,12 +5,14 @@
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
+import { minSizesProblem, readMinSizes, type MinSize } from '@/lib/widgets/min-sizes';
+
 const FIELD_TYPES = ['string', 'number', 'boolean', 'select'];
 const CATEGORIES = ['system', 'docker', 'gpu', 'ai', 'network', 'utility', 'advanced', 'custom'];
 
 export type CustomWidgetColumns = Partial<Record<
-  'display_name' | 'description' | 'icon' | 'category' | 'default_size' | 'min_size' | 'max_size' | 'phone_height' | 'refresh_interval' |
-  'supports_linux' | 'supports_windows' | 'config_schema' | 'enabled', string | number>>;
+  'display_name' | 'description' | 'icon' | 'category' | 'default_size' | 'min_size' | 'min_sizes' | 'max_size' | 'phone_height' | 'refresh_interval' |
+  'supports_linux' | 'supports_windows' | 'config_schema' | 'enabled', string | number | null>>;
 
 function size(v: any): { w: number; h: number } | null {
   const w = Math.round(Number(v?.w));
@@ -53,7 +55,13 @@ export function sanitizeCustomWidget(body: any, creating: boolean): { values: Cu
     if (!CATEGORIES.includes(body.category)) return { error: 'Unknown category' };
     values.category = body.category;
   }
+  if (body?.min_size !== undefined && body?.min_sizes !== undefined) {
+    return { error: 'min_size and min_sizes cannot both be set' };
+  }
+  if (!creating && body?.min_size !== undefined) values.min_sizes = null;
+  if (!creating && body?.min_sizes !== undefined) values.min_size = null;
   const sizes: Partial<Record<'default_size' | 'min_size' | 'max_size', { w: number; h: number }>> = {};
+  let minList: MinSize[] | null = null;
   for (const key of ['default_size', 'min_size', 'max_size'] as const) {
     if (body?.[key] !== undefined) {
       const s = size(body[key]);
@@ -62,11 +70,23 @@ export function sanitizeCustomWidget(body: any, creating: boolean): { values: Cu
       values[key] = JSON.stringify(s);
     }
   }
-  for (const other of ['default_size', 'min_size'] as const) {
-    const max = sizes.max_size;
-    // A manifest may leave a size out; the installer then uses 8x6 / 4x4, so validate against those.
-    const value = sizes[other] ?? (creating ? (other === 'default_size' ? { w: 8, h: 6 } : { w: 4, h: 4 }) : undefined);
-    if (max && value && (max.w < value.w || max.h < value.h)) return { error: `max_size cannot be smaller than ${other}` };
+  if (body?.min_sizes !== undefined) {
+    const list = readMinSizes(body.min_sizes);
+    if (!list) return { error: 'min_sizes must list 1-4 footprints of {w, h} between 1 and 48' };
+    minList = list;
+    values.min_sizes = JSON.stringify(list);
+  }
+  // A manifest may leave a size out; the installer then uses 8x6 / 4x4, so validate against those.
+  const defaultSize = sizes.default_size ?? (creating ? { w: 8, h: 6 } : undefined);
+  if (minList) {
+    const problem = minSizesProblem(minList, { max: sizes.max_size, defaultSize });
+    if (problem) return { error: problem };
+  } else {
+    for (const other of ['default_size', 'min_size'] as const) {
+      const max = sizes.max_size;
+      const value = sizes[other] ?? (creating ? (other === 'default_size' ? { w: 8, h: 6 } : { w: 4, h: 4 }) : undefined);
+      if (max && value && (max.w < value.w || max.h < value.h)) return { error: `max_size cannot be smaller than ${other}` };
+    }
   }
   if (body?.phone_height !== undefined) {
     const h = Math.round(Number(body.phone_height));

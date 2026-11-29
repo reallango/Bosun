@@ -1,8 +1,10 @@
 /**
  * The settings dialog's rules, enforced on the route as well: a widget's look must be one it offers, and a size must
- * not be smaller than the floor the instance (or the selected look) needs. Pure, so the route and its test share it.
+ * reach at least one of the minimum footprints the instance (or the selected look) needs. Pure, so the route and its
+ * test share it.
  */
-import { lookMinSize, type LooksSpec } from './runtime/looks';
+import { lookMinSizes, type LooksSpec } from './runtime/looks';
+import { allows, type MinSize } from './min-sizes';
 
 /** An unknown look cannot be saved: the dialog only offers the declared ones. */
 export function lookProblem(looks: LooksSpec | undefined, look: unknown): string | null {
@@ -11,19 +13,20 @@ export function lookProblem(looks: LooksSpec | undefined, look: unknown): string
   return `Unknown look ${JSON.stringify(look)}; choose one of: ${looks.options.map(o => o.id).join(', ')}`;
 }
 
-/** A size below the floor the current look (or the instance) needs cannot be saved. */
+/** A size that reaches none of the allowed footprints cannot be saved. */
 export function sizeProblem(
   looks: LooksSpec | undefined, look: unknown, gridW: number | undefined, gridH: number | undefined,
-  minW: number, minH: number,
+  minW: number, minH: number, minSizes?: MinSize[],
 ): string | null {
+  if (gridW === undefined && gridH === undefined) return null;
   const selected = typeof look === 'string' ? look : undefined;
-  const floor = lookMinSize(looks, selected);
-  const floorW = Math.max(1, floor?.w ?? minW);
-  const floorH = Math.max(1, floor?.h ?? minH);
-  const where = floor && selected ? ` for the "${selected}" look` : '';
-  if (gridW !== undefined && gridW < floorW) return `grid_w must be at least ${floorW}${where} (got ${gridW})`;
-  if (gridH !== undefined && gridH < floorH) return `grid_h must be at least ${floorH}${where} (got ${gridH})`;
-  return null;
+  const options = lookMinSizes(looks, selected) ?? (minSizes?.length ? minSizes : [{ w: Math.max(1, minW), h: Math.max(1, minH) }]);
+  const w = gridW ?? Math.max(1, minW);
+  const h = gridH ?? Math.max(1, minH);
+  const where = selected && lookMinSizes(looks, selected) ? ` for the "${selected}" look` : '';
+  if (allows(options, w, h)) return null;
+  const shapes = options.map(option => `${option.w}x${option.h}`).join(', ');
+  return `grid_w x grid_h must reach at least one allowed size (${shapes})${where} (got ${w}x${h})`;
 }
 
 export interface WidgetSettingsCheck {
@@ -36,9 +39,11 @@ export interface WidgetSettingsCheck {
   /** The instance's own floor (widgets.grid_min_w / grid_min_h). */
   minW: number;
   minH: number;
+  /** The instance's own alternative floors, when it has them. */
+  minSizes?: MinSize[];
 }
 
 export function widgetSettingsProblem(input: WidgetSettingsCheck): string | null {
   return lookProblem(input.looks, input.config.look)
-    ?? sizeProblem(input.looks, input.config.look, input.gridW, input.gridH, input.minW, input.minH);
+    ?? sizeProblem(input.looks, input.config.look, input.gridW, input.gridH, input.minW, input.minH, input.minSizes);
 }
