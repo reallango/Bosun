@@ -1,10 +1,12 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
+import Link from 'next/link';
 import { LineChart, formatValue, SERIES_COLORS } from '@/components/charts/LineChart';
-import { RANGE_OPTIONS, MetricsResult } from '@/hooks/useMetrics';
+import { MetricsResult } from '@/hooks/useMetrics';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import Header from '@/components/layout/Header';
+import { StatsTimeControls, type StatsWindow } from '@/components/stats/StatsTimeControls';
 
 interface ServerItem {
   id: string;
@@ -43,6 +45,7 @@ export default function StatsPage() {
   const [servers, setServers] = useState<ServerItem[]>([]);
   const [selected, setSelected] = useState<string[]>([]);
   const [range, setRange] = useState<string>('24h');
+  const [custom, setCustom] = useState<StatsWindow | null>(null);
   const [metric, setMetric] = useState('cpu.usage');
   const [results, setResults] = useState<Record<string, MetricsResult>>({});
   const [loading, setLoading] = useState(false);
@@ -69,8 +72,9 @@ export default function StatsPage() {
     const load = async () => {
       setLoading(true);
       try {
+        const when = custom ? `from=${custom.from}&to=${custom.to}` : `range=${range}`;
         const entries = await Promise.all(selected.map(async id => {
-          const r = await fetchWithAuth(`/api/metrics?serverId=${encodeURIComponent(id)}&metrics=${metric}&range=${range}`);
+          const r = await fetchWithAuth(`/api/metrics?serverId=${encodeURIComponent(id)}&metrics=${metric}&${when}`);
           const j = await r.json();
           return [id, j.data as MetricsResult] as const;
         }));
@@ -82,9 +86,11 @@ export default function StatsPage() {
       }
     };
     load();
-    const t = setInterval(() => { if (!document.hidden) load(); }, range === '1h' ? 15_000 : 60_000);
+    const span = custom ? custom.to - custom.from : 0;
+    const cadence = span ? (span <= 3600 ? 15_000 : span <= 86400 ? 60_000 : 300_000) : range === '1h' ? 15_000 : 60_000;
+    const t = setInterval(() => { if (!document.hidden) load(); }, cadence);
     return () => { ignore = true; clearInterval(t); };
-  }, [selected, metric, range]);
+  }, [selected, metric, range, custom]);
 
   const chart = useMemo(() => {
     const first = Object.values(results)[0];
@@ -108,14 +114,9 @@ export default function StatsPage() {
 
           <p className="text-sm text-gray-500">Compare history across hosts. Raw samples are kept for 48 h, 5-minute averages for 30 days, hourly averages for about a year.</p>
         </div>
-        <div className="flex flex-wrap gap-1" role="group" aria-label="Time range">
-          {RANGE_OPTIONS.map(r => (
-            <button key={r} onClick={() => setRange(r)}
-              className={`rounded-md px-2.5 py-1 text-sm ${r === range ? 'bg-blue-600 text-white' : 'border border-gray-200 text-gray-600 hover:bg-gray-100 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800'}`}>
-              {r}
-            </button>
-          ))}
-        </div>
+        <StatsTimeControls range={range} custom={custom}
+          onRange={r => { setCustom(null); setRange(r); }}
+          onCustom={w => setCustom(w)} onReset={() => setCustom(null)} />
       </div>
 
       <div className="grid gap-4 lg:grid-cols-[260px_minmax(0,1fr)]">
@@ -135,7 +136,7 @@ export default function StatsPage() {
                   <label className="flex cursor-pointer items-center gap-2 rounded px-1 py-1 text-sm hover:bg-gray-50 dark:hover:bg-gray-800">
                     <input type="checkbox" checked={selected.includes(s.id)} onChange={() => toggle(s.id)} />
                     <span className="inline-block size-2.5 shrink-0 rounded-full" style={{ background: SERIES_COLORS[i % SERIES_COLORS.length] }} />
-                    <span className="truncate">{s.name}</span>
+                    <Link href={`/stats/${encodeURIComponent(s.id)}`} className="truncate hover:underline">{s.name}</Link>
                     <span className={`ml-auto size-1.5 shrink-0 rounded-full ${s.is_online ? 'bg-green-500' : 'bg-red-500'}`} title={s.is_online ? 'online' : (s.last_error || 'offline')} />
                   </label>
                 </li>
@@ -148,12 +149,13 @@ export default function StatsPage() {
         <section className="min-w-0 space-y-4">
           <div className="rounded-xl border border-gray-200 bg-white p-3 dark:border-gray-700 dark:bg-gray-900">
             <div className="mb-2 flex flex-wrap items-baseline justify-between gap-2">
-              <h2 className="font-medium">{info.label} <span className="text-sm font-normal text-gray-500">· last {range}</span></h2>
+              <h2 className="font-medium">{info.label} <span className="text-sm font-normal text-gray-500">· {custom ? 'selected window' : `last ${range}`}</span></h2>
               <span className="text-xs text-gray-500">{loading ? 'Updating…' : chart.step ? `${chart.step >= 60 ? `${Math.round(chart.step / 60)} min` : `${chart.step} s`} resolution` : ''}</span>
             </div>
             {error && <p className="mb-2 text-sm text-red-600">{error}</p>}
             <LineChart series={chart.series} unit={info.unit} from={chart.from} to={chart.to}
-              yMax={info.unit === '%' ? 100 : undefined} height={320} showBand={chart.series.length <= 2} gapSec={Math.max(chart.step * 3, 120)} />
+              yMax={info.unit === '%' ? 100 : undefined} height={320} showBand={chart.series.length <= 2} gapSec={Math.max(chart.step * 3, 120)}
+              onSelectRange={(from, to) => setCustom({ from, to })} />
           </div>
 
           <div className="overflow-x-auto rounded-xl border border-gray-200 bg-white dark:border-gray-700 dark:bg-gray-900">
@@ -174,7 +176,7 @@ export default function StatsPage() {
                   const peak = pts.length ? Math.max(...pts.map(p => p.max)) : NaN;
                   return (
                     <tr key={s.key} className="border-b border-gray-100 last:border-0 dark:border-gray-800">
-                      <td className="px-3 py-2"><span className="mr-2 inline-block size-2 rounded-full" style={{ background: s.color }} />{s.label}</td>
+                      <td className="px-3 py-2"><span className="mr-2 inline-block size-2 rounded-full" style={{ background: s.color }} /><Link href={`/stats/${encodeURIComponent(s.key)}`} className="hover:underline">{s.label}</Link></td>
                       <td className="px-3 py-2 text-right font-mono">{pts.length ? formatValue(pts[pts.length - 1].avg, info.unit) : '–'}</td>
                       <td className="px-3 py-2 text-right font-mono">{formatValue(avg, info.unit)}</td>
                       <td className="px-3 py-2 text-right font-mono">{formatValue(peak, info.unit)}</td>

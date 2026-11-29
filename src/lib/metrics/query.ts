@@ -45,10 +45,13 @@ export function planQuery(rangeSec: number, rawRetentionSec: number): { source: 
   return { source, step };
 }
 
-export async function querySeries(serverId: string, metrics: string[], range: string, now = Math.floor(Date.now() / 1000)): Promise<SeriesResult> {
-  const rangeSec = RANGES[range];
-  if (!rangeSec) throw Object.assign(new Error(`Unknown range ${range}`), { status: 400 });
-  const clean = metrics.filter(m => METRIC_RE.test(m)).slice(0, 12);
+export async function querySeries(
+  serverId: string, metrics: string[], range: string, now = Math.floor(Date.now() / 1000),
+  window?: { from: number; to: number },
+): Promise<SeriesResult> {
+  const rangeSec = window ? window.to - window.from : RANGES[range];
+  if (!rangeSec || rangeSec <= 0) throw Object.assign(new Error(`Unknown range ${range}`), { status: 400 });
+  const clean = metrics.filter(m => METRIC_RE.test(m)).slice(0, 50);
   if (!clean.length) throw Object.assign(new Error('No valid metrics requested'), { status: 400 });
 
   let rawRetentionSec = 48 * 3600;
@@ -59,20 +62,21 @@ export async function querySeries(serverId: string, metrics: string[], range: st
   } catch { /* default */ }
 
   const { source, step } = planQuery(rangeSec, rawRetentionSec);
-  const from = now - rangeSec;
+  const from = window?.from ?? now - rangeSec;
+  const to = window?.to ?? now;
   const ph = clean.map(() => '?').join(',');
   let sql: string;
   let params: unknown[];
   if (source === 'raw') {
     sql = `SELECT metric, (ts / ?) * ? AS b, AVG(value), MIN(value), MAX(value) FROM metric_samples
-           WHERE server_id = ? AND metric IN (${ph}) AND ts >= ? GROUP BY metric, b ORDER BY metric, b`;
-    params = [step, step, serverId, ...clean, from];
+           WHERE server_id = ? AND metric IN (${ph}) AND ts >= ? AND ts < ? GROUP BY metric, b ORDER BY metric, b`;
+    params = [step, step, serverId, ...clean, from, to];
   } else {
     const res = source === 'rollup_5m' ? 300 : 3600;
     // Weighted average across rollup buckets merged into one step.
     sql = `SELECT metric, (bucket / ?) * ? AS b, SUM(avg * n) / SUM(n), MIN("min"), MAX("max") FROM metric_rollups
-           WHERE server_id = ? AND resolution = ? AND metric IN (${ph}) AND bucket >= ? GROUP BY metric, b ORDER BY metric, b`;
-    params = [step, step, serverId, res, ...clean, from];
+           WHERE server_id = ? AND resolution = ? AND metric IN (${ph}) AND bucket >= ? AND bucket < ? GROUP BY metric, b ORDER BY metric, b`;
+    params = [step, step, serverId, res, ...clean, from, to];
   }
   const r = await rqlite.query(sql, params);
   const byMetric = new Map<string, SeriesPoint[]>(clean.map(m => [m, []]));
@@ -80,7 +84,7 @@ export async function querySeries(serverId: string, metrics: string[], range: st
     byMetric.get(String(metric))?.push({ t: Number(b), avg: round(Number(avg)), min: round(Number(min)), max: round(Number(max)) });
   }
   return {
-    serverId, range, from, to: now, source, step,
+    serverId, range: window ? 'custom' : range, from, to, source, step,
     series: clean.map(metric => ({ metric, points: byMetric.get(metric) || [] })),
   };
 }

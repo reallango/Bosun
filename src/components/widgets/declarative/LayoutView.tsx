@@ -35,6 +35,7 @@ import {
   STAT_GRID_COLUMNS,
   iconButtonClass, inputClass, NOTICE_CLASS as NOTICE, primarySubmitClass, toolbarButtonClass,
 } from './styles';
+import { bodyBlockClass } from './layout-body';
 
 const BADGE: Record<string, string> = {
   green: 'bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-300',
@@ -84,14 +85,6 @@ export interface LayoutUi {
   reachability?: ReachabilitySpec;
 }
 
-/**
- * Blocks that take the room the other blocks leave inside a widget: a grid of numbers, a meter list, and a list, table
- * or chart. A text line, a notice, a key/value list or a toolbar keeps its natural height instead.
- */
-const fillsBody = (b: Block): boolean =>
-  b.type === 'stat' || b.type === 'gauges' || b.type === 'meters'
-  || (b.type === 'view' && (b.view.type === 'list' || b.view.type === 'table' || b.view.type === 'chart'));
-
 export function LayoutBlocks({ blocks, ctx, ui, groupToolbar }: { blocks: Block[]; ctx: ViewContext; ui: LayoutUi; groupToolbar?: boolean }) {
   // Blocks with `hideBelow` drop out while the widget is smaller (dialogs and pages count as the largest size).
   const { size } = useWidgetSize();
@@ -111,7 +104,7 @@ export function LayoutBlocks({ blocks, ctx, ui, groupToolbar }: { blocks: Block[
   return (
     <div className={fill ? 'flex h-full min-h-0 flex-col gap-2' : 'space-y-2'}>
       {shown.map((b, i) => (
-        <div key={i} className={fill && fillsBody(b) ? 'min-h-0 flex-1 overflow-hidden' : fill && b.type === 'info' ? 'mt-auto shrink-0' : undefined}>
+        <div key={i} className={bodyBlockClass(fill, b)}>
           <BlockView block={b} ctx={ctx} ui={ui} />
         </div>
       ))}
@@ -288,8 +281,13 @@ const STAT_TONE_BAR: Record<StatToneName, string> = {
 const STAT_CARD = 'flex min-w-0 flex-col gap-0.5 rounded-lg border border-border bg-card p-3 text-left';
 const GAUGE_CARD = 'flex min-w-0 flex-col items-center gap-1 rounded-lg border border-border bg-card p-3 text-center';
 
-/** Below this measured widget body height (about three grid rows) tiles and gauges switch to their compact layout. */
+/** Below this measured widget body height (about three grid rows) tiles switch to their compact layout. */
 const COMPACT_HEIGHT = 160;
+/**
+ * A ring with its label outside needs more room than a tile: at four grid rows the label would take the height the ring
+ * needs, making the value smaller than it was at three rows. Keep the label inside the ring until five rows.
+ */
+const GAUGE_COMPACT_HEIGHT = 220;
 /** A tile card shorter than this (its measured content box) drops its trend and sub, keeping the label, value and bar. */
 const CARD_COMPACT_HEIGHT = 80;
 
@@ -539,7 +537,7 @@ function GaugeBlock({ block, ctx }: { block: Extract<Block, { type: 'gauges' }>;
   const { size: widgetSize, height } = useWidgetSize();
   const fill = useWidgetFill();
   const density = useWidgetDensity();
-  const compact = fill && (density === 'compact' || (height > 0 && height < COMPACT_HEIGHT));
+  const compact = fill && (density === 'compact' || (height > 0 && height < GAUGE_COMPACT_HEIGHT));
   const blockSize = block.size ?? 'md';
   const card = useCardSize();
   // A block either lists its rings, or names a data list and draws one ring per row.

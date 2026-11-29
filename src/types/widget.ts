@@ -4,7 +4,7 @@ export type WidgetCategory = 'system' | 'docker' | 'gpu' | 'ai' | 'network' | 'u
 export type WidgetStorageMode = 'latest_ttl' | 'change_only';
 
 /** Field types a widget can declare in its config schema. */
-export type WidgetConfigFieldType = 'string' | 'number' | 'boolean' | 'select';
+export type WidgetConfigFieldType = 'string' | 'number' | 'boolean' | 'select' | 'multiselect';
 
 /** One setting rendered in the widget settings dialog, stored in widgets.config. */
 export interface WidgetConfigField {
@@ -15,6 +15,8 @@ export interface WidgetConfigField {
   placeholder?: string;
   default?: string | number | boolean;
   options?: string[];
+  /** Fill `options` from data Bosun knows about (the settings route resolves `"metrics"` to a server's history). */
+  optionsFrom?: 'metrics';
   /** Labels for `options` (Bosun's own "Look" field uses them); an option without one shows its value. */
   optionLabels?: Record<string, string>;
   /** A look's own floor and suggested size (Bosun's "Look" field); the settings dialog applies them. */

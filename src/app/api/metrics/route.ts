@@ -40,7 +40,19 @@ export async function GET(request: NextRequest) {
       const list = await listMetrics(serverId);
       return ok({ metrics: list.map(m => ({ metric: m, ...describe(m) })), ranges: Object.keys(RANGES) });
     }
-    const result = await querySeries(serverId, metrics, sp.get('range') || '24h');
+    const fromRaw = sp.get('from');
+    const toRaw = sp.get('to');
+    let window: { from: number; to: number } | undefined;
+    if (fromRaw !== null || toRaw !== null) {
+      const from = Number(fromRaw);
+      const to = Number(toRaw);
+      if (!Number.isFinite(from) || !Number.isFinite(to) || from <= 0 || to <= from) {
+        return fail('"from" and "to" must be epoch seconds, with to later than from');
+      }
+      if (to - from > RANGES['1y']) return fail('The selected window is longer than one year');
+      window = { from: Math.floor(from), to: Math.floor(to) };
+    }
+    const result = await querySeries(serverId, metrics, sp.get('range') || '24h', undefined, window);
     return ok({ ...result, series: result.series.map(s => ({ ...s, ...describe(s.metric) })) });
   } catch (error) {
     return failFrom(error);

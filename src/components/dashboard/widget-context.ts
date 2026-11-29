@@ -20,6 +20,11 @@ export interface WidgetFrameContextValue {
    * "Refresh" action calls every registered handler. Returns an unregister fn.
    */
   registerRefresh: (handler: RefreshHandler) => () => void;
+  /**
+   * Register a handler that reloads the data already in the cache after a
+   * settings save (no live collection). Returns an unregister fn.
+   */
+  registerReload?: (handler: RefreshHandler) => () => void;
 }
 
 export const WidgetFrameContext = createContext<WidgetFrameContextValue | null>(null);

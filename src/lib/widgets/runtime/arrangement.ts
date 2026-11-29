@@ -47,6 +47,7 @@ const TILE_PADDING_PX = 20;
 const ROOT_FONT_PX = 16;
 
 const EPSILON = 1e-9;
+const FLOOR_PX = TILE_VALUE_FLOOR_REM * ROOT_FONT_PX;
 
 /** How much larger a tile arrangement's values must be to beat a better-shaped one. */
 const VALUE_WIN = 1.25;
@@ -108,8 +109,13 @@ export function balancedArrangement(n: number, width: number, height: number, ki
   const boxWidth = Math.max(0, width);
   const boxHeight = Math.max(0, height);
   const cap = opts.maxCols && opts.maxCols > 0 ? Math.floor(opts.maxCols) : count;
-  const candidates = divisors(count).filter(cols => cols <= cap).map(cols => {
-    const rows = count / cols;
+  // A tile list may use an unbalanced last row (five tiles as 3 + 2) when that shows the numbers larger; rings keep the
+  // divisors, so every row of a gauge block stays full.
+  const columnCounts = kind === 'stat'
+    ? Array.from({ length: Math.min(count, cap) }, (_, i) => i + 1)
+    : divisors(count).filter(cols => cols <= cap);
+  const candidates = columnCounts.map(cols => {
+    const rows = Math.ceil(count / cols);
     return {
       cols, rows,
       cellWidth: (boxWidth - g * (cols - 1)) / cols,
@@ -119,11 +125,12 @@ export function balancedArrangement(n: number, width: number, height: number, ki
   // Fewer rows first, so a tie keeps the wider arrangement.
   const ordered = [...candidates].sort((a, b) => a.rows - b.rows);
   const floor = Math.max(opts.minItemWidth ?? 0, kind === 'stat' ? tileMinWidth(opts.valueChars ?? 0) : 0);
-  const eligible = ordered.filter(c => c.cellWidth >= floor && c.cellHeight > 0);
-  if (!eligible.length) return ordered.reduce((best, c) => (c.cellWidth > best.cellWidth ? c : best));
   // Rings: the larger square cell. Tiles: the better shape, unless another arrangement shows the values clearly larger
   // (at least VALUE_WIN times): a tall, narrow grid of tiles with 16px numbers loses to a stack that shows them at 45px.
   const valueOf = (c: Arrangement) => kind === 'stat' ? predictedTileValuePx(c.cellWidth, c.cellHeight, opts.valueChars ?? 4, opts.parts) : 0;
+  // A tile whose value cannot even reach the readable floor is clipped; leave it out rather than render it.
+  const eligible = ordered.filter(c => c.cellWidth >= floor && c.cellHeight > 0 && (kind !== 'stat' || valueOf(c) >= FLOOR_PX));
+  if (!eligible.length) return ordered.reduce((best, c) => (c.cellWidth > best.cellWidth ? c : best));
   let best = eligible[0];
   for (const candidate of eligible.slice(1)) {
     const value = valueOf(candidate);

@@ -10,6 +10,7 @@ import { applyLookMinSize, parseMinSize, parseStoredMinSizes } from '@/lib/widge
 import { effectiveMinSizes, type MinSize } from '@/lib/widgets/min-sizes';
 import { denyGuardedConfigChange } from '@/lib/widgets/config-guard-http';
 import { widgetSettingsProblem } from '@/lib/widgets/settings-validation';
+import { describeMetric, listMetrics } from '@/lib/metrics/query';
 
 /**
  * Widget settings. Polling is per server (one batched collection per host),
@@ -42,6 +43,26 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     if (loaded?.spec.looks) {
       const look = lookConfigField(loaded.spec.looks);
       if (!schema.some(f => f.key === look.key)) schema.push(look);
+    }
+    // A multiselect that asks for a server's metrics is filled here, where the server is known. The settings dialog
+    // receives plain option values and labels, just like a package-declared select.
+    if (schema.some(f => f.optionsFrom === 'metrics')) {
+      try {
+        let defs: { pattern: string; label: string | null; unit: string | null }[] = [];
+        try {
+          defs = rowsToObjects(await rqlite.query('SELECT pattern, label, unit FROM metric_definitions WHERE label IS NOT NULL OR unit IS NOT NULL')) as unknown as { pattern: string; label: string | null; unit: string | null }[];
+        } catch { defs = []; }
+        const metrics = await listMetrics(String(widget.server_id));
+        const options = metrics.map(m => {
+          const builtin = describeMetric(m);
+          const pattern = defs.find(d => d.pattern === m);
+          return { value: m, label: pattern?.label || builtin.label };
+        });
+        for (const field of schema) if (field.optionsFrom === 'metrics') {
+          field.options = options.map(o => o.value);
+          field.optionLabels = Object.fromEntries(options.map(o => [o.value, o.label]));
+        }
+      } catch { /* history may be empty or unreadable; the field then offers its current values only */ }
     }
     return NextResponse.json({
       data: {
