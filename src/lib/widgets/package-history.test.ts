@@ -5,6 +5,7 @@ import { manifestToJson, validateManifest } from './package-manifest';
 import { reservedPackageNames } from './system-packages';
 
 const sample = readBundledPackages().packages[0];
+const find = (stmts: { sql: string; params: unknown[] }[], re: RegExp) => stmts.find(x => re.test(x.sql))!;
 
 describe('historyStatements', () => {
   it('saves the version being replaced with its manifest, files and origin', () => {
@@ -12,13 +13,13 @@ describe('historyStatements', () => {
       { id: sample.manifest.id, version: '1.2.3', manifest: sample.manifest, source: 'bundled', sourceRef: null },
       sample.files,
     );
-    expect(stmts[0].sql).toMatch(/INSERT INTO widget_package_history/);
-    expect(stmts[0].params[1]).toBe(sample.manifest.id);
-    expect(stmts[0].params[2]).toBe('1.2.3');
-    expect(JSON.parse(String(stmts[0].params[3]))).toEqual(manifestToJson(sample.manifest));
-    expect(JSON.parse(String(stmts[0].params[4]))).toEqual(sample.files);
-    expect(stmts[0].params[5]).toBe('bundled');
-    expect(stmts[0].params[6]).toBeNull();
+    const insert = find(stmts, /INSERT INTO widget_package_history/);
+    expect(insert.params[1]).toBe(sample.manifest.id);
+    expect(insert.params[2]).toBe('1.2.3');
+    expect(JSON.parse(String(insert.params[3]))).toEqual(manifestToJson(sample.manifest));
+    expect(JSON.parse(String(insert.params[4]))).toEqual(sample.files);
+    expect(insert.params[5]).toBe('bundled');
+    expect(insert.params[6]).toBeNull();
   });
 
   it(`prunes to the last ${HISTORY_KEEP} versions`, () => {
@@ -27,11 +28,23 @@ describe('historyStatements', () => {
       {},
     );
     expect(HISTORY_KEEP).toBe(3);
-    expect(stmts[1].sql).toMatch(/DELETE FROM widget_package_history/);
-    expect(stmts[1].sql).toMatch(new RegExp(`LIMIT ${HISTORY_KEEP}`));
-    expect(stmts[1].params).toEqual(['alpha', 'alpha']);
-    expect(stmts[0].params[5]).toBe('github');
-    expect(stmts[0].params[6]).toBe('dev');
+    const prune = find(stmts, new RegExp(`LIMIT ${HISTORY_KEEP}`));
+    expect(prune.params).toEqual(['alpha', 'alpha']);
+    const insert = find(stmts, /INSERT INTO widget_package_history/);
+    expect(insert.params[5]).toBe('github');
+    expect(insert.params[6]).toBe('dev');
+  });
+
+  it('replaces a saved copy of the same version first, so re-installs cannot push older versions out', () => {
+    const stmts = historyStatements(
+      { id: 'alpha', version: '1.0.0', manifest: sample.manifest, source: 'bundled', sourceRef: null },
+      {},
+    );
+    const sqls = stmts.map(x => x.sql);
+    const dedupe = sqls.findIndex(q => /^DELETE FROM widget_package_history WHERE package_id = \? AND version = \?$/.test(q));
+    expect(dedupe).toBeGreaterThanOrEqual(0);
+    expect(stmts[dedupe].params).toEqual(['alpha', '1.0.0']);
+    expect(dedupe).toBeLessThan(sqls.findIndex(q => /INSERT INTO/.test(q)));
   });
 });
 

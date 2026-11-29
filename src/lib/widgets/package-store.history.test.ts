@@ -70,7 +70,7 @@ describe('installPackage keeps the version it replaces', () => {
     expect(JSON.parse(String(insert!.params?.[4]))).toEqual({ 'script.sh': 'echo old' });
     expect(insert!.params?.[5]).toBe('bundled');
 
-    const prune = h.statements.find(s => /DELETE FROM widget_package_history/.test(s.sql));
+    const prune = h.statements.find(s => /DELETE FROM widget_package_history[\s\S]*LIMIT/.test(s.sql));
     expect(prune).toBeTruthy();
     expect(prune!.sql).toMatch(/LIMIT 3/);
   });

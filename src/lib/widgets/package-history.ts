@@ -36,11 +36,17 @@ export interface SavedPackageVersion {
 
 /**
  * The statements that save the package being replaced and prune older copies. Pure so the install path and its test
- * share them. The prune keeps the newest `HISTORY_KEEP` rows; `rowid` breaks a same-second tie.
+ * share them. A saved copy of the same version is replaced, not added to: re-installing one version (the bundled seed
+ * refreshes a changed manifest without a version bump) must not push the real previous versions out. The prune then
+ * keeps the newest `HISTORY_KEEP` rows, which are `HISTORY_KEEP` different versions; `rowid` breaks a same-second tie.
  */
 export function historyStatements(previous: ReplacedPackage, files: PackageFiles): { sql: string; params: unknown[] }[] {
   const manifest = JSON.stringify(manifestToJson(previous.manifest));
   return [
+    {
+      sql: 'DELETE FROM widget_package_history WHERE package_id = ? AND version = ?',
+      params: [previous.id, previous.version],
+    },
     {
       sql: `INSERT INTO widget_package_history (id, package_id, version, manifest, files, source, source_ref)
             VALUES (?, ?, ?, ?, ?, ?, ?)`,
