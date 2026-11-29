@@ -42,8 +42,10 @@ export function validateReachability(
 ): Validated<ReachabilitySpec | undefined> {
   if (raw === undefined) return { ok: true, value: undefined };
   if (!isObj(raw)) return fail('"reachability" must be an object');
+  // `checkParam` and `controlParam` are derived below and written back with the stored manifest; a stored copy that
+  // carries them must read back (they are recomputed, never trusted), or the installed package could not be loaded again.
   for (const k of Object.keys(raw)) {
-    if (k !== 'check' && k !== 'start' && k !== 'stop' && k !== 'target') {
+    if (k !== 'check' && k !== 'start' && k !== 'stop' && k !== 'target' && k !== 'checkParam' && k !== 'controlParam') {
       return fail('"reachability" only knows "check", "start", "stop" and "target"');
     }
   }
