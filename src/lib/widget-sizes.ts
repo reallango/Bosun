@@ -1,4 +1,5 @@
 import type { GridBreakpoint, GridRect, WidgetLayouts } from '@/types/dashboard';
+import { loosest, readMinSizes, scaleOptions, type MinSize } from '@/lib/widgets/min-sizes';
 
 // Size presets for widgets based on a 24-column grid with rowHeight=50
 
@@ -143,6 +144,8 @@ export interface LayoutSource {
   grid_h?: number | null;
   grid_min_w?: number | null;
   grid_min_h?: number | null;
+  /** Alternative minimum footprints, as JSON text (or an already parsed list). */
+  grid_min_sizes?: string | MinSize[] | null;
   /** Optional cap, in base columns/rows, scaled per breakpoint like `grid_min_*`. */
   grid_max_w?: number | null;
   grid_max_h?: number | null;
@@ -155,6 +158,8 @@ export interface GridItem extends GridRect {
   i: string;
   minW?: number;
   minH?: number;
+  /** The scaled alternative footprints; react-grid-layout uses loosest(minSizes) as minW/minH. */
+  minSizes?: MinSize[];
   maxW?: number;
   maxH?: number;
 }
@@ -171,15 +176,28 @@ export function lgRect(w: LayoutSource): GridRect {
   };
 }
 
-function scaleMin(min: number | null | undefined, cols: number) {
-  if (!min || min <= 0) return undefined;
-  return clamp(Math.round((min * cols) / BASE_COLS), 1, cols);
-}
-
-/** Scale a base-column cap like `scaleMin`; never below the widget's minimum. */
+/** Scale a base-column cap like the minimum options; never below the widget's minimum. */
 function scaleMax(max: number | null | undefined, cols: number, min: number | undefined) {
   if (!max || max <= 0) return undefined;
   return clamp(Math.round((max * cols) / BASE_COLS), min ?? 1, cols);
+}
+
+
+/** The instance's option list, or its single floor as a one-entry list. */
+function minOptionsOf(w: LayoutSource): MinSize[] | null {
+  if (Array.isArray(w.grid_min_sizes) && w.grid_min_sizes.length) return w.grid_min_sizes;
+  if (typeof w.grid_min_sizes === 'string' && w.grid_min_sizes) {
+    try {
+      const parsed = readMinSizes(JSON.parse(w.grid_min_sizes));
+      if (parsed) return parsed;
+    } catch {
+      // An unreadable list falls back to the single floor the row still stores.
+    }
+  }
+  if (w.grid_min_w || w.grid_min_h) {
+    return [{ w: w.grid_min_w && w.grid_min_w > 0 ? w.grid_min_w : 1, h: w.grid_min_h && w.grid_min_h > 0 ? w.grid_min_h : 1 }];
+  }
+  return null;
 }
 
 const maxHeight = (max: number | null | undefined) => (max && max > 0 ? Math.max(1, int(max, 1)) : undefined);
@@ -205,11 +223,14 @@ export function layoutForBreakpoint(widgets: LayoutSource[], bp: GridBreakpoint)
   if (bp === 'lg') {
     // An lg layout someone arranged on an lg screen (`layouts.lg`) wins over the base layout, which follows the last edit.
     return widgets.map(w => {
-      const minW = scaleMin(w.grid_min_w, cols);
+      const options = minOptionsOf(w);
+      const minSizes = options ? scaleOptions(options, cols) : undefined;
+      const floor = minSizes ? loosest(minSizes) : null;
+      const minW = floor?.w;
       const maxW = scaleMax(w.grid_max_w, cols, minW);
       const maxH = maxHeight(w.grid_max_h);
-      const minH = w.grid_min_h ? Math.min(w.grid_min_h, maxH ?? Infinity) : undefined;
-      return { i: w.id, ...fitRect(w.layouts?.lg ?? lgRect(w), cols, maxW, maxH), minW, minH, maxW, maxH };
+      const minH = floor ? Math.min(floor.h, maxH ?? Infinity) : undefined;
+      return { i: w.id, ...fitRect(w.layouts?.lg ?? lgRect(w), cols, maxW, maxH), minW, minH, minSizes, maxW, maxH };
     });
   }
 
@@ -223,14 +244,19 @@ export function layoutForBreakpoint(widgets: LayoutSource[], bp: GridBreakpoint)
     let y = 0;
     return ordered.map(w => {
       const maxH = maxHeight(w.grid_max_h);
+      const options = minOptionsOf(w);
+      const minSizes = options ? scaleOptions(options, cols) : undefined;
+      // Full width always fits every option, so the floor is the shortest of them.
+      const fits = minSizes?.filter(option => option.w <= cols).map(option => option.h) ?? [];
+      const minH = fits.length ? Math.min(...fits) : undefined;
       const saved = w.layouts?.[bp];
-      if (saved) return { i: w.id, ...fitRect(saved, cols, undefined, maxH), maxH };
+      if (saved) return { i: w.id, ...fitRect(saved, cols, undefined, maxH), minH, minSizes, maxH };
       // A widget may say how tall it wants to be on a phone; the rest keep the 3-12 row clamp.
       const wanted = w.phone_height && w.phone_height > 0
         ? clamp(int(w.phone_height, 3), 1, 48)
-        : clamp(lgRect(w).h, Math.max(3, w.grid_min_h || 0), 12);
+        : clamp(lgRect(w).h, Math.max(3, minH || 0), 12);
       const h = maxH ? Math.min(wanted, maxH) : wanted;
-      const item = { i: w.id, x: 0, y, w: cols, h, maxH };
+      const item = { i: w.id, x: 0, y, w: cols, h, minH, minSizes, maxH };
       y += h;
       return item;
     });
@@ -238,12 +264,15 @@ export function layoutForBreakpoint(widgets: LayoutSource[], bp: GridBreakpoint)
 
   const factor = cols / BASE_COLS;
   return widgets.map(w => {
-    const minW = scaleMin(w.grid_min_w, cols);
+    const options = minOptionsOf(w);
+    const minSizes = options ? scaleOptions(options, cols) : undefined;
+    const floor = minSizes ? loosest(minSizes) : null;
+    const minW = floor?.w;
     const maxW = scaleMax(w.grid_max_w, cols, minW);
     const maxH = maxHeight(w.grid_max_h);
-    const minH = w.grid_min_h ? Math.min(w.grid_min_h, maxH ?? Infinity) : undefined;
+    const minH = floor ? Math.min(floor.h, maxH ?? Infinity) : undefined;
     const saved = w.layouts?.[bp];
-    if (saved) return { i: w.id, ...fitRect(saved, cols, maxW, maxH), minW, minH, maxW, maxH };
+    if (saved) return { i: w.id, ...fitRect(saved, cols, maxW, maxH), minW, minH, minSizes, maxW, maxH };
     const r = lgRect(w);
     // Scale both edges (not x and w separately) so widgets that touch on lg
     // still touch instead of overlapping after rounding, which would make the
@@ -253,7 +282,7 @@ export function layoutForBreakpoint(widgets: LayoutSource[], bp: GridBreakpoint)
     const width = clamp(right - left, Math.min(cols, Math.max(2, minW ?? 0)), Math.min(cols, maxW ?? cols));
     const x = clamp(left, 0, cols - width);
     const h = maxH ? Math.min(r.h, maxH) : r.h;
-    return { i: w.id, x, y: r.y, w: width, h, minW, minH, maxW, maxH };
+    return { i: w.id, x, y: r.y, w: width, h, minW, minH, minSizes, maxW, maxH };
   });
 }
 
