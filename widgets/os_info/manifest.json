@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "os_info",
   "name": "OS Info",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Operating system, kernel, architecture, hostname, processor and uptime.",
   "author": "Bosun",
   "requires": {
-    "api": 10
+    "api": 17
   },
   "permissions": [
     {
@@ -32,7 +32,7 @@
       },
       "min_size": {
         "w": 6,
-        "h": 3
+        "h": 2
       },
       "refresh_interval": 60,
       "supports_linux": true,
@@ -52,11 +52,23 @@
           "options": [
             {
               "id": "details",
-              "label": "Details"
+              "label": "Details",
+              "min_sizes": [
+                {
+                  "w": 6,
+                  "h": 2
+                }
+              ]
             },
             {
               "id": "summary",
-              "label": "Summary"
+              "label": "Summary",
+              "min_sizes": [
+                {
+                  "w": 6,
+                  "h": 2
+                }
+              ]
             }
           ]
         },

@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "docker",
   "name": "Docker Containers",
-  "version": "1.1.11",
+  "version": "1.2.0",
   "description": "Containers on the host with logs, a shell, start, stop and restart; edit a container, create containers and stacks (a compose file, or one from a Git repository), back containers and stacks up with restic (volumes, mapped folders, stack files and the image, with the pinned image version) and restore them, update containers and stacks to newer images with a health check and automatic rollback, and a Manage page for images, volumes, networks and backups.",
   "author": "Bosun",
   "requires": {
-    "api": 16
+    "api": 17
   },
   "permissions": [
     {
@@ -143,8 +143,8 @@
         "h": 8
       },
       "min_size": {
-        "w": 5,
-        "h": 5
+        "w": 3,
+        "h": 3
       },
       "refresh_interval": 15,
       "supports_linux": true,
@@ -6806,8 +6806,12 @@
           "check": "reachability_check",
           "state": {
             "field": "container_state",
-            "running": ["running"],
-            "missing": ["missing"]
+            "running": [
+              "running"
+            ],
+            "missing": [
+              "missing"
+            ]
           },
           "start": "start",
           "stop": "stop",
@@ -6951,7 +6955,21 @@
             },
             {
               "id": "tiles",
-              "label": "Tiles"
+              "label": "Tiles",
+              "min_sizes": [
+                {
+                  "w": 8,
+                  "h": 3
+                },
+                {
+                  "w": 4,
+                  "h": 5
+                },
+                {
+                  "w": 3,
+                  "h": 8
+                }
+              ]
             },
             {
               "id": "gauges",

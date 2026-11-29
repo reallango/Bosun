@@ -180,14 +180,14 @@ describe('the CPU/Memory reference adoption', () => {
 
   it('needs the new API level and a version past the one it ever had', () => {
     expect(manifest.value.requires).toEqual({ api: 17 });
-    expect(manifest.value.version).toBe('1.3.0');
+    expect(manifest.value.version).toBe('1.4.0');
   });
 
   it('offers Tiles, Gauges and Cores with Tiles as the default', () => {
     expect(spec.looks).toEqual({
       default: 'tiles',
       options: [
-        { id: 'tiles', label: 'Tiles' },
+        { id: 'tiles', label: 'Tiles', min_sizes: [{ w: 6, h: 3 }, { w: 4, h: 4 }, { w: 3, h: 5 }] },
         { id: 'gauges', label: 'Gauges' },
         { id: 'cores', label: 'Cores', min_size: { w: 8, h: 6 }, default_size: { w: 10, h: 6 } },
       ],
