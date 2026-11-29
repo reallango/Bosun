@@ -31,7 +31,7 @@ describe('the Docker manager package', () => {
   it('has screens, datasets and menu entries that exist, and a review that lists what runs', () => {
     expect(Object.keys(spec.screens ?? {}).sort()).toEqual(['backup_target', 'create', 'edit', 'manage', 'restore_backup', 'stack_edit', 'stack_new']);
     expect(spec.menu?.map(m => m.id)).toEqual(['new_container', 'new_stack', 'manage']);
-    expect(Object.keys(spec.datasets ?? {}).sort()).toEqual(['backups', 'convert', 'export_compose', 'export_run', 'exposed_ports', 'git_branches', 'git_files', 'git_services', 'host_detect', 'image_updates', 'image_updates_summary', 'images', 'inspect', 'networks', 'stack_get', 'stacks', 'system', 'volumes']);
+    expect(Object.keys(spec.datasets ?? {}).sort()).toEqual(['backups', 'convert', 'export_compose', 'export_run', 'exposed_ports', 'git_branches', 'git_files', 'git_services', 'host_detect', 'image_updates', 'image_updates_summary', 'images', 'inspect', 'networks', 'reachability_check', 'stack_get', 'stacks', 'system', 'volumes']);
     const review = reviewPackage(manifest);
     expect(review.runsAsService).toBe(true);
     expect(review.widgets[0].commands.some(c => /dataset "inspect"/.test(c.what))).toBe(true);
@@ -64,7 +64,7 @@ describe('the Docker manager package', () => {
     expect(tab('images').blocks[0]).toMatchObject({ type: 'form', open: 'dialog', label: 'Pull image' });
     expect(tab('volumes').blocks[0]).toMatchObject({ type: 'editor', open: 'dialog', label: 'New volume' });
     expect(tab('networks').blocks[0]).toMatchObject({ type: 'editor', open: 'dialog', label: 'New network' });
-    expect(manifest.requires).toEqual({ api: 14 }); // level 12: credential kinds; level 14: editor tabs, validation and the review panel
+    expect(manifest.requires).toEqual({ api: 15 }); // level 12: credential kinds; level 14: editor tabs, validation and the review panel; level 15: reachability gates
   });
 
   it('has a Backups tab over the backups dataset, with the destination state and the pinned image', () => {
@@ -192,6 +192,7 @@ describe('the Docker manager package', () => {
     expect(raw.widgets[0].spec.actions.find((a: { id: string }) => a.id === 'stack_deploy_privileged').variants[0].args.allow_risky).toBe('literal:true');
     // the dataset that shows a container's environment needs the manage permission
     expect(spec.datasets!.inspect.permission).toBe('docker.manage');
+    expect(spec.datasets!.reachability_check).toMatchObject({ script: 'reachability_check', permission: 'docker.view', target: { kind: 'container', param: 'container' } });
     expect(spec.datasets!.stack_get.permission).toBe('docker.manage');
   });
 

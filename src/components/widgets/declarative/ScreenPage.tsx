@@ -114,7 +114,7 @@ function Inner({ widget, screenId }: { widget: WidgetRow; screenId: string }) {
     actions: new Map((spec?.actions ?? []).map(a => [a.id, a])),
     allowed: runner.allowed, busy: runner.busy,
     onAction: (a, params) => runner.start(a, null, params),
-    renderView: (v, d) => <V1View view={v} data={d} widgetId={widget.id} serverId={widget.server_id} actions={new Map((spec?.actions ?? []).map(a => [a.id, a]))} allowed={runner.allowed} busy={runner.busy} start={runner.start}
+    renderView: (v, d) => <V1View view={v} data={d} widgetId={widget.id} serverId={widget.server_id} widgetType={widget.widget_type} reachability={spec?.reachability} actions={new Map((spec?.actions ?? []).map(a => [a.id, a]))} allowed={runner.allowed} busy={runner.busy} start={runner.start}
       run={runner.run} waitForJob={runner.waitForJob} refresh={reloadScreen} notify={runner.setNotice} page
       openRow={(id, row) => { if (spec?.screens?.[id]) setDetail({ id, row }); }} />,
     onCancelJob: () => { void runner.cancelJob(); },

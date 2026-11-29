@@ -324,6 +324,57 @@ export function restTools(): CatalogTool[] {
       properties: { server_id: SERVER_ID }, required: ['server_id'],
     }),
 
+    // ---- Container reachability gates ------------------------------------------------------------------------
+    def({
+      name: 'container_gates', title: 'Container reachability gates', method: 'GET', route: 'container-gates',
+      readOnly: true,
+      description: 'Every container gate the caller may see, on every visible server: the URL each watches and its last check.',
+      properties: {},
+    }),
+    def({
+      name: 'container_gates_server', title: 'Container gates on a server', method: 'GET', route: 'servers/[serverId]/container-gates',
+      path: { serverId: 'server_id' }, readOnly: true,
+      description: 'The container reachability gates of one server that the caller may see.',
+      properties: { server_id: SERVER_ID }, required: ['server_id'],
+    }),
+    def({
+      name: 'container_gate_get', title: 'Get a container gate', method: 'GET', route: 'servers/[serverId]/container-gates/[container]',
+      path: { serverId: 'server_id', container: 'container_name' }, readOnly: true,
+      description: 'One container gate: its URL, settings and check state.',
+      properties: { server_id: SERVER_ID, container_name: ID('Container') }, required: ['server_id', 'container_name'],
+    }),
+    def({
+      name: 'container_gate_set', title: 'Create or change a container gate', method: 'PUT', route: 'servers/[serverId]/container-gates/[container]',
+      path: { serverId: 'server_id', container: 'container_name' }, openWorld: true,
+      description: 'Create or replace the reachability gate of one container (same body as PUT /api/servers/{id}/container-gates/{container}). It stops the container after fail_after failed checks and starts it again after recover_after successful ones.',
+      properties: {
+        server_id: SERVER_ID, container_name: ID('Container'),
+        widget_type: str('Widget type that declares the reachability check and start/stop actions.'),
+        url: str('Absolute http or https URL the container must answer.', { minLength: 1, maxLength: 500 }),
+        network: str('Docker network to resolve the URL host on (default: every network of the container).'),
+        interval_s: int('Seconds between checks (at least 10).', { minimum: 10, maximum: 3600 }),
+        timeout_s: int('Seconds one check may take.', { minimum: 1, maximum: 120 }),
+        fail_after: int('Consecutive failures before the container is stopped.', { minimum: 1, maximum: 20 }),
+        recover_after: int('Consecutive successes before a gate-stopped container is started.', { minimum: 1, maximum: 20 }),
+        accept: str('Accepted status ranges, e.g. "200-399".', { maxLength: 200 }),
+        enabled: bool('Check the URL on the interval.'),
+      },
+      required: ['server_id', 'container_name', 'widget_type', 'url'],
+    }),
+    def({
+      name: 'container_gate_delete', title: 'Delete a container gate', method: 'DELETE', route: 'servers/[serverId]/container-gates/[container]',
+      path: { serverId: 'server_id', container: 'container_name' }, destructive: true,
+      confirmText: 'Deleting a gate stops checking its URL. A container the gate stopped stays stopped.',
+      description: 'Delete one container gate. Requires confirm: true.',
+      properties: { server_id: SERVER_ID, container_name: ID('Container') }, required: ['server_id', 'container_name'],
+    }),
+    def({
+      name: 'container_gate_check', title: 'Check a container gate now', method: 'POST', route: 'servers/[serverId]/container-gates/[container]/check',
+      path: { serverId: 'server_id', container: 'container_name' }, openWorld: true,
+      description: 'Run a container gate\'s URL check once and return the result (status, milliseconds, resolved host). The stored gate state does not change.',
+      properties: { server_id: SERVER_ID, container_name: ID('Container') }, required: ['server_id', 'container_name'],
+    }),
+
     // ---- Notifications ---------------------------------------------------------------------------------------
     def({
       name: 'notification_create', title: 'Post a notification', method: 'POST', route: 'notifications',

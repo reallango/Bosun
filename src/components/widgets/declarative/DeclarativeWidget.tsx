@@ -30,7 +30,9 @@ import { TrendProvider } from './trends';
 import { inputClass, toolbarButtonClass } from './styles';
 import { ScreenDialog } from './ScreenDialog';
 import { RowSheet } from './RowSheet';
-import { useActionRunner, type PublicAction } from './useActionRunner';
+import { useActionRunner, paramsFor, type PublicAction } from './useActionRunner';
+import { ReachabilityBadge, ReachabilityGateDialog, useContainerGates } from './ReachabilityGateDialog';
+import type { ReachabilitySpec } from '@/lib/widgets/runtime/spec-reachability';
 
 /** What the browser gets from /api/widget-runtime/:type (no commands, no scripts). */
 export interface PublicSpec {
@@ -41,6 +43,7 @@ export interface PublicSpec {
   density?: Density;
   screens?: Record<string, ScreenSpec>;
   menu?: MenuEntry[];
+  reachability?: ReachabilitySpec;
 }
 
 /** Fetches the public spec of a widget type (shared by the widget and the full-page screens). */
@@ -85,6 +88,8 @@ export interface V1Props {
   data: unknown;
   widgetId: string;
   serverId: string;
+  widgetType: string;
+  reachability?: ReachabilitySpec;
   actions: Map<string, PublicAction>;
   allowed: (a: PublicAction) => boolean;
   busy: string | null;
@@ -104,8 +109,19 @@ export interface V1Props {
 }
 
 /** A version 1 view (list, table, fields, text, chart) over some data, with its filter, toggles, summary and row actions. */
-export function V1View({ view, data, widgetId, serverId, actions, allowed, busy, start, run, waitForJob, refresh, notify, page, openRow }: V1Props) {
+export function V1View({ view, data, widgetId, serverId, widgetType, reachability, actions, allowed, busy, start, run, waitForJob, refresh, notify, page, openRow }: V1Props) {
   const [query, setQuery] = useState('');
+  const [gateRow, setGateRow] = useState<Row | null>(null);
+  const gates = useContainerGates(serverId, !!reachability);
+  const startAction = reachability ? actions.get(reachability.start) : undefined;
+  const stopAction = reachability ? actions.get(reachability.stop) : undefined;
+  const targetParam = startAction?.target && 'param' in startAction.target ? startAction.target.param : 'name';
+  const containerOf = (row: Row | null): string => {
+    if (!row || !startAction) return '';
+    const value = paramsFor(startAction, row)[targetParam];
+    return typeof value === 'string' ? value : '';
+  };
+  const canGate = !!reachability && !!stopAction && allowed(stopAction);
   const [toggles, setToggles] = useState<Record<string, boolean>>(() => Object.fromEntries((view.toggles ?? []).map(t => [t.key, t.default])));
   const defaultSort = useMemo<SortState | null>(() => {
     const d = view.defaultSort;
@@ -187,7 +203,7 @@ export function V1View({ view, data, widgetId, serverId, actions, allowed, busy,
           const Icon = iconOf(a);
           return <IconBtn key={a.id} label={rowName ? `${a.label} ${rowName}` : a.label} onClick={() => start(a, row)} disabled={busy !== null}><Icon /></IconBtn>;
         })}
-        {more.length > 0 && (
+        {(more.length > 0 || canGate) && (
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
               <IconBtn label={rowName ? `More actions for ${rowName}` : 'More actions'} disabled={busy !== null}><Ellipsis /></IconBtn>
@@ -197,6 +213,7 @@ export function V1View({ view, data, widgetId, serverId, actions, allowed, busy,
                 const Icon = iconOf(a);
                 return <DropdownMenuItem key={a.id} variant={a.confirm?.destructive ? 'destructive' : 'default'} onSelect={() => start(a, row)}><Icon />{a.label}</DropdownMenuItem>;
               })}
+              {canGate && <DropdownMenuItem onSelect={() => setGateRow(row)}><Info />Run only while reachable…</DropdownMenuItem>}
             </DropdownMenuContent>
           </DropdownMenu>
         )}
@@ -239,6 +256,7 @@ export function V1View({ view, data, widgetId, serverId, actions, allowed, busy,
                 <div className="flex items-baseline gap-2">
                   <span className="truncate font-medium">{fillTemplate(r.title, row)}</span>
                   {r.badge && fillTemplate(r.badge, row) && <span className="hidden truncate rounded bg-muted px-1 text-[10px] text-muted-foreground sm:inline">{fillTemplate(r.badge, row)}</span>}
+                  <ReachabilityBadge gate={gates.byContainer.get(containerOf(row))} />
                 </div>
                 {r.subtitle && showSubtitle && <div className="truncate text-xs text-muted-foreground" title={fillTemplate(r.subtitle, row)}>{fillTemplate(r.subtitle, row)}</div>}
                 {r.fields && <div className="mt-1"><Fields fields={r.fields} data={row} /></div>}
@@ -290,10 +308,10 @@ export function V1View({ view, data, widgetId, serverId, actions, allowed, busy,
                       aria-label={`Select ${rowLabel(view, row) || 'row'}`} className="size-3.5 accent-primary" />
                   </td>
                 )}
-                {cols.map(c => {
+                {cols.map((c, ci) => {
                   const text = formatValue(fillTemplate(c.value, row), c.format);
                   const bar = c.format === 'bar' ? Number(fillTemplate(c.value, row)) : NaN;
-                  return <td key={c.title} className="px-2 py-1">{c.format === 'badge' ? <span className="rounded bg-muted px-1">{text}</span> : Number.isFinite(bar) ? <div className="min-w-[4rem]"><div className="text-right">{text}</div><Bar value={bar} /></div> : text}</td>;
+                  return <td key={c.title} className="px-2 py-1">{c.format === 'badge' ? <span className="rounded bg-muted px-1">{text}</span> : Number.isFinite(bar) ? <div className="min-w-[4rem]"><div className="text-right">{text}</div><Bar value={bar} /></div> : text}{ci === 0 && <ReachabilityBadge gate={gates.byContainer.get(containerOf(row))} />}</td>;
                 })}
                 {(view.rowActions?.length ?? 0) > 0 && <td className="px-2 py-1 text-right" onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}><div className="flex justify-end gap-0.5">{rowButtons(row, view.rowActions ?? [], size === 'lg' ? 'table' : 'all')}</div></td>}
               </tr>
@@ -327,6 +345,11 @@ export function V1View({ view, data, widgetId, serverId, actions, allowed, busy,
           ))}
         </div>
       ) : null}
+      {reachability && (
+        <ReachabilityGateDialog open={!!gateRow} onOpenChange={value => { if (!value) setGateRow(null); }} container={containerOf(gateRow)}
+          serverId={serverId} widgetType={widgetType} reachability={reachability} checkParam={reachability.checkParam} canCreate={canGate}
+          onChanged={gates.reload} />
+      )}
       {bulkEnabled && picked.length > 0 && (
         <div className="flex flex-wrap items-center gap-2 rounded-md border border-border bg-muted px-2 py-1 text-xs">
           <span className="font-medium">{picked.length} selected</span>
@@ -433,7 +456,7 @@ export function DeclarativeWidget({ widgetId, widgetType, serverId }: Props) {
   const fullCtx: ViewContext = { ...ctx, job };
 
   const v1 = (v: ViewSpec, d: unknown) => (
-    <V1View view={v} data={d} widgetId={widgetId} serverId={serverId} actions={actionsById} allowed={allowed} busy={busy} start={start}
+    <V1View view={v} data={d} widgetId={widgetId} serverId={serverId} widgetType={widgetType} reachability={spec.reachability} actions={actionsById} allowed={allowed} busy={busy} start={start}
       run={runner.run} waitForJob={runner.waitForJob} refresh={refresh} notify={setNotice} page={false}
       openRow={(id, row) => { if (spec.screens?.[id]) setDetail({ id, row }); }} />
   );

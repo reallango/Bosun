@@ -86,4 +86,10 @@ export const AuditActions = {
   SERVER_GROUP_UPDATE: 'server_group.update',
   SERVER_GROUP_DELETE: 'server_group.delete',
   ACCESS_GROUPS_SET: 'access.groups_set',
+  CONTAINER_GATE_CREATE: 'container_gate.create',
+  CONTAINER_GATE_UPDATE: 'container_gate.update',
+  CONTAINER_GATE_DELETE: 'container_gate.delete',
+  CONTAINER_GATE_STOP: 'container_gate.stop',
+  CONTAINER_GATE_START: 'container_gate.start',
+  CONTAINER_GATE_PAUSE: 'container_gate.pause',
 } as const;

@@ -30,6 +30,8 @@ import { validateLayout, validateLookups, validateScripts, validateState, valida
 export type { ActionVariant, Block, LookupSpec, ScriptSpec, StateSpec } from './spec-v2';
 import { validateSchedules, type ScheduleSpec } from './spec-schedules';
 export type { ScheduleNotify, ScheduleOptions, ScheduleRun, ScheduleSpec, ScheduleTarget } from './spec-schedules';
+import { validateReachability, type ReachabilitySpec } from './spec-reachability';
+export type { ReachabilitySpec, ReachabilityTarget } from './spec-reachability';
 
 export const SPEC_VERSION = 1;
 /** Versions the validators accept. Version 2 adds scripts, state, lookups, script actions and layout views (spec-v2.ts). */
@@ -218,6 +220,8 @@ export interface WidgetSpec {
   setup?: SetupSpec;
   /** Version 2: runs this widget offers under Settings → Schedules (see spec-schedules.ts). */
   schedules?: ScheduleSpec[];
+  /** Version 2: a URL check and the container actions that keep the container running only while it answers. */
+  reachability?: ReachabilitySpec;
 }
 
 
@@ -944,6 +948,10 @@ export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string
     ? fail('"schedules" needs spec version 2')
     : validateSchedules(raw.schedules, actions, datasets.value, scripts.value);
   if (!schedules.ok) return schedules;
+  const reachability = raw.reachability !== undefined && !v2on
+    ? fail('"reachability" needs spec version 2')
+    : validateReachability(raw.reachability, actions, datasets.value);
+  if (!reachability.ok) return reachability;
   let metrics: MetricSpec[] | undefined;
   if (raw.metrics !== undefined) {
     const m = validateMetrics(raw.metrics, packageId);
@@ -963,6 +971,7 @@ export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string
       ...(stacks ? { stacks } : {}),
       ...(setup ? { setup } : {}),
       ...(schedules.value.length ? { schedules: schedules.value } : {}),
+      ...(reachability.value ? { reachability: reachability.value } : {}),
     },
   };
 }
@@ -1122,6 +1131,7 @@ export function publicSpec(spec: WidgetSpec): Omit<WidgetSpec, 'data' | 'actions
     ...(spec.density ? { density: spec.density } : {}),
     ...(spec.screens ? { screens: spec.screens } : {}),
     ...(spec.menu ? { menu: spec.menu } : {}),
+    ...(spec.reachability ? { reachability: spec.reachability } : {}),
     data: { source: spec.data.source },
     actions: spec.actions.map(a => {
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
