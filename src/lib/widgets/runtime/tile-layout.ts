@@ -70,3 +70,16 @@ export function tileLayout(width: number, height: number, parts: TileParts, gap 
   if (show.bar && room() < FLOOR_PX) show.bar = false;
   return { horizontal: false, show, valueHeight: Math.max(0, room()), valueWidth: w };
 }
+
+/** A stat card's padding and border with the normal (not tight) padding: p-2.5 on each side plus a 1px border. */
+export const CARD_NORMAL_CHROME_PX = 2 * 10 + 2;
+
+/**
+ * Whether a stat card is short enough for the tight layout. Decided from the card's OUTER height, which the grid sets
+ * (the card has size containment), never from its content box: the tight layout uses smaller padding, so a content
+ * box measured under one choice would argue for the other and the tile would flip between them on every frame.
+ * The threshold is the content height the card would have with the normal padding.
+ */
+export function shortCardFromOuter(outerHeight: number, contentThreshold: number): boolean {
+  return outerHeight > 0 && outerHeight - CARD_NORMAL_CHROME_PX < contentThreshold;
+}
