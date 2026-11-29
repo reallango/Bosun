@@ -5,7 +5,7 @@ import { listServerGates } from '@/lib/reachability/service';
 
 export const dynamic = 'force-dynamic';
 
-/** GET: the container gates on one server that the caller may see. */
+/** GET: the reachability gates on one server that the caller may see. */
 export async function GET(request: NextRequest, { params }: { params: Promise<{ serverId: string }> }) {
   const auth = await requireAuth(request);
   if (auth instanceof NextResponse) return auth;

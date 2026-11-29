@@ -665,7 +665,7 @@ function validateFields(raw: unknown, where: string): Validated<FieldSpec[]> {
   return { ok: true, value: out };
 }
 
-function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false, rowTargetIds?: ReadonlySet<string>, kinds: ReadonlySet<string> = new Set()): Validated<ViewSpec> {
+function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false, rowTargetIds?: ReadonlySet<string>, kinds: ReadonlySet<string> = new Set(), allowGates = false): Validated<ViewSpec> {
   if (!isObj(raw)) return fail('"view" is required');
   if (raw.type !== 'list' && raw.type !== 'table' && raw.type !== 'text' && raw.type !== 'fields' && raw.type !== 'chart' && raw.type !== 'layout') {
     return fail('view.type must be "list", "table", "fields", "chart", "layout" or "text"');
@@ -673,7 +673,7 @@ function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false, 
   const view: ViewSpec = { type: raw.type };
   if (raw.type === 'layout') {
     if (!v2) return fail('layout views need spec version 2');
-    const blocks = validateLayout(raw.blocks, actionIds, inner => validateView(inner, actionIds, true, rowTargetIds, kinds), validateFields, kinds);
+    const blocks = validateLayout(raw.blocks, actionIds, inner => validateView(inner, actionIds, true, rowTargetIds, kinds, allowGates), validateFields, kinds, allowGates);
     if (!blocks.ok) return blocks;
     view.blocks = blocks.value;
     return { ok: true, value: view };
@@ -915,7 +915,8 @@ export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string
   const rowTargetIds = new Set(actions
     .filter(a => a.target || Object.values(a.params).some(p => p.from))
     .map(a => a.id));
-  const view = validateView(raw.view, ids, v2on, rowTargetIds, kinds);
+  const allowGates = raw.reachability !== undefined;
+  const view = validateView(raw.view, ids, v2on, rowTargetIds, kinds, allowGates);
   if (!view.ok) return view;
   const state = v2on ? validateState(raw.state, scripts.value) : { ok: true as const, value: undefined };
   if (!state.ok) return state;
@@ -924,7 +925,7 @@ export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string
   const datasets = v2on ? validateDatasets(raw.datasets, scripts.value, own, kinds) : { ok: true as const, value: {} as Record<string, DatasetSpec> };
   if (!datasets.ok) return datasets;
   const screens = v2on
-    ? validateScreens(raw.screens, actions, datasets.value, scripts.value, inner => validateView(inner, ids, true, rowTargetIds, kinds), validateFields, kinds)
+    ? validateScreens(raw.screens, actions, datasets.value, scripts.value, inner => validateView(inner, ids, true, rowTargetIds, kinds, allowGates), validateFields, kinds, allowGates)
     : { ok: true as const, value: {} as Record<string, ScreenSpec> };
   if (!screens.ok) return screens;
   for (const a of actions) if (a.kind === 'screen' && !(a.screen! in screens.value)) return fail(`action "${a.id}": the screen "${a.screen}" is not declared`);
@@ -950,7 +951,7 @@ export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string
   if (!schedules.ok) return schedules;
   const reachability = raw.reachability !== undefined && !v2on
     ? fail('"reachability" needs spec version 2')
-    : validateReachability(raw.reachability, actions, datasets.value);
+    : validateReachability(raw.reachability, actions, datasets.value, screens.value, scripts.value);
   if (!reachability.ok) return reachability;
   let metrics: MetricSpec[] | undefined;
   if (raw.metrics !== undefined) {

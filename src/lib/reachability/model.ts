@@ -1,14 +1,14 @@
 /**
  * The reachability model: one pure decision per check, so the engine, the API and the tests agree.
  *
- * A gate keeps one container running only while its URL answers. The container is stopped after `fail_after`
+ * A gate keeps one resource running only while its URL answers. The resource is stopped after `fail_after`
  * consecutive failures and started again after `recover_after` consecutive successes, but only when the gate itself
  * stopped it. A check that could not run at all ("unknown") changes no counter and never acts.
  */
 export interface GateConfig {
   url: string;
-  /** Docker network to resolve names on; empty means every network the container is attached to. */
-  network: string;
+  /** Widget-specific parameters the package declared and the API validated; core only passes them on. */
+  options: Record<string, string>;
   interval_s: number;
   timeout_s: number;
   fail_after: number;
@@ -24,8 +24,10 @@ export interface GateLastResult {
   status: number | null;
   error: string | null;
   ms: number | null;
-  container_state: string | null;
-  resolved_via: string | null;
+  /** The state the package's `state.field` held. */
+  state: string | null;
+  /** Free text from the package (what it resolved the URL to, for example). */
+  detail: string | null;
   at: string;
 }
 
@@ -35,21 +37,31 @@ export interface GateState {
   last_checked_at: string | null;
   last_ok_at: string | null;
   last_result: GateLastResult | null;
-  /** True when this gate stopped the container and is the only one that may start it again. */
+  /** True when this gate stopped the resource and is the only one that may start it again. */
   held: boolean;
   held_at: string | null;
   paused_reason: string | null;
 }
 
+/** The three states core understands; a package maps its own values to them through `state.running`/`state.missing`. */
+export type GateResourceState = 'running' | 'stopped' | 'missing';
+
 export interface GateCheckResult {
-  /** `false` when SSH, the script or Docker failed: the check itself did not run. */
+  /** `false` when SSH, the script or the host failed: the check itself did not run. */
   ran: boolean;
-  container_state: string;
+  state: GateResourceState;
   ok: boolean;
   status: number | null;
   error: string | null;
   ms: number | null;
-  resolved_via: string | null;
+  detail: string | null;
+}
+
+/** How a package's check row maps its state field to running and missing. */
+export interface GateStateField {
+  field: string;
+  running: readonly string[];
+  missing: readonly string[];
 }
 
 export type GateAction = 'none' | 'stop' | 'start';
@@ -104,10 +116,6 @@ export function acceptsStatus(accept: string, status: number): boolean {
   return false;
 }
 
-export function isRunning(containerState: string): boolean {
-  return containerState === 'running';
-}
-
 function describe(result: GateCheckResult, at: string): GateLastResult {
   const kind: GateLastResult['kind'] = !result.ran ? 'unknown' : result.ok ? 'ok' : 'fail';
   return {
@@ -115,21 +123,21 @@ function describe(result: GateCheckResult, at: string): GateLastResult {
     status: result.status,
     error: result.error ? result.error.slice(0, 500) : null,
     ms: result.ms,
-    container_state: result.container_state || null,
-    resolved_via: result.resolved_via,
+    state: result.state,
+    detail: result.detail ? result.detail.slice(0, 500) : null,
     at,
   };
 }
 
-/** The sentence the bell shows when the gate stops (or starts) a container. */
-export function actionNotice(container: string, serverName: string, action: Exclude<GateAction, 'none'>, config: GateConfig, state: GateState): { title: string; message: string } {
+/** The sentence the bell shows when the gate stops (or starts) a resource. */
+export function actionNotice(resource: string, serverName: string, action: Exclude<GateAction, 'none'>, config: GateConfig, state: GateState): { title: string; message: string } {
   const verb = action === 'stop' ? 'stopped' : 'started';
   const why = action === 'stop'
     ? `${config.url} did not answer ${state.consecutive_fail} times`
     : `${config.url} answered ${state.consecutive_ok} times`;
   return {
-    title: `${container} on ${serverName} ${verb}: ${why}`.slice(0, 200),
-    message: `The reachability gate ${verb} ${container} on ${serverName}. ${why}.`.slice(0, 2000),
+    title: `${resource} on ${serverName} ${verb}: ${why}`.slice(0, 200),
+    message: `The reachability gate ${verb} ${resource} on ${serverName}. ${why}.`.slice(0, 2000),
   };
 }
 
@@ -137,19 +145,19 @@ export function actionNotice(container: string, serverName: string, action: Excl
  * Decide what one check means.
  *
  * - An unknown result (the check could not run) updates only `last_checked_at` and `last_result`.
- * - A missing container is recorded; the counters and `held` stay as they are and nothing is started or stopped.
- * - A container started by hand while held is released from the gate (`held` false), then the normal rules apply.
- * - Failures only stop a running container the gate itself did not stop; successes only start a container it did stop.
+ * - A missing resource is recorded; the counters and `held` stay as they are and nothing is started or stopped.
+ * - A resource started by hand while held is released from the gate (`held` false), then the normal rules apply.
+ * - Failures only stop a running resource the gate itself did not stop; successes only start one it did stop.
  */
 export function decideGate(state: GateState, result: GateCheckResult, config: GateConfig, now: Date = new Date()): GateDecision {
   const at = now.toISOString();
   const base: GateState = { ...state, last_checked_at: at, last_result: describe(result, at) };
   if (!config.enabled || !result.ran) return { action: 'none', nextState: base, reason: null };
-  if (result.container_state === 'missing') return { action: 'none', nextState: base, reason: null };
+  if (result.state === 'missing') return { action: 'none', nextState: base, reason: null };
 
-  // Someone started the container by hand while the gate held it: they took over.
-  let next: GateState = state.held && isRunning(result.container_state) ? { ...base, held: false, held_at: null } : base;
-  const running = isRunning(result.container_state);
+  // Someone started the resource by hand while the gate held it: they took over.
+  let next: GateState = state.held && result.state === 'running' ? { ...base, held: false, held_at: null } : base;
+  const running = result.state === 'running';
   const ok = result.ok && (result.status === null || acceptsStatus(config.accept, result.status));
 
   if (!ok) {
@@ -174,7 +182,7 @@ export function decideGate(state: GateState, result: GateCheckResult, config: Ga
   return { action: 'none', nextState: next, reason: null };
 }
 
-/** One `container_gates` row as rqlite returns it. */
+/** One `reachability_gates` row as rqlite returns it. */
 export interface GateRow {
   id: string;
   server_id: string;
@@ -182,7 +190,7 @@ export interface GateRow {
   resource_kind: string;
   resource_name: string;
   url: string;
-  network: string;
+  options: string | null;
   interval_s: number;
   timeout_s: number;
   fail_after: number;
@@ -221,10 +229,22 @@ export function parseLastResult(raw: unknown): GateLastResult | null {
   }
 }
 
+/** The options object stored with a gate; anything unreadable is an empty object. */
+export function parseOptions(raw: unknown): Record<string, string> {
+  if (typeof raw !== 'string' || !raw) return {};
+  try {
+    const v = JSON.parse(raw) as unknown;
+    if (!v || typeof v !== 'object' || Array.isArray(v)) return {};
+    return Object.fromEntries(Object.entries(v).filter(([, x]) => typeof x === 'string')) as Record<string, string>;
+  } catch {
+    return {};
+  }
+}
+
 export function gateConfigOf(row: GateRow): GateConfig {
   return {
     url: row.url,
-    network: row.network ?? '',
+    options: parseOptions(row.options),
     interval_s: num(row.interval_s, 30),
     timeout_s: num(row.timeout_s, 5),
     fail_after: num(row.fail_after, 3),
@@ -247,20 +267,23 @@ export function gateStateOf(row: GateRow): GateState {
   };
 }
 
-/** A check result from the dataset's one row. A missing `container_state` or a non-boolean `ok` is unreadable. */
-export function checkResultOf(data: unknown): GateCheckResult | null {
+/** A check result from the dataset's one row. A missing state field or a non-boolean `ok` is unreadable. */
+export function checkResultOf(data: unknown, stateField: GateStateField): GateCheckResult | null {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
   const row = data as Record<string, unknown>;
-  if (typeof row.container_state !== 'string' || typeof row.ok !== 'boolean') return null;
+  if (typeof row.ok !== 'boolean') return null;
+  const raw = row[stateField.field];
+  if (typeof raw !== 'string') return null;
+  const state: GateResourceState = stateField.missing.includes(raw) ? 'missing' : stateField.running.includes(raw) ? 'running' : 'stopped';
   const status = row.status === null || row.status === undefined ? null : Number(row.status);
   const ms = row.ms === null || row.ms === undefined ? null : Number(row.ms);
   return {
     ran: true,
-    container_state: row.container_state,
+    state,
     ok: row.ok,
     status: Number.isFinite(status) ? status : null,
     error: typeof row.error === 'string' ? row.error : null,
     ms: Number.isFinite(ms) ? ms : null,
-    resolved_via: typeof row.resolved_via === 'string' ? row.resolved_via : null,
+    detail: typeof row.detail === 'string' ? row.detail : null,
   };
 }

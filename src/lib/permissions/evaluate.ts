@@ -11,7 +11,8 @@ export type GrantScope =
 
 export type GrantEffect = 'allow' | 'deny';
 
-export type ResourceKind = 'stack' | 'container';
+/** A resource kind a package names (core knows the behavior of stacks and containers; other kinds are opaque). */
+export type ResourceKind = 'stack' | 'container' | (string & {});
 
 /**
  * What a grant can be limited to inside a server: one stack or container, by name, or every one whose name starts
@@ -45,9 +46,12 @@ export interface ServerContext {
  * `null`/missing: the action is not about one stack or container (pulling an image, pruning): only grants without a
  * resource limit count.
  */
-export type ResourceContext =
-  | { kind: 'stack'; name: string }
-  | { kind: 'container'; name: string; stack?: string | null };
+export interface ResourceContext {
+  kind: ResourceKind;
+  name: string;
+  /** For a container: the stack it belongs to. */
+  stack?: string | null;
+}
 
 /** A resource name or prefix pattern as stored: letters, digits, `_ . -`, optionally ending in `*`. */
 export const RESOURCE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\*?$|^\*$/;
@@ -75,7 +79,7 @@ export function resourceCovers(limit: GrantResource | undefined, target: Resourc
   if (anyResource) return true;
   if (!target) return false;
   if (limit.kind === 'stack') return target.kind === 'stack' ? nameMatches(limit.name, target.name) : nameMatches(limit.name, target.stack);
-  return target.kind === 'container' && nameMatches(limit.name, target.name);
+  return target.kind === limit.kind && nameMatches(limit.name, target.name);
 }
 
 export function grantActive(g: Grant, now = Date.now()): boolean {

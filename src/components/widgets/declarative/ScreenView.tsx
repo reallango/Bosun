@@ -162,11 +162,13 @@ export function ScreenView({ screen, context, serverId, widgetType, ui, onDone, 
     ...ui,
     large: true,
     page: screen.kind === 'page',
+    serverId,
+    widgetType,
     loadDataset,
     credentials: { load: loadCredentialKind, save: saveCredential, remove: removeCredential, servers: serverChoices },
     credentialOptions,
     onSubmitted: ok => { if (ok) { onDone?.(); void reload(); } },
-  }), [ui, onDone, reload, loadDataset, screen.kind, loadCredentialKind, saveCredential, removeCredential, serverChoices, credentialOptions]);
+  }), [ui, serverId, widgetType, onDone, reload, loadDataset, screen.kind, loadCredentialKind, saveCredential, removeCredential, serverChoices, credentialOptions]);
   const failed = Object.entries(errors);
   const waiting = loading && loadedAt === 0;
   return (

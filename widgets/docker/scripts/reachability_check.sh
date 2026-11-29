@@ -24,10 +24,10 @@ now_ms() {
   case "$_n" in ''|*[!0-9]*) echo $(( $(date +%s) * 1000 )) ;; *) echo $(( _n / 1000000 )) ;; esac
 }
 print_row() {
-  # $1 ok (true/false), $2 status (number or empty), $3 error, $4 ms, $5 resolved_via
+  # $1 ok (true/false), $2 status (number or empty), $3 error, $4 ms, $5 detail
   if [ -n "$2" ]; then st="$2"; else st=null; fi
   if [ -n "$3" ]; then er="\"$(esc "$3")\""; else er=null; fi
-  printf '{"container_state":"%s","ok":%s,"status":%s,"error":%s,"ms":%s,"resolved_via":"%s"}\n' \
+  printf '{"container_state":"%s","ok":%s,"status":%s,"error":%s,"ms":%s,"detail":"%s"}\n' \
     "$(esc "$state")" "$1" "$st" "$er" "$4" "$(esc "$5")"
 }
 
@@ -93,10 +93,10 @@ case "$host" in
 esac
 
 if [ -n "$resolved_ip" ]; then
-  resolved_via="$resolved_ip ($resolved_net)"
+  detail="$resolved_ip ($resolved_net)"
   target_url="$scheme://$resolved_ip:$port$pathpart"
 else
-  resolved_via="$host (not resolved)"
+  detail="$host (not resolved)"
   target_url="$url"
 fi
 
@@ -172,8 +172,8 @@ accepts() {
   return 1
 }
 if [ -n "$status" ] && accepts "$status"; then
-  print_row true "$status" '' "$ms" "$resolved_via"
+  print_row true "$status" '' "$ms" "$detail"
 else
   [ -n "$error" ] || error="the URL answered with status $status"
-  print_row false "$status" "$error" "$ms" "$resolved_via"
+  print_row false "$status" "$error" "$ms" "$detail"
 fi

@@ -5,7 +5,7 @@ import { listGates } from '@/lib/reachability/service';
 
 export const dynamic = 'force-dynamic';
 
-/** GET: every container gate on every server the caller may see. */
+/** GET: every reachability gate on every server the caller may see. */
 export async function GET(request: NextRequest) {
   const auth = await requireAuth(request);
   if (auth instanceof NextResponse) return auth;

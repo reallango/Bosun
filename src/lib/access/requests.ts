@@ -134,7 +134,7 @@ export async function expireStale(): Promise<void> {
 /** What a resource limit means as one target, for "does someone already hold this" (a prefix is not one target). */
 function contextOf(r: GrantResource | null): ResourceContext | null {
   if (!r || r.name.endsWith('*')) return null;
-  return r.kind === 'stack' ? { kind: 'stack', name: r.name } : { kind: 'container', name: r.name, stack: null };
+  return r.kind === 'stack' ? { kind: 'stack', name: r.name } : { kind: r.kind, name: r.name, stack: null };
 }
 
 export async function createRequest(auth: TokenPayload, input: RequestInput): Promise<AccessRequestDto> {

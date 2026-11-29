@@ -783,6 +783,57 @@ const V25_WIDGET_PACKAGE_HISTORY: string[] = [
     )`,
     `CREATE INDEX IF NOT EXISTS idx_widget_package_history_package ON widget_package_history(package_id, replaced_at)`,
 ];
+// V26: reachability gates, not only container gates. The table is rebuilt so its resource kind is open to every kind
+// a widget can name and its widget-specific settings live in one JSON `options` column. Existing rows keep their ids,
+// owners, counters and held state; a stored network moves to options.network.
+const V26_REACHABILITY_GATES: string[] = [
+    `CREATE TABLE reachability_gates (
+        id TEXT PRIMARY KEY,
+        server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+        widget_type TEXT NOT NULL,
+        resource_kind TEXT NOT NULL,
+        resource_name TEXT NOT NULL,
+        url TEXT NOT NULL,
+        options TEXT NOT NULL DEFAULT '{}',
+        interval_s INTEGER NOT NULL DEFAULT 30,
+        timeout_s INTEGER NOT NULL DEFAULT 5,
+        fail_after INTEGER NOT NULL DEFAULT 3,
+        recover_after INTEGER NOT NULL DEFAULT 2,
+        accept TEXT NOT NULL DEFAULT '200-399',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        consecutive_fail INTEGER NOT NULL DEFAULT 0,
+        consecutive_ok INTEGER NOT NULL DEFAULT 0,
+        last_checked_at TEXT,
+        last_ok_at TEXT,
+        last_result TEXT,
+        held INTEGER NOT NULL DEFAULT 0,
+        held_at TEXT,
+        paused_reason TEXT,
+        action_fail_action TEXT NOT NULL DEFAULT '',
+        action_fail_count INTEGER NOT NULL DEFAULT 0,
+        action_fail_notice_at TEXT,
+        created_by_type TEXT NOT NULL CHECK (created_by_type IN ('user', 'api_key')),
+        created_by_id TEXT NOT NULL,
+        created_by_name TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )`,
+    `INSERT INTO reachability_gates (id, server_id, widget_type, resource_kind, resource_name, url, options, interval_s, timeout_s,
+        fail_after, recover_after, accept, enabled, consecutive_fail, consecutive_ok, last_checked_at, last_ok_at, last_result,
+        held, held_at, paused_reason, action_fail_action, action_fail_count, action_fail_notice_at,
+        created_by_type, created_by_id, created_by_name, created_at, updated_at)
+     SELECT id, server_id, widget_type, resource_kind, resource_name, url,
+        CASE WHEN COALESCE(network, '') = '' THEN '{}' ELSE json_object('network', network) END,
+        interval_s, timeout_s, fail_after, recover_after, accept, enabled, consecutive_fail, consecutive_ok,
+        last_checked_at, last_ok_at, last_result, held, held_at, paused_reason,
+        action_fail_action, action_fail_count, action_fail_notice_at,
+        created_by_type, created_by_id, created_by_name, created_at, updated_at
+     FROM container_gates`,
+    `DROP TABLE container_gates`,
+    `CREATE INDEX IF NOT EXISTS idx_reachability_gates_server ON reachability_gates(server_id)`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_reachability_gates_resource ON reachability_gates(server_id, resource_kind, resource_name)`,
+];
+
 const V22_WIDGET_CREDENTIALS: string[] = [
     // Entries of a widget package's credential kinds (a Git token for one owner, a backup destination for one host).
     // `secrets_enc` is never selected by a read path; only the runner decrypts one entry to hand it to its script.
@@ -874,6 +925,7 @@ export const MIGRATIONS: Migration[] = [
     { version: 23, name: 'container_gates', statements: V23_CONTAINER_GATES },
     { version: 24, name: 'container_gate_action_failures', statements: V24_CONTAINER_GATE_ACTION_FAILURES },
     { version: 25, name: 'widget_package_history', statements: V25_WIDGET_PACKAGE_HISTORY },
+    { version: 26, name: 'reachability_gates', statements: V26_REACHABILITY_GATES },
 ];
 
 /** The schema version this build expects. */
@@ -916,7 +968,7 @@ export const CORE_TABLES: string[] = [
     'schedules',
     'schedule_runs',
     'widget_credentials',
-    'container_gates',
+    'reachability_gates',
     'widget_package_history',
 ];
 

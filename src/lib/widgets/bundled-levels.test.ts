@@ -94,6 +94,7 @@ function blockLevel(b: Obj, widgetDefault: Size | null): number {
       break;
     }
     case 'credentials': bump(12); break;
+    case 'gates': bump(16); break;
     default: break;
   }
   return level;
@@ -207,8 +208,8 @@ describe('every bundled package declares the API level it uses', () => {
       const raw = JSON.parse(fs.readFileSync(path.join(widgetsDir(), id, 'manifest.json'), 'utf8')) as Obj;
       const needed = manifestLevel(raw);
       const declared = requiredApiLevel(isObj(raw.requires) ? (raw.requires as never) : undefined);
-      // Derived from the README's history table; 15 is the newest level this build knows.
-      expect(needed).toBeLessThanOrEqual(15);
+      // Derived from the README's history table; 16 is the newest level this build knows.
+      expect(needed).toBeLessThanOrEqual(16);
       expect(declared).toBeGreaterThanOrEqual(needed);
     });
   }

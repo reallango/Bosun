@@ -1,10 +1,11 @@
 import { describe, it, expect } from 'vitest';
-import { acceptsStatus, checkResultOf, gateConfigOf, parseLastResult, type GateRow } from './model';
-import { validateAccept, validateGateUrl } from './service';
+import { acceptsStatus, checkResultOf, gateConfigOf, parseLastResult, parseOptions, type GateRow } from './model';
+import { validateAccept, validateGateOptions, validateGateUrl } from './service';
+import type { ReachabilityOptionSpec } from '@/lib/widgets/runtime/spec-reachability';
 
 const row: GateRow = {
-  id: 'g1', server_id: 's1', widget_type: 'docker_containers', resource_kind: 'container', resource_name: 'cloudflared',
-  url: 'http://bosun:3042/api/health', network: '', interval_s: 30, timeout_s: 5, fail_after: 3, recover_after: 2,
+  id: 'g1', server_id: 's1', widget_type: 'edge_widget', resource_kind: 'service', resource_name: 'edge',
+  url: 'http://edge:3042/api/health', options: '{"network":"proxy"}', interval_s: 30, timeout_s: 5, fail_after: 3, recover_after: 2,
   accept: '200-399', enabled: 1, consecutive_fail: 2, consecutive_ok: 0, last_checked_at: null, last_ok_at: null,
   last_result: '{"kind":"fail","status":502}', held: 1, held_at: '2026-11-29T10:00:00.000Z', paused_reason: null,
   action_fail_action: '', action_fail_count: 0, action_fail_notice_at: null,
@@ -12,20 +13,31 @@ const row: GateRow = {
   updated_at: '2026-11-29T10:00:00.000Z',
 };
 
+const stateField = { field: 'service_state', running: ['up'], missing: ['gone'] };
+const optionSpec: ReachabilityOptionSpec = { type: 'string', pattern: '^[a-z][a-z0-9-]{0,15}$', maxLength: 16, label: 'Zone' };
+
 describe('gate config and state from a row', () => {
   it('reads the stored settings and flags', () => {
-    expect(gateConfigOf(row)).toMatchObject({ url: row.url, network: '', interval_s: 30, timeout_s: 5, fail_after: 3, recover_after: 2, accept: '200-399', enabled: true });
+    expect(gateConfigOf(row)).toMatchObject({ url: row.url, options: { network: 'proxy' }, interval_s: 30, timeout_s: 5, fail_after: 3, recover_after: 2, accept: '200-399', enabled: true });
     expect(parseLastResult(row.last_result)).toMatchObject({ kind: 'fail', status: 502 });
     expect(parseLastResult('not json')).toBeNull();
+    expect(parseOptions('{"network":"proxy","ignored":2}')).toEqual({ network: 'proxy' });
+    expect(parseOptions('not json')).toEqual({});
   });
 });
 
 describe('the check result the dataset prints', () => {
-  it('needs a container_state and a boolean ok', () => {
-    expect(checkResultOf({ container_state: 'running', ok: true, status: 200, ms: 12 })).toMatchObject({ ran: true, ok: true, status: 200, ms: 12 });
-    expect(checkResultOf({ ok: true })).toBeNull();
-    expect(checkResultOf({ container_state: 'running', ok: 'yes' })).toBeNull();
-    expect(checkResultOf(null)).toBeNull();
+  it('maps the package state field to running, stopped or missing', () => {
+    expect(checkResultOf({ service_state: 'up', ok: true, status: 200, ms: 12, detail: '10.0.0.4 (net1)' }, stateField))
+      .toMatchObject({ ran: true, state: 'running', ok: true, status: 200, ms: 12, detail: '10.0.0.4 (net1)' });
+    expect(checkResultOf({ service_state: 'down', ok: false }, stateField)).toMatchObject({ state: 'stopped', ok: false });
+    expect(checkResultOf({ service_state: 'gone', ok: false }, stateField)).toMatchObject({ state: 'missing' });
+  });
+
+  it('needs the state field and a boolean ok', () => {
+    expect(checkResultOf({ ok: true }, stateField)).toBeNull();
+    expect(checkResultOf({ service_state: 'up', ok: 'yes' }, stateField)).toBeNull();
+    expect(checkResultOf(null, stateField)).toBeNull();
   });
 });
 
@@ -48,11 +60,13 @@ describe('gate validation', () => {
     expect(validateAccept('200-399,')).toBe('200-399');
     expect(acceptsStatus('200-399', 399)).toBe(true);
   });
-});
 
-describe('the on-demand check row', () => {
-  it('does not depend on the response body', () => {
-    expect(checkResultOf({ container_state: 'exited', ok: false, status: null, error: 'connection refused', ms: 5, resolved_via: '172.18.0.2' }))
-      .toMatchObject({ container_state: 'exited', ok: false, error: 'connection refused', resolved_via: '172.18.0.2' });
+  it('validates widget options by their own parameter rules', () => {
+    const specs = { zone: optionSpec, enabled: { type: 'boolean' as const } };
+    expect(validateGateOptions(specs, { zone: 'eu-west', enabled: false })).toEqual({ zone: 'eu-west', enabled: 'false' });
+    expect(validateGateOptions(specs, { zone: '' })).toEqual({});
+    expect(validateGateOptions(specs, {}, { zone: 'eu-west' })).toEqual({ zone: 'eu-west' });
+    expect(() => validateGateOptions(specs, { zone: 'EU WEST' })).toThrow(/options.zone/);
+    expect(() => validateGateOptions(specs, { other: 'x' })).toThrow(/does not declare|not one this widget/);
   });
 });
