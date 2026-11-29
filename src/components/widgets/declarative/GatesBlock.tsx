@@ -10,11 +10,11 @@ import { ConfirmActionDialog } from '@/components/widgets/shared/ConfirmActionDi
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { readJson } from '@/lib/api/readJson';
 import { useAuth } from '@/providers/AuthProvider';
+import type { ReachabilityGate } from '@/lib/reachability/dto';
 import type { ReachabilitySpec } from '@/lib/widgets/runtime/spec-reachability';
-import { ReachabilityGateDialog, type ContainerGate } from './ReachabilityGateDialog';
+import { ReachabilityGateDialog } from './ReachabilityGateDialog';
 
-const DEFAULT_EMPTY = 'No gates yet. Open a container’s menu and choose “Run only while reachable…”.';
-const baseUrl = (serverId: string) => `/api/servers/${encodeURIComponent(serverId)}/container-gates`;
+const baseUrl = (serverId: string) => `/api/servers/${encodeURIComponent(serverId)}/gates`;
 
 function when(iso: string | null): string {
   if (!iso) return 'never';
@@ -22,30 +22,35 @@ function when(iso: string | null): string {
   return Number.isNaN(d.getTime()) ? 'never' : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 }
 
-function lastResult(gate: ContainerGate): string {
+function lastResult(gate: ReachabilityGate): string {
   const r = gate.last_result;
   if (!r) return 'not checked yet';
   if (r.kind === 'unknown') return `unknown: ${r.error || 'the check could not run'}`;
-  return `${r.kind === 'ok' ? 'ok' : 'failed'}${r.status === null ? '' : ` · ${r.status}`}${r.ms === null ? '' : ` · ${r.ms} ms`}${r.resolved_via ? ` · ${r.resolved_via}` : ''}`;
+  const state = r.state ? ` · ${r.state}` : '';
+  const detail = r.detail ? ` · ${r.detail}` : '';
+  return `${r.kind === 'ok' ? 'ok' : 'failed'}${r.status === null ? '' : ` · ${r.status}`}${r.ms === null ? '' : ` · ${r.ms} ms`}${state}${detail}`;
 }
 
 interface TableProps {
-  gates: ContainerGate[];
+  gates: ReachabilityGate[];
+  noun: string;
   viewerId: string | null;
   busy: string | null;
   empty: string;
-  onToggle: (gate: ContainerGate, enabled: boolean) => void;
-  onTakeOver: (gate: ContainerGate) => void;
+  showServer?: boolean;
+  onToggle: (gate: ReachabilityGate, enabled: boolean) => void;
+  onTakeOver: (gate: ReachabilityGate) => void;
   onTakeOverAll: () => void;
-  onEdit: (gate: ContainerGate) => void;
-  onDelete: (gate: ContainerGate) => Promise<void>;
+  onEdit?: (gate: ReachabilityGate) => void;
+  onDelete: (gate: ReachabilityGate) => Promise<void>;
 }
 
 /** The gate rows without any data loading, so a render test and the block share one table. */
-export function GatesTable({ gates, viewerId, busy, empty, onToggle, onTakeOver, onTakeOverAll, onEdit, onDelete }: TableProps) {
-  const [confirm, setConfirm] = useState<ContainerGate | null>(null);
-  const notMine = (gate: ContainerGate) => gate.can_manage && !!viewerId && (gate.created_by.type !== 'user' || gate.created_by.id !== viewerId);
+export function GatesTable({ gates, noun, viewerId, busy, empty, showServer, onToggle, onTakeOver, onTakeOverAll, onEdit, onDelete }: TableProps) {
+  const [confirm, setConfirm] = useState<ReachabilityGate | null>(null);
+  const notMine = (gate: ReachabilityGate) => gate.can_manage && !!viewerId && (gate.created_by.type !== 'user' || gate.created_by.id !== viewerId);
   const others = gates.filter(notMine);
+  const heading = noun.charAt(0).toUpperCase() + noun.slice(1);
   if (gates.length === 0) return <p className="text-sm text-muted-foreground">{empty}</p>;
   return (
     <>
@@ -61,7 +66,8 @@ export function GatesTable({ gates, viewerId, busy, empty, onToggle, onTakeOver,
         <Table>
           <TableHeader>
             <TableRow>
-              <TableHead>Container</TableHead>
+              <TableHead>{heading}</TableHead>
+              {showServer && <TableHead>Server</TableHead>}
               <TableHead>URL</TableHead>
               <TableHead>State</TableHead>
               <TableHead>Last check</TableHead>
@@ -75,13 +81,14 @@ export function GatesTable({ gates, viewerId, busy, empty, onToggle, onTakeOver,
                 <TableCell>
                   <div className="font-mono text-xs">{gate.resource.name}</div>
                   <div className="text-[11px] text-muted-foreground">
-                    runs as {gate.created_by.name}{gate.created_by.type === 'api_key' ? ' (API key)' : ''}
+                    {gate.resource.kind} · runs as {gate.created_by.name}{gate.created_by.type === 'api_key' ? ' (API key)' : ''}
                     {notMine(gate) && (
                       <button type="button" className="ml-1 underline underline-offset-2 hover:text-foreground disabled:opacity-50" disabled={busy !== null}
                         onClick={() => onTakeOver(gate)}>Run as me</button>
                     )}
                   </div>
                 </TableCell>
+                {showServer && <TableCell className="whitespace-nowrap text-xs">{gate.server_name || gate.server_id}</TableCell>}
                 <TableCell className="max-w-[14rem] truncate font-mono text-xs" title={gate.url}>{gate.url}</TableCell>
                 <TableCell>
                   <div className="flex flex-wrap gap-1">
@@ -101,10 +108,12 @@ export function GatesTable({ gates, viewerId, busy, empty, onToggle, onTakeOver,
                 </TableCell>
                 <TableCell>
                   <div className="flex items-center">
-                    <Button type="button" variant="ghost" size="sm" disabled={busy === gate.id}
-                      onClick={() => onEdit(gate)} aria-label={`Edit the gate for ${gate.resource.name}`}>
-                      <Pencil className="size-3" aria-hidden /> Edit
-                    </Button>
+                    {onEdit && (
+                      <Button type="button" variant="ghost" size="sm" disabled={busy === gate.id}
+                        onClick={() => onEdit(gate)} aria-label={`Edit the gate for ${gate.resource.name}`}>
+                        <Pencil className="size-3" aria-hidden /> Edit
+                      </Button>
+                    )}
                     <Button type="button" variant="ghost" size="sm" className="text-destructive" disabled={busy === gate.id || !gate.can_manage}
                       onClick={() => setConfirm(gate)} aria-label={`Delete the gate for ${gate.resource.name}`}>
                       {busy === gate.id ? <Loader2 className="size-3 animate-spin" aria-hidden /> : <Trash2 className="size-3" aria-hidden />}
@@ -121,8 +130,8 @@ export function GatesTable({ gates, viewerId, busy, empty, onToggle, onTakeOver,
         onOpenChange={value => { if (!value) setConfirm(null); }}
         title={confirm ? `Delete the gate for ${confirm.resource.name}?` : 'Delete gate?'}
         description={confirm?.held
-          ? 'The container the gate stopped stays stopped. Bosun will not start it for you.'
-          : 'Bosun stops checking this URL. The container stays as it is.'}
+          ? `The ${noun} the gate stopped stays stopped. Bosun will not start it for you.`
+          : `Bosun stops checking this URL. The ${noun} stays as it is.`}
         confirmLabel="Delete gate"
         destructive
         onConfirm={async () => { if (confirm) await onDelete(confirm); setConfirm(null); }}
@@ -138,19 +147,19 @@ interface Props {
   empty?: string;
 }
 
-/** The server's gates of this widget type, with enable, delete, Run as me and an editor for each container. */
+/** The server's gates of this widget type, with enable, delete, Run as me and an editor for each resource. */
 export function GatesBlock({ serverId, widgetType, reachability, empty }: Props) {
   const { user } = useAuth();
-  const [gates, setGates] = useState<ContainerGate[] | null>(null);
+  const [gates, setGates] = useState<ReachabilityGate[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
-  const [editing, setEditing] = useState<ContainerGate | null>(null);
+  const [editing, setEditing] = useState<ReachabilityGate | null>(null);
 
   const load = useCallback(async () => {
     setError(null);
     try {
       const res = await fetchWithAuth(baseUrl(serverId));
-      const json = await readJson<{ data?: { gates: ContainerGate[] }; error?: { message?: string } }>(res);
+      const json = await readJson<{ data?: { gates: ReachabilityGate[] }; error?: { message?: string } }>(res);
       if (!res.ok || !json.data) throw new Error(json.error?.message || `HTTP ${res.status}`);
       setGates(json.data.gates.filter(gate => gate.widget_type === widgetType));
     } catch (err) {
@@ -160,8 +169,9 @@ export function GatesBlock({ serverId, widgetType, reachability, empty }: Props)
   }, [serverId, widgetType]);
   useEffect(() => { void load(); }, [load]);
 
-  const save = async (gate: ContainerGate, body: Record<string, unknown>) => {
-    const res = await fetchWithAuth(`${baseUrl(serverId)}/${encodeURIComponent(gate.resource.name)}`, {
+  const gatePath = (gate: ReachabilityGate) => `${baseUrl(serverId)}/${encodeURIComponent(gate.resource.kind)}/${encodeURIComponent(gate.resource.name)}`;
+  const save = async (gate: ReachabilityGate, body: Record<string, unknown>) => {
+    const res = await fetchWithAuth(gatePath(gate), {
       method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
     });
     const json = await readJson<{ error?: { message?: string } }>(res);
@@ -171,14 +181,15 @@ export function GatesBlock({ serverId, widgetType, reachability, empty }: Props)
     setBusy(id); setError(null);
     try { await work(); await load(); } catch (err) { setError(err instanceof Error ? err.message : String(err)); } finally { setBusy(null); }
   };
-  const remove = async (gate: ContainerGate) => {
-    const res = await fetchWithAuth(`${baseUrl(serverId)}/${encodeURIComponent(gate.resource.name)}`, { method: 'DELETE' });
+  const remove = async (gate: ReachabilityGate) => {
+    const res = await fetchWithAuth(gatePath(gate), { method: 'DELETE' });
     const json = await readJson<{ error?: { message?: string } }>(res);
     if (!res.ok) throw new Error(json.error?.message || `HTTP ${res.status}`);
     await load();
   };
-  const notMine = (gate: ContainerGate) => gate.can_manage && !!user && (gate.created_by.type !== 'user' || gate.created_by.id !== user.id);
+  const notMine = (gate: ReachabilityGate) => gate.can_manage && !!user && (gate.created_by.type !== 'user' || gate.created_by.id !== user.id);
   const others = (gates ?? []).filter(notMine);
+  const noun = reachability?.noun || 'resource';
 
   return (
     <div className="space-y-3">
@@ -186,9 +197,10 @@ export function GatesBlock({ serverId, widgetType, reachability, empty }: Props)
       {!gates ? <LoadingSpinner /> : (
         <GatesTable
           gates={gates}
+          noun={noun}
           viewerId={user?.id ?? null}
           busy={busy}
-          empty={empty || DEFAULT_EMPTY}
+          empty={empty || `No gates yet. Open a ${noun}’s menu and choose “Run only while reachable…”.`}
           onToggle={(gate, enabled) => void run(gate.id, () => save(gate, { enabled }))}
           onTakeOver={gate => void run(gate.id, () => save(gate, {}))}
           onTakeOverAll={() => void run('all', async () => { for (const gate of others) await save(gate, {}); })}
@@ -202,9 +214,8 @@ export function GatesBlock({ serverId, widgetType, reachability, empty }: Props)
           onOpenChange={open => { if (!open) setEditing(null); }}
           serverId={serverId}
           widgetType={widgetType}
-          container={editing.resource.name}
+          resource={editing.resource.name}
           reachability={reachability}
-          checkParam={reachability.checkParam}
           canCreate={editing.can_manage}
           onChanged={() => void load()}
         />
