@@ -10,6 +10,7 @@ import { rqlite } from '@/lib/db/rqlite-client';
 import { bundledIds, catalogIds, readBundledPackages, removedBundledIds } from '@/lib/widgets/bundled';
 import { WIDGET_API_LEVEL, requiredApiLevel } from '@/lib/widgets/api-level';
 import { clusterApiState, clusterCanRun } from '@/lib/widgets/cluster-level';
+import { packageHoldApplies, readPackageHolds, type PackageHold } from '@/lib/widgets/package-hold';
 
 export interface SeedInstalled { source: 'github' | 'upload' | 'bundled'; version: string }
 export type SeedAction = 'install' | 'upgrade' | 'skip' | 'defer';
@@ -21,11 +22,13 @@ export interface SeedCluster { minimum: number | null; requiresApi: number }
  * What the seed does with one bundled package. Pure: a removed package stays removed, a zip upload is never touched,
  * and nothing is reinstalled at the same version or downgraded. A version that needs an API level above the cluster
  * minimum is deferred: writing it would leave the nodes that are behind unable to use the widget. Deferral does not
- * change what is installed, so the same decision is made again when the retry runs.
+ * change what is installed, so the same decision is made again when the retry runs. A package a rollback put back on
+ * purpose (`held`) is not upgraded again while the cluster is still at or below the level the hold was taken at.
  */
 export function seedDecision(
   bundledVersion: string, installed: SeedInstalled | null, removed: boolean,
   cluster: SeedCluster = { minimum: WIDGET_API_LEVEL, requiresApi: 1 },
+  held: PackageHold | null = null,
 ): SeedAction {
   if (removed) return 'skip';
   let action: SeedAction;
@@ -33,6 +36,7 @@ export function seedDecision(
   else if (installed.source === 'upload') return 'skip';
   else action = compareVersions(bundledVersion, installed.version) > 0 ? 'upgrade' : 'skip';
   if (action === 'skip') return 'skip';
+  if (action === 'upgrade' && packageHoldApplies(held, cluster.minimum)) return 'skip';
   return clusterCanRun(cluster.requiresApi, cluster.minimum) ? action : 'defer';
 }
 
@@ -81,11 +85,12 @@ async function seedOnce(): Promise<void> {
     const { packages, errors } = readBundledPackages();
     for (const e of errors) console.warn(`[widgets] bundled package skipped: ${e}`);
     const removed = await removedBundledIds();
+    const holds = await readPackageHolds();
     for (const { manifest, files } of packages) {
       try {
         const requiresApi = requiredApiLevel(manifest.requires);
         const have = await getInstalledPackage(manifest.id);
-        const action = seedDecision(manifest.version, have?.pkg ?? null, removed.includes(manifest.id), { minimum, requiresApi });
+        const action = seedDecision(manifest.version, have?.pkg ?? null, removed.includes(manifest.id), { minimum, requiresApi }, holds[manifest.id] ?? null);
         if (action === 'defer') { logDeferred(manifest.id, manifest.version, requiresApi, minimum); continue; }
         forgetDeferred(manifest.id);
         if (action === 'skip') {
@@ -105,7 +110,7 @@ async function seedOnce(): Promise<void> {
         console.warn(`[widgets] could not install bundled package ${manifest.id}: ${err instanceof Error ? err.message : err}`);
       }
     }
-    await adoptLegacyTypes(removed, minimum);
+    await adoptLegacyTypes(removed, minimum, holds);
   } catch (err) {
     console.warn(`[widgets] bundled packages: ${err instanceof Error ? err.message : err}`);
   }
@@ -130,7 +135,7 @@ async function migrateCredentials(): Promise<void> {
  * package provides gets the package of the image that has it, even when that package is not preinstalled, so upgrading never breaks
  * an existing widget. Seeded types nobody uses and no package provides are dropped, so they are not offered with nothing behind them.
  */
-async function adoptLegacyTypes(removed: string[], clusterMinimum: number | null): Promise<void> {
+async function adoptLegacyTypes(removed: string[], clusterMinimum: number | null, holds: Record<string, PackageHold>): Promise<void> {
   const orphans = await rqlite.query(
     'SELECT type, (SELECT COUNT(*) FROM widgets w WHERE w.widget_type = c.type) FROM custom_widgets c WHERE c.package_id IS NULL AND c.builtin = 1');
   const inUse = new Set<string>((orphans.values ?? []).filter(r => Number(r[1]) > 0).map(r => String(r[0])));
@@ -140,6 +145,7 @@ async function adoptLegacyTypes(removed: string[], clusterMinimum: number | null
     for (const { manifest, files } of packages) {
       if (!manifest.widgets.some(w => inUse.has(w.type))) continue;
       const requiresApi = requiredApiLevel(manifest.requires);
+      if (packageHoldApplies(holds[manifest.id] ?? null, clusterMinimum)) continue;
       if (!clusterCanRun(requiresApi, clusterMinimum)) {
         logDeferred(manifest.id, manifest.version, requiresApi, clusterMinimum);
         continue;

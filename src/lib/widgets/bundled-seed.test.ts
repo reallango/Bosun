@@ -65,6 +65,36 @@ describe('seedDecision and the cluster minimum', () => {
   });
 });
 
+describe('seedDecision and a package a rollback put back', () => {
+  // A rollback restores the package and holds it at the level the rollback was started from (the newer build).
+  const hold = { version: '1.0.0', apiLevel: 15 };
+
+  it('does not upgrade a held package while the cluster minimum is still at or below that level', () => {
+    // Still on the newer build right after the restore, before any node was replaced.
+    expect(seedDecision('1.1.0', { source: 'bundled', version: '1.0.0' }, false, { minimum: 15, requiresApi: 5 }, hold)).toBe('skip');
+    // Mixed, then all on the older build.
+    expect(seedDecision('1.1.0', { source: 'bundled', version: '1.0.0' }, false, { minimum: 10, requiresApi: 5 }, hold)).toBe('skip');
+    expect(seedDecision('1.1.0', { source: 'bundled', version: '1.0.0' }, false, { minimum: 10, requiresApi: 15 }, hold)).toBe('skip');
+  });
+
+  it('upgrades again once every node is above the level the hold was taken at', () => {
+    expect(seedDecision('1.1.0', { source: 'bundled', version: '1.0.0' }, false, { minimum: 16, requiresApi: 5 }, hold)).toBe('upgrade');
+  });
+
+  it('upgrades normally after a roll forward clears the holds', () => {
+    expect(seedDecision('1.1.0', { source: 'bundled', version: '1.0.0' }, false, { minimum: 15, requiresApi: 15 }, null)).toBe('upgrade');
+  });
+
+  it('keeps holding when the cluster minimum is unknown', () => {
+    expect(seedDecision('1.1.0', { source: 'bundled', version: '1.0.0' }, false, { minimum: null, requiresApi: 5 }, hold)).toBe('skip');
+  });
+
+  it('does not change what the seed does when nothing would be written anyway', () => {
+    expect(seedDecision('1.0.0', { source: 'bundled', version: '1.0.0' }, false, { minimum: 10, requiresApi: 5 }, hold)).toBe('skip');
+    expect(seedDecision('1.1.0', null, false, { minimum: 10, requiresApi: 5 }, hold)).toBe('install');
+  });
+});
+
 /** The Docker package's real manifest, optionally without the credential kinds' view_permission (an older build). */
 const dockerManifest = (withViewPermission: boolean): PackageManifest => {
   const raw = JSON.parse(fs.readFileSync('widgets/docker/manifest.json', 'utf8'));

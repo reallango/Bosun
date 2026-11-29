@@ -764,6 +764,25 @@ const V24_CONTAINER_GATE_ACTION_FAILURES: string[] = [
     `ALTER TABLE container_gates ADD COLUMN action_fail_count INTEGER NOT NULL DEFAULT 0`,
     `ALTER TABLE container_gates ADD COLUMN action_fail_notice_at TEXT`,
 ];
+
+// ---- Version 25: widget package history ----
+// Every upgrade keeps the version it replaced (manifest and files), so a Bosun rollback can optionally put the
+// widget packages back to the versions that were installed before the update. The last three versions per package
+// are kept; older ones are pruned on install. `source` and `source_ref` are those of the replaced version, so a
+// restore goes through the normal install path with the same origin.
+const V25_WIDGET_PACKAGE_HISTORY: string[] = [
+    `CREATE TABLE IF NOT EXISTS widget_package_history (
+        id TEXT PRIMARY KEY,
+        package_id TEXT NOT NULL,
+        version TEXT NOT NULL,
+        manifest TEXT NOT NULL,
+        files TEXT NOT NULL DEFAULT '{}',
+        source TEXT NOT NULL,
+        source_ref TEXT,
+        replaced_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_widget_package_history_package ON widget_package_history(package_id, replaced_at)`,
+];
 const V22_WIDGET_CREDENTIALS: string[] = [
     // Entries of a widget package's credential kinds (a Git token for one owner, a backup destination for one host).
     // `secrets_enc` is never selected by a read path; only the runner decrypts one entry to hand it to its script.
@@ -854,6 +873,7 @@ export const MIGRATIONS: Migration[] = [
     { version: 22, name: 'widget_credentials', statements: V22_WIDGET_CREDENTIALS },
     { version: 23, name: 'container_gates', statements: V23_CONTAINER_GATES },
     { version: 24, name: 'container_gate_action_failures', statements: V24_CONTAINER_GATE_ACTION_FAILURES },
+    { version: 25, name: 'widget_package_history', statements: V25_WIDGET_PACKAGE_HISTORY },
 ];
 
 /** The schema version this build expects. */
@@ -897,6 +917,7 @@ export const CORE_TABLES: string[] = [
     'schedule_runs',
     'widget_credentials',
     'container_gates',
+    'widget_package_history',
 ];
 
 export class LegacySchemaError extends Error {
