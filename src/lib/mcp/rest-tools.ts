@@ -1038,9 +1038,16 @@ export function restTools(): CatalogTool[] {
       name: 'update_action', title: 'Check, start or roll back an update', method: 'POST', route: 'system/update',
       destructive: true, keepConfirm: true,
       confirmText: 'Starting a rollout restarts Bosun nodes; a rollback replaces the running version.',
-      description: 'Check for an update, start a rollout or roll back. Full access (a Full access API key or a signed-in user). Requires confirm: true (check ignores it).',
+      description: 'Check for an update, start a rollout or roll back. Full access (a Full access API key or a signed-in user). Requires confirm: true (check ignores it). A rollback may also roll widget packages back: packages is "none" (default), "all", or a list of package ids (GET system/update lists the incompatible ones).',
       properties: {
         action: str('What to do.', { enum: ['check', 'start', 'rollback'] }), target: str('Target commit or version for a rollout.'),
+        packages: {
+          description: 'Widget packages to roll back: "none" (default), "all", or a list of package ids.',
+          anyOf: [
+            { type: 'string', enum: ['none', 'all'] },
+            { type: 'array', items: { type: 'string' }, maxItems: 100 },
+          ],
+        },
       },
       required: ['action'],
     }),

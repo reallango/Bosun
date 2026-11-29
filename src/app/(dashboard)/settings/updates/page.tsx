@@ -10,7 +10,7 @@ import { Label } from '@/components/ui/label';
 import { LoadingSpinner } from '@/components/shared/LoadingSpinner';
 import { ErrorState } from '@/components/shared/ErrorState';
 import { AdminOnlyNotice } from '@/components/settings/access-ui';
-import { ConfirmActionDialog } from '@/components/widgets/shared/ConfirmActionDialog';
+import { RollbackDialog, type RollbackPackagePreview } from '@/components/settings/RollbackDialog';
 import { useToast } from '@/components/ui/toast';
 import { useAuth } from '@/hooks/useAuth';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
@@ -27,10 +27,18 @@ interface Status {
   plan: { node: string; server_id: string | null; project: string | null; service: string | null; as: string | null }[];
   problems: string[];
   previous: string | null;
+  /** The widget packages a rollback would find (null when there is nothing to roll back to). */
+  rollbackPackages: RollbackPackagePreview | null;
   rollout: {
     kind: 'update' | 'rollback'; target: string; from: string | null; image: string; started_by: string; started_at: string;
     finished_at: string | null; status: string; backup: string | null;
     steps: { node: string; self: boolean; status: string; message: string | null }[];
+    package_rollback?: {
+      choice: 'none' | 'all' | string[];
+      restored: { id: string; name: string; from: string | null; to: string | null }[];
+      skipped: { id: string; name: string; from: string | null; to: string | null; reason: string | null }[];
+      incompatible: { id: string; name: string }[];
+    } | null;
   } | null;
 }
 
@@ -178,6 +186,15 @@ export default function UpdatesPage() {
                     <span className="font-mono">{s.rollout.image}</span>, started by {s.rollout.started_by} {formatDistanceToNow(new Date(s.rollout.started_at))}
                     {s.rollout.backup && <> · database backup: <span className="font-mono">{s.rollout.backup}</span></>}
                   </p>
+                  {s.rollout.package_rollback && (
+                    <p className="text-xs text-muted-foreground">
+                      Widget packages:{' '}
+                      {s.rollout.package_rollback.restored.length
+                        ? `${s.rollout.package_rollback.restored.map(r => `${r.name || r.id} ${r.from ?? '?'} → ${r.to ?? '?'}`).join(', ')}`
+                        : s.rollout.package_rollback.choice === 'none' ? 'not rolled back' : 'none needed rolling back'}
+                      {s.rollout.package_rollback.skipped.length > 0 && `; skipped ${s.rollout.package_rollback.skipped.map(r => `${r.name || r.id}${r.reason ? ` (${r.reason})` : ''}`).join(', ')}`}.
+                    </p>
+                  )}
                   <ul className="space-y-1">
                     {s.rollout.steps.map(st => (
                       <li key={st.node} className="flex items-center gap-2 text-xs">
@@ -207,21 +224,13 @@ export default function UpdatesPage() {
         )}
       </div>
 
-      <ConfirmActionDialog
+      <RollbackDialog
         open={confirmRollback && !!previous}
         onOpenChange={setConfirmRollback}
-        title={`Roll back to ${short(previous)}?`}
-        description={
-          <>
-            Every node goes back to <span className="font-mono">{short(previous)}</span> one at a time (this node last).
-            The database is backed up first but is <strong>not</strong> restored: schema changes made by the newer version
-            stay. Bosun&apos;s migrations only add, so the older version keeps working, but a rollback across a release
-            that changed data may need the backup.
-          </>
-        }
-        confirmLabel={`Roll back to ${short(previous)}`}
-        destructive
-        onConfirm={async () => { await post({ action: 'rollback', confirm: true }, 'rollback', true); }}
+        targetShort={short(previous)}
+        preview={s?.rollbackPackages ?? null}
+        busy={busy !== null}
+        onRollback={async (packages) => { await post({ action: 'rollback', confirm: true, packages }, 'rollback', true); }}
       />
     </>
   );

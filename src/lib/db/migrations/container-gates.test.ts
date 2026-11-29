@@ -8,7 +8,7 @@ describe('the container_gates migration', () => {
   it('comes last, after the schedules and credentials migrations', () => {
     expect(m).toBeDefined();
     expect(m.version).toBe(23);
-    expect(SCHEMA_VERSION).toBe(24);
+    expect(SCHEMA_VERSION).toBeGreaterThanOrEqual(24);
     expect(MIGRATIONS.filter(x => x.version === 23)).toHaveLength(1);
     expect(new Set(MIGRATIONS.map(x => x.version)).size).toBe(MIGRATIONS.length);
   });

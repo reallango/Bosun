@@ -16,6 +16,7 @@ import { contentHashOf } from '@/lib/widgets/materialize';
 import { materializeNow } from '@/lib/widgets/materialize-db';
 import { markBundledRemoved, unmarkBundledRemoved, isBundledId } from '@/lib/widgets/bundled';
 import { packageSecretRows } from '@/lib/widgets/package-secrets';
+import { historyStatements } from '@/lib/widgets/package-history';
 import { cancelJob } from '@/lib/widgets/jobs/runtime';
 import { finishJob, getJob } from '@/lib/widgets/jobs/store';
 import { minSizeStatements, parseMinSize, type MinSizeRow } from '@/lib/widgets/instance-min-size';
@@ -190,6 +191,9 @@ export async function installPackage(opts: InstallOptions): Promise<InstallResul
 
   const source = `package:${manifest.id}`;
   const stmts: { sql: string; params?: unknown[] }[] = [];
+  // Keep the version this install replaces (manifest and files), so a Bosun rollback can put it back. The same
+  // transaction prunes the older copies, so a failed install leaves no history behind.
+  if (existing) stmts.push(...historyStatements(existing.pkg, existing.files));
   // What every node compares with the copy on its disk (see materialize.ts).
   const manifestJson = JSON.stringify(manifestToJson(manifest));
   const contentHash = contentHashOf(manifestJson, files);

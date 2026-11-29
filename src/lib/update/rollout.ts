@@ -23,12 +23,20 @@ import { health, listNodes, configuredWebPort, recordSelf, webAddress, type Node
 import { bosunVersion, commitTag } from './version';
 import { UpdateError } from './errors';
 import { previousCommit, rollbackImageProblem, rollbackTarget, rolloutRunning, sameCommit, usableCommit, type RolloutKind } from './rollback';
+import { clusterMinimumLevel } from '@/lib/widgets/cluster-level';
+import { listInstalledPackages } from '@/lib/widgets/package-store';
+import {
+  packageRollbackPreview, rollbackPackages, snapshotPackages, describePackageRollback,
+  type PackageChoice, type PackageRollbackItem, type PackageRollbackOutcome, type PackageSnapshotEntry,
+} from '@/lib/widgets/package-rollback';
+import { clearPackageHolds } from '@/lib/widgets/package-hold';
 
 export { UpdateError } from './errors';
 export type { RolloutKind } from './rollback';
+export type { PackageChoice, PackageSnapshotEntry, PackageRollbackOutcome } from '@/lib/widgets/package-rollback';
 
 export interface UpdateConfig { image: string; channel: string; webPort: number }
-export interface Latest { commit: string | null; checked_at: string; error: string | null }
+export interface Latest { commit: string | null; checked_at: string; error: string | null; api_level?: number | null }
 export interface PlanStep {
   node: string; self: boolean; server_id: string | null; project: string | null; service: string | null; as: string | null;
   /** The container Bosun runs in on that server. */
@@ -40,6 +48,21 @@ export interface PlanStep {
 export interface Rollout {
   id: string; kind: RolloutKind; target: string; from: string | null; image: string; started_by: string; started_at: string;
   finished_at: string | null; status: 'running' | 'done' | 'failed'; backup: string | null; steps: PlanStep[];
+  /** Every installed widget package when this rollout started, so a later rollback knows which versions to restore. */
+  packages?: PackageSnapshotEntry[];
+  /** The widget API level of the build the cluster ran before this rollout. */
+  from_api_level?: number | null;
+  /** The widget API level of the build this rollout moves to. */
+  to_api_level?: number | null;
+  /** What the package rollback did (a rollback only). */
+  package_rollback?: PackageRollbackOutcome | null;
+}
+
+/** What a rollback would do with the installed widget packages, shown before it is confirmed. */
+export interface RollbackPackagePreview {
+  target: string;
+  targetApiLevel: number | null;
+  packages: PackageRollbackItem[];
 }
 
 const IMAGE_RE = /^[a-z0-9.-]+\.[a-z]{2,}(:\d+)?\/[a-z0-9._/-]+$/;
@@ -87,7 +110,11 @@ export async function checkForUpdate(): Promise<Latest> {
   let latest: Latest;
   try {
     const r = await imageRevision(cfg.image, cfg.channel);
-    latest = { commit: r.commit, checked_at: new Date().toISOString(), error: r.commit ? null : `no image for "${cfg.channel}" yet (the image workflow publishes main and dev)` };
+    latest = {
+      commit: r.commit, checked_at: new Date().toISOString(),
+      error: r.commit ? null : `no image for "${cfg.channel}" yet (the image workflow publishes main and dev)`,
+      api_level: r.apiLevel ?? null,
+    };
   } catch (e) {
     latest = { commit: null, checked_at: new Date().toISOString(), error: e instanceof Error ? e.message : String(e) };
   }
@@ -156,7 +183,32 @@ export async function updateStatus() {
   const latest = await readJson<Latest>('update.latest');
   const { steps, problems } = await plan(nodes);
   const rollout = await getRollout();
-  return { config, running: bosunVersion(), latest, nodes, plan: steps, problems, rollout, previous: previousCommit(rollout) };
+  const previous = previousCommit(rollout);
+  const rollbackPackages = previous ? await rollbackPackagePreview(rollout, previous) : null;
+  return { config, running: bosunVersion(), latest, nodes, plan: steps, problems, rollout, previous, rollbackPackages };
+}
+
+/**
+ * The widget packages a rollback to `target` would find, for the confirmation screen. The target build's level comes
+ * from the rollout being undone: it recorded the level the nodes reported before it began. Older records have none,
+ * so no package is called incompatible there.
+ */
+async function rollbackPackagePreview(rollout: Rollout | null, target: string): Promise<RollbackPackagePreview> {
+  const targetApiLevel = rollout && typeof rollout.from_api_level === 'number' ? rollout.from_api_level : null;
+  const installed = await listInstalledPackages().catch(() => []);
+  const packages = await packageRollbackPreview(installed, rollout?.packages ?? [], targetApiLevel).catch(() => []);
+  return { target, targetApiLevel, packages };
+}
+
+/** The widget API level of the build a rollback goes to. The rollout record is the most robust source (no registry call). */
+export function rollbackTargetApiLevel(record: Rollout | null, imageApiLevel: number | null): number | null {
+  if (record && typeof record.from_api_level === 'number') return record.from_api_level;
+  return imageApiLevel;
+}
+
+/** The lowest widget API level among the cluster's voters (null when one did not say). Pure. */
+export function clusterMinimumFrom(nodes: { id: string; apiLevel: number | null }[]): number | null {
+  return clusterMinimumLevel(nodes.map(n => ({ id: n.id, level: n.apiLevel })));
 }
 
 /** Nodes that already run `target` are left alone. */
@@ -167,7 +219,14 @@ function markSkipped(steps: PlanStep[], nodes: NodeStatus[], target: string): vo
   }
 }
 
-interface Launch { target: string; kind: RolloutKind; from: string | null }
+interface Launch {
+  target: string; kind: RolloutKind; from: string | null;
+  packages: PackageSnapshotEntry[];
+  fromApiLevel: number | null;
+  toApiLevel: number | null;
+  /** Runs after the database backup and before any node moves (the package rollback of a rollback). */
+  preRun?: () => Promise<PackageRollbackOutcome>;
+}
 
 /** Back up, record the rollout, and start moving the nodes. Returns at once; progress is in the record and the bell. */
 async function launch(auth: TokenPayload, l: Launch, cfg: UpdateConfig, steps: PlanStep[], ip?: string): Promise<Rollout> {
@@ -175,11 +234,26 @@ async function launch(auth: TokenPayload, l: Launch, cfg: UpdateConfig, steps: P
     id: `${Date.now()}`, kind: l.kind, target: l.target, from: l.from, image: `${cfg.image}:${commitTag(l.target)}`,
     started_by: auth.username, started_at: new Date().toISOString(), finished_at: null, status: 'running',
     backup: await backup(l.target), steps: [...steps.filter(s => !s.self), ...steps.filter(s => s.self)],
+    packages: l.packages, from_api_level: l.fromApiLevel, to_api_level: l.toApiLevel, package_rollback: null,
   };
+  // A new rollout installs the newest packages again; do it after the backup, so a backup that fails leaves the
+  // holds of an earlier rollback in place.
+  await clearPackageHolds().catch(() => undefined);
+  // The newer build puts the widget packages back before any node moves: the older build may not know how.
+  if (l.preRun) rollout.package_rollback = await l.preRun();
   await saveRollout(rollout);
   await logAudit({
     userId: auth.userId, action: l.kind === 'rollback' ? 'bosun.rollback_start' : 'bosun.update_start', category: 'update', status: 'success', ipAddress: ip,
-    details: JSON.stringify({ target: l.target, from: l.from, image: rollout.image, backup: rollout.backup }).slice(0, 900),
+    details: JSON.stringify({
+      target: l.target, from: l.from, image: rollout.image, backup: rollout.backup,
+      ...(rollout.package_rollback ? {
+        packages: {
+          choice: rollout.package_rollback.choice,
+          restored: rollout.package_rollback.restored.map(r => ({ id: r.id, from: r.from, to: r.to })),
+          skipped: rollout.package_rollback.skipped.map(r => ({ id: r.id, reason: r.reason })),
+        },
+      } : {}),
+    }).slice(0, 900),
   }).catch(() => undefined);
   void run(rollout, cfg).catch(async err => {
     rollout.status = 'failed'; rollout.finished_at = new Date().toISOString();
@@ -201,7 +275,12 @@ export async function startRollout(auth: TokenPayload, ip?: string): Promise<Rol
   if (problems.length) throw new UpdateError(`Not ready: ${problems.join('; ')}`);
   markSkipped(steps, nodes, latest.commit);
   if (steps.every(s => s.status === 'skipped')) throw new UpdateError('Every node already runs this version', 409, 'UP_TO_DATE');
-  return launch(auth, { target: latest.commit, kind: 'update', from: usableCommit(nodes.find(n => n.self)?.commit) }, cfg, steps, ip);
+  // Record what the packages are now, so a later rollback can put them back; the newest build's level comes from its
+  // image label (the update target is not running anywhere yet).
+  const packages = await snapshotPackages().catch(() => []);
+  const fromApiLevel = clusterMinimumFrom(nodes);
+  const toApiLevel = typeof latest.api_level === 'number' ? latest.api_level : null;
+  return launch(auth, { target: latest.commit, kind: 'update', from: usableCommit(nodes.find(n => n.self)?.commit), packages, fromApiLevel, toApiLevel }, cfg, steps, ip);
 }
 
 /**
@@ -209,11 +288,11 @@ export async function startRollout(auth: TokenPayload, ip?: string): Promise<Rol
  * safety as an update: nothing may be running, the previous commit must be known and its image must still exist, and
  * the database is backed up first. The backup is not restored.
  */
-export async function startRollback(auth: TokenPayload, ip?: string): Promise<Rollout> {
+export async function startRollback(auth: TokenPayload, ip?: string, packageChoice: PackageChoice = 'none'): Promise<Rollout> {
   const current = await getRollout();
   const cfg = await getUpdateConfig();
   const choice = rollbackTarget(current, cfg.image);
-  let rev: { commit: string | null; digest: string | null };
+  let rev: { commit: string | null; digest: string | null; apiLevel?: number | null };
   try {
     rev = await imageRevision(cfg.image, commitTag(choice.target));
   } catch (e) {
@@ -226,7 +305,18 @@ export async function startRollback(auth: TokenPayload, ip?: string): Promise<Ro
   if (problems.length) throw new UpdateError(`Not ready: ${problems.join('; ')}`);
   markSkipped(steps, nodes, choice.target);
   if (steps.every(s => s.status === 'skipped')) throw new UpdateError('Every node already runs this version', 409, 'UP_TO_DATE');
-  return launch(auth, { target: choice.target, kind: 'rollback', from: usableCommit(nodes.find(n => n.self)?.commit) }, cfg, steps, ip);
+
+  // The build being rolled back recorded the level the nodes reported before it began: that is the level the target
+  // build has. The image label is only a fallback for records from before this change.
+  const targetApiLevel = rollbackTargetApiLevel(current, rev.apiLevel ?? null);
+  const fromApiLevel = clusterMinimumFrom(nodes);
+  const packages = await snapshotPackages().catch(() => []);
+  const before = current?.packages ?? [];
+  const preRun = async () => rollbackPackages({
+    installed: await listInstalledPackages().catch(() => []),
+    snapshot: before, choice: packageChoice, targetApiLevel, holdApiLevel: fromApiLevel, userId: auth.userId, ip,
+  });
+  return launch(auth, { target: choice.target, kind: 'rollback', from: usableCommit(nodes.find(n => n.self)?.commit), packages, fromApiLevel, toApiLevel: targetApiLevel, preRun }, cfg, steps, ip);
 }
 
 async function replace(step: PlanStep, image: string, target: string, self: boolean): Promise<void> {
@@ -309,7 +399,12 @@ async function finish(r: Rollout): Promise<void> {
   r.status = 'done'; r.finished_at = new Date().toISOString();
   await saveRollout(r);
   const verb = r.kind === 'rollback' ? 'rolled back to' : 'updated to';
-  await notify({ kind: 'bosun_update', severity: 'success', title: `Bosun ${verb} ${r.target.slice(0, 7)}`, message: `Every node now runs ${r.image} (started by ${r.started_by}).`, audience: 'admin', link: '/settings/updates', dedupeKey: `bosun-updated:${r.id}` });
+  const packages = describePackageRollback(r.package_rollback);
+  await notify({
+    kind: 'bosun_update', severity: 'success', title: `Bosun ${verb} ${r.target.slice(0, 7)}`,
+    message: `Every node now runs ${r.image} (started by ${r.started_by}).${packages ? ` ${packages}` : ''}`,
+    audience: 'admin', link: '/settings/updates', dedupeKey: `bosun-updated:${r.id}`,
+  });
   // Every node can now run the packages the new build ships: install the bundled versions that were deferred while
   // the cluster was mixed (see lib/widgets/bundled-seed.ts). The leader's timer retries if this node cannot write.
   await import('@/lib/widgets/bundled-seed')

@@ -21,6 +21,21 @@ const m = vi.hoisted(() => ({
   listNodes: vi.fn(),
 }));
 
+const pkgs = vi.hoisted(() => ({
+  snapshotPackages: vi.fn(),
+  rollbackPackages: vi.fn(),
+  listInstalledPackages: vi.fn(),
+  clearPackageHolds: vi.fn(),
+}));
+vi.mock('@/lib/widgets/package-rollback', () => ({
+  snapshotPackages: pkgs.snapshotPackages,
+  rollbackPackages: pkgs.rollbackPackages,
+  packageRollbackPreview: vi.fn(async () => []),
+  describePackageRollback: () => null,
+}));
+vi.mock('@/lib/widgets/package-store', () => ({ listInstalledPackages: pkgs.listInstalledPackages }));
+vi.mock('@/lib/widgets/package-hold', () => ({ clearPackageHolds: pkgs.clearPackageHolds }));
+
 vi.mock('@/lib/db/migrations', () => ({
   getConfig: async (key: string) => m.config[key] ?? null,
   setConfig: async (key: string, value: string) => { m.config[key] = value; },
@@ -66,6 +81,12 @@ beforeEach(() => {
   m.restoreBosunContainer.mockReset().mockResolvedValue('rolled back to the previous image');
   m.removeBosunBackup.mockReset().mockResolvedValue(undefined);
   m.listNodes.mockReset().mockResolvedValue([]);
+  pkgs.snapshotPackages.mockReset().mockResolvedValue([{ id: 'alpha', version: '1.0.0', source: 'bundled' }]);
+  pkgs.listInstalledPackages.mockReset().mockResolvedValue([]);
+  pkgs.rollbackPackages.mockReset().mockResolvedValue({
+    choice: 'none', targetApiLevel: 10, restored: [], skipped: [], incompatible: [],
+  });
+  pkgs.clearPackageHolds.mockReset().mockResolvedValue(undefined);
   dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bosun-rollback-'));
   process.env.RQLITE_DATA_DIR = dataDir;
 });
@@ -137,5 +158,78 @@ describe('starting a rollback', () => {
       's1', expect.objectContaining({ name: 'bosun' }), 'ghcr.io/reallango/bosun:sha-aaaaaaa',
       expect.objectContaining({ self: true, commit: OLD }),
     ));
+  });
+
+  const node = (over: Record<string, unknown> = {}) => ({
+    id: 'n1', leader: true, reachable: true, web: 'http://n1:3042', healthy: true, commit: NEW, channel: 'dev',
+    apiLevel: 15, self: true, record: { server_id: 's1', container_id: CID, commit: NEW, at },
+    ...over,
+  });
+
+  it('records the installed packages and both API levels when a rollback starts', async () => {
+    m.config['update.rollout'] = finished({ from_api_level: 10, packages: [{ id: 'alpha', version: '1.0.0', source: 'bundled' }] });
+    m.imageRevision.mockResolvedValue({ commit: OLD, digest: 'sha256:old', apiLevel: 9 });
+    m.backup.mockResolvedValue(Buffer.from('sqlite'));
+    m.listNodes.mockResolvedValue([node()]);
+    pkgs.snapshotPackages.mockResolvedValue([{ id: 'alpha', version: '2.0.0', source: 'bundled' }]);
+
+    const rollout = await startRollback(auth);
+
+    expect(rollout).toMatchObject({ target: OLD, from: NEW, from_api_level: 15, to_api_level: 10 });
+    expect(rollout.packages).toEqual([{ id: 'alpha', version: '2.0.0', source: 'bundled' }]);
+    // The rollout being undone knows the level the target build has; the image label (9) is only the fallback.
+    expect(JSON.parse(m.config['update.rollout']!)).toMatchObject({
+      from_api_level: 15, to_api_level: 10, packages: [{ id: 'alpha', version: '2.0.0', source: 'bundled' }],
+    });
+  });
+
+  it('falls back to the image label when the record being undone has no API level', async () => {
+    m.config['update.rollout'] = finished();
+    m.imageRevision.mockResolvedValue({ commit: OLD, digest: '', apiLevel: 9 });
+    m.backup.mockResolvedValue(Buffer.from('sqlite'));
+    m.listNodes.mockResolvedValue([node()]);
+
+    const rollout = await startRollback(auth);
+
+    expect(rollout.to_api_level).toBe(9);
+  });
+
+  it('rolls the chosen packages back before replacing any node, and records the outcome', async () => {
+    m.config['update.rollout'] = finished({ from_api_level: 10, packages: [{ id: 'alpha', version: '1.0.0', source: 'bundled' }] });
+    m.imageRevision.mockResolvedValue({ commit: OLD, digest: '', apiLevel: 10 });
+    m.backup.mockResolvedValue(Buffer.from('sqlite'));
+    m.listNodes.mockResolvedValue([node()]);
+    pkgs.listInstalledPackages.mockResolvedValue([{ id: 'alpha' }]);
+    const outcome = {
+      choice: 'all' as const, targetApiLevel: 10,
+      restored: [{ id: 'alpha', name: 'Alpha', from: '2.0.0', to: '1.0.0', ok: true, reason: null }],
+      skipped: [], incompatible: [],
+    };
+    pkgs.rollbackPackages.mockResolvedValue(outcome);
+
+    const rollout = await startRollback(auth, undefined, 'all');
+
+    expect(pkgs.rollbackPackages).toHaveBeenCalledWith(expect.objectContaining({
+      choice: 'all', targetApiLevel: 10, holdApiLevel: 15,
+      snapshot: [{ id: 'alpha', version: '1.0.0', source: 'bundled' }],
+    }));
+    expect(pkgs.clearPackageHolds).toHaveBeenCalled();
+    expect(pkgs.clearPackageHolds.mock.invocationCallOrder[0])
+      .toBeLessThan(pkgs.rollbackPackages.mock.invocationCallOrder[0]);
+    expect(rollout.package_rollback).toEqual(outcome);
+    await vi.waitFor(() => expect(m.replaceBosunContainer).toHaveBeenCalled());
+    expect(pkgs.rollbackPackages.mock.invocationCallOrder[0])
+      .toBeLessThan(m.replaceBosunContainer.mock.invocationCallOrder[0]);
+  });
+
+  it('does not roll packages back by default', async () => {
+    m.config['update.rollout'] = finished({ from_api_level: 10 });
+    m.imageRevision.mockResolvedValue({ commit: OLD, digest: '', apiLevel: 10 });
+    m.backup.mockResolvedValue(Buffer.from('sqlite'));
+    m.listNodes.mockResolvedValue([node()]);
+
+    await startRollback(auth);
+
+    expect(pkgs.rollbackPackages).toHaveBeenCalledWith(expect.objectContaining({ choice: 'none' }));
   });
 });

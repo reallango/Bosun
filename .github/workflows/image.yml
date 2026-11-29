@@ -41,6 +41,13 @@ jobs:
           echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
           branch="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"; echo "branch=${branch//\//-}" >> "$GITHUB_OUTPUT"   # a tag cannot hold "/"
 
+      # The widget API level goes into an image label, so a rollback can tell which packages the older build can run.
+      - name: Widget API level
+        id: widget-api
+        run: |
+          level=$(sed -nE 's/^export const WIDGET_API_LEVEL = ([0-9]+).*/\1/p' src/lib/widgets/api-level.ts | head -1)
+          echo "level=${level:-1}" >> "$GITHUB_OUTPUT"
+
       - uses: docker/setup-buildx-action@v4
 
       - name: Sign in to the registry
@@ -60,6 +67,7 @@ jobs:
           build-args: |
             BOSUN_COMMIT=${{ github.sha }}
             BOSUN_CHANNEL=${{ steps.names.outputs.branch }}
+            WIDGET_API_LEVEL=${{ steps.widget-api.outputs.level }}
           tags: |
             ${{ steps.names.outputs.image }}:${{ steps.names.outputs.branch }}
             ${{ steps.names.outputs.image }}:sha-${{ steps.names.outputs.short }}

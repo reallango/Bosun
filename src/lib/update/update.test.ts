@@ -44,13 +44,15 @@ describe('which commit an image tag was built from', () => {
       if (u.startsWith('https://ghcr.io/token')) return json({ token: 'anon' });
       if (u.endsWith('/manifests/dev')) return json({ manifests: [{ digest: 'sha256:arm', platform: { os: 'linux', architecture: 'arm64' } }, { digest: 'sha256:amd', platform: { os: 'linux', architecture: 'amd64' } }] }, { 'docker-content-digest': 'sha256:index' });
       if (u.endsWith('/manifests/sha256:amd')) return json({ config: { digest: 'sha256:cfg' } });
-      if (u.endsWith('/blobs/sha256:cfg')) return json({ config: { Labels: { 'org.opencontainers.image.revision': 'abcdef0123456789abcdef0123456789abcdef01' } } });
+      if (u.endsWith('/blobs/sha256:cfg')) return json({ config: { Labels: { 'org.opencontainers.image.revision': 'abcdef0123456789abcdef0123456789abcdef01', 'org.bosun.widget-api-level': '15' } } });
       if (u.endsWith('/manifests/nope')) return new Response('', { status: 404 });
       return new Response('', { status: 500 });
     }));
-    expect(await imageRevision('ghcr.io/reallango/bosun', 'dev')).toEqual({ commit: 'abcdef0123456789abcdef0123456789abcdef01', digest: 'sha256:index' });
+    expect(await imageRevision('ghcr.io/reallango/bosun', 'dev')).toEqual({
+      commit: 'abcdef0123456789abcdef0123456789abcdef01', digest: 'sha256:index', apiLevel: 15,
+    });
     expect(seen.find(s => s.includes('/token?'))).toContain('scope=repository%3Areallango%2Fbosun%3Apull');
     expect(seen.filter(s => s.includes('/v2/reallango/')).every(s => s.endsWith('Bearer anon'))).toBe(true);
-    expect(await imageRevision('ghcr.io/reallango/bosun', 'nope')).toEqual({ commit: null, digest: null });
+    expect(await imageRevision('ghcr.io/reallango/bosun', 'nope')).toEqual({ commit: null, digest: null, apiLevel: null });
   });
 });
