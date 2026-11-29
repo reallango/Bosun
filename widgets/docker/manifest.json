@@ -6,7 +6,7 @@
   "description": "Containers on the host with logs, a shell, start, stop and restart; edit a container, create containers and stacks (a compose file, or one from a Git repository), back containers and stacks up with restic (volumes, mapped folders, stack files and the image, with the pinned image version) and restore them, update containers and stacks to newer images with a health check and automatic rollback, and a Manage page for images, volumes, networks and backups.",
   "author": "Bosun",
   "requires": {
-    "api": 12
+    "api": 14
   },
   "permissions": [
     {
@@ -3275,6 +3275,10 @@
                 "args": {
                   "name": "context.name"
                 }
+              },
+              "images": {
+                "dataset": "images",
+                "args": {}
               }
             },
             "blocks": [
@@ -3311,8 +3315,9 @@
                 "fields": [
                   {
                     "name": "h_general",
-                    "label": "General",
-                    "input": "heading"
+                    "label": "Container",
+                    "input": "heading",
+                    "tab": "basics"
                   },
                   {
                     "name": "name",
@@ -3320,7 +3325,8 @@
                     "input": "text",
                     "value": "datasets.cur.settings.name",
                     "required": true,
-                    "placeholder": "my-container"
+                    "placeholder": "my-container",
+                    "tab": "basics"
                   },
                   {
                     "name": "image",
@@ -3328,7 +3334,13 @@
                     "input": "text",
                     "value": "datasets.cur.settings.image",
                     "required": true,
-                    "placeholder": "nginx:latest"
+                    "placeholder": "nginx:latest",
+                    "tab": "basics",
+                    "suggest": {
+                      "path": "datasets.images",
+                      "value": "ref"
+                    },
+                    "help": "Pulled first when it is not on the host. Type a few letters to pick from the images on this host."
                   },
                   {
                     "name": "restart",
@@ -3352,7 +3364,8 @@
                         "value": "on-failure",
                         "label": "On failure"
                       }
-                    ]
+                    ],
+                    "tab": "basics"
                   },
                   {
                     "name": "cmd",
@@ -3360,39 +3373,39 @@
                     "input": "lines",
                     "value": "datasets.cur.settings.cmd",
                     "placeholder": "argument",
-                    "help": "Leave empty to use the command of the image."
+                    "help": "Leave empty to use the command of the image.",
+                    "tab": "advanced"
                   },
                   {
                     "name": "entrypoint",
                     "label": "Entrypoint (one argument per line)",
                     "input": "lines",
                     "value": "datasets.cur.settings.entrypoint",
-                    "placeholder": "argument"
+                    "placeholder": "argument",
+                    "tab": "advanced"
                   },
                   {
                     "name": "workdir",
                     "label": "Working directory",
                     "input": "text",
                     "value": "datasets.cur.settings.workdir",
-                    "placeholder": "/app"
+                    "placeholder": "/app",
+                    "tab": "advanced"
                   },
                   {
                     "name": "user",
                     "label": "User",
                     "input": "text",
                     "value": "datasets.cur.settings.user",
-                    "placeholder": "1000:1000"
+                    "placeholder": "1000:1000",
+                    "tab": "advanced"
                   },
                   {
                     "name": "hostname",
                     "label": "Hostname",
                     "input": "text",
-                    "value": "datasets.cur.settings.hostname"
-                  },
-                  {
-                    "name": "h_net",
-                    "label": "Ports and network",
-                    "input": "heading"
+                    "value": "datasets.cur.settings.hostname",
+                    "tab": "advanced"
                   },
                   {
                     "name": "ports_go",
@@ -3404,32 +3417,29 @@
                         "ref": "values.image"
                       },
                       "busy": "Looking at the image…"
-                    }
+                    },
+                    "tab": "basics"
                   },
                   {
                     "name": "port",
                     "label": "Published ports",
                     "input": "rows",
                     "value": "datasets.cur.settings.port",
-                    "help": "Which port of the host reaches which port of the container. \"Publish all exposed ports\" picks a free port on the host for every port the image declares; the ports are kept when you edit the container again.",
+                    "help": "Host port → container port, and /udp for UDP. “Publish all exposed ports” picks a free host port for each port of the image.",
                     "columns": [
-                      {
-                        "name": "host_ip",
-                        "label": "Host address (optional)",
-                        "input": "text",
-                        "placeholder": "127.0.0.1"
-                      },
                       {
                         "name": "host_port",
                         "label": "Host port",
                         "input": "number",
-                        "placeholder": "8080"
+                        "placeholder": "8080",
+                        "validate": "port"
                       },
                       {
                         "name": "container_port",
-                        "label": "Container port",
+                        "label": "→ Container port",
                         "input": "number",
-                        "placeholder": "80"
+                        "placeholder": "80",
+                        "validate": "port"
                       },
                       {
                         "name": "protocol",
@@ -3450,6 +3460,13 @@
                           }
                         ],
                         "default": "tcp"
+                      },
+                      {
+                        "name": "host_ip",
+                        "label": "Host address",
+                        "input": "text",
+                        "placeholder": "127.0.0.1",
+                        "advanced": true
                       }
                     ],
                     "format": [
@@ -3470,7 +3487,14 @@
                         "prefix": "/"
                       }
                     ],
-                    "parse": "^(?:(?<host_ip>[0-9a-fA-F:.]+?):)?(?<host_port>[0-9]+):(?<container_port>[0-9]+)(?:/(?<protocol>tcp|udp|sctp))?$"
+                    "parse": "^(?:(?<host_ip>[0-9a-fA-F:.]+?):)?(?<host_port>[0-9]+):(?<container_port>[0-9]+)(?:/(?<protocol>tcp|udp|sctp))?$",
+                    "tab": "basics",
+                    "conflict": {
+                      "column": "host_port",
+                      "path": "data",
+                      "value": "ports",
+                      "exclude": "context.name"
+                    }
                   },
                   {
                     "name": "network",
@@ -3480,6 +3504,12 @@
                     "optionsFrom": {
                       "path": "datasets.networks",
                       "value": "name"
+                    },
+                    "tab": "basics",
+                    "elevated": {
+                      "values": [
+                        "host"
+                      ]
                     }
                   },
                   {
@@ -3487,33 +3517,31 @@
                     "label": "Network aliases",
                     "input": "lines",
                     "value": "datasets.cur.settings.network_alias",
-                    "placeholder": "alias"
+                    "placeholder": "alias",
+                    "tab": "advanced"
                   },
                   {
                     "name": "dns",
                     "label": "DNS servers",
                     "input": "lines",
                     "value": "datasets.cur.settings.dns",
-                    "placeholder": "1.1.1.1"
+                    "placeholder": "1.1.1.1",
+                    "tab": "advanced"
                   },
                   {
                     "name": "add_host",
                     "label": "Extra hosts",
                     "input": "lines",
                     "value": "datasets.cur.settings.add_host",
-                    "placeholder": "host:10.0.0.5"
-                  },
-                  {
-                    "name": "h_storage",
-                    "label": "Storage",
-                    "input": "heading"
+                    "placeholder": "host:10.0.0.5",
+                    "tab": "advanced"
                   },
                   {
                     "name": "volume",
                     "label": "Volumes and folders",
                     "input": "rows",
                     "value": "datasets.cur.settings.volume",
-                    "help": "A volume is storage Docker manages; a folder is a folder of the host shown inside the container. Read only keeps the container from changing it.",
+                    "help": "A volume is storage Docker manages; a folder of the host is a path such as /srv/data. Read only keeps the container from changing it.",
                     "columns": [
                       {
                         "name": "type",
@@ -3533,13 +3561,14 @@
                       },
                       {
                         "name": "source",
-                        "label": "Volume name or host folder",
+                        "label": "Volume or host folder",
                         "input": "text",
                         "placeholder": "my-volume or /srv/data",
                         "suggest": {
                           "path": "datasets.volumes",
                           "value": "name"
-                        }
+                        },
+                        "custom": "New volume…"
                       },
                       {
                         "name": "target",
@@ -3588,6 +3617,32 @@
                         "then": "folder",
                         "else": "volume"
                       }
+                    },
+                    "tab": "storage",
+                    "elevated": {
+                      "pathColumn": "source",
+                      "paths": [
+                        "/etc",
+                        "/root",
+                        "/proc",
+                        "/sys",
+                        "/dev",
+                        "/boot",
+                        "/usr",
+                        "/bin",
+                        "/sbin",
+                        "/lib",
+                        "/lib32",
+                        "/lib64",
+                        "/libx32",
+                        "/run",
+                        "/var/run",
+                        "/var/lib/docker",
+                        "/var/lib/containerd",
+                        "/var/lib/kubelet",
+                        "/var/spool/cron"
+                      ],
+                      "homes": "/home"
                     }
                   },
                   {
@@ -3595,12 +3650,8 @@
                     "label": "Temporary file systems",
                     "input": "lines",
                     "value": "datasets.cur.settings.tmpfs",
-                    "placeholder": "/tmp"
-                  },
-                  {
-                    "name": "h_env",
-                    "label": "Environment and labels",
-                    "input": "heading"
+                    "placeholder": "/tmp",
+                    "tab": "storage"
                   },
                   {
                     "name": "env",
@@ -3608,18 +3659,16 @@
                     "input": "pairs",
                     "value": "datasets.cur.settings.env",
                     "mask": "secret-names",
-                    "help": "Values of names such as PASSWORD or TOKEN are hidden and kept out of logs."
+                    "help": "Values of names such as PASSWORD or TOKEN are hidden and kept out of logs.",
+                    "tab": "environment",
+                    "bulk": "env"
                   },
                   {
                     "name": "label",
                     "label": "Labels",
                     "input": "pairs",
-                    "value": "datasets.cur.settings.label"
-                  },
-                  {
-                    "name": "h_res",
-                    "label": "Resources",
-                    "input": "heading"
+                    "value": "datasets.cur.settings.label",
+                    "tab": "environment"
                   },
                   {
                     "name": "memory",
@@ -3627,7 +3676,9 @@
                     "input": "text",
                     "value": "datasets.cur.settings.memory",
                     "placeholder": "512m",
-                    "help": "Empty: no limit."
+                    "help": "Empty: no limit.",
+                    "tab": "resources",
+                    "validate": "memory"
                   },
                   {
                     "name": "cpus",
@@ -3635,7 +3686,9 @@
                     "input": "text",
                     "value": "datasets.cur.settings.cpus",
                     "placeholder": "1.5",
-                    "help": "Number of CPUs. Empty: no limit."
+                    "help": "Number of CPUs. Empty: no limit.",
+                    "tab": "resources",
+                    "validate": "cpus"
                   },
                   {
                     "name": "gpus",
@@ -3651,106 +3704,110 @@
                         "value": "all",
                         "label": "All (needs the NVIDIA runtime)"
                       }
-                    ]
-                  },
-                  {
-                    "name": "h_run",
-                    "label": "Runtime",
-                    "input": "heading"
+                    ],
+                    "tab": "resources"
                   },
                   {
                     "name": "tty",
                     "label": "Allocate a terminal (TTY)",
                     "input": "checkbox",
-                    "value": "datasets.cur.settings.tty"
+                    "value": "datasets.cur.settings.tty",
+                    "tab": "advanced"
                   },
                   {
                     "name": "interactive",
                     "label": "Keep input open",
                     "input": "checkbox",
-                    "value": "datasets.cur.settings.interactive"
+                    "value": "datasets.cur.settings.interactive",
+                    "tab": "advanced"
                   },
                   {
                     "name": "init",
                     "label": "Run an init process",
                     "input": "checkbox",
-                    "value": "datasets.cur.settings.init"
+                    "value": "datasets.cur.settings.init",
+                    "tab": "advanced"
                   },
                   {
                     "name": "read_only",
                     "label": "Read-only root file system",
                     "input": "checkbox",
-                    "value": "datasets.cur.settings.read_only"
+                    "value": "datasets.cur.settings.read_only",
+                    "tab": "advanced"
                   },
                   {
                     "name": "stop_signal",
                     "label": "Stop signal",
                     "input": "text",
                     "value": "datasets.cur.settings.stop_signal",
-                    "placeholder": "SIGTERM"
+                    "placeholder": "SIGTERM",
+                    "tab": "advanced"
                   },
                   {
                     "name": "stop_timeout",
                     "label": "Stop timeout (seconds)",
                     "input": "number",
-                    "value": "datasets.cur.settings.stop_timeout"
+                    "value": "datasets.cur.settings.stop_timeout",
+                    "tab": "advanced",
+                    "validate": "number"
                   },
                   {
                     "name": "log_driver",
                     "label": "Log driver",
                     "input": "text",
                     "value": "datasets.cur.settings.log_driver",
-                    "placeholder": "json-file"
+                    "placeholder": "json-file",
+                    "tab": "advanced"
                   },
                   {
                     "name": "log_opt",
                     "label": "Log options",
                     "input": "pairs",
-                    "value": "datasets.cur.settings.log_opt"
-                  },
-                  {
-                    "name": "h_health",
-                    "label": "Health check",
-                    "input": "heading"
+                    "value": "datasets.cur.settings.log_opt",
+                    "tab": "advanced"
                   },
                   {
                     "name": "health_cmd",
                     "label": "Command",
                     "input": "text",
                     "value": "datasets.cur.settings.health_cmd",
-                    "placeholder": "curl -f http://localhost/ || exit 1"
+                    "placeholder": "curl -f http://localhost/ || exit 1",
+                    "tab": "advanced"
                   },
                   {
                     "name": "health_interval",
                     "label": "Interval",
                     "input": "text",
                     "value": "datasets.cur.settings.health_interval",
-                    "placeholder": "30s"
+                    "placeholder": "30s",
+                    "tab": "advanced",
+                    "validate": "duration"
                   },
                   {
                     "name": "health_timeout",
                     "label": "Timeout",
                     "input": "text",
                     "value": "datasets.cur.settings.health_timeout",
-                    "placeholder": "5s"
+                    "placeholder": "5s",
+                    "tab": "advanced",
+                    "validate": "duration"
                   },
                   {
                     "name": "health_retries",
                     "label": "Retries",
                     "input": "number",
-                    "value": "datasets.cur.settings.health_retries"
-                  },
-                  {
-                    "name": "h_risky",
-                    "label": "Elevated options (they can give the container control over the host)",
-                    "input": "heading"
+                    "value": "datasets.cur.settings.health_retries",
+                    "tab": "advanced",
+                    "validate": "number"
                   },
                   {
                     "name": "privileged",
                     "label": "Privileged mode",
                     "input": "checkbox",
                     "value": "datasets.cur.settings.privileged",
-                    "warn": "Privileged containers have full access to the host."
+                    "warn": "Privileged containers have full access to the host.",
+                    "tab": "elevated",
+                    "elevated": true
                   },
                   {
                     "name": "pid",
@@ -3767,7 +3824,13 @@
                         "label": "Host"
                       }
                     ],
-                    "warn": "The container can see and signal every process of the host."
+                    "warn": "The container can see and signal every process of the host.",
+                    "tab": "elevated",
+                    "elevated": {
+                      "values": [
+                        "host"
+                      ]
+                    }
                   },
                   {
                     "name": "ipc",
@@ -3784,7 +3847,13 @@
                         "label": "Host"
                       }
                     ],
-                    "warn": "The container shares memory with host processes."
+                    "warn": "The container shares memory with host processes.",
+                    "tab": "elevated",
+                    "elevated": {
+                      "values": [
+                        "host"
+                      ]
+                    }
                   },
                   {
                     "name": "cap_add",
@@ -3792,14 +3861,34 @@
                     "input": "lines",
                     "value": "datasets.cur.settings.cap_add",
                     "placeholder": "NET_ADMIN",
-                    "warn": "Extra capabilities can be used to escape the container."
+                    "warn": "Extra capabilities can be used to escape the container.",
+                    "tab": "elevated",
+                    "elevated": {
+                      "except": [
+                        "CHOWN",
+                        "DAC_OVERRIDE",
+                        "FSETID",
+                        "FOWNER",
+                        "MKNOD",
+                        "NET_RAW",
+                        "SETGID",
+                        "SETUID",
+                        "SETFCAP",
+                        "SETPCAP",
+                        "NET_BIND_SERVICE",
+                        "SYS_CHROOT",
+                        "KILL",
+                        "AUDIT_WRITE"
+                      ]
+                    }
                   },
                   {
                     "name": "cap_drop",
                     "label": "Dropped capabilities",
                     "input": "lines",
                     "value": "datasets.cur.settings.cap_drop",
-                    "placeholder": "MKNOD"
+                    "placeholder": "MKNOD",
+                    "tab": "elevated"
                   },
                   {
                     "name": "device",
@@ -3807,7 +3896,9 @@
                     "input": "lines",
                     "value": "datasets.cur.settings.device",
                     "placeholder": "/dev/ttyUSB0:/dev/ttyUSB0",
-                    "warn": "Host devices are handed to the container."
+                    "warn": "Host devices are handed to the container.",
+                    "tab": "elevated",
+                    "elevated": true
                   },
                   {
                     "name": "security_opt",
@@ -3815,14 +3906,26 @@
                     "input": "lines",
                     "value": "datasets.cur.settings.security_opt",
                     "placeholder": "seccomp=unconfined",
-                    "warn": "Disabling a security profile removes a protection of the container."
+                    "warn": "Disabling a security profile removes a protection of the container.",
+                    "tab": "elevated",
+                    "elevated": {
+                      "except": [
+                        "seccomp=default",
+                        "seccomp:default",
+                        "apparmor=docker-default",
+                        "no-new-privileges:true",
+                        "no-new-privileges=true"
+                      ]
+                    }
                   },
                   {
                     "name": "sysctl",
                     "label": "Kernel parameters",
                     "input": "pairs",
                     "value": "datasets.cur.settings.sysctl",
-                    "warn": "Kernel parameters of the container can affect the host."
+                    "warn": "Kernel parameters of the container can affect the host.",
+                    "tab": "elevated",
+                    "elevated": true
                   }
                 ],
                 "submits": [
@@ -3839,9 +3942,89 @@
                     "style": "danger",
                     "params": {
                       "name": "context.name"
-                    }
+                    },
+                    "onlyWhenElevated": true
                   }
-                ]
+                ],
+                "tabs": [
+                  {
+                    "id": "basics",
+                    "label": "Basics"
+                  },
+                  {
+                    "id": "storage",
+                    "label": "Storage"
+                  },
+                  {
+                    "id": "environment",
+                    "label": "Environment"
+                  },
+                  {
+                    "id": "resources",
+                    "label": "Resources"
+                  },
+                  {
+                    "id": "advanced",
+                    "label": "Advanced"
+                  },
+                  {
+                    "id": "elevated",
+                    "label": "Elevated"
+                  }
+                ],
+                "review": {
+                  "label": "Command",
+                  "preview": {
+                    "program": "docker run -d",
+                    "settings": {
+                      "name": "--name",
+                      "restart": "--restart",
+                      "port": "--publish",
+                      "volume": "--volume",
+                      "tmpfs": "--tmpfs",
+                      "env": "--env",
+                      "label": "--label",
+                      "network": "--network",
+                      "network_alias": "--network-alias",
+                      "dns": "--dns",
+                      "add_host": "--add-host",
+                      "log_driver": "--log-driver",
+                      "log_opt": "--log-opt",
+                      "stop_signal": "--stop-signal",
+                      "stop_timeout": "--stop-timeout",
+                      "health_cmd": "--health-cmd",
+                      "health_interval": "--health-interval",
+                      "health_timeout": "--health-timeout",
+                      "health_retries": "--health-retries",
+                      "user": "--user",
+                      "workdir": "--workdir",
+                      "hostname": "--hostname",
+                      "memory": "--memory",
+                      "cpus": "--cpus",
+                      "gpus": "--gpus",
+                      "pid": "--pid",
+                      "ipc": "--ipc",
+                      "cap_add": "--cap-add",
+                      "cap_drop": "--cap-drop",
+                      "device": "--device",
+                      "security_opt": "--security-opt",
+                      "sysctl": "--sysctl"
+                    },
+                    "flags": {
+                      "tty": "--tty",
+                      "interactive": "--interactive",
+                      "init": "--init",
+                      "read_only": "--read-only",
+                      "privileged": "--privileged"
+                    },
+                    "entrypoint": "entrypoint",
+                    "image": "image",
+                    "args": [
+                      "image",
+                      "cmd"
+                    ]
+                  }
+                }
               },
               {
                 "type": "section",
@@ -3898,6 +4081,10 @@
               "volumes": {
                 "dataset": "volumes",
                 "args": {}
+              },
+              "images": {
+                "dataset": "images",
+                "args": {}
               }
             },
             "blocks": [
@@ -3909,7 +4096,8 @@
                     "name": "h_import",
                     "label": "Import from a docker run command or a compose file",
                     "input": "heading",
-                    "collapsed": true
+                    "collapsed": true,
+                    "tab": "basics"
                   },
                   {
                     "name": "import_text",
@@ -3919,7 +4107,8 @@
                     "height": 8,
                     "upload": true,
                     "placeholder": "docker run -d --name web -p 8080:80 nginx:alpine",
-                    "help": "Nothing you paste is kept: it only fills in the form below."
+                    "help": "Nothing you paste is kept: it only fills in the form below.",
+                    "tab": "basics"
                   },
                   {
                     "name": "import_go",
@@ -3931,19 +4120,26 @@
                         "input": "values.import_text"
                       },
                       "busy": "Converting…"
-                    }
+                    },
+                    "tab": "basics"
                   },
                   {
                     "name": "h_general",
-                    "label": "General",
-                    "input": "heading"
+                    "label": "Container",
+                    "input": "heading",
+                    "tab": "basics"
                   },
                   {
                     "name": "name",
                     "label": "Name",
                     "input": "text",
                     "required": true,
-                    "placeholder": "my-container"
+                    "placeholder": "my-container",
+                    "tab": "basics",
+                    "defaultFrom": {
+                      "field": "image",
+                      "slug": true
+                    }
                   },
                   {
                     "name": "image",
@@ -3952,7 +4148,12 @@
                     "required": true,
                     "placeholder": "nginx:latest",
                     "value": "context.ref",
-                    "help": "Pulled first when it is not on the host."
+                    "help": "Pulled first when it is not on the host. Type a few letters to pick from the images on this host.",
+                    "tab": "basics",
+                    "suggest": {
+                      "path": "datasets.images",
+                      "value": "ref"
+                    }
                   },
                   {
                     "name": "restart",
@@ -3975,42 +4176,44 @@
                         "value": "on-failure",
                         "label": "On failure"
                       }
-                    ]
+                    ],
+                    "tab": "basics",
+                    "default": "unless-stopped"
                   },
                   {
                     "name": "cmd",
                     "label": "Command (one argument per line)",
                     "input": "lines",
                     "placeholder": "argument",
-                    "help": "Leave empty to use the command of the image."
+                    "help": "Leave empty to use the command of the image.",
+                    "tab": "advanced"
                   },
                   {
                     "name": "entrypoint",
                     "label": "Entrypoint (one argument per line)",
                     "input": "lines",
-                    "placeholder": "argument"
+                    "placeholder": "argument",
+                    "tab": "advanced"
                   },
                   {
                     "name": "workdir",
                     "label": "Working directory",
                     "input": "text",
-                    "placeholder": "/app"
+                    "placeholder": "/app",
+                    "tab": "advanced"
                   },
                   {
                     "name": "user",
                     "label": "User",
                     "input": "text",
-                    "placeholder": "1000:1000"
+                    "placeholder": "1000:1000",
+                    "tab": "advanced"
                   },
                   {
                     "name": "hostname",
                     "label": "Hostname",
-                    "input": "text"
-                  },
-                  {
-                    "name": "h_net",
-                    "label": "Ports and network",
-                    "input": "heading"
+                    "input": "text",
+                    "tab": "advanced"
                   },
                   {
                     "name": "ports_go",
@@ -4022,31 +4225,28 @@
                         "ref": "values.image"
                       },
                       "busy": "Looking at the image…"
-                    }
+                    },
+                    "tab": "basics"
                   },
                   {
                     "name": "port",
                     "label": "Published ports",
                     "input": "rows",
-                    "help": "Which port of the host reaches which port of the container. \"Publish all exposed ports\" picks a free port on the host for every port the image declares; the ports are kept when you edit the container again.",
+                    "help": "Host port → container port, and /udp for UDP. “Publish all exposed ports” picks a free host port for each port of the image.",
                     "columns": [
-                      {
-                        "name": "host_ip",
-                        "label": "Host address (optional)",
-                        "input": "text",
-                        "placeholder": "127.0.0.1"
-                      },
                       {
                         "name": "host_port",
                         "label": "Host port",
                         "input": "number",
-                        "placeholder": "8080"
+                        "placeholder": "8080",
+                        "validate": "port"
                       },
                       {
                         "name": "container_port",
-                        "label": "Container port",
+                        "label": "→ Container port",
                         "input": "number",
-                        "placeholder": "80"
+                        "placeholder": "80",
+                        "validate": "port"
                       },
                       {
                         "name": "protocol",
@@ -4067,6 +4267,13 @@
                           }
                         ],
                         "default": "tcp"
+                      },
+                      {
+                        "name": "host_ip",
+                        "label": "Host address",
+                        "input": "text",
+                        "placeholder": "127.0.0.1",
+                        "advanced": true
                       }
                     ],
                     "format": [
@@ -4087,7 +4294,13 @@
                         "prefix": "/"
                       }
                     ],
-                    "parse": "^(?:(?<host_ip>[0-9a-fA-F:.]+?):)?(?<host_port>[0-9]+):(?<container_port>[0-9]+)(?:/(?<protocol>tcp|udp|sctp))?$"
+                    "parse": "^(?:(?<host_ip>[0-9a-fA-F:.]+?):)?(?<host_port>[0-9]+):(?<container_port>[0-9]+)(?:/(?<protocol>tcp|udp|sctp))?$",
+                    "tab": "basics",
+                    "conflict": {
+                      "column": "host_port",
+                      "path": "data",
+                      "value": "ports"
+                    }
                   },
                   {
                     "name": "network",
@@ -4096,36 +4309,40 @@
                     "optionsFrom": {
                       "path": "datasets.networks",
                       "value": "name"
+                    },
+                    "tab": "basics",
+                    "elevated": {
+                      "values": [
+                        "host"
+                      ]
                     }
                   },
                   {
                     "name": "network_alias",
                     "label": "Network aliases",
                     "input": "lines",
-                    "placeholder": "alias"
+                    "placeholder": "alias",
+                    "tab": "advanced"
                   },
                   {
                     "name": "dns",
                     "label": "DNS servers",
                     "input": "lines",
-                    "placeholder": "1.1.1.1"
+                    "placeholder": "1.1.1.1",
+                    "tab": "advanced"
                   },
                   {
                     "name": "add_host",
                     "label": "Extra hosts",
                     "input": "lines",
-                    "placeholder": "host:10.0.0.5"
-                  },
-                  {
-                    "name": "h_storage",
-                    "label": "Storage",
-                    "input": "heading"
+                    "placeholder": "host:10.0.0.5",
+                    "tab": "advanced"
                   },
                   {
                     "name": "volume",
                     "label": "Volumes and folders",
                     "input": "rows",
-                    "help": "A volume is storage Docker manages; a folder is a folder of the host shown inside the container. Read only keeps the container from changing it.",
+                    "help": "A volume is storage Docker manages; a folder of the host is a path such as /srv/data. Read only keeps the container from changing it.",
                     "columns": [
                       {
                         "name": "type",
@@ -4145,13 +4362,14 @@
                       },
                       {
                         "name": "source",
-                        "label": "Volume name or host folder",
+                        "label": "Volume or host folder",
                         "input": "text",
                         "placeholder": "my-volume or /srv/data",
                         "suggest": {
                           "path": "datasets.volumes",
                           "value": "name"
-                        }
+                        },
+                        "custom": "New volume…"
                       },
                       {
                         "name": "target",
@@ -4200,49 +4418,73 @@
                         "then": "folder",
                         "else": "volume"
                       }
+                    },
+                    "tab": "storage",
+                    "elevated": {
+                      "pathColumn": "source",
+                      "paths": [
+                        "/etc",
+                        "/root",
+                        "/proc",
+                        "/sys",
+                        "/dev",
+                        "/boot",
+                        "/usr",
+                        "/bin",
+                        "/sbin",
+                        "/lib",
+                        "/lib32",
+                        "/lib64",
+                        "/libx32",
+                        "/run",
+                        "/var/run",
+                        "/var/lib/docker",
+                        "/var/lib/containerd",
+                        "/var/lib/kubelet",
+                        "/var/spool/cron"
+                      ],
+                      "homes": "/home"
                     }
                   },
                   {
                     "name": "tmpfs",
                     "label": "Temporary file systems",
                     "input": "lines",
-                    "placeholder": "/tmp"
-                  },
-                  {
-                    "name": "h_env",
-                    "label": "Environment and labels",
-                    "input": "heading"
+                    "placeholder": "/tmp",
+                    "tab": "storage"
                   },
                   {
                     "name": "env",
                     "label": "Environment variables",
                     "input": "pairs",
                     "mask": "secret-names",
-                    "help": "Values of names such as PASSWORD or TOKEN are hidden and kept out of logs."
+                    "help": "Values of names such as PASSWORD or TOKEN are hidden and kept out of logs.",
+                    "tab": "environment",
+                    "bulk": "env"
                   },
                   {
                     "name": "label",
                     "label": "Labels",
-                    "input": "pairs"
-                  },
-                  {
-                    "name": "h_res",
-                    "label": "Resources",
-                    "input": "heading"
+                    "input": "pairs",
+                    "tab": "environment"
                   },
                   {
                     "name": "memory",
                     "label": "Memory limit",
                     "input": "text",
                     "placeholder": "512m",
-                    "help": "Empty: no limit."
+                    "help": "Empty: no limit.",
+                    "tab": "resources",
+                    "validate": "memory"
                   },
                   {
                     "name": "cpus",
                     "label": "CPU limit",
                     "input": "text",
                     "placeholder": "1.5",
-                    "help": "Number of CPUs. Empty: no limit."
+                    "help": "Number of CPUs. Empty: no limit.",
+                    "tab": "resources",
+                    "validate": "cpus"
                   },
                   {
                     "name": "gpus",
@@ -4257,93 +4499,97 @@
                         "value": "all",
                         "label": "All (needs the NVIDIA runtime)"
                       }
-                    ]
-                  },
-                  {
-                    "name": "h_run",
-                    "label": "Runtime",
-                    "input": "heading"
+                    ],
+                    "tab": "resources"
                   },
                   {
                     "name": "tty",
                     "label": "Allocate a terminal (TTY)",
-                    "input": "checkbox"
+                    "input": "checkbox",
+                    "tab": "advanced"
                   },
                   {
                     "name": "interactive",
                     "label": "Keep input open",
-                    "input": "checkbox"
+                    "input": "checkbox",
+                    "tab": "advanced"
                   },
                   {
                     "name": "init",
                     "label": "Run an init process",
-                    "input": "checkbox"
+                    "input": "checkbox",
+                    "tab": "advanced"
                   },
                   {
                     "name": "read_only",
                     "label": "Read-only root file system",
-                    "input": "checkbox"
+                    "input": "checkbox",
+                    "tab": "advanced"
                   },
                   {
                     "name": "stop_signal",
                     "label": "Stop signal",
                     "input": "text",
-                    "placeholder": "SIGTERM"
+                    "placeholder": "SIGTERM",
+                    "tab": "advanced"
                   },
                   {
                     "name": "stop_timeout",
                     "label": "Stop timeout (seconds)",
-                    "input": "number"
+                    "input": "number",
+                    "tab": "advanced",
+                    "validate": "number"
                   },
                   {
                     "name": "log_driver",
                     "label": "Log driver",
                     "input": "text",
-                    "placeholder": "json-file"
+                    "placeholder": "json-file",
+                    "tab": "advanced"
                   },
                   {
                     "name": "log_opt",
                     "label": "Log options",
-                    "input": "pairs"
-                  },
-                  {
-                    "name": "h_health",
-                    "label": "Health check",
-                    "input": "heading"
+                    "input": "pairs",
+                    "tab": "advanced"
                   },
                   {
                     "name": "health_cmd",
                     "label": "Command",
                     "input": "text",
-                    "placeholder": "curl -f http://localhost/ || exit 1"
+                    "placeholder": "curl -f http://localhost/ || exit 1",
+                    "tab": "advanced"
                   },
                   {
                     "name": "health_interval",
                     "label": "Interval",
                     "input": "text",
-                    "placeholder": "30s"
+                    "placeholder": "30s",
+                    "tab": "advanced",
+                    "validate": "duration"
                   },
                   {
                     "name": "health_timeout",
                     "label": "Timeout",
                     "input": "text",
-                    "placeholder": "5s"
+                    "placeholder": "5s",
+                    "tab": "advanced",
+                    "validate": "duration"
                   },
                   {
                     "name": "health_retries",
                     "label": "Retries",
-                    "input": "number"
-                  },
-                  {
-                    "name": "h_risky",
-                    "label": "Elevated options (they can give the container control over the host)",
-                    "input": "heading"
+                    "input": "number",
+                    "tab": "advanced",
+                    "validate": "number"
                   },
                   {
                     "name": "privileged",
                     "label": "Privileged mode",
                     "input": "checkbox",
-                    "warn": "Privileged containers have full access to the host."
+                    "warn": "Privileged containers have full access to the host.",
+                    "tab": "elevated",
+                    "elevated": true
                   },
                   {
                     "name": "pid",
@@ -4359,7 +4605,13 @@
                         "label": "Host"
                       }
                     ],
-                    "warn": "The container can see and signal every process of the host."
+                    "warn": "The container can see and signal every process of the host.",
+                    "tab": "elevated",
+                    "elevated": {
+                      "values": [
+                        "host"
+                      ]
+                    }
                   },
                   {
                     "name": "ipc",
@@ -4375,40 +4627,80 @@
                         "label": "Host"
                       }
                     ],
-                    "warn": "The container shares memory with host processes."
+                    "warn": "The container shares memory with host processes.",
+                    "tab": "elevated",
+                    "elevated": {
+                      "values": [
+                        "host"
+                      ]
+                    }
                   },
                   {
                     "name": "cap_add",
                     "label": "Added capabilities",
                     "input": "lines",
                     "placeholder": "NET_ADMIN",
-                    "warn": "Extra capabilities can be used to escape the container."
+                    "warn": "Extra capabilities can be used to escape the container.",
+                    "tab": "elevated",
+                    "elevated": {
+                      "except": [
+                        "CHOWN",
+                        "DAC_OVERRIDE",
+                        "FSETID",
+                        "FOWNER",
+                        "MKNOD",
+                        "NET_RAW",
+                        "SETGID",
+                        "SETUID",
+                        "SETFCAP",
+                        "SETPCAP",
+                        "NET_BIND_SERVICE",
+                        "SYS_CHROOT",
+                        "KILL",
+                        "AUDIT_WRITE"
+                      ]
+                    }
                   },
                   {
                     "name": "cap_drop",
                     "label": "Dropped capabilities",
                     "input": "lines",
-                    "placeholder": "MKNOD"
+                    "placeholder": "MKNOD",
+                    "tab": "elevated"
                   },
                   {
                     "name": "device",
                     "label": "Devices",
                     "input": "lines",
                     "placeholder": "/dev/ttyUSB0:/dev/ttyUSB0",
-                    "warn": "Host devices are handed to the container."
+                    "warn": "Host devices are handed to the container.",
+                    "tab": "elevated",
+                    "elevated": true
                   },
                   {
                     "name": "security_opt",
                     "label": "Security options",
                     "input": "lines",
                     "placeholder": "seccomp=unconfined",
-                    "warn": "Disabling a security profile removes a protection of the container."
+                    "warn": "Disabling a security profile removes a protection of the container.",
+                    "tab": "elevated",
+                    "elevated": {
+                      "except": [
+                        "seccomp=default",
+                        "seccomp:default",
+                        "apparmor=docker-default",
+                        "no-new-privileges:true",
+                        "no-new-privileges=true"
+                      ]
+                    }
                   },
                   {
                     "name": "sysctl",
                     "label": "Kernel parameters",
                     "input": "pairs",
-                    "warn": "Kernel parameters of the container can affect the host."
+                    "warn": "Kernel parameters of the container can affect the host.",
+                    "tab": "elevated",
+                    "elevated": true
                   }
                 ],
                 "submits": [
@@ -4419,9 +4711,89 @@
                   {
                     "action": "create_privileged",
                     "label": "Create with elevated options",
-                    "style": "danger"
+                    "style": "danger",
+                    "onlyWhenElevated": true
                   }
-                ]
+                ],
+                "tabs": [
+                  {
+                    "id": "basics",
+                    "label": "Basics"
+                  },
+                  {
+                    "id": "storage",
+                    "label": "Storage"
+                  },
+                  {
+                    "id": "environment",
+                    "label": "Environment"
+                  },
+                  {
+                    "id": "resources",
+                    "label": "Resources"
+                  },
+                  {
+                    "id": "advanced",
+                    "label": "Advanced"
+                  },
+                  {
+                    "id": "elevated",
+                    "label": "Elevated"
+                  }
+                ],
+                "review": {
+                  "label": "Command",
+                  "preview": {
+                    "program": "docker run -d",
+                    "settings": {
+                      "name": "--name",
+                      "restart": "--restart",
+                      "port": "--publish",
+                      "volume": "--volume",
+                      "tmpfs": "--tmpfs",
+                      "env": "--env",
+                      "label": "--label",
+                      "network": "--network",
+                      "network_alias": "--network-alias",
+                      "dns": "--dns",
+                      "add_host": "--add-host",
+                      "log_driver": "--log-driver",
+                      "log_opt": "--log-opt",
+                      "stop_signal": "--stop-signal",
+                      "stop_timeout": "--stop-timeout",
+                      "health_cmd": "--health-cmd",
+                      "health_interval": "--health-interval",
+                      "health_timeout": "--health-timeout",
+                      "health_retries": "--health-retries",
+                      "user": "--user",
+                      "workdir": "--workdir",
+                      "hostname": "--hostname",
+                      "memory": "--memory",
+                      "cpus": "--cpus",
+                      "gpus": "--gpus",
+                      "pid": "--pid",
+                      "ipc": "--ipc",
+                      "cap_add": "--cap-add",
+                      "cap_drop": "--cap-drop",
+                      "device": "--device",
+                      "security_opt": "--security-opt",
+                      "sysctl": "--sysctl"
+                    },
+                    "flags": {
+                      "tty": "--tty",
+                      "interactive": "--interactive",
+                      "init": "--init",
+                      "read_only": "--read-only",
+                      "privileged": "--privileged"
+                    },
+                    "entrypoint": "entrypoint",
+                    "image": "image",
+                    "args": [
+                      "image",
+                      "cmd"
+                    ]
+                  }
+                }
               }
             ]
           },
@@ -4440,7 +4812,8 @@
                     "input": "text",
                     "required": true,
                     "placeholder": "my-stack",
-                    "help": "Lowercase letters, digits, - and _."
+                    "help": "Lowercase letters, digits, - and _.",
+                    "tab": "compose"
                   },
                   {
                     "name": "source",
@@ -4455,7 +4828,8 @@
                         "value": "git",
                         "label": "A Git repository"
                       }
-                    ]
+                    ],
+                    "tab": "compose"
                   },
                   {
                     "name": "yaml",
@@ -4467,7 +4841,24 @@
                     "when": {
                       "field": "values.source",
                       "equals": "editor"
-                    }
+                    },
+                    "tab": "compose",
+                    "validate": "yaml",
+                    "templates": [
+                      {
+                        "label": "Empty",
+                        "text": ""
+                      },
+                      {
+                        "label": "Single service",
+                        "text": "services:\n  web:\n    image: nginx:latest\n    ports:\n      - \"8080:80\"\n    restart: unless-stopped\n"
+                      },
+                      {
+                        "label": "Web + database",
+                        "text": "services:\n  web:\n    image: nginx:latest\n    ports:\n      - \"8080:80\"\n    depends_on:\n      - db\n    restart: unless-stopped\n  db:\n    image: postgres:16\n    environment:\n      POSTGRES_PASSWORD: change-me\n    volumes:\n      - db-data:/var/lib/postgresql/data\n    restart: unless-stopped\n\nvolumes:\n  db-data:\n"
+                      }
+                    ],
+                    "help": "Checked as you type; a line number names the first problem."
                   },
                   {
                     "name": "repo",
@@ -4478,7 +4869,8 @@
                       "field": "values.source",
                       "equals": "git"
                     },
-                    "help": "Private repository? Add a Git access credential on the Docker widget's Manage page, Credentials tab."
+                    "help": "Private repository? Add a Git access credential on the Docker widget's Manage page, Credentials tab.",
+                    "tab": "git"
                   },
                   {
                     "name": "credential",
@@ -4490,7 +4882,8 @@
                       "field": "values.source",
                       "equals": "git"
                     },
-                    "help": "Automatic picks the entry whose host and owner/repository scope match the repository URL (the longest match wins). Pick an entry to pin it to this stack."
+                    "help": "Automatic picks the entry whose host and owner/repository scope match the repository URL (the longest match wins). Pick an entry to pin it to this stack.",
+                    "tab": "git"
                   },
                   {
                     "name": "branch",
@@ -4509,7 +4902,8 @@
                       },
                       "path": "items",
                       "value": "name"
-                    }
+                    },
+                    "tab": "git"
                   },
                   {
                     "name": "file",
@@ -4528,7 +4922,8 @@
                         "branch": "values.branch"
                       },
                       "path": "items"
-                    }
+                    },
+                    "tab": "git"
                   },
                   {
                     "name": "h_override",
@@ -4538,7 +4933,8 @@
                     "when": {
                       "field": "values.source",
                       "equals": "git"
-                    }
+                    },
+                    "tab": "git"
                   },
                   {
                     "name": "override",
@@ -4617,7 +5013,8 @@
                         "col": "value"
                       }
                     ],
-                    "parse": "^svc\\.(?<service>[^.=]+)\\.(?<setting>container_name|port|volume|network)=(?<value>.+)$"
+                    "parse": "^svc\\.(?<service>[^.=]+)\\.(?<setting>container_name|port|volume|network)=(?<value>.+)$",
+                    "tab": "git"
                   },
                   {
                     "name": "env",
@@ -4627,12 +5024,14 @@
                     "mask": "secret-names",
                     "upload": true,
                     "placeholder": "KEY=value",
-                    "help": "Values of names such as PASSWORD or TOKEN are kept out of logs and saved encrypted."
+                    "help": "Values of names such as PASSWORD or TOKEN are kept out of logs and saved encrypted.",
+                    "tab": "environment"
                   },
                   {
                     "name": "pull",
                     "label": "Pull newer images first",
-                    "input": "checkbox"
+                    "input": "checkbox",
+                    "tab": "options"
                   }
                 ],
                 "submits": [
@@ -4669,7 +5068,30 @@
                       "credential": "values.credential"
                     }
                   }
-                ]
+                ],
+                "tabs": [
+                  {
+                    "id": "compose",
+                    "label": "Compose file"
+                  },
+                  {
+                    "id": "git",
+                    "label": "Git repository"
+                  },
+                  {
+                    "id": "environment",
+                    "label": "Environment"
+                  },
+                  {
+                    "id": "options",
+                    "label": "Options"
+                  }
+                ],
+                "review": {
+                  "label": "Review",
+                  "template": "Compose file for {values.name}. The Compose tab is checked as you type, and the lines of the Environment tab are added to it when it is deployed.",
+                  "text": "yaml"
+                }
               }
             ]
           },
@@ -4704,7 +5126,8 @@
                         "value": "git",
                         "label": "A Git repository"
                       }
-                    ]
+                    ],
+                    "tab": "compose"
                   },
                   {
                     "name": "yaml",
@@ -4717,7 +5140,24 @@
                     "when": {
                       "field": "values.source",
                       "equals": "editor"
-                    }
+                    },
+                    "tab": "compose",
+                    "validate": "yaml",
+                    "templates": [
+                      {
+                        "label": "Empty",
+                        "text": ""
+                      },
+                      {
+                        "label": "Single service",
+                        "text": "services:\n  web:\n    image: nginx:latest\n    ports:\n      - \"8080:80\"\n    restart: unless-stopped\n"
+                      },
+                      {
+                        "label": "Web + database",
+                        "text": "services:\n  web:\n    image: nginx:latest\n    ports:\n      - \"8080:80\"\n    depends_on:\n      - db\n    restart: unless-stopped\n  db:\n    image: postgres:16\n    environment:\n      POSTGRES_PASSWORD: change-me\n    volumes:\n      - db-data:/var/lib/postgresql/data\n    restart: unless-stopped\n\nvolumes:\n  db-data:\n"
+                      }
+                    ],
+                    "help": "Checked as you type; a line number names the first problem."
                   },
                   {
                     "name": "repo",
@@ -4729,7 +5169,8 @@
                       "field": "values.source",
                       "equals": "git"
                     },
-                    "help": "Private repository? Add a Git access credential on the Docker widget's Manage page, Credentials tab."
+                    "help": "Private repository? Add a Git access credential on the Docker widget's Manage page, Credentials tab.",
+                    "tab": "git"
                   },
                   {
                     "name": "credential",
@@ -4741,7 +5182,8 @@
                       "field": "values.source",
                       "equals": "git"
                     },
-                    "help": "Automatic picks the entry whose host and owner/repository scope match the repository URL (the longest match wins). Pick an entry to pin it to this stack."
+                    "help": "Automatic picks the entry whose host and owner/repository scope match the repository URL (the longest match wins). Pick an entry to pin it to this stack.",
+                    "tab": "git"
                   },
                   {
                     "name": "branch",
@@ -4761,7 +5203,8 @@
                       },
                       "path": "items",
                       "value": "name"
-                    }
+                    },
+                    "tab": "git"
                   },
                   {
                     "name": "file",
@@ -4781,7 +5224,8 @@
                         "branch": "values.branch"
                       },
                       "path": "items"
-                    }
+                    },
+                    "tab": "git"
                   },
                   {
                     "name": "h_override",
@@ -4791,7 +5235,8 @@
                     "when": {
                       "field": "values.source",
                       "equals": "git"
-                    }
+                    },
+                    "tab": "git"
                   },
                   {
                     "name": "override",
@@ -4871,7 +5316,8 @@
                         "col": "value"
                       }
                     ],
-                    "parse": "^svc\\.(?<service>[^.=]+)\\.(?<setting>container_name|port|volume|network)=(?<value>.+)$"
+                    "parse": "^svc\\.(?<service>[^.=]+)\\.(?<setting>container_name|port|volume|network)=(?<value>.+)$",
+                    "tab": "git"
                   },
                   {
                     "name": "env",
@@ -4882,12 +5328,14 @@
                     "mask": "secret-names",
                     "upload": true,
                     "placeholder": "KEY=value",
-                    "help": "Values of names such as PASSWORD or TOKEN are kept out of logs and saved encrypted."
+                    "help": "Values of names such as PASSWORD or TOKEN are kept out of logs and saved encrypted.",
+                    "tab": "environment"
                   },
                   {
                     "name": "pull",
                     "label": "Pull newer images first",
-                    "input": "checkbox"
+                    "input": "checkbox",
+                    "tab": "options"
                   }
                 ],
                 "submits": [
@@ -4924,7 +5372,30 @@
                       "credential": "values.credential"
                     }
                   }
-                ]
+                ],
+                "tabs": [
+                  {
+                    "id": "compose",
+                    "label": "Compose file"
+                  },
+                  {
+                    "id": "git",
+                    "label": "Git repository"
+                  },
+                  {
+                    "id": "environment",
+                    "label": "Environment"
+                  },
+                  {
+                    "id": "options",
+                    "label": "Options"
+                  }
+                ],
+                "review": {
+                  "label": "Review",
+                  "template": "Compose file for {values.name}. The Compose tab is checked as you type, and the lines of the Environment tab are added to it when it is deployed.",
+                  "text": "yaml"
+                }
               }
             ]
           },
