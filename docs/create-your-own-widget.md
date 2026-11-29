@@ -193,10 +193,14 @@ code for any particular widget. The Docker package (`widgets/docker`) uses every
   switches to its tab. On a phone the tabs become a picker. `validate` checks a box before the form is sent: `memory` (`512m`, `2g`), `cpus`
   (`1.5`), `port` (1-65535), `duration` (`30s`), `number` or `yaml` (with the line of the first problem); a rows column takes it too.
   `default` gives a starting value, `suggest` offers the values of a list in the context (an image already on the host), and
-  `defaultFrom: { "field": "image", "slug": true }` fills the name from the image until the person edits the name. `elevated: true` marks
-  the fields that can reach the host: the submit with `onlyWhenElevated` appears when one of them is set, and the plain one with
-  `hideWhenElevated` steps aside. `"bulk": "env"` adds a "Paste .env" box to a `pairs` field, `templates` on a text area starts it from a
-  sample, and `review` adds a last tab with the command the settings become (`preview`) or the text of a field.
+  `defaultFrom: { "field": "image", "slug": true }` fills the name from the image until the person edits the name. `elevated` marks
+  the options that can reach the host: `true` counts any value, `{ "values": ["host"] }` the named ones, `{ "except": [...] }` the
+  lines or pairs outside a safe list (a capability Docker does not grant by default), and `{ "pathColumn": "source", "paths": [...],
+  "homes": "/home" }` a rows field whose column holds a sensitive host path. The submit with `onlyWhenElevated` (the danger one)
+  appears when one of those options is set; a plain submit always stays, so a person whose rights leave out the danger action can
+  still submit (the script's own message names what needs elevation). `"bulk": "env"` adds a "Paste .env" box to a `pairs` field,
+  `templates` on a text area starts it from a sample, and `review` adds a last tab with the command the settings become
+  (`preview`) or the text of a field.
 - **Errors** of an action started from an editor are shown in the pop-up itself, under the buttons.
 - **Tasks**: an action with `"job": true` runs in the background and appears in the notification area at the top of Bosun with its steps, its log and, when
   it was started from an editor, "Open the screen": the screen comes back with what was filled in, to correct it and try again. Values the editor marks with

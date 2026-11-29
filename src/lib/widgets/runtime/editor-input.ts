@@ -4,7 +4,8 @@
  * Pure — no secret value is ever read here beyond comparing a key with `isSecretName`.
  */
 import { getPath } from './spec';
-import { isSecretName, type ViewContext } from './layout';
+import { isSecretName, type EditorValues, type ViewContext } from './layout';
+import type { EditorField } from './spec-v2';
 
 const SEALED_PREFIX = 'bosun-sealed:';
 
@@ -41,23 +42,63 @@ export function parseEnvText(text: string): string[] {
   return out;
 }
 
-/** A value without the quotes around it (`"a b"` -> `a b`); inner escapes are left alone. */
+/** Where the quote that closes the one at position 0 is, or -1 (a double quote may be escaped). */
+function closingQuote(v: string, quote: string): number {
+  for (let i = 1; i < v.length; i += 1) {
+    if (quote === '"' && v[i] === '\\') { i += 1; continue; }
+    if (v[i] === quote) return i;
+  }
+  return -1;
+}
+
+/** A value the way docker and dotenv read it: quotes removed, and ` # comment` after the value dropped. */
 function envValue(raw: string): string {
   const v = raw.trim();
-  if (v.length >= 2 && ((v.startsWith('"') && v.endsWith('"')) || (v.startsWith("'") && v.endsWith("'")))) return v.slice(1, -1);
-  return v;
+  const quote = v[0];
+  if (quote === '"' || quote === "'") {
+    const end = closingQuote(v, quote);
+    if (end < 0) return v;
+    const inner = v.slice(1, end);
+    return quote === '"' ? inner.replace(/\\"/g, '"').replace(/\\\\/g, '\\') : inner;
+  }
+  const comment = v.search(/\s#/);
+  return (comment < 0 ? v : v.slice(0, comment)).trimEnd();
 }
 
 /**
  * The pairs of a field after a paste: a pasted key replaces the same key in place, and new keys are added at the end.
- * Everything the person typed before is kept.
+ * Everything the person typed before is kept, a repeated key of one paste keeps its last value, and an empty pasted
+ * value never wipes a sealed secret (the placeholder stays until a real value replaces it).
  */
 export function mergeEnvRows(existing: string[], pasted: string[]): string[] {
-  const keyOf = (line: string): string => { const i = line.indexOf('='); return i < 0 ? line : line.slice(0, i); };
-  const byKey = new Map(pasted.map(p => [keyOf(p), p]));
-  const out = existing.map(line => byKey.get(keyOf(line).trim()) ?? line);
-  const seen = new Set(out.map(l => keyOf(l).trim()));
-  for (const p of pasted) { if (!seen.has(keyOf(p))) { out.push(p); seen.add(keyOf(p)); } }
+  const keyOf = (line: string): string => { const i = line.indexOf('='); return (i < 0 ? line : line.slice(0, i)).trim(); };
+  const valueOf = (line: string): string => { const i = line.indexOf('='); return i < 0 ? '' : line.slice(i + 1); };
+  const byKey = new Map<string, string>();
+  for (const p of pasted) byKey.set(keyOf(p), p);
+  const out = existing.map(line => {
+    const p = byKey.get(keyOf(line));
+    if (p === undefined) return line;
+    if (valueOf(p).trim() === '' && valueOf(line).trim().startsWith(SEALED_PREFIX)) return line;
+    return p;
+  });
+  const seen = new Set(out.map(keyOf));
+  byKey.forEach((p, key) => { if (!seen.has(key)) { out.push(p); seen.add(key); } });
+  return out;
+}
+
+/**
+ * The values a `defaultFrom` rule fills: the name that follows the image (`slug: true`) until the person edits it.
+ * `touched` holds the fields the person or a tool set, so an imported name is never overwritten.
+ */
+export function nameFixes(fields: EditorField[], values: EditorValues, touched: ReadonlySet<string>): EditorValues {
+  const out: EditorValues = {};
+  for (const f of fields) {
+    const rule = f.defaultFrom;
+    if (!rule || touched.has(f.name)) continue;
+    const source = String(values[rule.field] ?? '');
+    const want = rule.slug ? nameFromImage(source) : source;
+    if (String(values[f.name] ?? '') !== want) out[f.name] = want;
+  }
   return out;
 }
 
@@ -83,8 +124,11 @@ export function publishedPorts(list: unknown, valueField?: string): Map<number, 
       const s = String(text);
       if (/^[0-9]+$/.test(s)) { out.set(Number(s), name); continue; }
       for (const part of s.split(',')) {
-        const m = /:([0-9]+)(?:-[0-9]+)?->/.exec(part);
-        if (m) { const port = Number(m[1]); if (port > 0) out.set(port, name); }
+        const m = /:([0-9]+)(?:-([0-9]+))?->/.exec(part);
+        if (!m) continue;
+        const from = Number(m[1]);
+        const to = Math.min(m[2] ? Number(m[2]) : from, from + 1000, 65535);
+        for (let port = from; port <= to; port += 1) if (port > 0) out.set(port, name);
       }
     }
   }

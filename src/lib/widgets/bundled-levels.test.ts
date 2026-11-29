@@ -90,7 +90,7 @@ function blockLevel(b: Obj, widgetDefault: Size | null): number {
         if (given(f, 'conflict')) bump(14);
       }
       const submits = Array.isArray(b.submits) ? b.submits : [];
-      for (const s of submits) if (isObj(s) && (given(s, 'onlyWhenElevated') || given(s, 'hideWhenElevated'))) bump(14);
+      for (const s of submits) if (isObj(s) && given(s, 'onlyWhenElevated')) bump(14);
       break;
     }
     case 'credentials': bump(12); break;

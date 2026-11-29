@@ -12,7 +12,7 @@ import {
 } from '@/lib/widgets/runtime/layout';
 import { editorTabBadges, elevatedSet, fieldTab, visibleSubmits } from '@/lib/widgets/runtime/editor-tabs';
 import { columnProblem, editorProblems, fieldProblem } from '@/lib/widgets/runtime/editor-validation';
-import { hiddenPair, mergeEnvRows, nameFromImage, parseEnvText, publishedPorts, suggestValues } from '@/lib/widgets/runtime/editor-input';
+import { hiddenPair, mergeEnvRows, nameFixes, parseEnvText, publishedPorts, suggestValues } from '@/lib/widgets/runtime/editor-input';
 import { previewCommand } from '@/lib/widgets/runtime/preview';
 import type { LayoutUi } from './LayoutView';
 import { useDialogFooterSlot } from './dialog-footer-slot';
@@ -384,15 +384,9 @@ export function EditorBlock({ block, ctx, ui, dialog }: { block: EditorBlockSpec
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [allTabIds.join('|'), tab]);
 
-  // The name follows the image until the person edits the name (or a name arrives with the screen).
+  // The name follows the image until the person edits the name (or a name arrives with the screen or from an import).
   useEffect(() => {
-    const next: Record<string, string> = {};
-    for (const f of block.fields) {
-      if (!f.defaultFrom || touched.has(f.name)) continue;
-      const src = String(values[f.defaultFrom.field] ?? '');
-      const want = f.defaultFrom.slug ? nameFromImage(src) : src;
-      if (String(values[f.name] ?? '') !== want) next[f.name] = want;
-    }
+    const next = nameFixes(block.fields, values, touched);
     if (Object.keys(next).length) setValues(s => ({ ...s, ...next }));
   }, [values, touched, block.fields]);
 
@@ -439,7 +433,11 @@ export function EditorBlock({ block, ctx, ui, dialog }: { block: EditorBlockSpec
       const notes = Array.isArray(data.notes) ? data.notes.map(String) : [];
       const applied = applyFill(block.fields, values, data.fill, ctx);
       const hasFill = data.fill && typeof data.fill === 'object' && Object.keys(data.fill as object).length > 0;
-      if (hasFill) setValues(applied.values);
+      if (hasFill) {
+        // What a tool filled counts as edited, so the name the import brought is not replaced by the image slug.
+        setTouched(prev => { const n = new Set(prev); for (const name of applied.filled) n.add(name); return n; });
+        setValues(applied.values);
+      }
       if (applied.unknown.length) errors.push(`The host answered with settings this form does not have: ${applied.unknown.join(', ')}`);
       setToolResult(x => ({ ...x, [f.name]: { errors, notes, applied: !!hasFill } }));
     } finally { setToolBusy(null); }
@@ -640,7 +638,7 @@ export function EditorBlock({ block, ctx, ui, dialog }: { block: EditorBlockSpec
           )}
       </div>
       {problem && <div role="alert" className="text-xs text-destructive">{problem}</div>}
-      {warnings.length > 0 && <div role="status" className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">Elevated options are set: they can give this container control over the host.</div>}
+      {elevated && warnings.length > 0 && <div role="status" className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">Elevated options are set: they can give this container control over the host.</div>}
       {failure && (
         <div ref={errorRef} role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
           <div className="font-medium">That did not work</div>

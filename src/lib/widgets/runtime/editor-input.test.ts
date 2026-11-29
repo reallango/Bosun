@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest';
-import { hiddenPair, mergeEnvRows, nameFromImage, parseEnvText, publishedPorts, suggestValues } from './editor-input';
+import { hiddenPair, mergeEnvRows, nameFixes, nameFromImage, parseEnvText, publishedPorts, suggestValues } from './editor-input';
+import { applyFill } from './layout';
+import type { EditorField } from './spec-v2';
 
 describe('nameFromImage', () => {
   it('takes the last part of the reference, without the tag or digest', () => {
@@ -38,6 +40,15 @@ describe('parseEnvText', () => {
   it('keeps an empty value and a value with an equals sign', () => {
     expect(parseEnvText('A=\nB=c=d')).toEqual(['A=', 'B=c=d']);
   });
+
+  it('reads quotes and comments the way docker and dotenv do', () => {
+    expect(parseEnvText('A="x y" # note')).toEqual(['A=x y']);
+    expect(parseEnvText("B='a # b'")).toEqual(['B=a # b']);
+    expect(parseEnvText('C=plain # note')).toEqual(['C=plain']);
+    expect(parseEnvText('D=hash#not-a-comment')).toEqual(['D=hash#not-a-comment']);
+    expect(parseEnvText('E="a \\"b\\" c" # note')).toEqual(['E=a "b" c']);
+    expect(parseEnvText('F="unclosed')).toEqual(['F="unclosed']);
+  });
 });
 
 describe('mergeEnvRows', () => {
@@ -45,6 +56,38 @@ describe('mergeEnvRows', () => {
     expect(mergeEnvRows(['A=1', 'B=2'], ['B=20', 'C=30'])).toEqual(['A=1', 'B=20', 'C=30']);
     expect(mergeEnvRows([], ['A=1'])).toEqual(['A=1']);
     expect(mergeEnvRows(['A=1'], [])).toEqual(['A=1']);
+  });
+
+  it('keeps the last value of a key repeated in one paste, new or existing', () => {
+    expect(mergeEnvRows(['A=1'], ['A=2', 'A=3'])).toEqual(['A=3']);
+    expect(mergeEnvRows([], ['B=1', 'B=2'])).toEqual(['B=2']);
+    expect(mergeEnvRows(['A=1'], ['B=1', 'A=9', 'B=2'])).toEqual(['A=9', 'B=2']);
+  });
+
+  it('never wipes a sealed secret with an empty pasted value, but replaces it with a real one', () => {
+    expect(mergeEnvRows(['TOKEN=bosun-sealed:abc', 'A=1'], ['TOKEN='])).toEqual(['TOKEN=bosun-sealed:abc', 'A=1']);
+    expect(mergeEnvRows(['TOKEN=bosun-sealed:abc'], ['TOKEN=real'])).toEqual(['TOKEN=real']);
+    expect(mergeEnvRows(['A=1'], ['A='])).toEqual(['A=']);
+  });
+});
+
+describe('nameFixes', () => {
+  const fields: EditorField[] = [
+    { name: 'image', label: 'Image', input: 'text' },
+    { name: 'name', label: 'Name', input: 'text', defaultFrom: { field: 'image', slug: true } },
+  ];
+
+  it('fills the name from the image until the name is touched', () => {
+    expect(nameFixes(fields, { image: 'nginx:latest', name: '' }, new Set())).toEqual({ name: 'nginx' });
+    expect(nameFixes(fields, { image: 'redis:7', name: 'nginx' }, new Set())).toEqual({ name: 'redis' });
+    expect(nameFixes(fields, { image: 'nginx:latest', name: 'nginx' }, new Set())).toEqual({});
+    expect(nameFixes(fields, { image: 'nginx:latest', name: '' }, new Set(['name']))).toEqual({});
+  });
+
+  it('keeps the name an imported docker run command brought', () => {
+    const applied = applyFill(fields, { image: '', name: '' }, { name: 'web', image: 'nginx:alpine' }, {});
+    expect(applied.filled).toEqual(['name', 'image']);
+    expect(nameFixes(fields, applied.values, new Set(applied.filled))).toEqual({});
   });
 });
 
@@ -62,6 +105,9 @@ describe('publishedPorts', () => {
     expect(used.get(8080)).toBe('web');
     expect(used.get(9000)).toBe('raw');
     expect(used.get(7000)).toBe('list');
+    expect(used.get(7001)).toBe('list');
+    expect(used.get(7002)).toBe('list');
+    expect(used.has(7003)).toBe(false);
     expect(used.has(5432)).toBe(false); // an exposed port with no host side publishes nothing
     expect(used.has(0)).toBe(false);
   });

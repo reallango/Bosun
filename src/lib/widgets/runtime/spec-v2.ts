@@ -249,6 +249,16 @@ export interface RemoteOptions {
  * text, number and select as `key=value`, a checkbox as `key=true|false`, a text area as one `key=line` per line, `lines` and
  * `pairs` (rows of a value, or of name and value) as one `key=row` per row. `warn` is shown when the field is used (risky options).
  */
+/** A rule for the editor's `elevated` guess (see `EditorField.elevated`). It follows the script's own risk classification. */
+export interface EditorElevatedRule {
+  values?: string[];
+  except?: string[];
+  pathColumn?: string;
+  paths?: string[];
+  homes?: string;
+}
+export type EditorElevated = true | EditorElevatedRule;
+
 export interface EditorField {
   name: string;
   label: string;
@@ -298,8 +308,14 @@ export interface EditorField {
   defaultFrom?: { field: string; slug?: boolean };
   /** Level 14: a check the renderer applies before the form can be sent. */
   validate?: EditorValidator;
-  /** Level 14: an option that can reach the host; the danger submit replaces the normal one while it is set. */
-  elevated?: boolean;
+  /**
+   * Level 14: an option that can reach the host; the danger submit is offered while one of them is set. The danger submit
+   * never replaces the plain one (a plain submit the script refuses for its elevation says so). `true` counts any value;
+   * `values` names the values that count (a network of `host`); `except` counts the lines or pairs that are not in it (a
+   * capability outside Docker's default set); `pathColumn` counts a rows column that holds a host path at or around one of
+   * `paths` (and a home folder under `homes`, except a socket).
+   */
+  elevated?: EditorElevated;
   /** Level 14: a `pairs` field with a bulk box that reads `KEY=value` lines (paste a .env file). */
   bulk?: 'env';
   /** Level 14: a text area with starting texts (a compose file template). */
@@ -312,10 +328,8 @@ export interface EditorSubmit {
   style: 'primary' | 'danger';
   /** Action parameter -> where its value comes from: `values.<field>`, a path into the screen's context (`context.name`) or `literal:<text>`. */
   params: Record<string, string>;
-  /** Level 14: show this submit only while an elevated option is set (the danger one). */
+  /** Level 14: offer this submit only while an elevated option is set (the danger one). The plain submit always stays. */
   onlyWhenElevated?: boolean;
-  /** Level 14: hide this submit while an elevated option is set (the plain one). */
-  hideWhenElevated?: boolean;
 }
 
 /** Every block may carry `hideBelow`: hidden while the widget is smaller than that size class (see size.ts). */
@@ -672,8 +686,38 @@ function validateEditorFields(raw: unknown, where: string, kinds: ReadonlySet<st
       field.validate = f.validate as EditorValidator;
     }
     if (f.elevated !== undefined) {
-      if (typeof f.elevated !== 'boolean' || f.input === 'heading' || f.input === 'button') return fail(`${where}: field "${f.name}": "elevated" is true or false, on a field`);
-      field.elevated = f.elevated;
+      if (f.input === 'heading' || f.input === 'button') return fail(`${where}: field "${f.name}": "elevated" is for a field`);
+      if (f.elevated === true) field.elevated = true;
+      else {
+        const e = f.elevated;
+        if (!isObj(e)) return fail(`${where}: field "${f.name}": "elevated" is true or a rule object`);
+        const lists = ['values', 'except', 'paths'] as const;
+        const given = lists.filter(k => e[k] !== undefined);
+        if (given.length > 1 || (given.length === 0 && e.pathColumn === undefined)) return fail(`${where}: field "${f.name}": "elevated" names one of "values", "except" or "pathColumn"`);
+        for (const k of lists) {
+          const a = e[k];
+          if (a === undefined) continue;
+          if (!Array.isArray(a) || a.length < 1 || a.length > 60 || !a.every(x => typeof x === 'string' && x.length >= 1 && x.length <= 120)) {
+            return fail(`${where}: field "${f.name}": "elevated.${k}" lists 1-60 short texts`);
+          }
+        }
+        if (e.values !== undefined && f.input !== 'select') return fail(`${where}: field "${f.name}": "elevated.values" is for a select`);
+        if (e.except !== undefined && f.input !== 'lines' && f.input !== 'pairs') return fail(`${where}: field "${f.name}": "elevated.except" is for a lines or pairs field`);
+        if (e.pathColumn !== undefined) {
+          if (f.input !== 'rows' || typeof e.pathColumn !== 'string' || !ID_RE.test(e.pathColumn)) return fail(`${where}: field "${f.name}": "elevated.pathColumn" names a column of a rows field`);
+          if (!Array.isArray(e.paths) || e.paths.length < 1 || e.paths.length > 40 || !e.paths.every(x => typeof x === 'string' && /^\/[A-Za-z0-9._/-]{0,80}$/.test(x))) {
+            return fail(`${where}: field "${f.name}": "elevated.paths" lists 1-40 absolute host folders`);
+          }
+          if (e.homes !== undefined && (typeof e.homes !== 'string' || !/^\/[A-Za-z0-9._/-]{0,80}$/.test(e.homes))) return fail(`${where}: field "${f.name}": "elevated.homes" is an absolute host folder`);
+        }
+        field.elevated = {
+          ...(Array.isArray(e.values) ? { values: e.values as string[] } : {}),
+          ...(Array.isArray(e.except) ? { except: e.except as string[] } : {}),
+          ...(typeof e.pathColumn === 'string' ? { pathColumn: e.pathColumn } : {}),
+          ...(Array.isArray(e.paths) ? { paths: e.paths as string[] } : {}),
+          ...(typeof e.homes === 'string' ? { homes: e.homes } : {}),
+        };
+      }
     }
     if (f.bulk !== undefined) {
       if (f.bulk !== 'env' || f.input !== 'pairs') return fail(`${where}: field "${f.name}": "bulk" is "env", on a pairs field`);
@@ -711,6 +755,10 @@ function validateEditorFields(raw: unknown, where: string, kinds: ReadonlySet<st
     }
     if (f.input === 'rows') {
       if (!Array.isArray(f.columns) || f.columns.length < 2 || f.columns.length > 6) return fail(`${where}: rows field "${f.name}" needs 2-6 "columns"`);
+      if (field.elevated !== undefined && field.elevated !== true && field.elevated.pathColumn !== undefined
+        && !f.columns.some(c => isObj(c) && c.name === (field.elevated as EditorElevatedRule).pathColumn)) {
+        return fail(`${where}: field "${f.name}": "elevated.pathColumn" names a column of this field`);
+      }
       const cols: RowColumn[] = [];
       for (const c of f.columns as unknown[]) {
         if (!isObj(c) || typeof c.name !== 'string' || !ID_RE.test(c.name) || cols.some(x => x.name === c.name)) return fail(`${where}: rows field "${f.name}": each column needs a unique "name"`);
@@ -1221,11 +1269,8 @@ export function validateLayout(
             const label = text(s.label, 40);
             if (!label) return fail(`${w}: each submit needs a label`);
             if (s.style !== undefined && s.style !== 'primary' && s.style !== 'danger') return fail(`${w}: submit "style" must be primary or danger`);
-            for (const k of ['onlyWhenElevated', 'hideWhenElevated'] as const) {
-              if (s[k] !== undefined && typeof s[k] !== 'boolean') return fail(`${w}: submit "${label}": "${k}" is true or false`);
-            }
-            if (s.onlyWhenElevated === true && s.hideWhenElevated === true) return fail(`${w}: submit "${label}": "onlyWhenElevated" and "hideWhenElevated" cannot both be true`);
-            if ((s.onlyWhenElevated === true || s.hideWhenElevated === true) && !fields.value.some(f => f.elevated)) return fail(`${w}: submit "${label}": elevated submits need a field marked "elevated": true`);
+            if (s.onlyWhenElevated !== undefined && typeof s.onlyWhenElevated !== 'boolean') return fail(`${w}: submit "${label}": "onlyWhenElevated" is true or false`);
+            if (s.onlyWhenElevated === true && !fields.value.some(f => f.elevated !== undefined)) return fail(`${w}: submit "${label}": "onlyWhenElevated" needs a field with "elevated"`);
             const params: Record<string, string> = {};
             if (s.params !== undefined) {
               if (!isObj(s.params)) return fail(`${w}: submit "params" must map action parameters to values`);
@@ -1239,7 +1284,7 @@ export function validateLayout(
             }
             submits.push({
               action: s.action as string, label, style: s.style === 'danger' ? 'danger' : 'primary', params,
-              ...(s.onlyWhenElevated === true ? { onlyWhenElevated: true } : {}), ...(s.hideWhenElevated === true ? { hideWhenElevated: true } : {}),
+              ...(s.onlyWhenElevated === true ? { onlyWhenElevated: true } : {}),
             });
           }
           const opened = dialogOpen(b, w);

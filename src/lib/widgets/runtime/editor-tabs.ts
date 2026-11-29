@@ -3,7 +3,7 @@
  * complain about. Kept apart from the component so it can be tested. Pure.
  */
 import type { EditorField, EditorSubmit, EditorTab } from './spec-v2';
-import { carriesValue, editorFieldVisible, type EditorValues } from './layout';
+import { carriesValue, editorFieldVisible, type EditorValues, type RowValue } from './layout';
 
 export interface EditorTabGroup { id: string; label: string; fields: EditorField[] }
 
@@ -43,15 +43,65 @@ export function editorTabBadges(fields: EditorField[], tabs: readonly EditorTab[
   return out;
 }
 
-/** The fields on which an elevated option is set (their `warn` text shows, and the danger submit replaces the plain one). */
+/**
+ * Is this host path one the scripts call sensitive? It mirrors `sensitive()` in the Docker scripts: the root, a socket,
+ * a folder at, inside or around one of `paths`, and a home folder (or a hidden entry in one) under `homes`. Only the
+ * text is resolved (no symlinks), so a path reached through a link is not seen here.
+ */
+export function riskyHostPath(raw: string, paths: readonly string[], homes?: string): boolean {
+  const v = String(raw ?? '').trim();
+  if (!v.startsWith('/')) return false;
+  const parts: string[] = [];
+  for (const seg of v.split('/')) {
+    if (seg === '' || seg === '.') continue;
+    if (seg === '..') { parts.pop(); continue; }
+    parts.push(seg);
+  }
+  if (parts.length === 0) return true;
+  const p = `/${parts.join('/')}`;
+  if (/(docker|containerd|crio|podman)\.sock$/.test(parts[parts.length - 1].toLowerCase())) return true;
+  const around = (root: string, path: string) => path === root || path.startsWith(`${root}/`) || root.startsWith(`${path}/`);
+  if (paths.some(r => around(r.replace(/\/+$/, ''), p))) return true;
+  if (homes) {
+    const first = homes.split('/').filter(Boolean)[0];
+    if (first !== undefined && parts[0] === first && (parts.length <= 2 || (parts[2] ?? '').startsWith('.'))) return true;
+  }
+  return false;
+}
+
+/** Normalizes an entry of a `lines`/`pairs` field for comparison with the rule's `except` list. */
+const normalized = (x: string): string => String(x ?? '').trim().toLowerCase().replace(/^cap_/, '');
+
+/** Does this field hold an elevated option now? The rule follows the script's own classification (see `EditorField.elevated`). */
+export function fieldElevated(f: EditorField, values: EditorValues): boolean {
+  const rule = f.elevated;
+  if (rule === undefined || !editorFieldVisible(f, values)) return false;
+  const v = values[f.name];
+  if (rule === true) return fieldSet(f, values);
+  if (rule.values) return rule.values.includes(String(v ?? ''));
+  const items = Array.isArray(v) ? (v as unknown[]) : [];
+  if (rule.except) {
+    const safe = new Set(rule.except.map(normalized));
+    return items.some(item => { const t = normalized(String(item ?? '')); return t !== '' && !safe.has(t); });
+  }
+  if (rule.pathColumn) {
+    return (items as RowValue[]).some(r => riskyHostPath(String(r?.[rule.pathColumn!] ?? ''), rule.paths ?? [], rule.homes));
+  }
+  return false;
+}
+
+/** The visible fields on which an elevated option is set. */
 export function elevatedFields(fields: EditorField[], values: EditorValues): EditorField[] {
-  return fields.filter(f => f.elevated === true && editorFieldVisible(f, values) && fieldSet(f, values));
+  return fields.filter(f => fieldElevated(f, values));
 }
 
 /** Is any elevated option set? */
 export const elevatedSet = (fields: EditorField[], values: EditorValues): boolean => elevatedFields(fields, values).length > 0;
 
-/** The submits to offer: a danger submit appears only with an elevated option set, and the plain one steps aside for it. */
+/**
+ * The submits to offer: the danger submit only while an elevated option is set. A plain submit always stays, so a person
+ * whose rights do not include the danger action can still submit (the script refuses only what truly needs elevation).
+ */
 export function visibleSubmits(submits: readonly EditorSubmit[], elevated: boolean): EditorSubmit[] {
-  return submits.filter(s => (!s.onlyWhenElevated || elevated) && (!s.hideWhenElevated || !elevated));
+  return submits.filter(s => !s.onlyWhenElevated || elevated);
 }

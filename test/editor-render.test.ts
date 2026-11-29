@@ -7,6 +7,7 @@ import { validateManifest } from '@/lib/widgets/package-manifest';
 import { EditorBlock } from '@/components/widgets/declarative/EditorBlock';
 import { previewCommand } from '@/lib/widgets/runtime/preview';
 import { editorInitial, serializeEditor } from '@/lib/widgets/runtime/layout';
+import { elevatedSet } from '@/lib/widgets/runtime/editor-tabs';
 import type { LayoutUi } from '@/components/widgets/declarative/LayoutView';
 import type { Block } from '@/lib/widgets/runtime/spec-v2';
 
@@ -21,8 +22,8 @@ const ui = (): LayoutUi => {
   return { actions, allowed: () => true, busy: null, onAction: () => {}, renderView: () => null, onCancelJob: () => {} };
 };
 
-const render = (screen: string, ctx: Record<string, unknown> = {}) =>
-  renderToStaticMarkup(createElement(EditorBlock as never, { block: editor(screen), ctx: { datasets: { images: [{ ref: 'nginx:latest' }], networks: [{ name: 'bridge' }], volumes: [{ name: 'data' }] }, ...ctx }, ui: ui(), dialog: true }));
+const render = (screen: string, ctx: Record<string, unknown> = {}, allowed: LayoutUi['allowed'] = () => true) =>
+  renderToStaticMarkup(createElement(EditorBlock as never, { block: editor(screen), ctx: { datasets: { images: [{ ref: 'nginx:latest' }], networks: [{ name: 'bridge' }], volumes: [{ name: 'data' }] }, ...ctx }, ui: { ...ui(), allowed }, dialog: true }));
 
 describe('the Docker create dialog renders its tabs', () => {
   it('shows the sections, the badges, the example placeholders and one submit', () => {
@@ -34,11 +35,41 @@ describe('the Docker create dialog renders its tabs', () => {
     expect(html).toContain('role="tablist"');
   });
 
-  it('shows only the danger submit when an elevated option is set', () => {
+  it('adds the danger submit to the plain one when an elevated option is set', () => {
     const html = render('create', { restore: { savedFrom: 'x', values: { name: 'web', image: 'nginx:latest', privileged: true } } });
     expect(html).toContain('Create with elevated options');
-    expect(html).not.toContain('Create and start');
+    expect(html).toContain('Create and start');
     expect(html).toContain('Elevated options are set');
+  });
+
+  it('still offers the plain submit to a person who may not run the danger action', () => {
+    const html = render('create', { restore: { savedFrom: 'x', values: { name: 'web', image: 'nginx:latest', privileged: true } } }, a => a.id !== 'create_privileged');
+    expect(html).toContain('Create and start');
+    expect(html).not.toContain('Create with elevated options');
+  });
+
+  it('keeps the plain submit in the manifest, so a person may always submit', () => {
+    const plain = editor('create').submits.find(s => s.action === 'create')!;
+    const danger = editor('create').submits.find(s => s.action === 'create_privileged')!;
+    expect(plain.onlyWhenElevated).toBeUndefined();
+    expect(danger.onlyWhenElevated).toBe(true);
+    expect(editor('edit').submits.find(s => s.action === 'recreate')!.onlyWhenElevated).toBeUndefined();
+    expect(editor('edit').submits.find(s => s.action === 'recreate_privileged')!.onlyWhenElevated).toBe(true);
+  });
+
+  it('guesses elevation the way the scripts classify it', () => {
+    const fields = editor('create').fields;
+    const elevated = (values: Record<string, unknown>) => elevatedSet(fields, { name: 'web', image: 'nginx:latest', ...values } as never);
+    expect(elevated({})).toBe(false);
+    expect(elevated({ network: 'bridge' })).toBe(false);
+    expect(elevated({ network: 'host' })).toBe(true);
+    expect(elevated({ cap_add: ['NET_BIND_SERVICE'] })).toBe(false);
+    expect(elevated({ cap_add: ['SYS_ADMIN'] })).toBe(true);
+    expect(elevated({ security_opt: ['no-new-privileges:true'] })).toBe(false);
+    expect(elevated({ security_opt: ['seccomp=unconfined'] })).toBe(true);
+    expect(elevated({ volume: [{ type: 'bind', source: '/srv/www', target: '/www', mode: 'ro' }] })).toBe(false);
+    expect(elevated({ volume: [{ type: 'bind', source: '/var/run/docker.sock', target: '/s.sock', mode: 'rw' }] })).toBe(true);
+    expect(elevated({ privileged: true })).toBe(true);
   });
 
   it('starts the new container on the "Unless stopped" restart policy', () => {

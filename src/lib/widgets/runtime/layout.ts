@@ -335,13 +335,15 @@ export function editorWarnings(fields: EditorField[], values: EditorValues): str
  * Apply what a button's dataset answered: `fill` maps field keys (or names) to values. A list or rows field takes a list of lines, a
  * text area takes lines joined, a checkbox "true"/"false". Keys that match no field come back in `unknown`.
  */
-export function applyFill(fields: EditorField[], values: EditorValues, fill: unknown, ctx: ViewContext): { values: EditorValues; unknown: string[] } {
+export function applyFill(fields: EditorField[], values: EditorValues, fill: unknown, ctx: ViewContext): { values: EditorValues; unknown: string[]; filled: string[] } {
   const next: EditorValues = { ...values };
   const unknown: string[] = [];
-  if (!fill || typeof fill !== 'object' || Array.isArray(fill)) return { values: next, unknown };
+  const filled: string[] = [];
+  if (!fill || typeof fill !== 'object' || Array.isArray(fill)) return { values: next, unknown, filled };
   for (const [k, v] of Object.entries(fill as Record<string, unknown>)) {
     const f = fields.find(x => carriesValue(x) && (x.key ?? x.name) === k) ?? fields.find(x => carriesValue(x) && x.name === k);
     if (!f) { unknown.push(k); continue; }
+    filled.push(f.name);
     if (isRowsField(f)) next[f.name] = rowsFromLines(f, v);
     else if (isListField(f)) next[f.name] = asLines(v);
     else if (f.input === 'textarea') next[f.name] = asLines(v).join('\n');
@@ -349,7 +351,7 @@ export function applyFill(fields: EditorField[], values: EditorValues, fill: unk
     else next[f.name] = v === undefined || v === null ? '' : String(v);
     void ctx;
   }
-  return { values: next, unknown };
+  return { values: next, unknown, filled };
 }
 
 /** The value of an argument source: `values.<field>` (the form now), `literal:<text>` or a path into the context. */
