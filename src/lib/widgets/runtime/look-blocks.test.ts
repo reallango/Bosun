@@ -179,8 +179,8 @@ describe('the CPU/Memory reference adoption', () => {
   const spec = manifest.value.widgets[0].spec as WidgetSpec;
 
   it('needs the new API level and a version past the one it ever had', () => {
-    expect(manifest.value.requires).toEqual({ api: 13 });
-    expect(manifest.value.version).toBe('1.2.0');
+    expect(manifest.value.requires).toEqual({ api: 17 });
+    expect(manifest.value.version).toBe('1.3.0');
   });
 
   it('offers Tiles, Gauges and Cores with Tiles as the default', () => {
@@ -197,7 +197,7 @@ describe('the CPU/Memory reference adoption', () => {
   it('draws one threshold-coloured bar per core, labelled with its number', () => {
     const cores = spec.view.blocks?.find(b => b.type === 'meters') as Extract<Block, { type: 'meters' }> | undefined;
     expect(cores?.path).toBe('cpu.cores');
-    expect(cores?.layout).toBe('grid');
+    expect(cores?.layout).toBe('columns');
     expect(cores?.when).toEqual({ field: 'config.look', equals: 'cores' });
     expect(cores?.item).toEqual({ label: '{id}', value: '{usagePercent}', unit: '%', thresholds: { warning: 75, danger: 90 } });
   });

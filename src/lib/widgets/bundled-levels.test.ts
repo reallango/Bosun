@@ -59,6 +59,7 @@ function blockLevel(b: Obj, widgetDefault: Size | null): number {
     case 'meters': {
       bump(10);
       if (given(b, 'layout')) bump(11);
+      if (b.layout === 'columns') bump(17);
       if (isObj(b.item)) itemLevel(b.item, false);
       break;
     }
@@ -215,6 +216,15 @@ describe('every bundled package declares the API level it uses', () => {
       expect(declared).toBeGreaterThanOrEqual(needed);
     });
   }
+
+  it('asks for level 17 for a columns meter layout and keeps grid at level 11', () => {
+    const meters = (layout: string) => ({ widgets: [{ type: 'sample', spec: {
+      version: 2,
+      view: { type: 'layout', blocks: [{ type: 'meters', layout, item: { label: '{x}', value: '{y}' } }] },
+    } }] });
+    expect(manifestLevel(meters('grid'))).toBe(11);
+    expect(manifestLevel(meters('columns'))).toBe(17);
+  });
 
   it('still validates every bundled package with the current validator', () => {
     const { errors, packages } = readBundledPackages(undefined, ids);

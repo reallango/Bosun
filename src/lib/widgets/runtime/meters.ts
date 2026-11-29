@@ -12,8 +12,9 @@ import { evalCond, fillTemplate, type Cond } from './spec';
 export const METER_SHAPES = ['bar', 'ring'] as const;
 export type MeterShape = (typeof METER_SHAPES)[number];
 
-/** `rows`: one row per item; `grid`: a dense grid of small meters (one per CPU core, for example). */
-export const METER_LAYOUTS = ['rows', 'grid'] as const;
+/** `rows`: one row per item; `grid`: a dense grid of small vertical meters; `columns`: one horizontal line per item
+ * in as many columns as fit (a list with many short items, such as CPU cores). */
+export const METER_LAYOUTS = ['rows', 'grid', 'columns'] as const;
 export type MeterLayout = (typeof METER_LAYOUTS)[number];
 
 /** One row template of a `meters` block: the templates are filled from the row at `path`. */
@@ -37,7 +38,7 @@ export interface MetersSpec {
   /** Where the rows come from: a path into the widget's data (default: the data itself). */
   path?: string;
   shape: MeterShape;
-  /** `rows` (default) or `grid` (many small meters in columns). */
+  /** `rows` (default), `grid` (many small vertical meters) or `columns` (one horizontal line per item). */
   layout: MeterLayout;
   item: MeterItem;
   empty?: string;

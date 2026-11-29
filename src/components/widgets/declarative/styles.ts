@@ -144,6 +144,18 @@ export const METER_GRID =
 export const METER_GRID_CELL = 'flex min-h-0 min-w-0 flex-col items-center gap-0.5';
 export const METER_GRID_TRACK = 'flex w-full min-h-0 flex-1 items-end overflow-hidden rounded bg-muted';
 
+/**
+ * `layout: "columns"`: one line per item (label, horizontal bar, value) in as many columns as fit. Every column is at
+ * least 8rem wide, rows share the height evenly, and each row keeps a 1.1rem floor so the list scrolls only when even
+ * that does not fit. The compact variant tightens the gaps for a short widget.
+ */
+export const METER_COLUMNS = 'grid auto-rows-fr gap-x-3 gap-y-1 [grid-template-columns:repeat(auto-fill,minmax(8rem,1fr))]';
+export const METER_COLUMNS_COMPACT = 'grid auto-rows-fr gap-x-2 gap-y-0.5 [grid-template-columns:repeat(auto-fill,minmax(8rem,1fr))]';
+export const METER_COLUMNS_FILL = 'h-full min-h-0 overflow-auto';
+export const METER_COLUMN_ITEM = 'flex min-h-[1.1rem] min-w-0 items-center gap-1.5';
+export const METER_COLUMN_LABEL = 'w-9 shrink-0 truncate text-right text-xs tabular-nums text-muted-foreground';
+export const METER_COLUMN_VALUE = 'w-10 shrink-0 truncate text-right text-xs tabular-nums';
+
 /** The dialog shell shared by screen dialogs and forms that open behind a button. */
 export const DIALOG_OVERLAY = 'fixed inset-0 z-50 bg-black/50';
 

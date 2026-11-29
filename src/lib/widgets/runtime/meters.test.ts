@@ -74,11 +74,14 @@ describe('value formats', () => {
 });
 
 describe('meter layout and row conditions', () => {
-  it('defaults to rows and accepts grid, ring and a row when', () => {
+  it('defaults to rows and accepts grid, columns, ring and a row when', () => {
     const ok = validateMeters({ shape: 'bar', path: 'data.cores', item: { label: '{id}', value: '{usagePercent}' } }, 'w');
     expect(ok.ok).toBe(true);
     if (ok.ok) expect(ok.value.layout).toBe('rows');
     expect(validateMeters({ shape: 'bar', layout: 'grid', path: 'data.cores', item: { label: '{id}', value: '{usagePercent}' } }, 'w').ok).toBe(true);
+    const columns = validateMeters({ shape: 'bar', layout: 'columns', path: 'data.cores', item: { label: '{id}', value: '{usagePercent}' } }, 'w');
+    expect(columns.ok).toBe(true);
+    if (columns.ok) expect(columns.value.layout).toBe('columns');
     expect(validateMeters({ shape: 'ring', layout: 'grid', item: { label: '{x}', value: '{y}' } }, 'w').ok).toBe(true);
     expect(validateMeters({ shape: 'bar', layout: 'pie', item: { label: '{x}', value: '{y}' } }, 'w').ok).toBe(false);
     expect(validateMeters({ shape: 'bar', item: { label: '{x}', value: '{y}', when: { field: 'y', gt: 0 } } }, 'w').ok).toBe(true);

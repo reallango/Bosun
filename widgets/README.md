@@ -76,7 +76,7 @@ until the node is updated.
 | 14 | The easier editor: `tabs` on an `editor` block with a `tab` on its fields (grouped sections with a badge of how many fields are set, a picker on a phone, and a jump to the tab of the first problem), `validate` (memory, cpus, port, duration, number, yaml) on a field or a rows column, `default`, `suggest`, `defaultFrom`, `elevated`, `bulk: "env"`, `templates` on a text area, `advanced` and `custom` on a rows column, `conflict` on a rows field (a host port another container publishes), `onlyWhenElevated` on a submit (a plain submit always stays), `elevated` rules that follow a script's own risk classification, and `review` (the command the settings become, or the text of a field) as a last tab. |
 | 15 | `reachability` on a widget (`{ "check", "start", "stop", "target": "container" }`): Bosun's cluster leader runs the `check` dataset for each container someone gated and calls `stop` / `start` when its URL stops or starts answering (see the README, "Run a container only while a URL answers"). |
 | 16 | A `gates` layout block (`{ "type": "gates" }`, optional `empty`): the container gates of the screen's server and this widget type, with enable, delete, edit, Run as me and the empty hint. It needs the widget's `reachability` block, and opens gates on the Manage page instead of a Bosun settings page. |
-| 17 | Alternative minimum footprints: `min_sizes` on a widget or on `looks.options` (`[{ "w": 6, "h": 4 }, { "w": 3, "h": 7 }]`, 1-4 shapes). A size is allowed when it reaches one shape in both dimensions, so a widget can be wide and short or narrow and tall. `min_size` remains shorthand for one shape; `min_size` and `min_sizes` cannot both be set on the same object. A package that uses it sets `requires.api` to 17. |
+| 17 | Alternative minimum footprints: `min_sizes` on a widget or on `looks.options` (`[{ "w": 6, "h": 4 }, { "w": 3, "h": 7 }]`, 1-4 shapes). A size is allowed when it reaches one shape in both dimensions, so a widget can be wide and short or narrow and tall. `min_size` remains shorthand for one shape; `min_size` and `min_sizes` cannot both be set on the same object. Also `layout: "columns"` on a `meters` block: one horizontal line per item in as many 8rem columns as fit. A package that uses either sets `requires.api` to 17. |
 
 New spec keys that an older Bosun cannot honour raise the level in `src/lib/widgets/api-level.ts`; keys an older
 Bosun can safely ignore (because it renders the widget sensibly without them) do not.
@@ -512,13 +512,16 @@ large tiles would waste the room.
 - `path` is a dotted path into the widget's data; the block draws one row per array item. An object is one row and a
   missing list draws the `empty` text.
 - `shape` is `bar` (default) or `ring` (a small ring at the left of each row).
-- `layout` is `rows` (default) or `grid` (level 11). `grid` packs many small meters into as many columns as fit, each a
-  thin vertical bar with its label underneath; it is what a per-core CPU widget needs (4 to 64 cores stay readable).
+- `layout` is `rows` (default), `grid` (level 11) or `columns` (level 17). `grid` packs many small meters into as many
+  columns as fit, each a thin vertical bar with its label underneath. `columns` draws one line per item — a narrow,
+  right-aligned label, a horizontal bar, then the value — in as many columns as fit, each at least 8rem wide. Rows share
+  the height evenly with a 1.1rem floor, so the list scrolls only when even that does not fit. It is what a per-core CPU
+  widget needs for many short items (4 to 64 cores stay readable).
 - `item.when` hides the rows whose condition does not hold (level 11), so a meter list can show only the cores above a
-  threshold, or only the mounts that are in use. `grid` and `item.when` together draw a per-core CPU widget:
+  threshold, or only the mounts that are in use. `columns` and `item.when` together draw a per-core CPU widget:
 
 ```jsonc
-{ "type": "meters", "path": "cores", "shape": "bar", "layout": "grid",
+{ "type": "meters", "path": "cores", "shape": "bar", "layout": "columns",
   "item": { "label": "{id}", "value": "{usagePercent}", "max": 100,
             "when": { "field": "usagePercent", "gt": 5 } } }
 ```
@@ -526,10 +529,10 @@ large tiles would waste the room.
   a full bar or ring stands for (default 100), and `unit`, `sub`, `thresholds`, `decimals` and `emphasis` work as they
   do on a stat tile.
 - A `meters` block is a list, so it takes the room the other blocks leave and scrolls; it does not use the filling
-  tile grid. `layout: rows` spreads its rows over the height they get, and the bar thickness and text scale a little
-  with the room. In a widget of about three rows it tightens its gaps and drops the `sub` line, keeping every row's label
-  and value. When it does fill the body, it scales its bar thickness and text modestly with the spare height (container
-  query units with a readable minimum and maximum), like tiles.
+  tile grid. `layout: rows` spreads its rows over the height they get, and `columns` does the same for each line in its
+  grid; the bar thickness and text scale a little with the room. In a widget of about three rows it tightens its gaps and
+  drops the `sub` line, keeping every row's label and value. When it does fill the body, it scales its bar thickness and
+  text modestly with the spare height (container query units with a readable minimum and maximum), like tiles.
 - The rows are plain text and theme tokens; the bar is the same one a stat tile uses and the ring is the same
   geometry, at a fixed small size.
 
