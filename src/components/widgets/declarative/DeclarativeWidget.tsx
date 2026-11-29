@@ -469,6 +469,9 @@ export function DeclarativeWidget({ widgetId, widgetType, serverId }: Props) {
     renderView: v1,
     onCancelJob: () => { runner.cancelJob().catch(err => setNotice(`Cancel failed: ${err instanceof Error ? err.message : String(err)}`)); },
     submit: runner.submit,
+    serverId,
+    widgetType,
+    reachability: spec.reachability,
   };
 
   const body = isLayout
