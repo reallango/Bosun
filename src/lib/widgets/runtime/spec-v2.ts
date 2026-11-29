@@ -161,6 +161,10 @@ export interface InfoItem {
 
 export const EDITOR_INPUTS = ['text', 'number', 'select', 'checkbox', 'textarea', 'lines', 'pairs', 'rows', 'button', 'heading'] as const;
 
+/** Checks the renderer applies to a box before it lets the form be sent. */
+export const EDITOR_VALIDATORS = ['memory', 'cpus', 'port', 'duration', 'number', 'yaml'] as const;
+export type EditorValidator = (typeof EDITOR_VALIDATORS)[number];
+
 /** One column of a `rows` field: a labelled box (text, number or a drop-down). */
 export interface RowColumn {
   name: string;
@@ -174,6 +178,44 @@ export interface RowColumn {
   suggest?: { path: string; value: string };
   /** A select column whose options are the ones the row field's `remote` found (the services of a compose file). */
   remote?: boolean;
+  /** Level 14: hidden behind "More" (a setting most people do not need, such as a host address). */
+  advanced?: boolean;
+  /** Level 14: a text column with a picker: the suggestions and a "New ..." entry that types a new value. */
+  custom?: string;
+  /** Level 14: a check the renderer applies to this column. */
+  validate?: EditorValidator;
+}
+
+/** One tab of an `editor` block: the fields whose `tab` names it are shown together, with a badge of how many are set. */
+export interface EditorTab { id: string; label: string }
+
+/** How the settings become a command line, for the editor's Review panel (nothing here is run). */
+export interface EditorPreview {
+  /** The command before the settings (`docker run -d`). */
+  program: string;
+  /** Settings key -> the flag that takes its value (`port` -> `--publish`). */
+  settings?: Record<string, string>;
+  /** Settings key -> a flag written alone when the value is `true` (`tty` -> `--tty`). */
+  flags?: Record<string, string>;
+  /** A field naming the entrypoint: its first line becomes `--entrypoint`, the rest follow the image. */
+  entrypoint?: string;
+  /** A field naming the image (the entrypoint's remaining arguments follow it). */
+  image?: string;
+  /** Fields written at the end, after the options (the image, then the command). */
+  args?: string[];
+}
+
+/** The Review panel of an editor: the command that will run, the text of a field, or a summary template. */
+export interface EditorReview {
+  label: string;
+  /** A field whose text is shown as it is (a compose file). */
+  text?: string;
+  /** A `{template}` filled from the form's values (`{values.name}`). */
+  template?: string;
+  /** The command the settings become. */
+  preview?: EditorPreview;
+  /** Show the tab only while this holds (it reads `values.<field>`). */
+  when?: Cond;
 }
 
 /**
@@ -183,6 +225,13 @@ export interface RowColumn {
  */
 export interface RowFormatPart { col?: string; /** Fixed text written as it is (no column). */ lit?: string; prefix?: string; suffix?: string; optional?: boolean; omit?: string[] }
 export interface RowDerive { from: string; startsWith: string; then: string; else: string }
+
+/**
+ * Level 14: warn when a row repeats a port another host list already publishes. `path` is a list in the context, `value` the
+ * field of each item holding its ports (a `docker ps` Ports text or a number), and `column` the row column with the port.
+ * `exclude` is a path to the name of the container being edited, whose own ports should not warn.
+ */
+export interface RowConflict { column: string; path: string; value?: string; exclude?: string }
 
 /** Options fetched from the host while the form is open (the branches of a repository): a dataset called with arguments from the form. */
 export interface RemoteOptions {
@@ -233,10 +282,28 @@ export interface EditorField {
   format?: RowFormatPart[];
   parse?: string;
   derive?: Record<string, RowDerive>;
+  /** Level 14: warn when a host port is already published by a container of the list at `path`. */
+  conflict?: RowConflict;
   /** Button: asks the host to fill fields. The dataset answers { fill: { <field key>: value }, errors?: [], notes?: [] }. */
   tool?: { dataset: string; args: Record<string, string>; busy?: string };
   /** Select: the options are the entries of this credential kind (plus "Automatic"), loaded from the generic credentials API. */
   credentialsKind?: string;
+  /** Level 14: the tab this field belongs to (a field without one goes in the editor's first tab). */
+  tab?: string;
+  /** Level 14: the starting value when the context holds none (a sensible default such as "unless-stopped"). */
+  default?: string;
+  /** Level 14: suggestions for a text box from a list in the context (a datalist). */
+  suggest?: { path: string; value: string };
+  /** Level 14: fill this field from another one until the person edits it (the name that follows the image). */
+  defaultFrom?: { field: string; slug?: boolean };
+  /** Level 14: a check the renderer applies before the form can be sent. */
+  validate?: EditorValidator;
+  /** Level 14: an option that can reach the host; the danger submit replaces the normal one while it is set. */
+  elevated?: boolean;
+  /** Level 14: a `pairs` field with a bulk box that reads `KEY=value` lines (paste a .env file). */
+  bulk?: 'env';
+  /** Level 14: a text area with starting texts (a compose file template). */
+  templates?: { label: string; text: string }[];
 }
 
 export interface EditorSubmit {
@@ -245,13 +312,17 @@ export interface EditorSubmit {
   style: 'primary' | 'danger';
   /** Action parameter -> where its value comes from: `values.<field>`, a path into the screen's context (`context.name`) or `literal:<text>`. */
   params: Record<string, string>;
+  /** Level 14: show this submit only while an elevated option is set (the danger one). */
+  onlyWhenElevated?: boolean;
+  /** Level 14: hide this submit while an elevated option is set (the plain one). */
+  hideWhenElevated?: boolean;
 }
 
 /** Every block may carry `hideBelow`: hidden while the widget is smaller than that size class (see size.ts). */
 export type Block = (
   | { type: 'code'; title?: string; value: string; filename?: string; when?: Cond }
   | { type: 'tabs'; tabs: { id: string; label: string; /** A path into the context: the length of the list there shows as a chip after the label. */ count?: string; blocks: Block[] }[]; when?: Cond }
-  | { type: 'editor'; fields: EditorField[]; /** The text parameter of the submit actions that receives the settings blob (none: the fields are mapped one by one in each submit's params). */ param?: string; submits: EditorSubmit[]; open?: 'dialog'; label?: string; when?: Cond }
+  | { type: 'editor'; fields: EditorField[]; /** The text parameter of the submit actions that receives the settings blob (none: the fields are mapped one by one in each submit's params). */ param?: string; submits: EditorSubmit[]; tabs?: EditorTab[]; review?: EditorReview; open?: 'dialog'; label?: string; when?: Cond }
   | { type: 'section'; title: string; defaultOpen: boolean; badges: Badge[]; summary?: string; blocks: Block[]; when?: Cond }
   | { type: 'kv'; items: FieldSpec[]; when?: Cond }
   | { type: 'stat'; items: StatItem[]; size?: BlockSize; minItemWidth?: MinItemWidth; columns?: number; footer?: InfoItem[]; when?: Cond }
@@ -570,6 +641,54 @@ function validateEditorFields(raw: unknown, where: string, kinds: ReadonlySet<st
       if (typeof f[k] !== 'boolean' || (k === 'upload' && f.input !== 'textarea') || (k === 'collapsed' && f.input !== 'heading')) return fail(`${where}: field "${f.name}": "${k}" is not allowed here`);
       field[k] = f[k] as boolean;
     }
+    if (f.tab !== undefined) {
+      if (typeof f.tab !== 'string' || !ID_RE.test(f.tab)) return fail(`${where}: field "${f.name}": "tab" must be the id of a tab`);
+      field.tab = f.tab;
+    }
+    if (f.default !== undefined) {
+      if (typeof f.default !== 'string' || f.default.length > 60 || /[\u0000-\u001f]/.test(f.default)) return fail(`${where}: field "${f.name}": "default" must be short text`);
+      field.default = f.default;
+    }
+    if (f.suggest !== undefined) {
+      if (f.input !== 'text') return fail(`${where}: field "${f.name}": "suggest" is for a text box`);
+      const s = f.suggest;
+      if (!isObj(s) || typeof s.path !== 'string' || !FIELD_RE.test(s.path) || typeof s.value !== 'string' || !FIELD_RE.test(s.value)) {
+        return fail(`${where}: field "${f.name}": "suggest" needs "path" (the list) and "value" (a field of each item)`);
+      }
+      field.suggest = { path: s.path, value: s.value };
+    }
+    if (f.defaultFrom !== undefined) {
+      if (f.input !== 'text') return fail(`${where}: field "${f.name}": "defaultFrom" is for a text box`);
+      const d = f.defaultFrom;
+      if (!isObj(d) || typeof d.field !== 'string' || !ID_RE.test(d.field) || d.field === f.name || (d.slug !== undefined && typeof d.slug !== 'boolean')) {
+        return fail(`${where}: field "${f.name}": "defaultFrom" needs "field" (another field) and optionally "slug": true`);
+      }
+      field.defaultFrom = { field: d.field, ...(d.slug ? { slug: true } : {}) };
+    }
+    if (f.validate !== undefined) {
+      if (!(EDITOR_VALIDATORS as readonly string[]).includes(String(f.validate)) || f.input === 'heading' || f.input === 'button') {
+        return fail(`${where}: field "${f.name}": "validate" must be one of ${EDITOR_VALIDATORS.join(', ')}`);
+      }
+      field.validate = f.validate as EditorValidator;
+    }
+    if (f.elevated !== undefined) {
+      if (typeof f.elevated !== 'boolean' || f.input === 'heading' || f.input === 'button') return fail(`${where}: field "${f.name}": "elevated" is true or false, on a field`);
+      field.elevated = f.elevated;
+    }
+    if (f.bulk !== undefined) {
+      if (f.bulk !== 'env' || f.input !== 'pairs') return fail(`${where}: field "${f.name}": "bulk" is "env", on a pairs field`);
+      field.bulk = 'env';
+    }
+    if (f.templates !== undefined) {
+      if (f.input !== 'textarea' || !Array.isArray(f.templates) || f.templates.length < 1 || f.templates.length > 5) return fail(`${where}: field "${f.name}": "templates" lists 1-5 starting texts, on a text area`);
+      const templates: { label: string; text: string }[] = [];
+      for (const t of f.templates as unknown[]) {
+        const label = isObj(t) ? text(t.label, 40) : null;
+        if (!isObj(t) || !label || typeof t.text !== 'string' || t.text.length > 4000) return fail(`${where}: field "${f.name}": each template needs a "label" and "text"`);
+        templates.push({ label, text: t.text });
+      }
+      field.templates = templates;
+    }
     if (f.input === 'select' || f.input === 'rows') {
       if (f.input === 'select' && f.custom !== undefined) { const c = text(f.custom, 40); if (!c) return fail(`${where}: field "${f.name}": "custom" must be a short label`); field.custom = c; }
       if (f.remote !== undefined) {
@@ -605,6 +724,19 @@ function validateEditorFields(raw: unknown, where: string, kinds: ReadonlySet<st
         if (c.suggest !== undefined) {
           if (!isObj(c.suggest) || typeof c.suggest.path !== 'string' || !FIELD_RE.test(c.suggest.path) || typeof c.suggest.value !== 'string' || !FIELD_RE.test(c.suggest.value)) return fail(`${where}: column "${c.name}": "suggest" needs "path" and "value"`);
           col.suggest = { path: c.suggest.path, value: c.suggest.value };
+        }
+        if (c.advanced !== undefined) {
+          if (typeof c.advanced !== 'boolean') return fail(`${where}: column "${c.name}": "advanced" is true or false`);
+          col.advanced = c.advanced;
+        }
+        if (c.custom !== undefined) {
+          const label = text(c.custom, 40);
+          if (!label || c.input !== 'text') return fail(`${where}: column "${c.name}": "custom" is a short label, on a text column`);
+          col.custom = label;
+        }
+        if (c.validate !== undefined) {
+          if (!(EDITOR_VALIDATORS as readonly string[]).includes(String(c.validate))) return fail(`${where}: column "${c.name}": "validate" must be one of ${EDITOR_VALIDATORS.join(', ')}`);
+          col.validate = c.validate as EditorValidator;
         }
         cols.push(col);
       }
@@ -647,10 +779,23 @@ function validateEditorFields(raw: unknown, where: string, kinds: ReadonlySet<st
         }
         field.derive = d;
       }
+      if (f.conflict !== undefined) {
+        const c = f.conflict;
+        if (!isObj(c) || typeof c.column !== 'string' || !names.has(c.column) || typeof c.path !== 'string' || !FIELD_RE.test(c.path)
+          || (c.value !== undefined && (typeof c.value !== 'string' || !FIELD_RE.test(c.value)))
+          || (c.exclude !== undefined && (typeof c.exclude !== 'string' || !FIELD_RE.test(c.exclude)))) {
+          return fail(`${where}: rows field "${f.name}": "conflict" needs "column" (one of its columns), "path" (a list in the context) and optionally "value" and "exclude"`);
+        }
+        field.conflict = { column: c.column, path: c.path, ...(c.value ? { value: c.value } : {}), ...(c.exclude ? { exclude: c.exclude } : {}) };
+      }
     }
     if (f.required !== undefined) { if (typeof f.required !== 'boolean') return fail(`${where}: field "${f.name}": "required" must be true or false`); field.required = f.required; }
     if (f.when !== undefined) { const c = cond(f.when, `${where} field "${f.name}" "when"`); if (!c.ok) return c; field.when = c.value; }
     out.push(field);
+  }
+  const names = new Set(out.map(f => f.name));
+  for (const f of out) {
+    if (f.defaultFrom && !names.has(f.defaultFrom.field)) return fail(`${where}: field "${f.name}": "defaultFrom.field" names no field of this editor`);
   }
   return { ok: true, value: out };
 }
@@ -1008,6 +1153,66 @@ export function validateLayout(
         case 'editor': {
           const fields = validateEditorFields(b.fields, w, kinds);
           if (!fields.ok) return fail(fields.error);
+          const tabs: EditorTab[] = [];
+          if (b.tabs !== undefined) {
+            if (!Array.isArray(b.tabs) || b.tabs.length < 1 || b.tabs.length > 8) return fail(`${w}: "tabs" must list 1-8 tabs`);
+            for (const t of b.tabs as unknown[]) {
+              const label = isObj(t) ? text(t.label, 40) : null;
+              if (!isObj(t) || typeof t.id !== 'string' || !ID_RE.test(t.id) || !label) return fail(`${w}: each tab needs an "id" (lowercase letters, digits, underscores) and a label`);
+              if (tabs.some(x => x.id === t.id)) return fail(`${w}: the tab "${t.id}" is listed twice`);
+              tabs.push({ id: t.id, label });
+            }
+          }
+          for (const f of fields.value) {
+            if (f.tab !== undefined && !tabs.some(t => t.id === f.tab)) return fail(`${w}: field "${f.name}": "tab" names no tab of this editor ("${f.tab}")`);
+          }
+          let review: EditorReview | undefined;
+          if (b.review !== undefined) {
+            if (!isObj(b.review)) return fail(`${w}: "review" must be an object`);
+            const label = text(b.review.label, 40);
+            if (!label) return fail(`${w}: "review.label" is required`);
+            const keys = new Set(fields.value.map(f => f.key ?? f.name));
+            const byName = new Set(fields.value.map(f => f.name));
+            let preview: EditorPreview | undefined;
+            if (b.review.preview !== undefined) {
+              const p = b.review.preview;
+              if (!isObj(p) || typeof p.program !== 'string' || p.program.length < 1 || p.program.length > 200 || /[\u0000-\u001f]/.test(p.program)) return fail(`${w}: "review.preview.program" must be a short command`);
+              const flagMapOf = (raw: unknown): Record<string, string> | null => {
+                if (!isObj(raw) || Object.keys(raw).length > 40) return null;
+                const out2: Record<string, string> = {};
+                for (const [k, v] of Object.entries(raw)) {
+                  if (!keys.has(k) || typeof v !== 'string' || v.length < 1 || v.length > 40) return null;
+                  out2[k] = v;
+                }
+                return out2;
+              };
+              const settingsMap = p.settings === undefined ? undefined : flagMapOf(p.settings);
+              const flagMap = p.flags === undefined ? undefined : flagMapOf(p.flags);
+              if ((p.settings !== undefined && !settingsMap) || (p.flags !== undefined && !flagMap)) return fail(`${w}: "review.preview" maps settings keys to flags (a key the fields do not have is an error)`);
+              if (p.entrypoint !== undefined && (typeof p.entrypoint !== 'string' || !byName.has(p.entrypoint))) return fail(`${w}: "review.preview.entrypoint" must name a field`);
+              if (p.image !== undefined && (typeof p.image !== 'string' || !byName.has(p.image))) return fail(`${w}: "review.preview.image" must name a field`);
+              let args: string[] | undefined;
+              if (p.args !== undefined) {
+                if (!Array.isArray(p.args) || p.args.length > 4 || !p.args.every(a => typeof a === 'string' && byName.has(a))) return fail(`${w}: "review.preview.args" lists fields of this editor (the image, the command)`);
+                args = p.args as string[];
+              }
+              preview = {
+                program: p.program, ...(settingsMap ? { settings: settingsMap } : {}), ...(flagMap ? { flags: flagMap } : {}),
+                ...(args ? { args } : {}), ...(typeof p.entrypoint === 'string' ? { entrypoint: p.entrypoint } : {}), ...(typeof p.image === 'string' ? { image: p.image } : {}),
+              };
+            }
+            let reviewText: string | undefined;
+            if (b.review.text !== undefined) {
+              if (typeof b.review.text !== 'string' || !byName.has(b.review.text)) return fail(`${w}: "review.text" must name a field`);
+              reviewText = b.review.text;
+            }
+            const template = b.review.template === undefined ? undefined : text(b.review.template, 400);
+            if (template === null) return fail(`${w}: "review.template" must be text`);
+            let when: Cond | undefined;
+            if (b.review.when !== undefined) { const c = cond(b.review.when, `${w} review "when"`); if (!c.ok) return c; when = c.value; }
+            if (!preview && !reviewText && !template) return fail(`${w}: "review" needs "preview", "text" or "template"`);
+            review = { label, ...(reviewText ? { text: reviewText } : {}), ...(template ? { template } : {}), ...(preview ? { preview } : {}), ...(when ? { when } : {}) };
+          }
           if (b.param !== undefined && (typeof b.param !== 'string' || !PARAM_RE.test(b.param))) return fail(`${w}: "param" must name the text parameter of the submit actions that receives the settings`);
           if (!Array.isArray(b.submits) || b.submits.length < 1 || b.submits.length > 4) return fail(`${w}: "submits" must list 1-4 buttons`);
           const submits: EditorSubmit[] = [];
@@ -1016,6 +1221,11 @@ export function validateLayout(
             const label = text(s.label, 40);
             if (!label) return fail(`${w}: each submit needs a label`);
             if (s.style !== undefined && s.style !== 'primary' && s.style !== 'danger') return fail(`${w}: submit "style" must be primary or danger`);
+            for (const k of ['onlyWhenElevated', 'hideWhenElevated'] as const) {
+              if (s[k] !== undefined && typeof s[k] !== 'boolean') return fail(`${w}: submit "${label}": "${k}" is true or false`);
+            }
+            if (s.onlyWhenElevated === true && s.hideWhenElevated === true) return fail(`${w}: submit "${label}": "onlyWhenElevated" and "hideWhenElevated" cannot both be true`);
+            if ((s.onlyWhenElevated === true || s.hideWhenElevated === true) && !fields.value.some(f => f.elevated)) return fail(`${w}: submit "${label}": elevated submits need a field marked "elevated": true`);
             const params: Record<string, string> = {};
             if (s.params !== undefined) {
               if (!isObj(s.params)) return fail(`${w}: submit "params" must map action parameters to values`);
@@ -1027,11 +1237,17 @@ export function validateLayout(
                 params[p] = src;
               }
             }
-            submits.push({ action: s.action as string, label, style: s.style === 'danger' ? 'danger' : 'primary', params });
+            submits.push({
+              action: s.action as string, label, style: s.style === 'danger' ? 'danger' : 'primary', params,
+              ...(s.onlyWhenElevated === true ? { onlyWhenElevated: true } : {}), ...(s.hideWhenElevated === true ? { hideWhenElevated: true } : {}),
+            });
           }
           const opened = dialogOpen(b, w);
           if (!opened.ok) return opened;
-          out.push({ type: 'editor', fields: fields.value, ...(typeof b.param === 'string' ? { param: b.param } : {}), submits, ...opened.value, ...base });
+          out.push({
+            type: 'editor', fields: fields.value, ...(typeof b.param === 'string' ? { param: b.param } : {}), submits,
+            ...(tabs.length ? { tabs } : {}), ...(review ? { review } : {}), ...opened.value, ...base,
+          });
           break;
         }
         case 'view': {

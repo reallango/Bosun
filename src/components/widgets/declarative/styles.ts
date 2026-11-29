@@ -6,6 +6,12 @@ import type { MinItemWidth } from '@/lib/widgets/runtime/sizing';
 export const inputClass =
   'w-full rounded-md border border-input bg-transparent px-2 py-1 text-xs outline-none focus:border-ring focus:ring-2 focus:ring-ring/40 disabled:opacity-40';
 
+/**
+ * A placeholder that reads as an example, never as a value: lighter and italic, so an empty box is never mistaken for one
+ * that is filled in. Append it to `inputClass`/`textarea` classes.
+ */
+export const placeholderClass = 'placeholder:italic placeholder:text-muted-foreground/60';
+
 /** Quiet bordered button: actions, cancel, dismiss, add row, copy, reload. */
 export const buttonClass =
   'inline-flex items-center gap-1 rounded-md border border-border px-2 py-1 text-xs font-medium hover:bg-muted disabled:opacity-40';
