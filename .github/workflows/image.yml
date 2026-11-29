@@ -37,9 +37,21 @@ jobs:
         id: names
         run: |
           owner=$(echo "${GITHUB_REPOSITORY_OWNER}" | tr 'A-Z' 'a-z')
-          echo "image=ghcr.io/${owner}/bosun" >> "$GITHUB_OUTPUT"
-          echo "short=${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
-          branch="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"; echo "branch=${branch//\//-}" >> "$GITHUB_OUTPUT"   # a tag cannot hold "/"
+          image="ghcr.io/${owner}/bosun"
+          short="${GITHUB_SHA::7}"
+          branch="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"; branch="${branch//\//-}"   # a tag cannot hold "/"
+          version=$(node -p "require('./package.json').version")
+          echo "image=${image}" >> "$GITHUB_OUTPUT"
+          echo "short=${short}" >> "$GITHUB_OUTPUT"
+          echo "branch=${branch}" >> "$GITHUB_OUTPUT"
+          echo "version=${version}" >> "$GITHUB_OUTPUT"
+          {
+            echo "tags<<EOF"
+            echo "${image}:${branch}"
+            echo "${image}:sha-${short}"
+            if [ "${GITHUB_REF}" = "refs/heads/main" ]; then echo "${image}:${version}"; fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
 
       # The widget API level goes into an image label, so a rollback can tell which packages the older build can run.
       - name: Widget API level
@@ -67,9 +79,34 @@ jobs:
           build-args: |
             BOSUN_COMMIT=${{ github.sha }}
             BOSUN_CHANNEL=${{ steps.names.outputs.branch }}
+            BOSUN_VERSION=${{ steps.names.outputs.version }}
             WIDGET_API_LEVEL=${{ steps.widget-api.outputs.level }}
-          tags: |
-            ${{ steps.names.outputs.image }}:${{ steps.names.outputs.branch }}
-            ${{ steps.names.outputs.image }}:sha-${{ steps.names.outputs.short }}
+          tags: ${{ steps.names.outputs.tags }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+  # A version is a release only once it reaches main. Tag it after the image built, and let GitHub generate the notes.
+  release:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Tag and release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          version=$(node -p "require('./package.json').version")
+          tag="v${version}"
+          if git rev-parse -q --verify "refs/tags/${tag}" >/dev/null; then
+            echo "${tag} already exists; nothing to release."
+            exit 0
+          fi
+          git tag "${tag}" "${GITHUB_SHA}"
+          git push origin "refs/tags/${tag}"
+          gh release create "${tag}" --title "Bosun ${version}" --generate-notes
