@@ -326,21 +326,21 @@ export function restTools(): CatalogTool[] {
 
     // ---- Reachability gates ----------------------------------------------------------------------------------
     def({
-      name: 'reachability_gate_list', title: 'Reachability gates', method: 'GET', route: 'gates',
+      name: 'reachability_gate_list', title: 'Dependency checks', method: 'GET', route: 'gates',
       readOnly: true,
-      description: 'Every reachability gate the caller may see, on every visible server: the URL each watches and its last check.',
+      description: 'Every dependency check the caller may see, on every visible server: the URLs each watches, its mode and its last check.',
       properties: {},
     }),
     def({
-      name: 'reachability_gates_server', title: 'Reachability gates on a server', method: 'GET', route: 'servers/[serverId]/gates',
+      name: 'reachability_gates_server', title: 'Dependency checks on a server', method: 'GET', route: 'servers/[serverId]/gates',
       path: { serverId: 'server_id' }, readOnly: true,
-      description: 'The reachability gates of one server that the caller may see.',
+      description: 'The dependency checks of one server that the caller may see.',
       properties: { server_id: SERVER_ID }, required: ['server_id'],
     }),
     def({
-      name: 'reachability_gate_get', title: 'Get a reachability gate', method: 'GET', route: 'servers/[serverId]/gates/[kind]/[name]',
+      name: 'reachability_gate_get', title: 'Get a dependency check', method: 'GET', route: 'servers/[serverId]/gates/[kind]/[name]',
       path: { serverId: 'server_id', kind: 'kind', name: 'name' }, readOnly: true,
-      description: 'One reachability gate: its URL, options and check state.',
+      description: 'One dependency check: its URLs, mode, options and check state.',
       properties: {
         server_id: SERVER_ID,
         kind: str('Resource kind the widget declares (for example "container" or "vm").', { minLength: 1, maxLength: 32 }),
@@ -349,15 +349,17 @@ export function restTools(): CatalogTool[] {
       required: ['server_id', 'kind', 'name'],
     }),
     def({
-      name: 'reachability_gate_set', title: 'Create or change a reachability gate', method: 'PUT', route: 'servers/[serverId]/gates/[kind]/[name]',
+      name: 'reachability_gate_set', title: 'Create or change a dependency check', method: 'PUT', route: 'servers/[serverId]/gates/[kind]/[name]',
       path: { serverId: 'server_id', kind: 'kind', name: 'name' }, openWorld: true,
-      description: 'Create or replace the reachability gate of one resource (same body as PUT /api/servers/{id}/gates/{kind}/{name}). It stops the resource after fail_after failed checks and starts it again after recover_after successful ones.',
+      description: 'Create or replace the dependency check of one resource (same body as PUT /api/servers/{id}/gates/{kind}/{name}). It checks 1-10 URLs; mode "all" needs every URL, mode "any" needs one. It stops the resource after fail_after failed evaluations and starts it again after recover_after successful ones.',
       properties: {
         server_id: SERVER_ID,
         kind: str('Resource kind the widget declares (for example "container" or "vm").', { minLength: 1, maxLength: 32 }),
         name: str('Resource name.', { minLength: 1, maxLength: 128 }),
         widget_type: str('Widget type that declares the reachability check and start/stop actions.'),
-        url: str('Absolute http or https URL the resource must answer.', { minLength: 1, maxLength: 500 }),
+        url: str('One absolute http or https URL (kept for compatibility; use urls for more than one).', { minLength: 1, maxLength: 500 }),
+        urls: arr('The absolute http or https URLs the resource depends on (1-10).', { type: 'string', minLength: 1, maxLength: 500 }, { minItems: 1, maxItems: 10 }),
+        mode: str('"all": every URL must answer (default); "any": one is enough.', { enum: ['all', 'any'] }),
         options: obj('Widget-specific check parameters, exactly the options its reachability block declares.'),
         interval_s: int('Seconds between checks (at least 10).', { minimum: 10, maximum: 3600 }),
         timeout_s: int('Seconds one check may take.', { minimum: 1, maximum: 120 }),
@@ -366,13 +368,13 @@ export function restTools(): CatalogTool[] {
         accept: str('Accepted status ranges, e.g. "200-399".', { maxLength: 200 }),
         enabled: bool('Check the URL on the interval.'),
       },
-      required: ['server_id', 'kind', 'name', 'widget_type', 'url'],
+      required: ['server_id', 'kind', 'name', 'widget_type'],
     }),
     def({
-      name: 'reachability_gate_delete', title: 'Delete a reachability gate', method: 'DELETE', route: 'servers/[serverId]/gates/[kind]/[name]',
+      name: 'reachability_gate_delete', title: 'Delete a dependency check', method: 'DELETE', route: 'servers/[serverId]/gates/[kind]/[name]',
       path: { serverId: 'server_id', kind: 'kind', name: 'name' }, destructive: true,
-      confirmText: 'Deleting a gate stops checking its URL. A resource the gate stopped stays stopped.',
-      description: 'Delete one reachability gate. Requires confirm: true.',
+      confirmText: 'Deleting a check stops checking its URLs. A resource the check stopped stays stopped.',
+      description: 'Delete one dependency check. Requires confirm: true.',
       properties: {
         server_id: SERVER_ID,
         kind: str('Resource kind the widget declares.', { minLength: 1, maxLength: 32 }),
@@ -381,9 +383,9 @@ export function restTools(): CatalogTool[] {
       required: ['server_id', 'kind', 'name'],
     }),
     def({
-      name: 'reachability_gate_check', title: 'Check a reachability gate now', method: 'POST', route: 'servers/[serverId]/gates/[kind]/[name]/check',
+      name: 'reachability_gate_check', title: 'Run a dependency check now', method: 'POST', route: 'servers/[serverId]/gates/[kind]/[name]/check',
       path: { serverId: 'server_id', kind: 'kind', name: 'name' }, openWorld: true,
-      description: 'Run a reachability gate\'s URL check once and return the result. The stored gate state does not change.',
+      description: 'Run a dependency check\'s URL checks once and return each URL\'s result. The stored gate state does not change.',
       properties: {
         server_id: SERVER_ID,
         kind: str('Resource kind the widget declares.', { minLength: 1, maxLength: 32 }),

@@ -42,7 +42,7 @@ describe('the reachability contract of the Docker package', () => {
       target: 'container', noun: 'container', check: 'reachability_check',
       state: { field: 'container_state', running: ['running'], missing: ['missing'] },
       start: 'start', stop: 'stop', checkParam: 'container', controlParam: 'name',
-      settings: { screen: 'manage', tab: 'reachability', screenLabel: 'Docker on {server.name}', tabLabel: 'Reachability' },
+      settings: { screen: 'manage', tab: 'reachability', screenLabel: 'Docker on {server.name}', tabLabel: 'Dependencies' },
     });
     expect(reachability.options.network).toMatchObject({ label: 'Network (optional)', type: 'string' });
   });

@@ -57,11 +57,11 @@ describe('the reachability gate API', () => {
   it('passes the kind, the name, the body and the client IP to the service', async () => {
     const { upsertGate } = await import('@/lib/reachability/service');
     vi.mocked(upsertGate).mockResolvedValue(gate as never);
-    const res = await PUT(request('PUT', JSON.stringify({ widget_type: 'edge_widget', url: 'http://edge:3042/', options: { region: 'eu' } })), ctx());
+    const res = await PUT(request('PUT', JSON.stringify({ widget_type: 'edge_widget', urls: ['http://edge:3042/', 'http://edge:3042/b'], mode: 'any', options: { region: 'eu' } })), ctx());
     expect(res.status).toBe(200);
     expect(vi.mocked(upsertGate)).toHaveBeenCalledWith(
       expect.objectContaining({ userId: 7 }), 's1', 'service', 'edge',
-      { widget_type: 'edge_widget', url: 'http://edge:3042/', options: { region: 'eu' } }, '127.0.0.1',
+      { widget_type: 'edge_widget', urls: ['http://edge:3042/', 'http://edge:3042/b'], mode: 'any', options: { region: 'eu' } }, '127.0.0.1',
     );
   });
 

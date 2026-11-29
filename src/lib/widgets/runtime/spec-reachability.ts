@@ -235,7 +235,7 @@ export function validateReachability(
   };
 }
 
-/** The row-menu label a package's reachability block adds, using the noun it chose. */
-export function reachabilityMenuLabel(spec: ReachabilitySpec): string {
-  return `Run this ${spec.noun} only while reachable…`;
+/** The row-menu label a package's reachability block adds. */
+export function reachabilityMenuLabel(): string {
+  return 'Dependency check…';
 }
