@@ -80,7 +80,6 @@ export default function ReachabilitySettingsPage() {
               <Table>
                 <TableHeader>
                   <TableRow>
-                    <TableHead>Server</TableHead>
                     <TableHead>Container</TableHead>
                     <TableHead>URL</TableHead>
                     <TableHead>State</TableHead>
@@ -92,9 +91,11 @@ export default function ReachabilitySettingsPage() {
                 <TableBody>
                   {gates.map(gate => (
                     <TableRow key={gate.id}>
-                      <TableCell>{gate.server_name || gate.server_id.slice(0, 8)}</TableCell>
-                      <TableCell className="font-mono text-xs">{gate.resource.name}</TableCell>
-                      <TableCell className="max-w-[22rem] truncate font-mono text-xs" title={gate.url}>{gate.url}</TableCell>
+                      <TableCell>
+                        <div className="font-mono text-xs">{gate.resource.name}</div>
+                        <div className="text-[11px] text-muted-foreground">{gate.server_name || gate.server_id.slice(0, 8)}</div>
+                      </TableCell>
+                      <TableCell className="max-w-[14rem] truncate font-mono text-xs" title={gate.url}>{gate.url}</TableCell>
                       <TableCell>
                         <div className="flex flex-wrap gap-1">
                           {gate.paused_reason && <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-700 dark:text-amber-300">checks paused: {gate.paused_reason}</span>}
@@ -102,8 +103,9 @@ export default function ReachabilitySettingsPage() {
                           {!gate.paused_reason && !gate.held && <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">{gate.enabled ? 'checking' : 'off'}</span>}
                         </div>
                       </TableCell>
-                      <TableCell className="max-w-[26rem] truncate text-xs text-muted-foreground" title={lastResult(gate)}>
-                        {lastResult(gate)} · {when(gate.last_checked_at)}
+                      <TableCell className="max-w-[16rem] text-xs text-muted-foreground" title={lastResult(gate)}>
+                        <div className="line-clamp-2 break-words">{lastResult(gate)}</div>
+                        <div className="text-[11px]">{when(gate.last_checked_at)}</div>
                       </TableCell>
                       <TableCell>
                         <input type="checkbox" checked={gate.enabled} disabled={busy === gate.id || !gate.can_manage}
