@@ -71,6 +71,9 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         config: withLookDefault(loaded?.spec.looks, config),
         // Fields the settings dialog renders into widgets.config.
         config_schema: schema,
+        // The widget's own footprints, so the dialog can filter presets for a look that has no floor of its own.
+        widget_min_size: def?.minSize ?? null,
+        widget_min_sizes: def?.minSizes ?? null,
         storage_mode: 'server',
         ttl_sec: null,
         display_name: widget.title_override,

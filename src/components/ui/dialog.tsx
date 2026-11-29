@@ -98,6 +98,9 @@ const DialogBody = React.forwardRef<HTMLDivElement, React.ComponentProps<"div">>
 /**
  * Sticky action row. It stays at the bottom while `DialogBody` scrolls, and a
  * dialog screen can portal an editor's submit buttons into it.
+ *
+ * The negative bottom margin makes the row flush with the dialog edge. The matching negative bottom inset keeps
+ * `bottom: 0` from lifting the row back over the content above when the dialog is not scrolling.
  */
 const DialogFooter = React.forwardRef<HTMLDivElement, React.ComponentProps<"div">>(
   function DialogFooter({ className, ...props }, ref) {
@@ -106,7 +109,7 @@ const DialogFooter = React.forwardRef<HTMLDivElement, React.ComponentProps<"div"
         ref={ref}
         data-slot="dialog-footer"
         className={cn(
-          "sticky bottom-0 z-10 -mx-4 -mb-4 mt-auto flex flex-col-reverse gap-2 border-t bg-popover px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:-mx-6 sm:-mb-6 sm:flex-row sm:justify-end sm:px-6 sm:py-4 [&>*]:w-full sm:[&>*]:w-auto",
+          "sticky -bottom-4 z-10 -mx-4 -mb-4 mt-auto flex flex-col-reverse gap-2 border-t bg-popover px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:-bottom-6 sm:-mx-6 sm:-mb-6 sm:flex-row sm:justify-end sm:px-6 sm:py-4 [&>*]:w-full sm:[&>*]:w-auto",
           className
         )}
         {...props}

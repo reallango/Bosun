@@ -1,9 +1,10 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { LineChart, formatValue, SERIES_COLORS } from '@/components/charts/LineChart';
 import { useMetricSeries, useMetricCatalog, RANGE_OPTIONS, type MetricWindow } from '@/hooks/useMetrics';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
+import { chartHeightFor } from '@/lib/metrics/chart-height';
 
 interface Props {
   widgetId: string;
@@ -35,6 +36,8 @@ export function MetricsChartWidget({ widgetId, serverId, defaultMetrics, config:
   const [local, setLocal] = useState<ChartConfig | null>(null);
   const [zoom, setZoom] = useState<MetricWindow | null>(null);
   const [picking, setPicking] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [bodyHeight, setBodyHeight] = useState(0);
   const catalog = useMetricCatalog(picking ? serverId : null);
   // A save from the settings dialog replaces the in-widget choice, so the new metrics and window apply at once.
   useEffect(() => { setLocal(null); setZoom(null); }, [settingsKey]);
@@ -57,9 +60,19 @@ export function MetricsChartWidget({ widgetId, serverId, defaultMetrics, config:
     }).catch(() => undefined);
   };
 
+  // The body under the controls is the only part a chart may use; measure it instead of using a fixed SVG height.
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(entries => setBodyHeight(Math.floor(entries[0].contentRect.height)));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   // Series of different units cannot share an axis; chart them per unit.
   const groups = new Map<string, NonNullable<typeof data>['series']>();
   for (const s of data?.series || []) groups.set(s.unit, [...(groups.get(s.unit) || []), s]);
+  const chartHeight = chartHeightFor(bodyHeight, groups.size);
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-1.5 text-sm">
@@ -101,7 +114,7 @@ export function MetricsChartWidget({ widgetId, serverId, defaultMetrics, config:
       )}
       {error && <p className="text-xs text-red-600">{error}</p>}
       {loading && !data && <p className="text-xs text-gray-500">Loading history…</p>}
-      <div className="min-h-0 flex-1 space-y-2 overflow-auto">
+      <div ref={bodyRef} className="min-h-0 flex-1 space-y-2 overflow-auto">
         {data && Array.from(groups.entries()).map(([unit, series]) => {
           const latest = series.map((s, i) => ({ s, i, last: s.points[s.points.length - 1] }));
           return (
@@ -124,7 +137,7 @@ export function MetricsChartWidget({ widgetId, serverId, defaultMetrics, config:
                 from={data.from}
                 to={data.to}
                 yMax={unit === '%' ? 100 : undefined}
-                height={groups.size > 1 ? 120 : 170}
+                height={chartHeight}
                 gapSec={Math.max(data.step * 3, 120)}
                 onSelectRange={(from, to) => setZoom({ from, to })}
               />

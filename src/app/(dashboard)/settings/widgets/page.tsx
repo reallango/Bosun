@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Download, KeyRound, Lock, Package, RefreshCw, Settings as Cog, Trash2, Upload } from 'lucide-react';
+import { Download, KeyRound, Lock, Package, Settings as Cog, Trash2 } from 'lucide-react';
 import { PageHeader } from '@/components/settings/PageHeader';
 import { Button } from '@/components/ui/button';
 import { LoadingSpinner } from '@/components/shared/LoadingSpinner';
@@ -13,7 +13,7 @@ import WidgetTypeSettings, { WidgetTypeRow } from '@/components/settings/WidgetT
 import PackageSecrets from '@/components/settings/PackageSecrets';
 import { ConfirmActionDialog } from '@/components/widgets/shared/ConfirmActionDialog';
 import { WidgetRepositories, type WidgetRepository } from '@/components/settings/WidgetRepositories';
-import { channelName, channelOptionsWith } from '@/lib/channels';
+import { channelName } from '@/lib/channels';
 
 interface InstalledItem {
   id: string;
@@ -294,30 +294,20 @@ export default function WidgetPackagesPage() {
         <WidgetRepositories
           repositories={repositories}
           selectedId={source?.repository.id ?? null}
+          channel={source?.ref ?? 'main'}
+          stableRef={source?.repository.stableRef}
+          devRef={source?.repository.devRef}
           disabled={busy !== null || !source}
+          importDisabled={busy !== null}
+          refreshing={loadingAvailable}
           onSelect={changeRepository}
+          onChangeChannel={changeRef}
+          onRefresh={() => refreshAll(true)}
+          onImportWidget={() => fileRef.current?.click()}
           onChanged={() => refreshAll(true)}
         />
-
-        <div className="flex flex-wrap items-center gap-3 rounded-xl border bg-card p-3 text-sm">
-          <label className="flex items-center gap-2">
-            Channel
-            <select className="form-select h-8 w-auto" value={source?.ref ?? 'main'} disabled={busy !== null || !source} onChange={e => changeRef(e.target.value)} aria-label="Package channel">
-              {channelOptionsWith(source?.ref, source?.repository.stableRef, source?.repository.devRef).map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-            </select>
-          </label>
-          <span className="text-xs text-muted-foreground">{source?.repository.repo} · folder <code className="rounded bg-muted px-1">{source?.repository.path}</code></span>
-          <div className="ml-auto flex flex-wrap items-center gap-2">
-            <Button variant="outline" size="sm" onClick={() => refreshAll(true)} disabled={busy !== null || loadingAvailable}>
-              <RefreshCw className={loadingAvailable ? 'animate-spin motion-reduce:animate-none' : ''} /> Refresh
-            </Button>
-            <Button variant="outline" size="sm" onClick={() => fileRef.current?.click()} disabled={busy !== null}>
-              <Upload /> Import zip
-            </Button>
-            <input ref={fileRef} type="file" accept=".zip,application/zip" className="sr-only" aria-label="Import a widget package zip"
-              onChange={e => { const f = e.target.files?.[0]; if (f) previewZip(f); }} />
-          </div>
-        </div>
+        <input ref={fileRef} type="file" accept=".zip,application/zip" className="sr-only" aria-label="Import a widget package zip"
+          onChange={e => { const f = e.target.files?.[0]; if (f) previewZip(f); }} />
 
         {reviewing && (
           <section className="space-y-3 rounded-xl border border-amber-500/50 bg-amber-500/5 p-4 text-sm" role="alertdialog" aria-label={`Review ${reviewing.name} before installing`}>

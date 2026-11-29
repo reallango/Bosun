@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "cpu_memory",
   "name": "CPU/Memory",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "CPU and memory usage with load averages, swap and temperature. Tracks CPU, load, temperature, memory and swap as history.",
   "author": "Bosun",
   "requires": {
@@ -62,15 +62,35 @@
             },
             {
               "id": "gauges",
-              "label": "Gauges"
+              "label": "Gauges",
+              "min_sizes": [
+                {
+                  "w": 6,
+                  "h": 3
+                },
+                {
+                  "w": 4,
+                  "h": 4
+                },
+                {
+                  "w": 3,
+                  "h": 5
+                }
+              ]
             },
             {
               "id": "cores",
               "label": "Cores",
-              "min_size": {
-                "w": 8,
-                "h": 6
-              },
+              "min_sizes": [
+                {
+                  "w": 5,
+                  "h": 2
+                },
+                {
+                  "w": 3,
+                  "h": 4
+                }
+              ],
               "default_size": {
                 "w": 10,
                 "h": 6
