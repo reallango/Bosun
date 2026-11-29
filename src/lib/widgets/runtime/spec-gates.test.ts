@@ -32,3 +32,24 @@ describe('the gates layout block', () => {
     });
   });
 });
+
+describe('the reachability contract of the Docker package', () => {
+  it('names a container target, its state field, its start/stop actions and the gates tab', () => {
+    const parsed = validateManifest(docker());
+    if (!parsed.ok) throw new Error(parsed.error);
+    const reachability = parsed.value.widgets[0].spec!.reachability!;
+    expect(reachability).toMatchObject({
+      target: 'container', noun: 'container', check: 'reachability_check',
+      state: { field: 'container_state', running: ['running'], missing: ['missing'] },
+      start: 'start', stop: 'stop', checkParam: 'container', controlParam: 'name',
+      settings: { screen: 'manage', tab: 'reachability', screenLabel: 'Docker on {server.name}', tabLabel: 'Reachability' },
+    });
+    expect(reachability.options.network).toMatchObject({ label: 'Network (optional)', type: 'string' });
+  });
+
+  it('refuses a tab that has no gates block', () => {
+    const manifest = docker();
+    manifest.widgets[0].spec.reachability.settings.tab = 'overview';
+    expect(validateManifest(manifest)).toMatchObject({ ok: false, error: expect.stringContaining('contain a "gates" block') });
+  });
+});

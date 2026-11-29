@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "docker",
   "name": "Docker Containers",
-  "version": "1.1.10",
+  "version": "1.1.11",
   "description": "Containers on the host with logs, a shell, start, stop and restart; edit a container, create containers and stacks (a compose file, or one from a Git repository), back containers and stacks up with restic (volumes, mapped folders, stack files and the image, with the pinned image version) and restore them, update containers and stacks to newer images with a health check and automatic rollback, and a Manage page for images, volumes, networks and backups.",
   "author": "Bosun",
   "requires": {
@@ -6801,10 +6801,31 @@
           "install": "docker_install"
         },
         "reachability": {
+          "target": "container",
+          "noun": "container",
           "check": "reachability_check",
+          "state": {
+            "field": "container_state",
+            "running": ["running"],
+            "missing": ["missing"]
+          },
           "start": "start",
           "stop": "stop",
-          "target": "container"
+          "options": {
+            "network": {
+              "type": "string",
+              "label": "Network (optional)",
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$",
+              "maxLength": 128,
+              "placeholder": "default: every network the container is on",
+              "help": "A host that names a container is resolved on the Docker network."
+            }
+          },
+          "help": "A stop made by a gate survives unless-stopped, not always: if Docker restarts the container anyway, Bosun treats it as a manual start and releases the gate.",
+          "settings": {
+            "screen": "manage",
+            "tab": "reachability"
+          }
         },
         "schedules": [
           {

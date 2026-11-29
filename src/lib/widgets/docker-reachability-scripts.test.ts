@@ -88,13 +88,13 @@ describe('the reachability check script', () => {
     );
     const parsed = JSON.parse(r.stdout.trim());
     expect(r.status).toBe(0);
-    expect(parsed).toMatchObject({ container_state: 'running', ok: true, status: 204, resolved_via: '172.18.0.5 (cnet)' });
+    expect(parsed).toMatchObject({ container_state: 'running', ok: true, status: 204, detail: '172.18.0.5 (cnet)' });
     expect(curlCalls()[0]).toEqual(expect.arrayContaining(['--resolve', 'db:5432:172.18.0.5', 'http://db:5432/health']));
   });
 
   it.skipIf(!hasSh)('uses the URL as it is when its host names no container', () => {
     const parsed = row({ url: 'http://example.com:8080/ping' }, { RESOLVE_NAME: '__none__', CURL_STATUS: '200' });
-    expect(parsed).toMatchObject({ ok: true, status: 200, resolved_via: 'example.com (not resolved)' });
+    expect(parsed).toMatchObject({ ok: true, status: 200, detail: 'example.com (not resolved)' });
     expect(curlCalls()[0]).toContain('http://example.com:8080/ping');
     expect(curlCalls()[0]).not.toContain('--resolve');
   });
