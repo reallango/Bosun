@@ -1,11 +1,12 @@
 import { lookMinSizes, type LooksSpec } from '@/lib/widgets/runtime/looks';
-import { allows, loosest, nearestAllowed, readMinSizes, type MinSize } from '@/lib/widgets/min-sizes';
+import { loosest, nearestAllowed, readMinSizes, type MinSize } from '@/lib/widgets/min-sizes';
 
 /**
  * A widget instance stores the minimum footprints of its package when it is added. A package upgrade can make those
- * footprints more permissive, but the copy on the instance would keep the old floors. These helpers adopt the new
- * options only when they still allow every size the old options allowed; otherwise the old ones stay, because a
- * package that needs more room must not shrink a layout someone arranged.
+ * footprints different, but the copy on the instance would keep the old floors. These helpers adopt the package's
+ * options for the instance's look whenever they change, looser or stricter: a stricter floor exists because the old
+ * one let the widget break. The instance's current size is never touched here, so nothing on a dashboard moves; a
+ * widget below its new floor keeps its size until it is next resized, when the grid snaps it to an allowed shape.
  */
 export type { MinSize };
 
@@ -60,8 +61,7 @@ function selectedLook(row: MinSizeRow): string | undefined {
 }
 
 /**
- * One UPDATE per instance whose floors or option list change. The new options apply only when they allow every size
- * the old options allowed; otherwise the old ones stay (a package may not raise a floor someone arranged).
+ * One UPDATE per instance whose floors or option list change. Only the floors are written, never the size.
  */
 export function minSizeStatements(
   rows: MinSizeRow[],
@@ -73,8 +73,6 @@ export function minSizeStatements(
     const widgetOptions = declared.get(row.widget_type);
     if (!widgetOptions) continue;
     const options = lookMinSizes(looks?.get(row.widget_type), selectedLook(row)) ?? widgetOptions;
-    const previous = instanceMinSizes(row);
-    if (!previous.every(size => allows(options, size.w, size.h))) continue;
     const floor = loosest(options);
     if (!floor) continue;
     const stored = row.grid_min_sizes ?? null;

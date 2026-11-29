@@ -46,8 +46,11 @@ describe('lowering the minimum stored on widget instances', () => {
     expect(minSizeStatements([row({ grid_min_w: 6, grid_min_h: 3 })], declared(4, 3))[0].params).toEqual([4, 3, JSON.stringify([{ w: 4, h: 3 }]), 'w1']);
   });
 
-  it('never raises a minimum when the package needs more room', () => {
-    expect(minSizeStatements([row({ grid_min_w: 2, grid_min_h: 2 })], declared(6, 5))).toEqual([]);
+  it('raises the floor when the package needs more room, without touching the size', () => {
+    // The old floor let the widget break; the new one applies from the next resize. Only floors are written.
+    const out = minSizeStatements([row({ grid_min_w: 2, grid_min_h: 2 })], declared(6, 5));
+    expect(out).toEqual([update(6, 5, [{ w: 6, h: 5 }])]);
+    expect(out[0].sql).not.toMatch(/grid_w|grid_h/);
   });
 
   it('leaves an instance that already matches alone, and ignores types this package does not declare', () => {
@@ -57,8 +60,10 @@ describe('lowering the minimum stored on widget instances', () => {
 
   it('handles several instances independently', () => {
     const rows = [row({ id: 'a' }), row({ id: 'b', grid_min_h: 3 }), row({ id: 'c', grid_min_w: 2, grid_min_h: 9 })];
-    // c's old shape 2x9 does not reach the new 4x3, so its floor stays.
-    expect(minSizeStatements(rows, declared(4, 3))).toEqual([update(4, 3, [{ w: 4, h: 3 }], 'a')]);
+    // Each instance gets the package's floor, whatever it had before.
+    expect(minSizeStatements(rows, declared(4, 3))).toEqual([
+      update(4, 3, [{ w: 4, h: 3 }], 'a'), update(4, 3, [{ w: 4, h: 3 }], 'c'), // b already matches
+    ]);
   });
 
   it('keeps the floor an instance’s selected look asks for', () => {
@@ -81,15 +86,15 @@ describe('lowering the minimum stored on widget instances', () => {
     expect(minSizeStatements([row({ grid_min_w: 8, grid_min_h: 6 })], declared(4, 3), looks)[0].params).toEqual([4, 3, JSON.stringify([{ w: 4, h: 3 }]), 'w1']);
   });
 
-  it('adopts alternative options only when they still allow every old shape', () => {
+  it('adopts the alternative options of the package, looser or stricter', () => {
     // Old: one shape 6x4. New: 6x4 or 3x7. Every old allowed size (>= 6x4) still reaches 6x4, so adopt.
     expect(minSizeStatements([row({ grid_min_w: 6, grid_min_h: 4 })], declaredOptions([{ w: 6, h: 4 }, { w: 3, h: 7 }])))
       .toEqual([update(3, 4, [{ w: 6, h: 4 }, { w: 3, h: 7 }])]);
     // Old: 3x7. New: 6x4 or 3x7 still allows 3x7, so adopt and lower the width floor.
     expect(minSizeStatements([row({ grid_min_w: 3, grid_min_h: 7, grid_min_sizes: '[{"w":3,"h":7}]' })], declaredOptions([{ w: 6, h: 4 }, { w: 3, h: 7 }])))
       .toEqual([update(3, 4, [{ w: 6, h: 4 }, { w: 3, h: 7 }])]);
-    // Old: 6x4. New: only 3x7. 6x4 no longer fits, so keep the old floor.
-    expect(minSizeStatements([row({ grid_min_w: 6, grid_min_h: 4 })], declaredOptions([{ w: 3, h: 7 }]))).toEqual([]);
+    // Old: 6x4. New: only 3x7. Adopted too: the widget snaps to 3x7 or wider the next time it is resized.
+    expect(minSizeStatements([row({ grid_min_w: 6, grid_min_h: 4 })], declaredOptions([{ w: 3, h: 7 }]))).toEqual([update(3, 7, [{ w: 3, h: 7 }])]);
   });
 });
 
