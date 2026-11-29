@@ -28,6 +28,7 @@ export async function resolveTarget(serverId: string, loaded: LoadedSpec, target
   if (typeof value !== 'string' || !NAME_RE.test(value.trim())) throw new TargetError(`"${target.param}" must name the ${kind}`);
   const name = value.trim();
   if (kind === 'stack') return { kind: 'stack', name };
+  if (kind !== 'container') return { kind, name };
   const fields = loaded.spec.data.resources;
   if (!fields?.container || !fields.stack) return { kind: 'container', name, stack: null };
   const { loadRuntimeData } = await import('@/lib/widgets/runtime/execute');

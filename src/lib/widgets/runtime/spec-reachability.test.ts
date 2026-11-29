@@ -1,112 +1,77 @@
 import { describe, it, expect } from 'vitest';
-import { validateWidgetSpec } from './spec';
+import { validateReachability } from './spec-reachability';
 
-const PERMS = ['pkg.view', 'pkg.control'];
-
-const base = (): any => ({
-  version: 2,
-  data: { source: 'snapshot', section: 'services', permission: 'pkg.view' },
-  view: { type: 'text', text: '{name}' },
-  actions: [
-    { id: 'start', label: 'Start', kind: 'script', as: 'service', permission: 'pkg.control',
-      params: { name: { type: 'string', pattern: '^[a-z]+$' } }, variants: [{ script: 'act', args: { op: 'literal:start' } }],
-      target: { kind: 'container', param: 'name' } },
-    { id: 'stop', label: 'Stop', kind: 'script', as: 'service', permission: 'pkg.control',
-      params: { name: { type: 'string', pattern: '^[a-z]+$' } }, variants: [{ script: 'act', args: { op: 'literal:stop' } }],
-      target: { kind: 'container', param: 'name' } },
-    { id: 'noop', label: 'Noop', as: 'service', command: 'echo hi', permission: 'pkg.view' },
-  ],
-  scripts: {
-    check: { as: 'service', linux: 'scripts/check.sh', params: { name: { type: 'string', pattern: '^[a-z]+$' } } },
-    act: { as: 'service', linux: 'scripts/act.sh', params: { op: { type: 'string', values: ['start', 'stop'] } } },
+const actions = [
+  { id: 'stop', kind: 'command', permission: 'vm.control', target: { kind: 'vm', param: 'name' } },
+  { id: 'start', kind: 'command', permission: 'vm.control', target: { kind: 'vm', param: 'name' } },
+];
+const datasets = {
+  vm_check: { script: 'vm_check', permission: 'vm.view', target: { kind: 'vm', param: 'name' } },
+};
+const screens = {
+  manage: {
+    kind: 'page', title: 'Manage',
+    blocks: [{ type: 'tabs', tabs: [{ id: 'gates', label: 'Gates', blocks: [{ type: 'gates' }] }] }],
   },
-  datasets: {
-    reachability_check: { script: 'check', permission: 'pkg.view', target: { kind: 'container', param: 'name' } },
-    plain: { script: 'check', permission: 'pkg.view' },
-  },
+};
+const scripts = {
+  vm_check: { params: { name: { type: 'string' }, region: { type: 'string', pattern: '^[a-z0-9-]{1,16}$', maxLength: 16 } } },
+};
+const raw = (over: Record<string, unknown> = {}) => ({
+  target: 'vm', check: 'vm_check',
+  state: { field: 'vm_state', running: ['up'], missing: ['gone'] },
+  start: 'start', stop: 'stop',
+  options: { region: { type: 'string', label: 'Region', pattern: '^[a-z0-9-]{1,16}$', maxLength: 16 } },
+  settings: { screen: 'manage', tab: 'gates' },
+  ...over,
 });
 
-const ok = (spec: unknown) => {
-  const r = validateWidgetSpec(spec, PERMS);
-  if (!r.ok) throw new Error(r.error);
-  return r.value;
-};
-const errorOf = (spec: unknown): string => {
-  const r = validateWidgetSpec(spec, PERMS);
-  return r.ok ? '' : r.error;
-};
+const parse = (value: unknown) => validateReachability(value, actions as never, datasets as never, screens as never, scripts as never);
 
-describe('the reachability a widget declares', () => {
-  it('accepts a check dataset and the container actions that stop and start it', () => {
-    const s = base();
-    s.reachability = { check: 'reachability_check', start: 'start', stop: 'stop', target: 'container' };
-    expect(ok(s).reachability).toEqual({ check: 'reachability_check', start: 'start', stop: 'stop', target: 'container', checkParam: 'name', controlParam: 'name' });
+describe('a reachability block', () => {
+  it('works for any resource kind the package names, not only a fixed core list', () => {
+    const parsed = parse(raw());
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(parsed.value).toMatchObject({
+      target: 'vm', noun: 'vm', check: 'vm_check', start: 'start', stop: 'stop',
+      checkParam: 'name', controlParam: 'name',
+      state: { field: 'vm_state', running: ['up'], missing: ['gone'] },
+      options: { region: { label: 'Region', type: 'string' } },
+      settings: { screen: 'manage', tab: 'gates', screenLabel: 'Manage', tabLabel: 'Gates' },
+    });
   });
 
-  it('defaults the target to a container', () => {
-    const s = base();
-    s.reachability = { check: 'reachability_check', start: 'start', stop: 'stop' };
-    expect(ok(s).reachability?.target).toBe('container');
+  it('uses the noun the package chooses for its UI language', () => {
+    const parsed = parse(raw({ noun: 'machine' }));
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(parsed.value?.noun).toBe('machine');
   });
 
-  it('needs spec version 2', () => {
-    const s = base();
-    s.version = 1;
-    s.reachability = { check: 'reachability_check', start: 'start', stop: 'stop' };
-    expect(errorOf(s)).toContain('needs spec version 2');
+  it('requires the check and both actions to act on exactly the declared kind', () => {
+    expect(parse(raw({ target: undefined }))).toMatchObject({ ok: false, error: expect.stringContaining('target') });
+    expect(parse(raw({ target: 'host' }))).toMatchObject({ ok: false, error: expect.stringContaining('dataset that acts on one "host"') });
+    expect(parse(raw({ stop: 'nope' }))).toMatchObject({ ok: false, error: expect.stringContaining('runnable actions') });
   });
 
-  it('only knows its four keys', () => {
-    const s = base();
-    s.reachability = { check: 'reachability_check', start: 'start', stop: 'stop', extra: true };
-    expect(errorOf(s)).toContain('only knows');
+  it('refuses options the check script does not take, core parameters, and bad settings', () => {
+    expect(parse(raw({ options: { zone: { type: 'string' } } }))).toMatchObject({ ok: false, error: expect.stringContaining('parameter of the check script') });
+    expect(parse(raw({ options: { url: { type: 'string' } } }))).toMatchObject({ ok: false, error: expect.stringContaining('collides') });
+    expect(parse(raw({ settings: { screen: 'manage', tab: 'nope' } }))).toMatchObject({ ok: false, error: expect.stringContaining('must name a tab') });
+    const noGates = { ...screens, manage: { ...screens.manage, blocks: [{ type: 'tabs', tabs: [{ id: 'gates', label: 'Gates', blocks: [] }] }] } };
+    expect(validateReachability(raw(), actions as never, datasets as never, noGates as never, scripts as never))
+      .toMatchObject({ ok: false, error: expect.stringContaining('contain a "gates" block') });
   });
 
-  it('refuses a check that is not a declared dataset or does not act on a container', () => {
-    const missing = base();
-    missing.reachability = { check: 'nope', start: 'start', stop: 'stop' };
-    expect(errorOf(missing)).toContain('must name one of the widget\'s datasets');
-
-    const noTarget = base();
-    noTarget.reachability = { check: 'plain', start: 'start', stop: 'stop' };
-    expect(errorOf(noTarget)).toContain('must be a dataset that acts on one container');
+  it('accepts the derived fields a stored manifest carries and recomputes them', () => {
+    const parsed = parse(raw({
+      checkParam: 'wrong', controlParam: 'wrong',
+      settings: { screen: 'manage', tab: 'gates', screenLabel: 'Wrong', tabLabel: 'Wrong' },
+    }));
+    if (!parsed.ok) throw new Error(parsed.error);
+    expect(parsed.value).toMatchObject({ checkParam: 'name', controlParam: 'name', settings: { screenLabel: 'Manage', tabLabel: 'Gates' } });
   });
 
-  it('refuses start or stop actions that are missing, not runnable, or not aimed at a container', () => {
-    const missing = base();
-    missing.reachability = { check: 'reachability_check', start: 'nope', stop: 'stop' };
-    expect(errorOf(missing)).toContain('reachability.start');
-
-    const noTarget = base();
-    noTarget.reachability = { check: 'reachability_check', start: 'start', stop: 'noop' };
-    expect(errorOf(noTarget)).toContain('acts on one container');
-  });
-
-  it('keeps the dataset and action container parameters apart', () => {
-    const s = base();
-    s.datasets.reachability_check.target.param = 'cid';
-    s.scripts.check.params.cid = { type: 'string', pattern: '^[a-z]+$' };
-    s.reachability = { check: 'reachability_check', start: 'start', stop: 'stop' };
-    expect(ok(s).reachability).toMatchObject({ checkParam: 'cid', controlParam: 'name' });
-  });
-
-  it('refuses start and stop with different container parameters', () => {
-    const s = base();
-    s.actions[1].params.id = { type: 'string', pattern: '^[a-z]+$' };
-    s.actions[1].target.param = 'id';
-    s.reachability = { check: 'reachability_check', start: 'start', stop: 'stop' };
-    expect(errorOf(s)).toContain('same container parameter');
-  });
-
-  it('refuses a target other than a container', () => {
-    const s = base();
-    s.reachability = { check: 'reachability_check', start: 'start', stop: 'stop', target: 'stack' };
-    expect(errorOf(s)).toContain('reachability.target');
-  });
-
-  it('sends the block to the browser (it holds no commands)', () => {
-    const s = base();
-    s.reachability = { check: 'reachability_check', start: 'start', stop: 'stop' };
-    expect(ok(s).reachability?.check).toBe('reachability_check');
+  it('rejects unknown fields rather than silently dropping them', () => {
+    expect(parse(raw({ container: 'edge' }))).toMatchObject({ ok: false, error: expect.stringContaining('only knows') });
   });
 });

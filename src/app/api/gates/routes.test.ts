@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
-import { ContainerGateError } from '@/lib/reachability/service';
+import { GateError } from '@/lib/reachability/service';
 
 vi.mock('@/lib/auth/middleware', () => ({
   requireAuth: async () => ({ userId: 7, username: 'ana', role: 'admin', authType: 'user' }),
@@ -21,19 +21,19 @@ vi.mock('@/lib/reachability/service', async importActual => {
 
 import { listGates } from '@/lib/reachability/service';
 import { GET as listAll } from './route';
-import { GET as listServer } from '../servers/[serverId]/container-gates/route';
-import { DELETE, GET, PUT } from '../servers/[serverId]/container-gates/[container]/route';
-import { POST as checkNow } from '../servers/[serverId]/container-gates/[container]/check/route';
+import { GET as listServer } from '../servers/[serverId]/gates/route';
+import { DELETE, GET, PUT } from '../servers/[serverId]/gates/[kind]/[name]/route';
+import { POST as checkNow } from '../servers/[serverId]/gates/[kind]/[name]/check/route';
 
-const gate = { id: 'g1', resource: { kind: 'container', name: 'cloudflared' } };
-const ctx = (container = 'cloudflared') => ({ params: Promise.resolve({ serverId: 's1', container }) });
+const gate = { id: 'g1', resource: { kind: 'service', name: 'edge' } };
+const ctx = (kind = 'service', name = 'edge') => ({ params: Promise.resolve({ serverId: 's1', kind, name }) });
 const request = (method = 'GET', body?: string) => new NextRequest('http://localhost/api/test', {
   method, headers: { 'content-type': 'application/json' }, ...(body === undefined ? {} : { body }),
 });
 
 beforeEach(() => { vi.clearAllMocks(); });
 
-describe('the container gate API', () => {
+describe('the reachability gate API', () => {
   it('lists every gate the caller may see', async () => {
     vi.mocked(listGates).mockResolvedValue([gate] as never);
     const res = await listAll(request());
@@ -54,20 +54,20 @@ describe('the container gate API', () => {
     expect((await PUT(request('PUT', '[]'), ctx())).status).toBe(400);
   });
 
-  it('passes the container, the body and the client IP to the service', async () => {
+  it('passes the kind, the name, the body and the client IP to the service', async () => {
     const { upsertGate } = await import('@/lib/reachability/service');
     vi.mocked(upsertGate).mockResolvedValue(gate as never);
-    const res = await PUT(request('PUT', JSON.stringify({ widget_type: 'docker_containers', url: 'http://bosun:3042/' })), ctx());
+    const res = await PUT(request('PUT', JSON.stringify({ widget_type: 'edge_widget', url: 'http://edge:3042/', options: { region: 'eu' } })), ctx());
     expect(res.status).toBe(200);
     expect(vi.mocked(upsertGate)).toHaveBeenCalledWith(
-      expect.objectContaining({ userId: 7 }), 's1', 'cloudflared',
-      { widget_type: 'docker_containers', url: 'http://bosun:3042/' }, '127.0.0.1',
+      expect.objectContaining({ userId: 7 }), 's1', 'service', 'edge',
+      { widget_type: 'edge_widget', url: 'http://edge:3042/', options: { region: 'eu' } }, '127.0.0.1',
     );
   });
 
   it('turns a gate error into its status and code', async () => {
     const { upsertGate } = await import('@/lib/reachability/service');
-    vi.mocked(upsertGate).mockRejectedValue(new ContainerGateError('url must start with http:// or https://', 400, 'VALIDATION'));
+    vi.mocked(upsertGate).mockRejectedValue(new GateError('url must start with http:// or https://', 400, 'VALIDATION'));
     const res = await PUT(request('PUT', JSON.stringify({ url: 'ftp://x/' })), ctx());
     expect(res.status).toBe(400);
     expect(await res.json()).toMatchObject({ error: { message: 'url must start with http:// or https://', code: 'VALIDATION' } });
@@ -76,7 +76,7 @@ describe('the container gate API', () => {
   it('gets one gate, checks now, and deletes it', async () => {
     const service = await import('@/lib/reachability/service');
     vi.mocked(service.getGate).mockResolvedValue(gate as never);
-    vi.mocked(service.checkGateNow).mockResolvedValue({ container_state: 'running', ok: true, status: 200, ms: 4 });
+    vi.mocked(service.checkGateNow).mockResolvedValue({ service_state: 'up', ok: true, status: 200, ms: 4 });
     vi.mocked(service.deleteGate).mockResolvedValue();
 
     const got = await GET(request(), ctx());
@@ -89,13 +89,13 @@ describe('the container gate API', () => {
 
     const deleted = await DELETE(request('DELETE'), ctx());
     expect(deleted.status).toBe(200);
-    expect(vi.mocked(service.deleteGate)).toHaveBeenCalledWith(expect.objectContaining({ userId: 7 }), 's1', 'cloudflared', '127.0.0.1');
+    expect(vi.mocked(service.deleteGate)).toHaveBeenCalledWith(expect.objectContaining({ userId: 7 }), 's1', 'service', 'edge', '127.0.0.1');
   });
 
   it('returns 404 when the service does not know the gate', async () => {
     const { getGate } = await import('@/lib/reachability/service');
-    vi.mocked(getGate).mockRejectedValue(new ContainerGateError('Gate not found', 404, 'NOT_FOUND'));
-    const res = await GET(request(), ctx('nope'));
+    vi.mocked(getGate).mockRejectedValue(new GateError('Gate not found', 404, 'NOT_FOUND'));
+    const res = await GET(request(), ctx('service', 'nope'));
     expect(res.status).toBe(404);
   });
 });

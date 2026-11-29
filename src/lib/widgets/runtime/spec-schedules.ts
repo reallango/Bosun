@@ -70,7 +70,7 @@ function argObject(raw: unknown, where: string): Validated<Record<string, Schedu
 }
 
 function declaredParams(run: ScheduleRun, actions: ActionSpec[], datasets: Record<string, DatasetSpec>, scripts: Record<string, ScriptSpec>): {
-  params: Record<string, ParamSpec>; targetParam: string | null; targetKind: 'stack' | 'container' | null; targetKindParam: string | null;
+  params: Record<string, ParamSpec>; targetParam: string | null; targetKind: string | null; targetKindParam: string | null;
 } | null {
   if ('dataset' in run) {
     const ds = datasets[run.dataset];

@@ -109,7 +109,7 @@ export interface RunKindInfo {
   permission: string;
   params: Record<string, ParamSpec>;
   targetParam: string | null;
-  targetKind: 'stack' | 'container' | null;
+  targetKind: string | null;
   /** The parameter that names the kind, for a run whose target is not fixed. */
   targetKindParam: string | null;
   dataset: DatasetSpec | null;

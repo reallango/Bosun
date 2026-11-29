@@ -951,7 +951,7 @@ export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string
   if (!schedules.ok) return schedules;
   const reachability = raw.reachability !== undefined && !v2on
     ? fail('"reachability" needs spec version 2')
-    : validateReachability(raw.reachability, actions, datasets.value);
+    : validateReachability(raw.reachability, actions, datasets.value, screens.value, scripts.value);
   if (!reachability.ok) return reachability;
   let metrics: MetricSpec[] | undefined;
   if (raw.metrics !== undefined) {

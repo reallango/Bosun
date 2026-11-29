@@ -24,6 +24,9 @@ const FIELD = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 
 type V<T> = { ok: true; value: T | undefined } | { ok: false; error: string };
 
+/** A fixed target kind may be any lowercase kind a package names. */
+const KIND_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+
 /** The fixed kind of a target, or null when the kind comes from a parameter. */
 export function fixedTargetKind(t: ResourceTarget): ResourceKind | null {
   return 'kind' in t ? t.kind : null;
@@ -36,7 +39,7 @@ export function targetKindParam(t: ResourceTarget): string | null {
 
 /** A short description of what a target acts on, for docs and tool descriptions. */
 export function targetLabel(t: ResourceTarget): string {
-  return 'kind' in t ? `one ${t.kind}` : `one container or stack (pass "${t.byKind}" as "container" or "stack")`;
+  return 'kind' in t ? `one ${t.kind}` : `one resource (pass "${t.byKind}" as "container" or "stack")`;
 }
 
 /** The kind a target acts on, from the fixed kind or the `byKind` parameter's value; null when that value is invalid. */
@@ -48,7 +51,7 @@ export function targetKindFor(t: ResourceTarget, kindValue: unknown): ResourceKi
 export function validateTarget(raw: unknown, where: string, params: readonly string[]): V<ResourceTarget> {
   if (raw === undefined) return { ok: true, value: undefined };
   const t = raw as Record<string, unknown>;
-  if (!t || typeof t !== 'object') return { ok: false, error: `${where}: "target" must be { "kind": "stack" | "container", "param": <a parameter name> } or { "byKind": <a parameter name>, "param": <a parameter name> }` };
+  if (!t || typeof t !== 'object') return { ok: false, error: `${where}: "target" must be { "kind": <a resource kind>, "param": <a parameter name> } or { "byKind": <a parameter name>, "param": <a parameter name> }` };
   const hasKind = t.kind !== undefined;
   const hasByKind = t.byKind !== undefined;
   if (hasKind === hasByKind) return { ok: false, error: `${where}: "target" needs exactly one of "kind" and "byKind"` };
@@ -63,8 +66,8 @@ export function validateTarget(raw: unknown, where: string, params: readonly str
     if (t.byKind === t.param) return { ok: false, error: `${where}: "target.byKind" and "target.param" must name different parameters` };
     return { ok: true, value: { byKind: t.byKind, param: t.param } };
   }
-  if (t.kind !== 'stack' && t.kind !== 'container') {
-    return { ok: false, error: `${where}: "target.kind" must be "stack" or "container"` };
+  if (typeof t.kind !== 'string' || !KIND_RE.test(t.kind)) {
+    return { ok: false, error: `${where}: "target.kind" must be a lowercase resource kind such as "container", "stack" or "vm"` };
   }
   return { ok: true, value: { kind: t.kind, param: t.param } };
 }
@@ -99,7 +102,7 @@ export function limitsCover(limits: readonly GrantResource[], r: ResourceContext
   if (!r) return false;
   return limits.some(l => l.kind === 'stack'
     ? nameMatches(l.name, r.kind === 'stack' ? r.name : r.stack)
-    : r.kind === 'container' && nameMatches(l.name, r.name));
+    : r.kind === l.kind && nameMatches(l.name, r.name));
 }
 
 /**
