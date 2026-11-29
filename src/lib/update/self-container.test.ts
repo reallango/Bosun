@@ -3,7 +3,8 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
-import { composeTag, createArgs, HEALTH_JS, replaceScript } from './self-container';
+import { composeTag, createArgs, HEALTH_JS, replaceScript, restoreScript } from './self-container';
+import { nodeWeb, waitProblem } from './rollout';
 
 const hasSh = (process.platform !== 'win32' || !!process.env.BOSUN_TEST_SH) && spawnSync('sh', ['-c', 'exit 0']).status === 0;
 
@@ -303,5 +304,50 @@ describe('the host script', () => {
     const r = run(script(false));
     expect(r.stdout).toContain('ERROR: pulling the image failed');
     expect(calls().map(c => c[0])).toEqual(['pull']);
+  });
+});
+
+describe('a node that did not come back (diagnostics)', () => {
+  it.skipIf(!hasSh)('keeps the failed new container stopped and reports its state and last lines, then restores the old one', () => {
+    fakeDocker(`case "$1" in
+      inspect) case "$*" in
+        *'{{.Name}}'*bosun-bosun-prev*) echo /bosun-bosun-prev ;;
+        *'{{.State.Status}}'*) echo 'restarting, exit code 1, 7 restarts' ;;
+        *'{{.Image}}'*) echo sha256:old ;;
+        *) exit 0 ;;
+      esac ;;
+      logs) printf 'starting\nError: cannot open /data/rqlite: permission denied\n' ;;
+      update|stop|rm|rename|start|tag) exit 0 ;;
+    esac`);
+    const r = run(restoreScript('bosun', 'bosun:latest'));
+    expect(r.stdout).toContain('FAILED_STATE restarting, exit code 1, 7 restarts');
+    expect(r.stdout).toContain('FAILED_LOG Error: cannot open /data/rqlite: permission denied');
+    expect(r.stdout).toContain('DONE restored bosun');
+    const c = calls();
+    const failedRename = c.findIndex(x => x[0] === 'rename' && x[1] === 'bosun' && x[2] === 'bosun-bosun-failed');
+    const restoreRename = c.findIndex(x => x[0] === 'rename' && x[1] === 'bosun-bosun-prev' && x[2] === 'bosun');
+    expect(failedRename).toBeGreaterThan(-1);
+    expect(restoreRename).toBeGreaterThan(failedRename);
+    expect(c.some(x => x[0] === 'update' && x.includes('--restart=no'))).toBe(true);
+  });
+
+  it('says which check a replaced node failed', () => {
+    const web = 'http://192.168.1.130:3042';
+    expect(waitProblem(web, { healthy: false, commit: null }, true, 'abcdef1234')).toBe(`${web}/api/health did not answer`);
+    expect(waitProblem(web, { healthy: true, commit: '25cbe2ad1cee' }, true, '1b40444abc')).toBe('it reports commit 25cbe2a, not 1b40444');
+    expect(waitProblem(web, { healthy: true, commit: '1b40444abc' }, false, '1b40444abc')).toBe('its database node is not reachable from the cluster');
+    expect(waitProblem(null, { healthy: false, commit: null }, false, 'x')).toContain('no web address');
+  });
+});
+
+describe('watching a node that another node replaced', () => {
+  it('keeps the web address read before the replacement while rqlite does not report one (AI-Laptop, 2026-11-28)', () => {
+    const known = 'http://192.168.1.130:3042';
+    // Right after the replacement the restarting node is unreachable, and rqlite gives no api_addr for it.
+    expect(nodeWeb(null, 3042, known)).toBe(known);
+    expect(nodeWeb('', 3042, known)).toBe(known);
+    // Once it is back, its reported address wins.
+    expect(nodeWeb('http://192.168.1.131:4001', 3042, known)).toBe('http://192.168.1.131:3042');
+    expect(nodeWeb(null, 3042, null)).toBeNull();
   });
 });

@@ -339,6 +339,85 @@ describe('layout views', () => {
     expect(layout([{ ...editor, open: 'page', label: 'New' }], [action]).ok).toBe(false);
     expect(layout([{ ...editor, open: 'dialog' }], [action]).ok).toBe(false);
   });
+
+  it('group the fields of an editor into tabs, with validation and a review panel (level 14)', () => {
+    const editor = {
+      type: 'editor', open: 'dialog', label: 'New container',
+      tabs: [{ id: 'basics', label: 'Basics' }, { id: 'advanced', label: 'Advanced' }],
+      fields: [
+        { name: 'image', label: 'Image', input: 'text', required: true, suggest: { path: 'datasets.images', value: 'ref' } },
+        { name: 'name', label: 'Name', input: 'text', tab: 'basics', defaultFrom: { field: 'image', slug: true } },
+        { name: 'restart', label: 'Restart', input: 'select', tab: 'basics', default: 'unless-stopped', options: [{ value: 'no', label: 'Never' }, { value: 'unless-stopped', label: 'Unless stopped' }] },
+        { name: 'memory', label: 'Memory', input: 'text', tab: 'advanced', validate: 'memory' },
+        { name: 'port', label: 'Ports', input: 'rows', tab: 'basics', conflict: { column: 'host_port', path: 'data', value: 'ports' },
+          columns: [{ name: 'host_port', label: 'Host port', input: 'number', validate: 'port', advanced: true }, { name: 'container_port', label: 'Container port', input: 'number' }],
+          format: [{ col: 'host_port', suffix: ':' }, { col: 'container_port' }], parse: '^(?<host_port>[0-9]+):(?<container_port>[0-9]+)$' },
+        { name: 'env', label: 'Environment', input: 'pairs', tab: 'advanced', bulk: 'env', mask: 'secret-names' },
+        { name: 'cap_add', label: 'Capabilities', input: 'lines', tab: 'advanced', elevated: { except: ['NET_BIND_SERVICE'] } },
+        { name: 'yaml', label: 'Compose', input: 'textarea', tab: 'advanced', validate: 'yaml', templates: [{ label: 'Empty', text: '' }] },
+      ],
+      submits: [
+        { action: 'go', label: 'Create', params: { name: 'name' } },
+        { action: 'go', label: 'Create with elevated options', style: 'danger', onlyWhenElevated: true },
+      ],
+      review: { label: 'Command', preview: { program: 'docker run -d', settings: { name: '--name' }, image: 'image', args: ['image'] } },
+    };
+    const r = layout([editor], [action]);
+    if (!r.ok) throw new Error(r.error);
+    const block = r.value.view.blocks![0] as Extract<Block, { type: 'editor' }>;
+    expect(block.tabs!.map(t => t.id)).toEqual(['basics', 'advanced']);
+    expect(block.fields.find(f => f.name === 'name')!.defaultFrom).toEqual({ field: 'image', slug: true });
+    expect(block.fields.find(f => f.name === 'port')!.conflict).toEqual({ column: 'host_port', path: 'data', value: 'ports' });
+    expect(block.submits.map(s => [s.label, s.onlyWhenElevated])).toEqual([['Create', undefined], ['Create with elevated options', true]]);
+    expect(block.fields.find(f => f.name === 'cap_add')!.elevated).toEqual({ except: ['NET_BIND_SERVICE'] });
+    expect(block.review!.preview!.program).toBe('docker run -d');
+  });
+
+  it('refuse an editor tab that no field names, an unknown validator and a review of a missing field', () => {
+    const base = {
+      type: 'editor', tabs: [{ id: 'basics', label: 'Basics' }],
+      fields: [{ name: 'a', label: 'A', input: 'text' }],
+      submits: [{ action: 'go', label: 'Go' }],
+    };
+    const bad = (patch: object) => layout([{ ...base, ...patch }], [action]).ok;
+    expect(bad({ fields: [{ name: 'a', label: 'A', input: 'text', tab: 'ghost' }] })).toBe(false);
+    expect(bad({ fields: [{ name: 'a', label: 'A', input: 'text', validate: 'ip' }] })).toBe(false);
+    expect(bad({ fields: [{ name: 'a', label: 'A', input: 'text', defaultFrom: { field: 'a' } }] })).toBe(false);
+    expect(bad({ fields: [{ name: 'a', label: 'A', input: 'select', options: [{ value: 'x', label: 'X' }], suggest: { path: 'data', value: 'x' } }] })).toBe(false);
+    expect(bad({ fields: [{ name: 'a', label: 'A', input: 'text', templates: [{ label: 'x', text: '' }] }] })).toBe(false);
+    expect(bad({ submits: [{ action: 'go', label: 'Go', onlyWhenElevated: true }] })).toBe(false);
+    expect(bad({ review: { label: 'R', text: 'ghost' } })).toBe(false);
+    expect(bad({ review: { label: 'R', preview: { program: 'docker run', settings: { ghost: '--x' } } } })).toBe(false);
+    expect(bad({ tabs: [{ id: 'a', label: 'A' }, { id: 'a', label: 'B' }] })).toBe(false);
+    expect(bad({ fields: [{ name: 'a', label: 'A', input: 'pairs', bulk: 'lines' }] })).toBe(false);
+  });
+
+  it('refuse an elevated rule that does not fit its field', () => {
+    const base = {
+      type: 'editor',
+      fields: [{ name: 'a', label: 'A', input: 'text' }],
+      submits: [{ action: 'go', label: 'Go' }],
+    };
+    const bad = (fields: object[]) => layout([{ ...base, fields }], [action]).ok;
+    expect(bad([{ name: 'a', label: 'A', input: 'text', elevated: true }])).toBe(true);
+    expect(bad([{ name: 'a', label: 'A', input: 'text', elevated: 'yes' }])).toBe(false);
+    expect(bad([{ name: 'a', label: 'A', input: 'text', elevated: {} }])).toBe(false);
+    expect(bad([{ name: 'a', label: 'A', input: 'text', elevated: { values: ['host'] } }])).toBe(false);
+    expect(bad([{ name: 'a', label: 'A', input: 'lines', elevated: { except: [] } }])).toBe(false);
+    expect(bad([{ name: 'a', label: 'A', input: 'lines', elevated: { values: ['host'] } }])).toBe(false);
+    expect(bad([{
+      name: 'v', label: 'Volumes', input: 'rows',
+      columns: [{ name: 'source', label: 'Source', input: 'text' }, { name: 'target', label: 'Target', input: 'text' }],
+      format: [{ col: 'source', suffix: ':' }, { col: 'target' }], parse: '^(?<source>[^:]+):(?<target>.+)$',
+      elevated: { pathColumn: 'ghost', paths: ['/etc'] },
+    }])).toBe(false);
+    expect(bad([{
+      name: 'v', label: 'Volumes', input: 'rows',
+      columns: [{ name: 'source', label: 'Source', input: 'text' }, { name: 'target', label: 'Target', input: 'text' }],
+      format: [{ col: 'source', suffix: ':' }, { col: 'target' }], parse: '^(?<source>[^:]+):(?<target>.+)$',
+      elevated: { pathColumn: 'source', paths: ['relative'] },
+    }])).toBe(false);
+  });
 });
 
 describe('conditions', () => {
