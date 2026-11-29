@@ -10,6 +10,7 @@ import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { readJson } from '@/lib/api/readJson';
 import type { ReachabilityGate } from '@/lib/reachability/dto';
 import type { ReachabilityOptionSpec, ReachabilitySpec } from '@/lib/widgets/runtime/spec-reachability';
+import { fillTemplate } from '@/lib/widgets/runtime/spec';
 import { useAuth } from '@/hooks/useAuth';
 
 const baseUrl = (serverId: string) => `/api/servers/${encodeURIComponent(serverId)}/gates`;
@@ -252,7 +253,7 @@ export function ReachabilityGateDialog({ open, onOpenChange, serverId, widgetTyp
           <DialogDescription>
             Bosun checks the URL from {gate?.server_name || 'the host'} and stops this {reachability.noun} after repeated failures.
             It starts it again after repeated successes, but only if this gate stopped it. A {reachability.noun} you stop by hand
-            stays stopped. The gates of this host are listed on the {reachability.settings.tabLabel} tab of {reachability.settings.screenLabel}.
+            stays stopped. The gates of this host are listed on the {reachability.settings.tabLabel} tab of {fillTemplate(reachability.settings.screenLabel, { server: { name: gate?.server_name || 'this host' } }).trim() || 'its page'}.
           </DialogDescription>
         </DialogHeader>
         <DialogBody className="space-y-3">
