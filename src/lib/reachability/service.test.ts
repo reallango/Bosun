@@ -7,6 +7,7 @@ const row: GateRow = {
   url: 'http://bosun:3042/api/health', network: '', interval_s: 30, timeout_s: 5, fail_after: 3, recover_after: 2,
   accept: '200-399', enabled: 1, consecutive_fail: 2, consecutive_ok: 0, last_checked_at: null, last_ok_at: null,
   last_result: '{"kind":"fail","status":502}', held: 1, held_at: '2026-11-29T10:00:00.000Z', paused_reason: null,
+  action_fail_action: '', action_fail_count: 0, action_fail_notice_at: null,
   created_by_type: 'user', created_by_id: '7', created_by_name: 'ana', created_at: '2026-11-29T09:00:00.000Z',
   updated_at: '2026-11-29T10:00:00.000Z',
 };

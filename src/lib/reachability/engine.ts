@@ -24,7 +24,8 @@ import type { ActionSpec } from '@/lib/widgets/runtime/spec';
 import type { ResourceTarget } from '@/lib/widgets/runtime/resources';
 import type { ReachabilitySpec } from '@/lib/widgets/runtime/spec-reachability';
 import {
-  actionNotice, checkResultOf, decideGate, gateConfigOf, gateStateOf, type GateCheckResult, type GateRow, type GateState,
+  actionNotice, checkResultOf, decideGate, gateConfigOf, gateStateOf, nextActionFailure,
+  type ActionFailureState, type GateCheckResult, type GateRow, type GateState,
 } from './model';
 
 const LINK = '/settings/reachability';
@@ -105,12 +106,16 @@ function unknownResult(error: string): GateCheckResult {
   return { ran: false, container_state: '', ok: false, status: null, error, ms: null, resolved_via: null };
 }
 
-async function persistState(row: GateRow, state: GateState): Promise<void> {
+async function persistState(row: GateRow, state: GateState, actionFailure?: ActionFailureState): Promise<void> {
+  const failure = actionFailure ?? {
+    action: row.action_fail_action ?? '', count: Number(row.action_fail_count) || 0, noticed_at: row.action_fail_notice_at ?? null,
+  };
   await rqlite.execute(
     `UPDATE container_gates SET consecutive_fail = ?, consecutive_ok = ?, last_checked_at = ?, last_ok_at = ?, last_result = ?,
-       held = ?, held_at = ? WHERE id = ?`,
+       held = ?, held_at = ?, action_fail_action = ?, action_fail_count = ?, action_fail_notice_at = ? WHERE id = ?`,
     [state.consecutive_fail, state.consecutive_ok, state.last_checked_at, state.last_ok_at,
-      state.last_result ? JSON.stringify(state.last_result) : null, state.held ? 1 : 0, state.held_at, row.id],
+      state.last_result ? JSON.stringify(state.last_result) : null, state.held ? 1 : 0, state.held_at,
+      failure.action, failure.count, failure.noticed_at, row.id],
   );
 }
 
@@ -164,19 +169,35 @@ export async function runGate(row: GateRow): Promise<void> {
 
   const decision = decideGate(state, result, config);
   let nextState = decision.nextState;
+  let actionFailure: ActionFailureState | undefined;
   if (decision.action !== 'none') {
     const action = decision.action === 'stop' ? use.stopAction : use.startAction;
     const outcome = await act(requester, row, use, decision.action, action).catch(err => ({ ok: false, message: err instanceof Error ? err.message : String(err) }));
+    const at = nowIso();
     if (!outcome.ok) {
       // The transition did not happen: leave `held` as it was so the next tick tries again.
       nextState = { ...nextState, held: state.held, held_at: state.held_at };
+      const failure = nextActionFailure({
+        action: row.action_fail_action ?? '', count: Number(row.action_fail_count) || 0, noticed_at: row.action_fail_notice_at ?? null,
+      }, decision.action, at);
+      actionFailure = { action: failure.action, count: failure.count, noticed_at: failure.noticed_at };
+      if (failure.notify) {
+        await notify({
+          kind: 'alert', severity: 'warning', audience: 'admin', link: LINK,
+          title: `${row.resource_name} on ${await serverName(row.server_id)}: could not ${decision.action}`,
+          message: `The gate could not ${decision.action} ${row.resource_name} after ${failure.count} checks in a row: ${outcome.message}`,
+          serverId: row.server_id,
+          dedupeKey: `container-gate-action-failed:${row.id}:${at.slice(0, 10)}`,
+          data: { gateId: row.id, container: row.resource_name, action: decision.action },
+        });
+      }
       await logAudit({
         userId: requester.userId, serverId: row.server_id, action: decision.action === 'stop' ? AuditActions.CONTAINER_GATE_STOP : AuditActions.CONTAINER_GATE_START,
         category: 'reachability', status: 'failure',
-        details: JSON.stringify({ gate: row.id, container: row.resource_name, error: outcome.message }).slice(0, 900),
+        details: JSON.stringify({ gate: row.id, container: row.resource_name, error: outcome.message, consecutive: failure.count }).slice(0, 900),
       });
     } else {
-      const at = nowIso();
+      actionFailure = { action: '', count: 0, noticed_at: null };
       const notice = actionNotice(row.resource_name, await serverName(row.server_id), decision.action, config, nextState);
       await notify({
         kind: 'alert', severity: decision.action === 'stop' ? 'warning' : 'success', audience: 'admin', link: LINK,
@@ -191,7 +212,7 @@ export async function runGate(row: GateRow): Promise<void> {
       });
     }
   }
-  await persistState(row, nextState);
+  await persistState(row, nextState, actionFailure);
 }
 
 /** The interval a gate is due after, in milliseconds (a gate never checked is due now). */

@@ -8,7 +8,7 @@ describe('the container_gates migration', () => {
   it('comes last, after the schedules and credentials migrations', () => {
     expect(m).toBeDefined();
     expect(m.version).toBe(23);
-    expect(SCHEMA_VERSION).toBe(23);
+    expect(SCHEMA_VERSION).toBe(24);
     expect(MIGRATIONS.filter(x => x.version === 23)).toHaveLength(1);
     expect(new Set(MIGRATIONS.map(x => x.version)).size).toBe(MIGRATIONS.length);
   });
@@ -28,6 +28,15 @@ describe('the container_gates migration', () => {
   it('indexes the server and keeps one gate per container on it', () => {
     expect(sql).toMatch(/CREATE INDEX IF NOT EXISTS idx_container_gates_server ON container_gates\(server_id\)/);
     expect(sql).toMatch(/CREATE UNIQUE INDEX IF NOT EXISTS idx_container_gates_resource ON container_gates\(server_id, resource_name\)/);
+  });
+
+  it('adds the action-failure columns in the following migration', () => {
+    const next = MIGRATIONS.find(x => x.name === 'container_gate_action_failures')!;
+    const alter = next.statements.join('\n');
+    expect(next.version).toBe(24);
+    expect(alter).toMatch(/ADD COLUMN action_fail_action/);
+    expect(alter).toMatch(/ADD COLUMN action_fail_count/);
+    expect(alter).toMatch(/ADD COLUMN action_fail_notice_at/);
   });
 
   it('is part of the core schema, so an old database is refused rather than half-upgraded', () => {

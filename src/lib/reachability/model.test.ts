@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { acceptsStatus, actionNotice, decideGate, emptyGateState, type GateCheckResult, type GateConfig, type GateState } from './model';
+import { acceptsStatus, actionNotice, decideGate, emptyGateState, nextActionFailure, type GateCheckResult, type GateConfig, type GateState } from './model';
 
 const config = (over: Partial<GateConfig> = {}): GateConfig => ({
   url: 'http://bosun:3042/api/health', network: '', interval_s: 30, timeout_s: 5,
@@ -144,5 +144,31 @@ describe('the notice text', () => {
     const n = actionNotice('cloudflared', 'dock-ubuntu', 'stop', config(), state({ consecutive_fail: 3 }));
     expect(n.title).toBe('cloudflared on dock-ubuntu stopped: http://bosun:3042/api/health did not answer 3 times');
     expect(n.message).toContain('stopped cloudflared on dock-ubuntu');
+  });
+});
+
+describe('action failure notices', () => {
+  it('rings on the third consecutive failure of the same action', () => {
+    const at = '2026-11-29T10:00:00.000Z';
+    let s = nextActionFailure({ action: '', count: 0, noticed_at: null }, 'stop', at);
+    expect(s).toMatchObject({ action: 'stop', count: 1, notify: false });
+    s = nextActionFailure(s, 'stop', at);
+    expect(s).toMatchObject({ count: 2, notify: false });
+    s = nextActionFailure(s, 'stop', at);
+    expect(s).toMatchObject({ count: 3, notify: true, noticed_at: at });
+  });
+
+  it('does not ring again for the same gate on the same day', () => {
+    const first = nextActionFailure({ action: 'stop', count: 2, noticed_at: null }, 'stop', '2026-11-29T10:00:00.000Z');
+    expect(first.notify).toBe(true);
+    const fourth = nextActionFailure(first, 'stop', '2026-11-29T12:00:00.000Z');
+    expect(fourth).toMatchObject({ count: 4, notify: false, noticed_at: first.noticed_at });
+    const nextDay = nextActionFailure(fourth, 'stop', '2026-11-30T00:01:00.000Z');
+    expect(nextDay).toMatchObject({ count: 5, notify: true, noticed_at: '2026-11-30T00:01:00.000Z' });
+  });
+
+  it('starts a new run when the gate changes from stop to start', () => {
+    const s = nextActionFailure({ action: 'stop', count: 5, noticed_at: '2026-11-29T10:00:00.000Z' }, 'start', '2026-11-29T11:00:00.000Z');
+    expect(s).toMatchObject({ action: 'start', count: 1, notify: false });
   });
 });

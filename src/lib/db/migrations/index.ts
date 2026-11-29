@@ -758,6 +758,12 @@ const V23_CONTAINER_GATES: string[] = [
     `CREATE INDEX IF NOT EXISTS idx_container_gates_server ON container_gates(server_id)`,
     `CREATE UNIQUE INDEX IF NOT EXISTS idx_container_gates_resource ON container_gates(server_id, resource_name)`,
 ];
+// V24: how often the gate's own stop/start action failed in a row, and when the bell last heard about it.
+const V24_CONTAINER_GATE_ACTION_FAILURES: string[] = [
+    `ALTER TABLE container_gates ADD COLUMN action_fail_action TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE container_gates ADD COLUMN action_fail_count INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE container_gates ADD COLUMN action_fail_notice_at TEXT`,
+];
 const V22_WIDGET_CREDENTIALS: string[] = [
     // Entries of a widget package's credential kinds (a Git token for one owner, a backup destination for one host).
     // `secrets_enc` is never selected by a read path; only the runner decrypts one entry to hand it to its script.
@@ -847,6 +853,7 @@ export const MIGRATIONS: Migration[] = [
     { version: 21, name: 'access_request_kinds', statements: V21_ACCESS_REQUEST_KINDS },
     { version: 22, name: 'widget_credentials', statements: V22_WIDGET_CREDENTIALS },
     { version: 23, name: 'container_gates', statements: V23_CONTAINER_GATES },
+    { version: 24, name: 'container_gate_action_failures', statements: V24_CONTAINER_GATE_ACTION_FAILURES },
 ];
 
 /** The schema version this build expects. */

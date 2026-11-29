@@ -54,6 +54,29 @@ export interface GateCheckResult {
 
 export type GateAction = 'none' | 'stop' | 'start';
 
+/** How often the gate's own stop/start action failed in a row, and when the bell last heard about it. */
+export interface ActionFailureState {
+  action: string;
+  count: number;
+  noticed_at: string | null;
+}
+
+/**
+ * The next consecutive action-failure count. A different action starts a new run; the notice is sent on the third
+ * failure and then at most once a day per gate (UTC), so a broken gate cannot ring on every check.
+ */
+export function nextActionFailure(previous: ActionFailureState, action: 'stop' | 'start', at: string): ActionFailureState & { notify: boolean } {
+  const count = previous.action === action ? previous.count + 1 : 1;
+  const today = at.slice(0, 10);
+  const notify = count >= 3 && previous.noticed_at?.slice(0, 10) !== today;
+  return {
+    action,
+    count,
+    noticed_at: notify ? at : previous.noticed_at,
+    notify,
+  };
+}
+
 export interface GateDecision {
   action: GateAction;
   nextState: GateState;
@@ -174,6 +197,9 @@ export interface GateRow {
   held: number;
   held_at: string | null;
   paused_reason: string | null;
+  action_fail_action: string;
+  action_fail_count: number;
+  action_fail_notice_at: string | null;
   created_by_type: 'user' | 'api_key';
   created_by_id: string;
   created_by_name: string;
