@@ -30,6 +30,7 @@ import {
   type PackageChoice, type PackageRollbackItem, type PackageRollbackOutcome, type PackageSnapshotEntry,
 } from '@/lib/widgets/package-rollback';
 import { clearPackageHolds } from '@/lib/widgets/package-hold';
+import { activeUpdatingNodes } from './active-nodes';
 
 export { UpdateError } from './errors';
 export type { RolloutKind } from './rollback';
@@ -48,6 +49,8 @@ export interface PlanStep {
 export interface Rollout {
   id: string; kind: RolloutKind; target: string; from: string | null; image: string; started_by: string; started_at: string;
   finished_at: string | null; status: 'running' | 'done' | 'failed'; backup: string | null; steps: PlanStep[];
+  /** Last progress write; used to ignore a stale record when reporting an offline node. */
+  updated_at?: string;
   /** Every installed widget package when this rollout started, so a later rollback knows which versions to restore. */
   packages?: PackageSnapshotEntry[];
   /** The widget API level of the build the cluster ran before this rollout. */
@@ -102,7 +105,7 @@ export async function getRollout(): Promise<Rollout | null> {
     steps: Array.isArray(r.steps) ? r.steps.map(s => ({ ...s, container: typeof s.container === 'string' ? s.container : null, from: usableCommit(s.from) })) : [],
   };
 }
-const saveRollout = (r: Rollout) => writeJson('update.rollout', r);
+const saveRollout = (r: Rollout) => { r.updated_at = new Date().toISOString(); return writeJson('update.rollout', r); };
 
 /** Ask the registry which commit the channel's image is, remember it, and announce it when a node runs something else. */
 export async function checkForUpdate(): Promise<Latest> {
@@ -134,7 +137,7 @@ export async function checkForUpdate(): Promise<Latest> {
 }
 
 /** For each node: where its Bosun runs (server, Bosun stack and service, image name) and what stops an update. */
-export async function plan(nodes: NodeStatus[]): Promise<{ steps: PlanStep[]; problems: string[] }> {
+export async function plan(nodes: NodeStatus[], opts?: { updating?: ReadonlySet<string> }): Promise<{ steps: PlanStep[]; problems: string[] }> {
   const problems: string[] = [];
   const steps: PlanStep[] = [];
   for (const n of nodes) {
@@ -150,17 +153,19 @@ export async function plan(nodes: NodeStatus[]): Promise<{ steps: PlanStep[]; pr
       status: 'pending', message: null, from: usableCommit(n.commit),
     };
     steps.push(step);
-    if (!n.reachable || !n.healthy) { problems.push(`${n.id} is not reachable${n.web ? ` at ${n.web}` : ''}`); continue; }
-    if (!n.record?.server_id) { problems.push(`${n.id} does not know which server it runs on (add that server, or set it under Settings → Wake-on-LAN)`); continue; }
+    // The node a running rollout is replacing restarts on purpose: its absence is progress, not a problem.
+    const addProblem = (message: string) => { if (!opts?.updating?.has(n.id)) problems.push(message); };
+    if (!n.reachable || !n.healthy) { addProblem(`${n.id} is not reachable${n.web ? ` at ${n.web}` : ''}`); continue; }
+    if (!n.record?.server_id) { addProblem(`${n.id} does not know which server it runs on (add that server, or set it under Settings → Wake-on-LAN)`); continue; }
     try {
       const c = await inspectBosunContainer(n.record.server_id, n.record.container_id || '');
       step.container = c.name;
       step.project = c.project;
       step.service = c.service;
       step.as = c.composeImage || c.image || null;
-      if (!c.image) problems.push(`${n.id}: the image of its container is unknown`);
+      if (!c.image) addProblem(`${n.id}: the image of its container is unknown`);
     } catch (e) {
-      problems.push(`${n.id}: its container was not found on its server (${e instanceof Error ? e.message : String(e)})${n.self ? '' : '. If it restarted in the last minute, check again: each node records its container shortly after it starts'}`);
+      addProblem(`${n.id}: its container was not found on its server (${e instanceof Error ? e.message : String(e)})${n.self ? '' : '. If it restarted in the last minute, check again: each node records its container shortly after it starts'}`);
     }
   }
   return { steps, problems };
@@ -181,11 +186,12 @@ export async function updateStatus() {
   const config = await getUpdateConfig();
   const nodes = await listNodes(config.webPort);
   const latest = await readJson<Latest>('update.latest');
-  const { steps, problems } = await plan(nodes);
   const rollout = await getRollout();
+  const updating = activeUpdatingNodes(rollout);
+  const { steps, problems } = await plan(nodes, { updating: new Set(updating) });
   const previous = previousCommit(rollout);
   const rollbackPackages = previous ? await rollbackPackagePreview(rollout, previous) : null;
-  return { config, running: bosunVersion(), latest, nodes, plan: steps, problems, rollout, previous, rollbackPackages };
+  return { config, running: bosunVersion(), latest, nodes, plan: steps, problems, updating, rollout, previous, rollbackPackages };
 }
 
 /**

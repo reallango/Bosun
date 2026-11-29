@@ -18,6 +18,7 @@ import { readJson } from '@/lib/api/readJson';
 import { hasRole } from '@/lib/auth/levels';
 import { formatDistanceToNow } from '@/lib/utils/date';
 import { cn } from '@/lib/utils';
+import { channelName, channelOptionsWith } from '@/lib/channels';
 
 interface Status {
   config: { image: string; channel: string; webPort: number };
@@ -26,6 +27,8 @@ interface Status {
   nodes: { id: string; leader: boolean; reachable: boolean; healthy: boolean; web: string | null; commit: string | null; channel: string | null; self: boolean; record: { server_id: string | null } | null }[];
   plan: { node: string; server_id: string | null; project: string | null; service: string | null; as: string | null }[];
   problems: string[];
+  /** Nodes a fresh rollout is restarting right now. */
+  updating: string[];
   previous: string | null;
   /** The widget packages a rollback would find (null when there is nothing to roll back to). */
   rollbackPackages: RollbackPackagePreview | null;
@@ -114,8 +117,8 @@ export default function UpdatesPage() {
             <Card>
               <CardHeader><CardTitle>Bosun version</CardTitle></CardHeader>
               <CardContent className="space-y-3 text-sm">
-                <p>This node runs <span className="font-mono">{short(s.running.commit)}</span> ({s.running.channel}).
-                  {' '}Newest image for <span className="font-mono">{s.config.channel}</span>:{' '}
+                <p>This node runs <span className="font-mono">{short(s.running.commit)}</span> ({channelName(s.running.channel)}).
+                  {' '}Newest image for <strong>{channelName(s.config.channel)}</strong>:{' '}
                   {latest ? <span className="font-mono">{short(latest)}</span> : <span className="text-muted-foreground">{s.latest?.error ?? 'not checked yet'}</span>}
                   {s.latest && <span className="text-muted-foreground"> (checked {formatDistanceToNow(new Date(s.latest.checked_at))})</span>}
                 </p>
@@ -125,11 +128,12 @@ export default function UpdatesPage() {
                     <tbody>
                       {s.nodes.map(n => {
                         const p = s.plan.find(x => x.node === n.id);
+                        const updating = s.updating.includes(n.id);
                         return (
                           <tr key={n.id} className="border-t">
                             <td className="py-1 pr-3 font-medium">{n.id}{n.self ? ' (this node)' : ''}{n.leader ? ' · leader' : ''}</td>
                             <td className="pr-3 font-mono">{short(n.commit)}{latest && (same(n.commit, latest) ? <CircleCheck className="ml-1 inline size-3 text-success" aria-label="up to date" /> : <span className="ml-1 text-warning">update available</span>)}</td>
-                            <td className="pr-3">{n.healthy && n.reachable ? 'running' : 'not reachable'}</td>
+                            <td className="pr-3">{updating ? 'updating' : n.healthy && n.reachable ? 'running' : 'not reachable'}</td>
                             <td className="pr-3">{p?.project ? <span className="font-mono">{p.project}/{p.service} ({p.as})</span> : <span className="text-muted-foreground">unknown</span>}</td>
                           </tr>
                         );
@@ -209,11 +213,16 @@ export default function UpdatesPage() {
             )}
 
             <Card>
-              <CardHeader><CardTitle>Where updates come from</CardTitle></CardHeader>
+              <CardHeader><CardTitle>Repository</CardTitle></CardHeader>
               <CardContent className="space-y-3 text-sm">
-                <p className="text-xs text-muted-foreground">Images are built by the repository&apos;s image workflow and published for the main and dev branches. Bosun recreates its own container on each node from the settings Docker reports for it, so no widget or imported stack is needed.</p>
+                <p className="text-xs text-muted-foreground">Images are built by the repository&apos;s image workflow. <strong>Stable</strong> follows the main branch and <strong>Dev</strong> follows dev. Bosun recreates its own container on each node from the settings Docker reports for it, so no widget or imported stack is needed.</p>
                 <div className="grid gap-3 sm:grid-cols-3">
-                  <div className="space-y-1.5"><Label htmlFor="u-ch">Channel (branch)</Label><Input id="u-ch" value={form.channel} onChange={e => setForm({ ...form, channel: e.target.value })} placeholder="main" /></div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="u-ch">Channel</Label>
+                    <select id="u-ch" className="form-select h-9 w-full" value={form.channel} onChange={e => setForm({ ...form, channel: e.target.value })}>
+                      {channelOptionsWith(form.channel).map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                    </select>
+                  </div>
                   <div className="space-y-1.5 sm:col-span-2"><Label htmlFor="u-img">Image</Label><Input id="u-img" value={form.image} onChange={e => setForm({ ...form, image: e.target.value })} placeholder="ghcr.io/reallango/bosun" /></div>
                   <div className="space-y-1.5"><Label htmlFor="u-port">Bosun web port on the nodes</Label><Input id="u-port" value={form.webPort} onChange={e => setForm({ ...form, webPort: e.target.value })} placeholder="3042" /></div>
                 </div>
