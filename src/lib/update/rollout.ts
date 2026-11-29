@@ -133,7 +133,7 @@ export async function plan(nodes: NodeStatus[]): Promise<{ steps: PlanStep[]; pr
       step.as = c.composeImage || c.image || null;
       if (!c.image) problems.push(`${n.id}: the image of its container is unknown`);
     } catch (e) {
-      problems.push(`${n.id}: its container was not found on its server (${e instanceof Error ? e.message : String(e)})`);
+      problems.push(`${n.id}: its container was not found on its server (${e instanceof Error ? e.message : String(e)})${n.self ? '' : '. If it restarted in the last minute, check again: each node records its container shortly after it starts'}`);
     }
   }
   return { steps, problems };
@@ -359,6 +359,18 @@ export function startUpdateTasks(): void {
       console.warn('[update] background check failed:', err instanceof Error ? err.message : err);
     }
   };
+  // Where this node runs, as soon as it starts: after a restart the record still names the old container, and
+  // another node planning an update would report it as missing. Retried until the database takes the write.
+  const record = async (attempt: number): Promise<void> => {
+    try {
+      const { recordSelf } = await import('./nodes');
+      await recordSelf();
+    } catch (err) {
+      if (attempt < 60) setTimeout(() => void record(attempt + 1), 10_000);
+      else console.warn('[update] could not record where this node runs:', err instanceof Error ? err.message : err);
+    }
+  };
+  setTimeout(() => void record(0), 5_000);
   setTimeout(tick, 60_000);
   g.__bosunUpdateTimer = setInterval(tick, 30 * 60_000);
 }
