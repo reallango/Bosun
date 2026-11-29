@@ -347,7 +347,7 @@ export function coreTools(): CatalogTool[] {
       coreName: 'update_status',
       name: 'update_status',
       title: 'Update status',
-      description: 'Settings → Updates status: versions per node, the newest image, problems and the current rollout (Full access only).',
+      description: 'Settings → Updates status: versions per node, the newest image, problems and the current rollout. rollbackPackages lists the widget packages a rollback would find, including those that need a newer widget API level than the target build (Full access only).',
       inputSchema: noArgs(),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
