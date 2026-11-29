@@ -1,5 +1,5 @@
 /** The JSON shape of one gate, shared by the API, the dialog and the gates block. */
-import type { GateLastResult } from './model';
+import type { GateLastResult, GateMode } from './model';
 
 export interface ReachabilityGate {
   id: string;
@@ -7,7 +7,10 @@ export interface ReachabilityGate {
   server_name: string | null;
   widget_type: string;
   resource: { kind: string; name: string };
+  /** The first URL, kept for older clients; use `urls`. */
   url: string;
+  urls: string[];
+  mode: GateMode;
   options: Record<string, string>;
   interval_s: number;
   timeout_s: number;

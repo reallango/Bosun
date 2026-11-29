@@ -927,6 +927,15 @@ const V28_WIDGET_REPOSITORIES: string[] = [
     `UPDATE widget_package_history SET source_repo = 'reallango/Bosun' WHERE source = 'github' AND source_repo IS NULL`,
 ];
 
+// V30: a gate checks a list of URLs, with "all" (every URL must answer) or "any" (one is enough). Existing gates
+// keep their one URL as a one-element list. The old `url` column stays and always holds the first URL, so a node still
+// running the previous version can read and write the same row during a rolling update.
+const V30_REACHABILITY_GATE_URLS: string[] = [
+    `ALTER TABLE reachability_gates ADD COLUMN urls TEXT NOT NULL DEFAULT '[]'`,
+    `ALTER TABLE reachability_gates ADD COLUMN mode TEXT NOT NULL DEFAULT 'all'`,
+    `UPDATE reachability_gates SET urls = json_array(url) WHERE urls IS NULL OR urls = '[]' OR urls = ''`,
+];
+
 export const MIGRATIONS: Migration[] = [
     {
         version: 1,
@@ -964,6 +973,7 @@ export const MIGRATIONS: Migration[] = [
     { version: 26, name: 'reachability_gates', statements: V26_REACHABILITY_GATES },
     { version: 27, name: 'min_size_options', statements: V27_MIN_SIZE_OPTIONS },
     { version: 28, name: 'widget_repositories', statements: V28_WIDGET_REPOSITORIES },
+    { version: 30, name: 'reachability_gate_urls', statements: V30_REACHABILITY_GATE_URLS },
 ];
 
 /** The schema version this build expects. */

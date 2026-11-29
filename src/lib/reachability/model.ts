@@ -5,8 +5,12 @@
  * consecutive failures and started again after `recover_after` consecutive successes, but only when the gate itself
  * stopped it. A check that could not run at all ("unknown") changes no counter and never acts.
  */
+export type GateMode = 'all' | 'any';
+
 export interface GateConfig {
-  url: string;
+  urls: string[];
+  /** "all": every URL must answer; "any": one is enough. */
+  mode: GateMode;
   /** Widget-specific parameters the package declared and the API validated; core only passes them on. */
   options: Record<string, string>;
   interval_s: number;
@@ -15,6 +19,19 @@ export interface GateConfig {
   recover_after: number;
   accept: string;
   enabled: boolean;
+}
+
+/** One URL's answer in a gate evaluation. */
+export interface GateUrlCheck {
+  url: string;
+  /** `false` when this URL's check could not run (SSH, script or host error). */
+  ran: boolean;
+  state: GateResourceState;
+  ok: boolean;
+  status: number | null;
+  error: string | null;
+  ms: number | null;
+  detail: string | null;
 }
 
 /** What the last check found, as the UI shows it. */
@@ -28,6 +45,9 @@ export interface GateLastResult {
   state: string | null;
   /** Free text from the package (what it resolved the URL to, for example). */
   detail: string | null;
+  /** Each URL's own answer, in the gate's order. */
+  urls?: GateUrlCheck[];
+  mode?: GateMode;
   at: string;
 }
 
@@ -55,6 +75,8 @@ export interface GateCheckResult {
   error: string | null;
   ms: number | null;
   detail: string | null;
+  /** Each URL's own answer, in the gate's order. */
+  urls?: GateUrlCheck[];
 }
 
 /** How a package's check row maps its state field to running and missing. */
@@ -125,6 +147,7 @@ function describe(result: GateCheckResult, at: string): GateLastResult {
     ms: result.ms,
     state: result.state,
     detail: result.detail ? result.detail.slice(0, 500) : null,
+    urls: result.urls,
     at,
   };
 }
@@ -132,9 +155,10 @@ function describe(result: GateCheckResult, at: string): GateLastResult {
 /** The sentence the bell shows when the gate stops (or starts) a resource. */
 export function actionNotice(resource: string, serverName: string, action: Exclude<GateAction, 'none'>, config: GateConfig, state: GateState): { title: string; message: string } {
   const verb = action === 'stop' ? 'stopped' : 'started';
+  const subject = config.urls.length === 1 ? config.urls[0] : `${config.urls.length} dependency URLs`;
   const why = action === 'stop'
-    ? `${config.url} did not answer ${state.consecutive_fail} times`
-    : `${config.url} answered ${state.consecutive_ok} times`;
+    ? `${subject} did not answer ${state.consecutive_fail} times`
+    : `${subject} answered ${state.consecutive_ok} times`;
   return {
     title: `${resource} on ${serverName} ${verb}: ${why}`.slice(0, 200),
     message: `The reachability gate ${verb} ${resource} on ${serverName}. ${why}.`.slice(0, 2000),
@@ -158,16 +182,19 @@ export function decideGate(state: GateState, result: GateCheckResult, config: Ga
   // Someone started the resource by hand while the gate held it: they took over.
   let next: GateState = state.held && result.state === 'running' ? { ...base, held: false, held_at: null } : base;
   const running = result.state === 'running';
-  const ok = result.ok && (result.status === null || acceptsStatus(config.accept, result.status));
+  // Per-URL checks already applied `accept` in combineGateChecks; a single legacy result still needs it here.
+  const ok = result.ok && ((result.urls?.length ?? 0) > 0 || result.status === null || acceptsStatus(config.accept, result.status));
 
   if (!ok) {
     const fails = next.consecutive_fail + 1;
     next = { ...next, consecutive_fail: fails, consecutive_ok: 0 };
     if (!next.held && running && fails >= config.fail_after) {
       next = { ...next, held: true, held_at: at };
+      const down = (result.urls ?? []).filter(u => !u.ok).map(u => u.url);
+      const subject = down.length === 1 ? down[0] : down.length > 1 ? `${down[0]} and ${down.length - 1} more` : (config.urls.length === 1 ? config.urls[0] : `${config.urls.length} dependency URLs`);
       return {
         action: 'stop', nextState: next,
-        reason: `${config.url} did not answer ${fails} times${result.status !== null ? ` (last status ${result.status})` : result.error ? ` (${result.error})` : ''}`,
+        reason: `${subject} did not answer ${fails} times${result.status !== null ? ` (last status ${result.status})` : result.error ? ` (${result.error})` : ''}`,
       };
     }
     return { action: 'none', nextState: next, reason: null };
@@ -177,7 +204,8 @@ export function decideGate(state: GateState, result: GateCheckResult, config: Ga
   next = { ...next, consecutive_ok: okCount, consecutive_fail: 0, last_ok_at: at };
   if (next.held && okCount >= config.recover_after) {
     next = { ...next, held: false, held_at: null };
-    return { action: 'start', nextState: next, reason: `${config.url} answered ${okCount} times` };
+    const subject = config.urls.length === 1 ? config.urls[0] : `${config.urls.length} dependency URLs`;
+    return { action: 'start', nextState: next, reason: `${subject} answered ${okCount} times` };
   }
   return { action: 'none', nextState: next, reason: null };
 }
@@ -190,6 +218,9 @@ export interface GateRow {
   resource_kind: string;
   resource_name: string;
   url: string;
+  /** JSON list of the URLs (migration 30); absent on a row read by an older node. */
+  urls?: string | null;
+  mode?: string | null;
   options: string | null;
   interval_s: number;
   timeout_s: number;
@@ -241,9 +272,24 @@ export function parseOptions(raw: unknown): Record<string, string> {
   }
 }
 
+/** The URL list of a row, from `urls` or (for a row written by an older node) its single `url`. */
+export function parseUrls(raw: unknown, fallback: string | null | undefined): string[] {
+  if (typeof raw === 'string' && raw) {
+    try {
+      const v = JSON.parse(raw) as unknown;
+      if (Array.isArray(v)) {
+        const urls = v.filter((u): u is string => typeof u === 'string' && u.trim() !== '');
+        if (urls.length) return urls;
+      }
+    } catch { /* fall through to the old column */ }
+  }
+  return fallback ? [fallback] : [];
+}
+
 export function gateConfigOf(row: GateRow): GateConfig {
   return {
-    url: row.url,
+    urls: parseUrls(row.urls, row.url),
+    mode: row.mode === 'any' ? 'any' : 'all',
     options: parseOptions(row.options),
     interval_s: num(row.interval_s, 30),
     timeout_s: num(row.timeout_s, 5),
@@ -267,8 +313,8 @@ export function gateStateOf(row: GateRow): GateState {
   };
 }
 
-/** A check result from the dataset's one row. A missing state field or a non-boolean `ok` is unreadable. */
-export function checkResultOf(data: unknown, stateField: GateStateField): GateCheckResult | null {
+/** One URL's check result from the dataset's row. A missing state field or a non-boolean `ok` is unreadable. */
+export function checkResultOf(data: unknown, stateField: GateStateField, url = ''): GateUrlCheck | null {
   if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
   const row = data as Record<string, unknown>;
   if (typeof row.ok !== 'boolean') return null;
@@ -278,6 +324,7 @@ export function checkResultOf(data: unknown, stateField: GateStateField): GateCh
   const status = row.status === null || row.status === undefined ? null : Number(row.status);
   const ms = row.ms === null || row.ms === undefined ? null : Number(row.ms);
   return {
+    url,
     ran: true,
     state,
     ok: row.ok,
@@ -285,5 +332,34 @@ export function checkResultOf(data: unknown, stateField: GateStateField): GateCh
     error: typeof row.error === 'string' ? row.error : null,
     ms: Number.isFinite(ms) ? ms : null,
     detail: typeof row.detail === 'string' ? row.detail : null,
+  };
+}
+
+/** A URL whose check could not run; it makes the whole evaluation unknown. */
+export function unknownUrlCheck(url: string, error: string): GateUrlCheck {
+  return { url, ran: false, state: 'stopped', ok: false, status: null, error, ms: null, detail: null };
+}
+
+/**
+ * One gate evaluation from the answers of its URLs. The failure threshold counts evaluations, not individual URL
+ * failures. `all` needs every URL; `any` needs one. If any URL's check could not run the evaluation is unknown.
+ */
+export function combineGateChecks(checks: GateUrlCheck[], mode: GateMode, accept = '200-399'): GateCheckResult {
+  const urls = checks.map(c => ({ ...c, ok: c.ok && (c.status === null || acceptsStatus(accept, c.status)) }));
+  const ran = urls.length > 0 && urls.every(c => c.ran);
+  const state: GateResourceState = urls.some(c => c.state === 'missing') ? 'missing' : urls.some(c => c.state === 'running') ? 'running' : 'stopped';
+  const ok = mode === 'all' ? urls.every(c => c.ran && c.ok) : urls.some(c => c.ran && c.ok);
+  const bad = urls.find(c => c.ran && !c.ok) ?? urls.find(c => !c.ok) ?? null;
+  const good = urls.find(c => c.ran && c.ok) ?? null;
+  const representative = ok ? good : bad;
+  const ms = urls.reduce((max, c) => (c.ms !== null && Number.isFinite(c.ms) ? Math.max(max, c.ms) : max), 0) || null;
+  const okCount = urls.filter(c => c.ok).length;
+  return {
+    ran, state, ok,
+    status: representative?.status ?? null,
+    error: ok ? null : bad?.error ?? null,
+    ms,
+    detail: `${okCount}/${urls.length} answered`,
+    urls,
   };
 }

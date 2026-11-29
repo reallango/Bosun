@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { acceptsStatus, checkResultOf, gateConfigOf, parseLastResult, parseOptions, type GateRow } from './model';
-import { validateAccept, validateGateOptions, validateGateUrl } from './service';
+import { validateAccept, validateGateMode, validateGateOptions, validateGateUrl, validateGateUrls } from './service';
 import type { ReachabilityOptionSpec } from '@/lib/widgets/runtime/spec-reachability';
 
 const row: GateRow = {
@@ -18,7 +18,7 @@ const optionSpec: ReachabilityOptionSpec = { type: 'string', pattern: '^[a-z][a-
 
 describe('gate config and state from a row', () => {
   it('reads the stored settings and flags', () => {
-    expect(gateConfigOf(row)).toMatchObject({ url: row.url, options: { network: 'proxy' }, interval_s: 30, timeout_s: 5, fail_after: 3, recover_after: 2, accept: '200-399', enabled: true });
+    expect(gateConfigOf(row)).toMatchObject({ urls: [row.url], mode: 'all', options: { network: 'proxy' }, interval_s: 30, timeout_s: 5, fail_after: 3, recover_after: 2, accept: '200-399', enabled: true });
     expect(parseLastResult(row.last_result)).toMatchObject({ kind: 'fail', status: 502 });
     expect(parseLastResult('not json')).toBeNull();
     expect(parseOptions('{"network":"proxy","ignored":2}')).toEqual({ network: 'proxy' });
@@ -59,6 +59,16 @@ describe('gate validation', () => {
     expect(() => validateAccept('abc')).toThrow(/three digits/);
     expect(validateAccept('200-399,')).toBe('200-399');
     expect(acceptsStatus('200-399', 399)).toBe(true);
+  });
+
+  it('accepts a list of URLs, rejects duplicates and validates the mode', () => {
+    expect(validateGateUrls(['http://a:3042/health', 'https://b/'])).toEqual(['http://a:3042/health', 'https://b/']);
+    expect(() => validateGateUrls([])).toThrow(/1-10/);
+    expect(() => validateGateUrls(['http://a/', 'http://a/'])).toThrow(/duplicate/);
+    expect(() => validateGateUrls(['http://a/', 'ftp://b/'])).toThrow(/urls\[1\]/);
+    expect(validateGateMode(undefined)).toBe('all');
+    expect(validateGateMode('any')).toBe('any');
+    expect(() => validateGateMode('some')).toThrow(/mode/);
   });
 
   it('validates widget options by their own parameter rules', () => {
