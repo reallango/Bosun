@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from 'react';
 import { LineChart, formatValue, SERIES_COLORS } from '@/components/charts/LineChart';
-import { useMetricSeries, useMetricCatalog, RANGE_OPTIONS } from '@/hooks/useMetrics';
+import { useMetricSeries, useMetricCatalog, RANGE_OPTIONS, type MetricWindow } from '@/hooks/useMetrics';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 
 interface Props {
@@ -33,16 +33,20 @@ export function MetricsChartWidget({ widgetId, serverId, defaultMetrics, config:
   const settings = chartConfig(savedConfig);
   const settingsKey = JSON.stringify(settings);
   const [local, setLocal] = useState<ChartConfig | null>(null);
+  const [zoom, setZoom] = useState<MetricWindow | null>(null);
   const [picking, setPicking] = useState(false);
   const catalog = useMetricCatalog(picking ? serverId : null);
   // A save from the settings dialog replaces the in-widget choice, so the new metrics and window apply at once.
-  useEffect(() => { setLocal(null); }, [settingsKey]);
+  useEffect(() => { setLocal(null); setZoom(null); }, [settingsKey]);
 
   const config = local ?? settings;
   const fallback = defaultMetrics?.length ? defaultMetrics : DEFAULT_METRICS;
   const metrics = config.metrics?.length ? config.metrics : fallback;
   const range = config.range || '24h';
-  const { data, error, loading } = useMetricSeries(serverId, metrics, range);
+  const metricsKey = metrics.join(',');
+  // Zoom belongs to this view only: changing the metrics or the preset range starts over at that range.
+  useEffect(() => { setZoom(null); }, [metricsKey, range]);
+  const { data, error, loading } = useMetricSeries(serverId, metrics, range, zoom ?? undefined);
 
   const save = (next: ChartConfig) => {
     setLocal(next);
@@ -66,9 +70,16 @@ export function MetricsChartWidget({ widgetId, serverId, defaultMetrics, config:
             {r}
           </button>
         ))}
-        <button onClick={() => setPicking(p => !p)} className="ml-auto rounded px-1.5 py-0.5 text-xs text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800" aria-expanded={picking}>
-          Metrics…
-        </button>
+        <div className="ml-auto flex items-center gap-1">
+          {zoom && (
+            <button onClick={() => setZoom(null)} className="rounded px-1.5 py-0.5 text-xs text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800">
+              Reset zoom
+            </button>
+          )}
+          <button onClick={() => setPicking(p => !p)} className="rounded px-1.5 py-0.5 text-xs text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800" aria-expanded={picking}>
+            Metrics…
+          </button>
+        </div>
       </div>
       {picking && (
         <div className="flex max-h-28 flex-wrap gap-1 overflow-auto rounded border border-gray-200 p-1.5 dark:border-gray-700">
@@ -115,6 +126,7 @@ export function MetricsChartWidget({ widgetId, serverId, defaultMetrics, config:
                 yMax={unit === '%' ? 100 : undefined}
                 height={groups.size > 1 ? 120 : 170}
                 gapSec={Math.max(data.step * 3, 120)}
+                onSelectRange={(from, to) => setZoom({ from, to })}
               />
             </div>
           );

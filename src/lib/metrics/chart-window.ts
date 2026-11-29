@@ -19,3 +19,21 @@ export function xTickFractions(plotWidth: number): number[] {
   if (plotWidth < 380) return [0, 0.5, 1];
   return [0, 0.25, 0.5, 0.75, 1];
 }
+
+/** The window picked by dragging between two x positions, in the chart's current time domain. */
+export function selectedWindow(
+  startPx: number,
+  endPx: number,
+  padLeft: number,
+  plotWidth: number,
+  from: number,
+  span: number,
+  minPx = 8,
+): { from: number; to: number } | null {
+  if (Math.abs(endPx - startPx) < minPx) return null;
+  return normalizeWindow(
+    timeAtX(Math.min(startPx, endPx), padLeft, plotWidth, from, span),
+    timeAtX(Math.max(startPx, endPx), padLeft, plotWidth, from, span),
+    0,
+  );
+}

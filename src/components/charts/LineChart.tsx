@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { normalizeWindow, timeAtX, xTickFractions } from '@/lib/metrics/chart-window';
+import { selectedWindow, xTickFractions } from '@/lib/metrics/chart-window';
 import { cn } from '@/lib/utils';
 
 export interface ChartPoint { t: number; avg: number; min: number; max: number }
@@ -129,13 +129,8 @@ export function LineChart({ series, unit, from, to, yMax, height = 180, showBand
         onMouseUp={e => {
           if (!drag || !onSelectRange) return;
           const end = pointerX(e.clientX, e.currentTarget);
-          if (Math.abs(end - drag.start) >= 8) {
-            const picked = normalizeWindow(
-              timeAtX(Math.min(drag.start, end), pad.l, w, from, span),
-              timeAtX(Math.max(drag.start, end), pad.l, w, from, span),
-            );
-            if (picked) onSelectRange(picked.from, picked.to);
-          }
+          const picked = selectedWindow(drag.start, end, pad.l, w, from, span);
+          if (picked) onSelectRange(picked.from, picked.to);
           setDrag(null);
         }}
         onMouseLeave={() => { setHover(null); setDrag(null); }}>

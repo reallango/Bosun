@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeWindow, timeAtX, xTickFractions } from './chart-window';
+import { normalizeWindow, selectedWindow, timeAtX, xTickFractions } from './chart-window';
 
 describe('chart pointer math', () => {
   it('maps a pointer inside the plot to a time', () => {
@@ -11,6 +11,14 @@ describe('chart pointer math', () => {
   it('orders a drag and ignores a click', () => {
     expect(normalizeWindow(900, 700)).toEqual({ from: 700, to: 900 });
     expect(normalizeWindow(700, 704)).toBeNull();
+  });
+
+  it('turns a drag into a smaller window, even when the chart is already zoomed', () => {
+    expect(selectedWindow(44, 544, 44, 500, 1000, 5000)).toEqual({ from: 1000, to: 6000 });
+    // A 10-hour window zoomed to the middle 2 hours; another drag narrows it again.
+    expect(selectedWindow(194, 294, 44, 500, 0, 36000)).toEqual({ from: 10800, to: 18000 });
+    expect(selectedWindow(100, 105, 44, 500, 0, 36000)).toBeNull();
+    expect(selectedWindow(544, 44, 44, 500, 1000, 5000)).toEqual({ from: 1000, to: 6000 });
   });
 
   it('uses fewer x labels as the plot gets narrower', () => {
