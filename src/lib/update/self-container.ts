@@ -7,6 +7,7 @@
  * container is kept (stopped, renamed) until the new one is healthy, so a failed update is put back without rebuilding
  * anything. Nothing here names a widget package.
  */
+import { redactCommandText } from '@/lib/security/redact-command';
 import { runOnServerId } from '@/lib/ssh/connection-pool';
 
 export interface BosunContainer {
@@ -444,15 +445,27 @@ export async function removeBosunBackup(serverId: string, name: string): Promise
 }
 
 /** Put the old container back after a non-self node did not become healthy. Never throws; answers a sentence. */
-export async function restoreBosunContainer(serverId: string, name: string, as = ''): Promise<string> {
+/** The host script that puts the previous Bosun container back (see restoreBosunContainer). */
+export function restoreScript(name: string, as = ''): string {
   const backup = backupName(name);
-  const script = `#!/bin/sh
+  return `#!/bin/sh
 set -u
 D=docker
 $D ps >/dev/null 2>&1 || { command -v sudo >/dev/null 2>&1 && sudo -n docker ps >/dev/null 2>&1 && D='sudo -n docker'; }
 $D ps >/dev/null 2>&1 || { echo 'ERROR: Docker is not available to this account'; exit 0; }
 NAME=${shq(name)}
 BACKUP=${shq(backup)}
+# The new container that did not come back is kept, stopped, as <name>-bosun-failed (the one from an earlier failure is
+# replaced), and its state and last log lines are reported: without them nobody can tell why it failed.
+FAILED="$NAME-bosun-failed"
+if [ "$($D inspect --type container --format '{{.Name}}' "$BACKUP" 2>/dev/null)" = "/$BACKUP" ] && $D inspect --type container "$NAME" >/dev/null 2>&1; then
+  echo "FAILED_STATE $($D inspect --type container --format '{{.State.Status}}, exit code {{.State.ExitCode}}, {{.RestartCount}} restarts{{if .State.Health}}, health {{.State.Health.Status}}{{end}}' "$NAME" 2>/dev/null)"
+  $D logs --tail 12 "$NAME" 2>&1 | tail -n 12 | sed 's/^/FAILED_LOG /'
+  $D update --restart=no "$NAME" >/dev/null 2>&1 || true
+  $D stop "$NAME" >/dev/null 2>&1 || true
+  $D rm -f "$FAILED" >/dev/null 2>&1 || true
+  $D rename "$NAME" "$FAILED" >/dev/null 2>&1 || $D rm -f "$NAME" >/dev/null 2>&1 || true
+fi
 $D rm -f "$NAME" >/dev/null 2>&1 || true
 $D rename "$BACKUP" "$NAME" >/dev/null 2>&1 || { echo "ERROR: the previous container $BACKUP is not there to restore"; exit 0; }
 $D start "$NAME" >/dev/null 2>&1 || { echo "ERROR: the previous container $NAME could not be started"; exit 0; }
@@ -463,10 +476,20 @@ if [ -n "$AS" ]; then
 fi
 echo "DONE restored $NAME"
 `;
+}
+
+export async function restoreBosunContainer(serverId: string, name: string, as = ''): Promise<string> {
+  const script = restoreScript(name, as);
   try {
     const r = await runOnServerId(serverId, `printf %s ${shq(Buffer.from(script).toString('base64'))} | base64 -d | sh`, { timeoutMs: 5 * 60_000 });
     const out = `${r.stdout}\n${r.stderr}`.trim();
-    return /(^|\n)DONE /.test(out) ? `rolled back to the previous image` : `could not roll back: ${out.slice(0, 300)}`;
+    const state = /^FAILED_STATE (.*)$/m.exec(out)?.[1]?.trim();
+    const logs = out.split(/\r?\n/).filter(l => l.startsWith('FAILED_LOG ')).map(l => l.slice(11).trim()).filter(Boolean).slice(-4);
+    const failed = state
+      ? `; the new container (${state}) is kept stopped as ${name}-bosun-failed${logs.length ? `, its last lines: ${redactCommandText(logs.join(' | ')).slice(0, 600)}` : ''}`
+      : '';
+    const rest = out.replace(/^FAILED_(LOG|STATE) .*$/gm, '').trim();
+    return /(^|\n)DONE /.test(rest) ? `rolled back to the previous image${failed}` : `could not roll back: ${rest.slice(0, 300)}${failed}`;
   } catch (e) {
     return `could not roll back: ${e instanceof Error ? e.message : String(e)}`;
   }

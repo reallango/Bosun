@@ -19,7 +19,7 @@ import { notify } from '@/lib/notifications/store';
 import { nodeName } from '@/lib/network/node-host';
 import { imageRevision } from './registry';
 import { inspectBosunContainer, removeBosunBackup, replaceBosunContainer, restoreBosunContainer } from './self-container';
-import { health, listNodes, configuredWebPort, recordSelf, type NodeStatus } from './nodes';
+import { health, listNodes, configuredWebPort, recordSelf, webAddress, type NodeStatus } from './nodes';
 import { bosunVersion, commitTag } from './version';
 import { UpdateError } from './errors';
 import { previousCommit, rollbackImageProblem, rollbackTarget, rolloutRunning, sameCommit, usableCommit, type RolloutKind } from './rollback';
@@ -235,6 +235,22 @@ async function replace(step: PlanStep, image: string, target: string, self: bool
   await replaceBosunContainer(step.server_id, c, image, { self, commit: target });
 }
 
+/** A replaced node's web address: from its current API address when rqlite reports one, else the one known before. */
+export function nodeWeb(apiAddr: string | null | undefined, webPort: number, known: string | null): string | null {
+  return webAddress(apiAddr, webPort) ?? known;
+}
+
+/** What the last check of a replaced node found, for the failure message (which of the three conditions was missing). */
+export function waitProblem(web: string | null, h: { healthy: boolean; commit: string | null }, reachable: boolean, target: string): string {
+  const parts: string[] = [];
+  if (!web) parts.push('no web address for the node');
+  else if (!h.healthy && !h.commit) parts.push(`${web}/api/health did not answer`);
+  else if (!h.healthy) parts.push(`${web}/api/health answered but not healthy`);
+  if (h.commit && !sameCommit(h.commit, target)) parts.push(`it reports commit ${h.commit.slice(0, 7)}, not ${target.slice(0, 7)}`);
+  if (!reachable) parts.push('its database node is not reachable from the cluster');
+  return parts.join('; ') || 'all conditions met at the last moment';
+}
+
 async function run(r: Rollout, cfg: UpdateConfig): Promise<void> {
   for (const step of r.steps) {
     if (step.status === 'skipped') continue;
@@ -251,6 +267,9 @@ async function run(r: Rollout, cfg: UpdateConfig): Promise<void> {
       }
       return;
     }
+    // Its web address, read while it still runs: rqlite reports a node's API address only while that node is reachable,
+    // so right after the replacement (its database restarting) the address is missing.
+    const knownWeb = (await listNodes(cfg.webPort).catch(() => [] as NodeStatus[])).find(n => n.id === step.node)?.web ?? null;
     try { await replace(step, r.image, r.target, false); } catch (e) {
       step.status = 'failed'; step.message = e instanceof Error ? e.message : String(e);
       r.status = 'failed'; r.finished_at = new Date().toISOString();
@@ -258,19 +277,22 @@ async function run(r: Rollout, cfg: UpdateConfig): Promise<void> {
       await notify({ kind: 'alert', severity: 'critical', title: `Bosun ${r.kind === 'rollback' ? 'rollback' : 'update'} stopped at ${step.node}`, message: `${step.node} could not be replaced: ${step.message}. The other nodes were not touched. Database backup: ${r.backup}`, audience: 'admin', link: '/settings/updates' });
       return;
     }
-    const node = (await listNodes(cfg.webPort)).find(n => n.id === step.node);
     const until = Date.now() + 10 * 60_000;
     let ok = false;
+    let seen = 'nothing checked yet';
     await new Promise(res => setTimeout(res, 15_000));
     while (Date.now() < until) {
-      const h = await health(node?.web ?? null);
-      const back = (await rqlite.getNodes().catch(() => [])).find(n => n.id === step.node)?.reachable;
+      const current = (await rqlite.getNodes().catch(() => [])).find(n => n.id === step.node);
+      const web = nodeWeb(current?.api_addr, cfg.webPort, knownWeb);
+      const h = await health(web);
+      const back = current?.reachable;
       if (h.healthy && back && sameCommit(h.commit, r.target)) { ok = true; break; }
+      seen = waitProblem(web, h, !!back, r.target);
       await new Promise(res => setTimeout(res, 5000));
     }
     if (!ok) {
       const restored = await restoreBosunContainer(step.server_id!, step.container!, step.as ?? '');
-      step.status = 'failed'; step.message = `did not come back on the new version within 10 minutes (${restored})`;
+      step.status = 'failed'; step.message = `did not come back on the new version within 10 minutes (last check: ${seen}; ${restored})`;
       r.status = 'failed'; r.finished_at = new Date().toISOString();
       await saveRollout(r);
       await notify({ kind: 'alert', severity: 'critical', title: `Bosun ${r.kind === 'rollback' ? 'rollback' : 'update'} stopped at ${step.node}`, message: `${step.node} did not come back on ${r.target.slice(0, 7)} within 10 minutes; ${restored}. The other nodes were not touched. Database backup: ${r.backup}`, audience: 'admin', link: '/settings/updates' });
