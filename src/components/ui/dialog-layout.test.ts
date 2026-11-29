@@ -15,6 +15,12 @@ describe('dialog layout', () => {
     expect(src).toMatch(/DialogContent[\s\S]*?flex flex-col[\s\S]*?overflow-hidden/);
   });
 
+  it('keeps a confirm dialog description from shrinking under the footer', () => {
+    const src = read('src/components/widgets/shared/ConfirmActionDialog.tsx');
+    expect(src).toContain('<DialogHeader className="shrink-0">');
+    expect(src).toContain('break-words');
+  });
+
   it('keeps the last help text inside the body, above the footer', () => {
     const src = read('src/components/dialogs/WidgetSettingsDialog.tsx');
     const bodyEnd = src.indexOf('</DialogBody>');

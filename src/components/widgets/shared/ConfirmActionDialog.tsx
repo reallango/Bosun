@@ -61,7 +61,7 @@ export function ConfirmActionDialog({
         role="alertdialog"
         onEscapeKeyDown={event => { if (working) event.preventDefault(); }}
       >
-        <DialogHeader>
+        <DialogHeader className="shrink-0">
           <DialogTitle className="flex items-start gap-2">
             {destructive && <AlertTriangle className="mt-0.5 size-5 shrink-0 text-destructive" aria-hidden />}
             <span className="min-w-0">{title}</span>
