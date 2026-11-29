@@ -77,7 +77,7 @@ join an existing cluster with a join code (see *Clustering*).
 
 | Variable | Purpose |
 | --- | --- |
-| `MASTER_KEY` | Encrypts stored SSH private keys, SMTP password and MFA seeds. If unset, Bosun generates one into `<data volume>/bosun/secrets.json`. Changing it makes stored secrets unreadable, so back up the data volume (or set it explicitly). |
+| `MASTER_KEY` | Encrypts stored SSH private keys, SMTP password and MFA seeds. If unset, Bosun generates one into `<data volume>/bosun/secrets.json`. Changing it makes stored secrets unreadable, so back up the data volume (or set it explicitly). A value set here is also saved to that file, so recreating the container without it keeps the same key. Bosun never generates new secrets for a node that already has a database: if the file is lost, copy it back from another cluster node. |
 | `AUTH_SECRET` | Signs login and terminal tokens. Generated like `MASTER_KEY` if unset. |
 | `COOKIE_SECURE` | `true` when served over HTTPS (e.g. behind Cloudflare). |
 | `TRUSTED_PROXIES` | Comma-separated addresses, CIDRs or host names of reverse proxies in front of Bosun (a cloudflared container, nginx, Traefik), e.g. `cloudflared` or `172.18.0.0/16`. A name (such as a container on the same Docker network) is looked up when Bosun starts and every minute, so it follows the container to a new address; the container log shows what it resolved to (`[trusted-proxies] cloudflared -> 172.18.0.5`). Only requests from these addresses may name the client in `X-Forwarded-For`; everyone else is identified by the address that connected. Login rate limits and audit entries use this address. Unset: no proxy is trusted. |

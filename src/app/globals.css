@@ -84,6 +84,9 @@
   html {
     -webkit-text-size-adjust: 100%;
     color-scheme: light;
+    /* The scrollbar's room is always kept, so the page is the same width whether it scrolls or not: a scrollbar that
+       comes and goes would otherwise resize the dashboard grid and move every widget. */
+    scrollbar-gutter: stable;
   }
   html.dark {
     color-scheme: dark;

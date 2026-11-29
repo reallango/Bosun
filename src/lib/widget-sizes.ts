@@ -63,6 +63,45 @@ export const GRID_BREAKPOINTS: Record<GridBreakpoint, number> = {
   xxs: 0,
 };
 
+/**
+ * How far past a breakpoint the width must move before the grid switches to the other size. Each size has its own saved
+ * arrangement, so a page near a breakpoint whose width changes by a scrollbar (~15px) would otherwise swap arrangements,
+ * which changes the page height, which brings the scrollbar back or takes it away: the widgets slide back and forth.
+ */
+export const BREAKPOINT_HYSTERESIS_PX = 32;
+
+const BREAKPOINT_ORDER: GridBreakpoint[] = (Object.keys(GRID_BREAKPOINTS) as GridBreakpoint[]).sort((a, b) => GRID_BREAKPOINTS[a] - GRID_BREAKPOINTS[b]);
+
+/** The size for a width with no history: the largest whose minimum the width reaches. */
+export function breakpointForWidth(width: number): GridBreakpoint {
+  let out: GridBreakpoint = BREAKPOINT_ORDER[0];
+  for (const bp of BREAKPOINT_ORDER) if (width >= GRID_BREAKPOINTS[bp]) out = bp;
+  return out;
+}
+
+/**
+ * The breakpoint thresholds while `current` is shown: its own minimum a little lower and the next size's a little higher,
+ * so the width must move clearly past a boundary to change size. Passed to the grid as its `breakpoints`, so the grid's
+ * own choice always matches `stickyBreakpoint`.
+ */
+export function stickyBreakpoints(current: GridBreakpoint | null): Record<GridBreakpoint, number> {
+  const out = { ...GRID_BREAKPOINTS };
+  if (!current) return out;
+  const i = BREAKPOINT_ORDER.indexOf(current);
+  if (GRID_BREAKPOINTS[current] > 0) out[current] = Math.max(0, GRID_BREAKPOINTS[current] - BREAKPOINT_HYSTERESIS_PX);
+  const next = BREAKPOINT_ORDER[i + 1];
+  if (next) out[next] = GRID_BREAKPOINTS[next] + BREAKPOINT_HYSTERESIS_PX;
+  return out;
+}
+
+/** The size to show for `width` when `current` is shown now (null: none yet). */
+export function stickyBreakpoint(width: number, current: GridBreakpoint | null): GridBreakpoint {
+  const thresholds = stickyBreakpoints(current);
+  let out: GridBreakpoint = BREAKPOINT_ORDER[0];
+  for (const bp of BREAKPOINT_ORDER) if (width >= thresholds[bp]) out = bp;
+  return out;
+}
+
 export const GRID_COLS: Record<GridBreakpoint, number> = {
   xxl: 36,
   xl: 30,

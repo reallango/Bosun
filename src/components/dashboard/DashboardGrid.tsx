@@ -8,7 +8,9 @@ import { LayoutGrid } from 'lucide-react';
 import { Widget } from '@/types/widget';
 import { GridBreakpoint, LayoutItem } from '@/types/dashboard';
 import {
-  GRID_BREAKPOINTS,
+  breakpointForWidth,
+  stickyBreakpoint,
+  stickyBreakpoints,
   GRID_COLS,
   GRID_MARGIN,
   GRID_ROW_HEIGHT,
@@ -40,11 +42,7 @@ interface DashboardGridProps {
   editBar?: (breakpoint: GridBreakpoint, currentLayout: () => LayoutItem[]) => React.ReactNode;
 }
 
-const BREAKPOINTS_DESC = (Object.entries(GRID_BREAKPOINTS) as [GridBreakpoint, number][]).sort((a, b) => b[1] - a[1]);
 
-function breakpointForWidth(width: number): GridBreakpoint {
-  return BREAKPOINTS_DESC.find(([, min]) => width >= min)?.[0] ?? 'xxs';
-}
 
 function useContainerWidth(enabled: boolean) {
   const ref = useRef<HTMLDivElement>(null);
@@ -117,7 +115,12 @@ export function DashboardGrid({
   }, [derived]);
 
   const { ref: containerRef, width } = useContainerWidth(safeWidgets.length > 0);
-  const breakpoint = breakpointForWidth(width);
+  // Sticky: a width that moves a few pixels around a breakpoint (a scrollbar coming and going) keeps the size shown.
+  const shownRef = useRef<GridBreakpoint | null>(null);
+  const breakpoint = width > 0 ? stickyBreakpoint(width, shownRef.current) : breakpointForWidth(width);
+  if (width > 0) shownRef.current = breakpoint;
+  // The grid picks its own size from `breakpoints`: the thresholds around the size chosen here, so both always agree.
+  const gridBreakpoints = stickyBreakpoints(width > 0 ? breakpoint : null);
   const breakpointRef = useRef(breakpoint);
   breakpointRef.current = breakpoint;
   const coarse = useCoarsePointer();
@@ -177,7 +180,7 @@ export function DashboardGrid({
         width={width}
         className="layout"
         layouts={layouts}
-        breakpoints={GRID_BREAKPOINTS}
+        breakpoints={gridBreakpoints}
         cols={GRID_COLS}
         rowHeight={GRID_ROW_HEIGHT[breakpoint]}
         margin={GRID_MARGIN}
