@@ -80,7 +80,17 @@ function blockLevel(b: Obj, widgetDefault: Size | null): number {
     }
     case 'editor': {
       if (b.open === 'dialog') bump(4);
-      if (Array.isArray(b.fields)) for (const f of b.fields) if (isObj(f) && given(f, 'credentialsKind')) bump(12);
+      if (given(b, 'tabs') || given(b, 'review')) bump(14);
+      if (Array.isArray(b.fields)) for (const f of b.fields) {
+        if (!isObj(f)) continue;
+        if (given(f, 'credentialsKind')) bump(12);
+        if (['tab', 'default', 'suggest', 'defaultFrom', 'validate', 'elevated', 'bulk', 'templates'].some(k => given(f, k))) bump(14);
+        const cols = Array.isArray(f.columns) ? f.columns : [];
+        for (const c of cols) if (isObj(c) && ['advanced', 'custom', 'validate'].some(k => given(c, k))) bump(14);
+        if (given(f, 'conflict')) bump(14);
+      }
+      const submits = Array.isArray(b.submits) ? b.submits : [];
+      for (const s of submits) if (isObj(s) && given(s, 'onlyWhenElevated')) bump(14);
       break;
     }
     case 'credentials': bump(12); break;
@@ -196,8 +206,8 @@ describe('every bundled package declares the API level it uses', () => {
       const raw = JSON.parse(fs.readFileSync(path.join(widgetsDir(), id, 'manifest.json'), 'utf8')) as Obj;
       const needed = manifestLevel(raw);
       const declared = requiredApiLevel(isObj(raw.requires) ? (raw.requires as never) : undefined);
-      // Derived from the README's history table; 13 is the newest level this build knows.
-      expect(needed).toBeLessThanOrEqual(13);
+      // Derived from the README's history table; 14 is the newest level this build knows.
+      expect(needed).toBeLessThanOrEqual(14);
       expect(declared).toBeGreaterThanOrEqual(needed);
     });
   }

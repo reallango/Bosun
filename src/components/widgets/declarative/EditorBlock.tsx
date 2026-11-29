@@ -3,15 +3,20 @@
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { AlertTriangle, ChevronDown, ChevronRight, Copy, Download, Loader2, Plus, Upload, X } from 'lucide-react';
-import type { Block, EditorField, RowColumn } from '@/lib/widgets/runtime/spec-v2';
+import { getPath } from '@/lib/widgets/runtime/spec';
+import type { Block, EditorField, EditorReview, EditorTab, RowColumn } from '@/lib/widgets/runtime/spec-v2';
 import {
-  actionApplies, applyFill, datasetArgsFromForm, editorFieldVisible, editorInitial, editorMissing, editorOptions, editorSubmitParams,
-  editorWarnings, hiddenByHeading, isSecretName, newEditorRow, remoteOptions,
+  actionApplies, applyFill, datasetArgsFromForm, editorFieldVisible, editorInitial, editorMissingFields, editorOptions, editorSubmitParams,
+  editorWarnings, hiddenByHeading, newEditorRow, remoteOptions, text,
   type EditorValue, type EditorValues, type RowValue, type ViewContext,
 } from '@/lib/widgets/runtime/layout';
+import { editorTabBadges, elevatedSet, fieldTab, visibleSubmits } from '@/lib/widgets/runtime/editor-tabs';
+import { columnProblem, editorProblems, fieldProblem } from '@/lib/widgets/runtime/editor-validation';
+import { hiddenPair, mergeEnvRows, nameFixes, parseEnvText, publishedPorts, suggestValues } from '@/lib/widgets/runtime/editor-input';
+import { previewCommand } from '@/lib/widgets/runtime/preview';
 import type { LayoutUi } from './LayoutView';
 import { useDialogFooterSlot } from './dialog-footer-slot';
-import { buttonClass, dangerSubmitClass, DIALOG_FOOTER, iconButtonClass, inputClass, primarySubmitClass } from './styles';
+import { buttonClass, dangerSubmitClass, DIALOG_FOOTER, iconButtonClass, inputClass, placeholderClass, primarySubmitClass } from './styles';
 
 /** A secret the server sent sealed (see sealed-secrets): shown as hidden, and sent back unchanged. */
 const SEALED_PREFIX = 'bosun-sealed:';
@@ -21,6 +26,11 @@ type Option = { value: string; label: string };
 
 const asRows = (v: EditorValue | undefined): RowValue[] => (Array.isArray(v) ? (v as RowValue[]).filter(r => r && typeof r === 'object' && !Array.isArray(r)) : []);
 const asStrings = (v: EditorValue | undefined): string[] => (Array.isArray(v) ? (v as unknown[]).filter((x): x is string => typeof x === 'string') : []);
+
+/** A short placeholder reads as an example, never as a value ("nginx:latest" -> "e.g. nginx:latest"); a long one stays. */
+const example = (p?: string): string | undefined => (
+  p && p.length <= 40 && !p.includes('\n') ? (/^(e\.g\.|for example)\b/i.test(p) ? p : `e.g. ${p}`) : p
+);
 
 export function Warn({ text: t }: { text: string }) {
   return <span className="flex items-start gap-1 text-[11px] text-amber-700 dark:text-amber-400"><AlertTriangle className="mt-0.5 size-3 shrink-0" aria-hidden />{t}</span>;
@@ -117,7 +127,7 @@ function RemoteSelect({ f, value, onChange, ctx, values, ui, cls }: { f: EditorF
         </select>
       )}
       {(showBox || !state.options.length) && (
-        <input className={cls} value={value} placeholder={f.placeholder} spellCheck={false} onChange={e => onChange(e.target.value)} aria-label={f.label} />
+        <input className={cls} value={value} placeholder={example(f.placeholder)} spellCheck={false} onChange={e => onChange(e.target.value)} aria-label={f.label} />
       )}
       {state.loading && <span className="flex items-center gap-1 text-[11px] text-muted-foreground"><Loader2 className="size-3 animate-spin motion-reduce:animate-none" aria-hidden /> Asking the host…</span>}
       {state.error && <span className="block text-[11px] text-amber-700 dark:text-amber-400">Could not look this up: {state.error}. Type it instead.</span>}
@@ -147,13 +157,23 @@ function useRemoteList(f: EditorField, values: EditorValues, ctx: ViewContext, u
   return state;
 }
 
-/** The columns of a `rows` field as labelled boxes, one row per entry. */
-function RowsField({ f, rows, onChange, ctx, cls, values, ui }: { f: EditorField; rows: RowValue[]; onChange: (rows: RowValue[]) => void; ctx: ViewContext; cls: string; values: EditorValues; ui: LayoutUi }) {
-  const cols = f.columns as RowColumn[];
+/**
+ * The columns of a `rows` field as labelled boxes, one row per entry. A column marked `advanced` waits behind "More"; on a
+ * phone the boxes stack in one column. A host port a container already publishes gets a warning under its row.
+ */
+function RowsField({ f, rows, onChange, ctx, cls, values, ui }: {
+  f: EditorField; rows: RowValue[]; onChange: (rows: RowValue[]) => void; ctx: ViewContext; cls: string; values: EditorValues; ui: LayoutUi;
+}) {
+  const all = f.columns as RowColumn[];
+  const [more, setMore] = useState(false);
+  const [typed, setTyped] = useState<Set<string>>(new Set());
   const remote = useRemoteList(f, values, ctx, ui);
-  // One grid for the header and every row, so the labels stand over their boxes.
-  const template = `${cols.map(c => (c.input === 'number' ? '6.5rem' : c.input === 'select' ? 'minmax(9rem, 13rem)' : 'minmax(8rem, 1fr)')).join(' ')} 1.75rem`;
-  const gridStyle = { display: 'grid', gridTemplateColumns: template, columnGap: '0.375rem', alignItems: 'center' } as const;
+  const cols = more ? all : all.filter(c => !c.advanced);
+  const advancedCount = all.length - cols.length;
+  // One grid for the header and every row, so the labels stand over their boxes (one column on a phone).
+  const template = cols.map(c => (c.input === 'number' ? '6.5rem' : c.input === 'select' || c.custom ? 'minmax(9rem, 13rem)' : 'minmax(8rem, 1fr)')).join(' ');
+  const gridClass = 'grid grid-cols-1 items-center gap-x-1.5 gap-y-1 sm:[grid-template-columns:var(--cols)]';
+  const gridStyle = { '--cols': `${template} 1.75rem` } as React.CSSProperties;
   const setCell = (i: number, name: string, v: string) => {
     onChange(rows.map((r, j) => {
       if (j !== i) return r;
@@ -163,51 +183,168 @@ function RowsField({ f, rows, onChange, ctx, cls, values, ui }: { f: EditorField
     }));
   };
   const listId = (c: RowColumn) => `dl-${f.name}-${c.name}`;
-  const suggestions = (c: RowColumn): string[] => {
-    if (!c.suggest) return [];
-    const list = ctx && (ctx as unknown as { datasets?: unknown }).datasets ? (c.suggest.path.split('.').reduce<unknown>((cur, p) => (cur && typeof cur === 'object' ? (cur as Record<string, unknown>)[p] : undefined), ctx)) : undefined;
-    return Array.isArray(list) ? list.map(x => String((x as Record<string, unknown>)?.[c.suggest!.value] ?? '')).filter(Boolean) : [];
-  };
+  const suggestions = (c: RowColumn): string[] => suggestValues(c.suggest, ctx);
+  const used = f.conflict ? publishedPorts(getPath(ctx, f.conflict.path), f.conflict.value) : new Map<number, string>();
+  const setTypedCell = (key: string, on: boolean) => setTyped(s => { const n = new Set(s); if (on) n.add(key); else n.delete(key); return n; });
+
   return (
     <div className="space-y-1.5">
       {rows.length > 0 && (
-        <div className="text-[11px] text-muted-foreground" style={gridStyle}>
+        <div className="hidden text-[11px] text-muted-foreground sm:grid" style={gridStyle} aria-hidden>
           {cols.map(c => <span key={c.name} className="truncate" title={c.label}>{c.label}</span>)}
           <span aria-hidden />
         </div>
       )}
-      {rows.map((r, i) => (
-        <div key={i} style={gridStyle}>
-          {cols.map(c => (c.input === 'select' && !(c.remote && remote.options.length === 0)) ? (
-            <select key={c.name} className={cls} value={r[c.name] ?? ''} aria-label={`${f.label} ${c.label} ${i + 1}`} onChange={e => setCell(i, c.name, e.target.value)}>
-              {!(c.remote ? remote.options : (c.options ?? [])).some(o => o.value === (r[c.name] ?? '')) && <option value={r[c.name] ?? ''}>{r[c.name] || '—'}</option>}
-              {(c.remote ? remote.options : (c.options ?? [])).map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
-            </select>
-          ) : (
-
-            <span key={c.name} className="min-w-0">
-              <input className={`${cls} font-mono`} type={c.input === 'number' ? 'number' : 'text'} value={r[c.name] ?? ''} placeholder={c.placeholder} spellCheck={false}
-                list={c.suggest ? listId(c) : undefined} aria-label={`${f.label} ${c.label} ${i + 1}`} onChange={e => setCell(i, c.name, e.target.value)} />
-              {c.suggest && i === 0 && <datalist id={listId(c)}>{suggestions(c).map(s => <option key={s} value={s} />)}</datalist>}
-            </span>
-          ))}
-          <button type="button" className={iconButtonClass} aria-label={`Remove ${f.label} ${i + 1}`} onClick={() => onChange(rows.filter((_, j) => j !== i))}><X className="size-3.5" /></button>
-        </div>
-      ))}
-      <button type="button" className={buttonClass} onClick={() => onChange([...rows, newEditorRow(f)])}><Plus className="size-3" aria-hidden /> Add</button>
+      {rows.map((r, i) => {
+        const problems = cols.map(c => ({ c, message: columnProblem(c, r) })).filter(x => x.message);
+        const clash = f.conflict ? Number(r[f.conflict.column] ?? '') : 0;
+        const own = f.conflict?.exclude ? String(getPath(ctx, f.conflict.exclude) ?? '') : '';
+        const found = clash > 0 ? used.get(clash) : undefined;
+        const clashName = found !== undefined && found !== own ? found : undefined;
+        return (
+          <div key={i} className="space-y-1">
+            <div className={gridClass} style={gridStyle}>
+              {cols.map(c => {
+                const val = r[c.name] ?? '';
+                const options = c.remote ? remote.options : (c.options ?? []);
+                const customKey = `${i}:${c.name}`;
+                const customMode = c.custom !== undefined && (typed.has(customKey) || (val !== '' && !suggestions(c).includes(val)));
+                let control: React.ReactNode;
+                if (c.input === 'select' && !(c.remote && remote.options.length === 0)) {
+                  control = (
+                    <select className={cls} value={val} aria-label={`${f.label} ${c.label} ${i + 1}`} onChange={e => setCell(i, c.name, e.target.value)}>
+                      {!options.some(o => o.value === val) && <option value={val}>{val || '—'}</option>}
+                      {options.map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                    </select>
+                  );
+                } else if (c.custom !== undefined) {
+                  const list = suggestions(c);
+                  control = customMode ? (
+                    <span className="flex min-w-0 items-center gap-1">
+                      <input className={`${cls} font-mono`} value={val} placeholder={example(c.placeholder)} spellCheck={false}
+                        aria-label={`${f.label} ${c.label} ${i + 1}`} onChange={e => setCell(i, c.name, e.target.value)} />
+                      <button type="button" className="rounded px-1 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+                        onClick={() => { setTypedCell(customKey, false); setCell(i, c.name, ''); }}>List</button>
+                    </span>
+                  ) : (
+                    <select className={cls} value={val} aria-label={`${f.label} ${c.label} ${i + 1}`}
+                      onChange={e => { if (e.target.value === '__new__') { setTypedCell(customKey, true); setCell(i, c.name, ''); } else setCell(i, c.name, e.target.value); }}>
+                      <option value="">Choose…</option>
+                      {list.map(s => <option key={s} value={s}>{s}</option>)}
+                      <option value="__new__">{c.custom}</option>
+                    </select>
+                  );
+                } else {
+                  control = (
+                    <span className="min-w-0">
+                      <input className={`${cls} font-mono`} type={c.input === 'number' ? 'number' : 'text'} value={val} placeholder={example(c.placeholder)} spellCheck={false}
+                        list={c.suggest ? listId(c) : undefined} aria-label={`${f.label} ${c.label} ${i + 1}`} onChange={e => setCell(i, c.name, e.target.value)} />
+                      {c.suggest && i === 0 && <datalist id={listId(c)}>{suggestions(c).map(s => <option key={s} value={s} />)}</datalist>}
+                    </span>
+                  );
+                }
+                return (
+                  <span key={c.name} className="min-w-0">
+                    <span className="block text-[10px] text-muted-foreground sm:hidden">{c.label}</span>
+                    {control}
+                  </span>
+                );
+              })}
+              <button type="button" className={`${iconButtonClass} justify-self-end`} aria-label={`Remove ${f.label} ${i + 1}`} onClick={() => onChange(rows.filter((_, j) => j !== i))}><X className="size-3.5" /></button>
+            </div>
+            {problems.map(({ c, message }) => <span key={c.name} className="block text-[11px] text-destructive">{c.label}: {message}</span>)}
+            {clashName !== undefined && <span role="status" className="block text-[11px] text-amber-700 dark:text-amber-400">Port {clash} is already published by “{clashName}”.</span>}
+          </div>
+        );
+      })}
+      <div className="flex flex-wrap items-center gap-2">
+        <button type="button" className={buttonClass} onClick={() => onChange([...rows, newEditorRow(f)])}><Plus className="size-3" aria-hidden /> Add</button>
+        {advancedCount > 0 && (
+          <button type="button" className={buttonClass} aria-expanded={more} onClick={() => setMore(v => !v)}>
+            {more ? <ChevronDown className="size-3" aria-hidden /> : <ChevronRight className="size-3" aria-hidden />}{more ? 'Fewer' : 'More'}
+          </button>
+        )}
+      </div>
     </div>
   );
 }
 
 interface ToolResult { errors: string[]; notes: string[]; applied: boolean }
 
+/** The tabs of an editor: tabs on a wide screen, a picker on a phone. A red mark names a tab with something to fix. */
+function TabStrip({ tabs, active, onSelect, badges, issues, large }: {
+  tabs: EditorTab[]; active: string; onSelect: (id: string) => void; badges: Record<string, number>; issues: ReadonlySet<string>; large: boolean;
+}) {
+  const base = useId().replace(/:/g, '');
+  const refs = useRef<(HTMLButtonElement | null)[]>([]);
+  const onKeyDown = (e: React.KeyboardEvent<HTMLButtonElement>, i: number) => {
+    const last = tabs.length - 1;
+    const next = e.key === 'ArrowRight' ? (i === last ? 0 : i + 1)
+      : e.key === 'ArrowLeft' ? (i === 0 ? last : i - 1)
+      : e.key === 'Home' ? 0
+      : e.key === 'End' ? last
+      : null;
+    if (next === null) return;
+    e.preventDefault();
+    onSelect(tabs[next].id);
+    refs.current[next]?.focus();
+  };
+  const badge = (id: string) => badges[id] ?? 0;
+  return (
+    <div className="space-y-2">
+      <div className="sm:hidden">
+        <label className="sr-only" htmlFor={`${base}-select`}>Section</label>
+        <select id={`${base}-select`} className={`${inputClass} py-1.5`} value={active} onChange={e => onSelect(e.target.value)}>
+          {tabs.map(t => <option key={t.id} value={t.id}>{issues.has(t.id) ? '⚠ ' : ''}{t.label}{badge(t.id) > 0 ? ` (${badge(t.id)})` : ''}</option>)}
+        </select>
+      </div>
+      <div role="tablist" className="hidden flex-nowrap gap-1 overflow-x-auto border-b border-border sm:flex sm:flex-wrap sm:overflow-visible">
+        {tabs.map((t, i) => {
+          const selected = t.id === active;
+          const count = badge(t.id);
+          return (
+            <button key={t.id} ref={el => { refs.current[i] = el; }} type="button" role="tab" id={`${base}-tab-${t.id}`}
+              aria-selected={selected} tabIndex={selected ? 0 : -1} onClick={() => onSelect(t.id)}
+              onKeyDown={e => onKeyDown(e, i)}
+              className={`-mb-px inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-t-md border-b-2 px-3 py-1.5 ${large ? 'text-sm' : 'text-xs'} font-medium ${selected ? 'border-primary text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'}`}>
+              {issues.has(t.id) && <AlertTriangle className="size-3 text-destructive" aria-label="Needs a fix" />}
+              {t.label}
+              {count > 0 && <span className={`rounded-full px-1.5 py-0.5 text-[10px] font-semibold ${selected ? 'bg-primary/10 text-primary' : 'bg-muted text-muted-foreground'}`}>{count}</span>}
+            </button>
+          );
+        })}
+      </div>
+    </div>
+  );
+}
+
+/** The Review panel: the command the settings become, a summary, or the text of a field. Nothing here has run yet. */
+function ReviewPanel({ review, fields, values, ctx }: { review: EditorReview; fields: EditorField[]; values: EditorValues; ctx: ViewContext }) {
+  const command = review.preview ? previewCommand(review.preview, fields, values) : '';
+  const file = review.text ? String(values[review.text] ?? '') : '';
+  const summary = review.template ? text(review.template, { ...ctx, values } as ViewContext) : '';
+  return (
+    <div className="space-y-2">
+      {summary && <p className="whitespace-pre-line text-sm text-muted-foreground">{summary}</p>}
+      {review.preview && <CodeBlock title={review.label} text={command} filename="command.txt" />}
+      {review.text && file.trim() !== '' && <CodeBlock title="Content" text={file} filename={review.text === 'yaml' ? 'docker-compose.yml' : undefined} />}
+      <p className="text-[11px] text-muted-foreground">Nothing has run yet. Use the button below to create it.</p>
+    </div>
+  );
+}
+
 export function EditorBlock({ block, ctx, ui, dialog }: { block: EditorBlockSpec; ctx: ViewContext; ui: LayoutUi; dialog?: boolean }) {
-  const [values, setValues] = useState<EditorValues>(() => {
-    const initial = editorInitial(block.fields, ctx);
+  const [initial] = useState<EditorValues>(() => {
+    const start = editorInitial(block.fields, ctx);
     // Reopened from a task: what was filled in then (secrets come back as placeholders).
-    for (const f of block.fields) { const r = ctx.restore?.values[f.name]; if (r !== undefined && r !== null && f.input !== 'heading' && f.input !== 'button') initial[f.name] = r as EditorValue; }
-    return initial;
+    for (const f of block.fields) { const r = ctx.restore?.values[f.name]; if (r !== undefined && r !== null && f.input !== 'heading' && f.input !== 'button') start[f.name] = r as EditorValue; }
+    return start;
   });
+  const [values, setValues] = useState<EditorValues>(initial);
+  // A field the person typed in is no longer filled from another one (the name that follows the image).
+  const [touched, setTouched] = useState<Set<string>>(() => new Set(
+    block.fields.filter(f => f.defaultFrom && String(initial[f.name] ?? '').trim() !== '').map(f => f.name),
+  ));
   const [revealed, setRevealed] = useState<Set<string>>(new Set());
   const [problem, setProblem] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
@@ -215,20 +352,61 @@ export function EditorBlock({ block, ctx, ui, dialog }: { block: EditorBlockSpec
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [toolBusy, setToolBusy] = useState<string | null>(null);
   const [toolResult, setToolResult] = useState<Record<string, ToolResult | undefined>>({});
+  const [tab, setTab] = useState<string | undefined>(block.tabs?.[0]?.id);
+  const [envBox, setEnvBox] = useState<{ field: string; text: string } | null>(null);
   const big = ui.large === true;
-  const field = `${inputClass} ${big ? 'py-1.5 !text-sm' : ''}`;
-  const set = (name: string, v: EditorValue) => setValues(s => ({ ...s, [name]: v }));
+  const field = `${inputClass} ${placeholderClass} ${big ? 'py-1.5 !text-sm' : ''}`;
+  const set = (name: string, v: EditorValue) => { setTouched(s => new Set(s).add(name)); setValues(s => ({ ...s, [name]: v })); };
   const warnings = editorWarnings(block.fields, values);
-  const hidden = useMemo(() => hiddenByHeading(block.fields, open), [block.fields, open]);
+  const hidden = useMemo(() => hiddenByHeading(block.fields, open, f => fieldTab(f, block.tabs ?? [])), [block.fields, open, block.tabs]);
   const errorRef = useRef<HTMLDivElement>(null);
   const footerSlot = useDialogFooterSlot();
   const footerClaimId = useId();
+  const tabs = useMemo(() => block.tabs ?? [], [block.tabs]);
+  const review = block.review;
+  const reviewShown = !!review && editorFieldVisible({ name: '__review', label: '', input: 'text', when: review.when }, values);
+  const badges = useMemo(() => editorTabBadges(block.fields, tabs, values), [block.fields, tabs, values]);
+  const problems = useMemo(() => editorProblems(block.fields, values), [block.fields, values]);
+  const elevated = elevatedSet(block.fields, values);
+  const submitList = visibleSubmits(block.submits, elevated);
+  const issueTabs = useMemo(() => {
+    const s = new Set<string>();
+    for (const p of problems) { const f = block.fields.find(x => x.name === p.name); const id = f && fieldTab(f, tabs); if (id) s.add(id); }
+    return s;
+  }, [problems, block.fields, tabs]);
+  const reviewId = '__review__';
+  const displayTabs: EditorTab[] = review && reviewShown ? [...tabs, { id: reviewId, label: review.label }] : tabs;
+  const allTabIds = displayTabs.map(t => t.id);
+  const active = tab && allTabIds.includes(tab) ? tab : allTabIds[0];
+
+  useEffect(() => {
+    if (allTabIds.length && !allTabIds.includes(tab ?? '')) setTab(allTabIds[0]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [allTabIds.join('|'), tab]);
+
+  // The name follows the image until the person edits the name (or a name arrives with the screen or from an import).
+  useEffect(() => {
+    const next = nameFixes(block.fields, values, touched);
+    if (Object.keys(next).length) setValues(s => ({ ...s, ...next }));
+  }, [values, touched, block.fields]);
 
   const send = async (s: (typeof block.submits)[number]) => {
     const action = ui.actions.get(s.action);
     if (!action || !ui.submit) return;
-    const missing = editorMissing(block.fields, values);
-    if (missing.length) { setProblem(`Fill in: ${missing.join(', ')}`); return; }
+    const lackingRequired = editorMissingFields(block.fields, values);
+    const bad = editorProblems(block.fields, values);
+    if (lackingRequired.length || bad.length) {
+      const firstBad = bad[0] ? block.fields.find(f => f.name === bad[0].name) : undefined;
+      const first = firstBad ?? lackingRequired[0];
+      const id = first && fieldTab(first, tabs);
+      if (id && tabs.length) setTab(id);
+      const lines = [
+        ...(lackingRequired.length ? [`Fill in: ${lackingRequired.map(f => f.label).join(', ')}.`] : []),
+        ...bad.map(p => `${p.label}: ${p.message}`),
+      ];
+      setProblem(lines.join(' '));
+      return;
+    }
     const { params, missing: lacking } = editorSubmitParams(action, s, block.param, block.fields, values, ctx);
     if (lacking.length) { setProblem(`This screen cannot fill: ${lacking.join(', ')}`); return; }
     setProblem(null); setFailure(null);
@@ -255,7 +433,11 @@ export function EditorBlock({ block, ctx, ui, dialog }: { block: EditorBlockSpec
       const notes = Array.isArray(data.notes) ? data.notes.map(String) : [];
       const applied = applyFill(block.fields, values, data.fill, ctx);
       const hasFill = data.fill && typeof data.fill === 'object' && Object.keys(data.fill as object).length > 0;
-      if (hasFill) setValues(applied.values);
+      if (hasFill) {
+        // What a tool filled counts as edited, so the name the import brought is not replaced by the image slug.
+        setTouched(prev => { const n = new Set(prev); for (const name of applied.filled) n.add(name); return n; });
+        setValues(applied.values);
+      }
       if (applied.unknown.length) errors.push(`The host answered with settings this form does not have: ${applied.unknown.join(', ')}`);
       setToolResult(x => ({ ...x, [f.name]: { errors, notes, applied: !!hasFill } }));
     } finally { setToolBusy(null); }
@@ -266,6 +448,8 @@ export function EditorBlock({ block, ctx, ui, dialog }: { block: EditorBlockSpec
     if (file.size > 256 * 1024) { setProblem('That file is too large (256 KB at most).'); return; }
     void file.text().then(t => set(f.name, t));
   };
+
+  const listId = (f: EditorField) => `dl-${f.name}`;
 
   const renderField = (f: EditorField) => {
     if (f.input === 'heading') {
@@ -300,6 +484,7 @@ export function EditorBlock({ block, ctx, ui, dialog }: { block: EditorBlockSpec
     }
     const used = f.warn && (f.input === 'checkbox' ? values[f.name] === true : Array.isArray(values[f.name]) ? (values[f.name] as unknown[]).length > 0 : String(values[f.name] ?? '').trim() !== '');
     const label = <span className={`${big ? 'text-sm' : 'text-xs'} text-muted-foreground`}>{f.label}{f.required && <span className="text-destructive"> *</span>}</span>;
+    const problemText = problem || touched.has(f.name) ? fieldProblem(f, values) : null;
     if (f.input === 'checkbox') {
       return (
         <div key={f.name} className="space-y-0.5">
@@ -329,7 +514,19 @@ export function EditorBlock({ block, ctx, ui, dialog }: { block: EditorBlockSpec
         </select>
       );
     } else if (f.input === 'textarea') {
-      control = <textarea className={`${field} font-mono`} rows={f.height ?? 6} value={String(values[f.name] ?? '')} placeholder={f.placeholder} spellCheck={false} onChange={e => set(f.name, e.target.value)} />;
+      control = (
+        <div className="space-y-1">
+          <textarea className={`${field} font-mono`} rows={f.height ?? 6} value={String(values[f.name] ?? '')} placeholder={example(f.placeholder)} spellCheck={false} onChange={e => set(f.name, e.target.value)} />
+          {f.templates && f.templates.length > 0 && (
+            <div className="flex flex-wrap items-center gap-1.5">
+              <span className="text-[11px] text-muted-foreground">Start from:</span>
+              {f.templates.map(t => (
+                <button key={t.label} type="button" className={buttonClass} onClick={() => set(f.name, t.text)}>{t.label}</button>
+              ))}
+            </div>
+          )}
+        </div>
+      );
       if (f.upload) {
         labelled = false;
         const fileInput = (
@@ -346,6 +543,7 @@ export function EditorBlock({ block, ctx, ui, dialog }: { block: EditorBlockSpec
     } else if (f.input === 'lines' || f.input === 'pairs') {
       const rows = asStrings(values[f.name]);
       const setRow = (i: number, v: string) => set(f.name, rows.map((r, j) => (j === i ? v : r)));
+      const pasted = envBox?.field === f.name ? parseEnvText(envBox.text) : [];
       control = (
         <div className="space-y-1.5">
           {rows.map((r, i) => {
@@ -357,8 +555,8 @@ export function EditorBlock({ block, ctx, ui, dialog }: { block: EditorBlockSpec
                 {f.input === 'pairs'
                   ? (
                     <>
-                      <input className={`${field} basis-2/5 font-mono`} value={k} placeholder="name" spellCheck={false} aria-label={`${f.label} name ${i + 1}`} onChange={e => setRow(i, `${e.target.value}=${v}`)} />
-                      {f.mask && (isSecretName(k) || v.startsWith(SEALED_PREFIX)) ? (
+                      <input className={`${field} basis-2/5 font-mono`} value={k} placeholder="KEY" spellCheck={false} aria-label={`${f.label} name ${i + 1}`} onChange={e => setRow(i, `${e.target.value}=${v}`)} />
+                      {f.mask && hiddenPair(k, v) ? (
                         <>
                           <input className={`${field} font-mono`} type={revealed.has(`${f.name}:${i}`) && !v.startsWith(SEALED_PREFIX) ? 'text' : 'password'} value={v} placeholder="value" spellCheck={false} autoComplete="off" aria-label={`${f.label} value ${i + 1}`} onChange={e => setRow(i, `${k}=${e.target.value}`)} />
                           {v.startsWith(SEALED_PREFIX)
@@ -370,32 +568,77 @@ export function EditorBlock({ block, ctx, ui, dialog }: { block: EditorBlockSpec
                       )}
                     </>
                   )
-                  : <input className={`${field} font-mono`} value={v} placeholder={f.placeholder} spellCheck={false} aria-label={`${f.label} ${i + 1}`} onChange={e => setRow(i, e.target.value)} />}
+                  : <input className={`${field} font-mono`} value={v} placeholder={example(f.placeholder)} spellCheck={false} aria-label={`${f.label} ${i + 1}`} onChange={e => setRow(i, e.target.value)} />}
                 <button type="button" className={iconButtonClass} aria-label={`Remove ${f.label} ${i + 1}`} onClick={() => set(f.name, rows.filter((_, j) => j !== i))}><X className="size-3.5" /></button>
               </div>
             );
           })}
-          <button type="button" className={buttonClass} onClick={() => set(f.name, [...rows, ''])}><Plus className="size-3" aria-hidden /> Add</button>
+          <div className="flex flex-wrap items-center gap-2">
+            <button type="button" className={buttonClass} onClick={() => set(f.name, [...rows, ''])}><Plus className="size-3" aria-hidden /> Add</button>
+            {f.bulk === 'env' && (
+              <button type="button" className={buttonClass} aria-expanded={envBox?.field === f.name} onClick={() => setEnvBox(b => (b?.field === f.name ? null : { field: f.name, text: '' }))}>
+                {envBox?.field === f.name ? 'Close the .env box' : 'Paste .env'}
+              </button>
+            )}
+          </div>
+          {f.bulk === 'env' && envBox?.field === f.name && (
+            <div className="space-y-1.5 rounded-md border border-border bg-muted/30 p-2">
+              <label className="block text-[11px] text-muted-foreground" htmlFor={`env-${f.name}`}>One KEY=value per line. Comments and blank lines are skipped.</label>
+              <textarea id={`env-${f.name}`} className={`${field} font-mono`} rows={4} value={envBox.text} placeholder={example('POSTGRES_PASSWORD=...')} spellCheck={false}
+                onChange={e => setEnvBox({ field: f.name, text: e.target.value })} />
+              <button type="button" className={buttonClass} disabled={pasted.length === 0}
+                onClick={() => { set(f.name, mergeEnvRows(rows, pasted)); setEnvBox(null); }}>
+                {pasted.length > 0 ? `Add ${pasted.length} variable${pasted.length === 1 ? '' : 's'}` : 'Add variables'}
+              </button>
+              <span className="block text-[11px] text-muted-foreground">Secret-looking names stay hidden; nothing pasted is written to the logs.</span>
+            </div>
+          )}
         </div>
       );
       labelled = false;
     } else {
-      control = <input className={field} type={f.input === 'number' ? 'number' : 'text'} value={String(values[f.name] ?? '')} placeholder={f.placeholder} spellCheck={false} onChange={e => set(f.name, e.target.value)} />;
+      control = (
+        <span className="min-w-0">
+          <input className={field} type={f.input === 'number' ? 'number' : 'text'} value={String(values[f.name] ?? '')} placeholder={example(f.placeholder)}
+            spellCheck={false} list={f.suggest ? listId(f) : undefined} onChange={e => set(f.name, e.target.value)} />
+          {f.suggest && <datalist id={listId(f)}>{suggestValues(f.suggest, ctx).map(s => <option key={s} value={s} />)}</datalist>}
+        </span>
+      );
     }
     return (
       <div key={f.name} className="space-y-0.5">
         {labelled ? <label className="block space-y-0.5">{label}{control}</label> : <><div>{label}</div>{control}</>}
         {f.help && <span className="block text-[11px] text-muted-foreground">{f.help}</span>}
+        {problemText && <span className="block text-[11px] text-destructive">{problemText}</span>}
         {used && <Warn text={f.warn!} />}
       </div>
     );
   };
 
+  const grouped = tabs.length > 0;
+  const shownFields = block.fields.filter(f => editorFieldVisible(f, values) && !hidden.has(f.name) && (!grouped || fieldTab(f, tabs) === active));
   const body = (
     <>
-      {block.fields.filter(f => editorFieldVisible(f, values) && !hidden.has(f.name)).map(f => renderField(f))}
+      {grouped && (
+        <TabStrip tabs={displayTabs} active={active ?? ''} onSelect={setTab} badges={badges} issues={issueTabs} large={big} />
+      )}
+      <div role={grouped ? 'tabpanel' : undefined} className="space-y-2">
+        {grouped && active === reviewId && review && reviewShown
+          ? <ReviewPanel review={review} fields={block.fields} values={values} ctx={ctx} />
+          : (
+            <>
+              {shownFields.map(f => renderField(f))}
+              {!grouped && review && reviewShown && (
+                <div className="mt-3 space-y-2 border-t border-border pt-3">
+                  <h4 className={`font-semibold ${big ? 'text-sm' : 'text-xs'}`}>{review.label}</h4>
+                  <ReviewPanel review={review} fields={block.fields} values={values} ctx={ctx} />
+                </div>
+              )}
+            </>
+          )}
+      </div>
       {problem && <div role="alert" className="text-xs text-destructive">{problem}</div>}
-      {warnings.length > 0 && <div role="status" className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">Elevated options are set: they can give this container control over the host.</div>}
+      {elevated && warnings.length > 0 && <div role="status" className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">Elevated options are set: they can give this container control over the host.</div>}
       {failure && (
         <div ref={errorRef} role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">
           <div className="font-medium">That did not work</div>
@@ -404,7 +647,7 @@ export function EditorBlock({ block, ctx, ui, dialog }: { block: EditorBlockSpec
       )}
     </>
   );
-  const submitButtons = block.submits.map(s => {
+  const submitButtons = submitList.map(s => {
     const action = ui.actions.get(s.action);
     if (!action || !ui.allowed(action) || !actionApplies(action, ctx)) return null;
     return (
@@ -444,4 +687,3 @@ export function EditorBlock({ block, ctx, ui, dialog }: { block: EditorBlockSpec
     </div>
   );
 }
-
