@@ -43,4 +43,20 @@ describe('GET /api/metrics', () => {
     const res = await get('');
     expect(res.status).toBe(400);
   });
+
+  it('passes a custom from/to window through to the history query', async () => {
+    h.servers = ['srv-1'];
+    h.querySeries.mockClear();
+    const res = await get('serverId=srv-1&metrics=cpu.usage&from=1000&to=2000');
+    expect(res.status).toBe(200);
+    expect(h.querySeries).toHaveBeenCalledWith('srv-1', ['cpu.usage'], '24h', undefined, { from: 1000, to: 2000 });
+  });
+
+  it('rejects a window that is backwards or too long', async () => {
+    h.servers = ['srv-1'];
+    for (const qs of ['from=2000&to=1000', 'from=nope&to=2000', 'from=0&to=2000', `from=1&to=${1 + 366 * 86400}`]) {
+      const res = await get(`serverId=srv-1&metrics=cpu.usage&${qs}`);
+      expect(res.status, qs).toBe(400);
+    }
+  });
 });

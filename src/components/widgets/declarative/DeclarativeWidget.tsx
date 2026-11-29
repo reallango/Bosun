@@ -106,10 +106,12 @@ export interface V1Props {
   page?: boolean;
   /** Open the screen named by `view.open` in a side sheet, with the clicked row as its context. */
   openRow?: (screenId: string, row: Row) => void;
+  /** The widget's saved config, so a chart's chosen metrics and default range apply on the first render. */
+  settings?: Record<string, unknown>;
 }
 
 /** A version 1 view (list, table, fields, text, chart) over some data, with its filter, toggles, summary and row actions. */
-export function V1View({ view, data, widgetId, serverId, widgetType, reachability, actions, allowed, busy, start, run, waitForJob, refresh, notify, page, openRow }: V1Props) {
+export function V1View({ view, data, widgetId, serverId, widgetType, reachability, actions, allowed, busy, start, run, waitForJob, refresh, notify, page, openRow, settings }: V1Props) {
   const [query, setQuery] = useState('');
   const [gateRow, setGateRow] = useState<Row | null>(null);
   const gates = useGates(serverId, !!reachability);
@@ -147,7 +149,7 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
   const [bulkConfirm, setBulkConfirm] = useState<BulkCandidate<PublicAction> | null>(null);
   const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number; failed: number } | null>(null);
 
-  if (view.type === 'chart') return <MetricsChartWidget widgetId={widgetId} serverId={serverId} defaultMetrics={view.chart?.metrics} />;
+  if (view.type === 'chart') return <MetricsChartWidget widgetId={widgetId} serverId={serverId} defaultMetrics={view.chart?.metrics} config={settings} />;
   if (data === null || data === undefined) return <div className="p-2 text-sm text-muted-foreground">Waiting for the first data from this host…</div>;
   const all: Row[] = Array.isArray(data) ? (data as Row[]) : [];
 
@@ -457,7 +459,7 @@ export function DeclarativeWidget({ widgetId, widgetType, serverId }: Props) {
 
   const v1 = (v: ViewSpec, d: unknown) => (
     <V1View view={v} data={d} widgetId={widgetId} serverId={serverId} widgetType={widgetType} reachability={spec.reachability} actions={actionsById} allowed={allowed} busy={busy} start={start}
-      run={runner.run} waitForJob={runner.waitForJob} refresh={refresh} notify={setNotice} page={false}
+      run={runner.run} waitForJob={runner.waitForJob} refresh={refresh} notify={setNotice} page={false} settings={ctx.config}
       openRow={(id, row) => { if (spec.screens?.[id]) setDetail({ id, row }); }} />
   );
 

@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "metrics_chart",
   "name": "Metrics History",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Charts the recorded history of a server's statistics, or shows their current values as tiles.",
   "author": "Bosun",
   "requires": {
@@ -149,7 +149,34 @@
             }
           ]
         }
-      }
+      },
+      "config_schema": [
+        {
+          "key": "metrics",
+          "label": "Metrics",
+          "type": "multiselect",
+          "optionsFrom": "metrics",
+          "default": [
+            "cpu.usage",
+            "mem.used_pct"
+          ],
+          "description": "The metrics the chart shows. The list comes from the history this server already has."
+        },
+        {
+          "key": "range",
+          "label": "Default time window",
+          "type": "select",
+          "options": [
+            "1h",
+            "6h",
+            "24h",
+            "7d",
+            "30d"
+          ],
+          "default": "24h",
+          "description": "The window the chart opens with. The range buttons in the widget still change it for the current session."
+        }
+      ]
     }
   ]
 }

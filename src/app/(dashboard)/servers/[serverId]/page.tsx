@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState } from 'react';
+import Link from 'next/link';
 import { useParams } from 'next/navigation';
 import Header from '@/components/layout/Header';
 import { DashboardView } from '@/components/dashboard/DashboardView';
@@ -53,6 +54,12 @@ export default function ServerDashboardPage() {
         <>
             <Header title={name || 'Server'} />
             <div className="page">
+                <div className="mb-3 flex justify-end">
+                    <Link href={`/stats/${encodeURIComponent(serverId)}`}
+                        className="rounded-md border border-gray-200 px-2.5 py-1 text-sm text-gray-600 hover:bg-gray-100 dark:border-gray-700 dark:text-gray-300 dark:hover:bg-gray-800">
+                        Statistics
+                    </Link>
+                </div>
                 {missing ? (
                     <EmptyState title="No dashboard for this server" description="The server dashboard could not be found." />
                 ) : !dashId ? (

@@ -10,6 +10,8 @@ interface Props {
   serverId: string;
   /** The metrics shown until a person picks others (a package widget's chart view names them). */
   defaultMetrics?: string[];
+  /** The widget instance config: the metrics, and the window it opens with. */
+  config?: Record<string, unknown>;
 }
 
 interface ChartConfig {
@@ -19,34 +21,31 @@ interface ChartConfig {
 
 const DEFAULT_METRICS = ['cpu.usage', 'mem.used_pct'];
 
+/** A config row may arrive as an object (the data route) or text (an older settings response). */
+function chartConfig(raw: unknown): ChartConfig {
+  let cfg: ChartConfig = {};
+  try { cfg = typeof raw === 'string' ? JSON.parse(raw) : raw || {}; } catch { /* default */ }
+  return cfg && typeof cfg === 'object' ? cfg : {};
+}
+
 /** Charts the history of one or more metrics of the widget's server. */
-export function MetricsChartWidget({ widgetId, serverId, defaultMetrics }: Props) {
-  const [config, setConfig] = useState<ChartConfig | null>(null);
+export function MetricsChartWidget({ widgetId, serverId, defaultMetrics, config: savedConfig }: Props) {
+  const settings = chartConfig(savedConfig);
+  const settingsKey = JSON.stringify(settings);
+  const [local, setLocal] = useState<ChartConfig | null>(null);
   const [picking, setPicking] = useState(false);
   const catalog = useMetricCatalog(picking ? serverId : null);
+  // A save from the settings dialog replaces the in-widget choice, so the new metrics and window apply at once.
+  useEffect(() => { setLocal(null); }, [settingsKey]);
 
-  useEffect(() => {
-    let ignore = false;
-    fetchWithAuth(`/api/widgets/${widgetId}/settings`)
-      .then(r => r.json())
-      .then(j => {
-        if (ignore) return;
-        const raw = j.data?.config;
-        let cfg: ChartConfig = {};
-        try { cfg = typeof raw === 'string' ? JSON.parse(raw) : raw || {}; } catch { /* default */ }
-        setConfig(cfg);
-      })
-      .catch(() => setConfig({}));
-    return () => { ignore = true; };
-  }, [widgetId]);
-
+  const config = local ?? settings;
   const fallback = defaultMetrics?.length ? defaultMetrics : DEFAULT_METRICS;
-  const metrics = config?.metrics?.length ? config.metrics : fallback;
-  const range = config?.range || '24h';
-  const { data, error, loading } = useMetricSeries(config ? serverId : null, metrics, range);
+  const metrics = config.metrics?.length ? config.metrics : fallback;
+  const range = config.range || '24h';
+  const { data, error, loading } = useMetricSeries(serverId, metrics, range);
 
   const save = (next: ChartConfig) => {
-    setConfig(next);
+    setLocal(next);
     fetchWithAuth(`/api/widgets/${widgetId}/settings`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -100,9 +99,9 @@ export function MetricsChartWidget({ widgetId, serverId, defaultMetrics }: Props
                 {latest.map(({ s, last }) => {
                   const idx = data.series.indexOf(s);
                   return (
-                    <span key={s.metric} className="flex items-center gap-1">
+                    <span key={s.metric} className="flex items-center gap-1" title={s.label}>
                       <span className="inline-block size-2 rounded-full" style={{ background: SERIES_COLORS[idx % SERIES_COLORS.length] }} />
-                      <span className="text-gray-500">{s.label}</span>
+                      <span className="hidden text-gray-500 @[20rem]:inline" title={s.label}>{s.label}</span>
                       <span className="font-mono">{last ? formatValue(last.avg, unit) : '–'}</span>
                     </span>
                   );

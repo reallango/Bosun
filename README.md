@@ -50,9 +50,11 @@ hosts nothing. "Refresh" on a widget asks the poller for an immediate full poll.
 | `metric_rollups` | 5-minute (30 days) and 1-hour (400 days) avg/min/max, updated incrementally with every sample, so there is no separate downsampling job. |
 
 Retention is configurable under Settings → Database. The **Statistics** page compares a
-metric across hosts. The **Metrics History** widget charts a host's metrics. Queries pick
-raw samples, 5-minute or 1-hour rollups depending on the range and return at most ~400
-points.
+metric across hosts; its server names open a per-host page with every recorded metric.
+Choose a preset range or a custom start and end, or drag across a chart to zoom. The
+**Metrics History** widget charts a host's metrics; its settings choose the metrics and
+the window it opens with. Queries pick raw samples, 5-minute or 1-hour rollups depending
+on the range and return at most ~400 points.
 
 ### Schema management
 
