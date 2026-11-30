@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useRef, useState, useCallback, type MutableRefObject } from 'react';
+import { useEffect, useId, useRef, useState, useCallback, type MutableRefObject } from 'react';
 import { Terminal } from '@xterm/xterm';
 import { FitAddon } from '@xterm/addon-fit';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
@@ -30,6 +30,14 @@ interface SSHTerminalWidgetProps {
   onStatus?: (status: ConnectionStatus) => void;
   /** Reports whether the login fields are filled in, so a Connect button can stay disabled until they are. */
   onCanConnect?: (can: boolean) => void;
+  /** Unique id of this view; two views of one session never write at once (a view that omits it gets its own). */
+  ownerId?: string;
+  /** Smaller login form for a dashboard widget body. */
+  compact?: boolean;
+  /** Too little room for the form: show a Sign in button that opens the form as a scrollable overlay. */
+  compactLogin?: boolean;
+  /** An explicit Shell action takes over a live session another widget holds (a dashboard shows the take-over instead). */
+  takeOverOnMount?: boolean;
 }
 
 type ConnectionStatus = 'idle' | 'connecting' | 'connected' | 'error' | 'disconnected';
@@ -118,8 +126,10 @@ function ensureXtermCss() {
   }
 }
 
-export function SSHTerminalWidget({ widgetId, serverId, sessionId, cmdToken, cmdLabel, resolveCmd, connectSignal, disconnectSignal, hideControlBar, onStatus, onCanConnect }: SSHTerminalWidgetProps) {
+export function SSHTerminalWidget({ widgetId, serverId, sessionId, cmdToken, cmdLabel, resolveCmd, connectSignal, disconnectSignal, hideControlBar, onStatus, onCanConnect, ownerId, compact, compactLogin, takeOverOnMount }: SSHTerminalWidgetProps) {
   const sid = sessionId || widgetId;
+  const generatedOwner = useId();
+  const owner = ownerId ?? generatedOwner;
   const terminalRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -135,6 +145,8 @@ export function SSHTerminalWidget({ widgetId, serverId, sessionId, cmdToken, cmd
     localStorage.getItem(`bosun-terminal-user-${serverId}`) || ''
   );
   const [password, setPassword] = useState<string>('');
+  const [loginOpen, setLoginOpen] = useState(false);
+  useEffect(() => { setLoginOpen(!compactLogin); }, [compactLogin]);
 
   useEffect(() => { passwordRef.current = password; }, [password]);
 
@@ -156,10 +168,16 @@ export function SSHTerminalWidget({ widgetId, serverId, sessionId, cmdToken, cmd
   // the local terminal (used when the widget unmounts on a dashboard switch).
   const cleanup = useCallback((keepAlive = false) => {
     const tsm = getTerminalSessionManager();
+    const ownedElsewhere = tsm.isOwnedByOther(sid, owner);
 
     if (keepAlive) {
       detachedRef.current = true;
-      tsm.detachFromSession(sid);
+      // Only the owner may mark the shared session detached; a view that was taken over must leave it alone.
+      if (!ownedElsewhere) {
+        tsm.releaseSession(sid, owner);
+        tsm.detachFromSession(sid);
+        tsm.setSessionStatus(sid, 'disconnected');
+      }
       if (termRef.current) {
         termRef.current.dispose();
         termRef.current = null;
@@ -169,21 +187,22 @@ export function SSHTerminalWidget({ widgetId, serverId, sessionId, cmdToken, cmd
         resizeObserverRef.current.disconnect();
         resizeObserverRef.current = null;
       }
-      tsm.setSessionStatus(sid, 'disconnected');
       return;
     }
 
-    // Full destroy - close WebSocket and clean up completely
-    tsm.destroySession(sid);
-
-    if (wsRef.current) {
-      wsRef.current.onopen = null;
-      wsRef.current.onmessage = null;
-      wsRef.current.onclose = null;
-      wsRef.current.onerror = null;
-      wsRef.current.close();
-      wsRef.current = null;
+    // Full destroy - close WebSocket and clean up completely, but never close a socket another view owns.
+    if (!ownedElsewhere) {
+      tsm.releaseSession(sid, owner);
+      tsm.destroySession(sid);
+      if (wsRef.current) {
+        wsRef.current.onopen = null;
+        wsRef.current.onmessage = null;
+        wsRef.current.onclose = null;
+        wsRef.current.onerror = null;
+        wsRef.current.close();
+      }
     }
+    wsRef.current = null;
     if (termRef.current) {
       termRef.current.dispose();
       termRef.current = null;
@@ -194,7 +213,7 @@ export function SSHTerminalWidget({ widgetId, serverId, sessionId, cmdToken, cmd
       resizeObserverRef.current = null;
     }
     detachedRef.current = false;
-  }, [sid]);
+  }, [sid, owner]);
 
   // The remote shell ended (e.g. the user typed `exit` or the session was
   // closed). Tear down the dead session and return to the login prompt rather
@@ -204,6 +223,7 @@ export function SSHTerminalWidget({ widgetId, serverId, sessionId, cmdToken, cmd
     setError(null);
     setPassword('');
     passwordRef.current = '';
+    setLoginOpen(false);
     setStatus('idle');
     statusRef.current = 'idle';
   }, [cleanup]);
@@ -307,6 +327,7 @@ export function SSHTerminalWidget({ widgetId, serverId, sessionId, cmdToken, cmd
       wsRef.current = ws;
 
       tsm.registerSession(sid, serverId, userToUse);
+      tsm.claimSession(sid, owner);
       tsm.setSessionWebSocket(sid, ws);
       tsm.setSessionStatus(sid, 'connecting');
 
@@ -398,11 +419,12 @@ export function SSHTerminalWidget({ widgetId, serverId, sessionId, cmdToken, cmd
       setStatus('error');
       statusRef.current = 'error';
     }
-  }, [username, sid, serverId, cmdToken, cmdLabel, resolveCmd, cleanup, resetToLogin]);
+  }, [username, sid, serverId, cmdToken, cmdLabel, resolveCmd, cleanup, resetToLogin, owner]);
 
   // Disconnect from WebSocket server - FULL destroy (user clicked disconnect)
   const disconnect = useCallback(() => {
     cleanup(false);
+    setLoginOpen(false);
     setStatus('idle');
     statusRef.current = 'idle';
   }, [cleanup]);
@@ -442,6 +464,12 @@ export function SSHTerminalWidget({ widgetId, serverId, sessionId, cmdToken, cmd
     const existingSession = tsm.getSession(sid);
 
     if (existingSession?.ws && existingSession.ws.readyState === WebSocket.OPEN) {
+      // Another view is already writing to this session. A shell view shows a take-over button; an explicit
+      // Shell action (the container's button) is allowed to take it over immediately.
+      if (tsm.isOwnedByOther(sid, owner)) {
+        if (!takeOverOnMount) return;
+      }
+      tsm.claimSession(sid, owner);
       // A session that was still handshaking can never finish now that its
       // owning component unmounted, and the password isn't retained, so drop it
       // and let the user reconnect rather than fake a connected state.
@@ -516,7 +544,7 @@ export function SSHTerminalWidget({ widgetId, serverId, sessionId, cmdToken, cmd
     }
 
     // No auto-connect when no existing session - let the user sign in.
-  }, [cleanup, resetToLogin, sid]);
+  }, [cleanup, resetToLogin, sid, owner, takeOverOnMount]);
 
   const handleConnect = () => {
     if (status === 'idle' || status === 'disconnected' || status === 'error') {
@@ -537,7 +565,7 @@ export function SSHTerminalWidget({ widgetId, serverId, sessionId, cmdToken, cmd
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[#0b1020]">
+    <div className="no-drag flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[#0b1020]">
       {/* Terminal container */}
       <div className="relative min-h-[120px] flex-1">
         <div
@@ -545,11 +573,23 @@ export function SSHTerminalWidget({ widgetId, serverId, sessionId, cmdToken, cmd
           className="no-drag absolute inset-0 p-1"
         />
 
-        {/* Idle state - login form */}
-        {status === 'idle' && (
-          <div className="absolute inset-0 flex items-center justify-center overflow-auto bg-gray-900/90 p-3">
-            <form className="w-full max-w-xs text-center" onSubmit={(e) => { e.preventDefault(); handleConnect(); }}>
-              <p className="mb-3 text-sm text-gray-300">Sign in to this server</p>
+        {/* Idle state - login form, or a Sign in button when a widget body is too short for it */}
+        {status === 'idle' && compactLogin && !loginOpen && (
+          <div className="absolute inset-0 flex flex-col items-center justify-center gap-2 bg-gray-900/90 p-2 text-center">
+            <p className="text-xs text-gray-400">Sign in to open a shell</p>
+            <button
+              type="button"
+              onClick={() => setLoginOpen(true)}
+              className="no-drag rounded bg-blue-600 px-3 py-1.5 text-xs text-white hover:bg-blue-500"
+            >
+              Sign in
+            </button>
+          </div>
+        )}
+        {status === 'idle' && (!compactLogin || loginOpen) && (
+          <div className={`absolute inset-0 flex ${compactLogin ? 'items-start' : 'items-center'} justify-center overflow-auto bg-gray-900/90 ${compact ? 'p-2' : 'p-3'}`}>
+            <form className={`w-full ${compact ? 'max-w-[17rem]' : 'max-w-xs'} text-center`} onSubmit={(e) => { e.preventDefault(); handleConnect(); }}>
+              <p className={`${compact ? 'mb-1.5 text-xs' : 'mb-3 text-sm'} text-gray-300`}>{compact ? 'Sign in' : 'Sign in to this server'}</p>
               <input
                 type="text"
                 value={username}
@@ -560,7 +600,7 @@ export function SSHTerminalWidget({ widgetId, serverId, sessionId, cmdToken, cmd
                 autoCapitalize="off"
                 autoCorrect="off"
                 spellCheck={false}
-                className="no-drag mb-2 w-full rounded border border-gray-600 bg-gray-800 px-3 py-2 text-base text-gray-200 sm:text-sm"
+                className={`no-drag w-full rounded border border-gray-600 bg-gray-800 text-gray-200 ${compact ? 'mb-1 px-2 py-1 text-xs' : 'mb-2 px-3 py-2 text-base sm:text-sm'}`}
               />
               <input
                 type="password"
@@ -569,15 +609,24 @@ export function SSHTerminalWidget({ widgetId, serverId, sessionId, cmdToken, cmd
                 placeholder="Password"
                 aria-label="SSH password"
                 autoComplete="current-password"
-                className="no-drag mb-3 w-full rounded border border-gray-600 bg-gray-800 px-3 py-2 text-base text-gray-200 sm:text-sm"
+                className={`no-drag w-full rounded border border-gray-600 bg-gray-800 text-gray-200 ${compact ? 'mb-1.5 px-2 py-1 text-xs' : 'mb-3 px-3 py-2 text-base sm:text-sm'}`}
               />
               <button
                 type="submit"
                 disabled={!username || !password}
-                className="no-drag w-full rounded bg-blue-600 px-4 py-2 text-sm text-white hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-50"
+                className={`no-drag w-full rounded bg-blue-600 text-white hover:bg-blue-500 disabled:cursor-not-allowed disabled:opacity-50 ${compact ? 'px-2 py-1 text-xs' : 'px-4 py-2 text-sm'}`}
               >
                 Connect
               </button>
+              {compactLogin && (
+                <button
+                  type="button"
+                  onClick={() => setLoginOpen(false)}
+                  className="no-drag mt-1 w-full rounded px-2 py-1 text-xs text-gray-400 hover:text-gray-200"
+                >
+                  Cancel
+                </button>
+              )}
             </form>
           </div>
         )}

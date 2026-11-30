@@ -14,7 +14,7 @@ describe('layout body blocks', () => {
 
   it('fills the body for tables, charts, tiles, rings and meters but not a text line', () => {
     for (const view of ['table', 'chart', 'list']) expect(fillsBody({ type: 'view', view: { type: view } })).toBe(true);
-    for (const type of ['stat', 'gauges', 'meters']) expect(fillsBody({ type })).toBe(true);
+    for (const type of ['stat', 'gauges', 'meters', 'terminal']) expect(fillsBody({ type })).toBe(true);
     expect(fillsBody({ type: 'text' })).toBe(false);
     expect(fillsBody({ type: 'view', view: { type: 'fields' } })).toBe(false);
   });

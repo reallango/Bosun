@@ -79,3 +79,29 @@ export function readRememberedShell(key: string, storage: Readable | null | unde
 export function rememberShell(key: string, ref: string, storage: Writable | null | undefined): void {
   try { storage?.setItem(key, ref); } catch { /* remembered only when the browser allows it */ }
 }
+
+/** The hidden widget-config key a Docker shell look uses for its chosen target (one per widget instance). */
+export const SHELL_TARGET_CONFIG_KEY = 'shell_container';
+
+/** The target saved in a widget's config, or null when it is absent or malformed. */
+export function readShellTarget(config: unknown): string | null {
+  if (!config || typeof config !== 'object' || Array.isArray(config)) return null;
+  const value = (config as Record<string, unknown>)[SHELL_TARGET_CONFIG_KEY];
+  return typeof value === 'string' && value ? value : null;
+}
+
+/** A copy of a widget's config with the chosen target saved under the hidden key. */
+export function withShellTarget(config: unknown, ref: string): Record<string, unknown> {
+  const base = config && typeof config === 'object' && !Array.isArray(config)
+    ? config as Record<string, unknown>
+    : {};
+  return { ...base, [SHELL_TARGET_CONFIG_KEY]: ref };
+}
+
+/** Who may attach to a live session: nobody (free), this view, or another view that must be taken over. */
+export type ShellOwnership = 'free' | 'mine' | 'other';
+
+export function shellOwnership(ownerId: string | null | undefined, viewerId: string, live: boolean): ShellOwnership {
+  if (!live || !ownerId) return 'free';
+  return ownerId === viewerId ? 'mine' : 'other';
+}

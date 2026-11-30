@@ -4,7 +4,7 @@
 export interface BodyBlockLike { type: string; view?: { type?: string } }
 
 export const fillsBody = (b: BodyBlockLike): boolean =>
-  b.type === 'stat' || b.type === 'gauges' || b.type === 'meters'
+  b.type === 'stat' || b.type === 'gauges' || b.type === 'meters' || b.type === 'terminal'
   || (b.type === 'view' && (b.view?.type === 'list' || b.view?.type === 'table' || b.view?.type === 'chart'));
 
 export const FILLED_BODY_CLASS = 'flex min-h-0 flex-1 flex-col overflow-hidden';

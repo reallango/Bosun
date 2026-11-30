@@ -1,7 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import {
-  pickShellRef, readRememberedShell, rememberShell, shellChoices, shellLastKey, shellSessionId, type ShellBlockSpec,
-} from './shell-session';
+import { pickShellRef, readRememberedShell, rememberShell, shellChoices, shellLastKey, shellSessionId, type ShellBlockSpec, readShellTarget, withShellTarget, shellOwnership } from './shell-session';
 
 const spec = (over: Partial<ShellBlockSpec> = {}): ShellBlockSpec => ({ ref: 'name', session: 'docker-shell', ...over });
 
@@ -90,5 +88,35 @@ describe('remembered target', () => {
     expect(readRememberedShell('k', broken)).toBeNull();
     expect(readRememberedShell('k', null)).toBeNull();
     expect(() => rememberShell('k', 'v', null)).not.toThrow();
+  });
+});
+
+describe('shell target config', () => {
+  it('reads a saved target and ignores malformed configs', () => {
+    expect(readShellTarget({ shell_container: 'web', look: 'shell' })).toBe('web');
+    expect(readShellTarget({ shell_container: '' })).toBeNull();
+    expect(readShellTarget({ shell_container: 3 })).toBeNull();
+    expect(readShellTarget({ look: 'shell' })).toBeNull();
+    expect(readShellTarget(null)).toBeNull();
+    expect(readShellTarget(['web'])).toBeNull();
+  });
+
+  it('keeps the other config keys when it saves a target', () => {
+    expect(withShellTarget({ look: 'shell', other: 1 }, 'db')).toEqual({ look: 'shell', other: 1, shell_container: 'db' });
+    expect(withShellTarget(undefined, 'web')).toEqual({ shell_container: 'web' });
+    expect(withShellTarget('bad', 'web')).toEqual({ shell_container: 'web' });
+  });
+});
+
+describe('shell ownership', () => {
+  it('lets a view attach when the session is not live or has no owner', () => {
+    expect(shellOwnership(null, 'view-a', true)).toBe('free');
+    expect(shellOwnership('view-a', 'view-a', false)).toBe('free');
+    expect(shellOwnership(undefined, 'view-a', true)).toBe('free');
+  });
+
+  it('reports this view as the owner and another view as a take-over', () => {
+    expect(shellOwnership('view-a', 'view-a', true)).toBe('mine');
+    expect(shellOwnership('view-b', 'view-a', true)).toBe('other');
   });
 });
