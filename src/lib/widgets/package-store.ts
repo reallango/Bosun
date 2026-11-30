@@ -10,13 +10,19 @@ import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { invalidatePermissionCache } from '@/lib/permissions/store';
 import { invalidateRuntimeCache } from '@/lib/widgets/runtime/execute';
 import { compareVersions, validateManifest, validateScriptFiles, manifestToJson, type PackageManifest, type PackageFiles } from '@/lib/widgets/package-manifest';
+import { apiLevelProblem } from '@/lib/widgets/api-level';
 import { reservedPackageNames } from '@/lib/widgets/system-packages';
 import { contentHashOf } from '@/lib/widgets/materialize';
 import { materializeNow } from '@/lib/widgets/materialize-db';
 import { markBundledRemoved, unmarkBundledRemoved, isBundledId } from '@/lib/widgets/bundled';
 import { packageSecretRows } from '@/lib/widgets/package-secrets';
+import { historyStatements } from '@/lib/widgets/package-history';
 import { cancelJob } from '@/lib/widgets/jobs/runtime';
 import { finishJob, getJob } from '@/lib/widgets/jobs/store';
+import { minSizeStatements, parseMinSize, parseStoredMinSizes, type MinSizeRow } from '@/lib/widgets/instance-min-size';
+import { toGridSizes } from '@/lib/widgets/min-sizes';
+import { looksInGridUnits } from '@/lib/widgets/runtime/looks';
+import { BUILTIN_REPO, packageRepository } from '@/lib/widgets/package-repository';
 
 export class PackageError extends Error {
   status: number;
@@ -36,6 +42,8 @@ export interface InstalledPackage {
   author: string;
   source: 'github' | 'upload' | 'bundled';
   sourceRef: string | null;
+  /** The GitHub repository a github package came from (owner/name), null for a zip or a bundled package. */
+  sourceRepo?: string | null;
   installedAt: string;
   updatedAt: string;
   widgetTypes: string[];
@@ -53,6 +61,7 @@ function toInstalled(row: Record<string, unknown>): InstalledPackage | null {
   return {
     id: String(row.id), name: String(row.name), version: String(row.version), description: String(row.description ?? ''),
     author: String(row.author ?? ''), source: row.source === 'github' ? 'github' : row.source === 'bundled' ? 'bundled' : 'upload', sourceRef: row.source_ref ? String(row.source_ref) : null,
+    sourceRepo: row.source_repo ? String(row.source_repo) : null,
     installedAt: String(row.installed_at), updatedAt: String(row.updated_at),
     widgetTypes: v.value.widgets.map(w => w.type), permissions: v.value.permissions.map(p => p.id), manifest: v.value,
   };
@@ -87,6 +96,8 @@ export interface InstallOptions {
   files: PackageFiles;
   source: 'github' | 'upload' | 'bundled';
   sourceRef?: string | null;
+  /** The GitHub repository (owner/name) a github package came from. */
+  sourceRepo?: string | null;
   userId?: string | null;
   /** Allow replacing an installed package with an older or equal version (re-import). Off by default. */
   allowSameOrOlder?: boolean;
@@ -104,12 +115,25 @@ export interface InstallResult {
 
 /**
  * Where a package comes from, for deciding whether a replacement may inherit the secrets stored for the installed one:
- * the Bosun repository (installed from GitHub or bundled with Bosun, any branch) or a zip upload, plus the author the
- * manifest names. A package with the same id from somewhere else is a different package and starts without secrets.
+ * one GitHub repository (or the bundled copy of the built-in repository) or a zip upload, plus the author the manifest
+ * names. A package with the same id from somewhere else is a different package and starts without secrets.
  */
-export function sameOrigin(installed: { source: string; author: string }, next: { source: string; author: string }): boolean {
-  const origin = (src: string) => (src === 'upload' ? 'upload' : 'repo');
-  return origin(installed.source) === origin(next.source) && installed.author.trim() === next.author.trim();
+export function sameOrigin(
+  installed: { source: string; author: string; sourceRepo?: string | null },
+  next: { source: string; author: string; sourceRepo?: string | null },
+): boolean {
+  if (installed.source === 'upload' || next.source === 'upload') return installed.source === next.source && installed.author.trim() === next.author.trim();
+  const installedRepo = packageRepository(installed);
+  return installedRepo !== null && installedRepo === packageRepository(next) && installed.author.trim() === next.author.trim();
+}
+
+/** Is this install replacing an installed package that came from a different repository? */
+export function isDifferentRepository(
+  installed: { source: string; sourceRepo?: string | null } | null | undefined,
+  nextRepo: string | null | undefined,
+): boolean {
+  const installedRepo = installed ? packageRepository(installed) : null;
+  return !!installedRepo && !!nextRepo && installedRepo !== nextRepo;
 }
 
 /** The SQL condition (and its parameters) that matches exactly the stored secrets of a package (no LIKE: "_" is a wildcard there). */
@@ -122,7 +146,7 @@ async function hasStoredSecrets(id: string): Promise<boolean> {
 }
 
 /** Would installing `next` over the installed package with the same id delete the secrets stored for it? */
-export async function secretsWouldBeCleared(next: { id: string; source: string; author: string }): Promise<boolean> {
+export async function secretsWouldBeCleared(next: { id: string; source: string; author: string; sourceRepo?: string | null }): Promise<boolean> {
   const existing = await getInstalledPackage(next.id);
   if (!existing || sameOrigin(existing.pkg, next)) return false;
   return hasStoredSecrets(next.id);
@@ -146,6 +170,8 @@ export function sectionRowsOf(types: string[]): { where: string; params: unknown
 /** Install a validated package, or upgrade the installed one. */
 export async function installPackage(opts: InstallOptions): Promise<InstallResult> {
   const { manifest, files } = opts;
+  const apiProblem = apiLevelProblem(manifest.requires);
+  if (apiProblem) throw new PackageError(apiProblem, 422, 'NEWER_BOSUN_REQUIRED');
   const scriptCheck = validateScriptFiles(manifest, files);
   if (!scriptCheck.ok) throw new PackageError(scriptCheck.error, 400, 'MISSING_SCRIPT');
   const { ids, types } = reservedPackageNames();
@@ -155,7 +181,8 @@ export async function installPackage(opts: InstallOptions): Promise<InstallResul
   const existing = await getInstalledPackage(manifest.id);
   const previousVersion = existing?.pkg.version ?? null;
   // A package with the same id from another source or author must not inherit the secrets an admin set for the installed one.
-  const secretsCleared = !!existing && !sameOrigin(existing.pkg, { source: opts.source, author: manifest.author }) && (await hasStoredSecrets(manifest.id));
+  const secretsCleared = !!existing && !sameOrigin(existing.pkg, { source: opts.source, author: manifest.author, sourceRepo: opts.sourceRepo })
+    && (await hasStoredSecrets(manifest.id));
   if (existing && !opts.allowSameOrOlder && compareVersions(manifest.version, existing.pkg.version) <= 0) {
     throw new PackageError(`Version ${existing.pkg.version} is already installed (this is ${manifest.version})`, 409, 'NOT_NEWER');
   }
@@ -186,31 +213,36 @@ export async function installPackage(opts: InstallOptions): Promise<InstallResul
 
   const source = `package:${manifest.id}`;
   const stmts: { sql: string; params?: unknown[] }[] = [];
+  // Keep the version this install replaces (manifest and files), so a Bosun rollback can put it back. The same
+  // transaction prunes the older copies, so a failed install leaves no history behind.
+  if (existing) stmts.push(...historyStatements(existing.pkg, existing.files));
   // What every node compares with the copy on its disk (see materialize.ts).
   const manifestJson = JSON.stringify(manifestToJson(manifest));
   const contentHash = contentHashOf(manifestJson, files);
   stmts.push({
-    sql: `INSERT INTO widget_packages (id, name, version, description, author, source, source_ref, manifest, files, installed_by, content_hash)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+    sql: `INSERT INTO widget_packages (id, name, version, description, author, source, source_ref, source_repo, manifest, files, installed_by, content_hash)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
           ON CONFLICT(id) DO UPDATE SET name = excluded.name, version = excluded.version, description = excluded.description,
-            author = excluded.author, source = excluded.source, source_ref = excluded.source_ref, manifest = excluded.manifest,
-            files = excluded.files, content_hash = excluded.content_hash, updated_at = CURRENT_TIMESTAMP`,
+            author = excluded.author, source = excluded.source, source_ref = excluded.source_ref, source_repo = excluded.source_repo,
+            manifest = excluded.manifest, files = excluded.files, content_hash = excluded.content_hash, updated_at = CURRENT_TIMESTAMP`,
     params: [manifest.id, manifest.name, manifest.version, manifest.description, manifest.author, opts.source, opts.sourceRef ?? null,
-      manifestJson, JSON.stringify(files), opts.userId ?? null, contentHash],
+      opts.sourceRepo ?? null, manifestJson, JSON.stringify(files), opts.userId ?? null, contentHash],
   });
   for (const w of manifest.widgets) {
     const c = w.columns;
     stmts.push({
-      sql: `INSERT INTO custom_widgets (id, type, display_name, description, icon, category, default_size, min_size, refresh_interval,
+      sql: `INSERT INTO custom_widgets (id, type, display_name, description, icon, category, default_size, min_size, min_sizes, max_size, phone_height, refresh_interval,
               supports_linux, supports_windows, config_schema, enabled, builtin, package_id, spec)
-            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?)
             ON CONFLICT(type) DO UPDATE SET display_name = excluded.display_name, description = excluded.description, icon = excluded.icon,
-              category = excluded.category, default_size = excluded.default_size, min_size = excluded.min_size,
+              category = excluded.category, default_size = excluded.default_size, min_size = excluded.min_size, min_sizes = excluded.min_sizes,
+              max_size = excluded.max_size, phone_height = excluded.phone_height,
               refresh_interval = excluded.refresh_interval, supports_linux = excluded.supports_linux,
               supports_windows = excluded.supports_windows, config_schema = excluded.config_schema,
               package_id = excluded.package_id, builtin = 0, spec = excluded.spec, updated_at = CURRENT_TIMESTAMP`,
       params: [`pkg-${manifest.id}-${w.type}`, w.type, c.display_name, c.description ?? '', c.icon ?? 'puzzle', c.category ?? 'custom',
-        c.default_size ?? '{"w":8,"h":6}', c.min_size ?? '{"w":4,"h":4}', c.refresh_interval ?? 30,
+        c.default_size ?? '{"w":8,"h":6}', c.min_size ?? (c.min_sizes ? null : '{"w":4,"h":4}'), c.min_sizes ?? null,
+        c.max_size ?? null, c.phone_height ?? null, c.refresh_interval ?? 30,
         c.supports_linux ?? 1, c.supports_windows ?? 1, c.config_schema ?? '[]', manifest.id, w.spec ? JSON.stringify(w.spec) : null],
     });
   }
@@ -254,6 +286,17 @@ export async function installPackage(opts: InstallOptions): Promise<InstallResul
       params: [p.id, source, p.label, p.description, p.group, p.defaultLevel, p.risk, p.scope, JSON.stringify(p.implies)],
     });
   }
+
+  // A new version can lower a widget's smallest size. Lower the floor stored on the instances already on dashboards
+  // too, so they can be made smaller without being removed and added again. An instance whose look asks for a larger
+  // floor keeps it.
+  const declaredMin = new Map(manifest.widgets.map(w => [w.type, toGridSizes(parseStoredMinSizes(w.columns.min_sizes) ?? [parseMinSize(w.columns.min_size)])]));
+  const looksByType = new Map(manifest.widgets.map(w => [w.type, looksInGridUnits(w.spec?.looks)]));
+  const instances = await rqlite.query(
+    `SELECT id, widget_type, grid_min_w, grid_min_h, grid_min_sizes, config FROM widgets WHERE widget_type IN (${placeholders(newTypes.length)})`,
+    newTypes,
+  );
+  stmts.push(...minSizeStatements(rowsToObjects(instances) as unknown as MinSizeRow[], declaredMin, looksByType));
 
   await rqlite.executeBatch(stmts as { sql: string; params?: never[] }[], { transaction: true });
   await unmarkBundledRemoved(manifest.id).catch(() => {});

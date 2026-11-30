@@ -17,6 +17,7 @@
  */
 import { rqlite, rowsToObjects } from './rqlite-client';
 import { runMigrations } from './migrations';
+import { scaleWidgetGridRow } from './grid-scale';
 import { invalidateUserStatus } from '@/lib/auth/user-status';
 import { invalidateApiKeyCache } from '@/lib/auth/api-key-auth';
 import { invalidatePermissionCache } from '@/lib/permissions/store';
@@ -60,6 +61,9 @@ export const BACKUP_TABLES: string[] = [
   'widget_packages',
   'metric_definitions',
   'access_requests',
+  'task_dismissals',
+  'schedules',
+  'schedule_runs',
 ];
 
 // Tables excluded by default because they can grow very large.
@@ -313,12 +317,15 @@ export async function importDatabase(
 
   const counts: Record<string, number> = {};
   const replace = options.replace ?? false;
+  const oldGrid = Number(doc.meta.schemaVersion) < 31;
   for (const table of BACKUP_TABLES) {
     const rows = doc.tables[table];
     if (!rows || rows.length === 0) continue;
 
+    // A JSON export from before migration 31 stores the old grid units; convert its widget rows on the way in.
+    const incomingRows = table === 'widgets' && oldGrid ? rows.map(row => scaleWidgetGridRow(row)) : rows;
     // Skip rows whose redacted secrets would overwrite real credentials with a placeholder.
-    const usableRows = rows.filter(row =>
+    const usableRows = incomingRows.filter(row =>
       !SECRET_COLUMNS.some(col => row[col] === REDACTED_PLACEHOLDER),
     );
     if (usableRows.length < rows.length) {

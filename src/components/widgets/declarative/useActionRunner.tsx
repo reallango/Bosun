@@ -7,9 +7,11 @@ import { X } from 'lucide-react';
 import { useAuth } from '@/hooks/useAuth';
 import { useWidgetJob } from '@/hooks/useWidgetJob';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
+import { readJson } from '@/lib/api/readJson';
 import { WidgetLoading } from '@/components/widgets/WidgetLoading';
 import { ConfirmActionDialog, apiAction } from '@/components/widgets/shared/ConfirmActionDialog';
 import { fillTemplate, getPath, type ParamSpec } from '@/lib/widgets/runtime/spec';
+import { shellSessionId } from '@/lib/widgets/runtime/shell-session';
 import type { PublicActionLike } from '@/lib/widgets/runtime/layout';
 import { hasRole } from '@/lib/auth/levels';
 import { IconBtn, type Row } from './parts';
@@ -63,7 +65,7 @@ export function useActionRunner(o: Options) {
   const [notice, setNotice] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [output, setOutput] = useState<{ title: string; text: string } | null>(null);
-  const [shellFor, setShellFor] = useState<{ token: string; label: string } | null>(null);
+  const [shellFor, setShellFor] = useState<{ token: string; label: string; sessionId: string } | null>(null);
   const { job, refresh: refreshJob, cancel } = useWidgetJob(o.serverId, o.widgetType, o.actions.some(a => a.job));
   const settled = useRef(false);
   const lastConfirmError = useRef<string | undefined>(undefined);
@@ -81,24 +83,39 @@ export function useActionRunner(o: Options) {
   // A web terminal asks for the person's own login and is only available to Full access; the action's permission still applies.
   const allowed = useCallback((a: PublicAction) => can(a.permission, o.serverId) && (a.kind !== 'terminal' || hasRole(user?.role, 'admin')), [can, o.serverId, user?.role]);
 
-  /** Runs the action; throws when it fails (a confirmation dialog shows the message). */
-  const run = useCallback(async (action: PublicAction, row: Row | null, override?: Record<string, unknown>, extra?: SubmitExtra) => {
+  /** Runs the action; throws when it fails (a confirmation dialog shows the message). Resolves with the job id for a background job. */
+  const run = useCallback(async (action: PublicAction, row: Row | null, override?: Record<string, unknown>, extra?: SubmitExtra): Promise<{ jobId?: string }> => {
     setBusy(action.id);
     try {
       const d = await apiAction(fetchWithAuth, `/api/servers/${o.serverId}/widget-actions/${encodeURIComponent(o.widgetType)}/${encodeURIComponent(action.id)}`, 'POST', {
         params: override ?? paramsFor(action, row), ...(action.confirm ? { confirm: true } : {}), ...(o.version >= 2 ? { widgetId: o.widgetId } : {}),
         ...(extra?.origin ? { origin: extra.origin } : {}), ...(extra?.savedFrom ? { savedFrom: extra.savedFrom } : {}),
       }) as { success?: boolean; output?: string; error?: string; exitCode?: number; timedOut?: boolean; message?: string; jobId?: string };
-      if (d.jobId) { setNotice(`${action.label} started. Follow it with the bell at the top (Tasks): its steps, its log, and the way back to this screen.`); await refreshJob(); return; }   // started in the background
+      if (d.jobId) { setNotice(`${action.label} started. Follow it with the bell at the top (Tasks): its steps, its log, and the way back to this screen.`); await refreshJob(); return { jobId: d.jobId }; }   // started in the background
       const text = [d.output, d.error].filter(s => s && s.trim()).join('\n').trim();
       if (!d.success) throw new Error((d.message || text).slice(0, 300) || (d.timedOut ? 'The command timed out' : `The command failed (exit ${d.exitCode})`));
       if (action.result === 'text') setOutput({ title: `${action.label}${row && o.rowTitle ? `: ${o.rowTitle(row)}` : ''}`, text: text || '(no output)' });
       else if (action.result === 'toast') setNotice(`${action.label}: ${d.message || (text ? text.split('\n')[0].slice(0, 120) : 'done')}`);
       if (action.after === 'refresh') setTimeout(o.changed, 2500);
+      return {};
     } finally {
       setBusy(null);
     }
   }, [o.serverId, o.widgetType, o.widgetId, o.version, o.rowTitle, o.changed, refreshJob]);
+
+  /** Wait until a background job ends; throws when it failed, was cancelled or disappeared. */
+  const waitForJob = useCallback(async (jobId: string): Promise<void> => {
+    for (;;) {
+      await new Promise(resolve => setTimeout(resolve, 1000));
+      const res = await fetchWithAuth(`/api/servers/${o.serverId}/widget-jobs/${encodeURIComponent(o.widgetType)}?id=${encodeURIComponent(jobId)}`);
+      const json = await readJson<{ data?: { job?: { status?: string; message?: string | null } | null } }>(res);
+      const job = json.data?.job;
+      if (!job) throw new Error('The task disappeared before it finished');
+      if (job.status === 'running') continue;
+      if (job.status !== 'success') throw new Error(job.message || (job.status === 'cancelled' ? 'The task was cancelled' : `The task ${job.status || 'failed'}`));
+      return;
+    }
+  }, [o.serverId, o.widgetType]);
 
   /** Start an action from a row, a button or a form. Asks for confirmation first when the action does. */
   const start = useCallback((action: PublicAction, row: Row | null, params?: Record<string, unknown>) => {
@@ -107,8 +124,9 @@ export function useActionRunner(o: Options) {
       const ref = action.terminal ? String(getPath(row, action.terminal.ref) ?? '') : '';
       if (!ref) { setNotice(`${action.label}: this row has nothing to open it in`); return; }
       // The server checks the target and signs the command the package declared; the terminal then asks for the person's own login.
+      const sessionId = shellSessionId(action.terminal?.session || action.id, o.serverId, ref);
       apiAction(fetchWithAuth, `/api/servers/${o.serverId}/widget-actions/${encodeURIComponent(o.widgetType)}/${encodeURIComponent(action.id)}`, 'POST', { ref })
-        .then(d => { const x = d as { token?: string; label?: string }; if (x.token) setShellFor({ token: x.token, label: x.label || ref }); else setNotice(`${action.label}: no terminal token was returned`); })
+        .then(d => { const x = d as { token?: string; label?: string }; if (x.token) setShellFor({ token: x.token, label: x.label || ref, sessionId }); else setNotice(`${action.label}: no terminal token was returned`); })
         .catch(err => setNotice(`${action.label}: ${err instanceof Error ? err.message : String(err)}`));
       return;
     }
@@ -155,14 +173,14 @@ export function useActionRunner(o: Options) {
       <Dialog.Root open={!!shellFor} onOpenChange={open => { if (!open) setShellFor(null); }}>
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-[60] bg-black/50" />
-          <Dialog.Content className="fixed inset-0 z-[60] flex flex-col bg-white p-2 shadow-xl dark:bg-gray-900 sm:inset-6 sm:rounded-xl sm:border sm:border-gray-700 lg:inset-x-[8%]">
+          <Dialog.Content className="fixed inset-0 z-[60] flex flex-col bg-background p-2 text-foreground shadow-xl sm:inset-6 sm:rounded-xl sm:border sm:border-border lg:inset-x-[8%]">
             <div className="mb-2 flex items-center justify-between gap-2 px-1">
               <Dialog.Title className="truncate font-semibold">{shellFor?.label}</Dialog.Title>
               <Dialog.Description className="sr-only">Interactive terminal session</Dialog.Description>
               <Dialog.Close asChild><IconBtn label="Close shell"><X /></IconBtn></Dialog.Close>
             </div>
             <div className="min-h-0 flex-1">
-              {shellFor && <SSHTerminalWidget widgetId={`${o.widgetId}:exec:${shellFor.label}`} serverId={o.serverId} cmdToken={shellFor.token} cmdLabel={shellFor.label} />}
+              {shellFor && <SSHTerminalWidget widgetId={o.widgetId} sessionId={shellFor.sessionId} serverId={o.serverId} cmdToken={shellFor.token} cmdLabel={shellFor.label} takeOverOnMount />}
             </div>
           </Dialog.Content>
         </Dialog.Portal>
@@ -171,7 +189,7 @@ export function useActionRunner(o: Options) {
       <Dialog.Root open={!!output} onOpenChange={open => { if (!open) setOutput(null); }}>
         <Dialog.Portal>
           <Dialog.Overlay className="fixed inset-0 z-[60] bg-black/50" />
-          <Dialog.Content className="fixed inset-2 z-[60] flex flex-col rounded-xl border border-gray-200 bg-white p-3 shadow-xl dark:border-gray-700 dark:bg-gray-900 sm:inset-8 lg:inset-x-[10%]">
+          <Dialog.Content className="fixed inset-2 z-[60] flex flex-col rounded-xl border border-border bg-card p-3 text-card-foreground shadow-xl sm:inset-8 lg:inset-x-[10%]">
             <div className="mb-2 flex items-center justify-between gap-2">
               <Dialog.Title className="truncate font-semibold">{output?.title}</Dialog.Title>
               <Dialog.Description className="sr-only">Output of the action</Dialog.Description>
@@ -184,5 +202,5 @@ export function useActionRunner(o: Options) {
     </>
   );
 
-  return { busy, notice, setNotice, job, cancelJob: cancel, allowed, run, start, submit, dialogs };
+  return { busy, notice, setNotice, job, cancelJob: cancel, allowed, run, waitForJob, start, submit, dialogs };
 }

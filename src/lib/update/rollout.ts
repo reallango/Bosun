@@ -1,12 +1,13 @@
 /**
  * Self-update: move every Bosun node to the newest published image of a channel (a branch), one node at a time.
  *
- * Images come from the image workflow (ghcr.io/<owner>/bosun:<branch>, :sha-<commit>). Each node's Bosun stack must be a
- * Bosun stack (imported, so its compose files are stored on the host): the widget that declares `stacks.retag` pulls the
- * image on that host, tags it as the image the Bosun service runs (bosun:latest, say) and re-creates that service in the
- * background, without rewriting the compose file. Before anything changes the database is backed up into the data volume.
+ * Images come from the image workflow (ghcr.io/<owner>/bosun:<branch>, :sha-<commit>). Each node records the server and
+ * container it runs in; core reads that container's settings from `docker inspect` and recreates it from the same settings
+ * with the new image (no widget involved). The old container is kept until the new one answers, so a node that does not
+ * come back is rolled back to the previous image. Before anything changes the database is backed up into the data volume.
  * Nodes are updated one at a time, each waited for until it answers on the new commit and is back in the cluster; this node
  * goes last (it restarts itself), and when it comes back on the new commit it closes the record and reports in the bell.
+ * A rollback is the same flow to the commit the last finished rollout came from, using its published `sha-<7>` image.
  */
 import fs from 'fs';
 import path from 'path';
@@ -16,38 +17,67 @@ import { getConfig, setConfig } from '@/lib/db/migrations';
 import { logAudit } from '@/lib/audit/logger';
 import { notify } from '@/lib/notifications/store';
 import { nodeName } from '@/lib/network/node-host';
-import { stackManager } from '@/lib/portainer/import';
-import { loadDataset, loadRuntimeData } from '@/lib/widgets/runtime/execute';
-import { runWidgetAction } from '@/lib/widgets/runtime/run-action';
 import { imageRevision } from './registry';
-import { health, listNodes, type NodeStatus } from './nodes';
+import { inspectBosunContainer, removeBosunBackup, replaceBosunContainer, restoreBosunContainer } from './self-container';
+import { health, listNodes, configuredWebPort, recordSelf, webAddress, type NodeStatus } from './nodes';
 import { bosunVersion, commitTag } from './version';
+import { UpdateError } from './errors';
+import { previousCommit, rollbackImageProblem, rollbackTarget, rolloutRunning, sameCommit, usableCommit, type RolloutKind } from './rollback';
+import { clusterMinimumLevel } from '@/lib/widgets/cluster-level';
+import { listInstalledPackages } from '@/lib/widgets/package-store';
+import {
+  packageRollbackPreview, rollbackPackages, snapshotPackages, describePackageRollback,
+  type PackageChoice, type PackageRollbackItem, type PackageRollbackOutcome, type PackageSnapshotEntry,
+} from '@/lib/widgets/package-rollback';
+import { clearPackageHolds } from '@/lib/widgets/package-hold';
+import { activeUpdatingNodes } from './active-nodes';
+
+export { UpdateError } from './errors';
+export type { RolloutKind } from './rollback';
+export type { PackageChoice, PackageSnapshotEntry, PackageRollbackOutcome } from '@/lib/widgets/package-rollback';
 
 export interface UpdateConfig { image: string; channel: string; webPort: number }
-export interface Latest { commit: string | null; checked_at: string; error: string | null }
+export interface Latest { commit: string | null; checked_at: string; error: string | null; version?: string | null; api_level?: number | null }
 export interface PlanStep {
   node: string; self: boolean; server_id: string | null; project: string | null; service: string | null; as: string | null;
+  /** The container Bosun runs in on that server. */
+  container: string | null;
   status: 'pending' | 'running' | 'restarting' | 'done' | 'failed' | 'skipped'; message: string | null;
+  /** The commit this node ran before the rollout (null when it did not say). */
+  from: string | null;
 }
 export interface Rollout {
-  id: string; target: string; image: string; started_by: string; started_at: string; finished_at: string | null;
-  status: 'running' | 'done' | 'failed'; backup: string | null; steps: PlanStep[];
+  id: string; kind: RolloutKind; target: string; from: string | null; image: string; started_by: string; started_at: string;
+  finished_at: string | null; status: 'running' | 'done' | 'failed'; backup: string | null; steps: PlanStep[];
+  /** Last progress write; used to ignore a stale record when reporting an offline node. */
+  updated_at?: string;
+  /** Every installed widget package when this rollout started, so a later rollback knows which versions to restore. */
+  packages?: PackageSnapshotEntry[];
+  /** The widget API level of the build the cluster ran before this rollout. */
+  from_api_level?: number | null;
+  /** The widget API level of the build this rollout moves to. */
+  to_api_level?: number | null;
+  /** What the package rollback did (a rollback only). */
+  package_rollback?: PackageRollbackOutcome | null;
 }
 
-export class UpdateError extends Error {
-  constructor(message: string, readonly status = 409, readonly code = 'UPDATE_NOT_READY') { super(message); }
+/** What a rollback would do with the installed widget packages, shown before it is confirmed. */
+export interface RollbackPackagePreview {
+  target: string;
+  targetApiLevel: number | null;
+  packages: PackageRollbackItem[];
 }
 
 const IMAGE_RE = /^[a-z0-9.-]+\.[a-z]{2,}(:\d+)?\/[a-z0-9._/-]+$/;
 const CHANNEL_RE = /^[A-Za-z0-9._-]{1,60}$/;
 
 export async function getUpdateConfig(): Promise<UpdateConfig> {
-  const [image, channel, port] = await Promise.all([getConfig('update.image'), getConfig('update.channel'), getConfig('update.web_port')]);
+  const [image, channel, webPort] = await Promise.all([getConfig('update.image'), getConfig('update.channel'), configuredWebPort()]);
   const own = bosunVersion().channel;
   return {
     image: image && IMAGE_RE.test(image) ? image : 'ghcr.io/reallango/bosun',
     channel: channel && CHANNEL_RE.test(channel) ? channel : (own !== 'local' && CHANNEL_RE.test(own) ? own : 'main'),
-    webPort: Number(port) > 0 && Number(port) < 65536 ? Number(port) : 3042,
+    webPort,
   };
 }
 
@@ -65,8 +95,17 @@ async function readJson<T>(key: string): Promise<T | null> {
 }
 const writeJson = (key: string, v: unknown) => setConfig(key, JSON.stringify(v));
 
-export const getRollout = () => readJson<Rollout>('update.rollout');
-const saveRollout = (r: Rollout) => writeJson('update.rollout', r);
+export async function getRollout(): Promise<Rollout | null> {
+  const r = await readJson<Rollout>('update.rollout');
+  if (!r) return null;
+  return {
+    ...r,
+    kind: r.kind === 'rollback' ? 'rollback' : 'update',
+    from: usableCommit(r.from),
+    steps: Array.isArray(r.steps) ? r.steps.map(s => ({ ...s, container: typeof s.container === 'string' ? s.container : null, from: usableCommit(s.from) })) : [],
+  };
+}
+const saveRollout = (r: Rollout) => { r.updated_at = new Date().toISOString(); return writeJson('update.rollout', r); };
 
 /** Ask the registry which commit the channel's image is, remember it, and announce it when a node runs something else. */
 export async function checkForUpdate(): Promise<Latest> {
@@ -74,14 +113,19 @@ export async function checkForUpdate(): Promise<Latest> {
   let latest: Latest;
   try {
     const r = await imageRevision(cfg.image, cfg.channel);
-    latest = { commit: r.commit, checked_at: new Date().toISOString(), error: r.commit ? null : `no image for "${cfg.channel}" yet (the image workflow publishes main and dev)` };
+    latest = {
+      commit: r.commit, checked_at: new Date().toISOString(),
+      error: r.commit ? null : `no image for "${cfg.channel}" yet (the image workflow publishes main and dev)`,
+      version: r.version ?? null,
+      api_level: r.apiLevel ?? null,
+    };
   } catch (e) {
     latest = { commit: null, checked_at: new Date().toISOString(), error: e instanceof Error ? e.message : String(e) };
   }
   await writeJson('update.latest', latest);
   if (latest.commit) {
     const nodes = await listNodes(cfg.webPort).catch(() => [] as NodeStatus[]);
-    const behind = nodes.filter(n => n.commit && !latest.commit!.startsWith(n.commit.slice(0, 7)) && !n.commit.startsWith(latest.commit!.slice(0, 7)));
+    const behind = nodes.filter(n => n.commit && !sameCommit(n.commit, latest.commit));
     if (behind.length) {
       await notify({
         kind: 'bosun_update', severity: 'info', title: `Bosun update available: ${latest.commit.slice(0, 7)} (${cfg.channel})`,
@@ -93,34 +137,36 @@ export async function checkForUpdate(): Promise<Latest> {
   return latest;
 }
 
-type Row = Record<string, unknown>;
-const str = (v: unknown) => (typeof v === 'string' ? v : v == null ? '' : String(v));
-
 /** For each node: where its Bosun runs (server, Bosun stack and service, image name) and what stops an update. */
-export async function plan(nodes: NodeStatus[]): Promise<{ steps: PlanStep[]; problems: string[] }> {
+export async function plan(nodes: NodeStatus[], opts?: { updating?: ReadonlySet<string> }): Promise<{ steps: PlanStep[]; problems: string[] }> {
   const problems: string[] = [];
-  const loaded = await stackManager();
-  if (!loaded?.spec.stacks?.retag) return { steps: [], problems: ['No installed widget can move a stack to a new image (the Docker widget does from 1.0.12)'] };
-  const f = loaded.spec.stacks.fields;
   const steps: PlanStep[] = [];
   for (const n of nodes) {
-    const step: PlanStep = { node: n.id, self: n.self, server_id: n.record?.server_id ?? null, project: null, service: null, as: null, status: 'pending', message: null };
+    // This node's record is written at boot and every 30 minutes. Right after its server was added, or after its
+    // container was recreated, it is stale: write it again now instead of reporting a problem that is already solved.
+    if (n.self && n.reachable && n.healthy) {
+      const stale = !n.record?.server_id
+        || !(await inspectBosunContainer(n.record.server_id, n.record.container_id || '').then(() => true, () => false));
+      if (stale) n.record = await recordSelf().catch(() => n.record);
+    }
+    const step: PlanStep = {
+      node: n.id, self: n.self, server_id: n.record?.server_id ?? null, project: null, service: null, as: null, container: null,
+      status: 'pending', message: null, from: usableCommit(n.commit),
+    };
     steps.push(step);
-    if (!n.reachable || !n.healthy) { problems.push(`${n.id} is not reachable${n.web ? ` at ${n.web}` : ''}`); continue; }
-    if (!n.record?.server_id) { problems.push(`${n.id} does not know which server it runs on (add that server, or set it under Settings → Wake-on-LAN)`); continue; }
-    const rt = await loadRuntimeData(n.record.server_id, loaded).catch(() => null);
-    const rows: Row[] = Array.isArray(rt?.data) ? rt!.data as Row[] : [];
-    const cid = n.record.container_id ?? '';
-    const row = rows.find(r => { const id = str(r[f.id]); return !!id && !!cid && (id.startsWith(cid.slice(0, 12)) || cid.startsWith(id.slice(0, 12))); });
-    if (!row) { problems.push(`${n.id}: its container was not found on its server (wait for the next poll)`); continue; }
-    step.project = str(row[f.project]) || null;
-    step.service = str(row[f.service]) || null;
-    step.as = str(row.image) || null;
-    if (!step.project || !step.service || !step.as) { problems.push(`${n.id}: its container is not part of a Compose stack`); continue; }
-    const listed = await loadDataset(n.record.server_id, loaded, loaded.spec.stacks.list, {}).catch(() => null);
-    const stack = (Array.isArray(listed?.data) ? listed!.data as Row[] : []).find(s => str(s.name) === step.project);
-    if (!stack || str(stack.source) === 'external') {
-      problems.push(`${n.id}: its stack "${step.project}" is not a Bosun stack yet: import it (Settings → Servers → its server → Import stacks, from another node's address)`);
+    // The node a running rollout is replacing restarts on purpose: its absence is progress, not a problem.
+    const addProblem = (message: string) => { if (!opts?.updating?.has(n.id)) problems.push(message); };
+    if (!n.reachable || !n.healthy) { addProblem(`${n.id} is not reachable${n.web ? ` at ${n.web}` : ''}`); continue; }
+    if (!n.record?.server_id) { addProblem(`${n.id} does not know which server it runs on (add that server, or set it under Settings → Wake-on-LAN)`); continue; }
+    try {
+      const c = await inspectBosunContainer(n.record.server_id, n.record.container_id || '');
+      step.container = c.name;
+      step.project = c.project;
+      step.service = c.service;
+      step.as = c.composeImage || c.image || null;
+      if (!c.image) addProblem(`${n.id}: the image of its container is unknown`);
+    } catch (e) {
+      addProblem(`${n.id}: its container was not found on its server (${e instanceof Error ? e.message : String(e)})${n.self ? '' : '. If it restarted in the last minute, check again: each node records its container shortly after it starts'}`);
     }
   }
   return { steps, problems };
@@ -141,77 +187,215 @@ export async function updateStatus() {
   const config = await getUpdateConfig();
   const nodes = await listNodes(config.webPort);
   const latest = await readJson<Latest>('update.latest');
-  const { steps, problems } = await plan(nodes);
-  return { config, running: bosunVersion(), latest, nodes, plan: steps, problems, rollout: await getRollout() };
+  const rollout = await getRollout();
+  const updating = activeUpdatingNodes(rollout);
+  const { steps, problems } = await plan(nodes, { updating: new Set(updating) });
+  const previous = previousCommit(rollout);
+  const rollbackPackages = previous ? await rollbackPackagePreview(rollout, previous) : null;
+  return { config, running: bosunVersion(), latest, nodes, plan: steps, problems, updating, rollout, previous, rollbackPackages };
+}
+
+/**
+ * The widget packages a rollback to `target` would find, for the confirmation screen. The target build's level comes
+ * from the rollout being undone: it recorded the level the nodes reported before it began. Older records have none,
+ * so no package is called incompatible there.
+ */
+async function rollbackPackagePreview(rollout: Rollout | null, target: string): Promise<RollbackPackagePreview> {
+  const targetApiLevel = rollout && typeof rollout.from_api_level === 'number' ? rollout.from_api_level : null;
+  const installed = await listInstalledPackages().catch(() => []);
+  const packages = await packageRollbackPreview(installed, rollout?.packages ?? [], targetApiLevel).catch(() => []);
+  return { target, targetApiLevel, packages };
+}
+
+/** The widget API level of the build a rollback goes to. The rollout record is the most robust source (no registry call). */
+export function rollbackTargetApiLevel(record: Rollout | null, imageApiLevel: number | null): number | null {
+  if (record && typeof record.from_api_level === 'number') return record.from_api_level;
+  return imageApiLevel;
+}
+
+/** The lowest widget API level among the cluster's voters (null when one did not say). Pure. */
+export function clusterMinimumFrom(nodes: { id: string; apiLevel: number | null }[]): number | null {
+  return clusterMinimumLevel(nodes.map(n => ({ id: n.id, level: n.apiLevel })));
+}
+
+/** Nodes that already run `target` are left alone. */
+function markSkipped(steps: PlanStep[], nodes: NodeStatus[], target: string): void {
+  for (const s of steps) {
+    const n = nodes.find(x => x.id === s.node);
+    if (sameCommit(n?.commit, target)) { s.status = 'skipped'; s.message = 'already on this version'; }
+  }
+}
+
+interface Launch {
+  target: string; kind: RolloutKind; from: string | null;
+  packages: PackageSnapshotEntry[];
+  fromApiLevel: number | null;
+  toApiLevel: number | null;
+  /** Runs after the database backup and before any node moves (the package rollback of a rollback). */
+  preRun?: () => Promise<PackageRollbackOutcome>;
+}
+
+/** Back up, record the rollout, and start moving the nodes. Returns at once; progress is in the record and the bell. */
+async function launch(auth: TokenPayload, l: Launch, cfg: UpdateConfig, steps: PlanStep[], ip?: string): Promise<Rollout> {
+  const rollout: Rollout = {
+    id: `${Date.now()}`, kind: l.kind, target: l.target, from: l.from, image: `${cfg.image}:${commitTag(l.target)}`,
+    started_by: auth.username, started_at: new Date().toISOString(), finished_at: null, status: 'running',
+    backup: await backup(l.target), steps: [...steps.filter(s => !s.self), ...steps.filter(s => s.self)],
+    packages: l.packages, from_api_level: l.fromApiLevel, to_api_level: l.toApiLevel, package_rollback: null,
+  };
+  // A new rollout installs the newest packages again; do it after the backup, so a backup that fails leaves the
+  // holds of an earlier rollback in place.
+  await clearPackageHolds().catch(() => undefined);
+  // The newer build puts the widget packages back before any node moves: the older build may not know how.
+  if (l.preRun) rollout.package_rollback = await l.preRun();
+  await saveRollout(rollout);
+  await logAudit({
+    userId: auth.userId, action: l.kind === 'rollback' ? 'bosun.rollback_start' : 'bosun.update_start', category: 'update', status: 'success', ipAddress: ip,
+    details: JSON.stringify({
+      target: l.target, from: l.from, image: rollout.image, backup: rollout.backup,
+      ...(rollout.package_rollback ? {
+        packages: {
+          choice: rollout.package_rollback.choice,
+          restored: rollout.package_rollback.restored.map(r => ({ id: r.id, from: r.from, to: r.to })),
+          skipped: rollout.package_rollback.skipped.map(r => ({ id: r.id, reason: r.reason })),
+        },
+      } : {}),
+    }).slice(0, 900),
+  }).catch(() => undefined);
+  void run(rollout, cfg).catch(async err => {
+    rollout.status = 'failed'; rollout.finished_at = new Date().toISOString();
+    await saveRollout(rollout).catch(() => undefined);
+    await notify({ kind: 'alert', severity: 'warning', title: `Bosun ${l.kind === 'rollback' ? 'rollback' : 'update'} stopped`, message: err instanceof Error ? err.message : String(err), audience: 'admin', link: '/settings/updates' });
+  });
+  return rollout;
 }
 
 /** Start a rolling update to the newest image of the channel. Returns at once; progress is in the record and the bell. */
 export async function startRollout(auth: TokenPayload, ip?: string): Promise<Rollout> {
   const current = await getRollout();
-  if (current?.status === 'running' && Date.now() - Date.parse(current.started_at) < 60 * 60_000) throw new UpdateError('An update is already running', 409, 'UPDATE_RUNNING');
+  if (rolloutRunning(current)) throw new UpdateError('An update is already running', 409, 'UPDATE_RUNNING');
   const cfg = await getUpdateConfig();
   const latest = await checkForUpdate();
   if (!latest.commit) throw new UpdateError(`No image to update to: ${latest.error ?? 'unknown'}`);
   const nodes = await listNodes(cfg.webPort);
   const { steps, problems } = await plan(nodes);
   if (problems.length) throw new UpdateError(`Not ready: ${problems.join('; ')}`);
-  const target = latest.commit;
-  for (const s of steps) {
-    const n = nodes.find(x => x.id === s.node)!;
-    if (n.commit && (target.startsWith(n.commit.slice(0, 7)) || n.commit.startsWith(target.slice(0, 7)))) { s.status = 'skipped'; s.message = 'already on this version'; }
-  }
+  markSkipped(steps, nodes, latest.commit);
   if (steps.every(s => s.status === 'skipped')) throw new UpdateError('Every node already runs this version', 409, 'UP_TO_DATE');
-  const rollout: Rollout = {
-    id: `${Date.now()}`, target, image: `${cfg.image}:${commitTag(target)}`, started_by: auth.username, started_at: new Date().toISOString(),
-    finished_at: null, status: 'running', backup: await backup(target), steps: [...steps.filter(s => !s.self), ...steps.filter(s => s.self)],
-  };
-  await saveRollout(rollout);
-  await logAudit({ userId: auth.userId, action: 'bosun.update_start', category: 'update', status: 'success', ipAddress: ip, details: JSON.stringify({ target, image: rollout.image, backup: rollout.backup }).slice(0, 900) }).catch(() => undefined);
-  void run(auth, rollout, cfg, ip).catch(async err => {
-    rollout.status = 'failed'; rollout.finished_at = new Date().toISOString();
-    await saveRollout(rollout).catch(() => undefined);
-    await notify({ kind: 'alert', severity: 'warning', title: 'Bosun update stopped', message: err instanceof Error ? err.message : String(err), audience: 'admin', link: '/settings/updates' });
+  // Record what the packages are now, so a later rollback can put them back; the newest build's level comes from its
+  // image label (the update target is not running anywhere yet).
+  const packages = await snapshotPackages().catch(() => []);
+  const fromApiLevel = clusterMinimumFrom(nodes);
+  const toApiLevel = typeof latest.api_level === 'number' ? latest.api_level : null;
+  return launch(auth, { target: latest.commit, kind: 'update', from: usableCommit(nodes.find(n => n.self)?.commit), packages, fromApiLevel, toApiLevel }, cfg, steps, ip);
+}
+
+/**
+ * Start a rolling update to the commit the last finished rollout came from (its published `sha-<7>` image). Same
+ * safety as an update: nothing may be running, the previous commit must be known and its image must still exist, and
+ * the database is backed up first. The backup is not restored.
+ */
+export async function startRollback(auth: TokenPayload, ip?: string, packageChoice: PackageChoice = 'none'): Promise<Rollout> {
+  const current = await getRollout();
+  const cfg = await getUpdateConfig();
+  const choice = rollbackTarget(current, cfg.image);
+  let rev: { commit: string | null; digest: string | null; apiLevel?: number | null };
+  try {
+    rev = await imageRevision(cfg.image, commitTag(choice.target));
+  } catch (e) {
+    throw new UpdateError(`Could not check the registry for ${choice.image}: ${e instanceof Error ? e.message : String(e)}`, 409, 'NO_IMAGE');
+  }
+  const missing = rollbackImageProblem(rev, choice.target, choice.image);
+  if (missing) throw new UpdateError(missing, 409, 'NO_IMAGE');
+  const nodes = await listNodes(cfg.webPort);
+  const { steps, problems } = await plan(nodes);
+  if (problems.length) throw new UpdateError(`Not ready: ${problems.join('; ')}`);
+  markSkipped(steps, nodes, choice.target);
+  if (steps.every(s => s.status === 'skipped')) throw new UpdateError('Every node already runs this version', 409, 'UP_TO_DATE');
+
+  // The build being rolled back recorded the level the nodes reported before it began: that is the level the target
+  // build has. The image label is only a fallback for records from before this change.
+  const targetApiLevel = rollbackTargetApiLevel(current, rev.apiLevel ?? null);
+  const fromApiLevel = clusterMinimumFrom(nodes);
+  const packages = await snapshotPackages().catch(() => []);
+  const before = current?.packages ?? [];
+  const preRun = async () => rollbackPackages({
+    installed: await listInstalledPackages().catch(() => []),
+    snapshot: before, choice: packageChoice, targetApiLevel, holdApiLevel: fromApiLevel, userId: auth.userId, ip,
   });
-  return rollout;
+  return launch(auth, { target: choice.target, kind: 'rollback', from: usableCommit(nodes.find(n => n.self)?.commit), packages, fromApiLevel, toApiLevel: targetApiLevel, preRun }, cfg, steps, ip);
 }
 
-async function retag(auth: TokenPayload, step: PlanStep, image: string, ip?: string): Promise<void> {
-  const loaded = await stackManager();
-  const action = loaded?.spec.actions.find(a => a.id === loaded.spec.stacks?.retag);
-  if (!loaded || !action) throw new Error('The widget that moves stacks to a new image is gone');
-  const res = await runWidgetAction(auth, step.server_id!, loaded, action, { params: { name: step.project, service: step.service, image, as: step.as }, confirm: true }, { ip });
-  const json = await res.json().catch(() => null) as { data?: { success?: boolean; message?: string; output?: string }; error?: { message?: string } } | null;
-  if (res.status >= 400 || json?.data?.success === false) throw new Error(json?.error?.message || json?.data?.message || `HTTP ${res.status}`);
+async function replace(step: PlanStep, image: string, target: string, self: boolean): Promise<void> {
+  if (!step.server_id || !step.container) throw new Error(`${step.node} does not know which container it runs in`);
+  const c = await inspectBosunContainer(step.server_id, step.container);
+  await replaceBosunContainer(step.server_id, c, image, { self, commit: target });
 }
 
-async function run(auth: TokenPayload, r: Rollout, cfg: UpdateConfig, ip?: string): Promise<void> {
+/** A replaced node's web address: from its current API address when rqlite reports one, else the one known before. */
+export function nodeWeb(apiAddr: string | null | undefined, webPort: number, known: string | null): string | null {
+  return webAddress(apiAddr, webPort) ?? known;
+}
+
+/** What the last check of a replaced node found, for the failure message (which of the three conditions was missing). */
+export function waitProblem(web: string | null, h: { healthy: boolean; commit: string | null }, reachable: boolean, target: string): string {
+  const parts: string[] = [];
+  if (!web) parts.push('no web address for the node');
+  else if (!h.healthy && !h.commit) parts.push(`${web}/api/health did not answer`);
+  else if (!h.healthy) parts.push(`${web}/api/health answered but not healthy`);
+  if (h.commit && !sameCommit(h.commit, target)) parts.push(`it reports commit ${h.commit.slice(0, 7)}, not ${target.slice(0, 7)}`);
+  if (!reachable) parts.push('its database node is not reachable from the cluster');
+  return parts.join('; ') || 'all conditions met at the last moment';
+}
+
+async function run(r: Rollout, cfg: UpdateConfig): Promise<void> {
   for (const step of r.steps) {
     if (step.status === 'skipped') continue;
     step.status = step.self ? 'restarting' : 'running';
     await saveRollout(r);
     if (step.self) {
-      // This node last: it is about to restart itself. The new process closes the record (finishRolloutOnStart).
-      await retag(auth, step, r.image, ip);
+      // This node last: it is about to restart itself. The new process closes the record (finishRolloutOnStart), or the
+      // host script puts the old container back when the new one does not become healthy.
+      try { await replace(step, r.image, r.target, true); } catch (e) {
+        step.status = 'failed'; step.message = e instanceof Error ? e.message : String(e);
+        r.status = 'failed'; r.finished_at = new Date().toISOString();
+        await saveRollout(r);
+        await notify({ kind: 'alert', severity: 'critical', title: `Bosun ${r.kind === 'rollback' ? 'rollback' : 'update'} stopped at ${step.node}`, message: `${step.node} could not be replaced: ${step.message}. Database backup: ${r.backup}`, audience: 'admin', link: '/settings/updates' });
+      }
       return;
     }
-    await retag(auth, step, r.image, ip);
-    const node = (await listNodes(cfg.webPort)).find(n => n.id === step.node);
+    // Its web address, read while it still runs: rqlite reports a node's API address only while that node is reachable,
+    // so right after the replacement (its database restarting) the address is missing.
+    const knownWeb = (await listNodes(cfg.webPort).catch(() => [] as NodeStatus[])).find(n => n.id === step.node)?.web ?? null;
+    try { await replace(step, r.image, r.target, false); } catch (e) {
+      step.status = 'failed'; step.message = e instanceof Error ? e.message : String(e);
+      r.status = 'failed'; r.finished_at = new Date().toISOString();
+      await saveRollout(r);
+      await notify({ kind: 'alert', severity: 'critical', title: `Bosun ${r.kind === 'rollback' ? 'rollback' : 'update'} stopped at ${step.node}`, message: `${step.node} could not be replaced: ${step.message}. The other nodes were not touched. Database backup: ${r.backup}`, audience: 'admin', link: '/settings/updates' });
+      return;
+    }
     const until = Date.now() + 10 * 60_000;
     let ok = false;
+    let seen = 'nothing checked yet';
     await new Promise(res => setTimeout(res, 15_000));
     while (Date.now() < until) {
-      const h = await health(node?.web ?? null);
-      const back = (await rqlite.getNodes().catch(() => [])).find(n => n.id === step.node)?.reachable;
-      if (h.healthy && back && h.commit && (r.target.startsWith(h.commit.slice(0, 7)) || h.commit.startsWith(r.target.slice(0, 7)))) { ok = true; break; }
+      const current = (await rqlite.getNodes().catch(() => [])).find(n => n.id === step.node);
+      const web = nodeWeb(current?.api_addr, cfg.webPort, knownWeb);
+      const h = await health(web);
+      const back = current?.reachable;
+      if (h.healthy && back && sameCommit(h.commit, r.target)) { ok = true; break; }
+      seen = waitProblem(web, h, !!back, r.target);
       await new Promise(res => setTimeout(res, 5000));
     }
     if (!ok) {
-      step.status = 'failed'; step.message = 'did not come back on the new version within 10 minutes';
+      const restored = await restoreBosunContainer(step.server_id!, step.container!, step.as ?? '');
+      step.status = 'failed'; step.message = `did not come back on the new version within 10 minutes (last check: ${seen}; ${restored})`;
       r.status = 'failed'; r.finished_at = new Date().toISOString();
       await saveRollout(r);
-      await notify({ kind: 'alert', severity: 'critical', title: `Bosun update stopped at ${step.node}`, message: `${step.node} did not come back on ${r.target.slice(0, 7)} within 10 minutes. The other nodes were not touched. Database backup: ${r.backup}`, audience: 'admin', link: '/settings/updates' });
+      await notify({ kind: 'alert', severity: 'critical', title: `Bosun ${r.kind === 'rollback' ? 'rollback' : 'update'} stopped at ${step.node}`, message: `${step.node} did not come back on ${r.target.slice(0, 7)} within 10 minutes; ${restored}. The other nodes were not touched. Database backup: ${r.backup}`, audience: 'admin', link: '/settings/updates' });
       return;
     }
+    await removeBosunBackup(step.server_id!, step.container!);
     step.status = 'done'; step.message = null;
     await saveRollout(r);
   }
@@ -221,7 +405,18 @@ async function run(auth: TokenPayload, r: Rollout, cfg: UpdateConfig, ip?: strin
 async function finish(r: Rollout): Promise<void> {
   r.status = 'done'; r.finished_at = new Date().toISOString();
   await saveRollout(r);
-  await notify({ kind: 'bosun_update', severity: 'success', title: `Bosun updated to ${r.target.slice(0, 7)}`, message: `Every node now runs ${r.image} (started by ${r.started_by}).`, audience: 'admin', link: '/settings/updates', dedupeKey: `bosun-updated:${r.id}` });
+  const verb = r.kind === 'rollback' ? 'rolled back to' : 'updated to';
+  const packages = describePackageRollback(r.package_rollback);
+  await notify({
+    kind: 'bosun_update', severity: 'success', title: `Bosun ${verb} ${r.target.slice(0, 7)}`,
+    message: `Every node now runs ${r.image} (started by ${r.started_by}).${packages ? ` ${packages}` : ''}`,
+    audience: 'admin', link: '/settings/updates', dedupeKey: `bosun-updated:${r.id}`,
+  });
+  // Every node can now run the packages the new build ships: install the bundled versions that were deferred while
+  // the cluster was mixed (see lib/widgets/bundled-seed.ts). The leader's timer retries if this node cannot write.
+  await import('@/lib/widgets/bundled-seed')
+    .then(m => m.retryDeferredBundledPackages())
+    .catch(err => console.warn('[widgets] deferred packages after the rollout:', err instanceof Error ? err.message : err));
 }
 
 /** On startup: if this node was the last step of a running update and now runs the target, close the record. */
@@ -234,10 +429,15 @@ export async function finishRolloutOnStart(): Promise<void> {
     if (Date.now() - Date.parse(r.started_at) > 2 * 60 * 60_000) { r.status = 'failed'; r.finished_at = new Date().toISOString(); await saveRollout(r); }
     return;
   }
-  const v = bosunVersion().commit;
-  if (v !== 'unknown' && (r.target.startsWith(v.slice(0, 7)) || v.startsWith(r.target.slice(0, 7)))) {
+  if (sameCommit(bosunVersion().commit, r.target)) {
     step.status = 'done';
     await finish(r);
+  } else {
+    // The host script put the old container back because the new one did not become healthy.
+    step.status = 'failed'; step.message = 'did not start on the new version; the previous image was restored';
+    r.status = 'failed'; r.finished_at = new Date().toISOString();
+    await saveRollout(r);
+    await notify({ kind: 'alert', severity: 'critical', title: `Bosun ${r.kind === 'rollback' ? 'rollback' : 'update'} stopped at ${step.node}`, message: `${step.node} did not start on ${r.target.slice(0, 7)}; it was rolled back to the previous image. Database backup: ${r.backup}`, audience: 'admin', link: '/settings/updates' });
   }
 }
 
@@ -261,6 +461,18 @@ export function startUpdateTasks(): void {
       console.warn('[update] background check failed:', err instanceof Error ? err.message : err);
     }
   };
+  // Where this node runs, as soon as it starts: after a restart the record still names the old container, and
+  // another node planning an update would report it as missing. Retried until the database takes the write.
+  const record = async (attempt: number): Promise<void> => {
+    try {
+      const { recordSelf } = await import('./nodes');
+      await recordSelf();
+    } catch (err) {
+      if (attempt < 60) setTimeout(() => void record(attempt + 1), 10_000);
+      else console.warn('[update] could not record where this node runs:', err instanceof Error ? err.message : err);
+    }
+  };
+  setTimeout(() => void record(0), 5_000);
   setTimeout(tick, 60_000);
   g.__bosunUpdateTimer = setInterval(tick, 30 * 60_000);
 }

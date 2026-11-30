@@ -23,16 +23,21 @@ function refreshMs(range: string): number {
   return range === '15m' || range === '1h' ? 15_000 : range === '6h' || range === '24h' ? 60_000 : 300_000;
 }
 
-export function useMetricSeries(serverId: string | null, metrics: string[], range: string) {
+export interface MetricWindow { from: number; to: number }
+
+export function useMetricSeries(serverId: string | null, metrics: string[], range: string, window?: MetricWindow) {
   const [data, setData] = useState<MetricsResult | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
   const key = metrics.join(',');
+  const from = window?.from;
+  const to = window?.to;
 
   const load = useCallback(async () => {
     if (!serverId || !key) { setLoading(false); return; }
     try {
-      const res = await fetchWithAuth(`/api/metrics?serverId=${encodeURIComponent(serverId)}&metrics=${encodeURIComponent(key)}&range=${range}`);
+      const when = from !== undefined && to !== undefined ? `from=${Math.floor(from)}&to=${Math.floor(to)}` : `range=${range}`;
+      const res = await fetchWithAuth(`/api/metrics?serverId=${encodeURIComponent(serverId)}&metrics=${encodeURIComponent(key)}&${when}`);
       const json = await res.json();
       if (!res.ok || json.error) throw new Error(json.error?.message || `HTTP ${res.status}`);
       setData(json.data);
@@ -42,14 +47,16 @@ export function useMetricSeries(serverId: string | null, metrics: string[], rang
     } finally {
       setLoading(false);
     }
-  }, [serverId, key, range]);
+  }, [serverId, key, range, from, to]);
 
   useEffect(() => {
     setLoading(true);
     load();
-    const t = setInterval(() => { if (!document.hidden) load(); }, refreshMs(range));
+    const span = from !== undefined && to !== undefined ? to - from : 0;
+    const cadence = span ? (span <= 3600 ? 15_000 : span <= 86400 ? 60_000 : 300_000) : refreshMs(range);
+    const t = setInterval(() => { if (!document.hidden) load(); }, cadence);
     return () => clearInterval(t);
-  }, [load, range]);
+  }, [load, range, from, to]);
 
   return { data, error, loading, reload: load };
 }

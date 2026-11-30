@@ -104,9 +104,17 @@ ENV NODE_ENV=production \
 # Shown by /api/health and used by self-update to tell which version each node runs.
 ARG BOSUN_COMMIT=unknown
 ARG BOSUN_CHANNEL=local
-ENV BOSUN_COMMIT=${BOSUN_COMMIT} BOSUN_CHANNEL=${BOSUN_CHANNEL}
+# The release version from package.json. The image workflow reads it and passes it; a local build keeps the default.
+ARG BOSUN_VERSION=unknown
+# The widget API level of this build (WIDGET_API_LEVEL in src/lib/widgets/api-level.ts). The image workflow reads it
+# from the source and passes it; a local build keeps the default. A rollback reads it to know which packages the older
+# build can run, and the rollout record is the primary source (see lib/update/rollout.ts).
+ARG WIDGET_API_LEVEL=1
+ENV BOSUN_COMMIT=${BOSUN_COMMIT} BOSUN_CHANNEL=${BOSUN_CHANNEL} BOSUN_VERSION=${BOSUN_VERSION}
 LABEL org.opencontainers.image.source="https://github.com/reallango/Bosun" \
-      org.opencontainers.image.revision="${BOSUN_COMMIT}"
+      org.opencontainers.image.revision="${BOSUN_COMMIT}" \
+      org.opencontainers.image.version="${BOSUN_VERSION}" \
+      org.bosun.widget-api-level="${WIDGET_API_LEVEL}"
 
 EXPOSE 3042 4001 4002
 

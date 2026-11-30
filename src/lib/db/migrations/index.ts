@@ -12,11 +12,22 @@
  * set BOSUN_DB_RESET=1 once to drop every table and re-create the schema.
  */
 import { rqlite } from '@/lib/db/rqlite-client';
+import { widgetGridUpdateStatements } from '@/lib/db/grid-scale';
+
+export interface MigrationStatement {
+    sql: string;
+    params?: unknown[];
+}
 
 export interface Migration {
     version: number;
     name: string;
     statements: string[];
+    /**
+     * A data step: reads the rows it must rewrite and returns the statements for them. The runner executes these in
+     * the same transaction as `statements` and the version row, so a crash or a losing cluster race cannot double-apply it.
+     */
+    data?: () => Promise<MigrationStatement[]>;
 }
 
 // ---- Version 1: baseline ----
@@ -660,6 +671,317 @@ const V17_ACCESS_REQUESTS: string[] = [
     `CREATE INDEX IF NOT EXISTS idx_access_requests_status ON access_requests(status, created_at)`,
     `CREATE INDEX IF NOT EXISTS idx_access_requests_requester ON access_requests(requester_type, requester_id)`,
 ];
+
+// V18: per-person task dismissal. The bell is shared by everyone, but a finished task can be hidden from one person's
+// bell without affecting anyone else's. The Activity page still lists it (and can restore it).
+const V18_TASK_DISMISSALS: string[] = [
+    `CREATE TABLE IF NOT EXISTS task_dismissals (
+        job_id TEXT NOT NULL,
+        user_id TEXT NOT NULL,
+        dismissed_at INTEGER NOT NULL,
+        PRIMARY KEY (job_id, user_id)
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_task_dismissals_user ON task_dismissals(user_id)`,
+];
+
+// V19: optional widget size hints. `max_size` caps a widget's size (base columns/rows, scaled per breakpoint like
+// `min_size`); `phone_height` is the row count used when widgets stack on phones. NULL = the old behaviour.
+const V19_WIDGET_SIZE_HINTS: string[] = [
+    `ALTER TABLE custom_widgets ADD COLUMN max_size TEXT`,
+    `ALTER TABLE custom_widgets ADD COLUMN phone_height INTEGER`,
+];
+
+// V20: schedules. A schedule is one run a widget package declares (`schedule_kind`), kept for one server (and
+// optionally one stack/container), with the person or API key that made it (`created_by_*`, like an access request's
+// requester). `options` is the JSON the kind declares (dataset arguments and history size). `next_run_at` is the
+// compare-and-set token the cluster leader claims a due run with; `paused_reason` says why it stopped (a removed
+// requester, a revoked permission, a missing widget). Each attempt is one `schedule_runs` row.
+const V20_SCHEDULES: string[] = [
+    `CREATE TABLE IF NOT EXISTS schedules (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        widget_type TEXT NOT NULL,
+        schedule_kind TEXT NOT NULL,
+        server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+        resource_kind TEXT NOT NULL DEFAULT '' CHECK (resource_kind IN ('', 'stack', 'container')),
+        resource_name TEXT NOT NULL DEFAULT '',
+        cron TEXT NOT NULL,
+        timezone TEXT NOT NULL,
+        enabled INTEGER NOT NULL DEFAULT 1,
+        options TEXT NOT NULL DEFAULT '{}',
+        created_by_type TEXT NOT NULL CHECK (created_by_type IN ('user', 'api_key')),
+        created_by_id TEXT NOT NULL,
+        created_by_name TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL,
+        last_run_at TEXT,
+        next_run_at TEXT,
+        paused_reason TEXT
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_schedules_server ON schedules(server_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_schedules_due ON schedules(enabled, next_run_at)`,
+    `CREATE TABLE IF NOT EXISTS schedule_runs (
+        id TEXT PRIMARY KEY,
+        schedule_id TEXT NOT NULL REFERENCES schedules(id) ON DELETE CASCADE,
+        started_at TEXT NOT NULL,
+        finished_at TEXT,
+        status TEXT NOT NULL DEFAULT 'running' CHECK (status IN ('running', 'success', 'failed', 'skipped')),
+        message TEXT,
+        job_id TEXT,
+        matched_count INTEGER
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_schedule_runs_schedule ON schedule_runs(schedule_id, started_at)`,
+    // One run per schedule at a time, enforced by the database as well as by startRunRow.
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_schedule_runs_one_running ON schedule_runs(schedule_id) WHERE status = 'running'`,
+];
+// V23: container gates. A gate keeps one container running only while a URL answers: it holds the check settings,
+// the consecutive counters and the last answer, and the person or API key that made it (like a schedule's creator).
+// `widget_type` names the installed package whose spec declares the check dataset and the start/stop actions.
+const V23_CONTAINER_GATES: string[] = [
+    `CREATE TABLE IF NOT EXISTS container_gates (
+        id TEXT PRIMARY KEY,
+        server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+        widget_type TEXT NOT NULL,
+        resource_kind TEXT NOT NULL DEFAULT 'container' CHECK (resource_kind IN ('container')),
+        resource_name TEXT NOT NULL,
+        url TEXT NOT NULL,
+        network TEXT NOT NULL DEFAULT '',
+        interval_s INTEGER NOT NULL DEFAULT 30,
+        timeout_s INTEGER NOT NULL DEFAULT 5,
+        fail_after INTEGER NOT NULL DEFAULT 3,
+        recover_after INTEGER NOT NULL DEFAULT 2,
+        accept TEXT NOT NULL DEFAULT '200-399',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        consecutive_fail INTEGER NOT NULL DEFAULT 0,
+        consecutive_ok INTEGER NOT NULL DEFAULT 0,
+        last_checked_at TEXT,
+        last_ok_at TEXT,
+        last_result TEXT,
+        held INTEGER NOT NULL DEFAULT 0,
+        held_at TEXT,
+        paused_reason TEXT,
+        created_by_type TEXT NOT NULL CHECK (created_by_type IN ('user', 'api_key')),
+        created_by_id TEXT NOT NULL,
+        created_by_name TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_container_gates_server ON container_gates(server_id)`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_container_gates_resource ON container_gates(server_id, resource_name)`,
+];
+// V24: how often the gate's own stop/start action failed in a row, and when the bell last heard about it.
+const V24_CONTAINER_GATE_ACTION_FAILURES: string[] = [
+    `ALTER TABLE container_gates ADD COLUMN action_fail_action TEXT NOT NULL DEFAULT ''`,
+    `ALTER TABLE container_gates ADD COLUMN action_fail_count INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE container_gates ADD COLUMN action_fail_notice_at TEXT`,
+];
+
+// ---- Version 25: widget package history ----
+// Every upgrade keeps the version it replaced (manifest and files), so a Bosun rollback can optionally put the
+// widget packages back to the versions that were installed before the update. The last three versions per package
+// are kept; older ones are pruned on install. `source` and `source_ref` are those of the replaced version, so a
+// restore goes through the normal install path with the same origin.
+const V25_WIDGET_PACKAGE_HISTORY: string[] = [
+    `CREATE TABLE IF NOT EXISTS widget_package_history (
+        id TEXT PRIMARY KEY,
+        package_id TEXT NOT NULL,
+        version TEXT NOT NULL,
+        manifest TEXT NOT NULL,
+        files TEXT NOT NULL DEFAULT '{}',
+        source TEXT NOT NULL,
+        source_ref TEXT,
+        replaced_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_widget_package_history_package ON widget_package_history(package_id, replaced_at)`,
+];
+// V26: reachability gates, not only container gates. The table is rebuilt so its resource kind is open to every kind
+// a widget can name and its widget-specific settings live in one JSON `options` column. Existing rows keep their ids,
+// owners, counters and held state; a stored network moves to options.network.
+const V26_REACHABILITY_GATES: string[] = [
+    `CREATE TABLE reachability_gates (
+        id TEXT PRIMARY KEY,
+        server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+        widget_type TEXT NOT NULL,
+        resource_kind TEXT NOT NULL,
+        resource_name TEXT NOT NULL,
+        url TEXT NOT NULL,
+        options TEXT NOT NULL DEFAULT '{}',
+        interval_s INTEGER NOT NULL DEFAULT 30,
+        timeout_s INTEGER NOT NULL DEFAULT 5,
+        fail_after INTEGER NOT NULL DEFAULT 3,
+        recover_after INTEGER NOT NULL DEFAULT 2,
+        accept TEXT NOT NULL DEFAULT '200-399',
+        enabled INTEGER NOT NULL DEFAULT 1,
+        consecutive_fail INTEGER NOT NULL DEFAULT 0,
+        consecutive_ok INTEGER NOT NULL DEFAULT 0,
+        last_checked_at TEXT,
+        last_ok_at TEXT,
+        last_result TEXT,
+        held INTEGER NOT NULL DEFAULT 0,
+        held_at TEXT,
+        paused_reason TEXT,
+        action_fail_action TEXT NOT NULL DEFAULT '',
+        action_fail_count INTEGER NOT NULL DEFAULT 0,
+        action_fail_notice_at TEXT,
+        created_by_type TEXT NOT NULL CHECK (created_by_type IN ('user', 'api_key')),
+        created_by_id TEXT NOT NULL,
+        created_by_name TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )`,
+    `INSERT INTO reachability_gates (id, server_id, widget_type, resource_kind, resource_name, url, options, interval_s, timeout_s,
+        fail_after, recover_after, accept, enabled, consecutive_fail, consecutive_ok, last_checked_at, last_ok_at, last_result,
+        held, held_at, paused_reason, action_fail_action, action_fail_count, action_fail_notice_at,
+        created_by_type, created_by_id, created_by_name, created_at, updated_at)
+     SELECT id, server_id, widget_type, resource_kind, resource_name, url,
+        CASE WHEN COALESCE(network, '') = '' THEN '{}' ELSE json_object('network', network) END,
+        interval_s, timeout_s, fail_after, recover_after, accept, enabled, consecutive_fail, consecutive_ok,
+        last_checked_at, last_ok_at, last_result, held, held_at, paused_reason,
+        action_fail_action, action_fail_count, action_fail_notice_at,
+        created_by_type, created_by_id, created_by_name, created_at, updated_at
+     FROM container_gates`,
+    `DROP TABLE container_gates`,
+    `CREATE INDEX IF NOT EXISTS idx_reachability_gates_server ON reachability_gates(server_id)`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_reachability_gates_resource ON reachability_gates(server_id, resource_kind, resource_name)`,
+];
+
+const V22_WIDGET_CREDENTIALS: string[] = [
+    // Entries of a widget package's credential kinds (a Git token for one owner, a backup destination for one host).
+    // `secrets_enc` is never selected by a read path; only the runner decrypts one entry to hand it to its script.
+    `CREATE TABLE IF NOT EXISTS widget_credentials (
+        id TEXT PRIMARY KEY,
+        package_id TEXT NOT NULL,
+        kind TEXT NOT NULL,
+        name TEXT NOT NULL,
+        public_fields TEXT NOT NULL DEFAULT '{}',
+        secrets_enc TEXT NOT NULL DEFAULT '{}',
+        servers TEXT NOT NULL DEFAULT '[]',
+        is_default INTEGER NOT NULL DEFAULT 0,
+        created_by TEXT,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_by TEXT,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        last_used_at DATETIME,
+        last_used_by TEXT,
+        last_used_action TEXT
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_widget_credentials_kind ON widget_credentials(package_id, kind)`,
+    // A package's entries go with it.
+    `DELETE FROM widget_credentials WHERE package_id NOT IN (SELECT id FROM widget_packages)`,
+];
+// V21: access requests may also ask for one command or one terminal session. SQLite cannot alter a CHECK
+// constraint, so the table is rebuilt with the wider kind list; every existing row is copied across.
+const V21_ACCESS_REQUEST_KINDS: string[] = [
+    `CREATE TABLE access_requests_v21 (
+        id TEXT PRIMARY KEY,
+        requester_type TEXT NOT NULL CHECK (requester_type IN ('user', 'api_key')),
+        requester_id TEXT NOT NULL,
+        requester_name TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK (kind IN ('grant', 'one_time', 'command', 'terminal')),
+        permission TEXT NOT NULL,
+        server_id TEXT,
+        resource_kind TEXT NOT NULL DEFAULT '',
+        resource_name TEXT NOT NULL DEFAULT '',
+        duration_hours INTEGER,
+        action TEXT,
+        reason TEXT,
+        status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'denied', 'expired', 'cancelled', 'failed')),
+        created_at TEXT NOT NULL,
+        expires_at TEXT NOT NULL,
+        decided_by TEXT,
+        decided_by_name TEXT,
+        decided_at TEXT,
+        decision_note TEXT,
+        result TEXT
+    )`,
+    `INSERT INTO access_requests_v21 (id, requester_type, requester_id, requester_name, kind, permission, server_id, resource_kind, resource_name, duration_hours, action, reason, status, created_at, expires_at, decided_by, decided_by_name, decided_at, decision_note, result)
+     SELECT id, requester_type, requester_id, requester_name, kind, permission, server_id, resource_kind, resource_name, duration_hours, action, reason, status, created_at, expires_at, decided_by, decided_by_name, decided_at, decision_note, result FROM access_requests`,
+    `DROP TABLE access_requests`,
+    `ALTER TABLE access_requests_v21 RENAME TO access_requests`,
+    `CREATE INDEX IF NOT EXISTS idx_access_requests_status ON access_requests(status, created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_access_requests_requester ON access_requests(requester_type, requester_id)`,
+];
+
+
+// V27: alternative minimum footprints. A look or widget may list up to four shapes it fits; the instance stores the
+// list it adopted and keeps grid_min_w/h as the component-wise loosest floor for react-grid-layout. Existing rows
+// have no list and behave as a one-entry list of their current floor.
+const V27_MIN_SIZE_OPTIONS: string[] = [
+    `ALTER TABLE widgets ADD COLUMN grid_min_sizes TEXT`,
+    `ALTER TABLE custom_widgets ADD COLUMN min_sizes TEXT`,
+];
+
+
+// V28: widget repositories. Packages can come from more than the Bosun repository. A repository row names an
+// owner/name on github.com, the folder packages live in and the branches behind the Stable and Dev channels.
+// The built-in Bosun row cannot be deleted. Packages and their saved history remember the repository they came from.
+const V28_WIDGET_REPOSITORIES: string[] = [
+    `CREATE TABLE IF NOT EXISTS widget_repositories (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        repo TEXT NOT NULL,
+        path TEXT NOT NULL DEFAULT 'widgets',
+        stable_ref TEXT NOT NULL DEFAULT 'main',
+        dev_ref TEXT NOT NULL DEFAULT 'dev',
+        builtin INTEGER NOT NULL DEFAULT 0,
+        created_by TEXT,
+        created_at TEXT NOT NULL
+    )`,
+    `CREATE UNIQUE INDEX IF NOT EXISTS idx_widget_repositories_repo ON widget_repositories(repo)`,
+    `INSERT OR IGNORE INTO widget_repositories (id, name, repo, path, stable_ref, dev_ref, builtin, created_by, created_at)
+        VALUES ('bosun', 'Bosun', 'reallango/Bosun', 'widgets', 'main', 'dev', 1, NULL, CURRENT_TIMESTAMP)`,
+    `INSERT OR IGNORE INTO app_config (key, value, description) VALUES ('widgets.source_repo', 'bosun', 'Repository widget packages are listed from (widget_repositories.id)')`,
+    `UPDATE app_config SET description = 'Branch of the selected widget repository that packages are listed from (Stable or Dev)' WHERE key = 'widgets.source_ref'`,
+    `ALTER TABLE widget_packages ADD COLUMN source_repo TEXT`,
+    `ALTER TABLE widget_package_history ADD COLUMN source_repo TEXT`,
+    `UPDATE widget_packages SET source_repo = 'reallango/Bosun' WHERE source = 'github' AND source_repo IS NULL`,
+    `UPDATE widget_package_history SET source_repo = 'reallango/Bosun' WHERE source = 'github' AND source_repo IS NULL`,
+];
+
+// V29: the last successful result of every screen dataset. Opening a manage screen renders this at once and then
+// refreshes it over SSH, so the screen is useful before the host answers. The key covers server, widget type, dataset
+// and arguments; one row per key is the latest result. Rows go with their server.
+const V29_SCREEN_DATASET_CACHE: string[] = [
+    `CREATE TABLE IF NOT EXISTS screen_dataset_cache (
+        cache_key TEXT PRIMARY KEY,
+        server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+        widget_type TEXT NOT NULL,
+        dataset_id TEXT NOT NULL,
+        args TEXT NOT NULL DEFAULT '{}',
+        data TEXT NOT NULL,
+        collected_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_screen_dataset_cache_server ON screen_dataset_cache(server_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_screen_dataset_cache_updated ON screen_dataset_cache(updated_at)`,
+];
+
+// V30: a gate checks a list of URLs, with "all" (every URL must answer) or "any" (one is enough). Existing gates
+// keep their one URL as a one-element list. The old `url` column stays and always holds the first URL, so a node still
+// running the previous version can read and write the same row during a rolling update.
+const V30_REACHABILITY_GATE_URLS: string[] = [
+    `ALTER TABLE reachability_gates ADD COLUMN urls TEXT NOT NULL DEFAULT '[]'`,
+    `ALTER TABLE reachability_gates ADD COLUMN mode TEXT NOT NULL DEFAULT 'all'`,
+    `UPDATE reachability_gates SET urls = json_array(url) WHERE urls IS NULL OR urls = '[]' OR urls = ''`,
+];
+
+// V31: the dashboard grid moves to half-size steps. Every stored grid unit is doubled: the widget columns, the
+// per-breakpoint rects in `layouts`, and the alternative floors in `grid_min_sizes`. Package manifests keep their old
+// units and are converted when they are read into the grid. SQLite's JSON1 functions are not guaranteed, so a data
+// step computes the rewrites; it runs in the same transaction as the version row.
+const V31_FINE_GRID: Migration = {
+    version: 31,
+    name: 'finer_grid',
+    statements: [],
+    data: async () => {
+        const info = await rqlite.query('PRAGMA table_info(widgets)');
+        const columns = info.values.map(row => String(row[1]));
+        const result = await rqlite.query('SELECT * FROM widgets');
+        const rows = result.values.map(values => Object.fromEntries(result.columns.map((column, index) => [column, values[index]])));
+        return widgetGridUpdateStatements(columns, rows);
+    },
+};
+
 export const MIGRATIONS: Migration[] = [
     {
         version: 1,
@@ -686,6 +1008,20 @@ export const MIGRATIONS: Migration[] = [
     { version: 15, name: 'notification_kinds', statements: V15_NOTIFICATION_KINDS },
     { version: 16, name: 'resource_grants', statements: V16_RESOURCE_GRANTS },
     { version: 17, name: 'access_requests', statements: V17_ACCESS_REQUESTS },
+    { version: 18, name: 'task_dismissals', statements: V18_TASK_DISMISSALS },
+    { version: 19, name: 'widget_size_hints', statements: V19_WIDGET_SIZE_HINTS },
+    { version: 20, name: 'schedules', statements: V20_SCHEDULES },
+    { version: 21, name: 'access_request_kinds', statements: V21_ACCESS_REQUEST_KINDS },
+    { version: 22, name: 'widget_credentials', statements: V22_WIDGET_CREDENTIALS },
+    { version: 23, name: 'container_gates', statements: V23_CONTAINER_GATES },
+    { version: 24, name: 'container_gate_action_failures', statements: V24_CONTAINER_GATE_ACTION_FAILURES },
+    { version: 25, name: 'widget_package_history', statements: V25_WIDGET_PACKAGE_HISTORY },
+    { version: 26, name: 'reachability_gates', statements: V26_REACHABILITY_GATES },
+    { version: 27, name: 'min_size_options', statements: V27_MIN_SIZE_OPTIONS },
+    { version: 28, name: 'widget_repositories', statements: V28_WIDGET_REPOSITORIES },
+    { version: 29, name: 'screen_dataset_cache', statements: V29_SCREEN_DATASET_CACHE },
+    { version: 30, name: 'reachability_gate_urls', statements: V30_REACHABILITY_GATE_URLS },
+    V31_FINE_GRID,
 ];
 
 /** The schema version this build expects. */
@@ -724,6 +1060,14 @@ export const CORE_TABLES: string[] = [
     'permission_definitions',
     'widget_packages',
     'metric_definitions',
+    'task_dismissals',
+    'schedules',
+    'schedule_runs',
+    'widget_credentials',
+    'reachability_gates',
+    'widget_package_history',
+    'widget_repositories',
+    'screen_dataset_cache',
 ];
 
 export class LegacySchemaError extends Error {
@@ -781,11 +1125,13 @@ export async function runMigrations(): Promise<void> {
 
     for (const m of MIGRATIONS) {
         if (m.version <= current) continue;
-        console.log(`[db] applying schema migration ${m.version} (${m.name}, ${m.statements.length} statements)`);
         try {
+            const dataStatements = m.data ? await m.data() : [];
+            console.log(`[db] applying schema migration ${m.version} (${m.name}, ${m.statements.length + dataStatements.length} statements)`);
             await rqlite.executeBatch(
                 [
                     ...m.statements.map(sql => ({ sql })),
+                    ...dataStatements,
                     { sql: 'INSERT INTO schema_migrations (version, name) VALUES (?, ?)', params: [m.version, m.name] },
                 ],
                 { transaction: true },

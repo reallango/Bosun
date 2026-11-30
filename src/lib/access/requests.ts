@@ -12,8 +12,7 @@
  */
 import crypto from 'crypto';
 import type { TokenPayload } from '@/lib/auth/jwt';
-import { hasRole, isRole, minRole, type Role } from '@/lib/auth/levels';
-import { getUserStatus } from '@/lib/auth/user-status';
+import { hasRole } from '@/lib/auth/levels';
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { logAudit } from '@/lib/audit/logger';
 import { hasPermission } from '@/lib/permissions/authorize';
@@ -24,6 +23,10 @@ import { invalidatePermissionCache, registeredPermissionDefs } from '@/lib/permi
 import { notify, resolveByKeyPrefix } from '@/lib/notifications/store';
 import { redactParams } from '@/lib/widgets/jobs/store';
 import { audienceFor, describeRequest, MAX_PENDING_PER_REQUESTER, REQUEST_TTL_HOURS, type RequestInput } from './validate';
+import { requesterPayload } from './requester';
+import { CONTAINER_SHELL_PERMISSION } from '@/lib/exec/container-permission';
+import { elevatedHint } from '@/lib/widgets/runtime/elevated';
+import { redactCommandText } from '@/lib/security/redact-command';
 
 export class RequestError extends Error {
   constructor(message: string, readonly status = 400, readonly code = 'INVALID_REQUEST') { super(message); }
@@ -39,7 +42,7 @@ export function requesterOf(auth: TokenPayload): Requester {
 
 export interface AccessRequestDto {
   id: string;
-  kind: 'grant' | 'one_time';
+  kind: 'grant' | 'one_time' | 'command' | 'terminal';
   status: string;
   requester: Requester;
   permission: string;
@@ -51,6 +54,8 @@ export interface AccessRequestDto {
   duration_hours: number | null;
   /** one_time: what will run (parameters with text and secret-looking values masked). */
   action: { widget_type: string; action_id: string; label: string; params: Record<string, unknown> } | null;
+  /** command/terminal: the exact command (verbatim) or terminal account, shown to the approver. */
+  command: { command: string; as: 'user' | 'service'; container: string | null } | null;
   reason: string | null;
   summary: string;
   created_at: string;
@@ -75,21 +80,37 @@ function parse<T>(s: unknown, fallback: T): T {
   try { return JSON.parse(s) as T; } catch { return fallback; }
 }
 
+type StoredAction = {
+  widgetType?: string; actionId?: string; label?: string; params?: Record<string, unknown>;
+  command?: string; as?: 'user' | 'service'; container?: string | null;
+};
+
 async function toDto(row: Record<string, unknown>, defs: readonly PermissionDef[], names: Map<string, string>): Promise<AccessRequestDto> {
   const def = permissionDef(String(row.permission), defs);
   const resource = row.resource_kind ? { kind: row.resource_kind as GrantResource['kind'], name: String(row.resource_name) } : null;
-  const action = parse<{ widgetType: string; actionId: string; label?: string; params?: Record<string, unknown> } | null>(row.action, null);
+  const stored = parse<StoredAction | null>(row.action, null);
+  const kind = String(row.kind);
+  const command = kind === 'command' || kind === 'terminal'
+    ? { command: stored?.command ?? '', as: stored?.as === 'service' ? 'service' as const : 'user' as const, container: stored?.container ?? null }
+    : null;
+  const action = kind === 'one_time' && stored?.widgetType && stored.actionId
+    ? { widgetType: stored.widgetType, actionId: stored.actionId, label: stored.label, params: stored.params }
+    : null;
   const sid = row.server_id ? String(row.server_id) : null;
   const sname = sid ? names.get(sid) ?? null : null;
   const durationHours = row.duration_hours === null || row.duration_hours === undefined ? null : Number(row.duration_hours);
   return {
-    id: String(row.id), kind: row.kind as AccessRequestDto['kind'], status: String(row.status),
+    id: String(row.id), kind: kind as AccessRequestDto['kind'], status: String(row.status),
     requester: { type: row.requester_type as Requester['type'], id: String(row.requester_id), name: String(row.requester_name) },
     permission: String(row.permission), permission_label: def?.label ?? String(row.permission), risk: def?.risk ?? 'high',
     server_id: sid, server_name: sname, resource, duration_hours: durationHours,
     action: action ? { widget_type: action.widgetType, action_id: action.actionId, label: action.label ?? action.actionId, params: redactParams(action.params ?? {}) } : null,
+    command,
     reason: row.reason ? String(row.reason) : null,
-    summary: describeRequest({ kind: String(row.kind), permissionLabel: def?.label ?? String(row.permission), serverName: sid ? (sname ?? 'a server') : null, resource, durationHours, actionLabel: action?.label }),
+    summary: describeRequest({
+      kind, permissionLabel: def?.label ?? String(row.permission), serverName: sid ? (sname ?? 'a server') : null, resource, durationHours,
+      actionLabel: action?.label, command: command?.command, commandAs: command?.as, container: command?.container,
+    }),
     created_at: String(row.created_at), expires_at: String(row.expires_at),
     decided_by: row.decided_by_name ? String(row.decided_by_name) : null, decided_at: row.decided_at ? String(row.decided_at) : null,
     decision_note: row.decision_note ? String(row.decision_note) : null,
@@ -113,7 +134,7 @@ export async function expireStale(): Promise<void> {
 /** What a resource limit means as one target, for "does someone already hold this" (a prefix is not one target). */
 function contextOf(r: GrantResource | null): ResourceContext | null {
   if (!r || r.name.endsWith('*')) return null;
-  return r.kind === 'stack' ? { kind: 'stack', name: r.name } : { kind: 'container', name: r.name, stack: null };
+  return r.kind === 'stack' ? { kind: 'stack', name: r.name } : { kind: r.kind, name: r.name, stack: null };
 }
 
 export async function createRequest(auth: TokenPayload, input: RequestInput): Promise<AccessRequestDto> {
@@ -133,6 +154,9 @@ export async function createRequest(auth: TokenPayload, input: RequestInput): Pr
   let resource: GrantResource | null = null;
   let action: string | null = null;
   let actionLabel: string | null = null;
+  let commandText: string | null = null;
+  let commandAs: 'user' | 'service' | null = null;
+  let container: string | null = null;
   if (input.kind === 'grant') {
     permission = input.permission;
     resource = input.resource;
@@ -140,9 +164,31 @@ export async function createRequest(auth: TokenPayload, input: RequestInput): Pr
     if ((!resource || ctx) && await hasPermission(auth, permission, input.serverId, ctx)) {
       throw new RequestError('You already hold this permission there', 409, 'ALREADY_GRANTED');
     }
+  } else if (input.kind === 'command') {
+    permission = input.as === 'user' ? 'shell.user' : 'exec.service';
+    commandText = input.command;
+    commandAs = input.as;
+    action = JSON.stringify({ command: input.command, as: input.as });
+    if (await hasPermission(auth, permission, input.serverId)) {
+      throw new RequestError('You already hold this permission there: run the command directly', 409, 'ALREADY_GRANTED');
+    }
+  } else if (input.kind === 'terminal') {
+    container = input.container;
+    permission = container ? CONTAINER_SHELL_PERMISSION : input.as === 'user' ? 'shell.user' : 'exec.service';
+    commandAs = container ? 'service' : input.as;
+    resource = container ? { kind: 'container', name: container } : null;
+    action = JSON.stringify({ as: commandAs, container });
+    if (await hasPermission(auth, permission, input.serverId, container ? { kind: 'container', name: container } : null)) {
+      throw new RequestError('You already hold this permission there: open the terminal directly', 409, 'ALREADY_GRANTED');
+    }
   } else {
     const { loadWidgetSpec } = await import('@/lib/widgets/runtime/execute');
     const loaded = await loadWidgetSpec(input.widgetType);
+    if (!loaded) {
+      const { widgetTypeApiProblem } = await import('@/lib/widgets/package-api-level');
+      const newer = await widgetTypeApiProblem(input.widgetType).catch(() => null);
+      if (newer) throw new RequestError(newer, 422, 'NEWER_BOSUN_REQUIRED');
+    }
     const a = loaded?.spec.actions.find(x => x.id === input.actionId);
     if (!loaded || !a) throw new RequestError('Unknown widget action (GET /api/openapi.json lists them)', 404, 'NOT_FOUND');
     if (a.kind !== 'script' && a.kind !== 'command') throw new RequestError('Only actions that run a command or script can be requested once (not screens or terminals)', 400, 'NOT_RUNNABLE');
@@ -151,14 +197,15 @@ export async function createRequest(auth: TokenPayload, input: RequestInput): Pr
     let ctx: ResourceContext | null = null;
     if (a.target) {
       const { resolveTarget, TargetError } = await import('@/lib/widgets/runtime/resource-check');
-      try { ctx = await resolveTarget(input.serverId, loaded, a.target, input.params[a.target.param]); } catch (e) {
+      try { ctx = await resolveTarget(input.serverId, loaded, a.target, input.params[a.target.param], 'byKind' in a.target ? (input.params[a.target.byKind] ?? a.params[a.target.byKind]?.default) : undefined); } catch (e) {
         if (e instanceof TargetError) throw new RequestError(e.message, e.status, e.code);
         throw e;
       }
       resource = { kind: ctx.kind, name: ctx.name };
     }
     if (await hasPermission(auth, permission, input.serverId, ctx)) {
-      throw new RequestError('You already hold this permission there: run the action directly', 409, 'ALREADY_GRANTED');
+      const hint = elevatedHint(a, loaded.spec.actions, id => permissionDef(id, defs)?.label ?? id);
+      throw new RequestError(`You already hold this permission there: run the action directly.${hint}`, 409, 'ALREADY_GRANTED');
     }
     action = JSON.stringify({ widgetType: input.widgetType, actionId: input.actionId, label: a.label, params: input.params });
   }
@@ -173,15 +220,21 @@ export async function createRequest(auth: TokenPayload, input: RequestInput): Pr
     [id, who.type, who.id, who.name, input.kind, permission, input.serverId, resource?.kind ?? '', resource?.name ?? '',
       input.kind === 'grant' ? input.durationHours : null, action, input.reason, created, expires]);
   const names = await serverNames();
-  const summary = describeRequest({ kind: input.kind, permissionLabel: def.label, serverName: input.serverId ? names.get(input.serverId) ?? 'a server' : null, resource, durationHours: input.kind === 'grant' ? input.durationHours : null, actionLabel });
+  const summary = describeRequest({
+    kind: input.kind, permissionLabel: def.label, serverName: input.serverId ? names.get(input.serverId) ?? 'a server' : null,
+    resource, durationHours: input.kind === 'grant' ? input.durationHours : null, actionLabel,
+    command: commandText, commandAs, container,
+  });
+  // The bell and the audit log keep a copy: secrets in the command are hidden there (the approver's view shows it whole).
+  const safeSummary = redactCommandText(summary);
   await notify({
     kind: 'access_request', severity: def.risk === 'high' ? 'critical' : 'warning',
     title: `${who.name}${who.type === 'api_key' ? ' (API key)' : ''} asks for access`,
-    message: `${who.name} asks to ${input.kind === 'one_time' ? summary : `get ${summary}`}.${input.reason ? ` Reason: ${input.reason}` : ''}`,
+    message: `${who.name} asks to ${input.kind === 'grant' ? `get ${safeSummary}` : safeSummary}.${commandAs === 'service' ? ' This runs as the privileged service account.' : ''}${input.reason ? ` Reason: ${input.reason}` : ''}`,
     link: `/settings/access-requests?id=${id}`, dedupeKey: `access-request:${id}`, audience: audienceFor(def),
     serverId: input.serverId, data: { requestId: id },
   });
-  await logAudit({ userId: auth.userId, action: 'access.request', category: 'access', status: 'success', details: JSON.stringify({ id, kind: input.kind, summary }).slice(0, 900) }).catch(() => undefined);
+  await logAudit({ userId: auth.userId, action: 'access.request', category: 'access', status: 'success', details: JSON.stringify({ id, kind: input.kind, summary: safeSummary }).slice(0, 900) }).catch(() => undefined);
   const row = rowsToObjects(await rqlite.query('SELECT * FROM access_requests WHERE id = ?', [id]))[0];
   return toDto(row, defs, names);
 }
@@ -231,22 +284,7 @@ export async function cancelRequest(viewer: TokenPayload, id: string): Promise<b
 }
 
 /** The requester as a principal again (for running a one-time action as them), or null if it can no longer act. */
-async function requesterPayload(type: string, id: string): Promise<TokenPayload | null> {
-  if (type === 'user') {
-    const u = rowsToObjects(await rqlite.query('SELECT id, username, role, disabled FROM users WHERE id = ?', [id]))[0];
-    if (!u || Number(u.disabled) === 1 || !isRole(u.role)) return null;
-    return { userId: String(u.id), username: String(u.username), role: u.role, authType: 'session' };
-  }
-  const k = rowsToObjects(await rqlite.query('SELECT id, name, role, revoked_at, expires_at, created_by FROM api_keys WHERE id = ?', [id]))[0];
-  if (!k || k.revoked_at || (k.expires_at && Date.parse(String(k.expires_at)) <= Date.now()) || !isRole(k.role)) return null;
-  let role: Role = k.role;
-  if (k.created_by) {
-    const creator = await getUserStatus(String(k.created_by));
-    if (!creator || creator.disabled || !isRole(creator.role)) return null;
-    role = minRole(role, creator.role);
-  }
-  return { userId: `apikey:${k.id}`, username: String(k.name), role, authType: 'api_key', apiKeyId: String(k.id) };
-}
+export { requesterPayload };
 
 /** The permission group that holds a requester's approved grants (made on first use). */
 async function approvedGroupFor(type: 'user' | 'api_key', id: string, name: string): Promise<string> {
@@ -262,6 +300,13 @@ async function approvedGroupFor(type: 'user' | 'api_key', id: string, name: stri
   return groupId;
 }
 
+/** The person behind an API key (whoever created it), or null when the key records no creator. */
+async function apiKeyCreator(apiKeyId: string): Promise<string | null> {
+  const r = await rqlite.query('SELECT created_by FROM api_keys WHERE id = ?', [apiKeyId]);
+  const v = r.values?.[0]?.[0];
+  return v ? String(v) : null;
+}
+
 /**
  * The decision in the bell of the person behind the request: the requester, or for an API key the person who made the key
  * (keys have no bell; they read the request with GET /api/access-requests/:id?wait=…). Never throws.
@@ -269,11 +314,7 @@ async function approvedGroupFor(type: 'user' | 'api_key', id: string, name: stri
 async function tellRequester(row: Record<string, unknown>, status: string, outcome: unknown, approverName: string, note: string | null, serverId: string | null, defs: readonly PermissionDef[]): Promise<void> {
   try {
     const isKey = row.requester_type === 'api_key';
-    let recipient: string | null = isKey ? null : String(row.requester_id);
-    if (isKey) {
-      const k = await rqlite.query('SELECT created_by FROM api_keys WHERE id = ?', [String(row.requester_id)]);
-      recipient = k.values?.[0]?.[0] ? String(k.values[0][0]) : null;
-    }
+    const recipient = isKey ? await apiKeyCreator(String(row.requester_id)) : String(row.requester_id);
     if (!recipient) return;
     const dto = await toDto(row, defs, await serverNames());
     const whose = isKey ? `Your API key ${String(row.requester_name)}'s request` : 'Your request';
@@ -283,7 +324,7 @@ async function tellRequester(row: Record<string, unknown>, status: string, outco
     await notify({
       kind: 'access_decision', severity: status === 'approved' ? 'success' : status === 'denied' ? 'warning' : 'critical',
       title: `${whose} ${what}`.slice(0, 200),
-      message: `${dto.summary}: decided by ${approverName}.${note ? ` Note: ${note}` : ''}${result}`,
+      message: `${redactCommandText(dto.summary)}: decided by ${approverName}.${note ? ` Note: ${note}` : ''}${result}`,
       link: `/settings/access-requests?id=${String(row.id)}`, dedupeKey: `access-decision:${String(row.id)}`,
       serverId, recipientUserId: recipient,
     });
@@ -307,7 +348,10 @@ export const MAX_WAIT_SECONDS = 50;
 
 export async function decideRequest(approver: TokenPayload, id: string, decision: 'approve' | 'deny', note: string | null, ip?: string): Promise<AccessRequestDto> {
   await expireStale();
-  if (approver.authType === 'api_key') throw new RequestError('Requests are decided by a signed-in person, not an API key', 403, 'FORBIDDEN');
+  // Who may decide is a matter of rights, not of who made the key: a signed-in person who holds the permission there
+  // (checked below). An API key never decides anything, so a key can never approve its own request. The person who
+  // created a key may decide its requests: on a one-admin install nobody else could.
+  if (approver.authType === 'api_key' || approver.apiKeyId) throw new RequestError('Requests are decided by a signed-in person, not an API key', 403, 'FORBIDDEN');
   const row = rowsToObjects(await rqlite.query('SELECT * FROM access_requests WHERE id = ?', [id]))[0];
   if (!row) throw new RequestError('Request not found', 404, 'NOT_FOUND');
   if (row.status !== 'pending') throw new RequestError(`This request is already ${row.status}`, 409, 'NOT_PENDING');
@@ -317,20 +361,32 @@ export async function decideRequest(approver: TokenPayload, id: string, decision
   if (!def) throw new RequestError('That permission no longer exists', 409, 'UNKNOWN_PERMISSION');
   const serverId = row.server_id ? String(row.server_id) : null;
   const resource: GrantResource | null = row.resource_kind ? { kind: row.resource_kind as GrantResource['kind'], name: String(row.resource_name) } : null;
-  const action = parse<{ widgetType: string; actionId: string; label?: string; params?: Record<string, unknown> } | null>(row.action, null);
+  const action = parse<StoredAction | null>(row.action, null);
 
   // The approver must hold what they give away, for that server and stack/container (a prefix: the whole server).
   if (serverId && !(await serverVisible(approver, serverId))) throw new RequestError('Request not found', 404, 'NOT_FOUND');
   if (audienceFor(def) === 'admin' && approver.role !== 'admin') throw new RequestError(`"${def.label}" is ${def.risk === 'high' ? 'high risk' : 'Full access only'}: only Full access can decide it`, 403, 'FORBIDDEN');
   let ctx = contextOf(resource);
-  if (row.kind === 'one_time' && action && serverId) {
+  if (row.kind === 'terminal' && action?.container) ctx = { kind: 'container', name: action.container };
+  if (row.kind === 'one_time' && action?.widgetType && action.actionId && serverId) {
     // The action's target as the action route sees it (a container with its stack, from the widget's data).
     const { loadWidgetSpec } = await import('@/lib/widgets/runtime/execute');
     const loaded = await loadWidgetSpec(action.widgetType);
     const a = loaded?.spec.actions.find(x => x.id === action.actionId);
+    // The run uses the action as the package declares it now: refuse when it needs another permission than the one this
+    // request asked for, or when its target no longer resolves to the stack/container the request named (#76). Denying is
+    // always possible.
+    if (decision === 'approve' && a && a.permission !== def.id) {
+      throw new RequestError(`"${a.label ?? action.actionId}" now needs "${permissionDef(a.permission, defs)?.label ?? a.permission}", not "${def.label}": the request must be made again`, 409, 'ACTION_CHANGED');
+    }
     if (loaded && a?.target) {
       const { resolveTarget } = await import('@/lib/widgets/runtime/resource-check');
-      ctx = await resolveTarget(serverId, loaded, a.target, (action.params ?? {})[a.target.param]).catch(() => ctx);
+      const params = action.params ?? {};
+      const now = await resolveTarget(serverId, loaded, a.target, params[a.target.param], 'byKind' in a.target ? (params[a.target.byKind] ?? a.params[a.target.byKind]?.default) : undefined).catch(() => null);
+      if (decision === 'approve' && resource && (!now || now.kind !== resource.kind || now.name !== resource.name)) {
+        throw new RequestError(`The action's target is no longer ${resource.kind} ${resource.name}: the request must be made again`, 409, 'ACTION_CHANGED');
+      }
+      if (now) ctx = now;
     }
   }
   if (decision === 'approve' && !(await hasPermission(approver, def.id, serverId, resource && !ctx ? null : ctx))) {
@@ -364,7 +420,29 @@ export async function decideRequest(approver: TokenPayload, id: string, decision
         [crypto.randomUUID(), groupId, def.id, serverId ? 'server' : 'all', serverId ?? '', resource?.kind ?? '', resource?.name ?? '', expiresAt]);
       invalidatePermissionCache();
       result = { group_id: groupId, expires_at: expiresAt };
-    } else if (action) {
+    } else if (row.kind === 'command' && serverId && action?.command) {
+      try {
+        const { runServerCommand } = await import('@/lib/exec/run-command');
+        const r = await runServerCommand({
+          serverId, command: action.command, as: action.as === 'service' ? 'service' : 'user',
+          userId: requester.userId, approvedBy: approver.username, requestId: id, ip,
+        });
+        result = { exitCode: r.exitCode, stdout: r.stdout, stderr: r.stderr, timedOut: r.timedOut, account: r.account, as: r.as };
+      } catch (e) {
+        finalStatus = 'failed';
+        result = { error: e instanceof Error ? e.message : String(e) };
+      }
+    } else if (row.kind === 'terminal' && serverId) {
+      try {
+        const { getMcpTerminalManager, principalKey } = await import('@/lib/terminal/mcp-sessions');
+        result = await getMcpTerminalManager().open(principalKey(requester), requester, {
+          serverId, as: action?.as === 'service' ? 'service' : 'user', container: action?.container ?? null, ip,
+        });
+      } catch (e) {
+        finalStatus = 'failed';
+        result = { error: e instanceof Error ? e.message : String(e) };
+      }
+    } else if (action?.widgetType && action.actionId) {
       const { loadWidgetSpec } = await import('@/lib/widgets/runtime/execute');
       const { runWidgetAction } = await import('@/lib/widgets/runtime/run-action');
       const loaded = await loadWidgetSpec(action.widgetType);

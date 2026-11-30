@@ -15,6 +15,9 @@ import { storeActionData } from '@/lib/widgets/runtime/store-data';
 import { ParamError } from '@/lib/widgets/runtime/command';
 import { decryptOrigin, editorFieldsOf, encryptOrigin, maskValues, resolveTokens, sanitizeOrigin } from '@/lib/widgets/jobs/origin';
 import { getJob, getOriginEnc, redactParams } from '@/lib/widgets/jobs/store';
+import { explainElevatedFor } from '@/lib/widgets/runtime/elevated';
+import { unsealParams } from '@/lib/widgets/runtime/dataset-secrets';
+import { targetName } from '@/lib/widgets/runtime/sealed-secrets';
 
 export interface ActionBody { params?: unknown; confirm?: unknown; ref?: unknown; widgetId?: unknown; origin?: unknown; savedFrom?: unknown }
 
@@ -28,6 +31,17 @@ export async function runWidgetAction(
     // What the audit log records: before saved secrets are put back, with text and secret-looking values masked.
     const auditParams = redactParams(body.params);
     const ip = opts.ip;
+
+    // Values the person saw sealed (dataset-secrets) and sent back unchanged: open them for this server and target only.
+    let unsealed: string[] = [];
+    try {
+      const target = targetName(action, body.params);
+      const p = unsealParams(body.params, { serverId, target });
+      const o = unsealParams(body.origin, { serverId, target });
+      body.params = p.params;
+      body.origin = o.params;
+      unsealed = [...p.opened, ...o.opened];
+    } catch (e) { return fail(e instanceof Error ? e.message : 'A hidden value can no longer be used', 409, 'SEALED_GONE'); }
 
     // Version 2 script action: the variant that applies to this host runs its package script. With `job: true` it runs
     // in the background (answers 202 with the job to follow), otherwise the answer comes when the script ends.
@@ -49,11 +63,11 @@ export async function runWidgetAction(
         if (action.job) {
           // Keep where it came from, with the secrets taken out and encrypted, so the screen can be reopened to correct it.
           let originEnc: string | null = null;
-          let scrub: string[] = [];
+          let scrub: string[] = [...unsealed];
           const origin = sanitizeOrigin(body.origin);
           if (origin && instance) {
             const masked = maskValues(editorFieldsOf(loaded.spec.screens?.[origin.screenId]), origin.values);
-            scrub = masked.secrets;
+            scrub = [...unsealed, ...masked.secrets];
             originEnc = encryptOrigin({ screenId: origin.screenId, context: origin.context, values: masked.values, secrets: masked.secrets });
           }
           const { job } = await startJob({ serverId, loaded, action, prepared, userId: auth.userId, params: (body.params && typeof body.params === 'object' ? body.params : {}) as Record<string, unknown>, instanceId: instance?.id, ip, originEnc, scrub });
@@ -63,7 +77,18 @@ export async function runWidgetAction(
           });
           return ok({ jobId: job.id, status: job.status }, { status: 202 });
         }
-        const r = await runScript(serverId, loaded, prepared.scriptId, prepared.args);
+        if (prepared.before) {
+          const b = await runScript(serverId, loaded, prepared.before.scriptId, prepared.before.args, { credentials: prepared.before.credentials });
+          if (!b.success || b.protocol.error) {
+            const message = b.protocol.error || b.stderr.trim().split('\n').pop() || 'The script that must run first failed';
+            await logAudit({
+              userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: 'failure',
+              details: JSON.stringify({ widget: widgetType, action: actionId, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), params: auditParams, before: prepared.before.scriptId, error: message.slice(0, 300) }).slice(0, 900), ipAddress: ip,
+            });
+            return fail(`The action did not run because "${prepared.before.scriptId}" failed: ${message}`, 500, 'BEFORE_FAILED');
+          }
+        }
+        const r = await runScript(serverId, loaded, prepared.scriptId, prepared.args, { credentials: prepared.credentials });
         if (r.success && !r.protocol.error && action.stores === 'data') await storeActionData(serverId, loaded.type, loaded.spec.data, instance?.id, r.stdout);
         // The action changed something on the host: have the poller look again now (state and data), not at its next period.
         if (r.success && !r.protocol.error && action.after === 'refresh') await rqlite.execute('UPDATE servers SET poll_requested_at = ? WHERE id = ?', [Date.now(), serverId]).catch(() => undefined);
@@ -72,7 +97,8 @@ export async function runWidgetAction(
           details: JSON.stringify({ widget: widgetType, action: actionId, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), as: action.as, params: auditParams, exitCode: r.exitCode, output: r.stdout.slice(0, 200) }).slice(0, 900),
           durationMs: Date.now() - started, ipAddress: ip,
         });
-        return ok({ success: r.success && !r.protocol.error, output: r.stdout, error: r.stderr, exitCode: r.exitCode, timedOut: r.timedOut, message: r.protocol.done ?? r.protocol.error });
+        const message = r.protocol.error ? await explainElevatedFor(r.protocol.error, action, loaded.spec.actions) : r.protocol.done;
+        return ok({ success: r.success && !r.protocol.error, output: r.stdout, error: r.stderr, exitCode: r.exitCode, timedOut: r.timedOut, message });
       } catch (error) {
         await logAudit({
           userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: 'failure',

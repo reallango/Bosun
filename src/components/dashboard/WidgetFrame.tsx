@@ -9,7 +9,9 @@ import { DeleteConfirmDialog } from '@/components/dialogs/DeleteConfirmDialog';
 import {
   DropdownMenu,
   DropdownMenuContent,
+  DropdownMenuGroup,
   DropdownMenuItem,
+  DropdownMenuLabel,
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
@@ -17,10 +19,13 @@ import { useToast } from '@/components/ui/toast';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { cn } from '@/lib/utils';
 import { FrameMenuItem, RefreshHandler, WidgetFrameContext } from './widget-context';
+import { buildWidgetMenu, type FrameMenuAction } from './widget-menu';
+import { WidgetSizeContext, useMeasuredSize } from './widget-size';
 import { DeclarativeWidget } from '@/components/widgets/declarative/DeclarativeWidget';
 import { WidgetLoading } from '@/components/widgets/WidgetLoading';
 import { useAuth } from '@/hooks/useAuth';
 import { hasRole } from '@/lib/auth/levels';
+import { registerPageWidget } from '@/lib/diagnostics/page-widgets';
 
 // xterm and its addons are ~390 kB of JS. Loading the terminal lazily keeps
 // them out of every dashboard route's first load; the chunk is fetched only
@@ -36,6 +41,10 @@ interface WidgetFrameProps {
   title: string;
   serverId: string;
   serverName?: string;
+  /** The widget's saved config (the bug report reads its look). */
+  config?: Record<string, unknown>;
+  /** False hides the server badge (and its title suffix) on a single-server dashboard. */
+  showServer?: boolean;
   editable?: boolean;
   onRemoved?: () => void;
   onRefresh?: () => void;
@@ -70,24 +79,38 @@ function WidgetContent({ widgetId, widgetType, serverId, serverName }: { widgetI
 /** Widgets that manage their own scrolling/padding (edge-to-edge content). */
 const FULL_BLEED = new Set(['ssh_terminal']);
 
+/** Icon of each entry the frame adds to the ⋮ menu. */
+const FRAME_MENU_ICONS: Record<FrameMenuAction, typeof RefreshCw> = {
+  refresh: RefreshCw,
+  settings: Settings2,
+  remove: Trash2,
+};
+
 /** Human title for a raw widget type ("my_widget" -> "My widget") when no name is set. */
 function prettyType(type: string) {
   const s = type.replace(/[_-]+/g, ' ').trim();
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
-export function WidgetFrame({ widgetId, widgetType, title, serverId, serverName, editable = false, onRemoved, onRefresh }: WidgetFrameProps) {
+export function WidgetFrame({ widgetId, widgetType, title, serverId, serverName, config, showServer = true, editable = false, onRemoved, onRefresh }: WidgetFrameProps) {
   const { toast } = useToast();
   const [removing, setRemoving] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const { can } = useAuth();
+  const look = typeof config?.look === 'string' ? config.look : null;
+  // What the bug report's "This page" section lists: the type and look, never the widget's title.
+  useEffect(() => registerPageWidget(widgetId, widgetType, look), [widgetId, widgetType, look]);
+  // The room the widget has (size class xs-lg), measured on the content box and shared with whatever renders inside.
+  const { ref: bodyRef, info: size } = useMeasuredSize<HTMLDivElement>();
   // Settings and removal edit the dashboard.
   const canEdit = can('dashboards.edit');
 
   // Refresh handlers registered by the widget inside (via useWidgetData).
   const handlers = useRef(new Set<RefreshHandler>());
+  // Reload handlers: re-render from the cached row after settings change.
+  const reloadHandlers = useRef(new Set<RefreshHandler>());
   // Entries the widget inside adds to the ⋮ menu.
   const [menuItems, setMenuItems] = useState<FrameMenuItem[]>([]);
   const frameContext = useMemo(
@@ -102,12 +125,19 @@ export function WidgetFrame({ widgetId, widgetType, title, serverId, serverName,
           handlers.current.delete(handler);
         };
       },
+      registerReload: (handler: RefreshHandler) => {
+        reloadHandlers.current.add(handler);
+        return () => {
+          reloadHandlers.current.delete(handler);
+        };
+      },
     }),
     []
   );
 
   // The grid passes the saved title (or the definition's name), so no per-widget fetch is needed.
   const displayTitle = title === widgetType ? prettyType(widgetType) : title;
+  const menu = useMemo(() => buildWidgetMenu(displayTitle, menuItems, { canEdit }), [displayTitle, menuItems, canEdit]);
 
   const doRemove = async () => {
     setRemoving(true);
@@ -148,6 +178,11 @@ export function WidgetFrame({ widgetId, widgetType, title, serverId, serverName,
     }
   }, [widgetId, toast]);
 
+  const handleSettingsSaved = useCallback(async () => {
+    onRefresh?.();
+    if (reloadHandlers.current.size > 0) await Promise.all(Array.from(reloadHandlers.current).map(fn => fn()));
+  }, [onRefresh]);
+
   return (
     <section
       className={cn(
@@ -163,12 +198,14 @@ export function WidgetFrame({ widgetId, widgetType, title, serverId, serverName,
         )}
       >
         {editable && <GripVertical className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
-        <h2 className="min-w-0 flex-1 truncate text-sm font-medium" title={displayTitle}>
+        <h2 className="min-w-0 flex-1 truncate text-sm font-medium" title={showServer && serverName ? `${displayTitle} · ${serverName}` : displayTitle}>
           {displayTitle}
         </h2>
-        {serverName && (
+        {/* Always shown: on a dashboard with several of the same widget it is what tells them apart, so the title gives
+            way first (it truncates from flex-1) and the server keeps at least half of a narrow header. */}
+        {showServer && serverName && (
           <span
-            className="hidden max-w-[40%] shrink truncate rounded-full bg-muted px-2 py-0.5 text-[11px] leading-4 text-muted-foreground @[16rem]/frame:inline-block"
+            className="inline-block min-w-[2.5rem] max-w-[55%] shrink truncate rounded-full bg-muted px-2 py-0.5 text-[11px] leading-4 text-muted-foreground @[16rem]/frame:max-w-[40%]"
             title={serverName}
           >
             {serverName}
@@ -186,46 +223,68 @@ export function WidgetFrame({ widgetId, widgetType, title, serverId, serverName,
             </button>
           </DropdownMenuTrigger>
           <DropdownMenuContent>
-            {menuItems.map(m => (
-              <DropdownMenuItem key={m.id} onSelect={() => m.onSelect()}>
-                {m.icon && <m.icon />}
-                {m.label}
-              </DropdownMenuItem>
-            ))}
-            {menuItems.length > 0 && <DropdownMenuSeparator />}
-            <DropdownMenuItem onSelect={() => handleRefresh()} disabled={refreshing}>
-              <RefreshCw />
-              Refresh
-            </DropdownMenuItem>
-            {canEdit && (
+            {menu.widget && (
               <>
-            <DropdownMenuItem onSelect={() => setSettingsOpen(true)}>
-              <Settings2 />
-              Settings
-            </DropdownMenuItem>
-            <DropdownMenuSeparator />
-            <DropdownMenuItem variant="destructive" disabled={removing} onSelect={() => setDeleteOpen(true)}>
-              <Trash2 />
-              {removing ? 'Removing…' : 'Remove'}
-            </DropdownMenuItem>
+                <DropdownMenuGroup>
+                  <DropdownMenuLabel>{menu.widget.label}</DropdownMenuLabel>
+                  {menu.widget.items.map(m => (
+                    <DropdownMenuItem key={m.id} onSelect={() => m.onSelect()}>
+                      {m.icon && <m.icon />}
+                      {m.label}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuGroup>
+                <DropdownMenuSeparator />
               </>
             )}
+            <DropdownMenuGroup>
+              <DropdownMenuLabel>{menu.frame.label}</DropdownMenuLabel>
+              {menu.frame.items.map(item => {
+                const Icon = FRAME_MENU_ICONS[item.id];
+                if (item.id === 'refresh') {
+                  return (
+                    <DropdownMenuItem key={item.id} onSelect={() => handleRefresh()} disabled={refreshing}>
+                      <Icon />
+                      {item.label}
+                    </DropdownMenuItem>
+                  );
+                }
+                if (item.id === 'settings') {
+                  return (
+                    <DropdownMenuItem key={item.id} onSelect={() => setSettingsOpen(true)}>
+                      <Icon />
+                      {item.label}
+                    </DropdownMenuItem>
+                  );
+                }
+                return (
+                  <DropdownMenuItem key={item.id} variant={item.destructive ? 'destructive' : 'default'} disabled={removing} onSelect={() => setDeleteOpen(true)}>
+                    <Icon />
+                    {removing ? 'Removing…' : item.label}
+                  </DropdownMenuItem>
+                );
+              })}
+            </DropdownMenuGroup>
           </DropdownMenuContent>
         </DropdownMenu>
       </header>
       <div
+        ref={bodyRef}
+        data-widget-size={size.size}
         className={cn(
           '@container relative min-h-0 flex-1',
           FULL_BLEED.has(widgetType) ? 'overflow-hidden' : 'overflow-auto overscroll-contain p-3'
         )}
       >
         <WidgetFrameContext.Provider value={frameContext}>
-          <WidgetErrorBoundary widgetId={widgetId}>
-            <WidgetContent widgetId={widgetId} widgetType={widgetType} serverId={serverId} serverName={serverName} />
-          </WidgetErrorBoundary>
+          <WidgetSizeContext.Provider value={size}>
+            <WidgetErrorBoundary widgetId={widgetId}>
+              <WidgetContent widgetId={widgetId} widgetType={widgetType} serverId={serverId} serverName={showServer ? serverName : undefined} />
+            </WidgetErrorBoundary>
+          </WidgetSizeContext.Provider>
         </WidgetFrameContext.Provider>
       </div>
-      <WidgetSettingsDialog widgetId={widgetId} open={settingsOpen} onOpenChange={setSettingsOpen} onSave={onRefresh} />
+      <WidgetSettingsDialog widgetId={widgetId} open={settingsOpen} onOpenChange={setSettingsOpen} onSave={handleSettingsSaved} />
       <DeleteConfirmDialog widgetTitle={displayTitle} open={deleteOpen} onOpenChange={setDeleteOpen} onConfirm={doRemove} loading={removing} />
     </section>
   );

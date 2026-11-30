@@ -5,18 +5,17 @@
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-const FIELD_TYPES = ['string', 'number', 'boolean', 'select'];
+import { minSizesProblem, readMinSize, readMinSizes, type MinSize } from '@/lib/widgets/min-sizes';
+
+const FIELD_TYPES = ['string', 'number', 'boolean', 'select', 'multiselect'];
 const CATEGORIES = ['system', 'docker', 'gpu', 'ai', 'network', 'utility', 'advanced', 'custom'];
 
 export type CustomWidgetColumns = Partial<Record<
-  'display_name' | 'description' | 'icon' | 'category' | 'default_size' | 'min_size' | 'refresh_interval' |
-  'supports_linux' | 'supports_windows' | 'config_schema' | 'enabled', string | number>>;
+  'display_name' | 'description' | 'icon' | 'category' | 'default_size' | 'min_size' | 'min_sizes' | 'max_size' | 'phone_height' | 'refresh_interval' |
+  'supports_linux' | 'supports_windows' | 'config_schema' | 'enabled', string | number | null>>;
 
-function size(v: any): string | null {
-  const w = Math.round(Number(v?.w));
-  const h = Math.round(Number(v?.h));
-  if (!(w >= 1 && w <= 48 && h >= 1 && h <= 48)) return null;
-  return JSON.stringify({ w, h });
+function size(v: any): { w: number; h: number } | null {
+  return readMinSize(v);
 }
 
 function schema(v: any): string | null {
@@ -33,6 +32,7 @@ function schema(v: any): string | null {
       ...(f.placeholder ? { placeholder: String(f.placeholder).slice(0, 100) } : {}),
       ...(f.default !== undefined ? { default: f.default } : {}),
       ...(Array.isArray(f.options) ? { options: f.options.map(String).slice(0, 30) } : {}),
+      ...(f.optionsFrom === 'metrics' ? { optionsFrom: 'metrics' } : {}),
       // Changing this setting needs this permission (a package declares it; the manifest check makes sure it exists).
       ...(typeof f.requires_permission === 'string' && /^[a-z][a-z0-9_.]{0,60}$/.test(f.requires_permission) ? { requires_permission: f.requires_permission } : {}),
     });
@@ -53,12 +53,43 @@ export function sanitizeCustomWidget(body: any, creating: boolean): { values: Cu
     if (!CATEGORIES.includes(body.category)) return { error: 'Unknown category' };
     values.category = body.category;
   }
-  for (const key of ['default_size', 'min_size'] as const) {
+  if (body?.min_size !== undefined && body?.min_sizes !== undefined) {
+    return { error: 'min_size and min_sizes cannot both be set' };
+  }
+  if (!creating && body?.min_size !== undefined) values.min_sizes = null;
+  if (!creating && body?.min_sizes !== undefined) values.min_size = null;
+  const sizes: Partial<Record<'default_size' | 'min_size' | 'max_size', { w: number; h: number }>> = {};
+  let minList: MinSize[] | null = null;
+  for (const key of ['default_size', 'min_size', 'max_size'] as const) {
     if (body?.[key] !== undefined) {
       const s = size(body[key]);
-      if (!s) return { error: `${key} must be {w, h} between 1 and 48` };
-      values[key] = s;
+      if (!s) return { error: `${key} must be {w, h} between 0.5 and 48 in half steps` };
+      sizes[key] = s;
+      values[key] = JSON.stringify(s);
     }
+  }
+  if (body?.min_sizes !== undefined) {
+    const list = readMinSizes(body.min_sizes);
+    if (!list) return { error: 'min_sizes must list 1-4 footprints of {w, h} between 0.5 and 48 in half steps' };
+    minList = list;
+    values.min_sizes = JSON.stringify(list);
+  }
+  // A manifest may leave a size out; the installer then uses 8x6 / 4x4, so validate against those.
+  const defaultSize = sizes.default_size ?? (creating ? { w: 8, h: 6 } : undefined);
+  if (minList) {
+    const problem = minSizesProblem(minList, { max: sizes.max_size, defaultSize });
+    if (problem) return { error: problem };
+  } else {
+    for (const other of ['default_size', 'min_size'] as const) {
+      const max = sizes.max_size;
+      const value = sizes[other] ?? (creating ? (other === 'default_size' ? { w: 8, h: 6 } : { w: 4, h: 4 }) : undefined);
+      if (max && value && (max.w < value.w || max.h < value.h)) return { error: `max_size cannot be smaller than ${other}` };
+    }
+  }
+  if (body?.phone_height !== undefined) {
+    const h = Math.round(Number(body.phone_height));
+    if (!(h >= 1 && h <= 48)) return { error: 'phone_height must be a whole number of rows from 1 to 48' };
+    values.phone_height = h;
   }
   if (body?.refresh_interval !== undefined) {
     const r = Math.round(Number(body.refresh_interval));

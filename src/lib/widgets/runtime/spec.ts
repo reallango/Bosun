@@ -18,16 +18,28 @@ import { cond, fail, FIELD_RE, ID_RE, PARAM_RE, intIn, isObj, scalar, text, vali
 export type { Validated } from './spec-util';
 import { validateDatasets, validateMenu, validateScreens, type DatasetSpec, type MenuEntry, type ScreenSpec } from './spec-screens';
 import { validateResourceFields, validateTarget, type ResourceFields, type ResourceTarget } from './resources';
+import { validateHideBelow, validateInline, type InlineActions, type WidgetSize } from './size';
+export type { WidgetSize } from './size';
+import { validateLooks, type LooksSpec } from './looks';
+export type { LooksSpec, WidgetLook } from './looks';
+import { validateTrend, type TrendSpec } from './trends';
+export type { TrendSpec, TrendWindow } from './trends';
+import { validateDensity, type Density } from './sizing';
+export type { Density } from './sizing';
 import { validateLayout, validateLookups, validateScripts, validateState, validateVariants, type ActionVariant, type Block, type LookupSpec, type ScriptSpec, type StateSpec } from './spec-v2';
 export type { ActionVariant, Block, LookupSpec, ScriptSpec, StateSpec } from './spec-v2';
+import { validateSchedules, type ScheduleSpec } from './spec-schedules';
+export type { ScheduleNotify, ScheduleOptions, ScheduleRun, ScheduleSpec, ScheduleTarget } from './spec-schedules';
+import { validateReachability, type ReachabilitySpec } from './spec-reachability';
+export type { ReachabilitySpec, ReachabilityTarget } from './spec-reachability';
 
 export const SPEC_VERSION = 1;
 /** Versions the validators accept. Version 2 adds scripts, state, lookups, script actions and layout views (spec-v2.ts). */
 export const SPEC_VERSIONS = [1, 2] as const;
-export const SNAPSHOT_SECTIONS = ['cpu_memory', 'disks', 'gpus', 'system', 'net_rates', 'network', 'services', 'metrics'] as const;
+export const SNAPSHOT_SECTIONS = ['cpu_memory', 'disks', 'disk_io', 'gpus', 'system', 'net_rates', 'network', 'network_headline', 'services', 'metrics'] as const;
 export const ICONS = ['play', 'square', 'rotate-cw', 'scroll-text', 'trash-2', 'download', 'upload', 'power', 'refresh-cw', 'terminal-square', 'pause', 'info', 'pencil', 'plus', 'copy', 'settings', 'external-link', 'layers'] as const;
 export const DOT_COLORS = ['green', 'amber', 'red', 'gray', 'blue'] as const;
-export const FORMATS = ['text', 'bytes', 'percent', 'badge', 'bar', 'duration', 'mb', 'temp', 'ago', 'until'] as const;
+export const FORMATS = ['text', 'bytes', 'rate', 'percent', 'badge', 'bar', 'duration', 'mb', 'temp', 'ago', 'until'] as const;
 export const PARSERS = ['json', 'jsonlines', 'lines', 'text'] as const;
 
 export type RunAs = 'service' | 'shell';
@@ -50,6 +62,20 @@ export interface Cond {
   all?: Cond[];
   any?: Cond[];
   not?: Cond;
+  /**
+   * Level 11: test the number of items of a list instead of one value. The list is at `count.path` (default: `field`);
+   * `count.where` counts only the rows matching it. The comparisons (`equals`, `gt`, `gte`, `lt`, `lte`, ...) then
+   * read that number, so `{ "count": { "path": "data.mounts" }, "equals": 1 }` is "exactly one mount".
+   */
+  count?: CondCount;
+}
+
+/** The list a condition counts, and an optional filter over its rows. */
+export interface CondCount {
+  /** A dotted path to the list (default: the condition's `field`). */
+  path?: string;
+  /** Count only the rows matching this condition (read against each row). */
+  where?: Cond;
 }
 
 /** Keep the rows whose `field` equals the widget setting `config` (an instance setting from the widget's config_schema); `all` is the setting value that keeps every row. */
@@ -102,9 +128,11 @@ export interface ActionSpec {
    * Terminal actions only. `ref` is the row field that names what to open a terminal in (for example a container),
    * `refPattern` an anchored pattern the name must match, `command` the one command the terminal runs with `{{ref}}` in
    * its place (reviewed at install), and `check` (version 2) a package script, with a `ref` parameter, that API keys
-   * must pass first: it may refuse (ERROR:) and may pin the target by printing `REF <exact name>`.
+   * must pass first: it may refuse (ERROR:) and may pin the target by printing `REF <exact name>`. `session` (level 18)
+   * is the prefix of the id the browser keeps the live shell under, so the action's button and a `terminal` block that
+   * opens the same target reattach to one session.
    */
-  terminal?: { ref: string; refPattern: string; command: string; check?: string };
+  terminal?: { ref: string; refPattern: string; command: string; check?: string; session?: string };
   as: RunAs;
   command: string;
   windowsCommand?: string;
@@ -120,7 +148,12 @@ export interface ActionSpec {
 }
 
 /** One labelled value. `bar` (a template that gives 0-100) draws a gauge under it; `when` hides it for data it does not match. */
-export interface FieldSpec { label: string; value: string; format: (typeof FORMATS)[number]; bar?: string; when?: Cond }
+/** `hideBelow` (on any part that has it): hidden while the widget is smaller than that size class (see size.ts). */
+/** `trend` (version 7) draws a small line of the metric's recent history under the value. */
+export interface FieldSpec { label: string; value: string; format: (typeof FORMATS)[number]; bar?: string; trend?: TrendSpec; when?: Cond; hideBelow?: WidgetSize }
+
+/** One column of a table view. `sort` names a raw row field to sort by (the value shown may be formatted). */
+export interface TableColumn { title: string; value: string; format: (typeof FORMATS)[number]; hideBelow?: WidgetSize; sort?: string }
 
 export interface ViewSpec {
   type: 'list' | 'table' | 'text' | 'fields' | 'chart' | 'layout';
@@ -131,12 +164,19 @@ export interface ViewSpec {
   /** A fields view: the labelled values (gauges, key and value pairs) of one data object. */
   fields?: FieldSpec[];
   empty?: string;
-  summary?: { label: string; where?: Cond }[];
-  filter?: { fields: string[]; placeholder?: string };
-  toggles?: { key: string; label: string; default: boolean; hideWhen: Cond }[];
-  row?: { dot?: { field: string; colors: Record<string, (typeof DOT_COLORS)[number]> }; title: string; subtitle?: string; badge?: string; actions: string[]; fields?: FieldSpec[] };
-  columns?: { title: string; value: string; format: (typeof FORMATS)[number] }[];
+  summary?: { label: string; where?: Cond; hideBelow?: WidgetSize }[];
+  filter?: { fields: string[]; placeholder?: string; hideBelow?: WidgetSize };
+  toggles?: { key: string; label: string; default: boolean; hideWhen: Cond; hideBelow?: WidgetSize }[];
+  /** `inline`: how many row actions show as buttons per size class (the rest go into the row's "more" menu); `subtitleHideBelow` hides the subtitle on small widgets. */
+  row?: { dot?: { field: string; colors: Record<string, (typeof DOT_COLORS)[number]> }; title: string; subtitle?: string; badge?: string; actions: string[]; fields?: FieldSpec[]; inline?: InlineActions; subtitleHideBelow?: WidgetSize };
+  columns?: TableColumn[];
   rowActions?: string[];
+  /** A table starts sorted by this column (which must have `sort`) in this direction. */
+  defaultSort?: { column: string; dir: 'asc' | 'desc' };
+  /** A table: clicking a row (or pressing Enter on it) opens this screen in a side sheet, with the row as its context. */
+  open?: string;
+  /** A table on a page: these row actions can run on several selected rows at once, with one confirmation. */
+  bulk?: string[];
   text?: string;
 }
 
@@ -164,6 +204,10 @@ export interface WidgetSpec {
   view: ViewSpec;
   actions: ActionSpec[];
   metrics?: MetricSpec[];
+  /** The named looks this widget offers (its settings dialog gets a "Look" choice; conditions read `config.look`). */
+  looks?: LooksSpec;
+  /** Widget-level density of stat tiles and gauges; a short widget still switches to compact by itself. */
+  density?: Density;
   /** Version 2: host scripts of the package, the widget's state probe and its external lookups (see spec-v2.ts). */
   scripts?: Record<string, ScriptSpec>;
   state?: StateSpec;
@@ -176,6 +220,10 @@ export interface WidgetSpec {
   stacks?: StacksSpec;
   /** Version 2: software this widget can install on a host, offered under "Set up this server" (see SetupSpec). */
   setup?: SetupSpec;
+  /** Version 2: runs this widget offers under Settings → Schedules (see spec-schedules.ts). */
+  schedules?: ScheduleSpec[];
+  /** Version 2: a URL check and the container actions that keep the container running only while it answers. */
+  reachability?: ReachabilitySpec;
 }
 
 
@@ -462,7 +510,7 @@ function actionTail(raw: Obj, where: string): Validated<Pick<ActionSpec, 'when' 
   return { ok: true, value: { ...(when ? { when } : {}), ...(confirm ? { confirm } : {}), result, after } };
 }
 
-function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scripts: Record<string, ScriptSpec> }): Validated<ActionSpec> {
+function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scripts: Record<string, ScriptSpec> }, credentialKinds: ReadonlySet<string> = new Set()): Validated<ActionSpec> {
   if (!isObj(raw)) return fail('each action must be an object');
   const id = typeof raw.id === 'string' ? raw.id : '';
   if (!ID_RE.test(id)) return fail(`action id "${id}" must be lowercase letters, digits and underscores`);
@@ -486,6 +534,9 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
     if ((t.command.match(/\{\{ref\}\}/g) ?? []).length !== 1 || t.command.replace('{{ref}}', '').includes('{{')) return fail(`${where}: "terminal.command" must contain {{ref}} exactly once and no other placeholder`);
     const tp = placeholderPlacementProblem(t.command, 'linux', { allowQuoted: true });
     if (tp) return fail(`${where}: "terminal.command": ${tp}`);
+    if (t.session !== undefined && (typeof t.session !== 'string' || !/^[a-z][a-z0-9-]{0,40}$/.test(t.session))) {
+      return fail(`${where}: "terminal.session" must be lowercase letters, digits and dashes, starting with a letter (max 41)`);
+    }
     let check: string | undefined;
     if (t.check !== undefined) {
       if (!v2) return fail(`${where}: "terminal.check" needs spec version 2`);
@@ -509,7 +560,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
       value: {
         id, label, ...(description ? { description } : {}), ...(raw.icon ? { icon: raw.icon as ActionSpec['icon'] } : {}), permission: raw.permission,
         ...(ttarget.value ? { target: ttarget.value } : {}),
-        kind: 'terminal', terminal: { ref: t.ref, refPattern: t.refPattern, command: t.command, ...(check ? { check } : {}) }, as: 'service', command: '', params: {}, timeoutSec: 30,
+        kind: 'terminal', terminal: { ref: t.ref, refPattern: t.refPattern, command: t.command, ...(check ? { check } : {}), ...(t.session ? { session: t.session } : {}) }, as: 'service', command: '', params: {}, timeoutSec: 30,
         ...(when ? { when } : {}), result: 'none', after: 'none',
       },
     };
@@ -539,7 +590,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
     if ((typeof raw.command === 'string' && raw.command !== '') || raw.windowsCommand !== undefined) return fail(`${where}: a script action has "variants" instead of a command`);
     const sparams = actionParams(raw, where);
     if (!sparams.ok) return sparams;
-    const variants = validateVariants(raw.variants, where, v2.scripts, sparams.value);
+    const variants = validateVariants(raw.variants, where, v2.scripts, sparams.value, credentialKinds);
     if (!variants.ok) return variants;
     const stail = actionTail(raw, where);
     if (!stail.ok) return stail;
@@ -603,17 +654,23 @@ function validateFields(raw: unknown, where: string): Validated<FieldSpec[]> {
       if (!bar) return fail(`${where}: "bar" must be a template that gives a number from 0 to 100`);
       item.bar = bar;
     }
+    const trend = validateTrend(f.trend, where);
+    if (!trend.ok) return trend;
+    if (trend.value) item.trend = trend.value;
     if (f.when !== undefined) {
       const c = cond(f.when, `${where} "when"`);
       if (!c.ok) return c;
       item.when = c.value;
     }
+    const hb = validateHideBelow(f.hideBelow, where);
+    if (!hb.ok) return hb;
+    Object.assign(item, hb.value);
     out.push(item);
   }
   return { ok: true, value: out };
 }
 
-function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false): Validated<ViewSpec> {
+function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false, rowTargetIds?: ReadonlySet<string>, kinds: ReadonlySet<string> = new Set(), allowGates = false): Validated<ViewSpec> {
   if (!isObj(raw)) return fail('"view" is required');
   if (raw.type !== 'list' && raw.type !== 'table' && raw.type !== 'text' && raw.type !== 'fields' && raw.type !== 'chart' && raw.type !== 'layout') {
     return fail('view.type must be "list", "table", "fields", "chart", "layout" or "text"');
@@ -621,7 +678,7 @@ function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false):
   const view: ViewSpec = { type: raw.type };
   if (raw.type === 'layout') {
     if (!v2) return fail('layout views need spec version 2');
-    const blocks = validateLayout(raw.blocks, actionIds, inner => validateView(inner, actionIds, true), validateFields);
+    const blocks = validateLayout(raw.blocks, actionIds, inner => validateView(inner, actionIds, true, rowTargetIds, kinds, allowGates), validateFields, kinds, allowGates);
     if (!blocks.ok) return blocks;
     view.blocks = blocks.value;
     return { ok: true, value: view };
@@ -648,7 +705,7 @@ function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false):
   }
   const refActions = (list: unknown, where: string): Validated<string[]> => {
     if (list === undefined) return { ok: true, value: [] };
-    if (!Array.isArray(list) || list.length > 10 || !list.every(a => typeof a === 'string' && actionIds.has(a))) return fail(`${where} must list ids of actions this widget declares`);
+    if (!Array.isArray(list) || list.length > 12 || !list.every(a => typeof a === 'string' && actionIds.has(a))) return fail(`${where} must list ids of actions this widget declares`);
     return { ok: true, value: list as string[] };
   };
   if (raw.type === 'text') {
@@ -664,8 +721,10 @@ function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false):
       if (!isObj(s)) return fail('view.summary entries must be objects');
       const label = text(s.label, 40);
       if (!label) return fail('each view.summary entry needs a label');
-      if (s.where === undefined) view.summary.push({ label });
-      else { const c = cond(s.where, 'view.summary "where"'); if (!c.ok) return c; view.summary.push({ label, where: c.value }); }
+      const hb = validateHideBelow(s.hideBelow, 'view.summary');
+      if (!hb.ok) return hb;
+      if (s.where === undefined) view.summary.push({ label, ...hb.value });
+      else { const c = cond(s.where, 'view.summary "where"'); if (!c.ok) return c; view.summary.push({ label, where: c.value, ...hb.value }); }
     }
   }
   if (raw.filter !== undefined) {
@@ -674,7 +733,9 @@ function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false):
     }
     const placeholder = raw.filter.placeholder === undefined ? undefined : text(raw.filter.placeholder, 40);
     if (placeholder === null) return fail('view.filter.placeholder is too long');
-    view.filter = { fields: raw.filter.fields as string[], ...(placeholder ? { placeholder } : {}) };
+    const hb = validateHideBelow(raw.filter.hideBelow, 'view.filter');
+    if (!hb.ok) return hb;
+    view.filter = { fields: raw.filter.fields as string[], ...(placeholder ? { placeholder } : {}), ...hb.value };
   }
   if (raw.toggles !== undefined) {
     if (!Array.isArray(raw.toggles) || raw.toggles.length > 4) return fail('view.toggles must be a list of up to 4 entries');
@@ -685,9 +746,16 @@ function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false):
       if (!label) return fail('each view.toggles entry needs a label');
       const c = cond(t.hideWhen, 'view.toggles "hideWhen"');
       if (!c.ok) return c;
-      view.toggles.push({ key: t.key, label, default: t.default !== false, hideWhen: c.value });
+      const hb = validateHideBelow(t.hideBelow, 'view.toggles');
+      if (!hb.ok) return hb;
+      view.toggles.push({ key: t.key, label, default: t.default !== false, hideWhen: c.value, ...hb.value });
     }
   }
+  if (raw.open !== undefined) {
+    if (typeof raw.open !== 'string' || !ID_RE.test(raw.open)) return fail('view.open must be the id of a screen (lowercase letters, digits and underscores)');
+    view.open = raw.open;
+  }
+  if (raw.bulk !== undefined && raw.type !== 'table') return fail('view.bulk is only for table views');
   if (raw.type === 'list') {
     if (!isObj(raw.row)) return fail('a list view needs "row"');
     const title = text(raw.row.title, 200);
@@ -718,6 +786,12 @@ function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false):
     const a = refActions(raw.row.actions, 'view.row.actions');
     if (!a.ok) return a;
     row.actions = a.value;
+    const inline = validateInline(raw.row.inline, 'view.row.inline');
+    if (!inline.ok) return inline;
+    if (inline.value) row.inline = inline.value;
+    const shb = validateHideBelow(raw.row.subtitleHideBelow, 'view.row.subtitleHideBelow');
+    if (!shb.ok) return shb;
+    if (shb.value.hideBelow) row.subtitleHideBelow = shb.value.hideBelow;
     view.row = row;
   } else {
     if (!Array.isArray(raw.columns) || raw.columns.length < 1 || raw.columns.length > 12) return fail('a table view needs 1-12 "columns"');
@@ -729,11 +803,36 @@ function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false):
       if (!title || !value) return fail('each column needs a title and a value');
       const format = c.format === undefined ? 'text' : c.format;
       if (!(FORMATS as readonly string[]).includes(String(format))) return fail(`column format must be one of: ${FORMATS.join(', ')}`);
-      view.columns.push({ title, value, format: format as (typeof FORMATS)[number] });
+      const hb = validateHideBelow(c.hideBelow, `column "${title}"`);
+      if (!hb.ok) return hb;
+      if (c.sort !== undefined && (typeof c.sort !== 'string' || !FIELD_RE.test(c.sort))) {
+        return fail(`column "${title}": "sort" must be a row field such as "size_bytes"`);
+      }
+      view.columns.push({ title, value, format: format as (typeof FORMATS)[number], ...hb.value, ...(typeof c.sort === 'string' ? { sort: c.sort } : {}) });
     }
     const a = refActions(raw.rowActions, 'view.rowActions');
     if (!a.ok) return a;
     view.rowActions = a.value;
+    if (raw.bulk !== undefined) {
+      if (!Array.isArray(raw.bulk) || raw.bulk.length < 1 || raw.bulk.length > 10 || !raw.bulk.every(x => typeof x === 'string' && actionIds.has(x))) {
+        return fail('view.bulk must list 1-10 ids of actions this widget declares');
+      }
+      const outside = (raw.bulk as string[]).find(id => !view.rowActions!.includes(id));
+      if (outside) return fail(`view.bulk names "${outside}", which is not one of view.rowActions`);
+      const notRowAction = rowTargetIds ? (raw.bulk as string[]).find(id => !rowTargetIds.has(id)) : undefined;
+      if (notRowAction) return fail(`view.bulk names "${notRowAction}", which cannot run on a row (it needs a "target" or a parameter "from" a row field)`);
+      view.bulk = raw.bulk as string[];
+    }
+    if (raw.defaultSort !== undefined) {
+      if (!isObj(raw.defaultSort)) return fail('view.defaultSort must be an object like {"column": "Size", "dir": "desc"}');
+      const column = text(raw.defaultSort.column, 40);
+      if (!column) return fail('view.defaultSort needs "column": the title of a column');
+      if (raw.defaultSort.dir !== 'asc' && raw.defaultSort.dir !== 'desc') return fail('view.defaultSort "dir" must be "asc" or "desc"');
+      const target = view.columns.find(x => x.title === column);
+      if (!target) return fail(`view.defaultSort names the unknown column "${column}"`);
+      if (!target.sort) return fail(`view.defaultSort names the column "${column}", which has no "sort"`);
+      view.defaultSort = { column, dir: raw.defaultSort.dir };
+    }
   }
   return { ok: true, value: view };
 }
@@ -783,14 +882,23 @@ function validateMetrics(raw: unknown, packageId: string | undefined): Validated
   return { ok: true, value: out };
 }
 
-export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string[], packageId?: string): Validated<WidgetSpec> {
+export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string[], packageId?: string, credentialKinds: readonly string[] = []): Validated<WidgetSpec> {
   if (!isObj(raw)) return fail('"spec" must be an object');
   if (raw.version !== 1 && raw.version !== 2) return fail('spec.version must be 1 or 2');
   const v2on = raw.version === 2;
   if (!v2on) {
     for (const k of ['scripts', 'state', 'lookups', 'datasets', 'screens', 'menu'] as const) if (raw[k] !== undefined) return fail(`"${k}" needs spec version 2`);
   }
+  let looks: LooksSpec | undefined;
+  if (raw.looks !== undefined) {
+    const l = validateLooks(raw.looks);
+    if (!l.ok) return l;
+    looks = l.value;
+  }
+  const density = validateDensity(raw.density);
+  if (!density.ok) return density;
   const own = new Set(ownPermissions);
+  const kinds = new Set(credentialKinds);
   const scripts = v2on ? validateScripts(raw.scripts) : { ok: true as const, value: {} as Record<string, ScriptSpec> };
   if (!scripts.ok) return scripts;
   const v2 = v2on ? { scripts: scripts.value } : undefined;
@@ -799,25 +907,30 @@ export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string
   const actions: ActionSpec[] = [];
   const ids = new Set<string>();
   if (raw.actions !== undefined) {
-    if (!Array.isArray(raw.actions) || raw.actions.length > 40) return fail('"actions" must be a list of up to 40 actions');
+    if (!Array.isArray(raw.actions) || raw.actions.length > 64) return fail('"actions" must be a list of up to 64 actions');
     for (const a of raw.actions) {
-      const v = validateAction(a, own, v2);
+      const v = validateAction(a, own, v2, kinds);
       if (!v.ok) return v;
       if (ids.has(v.value.id)) return fail(`action "${v.value.id}" is listed twice`);
       ids.add(v.value.id);
       actions.push(v.value);
     }
   }
-  const view = validateView(raw.view, ids, v2on);
+  // Actions that can be aimed at a row: a resource target, or a parameter taken from a row field.
+  const rowTargetIds = new Set(actions
+    .filter(a => a.target || Object.values(a.params).some(p => p.from))
+    .map(a => a.id));
+  const allowGates = raw.reachability !== undefined;
+  const view = validateView(raw.view, ids, v2on, rowTargetIds, kinds, allowGates);
   if (!view.ok) return view;
   const state = v2on ? validateState(raw.state, scripts.value) : { ok: true as const, value: undefined };
   if (!state.ok) return state;
   const lookups = v2on ? validateLookups(raw.lookups) : { ok: true as const, value: {} as Record<string, LookupSpec> };
   if (!lookups.ok) return lookups;
-  const datasets = v2on ? validateDatasets(raw.datasets, scripts.value, own) : { ok: true as const, value: {} as Record<string, DatasetSpec> };
+  const datasets = v2on ? validateDatasets(raw.datasets, scripts.value, own, kinds) : { ok: true as const, value: {} as Record<string, DatasetSpec> };
   if (!datasets.ok) return datasets;
   const screens = v2on
-    ? validateScreens(raw.screens, actions, datasets.value, scripts.value, inner => validateView(inner, ids, true), validateFields)
+    ? validateScreens(raw.screens, actions, datasets.value, scripts.value, inner => validateView(inner, ids, true, rowTargetIds, kinds, allowGates), validateFields, kinds, allowGates)
     : { ok: true as const, value: {} as Record<string, ScreenSpec> };
   if (!screens.ok) return screens;
   for (const a of actions) if (a.kind === 'screen' && !(a.screen! in screens.value)) return fail(`action "${a.id}": the screen "${a.screen}" is not declared`);
@@ -837,6 +950,14 @@ export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string
     if (!s.ok) return s;
     setup = s.value;
   }
+  const schedules = raw.schedules !== undefined && !v2on
+    ? fail('"schedules" needs spec version 2')
+    : validateSchedules(raw.schedules, actions, datasets.value, scripts.value);
+  if (!schedules.ok) return schedules;
+  const reachability = raw.reachability !== undefined && !v2on
+    ? fail('"reachability" needs spec version 2')
+    : validateReachability(raw.reachability, actions, datasets.value, screens.value, scripts.value);
+  if (!reachability.ok) return reachability;
   let metrics: MetricSpec[] | undefined;
   if (raw.metrics !== undefined) {
     const m = validateMetrics(raw.metrics, packageId);
@@ -846,7 +967,7 @@ export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string
   return {
     ok: true,
     value: {
-      version: raw.version, data: data.value, view: view.value, actions, ...(metrics ? { metrics } : {}),
+      version: raw.version, data: data.value, view: view.value, actions, ...(metrics ? { metrics } : {}), ...(looks ? { looks } : {}), ...(density.value ? { density: density.value } : {}),
       ...(Object.keys(scripts.value).length ? { scripts: scripts.value } : {}),
       ...(state.value ? { state: state.value } : {}),
       ...(Object.keys(lookups.value).length ? { lookups: lookups.value } : {}),
@@ -855,6 +976,8 @@ export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string
       ...(menu.value.length ? { menu: menu.value } : {}),
       ...(stacks ? { stacks } : {}),
       ...(setup ? { setup } : {}),
+      ...(schedules.value.length ? { schedules: schedules.value } : {}),
+      ...(reachability.value ? { reachability: reachability.value } : {}),
     },
   };
 }
@@ -939,8 +1062,13 @@ export function evalCond(c: Cond, row: unknown): boolean {
   if (c.all) return c.all.every(x => evalCond(x, row));
   if (c.any) return c.any.some(x => evalCond(x, row));
   if (c.not) return !evalCond(c.not, row);
-  if (c.field === undefined) return false;
-  const v = getPath(row, c.field);
+  if (c.field === undefined && !c.count?.path) return false;
+  let v = c.field === undefined ? undefined : getPath(row, c.field);
+  if (c.count) {
+    const base = c.count.path ? getPath(row, c.count.path) : v;
+    const rows = Array.isArray(base) ? base : base === null || base === undefined ? [] : [base];
+    v = c.count.where ? rows.filter(r => evalCond(c.count!.where!, r)).length : rows.length;
+  }
   const num = Number(v);
   const isNum = v !== undefined && v !== null && v !== '' && Number.isFinite(num);
   if (c.gt !== undefined) return isNum && num > c.gt;
@@ -967,16 +1095,25 @@ export function isNewerVersion(candidate: unknown, current: unknown): boolean {
 
 export function getPath(obj: unknown, path: string): unknown {
   let cur: unknown = obj;
-  for (const part of path.split('.')) {
-    if (cur === null || typeof cur !== 'object' || !Object.prototype.hasOwnProperty.call(cur, part)) return undefined;
-    cur = (cur as Obj)[part];
+  const parts = path.split('.');
+  for (let i = 0; i < parts.length; i++) {
+    if (cur === null || typeof cur !== 'object') return undefined;
+    // A data key may itself contain dots (metric names such as "cpu.usage"); the longest
+    // remaining path that is a real key wins, so `metrics.cpu.usage` reaches it.
+    const rest = parts.slice(i).join('.');
+    if (Object.prototype.hasOwnProperty.call(cur, rest)) return (cur as Obj)[rest];
+    if (!Object.prototype.hasOwnProperty.call(cur, parts[i])) return undefined;
+    cur = (cur as Obj)[parts[i]];
   }
   return cur;
 }
 
-/** Fill `{field}` references from a row (unknown fields become empty text). Single braces only; `{{` is not special here. */
+/**
+ * Fill `{field}` references from a row (unknown fields become empty text). Single braces only; `{{` is not special here.
+ * A segment after the first may be an array index (`{data.disks.0.mountPoint}`).
+ */
 export function fillTemplate(template: string, row: unknown): string {
-  return template.replace(/\{([A-Za-z_][A-Za-z0-9_]*(?:\.[A-Za-z_][A-Za-z0-9_]*)*)\}/g, (_, path: string) => {
+  return template.replace(/\{([A-Za-z_][A-Za-z0-9_]*(?:\.(?:[A-Za-z_][A-Za-z0-9_]*|\d+))*)\}/g, (_, path: string) => {
     const v = getPath(row, path);
     if (v === undefined || v === null) return '';
     if (Array.isArray(v) && v.every(x => typeof x !== 'object' || x === null)) return v.join(', ');
@@ -990,20 +1127,22 @@ export function fillTemplate(template: string, row: unknown): string {
  */
 export function publicSpec(spec: WidgetSpec): Omit<WidgetSpec, 'data' | 'actions' | 'scripts' | 'state' | 'lookups' | 'datasets'> & {
   data: { source: DataSpec['source'] };
-  actions: (Omit<ActionSpec, 'command' | 'windowsCommand' | 'as' | 'timeoutSec' | 'variants' | 'terminal'> & { variants?: { when?: Cond }[]; terminal?: { ref: string } })[];
+  actions: (Omit<ActionSpec, 'command' | 'windowsCommand' | 'as' | 'timeoutSec' | 'variants' | 'terminal'> & { variants?: { when?: Cond }[]; terminal?: { ref: string; refPattern: string; session?: string } })[];
 } {
   // Scripts, the state probe, lookups and the arguments of script variants are never sent to the browser; it only
   // gets what it needs to draw the widget and to decide which actions to offer (a variant's condition).
   return {
     version: spec.version,
     view: spec.view,
+    ...(spec.density ? { density: spec.density } : {}),
     ...(spec.screens ? { screens: spec.screens } : {}),
     ...(spec.menu ? { menu: spec.menu } : {}),
+    ...(spec.reachability ? { reachability: spec.reachability } : {}),
     data: { source: spec.data.source },
     actions: spec.actions.map(a => {
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
       const { command, windowsCommand, as, timeoutSec, variants, terminal, ...rest } = a;
-      return { ...rest, ...(variants ? { variants: variants.map(v => (v.when ? { when: v.when } : {})) } : {}), ...(terminal ? { terminal: { ref: terminal.ref } } : {}) };
+      return { ...rest, ...(variants ? { variants: variants.map(v => (v.when ? { when: v.when } : {})) } : {}), ...(terminal ? { terminal: { ref: terminal.ref, refPattern: terminal.refPattern, ...(terminal.session ? { session: terminal.session } : {}) } } : {}) };
     }),
   };
 }

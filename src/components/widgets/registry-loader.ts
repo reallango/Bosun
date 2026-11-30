@@ -1,5 +1,6 @@
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { WidgetDefinition, WidgetConfigField } from '@/types/widget';
+import { loosest, readMinSizes } from '@/lib/widgets/min-sizes';
 import { widgetRegistry, getWidgetDefinition as getBuiltinDefinition } from './registry';
 
 /**
@@ -23,6 +24,9 @@ export interface CustomWidgetRow {
   category: string | null;
   default_size: string | null;
   min_size: string | null;
+  min_sizes: string | null;
+  max_size: string | null;
+  phone_height: number | null;
   refresh_interval: number | null;
   supports_linux: number;
   supports_windows: number;
@@ -50,8 +54,18 @@ function parseJson<T>(raw: unknown, fallback: T): T {
   }
 }
 
+function optionalSize(raw: unknown): { w: number; h: number } | undefined {
+  const v = parseJson<{ w?: unknown; h?: unknown } | null>(raw, null);
+  const w = Math.round(Number(v?.w));
+  const h = Math.round(Number(v?.h));
+  return w >= 1 && h >= 1 ? { w, h } : undefined;
+}
+
 /** Convert a `custom_widgets` row into the shared WidgetDefinition shape. */
 export function customRowToDefinition(row: CustomWidgetRow): WidgetDefinition {
+  const phoneHeight = Math.round(Number(row.phone_height));
+  const minSizes = readMinSizes(parseJson(row.min_sizes, null)) ?? undefined;
+  const minSize = parseJson(row.min_size, { w: 4, h: 4 });
   return {
     type: row.type,
     displayName: row.display_name,
@@ -59,7 +73,10 @@ export function customRowToDefinition(row: CustomWidgetRow): WidgetDefinition {
     icon: row.icon || 'puzzle',
     category: (row.category as WidgetDefinition['category']) || 'custom',
     defaultSize: parseJson(row.default_size, { w: 8, h: 6 }),
-    minSize: parseJson(row.min_size, { w: 4, h: 4 }),
+    minSize: (minSizes && loosest(minSizes)) || minSize,
+    minSizes,
+    maxSize: optionalSize(row.max_size),
+    phoneHeight: phoneHeight >= 1 ? phoneHeight : undefined,
     refreshInterval: row.refresh_interval ?? 30,
     backgroundPollable: true,
     isCustom: true,

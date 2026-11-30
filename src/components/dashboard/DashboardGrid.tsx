@@ -8,18 +8,23 @@ import { LayoutGrid } from 'lucide-react';
 import { Widget } from '@/types/widget';
 import { GridBreakpoint, LayoutItem } from '@/types/dashboard';
 import {
-  GRID_BREAKPOINTS,
+  breakpointForWidth,
+  stickyBreakpoint,
+  stickyBreakpoints,
   GRID_COLS,
   GRID_MARGIN,
   GRID_ROW_HEIGHT,
   STACKED_BREAKPOINTS,
   buildResponsiveLayouts,
+  type LayoutSource,
 } from '@/lib/widget-sizes';
 import { WidgetFrame } from './WidgetFrame';
 import { getWidgetDefinition } from '@/components/widgets/registry';
 import { EmptyState } from '@/components/shared/EmptyState';
+import { useWidgetDefinitions } from '@/hooks/useWidgetDefinitions';
 import { useWidgetNames } from '@/hooks/useWidgetNames';
 import { ensureArray } from '@/lib/api/ensureArray';
+import { allows, draggedDimension, nearestAllowed, toGridSize, type MinSize } from '@/lib/widgets/min-sizes';
 
 // The container is measured with a ResizeObserver (not WidthProvider, which only
 // listens to window resizes and misses sidebar collapse); never a fixed width.
@@ -27,6 +32,8 @@ import { ensureArray } from '@/lib/api/ensureArray';
 interface DashboardGridProps {
   dashboardId: string;
   widgets: Widget[];
+  /** Show each widget's server badge (false on a dashboard that is already for one server). */
+  showServer?: boolean;
   /** Called only after the user drags/resizes, with the layout of the breakpoint that was edited. */
   onLayoutChange?: (breakpoint: GridBreakpoint, items: LayoutItem[]) => void;
   /** Edit mode: enables drag & resize. */
@@ -34,13 +41,11 @@ interface DashboardGridProps {
   onWidgetRemoved?: () => void;
   onRefresh?: () => void;
   emptyAction?: React.ReactNode;
+  /** Rendered above the grid (edit mode): gets the size being shown and a reader of its current arrangement. */
+  editBar?: (breakpoint: GridBreakpoint, currentLayout: () => LayoutItem[]) => React.ReactNode;
 }
 
-const BREAKPOINTS_DESC = (Object.entries(GRID_BREAKPOINTS) as [GridBreakpoint, number][]).sort((a, b) => b[1] - a[1]);
 
-function breakpointForWidth(width: number): GridBreakpoint {
-  return BREAKPOINTS_DESC.find(([, min]) => width >= min)?.[0] ?? 'xxs';
-}
 
 function useContainerWidth(enabled: boolean) {
   const ref = useRef<HTMLDivElement>(null);
@@ -81,17 +86,31 @@ function useCoarsePointer() {
 export function DashboardGrid({
   dashboardId,
   widgets,
+  showServer = true,
   onLayoutChange,
   editable = false,
   onWidgetRemoved,
   onRefresh,
   emptyAction,
+  editBar,
 }: DashboardGridProps) {
   const safeWidgets = useMemo(() => ensureArray<Widget>(widgets), [widgets]);
   const names = useWidgetNames();
+  const definitions = useWidgetDefinitions();
+
+  // Size hints live in the widget definition, not in the saved widget row.
+  const sizedWidgets = useMemo<LayoutSource[]>(() => safeWidgets.map(w => {
+    const def = definitions[w.widget_type];
+    return {
+      ...w,
+      grid_max_w: def?.maxSize ? toGridSize(def.maxSize).w : null,
+      grid_max_h: def?.maxSize ? toGridSize(def.maxSize).h : null,
+      phone_height: def?.phoneHeight ? def.phoneHeight * 2 : null,
+    };
+  }), [safeWidgets, definitions]);
 
   // Layouts for every breakpoint: saved per-breakpoint rects, otherwise derived from lg.
-  const derived = useMemo(() => buildResponsiveLayouts(safeWidgets), [safeWidgets]);
+  const derived = useMemo(() => buildResponsiveLayouts(sizedWidgets), [sizedWidgets]);
   const [layouts, setLayouts] = useState<Layouts>(derived);
   const layoutsRef = useRef(layouts);
   layoutsRef.current = layouts;
@@ -100,10 +119,23 @@ export function DashboardGrid({
   }, [derived]);
 
   const { ref: containerRef, width } = useContainerWidth(safeWidgets.length > 0);
-  const breakpoint = breakpointForWidth(width);
+  // Sticky: a width that moves a few pixels around a breakpoint (a scrollbar coming and going) keeps the size shown.
+  const shownRef = useRef<GridBreakpoint | null>(null);
+  const breakpoint = width > 0 ? stickyBreakpoint(width, shownRef.current) : breakpointForWidth(width);
+  if (width > 0) shownRef.current = breakpoint;
+  // The grid picks its own size from `breakpoints`: the thresholds around the size chosen here, so both always agree.
+  const gridBreakpoints = stickyBreakpoints(width > 0 ? breakpoint : null);
   const breakpointRef = useRef(breakpoint);
   breakpointRef.current = breakpoint;
   const coarse = useCoarsePointer();
+
+  // Every item's allowed shapes at the size being shown; RGL only knows the loosest floor, so a resize may land
+  // between options and is corrected here before it is persisted.
+  const minSizesByWidget = useMemo(() => {
+    const map = new Map<string, MinSize[]>();
+    for (const item of derived[breakpoint] ?? []) if (item.minSizes?.length) map.set(item.i, item.minSizes);
+    return map;
+  }, [derived, breakpoint]);
 
   const stacked = STACKED_BREAKPOINTS.includes(breakpoint);
   // No drag/resize on phones with touch: it fights with page scrolling.
@@ -114,6 +146,19 @@ export function DashboardGrid({
   const handleLayoutChange = useCallback((_current: Layout[], all: Layouts) => {
     setLayouts(all);
   }, []);
+
+  // Keep the shape the person is dragging where an option allows it; otherwise grow to the nearest allowed one.
+  const handleResize = useCallback((_layout: Layout[], oldItem: Layout, newItem: Layout, placeholder: Layout) => {
+    const options = minSizesByWidget.get(newItem.i);
+    if (!options || allows(options, newItem.w, newItem.h)) return;
+    const near = nearestAllowed(options, newItem.w, newItem.h, draggedDimension(oldItem, newItem));
+    newItem.w = near.w;
+    newItem.h = near.h;
+    if (placeholder) {
+      placeholder.w = near.w;
+      placeholder.h = near.h;
+    }
+  }, [minSizesByWidget]);
 
   // Persist only real user edits, matched to widgets by item id (`i`).
   const persist = useCallback(
@@ -133,6 +178,14 @@ export function DashboardGrid({
     [onLayoutChange, safeWidgets]
   );
 
+  // The arrangement on screen right now (after the grid compacted it), for the editor's layout actions.
+  const currentLayout = useCallback((): LayoutItem[] => {
+    const ids = new Set(safeWidgets.map(w => w.id));
+    return (layoutsRef.current[breakpointRef.current] ?? [])
+      .filter(l => ids.has(l.i))
+      .map(l => ({ widgetId: l.i, x: l.x, y: l.y, w: l.w, h: l.h }));
+  }, [safeWidgets]);
+
   if (safeWidgets.length === 0) {
     return (
       <EmptyState
@@ -146,12 +199,13 @@ export function DashboardGrid({
 
   return (
     <div ref={containerRef} className="-mx-1 min-w-0" data-dashboard-id={dashboardId} data-breakpoint={breakpoint}>
+      {editable && width > 0 && editBar?.(breakpoint, currentLayout)}
       {width > 0 && (
       <Responsive
         width={width}
         className="layout"
         layouts={layouts}
-        breakpoints={GRID_BREAKPOINTS}
+        breakpoints={gridBreakpoints}
         cols={GRID_COLS}
         rowHeight={GRID_ROW_HEIGHT[breakpoint]}
         margin={GRID_MARGIN}
@@ -159,6 +213,7 @@ export function DashboardGrid({
         compactType="vertical"
         onLayoutChange={handleLayoutChange}
         onDragStop={layout => persist(layout)}
+        onResize={handleResize}
         onResizeStop={layout => persist(layout)}
         draggableHandle=".drag-handle"
         draggableCancel=".no-drag"
@@ -174,6 +229,8 @@ export function DashboardGrid({
               title={widget.title_override || getWidgetDefinition(widget.widget_type)?.displayName || names[widget.widget_type] || widget.widget_type}
               serverId={widget.server_id}
               serverName={widget.server_name}
+              config={widget.config}
+              showServer={showServer}
               editable={interactive}
               onRemoved={onWidgetRemoved}
               onRefresh={onRefresh}

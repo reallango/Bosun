@@ -1,16 +1,17 @@
 /**
- * Where widget packages are listed from: the `widgets/` folder of the Bosun repository on GitHub,
- * on the branch chosen in the settings (`main` by default, or `dev`). Only the fixed repository
- * is ever contacted; the branch is limited to ALLOWED_REFS, and every package is validated
- * exactly like an uploaded one before it is offered or installed.
+ * Where widget packages are listed from: one folder of one public GitHub repository, on the branch chosen in the
+ * settings. The repository, folder and branch are validated by the caller (see repository-input.ts), only github.com
+ * is contacted, and every package is validated exactly like an uploaded one before it is offered or installed.
  */
 import crypto from 'crypto';
-import { validateManifest, validateFiles, manifestToJson, MAX_FILES, type PackageManifest, type PackageFiles } from '@/lib/widgets/package-manifest';
+import { validateManifest, validateFiles, manifestToJson, previewManifest, previewPackageManifest, MAX_FILES, type PackageManifest, type PackageFiles } from '@/lib/widgets/package-manifest';
+import { apiLevelProblem, requiredApiLevel } from '@/lib/widgets/api-level';
 import { reservedPackageNames } from '@/lib/widgets/system-packages';
+import { validateRef } from '@/lib/widgets/repository-input';
+import { DEFAULT_SOURCE_REPOSITORY, type SourceRepository } from '@/lib/widgets/repositories';
 
-export const SOURCE_REPO = 'reallango/Bosun';
 export const ALLOWED_REFS = ['main', 'dev'] as const;
-export type SourceRef = (typeof ALLOWED_REFS)[number];
+export type SourceRef = string;
 export const DEFAULT_REF: SourceRef = 'main';
 
 const MAX_PACKAGES = 100;
@@ -24,6 +25,12 @@ type FetchLike = (url: string, init?: { headers?: Record<string, string>; signal
 export interface RemoteEntry {
   id: string;
   manifest: PackageManifest;
+  /** The widget API level the manifest requires (1 when it names none). */
+  requiresApi: number;
+  /** False when this Bosun's widget API level is too low for the package; it is still listed so the admin sees why. */
+  installable: boolean;
+  /** The message to show when `installable` is false. */
+  blockedReason: string | null;
 }
 
 export interface RemoteListing {
@@ -43,6 +50,11 @@ export class SourceError extends Error {
 
 export function isAllowedRef(v: unknown): v is SourceRef {
   return typeof v === 'string' && (ALLOWED_REFS as readonly string[]).includes(v);
+}
+
+/** A branch name a repository can be read from: no "..", no leading slash, no unsafe characters. */
+export function isSafeRef(v: unknown): v is string {
+  return typeof v === 'string' && validateRef(v) === null;
 }
 
 async function getText(f: FetchLike, url: string): Promise<string> {
@@ -65,14 +77,14 @@ async function getText(f: FetchLike, url: string): Promise<string> {
   }
 }
 
-const apiUrl = (ref: string, path: string) => `https://api.github.com/repos/${SOURCE_REPO}/contents/${path}?ref=${encodeURIComponent(ref)}`;
-const rawUrl = (ref: string, path: string) => `https://raw.githubusercontent.com/${SOURCE_REPO}/${encodeURIComponent(ref)}/${path}`;
+const apiUrl = (source: SourceRepository, ref: string, path: string) => `https://api.github.com/repos/${source.repo}/contents/${path}?ref=${encodeURIComponent(ref)}`;
+const rawUrl = (source: SourceRepository, ref: string, path: string) => `https://raw.githubusercontent.com/${source.repo}/${encodeURIComponent(ref)}/${path}`;
 
 interface DirEntry { name: string; type: string; path: string }
 
-async function listDir(f: FetchLike, ref: string, path: string): Promise<DirEntry[]> {
+async function listDir(f: FetchLike, source: SourceRepository, ref: string, path: string): Promise<DirEntry[]> {
   let json: unknown;
-  try { json = JSON.parse(await getText(f, apiUrl(ref, path))); } catch (err) {
+  try { json = JSON.parse(await getText(f, apiUrl(source, ref, path))); } catch (err) {
     if (err instanceof SourceError) throw err;
     throw new SourceError('GitHub returned something unexpected');
   }
@@ -82,9 +94,11 @@ async function listDir(f: FetchLike, ref: string, path: string): Promise<DirEntr
     .map(e => ({ name: String(e.name), type: String(e.type), path: String(e.path) }));
 }
 
-function parseManifest(text: string, dir: string): { ok: true; manifest: PackageManifest } | { ok: false; error: string } {
-  let raw: unknown;
-  try { raw = JSON.parse(text); } catch { return { ok: false, error: 'manifest.json is not valid JSON' }; }
+function parseJson(text: string): { ok: true; raw: unknown } | { ok: false; error: string } {
+  try { return { ok: true, raw: JSON.parse(text) }; } catch { return { ok: false, error: 'manifest.json is not valid JSON' }; }
+}
+
+function parseManifest(raw: unknown, dir: string): { ok: true; manifest: PackageManifest } | { ok: false; error: string } {
   const { types, ids } = reservedPackageNames();
   const v = validateManifest(raw, { reservedTypes: types, reservedIds: ids });
   if (!v.ok) return { ok: false, error: v.error };
@@ -92,13 +106,15 @@ function parseManifest(text: string, dir: string): { ok: true; manifest: Package
   return { ok: true, manifest: v.value };
 }
 
-/** The valid packages in `widgets/` on a branch. Invalid ones are reported in `skipped`, not offered. */
-export async function listRemotePackages(ref: SourceRef, f: FetchLike = fetch as unknown as FetchLike): Promise<RemoteListing> {
+/** The valid packages in the repository's folder on a branch. Invalid ones are reported in `skipped`, not offered. */
+export async function listRemotePackages(
+  ref: SourceRef, f: FetchLike = fetch as unknown as FetchLike, source: SourceRepository = DEFAULT_SOURCE_REPOSITORY,
+): Promise<RemoteListing> {
   let entries: DirEntry[];
   try {
-    entries = await listDir(f, ref, 'widgets');
+    entries = await listDir(f, source, ref, source.path);
   } catch (err) {
-    // No widgets/ folder on this branch yet is an empty list, not an error.
+    // No package folder on this branch yet is an empty list, not an error.
     if (err instanceof SourceError && err.status === 404) return { ref, packages: [], skipped: [] };
     throw err;
   }
@@ -107,9 +123,25 @@ export async function listRemotePackages(ref: SourceRef, f: FetchLike = fetch as
   const skipped: { dir: string; error: string }[] = [];
   await Promise.all(dirs.map(async d => {
     try {
-      const parsed = parseManifest(await getText(f, rawUrl(ref, `widgets/${d.name}/manifest.json`)), d.name);
-      if (parsed.ok) packages.push({ id: d.name, manifest: parsed.manifest });
-      else skipped.push({ dir: d.name, error: parsed.error });
+      const json = parseJson(await getText(f, rawUrl(source, ref, `${source.path}/${d.name}/manifest.json`)));
+      if (!json.ok) { skipped.push({ dir: d.name, error: json.error }); return; }
+      // Check the API level before validation: a package for a newer Bosun may use keys this one does not know.
+      const preview = previewManifest(json.raw);
+      const blockedReason = apiLevelProblem({ api: preview.requiresApi });
+      if (blockedReason) {
+        packages.push({
+          id: d.name, manifest: previewPackageManifest(json.raw, d.name),
+          requiresApi: preview.requiresApi, installable: false, blockedReason,
+        });
+        return;
+      }
+      const parsed = parseManifest(json.raw, d.name);
+      if (parsed.ok) {
+        packages.push({
+          id: d.name, manifest: parsed.manifest, requiresApi: requiredApiLevel(parsed.manifest.requires),
+          installable: true, blockedReason: null,
+        });
+      } else skipped.push({ dir: d.name, error: parsed.error });
     } catch (err) {
       skipped.push({ dir: d.name, error: err instanceof Error ? err.message : String(err) });
     }
@@ -120,17 +152,22 @@ export async function listRemotePackages(ref: SourceRef, f: FetchLike = fetch as
 
 /** Download one package (manifest and its text files) from a branch, validated. */
 export async function fetchRemotePackage(
-  ref: SourceRef, id: string, f: FetchLike = fetch as unknown as FetchLike,
+  ref: SourceRef, id: string, f: FetchLike = fetch as unknown as FetchLike, source: SourceRepository = DEFAULT_SOURCE_REPOSITORY,
 ): Promise<{ manifest: PackageManifest; files: PackageFiles }> {
   if (!/^[a-z][a-z0-9_]{1,39}$/.test(id)) throw new SourceError('Invalid package id', 400);
-  const base = `widgets/${id}`;
-  const parsed = parseManifest(await getText(f, rawUrl(ref, `${base}/manifest.json`)), id);
+  const base = `${source.path}/${id}`;
+  const json = parseJson(await getText(f, rawUrl(source, ref, `${base}/manifest.json`)));
+  if (!json.ok) throw new SourceError(`Package "${id}" is not valid: ${json.error}`, 422);
+  const preview = previewManifest(json.raw);
+  const previewProblem = apiLevelProblem({ api: preview.requiresApi });
+  if (previewProblem) throw new SourceError(previewProblem, 422);
+  const parsed = parseManifest(json.raw, id);
   if (!parsed.ok) throw new SourceError(`Package "${id}" is not valid: ${parsed.error}`, 422);
 
   // Other files in the folder (at most two levels deep), text only.
   const found: string[] = [];
   const walk = async (path: string, depth: number) => {
-    for (const e of await listDir(f, ref, path)) {
+    for (const e of await listDir(f, source, ref, path)) {
       if (e.type === 'dir' && depth < 2) await walk(e.path, depth + 1);
       else if (e.type === 'file') found.push(e.path.slice(base.length + 1));
       if (found.length > MAX_FILES + 1) throw new SourceError('Package has too many files', 422);
@@ -139,7 +176,7 @@ export async function fetchRemotePackage(
   await walk(base, 0);
   const files: Record<string, string> = {};
   for (const rel of found.filter(p => p !== 'manifest.json')) {
-    files[rel] = await getText(f, rawUrl(ref, `${base}/${rel}`));
+    files[rel] = await getText(f, rawUrl(source, ref, `${base}/${rel}`));
   }
   const checked = validateFiles(files);
   if (!checked.ok) throw new SourceError(`Package "${id}" is not valid: ${checked.error}`, 422);
@@ -151,11 +188,14 @@ const LISTING_TTL_MS = 5 * 60 * 1000;
 const g = globalThis as unknown as { __bosunPkgListing?: Map<string, { at: number; listing: RemoteListing }> };
 const listingCache = g.__bosunPkgListing ?? (g.__bosunPkgListing = new Map());
 
-export async function listRemotePackagesCached(ref: SourceRef, force = false): Promise<RemoteListing> {
-  const hit = listingCache.get(ref);
+export async function listRemotePackagesCached(
+  ref: SourceRef, force = false, source: SourceRepository = DEFAULT_SOURCE_REPOSITORY,
+): Promise<RemoteListing> {
+  const key = `${source.repo}:${source.path}:${ref}`;
+  const hit = listingCache.get(key);
   if (!force && hit && Date.now() - hit.at < LISTING_TTL_MS) return hit.listing;
-  const listing = await listRemotePackages(ref);
-  listingCache.set(ref, { at: Date.now(), listing });
+  const listing = await listRemotePackages(ref, undefined, source);
+  listingCache.set(key, { at: Date.now(), listing });
   return listing;
 }
 

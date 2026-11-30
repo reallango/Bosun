@@ -6,6 +6,7 @@
  */
 
 import { Terminal } from '@xterm/xterm';
+import { shellOwnership } from '@/lib/widgets/runtime/shell-session';
 
 export interface TerminalSessionConfig {
   serverId: string;
@@ -17,6 +18,8 @@ export interface TerminalSessionState {
   serverId: string;
   username: string;
   status: 'connecting' | 'authenticating' | 'connected' | 'idle' | 'error' | 'disconnected';
+  /** The view currently allowed to write to the terminal (another view must take over). */
+  ownerId: string | null;
   ws: WebSocket | null;
   term: Terminal | null;
   scrollbackBuffer: string[];
@@ -30,6 +33,7 @@ let sessionManagerInstance: TerminalSessionManager | null = null;
 
 class TerminalSessionManager {
   private sessions: Map<string, TerminalSessionState> = new Map();
+  private listeners = new Set<() => void>();
   
   private constructor() {
     // Clean up all sessions on page unload
@@ -45,6 +49,30 @@ class TerminalSessionManager {
       sessionManagerInstance = new TerminalSessionManager();
     }
     return sessionManagerInstance;
+  }
+
+  /** Watch the set of live sessions (a shell view shows a dot next to the targets that have one). */
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+
+  private notify(): void {
+    for (const listener of Array.from(this.listeners)) {
+      try { listener(); } catch { /* one view failing must not stop the others */ }
+    }
+  }
+
+  /** The ids of the sessions whose WebSocket is still open (attached or detached). */
+  liveSessionIds(): string[] {
+    const open = typeof WebSocket !== 'undefined' ? WebSocket.OPEN : 1;
+    return Array.from(this.sessions.values()).filter(s => s.ws && s.ws.readyState === open).map(s => s.widgetId);
+  }
+
+  hasLiveSession(widgetId: string): boolean {
+    const session = this.sessions.get(widgetId);
+    const open = typeof WebSocket !== 'undefined' ? WebSocket.OPEN : 1;
+    return !!session?.ws && session.ws.readyState === open;
   }
   
   /**
@@ -76,6 +104,7 @@ class TerminalSessionManager {
       serverId,
       username,
       status: 'idle',
+      ownerId: null,
       ws: null,
       term: null,
       scrollbackBuffer: [],
@@ -86,9 +115,47 @@ class TerminalSessionManager {
     
     this.sessions.set(widgetId, session);
     console.log('[TSM] Created session:', widgetId);
+    this.notify();
     return session;
   }
   
+  /** The view that currently owns the session, or null when nobody is attached. */
+  ownerOf(widgetId: string): string | null {
+    return this.sessions.get(widgetId)?.ownerId ?? null;
+  }
+
+  /** Make this view the one allowed to write to the session. */
+  claimSession(widgetId: string, ownerId: string): boolean {
+    const session = this.sessions.get(widgetId);
+    if (!session) return false;
+    if (session.ownerId !== ownerId) {
+      session.ownerId = ownerId;
+      this.notify();
+    }
+    return true;
+  }
+
+  /** Release the session if this view owns it; false means another view owns it (leave it alone). */
+  releaseSession(widgetId: string, ownerId: string): boolean {
+    const session = this.sessions.get(widgetId);
+    if (!session) return true;
+    if (session.ownerId && session.ownerId !== ownerId) return false;
+    if (session.ownerId !== null) {
+      session.ownerId = null;
+      this.notify();
+    }
+    return true;
+  }
+
+  /** True when another live view owns this session, so this one must show a take-over instead of attaching. */
+  isOwnedByOther(widgetId: string, ownerId: string): boolean {
+    const session = this.sessions.get(widgetId);
+    const closed = typeof WebSocket !== 'undefined' ? WebSocket.CLOSED : 3;
+    // A socket that is still handshaking already has an owner; only a closed one is free again.
+    const live = !!session?.ws && session.ws.readyState !== closed;
+    return shellOwnership(session?.ownerId, ownerId, live) === 'other';
+  }
+
   /**
    * Add data to scrollback buffer
    */
@@ -118,6 +185,7 @@ class TerminalSessionManager {
     if (session) {
       session.status = status;
       session.lastActivity = Date.now();
+      this.notify();
     }
   }
   
@@ -129,6 +197,7 @@ class TerminalSessionManager {
     if (session) {
       session.ws = ws;
       session.lastActivity = Date.now();
+      this.notify();
     }
   }
   
@@ -140,6 +209,7 @@ class TerminalSessionManager {
     if (session) {
       session.term = term;
       session.lastActivity = Date.now();
+      this.notify();
     }
   }
   
@@ -160,9 +230,25 @@ class TerminalSessionManager {
       session.term = null;
       session.lastActivity = Date.now();
       console.log('[TSM] Detached from session:', widgetId);
+      this.notify();
     }
   }
   
+  /**
+   * Close a session on the server too (the person pressed Close), not just release it locally.
+   */
+  closeSession(widgetId: string, ownerId?: string): boolean {
+    const session = this.sessions.get(widgetId);
+    if (!session) return false;
+    if (ownerId && this.isOwnedByOther(widgetId, ownerId)) return false;
+    const open = typeof WebSocket !== 'undefined' ? WebSocket.OPEN : 1;
+    try {
+      if (session?.ws && session.ws.readyState === open) session.ws.send(JSON.stringify({ type: 'close' }));
+    } catch { /* the socket may already be gone; closing it below is what matters */ }
+    this.destroySession(widgetId);
+    return true;
+  }
+
   /**
    * Destroy a specific session
    */
@@ -183,6 +269,7 @@ class TerminalSessionManager {
       }
       this.sessions.delete(widgetId);
       console.log('[TSM] Destroyed session:', widgetId);
+      this.notify();
     }
   }
   

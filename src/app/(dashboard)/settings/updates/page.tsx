@@ -1,8 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { CircleAlert, CircleCheck, Loader2, RefreshCw, Download } from 'lucide-react';
-import Header from '@/components/layout/Header';
+import { CircleAlert, CircleCheck, Loader2, RefreshCw, Download, RotateCcw } from 'lucide-react';
+import { PageHeader } from '@/components/settings/PageHeader';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -10,6 +10,7 @@ import { Label } from '@/components/ui/label';
 import { LoadingSpinner } from '@/components/shared/LoadingSpinner';
 import { ErrorState } from '@/components/shared/ErrorState';
 import { AdminOnlyNotice } from '@/components/settings/access-ui';
+import { RollbackDialog, type RollbackPackagePreview } from '@/components/settings/RollbackDialog';
 import { useToast } from '@/components/ui/toast';
 import { useAuth } from '@/hooks/useAuth';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
@@ -17,17 +18,30 @@ import { readJson } from '@/lib/api/readJson';
 import { hasRole } from '@/lib/auth/levels';
 import { formatDistanceToNow } from '@/lib/utils/date';
 import { cn } from '@/lib/utils';
+import { channelName, channelOptionsWith } from '@/lib/channels';
 
 interface Status {
   config: { image: string; channel: string; webPort: number };
-  running: { commit: string; short: string; channel: string };
-  latest: { commit: string | null; checked_at: string; error: string | null } | null;
-  nodes: { id: string; leader: boolean; reachable: boolean; healthy: boolean; web: string | null; commit: string | null; channel: string | null; self: boolean; record: { server_id: string | null } | null }[];
+  running: { commit: string; short: string; channel: string; version: string };
+  latest: { commit: string | null; checked_at: string; error: string | null; version?: string | null } | null;
+  nodes: { id: string; leader: boolean; reachable: boolean; healthy: boolean; web: string | null; commit: string | null; channel: string | null; version: string | null; self: boolean; record: { server_id: string | null } | null }[];
   plan: { node: string; server_id: string | null; project: string | null; service: string | null; as: string | null }[];
   problems: string[];
+  /** Nodes a fresh rollout is restarting right now. */
+  updating: string[];
+  previous: string | null;
+  /** The widget packages a rollback would find (null when there is nothing to roll back to). */
+  rollbackPackages: RollbackPackagePreview | null;
   rollout: {
-    target: string; image: string; started_by: string; started_at: string; finished_at: string | null; status: string; backup: string | null;
+    kind: 'update' | 'rollback'; target: string; from: string | null; image: string; started_by: string; started_at: string;
+    finished_at: string | null; status: string; backup: string | null;
     steps: { node: string; self: boolean; status: string; message: string | null }[];
+    package_rollback?: {
+      choice: 'none' | 'all' | string[];
+      restored: { id: string; name: string; from: string | null; to: string | null }[];
+      skipped: { id: string; name: string; from: string | null; to: string | null; reason: string | null }[];
+      incompatible: { id: string; name: string }[];
+    } | null;
   } | null;
 }
 
@@ -43,6 +57,7 @@ export default function UpdatesPage() {
   const [busy, setBusy] = useState<string | null>(null);
   const [form, setForm] = useState({ channel: '', image: '', webPort: '' });
   const [confirm, setConfirm] = useState(false);
+  const [confirmRollback, setConfirmRollback] = useState(false);
 
   const load = useCallback(async () => {
     try {
@@ -62,12 +77,16 @@ export default function UpdatesPage() {
     return () => clearInterval(t);
   }, [s?.rollout?.status, load]);
 
-  const post = async (body: unknown, label: string) => {
+  const post = async (body: unknown, label: string, rethrow = false) => {
     setBusy(label);
     try {
       const res = await fetchWithAuth('/api/system/update', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
       const json = await readJson<{ error?: { message?: string } }>(res);
-      if (!res.ok) toast(json.error?.message || `HTTP ${res.status}`, { variant: 'error' });
+      if (!res.ok) {
+        const message = json.error?.message || `HTTP ${res.status}`;
+        toast(message, { variant: 'error' });
+        if (rethrow) throw new Error(message);
+      }
       await load();
     } finally { setBusy(null); }
   };
@@ -81,24 +100,26 @@ export default function UpdatesPage() {
     } finally { setBusy(null); }
   };
 
-  if (!isAdmin && user) return (<><Header title="Updates" /><div className="page max-w-5xl"><AdminOnlyNotice /></div></>);
+  if (!isAdmin && user) return (<><PageHeader title="Updates" /><div><AdminOnlyNotice /></div></>);
 
   const latest = s?.latest?.commit ?? null;
   const behind = s ? s.nodes.filter(n => latest && !same(n.commit, latest)) : [];
   const running = s?.rollout?.status === 'running';
+  const previous = s?.previous ?? null;
+  const rollback = s?.rollout?.kind === 'rollback';
 
   return (
     <>
-      <Header title="Updates" />
-      <div className="page max-w-5xl space-y-4">
+      <PageHeader title="Updates" description="Bosun version on each node." />
+      <div className="space-y-4">
         {!s ? (error ? <ErrorState message={error} onRetry={load} /> : <LoadingSpinner />) : (
           <>
             <Card>
               <CardHeader><CardTitle>Bosun version</CardTitle></CardHeader>
               <CardContent className="space-y-3 text-sm">
-                <p>This node runs <span className="font-mono">{short(s.running.commit)}</span> ({s.running.channel}).
-                  {' '}Newest image for <span className="font-mono">{s.config.channel}</span>:{' '}
-                  {latest ? <span className="font-mono">{short(latest)}</span> : <span className="text-muted-foreground">{s.latest?.error ?? 'not checked yet'}</span>}
+                <p>This node runs <span className="font-mono">{s.running.version !== 'unknown' ? `${s.running.version} · ` : ''}{short(s.running.commit)}</span> ({channelName(s.running.channel)}).
+                  {' '}Newest image for <strong>{channelName(s.config.channel)}</strong>:{' '}
+                  {latest ? <span className="font-mono">{s.latest?.version ? `${s.latest.version} · ` : ''}{short(latest)}</span> : <span className="text-muted-foreground">{s.latest?.error ?? 'not checked yet'}</span>}
                   {s.latest && <span className="text-muted-foreground"> (checked {formatDistanceToNow(new Date(s.latest.checked_at))})</span>}
                 </p>
                 <div className="overflow-x-auto">
@@ -107,11 +128,12 @@ export default function UpdatesPage() {
                     <tbody>
                       {s.nodes.map(n => {
                         const p = s.plan.find(x => x.node === n.id);
+                        const updating = s.updating.includes(n.id);
                         return (
                           <tr key={n.id} className="border-t">
                             <td className="py-1 pr-3 font-medium">{n.id}{n.self ? ' (this node)' : ''}{n.leader ? ' · leader' : ''}</td>
-                            <td className="pr-3 font-mono">{short(n.commit)}{latest && (same(n.commit, latest) ? <CircleCheck className="ml-1 inline size-3 text-success" aria-label="up to date" /> : <span className="ml-1 text-warning">update available</span>)}</td>
-                            <td className="pr-3">{n.healthy && n.reachable ? 'running' : 'not reachable'}</td>
+                            <td className="pr-3 font-mono">{n.version ? `${n.version} · ` : ''}{short(n.commit)}{latest && (same(n.commit, latest) ? <CircleCheck className="ml-1 inline size-3 text-success" aria-label="up to date" /> : <span className="ml-1 text-warning">update available</span>)}</td>
+                            <td className="pr-3">{updating ? 'updating' : n.healthy && n.reachable ? 'running' : 'not reachable'}</td>
                             <td className="pr-3">{p?.project ? <span className="font-mono">{p.project}/{p.service} ({p.as})</span> : <span className="text-muted-foreground">unknown</span>}</td>
                           </tr>
                         );
@@ -138,18 +160,45 @@ export default function UpdatesPage() {
                       <Button size="sm" variant="outline" onClick={() => setConfirm(false)}>Cancel</Button>
                     </span>
                   )}
+                  {previous && !running && (
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      className="border-destructive/40 text-destructive hover:bg-destructive/10 hover:text-destructive"
+                      onClick={() => setConfirmRollback(true)}
+                      disabled={busy !== null || s.problems.length > 0}
+                    >
+                      <RotateCcw />Roll back to {short(previous)}
+                    </Button>
+                  )}
                 </div>
               </CardContent>
             </Card>
 
             {s.rollout && (
               <Card>
-                <CardHeader><CardTitle>{running ? 'Updating' : s.rollout.status === 'done' ? 'Last update' : 'Last update (stopped)'}</CardTitle></CardHeader>
+                <CardHeader>
+                  <CardTitle>
+                    {rollback
+                      ? running ? `Rolling back to ${short(s.rollout.target)}` : s.rollout.status === 'done' ? `Rolled back to ${short(s.rollout.target)}` : `Rollback to ${short(s.rollout.target)} stopped`
+                      : running ? 'Updating' : s.rollout.status === 'done' ? 'Last update' : 'Last update (stopped)'}
+                  </CardTitle>
+                </CardHeader>
                 <CardContent className="space-y-2 text-sm">
                   <p className="text-xs text-muted-foreground">
-                    To <span className="font-mono">{s.rollout.image}</span>, started by {s.rollout.started_by} {formatDistanceToNow(new Date(s.rollout.started_at))}
+                    {s.rollout.from ? <>From <span className="font-mono">{short(s.rollout.from)}</span> to </> : <>To </>}
+                    <span className="font-mono">{s.rollout.image}</span>, started by {s.rollout.started_by} {formatDistanceToNow(new Date(s.rollout.started_at))}
                     {s.rollout.backup && <> · database backup: <span className="font-mono">{s.rollout.backup}</span></>}
                   </p>
+                  {s.rollout.package_rollback && (
+                    <p className="text-xs text-muted-foreground">
+                      Widget packages:{' '}
+                      {s.rollout.package_rollback.restored.length
+                        ? `${s.rollout.package_rollback.restored.map(r => `${r.name || r.id} ${r.from ?? '?'} → ${r.to ?? '?'}`).join(', ')}`
+                        : s.rollout.package_rollback.choice === 'none' ? 'not rolled back' : 'none needed rolling back'}
+                      {s.rollout.package_rollback.skipped.length > 0 && `; skipped ${s.rollout.package_rollback.skipped.map(r => `${r.name || r.id}${r.reason ? ` (${r.reason})` : ''}`).join(', ')}`}.
+                    </p>
+                  )}
                   <ul className="space-y-1">
                     {s.rollout.steps.map(st => (
                       <li key={st.node} className="flex items-center gap-2 text-xs">
@@ -164,11 +213,16 @@ export default function UpdatesPage() {
             )}
 
             <Card>
-              <CardHeader><CardTitle>Where updates come from</CardTitle></CardHeader>
+              <CardHeader><CardTitle>Repository</CardTitle></CardHeader>
               <CardContent className="space-y-3 text-sm">
-                <p className="text-xs text-muted-foreground">Images are built by the repository&apos;s image workflow and published for the main and dev branches. Each node&apos;s Bosun stack must be a Bosun stack (imported) so its service can be moved to the new image.</p>
+                <p className="text-xs text-muted-foreground">Images are built by the repository&apos;s image workflow. <strong>Stable</strong> follows the main branch and <strong>Dev</strong> follows dev. Bosun recreates its own container on each node from the settings Docker reports for it, so no widget or imported stack is needed.</p>
                 <div className="grid gap-3 sm:grid-cols-3">
-                  <div className="space-y-1.5"><Label htmlFor="u-ch">Channel (branch)</Label><Input id="u-ch" value={form.channel} onChange={e => setForm({ ...form, channel: e.target.value })} placeholder="main" /></div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="u-ch">Channel</Label>
+                    <select id="u-ch" className="form-select h-9 w-full" value={form.channel} onChange={e => setForm({ ...form, channel: e.target.value })}>
+                      {channelOptionsWith(form.channel).map(o => <option key={o.value} value={o.value}>{o.label}</option>)}
+                    </select>
+                  </div>
                   <div className="space-y-1.5 sm:col-span-2"><Label htmlFor="u-img">Image</Label><Input id="u-img" value={form.image} onChange={e => setForm({ ...form, image: e.target.value })} placeholder="ghcr.io/reallango/bosun" /></div>
                   <div className="space-y-1.5"><Label htmlFor="u-port">Bosun web port on the nodes</Label><Input id="u-port" value={form.webPort} onChange={e => setForm({ ...form, webPort: e.target.value })} placeholder="3042" /></div>
                 </div>
@@ -178,6 +232,15 @@ export default function UpdatesPage() {
           </>
         )}
       </div>
+
+      <RollbackDialog
+        open={confirmRollback && !!previous}
+        onOpenChange={setConfirmRollback}
+        targetShort={short(previous)}
+        preview={s?.rollbackPackages ?? null}
+        busy={busy !== null}
+        onRollback={async (packages) => { await post({ action: 'rollback', confirm: true, packages }, 'rollback', true); }}
+      />
     </>
   );
 }

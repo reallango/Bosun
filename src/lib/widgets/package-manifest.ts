@@ -8,7 +8,10 @@
 import { sanitizeCustomWidget, type CustomWidgetColumns } from '@/lib/widgets/custom-widget-input';
 import { CATALOG } from '@/lib/permissions/catalog';
 import { validateWidgetSpec, type WidgetSpec } from '@/lib/widgets/runtime/spec';
+import { lookSizesProblem, readLookSize } from '@/lib/widgets/runtime/looks';
 import { lookupHosts } from '@/lib/widgets/runtime/spec-v2';
+import type { WidgetApiRequires } from '@/lib/widgets/api-level';
+import { validateCredentialKinds, type CredentialKindDef } from '@/lib/widgets/credentials-schema';
 
 export const MANIFEST_SCHEMA = 1;
 export const PACKAGE_ID_RE = /^[a-z][a-z0-9_]{1,39}$/;
@@ -53,9 +56,13 @@ export interface PackageManifest {
   network: string[];
   /** Secrets an admin sets for the package (a token); only scripts that name them receive them. */
   secrets: PackageSecret[];
+  /** Credential kinds: values per server or per repository, managed on a screen instead of Settings. */
+  credentials: CredentialKindDef[];
+  /** The widget API level this package needs (`requires.api`); absent means level 1. */
+  requires?: WidgetApiRequires;
 }
 
-export interface PackageSecret { id: string; label: string; description: string }
+export interface PackageSecret { id: string; label: string; description: string; /** Only read by the credential migration; not shown in Settings. */ legacy?: boolean }
 
 /** Text files shipped next to the manifest (relative path -> content). */
 export type PackageFiles = Record<string, string>;
@@ -76,6 +83,52 @@ export function compareVersions(a: string, b: string): number {
 
 function str(v: unknown, max: number): string | null {
   return typeof v === 'string' && v.trim().length > 0 && v.length <= max ? v.trim() : null;
+}
+
+/** The fields a listing can show before full validation, read best-effort from raw JSON. */
+export interface ManifestPreview {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  author: string;
+  requiresApi: number;
+}
+
+/**
+ * Read the fields the package list needs without validating the rest of the manifest. A package that needs a newer
+ * widget API may use keys this Bosun does not know, so its API level is checked before validation.
+ */
+export function previewManifest(raw: unknown): ManifestPreview {
+  const m = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+  const text = (v: unknown, max: number) => typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : '';
+  const req = m.requires && typeof m.requires === 'object' && !Array.isArray(m.requires)
+    ? (m.requires as Record<string, unknown>).api
+    : undefined;
+  return {
+    id: text(m.id, 40), name: text(m.name, 80), version: text(m.version, 40),
+    description: text(m.description, 500), author: text(m.author, 120),
+    requiresApi: typeof req === 'number' && Number.isInteger(req) && req >= 1 && req <= 1_000_000 ? req : 1,
+  };
+}
+
+/** A safe, minimal manifest for a package that is listed but refused before validation. */
+export function previewPackageManifest(raw: unknown, fallbackId: string): PackageManifest {
+  const p = previewManifest(raw);
+  return {
+    schema: MANIFEST_SCHEMA,
+    id: PACKAGE_ID_RE.test(p.id) ? p.id : fallbackId,
+    name: p.name || fallbackId,
+    version: VERSION_RE.test(p.version) ? p.version : '0.0.0',
+    description: p.description,
+    author: p.author,
+    widgets: [],
+    permissions: [],
+    network: [],
+    secrets: [],
+    credentials: [],
+    requires: { api: p.requiresApi },
+  };
 }
 
 /**
@@ -102,7 +155,18 @@ export function validateManifest(
   const author = m.author === undefined ? '' : (typeof m.author === 'string' && m.author.length <= 120 ? m.author : null);
   if (author === null) return fail('manifest "author" must be text (max 120 characters)');
 
+  let requires: WidgetApiRequires | undefined;
+  if (m.requires !== undefined) {
+    if (!m.requires || typeof m.requires !== 'object' || Array.isArray(m.requires)) return fail('manifest "requires" must be an object like { "api": 3 }');
+    const api = (m.requires as Record<string, unknown>).api;
+    if (typeof api !== 'number' || !Number.isInteger(api) || api < 1 || api > 1_000_000) {
+      return fail('manifest "requires.api" must be a whole number (the widget API level the package needs)');
+    }
+    requires = { api };
+  }
+
   const permissions: PackagePermission[] = [];
+  const ownPermissions = new Set<string>();
   if (m.permissions !== undefined) {
     if (!Array.isArray(m.permissions) || m.permissions.length > 30) return fail('"permissions" must be a list of at most 30 entries');
     const catalogIds = new Set(CATALOG.map(p => p.id));
@@ -121,6 +185,7 @@ export function validateManifest(
       const implies = p.implies === undefined ? [] : p.implies;
       if (!Array.isArray(implies) || implies.some(i => typeof i !== 'string')) return fail(`permission "${pid}": implies must be a list of permission ids`);
       own.add(pid);
+      ownPermissions.add(pid);
       permissions.push({ id: pid, label, description: desc, group, defaultLevel: p.defaultLevel, risk: p.risk, scope: p.scope, implies: implies as string[] });
     }
     const levelRank = { viewer: 0, operator: 1, admin: 2 } as const;
@@ -148,9 +213,12 @@ export function validateManifest(
       const label = str(s.label, 80);
       const desc = s.description === undefined ? '' : str(s.description, 300);
       if (!label || desc === null) return fail(`secret "${sid}" needs a label (max 80 characters) and an optional description (max 300)`);
-      secrets.push({ id: sid, label, description: desc ?? '' });
+      secrets.push({ id: sid, label, description: desc ?? '', ...(s.legacy === true ? { legacy: true } : {}) });
     }
   }
+
+  const credentials = validateCredentialKinds(m.credentials, ownPermissions, new Set(secrets.map(s => s.id)));
+  if (!credentials.ok) return credentials;
 
   const network: string[] = [];
   if (m.network !== undefined) {
@@ -176,7 +244,7 @@ export function validateManifest(
     if (w.spec !== undefined) {
       if (!w.spec || typeof w.spec !== 'object' || Array.isArray(w.spec)) return fail(`widget "${type}": "spec" must be an object`);
       if (JSON.stringify(w.spec).length > MAX_SPEC_BYTES) return fail(`widget "${type}": "spec" is too large`);
-      const s = validateWidgetSpec(w.spec, permissions.map(p => p.id), id);
+      const s = validateWidgetSpec(w.spec, permissions.map(p => p.id), id, credentials.value.map(c => c.id));
       if (!s.ok) return fail(`widget "${type}": ${s.error}`);
       spec = s.value;
       for (const sc of Object.values(spec.scripts ?? {})) {
@@ -192,10 +260,19 @@ export function validateManifest(
         return fail(`widget "${type}": setting "${field.key}" requires the permission "${field.requires_permission}", which this package does not declare`);
       }
     }
+    // A look may need a different floor, but never more room than the widget's own default size.
+    if (spec?.looks) {
+      const declared = (raw: unknown) => {
+        if (typeof raw !== 'string') return readLookSize(raw);
+        try { return readLookSize(JSON.parse(raw)); } catch { return null; }
+      };
+      const problem = lookSizesProblem(spec.looks, declared(v.values.default_size) ?? { w: 8, h: 6 }, declared(v.values.max_size));
+      if (problem) return fail(`widget "${type}": ${problem}`);
+    }
     widgets.push({ type, columns: v.values, spec });
   }
 
-  return { ok: true, value: { schema: MANIFEST_SCHEMA, id, name, version, description, author, widgets, permissions, network, secrets } };
+  return { ok: true, value: { schema: MANIFEST_SCHEMA, id, name, version, description, author, widgets, permissions, network, secrets, credentials: credentials.value, ...(requires ? { requires } : {}) } };
 }
 
 /** Validate the extra files of a package: text only, sane names, bounded size. */
@@ -226,15 +303,24 @@ export function validateFiles(files: Record<string, Uint8Array | string>): Valid
 export function manifestToJson(m: PackageManifest): Record<string, unknown> {
   return {
     schema: m.schema, id: m.id, name: m.name, version: m.version, description: m.description, author: m.author,
+    ...(m.requires ? { requires: m.requires } : {}),
     permissions: m.permissions,
     ...(m.network.length ? { network: m.network } : {}),
     ...(m.secrets.length ? { secrets: m.secrets } : {}),
+    ...(m.credentials.length ? { credentials: m.credentials.map(c => ({
+      id: c.id, label: c.label, permission: c.permission, ...(c.viewPermission !== c.permission ? { view_permission: c.viewPermission } : {}),
+      fields: c.fields, ...(c.match ? { match: c.match } : {}), servers: c.servers, ...(c.defaultPerServer ? { default_per_server: true } : {}),
+      ...(c.migrate.length ? { migrate: c.migrate.map(r => ({ name: r.name, ...(r.fields ? { fields: r.fields } : {}), ...(r.hostList ? { host_list: r.hostList } : {}), ...(r.defaultForPackageServers ? { default_for_package_servers: true } : {}) })) } : {}),
+    })) } : {}),
     widgets: m.widgets.map(w => {
       const c = w.columns;
-      const j = (s: unknown) => { try { return JSON.parse(String(s)); } catch { return undefined; } };
+      const j = (s: unknown) => {
+        if (s === null || s === undefined) return undefined;
+        try { return JSON.parse(String(s)); } catch { return undefined; }
+      };
       return {
         type: w.type, display_name: c.display_name, description: c.description, icon: c.icon, category: c.category,
-        default_size: j(c.default_size), min_size: j(c.min_size), refresh_interval: c.refresh_interval,
+        default_size: j(c.default_size), min_size: j(c.min_size), min_sizes: j(c.min_sizes), max_size: j(c.max_size), phone_height: c.phone_height, refresh_interval: c.refresh_interval,
         supports_linux: c.supports_linux === undefined ? undefined : !!c.supports_linux,
         supports_windows: c.supports_windows === undefined ? undefined : !!c.supports_windows,
         config_schema: j(c.config_schema), ...(w.spec ? { spec: w.spec } : {}),

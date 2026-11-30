@@ -1,15 +1,18 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { LineChart, formatValue, SERIES_COLORS } from '@/components/charts/LineChart';
-import { useMetricSeries, useMetricCatalog, RANGE_OPTIONS } from '@/hooks/useMetrics';
+import { useMetricSeries, useMetricCatalog, RANGE_OPTIONS, type MetricWindow } from '@/hooks/useMetrics';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
+import { chartHeightFor } from '@/lib/metrics/chart-height';
 
 interface Props {
   widgetId: string;
   serverId: string;
   /** The metrics shown until a person picks others (a package widget's chart view names them). */
   defaultMetrics?: string[];
+  /** The widget instance config: the metrics, and the window it opens with. */
+  config?: Record<string, unknown>;
 }
 
 interface ChartConfig {
@@ -19,34 +22,37 @@ interface ChartConfig {
 
 const DEFAULT_METRICS = ['cpu.usage', 'mem.used_pct'];
 
+/** A config row may arrive as an object (the data route) or text (an older settings response). */
+function chartConfig(raw: unknown): ChartConfig {
+  let cfg: ChartConfig = {};
+  try { cfg = typeof raw === 'string' ? JSON.parse(raw) : raw || {}; } catch { /* default */ }
+  return cfg && typeof cfg === 'object' ? cfg : {};
+}
+
 /** Charts the history of one or more metrics of the widget's server. */
-export function MetricsChartWidget({ widgetId, serverId, defaultMetrics }: Props) {
-  const [config, setConfig] = useState<ChartConfig | null>(null);
+export function MetricsChartWidget({ widgetId, serverId, defaultMetrics, config: savedConfig }: Props) {
+  const settings = chartConfig(savedConfig);
+  const settingsKey = JSON.stringify(settings);
+  const [local, setLocal] = useState<ChartConfig | null>(null);
+  const [zoom, setZoom] = useState<MetricWindow | null>(null);
   const [picking, setPicking] = useState(false);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const [bodyHeight, setBodyHeight] = useState(0);
   const catalog = useMetricCatalog(picking ? serverId : null);
+  // A save from the settings dialog replaces the in-widget choice, so the new metrics and window apply at once.
+  useEffect(() => { setLocal(null); setZoom(null); }, [settingsKey]);
 
-  useEffect(() => {
-    let ignore = false;
-    fetchWithAuth(`/api/widgets/${widgetId}/settings`)
-      .then(r => r.json())
-      .then(j => {
-        if (ignore) return;
-        const raw = j.data?.config;
-        let cfg: ChartConfig = {};
-        try { cfg = typeof raw === 'string' ? JSON.parse(raw) : raw || {}; } catch { /* default */ }
-        setConfig(cfg);
-      })
-      .catch(() => setConfig({}));
-    return () => { ignore = true; };
-  }, [widgetId]);
-
+  const config = local ?? settings;
   const fallback = defaultMetrics?.length ? defaultMetrics : DEFAULT_METRICS;
-  const metrics = config?.metrics?.length ? config.metrics : fallback;
-  const range = config?.range || '24h';
-  const { data, error, loading } = useMetricSeries(config ? serverId : null, metrics, range);
+  const metrics = config.metrics?.length ? config.metrics : fallback;
+  const range = config.range || '24h';
+  const metricsKey = metrics.join(',');
+  // Zoom belongs to this view only: changing the metrics or the preset range starts over at that range.
+  useEffect(() => { setZoom(null); }, [metricsKey, range]);
+  const { data, error, loading } = useMetricSeries(serverId, metrics, range, zoom ?? undefined);
 
   const save = (next: ChartConfig) => {
-    setConfig(next);
+    setLocal(next);
     fetchWithAuth(`/api/widgets/${widgetId}/settings`, {
       method: 'PUT',
       headers: { 'Content-Type': 'application/json' },
@@ -54,9 +60,19 @@ export function MetricsChartWidget({ widgetId, serverId, defaultMetrics }: Props
     }).catch(() => undefined);
   };
 
+  // The body under the controls is the only part a chart may use; measure it instead of using a fixed SVG height.
+  useEffect(() => {
+    const el = bodyRef.current;
+    if (!el) return;
+    const ro = new ResizeObserver(entries => setBodyHeight(Math.floor(entries[0].contentRect.height)));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
   // Series of different units cannot share an axis; chart them per unit.
   const groups = new Map<string, NonNullable<typeof data>['series']>();
   for (const s of data?.series || []) groups.set(s.unit, [...(groups.get(s.unit) || []), s]);
+  const chartHeight = chartHeightFor(bodyHeight, groups.size);
 
   return (
     <div className="flex h-full min-h-0 flex-col gap-1.5 text-sm">
@@ -67,9 +83,16 @@ export function MetricsChartWidget({ widgetId, serverId, defaultMetrics }: Props
             {r}
           </button>
         ))}
-        <button onClick={() => setPicking(p => !p)} className="ml-auto rounded px-1.5 py-0.5 text-xs text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800" aria-expanded={picking}>
-          Metrics…
-        </button>
+        <div className="ml-auto flex items-center gap-1">
+          {zoom && (
+            <button onClick={() => setZoom(null)} className="rounded px-1.5 py-0.5 text-xs text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800">
+              Reset zoom
+            </button>
+          )}
+          <button onClick={() => setPicking(p => !p)} className="rounded px-1.5 py-0.5 text-xs text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800" aria-expanded={picking}>
+            Metrics…
+          </button>
+        </div>
       </div>
       {picking && (
         <div className="flex max-h-28 flex-wrap gap-1 overflow-auto rounded border border-gray-200 p-1.5 dark:border-gray-700">
@@ -91,7 +114,7 @@ export function MetricsChartWidget({ widgetId, serverId, defaultMetrics }: Props
       )}
       {error && <p className="text-xs text-red-600">{error}</p>}
       {loading && !data && <p className="text-xs text-gray-500">Loading history…</p>}
-      <div className="min-h-0 flex-1 space-y-2 overflow-auto">
+      <div ref={bodyRef} className="min-h-0 flex-1 space-y-2 overflow-auto">
         {data && Array.from(groups.entries()).map(([unit, series]) => {
           const latest = series.map((s, i) => ({ s, i, last: s.points[s.points.length - 1] }));
           return (
@@ -100,9 +123,9 @@ export function MetricsChartWidget({ widgetId, serverId, defaultMetrics }: Props
                 {latest.map(({ s, last }) => {
                   const idx = data.series.indexOf(s);
                   return (
-                    <span key={s.metric} className="flex items-center gap-1">
+                    <span key={s.metric} className="flex items-center gap-1" title={s.label}>
                       <span className="inline-block size-2 rounded-full" style={{ background: SERIES_COLORS[idx % SERIES_COLORS.length] }} />
-                      <span className="text-gray-500">{s.label}</span>
+                      <span className="hidden text-gray-500 @[20rem]:inline" title={s.label}>{s.label}</span>
                       <span className="font-mono">{last ? formatValue(last.avg, unit) : '–'}</span>
                     </span>
                   );
@@ -114,8 +137,9 @@ export function MetricsChartWidget({ widgetId, serverId, defaultMetrics }: Props
                 from={data.from}
                 to={data.to}
                 yMax={unit === '%' ? 100 : undefined}
-                height={groups.size > 1 ? 120 : 170}
+                height={chartHeight}
                 gapSec={Math.max(data.step * 3, 120)}
+                onSelectRange={(from, to) => setZoom({ from, to })}
               />
             </div>
           );

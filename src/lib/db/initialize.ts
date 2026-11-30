@@ -31,6 +31,8 @@ export async function initializeDatabase(): Promise<void> {
 
   if (await rqlite.isReady()) {
     await runMigrations();
+    // Installs and upgrades the bundled packages, then moves any legacy package secrets into credential entries
+    // (see bundled-seed.ts and credentials.ts: the migration must follow the upgrade it reads the manifest of).
     const { seedBundledPackages } = await import('@/lib/widgets/bundled-seed');
     await seedBundledPackages();
     return;

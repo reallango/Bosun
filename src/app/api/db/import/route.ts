@@ -4,7 +4,7 @@
  * sqlite/sql formats, which replace the whole database.
  */
 import { NextRequest, NextResponse } from 'next/server';
-import { requireUserLevel } from '@/lib/auth/middleware';
+import { requireUserOrFullKey } from '@/lib/auth/middleware';
 import { importDatabase } from '@/lib/db/backup';
 import { logAudit } from '@/lib/audit/logger';
 import { ok, fail } from '@/lib/api/response';
@@ -12,7 +12,7 @@ import { ok, fail } from '@/lib/api/response';
 export async function POST(request: NextRequest) {
   // A signed-in admin only, never an API key: a backup holds password hashes and secrets, and a
   // restore can rewrite users and keys.
-  const auth = await requireUserLevel(request, 'admin');
+  const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
 
   try {

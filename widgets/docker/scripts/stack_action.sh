@@ -9,27 +9,25 @@
 # Parameters: name, op, allow_risky.
 fail() { printf 'ERROR: %s\n' "$*"; exit 0; }
 # >>> git credentials (the same text in stack_deploy.sh, stack_action.sh, git_branches.sh, git_files.sh and git_services.sh; a test compares them)
-# Bosun exports the package secrets git_token (GitHub) and git_credentials (entries "host=token" or "host=user:token", host with its
-# port when it has one, separated by spaces, commas or semicolons) only to scripts that name them. They are taken out of the
-# environment at once, so git, docker and compose never inherit them. git_auth <https url> sets AUTH to the Basic Authorization header
-# for exactly that repository's host, or '' when there is no credential for it; it reaches git only through gitrun's environment.
-GIT_TOKEN=${BOSUN_SECRET_git_token-}; GIT_CREDENTIALS=${BOSUN_SECRET_git_credentials-}
-unset BOSUN_SECRET_git_token BOSUN_SECRET_git_credentials
+# Bosun resolves the Git credential entry for this repository before the script runs: the entry of the host with the longest
+# matching owner/repository scope, limited to the servers it is allowed on. Only that entry's fields arrive, as
+# BOSUN_CRED_GIT_HOST, _SCOPE, _USERNAME and _TOKEN. They are taken out of the environment at once, so git, docker and compose
+# never inherit them. git_auth <https url> sets AUTH to the Basic Authorization header for exactly that repository's host, or ''
+# when the entry is for another host; it reaches git only through gitrun's environment.
+GIT_HOST=${BOSUN_CRED_GIT_HOST-}; GIT_USER=${BOSUN_CRED_GIT_USERNAME-}; GIT_TOKEN=${BOSUN_CRED_GIT_TOKEN-}
+# Bosun picks the entry with a case-insensitive host, so the comparison below must be case-insensitive too.
+GIT_HOST=$(printf '%s' "$GIT_HOST" | tr 'A-Z' 'a-z')
+unset BOSUN_CRED_GIT_HOST BOSUN_CRED_GIT_SCOPE BOSUN_CRED_GIT_USERNAME BOSUN_CRED_GIT_TOKEN
 git_auth() {
   AUTH=''
   gh=${1#https://}; gh=${gh%%/*}; gh=$(printf '%s' "$gh" | tr 'A-Z' 'a-z')
-  cred=''
-  set -f
-  for c in $(printf '%s' "$GIT_CREDENTIALS" | tr ',;' '  '); do
-    case "$c" in *=*) [ "$(printf '%s' "${c%%=*}" | tr 'A-Z' 'a-z')" = "$gh" ] && cred=${c#*=} ;; esac
-  done
-  set +f
-  if [ -z "$cred" ] && [ "$gh" = github.com ]; then cred=$GIT_TOKEN; fi
+  cred=$GIT_TOKEN
+  [ -z "$cred" ] || [ -z "$GIT_HOST" ] || [ "$GIT_HOST" = "$gh" ] || cred=''
   [ -n "$cred" ] || return 0
   case "$cred" in *[!A-Za-z0-9_.~+/=:@-]*) cred=''; fail 'a Git credential has unexpected characters' ;; esac
   case "$cred" in
     *:*) pair=$cred ;;
-    *) case "$gh" in github.com) u=x-access-token ;; bitbucket.org) u=x-token-auth ;; *gitlab*) u=oauth2 ;; *) u=git ;; esac; pair="$u:$cred" ;;
+    *) u=$GIT_USER; if [ -z "$u" ]; then case "$gh" in github.com) u=x-access-token ;; bitbucket.org) u=x-token-auth ;; *gitlab*) u=oauth2 ;; *) u=git ;; esac; fi; pair="$u:$cred" ;;
   esac
   if command -v base64 >/dev/null 2>&1; then b64=$(printf '%s' "$pair" | base64 | tr -d '\n')
   elif command -v openssl >/dev/null 2>&1; then b64=$(printf '%s' "$pair" | openssl base64 -A)
@@ -41,6 +39,10 @@ git_auth() {
 name=$BOSUN_PARAM_name; op=$BOSUN_PARAM_op
 case "$name" in ''|[!a-z0-9]*|*[!a-z0-9_-]*) fail 'invalid stack name' ;; esac
 [ "${#name}" -le 63 ] || fail 'invalid stack name'
+ht=${BOSUN_PARAM_health_timeout:-180}
+case "$ht" in ''|*[!0-9]*) fail 'health_timeout must be a number of seconds' ;; esac
+[ "$ht" -le 600 ] || fail 'health_timeout must be at most 600 seconds'
+POLL=${BOSUN_UPDATE_POLL:-2}; case "$POLL" in ''|*[!0-9]*) POLL=2 ;; esac
 case "$op" in
   up) set -- up -d --remove-orphans ;;
   down) set -- down ;;
@@ -51,7 +53,8 @@ case "$op" in
   start) set -- start ;;
   guard_up) set -- up -d --remove-orphans ;;
   retag) ;;
-  *) fail 'op must be up, down, restart, pull, update, stop, start, guard_up or retag' ;;
+  update_images) ;;
+  *) fail 'op must be up, down, restart, pull, update, stop, start, guard_up, retag or update_images' ;;
 esac
 case "$HOME" in /*) ;; *) fail 'HOME is not set' ;; esac
 D=docker; $D ps >/dev/null 2>&1 || { command -v sudo >/dev/null 2>&1 && sudo -n docker ps >/dev/null 2>&1 && D='sudo -n docker'; }
@@ -70,7 +73,7 @@ if [ -d "$DIR" ]; then
   PD=$(dirname "$CF")
   [ ! -f "$DIR/.env" ] || EF="$DIR/.env"
 else
-  case "$op" in up|pull|update|guard_up|retag) fail "the stack $name was not created by Bosun (no stored compose file), so $op is not possible" ;; esac
+  case "$op" in up|pull|update|guard_up|retag|update_images) fail "the stack $name was not created by Bosun (no stored compose file), so $op is not possible; import it first" ;; esac
 fi
 errf=$(mktemp) || fail 'cannot create a temporary file'
 # One operation per stack at a time: deploy, update, remove and the compose operations all take this lock, so two of them
@@ -98,9 +101,118 @@ dc() { # the compose file, the override file when there is one, the .env file wh
   else $D compose -p "$name" --project-directory "$PD" -f "$CF" "$@"; fi
 }
 
+# update_images: pull the images, recreate only the services whose image changed, then wait for each new container to be
+# running and (when it defines one) healthy. A failure re-tags the recorded previous image and recreates that service, so the
+# stack goes back to what it ran, and the action fails with "rolled back: <reason>". The previous images are never removed.
+if [ "$op" = update_images ]; then
+  case "$name" in bosun) fail "this is Bosun's own stack; update it from Settings → Updates" ;; esac
+  svc=${BOSUN_PARAM_service:--}
+  case "$svc" in -) ;; [!A-Za-z0-9]*|*[!A-Za-z0-9_.-]*) fail 'invalid service name' ;; esac
+  [ "${#svc}" -le 63 ] || fail 'invalid service name'
+  repo_of() { r=${1%%@*}; case "${r##*/}" in *:*) r=${r%:*} ;; esac; printf '%s' "$r"; }
+  if [ "$svc" = "-" ]; then
+    services=$(dc config --services 2>"$errf") || fail "the compose file of the stack $name could not be read: $(lastline)"
+  else
+    services=$svc
+  fi
+  [ -n "$services" ] || fail "the stack $name has no services"
+  tmpd=$(mktemp -d) || fail 'cannot create a temporary folder'
+  trap 'rm -f "$errf"; rm -rf "$LOCK" "$tmpd"' EXIT
+  : > "$tmpd/rows"
+  for s in $services; do
+    case "$s" in ''|[!A-Za-z0-9]*|*[!A-Za-z0-9_.-]*) fail "the compose file names an invalid service: $s" ;; esac
+    cid=$(dc ps -aq "$s" 2>/dev/null | head -n 1)
+    if [ -n "$cid" ]; then
+      ref=$($D inspect --type container --format '{{.Config.Image}}' "$cid" 2>/dev/null)
+      case "$ref" in ''|*[!A-Za-z0-9._/:@-]*) fail "the image of the service $s could not be read" ;; esac
+      case "$(repo_of "$ref")" in bosun|*/bosun) fail "the stack $name runs Bosun itself; update it from Settings → Updates" ;; esac
+      prev=$($D inspect --type container --format '{{.Image}}' "$cid" 2>/dev/null)
+      case "$prev" in ''|*[!0-9a-zA-Z:]*) fail "the running image id of the service $s could not be read" ;; esac
+      printf '%s|%s|%s\n' "$s" "$ref" "$prev" >> "$tmpd/rows"
+    fi
+  done
+  [ -s "$tmpd/rows" ] || fail "the stack $name has no containers to update"
+  echo 'PROGRESS 1/4'; echo "[step] Pulling the images of $name"
+  dc pull $services >/dev/null 2>"$errf" || fail "pulling the images of $name failed (nothing was changed): $(lastline)"
+  changed=''
+  while IFS='|' read -r s ref prev; do
+    new=$($D image inspect --format '{{.Id}}' "$ref" 2>/dev/null)
+    case "$new" in ''|*[!0-9a-zA-Z:]*) fail "the image $ref of the service $s could not be read" ;; esac
+    [ "$new" = "$prev" ] || changed="$changed $s"
+  done < "$tmpd/rows"
+  if [ -z "$changed" ]; then
+    echo 'PROGRESS 4/4'; echo "DONE no newer images: $name"; exit 0
+  fi
+  echo 'PROGRESS 2/4'; echo "[step] Recreating the changed services:$changed"
+  dc up -d --no-deps $changed >/dev/null 2>"$errf" || fail "recreating the changed services of $name failed: $(lastline)"
+  echo 'PROGRESS 3/4'; echo '[step] Waiting for the updated containers to be healthy'
+  why=''
+  deadline=$(( $(date +%s) + ht ))
+  health_ok() { # $1 = container id, $2 = service name
+    sleep "$POLL"
+    while :; do
+      st=$($D inspect --type container --format '{{.State.Running}} {{if .State.Health}}{{.State.Health.Status}}{{else}}none{{end}}' "$1" 2>/dev/null)
+      running=${st%% *}; health=${st#* }
+      case "$running" in true) ;; *) why="the service $2 is not running"; return 1 ;; esac
+      case "$health" in none|healthy) return 0 ;; unhealthy) why="the service $2 is unhealthy"; return 1 ;; esac
+      [ "$(date +%s)" -lt "$deadline" ] || { why="the service $2 did not become healthy within ${ht}s"; return 1; }
+      sleep "$POLL"
+    done
+  }
+  bad=''
+  for s in $changed; do
+    cid=$(dc ps -aq "$s" 2>/dev/null | head -n 1)
+    if [ -z "$cid" ]; then why="the service $s has no container after the update"; bad=$s; break; fi
+    if ! health_ok "$cid" "$s"; then bad=$s; break; fi
+  done
+  if [ -n "$bad" ]; then
+    echo "[step] Rolling back the stack $name"
+    for s in $changed; do
+      ref=$(awk -F '|' -v s="$s" '$1 == s { print $2; exit }' "$tmpd/rows")
+      prev=$(awk -F '|' -v s="$s" '$1 == s { print $3; exit }' "$tmpd/rows")
+      [ -n "$ref" ] || continue
+      if [ -n "$prev" ]; then $D tag "$prev" "$ref" >/dev/null 2>&1 || true; fi
+      dc up -d --force-recreate --no-deps "$s" >/dev/null 2>&1 || true
+    done
+    fail "rolled back: $why"
+  fi
+  echo 'PROGRESS 4/4'; echo "DONE updated images: $name"
+  exit 0
+fi
+
 # ---- risky options (the same check as stack_deploy.sh; keep the two in step) ----
 RISKY=''
 add_risk() { case "$RISKY" in *"$1"*) ;; *) RISKY="${RISKY:+$RISKY, }$1" ;; esac; }
+# >>> risk classification (the same text in container_create.sh, container_recreate.sh, inspect.sh, stack_action.sh and
+# stack_deploy.sh; a test compares them)
+# Only an added capability outside Docker's default set is elevated, and only a security option that weakens isolation is.
+# cap_add: ALL is every capability; cap_drop never is. An option this does not know stays elevated (the safe default).
+cap_risky() {
+  _cap=$(printf '%s' "$1" | tr '[:lower:]' '[:upper:]')
+  case "$_cap" in CAP_*) _cap=${_cap#CAP_} ;; esac
+  case "$_cap" in ALL) return 0 ;; esac
+  for _capd in CHOWN DAC_OVERRIDE FSETID FOWNER MKNOD NET_RAW SETGID SETUID SETFCAP SETPCAP NET_BIND_SERVICE SYS_CHROOT KILL AUDIT_WRITE; do
+    [ "$_cap" = "$_capd" ] && return 1
+  done
+  return 0
+}
+secopt_risky() {
+  _so=$(printf '%s' "$1" | tr '[:upper:]' '[:lower:]')
+  case "$_so" in
+    *=*) _sok=${_so%%=*}; _sov=${_so#*=} ;;
+    *:*) _sok=${_so%%:*}; _sov=${_so#*:} ;;
+    *) _sok=$_so; _sov='' ;;
+  esac
+  case "$_sok" in
+    seccomp) case "$_sov" in ''|default) return 1 ;; esac; return 0 ;;
+    apparmor) case "$_sov" in unconfined) return 0 ;; esac; return 1 ;;
+    label) case "$_sov" in disable) return 0 ;; esac; return 1 ;;
+    systempaths) case "$_sov" in unconfined) return 0 ;; esac; return 1 ;;
+    no-new-privileges) case "$_sov" in false|0|no) return 0 ;; esac; return 1 ;;
+    *) return 0 ;;
+  esac
+}
+# <<< risk classification
 sensitive() {
   P=$1 awk 'BEGIN {
     n = split(ENVIRON["P"], a, "/"); k = 0
@@ -154,8 +266,8 @@ check_risks() { # $1: the output of `docker compose config --format json`
       else if ((k == "cap_add" || k == "devices" || k == "security_opt" || k == "sysctls" || k == "volumes" || k == "volumes_from" || k == "device_cgroup_rules" || k == "build") && line ~ /[\[{]$/) arr = k
       next
     }
-    if (arr == "cap_add" && ind == 8) print "RISK capability " item(line)
-    else if (arr == "security_opt" && ind == 8) print "RISK security option " item(line)
+    if (arr == "cap_add" && ind == 8) print "CAP " item(line)
+    else if (arr == "security_opt" && ind == 8) print "SECOPT " item(line)
     else if (arr == "sysctls" && ind == 8) print "RISK sysctl " key(line)
     else if (arr == "volumes_from" && ind == 8) print "RISK volumes of " item(line)
     else if (arr == "device_cgroup_rules" && ind == 8) print "RISK device rule " item(line)
@@ -180,6 +292,8 @@ check_risks() { # $1: the output of `docker compose config --format json`
   while IFS= read -r l; do
     case "$l" in
       'RISK '*) add_risk "${l#RISK }" ;;
+      'CAP '*) capv=${l#CAP }; if cap_risky "$capv"; then add_risk "capability $capv"; fi ;;
+      'SECOPT '*) secv=${l#SECOPT }; if secopt_risky "$secv"; then add_risk "security option $secv"; fi ;;
       'PATH '*) host_path_risk "${l#PATH }" ;;
     esac
   done <<EOF
@@ -192,7 +306,34 @@ EOF
 # from the stored files. It outlives this SSH session (and the Bosun that asked for it, when the stack is that Bosun itself).
 # retag: move one service of a stack to a new image without rewriting its compose file (self-update of Bosun). Pull `image`, tag
 # it as `as` (the image name the service runs, e.g. bosun:latest) and re-create only that service in the background, so it
-# completes even when the stack is the Bosun that asked. Nothing changes when the pull fails.
+# completes even when the stack is the Bosun that asked. Nothing changes when the pull fails. Once the service runs again on the
+# new image, the other images of the pulled image's repository are removed except that image and the one the service ran before
+# (one rollback); see clean_images.
+clean_images() { # $1: repository of the pulled image, $2: its id, $3: the image the service ran before (may be empty),
+                 # $4 and $5: the pulled reference and the name it was tagged as (never removed)
+  used=''
+  ids=$($D ps -aq --no-trunc 2>/dev/null)
+  if [ -n "$ids" ]; then
+    used=$(set -f; set -- $ids; set +f; $D inspect --type container --format '{{.Image}}' "$@" 2>/dev/null | tr '\n' ' ')
+  fi
+  list=$($D image ls --no-trunc --format '{{json .ID}}{{"\t"}}{{json .Repository}}{{"\t"}}{{json .Tag}}' 2>/dev/null)
+  [ -n "$list" ] || return 0
+  printf '%s\n' "$list" | awk -F '\t' -v repo="$1" -v new="$2" -v prev="$3" -v refs="$4 $5" -v used="$used" '
+    function unq(s) { return (s ~ /^".*"$/) ? substr(s, 2, length(s) - 2) : s }
+    BEGIN {
+      n = split(used, u, " "); for (i = 1; i <= n; i++) keep[u[i]] = 1
+      if (new != "") keep[new] = 1; if (prev != "") keep[prev] = 1
+      n = split(refs, a, " "); for (i = 1; i <= n; i++) if (a[i] != "") keepref[a[i]] = 1
+    }
+    NF >= 3 {
+      id = unq($1); r = unq($2); t = unq($3)
+      if (r != repo || t == "<none>" || keep[id] || keepref[r ":" t]) next
+      print r ":" t
+    }' | while IFS= read -r ref; do
+      [ -n "$ref" ] || continue
+      $D image rm "$ref" >/dev/null 2>&1 && echo "[step] Removed image $ref"
+    done
+}
 if [ "$op" = retag ]; then
   img=${BOSUN_PARAM_image-}; as=${BOSUN_PARAM_as-}; svc=${BOSUN_PARAM_service-}
   for v in "$img" "$as"; do
@@ -203,11 +344,20 @@ if [ "$op" = retag ]; then
   echo "[step] Pulling $img"
   $D pull "$img" >/dev/null 2>"$errf" || fail "pulling $img failed: $(lastline)"
   $D tag "$img" "$as" 2>"$errf" || fail "tagging failed: $(lastline)"
+  repo=${img%%@*}; case "${repo##*/}" in *:*) repo=${repo%:*} ;; esac
+  newid=$($D image inspect --format '{{.Id}}' "$img" 2>/dev/null)
+  previd=''
+  cid=$(dc ps -aq "$svc" 2>/dev/null | head -n 1)
+  [ -z "$cid" ] || previd=$($D inspect --type container --format '{{.Image}}' "$cid" 2>/dev/null)
   echo "[step] Re-creating $svc of $name with $img"
+  # Fully detached (no stdin, stdout or stderr kept): the SSH session, and so this action, must end now. On the node whose
+  # Bosun asked, the answer has to arrive before the re-creation restarts that Bosun (self-update records it).
   (
-    trap '' HUP
+    trap '' HUP PIPE
     sleep 2
-    dc up -d --no-build --no-deps "$svc"
+    if dc up -d --no-build --no-deps "$svc"; then
+      [ -z "$newid" ] || clean_images "$repo" "$newid" "$previd" "$img" "$as"
+    fi
   ) </dev/null >/dev/null 2>&1 &
   echo "DONE retag: $name $svc -> $img"
   exit 0
@@ -237,7 +387,7 @@ if [ "$op" = update ] && [ "$(meta_get source)" = git ]; then
   [ -d "$DIR/repo/.git" ] || fail "the stored checkout of the stack $name is missing"
   prev=$(git -C "$DIR/repo" rev-parse HEAD 2>/dev/null) || fail "the stored checkout of the stack $name is damaged"
   echo '[step] Fetching the latest source'
-  # the stored repository's own credential (git_token for github.com, git_credentials for other hosts), as for a deployment
+  # the Git access credential Bosun resolved for the stored repository, as for a deployment
   ur=$(meta_get repo)
   case "$ur" in https://*) git_auth "$ur" ;; esac   # (an older record without the address: fetched without a credential)
   ( export GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https GIT_LFS_SKIP_SMUDGE=1 GIT_ASKPASS=/bin/true
@@ -246,7 +396,7 @@ if [ "$op" = update ] && [ "$(meta_get source)" = git ]; then
     fi
     git -c core.hooksPath=/dev/null -C "$DIR/repo" fetch --depth 1 origin "$ub" >/dev/null 2>"$errf" < /dev/null \
       && git -c core.hooksPath=/dev/null -C "$DIR/repo" reset --hard FETCH_HEAD >/dev/null 2>>"$errf" < /dev/null ) \
-    || fail "fetching the source failed (for a private repository, set the Git token or Git credentials of the Docker package): $(lastline)"
+    || fail "fetching the source failed (for a private repository, add a Git access credential on the Docker widget's Manage page): $(lastline)"
   AUTH=''
   restore() { git -C "$DIR/repo" reset --hard "$prev" >/dev/null 2>&1; }
   [ -f "$CF" ] || { restore; fail "the new version has no $(meta_get file); the stack was left as it was"; }
@@ -257,7 +407,7 @@ if [ "$op" = update ]; then
   check_risks "$cfg"
   if [ -n "$RISKY" ] && [ "$BOSUN_PARAM_allow_risky" != true ]; then
     [ -z "$prev" ] || restore
-    fail "the new version needs the permission to use elevated container options ($RISKY); it was not deployed. Someone with that permission can use Update with elevated options."
+    fail "the new version needs elevated container options ($RISKY); it was not deployed"
   fi
 fi
 dc "$@" >/dev/null 2>"$errf"; rc=$?

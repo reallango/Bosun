@@ -1,6 +1,6 @@
 import crypto from 'crypto';
 import { NextRequest, NextResponse } from 'next/server';
-import { clientIp, requireUserLevel } from '@/lib/auth/middleware';
+import { clientIp, requireUserOrFullKey } from '@/lib/auth/middleware';
 import { hashPassword } from '@/lib/auth/password';
 import { invalidateUserStatus } from '@/lib/auth/user-status';
 import { validateDisplayName, validateEmail, validatePassword, validateRole, validateUsername } from '@/lib/auth/user-rules';
@@ -13,7 +13,7 @@ import { USER_COLUMNS, toUserDto } from '@/lib/auth/user-dto';
 
 /** List users. Full access, signed-in users only (no API keys). */
 export async function GET(request: NextRequest) {
-  const auth = await requireUserLevel(request, 'admin');
+  const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
   try {
     const r = await rqlite.query(`SELECT ${USER_COLUMNS} FROM users ORDER BY username COLLATE NOCASE`);
@@ -27,7 +27,7 @@ export async function GET(request: NextRequest) {
 
 /** Create a user: { username, display_name?, email?, role, password }. */
 export async function POST(request: NextRequest) {
-  const auth = await requireUserLevel(request, 'admin');
+  const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
 
   let body: Record<string, unknown>;

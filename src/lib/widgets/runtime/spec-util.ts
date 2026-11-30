@@ -52,9 +52,27 @@ export function cond(raw: unknown, where: string, depth = 0): Validated<Cond> {
     return { ok: true, value: k === 'all' ? { all: out } : { any: out } };
   }
 
-  if (typeof raw.field !== 'string' || !FIELD_RE.test(raw.field)) return fail(`${where}: "field" must be a field name`);
-  const c: Cond = { field: raw.field };
+  if (typeof raw.field !== 'string' || !FIELD_RE.test(raw.field)) {
+    if (raw.field !== undefined || !isObj(raw.count) || typeof raw.count.path !== 'string' || !FIELD_RE.test(raw.count.path)) {
+      return fail(`${where}: "field" must be a field name (or "count.path" must be a dotted path to a list)`);
+    }
+  }
+  const c: Cond = typeof raw.field === 'string' ? { field: raw.field } : {};
   let n = 0;
+  if (raw.count !== undefined) {
+    if (!isObj(raw.count)) return fail(`${where}: "count" must be an object like {"path": "data.items", "where": {...}}`);
+    const count: NonNullable<Cond['count']> = {};
+    if (raw.count.path !== undefined) {
+      if (typeof raw.count.path !== 'string' || !FIELD_RE.test(raw.count.path)) return fail(`${where}: "count.path" must be a dotted path such as "data.items"`);
+      count.path = raw.count.path;
+    }
+    if (raw.count.where !== undefined) {
+      const nested = cond(raw.count.where, `${where} count "where"`, depth + 1);
+      if (!nested.ok) return nested;
+      count.where = nested.value;
+    }
+    c.count = count;
+  }
   if (raw.equals !== undefined) { if (!scalar(raw.equals)) return fail(`${where}: "equals" must be a string, number or boolean`); c.equals = raw.equals; n++; }
   if (raw.notEquals !== undefined) { if (!scalar(raw.notEquals)) return fail(`${where}: "notEquals" must be a string, number or boolean`); c.notEquals = raw.notEquals; n++; }
   if (raw.in !== undefined) {
@@ -84,7 +102,7 @@ export function validateParam(name: string, raw: unknown, where: string): Valida
   const description = raw.description === undefined ? undefined : text(raw.description, 200);
   if (description === null) return fail(`${where}: parameter "${name}": description is too long`);
   const common = { ...(from ? { from } : {}), ...(description ? { description } : {}) };
-  // A default is only a value the widget's form starts with; callers of the API must still send every parameter.
+  // A default is the value a caller may leave out; the runtime fills it in (validateParamValues).
   const dflt = raw.default;
   if (raw.type === 'boolean') {
     if (dflt !== undefined && typeof dflt !== 'boolean') return fail(`${where}: default of "${name}" must be true or false`);
@@ -94,7 +112,9 @@ export function validateParam(name: string, raw: unknown, where: string): Valida
     if (typeof raw.min !== 'number' || typeof raw.max !== 'number' || !Number.isFinite(raw.min) || !Number.isFinite(raw.max) || raw.min > raw.max) {
       return fail(`${where}: number parameter "${name}" needs numeric "min" and "max"`);
     }
-    if (dflt !== undefined && (typeof dflt !== 'number' || dflt < raw.min || dflt > raw.max)) return fail(`${where}: default of "${name}" must be a number between min and max`);
+    if (dflt !== undefined && (typeof dflt !== 'number' || dflt < raw.min || dflt > raw.max || (raw.integer !== false && !Number.isInteger(dflt)))) {
+      return fail(`${where}: default of "${name}" must be a ${raw.integer === false ? 'number' : 'whole number'} between min and max`);
+    }
     return { ok: true, value: { type: 'number', min: raw.min, max: raw.max, integer: raw.integer !== false, ...common, ...(dflt !== undefined ? { default: dflt as number } : {}) } };
   }
   if (raw.type === 'string') {
@@ -116,7 +136,7 @@ export function validateParam(name: string, raw: unknown, where: string): Valida
       pattern = raw.pattern;
     }
     if (!pattern && !values) return fail(`${where}: string parameter "${name}" needs an anchored "pattern" or a list of "values"`);
-    if (dflt !== undefined && (typeof dflt !== 'string' || dflt.length > maxLength || (pattern && !new RegExp(pattern).test(dflt)) || (values && !values.includes(dflt)))) return fail(`${where}: default of "${name}" does not satisfy its own rules`);
+    if (dflt !== undefined && (typeof dflt !== 'string' || dflt.length === 0 || dflt.length > maxLength || (pattern && !new RegExp(pattern).test(dflt)) || (values && !values.includes(dflt)))) return fail(`${where}: default of "${name}" does not satisfy its own rules`);
     return { ok: true, value: { type: 'string', maxLength, ...(pattern ? { pattern } : {}), ...(values ? { values } : {}), ...common, ...(dflt !== undefined ? { default: dflt as string } : {}) } };
   }
   if (raw.type === 'text') {
@@ -132,6 +152,19 @@ export function validateParam(name: string, raw: unknown, where: string): Valida
       linePattern = raw.linePattern;
     }
     if (dflt !== undefined && typeof dflt !== 'string') return fail(`${where}: default of "${name}" must be text`);
+    // A default must pass the same checks the run itself applies (see validateOne in script-run.js): a default that
+    // cannot be run would make every call that leaves the parameter out fail.
+    if (typeof dflt === 'string') {
+      const v = dflt.replace(/\r\n?/g, '\n');
+      if (v.length > maxLength) return fail(`${where}: default of "${name}" may be at most ${maxLength} characters`);
+      if (/[\u0000-\u0008\u000b\u000c\u000e-\u001f\u007f]/.test(v)) return fail(`${where}: default of "${name}" contains control characters`);
+      const lines = v.split('\n');
+      if (lines.length > maxLines) return fail(`${where}: default of "${name}" may have at most ${maxLines} lines`);
+      if (linePattern) {
+        const re = new RegExp(linePattern);
+        if (lines.some(l => l !== '' && !re.test(l))) return fail(`${where}: default of "${name}" has a line with an invalid format`);
+      }
+    }
     return { ok: true, value: { type: 'text', maxLength, maxLines, ...(linePattern ? { linePattern } : {}), ...common, ...(dflt !== undefined ? { default: dflt as string } : {}) } };
   }
   return fail(`${where}: parameter "${name}" has an unknown type (use string, number, boolean or text)`);

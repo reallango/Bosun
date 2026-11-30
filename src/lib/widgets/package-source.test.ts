@@ -62,12 +62,53 @@ describe('listRemotePackages', () => {
     await expect(listRemotePackages('main', fakeGithub({}, { status: 500 }).f)).rejects.toBeInstanceOf(SourceError);
   });
 
-  it('only talks to the fixed repository', async () => {
-    const { f, calls } = fakeGithub({ 'widgets/alpha/manifest.json': manifest('alpha') });
-    await listRemotePackages('dev', f);
+  it('lists a package that needs a newer Bosun as not installable, with the reason', async () => {
+    const { f } = fakeGithub({
+      'widgets/future/manifest.json': manifest('future', { requires: { api: 99 } }),
+      'widgets/current/manifest.json': manifest('current', { requires: { api: 3 } }),
+      'widgets/plain/manifest.json': manifest('plain'),
+    });
+    const r = await listRemotePackages('main', f);
+    // It is still listed (not skipped), so the admin sees why it cannot be installed.
+    expect(r.packages.map(p => p.id)).toEqual(['current', 'future', 'plain']);
+    expect(r.skipped).toEqual([]);
+    const future = r.packages.find(p => p.id === 'future');
+    expect(future?.installable).toBe(false);
+    expect(future?.requiresApi).toBe(99);
+    expect(future?.blockedReason).toBe('This widget needs a newer Bosun (widget API level 99; this Bosun has 18). Update Bosun first.');
+    expect(r.packages.find(p => p.id === 'current')).toMatchObject({ requiresApi: 3, installable: true, blockedReason: null });
+    expect(r.packages.find(p => p.id === 'plain')).toMatchObject({ requiresApi: 1, installable: true, blockedReason: null });
+  });
+
+
+  it('lists a package for a newer API before validating spec keys this Bosun does not know', async () => {
+    const futureWidget = {
+      type: 'future_w', display_name: 'Future',
+      spec: { version: 1, data: { source: 'snapshot', section: 'services', permission: 'future.view' }, view: { type: 'future-view' } },
+    };
+    const { f } = fakeGithub({
+      'widgets/future/manifest.json': manifest('future', {
+        requires: { api: 99 },
+        permissions: [{ id: 'future.view', label: 'View', description: 'View it', group: 'Future', defaultLevel: 'viewer', risk: 'low', scope: 'server' }],
+        widgets: [futureWidget],
+      }),
+    });
+    const r = await listRemotePackages('main', f);
+    expect(r.skipped).toEqual([]);
+    expect(r.packages[0]).toMatchObject({
+      id: 'future', requiresApi: 99, installable: false,
+      blockedReason: 'This widget needs a newer Bosun (widget API level 99; this Bosun has 18). Update Bosun first.',
+    });
+    expect(r.packages[0].manifest.name).toBe('FUTURE');
+  });
+
+  it('uses the selected repository, folder and branch', async () => {
+    const { f, calls } = fakeGithub({ 'packages/alpha/manifest.json': manifest('alpha') });
+    const r = await listRemotePackages('release', f, { repo: 'acme/widgets', path: 'packages' });
+    expect(r.packages.map(p => p.id)).toEqual(['alpha']);
     expect(calls.length).toBeGreaterThan(0);
-    for (const c of calls) expect(c).toMatch(/^https:\/\/(api\.github\.com\/repos|raw\.githubusercontent\.com)\/reallango\/Bosun\//);
-    expect(calls.some(c => c.includes('ref=dev') || c.includes('/dev/'))).toBe(true);
+    for (const c of calls) expect(c).toMatch(/^https:\/\/(api\.github\.com\/repos|raw\.githubusercontent\.com)\/acme\/widgets\//);
+    expect(calls.some(c => c.includes('ref=release') || c.includes('/release/'))).toBe(true);
   });
 });
 
@@ -81,6 +122,29 @@ describe('fetchRemotePackage', () => {
     const p = await fetchRemotePackage('main', 'alpha', f);
     expect(p.manifest.id).toBe('alpha');
     expect(p.files).toEqual({ 'actions/run.json': '{"run":true}', 'README.md': 'docs' });
+  });
+
+  it('refuses a package that needs a newer Bosun, and fetches one this Bosun can honour', async () => {
+    const future = fakeGithub({ 'widgets/future/manifest.json': manifest('future', { requires: { api: 99 } }) });
+    await expect(fetchRemotePackage('main', 'future', future.f)).rejects.toThrow(
+      'This widget needs a newer Bosun (widget API level 99; this Bosun has 18). Update Bosun first.',
+    );
+    const current = fakeGithub({ 'widgets/current/manifest.json': manifest('current', { requires: { api: 3 } }) });
+    const p = await fetchRemotePackage('main', 'current', current.f);
+    expect(p.manifest.requires).toEqual({ api: 3 });
+  });
+
+
+  it('refuses a package for a newer API before validating its spec', async () => {
+    const { f } = fakeGithub({
+      'widgets/future/manifest.json': manifest('future', {
+        requires: { api: 99 },
+        widgets: [{ type: 'future_w', display_name: 'Future', spec: { version: 99 } }],
+      }),
+    });
+    await expect(fetchRemotePackage('main', 'future', f)).rejects.toThrow(
+      'This widget needs a newer Bosun (widget API level 99; this Bosun has 18). Update Bosun first.',
+    );
   });
 
   it('refuses bad ids, invalid packages and unreadable files', async () => {

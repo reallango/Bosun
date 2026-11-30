@@ -1,6 +1,8 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
+import { selectedWindow, xTickFractions } from '@/lib/metrics/chart-window';
+import { cn } from '@/lib/utils';
 
 export interface ChartPoint { t: number; avg: number; min: number; max: number }
 export interface ChartSeries { key: string; label: string; points: ChartPoint[]; color?: string }
@@ -39,16 +41,19 @@ interface LineChartProps {
   showBand?: boolean;
   /** Gap (seconds) above which the line is broken instead of interpolated. */
   gapSec?: number;
+  /** Called with the picked window when the person drags across the plot. */
+  onSelectRange?: (from: number, to: number) => void;
 }
 
 /**
  * Small dependency-free SVG time-series chart: avg line per series, optional
  * min/max band, hover crosshair with values. Fills its container's width.
  */
-export function LineChart({ series, unit, from, to, yMax, height = 180, showBand = true, gapSec }: LineChartProps) {
+export function LineChart({ series, unit, from, to, yMax, height = 180, showBand = true, gapSec, onSelectRange }: LineChartProps) {
   const ref = useRef<HTMLDivElement>(null);
   const [width, setWidth] = useState(600);
   const [hover, setHover] = useState<number | null>(null);
+  const [drag, setDrag] = useState<{ start: number; end: number } | null>(null);
 
   useEffect(() => {
     const el = ref.current;
@@ -102,16 +107,33 @@ export function LineChart({ series, unit, from, to, yMax, height = 180, showBand
   }).filter(v => v.p && Math.abs(v.p.t - (hoverT as number)) <= gap);
 
   const empty = series.every(s => s.points.length === 0);
+  const pointerX = (clientX: number, target: SVGSVGElement) => {
+    const r = target.getBoundingClientRect();
+    return Math.max(pad.l, Math.min(pad.l + w, clientX - r.left));
+  };
 
   return (
-    <div ref={ref} className="relative w-full select-none" style={{ height }}>
+    <div ref={ref} className={cn('relative w-full select-none', onSelectRange && 'cursor-crosshair')} style={{ height }}>
       <svg width={width} height={height} role="img" aria-label="Metric history chart"
-        onMouseMove={e => {
-          const r = (e.currentTarget as SVGSVGElement).getBoundingClientRect();
-          const px = e.clientX - r.left;
-          setHover(px >= pad.l && px <= pad.l + w ? px : null);
+        onMouseDown={e => {
+          if (!onSelectRange) return;
+          const px = pointerX(e.clientX, e.currentTarget);
+          setDrag({ start: px, end: px });
+          setHover(px);
         }}
-        onMouseLeave={() => setHover(null)}>
+        onMouseMove={e => {
+          const px = pointerX(e.clientX, e.currentTarget);
+          setHover(px);
+          if (drag) setDrag(d => d ? { ...d, end: px } : d);
+        }}
+        onMouseUp={e => {
+          if (!drag || !onSelectRange) return;
+          const end = pointerX(e.clientX, e.currentTarget);
+          const picked = selectedWindow(drag.start, end, pad.l, w, from, span);
+          if (picked) onSelectRange(picked.from, picked.to);
+          setDrag(null);
+        }}
+        onMouseLeave={() => { setHover(null); setDrag(null); }}>
         {ticks.map(t => (
           <g key={t}>
             <line x1={pad.l} x2={pad.l + w} y1={y(t)} y2={y(t)} className="stroke-gray-200 dark:stroke-gray-700" strokeWidth={1} />
@@ -120,7 +142,7 @@ export function LineChart({ series, unit, from, to, yMax, height = 180, showBand
             </text>
           </g>
         ))}
-        {(w >= 380 ? [0, 0.25, 0.5, 0.75, 1] : [0, 0.5, 1]).map(f => (   // fewer labels when the chart is narrow, so they never overlap
+        {xTickFractions(w).map(f => (   // fewer labels when the chart is narrow, so they never overlap
           <text key={f} x={pad.l + f * w} y={height - 4} textAnchor={f === 0 ? 'start' : f === 1 ? 'end' : 'middle'}
             className="fill-gray-500 dark:fill-gray-400" fontSize={10}>
             {formatTime(from + f * span, span)}
@@ -128,6 +150,10 @@ export function LineChart({ series, unit, from, to, yMax, height = 180, showBand
         ))}
         {paths.map(p => p.band && <path key={`${p.key}-band`} d={p.band} fill={p.color} opacity={0.12} />)}
         {paths.map(p => <path key={p.key} d={p.line} fill="none" stroke={p.color} strokeWidth={1.75} strokeLinejoin="round" />)}
+        {drag && Math.abs(drag.end - drag.start) >= 2 && (
+          <rect x={Math.min(drag.start, drag.end)} y={pad.t} width={Math.abs(drag.end - drag.start)} height={h}
+            className="fill-primary/10 stroke-primary" strokeDasharray="3 3" pointerEvents="none" />
+        )}
         {hover !== null && <line x1={hover} x2={hover} y1={pad.t} y2={pad.t + h} className="stroke-gray-400" strokeDasharray="3 3" />}
       </svg>
       {empty && (

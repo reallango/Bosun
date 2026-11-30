@@ -14,10 +14,20 @@
  * reviewed scripts. Pure (no I/O).
  */
 import type { ActionSpec, Cond, FieldSpec, ParamSpec, RunAs, ViewSpec } from './spec';
+import { validateHideBelow, type WidgetSize } from './size';
+import {
+  validateBlockSizing, validateDecimals, validateEmphasis, validateGaugeThickness,
+  type BlockSize, type Emphasis, type GaugeThickness, type MinItemWidth,
+} from './sizing';
+import { validateThresholds, type Thresholds } from './thresholds';
+import { validateTrend, type TrendSpec } from './trends';
+import { validateGaugeItem, type GaugeItem } from './gauges';
+import { validateMeters, type MeterItem, type MeterLayout, type MeterShape } from './meters';
+import { VALUE_FORMATS, type ValueFormat } from './number-format';
 import { cond, fail, FIELD_RE, ID_RE, intIn, isObj, PARAM_RE, text, validateParam, type Obj, type Validated } from './spec-util';
 
 export const SCRIPT_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
-export const MAX_SCRIPTS = 40;
+export const MAX_SCRIPTS = 48;
 export const MAX_BLOCKS = 60;
 const MAX_BLOCK_DEPTH = 5;
 const BADGE_COLORS = ['green', 'amber', 'red', 'gray', 'blue'] as const;
@@ -61,6 +71,30 @@ export interface ActionVariant {
   script: string;
   /** Script parameter -> where its value comes from: `param.<action parameter>` or a path into the context. */
   args: Record<string, string>;
+  /** Credentials this variant's script receives (see credentials-schema.ts); they reach it as BOSUN_CRED_* only. */
+  credentials?: CredentialUse[];
+  /** A package script to run before the main one; the action fails without running the main script when it fails. */
+  before?: { script: string; args: Record<string, string>; credentials?: CredentialUse[] };
+}
+
+/**
+ * One credential an action variant or dataset hands to its script. The entry is picked once, on the server: a pinned
+ * entry id, the longest match for a URL, or the server's default. Only that entry's fields reach the script.
+ */
+export interface CredentialUse {
+  /** A credential kind the package declares. */
+  kind: string;
+  /** Script parameter naming a pinned entry id (empty or "auto" means automatic). */
+  entry?: string;
+  /** Script parameter naming a repository URL to match (with `match.url` in the manifest). */
+  url?: string;
+  /** Use the server's default entry of this kind. */
+  default?: boolean;
+  /**
+   * Refuse to run when no entry is found (default: true for `default`, false for a URL match so public repositories
+   * work without a credential).
+   */
+  required?: boolean;
 }
 
 export interface Badge { text: string; color: (typeof BADGE_COLORS)[number]; when?: Cond }
@@ -76,7 +110,60 @@ export interface FormField {
   options?: { value: string; label: string }[];
 }
 
+export const STAT_TONES = ['warning', 'danger', 'success'] as const;
+export type StatTone = (typeof STAT_TONES)[number];
+
+/** Count the rows of a list instead of reading one value: `path` (default: the widget's data) and an optional filter. */
+export interface StatCount {
+  path?: string;
+  where?: Cond;
+}
+
+/**
+ * One card of a `stat` block. `value` and `sub` are templates over the screen's context (like other blocks). `tone` is
+ * a fixed tone, or a map of tones to conditions whose first matching entry colours the number. `tab` names a tab of the
+ * same screen: clicking the card switches to it (and updates `?tab=` on a page). `bar` is a template that gives 0-100
+ * for a thin bar under the number, `unit` is appended to it, `trend` draws a small line of the metric's history and
+ * `thresholds` colour the number and bar. `count` makes the number the size of a list (or of the rows matching `where`).
+ * `format` writes the value as a byte count, a rate, MB, °C or a duration, as the list and table views do.
+ */
+export interface StatItem {
+  label: string;
+  value?: string;
+  count?: StatCount;
+  sub?: string;
+  tone?: StatTone | Partial<Record<StatTone, Cond>>;
+  tab?: string;
+  bar?: string;
+  unit?: string;
+  trend?: TrendSpec;
+  thresholds?: Thresholds;
+  /** How many decimals the value shows (0-3); a `%` value defaults to at most one. */
+  decimals?: number;
+  /** `muted` dims a secondary item's value. */
+  emphasis?: Emphasis;
+  format?: ValueFormat;
+  /** Level 11: the item shows only while this condition holds (read against the screen's context). */
+  when?: Cond;
+  /** Level 11: fallbacks tried in order when this item's `when` does not hold; the first one that does is drawn. */
+  alternatives?: StatItem[];
+}
+
+/** One `label value` pair of an `info` block or of a block's `footer`. `when` hides the pair when it does not hold. */
+export interface InfoItem {
+  label: string;
+  /** A template over the screen's context. */
+  value: string;
+  /** Level 12: write the value like a field (a byte count, a rate, a duration, a percentage ...). */
+  format?: ValueFormat;
+  when?: Cond;
+}
+
 export const EDITOR_INPUTS = ['text', 'number', 'select', 'checkbox', 'textarea', 'lines', 'pairs', 'rows', 'button', 'heading'] as const;
+
+/** Checks the renderer applies to a box before it lets the form be sent. */
+export const EDITOR_VALIDATORS = ['memory', 'cpus', 'port', 'duration', 'number', 'yaml'] as const;
+export type EditorValidator = (typeof EDITOR_VALIDATORS)[number];
 
 /** One column of a `rows` field: a labelled box (text, number or a drop-down). */
 export interface RowColumn {
@@ -91,6 +178,44 @@ export interface RowColumn {
   suggest?: { path: string; value: string };
   /** A select column whose options are the ones the row field's `remote` found (the services of a compose file). */
   remote?: boolean;
+  /** Level 14: hidden behind "More" (a setting most people do not need, such as a host address). */
+  advanced?: boolean;
+  /** Level 14: a text column with a picker: the suggestions and a "New ..." entry that types a new value. */
+  custom?: string;
+  /** Level 14: a check the renderer applies to this column. */
+  validate?: EditorValidator;
+}
+
+/** One tab of an `editor` block: the fields whose `tab` names it are shown together, with a badge of how many are set. */
+export interface EditorTab { id: string; label: string }
+
+/** How the settings become a command line, for the editor's Review panel (nothing here is run). */
+export interface EditorPreview {
+  /** The command before the settings (`docker run -d`). */
+  program: string;
+  /** Settings key -> the flag that takes its value (`port` -> `--publish`). */
+  settings?: Record<string, string>;
+  /** Settings key -> a flag written alone when the value is `true` (`tty` -> `--tty`). */
+  flags?: Record<string, string>;
+  /** A field naming the entrypoint: its first line becomes `--entrypoint`, the rest follow the image. */
+  entrypoint?: string;
+  /** A field naming the image (the entrypoint's remaining arguments follow it). */
+  image?: string;
+  /** Fields written at the end, after the options (the image, then the command). */
+  args?: string[];
+}
+
+/** The Review panel of an editor: the command that will run, the text of a field, or a summary template. */
+export interface EditorReview {
+  label: string;
+  /** A field whose text is shown as it is (a compose file). */
+  text?: string;
+  /** A `{template}` filled from the form's values (`{values.name}`). */
+  template?: string;
+  /** The command the settings become. */
+  preview?: EditorPreview;
+  /** Show the tab only while this holds (it reads `values.<field>`). */
+  when?: Cond;
 }
 
 /**
@@ -100,6 +225,13 @@ export interface RowColumn {
  */
 export interface RowFormatPart { col?: string; /** Fixed text written as it is (no column). */ lit?: string; prefix?: string; suffix?: string; optional?: boolean; omit?: string[] }
 export interface RowDerive { from: string; startsWith: string; then: string; else: string }
+
+/**
+ * Level 14: warn when a row repeats a port another host list already publishes. `path` is a list in the context, `value` the
+ * field of each item holding its ports (a `docker ps` Ports text or a number), and `column` the row column with the port.
+ * `exclude` is a path to the name of the container being edited, whose own ports should not warn.
+ */
+export interface RowConflict { column: string; path: string; value?: string; exclude?: string }
 
 /** Options fetched from the host while the form is open (the branches of a repository): a dataset called with arguments from the form. */
 export interface RemoteOptions {
@@ -117,6 +249,16 @@ export interface RemoteOptions {
  * text, number and select as `key=value`, a checkbox as `key=true|false`, a text area as one `key=line` per line, `lines` and
  * `pairs` (rows of a value, or of name and value) as one `key=row` per row. `warn` is shown when the field is used (risky options).
  */
+/** A rule for the editor's `elevated` guess (see `EditorField.elevated`). It follows the script's own risk classification. */
+export interface EditorElevatedRule {
+  values?: string[];
+  except?: string[];
+  pathColumn?: string;
+  paths?: string[];
+  homes?: string;
+}
+export type EditorElevated = true | EditorElevatedRule;
+
 export interface EditorField {
   name: string;
   label: string;
@@ -150,8 +292,34 @@ export interface EditorField {
   format?: RowFormatPart[];
   parse?: string;
   derive?: Record<string, RowDerive>;
+  /** Level 14: warn when a host port is already published by a container of the list at `path`. */
+  conflict?: RowConflict;
   /** Button: asks the host to fill fields. The dataset answers { fill: { <field key>: value }, errors?: [], notes?: [] }. */
   tool?: { dataset: string; args: Record<string, string>; busy?: string };
+  /** Select: the options are the entries of this credential kind (plus "Automatic"), loaded from the generic credentials API. */
+  credentialsKind?: string;
+  /** Level 14: the tab this field belongs to (a field without one goes in the editor's first tab). */
+  tab?: string;
+  /** Level 14: the starting value when the context holds none (a sensible default such as "unless-stopped"). */
+  default?: string;
+  /** Level 14: suggestions for a text box from a list in the context (a datalist). */
+  suggest?: { path: string; value: string };
+  /** Level 14: fill this field from another one until the person edits it (the name that follows the image). */
+  defaultFrom?: { field: string; slug?: boolean };
+  /** Level 14: a check the renderer applies before the form can be sent. */
+  validate?: EditorValidator;
+  /**
+   * Level 14: an option that can reach the host; the danger submit is offered while one of them is set. The danger submit
+   * never replaces the plain one (a plain submit the script refuses for its elevation says so). `true` counts any value;
+   * `values` names the values that count (a network of `host`); `except` counts the lines or pairs that are not in it (a
+   * capability outside Docker's default set); `pathColumn` counts a rows column that holds a host path at or around one of
+   * `paths` (and a home folder under `homes`, except a socket).
+   */
+  elevated?: EditorElevated;
+  /** Level 14: a `pairs` field with a bulk box that reads `KEY=value` lines (paste a .env file). */
+  bulk?: 'env';
+  /** Level 14: a text area with starting texts (a compose file template). */
+  templates?: { label: string; text: string }[];
 }
 
 export interface EditorSubmit {
@@ -160,22 +328,42 @@ export interface EditorSubmit {
   style: 'primary' | 'danger';
   /** Action parameter -> where its value comes from: `values.<field>`, a path into the screen's context (`context.name`) or `literal:<text>`. */
   params: Record<string, string>;
+  /** Level 14: offer this submit only while an elevated option is set (the danger one). The plain submit always stays. */
+  onlyWhenElevated?: boolean;
 }
 
-export type Block =
+/** Every block may carry `hideBelow`: hidden while the widget is smaller than that size class (see size.ts). */
+export type Block = (
   | { type: 'code'; title?: string; value: string; filename?: string; when?: Cond }
-  | { type: 'tabs'; tabs: { id: string; label: string; blocks: Block[] }[]; when?: Cond }
-  | { type: 'editor'; fields: EditorField[]; /** The text parameter of the submit actions that receives the settings blob (none: the fields are mapped one by one in each submit's params). */ param?: string; submits: EditorSubmit[]; when?: Cond }
+  | { type: 'tabs'; tabs: { id: string; label: string; /** A path into the context: the length of the list there shows as a chip after the label. */ count?: string; blocks: Block[] }[]; when?: Cond }
+  | { type: 'editor'; fields: EditorField[]; /** The text parameter of the submit actions that receives the settings blob (none: the fields are mapped one by one in each submit's params). */ param?: string; submits: EditorSubmit[]; tabs?: EditorTab[]; review?: EditorReview; open?: 'dialog'; label?: string; when?: Cond }
   | { type: 'section'; title: string; defaultOpen: boolean; badges: Badge[]; summary?: string; blocks: Block[]; when?: Cond }
   | { type: 'kv'; items: FieldSpec[]; when?: Cond }
+  | { type: 'stat'; items: StatItem[]; size?: BlockSize; minItemWidth?: MinItemWidth; columns?: number; footer?: InfoItem[]; when?: Cond }
+  /** `items` draws fixed rings; `path` + `item` draws one ring per row of a data list (level 13). */
+  | { type: 'gauges'; items?: GaugeItem[]; path?: string; item?: GaugeItem; empty?: string; size?: BlockSize; minItemWidth?: MinItemWidth; columns?: number; thickness?: GaugeThickness; footer?: InfoItem[]; when?: Cond }
+  | { type: 'meters'; path?: string; shape: MeterShape; layout?: MeterLayout; item: MeterItem; empty?: string; when?: Cond }
+  | { type: 'info'; items: InfoItem[]; when?: Cond }
   | { type: 'text'; text: string; when?: Cond }
   | { type: 'notice'; level: 'info' | 'warning' | 'error'; text: string; when?: Cond }
   | { type: 'buttons'; actions: string[]; when?: Cond }
-  | { type: 'form'; title?: string; fields: FormField[]; submit: { action: string; label: string; params: Record<string, string> }; when?: Cond }
+  | { type: 'form'; title?: string; fields: FormField[]; submit: { action: string; label: string; params: Record<string, string> }; open?: 'dialog'; label?: string; when?: Cond }
   | { type: 'select'; label: string; value: string; options: { value: string; label: string }[]; action: string; param: string; when?: Cond }
   | { type: 'jobProgress'; when?: Cond }
   /** `path`: the part of the widget's data the inner view shows (default: all of it). */
-  | { type: 'view'; view: ViewSpec; path?: string; when?: Cond };
+  | { type: 'view'; view: ViewSpec; path?: string; when?: Cond }
+  /** The entries of one credential kind (public fields, secret status, last use), with add/edit/delete dialogs. */
+  | { type: 'credentials'; kind: string; title?: string; description?: string; rowAction?: { action: string; label: string; icon?: string }; when?: Cond }
+  /** The container gates of the screen's server and widget type. The widget must declare `reachability`. */
+  | { type: 'gates'; empty?: string; when?: Cond }
+  /**
+   * Level 18: an interactive shell view. The `action` is a terminal action of this widget (its command, target field and
+   * `refPattern` are reused, and the server signs the command exactly as it does for the action's own button); the rows
+   * of `path` (default: the widget's data) that match `only` become the choices of its drop-down. A live shell is kept
+   * under `terminal.session:<serverId>:<target>` and survives leaving the page.
+   */
+  | { type: 'terminal'; action: string; path?: string; label?: string; detail?: string; only?: Cond; empty?: string; when?: Cond }
+) & { hideBelow?: WidgetSize };
 
 /** What the validators of version 1 give version 2 to work with. */
 export interface V2Context {
@@ -294,34 +482,102 @@ export function lookupHosts(lookups: Record<string, LookupSpec> | undefined): st
  * The variants of a `script` action: the first whose `when` holds is the one that runs. Every parameter of the
  * chosen script must be given, either by `args` or by an action parameter of the same name.
  */
+function validateVariantArgs(
+  raw: unknown, where: string, scriptId: string, script: ScriptSpec, actionParams: Record<string, ParamSpec>,
+): Validated<Record<string, string>> {
+  const args: Record<string, string> = {};
+  if (raw !== undefined) {
+    if (!isObj(raw)) return fail(`${where}: "args" must map script parameters to paths`);
+    for (const [name, path] of Object.entries(raw)) {
+      if (!(name in script.params)) return fail(`${where}: script "${scriptId}" has no parameter "${name}"`);
+      // A path into the context, or a fixed text written as "literal:<text>" (for a script that serves several settings).
+      const isLiteral = typeof path === 'string' && path.startsWith('literal:') && LITERAL_RE.test(path.slice(8));
+      if (typeof path !== 'string' || (!isLiteral && !FIELD_RE.test(path))) return fail(`${where}: argument "${name}" must be a path such as "state.install.name" or "param.value", or "literal:<text>"`);
+      if (path.startsWith('param.') && !(path.slice(6) in actionParams)) return fail(`${where}: argument "${name}" refers to the action parameter "${path.slice(6)}", which is not declared`);
+      args[name] = path;
+    }
+  }
+  for (const [name, p] of Object.entries(script.params)) {
+    // A parameter with a default of its own need not be mapped: the default is used.
+    if (!(name in args) && !(name in actionParams) && p.default === undefined) return fail(`${where}: script "${scriptId}" needs the parameter "${name}": map it in "args" or declare an action parameter with that name`);
+  }
+  return { ok: true, value: args };
+}
+
+/**
+ * The credentials a script is handed (`credentials` on a variant, a `before` variant or a dataset). `paramNames` are the
+ * script's parameters: an `entry` or `url` names the parameter holding the pinned entry id or the URL.
+ */
+export function validateCredentialUses(
+  raw: unknown, where: string, kinds: ReadonlySet<string>, paramNames: ReadonlySet<string>,
+): Validated<CredentialUse[] | undefined> {
+  if (raw === undefined) return { ok: true, value: undefined };
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 4) return fail(`${where}: "credentials" must list 1-4 uses`);
+  const out: CredentialUse[] = [];
+  const seen = new Set<string>();
+  for (const u of raw as unknown[]) {
+    if (!isObj(u) || typeof u.kind !== 'string' || !kinds.has(u.kind)) return fail(`${where}: each credential use needs a "kind" this package declares`);
+    if (seen.has(u.kind)) return fail(`${where}: the credential kind "${u.kind}" is used twice (its variables would collide)`);
+    seen.add(u.kind);
+    const use: CredentialUse = { kind: u.kind };
+    let any = false;
+    for (const key of ['entry', 'url'] as const) {
+      if (u[key] === undefined) continue;
+      if (typeof u[key] !== 'string' || !PARAM_RE.test(u[key] as string) || !paramNames.has(u[key] as string)) {
+        return fail(`${where}: "${key}" must name a parameter of the script`);
+      }
+      use[key] = u[key] as string;
+      any = true;
+    }
+    if (u.default !== undefined) {
+      if (typeof u.default !== 'boolean') return fail(`${where}: "default" must be true or false`);
+      use.default = u.default;
+      any = true;
+    }
+    if (u.required !== undefined) {
+      if (typeof u.required !== 'boolean') return fail(`${where}: "required" must be true or false`);
+      use.required = u.required;
+    }
+    if (!any) return fail(`${where}: a credential use needs "entry", "url" or "default"`);
+    out.push(use);
+  }
+  return { ok: true, value: out };
+}
+
+function validateOneVariant(
+  raw: unknown, where: string, scripts: Record<string, ScriptSpec>, actionParams: Record<string, ParamSpec>, kinds: ReadonlySet<string>,
+): Validated<ActionVariant> {
+  if (!isObj(raw)) return fail(`${where}: each variant must be an object`);
+  if (typeof raw.script !== 'string' || !(raw.script in scripts)) return fail(`${where}: a variant must name one of the package scripts`);
+  let when: Cond | undefined;
+  if (raw.when !== undefined) { const c = cond(raw.when, `${where} variant "when"`); if (!c.ok) return c; when = c.value; }
+  const args = validateVariantArgs(raw.args, where, raw.script, scripts[raw.script], actionParams);
+  if (!args.ok) return args;
+  const paramNames = new Set(Object.keys(scripts[raw.script].params));
+  const credentials = validateCredentialUses(raw.credentials, where, kinds, paramNames);
+  if (!credentials.ok) return credentials;
+  let before: ActionVariant['before'];
+  if (raw.before !== undefined) {
+    if (!isObj(raw.before)) return fail(`${where}: "before" must be an object`);
+    if (typeof raw.before.script !== 'string' || !(raw.before.script in scripts)) return fail(`${where}: "before.script" must name one of the package scripts`);
+    const b = validateVariantArgs(raw.before.args, `${where} before`, raw.before.script, scripts[raw.before.script], actionParams);
+    if (!b.ok) return b;
+    const bc = validateCredentialUses(raw.before.credentials, `${where} before`, kinds, new Set(Object.keys(scripts[raw.before.script].params)));
+    if (!bc.ok) return bc;
+    before = { script: raw.before.script, args: b.value, ...(bc.value ? { credentials: bc.value } : {}) };
+  }
+  return { ok: true, value: { ...(when ? { when } : {}), script: raw.script, args: args.value, ...(credentials.value ? { credentials: credentials.value } : {}), ...(before ? { before } : {}) } };
+}
+
 export function validateVariants(
-  raw: unknown, where: string, scripts: Record<string, ScriptSpec>, actionParams: Record<string, ParamSpec>,
+  raw: unknown, where: string, scripts: Record<string, ScriptSpec>, actionParams: Record<string, ParamSpec>, kinds: ReadonlySet<string> = new Set(),
 ): Validated<ActionVariant[]> {
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > 8) return fail(`${where}: "variants" must list 1-8 variants`);
   const out: ActionVariant[] = [];
   for (const v of raw as unknown[]) {
-    if (!isObj(v)) return fail(`${where}: each variant must be an object`);
-    if (typeof v.script !== 'string' || !(v.script in scripts)) return fail(`${where}: a variant must name one of the package scripts`);
-    const script = scripts[v.script];
-    let when: Cond | undefined;
-    if (v.when !== undefined) { const c = cond(v.when, `${where} variant "when"`); if (!c.ok) return c; when = c.value; }
-    const args: Record<string, string> = {};
-    if (v.args !== undefined) {
-      if (!isObj(v.args)) return fail(`${where}: "args" must map script parameters to paths`);
-      for (const [name, path] of Object.entries(v.args)) {
-        if (!(name in script.params)) return fail(`${where}: script "${v.script}" has no parameter "${name}"`);
-        // A path into the context, or a fixed text written as "literal:<text>" (for a script that serves several settings).
-        const isLiteral = typeof path === 'string' && path.startsWith('literal:') && LITERAL_RE.test(path.slice(8));
-        if (typeof path !== 'string' || (!isLiteral && !FIELD_RE.test(path))) return fail(`${where}: argument "${name}" must be a path such as "state.install.name" or "param.value", or "literal:<text>"`);
-        if (path.startsWith('param.') && !(path.slice(6) in actionParams)) return fail(`${where}: argument "${name}" refers to the action parameter "${path.slice(6)}", which is not declared`);
-        args[name] = path;
-      }
-    }
-    for (const [name, p] of Object.entries(script.params)) {
-      // A parameter with a default of its own need not be mapped: the default is used.
-      if (!(name in args) && !(name in actionParams) && p.default === undefined) return fail(`${where}: script "${v.script}" needs the parameter "${name}": map it in "args" or declare an action parameter with that name`);
-    }
-    out.push({ ...(when ? { when } : {}), script: v.script, args });
+    const one = validateOneVariant(v, where, scripts, actionParams, kinds);
+    if (!one.ok) return one;
+    out.push(one.value);
   }
   return { ok: true, value: out };
 }
@@ -348,7 +604,7 @@ function options(raw: unknown, where: string, max = 20): Validated<{ value: stri
   return { ok: true, value: out };
 }
 
-function validateEditorFields(raw: unknown, where: string): Validated<EditorField[]> {
+function validateEditorFields(raw: unknown, where: string, kinds: ReadonlySet<string> = new Set()): Validated<EditorField[]> {
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > 120) return fail(`${where}: "fields" must list 1-120 fields`);
   const out: EditorField[] = [];
   for (const f of raw as unknown[]) {
@@ -380,7 +636,13 @@ function validateEditorFields(raw: unknown, where: string): Validated<EditorFiel
         }
         field.optionsFrom = { path: of.path, ...(of.value ? { value: of.value } : {}), ...(of.label ? { label: of.label } : {}) };
       }
-      if (!field.options && !field.optionsFrom && f.remote === undefined) return fail(`${where}: select field "${f.name}" needs "options", "optionsFrom" or "remote"`);
+      if (f.credentialsKind !== undefined) {
+        if (f.input !== 'select' || typeof f.credentialsKind !== 'string' || !kinds.has(f.credentialsKind)) {
+          return fail(`${where}: field "${f.name}": "credentialsKind" must name a credential kind this package declares, on a select field`);
+        }
+        field.credentialsKind = f.credentialsKind;
+      }
+      if (!field.options && !field.optionsFrom && field.credentialsKind === undefined && f.remote === undefined) return fail(`${where}: select field "${f.name}" needs "options", "optionsFrom", "credentialsKind" or "remote"`);
     }
     const ref = (s: unknown) => typeof s === 'string' && (s.startsWith('literal:') ? /^[A-Za-z0-9_.:/ -]{0,100}$/.test(s.slice(8)) : FIELD_RE.test(s));
     const refs = (a: unknown): Record<string, string> | null => {
@@ -401,6 +663,84 @@ function validateEditorFields(raw: unknown, where: string): Validated<EditorFiel
       if (f[k] === undefined) continue;
       if (typeof f[k] !== 'boolean' || (k === 'upload' && f.input !== 'textarea') || (k === 'collapsed' && f.input !== 'heading')) return fail(`${where}: field "${f.name}": "${k}" is not allowed here`);
       field[k] = f[k] as boolean;
+    }
+    if (f.tab !== undefined) {
+      if (typeof f.tab !== 'string' || !ID_RE.test(f.tab)) return fail(`${where}: field "${f.name}": "tab" must be the id of a tab`);
+      field.tab = f.tab;
+    }
+    if (f.default !== undefined) {
+      if (typeof f.default !== 'string' || f.default.length > 60 || /[\u0000-\u001f]/.test(f.default)) return fail(`${where}: field "${f.name}": "default" must be short text`);
+      field.default = f.default;
+    }
+    if (f.suggest !== undefined) {
+      if (f.input !== 'text') return fail(`${where}: field "${f.name}": "suggest" is for a text box`);
+      const s = f.suggest;
+      if (!isObj(s) || typeof s.path !== 'string' || !FIELD_RE.test(s.path) || typeof s.value !== 'string' || !FIELD_RE.test(s.value)) {
+        return fail(`${where}: field "${f.name}": "suggest" needs "path" (the list) and "value" (a field of each item)`);
+      }
+      field.suggest = { path: s.path, value: s.value };
+    }
+    if (f.defaultFrom !== undefined) {
+      if (f.input !== 'text') return fail(`${where}: field "${f.name}": "defaultFrom" is for a text box`);
+      const d = f.defaultFrom;
+      if (!isObj(d) || typeof d.field !== 'string' || !ID_RE.test(d.field) || d.field === f.name || (d.slug !== undefined && typeof d.slug !== 'boolean')) {
+        return fail(`${where}: field "${f.name}": "defaultFrom" needs "field" (another field) and optionally "slug": true`);
+      }
+      field.defaultFrom = { field: d.field, ...(d.slug ? { slug: true } : {}) };
+    }
+    if (f.validate !== undefined) {
+      if (!(EDITOR_VALIDATORS as readonly string[]).includes(String(f.validate)) || f.input === 'heading' || f.input === 'button') {
+        return fail(`${where}: field "${f.name}": "validate" must be one of ${EDITOR_VALIDATORS.join(', ')}`);
+      }
+      field.validate = f.validate as EditorValidator;
+    }
+    if (f.elevated !== undefined) {
+      if (f.input === 'heading' || f.input === 'button') return fail(`${where}: field "${f.name}": "elevated" is for a field`);
+      if (f.elevated === true) field.elevated = true;
+      else {
+        const e = f.elevated;
+        if (!isObj(e)) return fail(`${where}: field "${f.name}": "elevated" is true or a rule object`);
+        const lists = ['values', 'except', 'paths'] as const;
+        const given = lists.filter(k => e[k] !== undefined);
+        if (given.length > 1 || (given.length === 0 && e.pathColumn === undefined)) return fail(`${where}: field "${f.name}": "elevated" names one of "values", "except" or "pathColumn"`);
+        for (const k of lists) {
+          const a = e[k];
+          if (a === undefined) continue;
+          if (!Array.isArray(a) || a.length < 1 || a.length > 60 || !a.every(x => typeof x === 'string' && x.length >= 1 && x.length <= 120)) {
+            return fail(`${where}: field "${f.name}": "elevated.${k}" lists 1-60 short texts`);
+          }
+        }
+        if (e.values !== undefined && f.input !== 'select') return fail(`${where}: field "${f.name}": "elevated.values" is for a select`);
+        if (e.except !== undefined && f.input !== 'lines' && f.input !== 'pairs') return fail(`${where}: field "${f.name}": "elevated.except" is for a lines or pairs field`);
+        if (e.pathColumn !== undefined) {
+          if (f.input !== 'rows' || typeof e.pathColumn !== 'string' || !ID_RE.test(e.pathColumn)) return fail(`${where}: field "${f.name}": "elevated.pathColumn" names a column of a rows field`);
+          if (!Array.isArray(e.paths) || e.paths.length < 1 || e.paths.length > 40 || !e.paths.every(x => typeof x === 'string' && /^\/[A-Za-z0-9._/-]{0,80}$/.test(x))) {
+            return fail(`${where}: field "${f.name}": "elevated.paths" lists 1-40 absolute host folders`);
+          }
+          if (e.homes !== undefined && (typeof e.homes !== 'string' || !/^\/[A-Za-z0-9._/-]{0,80}$/.test(e.homes))) return fail(`${where}: field "${f.name}": "elevated.homes" is an absolute host folder`);
+        }
+        field.elevated = {
+          ...(Array.isArray(e.values) ? { values: e.values as string[] } : {}),
+          ...(Array.isArray(e.except) ? { except: e.except as string[] } : {}),
+          ...(typeof e.pathColumn === 'string' ? { pathColumn: e.pathColumn } : {}),
+          ...(Array.isArray(e.paths) ? { paths: e.paths as string[] } : {}),
+          ...(typeof e.homes === 'string' ? { homes: e.homes } : {}),
+        };
+      }
+    }
+    if (f.bulk !== undefined) {
+      if (f.bulk !== 'env' || f.input !== 'pairs') return fail(`${where}: field "${f.name}": "bulk" is "env", on a pairs field`);
+      field.bulk = 'env';
+    }
+    if (f.templates !== undefined) {
+      if (f.input !== 'textarea' || !Array.isArray(f.templates) || f.templates.length < 1 || f.templates.length > 5) return fail(`${where}: field "${f.name}": "templates" lists 1-5 starting texts, on a text area`);
+      const templates: { label: string; text: string }[] = [];
+      for (const t of f.templates as unknown[]) {
+        const label = isObj(t) ? text(t.label, 40) : null;
+        if (!isObj(t) || !label || typeof t.text !== 'string' || t.text.length > 4000) return fail(`${where}: field "${f.name}": each template needs a "label" and "text"`);
+        templates.push({ label, text: t.text });
+      }
+      field.templates = templates;
     }
     if (f.input === 'select' || f.input === 'rows') {
       if (f.input === 'select' && f.custom !== undefined) { const c = text(f.custom, 40); if (!c) return fail(`${where}: field "${f.name}": "custom" must be a short label`); field.custom = c; }
@@ -424,6 +764,10 @@ function validateEditorFields(raw: unknown, where: string): Validated<EditorFiel
     }
     if (f.input === 'rows') {
       if (!Array.isArray(f.columns) || f.columns.length < 2 || f.columns.length > 6) return fail(`${where}: rows field "${f.name}" needs 2-6 "columns"`);
+      if (field.elevated !== undefined && field.elevated !== true && field.elevated.pathColumn !== undefined
+        && !f.columns.some(c => isObj(c) && c.name === (field.elevated as EditorElevatedRule).pathColumn)) {
+        return fail(`${where}: field "${f.name}": "elevated.pathColumn" names a column of this field`);
+      }
       const cols: RowColumn[] = [];
       for (const c of f.columns as unknown[]) {
         if (!isObj(c) || typeof c.name !== 'string' || !ID_RE.test(c.name) || cols.some(x => x.name === c.name)) return fail(`${where}: rows field "${f.name}": each column needs a unique "name"`);
@@ -437,6 +781,19 @@ function validateEditorFields(raw: unknown, where: string): Validated<EditorFiel
         if (c.suggest !== undefined) {
           if (!isObj(c.suggest) || typeof c.suggest.path !== 'string' || !FIELD_RE.test(c.suggest.path) || typeof c.suggest.value !== 'string' || !FIELD_RE.test(c.suggest.value)) return fail(`${where}: column "${c.name}": "suggest" needs "path" and "value"`);
           col.suggest = { path: c.suggest.path, value: c.suggest.value };
+        }
+        if (c.advanced !== undefined) {
+          if (typeof c.advanced !== 'boolean') return fail(`${where}: column "${c.name}": "advanced" is true or false`);
+          col.advanced = c.advanced;
+        }
+        if (c.custom !== undefined) {
+          const label = text(c.custom, 40);
+          if (!label || c.input !== 'text') return fail(`${where}: column "${c.name}": "custom" is a short label, on a text column`);
+          col.custom = label;
+        }
+        if (c.validate !== undefined) {
+          if (!(EDITOR_VALIDATORS as readonly string[]).includes(String(c.validate))) return fail(`${where}: column "${c.name}": "validate" must be one of ${EDITOR_VALIDATORS.join(', ')}`);
+          col.validate = c.validate as EditorValidator;
         }
         cols.push(col);
       }
@@ -479,18 +836,176 @@ function validateEditorFields(raw: unknown, where: string): Validated<EditorFiel
         }
         field.derive = d;
       }
+      if (f.conflict !== undefined) {
+        const c = f.conflict;
+        if (!isObj(c) || typeof c.column !== 'string' || !names.has(c.column) || typeof c.path !== 'string' || !FIELD_RE.test(c.path)
+          || (c.value !== undefined && (typeof c.value !== 'string' || !FIELD_RE.test(c.value)))
+          || (c.exclude !== undefined && (typeof c.exclude !== 'string' || !FIELD_RE.test(c.exclude)))) {
+          return fail(`${where}: rows field "${f.name}": "conflict" needs "column" (one of its columns), "path" (a list in the context) and optionally "value" and "exclude"`);
+        }
+        field.conflict = { column: c.column, path: c.path, ...(c.value ? { value: c.value } : {}), ...(c.exclude ? { exclude: c.exclude } : {}) };
+      }
     }
     if (f.required !== undefined) { if (typeof f.required !== 'boolean') return fail(`${where}: field "${f.name}": "required" must be true or false`); field.required = f.required; }
     if (f.when !== undefined) { const c = cond(f.when, `${where} field "${f.name}" "when"`); if (!c.ok) return c; field.when = c.value; }
     out.push(field);
   }
+  const names = new Set(out.map(f => f.name));
+  for (const f of out) {
+    if (f.defaultFrom && !names.has(f.defaultFrom.field)) return fail(`${where}: field "${f.name}": "defaultFrom.field" names no field of this editor`);
+  }
   return { ok: true, value: out };
+}
+
+/** `"open": "dialog"` (with the button's `label`) on a form or editor: the block shows as a button that opens it in a dialog. */
+function dialogOpen(b: Obj, where: string): Validated<{ open?: 'dialog'; label?: string }> {
+  if (b.open === undefined) {
+    if (b.label !== undefined) return fail(`${where}: "label" is only used with "open": "dialog"`);
+    return { ok: true, value: {} };
+  }
+  if (b.open !== 'dialog') return fail(`${where}: "open" must be "dialog" (leave it out to show the block inline)`);
+  const label = text(b.label, 40);
+  if (!label) return fail(`${where}: "open": "dialog" needs a "label" for its button`);
+  return { ok: true, value: { open: 'dialog', label } };
+}
+
+/** One stat item (or one of its `alternatives`, which nest at most two deep). */
+function validateStatItem(raw: unknown, where: string, statTabs: { tab: string; where: string }[], depth = 0): Validated<StatItem> {
+  if (depth > 2) return fail(`${where}: "alternatives" are nested too deeply`);
+  if (!isObj(raw)) return fail(`${where}: each stat item must be an object`);
+  const label = text(raw.label, 40);
+  if (!label) return fail(`${where}: each stat item needs a "label"`);
+  const value = raw.value === undefined ? undefined : text(raw.value, 200);
+  if (value === null) return fail(`${where}: stat "${label}": "value" must be a template`);
+  let count: StatCount | undefined;
+  if (raw.count !== undefined) {
+    if (!isObj(raw.count)) return fail(`${where}: stat "${label}": "count" must be an object like {"path": "data.items", "where": {...}}`);
+    let path: string | undefined;
+    if (raw.count.path !== undefined) {
+      if (typeof raw.count.path !== 'string' || !FIELD_RE.test(raw.count.path)) return fail(`${where}: stat "${label}": "count.path" must be a dotted path such as "data.items"`);
+      path = raw.count.path;
+    }
+    let whereCond: Cond | undefined;
+    if (raw.count.where !== undefined) {
+      const c = cond(raw.count.where, `${where} stat "${label}" count "where"`);
+      if (!c.ok) return c;
+      whereCond = c.value;
+    }
+    count = { ...(path ? { path } : {}), ...(whereCond ? { where: whereCond } : {}) };
+  }
+  if (!value && !count) return fail(`${where}: each stat item needs a "value" or a "count"`);
+  const sub = raw.sub === undefined ? undefined : text(raw.sub, 200);
+  if (sub === null) return fail(`${where}: stat "${label}": "sub" must be text`);
+  let tone: StatItem['tone'];
+  if (raw.tone !== undefined) {
+    if (typeof raw.tone === 'string') {
+      if (!(STAT_TONES as readonly string[]).includes(raw.tone)) return fail(`${where}: stat "${label}": "tone" must be one of ${STAT_TONES.join(', ')}`);
+      tone = raw.tone as StatTone;
+    } else if (isObj(raw.tone)) {
+      const keys = Object.keys(raw.tone);
+      if (keys.length < 1 || keys.length > STAT_TONES.length || !keys.every(k => (STAT_TONES as readonly string[]).includes(k))) {
+        return fail(`${where}: stat "${label}": a "tone" object maps ${STAT_TONES.join(', ')} to conditions`);
+      }
+      const conditions: Partial<Record<StatTone, Cond>> = {};
+      for (const [name, condition] of Object.entries(raw.tone)) {
+        const c = cond(condition, `${where} stat "${label}" tone "${name}"`);
+        if (!c.ok) return c;
+        conditions[name as StatTone] = c.value;
+      }
+      tone = conditions;
+    } else {
+      return fail(`${where}: stat "${label}": "tone" must be ${STAT_TONES.join(', ')} or an object of those to conditions`);
+    }
+  }
+  let tab: string | undefined;
+  if (raw.tab !== undefined) {
+    if (typeof raw.tab !== 'string' || !ID_RE.test(raw.tab)) return fail(`${where}: stat "${label}": "tab" must be a tab id`);
+    tab = raw.tab;
+    statTabs.push({ tab, where: `${where} stat "${label}"` });
+  }
+  const bar = raw.bar === undefined ? undefined : text(raw.bar, 200);
+  if (bar === null) return fail(`${where}: stat "${label}": "bar" must be a template that gives a number from 0 to 100`);
+  const unit = raw.unit === undefined ? undefined : text(raw.unit, 8);
+  if (unit === null) return fail(`${where}: stat "${label}": "unit" must be short text`);
+  const trend = validateTrend(raw.trend, `${where} stat "${label}"`);
+  if (!trend.ok) return trend;
+  const thresholds = validateThresholds(raw.thresholds, `${where} stat "${label}"`);
+  if (!thresholds.ok) return thresholds;
+  const decimals = validateDecimals(raw.decimals, `${where} stat "${label}"`);
+  if (!decimals.ok) return decimals;
+  const emphasis = validateEmphasis(raw.emphasis, `${where} stat "${label}"`);
+  if (!emphasis.ok) return emphasis;
+  let format: ValueFormat | undefined;
+  if (raw.format !== undefined) {
+    if (typeof raw.format !== 'string' || !(VALUE_FORMATS as readonly string[]).includes(raw.format)) {
+      return fail(`${where}: stat "${label}": "format" must be one of ${VALUE_FORMATS.join(', ')}`);
+    }
+    format = raw.format as ValueFormat;
+  }
+  let when: Cond | undefined;
+  if (raw.when !== undefined) {
+    const c = cond(raw.when, `${where} stat "${label}" "when"`);
+    if (!c.ok) return c;
+    when = c.value;
+  }
+  let alternatives: StatItem[] | undefined;
+  if (raw.alternatives !== undefined) {
+    if (!Array.isArray(raw.alternatives) || raw.alternatives.length < 1 || raw.alternatives.length > 4) {
+      return fail(`${where}: stat "${label}": "alternatives" must list 1-4 tiles`);
+    }
+    alternatives = [];
+    for (const alt of raw.alternatives as unknown[]) {
+      const v = validateStatItem(alt, where, statTabs, depth + 1);
+      if (!v.ok) return v;
+      alternatives.push(v.value);
+    }
+  }
+  return {
+    ok: true,
+    value: {
+      label, ...(value ? { value } : {}), ...(count ? { count } : {}), ...(sub ? { sub } : {}), ...(tone ? { tone } : {}), ...(tab ? { tab } : {}),
+      ...(bar ? { bar } : {}), ...(unit ? { unit } : {}), ...(trend.value ? { trend: trend.value } : {}), ...(thresholds.value ? { thresholds: thresholds.value } : {}),
+      ...(decimals.value !== undefined ? { decimals: decimals.value } : {}), ...(emphasis.value ? { emphasis: emphasis.value } : {}),
+      ...(format ? { format } : {}), ...(when ? { when } : {}), ...(alternatives ? { alternatives } : {}),
+    },
+  };
+}
+
+/** The `label value` pairs of an `info` block or a block's `footer`. */
+function validateInfoItems(raw: unknown, where: string): Validated<InfoItem[]> {
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 8) return fail(`${where}: "items" must list 1-8 pairs`);
+  const items: InfoItem[] = [];
+  for (const x of raw as unknown[]) {
+    if (!isObj(x)) return fail(`${where}: each item must be an object like {"label": "Mounts", "value": "{n}"}`);
+    const label = text(x.label, 40);
+    const value = text(x.value, 200);
+    if (!label || !value) return fail(`${where}: each item needs a "label" and a "value" template`);
+    let format: ValueFormat | undefined;
+    if (x.format !== undefined) {
+      if (typeof x.format !== 'string' || !(VALUE_FORMATS as readonly string[]).includes(x.format)) {
+        return fail(`${where}: item "${label}": "format" must be one of ${VALUE_FORMATS.join(', ')}`);
+      }
+      format = x.format as ValueFormat;
+    }
+    let when: Cond | undefined;
+    if (x.when !== undefined) {
+      const c = cond(x.when, `${where} item "${label}" "when"`);
+      if (!c.ok) return c;
+      when = c.value;
+    }
+    items.push({ label, value, ...(format ? { format } : {}), ...(when ? { when } : {}) });
+  }
+  return { ok: true, value: items };
 }
 
 export function validateLayout(
   rawBlocks: unknown, actionIds: ReadonlySet<string>, innerView: ViewValidator, validateFields: (raw: unknown, where: string) => Validated<FieldSpec[]>,
+  kinds: ReadonlySet<string> = new Set(), allowGates = false,
 ): Validated<Block[]> {
   let count = 0;
+  // Every tab id of this screen, and every stat tile that links to one; checked once the whole tree is known.
+  const tabIds = new Set<string>();
+  const statTabs: { tab: string; where: string }[] = [];
   const walk = (raw: unknown, depth: number, where: string): Validated<Block[]> => {
     if (!Array.isArray(raw) || raw.length < 1 || raw.length > 30) return fail(`${where}: "blocks" must list 1-30 blocks`);
     if (depth > MAX_BLOCK_DEPTH) return fail(`${where}: blocks are nested too deeply`);
@@ -501,7 +1016,9 @@ export function validateLayout(
       const w = `${where} ${b.type} block`;
       const when = whenOf(b, w);
       if (!when.ok) return when;
-      const base = when.value ? { when: when.value } : {};
+      const hb = validateHideBelow(b.hideBelow, w);
+      if (!hb.ok) return hb;
+      const base = { ...(when.value ? { when: when.value } : {}), ...hb.value };
       const actionRef = (id: unknown): string | null => (typeof id === "string" && actionIds.has(id) ? id : null);
       switch (b.type) {
         case 'section': {
@@ -530,6 +1047,72 @@ export function validateLayout(
           const items = validateFields(b.items, `${w} items`);
           if (!items.ok) return items;
           out.push({ type: 'kv', items: items.value, ...base });
+          break;
+        }
+        case 'stat': {
+          if (!Array.isArray(b.items) || b.items.length < 1 || b.items.length > 12) return fail(`${w}: "items" must list 1-12 stat tiles`);
+          const sizing = validateBlockSizing(b, w);
+          if (!sizing.ok) return sizing;
+          const items: StatItem[] = [];
+          for (const raw of b.items as unknown[]) {
+            const item = validateStatItem(raw, w, statTabs);
+            if (!item.ok) return item;
+            items.push(item.value);
+          }
+          const footer = b.footer === undefined ? undefined : validateInfoItems(b.footer, `${w} footer`);
+          if (footer && !footer.ok) return footer;
+          out.push({ type: 'stat', items, ...sizing.value, ...(footer && footer.value.length ? { footer: footer.value } : {}), ...base });
+          break;
+        }
+        case 'gauges': {
+          const sizing = validateBlockSizing(b, w);
+          if (!sizing.ok) return sizing;
+          const thickness = validateGaugeThickness(b.thickness, w);
+          if (!thickness.ok) return thickness;
+          const list = b.path !== undefined || b.item !== undefined;
+          if (list && b.items !== undefined) return fail(`${w}: give either "items" or "path" (with "item"), not both`);
+          let items: GaugeItem[] | undefined;
+          let path: string | undefined;
+          let item: GaugeItem | undefined;
+          let empty: string | undefined;
+          if (list) {
+            if (typeof b.path !== 'string' || !FIELD_RE.test(b.path)) return fail(`${w}: "path" must be a dotted path into the widget's data`);
+            path = b.path;
+            const g = validateGaugeItem(b.item, w);
+            if (!g.ok) return g;
+            item = g.value;
+            if (b.empty !== undefined) {
+              const e = text(b.empty, 80);
+              if (!e) return fail(`${w}: "empty" must be short text`);
+              empty = e;
+            }
+          } else {
+            if (!Array.isArray(b.items) || b.items.length < 1 || b.items.length > 12) return fail(`${w}: "items" must list 1-12 ring gauges, or give "path" and "item"`);
+            items = [];
+            for (const rawItem of b.items as unknown[]) {
+              const g = validateGaugeItem(rawItem, w);
+              if (!g.ok) return g;
+              items.push(g.value);
+            }
+          }
+          const footer = b.footer === undefined ? undefined : validateInfoItems(b.footer, `${w} footer`);
+          if (footer && !footer.ok) return footer;
+          out.push({
+            type: 'gauges', ...(items ? { items } : { path: path!, item: item! }), ...(empty ? { empty } : {}), ...sizing.value,
+            ...(thickness.value ? { thickness: thickness.value } : {}), ...(footer && footer.value.length ? { footer: footer.value } : {}), ...base,
+          });
+          break;
+        }
+        case 'meters': {
+          const meters = validateMeters(b, w);
+          if (!meters.ok) return meters;
+          out.push({ type: 'meters', ...meters.value, ...base });
+          break;
+        }
+        case 'info': {
+          const items = validateInfoItems(b.items, w);
+          if (!items.ok) return items;
+          out.push({ type: 'info', items: items.value, ...base });
           break;
         }
         case 'text': {
@@ -579,7 +1162,9 @@ export function validateLayout(
           }
           const title = b.title === undefined ? undefined : text(b.title, 80);
           if (title === null) return fail(`${w}: "title" must be text`);
-          out.push({ type: 'form', ...(title ? { title } : {}), fields, submit: { action: b.submit.action as string, label, params }, ...base });
+          const opened = dialogOpen(b, w);
+          if (!opened.ok) return opened;
+          out.push({ type: 'form', ...(title ? { title } : {}), fields, submit: { action: b.submit.action as string, label, params }, ...opened.value, ...base });
           break;
         }
         case 'select': {
@@ -604,21 +1189,87 @@ export function validateLayout(
         }
         case 'tabs': {
           if (!Array.isArray(b.tabs) || b.tabs.length < 1 || b.tabs.length > 12) return fail(`${w}: "tabs" must list 1-12 tabs`);
-          const tabs: { id: string; label: string; blocks: Block[] }[] = [];
+          const tabs: { id: string; label: string; count?: string; blocks: Block[] }[] = [];
           for (const t of b.tabs as unknown[]) {
             if (!isObj(t) || typeof t.id !== 'string' || !ID_RE.test(t.id) || tabs.some(x => x.id === t.id)) return fail(`${w}: each tab needs a unique "id" (lowercase letters, digits, underscores)`);
+            tabIds.add(t.id);
             const label = text(t.label, 40);
             if (!label) return fail(`${w}: tab "${t.id}" needs a label`);
+            let count: string | undefined;
+            if (t.count !== undefined) {
+              if (typeof t.count !== 'string' || !FIELD_RE.test(t.count)) return fail(`${w}: tab "${t.id}": "count" must be a dotted data path such as "datasets.images"`);
+              count = t.count;
+            }
             const inner = walk(t.blocks, depth + 1, `${w} tab "${t.id}"`);
             if (!inner.ok) return inner;
-            tabs.push({ id: t.id, label, blocks: inner.value });
+            tabs.push({ id: t.id, label, ...(count ? { count } : {}), blocks: inner.value });
           }
           out.push({ type: 'tabs', tabs, ...base });
           break;
         }
         case 'editor': {
-          const fields = validateEditorFields(b.fields, w);
+          const fields = validateEditorFields(b.fields, w, kinds);
           if (!fields.ok) return fail(fields.error);
+          const tabs: EditorTab[] = [];
+          if (b.tabs !== undefined) {
+            if (!Array.isArray(b.tabs) || b.tabs.length < 1 || b.tabs.length > 8) return fail(`${w}: "tabs" must list 1-8 tabs`);
+            for (const t of b.tabs as unknown[]) {
+              const label = isObj(t) ? text(t.label, 40) : null;
+              if (!isObj(t) || typeof t.id !== 'string' || !ID_RE.test(t.id) || !label) return fail(`${w}: each tab needs an "id" (lowercase letters, digits, underscores) and a label`);
+              if (tabs.some(x => x.id === t.id)) return fail(`${w}: the tab "${t.id}" is listed twice`);
+              tabs.push({ id: t.id, label });
+            }
+          }
+          for (const f of fields.value) {
+            if (f.tab !== undefined && !tabs.some(t => t.id === f.tab)) return fail(`${w}: field "${f.name}": "tab" names no tab of this editor ("${f.tab}")`);
+          }
+          let review: EditorReview | undefined;
+          if (b.review !== undefined) {
+            if (!isObj(b.review)) return fail(`${w}: "review" must be an object`);
+            const label = text(b.review.label, 40);
+            if (!label) return fail(`${w}: "review.label" is required`);
+            const keys = new Set(fields.value.map(f => f.key ?? f.name));
+            const byName = new Set(fields.value.map(f => f.name));
+            let preview: EditorPreview | undefined;
+            if (b.review.preview !== undefined) {
+              const p = b.review.preview;
+              if (!isObj(p) || typeof p.program !== 'string' || p.program.length < 1 || p.program.length > 200 || /[\u0000-\u001f]/.test(p.program)) return fail(`${w}: "review.preview.program" must be a short command`);
+              const flagMapOf = (raw: unknown): Record<string, string> | null => {
+                if (!isObj(raw) || Object.keys(raw).length > 40) return null;
+                const out2: Record<string, string> = {};
+                for (const [k, v] of Object.entries(raw)) {
+                  if (!keys.has(k) || typeof v !== 'string' || v.length < 1 || v.length > 40) return null;
+                  out2[k] = v;
+                }
+                return out2;
+              };
+              const settingsMap = p.settings === undefined ? undefined : flagMapOf(p.settings);
+              const flagMap = p.flags === undefined ? undefined : flagMapOf(p.flags);
+              if ((p.settings !== undefined && !settingsMap) || (p.flags !== undefined && !flagMap)) return fail(`${w}: "review.preview" maps settings keys to flags (a key the fields do not have is an error)`);
+              if (p.entrypoint !== undefined && (typeof p.entrypoint !== 'string' || !byName.has(p.entrypoint))) return fail(`${w}: "review.preview.entrypoint" must name a field`);
+              if (p.image !== undefined && (typeof p.image !== 'string' || !byName.has(p.image))) return fail(`${w}: "review.preview.image" must name a field`);
+              let args: string[] | undefined;
+              if (p.args !== undefined) {
+                if (!Array.isArray(p.args) || p.args.length > 4 || !p.args.every(a => typeof a === 'string' && byName.has(a))) return fail(`${w}: "review.preview.args" lists fields of this editor (the image, the command)`);
+                args = p.args as string[];
+              }
+              preview = {
+                program: p.program, ...(settingsMap ? { settings: settingsMap } : {}), ...(flagMap ? { flags: flagMap } : {}),
+                ...(args ? { args } : {}), ...(typeof p.entrypoint === 'string' ? { entrypoint: p.entrypoint } : {}), ...(typeof p.image === 'string' ? { image: p.image } : {}),
+              };
+            }
+            let reviewText: string | undefined;
+            if (b.review.text !== undefined) {
+              if (typeof b.review.text !== 'string' || !byName.has(b.review.text)) return fail(`${w}: "review.text" must name a field`);
+              reviewText = b.review.text;
+            }
+            const template = b.review.template === undefined ? undefined : text(b.review.template, 400);
+            if (template === null) return fail(`${w}: "review.template" must be text`);
+            let when: Cond | undefined;
+            if (b.review.when !== undefined) { const c = cond(b.review.when, `${w} review "when"`); if (!c.ok) return c; when = c.value; }
+            if (!preview && !reviewText && !template) return fail(`${w}: "review" needs "preview", "text" or "template"`);
+            review = { label, ...(reviewText ? { text: reviewText } : {}), ...(template ? { template } : {}), ...(preview ? { preview } : {}), ...(when ? { when } : {}) };
+          }
           if (b.param !== undefined && (typeof b.param !== 'string' || !PARAM_RE.test(b.param))) return fail(`${w}: "param" must name the text parameter of the submit actions that receives the settings`);
           if (!Array.isArray(b.submits) || b.submits.length < 1 || b.submits.length > 4) return fail(`${w}: "submits" must list 1-4 buttons`);
           const submits: EditorSubmit[] = [];
@@ -627,6 +1278,8 @@ export function validateLayout(
             const label = text(s.label, 40);
             if (!label) return fail(`${w}: each submit needs a label`);
             if (s.style !== undefined && s.style !== 'primary' && s.style !== 'danger') return fail(`${w}: submit "style" must be primary or danger`);
+            if (s.onlyWhenElevated !== undefined && typeof s.onlyWhenElevated !== 'boolean') return fail(`${w}: submit "${label}": "onlyWhenElevated" is true or false`);
+            if (s.onlyWhenElevated === true && !fields.value.some(f => f.elevated !== undefined)) return fail(`${w}: submit "${label}": "onlyWhenElevated" needs a field with "elevated"`);
             const params: Record<string, string> = {};
             if (s.params !== undefined) {
               if (!isObj(s.params)) return fail(`${w}: submit "params" must map action parameters to values`);
@@ -638,9 +1291,17 @@ export function validateLayout(
                 params[p] = src;
               }
             }
-            submits.push({ action: s.action as string, label, style: s.style === 'danger' ? 'danger' : 'primary', params });
+            submits.push({
+              action: s.action as string, label, style: s.style === 'danger' ? 'danger' : 'primary', params,
+              ...(s.onlyWhenElevated === true ? { onlyWhenElevated: true } : {}),
+            });
           }
-          out.push({ type: 'editor', fields: fields.value, ...(typeof b.param === 'string' ? { param: b.param } : {}), submits, ...base });
+          const opened = dialogOpen(b, w);
+          if (!opened.ok) return opened;
+          out.push({
+            type: 'editor', fields: fields.value, ...(typeof b.param === 'string' ? { param: b.param } : {}), submits,
+            ...(tabs.length ? { tabs } : {}), ...(review ? { review } : {}), ...opened.value, ...base,
+          });
           break;
         }
         case 'view': {
@@ -651,11 +1312,56 @@ export function validateLayout(
           out.push({ type: 'view', view: v.value, ...(typeof b.path === 'string' ? { path: b.path } : {}), ...base });
           break;
         }
+        case 'gates': {
+          if (!allowGates) return fail(`${w}: needs the widget's "reachability" block, which declares the check and the start/stop actions`);
+          const empty = b.empty === undefined ? undefined : text(b.empty, 200);
+          if (empty === null) return fail(`${w}: "empty" must be text (max 200 characters)`);
+          out.push({ type: 'gates', ...(empty ? { empty } : {}), ...base });
+          break;
+        }
+        case 'terminal': {
+          if (actionRef(b.action) === null) return fail(`${w}: "action" must name an action this widget declares`);
+          if (b.path !== undefined && (typeof b.path !== 'string' || !FIELD_RE.test(b.path))) return fail(`${w}: "path" must be a dotted path into the widget's data`);
+          const label = b.label === undefined ? undefined : text(b.label, 120);
+          if (label === null) return fail(`${w}: "label" must be a template of up to 120 characters`);
+          const detail = b.detail === undefined ? undefined : text(b.detail, 120);
+          if (detail === null) return fail(`${w}: "detail" must be a template of up to 120 characters`);
+          const only = b.only === undefined ? undefined : cond(b.only, `${w} "only"`);
+          if (only && !only.ok) return only;
+          const empty = b.empty === undefined ? undefined : text(b.empty, 80);
+          if (empty === null) return fail(`${w}: "empty" must be short text`);
+          out.push({
+            type: 'terminal', action: b.action as string, ...(typeof b.path === 'string' ? { path: b.path } : {}),
+            ...(label ? { label } : {}), ...(detail ? { detail } : {}), ...(only && only.value ? { only: only.value } : {}), ...(empty ? { empty } : {}), ...base,
+          });
+          break;
+        }
+        case 'credentials': {
+          if (typeof b.kind !== 'string' || !kinds.has(b.kind)) return fail(`${w}: "kind" must name a credential kind this package declares`);
+          const title = b.title === undefined ? undefined : text(b.title, 80);
+          if (title === null) return fail(`${w}: "title" must be short text`);
+          const description = b.description === undefined ? undefined : text(b.description, 300);
+          if (description === null) return fail(`${w}: "description" must be text (max 300 characters)`);
+          let rowAction: { action: string; label: string; icon?: string } | undefined;
+          if (b.rowAction !== undefined) {
+            const ra = b.rowAction as Record<string, unknown>;
+            const label = isObj(ra) ? text(ra.label, 40) : null;
+            if (!isObj(ra) || typeof ra.action !== 'string' || !label) return fail(`${w}: "rowAction" needs an "action" and a "label"`);
+            if (ra.icon !== undefined && typeof ra.icon !== 'string') return fail(`${w}: "rowAction.icon" must be a name`);
+            rowAction = { action: ra.action, label, ...(typeof ra.icon === 'string' ? { icon: ra.icon } : {}) };
+          }
+          out.push({ type: 'credentials', kind: b.kind, ...(title ? { title } : {}), ...(description ? { description } : {}), ...(rowAction ? { rowAction } : {}), ...base });
+          break;
+        }
         default:
-          return fail(`${w}: unknown block type "${b.type}" (section, tabs, kv, text, code, notice, buttons, form, editor, select, jobProgress or view)`);
+          return fail(`${w}: unknown block type "${b.type}" (section, tabs, kv, stat, gauges, meters, text, code, notice, buttons, form, editor, select, jobProgress, credentials, gates, terminal or view)`);
       }
     }
     return { ok: true, value: out };
   };
-  return walk(rawBlocks, 1, 'layout');
+  const result = walk(rawBlocks, 1, 'layout');
+  if (!result.ok) return result;
+  const unknownTab = statTabs.find(s => !tabIds.has(s.tab));
+  if (unknownTab) return fail(`${unknownTab.where}: "tab" names no tab of this screen ("${unknownTab.tab}")`);
+  return result;
 }

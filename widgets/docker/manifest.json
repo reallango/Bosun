@@ -2,9 +2,12 @@
   "schema": 1,
   "id": "docker",
   "name": "Docker Containers",
-  "version": "1.0.14",
-  "description": "Containers on the host with logs, a shell, start, stop and restart; edit a container, create containers and stacks (a compose file, or one from a Git repository), and a Manage page for images, volumes and networks.",
+  "version": "1.6.0",
+  "description": "Containers on the host with logs, a shell, start, stop and restart; edit a container, create containers and stacks (a compose file, or one from a Git repository), back containers and stacks up with restic (volumes, mapped folders, stack files and the image, with the pinned image version) and restore them, update containers and stacks to newer images with a health check and automatic rollback, a Shell page, a Shell look for a dashboard, and a Manage page for images, volumes, networks and backups.",
   "author": "Bosun",
+  "requires": {
+    "api": 18
+  },
   "permissions": [
     {
       "id": "docker.view",
@@ -77,13 +80,62 @@
       "defaultLevel": "admin",
       "risk": "high",
       "scope": "server"
+    },
+    {
+      "id": "docker.backup",
+      "label": "Back up containers and stacks",
+      "description": "Create backups of containers and stacks, see the backups of this server and initialise the backup repository. The data goes to the backup destination set for the server.",
+      "group": "Docker",
+      "defaultLevel": "admin",
+      "risk": "high",
+      "scope": "server"
+    },
+    {
+      "id": "docker.restore",
+      "label": "Restore backups",
+      "description": "Restore a backup into the volumes and mapped folders of a container or stack (replacing its data), recreate it on the image version the backup recorded, and delete backups.",
+      "group": "Docker",
+      "defaultLevel": "admin",
+      "risk": "high",
+      "scope": "server"
+    },
+    {
+      "id": "docker.backup_update",
+      "label": "Back up, then update containers and stacks",
+      "description": "Take a restic backup before updating a container or stack to a newer image, and abort the update when the backup fails. Implies Back up and Manage.",
+      "group": "Docker",
+      "defaultLevel": "admin",
+      "risk": "high",
+      "scope": "server",
+      "implies": [
+        "docker.backup",
+        "docker.manage"
+      ]
+    },
+    {
+      "id": "docker.credentials",
+      "label": "Manage Git credentials",
+      "description": "Create, edit and delete the Git access entries of the Docker package (a token for one host, organisation or repository). Deploying and updating a stack only needs the action's own permission.",
+      "group": "Docker",
+      "defaultLevel": "admin",
+      "risk": "high",
+      "scope": "server"
+    },
+    {
+      "id": "docker.backup_config",
+      "label": "Manage backup destinations",
+      "description": "Create, edit and delete the backup destinations of the Docker package (the restic repository, password and credentials of one server) and choose which one is the default.",
+      "group": "Docker",
+      "defaultLevel": "admin",
+      "risk": "high",
+      "scope": "server"
     }
   ],
   "widgets": [
     {
       "type": "docker_containers",
       "display_name": "Docker Containers",
-      "description": "Containers on the host with logs, a shell, edit, start, stop and restart; a Manage page and New container / New stack in the menu.",
+      "description": "Containers on the host with logs, a shell, edit, start, stop and restart; a Shell page, a Manage page and New container / New stack in the menu.",
       "icon": "box",
       "category": "system",
       "default_size": {
@@ -91,8 +143,8 @@
         "h": 8
       },
       "min_size": {
-        "w": 5,
-        "h": 5
+        "w": 3,
+        "h": 3
       },
       "refresh_interval": 15,
       "supports_linux": true,
@@ -176,6 +228,22 @@
             "linux": "scripts/images.sh",
             "params": {}
           },
+          "image_updates": {
+            "as": "service",
+            "timeoutSec": 600,
+            "linux": "scripts/image_updates.sh",
+            "params": {
+              "mode": {
+                "type": "string",
+                "values": [
+                  "list",
+                  "summary"
+                ],
+                "maxLength": 10,
+                "default": "list"
+              }
+            }
+          },
           "volumes": {
             "as": "service",
             "timeoutSec": 60,
@@ -193,6 +261,42 @@
             "timeoutSec": 60,
             "linux": "scripts/system.sh",
             "params": {}
+          },
+          "reachability_check": {
+            "as": "service",
+            "timeoutSec": 60,
+            "linux": "scripts/reachability_check.sh",
+            "params": {
+              "container": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$",
+                "maxLength": 128
+              },
+              "url": {
+                "type": "string",
+                "pattern": "^https?://\\S+$",
+                "maxLength": 500
+              },
+              "network": {
+                "type": "string",
+                "pattern": "^(\\*|[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127})$",
+                "maxLength": 128,
+                "default": "*"
+              },
+              "timeout_s": {
+                "type": "number",
+                "min": 1,
+                "max": 120,
+                "integer": true,
+                "default": 5
+              },
+              "accept": {
+                "type": "string",
+                "pattern": "^[0-9]{3}(-[0-9]{3})?(,[0-9]{3}(-[0-9]{3})?)*$",
+                "maxLength": 200,
+                "default": "200-399"
+              }
+            }
           },
           "stacks": {
             "as": "service",
@@ -258,6 +362,25 @@
                 ],
                 "maxLength": 20,
                 "default": "false"
+              }
+            }
+          },
+          "container_update": {
+            "as": "service",
+            "timeoutSec": 1800,
+            "linux": "scripts/container_update.sh",
+            "params": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$",
+                "maxLength": 128
+              },
+              "health_timeout": {
+                "type": "number",
+                "min": 0,
+                "max": 600,
+                "integer": true,
+                "default": 180
               }
             }
           },
@@ -496,12 +619,14 @@
                   "later"
                 ],
                 "maxLength": 10
+              },
+              "credential": {
+                "type": "string",
+                "pattern": "^(auto|-|[A-Za-z0-9_-]{1,64})$",
+                "maxLength": 64,
+                "default": "auto"
               }
-            },
-            "secrets": [
-              "git_token",
-              "git_credentials"
-            ]
+            }
           },
           "stack_action": {
             "as": "service",
@@ -524,7 +649,8 @@
                   "stop",
                   "start",
                   "guard_up",
-                  "retag"
+                  "retag",
+                  "update_images"
                 ],
                 "maxLength": 20
               },
@@ -554,12 +680,27 @@
                 "pattern": "^(-|[A-Za-z0-9][A-Za-z0-9_.-]{0,62})$",
                 "maxLength": 63,
                 "default": "-"
+              },
+              "health_timeout": {
+                "type": "number",
+                "min": 0,
+                "max": 600,
+                "integer": true,
+                "default": 180
+              },
+              "repo": {
+                "type": "string",
+                "maxLength": 300,
+                "default": "-",
+                "pattern": "^(-|https://[!-~]{1,290})$"
+              },
+              "credential": {
+                "type": "string",
+                "pattern": "^(auto|-|[A-Za-z0-9_-]{1,64})$",
+                "maxLength": 64,
+                "default": "auto"
               }
-            },
-            "secrets": [
-              "git_token",
-              "git_credentials"
-            ]
+            }
           },
           "stack_remove": {
             "as": "service",
@@ -639,12 +780,14 @@
                 "type": "string",
                 "pattern": "^https://[A-Za-z0-9.-]+(:[0-9]{1,5})?/[A-Za-z0-9._/-]+$",
                 "maxLength": 300
+              },
+              "credential": {
+                "type": "string",
+                "pattern": "^(auto|-|[A-Za-z0-9_-]{1,64})$",
+                "maxLength": 64,
+                "default": "auto"
               }
-            },
-            "secrets": [
-              "git_token",
-              "git_credentials"
-            ]
+            }
           },
           "git_files": {
             "as": "service",
@@ -660,12 +803,14 @@
                 "type": "string",
                 "pattern": "^[A-Za-z0-9._/-]{1,100}$",
                 "maxLength": 100
+              },
+              "credential": {
+                "type": "string",
+                "pattern": "^(auto|-|[A-Za-z0-9_-]{1,64})$",
+                "maxLength": 64,
+                "default": "auto"
               }
-            },
-            "secrets": [
-              "git_token",
-              "git_credentials"
-            ]
+            }
           },
           "git_services": {
             "as": "service",
@@ -686,12 +831,14 @@
                 "type": "string",
                 "pattern": "^[A-Za-z0-9._/-]{1,200}$",
                 "maxLength": 200
+              },
+              "credential": {
+                "type": "string",
+                "pattern": "^(auto|-|[A-Za-z0-9_-]{1,64})$",
+                "maxLength": 64,
+                "default": "auto"
               }
-            },
-            "secrets": [
-              "git_token",
-              "git_credentials"
-            ]
+            }
           },
           "host_detect": {
             "as": "service",
@@ -703,6 +850,108 @@
             "as": "service",
             "timeoutSec": 1800,
             "linux": "scripts/host_install.sh",
+            "params": {}
+          },
+          "backup_run": {
+            "as": "service",
+            "timeoutSec": 1800,
+            "linux": "scripts/backup_run.sh",
+            "params": {
+              "mode": {
+                "type": "string",
+                "values": [
+                  "run",
+                  "init"
+                ],
+                "maxLength": 10,
+                "default": "run"
+              },
+              "kind": {
+                "type": "string",
+                "values": [
+                  "container",
+                  "stack"
+                ],
+                "maxLength": 20,
+                "default": "container"
+              },
+              "name": {
+                "type": "string",
+                "pattern": "^(-|[A-Za-z0-9][A-Za-z0-9_.-]{0,127})$",
+                "maxLength": 128,
+                "default": "-"
+              },
+              "settings": {
+                "type": "text",
+                "maxLength": 4000,
+                "maxLines": 100,
+                "linePattern": "^(#.*|[a-z_]+=.*)$",
+                "default": ""
+              },
+              "destination": {
+                "type": "string",
+                "pattern": "^(auto|-|[A-Za-z0-9_-]{1,64})$",
+                "maxLength": 64,
+                "default": "auto"
+              }
+            }
+          },
+          "backup_restore": {
+            "as": "service",
+            "timeoutSec": 1800,
+            "linux": "scripts/backup_restore.sh",
+            "params": {
+              "mode": {
+                "type": "string",
+                "values": [
+                  "list",
+                  "restore",
+                  "forget"
+                ],
+                "maxLength": 20,
+                "default": "list"
+              },
+              "kind": {
+                "type": "string",
+                "values": [
+                  "all",
+                  "container",
+                  "stack"
+                ],
+                "maxLength": 20,
+                "default": "all"
+              },
+              "name": {
+                "type": "string",
+                "pattern": "^(-|[A-Za-z0-9][A-Za-z0-9_.-]{0,127})$",
+                "maxLength": 128,
+                "default": "-"
+              },
+              "snapshot": {
+                "type": "string",
+                "pattern": "^(-|[0-9a-f]{8,64})$",
+                "maxLength": 64,
+                "default": "-"
+              },
+              "settings": {
+                "type": "text",
+                "maxLength": 2000,
+                "maxLines": 20,
+                "linePattern": "^(#.*|[a-z_]+=.*)$",
+                "default": ""
+              },
+              "destination": {
+                "type": "string",
+                "pattern": "^(auto|-|[A-Za-z0-9_-]{1,64})$",
+                "maxLength": 64,
+                "default": "auto"
+              }
+            }
+          },
+          "summary": {
+            "as": "service",
+            "timeoutSec": 900,
+            "linux": "scripts/summary.sh",
             "params": {}
           }
         },
@@ -743,61 +992,314 @@
           }
         ],
         "view": {
-          "type": "list",
-          "empty": "No containers",
-          "summary": [
+          "type": "layout",
+          "blocks": [
             {
-              "label": "running",
-              "where": {
+              "type": "stat",
+              "when": {
+                "field": "config.look",
+                "equals": "tiles"
+              },
+              "items": [
+                {
+                  "label": "Containers",
+                  "value": "{state.docker.total}",
+                  "sub": "{state.docker.split}",
+                  "when": {
+                    "field": "state.docker.total",
+                    "exists": true
+                  },
+                  "alternatives": [
+                    {
+                      "label": "Containers",
+                      "count": {
+                        "path": "data"
+                      },
+                      "sub": "containers"
+                    }
+                  ]
+                },
+                {
+                  "label": "Updates available",
+                  "value": "{state.docker.updates}",
+                  "tone": "warning",
+                  "sub": "images",
+                  "when": {
+                    "field": "state.docker.updates",
+                    "gt": 0
+                  },
+                  "alternatives": [
+                    {
+                      "label": "Updates available",
+                      "value": "—",
+                      "tone": "warning",
+                      "sub": "check incomplete",
+                      "when": {
+                        "field": "state.docker.updates_unknown",
+                        "gt": 0
+                      }
+                    },
+                    {
+                      "label": "Updates available",
+                      "value": "0",
+                      "tone": "success",
+                      "sub": "up to date",
+                      "when": {
+                        "field": "state.docker.updates",
+                        "exists": true
+                      }
+                    },
+                    {
+                      "label": "Updates available",
+                      "value": "—",
+                      "sub": "not checked yet",
+                      "emphasis": "muted"
+                    }
+                  ]
+                },
+                {
+                  "label": "Errors",
+                  "value": "{state.docker.errors}",
+                  "tone": "danger",
+                  "sub": "containers need attention",
+                  "when": {
+                    "field": "state.docker.errors",
+                    "gt": 0
+                  },
+                  "alternatives": [
+                    {
+                      "label": "Average uptime",
+                      "value": "{state.docker.avg_uptime}",
+                      "format": "duration",
+                      "sub": "running containers",
+                      "when": {
+                        "field": "state.docker.avg_uptime",
+                        "exists": true
+                      }
+                    },
+                    {
+                      "label": "Errors",
+                      "value": "0",
+                      "tone": "success",
+                      "sub": "all healthy",
+                      "when": {
+                        "field": "state.docker.errors",
+                        "exists": true
+                      }
+                    },
+                    {
+                      "label": "Errors",
+                      "value": "—",
+                      "sub": "checking…",
+                      "emphasis": "muted"
+                    }
+                  ]
+                }
+              ],
+              "footer": [
+                {
+                  "label": "Docker",
+                  "value": "{state.docker.version}",
+                  "when": {
+                    "field": "state.docker.version",
+                    "exists": true
+                  }
+                },
+                {
+                  "label": "Stacks",
+                  "value": "{state.docker.stacks}",
+                  "when": {
+                    "field": "state.docker.stacks",
+                    "exists": true
+                  }
+                }
+              ]
+            },
+            {
+              "type": "gauges",
+              "when": {
+                "field": "config.look",
+                "equals": "gauges"
+              },
+              "items": [
+                {
+                  "label": "Running",
+                  "value": "{state.docker.running_pct}",
+                  "max": 100,
+                  "unit": "%",
+                  "sub": "{state.docker.running} of {state.docker.total} running",
+                  "when": {
+                    "field": "state.docker.running_pct",
+                    "exists": true
+                  }
+                },
+                {
+                  "label": "Healthy",
+                  "value": "{state.docker.healthy_pct}",
+                  "max": 100,
+                  "unit": "%",
+                  "sub": "{state.docker.healthy} of {state.docker.health_total} with checks",
+                  "when": {
+                    "field": "state.docker.health_total",
+                    "gt": 0
+                  },
+                  "alternatives": [
+                    {
+                      "label": "Stopped",
+                      "value": "{state.docker.stopped_pct}",
+                      "max": 100,
+                      "unit": "%",
+                      "sub": "{state.docker.stopped} stopped",
+                      "when": {
+                        "field": "state.docker.stopped_pct",
+                        "exists": true
+                      }
+                    },
+                    {
+                      "label": "Health",
+                      "value": "—",
+                      "sub": "no health checks",
+                      "emphasis": "muted"
+                    }
+                  ]
+                }
+              ],
+              "footer": [
+                {
+                  "label": "Docker",
+                  "value": "{state.docker.version}",
+                  "when": {
+                    "field": "state.docker.version",
+                    "exists": true
+                  }
+                },
+                {
+                  "label": "Stacks",
+                  "value": "{state.docker.stacks}",
+                  "when": {
+                    "field": "state.docker.stacks",
+                    "exists": true
+                  }
+                }
+              ],
+              "minItemWidth": "xs",
+              "columns": 2
+            },
+            {
+              "type": "view",
+              "when": {
+                "field": "config.look",
+                "equals": "list"
+              },
+              "view": {
+                "type": "list",
+                "empty": "No containers",
+                "summary": [
+                  {
+                    "label": "running",
+                    "where": {
+                      "field": "state",
+                      "equals": "running"
+                    }
+                  },
+                  {
+                    "label": "total"
+                  }
+                ],
+                "filter": {
+                  "fields": [
+                    "name",
+                    "image"
+                  ],
+                  "placeholder": "Filter",
+                  "hideBelow": "sm"
+                },
+                "toggles": [
+                  {
+                    "key": "stopped",
+                    "label": "stopped",
+                    "default": true,
+                    "hideWhen": {
+                      "field": "state",
+                      "notEquals": "running"
+                    },
+                    "hideBelow": "sm"
+                  }
+                ],
+                "row": {
+                  "dot": {
+                    "field": "state",
+                    "colors": {
+                      "running": "green",
+                      "restarting": "amber",
+                      "paused": "amber",
+                      "created": "gray",
+                      "exited": "gray",
+                      "dead": "red"
+                    }
+                  },
+                  "title": "{name}",
+                  "subtitle": "{image} · {status}",
+                  "actions": [
+                    "logs",
+                    "shell",
+                    "edit",
+                    "backup_run",
+                    "backup_dialog",
+                    "restart",
+                    "stop",
+                    "start"
+                  ],
+                  "inline": {
+                    "xs": 0,
+                    "sm": 2,
+                    "md": 4
+                  }
+                }
+              }
+            },
+            {
+              "type": "info",
+              "when": {
+                "field": "config.look",
+                "equals": "list"
+              },
+              "items": [
+                {
+                  "label": "Docker",
+                  "value": "{state.docker.version}",
+                  "when": {
+                    "field": "state.docker.version",
+                    "exists": true
+                  }
+                },
+                {
+                  "label": "Stacks",
+                  "value": "{state.docker.stacks}",
+                  "when": {
+                    "field": "state.docker.stacks",
+                    "exists": true
+                  }
+                }
+              ]
+            },
+            {
+              "type": "terminal",
+              "when": {
+                "field": "config.look",
+                "equals": "shell"
+              },
+              "action": "shell",
+              "path": "data",
+              "only": {
                 "field": "state",
                 "equals": "running"
-              }
-            },
-            {
-              "label": "total"
+              },
+              "label": "{name}",
+              "detail": "{image} · {status}",
+              "empty": "No running containers"
             }
-          ],
-          "filter": {
-            "fields": [
-              "name",
-              "image"
-            ],
-            "placeholder": "Filter"
-          },
-          "toggles": [
-            {
-              "key": "stopped",
-              "label": "stopped",
-              "default": true,
-              "hideWhen": {
-                "field": "state",
-                "notEquals": "running"
-              }
-            }
-          ],
-          "row": {
-            "dot": {
-              "field": "state",
-              "colors": {
-                "running": "green",
-                "restarting": "amber",
-                "paused": "amber",
-                "created": "gray",
-                "exited": "gray",
-                "dead": "red"
-              }
-            },
-            "title": "{name}",
-            "subtitle": "{image} · {status}",
-            "actions": [
-              "logs",
-              "shell",
-              "edit",
-              "restart",
-              "stop",
-              "start"
-            ]
-          }
+          ]
         },
         "actions": [
           {
@@ -850,7 +1352,8 @@
               "ref": "name",
               "refPattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$",
               "command": "docker exec -it {{ref}} sh -c 'if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi'",
-              "check": "shell_check"
+              "check": "shell_check",
+              "session": "docker-shell"
             }
           },
           {
@@ -966,14 +1469,6 @@
             "permission": "docker.manage",
             "kind": "screen",
             "screen": "edit"
-          },
-          {
-            "id": "run_image",
-            "label": "Run",
-            "icon": "play",
-            "permission": "docker.manage",
-            "kind": "screen",
-            "screen": "create"
           },
           {
             "id": "stack_edit",
@@ -1122,6 +1617,187 @@
               "title": "Replace the container with elevated options?",
               "text": "These options can give the container control over the host. The container is stopped and replaced by a new one; volumes are kept.",
               "destructive": true
+            },
+            "job": true
+          },
+          {
+            "id": "container_update",
+            "label": "Update",
+            "icon": "download",
+            "permission": "docker.manage",
+            "target": {
+              "kind": "container",
+              "param": "name"
+            },
+            "when": {
+              "field": "update_available",
+              "equals": true
+            },
+            "kind": "script",
+            "params": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$",
+                "maxLength": 128,
+                "from": "container"
+              },
+              "stack": {
+                "type": "text",
+                "maxLength": 63,
+                "from": "stack"
+              },
+              "service": {
+                "type": "text",
+                "maxLength": 63,
+                "from": "service"
+              },
+              "health_timeout": {
+                "type": "number",
+                "min": 0,
+                "max": 600,
+                "integer": true,
+                "default": 180
+              }
+            },
+            "variants": [
+              {
+                "when": {
+                  "field": "param.stack",
+                  "equals": ""
+                },
+                "script": "container_update",
+                "args": {
+                  "health_timeout": "param.health_timeout"
+                }
+              },
+              {
+                "script": "stack_action",
+                "args": {
+                  "op": "literal:update_images",
+                  "name": "param.stack",
+                  "service": "param.service",
+                  "health_timeout": "param.health_timeout"
+                }
+              }
+            ],
+            "after": "refresh",
+            "confirm": {
+              "title": "Update {container}?",
+              "text": "Bosun pulls the image, replaces the container (or only the changed services of its stack) with the same settings on the new image, waits for it to be healthy and rolls back automatically if it is not. The previous image is kept.",
+              "destructive": false
+            },
+            "job": true
+          },
+          {
+            "id": "container_update_backup",
+            "label": "Back up, then update",
+            "icon": "download",
+            "permission": "docker.backup_update",
+            "target": {
+              "kind": "container",
+              "param": "name"
+            },
+            "when": {
+              "field": "update_available",
+              "equals": true
+            },
+            "kind": "script",
+            "params": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$",
+                "maxLength": 128,
+                "from": "container"
+              },
+              "stack": {
+                "type": "text",
+                "maxLength": 63,
+                "from": "stack"
+              },
+              "service": {
+                "type": "text",
+                "maxLength": 63,
+                "from": "service"
+              },
+              "health_timeout": {
+                "type": "number",
+                "min": 0,
+                "max": 600,
+                "integer": true,
+                "default": 180
+              },
+              "settings": {
+                "type": "text",
+                "maxLength": 4000,
+                "maxLines": 100,
+                "linePattern": "^(#.*|[a-z_]+=.*)$",
+                "default": "volumes=true\nbinds=true\nstack_files=true\nimage=false\nconsistency=live\nkeep_last=0\nkeep_daily=7\nkeep_weekly=4\nkeep_monthly=6"
+              },
+              "destination": {
+                "type": "string",
+                "pattern": "^(auto|-|[A-Za-z0-9_-]{1,64})$",
+                "maxLength": 64,
+                "default": "auto"
+              }
+            },
+            "variants": [
+              {
+                "when": {
+                  "field": "param.stack",
+                  "equals": ""
+                },
+                "script": "container_update",
+                "args": {
+                  "health_timeout": "param.health_timeout"
+                },
+                "before": {
+                  "script": "backup_run",
+                  "args": {
+                    "mode": "literal:run",
+                    "kind": "literal:container",
+                    "name": "param.name",
+                    "settings": "param.settings"
+                  },
+                  "credentials": [
+                    {
+                      "kind": "backup_destination",
+                      "entry": "destination",
+                      "default": true
+                    }
+                  ]
+                }
+              },
+              {
+                "script": "stack_action",
+                "args": {
+                  "op": "literal:update_images",
+                  "name": "param.stack",
+                  "service": "param.service",
+                  "health_timeout": "param.health_timeout"
+                },
+                "before": {
+                  "script": "backup_run",
+                  "args": {
+                    "mode": "literal:run",
+                    "kind": "literal:stack",
+                    "name": "param.stack",
+                    "settings": "param.settings"
+                  },
+                  "credentials": [
+                    {
+                      "kind": "backup_destination",
+                      "entry": "destination",
+                      "default": true
+                    }
+                  ]
+                }
+              }
+            ],
+            "after": "refresh",
+            "confirm": {
+              "title": "Back up, then update {container}?",
+              "text": "Bosun takes a restic backup first and stops when it fails. Otherwise it pulls the image, replaces the container (or only the changed services of its stack) with the same settings on the new image, waits for it to be healthy and rolls back automatically if it is not. The previous image is kept.",
+              "destructive": false
             },
             "job": true
           },
@@ -1473,6 +2149,12 @@
                 "maxLines": 100,
                 "linePattern": "^(#.*|svc\\.[A-Za-z0-9_.-]+\\.(container_name|port|volume|network)=.+)$",
                 "default": ""
+              },
+              "credential": {
+                "type": "string",
+                "pattern": "^(auto|-|[A-Za-z0-9_-]{1,64})$",
+                "maxLength": 64,
+                "default": "auto"
               }
             },
             "variants": [
@@ -1482,7 +2164,14 @@
                   "allow_risky": "literal:false",
                   "pull": "param.pull",
                   "start": "literal:now"
-                }
+                },
+                "credentials": [
+                  {
+                    "kind": "git",
+                    "entry": "credential",
+                    "url": "repo"
+                  }
+                ]
               }
             ],
             "icon": "upload",
@@ -1553,6 +2242,12 @@
                 "maxLines": 100,
                 "linePattern": "^(#.*|svc\\.[A-Za-z0-9_.-]+\\.(container_name|port|volume|network)=.+)$",
                 "default": ""
+              },
+              "credential": {
+                "type": "string",
+                "pattern": "^(auto|-|[A-Za-z0-9_-]{1,64})$",
+                "maxLength": 64,
+                "default": "auto"
               }
             },
             "variants": [
@@ -1562,7 +2257,14 @@
                   "allow_risky": "literal:true",
                   "pull": "param.pull",
                   "start": "literal:now"
-                }
+                },
+                "credentials": [
+                  {
+                    "kind": "git",
+                    "entry": "credential",
+                    "url": "repo"
+                  }
+                ]
               }
             ],
             "icon": "upload",
@@ -1638,6 +2340,12 @@
                 "maxLines": 100,
                 "linePattern": "^(#.*|svc\\.[A-Za-z0-9_.-]+\\.(container_name|port|volume|network)=.+)$",
                 "default": ""
+              },
+              "credential": {
+                "type": "string",
+                "pattern": "^(auto|-|[A-Za-z0-9_-]{1,64})$",
+                "maxLength": 64,
+                "default": "auto"
               }
             },
             "variants": [
@@ -1647,7 +2355,14 @@
                   "allow_risky": "literal:false",
                   "pull": "param.pull",
                   "start": "literal:later"
-                }
+                },
+                "credentials": [
+                  {
+                    "kind": "git",
+                    "entry": "credential",
+                    "url": "repo"
+                  }
+                ]
               }
             ],
             "icon": "upload",
@@ -1717,6 +2432,12 @@
                 "maxLines": 100,
                 "linePattern": "^(#.*|svc\\.[A-Za-z0-9_.-]+\\.(container_name|port|volume|network)=.+)$",
                 "default": ""
+              },
+              "credential": {
+                "type": "string",
+                "pattern": "^(auto|-|[A-Za-z0-9_-]{1,64})$",
+                "maxLength": 64,
+                "default": "auto"
               }
             },
             "variants": [
@@ -1726,7 +2447,14 @@
                   "allow_risky": "literal:true",
                   "pull": "param.pull",
                   "start": "literal:later"
-                }
+                },
+                "credentials": [
+                  {
+                    "kind": "git",
+                    "entry": "credential",
+                    "url": "repo"
+                  }
+                ]
               }
             ],
             "icon": "upload",
@@ -1833,8 +2561,8 @@
             }
           },
           {
-            "id": "stack_pull",
-            "label": "Pull and redeploy",
+            "id": "stack_update_images",
+            "label": "Update images",
             "permission": "docker.manage",
             "target": {
               "kind": "stack",
@@ -1847,19 +2575,105 @@
                 "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
                 "maxLength": 63,
                 "from": "name"
+              },
+              "health_timeout": {
+                "type": "number",
+                "min": 0,
+                "max": 600,
+                "integer": true,
+                "default": 180
               }
             },
             "variants": [
               {
                 "script": "stack_action",
                 "args": {
-                  "op": "literal:pull"
+                  "op": "literal:update_images",
+                  "service": "literal:-",
+                  "health_timeout": "param.health_timeout"
                 }
               }
             ],
             "icon": "download",
             "job": true,
-            "after": "refresh"
+            "after": "refresh",
+            "confirm": {
+              "title": "Update the images of {name}?",
+              "text": "Bosun pulls the images, recreates only the services whose image changed, waits for them to be healthy and rolls back automatically if one is not. The previous images are kept.",
+              "destructive": false
+            }
+          },
+          {
+            "id": "stack_update_images_backup",
+            "label": "Back up, then update images",
+            "permission": "docker.backup_update",
+            "target": {
+              "kind": "stack",
+              "param": "name"
+            },
+            "kind": "script",
+            "params": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+                "maxLength": 63,
+                "from": "name"
+              },
+              "health_timeout": {
+                "type": "number",
+                "min": 0,
+                "max": 600,
+                "integer": true,
+                "default": 180
+              },
+              "settings": {
+                "type": "text",
+                "maxLength": 4000,
+                "maxLines": 100,
+                "linePattern": "^(#.*|[a-z_]+=.*)$",
+                "default": "volumes=true\nbinds=true\nstack_files=true\nimage=false\nconsistency=live\nkeep_last=0\nkeep_daily=7\nkeep_weekly=4\nkeep_monthly=6"
+              },
+              "destination": {
+                "type": "string",
+                "pattern": "^(auto|-|[A-Za-z0-9_-]{1,64})$",
+                "maxLength": 64,
+                "default": "auto"
+              }
+            },
+            "variants": [
+              {
+                "script": "stack_action",
+                "args": {
+                  "op": "literal:update_images",
+                  "service": "literal:-",
+                  "health_timeout": "param.health_timeout"
+                },
+                "before": {
+                  "script": "backup_run",
+                  "args": {
+                    "mode": "literal:run",
+                    "kind": "literal:stack",
+                    "name": "param.name",
+                    "settings": "param.settings"
+                  },
+                  "credentials": [
+                    {
+                      "kind": "backup_destination",
+                      "entry": "destination",
+                      "default": true
+                    }
+                  ]
+                }
+              }
+            ],
+            "icon": "download",
+            "job": true,
+            "after": "refresh",
+            "confirm": {
+              "title": "Back up, then update the images of {name}?",
+              "text": "Bosun takes a restic backup of the stack first and stops when it fails. Otherwise it pulls the images, recreates only the services whose image changed, waits for them to be healthy and rolls back automatically if one is not. The previous images are kept.",
+              "destructive": false
+            }
           },
           {
             "id": "stack_update",
@@ -1876,6 +2690,20 @@
                 "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
                 "maxLength": 63,
                 "from": "name"
+              },
+              "repo": {
+                "type": "string",
+                "maxLength": 300,
+                "default": "-",
+                "from": "repo",
+                "pattern": "^(-|https://[!-~]{1,290})$"
+              },
+              "credential": {
+                "type": "string",
+                "pattern": "^(auto|-|[A-Za-z0-9_-]{1,64})$",
+                "maxLength": 64,
+                "default": "auto",
+                "from": "credential"
               }
             },
             "variants": [
@@ -1883,7 +2711,14 @@
                 "script": "stack_action",
                 "args": {
                   "op": "literal:update"
-                }
+                },
+                "credentials": [
+                  {
+                    "kind": "git",
+                    "entry": "credential",
+                    "url": "repo"
+                  }
+                ]
               }
             ],
             "icon": "refresh-cw",
@@ -1906,6 +2741,20 @@
                 "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
                 "maxLength": 63,
                 "from": "name"
+              },
+              "repo": {
+                "type": "string",
+                "maxLength": 300,
+                "default": "-",
+                "from": "repo",
+                "pattern": "^(-|https://[!-~]{1,290})$"
+              },
+              "credential": {
+                "type": "string",
+                "pattern": "^(auto|-|[A-Za-z0-9_-]{1,64})$",
+                "maxLength": 64,
+                "default": "auto",
+                "from": "credential"
               }
             },
             "variants": [
@@ -1914,10 +2763,17 @@
                 "args": {
                   "op": "literal:update",
                   "allow_risky": "literal:true"
-                }
+                },
+                "credentials": [
+                  {
+                    "kind": "git",
+                    "entry": "credential",
+                    "url": "repo"
+                  }
+                ]
               }
             ],
-            "icon": "refresh-cw",
+            "icon": "power",
             "job": true,
             "after": "refresh",
             "confirm": {
@@ -2050,9 +2906,216 @@
               "title": "Install Docker on this server?",
               "text": "Adds Docker's apt repository (download.docker.com, key checked by its fingerprint) and installs Docker Engine with the Compose and Buildx plugins as root, then starts Docker and lets Bosun's service account use it. Debian, Ubuntu and their derivatives."
             }
+          },
+          {
+            "id": "backup_init",
+            "label": "Initialise the backup repository",
+            "permission": "docker.backup",
+            "kind": "script",
+            "params": {
+              "destination": {
+                "type": "string",
+                "pattern": "^(auto|-|[A-Za-z0-9_-]{1,64})$",
+                "maxLength": 64,
+                "default": "auto"
+              }
+            },
+            "variants": [
+              {
+                "script": "backup_run",
+                "args": {
+                  "mode": "literal:init"
+                },
+                "credentials": [
+                  {
+                    "kind": "backup_destination",
+                    "entry": "destination",
+                    "default": true
+                  }
+                ]
+              }
+            ],
+            "job": true,
+            "icon": "download",
+            "result": "toast",
+            "after": "refresh"
+          },
+          {
+            "id": "backup_dialog",
+            "label": "Back up…",
+            "permission": "docker.backup",
+            "kind": "screen",
+            "screen": "backup_target",
+            "icon": "download"
+          },
+          {
+            "id": "backup_run",
+            "label": "Back up",
+            "permission": "docker.backup",
+            "kind": "script",
+            "params": {
+              "mode": {
+                "type": "string",
+                "values": [
+                  "run",
+                  "init"
+                ],
+                "maxLength": 10,
+                "default": "run"
+              },
+              "kind": {
+                "type": "string",
+                "values": [
+                  "container",
+                  "stack"
+                ],
+                "maxLength": 20,
+                "default": "container",
+                "from": "kind"
+              },
+              "name": {
+                "type": "string",
+                "pattern": "^(-|[A-Za-z0-9][A-Za-z0-9_.-]{0,127})$",
+                "maxLength": 128,
+                "default": "-",
+                "from": "name"
+              },
+              "settings": {
+                "type": "text",
+                "maxLength": 4000,
+                "maxLines": 100,
+                "linePattern": "^(#.*|[a-z_]+=.*)$",
+                "default": ""
+              },
+              "destination": {
+                "type": "string",
+                "pattern": "^(auto|-|[A-Za-z0-9_-]{1,64})$",
+                "maxLength": 64,
+                "default": "auto"
+              }
+            },
+            "variants": [
+              {
+                "script": "backup_run",
+                "args": {
+                  "mode": "param.mode",
+                  "kind": "param.kind",
+                  "name": "param.name",
+                  "settings": "param.settings"
+                },
+                "credentials": [
+                  {
+                    "kind": "backup_destination",
+                    "entry": "destination",
+                    "default": true
+                  }
+                ]
+              }
+            ],
+            "job": true,
+            "icon": "download",
+            "result": "toast",
+            "after": "refresh",
+            "target": {
+              "byKind": "kind",
+              "param": "name"
+            }
+          },
+          {
+            "id": "backup_restore",
+            "label": "Restore or delete a backup",
+            "permission": "docker.restore",
+            "kind": "script",
+            "params": {
+              "mode": {
+                "type": "string",
+                "values": [
+                  "restore",
+                  "forget"
+                ],
+                "maxLength": 10,
+                "default": "restore"
+              },
+              "kind": {
+                "type": "string",
+                "values": [
+                  "container",
+                  "stack"
+                ],
+                "maxLength": 20,
+                "default": "container",
+                "from": "kind"
+              },
+              "name": {
+                "type": "string",
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$",
+                "maxLength": 128,
+                "from": "name"
+              },
+              "snapshot": {
+                "type": "string",
+                "pattern": "^[0-9a-f]{8,64}$",
+                "maxLength": 64,
+                "from": "id"
+              },
+              "settings": {
+                "type": "text",
+                "maxLength": 2000,
+                "maxLines": 20,
+                "linePattern": "^(#.*|[a-z_]+=.*)$",
+                "default": ""
+              },
+              "destination": {
+                "type": "string",
+                "pattern": "^(auto|-|[A-Za-z0-9_-]{1,64})$",
+                "maxLength": 64,
+                "default": "auto"
+              }
+            },
+            "variants": [
+              {
+                "script": "backup_restore",
+                "args": {
+                  "mode": "param.mode",
+                  "kind": "param.kind",
+                  "name": "param.name",
+                  "snapshot": "param.snapshot",
+                  "settings": "param.settings"
+                },
+                "credentials": [
+                  {
+                    "kind": "backup_destination",
+                    "entry": "destination",
+                    "default": true
+                  }
+                ]
+              }
+            ],
+            "job": true,
+            "icon": "upload",
+            "result": "toast",
+            "after": "refresh",
+            "confirm": {
+              "title": "Restore or delete this backup?",
+              "text": "Restoring replaces the data in the volumes and mapped folders and restarts the container or stack; files created after the backup are removed. Deleting removes the snapshot and cannot be undone.",
+              "destructive": true
+            },
+            "target": {
+              "byKind": "kind",
+              "param": "name"
+            }
           }
         ],
         "datasets": {
+          "reachability_check": {
+            "script": "reachability_check",
+            "cacheSec": 0,
+            "permission": "docker.view",
+            "target": {
+              "kind": "container",
+              "param": "container"
+            }
+          },
           "inspect": {
             "script": "inspect",
             "cacheSec": 0,
@@ -2065,6 +3128,16 @@
           "images": {
             "script": "images",
             "cacheSec": 5,
+            "permission": "docker.view"
+          },
+          "image_updates": {
+            "script": "image_updates",
+            "cacheSec": 300,
+            "permission": "docker.view"
+          },
+          "image_updates_summary": {
+            "script": "image_updates",
+            "cacheSec": 300,
             "permission": "docker.view"
           },
           "volumes": {
@@ -2130,22 +3203,61 @@
           "git_branches": {
             "script": "git_branches",
             "cacheSec": 30,
-            "permission": "docker.manage"
+            "permission": "docker.manage",
+            "credentials": [
+              {
+                "kind": "git",
+                "entry": "credential",
+                "url": "repo"
+              }
+            ]
           },
           "git_files": {
             "script": "git_files",
             "cacheSec": 30,
-            "permission": "docker.manage"
+            "permission": "docker.manage",
+            "credentials": [
+              {
+                "kind": "git",
+                "entry": "credential",
+                "url": "repo"
+              }
+            ]
           },
           "git_services": {
             "script": "git_services",
             "cacheSec": 30,
-            "permission": "docker.manage"
+            "permission": "docker.manage",
+            "credentials": [
+              {
+                "kind": "git",
+                "entry": "credential",
+                "url": "repo"
+              }
+            ]
           },
           "host_detect": {
             "script": "host_detect",
             "cacheSec": 0,
             "permission": "docker.view"
+          },
+          "backups": {
+            "script": "backup_restore",
+            "cacheSec": 10,
+            "permission": "docker.backup",
+            "resources": {
+              "container": "container",
+              "stack": "stack"
+            },
+            "credentials": [
+              {
+                "kind": "backup_destination",
+                "entry": "destination",
+                "default": true,
+                "required": false
+              }
+            ],
+            "args": {}
           }
         },
         "screens": {
@@ -2180,6 +3292,10 @@
                 "args": {
                   "name": "context.name"
                 }
+              },
+              "images": {
+                "dataset": "images",
+                "args": {}
               }
             },
             "blocks": [
@@ -2216,8 +3332,9 @@
                 "fields": [
                   {
                     "name": "h_general",
-                    "label": "General",
-                    "input": "heading"
+                    "label": "Container",
+                    "input": "heading",
+                    "tab": "basics"
                   },
                   {
                     "name": "name",
@@ -2225,7 +3342,8 @@
                     "input": "text",
                     "value": "datasets.cur.settings.name",
                     "required": true,
-                    "placeholder": "my-container"
+                    "placeholder": "my-container",
+                    "tab": "basics"
                   },
                   {
                     "name": "image",
@@ -2233,7 +3351,13 @@
                     "input": "text",
                     "value": "datasets.cur.settings.image",
                     "required": true,
-                    "placeholder": "nginx:latest"
+                    "placeholder": "nginx:latest",
+                    "tab": "basics",
+                    "suggest": {
+                      "path": "datasets.images",
+                      "value": "ref"
+                    },
+                    "help": "Pulled first when it is not on the host. Type a few letters to pick from the images on this host."
                   },
                   {
                     "name": "restart",
@@ -2257,7 +3381,8 @@
                         "value": "on-failure",
                         "label": "On failure"
                       }
-                    ]
+                    ],
+                    "tab": "basics"
                   },
                   {
                     "name": "cmd",
@@ -2265,39 +3390,39 @@
                     "input": "lines",
                     "value": "datasets.cur.settings.cmd",
                     "placeholder": "argument",
-                    "help": "Leave empty to use the command of the image."
+                    "help": "Leave empty to use the command of the image.",
+                    "tab": "advanced"
                   },
                   {
                     "name": "entrypoint",
                     "label": "Entrypoint (one argument per line)",
                     "input": "lines",
                     "value": "datasets.cur.settings.entrypoint",
-                    "placeholder": "argument"
+                    "placeholder": "argument",
+                    "tab": "advanced"
                   },
                   {
                     "name": "workdir",
                     "label": "Working directory",
                     "input": "text",
                     "value": "datasets.cur.settings.workdir",
-                    "placeholder": "/app"
+                    "placeholder": "/app",
+                    "tab": "advanced"
                   },
                   {
                     "name": "user",
                     "label": "User",
                     "input": "text",
                     "value": "datasets.cur.settings.user",
-                    "placeholder": "1000:1000"
+                    "placeholder": "1000:1000",
+                    "tab": "advanced"
                   },
                   {
                     "name": "hostname",
                     "label": "Hostname",
                     "input": "text",
-                    "value": "datasets.cur.settings.hostname"
-                  },
-                  {
-                    "name": "h_net",
-                    "label": "Ports and network",
-                    "input": "heading"
+                    "value": "datasets.cur.settings.hostname",
+                    "tab": "advanced"
                   },
                   {
                     "name": "ports_go",
@@ -2309,32 +3434,29 @@
                         "ref": "values.image"
                       },
                       "busy": "Looking at the image…"
-                    }
+                    },
+                    "tab": "basics"
                   },
                   {
                     "name": "port",
                     "label": "Published ports",
                     "input": "rows",
                     "value": "datasets.cur.settings.port",
-                    "help": "Which port of the host reaches which port of the container. \"Publish all exposed ports\" picks a free port on the host for every port the image declares; the ports are kept when you edit the container again.",
+                    "help": "Host port → container port, and /udp for UDP. “Publish all exposed ports” picks a free host port for each port of the image.",
                     "columns": [
-                      {
-                        "name": "host_ip",
-                        "label": "Host address (optional)",
-                        "input": "text",
-                        "placeholder": "127.0.0.1"
-                      },
                       {
                         "name": "host_port",
                         "label": "Host port",
                         "input": "number",
-                        "placeholder": "8080"
+                        "placeholder": "8080",
+                        "validate": "port"
                       },
                       {
                         "name": "container_port",
-                        "label": "Container port",
+                        "label": "→ Container port",
                         "input": "number",
-                        "placeholder": "80"
+                        "placeholder": "80",
+                        "validate": "port"
                       },
                       {
                         "name": "protocol",
@@ -2355,6 +3477,13 @@
                           }
                         ],
                         "default": "tcp"
+                      },
+                      {
+                        "name": "host_ip",
+                        "label": "Host address",
+                        "input": "text",
+                        "placeholder": "127.0.0.1",
+                        "advanced": true
                       }
                     ],
                     "format": [
@@ -2375,7 +3504,14 @@
                         "prefix": "/"
                       }
                     ],
-                    "parse": "^(?:(?<host_ip>[0-9a-fA-F:.]+?):)?(?<host_port>[0-9]+):(?<container_port>[0-9]+)(?:/(?<protocol>tcp|udp|sctp))?$"
+                    "parse": "^(?:(?<host_ip>[0-9a-fA-F:.]+?):)?(?<host_port>[0-9]+):(?<container_port>[0-9]+)(?:/(?<protocol>tcp|udp|sctp))?$",
+                    "tab": "basics",
+                    "conflict": {
+                      "column": "host_port",
+                      "path": "data",
+                      "value": "ports",
+                      "exclude": "context.name"
+                    }
                   },
                   {
                     "name": "network",
@@ -2385,6 +3521,12 @@
                     "optionsFrom": {
                       "path": "datasets.networks",
                       "value": "name"
+                    },
+                    "tab": "basics",
+                    "elevated": {
+                      "values": [
+                        "host"
+                      ]
                     }
                   },
                   {
@@ -2392,33 +3534,31 @@
                     "label": "Network aliases",
                     "input": "lines",
                     "value": "datasets.cur.settings.network_alias",
-                    "placeholder": "alias"
+                    "placeholder": "alias",
+                    "tab": "advanced"
                   },
                   {
                     "name": "dns",
                     "label": "DNS servers",
                     "input": "lines",
                     "value": "datasets.cur.settings.dns",
-                    "placeholder": "1.1.1.1"
+                    "placeholder": "1.1.1.1",
+                    "tab": "advanced"
                   },
                   {
                     "name": "add_host",
                     "label": "Extra hosts",
                     "input": "lines",
                     "value": "datasets.cur.settings.add_host",
-                    "placeholder": "host:10.0.0.5"
-                  },
-                  {
-                    "name": "h_storage",
-                    "label": "Storage",
-                    "input": "heading"
+                    "placeholder": "host:10.0.0.5",
+                    "tab": "advanced"
                   },
                   {
                     "name": "volume",
                     "label": "Volumes and folders",
                     "input": "rows",
                     "value": "datasets.cur.settings.volume",
-                    "help": "A volume is storage Docker manages; a folder is a folder of the host shown inside the container. Read only keeps the container from changing it.",
+                    "help": "A volume is storage Docker manages; a folder of the host is a path such as /srv/data. Read only keeps the container from changing it.",
                     "columns": [
                       {
                         "name": "type",
@@ -2438,13 +3578,14 @@
                       },
                       {
                         "name": "source",
-                        "label": "Volume name or host folder",
+                        "label": "Volume or host folder",
                         "input": "text",
                         "placeholder": "my-volume or /srv/data",
                         "suggest": {
                           "path": "datasets.volumes",
                           "value": "name"
-                        }
+                        },
+                        "custom": "New volume…"
                       },
                       {
                         "name": "target",
@@ -2493,6 +3634,32 @@
                         "then": "folder",
                         "else": "volume"
                       }
+                    },
+                    "tab": "storage",
+                    "elevated": {
+                      "pathColumn": "source",
+                      "paths": [
+                        "/etc",
+                        "/root",
+                        "/proc",
+                        "/sys",
+                        "/dev",
+                        "/boot",
+                        "/usr",
+                        "/bin",
+                        "/sbin",
+                        "/lib",
+                        "/lib32",
+                        "/lib64",
+                        "/libx32",
+                        "/run",
+                        "/var/run",
+                        "/var/lib/docker",
+                        "/var/lib/containerd",
+                        "/var/lib/kubelet",
+                        "/var/spool/cron"
+                      ],
+                      "homes": "/home"
                     }
                   },
                   {
@@ -2500,12 +3667,8 @@
                     "label": "Temporary file systems",
                     "input": "lines",
                     "value": "datasets.cur.settings.tmpfs",
-                    "placeholder": "/tmp"
-                  },
-                  {
-                    "name": "h_env",
-                    "label": "Environment and labels",
-                    "input": "heading"
+                    "placeholder": "/tmp",
+                    "tab": "storage"
                   },
                   {
                     "name": "env",
@@ -2513,18 +3676,16 @@
                     "input": "pairs",
                     "value": "datasets.cur.settings.env",
                     "mask": "secret-names",
-                    "help": "Values of names such as PASSWORD or TOKEN are hidden and kept out of logs."
+                    "help": "Values of names such as PASSWORD or TOKEN are hidden and kept out of logs.",
+                    "tab": "environment",
+                    "bulk": "env"
                   },
                   {
                     "name": "label",
                     "label": "Labels",
                     "input": "pairs",
-                    "value": "datasets.cur.settings.label"
-                  },
-                  {
-                    "name": "h_res",
-                    "label": "Resources",
-                    "input": "heading"
+                    "value": "datasets.cur.settings.label",
+                    "tab": "environment"
                   },
                   {
                     "name": "memory",
@@ -2532,7 +3693,9 @@
                     "input": "text",
                     "value": "datasets.cur.settings.memory",
                     "placeholder": "512m",
-                    "help": "Empty: no limit."
+                    "help": "Empty: no limit.",
+                    "tab": "resources",
+                    "validate": "memory"
                   },
                   {
                     "name": "cpus",
@@ -2540,7 +3703,9 @@
                     "input": "text",
                     "value": "datasets.cur.settings.cpus",
                     "placeholder": "1.5",
-                    "help": "Number of CPUs. Empty: no limit."
+                    "help": "Number of CPUs. Empty: no limit.",
+                    "tab": "resources",
+                    "validate": "cpus"
                   },
                   {
                     "name": "gpus",
@@ -2556,106 +3721,110 @@
                         "value": "all",
                         "label": "All (needs the NVIDIA runtime)"
                       }
-                    ]
-                  },
-                  {
-                    "name": "h_run",
-                    "label": "Runtime",
-                    "input": "heading"
+                    ],
+                    "tab": "resources"
                   },
                   {
                     "name": "tty",
                     "label": "Allocate a terminal (TTY)",
                     "input": "checkbox",
-                    "value": "datasets.cur.settings.tty"
+                    "value": "datasets.cur.settings.tty",
+                    "tab": "advanced"
                   },
                   {
                     "name": "interactive",
                     "label": "Keep input open",
                     "input": "checkbox",
-                    "value": "datasets.cur.settings.interactive"
+                    "value": "datasets.cur.settings.interactive",
+                    "tab": "advanced"
                   },
                   {
                     "name": "init",
                     "label": "Run an init process",
                     "input": "checkbox",
-                    "value": "datasets.cur.settings.init"
+                    "value": "datasets.cur.settings.init",
+                    "tab": "advanced"
                   },
                   {
                     "name": "read_only",
                     "label": "Read-only root file system",
                     "input": "checkbox",
-                    "value": "datasets.cur.settings.read_only"
+                    "value": "datasets.cur.settings.read_only",
+                    "tab": "advanced"
                   },
                   {
                     "name": "stop_signal",
                     "label": "Stop signal",
                     "input": "text",
                     "value": "datasets.cur.settings.stop_signal",
-                    "placeholder": "SIGTERM"
+                    "placeholder": "SIGTERM",
+                    "tab": "advanced"
                   },
                   {
                     "name": "stop_timeout",
                     "label": "Stop timeout (seconds)",
                     "input": "number",
-                    "value": "datasets.cur.settings.stop_timeout"
+                    "value": "datasets.cur.settings.stop_timeout",
+                    "tab": "advanced",
+                    "validate": "number"
                   },
                   {
                     "name": "log_driver",
                     "label": "Log driver",
                     "input": "text",
                     "value": "datasets.cur.settings.log_driver",
-                    "placeholder": "json-file"
+                    "placeholder": "json-file",
+                    "tab": "advanced"
                   },
                   {
                     "name": "log_opt",
                     "label": "Log options",
                     "input": "pairs",
-                    "value": "datasets.cur.settings.log_opt"
-                  },
-                  {
-                    "name": "h_health",
-                    "label": "Health check",
-                    "input": "heading"
+                    "value": "datasets.cur.settings.log_opt",
+                    "tab": "advanced"
                   },
                   {
                     "name": "health_cmd",
                     "label": "Command",
                     "input": "text",
                     "value": "datasets.cur.settings.health_cmd",
-                    "placeholder": "curl -f http://localhost/ || exit 1"
+                    "placeholder": "curl -f http://localhost/ || exit 1",
+                    "tab": "advanced"
                   },
                   {
                     "name": "health_interval",
                     "label": "Interval",
                     "input": "text",
                     "value": "datasets.cur.settings.health_interval",
-                    "placeholder": "30s"
+                    "placeholder": "30s",
+                    "tab": "advanced",
+                    "validate": "duration"
                   },
                   {
                     "name": "health_timeout",
                     "label": "Timeout",
                     "input": "text",
                     "value": "datasets.cur.settings.health_timeout",
-                    "placeholder": "5s"
+                    "placeholder": "5s",
+                    "tab": "advanced",
+                    "validate": "duration"
                   },
                   {
                     "name": "health_retries",
                     "label": "Retries",
                     "input": "number",
-                    "value": "datasets.cur.settings.health_retries"
-                  },
-                  {
-                    "name": "h_risky",
-                    "label": "Elevated options (they can give the container control over the host)",
-                    "input": "heading"
+                    "value": "datasets.cur.settings.health_retries",
+                    "tab": "advanced",
+                    "validate": "number"
                   },
                   {
                     "name": "privileged",
                     "label": "Privileged mode",
                     "input": "checkbox",
                     "value": "datasets.cur.settings.privileged",
-                    "warn": "Privileged containers have full access to the host."
+                    "warn": "Privileged containers have full access to the host.",
+                    "tab": "elevated",
+                    "elevated": true
                   },
                   {
                     "name": "pid",
@@ -2672,7 +3841,13 @@
                         "label": "Host"
                       }
                     ],
-                    "warn": "The container can see and signal every process of the host."
+                    "warn": "The container can see and signal every process of the host.",
+                    "tab": "elevated",
+                    "elevated": {
+                      "values": [
+                        "host"
+                      ]
+                    }
                   },
                   {
                     "name": "ipc",
@@ -2689,7 +3864,13 @@
                         "label": "Host"
                       }
                     ],
-                    "warn": "The container shares memory with host processes."
+                    "warn": "The container shares memory with host processes.",
+                    "tab": "elevated",
+                    "elevated": {
+                      "values": [
+                        "host"
+                      ]
+                    }
                   },
                   {
                     "name": "cap_add",
@@ -2697,14 +3878,34 @@
                     "input": "lines",
                     "value": "datasets.cur.settings.cap_add",
                     "placeholder": "NET_ADMIN",
-                    "warn": "Extra capabilities can be used to escape the container."
+                    "warn": "Extra capabilities can be used to escape the container.",
+                    "tab": "elevated",
+                    "elevated": {
+                      "except": [
+                        "CHOWN",
+                        "DAC_OVERRIDE",
+                        "FSETID",
+                        "FOWNER",
+                        "MKNOD",
+                        "NET_RAW",
+                        "SETGID",
+                        "SETUID",
+                        "SETFCAP",
+                        "SETPCAP",
+                        "NET_BIND_SERVICE",
+                        "SYS_CHROOT",
+                        "KILL",
+                        "AUDIT_WRITE"
+                      ]
+                    }
                   },
                   {
                     "name": "cap_drop",
                     "label": "Dropped capabilities",
                     "input": "lines",
                     "value": "datasets.cur.settings.cap_drop",
-                    "placeholder": "MKNOD"
+                    "placeholder": "MKNOD",
+                    "tab": "elevated"
                   },
                   {
                     "name": "device",
@@ -2712,7 +3913,9 @@
                     "input": "lines",
                     "value": "datasets.cur.settings.device",
                     "placeholder": "/dev/ttyUSB0:/dev/ttyUSB0",
-                    "warn": "Host devices are handed to the container."
+                    "warn": "Host devices are handed to the container.",
+                    "tab": "elevated",
+                    "elevated": true
                   },
                   {
                     "name": "security_opt",
@@ -2720,14 +3923,26 @@
                     "input": "lines",
                     "value": "datasets.cur.settings.security_opt",
                     "placeholder": "seccomp=unconfined",
-                    "warn": "Disabling a security profile removes a protection of the container."
+                    "warn": "Disabling a security profile removes a protection of the container.",
+                    "tab": "elevated",
+                    "elevated": {
+                      "except": [
+                        "seccomp=default",
+                        "seccomp:default",
+                        "apparmor=docker-default",
+                        "no-new-privileges:true",
+                        "no-new-privileges=true"
+                      ]
+                    }
                   },
                   {
                     "name": "sysctl",
                     "label": "Kernel parameters",
                     "input": "pairs",
                     "value": "datasets.cur.settings.sysctl",
-                    "warn": "Kernel parameters of the container can affect the host."
+                    "warn": "Kernel parameters of the container can affect the host.",
+                    "tab": "elevated",
+                    "elevated": true
                   }
                 ],
                 "submits": [
@@ -2744,9 +3959,89 @@
                     "style": "danger",
                     "params": {
                       "name": "context.name"
-                    }
+                    },
+                    "onlyWhenElevated": true
                   }
-                ]
+                ],
+                "tabs": [
+                  {
+                    "id": "basics",
+                    "label": "Basics"
+                  },
+                  {
+                    "id": "storage",
+                    "label": "Storage"
+                  },
+                  {
+                    "id": "environment",
+                    "label": "Environment"
+                  },
+                  {
+                    "id": "resources",
+                    "label": "Resources"
+                  },
+                  {
+                    "id": "advanced",
+                    "label": "Advanced"
+                  },
+                  {
+                    "id": "elevated",
+                    "label": "Elevated"
+                  }
+                ],
+                "review": {
+                  "label": "Command",
+                  "preview": {
+                    "program": "docker run -d",
+                    "settings": {
+                      "name": "--name",
+                      "restart": "--restart",
+                      "port": "--publish",
+                      "volume": "--volume",
+                      "tmpfs": "--tmpfs",
+                      "env": "--env",
+                      "label": "--label",
+                      "network": "--network",
+                      "network_alias": "--network-alias",
+                      "dns": "--dns",
+                      "add_host": "--add-host",
+                      "log_driver": "--log-driver",
+                      "log_opt": "--log-opt",
+                      "stop_signal": "--stop-signal",
+                      "stop_timeout": "--stop-timeout",
+                      "health_cmd": "--health-cmd",
+                      "health_interval": "--health-interval",
+                      "health_timeout": "--health-timeout",
+                      "health_retries": "--health-retries",
+                      "user": "--user",
+                      "workdir": "--workdir",
+                      "hostname": "--hostname",
+                      "memory": "--memory",
+                      "cpus": "--cpus",
+                      "gpus": "--gpus",
+                      "pid": "--pid",
+                      "ipc": "--ipc",
+                      "cap_add": "--cap-add",
+                      "cap_drop": "--cap-drop",
+                      "device": "--device",
+                      "security_opt": "--security-opt",
+                      "sysctl": "--sysctl"
+                    },
+                    "flags": {
+                      "tty": "--tty",
+                      "interactive": "--interactive",
+                      "init": "--init",
+                      "read_only": "--read-only",
+                      "privileged": "--privileged"
+                    },
+                    "entrypoint": "entrypoint",
+                    "image": "image",
+                    "args": [
+                      "image",
+                      "cmd"
+                    ]
+                  }
+                }
               },
               {
                 "type": "section",
@@ -2803,6 +4098,10 @@
               "volumes": {
                 "dataset": "volumes",
                 "args": {}
+              },
+              "images": {
+                "dataset": "images",
+                "args": {}
               }
             },
             "blocks": [
@@ -2814,7 +4113,8 @@
                     "name": "h_import",
                     "label": "Import from a docker run command or a compose file",
                     "input": "heading",
-                    "collapsed": true
+                    "collapsed": true,
+                    "tab": "basics"
                   },
                   {
                     "name": "import_text",
@@ -2824,7 +4124,8 @@
                     "height": 8,
                     "upload": true,
                     "placeholder": "docker run -d --name web -p 8080:80 nginx:alpine",
-                    "help": "Nothing you paste is kept: it only fills in the form below."
+                    "help": "Nothing you paste is kept: it only fills in the form below.",
+                    "tab": "basics"
                   },
                   {
                     "name": "import_go",
@@ -2836,19 +4137,26 @@
                         "input": "values.import_text"
                       },
                       "busy": "Converting…"
-                    }
+                    },
+                    "tab": "basics"
                   },
                   {
                     "name": "h_general",
-                    "label": "General",
-                    "input": "heading"
+                    "label": "Container",
+                    "input": "heading",
+                    "tab": "basics"
                   },
                   {
                     "name": "name",
                     "label": "Name",
                     "input": "text",
                     "required": true,
-                    "placeholder": "my-container"
+                    "placeholder": "my-container",
+                    "tab": "basics",
+                    "defaultFrom": {
+                      "field": "image",
+                      "slug": true
+                    }
                   },
                   {
                     "name": "image",
@@ -2857,7 +4165,12 @@
                     "required": true,
                     "placeholder": "nginx:latest",
                     "value": "context.ref",
-                    "help": "Pulled first when it is not on the host."
+                    "help": "Pulled first when it is not on the host. Type a few letters to pick from the images on this host.",
+                    "tab": "basics",
+                    "suggest": {
+                      "path": "datasets.images",
+                      "value": "ref"
+                    }
                   },
                   {
                     "name": "restart",
@@ -2880,42 +4193,44 @@
                         "value": "on-failure",
                         "label": "On failure"
                       }
-                    ]
+                    ],
+                    "tab": "basics",
+                    "default": "unless-stopped"
                   },
                   {
                     "name": "cmd",
                     "label": "Command (one argument per line)",
                     "input": "lines",
                     "placeholder": "argument",
-                    "help": "Leave empty to use the command of the image."
+                    "help": "Leave empty to use the command of the image.",
+                    "tab": "advanced"
                   },
                   {
                     "name": "entrypoint",
                     "label": "Entrypoint (one argument per line)",
                     "input": "lines",
-                    "placeholder": "argument"
+                    "placeholder": "argument",
+                    "tab": "advanced"
                   },
                   {
                     "name": "workdir",
                     "label": "Working directory",
                     "input": "text",
-                    "placeholder": "/app"
+                    "placeholder": "/app",
+                    "tab": "advanced"
                   },
                   {
                     "name": "user",
                     "label": "User",
                     "input": "text",
-                    "placeholder": "1000:1000"
+                    "placeholder": "1000:1000",
+                    "tab": "advanced"
                   },
                   {
                     "name": "hostname",
                     "label": "Hostname",
-                    "input": "text"
-                  },
-                  {
-                    "name": "h_net",
-                    "label": "Ports and network",
-                    "input": "heading"
+                    "input": "text",
+                    "tab": "advanced"
                   },
                   {
                     "name": "ports_go",
@@ -2927,31 +4242,28 @@
                         "ref": "values.image"
                       },
                       "busy": "Looking at the image…"
-                    }
+                    },
+                    "tab": "basics"
                   },
                   {
                     "name": "port",
                     "label": "Published ports",
                     "input": "rows",
-                    "help": "Which port of the host reaches which port of the container. \"Publish all exposed ports\" picks a free port on the host for every port the image declares; the ports are kept when you edit the container again.",
+                    "help": "Host port → container port, and /udp for UDP. “Publish all exposed ports” picks a free host port for each port of the image.",
                     "columns": [
-                      {
-                        "name": "host_ip",
-                        "label": "Host address (optional)",
-                        "input": "text",
-                        "placeholder": "127.0.0.1"
-                      },
                       {
                         "name": "host_port",
                         "label": "Host port",
                         "input": "number",
-                        "placeholder": "8080"
+                        "placeholder": "8080",
+                        "validate": "port"
                       },
                       {
                         "name": "container_port",
-                        "label": "Container port",
+                        "label": "→ Container port",
                         "input": "number",
-                        "placeholder": "80"
+                        "placeholder": "80",
+                        "validate": "port"
                       },
                       {
                         "name": "protocol",
@@ -2972,6 +4284,13 @@
                           }
                         ],
                         "default": "tcp"
+                      },
+                      {
+                        "name": "host_ip",
+                        "label": "Host address",
+                        "input": "text",
+                        "placeholder": "127.0.0.1",
+                        "advanced": true
                       }
                     ],
                     "format": [
@@ -2992,7 +4311,13 @@
                         "prefix": "/"
                       }
                     ],
-                    "parse": "^(?:(?<host_ip>[0-9a-fA-F:.]+?):)?(?<host_port>[0-9]+):(?<container_port>[0-9]+)(?:/(?<protocol>tcp|udp|sctp))?$"
+                    "parse": "^(?:(?<host_ip>[0-9a-fA-F:.]+?):)?(?<host_port>[0-9]+):(?<container_port>[0-9]+)(?:/(?<protocol>tcp|udp|sctp))?$",
+                    "tab": "basics",
+                    "conflict": {
+                      "column": "host_port",
+                      "path": "data",
+                      "value": "ports"
+                    }
                   },
                   {
                     "name": "network",
@@ -3001,36 +4326,40 @@
                     "optionsFrom": {
                       "path": "datasets.networks",
                       "value": "name"
+                    },
+                    "tab": "basics",
+                    "elevated": {
+                      "values": [
+                        "host"
+                      ]
                     }
                   },
                   {
                     "name": "network_alias",
                     "label": "Network aliases",
                     "input": "lines",
-                    "placeholder": "alias"
+                    "placeholder": "alias",
+                    "tab": "advanced"
                   },
                   {
                     "name": "dns",
                     "label": "DNS servers",
                     "input": "lines",
-                    "placeholder": "1.1.1.1"
+                    "placeholder": "1.1.1.1",
+                    "tab": "advanced"
                   },
                   {
                     "name": "add_host",
                     "label": "Extra hosts",
                     "input": "lines",
-                    "placeholder": "host:10.0.0.5"
-                  },
-                  {
-                    "name": "h_storage",
-                    "label": "Storage",
-                    "input": "heading"
+                    "placeholder": "host:10.0.0.5",
+                    "tab": "advanced"
                   },
                   {
                     "name": "volume",
                     "label": "Volumes and folders",
                     "input": "rows",
-                    "help": "A volume is storage Docker manages; a folder is a folder of the host shown inside the container. Read only keeps the container from changing it.",
+                    "help": "A volume is storage Docker manages; a folder of the host is a path such as /srv/data. Read only keeps the container from changing it.",
                     "columns": [
                       {
                         "name": "type",
@@ -3050,13 +4379,14 @@
                       },
                       {
                         "name": "source",
-                        "label": "Volume name or host folder",
+                        "label": "Volume or host folder",
                         "input": "text",
                         "placeholder": "my-volume or /srv/data",
                         "suggest": {
                           "path": "datasets.volumes",
                           "value": "name"
-                        }
+                        },
+                        "custom": "New volume…"
                       },
                       {
                         "name": "target",
@@ -3105,49 +4435,73 @@
                         "then": "folder",
                         "else": "volume"
                       }
+                    },
+                    "tab": "storage",
+                    "elevated": {
+                      "pathColumn": "source",
+                      "paths": [
+                        "/etc",
+                        "/root",
+                        "/proc",
+                        "/sys",
+                        "/dev",
+                        "/boot",
+                        "/usr",
+                        "/bin",
+                        "/sbin",
+                        "/lib",
+                        "/lib32",
+                        "/lib64",
+                        "/libx32",
+                        "/run",
+                        "/var/run",
+                        "/var/lib/docker",
+                        "/var/lib/containerd",
+                        "/var/lib/kubelet",
+                        "/var/spool/cron"
+                      ],
+                      "homes": "/home"
                     }
                   },
                   {
                     "name": "tmpfs",
                     "label": "Temporary file systems",
                     "input": "lines",
-                    "placeholder": "/tmp"
-                  },
-                  {
-                    "name": "h_env",
-                    "label": "Environment and labels",
-                    "input": "heading"
+                    "placeholder": "/tmp",
+                    "tab": "storage"
                   },
                   {
                     "name": "env",
                     "label": "Environment variables",
                     "input": "pairs",
                     "mask": "secret-names",
-                    "help": "Values of names such as PASSWORD or TOKEN are hidden and kept out of logs."
+                    "help": "Values of names such as PASSWORD or TOKEN are hidden and kept out of logs.",
+                    "tab": "environment",
+                    "bulk": "env"
                   },
                   {
                     "name": "label",
                     "label": "Labels",
-                    "input": "pairs"
-                  },
-                  {
-                    "name": "h_res",
-                    "label": "Resources",
-                    "input": "heading"
+                    "input": "pairs",
+                    "tab": "environment"
                   },
                   {
                     "name": "memory",
                     "label": "Memory limit",
                     "input": "text",
                     "placeholder": "512m",
-                    "help": "Empty: no limit."
+                    "help": "Empty: no limit.",
+                    "tab": "resources",
+                    "validate": "memory"
                   },
                   {
                     "name": "cpus",
                     "label": "CPU limit",
                     "input": "text",
                     "placeholder": "1.5",
-                    "help": "Number of CPUs. Empty: no limit."
+                    "help": "Number of CPUs. Empty: no limit.",
+                    "tab": "resources",
+                    "validate": "cpus"
                   },
                   {
                     "name": "gpus",
@@ -3162,93 +4516,97 @@
                         "value": "all",
                         "label": "All (needs the NVIDIA runtime)"
                       }
-                    ]
-                  },
-                  {
-                    "name": "h_run",
-                    "label": "Runtime",
-                    "input": "heading"
+                    ],
+                    "tab": "resources"
                   },
                   {
                     "name": "tty",
                     "label": "Allocate a terminal (TTY)",
-                    "input": "checkbox"
+                    "input": "checkbox",
+                    "tab": "advanced"
                   },
                   {
                     "name": "interactive",
                     "label": "Keep input open",
-                    "input": "checkbox"
+                    "input": "checkbox",
+                    "tab": "advanced"
                   },
                   {
                     "name": "init",
                     "label": "Run an init process",
-                    "input": "checkbox"
+                    "input": "checkbox",
+                    "tab": "advanced"
                   },
                   {
                     "name": "read_only",
                     "label": "Read-only root file system",
-                    "input": "checkbox"
+                    "input": "checkbox",
+                    "tab": "advanced"
                   },
                   {
                     "name": "stop_signal",
                     "label": "Stop signal",
                     "input": "text",
-                    "placeholder": "SIGTERM"
+                    "placeholder": "SIGTERM",
+                    "tab": "advanced"
                   },
                   {
                     "name": "stop_timeout",
                     "label": "Stop timeout (seconds)",
-                    "input": "number"
+                    "input": "number",
+                    "tab": "advanced",
+                    "validate": "number"
                   },
                   {
                     "name": "log_driver",
                     "label": "Log driver",
                     "input": "text",
-                    "placeholder": "json-file"
+                    "placeholder": "json-file",
+                    "tab": "advanced"
                   },
                   {
                     "name": "log_opt",
                     "label": "Log options",
-                    "input": "pairs"
-                  },
-                  {
-                    "name": "h_health",
-                    "label": "Health check",
-                    "input": "heading"
+                    "input": "pairs",
+                    "tab": "advanced"
                   },
                   {
                     "name": "health_cmd",
                     "label": "Command",
                     "input": "text",
-                    "placeholder": "curl -f http://localhost/ || exit 1"
+                    "placeholder": "curl -f http://localhost/ || exit 1",
+                    "tab": "advanced"
                   },
                   {
                     "name": "health_interval",
                     "label": "Interval",
                     "input": "text",
-                    "placeholder": "30s"
+                    "placeholder": "30s",
+                    "tab": "advanced",
+                    "validate": "duration"
                   },
                   {
                     "name": "health_timeout",
                     "label": "Timeout",
                     "input": "text",
-                    "placeholder": "5s"
+                    "placeholder": "5s",
+                    "tab": "advanced",
+                    "validate": "duration"
                   },
                   {
                     "name": "health_retries",
                     "label": "Retries",
-                    "input": "number"
-                  },
-                  {
-                    "name": "h_risky",
-                    "label": "Elevated options (they can give the container control over the host)",
-                    "input": "heading"
+                    "input": "number",
+                    "tab": "advanced",
+                    "validate": "number"
                   },
                   {
                     "name": "privileged",
                     "label": "Privileged mode",
                     "input": "checkbox",
-                    "warn": "Privileged containers have full access to the host."
+                    "warn": "Privileged containers have full access to the host.",
+                    "tab": "elevated",
+                    "elevated": true
                   },
                   {
                     "name": "pid",
@@ -3264,7 +4622,13 @@
                         "label": "Host"
                       }
                     ],
-                    "warn": "The container can see and signal every process of the host."
+                    "warn": "The container can see and signal every process of the host.",
+                    "tab": "elevated",
+                    "elevated": {
+                      "values": [
+                        "host"
+                      ]
+                    }
                   },
                   {
                     "name": "ipc",
@@ -3280,40 +4644,80 @@
                         "label": "Host"
                       }
                     ],
-                    "warn": "The container shares memory with host processes."
+                    "warn": "The container shares memory with host processes.",
+                    "tab": "elevated",
+                    "elevated": {
+                      "values": [
+                        "host"
+                      ]
+                    }
                   },
                   {
                     "name": "cap_add",
                     "label": "Added capabilities",
                     "input": "lines",
                     "placeholder": "NET_ADMIN",
-                    "warn": "Extra capabilities can be used to escape the container."
+                    "warn": "Extra capabilities can be used to escape the container.",
+                    "tab": "elevated",
+                    "elevated": {
+                      "except": [
+                        "CHOWN",
+                        "DAC_OVERRIDE",
+                        "FSETID",
+                        "FOWNER",
+                        "MKNOD",
+                        "NET_RAW",
+                        "SETGID",
+                        "SETUID",
+                        "SETFCAP",
+                        "SETPCAP",
+                        "NET_BIND_SERVICE",
+                        "SYS_CHROOT",
+                        "KILL",
+                        "AUDIT_WRITE"
+                      ]
+                    }
                   },
                   {
                     "name": "cap_drop",
                     "label": "Dropped capabilities",
                     "input": "lines",
-                    "placeholder": "MKNOD"
+                    "placeholder": "MKNOD",
+                    "tab": "elevated"
                   },
                   {
                     "name": "device",
                     "label": "Devices",
                     "input": "lines",
                     "placeholder": "/dev/ttyUSB0:/dev/ttyUSB0",
-                    "warn": "Host devices are handed to the container."
+                    "warn": "Host devices are handed to the container.",
+                    "tab": "elevated",
+                    "elevated": true
                   },
                   {
                     "name": "security_opt",
                     "label": "Security options",
                     "input": "lines",
                     "placeholder": "seccomp=unconfined",
-                    "warn": "Disabling a security profile removes a protection of the container."
+                    "warn": "Disabling a security profile removes a protection of the container.",
+                    "tab": "elevated",
+                    "elevated": {
+                      "except": [
+                        "seccomp=default",
+                        "seccomp:default",
+                        "apparmor=docker-default",
+                        "no-new-privileges:true",
+                        "no-new-privileges=true"
+                      ]
+                    }
                   },
                   {
                     "name": "sysctl",
                     "label": "Kernel parameters",
                     "input": "pairs",
-                    "warn": "Kernel parameters of the container can affect the host."
+                    "warn": "Kernel parameters of the container can affect the host.",
+                    "tab": "elevated",
+                    "elevated": true
                   }
                 ],
                 "submits": [
@@ -3324,9 +4728,89 @@
                   {
                     "action": "create_privileged",
                     "label": "Create with elevated options",
-                    "style": "danger"
+                    "style": "danger",
+                    "onlyWhenElevated": true
                   }
-                ]
+                ],
+                "tabs": [
+                  {
+                    "id": "basics",
+                    "label": "Basics"
+                  },
+                  {
+                    "id": "storage",
+                    "label": "Storage"
+                  },
+                  {
+                    "id": "environment",
+                    "label": "Environment"
+                  },
+                  {
+                    "id": "resources",
+                    "label": "Resources"
+                  },
+                  {
+                    "id": "advanced",
+                    "label": "Advanced"
+                  },
+                  {
+                    "id": "elevated",
+                    "label": "Elevated"
+                  }
+                ],
+                "review": {
+                  "label": "Command",
+                  "preview": {
+                    "program": "docker run -d",
+                    "settings": {
+                      "name": "--name",
+                      "restart": "--restart",
+                      "port": "--publish",
+                      "volume": "--volume",
+                      "tmpfs": "--tmpfs",
+                      "env": "--env",
+                      "label": "--label",
+                      "network": "--network",
+                      "network_alias": "--network-alias",
+                      "dns": "--dns",
+                      "add_host": "--add-host",
+                      "log_driver": "--log-driver",
+                      "log_opt": "--log-opt",
+                      "stop_signal": "--stop-signal",
+                      "stop_timeout": "--stop-timeout",
+                      "health_cmd": "--health-cmd",
+                      "health_interval": "--health-interval",
+                      "health_timeout": "--health-timeout",
+                      "health_retries": "--health-retries",
+                      "user": "--user",
+                      "workdir": "--workdir",
+                      "hostname": "--hostname",
+                      "memory": "--memory",
+                      "cpus": "--cpus",
+                      "gpus": "--gpus",
+                      "pid": "--pid",
+                      "ipc": "--ipc",
+                      "cap_add": "--cap-add",
+                      "cap_drop": "--cap-drop",
+                      "device": "--device",
+                      "security_opt": "--security-opt",
+                      "sysctl": "--sysctl"
+                    },
+                    "flags": {
+                      "tty": "--tty",
+                      "interactive": "--interactive",
+                      "init": "--init",
+                      "read_only": "--read-only",
+                      "privileged": "--privileged"
+                    },
+                    "entrypoint": "entrypoint",
+                    "image": "image",
+                    "args": [
+                      "image",
+                      "cmd"
+                    ]
+                  }
+                }
               }
             ]
           },
@@ -3345,7 +4829,8 @@
                     "input": "text",
                     "required": true,
                     "placeholder": "my-stack",
-                    "help": "Lowercase letters, digits, - and _."
+                    "help": "Lowercase letters, digits, - and _.",
+                    "tab": "compose"
                   },
                   {
                     "name": "source",
@@ -3360,7 +4845,8 @@
                         "value": "git",
                         "label": "A Git repository"
                       }
-                    ]
+                    ],
+                    "tab": "compose"
                   },
                   {
                     "name": "yaml",
@@ -3372,7 +4858,24 @@
                     "when": {
                       "field": "values.source",
                       "equals": "editor"
-                    }
+                    },
+                    "tab": "compose",
+                    "validate": "yaml",
+                    "templates": [
+                      {
+                        "label": "Empty",
+                        "text": ""
+                      },
+                      {
+                        "label": "Single service",
+                        "text": "services:\n  web:\n    image: nginx:latest\n    ports:\n      - \"8080:80\"\n    restart: unless-stopped\n"
+                      },
+                      {
+                        "label": "Web + database",
+                        "text": "services:\n  web:\n    image: nginx:latest\n    ports:\n      - \"8080:80\"\n    depends_on:\n      - db\n    restart: unless-stopped\n  db:\n    image: postgres:16\n    environment:\n      POSTGRES_PASSWORD: change-me\n    volumes:\n      - db-data:/var/lib/postgresql/data\n    restart: unless-stopped\n\nvolumes:\n  db-data:\n"
+                      }
+                    ],
+                    "help": "Checked as you type; a line number names the first problem."
                   },
                   {
                     "name": "repo",
@@ -3383,7 +4886,21 @@
                       "field": "values.source",
                       "equals": "git"
                     },
-                    "help": "Private repository? An admin sets the GitHub access token, or Git credentials for other hosts, under Settings, Widgets, Docker Containers (key icon)."
+                    "help": "Private repository? Add a Git access credential on the Docker widget's Manage page, Credentials tab.",
+                    "tab": "git"
+                  },
+                  {
+                    "name": "credential",
+                    "label": "Git credential",
+                    "input": "select",
+                    "credentialsKind": "git",
+                    "default": "auto",
+                    "when": {
+                      "field": "values.source",
+                      "equals": "git"
+                    },
+                    "help": "Automatic picks the entry whose host and owner/repository scope match the repository URL (the longest match wins). Pick an entry to pin it to this stack.",
+                    "tab": "git"
                   },
                   {
                     "name": "branch",
@@ -3402,7 +4919,8 @@
                       },
                       "path": "items",
                       "value": "name"
-                    }
+                    },
+                    "tab": "git"
                   },
                   {
                     "name": "file",
@@ -3421,7 +4939,8 @@
                         "branch": "values.branch"
                       },
                       "path": "items"
-                    }
+                    },
+                    "tab": "git"
                   },
                   {
                     "name": "h_override",
@@ -3431,7 +4950,8 @@
                     "when": {
                       "field": "values.source",
                       "equals": "git"
-                    }
+                    },
+                    "tab": "git"
                   },
                   {
                     "name": "override",
@@ -3510,7 +5030,8 @@
                         "col": "value"
                       }
                     ],
-                    "parse": "^svc\\.(?<service>[^.=]+)\\.(?<setting>container_name|port|volume|network)=(?<value>.+)$"
+                    "parse": "^svc\\.(?<service>[^.=]+)\\.(?<setting>container_name|port|volume|network)=(?<value>.+)$",
+                    "tab": "git"
                   },
                   {
                     "name": "env",
@@ -3520,12 +5041,14 @@
                     "mask": "secret-names",
                     "upload": true,
                     "placeholder": "KEY=value",
-                    "help": "Values of names such as PASSWORD or TOKEN are kept out of logs and saved encrypted."
+                    "help": "Values of names such as PASSWORD or TOKEN are kept out of logs and saved encrypted.",
+                    "tab": "environment"
                   },
                   {
                     "name": "pull",
                     "label": "Pull newer images first",
-                    "input": "checkbox"
+                    "input": "checkbox",
+                    "tab": "options"
                   }
                 ],
                 "submits": [
@@ -3541,7 +5064,8 @@
                       "branch": "values.branch",
                       "file": "values.file",
                       "pull": "values.pull",
-                      "override": "values.override"
+                      "override": "values.override",
+                      "credential": "values.credential"
                     }
                   },
                   {
@@ -3557,10 +5081,34 @@
                       "branch": "values.branch",
                       "file": "values.file",
                       "pull": "values.pull",
-                      "override": "values.override"
+                      "override": "values.override",
+                      "credential": "values.credential"
                     }
                   }
-                ]
+                ],
+                "tabs": [
+                  {
+                    "id": "compose",
+                    "label": "Compose file"
+                  },
+                  {
+                    "id": "git",
+                    "label": "Git repository"
+                  },
+                  {
+                    "id": "environment",
+                    "label": "Environment"
+                  },
+                  {
+                    "id": "options",
+                    "label": "Options"
+                  }
+                ],
+                "review": {
+                  "label": "Review",
+                  "template": "Compose file for {values.name}. The Compose tab is checked as you type, and the lines of the Environment tab are added to it when it is deployed.",
+                  "text": "yaml"
+                }
               }
             ]
           },
@@ -3595,7 +5143,8 @@
                         "value": "git",
                         "label": "A Git repository"
                       }
-                    ]
+                    ],
+                    "tab": "compose"
                   },
                   {
                     "name": "yaml",
@@ -3608,7 +5157,24 @@
                     "when": {
                       "field": "values.source",
                       "equals": "editor"
-                    }
+                    },
+                    "tab": "compose",
+                    "validate": "yaml",
+                    "templates": [
+                      {
+                        "label": "Empty",
+                        "text": ""
+                      },
+                      {
+                        "label": "Single service",
+                        "text": "services:\n  web:\n    image: nginx:latest\n    ports:\n      - \"8080:80\"\n    restart: unless-stopped\n"
+                      },
+                      {
+                        "label": "Web + database",
+                        "text": "services:\n  web:\n    image: nginx:latest\n    ports:\n      - \"8080:80\"\n    depends_on:\n      - db\n    restart: unless-stopped\n  db:\n    image: postgres:16\n    environment:\n      POSTGRES_PASSWORD: change-me\n    volumes:\n      - db-data:/var/lib/postgresql/data\n    restart: unless-stopped\n\nvolumes:\n  db-data:\n"
+                      }
+                    ],
+                    "help": "Checked as you type; a line number names the first problem."
                   },
                   {
                     "name": "repo",
@@ -3620,7 +5186,21 @@
                       "field": "values.source",
                       "equals": "git"
                     },
-                    "help": "Private repository? An admin sets the GitHub access token, or Git credentials for other hosts, under Settings, Widgets, Docker Containers (key icon)."
+                    "help": "Private repository? Add a Git access credential on the Docker widget's Manage page, Credentials tab.",
+                    "tab": "git"
+                  },
+                  {
+                    "name": "credential",
+                    "label": "Git credential",
+                    "input": "select",
+                    "credentialsKind": "git",
+                    "default": "auto",
+                    "when": {
+                      "field": "values.source",
+                      "equals": "git"
+                    },
+                    "help": "Automatic picks the entry whose host and owner/repository scope match the repository URL (the longest match wins). Pick an entry to pin it to this stack.",
+                    "tab": "git"
                   },
                   {
                     "name": "branch",
@@ -3640,7 +5220,8 @@
                       },
                       "path": "items",
                       "value": "name"
-                    }
+                    },
+                    "tab": "git"
                   },
                   {
                     "name": "file",
@@ -3660,7 +5241,8 @@
                         "branch": "values.branch"
                       },
                       "path": "items"
-                    }
+                    },
+                    "tab": "git"
                   },
                   {
                     "name": "h_override",
@@ -3670,7 +5252,8 @@
                     "when": {
                       "field": "values.source",
                       "equals": "git"
-                    }
+                    },
+                    "tab": "git"
                   },
                   {
                     "name": "override",
@@ -3750,7 +5333,8 @@
                         "col": "value"
                       }
                     ],
-                    "parse": "^svc\\.(?<service>[^.=]+)\\.(?<setting>container_name|port|volume|network)=(?<value>.+)$"
+                    "parse": "^svc\\.(?<service>[^.=]+)\\.(?<setting>container_name|port|volume|network)=(?<value>.+)$",
+                    "tab": "git"
                   },
                   {
                     "name": "env",
@@ -3761,12 +5345,14 @@
                     "mask": "secret-names",
                     "upload": true,
                     "placeholder": "KEY=value",
-                    "help": "Values of names such as PASSWORD or TOKEN are kept out of logs and saved encrypted."
+                    "help": "Values of names such as PASSWORD or TOKEN are kept out of logs and saved encrypted.",
+                    "tab": "environment"
                   },
                   {
                     "name": "pull",
                     "label": "Pull newer images first",
-                    "input": "checkbox"
+                    "input": "checkbox",
+                    "tab": "options"
                   }
                 ],
                 "submits": [
@@ -3782,7 +5368,8 @@
                       "branch": "values.branch",
                       "file": "values.file",
                       "pull": "values.pull",
-                      "override": "values.override"
+                      "override": "values.override",
+                      "credential": "values.credential"
                     }
                   },
                   {
@@ -3798,10 +5385,54 @@
                       "branch": "values.branch",
                       "file": "values.file",
                       "pull": "values.pull",
-                      "override": "values.override"
+                      "override": "values.override",
+                      "credential": "values.credential"
                     }
                   }
-                ]
+                ],
+                "tabs": [
+                  {
+                    "id": "compose",
+                    "label": "Compose file"
+                  },
+                  {
+                    "id": "git",
+                    "label": "Git repository"
+                  },
+                  {
+                    "id": "environment",
+                    "label": "Environment"
+                  },
+                  {
+                    "id": "options",
+                    "label": "Options"
+                  }
+                ],
+                "review": {
+                  "label": "Review",
+                  "template": "Compose file for {values.name}. The Compose tab is checked as you type, and the lines of the Environment tab are added to it when it is deployed.",
+                  "text": "yaml"
+                }
+              }
+            ]
+          },
+          "shell": {
+            "kind": "page",
+            "title": "Shell on {server.name}",
+            "description": "An interactive shell in a running container, over SSH as your own account. It stays open when you leave this page, so you can come back to it; Disconnect keeps it for a while, Close session ends it.",
+            "load": {},
+            "blocks": [
+              {
+                "type": "terminal",
+                "action": "shell",
+                "path": "data",
+                "only": {
+                  "field": "state",
+                  "equals": "running"
+                },
+                "label": "{name}",
+                "detail": "{image} · {status}",
+                "empty": "No running containers"
               }
             ]
           },
@@ -3829,6 +5460,20 @@
               "stacks": {
                 "dataset": "stacks",
                 "args": {}
+              },
+              "updates": {
+                "dataset": "image_updates",
+                "args": {}
+              },
+              "updates_summary": {
+                "dataset": "image_updates_summary",
+                "args": {
+                  "mode": "literal:summary"
+                }
+              },
+              "backups": {
+                "dataset": "backups",
+                "args": {}
               }
             },
             "blocks": [
@@ -3852,6 +5497,59 @@
                         }
                       },
                       {
+                        "type": "stat",
+                        "items": [
+                          {
+                            "label": "Running",
+                            "value": "{datasets.system.containers.running}",
+                            "sub": "of {datasets.system.containers.total}",
+                            "tab": "containers"
+                          },
+                          {
+                            "label": "Stopped",
+                            "value": "{datasets.system.containers.stopped}",
+                            "sub": "not running",
+                            "tone": {
+                              "warning": {
+                                "field": "datasets.system.containers.stopped",
+                                "gt": 0
+                              }
+                            },
+                            "tab": "containers"
+                          },
+                          {
+                            "label": "Updates available",
+                            "value": "{datasets.updates_summary.available}",
+                            "sub": "of {datasets.updates_summary.total} containers",
+                            "tone": {
+                              "warning": {
+                                "field": "datasets.updates_summary.available",
+                                "gt": 0
+                              }
+                            },
+                            "tab": "containers"
+                          },
+                          {
+                            "label": "Images",
+                            "value": "{datasets.system.images}",
+                            "sub": "{datasets.system.disk.images}",
+                            "tab": "images"
+                          },
+                          {
+                            "label": "Volumes",
+                            "value": "{datasets.system.disk.volumes}",
+                            "sub": "disk used",
+                            "tab": "volumes"
+                          },
+                          {
+                            "label": "Build cache",
+                            "value": "{datasets.system.disk.cache}",
+                            "sub": "prune on Images",
+                            "tab": "images"
+                          }
+                        ]
+                      },
+                      {
                         "type": "kv",
                         "items": [
                           {
@@ -3860,33 +5558,36 @@
                             "format": "text"
                           },
                           {
-                            "label": "Containers",
-                            "value": "{datasets.system.containers.running} running, {datasets.system.containers.stopped} stopped, {datasets.system.containers.total} in total",
+                            "label": "Compose",
+                            "value": "installed",
+                            "format": "text",
+                            "when": {
+                              "field": "datasets.system.compose",
+                              "equals": true
+                            }
+                          },
+                          {
+                            "label": "Compose",
+                            "value": "not installed",
+                            "format": "text",
+                            "when": {
+                              "field": "datasets.system.compose",
+                              "equals": false
+                            }
+                          },
+                          {
+                            "label": "Volume drivers",
+                            "value": "{datasets.system.drivers.volume}",
                             "format": "text"
                           },
                           {
-                            "label": "Images",
-                            "value": "{datasets.system.images}",
-                            "format": "text"
-                          },
-                          {
-                            "label": "Disk used by images",
-                            "value": "{datasets.system.disk.images}",
+                            "label": "Network drivers",
+                            "value": "{datasets.system.drivers.network}",
                             "format": "text"
                           },
                           {
                             "label": "Disk used by containers",
                             "value": "{datasets.system.disk.containers}",
-                            "format": "text"
-                          },
-                          {
-                            "label": "Disk used by volumes",
-                            "value": "{datasets.system.disk.volumes}",
-                            "format": "text"
-                          },
-                          {
-                            "label": "Build cache",
-                            "value": "{datasets.system.disk.cache}",
                             "format": "text"
                           }
                         ]
@@ -3896,12 +5597,136 @@
                   {
                     "id": "containers",
                     "label": "Containers",
+                    "count": "data",
                     "blocks": [
                       {
                         "type": "buttons",
                         "actions": [
                           "new_container",
                           "stack_new"
+                        ]
+                      },
+                      {
+                        "type": "editor",
+                        "open": "dialog",
+                        "label": "Back up a container",
+                        "description": "Choose what one backup includes and how many backups are kept. The engine runs as a short-lived restic container, so nothing is installed on the host.",
+                        "param": "settings",
+                        "fields": [
+                          {
+                            "name": "name",
+                            "label": "Container",
+                            "input": "select",
+                            "required": true,
+                            "optionsFrom": {
+                              "path": "data",
+                              "value": "name",
+                              "label": "name"
+                            },
+                            "transient": true
+                          },
+                          {
+                            "name": "h_what",
+                            "label": "What to include",
+                            "input": "heading"
+                          },
+                          {
+                            "name": "volumes",
+                            "label": "Named volumes",
+                            "input": "select",
+                            "options": [
+                              {
+                                "value": "true",
+                                "label": "Yes"
+                              },
+                              {
+                                "value": "false",
+                                "label": "No"
+                              }
+                            ]
+                          },
+                          {
+                            "name": "binds",
+                            "label": "Mapped host folders",
+                            "input": "select",
+                            "options": [
+                              {
+                                "value": "true",
+                                "label": "Yes"
+                              },
+                              {
+                                "value": "false",
+                                "label": "No"
+                              }
+                            ]
+                          },
+                          {
+                            "name": "image",
+                            "label": "The container image (large)",
+                            "input": "checkbox",
+                            "help": "Saved with docker save. Useful when the registry may drop the version."
+                          },
+                          {
+                            "name": "h_when",
+                            "label": "Consistency",
+                            "input": "heading"
+                          },
+                          {
+                            "name": "consistency",
+                            "label": "While copying",
+                            "input": "select",
+                            "options": [
+                              {
+                                "value": "live",
+                                "label": "Leave it running"
+                              },
+                              {
+                                "value": "stop",
+                                "label": "Stop it, copy, start it again"
+                              }
+                            ]
+                          },
+                          {
+                            "name": "h_keep",
+                            "label": "Retention (0 = do not apply)",
+                            "input": "heading"
+                          },
+                          {
+                            "name": "keep_last",
+                            "label": "Keep the last",
+                            "input": "number",
+                            "placeholder": "0"
+                          },
+                          {
+                            "name": "keep_daily",
+                            "label": "Keep daily",
+                            "input": "number",
+                            "placeholder": "7"
+                          },
+                          {
+                            "name": "keep_weekly",
+                            "label": "Keep weekly",
+                            "input": "number",
+                            "placeholder": "4"
+                          },
+                          {
+                            "name": "keep_monthly",
+                            "label": "Keep monthly",
+                            "input": "number",
+                            "placeholder": "6"
+                          }
+                        ],
+                        "submits": [
+                          {
+                            "action": "backup_run",
+                            "label": "Back up now",
+                            "style": "primary",
+                            "params": {
+                              "mode": "literal:run",
+                              "kind": "literal:container",
+                              "name": "values.name"
+                            }
+                          }
                         ]
                       },
                       {
@@ -3920,7 +5745,8 @@
                             {
                               "title": "Name",
                               "value": "{name}",
-                              "format": "text"
+                              "format": "text",
+                              "sort": "name"
                             },
                             {
                               "title": "Image",
@@ -3947,21 +5773,113 @@
                             "edit",
                             "logs",
                             "shell",
+                            "backup_run",
+                            "backup_dialog",
                             "restart",
+                            "stop",
+                            "start",
+                            "remove"
+                          ],
+                          "bulk": [
                             "stop",
                             "start",
                             "remove"
                           ]
                         }
+                      },
+                      {
+                        "type": "section",
+                        "title": "Image updates",
+                        "defaultOpen": true,
+                        "summary": "{datasets.updates_summary.available} available",
+                        "blocks": [
+                          {
+                            "type": "view",
+                            "path": "datasets.updates",
+                            "view": {
+                              "type": "table",
+                              "empty": "No containers to check",
+                              "filter": {
+                                "fields": [
+                                  "container",
+                                  "image",
+                                  "note"
+                                ],
+                                "placeholder": "Filter"
+                              },
+                              "columns": [
+                                {
+                                  "title": "Container",
+                                  "value": "{container}",
+                                  "format": "text",
+                                  "sort": "container"
+                                },
+                                {
+                                  "title": "Image",
+                                  "value": "{image}",
+                                  "format": "text"
+                                },
+                                {
+                                  "title": "Update",
+                                  "value": "{update}",
+                                  "format": "text"
+                                },
+                                {
+                                  "title": "Note",
+                                  "value": "{note}",
+                                  "format": "text"
+                                }
+                              ],
+                              "rowActions": [
+                                "container_update",
+                                "container_update_backup"
+                              ],
+                              "bulk": [
+                                "container_update",
+                                "container_update_backup"
+                              ]
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "id": "shell",
+                    "label": "Shell",
+                    "blocks": [
+                      {
+                        "type": "terminal",
+                        "action": "shell",
+                        "path": "data",
+                        "only": {
+                          "field": "state",
+                          "equals": "running"
+                        },
+                        "label": "{name}",
+                        "detail": "{image} · {status}",
+                        "empty": "No running containers"
+                      }
+                    ]
+                  },
+                  {
+                    "id": "reachability",
+                    "label": "Dependencies",
+                    "blocks": [
+                      {
+                        "type": "gates"
                       }
                     ]
                   },
                   {
                     "id": "images",
                     "label": "Images",
+                    "count": "datasets.images",
                     "blocks": [
                       {
                         "type": "form",
+                        "open": "dialog",
+                        "label": "Pull image",
                         "title": "Pull an image",
                         "fields": [
                           {
@@ -4011,12 +5929,14 @@
                             {
                               "title": "Size",
                               "value": "{size}",
-                              "format": "text"
+                              "format": "text",
+                              "sort": "size_bytes"
                             },
                             {
                               "title": "Created",
                               "value": "{created_text}",
-                              "format": "text"
+                              "format": "text",
+                              "sort": "created"
                             },
                             {
                               "title": "Containers",
@@ -4025,7 +5945,10 @@
                             }
                           ],
                           "rowActions": [
-                            "run_image",
+                            "new_container",
+                            "image_remove"
+                          ],
+                          "bulk": [
                             "image_remove"
                           ],
                           "filter": {
@@ -4035,6 +5958,10 @@
                               "id"
                             ],
                             "placeholder": "Filter"
+                          },
+                          "defaultSort": {
+                            "column": "Size",
+                            "dir": "desc"
                           }
                         }
                       }
@@ -4043,9 +5970,12 @@
                   {
                     "id": "volumes",
                     "label": "Volumes",
+                    "count": "datasets.volumes",
                     "blocks": [
                       {
                         "type": "editor",
+                        "open": "dialog",
+                        "label": "New volume",
                         "fields": [
                           {
                             "name": "name",
@@ -4090,7 +6020,8 @@
                             {
                               "title": "Name",
                               "value": "{name}",
-                              "format": "text"
+                              "format": "text",
+                              "sort": "name"
                             },
                             {
                               "title": "Driver",
@@ -4116,6 +6047,9 @@
                           "rowActions": [
                             "volume_remove"
                           ],
+                          "bulk": [
+                            "volume_remove"
+                          ],
                           "filter": {
                             "fields": [
                               "name"
@@ -4129,9 +6063,12 @@
                   {
                     "id": "networks",
                     "label": "Networks",
+                    "count": "datasets.networks",
                     "blocks": [
                       {
                         "type": "editor",
+                        "open": "dialog",
+                        "label": "New network",
                         "fields": [
                           {
                             "name": "name",
@@ -4190,7 +6127,8 @@
                             {
                               "title": "Name",
                               "value": "{name}",
-                              "format": "text"
+                              "format": "text",
+                              "sort": "name"
                             },
                             {
                               "title": "Driver",
@@ -4234,11 +6172,150 @@
                   {
                     "id": "stacks",
                     "label": "Stacks",
+                    "count": "datasets.stacks",
                     "blocks": [
                       {
                         "type": "buttons",
                         "actions": [
                           "stack_new"
+                        ]
+                      },
+                      {
+                        "type": "editor",
+                        "open": "dialog",
+                        "label": "Back up a stack",
+                        "description": "Choose what one backup includes and how many backups are kept. The engine runs as a short-lived restic container, so nothing is installed on the host.",
+                        "param": "settings",
+                        "fields": [
+                          {
+                            "name": "name",
+                            "label": "Stack",
+                            "input": "select",
+                            "required": true,
+                            "optionsFrom": {
+                              "path": "datasets.stacks",
+                              "value": "name",
+                              "label": "name"
+                            },
+                            "transient": true
+                          },
+                          {
+                            "name": "h_what",
+                            "label": "What to include",
+                            "input": "heading"
+                          },
+                          {
+                            "name": "volumes",
+                            "label": "Named volumes",
+                            "input": "select",
+                            "options": [
+                              {
+                                "value": "true",
+                                "label": "Yes"
+                              },
+                              {
+                                "value": "false",
+                                "label": "No"
+                              }
+                            ]
+                          },
+                          {
+                            "name": "binds",
+                            "label": "Mapped host folders",
+                            "input": "select",
+                            "options": [
+                              {
+                                "value": "true",
+                                "label": "Yes"
+                              },
+                              {
+                                "value": "false",
+                                "label": "No"
+                              }
+                            ]
+                          },
+                          {
+                            "name": "stack_files",
+                            "label": "The stored compose, .env and override files",
+                            "input": "select",
+                            "options": [
+                              {
+                                "value": "true",
+                                "label": "Yes"
+                              },
+                              {
+                                "value": "false",
+                                "label": "No"
+                              }
+                            ]
+                          },
+                          {
+                            "name": "image",
+                            "label": "The container image (large)",
+                            "input": "checkbox",
+                            "help": "Saved with docker save. Useful when the registry may drop the version."
+                          },
+                          {
+                            "name": "h_when",
+                            "label": "Consistency",
+                            "input": "heading"
+                          },
+                          {
+                            "name": "consistency",
+                            "label": "While copying",
+                            "input": "select",
+                            "options": [
+                              {
+                                "value": "live",
+                                "label": "Leave it running"
+                              },
+                              {
+                                "value": "stop",
+                                "label": "Stop it, copy, start it again"
+                              }
+                            ]
+                          },
+                          {
+                            "name": "h_keep",
+                            "label": "Retention (0 = do not apply)",
+                            "input": "heading"
+                          },
+                          {
+                            "name": "keep_last",
+                            "label": "Keep the last",
+                            "input": "number",
+                            "placeholder": "0"
+                          },
+                          {
+                            "name": "keep_daily",
+                            "label": "Keep daily",
+                            "input": "number",
+                            "placeholder": "7"
+                          },
+                          {
+                            "name": "keep_weekly",
+                            "label": "Keep weekly",
+                            "input": "number",
+                            "placeholder": "4"
+                          },
+                          {
+                            "name": "keep_monthly",
+                            "label": "Keep monthly",
+                            "input": "number",
+                            "placeholder": "6"
+                          }
+                        ],
+                        "submits": [
+                          {
+                            "action": "backup_run",
+                            "label": "Back up now",
+                            "style": "primary",
+                            "params": {
+                              "mode": "literal:run",
+                              "kind": "literal:stack",
+                              "name": "values.name"
+                            }
+                          }
                         ]
                       },
                       {
@@ -4251,7 +6328,8 @@
                             {
                               "title": "Name",
                               "value": "{name}",
-                              "format": "text"
+                              "format": "text",
+                              "sort": "name"
                             },
                             {
                               "title": "Status",
@@ -4276,12 +6354,18 @@
                           ],
                           "rowActions": [
                             "stack_edit",
+                            "backup_run",
+                            "backup_dialog",
                             "stack_start",
                             "stack_stop",
                             "stack_restart",
-                            "stack_pull",
+                            "stack_update_images",
+                            "stack_update_images_backup",
                             "stack_update",
                             "stack_update_privileged",
+                            "stack_remove"
+                          ],
+                          "bulk": [
                             "stack_remove"
                           ],
                           "filter": {
@@ -4293,6 +6377,433 @@
                         }
                       }
                     ]
+                  },
+                  {
+                    "id": "credentials",
+                    "label": "Credentials",
+                    "blocks": [
+                      {
+                        "type": "credentials",
+                        "kind": "git",
+                        "title": "Git access",
+                        "description": "Tokens used when a stack is deployed or updated from a private repository. An entry covers one host, or one owner/repository on it; the longest match wins."
+                      }
+                    ]
+                  },
+                  {
+                    "id": "backups",
+                    "label": "Backups",
+                    "count": "datasets.backups.rows",
+                    "blocks": [
+                      {
+                        "type": "credentials",
+                        "kind": "backup_destination",
+                        "title": "Destinations",
+                        "description": "Where restic keeps the backups of this server. Several are allowed; the default is used when a backup does not name one.",
+                        "rowAction": {
+                          "action": "backup_init",
+                          "label": "Initialise",
+                          "icon": "download"
+                        }
+                      },
+                      {
+                        "type": "kv",
+                        "items": [
+                          {
+                            "label": "Destination",
+                            "value": "{datasets.backups.status.destination_name}",
+                            "format": "text"
+                          },
+                          {
+                            "label": "Repository",
+                            "value": "{datasets.backups.status.repository}",
+                            "format": "text"
+                          },
+                          {
+                            "label": "State",
+                            "value": "{datasets.backups.status.state}",
+                            "format": "text"
+                          },
+                          {
+                            "label": "Snapshots",
+                            "value": "{datasets.backups.status.snapshots}",
+                            "format": "text"
+                          },
+                          {
+                            "label": "Repository on disk",
+                            "value": "{datasets.backups.status.size}",
+                            "format": "text"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "notice",
+                        "level": "warning",
+                        "text": "{datasets.backups.status.message}",
+                        "when": {
+                          "field": "datasets.backups.status.initialised",
+                          "equals": false
+                        }
+                      },
+                      {
+                        "type": "notice",
+                        "level": "info",
+                        "text": "Backups are kept with restic. Restore replaces the data of a container or stack; use a new volume to inspect it first.",
+                        "when": {
+                          "field": "datasets.backups.status.initialised",
+                          "equals": true
+                        }
+                      },
+                      {
+                        "type": "view",
+                        "path": "datasets.backups.rows",
+                        "view": {
+                          "type": "table",
+                          "empty": "No backups yet",
+                          "open": "restore_backup",
+                          "filter": {
+                            "fields": [
+                              "name",
+                              "included",
+                              "pinned_ref",
+                              "destination"
+                            ],
+                            "placeholder": "Filter"
+                          },
+                          "columns": [
+                            {
+                              "title": "Target",
+                              "value": "{name}",
+                              "format": "text",
+                              "sort": "name"
+                            },
+                            {
+                              "title": "Destination",
+                              "value": "{destination}",
+                              "format": "text"
+                            },
+                            {
+                              "title": "Kind",
+                              "value": "{kind}",
+                              "format": "badge"
+                            },
+                            {
+                              "title": "Time",
+                              "value": "{time}",
+                              "format": "ago",
+                              "sort": "time"
+                            },
+                            {
+                              "title": "Size",
+                              "value": "{size_bytes}",
+                              "format": "bytes"
+                            },
+                            {
+                              "title": "Added",
+                              "value": "{added}",
+                              "format": "text"
+                            },
+                            {
+                              "title": "Included",
+                              "value": "{included}",
+                              "format": "text"
+                            },
+                            {
+                              "title": "Pinned image",
+                              "value": "{pinned_ref}",
+                              "format": "text"
+                            },
+                            {
+                              "title": "Snapshot",
+                              "value": "{short}",
+                              "format": "text"
+                            }
+                          ]
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "restore_backup": {
+            "kind": "dialog",
+            "size": "md",
+            "title": "Restore or delete {context.name}",
+            "description": "Bring the data of a backup back, optionally pin the image version, or delete the snapshot.",
+            "load": {},
+            "blocks": [
+              {
+                "type": "kv",
+                "items": [
+                  {
+                    "label": "Backup",
+                    "value": "{context.time}",
+                    "format": "ago"
+                  },
+                  {
+                    "label": "Size",
+                    "value": "{context.size_added}",
+                    "format": "text"
+                  },
+                  {
+                    "label": "Files",
+                    "value": "{context.files}",
+                    "format": "text"
+                  },
+                  {
+                    "label": "Included",
+                    "value": "{context.included}",
+                    "format": "text"
+                  },
+                  {
+                    "label": "Pinned image",
+                    "value": "{context.pinned_ref}",
+                    "format": "text"
+                  }
+                ]
+              },
+              {
+                "type": "notice",
+                "level": "warning",
+                "text": "Restoring replaces the data in the volumes and mapped folders and restarts the container or stack; files created after the backup are removed. Choose a new volume to inspect the data first without touching anything running. Deleting a snapshot cannot be undone."
+              },
+              {
+                "type": "editor",
+                "param": "settings",
+                "fields": [
+                  {
+                    "name": "destination",
+                    "label": "Backup destination",
+                    "input": "select",
+                    "credentialsKind": "backup_destination",
+                    "default": "auto",
+                    "transient": true,
+                    "help": "Automatic uses the server's default destination. Pick another one to keep this backup elsewhere.",
+                    "value": "context.destination_id"
+                  },
+                  {
+                    "name": "mode",
+                    "label": "Do",
+                    "input": "select",
+                    "options": [
+                      {
+                        "value": "restore",
+                        "label": "Restore this backup"
+                      },
+                      {
+                        "value": "forget",
+                        "label": "Delete this backup"
+                      }
+                    ]
+                  },
+                  {
+                    "name": "pin_image",
+                    "label": "Pin the image to the version in this backup",
+                    "input": "checkbox",
+                    "help": "A standalone container is recreated with that image; a Bosun-managed stack is redeployed with an extra override file."
+                  },
+                  {
+                    "name": "restore_mode",
+                    "label": "Restore into",
+                    "input": "select",
+                    "options": [
+                      {
+                        "value": "replace",
+                        "label": "The container's volumes and folders"
+                      },
+                      {
+                        "value": "new_volume",
+                        "label": "New volumes (inspect first, nothing running is touched)"
+                      }
+                    ]
+                  }
+                ],
+                "submits": [
+                  {
+                    "action": "backup_restore",
+                    "label": "Continue",
+                    "style": "danger",
+                    "params": {
+                      "mode": "values.mode",
+                      "kind": "context.kind",
+                      "name": "context.name",
+                      "snapshot": "context.id",
+                      "destination": "values.destination"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "backup_target": {
+            "kind": "dialog",
+            "size": "md",
+            "title": "Back up {context.name}",
+            "description": "Choose what this backup includes and how many backups are kept. The engine runs as a short-lived restic container, so nothing is installed on the host.",
+            "load": {},
+            "blocks": [
+              {
+                "type": "editor",
+                "param": "settings",
+                "fields": [
+                  {
+                    "name": "destination",
+                    "label": "Backup destination",
+                    "input": "select",
+                    "credentialsKind": "backup_destination",
+                    "default": "auto",
+                    "transient": true,
+                    "help": "Automatic uses the server's default destination. Pick another one to keep this backup elsewhere."
+                  },
+                  {
+                    "name": "kind",
+                    "label": "Kind",
+                    "input": "select",
+                    "value": "context.kind",
+                    "required": true,
+                    "transient": true,
+                    "options": [
+                      {
+                        "value": "container",
+                        "label": "Container"
+                      },
+                      {
+                        "value": "stack",
+                        "label": "Stack"
+                      }
+                    ]
+                  },
+                  {
+                    "name": "name",
+                    "label": "Name",
+                    "input": "text",
+                    "value": "context.name",
+                    "required": true,
+                    "transient": true
+                  },
+                  {
+                    "name": "h_what",
+                    "label": "What to include",
+                    "input": "heading"
+                  },
+                  {
+                    "name": "volumes",
+                    "label": "Named volumes",
+                    "input": "select",
+                    "options": [
+                      {
+                        "value": "true",
+                        "label": "Yes"
+                      },
+                      {
+                        "value": "false",
+                        "label": "No"
+                      }
+                    ]
+                  },
+                  {
+                    "name": "binds",
+                    "label": "Mapped host folders",
+                    "input": "select",
+                    "options": [
+                      {
+                        "value": "true",
+                        "label": "Yes"
+                      },
+                      {
+                        "value": "false",
+                        "label": "No"
+                      }
+                    ]
+                  },
+                  {
+                    "name": "stack_files",
+                    "label": "The stored compose, .env and override files",
+                    "input": "select",
+                    "when": {
+                      "field": "values.kind",
+                      "equals": "stack"
+                    },
+                    "options": [
+                      {
+                        "value": "true",
+                        "label": "Yes"
+                      },
+                      {
+                        "value": "false",
+                        "label": "No"
+                      }
+                    ]
+                  },
+                  {
+                    "name": "image",
+                    "label": "The container image (large)",
+                    "input": "checkbox",
+                    "help": "Saved with docker save. Useful when the registry may drop the version."
+                  },
+                  {
+                    "name": "h_when",
+                    "label": "Consistency",
+                    "input": "heading"
+                  },
+                  {
+                    "name": "consistency",
+                    "label": "While copying",
+                    "input": "select",
+                    "options": [
+                      {
+                        "value": "live",
+                        "label": "Leave it running"
+                      },
+                      {
+                        "value": "stop",
+                        "label": "Stop it, copy, start it again"
+                      }
+                    ]
+                  },
+                  {
+                    "name": "h_keep",
+                    "label": "Retention (0 = do not apply)",
+                    "input": "heading"
+                  },
+                  {
+                    "name": "keep_last",
+                    "label": "Keep the last",
+                    "input": "number",
+                    "placeholder": "0"
+                  },
+                  {
+                    "name": "keep_daily",
+                    "label": "Keep daily",
+                    "input": "number",
+                    "placeholder": "7"
+                  },
+                  {
+                    "name": "keep_weekly",
+                    "label": "Keep weekly",
+                    "input": "number",
+                    "placeholder": "4"
+                  },
+                  {
+                    "name": "keep_monthly",
+                    "label": "Keep monthly",
+                    "input": "number",
+                    "placeholder": "6"
+                  }
+                ],
+                "submits": [
+                  {
+                    "action": "backup_run",
+                    "label": "Back up now",
+                    "style": "primary",
+                    "params": {
+                      "mode": "literal:run",
+                      "kind": "values.kind",
+                      "name": "values.name",
+                      "destination": "values.destination"
+                    }
                   }
                 ]
               }
@@ -4319,6 +6830,13 @@
             "label": "Manage",
             "icon": "settings",
             "screen": "manage"
+          },
+          {
+            "id": "shell",
+            "label": "Shell",
+            "icon": "terminal",
+            "screen": "shell",
+            "permission": "docker.shell"
           }
         ],
         "stacks": {
@@ -4343,6 +6861,241 @@
           "description": "Containers and Compose stacks (also needed to deploy Bosun to this server).",
           "detect": "host_detect",
           "install": "docker_install"
+        },
+        "reachability": {
+          "target": "container",
+          "noun": "container",
+          "check": "reachability_check",
+          "state": {
+            "field": "container_state",
+            "running": [
+              "running"
+            ],
+            "missing": [
+              "missing"
+            ]
+          },
+          "start": "start",
+          "stop": "stop",
+          "options": {
+            "network": {
+              "type": "string",
+              "label": "Network (optional)",
+              "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$",
+              "maxLength": 128,
+              "placeholder": "default: every network the container is on",
+              "help": "A host that names a container is resolved on the Docker network."
+            }
+          },
+          "help": "A stop made by a gate survives unless-stopped, not always: if Docker restarts the container anyway, Bosun treats it as a manual start and releases the gate.",
+          "settings": {
+            "screen": "manage",
+            "tab": "reachability"
+          }
+        },
+        "schedules": [
+          {
+            "id": "image_updates",
+            "label": "Check for image updates",
+            "description": "Compares each container's image with its registry (no pull, no restart) and tells the bell when newer images exist.",
+            "run": {
+              "dataset": "image_updates"
+            },
+            "target": "server",
+            "notify": {
+              "when": {
+                "field": "update_available",
+                "equals": true
+              },
+              "title": "{count} image update(s) on {server}",
+              "message": "The schedule {schedule} found {count} container(s) on {server} whose registry has a newer image for the same tag. See Docker → Manage → Containers.",
+              "severity": "info"
+            }
+          },
+          {
+            "id": "backup",
+            "label": "Back up a container or stack",
+            "description": "Runs a restic backup of one container or stack with the standard options and tells the bell when it finishes.",
+            "run": {
+              "action": "backup_run",
+              "params": {
+                "mode": "run",
+                "settings": "volumes=true\nbinds=true\nstack_files=true\nimage=false\nconsistency=live\nkeep_last=0\nkeep_daily=7\nkeep_weekly=4\nkeep_monthly=6",
+                "destination": "auto"
+              }
+            },
+            "target": "byKind",
+            "notify": {
+              "title": "Scheduled backup on {server}",
+              "message": "The schedule {schedule} backed up {resource} on {server}: {message}",
+              "severity": "info"
+            }
+          },
+          {
+            "id": "image_update_container",
+            "label": "Update a container's image",
+            "description": "Pulls the newest image of the container's tag, recreates it with a health check and rolls back automatically if it is not healthy.",
+            "run": {
+              "action": "container_update",
+              "params": {
+                "stack": "",
+                "service": "",
+                "health_timeout": 180
+              }
+            },
+            "target": "container",
+            "notify": {
+              "title": "Scheduled image update on {server}",
+              "message": "The schedule {schedule} updated {resource} on {server}: {message}",
+              "severity": "info"
+            }
+          },
+          {
+            "id": "image_update_stack",
+            "label": "Update a stack's images",
+            "description": "Pulls the newest images of a Bosun-managed stack's services, recreates only the changed ones with a health check and rolls back automatically if one is not healthy.",
+            "run": {
+              "action": "stack_update_images",
+              "params": {
+                "health_timeout": 180
+              }
+            },
+            "target": "stack",
+            "notify": {
+              "title": "Scheduled image update on {server}",
+              "message": "The schedule {schedule} updated {resource} on {server}: {message}",
+              "severity": "info"
+            }
+          },
+          {
+            "id": "image_update_container_backup",
+            "label": "Back up, then update a container's image",
+            "description": "Takes a restic backup of the container first and aborts the update when it fails; otherwise updates the image with a health check and rollback.",
+            "run": {
+              "action": "container_update_backup",
+              "params": {
+                "stack": "",
+                "service": "",
+                "health_timeout": 180,
+                "settings": "volumes=true\nbinds=true\nstack_files=true\nimage=false\nconsistency=live\nkeep_last=0\nkeep_daily=7\nkeep_weekly=4\nkeep_monthly=6",
+                "destination": "auto"
+              }
+            },
+            "target": "container",
+            "notify": {
+              "title": "Scheduled image update on {server}",
+              "message": "The schedule {schedule} updated {resource} on {server}: {message}",
+              "severity": "info"
+            }
+          },
+          {
+            "id": "image_update_stack_backup",
+            "label": "Back up, then update a stack's images",
+            "description": "Takes a restic backup of the stack first and aborts the update when it fails; otherwise updates the changed images with a health check and rollback.",
+            "run": {
+              "action": "stack_update_images_backup",
+              "params": {
+                "health_timeout": 180,
+                "settings": "volumes=true\nbinds=true\nstack_files=true\nimage=false\nconsistency=live\nkeep_last=0\nkeep_daily=7\nkeep_weekly=4\nkeep_monthly=6",
+                "destination": "auto"
+              }
+            },
+            "target": "stack",
+            "notify": {
+              "title": "Scheduled image update on {server}",
+              "message": "The schedule {schedule} updated {resource} on {server}: {message}",
+              "severity": "info"
+            }
+          }
+        ],
+        "looks": {
+          "default": "list",
+          "options": [
+            {
+              "id": "list",
+              "label": "List",
+              "min_sizes": [
+                {
+                  "w": 4,
+                  "h": 3
+                }
+              ]
+            },
+            {
+              "id": "tiles",
+              "label": "Tiles",
+              "min_sizes": [
+                {
+                  "w": 8,
+                  "h": 3
+                },
+                {
+                  "w": 4,
+                  "h": 5
+                },
+                {
+                  "w": 3,
+                  "h": 8
+                }
+              ]
+            },
+            {
+              "id": "gauges",
+              "label": "Gauges",
+              "min_sizes": [
+                {
+                  "w": 6,
+                  "h": 4
+                },
+                {
+                  "w": 3,
+                  "h": 8
+                }
+              ]
+            },
+            {
+              "id": "shell",
+              "label": "Shell",
+              "min_sizes": [
+                {
+                  "w": 8,
+                  "h": 6
+                },
+                {
+                  "w": 6,
+                  "h": 10
+                }
+              ],
+              "default_size": {
+                "w": 12,
+                "h": 10
+              }
+            }
+          ]
+        },
+        "state": {
+          "script": "summary",
+          "periodSec": 1800,
+          "initialDelaySec": 120,
+          "fields": {
+            "docker.available": "boolean",
+            "docker.version": "string",
+            "docker.total": "number",
+            "docker.running": "number",
+            "docker.stopped": "number",
+            "docker.stacks": "number",
+            "docker.split": "string",
+            "docker.errors": "number",
+            "docker.health_total": "number",
+            "docker.healthy": "number",
+            "docker.running_pct": "number",
+            "docker.stopped_pct": "number",
+            "docker.healthy_pct": "number",
+            "docker.avg_uptime": "number",
+            "docker.updates": "number",
+            "docker.updates_checked": "number",
+            "docker.updates_unknown": "number"
+          }
         }
       }
     }
@@ -4351,12 +7104,133 @@
     {
       "id": "git_token",
       "label": "GitHub access token",
-      "description": "Lets stacks be deployed and updated from a private GitHub repository. Not needed for public repositories."
+      "description": "Lets stacks be deployed and updated from a private GitHub repository. Not needed for public repositories.",
+      "legacy": true
     },
     {
       "id": "git_credentials",
       "label": "Git credentials for other hosts",
-      "description": "For private repositories on GitLab, Gitea, Bitbucket or your own Git server: entries \"host=token\" or \"host=user:token\" separated by spaces, e.g. \"gitlab.com=glpat-xxx git.lan:3000=bosun:token\". Each is sent only to its own host."
+      "description": "For private repositories on GitLab, Gitea, Bitbucket or your own Git server: entries \"host=token\" or \"host=user:token\" separated by spaces, e.g. \"gitlab.com=glpat-xxx git.lan:3000=bosun:token\". Each is sent only to its own host.",
+      "legacy": true
+    },
+    {
+      "id": "backup_repository",
+      "label": "Backup destination",
+      "description": "Where restic keeps the backups: an absolute folder on the host (a mounted NAS counts, e.g. /mnt/backups/bosun), sftp:user@host:/path, or s3:https://endpoint/bucket/prefix. Used by the Backups tab of the Docker widget.",
+      "legacy": true
+    },
+    {
+      "id": "backup_password",
+      "label": "Backup repository password",
+      "description": "The restic password of the backup repository. Store a copy somewhere else too: without it the backups cannot be read. Never shown again after saving.",
+      "legacy": true
+    },
+    {
+      "id": "backup_credentials",
+      "label": "Backup credentials",
+      "description": "For an SFTP destination: the private key, base64-encoded (base64 -w0 < key) or an absolute path to the key file on the host. For S3: ACCESS_KEY:SECRET_KEY. Not used for a local folder.",
+      "legacy": true
+    }
+  ],
+  "credentials": [
+    {
+      "id": "git",
+      "label": "Git access",
+      "permission": "docker.credentials",
+      "view_permission": "docker.view",
+      "fields": [
+        {
+          "id": "host",
+          "label": "Host",
+          "type": "string",
+          "public": true,
+          "help": "The Git host: github.com, gitlab.com, git.lan:3000."
+        },
+        {
+          "id": "scope",
+          "label": "Owner or repository",
+          "type": "string",
+          "public": true,
+          "optional": true,
+          "help": "e.g. my-org or my-org/my-repo; empty = the whole host. The longest match wins."
+        },
+        {
+          "id": "username",
+          "label": "Username",
+          "type": "string",
+          "public": true,
+          "optional": true,
+          "help": "Some hosts need a user name with the token (GitLab: oauth2)."
+        },
+        {
+          "id": "token",
+          "label": "Token",
+          "type": "secret"
+        }
+      ],
+      "match": {
+        "url": "host+scope"
+      },
+      "servers": "optional",
+      "migrate": [
+        {
+          "name": "GitHub (migrated)",
+          "fields": {
+            "host": "literal:github.com",
+            "token": "secret:git_token"
+          }
+        },
+        {
+          "name": "{host} (migrated)",
+          "host_list": {
+            "secret": "git_credentials",
+            "hostField": "host",
+            "tokenField": "token",
+            "usernameField": "username"
+          }
+        }
+      ]
+    },
+    {
+      "id": "backup_destination",
+      "label": "Backup destination",
+      "permission": "docker.backup_config",
+      "view_permission": "docker.view",
+      "fields": [
+        {
+          "id": "repository",
+          "label": "Repository",
+          "type": "string",
+          "public": true,
+          "help": "An absolute folder on the host (a mounted NAS counts, e.g. /mnt/backups/bosun), sftp:user@host:/path, or s3:https://endpoint/bucket/prefix."
+        },
+        {
+          "id": "password",
+          "label": "Repository password",
+          "type": "secret",
+          "help": "The restic password. Store a copy somewhere else too: without it the backups cannot be read."
+        },
+        {
+          "id": "credentials",
+          "label": "Credentials",
+          "type": "secret",
+          "optional": true,
+          "help": "SFTP: the private key, base64-encoded (base64 -w0 < key) or an absolute path on the host. S3: ACCESS_KEY:SECRET_KEY. Not used for a local folder."
+        }
+      ],
+      "servers": "required",
+      "default_per_server": true,
+      "migrate": [
+        {
+          "name": "Backups (migrated)",
+          "fields": {
+            "repository": "secret:backup_repository",
+            "password": "secret:backup_password",
+            "credentials": "secret:backup_credentials"
+          },
+          "default_for_package_servers": true
+        }
+      ]
     }
   ]
 }

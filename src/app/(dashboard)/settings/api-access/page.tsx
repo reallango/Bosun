@@ -1,8 +1,9 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
+import Link from 'next/link';
 import { Ban, Check, Copy, KeySquare, Plus, ShieldCheck, Trash2, TriangleAlert } from 'lucide-react';
-import Header from '@/components/layout/Header';
+import { PageHeader } from '@/components/settings/PageHeader';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -21,6 +22,7 @@ import { useAuth } from '@/hooks/useAuth';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { readJson } from '@/lib/api/readJson';
 import { ACCESS_LEVELS, hasRole, type Role } from '@/lib/auth/levels';
+import { STACK_WIDGET, WIDGETS_SETTINGS_PATH } from '@/lib/widgets/core-dependencies';
 import { cn } from '@/lib/utils';
 
 interface ApiKey {
@@ -247,8 +249,8 @@ export default function ApiAccessPage() {
 
   return (
     <>
-      <Header title="API Access" />
-      <div className="page max-w-6xl space-y-4">
+      <PageHeader title="API access" description="Keys for scripts and integrations." />
+      <div className="space-y-4">
         {!loading && !isAdmin ? (
           <AdminOnlyNotice />
         ) : (
@@ -344,6 +346,11 @@ export default function ApiAccessPage() {
                   (<code>{'{ "data": … }'}</code> or <code>{'{ "error": { "message", "code" } }'}</code>). Each key is limited to
                   300 requests per minute. Keys cannot sign in to the web UI, open terminals, or manage users and API keys.
                 </p>
+                <p className="text-muted-foreground">
+                  <span className="font-medium text-foreground">MCP endpoint:</span>{' '}
+                  <code>{origin}/api/mcp</code> — connect Claude Code, Claude Desktop or any MCP client with an API key.
+                  Open <code>{origin}/api/mcp</code> in a browser for the protocol versions and copy-ready client snippets.
+                </p>
                 <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
                   <pre className="min-w-0 flex-1 overflow-x-auto rounded-md bg-muted p-3 font-mono text-xs">{curl}</pre>
                   <CopyButton text={curl} />
@@ -355,6 +362,10 @@ export default function ApiAccessPage() {
                 </ul>
                 <p className="text-muted-foreground">
                   Read + actions keys can run widget actions (containers, models, updates, wake) but cannot open shells or run arbitrary commands.
+                </p>
+                <p className="text-muted-foreground">
+                  Container shells and the <code>container_exec</code> MCP tool are disabled unless the <strong>{STACK_WIDGET.name}</strong> widget is
+                  installed (<Link className="underline" href={WIDGETS_SETTINGS_PATH}>Settings → Widgets</Link>): its container shell permission is what gates them.
                 </p>
                 <div className="overflow-x-auto rounded-md border">
                   <Table>

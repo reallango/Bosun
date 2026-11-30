@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { clientIp, requireUserLevel } from '@/lib/auth/middleware';
+import { clientIp, requireUserOrFullKey } from '@/lib/auth/middleware';
 import { deleteGroup, DuplicateNameError, getGroup, updateGroup } from '@/lib/permissions/groups';
 import { registeredPermissionDefs } from '@/lib/permissions/store';
 import { validateGroupInput } from '@/lib/permissions/validate';
@@ -9,7 +9,7 @@ import { fail, internalError, ok } from '@/lib/api/response';
 type Ctx = { params: Promise<{ groupId: string }> };
 
 export async function GET(request: NextRequest, { params }: Ctx) {
-  const auth = await requireUserLevel(request, 'admin');
+  const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
   const { groupId } = await params;
   try {
@@ -22,7 +22,7 @@ export async function GET(request: NextRequest, { params }: Ctx) {
 
 /** Update { name?, description?, grants? }. Giving grants replaces all of the group's grants. */
 export async function PATCH(request: NextRequest, { params }: Ctx) {
-  const auth = await requireUserLevel(request, 'admin');
+  const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
   const { groupId } = await params;
 
@@ -46,7 +46,7 @@ export async function PATCH(request: NextRequest, { params }: Ctx) {
 
 /** Delete a group; the users and API keys that held it lose its grants. */
 export async function DELETE(request: NextRequest, { params }: Ctx) {
-  const auth = await requireUserLevel(request, 'admin');
+  const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
   const { groupId } = await params;
   try {

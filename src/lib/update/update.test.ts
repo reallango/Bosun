@@ -5,16 +5,18 @@ import { imageRevision, parseImage } from './registry';
 vi.mock('@/lib/db/rqlite-client', () => ({ rqlite: {}, rowsToObjects: () => [] }));
 vi.mock('@/lib/network/node-host', () => ({ detectNodeHost: async () => null, nodeName: () => 'n1', ownContainerIds: () => [] }));
 
-afterEach(() => { vi.unstubAllGlobals(); delete process.env.BOSUN_COMMIT; delete process.env.BOSUN_CHANNEL; });
+afterEach(() => { vi.unstubAllGlobals(); delete process.env.BOSUN_COMMIT; delete process.env.BOSUN_CHANNEL; delete process.env.BOSUN_VERSION; });
 
 describe('the version this image was built from', () => {
   it('reads the commit and channel, and says unknown for anything else', () => {
     process.env.BOSUN_COMMIT = 'ABCDEF0123456789abcdef0123456789abcdef01';
     process.env.BOSUN_CHANNEL = 'dev';
-    expect(bosunVersion()).toEqual({ commit: 'abcdef0123456789abcdef0123456789abcdef01', short: 'abcdef0', channel: 'dev' });
+    process.env.BOSUN_VERSION = '0.2.0';
+    expect(bosunVersion()).toEqual({ commit: 'abcdef0123456789abcdef0123456789abcdef01', short: 'abcdef0', channel: 'dev', version: '0.2.0' });
     process.env.BOSUN_COMMIT = '$(reboot)';
+    process.env.BOSUN_VERSION = 'not-a-version';
     delete process.env.BOSUN_CHANNEL;
-    expect(bosunVersion()).toEqual({ commit: 'unknown', short: 'unknown', channel: 'local' });
+    expect(bosunVersion()).toEqual({ commit: 'unknown', short: 'unknown', channel: 'local', version: 'unknown' });
     expect(commitTag('abcdef0123456789')).toBe('sha-abcdef0');
   });
 });
@@ -44,13 +46,20 @@ describe('which commit an image tag was built from', () => {
       if (u.startsWith('https://ghcr.io/token')) return json({ token: 'anon' });
       if (u.endsWith('/manifests/dev')) return json({ manifests: [{ digest: 'sha256:arm', platform: { os: 'linux', architecture: 'arm64' } }, { digest: 'sha256:amd', platform: { os: 'linux', architecture: 'amd64' } }] }, { 'docker-content-digest': 'sha256:index' });
       if (u.endsWith('/manifests/sha256:amd')) return json({ config: { digest: 'sha256:cfg' } });
-      if (u.endsWith('/blobs/sha256:cfg')) return json({ config: { Labels: { 'org.opencontainers.image.revision': 'abcdef0123456789abcdef0123456789abcdef01' } } });
+      if (u.endsWith('/blobs/sha256:cfg')) return json({ config: { Labels: { 'org.opencontainers.image.revision': 'abcdef0123456789abcdef0123456789abcdef01', 'org.opencontainers.image.version': '0.2.0', 'org.bosun.widget-api-level': '15' } } });
+      if (u.endsWith('/manifests/noversion')) return json({ config: { digest: 'sha256:noversion' } }, { 'docker-content-digest': 'sha256:noversion-index' });
+      if (u.endsWith('/blobs/sha256:noversion')) return json({ config: { Labels: { 'org.opencontainers.image.revision': 'abcdef0123456789abcdef0123456789abcdef01' } } });
       if (u.endsWith('/manifests/nope')) return new Response('', { status: 404 });
       return new Response('', { status: 500 });
     }));
-    expect(await imageRevision('ghcr.io/reallango/bosun', 'dev')).toEqual({ commit: 'abcdef0123456789abcdef0123456789abcdef01', digest: 'sha256:index' });
+    expect(await imageRevision('ghcr.io/reallango/bosun', 'dev')).toEqual({
+      commit: 'abcdef0123456789abcdef0123456789abcdef01', digest: 'sha256:index', version: '0.2.0', apiLevel: 15,
+    });
     expect(seen.find(s => s.includes('/token?'))).toContain('scope=repository%3Areallango%2Fbosun%3Apull');
     expect(seen.filter(s => s.includes('/v2/reallango/')).every(s => s.endsWith('Bearer anon'))).toBe(true);
-    expect(await imageRevision('ghcr.io/reallango/bosun', 'nope')).toEqual({ commit: null, digest: null });
+    expect(await imageRevision('ghcr.io/reallango/bosun', 'noversion')).toEqual({
+      commit: 'abcdef0123456789abcdef0123456789abcdef01', digest: 'sha256:noversion-index', version: null, apiLevel: null,
+    });
+    expect(await imageRevision('ghcr.io/reallango/bosun', 'nope')).toEqual({ commit: null, digest: null, version: null, apiLevel: null });
   });
 });

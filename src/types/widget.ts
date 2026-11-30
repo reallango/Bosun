@@ -4,7 +4,7 @@ export type WidgetCategory = 'system' | 'docker' | 'gpu' | 'ai' | 'network' | 'u
 export type WidgetStorageMode = 'latest_ttl' | 'change_only';
 
 /** Field types a widget can declare in its config schema. */
-export type WidgetConfigFieldType = 'string' | 'number' | 'boolean' | 'select';
+export type WidgetConfigFieldType = 'string' | 'number' | 'boolean' | 'select' | 'multiselect';
 
 /** One setting rendered in the widget settings dialog, stored in widgets.config. */
 export interface WidgetConfigField {
@@ -15,6 +15,12 @@ export interface WidgetConfigField {
   placeholder?: string;
   default?: string | number | boolean;
   options?: string[];
+  /** Fill `options` from data Bosun knows about (the settings route resolves `"metrics"` to a server's history). */
+  optionsFrom?: 'metrics';
+  /** Labels for `options` (Bosun's own "Look" field uses them); an option without one shows its value. */
+  optionLabels?: Record<string, string>;
+  /** A look's own floor and suggested size (Bosun's "Look" field); the settings dialog applies them. */
+  lookSizes?: Record<string, { min?: { w: number; h: number }; mins?: { w: number; h: number }[]; default?: { w: number; h: number } }>;
   /** Changing this setting needs this permission (declared by the package). */
   requires_permission?: string;
 }
@@ -25,9 +31,14 @@ export interface WidgetDefinition {
   description: string;
   icon: string;
   category: WidgetCategory;
+  /** Sizes from the package manifest, in its old 24-column units; consumers convert them to fine grid units. */
   defaultSize: { w: number; h: number };
   minSize: { w: number; h: number };
+  /** Alternative minimum footprints; `minSize` is the loosest one when this is set. */
+  minSizes?: { w: number; h: number }[];
   maxSize?: { w: number; h: number };
+  /** Rows to use when the widget is stacked on a phone; without it the 6-24 fine-row clamp applies. */
+  phoneHeight?: number;
   refreshInterval: number;
   supportsStream?: boolean;
   // Background polling options
@@ -57,12 +68,15 @@ export interface Widget {
   server_host?: string;
   title_override: string | null;
   config: Record<string, unknown>;
+  /** Fine 48-column grid units (half the old step). */
   grid_x: number;
   grid_y: number;
   grid_w: number;
   grid_h: number;
   grid_min_w: number;
   grid_min_h: number;
+  /** Alternative minimum footprints in fine units, as JSON text; null on rows written before options existed. */
+  grid_min_sizes?: string | null;
   /** Per-breakpoint layouts other than lg (lg lives in grid_*). */
   layouts?: WidgetLayouts;
   created_at: string;

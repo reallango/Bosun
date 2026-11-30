@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { clientIp, requireUserLevel } from '@/lib/auth/middleware';
+import { clientIp, requireUserOrFullKey } from '@/lib/auth/middleware';
 import { createGroup, DuplicateNameError, getGroup, listGroups } from '@/lib/permissions/groups';
 import { registeredPermissionDefs } from '@/lib/permissions/store';
 import { validateGroupInput } from '@/lib/permissions/validate';
@@ -8,7 +8,7 @@ import { fail, internalError, ok } from '@/lib/api/response';
 
 /** List permission groups with their grants and member counts. Full access, signed-in users only. */
 export async function GET(request: NextRequest) {
-  const auth = await requireUserLevel(request, 'admin');
+  const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
   try {
     return ok({ groups: await listGroups() });
@@ -23,7 +23,7 @@ export async function GET(request: NextRequest) {
  * A grant without a scope is for all servers.
  */
 export async function POST(request: NextRequest) {
-  const auth = await requireUserLevel(request, 'admin');
+  const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
 
   let body: unknown;

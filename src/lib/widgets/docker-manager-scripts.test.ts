@@ -16,9 +16,12 @@ const script = (name: string) => fs.readFileSync(path.join(dir, name), 'utf8');
 let bin = '';
 let log = '';
 let home = '';
+let capture = '';
 beforeEach(() => {
   bin = fs.mkdtempSync(path.join(os.tmpdir(), 'bosun-fakedm-'));
   home = fs.mkdtempSync(path.join(os.tmpdir(), 'bosun-fakehome-'));
+  capture = path.join(bin, 'capture');
+  fs.mkdirSync(capture);
   log = path.join(bin, 'calls.log');
   fs.writeFileSync(log, '');
 });
@@ -49,9 +52,33 @@ const verbs = () => dockerCalls().map((c) => c.slice(0, 2).join(' '));
 const run = (file: string, params: Record<string, string> = {}, extraEnv: Record<string, string> = {}) => {
   // like the runtime: the text parameters travel on stdin with the script, the rest on the command line
   const inv = buildScriptInvocation('linux', script(file), params, { stdinParams: ['settings', 'input', 'yaml', 'env', 'override'] });
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, LOG: log, HOME: home, CAPTURE: capture, BOSUN_RECREATE_WAIT: '0', ...extraEnv };
+  // The host scripts now read the resolved credential, not the legacy package secrets: turn the old keys into the
+  // BOSUN_CRED_* environment the runtime would export, for the repository the call passes.
+  const repo = params.repo ?? '';
+  const host = (/^https:\/\/([^/]+)/i.exec(repo)?.[1] ?? '').toLowerCase();
+  const pickHost = (raw: string): string | null => {
+    for (const item of raw.split(/[\s,;]+/)) {
+      const eq = item.indexOf('=');
+      if (eq > 0 && item.slice(0, eq).toLowerCase() === host) return item.slice(eq + 1);
+    }
+    return null;
+  };
+  const gitCreds = env.BOSUN_SECRET_git_credentials;
+  let gitValue = gitCreds ? pickHost(gitCreds) : null;
+  if (gitValue === null && env.BOSUN_SECRET_git_token && host === 'github.com') gitValue = env.BOSUN_SECRET_git_token;
+  if (gitValue !== null && gitValue !== undefined) {
+    const colon = gitValue.indexOf(':');
+    env.BOSUN_CRED_GIT_HOST = host;
+    if (colon > 0) { env.BOSUN_CRED_GIT_USERNAME = gitValue.slice(0, colon); env.BOSUN_CRED_GIT_TOKEN = gitValue.slice(colon + 1); }
+    else env.BOSUN_CRED_GIT_TOKEN = gitValue;
+  }
+  if (env.BOSUN_SECRET_backup_repository !== undefined) env.BOSUN_CRED_BACKUP_DESTINATION_REPOSITORY = env.BOSUN_SECRET_backup_repository;
+  if (env.BOSUN_SECRET_backup_password !== undefined) env.BOSUN_CRED_BACKUP_DESTINATION_PASSWORD = env.BOSUN_SECRET_backup_password;
+  if (env.BOSUN_SECRET_backup_credentials !== undefined) env.BOSUN_CRED_BACKUP_DESTINATION_CREDENTIALS = env.BOSUN_SECRET_backup_credentials;
+  for (const k of ['BOSUN_SECRET_git_token', 'BOSUN_SECRET_git_credentials', 'BOSUN_SECRET_backup_repository', 'BOSUN_SECRET_backup_password', 'BOSUN_SECRET_backup_credentials']) delete env[k];
   return spawnSync('sh', ['-c', inv.command], {
-    input: inv.stdin, encoding: 'utf8', cwd: bin,
-    env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, LOG: log, HOME: home, BOSUN_RECREATE_WAIT: '0', ...extraEnv },
+    input: inv.stdin, encoding: 'utf8', cwd: bin, env,
   });
 };
 const out = (file: string, params: Record<string, string> = {}, extraEnv: Record<string, string> = {}) => parseScriptOutput(run(file, params, extraEnv).stdout);
@@ -168,7 +195,7 @@ describe('risky settings', () => {
 
   it.skipIf(!hasSh)('refuses each risky key without allow_risky, lists the reasons, and passes them with it', () => {
     const cases: [string, RegExp, string][] = [
-      ['privileged=true', /: privileged$/, '--privileged'],
+      ['privileged=true', /privileged\)$/, '--privileged'],
       ['pid=host', /host PID namespace/, '--pid=host'],
       ['ipc=host', /host IPC namespace/, '--ipc=host'],
       ['cap_add=SYS_ADMIN', /capability SYS_ADMIN/, '--cap-add=SYS_ADMIN'],
@@ -179,7 +206,7 @@ describe('risky settings', () => {
     ];
     for (const [line, why, arg] of cases) {
       const refused = create(base + line);
-      expect(refused.error, line).toMatch(/^needs the permission to use elevated container options: /);
+      expect(refused.error, line).toMatch(/^needs elevated container options \(/);
       expect(refused.error, line).toMatch(why);
       expect(dockerCalls(), line).toEqual([]);
       for (const mode of ['true']) { // only the exact string true opens the gate
@@ -189,9 +216,9 @@ describe('risky settings', () => {
         fs.writeFileSync(log, '');
       }
     }
-    for (const gate of ['', 'false', 'TRUE', '1', 'yes']) expect(create(base + 'privileged=true', gate).error, gate).toMatch(/needs the permission/);
+    for (const gate of ['', 'false', 'TRUE', '1', 'yes']) expect(create(base + 'privileged=true', gate).error, gate).toMatch(/needs elevated container options \(/);
     expect(create(base + 'privileged=true\ncap_add=NET_ADMIN\nnetwork=host\nvolume=/etc:/x').error)
-      .toBe('needs the permission to use elevated container options: privileged, capability NET_ADMIN, host network, host path /etc');
+      .toBe('needs elevated container options (privileged, capability NET_ADMIN, host network, host path /etc)');
   });
 
   it.skipIf(!hasSh)('cap_drop, ordinary host paths, named volumes and bridge networks are not risky', () => {
@@ -205,7 +232,7 @@ describe('risky settings', () => {
       '/var', '/var/lib', '/run', '/run/user/1000', '/dev', '/dev/sda', '/lib', '/bin', '/home', '/home/alice', '/home/alice/.bashrc', '/home/alice/.config/x', '/opt/podman.sock'];
     for (const p of risky) {
       const r = create(`${base}volume=${p}:/x`);
-      expect(r.error, p).toMatch(/needs the permission to use elevated container options: host path /);
+      expect(r.error, p).toMatch(/needs elevated container options \(host path /);
       expect(create(`${base}volume=${p}:/x`, 'true').error, p).toBeNull();
     }
     for (const p of ['/srv', '/srv/etc', '/etcfoo', '/usrlocal', '/home/alice/docs', '/home/alice/docs/.git', '/var/lib/other', '/var/log', '/mnt/data', '/opt/proc', '/tmp/..foo']) {
@@ -217,6 +244,55 @@ describe('risky settings', () => {
     const link = path.join(bin, 'sneaky');
     try { fs.symlinkSync('/etc', link); } catch { return; }
     expect(create(`${base}volume=${link}:/x`).error).toMatch(/host path .*sneaky \(is \/etc\)/);
+  });
+
+  // The capability set Docker already gives a container, and the security options that keep its isolation.
+  const capabilityCases: [string, boolean][] = [
+    ['cap_drop=ALL\ncap_add=CHOWN\ncap_add=SETUID\ncap_add=SETGID\ncap_add=DAC_OVERRIDE\ncap_add=FOWNER\ncap_add=KILL\nsecurity_opt=no-new-privileges:true', false],
+    ['cap_add=SYS_ADMIN', true],
+    ['cap_add=CAP_SYS_ADMIN', true],
+    ['cap_add=ALL', true],
+    ['cap_add=cap_net_bind_service', false],
+    ['cap_add=cap_chown', false],
+    ['security_opt=seccomp=unconfined', true],
+    ['security_opt=seccomp:unconfined', true],
+    ['security_opt=apparmor:unconfined', true],
+    ['security_opt=no-new-privileges:false', true],
+    ['security_opt=no-new-privileges:true', false],
+    ['security_opt=no-new-privileges', false],
+    ['security_opt=label:disable', true],
+    ['security_opt=label=type:container_t', false],
+    ['security_opt=foo=bar', true],
+  ];
+  const refuses = (file: string, line: string) => {
+    const params: Record<string, string> = file === 'container_create.sh'
+      ? { settings: `${base}${line}`, allow_risky: 'false' }
+      : { name: 'web', settings: `${base}${line}`, allow_risky: 'false' };
+    return out(file, params).error ?? '';
+  };
+
+  it.skipIf(!hasSh)('container_create and container_recreate only treat a capability outside the default set as elevated', () => {
+    for (const file of ['container_create.sh', 'container_recreate.sh']) {
+      for (const [line, risky] of capabilityCases) {
+        const error = refuses(file, line);
+        if (risky) expect(error, `${file}: ${line}`).toMatch(/^needs elevated container options \(/);
+        else expect(error, `${file}: ${line}`).not.toMatch(/^needs elevated container options \(/);
+      }
+      expect(refuses(file, 'security_opt=foo=bar'), file).toContain('security option foo=bar');
+    }
+  });
+
+  it('the risk classification is the same text in every script that scans for risk', () => {
+    const block = (f: string) => {
+      const s = script(f).replace(/\r\n/g, '\n');
+      const i = s.indexOf('# >>> risk classification');
+      expect(i, f).toBeGreaterThan(-1);
+      return s.slice(i, s.indexOf('# <<< risk classification', i));
+    };
+    const files = ['container_create.sh', 'container_recreate.sh', 'inspect.sh', 'stack_action.sh', 'stack_deploy.sh'];
+    const first = block(files[0]);
+    expect(first.length).toBeGreaterThan(400);
+    for (const f of files.slice(1)) expect(block(f), f).toBe(first);
   });
 });
 
@@ -339,10 +415,136 @@ exit 0`;
 
   it.skipIf(!hasSh)('refuses risky settings without the permission before touching docker, and validates the name', () => {
     fake(dockerBody());
-    expect(out('container_recreate.sh', p('privileged=true')).error).toMatch(/needs the permission/);
+    expect(out('container_recreate.sh', p('privileged=true')).error).toMatch(/needs elevated container options \(/);
     expect(out('container_recreate.sh', { ...p('env=A=1'), name: 'bad name' }).error).toMatch(/invalid container name/);
     expect(dockerCalls()).toEqual([]);
     expect(out('container_recreate.sh', p('privileged=true', 'true')).error).toBeNull();
+  });
+});
+
+describe('container_update', () => {
+  const facts = (image: string) => [
+    `ID "sha256:${ID}"`,
+    'NAME "/web"',
+    `IMAGE "${image}"`,
+    `IMGID sha256:${ID}`,
+    'ENV "A=1"',
+    'CMDJ ["nginx"]',
+    'EPJ null',
+    'CMD "nginx"',
+    'LABEL "mine=1"',
+    'PORT "" "8080" "80/tcp"',
+    'MNT "volume" "data" "data" "/data" true',
+    'NETMODE "bridge"',
+    'RP "always"',
+    `HOSTNAME "${'c'.repeat(12)}"`,
+    'MEM 0',
+    'NANO 0',
+    'LOGT "json-file"',
+    'STOPTO 0',
+    'TTY false',
+    'OPEN false',
+    'INIT false',
+    'RO false',
+    'HEALTHJ null',
+    'PRIV false',
+    'IPCM "private"',
+    'RT "runc"',
+    'CPUSHARES 0',
+    'MEMRES 0',
+  ].join('\n');
+  const IFACTS = ['ENV "PATH=/usr/bin"', 'CMDJ null', 'EPJ null', 'USER null', 'WORKDIR "/"', 'STOPSIG null', 'HEALTHJ null'].join('\n');
+  const updateFake = (opts: { image?: string; newId?: string; health?: string; backup?: boolean; createFails?: boolean } = {}) => {
+    const image = opts.image ?? 'nginx:1';
+    const newId = opts.newId ?? NEW;
+    fs.writeFileSync(path.join(bin, 'facts.txt'), facts(image));
+    fs.writeFileSync(path.join(bin, 'ifacts.txt'), IFACTS);
+    fake(`
+case "$*" in
+  *'ID {{json .Id}}'*) cat "${sp(path.join(bin, 'facts.txt'))}"; exit 0 ;;
+  *'{{.Config.Image}}'*) printf '%s\\n' '${image}'; exit 0 ;;
+  *'{{.Image}}'*) printf 'sha256:%s\\n' '${ID}'; exit 0 ;;
+  *'State.Health'*) printf '%s\\n' '${opts.health ?? 'true healthy'}'; exit 0 ;;
+  *'{{.State.Running}}'*) printf 'true\\n'; exit 0 ;;
+  *'{{.Id}}'*) case "$*" in *web-bosun-old*) ${opts.backup ? 'echo x; exit 0' : 'exit 1'} ;; *) printf 'sha256:%s\\n' '${newId}'; exit 0 ;; esac ;;
+esac
+case "$1 $2" in
+  "image inspect") case "$*" in *'{{.Id}}'*) printf 'sha256:%s\\n' '${newId}' ;; *) cat "${sp(path.join(bin, 'ifacts.txt'))}" ;; esac; exit 0 ;;
+  "volume ls") exit 0 ;;
+  "network ls") echo bridge; exit 0 ;;
+esac
+case "$1" in
+  create) ${opts.createFails ? "echo 'bad config' >&2; exit 1" : `printf 'sha256:%s\\n' '${newId}'`} ;;
+esac
+exit 0`);
+  };
+  const P = { name: 'web', health_timeout: '5' };
+  const E = { BOSUN_UPDATE_POLL: '0' };
+
+  it.skipIf(!hasSh)('does nothing when the pulled image is the one the container already runs', () => {
+    updateFake({ newId: ID });
+    const r = out('container_update.sh', P, E);
+    expect(r.error).toBeNull();
+    expect(r.done).toBe('already up to date: web');
+    expect(verbs()).toContain('pull nginx:1');
+    expect(dockerCalls().some((c) => ['rename', 'create', 'rm', 'start'].includes(c[0]))).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('recreates the container on the new image with its settings, waits for health and removes the old one', () => {
+    updateFake();
+    const r = out('container_update.sh', P, E);
+    expect(r.error).toBeNull();
+    expect(r.done).toBe('updated web');
+    const c = dockerCalls();
+    expect(c.find((x) => x[0] === 'rename')).toEqual(['rename', 'web', 'web-bosun-old']);
+    const create = c.find((x) => x[0] === 'create')!;
+    expect(create).toEqual(expect.arrayContaining(['--name', 'web', '--restart', 'always', '--hostname', 'cccccccccccc', '-p', '8080:80', '-v', 'data:/data', '-e', 'A=1', '--label', 'mine=1', 'nginx:1']));
+    expect(c.find((x) => x[0] === 'stop')).toEqual(['stop', 'web-bosun-old']);
+    expect(c.find((x) => x[0] === 'start')).toEqual(['start', `sha256:${NEW}`]);
+    expect(c.find((x) => x[0] === 'rm')).toEqual(['rm', '-f', 'web-bosun-old']);
+    expect(c.some((x) => x[0] === 'tag' || x[0] === 'rmi')).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('rolls back when the new container is unhealthy and starts the old one again', () => {
+    updateFake({ health: 'true unhealthy' });
+    const r = out('container_update.sh', P, E);
+    expect(r.error).toMatch(/rolled back: the new container is unhealthy/);
+    const c = dockerCalls();
+    expect(c.find((x) => x[0] === 'rm' && x.includes(`sha256:${NEW}`))).toBeTruthy();
+    expect(c.find((x) => x[0] === 'rename' && x[1] === 'web-bosun-old')).toEqual(['rename', 'web-bosun-old', 'web']);
+    expect(c.at(-1)).toEqual(['start', 'web']);
+    expect(c.some((x) => x[0] === 'tag' || x[0] === 'rmi')).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('a container without a healthcheck only has to keep running', () => {
+    updateFake({ health: 'true none' });
+    const r = out('container_update.sh', P, E);
+    expect(r.error).toBeNull();
+    expect(r.done).toBe('updated web');
+  });
+
+  it.skipIf(!hasSh)('a create that fails restores the old container and never removes it', () => {
+    updateFake({ createFails: true });
+    const r = out('container_update.sh', P, E);
+    expect(r.error).toMatch(/rolled back: creating the new container failed: bad config/);
+    const c = dockerCalls();
+    expect(c.find((x) => x[0] === 'rename' && x[1] === 'web-bosun-old')).toEqual(['rename', 'web-bosun-old', 'web']);
+    expect(c.at(-1)).toEqual(['start', 'web']);
+    expect(c.some((x) => x[0] === 'rm' && x.includes('web-bosun-old'))).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('refuses Bosun itself, a leftover backup and a bad timeout before pulling', () => {
+    updateFake({ image: 'ghcr.io/o/bosun:1' });
+    expect(out('container_update.sh', P, E).error).toMatch(/Bosun's own container; update it from Settings → Updates/);
+    expect(dockerCalls().some((x) => x[0] === 'pull')).toBe(false);
+    fake('exit 0');
+    fs.writeFileSync(log, '');
+    expect(out('container_update.sh', { name: 'bosun', health_timeout: '5' }, E).error).toMatch(/Bosun's own container/);
+    expect(out('container_update.sh', { name: 'web', health_timeout: 'x' }, E).error).toMatch(/health_timeout must be a number/);
+    expect(out('container_update.sh', { name: 'web', health_timeout: '4000' }, E).error).toMatch(/at most 600/);
+    expect(dockerCalls()).toEqual([]);
+    updateFake({ backup: true });
+    expect(out('container_update.sh', P, E).error).toMatch(/web-bosun-old exists/);
   });
 });
 
@@ -424,7 +626,7 @@ describe('inspect (dataset)', () => {
     fakeInspect();
     const j = JSON.parse(run('inspect.sh', { name: 'web' }).stdout);
     const blob = Object.entries(j.settings as Record<string, string | string[]>).flatMap(([k, v]) => (Array.isArray(v) ? v.map((x) => `${k}=${x}`) : v === '' ? [] : [`${k}=${v}`])).join('\n');
-    expect(out('container_recreate.sh', { name: 'web', settings: blob, allow_risky: 'false' }).error).toMatch(/needs the permission/);
+    expect(out('container_recreate.sh', { name: 'web', settings: blob, allow_risky: 'false' }).error).toMatch(/needs elevated container options \(/);
     const safe = blob.split('\n').filter((l) => !/^(cap_add|device|security_opt|sysctl)=|^volume=\/etc/.test(l)).join('\n');
     const r = out('container_recreate.sh', { name: 'web', settings: safe, allow_risky: 'false' });
     expect(r.error, safe).not.toMatch(/unknown setting|invalid|use /);
@@ -442,24 +644,24 @@ esac`);
     const r = run('images.sh');
     expect(r.status).toBe(0);
     expect(JSON.parse(r.stdout)).toEqual([
-      { id: 'sha256:aaa', short_id: 'aaa', repo: 'nginx', tag: '1.25', ref: 'nginx:1.25', size: '187MB', created: '2025-01-02T03:04:05+02:00', created_text: '2025-01-02 03:04', containers: 2, dangling: false },
-      { id: 'sha256:bbb', short_id: 'bbb', repo: '', tag: '', ref: 'sha256:bbb', size: '1GB', created: '2025-01-02T03:04:05+00:00', created_text: '2025-01-02 03:04', containers: 0, dangling: true },
-      { id: 'sha256:ccc', short_id: 'ccc', repo: 'x/y', tag: '', ref: 'x/y', size: '2MB', created: 'garbage', created_text: 'garbage', containers: 0, dangling: false },
+      { id: 'sha256:aaa', short_id: 'aaa', repo: 'nginx', tag: '1.25', ref: 'nginx:1.25', size: '187MB', size_bytes: 187000000, created: '2025-01-02T03:04:05+02:00', created_text: '2025-01-02 03:04', containers: 2, dangling: false },
+      { id: 'sha256:bbb', short_id: 'bbb', repo: '', tag: '', ref: 'sha256:bbb', size: '1GB', size_bytes: 1000000000, created: '2025-01-02T03:04:05+00:00', created_text: '2025-01-02 03:04', containers: 0, dangling: true },
+      { id: 'sha256:ccc', short_id: 'ccc', repo: 'x/y', tag: '', ref: 'x/y', size: '2MB', size_bytes: 2000000, created: 'garbage', created_text: 'garbage', containers: 0, dangling: false },
     ]);
     fake('case "$1" in image) exit 0 ;; esac');
     expect(JSON.parse(run('images.sh').stdout)).toEqual([]);
   });
 
-  it.skipIf(!hasSh)('volumes: sizes from df, containers from the mounts of all containers', () => {
+  it.skipIf(!hasSh)('volumes: sizes from df, containers from the mounts of all containers, created in local time like images', () => {
     fake(`case "$1" in
-  volume) if [ "$2" = ls ]; then echo v1; echo v2; else printf '%s\\n' '"v1"${T}"local"${T}"/var/lib/docker/volumes/v1/_data"${T}"2025-01-01T00:00:00Z"' '"v2"${T}"local"${T}"/m/v2"${T}"2025-01-02T00:00:00Z"'; fi ;;
+  volume) if [ "$2" = ls ]; then echo v1; echo v2; else printf '%s\\n' '"v1"${T}"local"${T}"/var/lib/docker/volumes/v1/_data"${T}"2025-01-01T00:00:00Z"' '"v2"${T}"local"${T}"/m/v2"${T}"2025-01-02T23:45:00Z"'; fi ;;
   system) printf 'v1${T}1.5MB\\n' ;;
   ps) echo 'v1,/host/path'; echo 'v1'; echo '' ;;
 esac`);
-    const r = run('volumes.sh');
+    const r = run('volumes.sh', {}, { TZ: 'UTC' });
     expect(JSON.parse(r.stdout)).toEqual([
-      { name: 'v1', driver: 'local', mountpoint: '/var/lib/docker/volumes/v1/_data', size: '1.5MB', containers: 2, created: '2025-01-01T00:00:00Z' },
-      { name: 'v2', driver: 'local', mountpoint: '/m/v2', size: '', containers: 0, created: '2025-01-02T00:00:00Z' },
+      { name: 'v1', driver: 'local', mountpoint: '/var/lib/docker/volumes/v1/_data', size: '1.5MB', containers: 2, created: '2025-01-01 00:00', created_iso: '2025-01-01T00:00:00Z' },
+      { name: 'v2', driver: 'local', mountpoint: '/m/v2', size: '', containers: 0, created: '2025-01-02 23:45', created_iso: '2025-01-02T23:45:00Z' },
     ]);
     fake('case "$1 $2" in "volume ls") exit 0 ;; esac');
     expect(JSON.parse(run('volumes.sh').stdout)).toEqual([]);
@@ -582,8 +784,8 @@ describe('stacks', () => {
     fake(`case "$1" in ps) printf 'mine${t}web${t}running\\nmine${t}db${t}exited\\nmine${t}web${t}running\\next${t}app${t}running\\next${t}app2${t}running\\n' ;; esac`);
     const j = JSON.parse(run('stacks.sh').stdout);
     expect(j.map((s: { name: string }) => s.name)).toEqual(['ext', 'idle', 'mine', 'weird']);
-    expect(j.find((s: { name: string }) => s.name === 'mine')).toEqual({ name: 'mine', status: 'partial', services: 2, source: 'git', repo: 'https://github.com/o/r', branch: 'main', file: 'deploy/compose.yaml', updated: '2025-01-02T03:04:05Z' });
-    expect(j.find((s: { name: string }) => s.name === 'ext')).toEqual({ name: 'ext', status: 'running', services: 2, source: 'external', repo: '', branch: '', file: '', updated: '' });
+    expect(j.find((s: { name: string }) => s.name === 'mine')).toEqual({ name: 'mine', kind: 'stack', status: 'partial', services: 2, source: 'git', repo: 'https://github.com/o/r', branch: 'main', file: 'deploy/compose.yaml', updated: '2025-01-02T03:04:05Z', credential: '' });
+    expect(j.find((s: { name: string }) => s.name === 'ext')).toEqual({ name: 'ext', kind: 'stack', status: 'running', services: 2, source: 'external', repo: '', branch: '', file: '', updated: '', credential: '' });
     expect(j.find((s: { name: string }) => s.name === 'idle')).toMatchObject({ status: 'stopped', services: 0, source: 'editor' });
     expect(j.find((s: { name: string }) => s.name === 'weird')).toMatchObject({ repo: 'a"b\\c', branch: 'xY' });
     fs.rmSync(path.join(home, 'bosun-stacks'), { recursive: true });
@@ -647,7 +849,7 @@ exit 0`);
     expect(fs.readFileSync(path.join(d, 'compose.yaml'), 'utf8')).toBe('services:\n  web:\n    image: nginx\n');
     expect(fs.readFileSync(path.join(d, '.env'), 'utf8')).toBe('FOO=bar\n');
     expect(fs.existsSync(path.join(d, 'compose.yaml.new'))).toBe(false);
-    expect(fs.readFileSync(path.join(d, 'bosun.meta'), 'utf8')).toMatch(/^source=editor\nrepo=\nbranch=\nfile=\nupdated=\d{4}-\d\d-\d\dT[\d:]+Z\n$/);
+    expect(fs.readFileSync(path.join(d, 'bosun.meta'), 'utf8')).toMatch(/^source=editor\nrepo=\nbranch=\nfile=\ncredential=auto\nupdated=\d{4}-\d\d-\d\dT[\d:]+Z\n$/);
     const c = dockerCalls().filter((x) => x[0] === 'compose' && x[1] !== 'version');
     expect(c[0]).toEqual(['compose', '-p', 'demo', '--project-directory', sd, '-f', sd + '/compose.yaml.new', '--env-file', sd + '/.env.new', 'config', '--format', 'json']);
     expect(c[1]).toEqual(['compose', '-p', 'demo', '--project-directory', sd, '-f', sd + '/compose.yaml', '--env-file', sd + '/.env', 'up', '-d', '--remove-orphans']);
@@ -695,7 +897,7 @@ exit 0`);
       fs.writeFileSync(log, '');
       composeFake(config(svc));
       const r = parseScriptOutput(deploy().stdout);
-      expect(r.error, svc).toMatch(/^needs the permission to use elevated container options: /);
+      expect(r.error, svc).toMatch(/^needs elevated container options \(/);
       expect(r.error, svc).toMatch(why);
       expect(fs.existsSync(stackDir('demo')), svc).toBe(false);
       expect(dockerCalls().some((x) => x.includes('up')), svc).toBe(false);
@@ -715,11 +917,58 @@ exit 0`);
     expect(fs.existsSync(stackDir('demo'))).toBe(false);
   });
 
+  it.skipIf(!hasSh)('only capabilities outside the default set and isolation-weakening security options are risky (issue #61)', () => {
+    // The compose from #61: cap_drop ALL, the default capabilities added back, and no-new-privileges:true.
+    composeFake(config(`      "cap_drop": [
+        "ALL"
+      ],
+      "cap_add": [
+        "CHOWN",
+        "SETUID",
+        "SETGID",
+        "DAC_OVERRIDE",
+        "FOWNER",
+        "KILL"
+      ],
+      "security_opt": [
+        "no-new-privileges:true"
+      ]`));
+    const ok = parseScriptOutput(deploy().stdout);
+    expect(ok.error).toBeNull();
+    expect(ok.done).toBe('deployed demo');
+    fs.rmSync(stackDir('demo'), { recursive: true, force: true });
+    const cases: [string, boolean, RegExp | null][] = [
+      ['"cap_add": [\n        "SYS_ADMIN"\n      ]', true, /capability SYS_ADMIN/],
+      ['"cap_add": [\n        "CAP_SYS_ADMIN"\n      ]', true, /capability CAP_SYS_ADMIN/],
+      ['"cap_add": [\n        "ALL"\n      ]', true, /capability ALL/],
+      ['"cap_add": [\n        "cap_net_bind_service"\n      ]', false, null],
+      ['"security_opt": [\n        "seccomp=unconfined"\n      ]', true, /security option seccomp=unconfined/],
+      ['"security_opt": [\n        "seccomp:unconfined"\n      ]', true, /security option seccomp:unconfined/],
+      ['"security_opt": [\n        "apparmor:unconfined"\n      ]', true, /security option apparmor:unconfined/],
+      ['"security_opt": [\n        "no-new-privileges:false"\n      ]', true, /security option no-new-privileges:false/],
+      ['"security_opt": [\n        "no-new-privileges:true"\n      ]', false, null],
+      ['"security_opt": [\n        "label:disable"\n      ]', true, /security option label:disable/],
+      ['"security_opt": [\n        "label=type:container_t"\n      ]', false, null],
+      ['"security_opt": [\n        "foo=bar"\n      ]', true, /security option foo=bar/],
+    ];
+    for (const [line, risky, why] of cases) {
+      fs.rmSync(stackDir('demo'), { recursive: true, force: true });
+      composeFake(config('      ' + line));
+      const r = parseScriptOutput(deploy().stdout);
+      if (risky) {
+        expect(r.error, line).toMatch(/^needs elevated container options \(/);
+        if (why) expect(r.error, line).toMatch(why);
+      } else {
+        expect(r.error, line).toBeNull();
+      }
+    }
+  });
+
   it.skipIf(!hasSh)('stack_deploy keeps the previous files when a later deployment is refused', () => {
     composeFake(config('      "ports": []'));
     deploy();
     composeFake(config('      "privileged": true'));
-    expect(parseScriptOutput(deploy({ yaml: 'services: {changed: {}}\n' }).stdout).error).toMatch(/needs the permission/);
+    expect(parseScriptOutput(deploy({ yaml: 'services: {changed: {}}\n' }).stdout).error).toMatch(/needs elevated container options \(/);
     expect(fs.readFileSync(path.join(stackDir('demo'), 'compose.yaml'), 'utf8')).toBe('services:\n  web:\n    image: nginx\n');
     expect(fs.existsSync(path.join(stackDir('demo'), 'compose.yaml.new'))).toBe(false);
   });
@@ -762,7 +1011,7 @@ exit 0`);
       const r = parseScriptOutput(deploy(g).stdout);
       expect(r.error).toBeNull();
       expect(gitCalls()).toEqual([['clone', '--depth', '1', '--single-branch', '--branch', 'main', '--', 'https://github.com/o/r', shDir('demo') + '/repo']]);
-      expect(fs.readFileSync(path.join(stackDir('demo'), 'bosun.meta'), 'utf8')).toMatch(/^source=git\nrepo=https:\/\/github.com\/o\/r\nbranch=main\nfile=deploy\/compose.yaml\nupdated=/);
+      expect(fs.readFileSync(path.join(stackDir('demo'), 'bosun.meta'), 'utf8')).toMatch(/^source=git\nrepo=https:\/\/github.com\/o\/r\nbranch=main\nfile=deploy\/compose.yaml\ncredential=auto\nupdated=/);
       const up = dockerCalls().filter((x) => x[0] === 'compose' && x.includes('up'))[0];
       expect(up).toEqual(['compose', '-p', 'demo', '--project-directory', shDir('demo') + '/repo/deploy', '-f', shDir('demo') + '/repo/deploy/compose.yaml', 'up', '-d', '--remove-orphans']);
       expect(envLines()).toContain('ENV GIT_ALLOW_PROTOCOL=https');
@@ -821,7 +1070,7 @@ exit 0`);
       composeFake(config('      "ports": []'));
       fakeGit();
       fs.writeFileSync(log, '');
-      const r = out('stack_action.sh', { name: 'p', op: 'update' }, { BOSUN_SECRET_git_credentials: 'gitlab.com=glpat-XYZ', BOSUN_SECRET_git_token: TOKEN });
+      const r = out('stack_action.sh', { name: 'p', op: 'update' }, { BOSUN_CRED_GIT_HOST: 'gitlab.com', BOSUN_CRED_GIT_USERNAME: 'oauth2', BOSUN_CRED_GIT_TOKEN: 'glpat-XYZ' });
       expect(r.done).toBe('update: p');
       expect(envLines()).toContain(`ENV GIT_CONFIG_VALUE_0=Authorization: Basic ${Buffer.from('oauth2:glpat-XYZ').toString('base64')}`);
       expect(envLines()).toContain('ENV SECRET=');
@@ -831,7 +1080,7 @@ exit 0`);
       fakeGit();
       composeFake(config('      "privileged": true'));
       fakeGit();
-      expect(parseScriptOutput(deploy(g).stdout).error).toMatch(/needs the permission/);
+      expect(parseScriptOutput(deploy(g).stdout).error).toMatch(/needs elevated container options \(/);
       expect(fs.existsSync(stackDir('demo'))).toBe(false);
       composeFake(config(''));
       fakeCmd('git', `echo 'fatal: repository not found' >&2; exit 128`);
@@ -848,7 +1097,7 @@ exit 0`);
       composeFake(config('      "privileged": true'));
       fs.writeFileSync(log, '');
       fakeGit();
-      expect(parseScriptOutput(deploy(g).stdout).error).toMatch(/needs the permission/);
+      expect(parseScriptOutput(deploy(g).stdout).error).toMatch(/needs elevated container options \(/);
       const repoDir = shDir('demo') + '/repo';
       expect(gitCalls().at(-1)!.join(' ')).toBe(`-C ${repoDir} reset --hard deadbeef`);
       expect(fs.existsSync(path.join(stackDir('demo'), 'repo'))).toBe(true);
@@ -894,7 +1143,7 @@ exit 0`);
       fs.writeFileSync(log, '');
       composeFake(config(svc));
       const r = out('stack_action.sh', { name: 'g', op: 'update' });
-      expect(r.error, svc).toMatch(/the new version needs the permission to use elevated container options .*it was not deployed/);
+      expect(r.error, svc).toMatch(/the new version needs elevated container options .*it was not deployed/);
       expect(dockerCalls().some((c) => c.includes('up')), svc).toBe(false);
       expect(gitArgs().at(-1), svc).toBe(`-C ${repo} reset --hard cafe1234`);
       fs.writeFileSync(log, '');
@@ -952,9 +1201,12 @@ exit 0`);
       calls = dockerCalls().map(c => c.join(' ')).filter(c => c !== 'compose version');
       if (calls.some(c => c.includes(' up '))) break;
     }
+    // no image id from `docker image inspect` means no clean-up (nothing is removed on a guess)
     expect(calls).toEqual([
       'pull ghcr.io/reallango/bosun:sha-abcdef0',
       'tag ghcr.io/reallango/bosun:sha-abcdef0 bosun:latest',
+      'image inspect --format {{.Id}} ghcr.io/reallango/bosun:sha-abcdef0',
+      `compose -p bosun --project-directory ${d} -f ${d}/compose.yaml ps -aq bosun`,
       `compose -p bosun --project-directory ${d} -f ${d}/compose.yaml up -d --no-build --no-deps bosun`,
     ]);
     // a pull that fails: no tag, no restart
@@ -969,6 +1221,136 @@ exit 0`);
     expect(out('stack_action.sh', { ...params, service: '-x' }).error).toMatch(/service:/);
     expect(dockerCalls().filter(c => c.join(' ') !== 'compose version')).toEqual([]);
   }, 20000);
+
+  it.skipIf(!hasSh)('stack_action retag keeps the new and the previous image and removes only the older ones of that one repository', async () => {
+    seed('bosun', { 'compose.yaml': 'x', 'bosun.meta': 'source=editor\n' });
+    const T = '\t';
+    const img = (id: string, repo: string, tag: string) => `'"sha256:${id}"${T}"${repo}"${T}"${tag}"'`;
+    const images = (upFails = false) => fake(`case "$1 $2" in
+  "image inspect") echo sha256:new ;;
+  "image ls") printf '%s\\n' ${[
+    img('new', 'ghcr.io/o/bosun', 'sha-new'), img('prev', 'ghcr.io/o/bosun', 'sha-old'), img('one', 'ghcr.io/o/bosun', 'sha-1'),
+    img('two', 'ghcr.io/o/bosun', 'sha-2'), img('other', 'docker.io/library/nginx', 'latest'), img('busy', 'ghcr.io/o/bosun', 'sha-inuse'),
+  ].join(' ')} ;;
+  "image rm") case "$3" in *sha-2) echo "conflict: image is being used by stopped container c1" >&2; exit 1 ;; esac; exit 0 ;;
+esac
+case "$1" in
+  compose) case "$*" in *" ps -aq "*) echo c0 ;; *" up "*) ${upFails ? 'echo "no such image" >&2; exit 1' : 'exit 0'} ;; esac ;;
+  inspect) case "$*" in *c0*) echo sha256:prev ;; *c1*) echo sha256:busy ;; esac ;;
+  ps) echo c1 ;;
+esac
+exit 0`);
+    images();
+    const params = { name: 'bosun', op: 'retag', image: 'ghcr.io/o/bosun:sha-new', as: 'bosun:latest', service: 'bosun' };
+    const r = out('stack_action.sh', params);
+    expect(r.done).toBe('retag: bosun bosun -> ghcr.io/o/bosun:sha-new');
+    // The script answers before the re-creation and clean-up run (detached): self-update depends on getting this answer
+    // before the Bosun that asked is restarted.
+    expect(dockerCalls().some(c => c[0] === 'image' && c[1] === 'rm')).toBe(false);
+    let rms: string[] = [];
+    for (let i = 0; i < 40; i++) {
+      rms = dockerCalls().filter(c => c[0] === 'image' && c[1] === 'rm').map(c => c[2]);
+      if (rms.length >= 2) break;
+      await new Promise(res => setTimeout(res, 250));
+    }
+    // kept: the new image, the one the service ran before (one rollback), the image a stopped container uses and another
+    // repository; removed: the two older images of the pulled image's repository, and a failed rm is not an error
+    expect(rms.sort()).toEqual(['ghcr.io/o/bosun:sha-1', 'ghcr.io/o/bosun:sha-2']);
+    expect(r.error).toBeNull();
+    // the service did not come up on the new image: nothing is removed
+    fs.writeFileSync(log, '');
+    images(true);
+    expect(out('stack_action.sh', params).done).toBe('retag: bosun bosun -> ghcr.io/o/bosun:sha-new');
+    await new Promise(res => setTimeout(res, 3500));
+    expect(dockerCalls().some(c => c.includes(' up ') || (c[0] === 'compose' && c.includes('up')))).toBe(true);
+    expect(dockerCalls().filter(c => c[0] === 'image' && c[1] === 'rm')).toEqual([]);
+  }, 20000);
+
+  describe('update images', () => {
+    const stackUpdateFake = (opts: { health?: string; newWeb?: string; newDb?: string } = {}) => {
+      const marker = sp(path.join(bin, 'up'));
+      fake(`
+case "$*" in
+  *' config --services'*) printf '%s\\n' web db ;;
+  *' ps -aq web'*) if [ -f "${marker}" ]; then echo cweb2; else echo cweb; fi ;;
+  *' ps -aq db'*) if [ -f "${marker}" ]; then echo cdb2; else echo cdb; fi ;;
+  *' up -d --no-deps web'*) : > "${marker}"; exit 0 ;;
+  *' up -d --force-recreate --no-deps web'*) exit 0 ;;
+  *' pull'*) exit 0 ;;
+esac
+case "$*" in
+  *'{{.Config.Image}}'*) case "$*" in *cweb*) echo nginx:1 ;; *cdb*) echo postgres:16 ;; esac; exit 0 ;;
+  *'{{.Image}}'*) case "$*" in *cweb*) echo sha256:oldweb ;; *cdb*) echo sha256:olddb ;; esac; exit 0 ;;
+  *'State.Health'*) printf '%s\\n' '${opts.health ?? 'true healthy'}'; exit 0 ;;
+esac
+case "$1 $2" in
+  "image inspect") case "$*" in *nginx:1*) printf 'sha256:%s\\n' '${opts.newWeb ?? NEW}' ;; *postgres:16*) printf 'sha256:%s\\n' '${opts.newDb ?? 'olddb'}' ;; esac; exit 0 ;;
+esac
+exit 0`);
+    };
+    const P = { name: 'shop', op: 'update_images', service: '-', health_timeout: '5' };
+    const E = { BOSUN_UPDATE_POLL: '0' };
+
+    it.skipIf(!hasSh)('pulls, recreates only the service whose image changed and waits for its health', () => {
+      seed('shop', { 'compose.yaml': 'x', 'bosun.meta': 'source=editor\n' });
+      stackUpdateFake();
+      const r = out('stack_action.sh', P, E);
+      expect(r.error).toBeNull();
+      expect(r.done).toBe('updated images: shop');
+      const c = dockerCalls();
+      const compose = c.filter((x) => x[1] === '-p');
+      expect(compose.find((x) => x.includes('pull'))!.slice(-3)).toEqual(['pull', 'web', 'db']);
+      expect(compose.find((x) => x.includes('up'))).toEqual(expect.arrayContaining(['up', '-d', '--no-deps', 'web']));
+      expect(compose.some((x) => x.includes('up') && x.includes('db'))).toBe(false);
+      expect(c.some((x) => x[0] === 'tag' || x[0] === 'rmi')).toBe(false);
+    });
+
+    it.skipIf(!hasSh)('does nothing when no service has a newer image', () => {
+      seed('shop', { 'compose.yaml': 'x', 'bosun.meta': 'source=editor\n' });
+      stackUpdateFake({ newWeb: 'oldweb' });
+      const r = out('stack_action.sh', P, E);
+      expect(r.error).toBeNull();
+      expect(r.done).toBe('no newer images: shop');
+      expect(dockerCalls().some((x) => x[1] === '-p' && x.includes('up'))).toBe(false);
+    });
+
+    it.skipIf(!hasSh)('an unhealthy service is put back on the recorded previous image and the action fails', () => {
+      seed('shop', { 'compose.yaml': 'x', 'bosun.meta': 'source=editor\n' });
+      stackUpdateFake({ health: 'true unhealthy' });
+      const r = out('stack_action.sh', P, E);
+      expect(r.error).toMatch(/rolled back: the service web is unhealthy/);
+      const c = dockerCalls();
+      expect(c.find((x) => x[0] === 'tag')).toEqual(['tag', 'sha256:oldweb', 'nginx:1']);
+      expect(c.find((x) => x[1] === '-p' && x.includes('--force-recreate'))).toEqual(expect.arrayContaining(['up', '-d', '--force-recreate', '--no-deps', 'web']));
+      expect(c.some((x) => x[0] === 'rmi')).toBe(false);
+    });
+
+    it.skipIf(!hasSh)('one named service is pulled and updated on its own', () => {
+      seed('shop', { 'compose.yaml': 'x', 'bosun.meta': 'source=editor\n' });
+      stackUpdateFake();
+      const r = out('stack_action.sh', { ...P, service: 'web' }, E);
+      expect(r.done).toBe('updated images: shop');
+      const compose = dockerCalls().filter((x) => x[1] === '-p');
+      expect(compose.find((x) => x.includes('pull'))!.slice(-2)).toEqual(['pull', 'web']);
+      expect(compose.some((x) => x.includes('up') && x.includes('db'))).toBe(false);
+      expect(dockerCalls().some((x) => x.join(' ').includes('config --services'))).toBe(false);
+    });
+
+    it.skipIf(!hasSh)('refuses a stack Bosun does not manage (import it first) and Bosun itself', () => {
+      fake('exit 0');
+      expect(out('stack_action.sh', { ...P, name: 'ext' }, E).error).toMatch(/not created by Bosun .*import it first/);
+      seed('bosun', { 'compose.yaml': 'x', 'bosun.meta': 'source=editor\n' });
+      expect(out('stack_action.sh', { ...P, name: 'bosun' }, E).error).toMatch(/Bosun's own stack; update it from Settings → Updates/);
+      seed('shop', { 'compose.yaml': 'x', 'bosun.meta': 'source=editor\n' });
+      fake(`case "$*" in
+  *' config --services'*) printf '%s\\n' bosun ;;
+  *' ps -aq bosun'*) echo cbosun ;;
+  *'{{.Config.Image}}'*) echo ghcr.io/o/bosun:1 ;;
+esac
+exit 0`);
+      expect(out('stack_action.sh', P, E).error).toMatch(/runs Bosun itself; update it from Settings → Updates/);
+    });
+  });
 
   it.skipIf(!hasSh)('stack_deploy also catches shared namespaces, volumes_from, build settings and host files used as secrets', () => {
     const risky: [string, string, RegExp][] = [
@@ -1110,7 +1492,7 @@ exit 0`);
       // the merged config (what compose prints for the two files) has a host path of /etc
       ovFake(config('      "volumes": [\n        {\n          "type": "bind",\n          "source": "/etc",\n          "target": "/x"\n        }\n      ]'));
       const r = parseScriptOutput(deploy({ override: 'svc.web.volume=/etc:/x' }).stdout);
-      expect(r.error).toBe('needs the permission to use elevated container options: host path /etc');
+      expect(r.error).toBe('needs elevated container options (host path /etc)');
       expect(fs.readFileSync(path.join(stackDir('demo'), 'compose.override.yaml'), 'utf8')).toBe(before);
       expect(fs.readFileSync(path.join(stackDir('demo'), 'bosun.override'), 'utf8')).toBe('svc.web.port=8080:80\n');
       expect(fs.existsSync(path.join(stackDir('demo'), 'compose.override.yaml.new'))).toBe(false);
@@ -1308,12 +1690,14 @@ esac`);
     '--log-driver', 'json-file', '--log-opt', 'max-size=1m', '--stop-signal', 'SIGINT', '--stop-timeout', '7', '-t', '-i', '--init', '--read-only', '--health-cmd', 'true', '--health-interval', '30s',
     '--cap-add', 'NET_ADMIN', '--cap-drop', 'MKNOD', '--security-opt', 'no-new-privileges', '--sysctl', 'net.ipv4.ip_unprivileged_port_start=0', '--entrypoint', 'sh', 'alpine:3.20', '-c', 'sleep 600'];
 
-  it.skipIf(!hasSh)('the collector and the reader are the very same text in both scripts', () => {
-    const block = (f: string, name: string) => new RegExp(`# >>> export ${name}[\\s\\S]*# <<< export ${name}`).exec(script(f))![0];
-    for (const name of ['collector', 'reader']) {
-      expect(block('export_run.sh', name)).toBe(block('export_compose.sh', name));
+  it.skipIf(!hasSh)('the collector and the reader are the very same text in every script that rebuilds a container; the run writer too', () => {
+    const block = (f: string, name: string) => new RegExp(`# >>> ${name}[\\s\\S]*# <<< ${name}`).exec(script(f))![0];
+    for (const name of ['export collector', 'export reader']) {
+      for (const f of ['export_run.sh', 'export_compose.sh', 'container_update.sh', 'backup_restore.sh']) expect(block(f, name), f).toBe(block('export_run.sh', name));
       expect(block('export_run.sh', name).length).toBeGreaterThan(1500);
     }
+    for (const f of ['export_run.sh', 'container_update.sh', 'backup_restore.sh']) expect(block(f, 'export run writer'), f).toBe(block('export_run.sh', 'export run writer'));
+    expect(block('export_run.sh', 'export run writer').length).toBeGreaterThan(1500);
   });
 
   it.skipIf(!hasSh)('export_run: a docker run -d command, one option per line with \\ continuations, what the image provides left out', () => {
@@ -2632,5 +3016,712 @@ exit 0
       noDocker();
       expect(run('git_services.sh', { repo: R, branch: 'main', file: 'deploy/compose.yaml' }).stdout).toBe('ERROR: Docker is not available to this account\n');
     });
+  });
+});
+
+describe('image_updates (dataset)', () => {
+  // `identity` is what the containerd image store says the image came from: "pull" (pulled), "build" (built here), or
+  // undefined (nothing recorded: a classic image store, or an imported image).
+  type ImageRow = { cid: string; name: string; ref: string; stack?: string; service?: string; imageId: string; repoDigests: string; identity?: 'pull' | 'build' };
+  // A fake Docker for image_updates.sh: the containers, their image ids, RepoDigests and origin, and the registry lookup
+  // (buildx when `buildx`, docker manifest inspect otherwise). A reference in `failures` makes the lookup fail with that message.
+  const imageFake = (list: ImageRow[], remote: Record<string, string>, buildx = true, failures: Record<string, string> = {}) => {
+    const lines = (xs: string[]) => xs.join('\\n');
+    const ps = lines(list.map((r) => `${r.cid}|${r.name}|${r.ref}|${r.stack ?? ''}|${r.service ?? ''}`));
+    const cids = lines(list.map((r) => r.cid));
+    const cid = lines(list.map((r) => `${r.cid}|${r.imageId}`));
+    const ident = (r: ImageRow) => (r.identity === 'pull' ? '{"Pull":[{"Repository":"o/app"}]}' : r.identity === 'build' ? '{"Build":[{"Ref":"abc"}]}' : 'null');
+    const imgs = lines(Array.from(new Map(list.map((r) => [r.imageId, `${r.repoDigests}|${ident(r)}`])).entries()).map(([id, d]) => `${id}|${d}`));
+    const cases = [
+      ...Object.entries(remote).map(([ref, json]) => `    ${ref}) printf '%s\\n' '${json}' ;;`),
+      ...Object.entries(failures).map(([ref, msg]) => `    ${ref}) printf '%s\\n' '${msg}' >&2; exit 1 ;;`),
+    ].join('\n');
+    const buildxBody = buildx ? `if [ "$2" = version ]; then exit 0; fi\n  case "$6" in\n${cases}\n  esac` : 'exit 1';
+    fake(`case "$1" in
+  ps)
+    if [ "$2" = "-a" ] && [ "$3" = "--no-trunc" ]; then printf '%b\\n' '${ps}';
+    elif [ "$2" = "-aq" ]; then printf '%b\\n' '${cids}'; fi ;;
+  inspect) printf '%b\\n' '${cid}' ;;
+  image) printf '%b\\n' '${imgs}' ;;
+  buildx)
+    ${buildxBody} ;;
+  manifest)
+    case "$4" in
+${cases}
+    esac ;;
+esac`);
+  };
+  const jsonRows = (r: { stdout: string }) => JSON.parse(r.stdout) as Array<Record<string, unknown>>;
+  const lookups = () => dockerCalls().filter((c) => (c[0] === 'buildx' && c[1] === 'imagetools') || (c[0] === 'manifest' && c[1] === 'inspect'));
+  const LOCAL = 'c'.repeat(64);
+
+  it.skipIf(!hasSh)('marks a tag that still points to the local image up to date and one that moved as available', () => {
+    imageFake([
+      { cid: 'c1', name: 'web', ref: 'nginx:latest', stack: 'shop', service: 'web', imageId: 'sha256:i1', repoDigests: `["nginx@sha256:${ID}"]` },
+      { cid: 'c2', name: 'db', ref: 'postgres:16', imageId: 'sha256:i2', repoDigests: `["postgres@sha256:${NEW}"]` },
+    ], {
+      'nginx:latest': `{"digest":"sha256:${ID}"}`,
+      'postgres:16': `{"digest":"sha256:${ID}"}`,
+    });
+    expect(jsonRows(run('image_updates.sh'))).toEqual([
+      { container: 'web', stack: 'shop', service: 'web', image: 'nginx:latest', local_digest: `sha256:${ID}`, remote_digest: `sha256:${ID}`, update_available: false, update: 'up to date', note: '' },
+      { container: 'db', stack: '', service: '', image: 'postgres:16', local_digest: `sha256:${NEW}`, remote_digest: `sha256:${ID}`, update_available: true, update: 'available', note: '' },
+    ]);
+  });
+
+  it.skipIf(!hasSh)('matches a Docker Hub reference written with docker.io/library/', () => {
+    imageFake([{ cid: 'c1', name: 'web', ref: 'docker.io/library/nginx:latest', imageId: 'sha256:i1', repoDigests: `["nginx@sha256:${ID}"]` }], {
+      'docker.io/library/nginx:latest': `{"digest":"sha256:${ID}"}`,
+    });
+    expect(jsonRows(run('image_updates.sh'))[0]).toMatchObject({ image: 'docker.io/library/nginx:latest', local_digest: `sha256:${ID}`, remote_digest: `sha256:${ID}`, update_available: false, note: '' });
+  });
+
+  it.skipIf(!hasSh)('compares the index digest of a multi-architecture tag', () => {
+    const idx = 'c'.repeat(64);
+    imageFake([{ cid: 'c1', name: 'web', ref: 'ghcr.io/o/app:1.2', imageId: 'sha256:i1', repoDigests: `["ghcr.io/o/app@sha256:${idx}"]` }], {
+      'ghcr.io/o/app:1.2': `{"digest":"sha256:${idx}"}`,
+    });
+    expect(jsonRows(run('image_updates.sh'))[0]).toMatchObject({ image: 'ghcr.io/o/app:1.2', local_digest: `sha256:${idx}`, remote_digest: `sha256:${idx}`, update_available: false, note: '' });
+  });
+
+  it.skipIf(!hasSh)('reports an image with no repo digests as built locally, without a lookup', () => {
+    imageFake([{ cid: 'c1', name: 'app', ref: 'myapp:latest', imageId: 'sha256:i1', repoDigests: '[]' }], {});
+    expect(jsonRows(run('image_updates.sh'))[0]).toMatchObject({ local_digest: '', remote_digest: '', update_available: null, update: '', note: 'built locally' });
+    expect(lookups()).toHaveLength(0);
+  });
+
+  it.skipIf(!hasSh)('reports an image the containerd store gives its own digest as built locally, without a lookup', () => {
+    const own = (repo: string, id: string) => `["${repo}@sha256:${id}"]`;
+    imageFake([
+      { cid: 'c1', name: 'audio', ref: 'audiobook-studio-audiobook-studio', imageId: `sha256:${ID}`, repoDigests: own('audiobook-studio-audiobook-studio', ID), identity: 'build' },
+      { cid: 'c2', name: 'orch', ref: 'langgraph-orchestrator:api', imageId: `sha256:${NEW}`, repoDigests: own('langgraph-orchestrator', NEW), identity: 'build' },
+      { cid: 'c3', name: 'whisper', ref: 'local/faster-whisper:latest', imageId: `sha256:${LOCAL}`, repoDigests: own('local/faster-whisper', LOCAL), identity: 'build' },
+    ], {});
+    expect(jsonRows(run('image_updates.sh'))).toMatchObject([
+      { container: 'audio', image: 'audiobook-studio-audiobook-studio', local_digest: '', remote_digest: '', update_available: null, update: '', note: 'built locally' },
+      { container: 'orch', image: 'langgraph-orchestrator:api', local_digest: '', remote_digest: '', update_available: null, update: '', note: 'built locally' },
+      { container: 'whisper', image: 'local/faster-whisper:latest', local_digest: '', remote_digest: '', update_available: null, update: '', note: 'built locally' },
+    ]);
+    expect(lookups()).toHaveLength(0);
+  });
+
+  it.skipIf(!hasSh)('still compares a pulled Docker Hub image whose digest is its own id', () => {
+    imageFake([{ cid: 'c1', name: 'web', ref: 'nginx:latest', imageId: `sha256:${ID}`, repoDigests: `["nginx@sha256:${ID}"]`, identity: 'pull' }], {
+      'nginx:latest': `{"digest":"sha256:${NEW}"}`,
+    });
+    expect(jsonRows(run('image_updates.sh'))[0]).toMatchObject({ local_digest: `sha256:${ID}`, remote_digest: `sha256:${NEW}`, update_available: true, update: 'available', note: '' });
+    expect(lookups()).toHaveLength(1);
+  });
+
+  it.skipIf(!hasSh)('leaves a digest-pinned reference unknown with a note', () => {
+    imageFake([{ cid: 'c1', name: 'app', ref: `ghcr.io/o/app@sha256:${ID}`, imageId: 'sha256:i1', repoDigests: `["ghcr.io/o/app@sha256:${ID}"]` }], {});
+    expect(jsonRows(run('image_updates.sh'))[0]).toMatchObject({ image: `ghcr.io/o/app@sha256:${ID}`, local_digest: `sha256:${ID}`, remote_digest: '', update_available: null, note: 'pinned by digest' });
+    expect(dockerCalls().some((c) => c[0] === 'buildx' && c[1] === 'imagetools')).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('records a registry failure in the note and still succeeds', () => {
+    imageFake([{ cid: 'c1', name: 'app', ref: 'private/app:1', imageId: 'sha256:i1', repoDigests: `["private/app@sha256:${ID}"]` }], {}, true, {
+      'private/app:1': 'Error response from daemon: Get "https://registry.example/v2/": dial tcp: lookup registry.example: no such host',
+    });
+    const r = run('image_updates.sh');
+    expect(r.status).toBe(0);
+    expect(jsonRows(r)[0]).toMatchObject({ update_available: null, update: '', note: 'registry unreachable' });
+  });
+
+  it.skipIf(!hasSh)('records a registry that needs credentials', () => {
+    imageFake([{ cid: 'c1', name: 'app', ref: 'private/app:1', imageId: 'sha256:i1', repoDigests: `["private/app@sha256:${ID}"]` }], {}, true, {
+      'private/app:1': 'Error response from daemon: unauthorized: authentication required',
+    });
+    expect(jsonRows(run('image_updates.sh'))[0]).toMatchObject({ local_digest: `sha256:${ID}`, update_available: null, note: 'needs credentials' });
+    expect(lookups()).toHaveLength(1);
+  });
+
+  it.skipIf(!hasSh)('reports a refused Docker Hub name as built locally when Docker records no pull for the image', () => {
+    imageFake([{ cid: 'c1', name: 'app', ref: 'myapp:api', imageId: `sha256:${ID}`, repoDigests: `["myapp@sha256:${ID}"]` }], {}, true, {
+      'myapp:api': 'Error response from daemon: unauthorized: authentication required',
+    });
+    expect(jsonRows(run('image_updates.sh'))[0]).toMatchObject({ local_digest: '', remote_digest: '', update_available: null, update: '', note: 'built locally' });
+    expect(lookups()).toHaveLength(1);
+  });
+
+  it.skipIf(!hasSh)('looks a reference up once for two containers', () => {
+    imageFake([
+      { cid: 'c1', name: 'a', ref: 'nginx:latest', imageId: 'sha256:i1', repoDigests: `["nginx@sha256:${ID}"]` },
+      { cid: 'c2', name: 'b', ref: 'nginx:latest', imageId: 'sha256:i1', repoDigests: `["nginx@sha256:${ID}"]` },
+    ], { 'nginx:latest': `{"digest":"sha256:${ID}"}` });
+    expect(jsonRows(run('image_updates.sh')).map((x) => x.container)).toEqual(['a', 'b']);
+    expect(dockerCalls().filter((c) => c[0] === 'buildx' && c[1] === 'imagetools')).toHaveLength(1);
+    expect(dockerCalls().filter((c) => c[0] === 'image' && c[1] === 'inspect')).toHaveLength(1);
+  });
+
+  it.skipIf(!hasSh)("leaves Bosun's own image to the self-update", () => {
+    imageFake([
+      { cid: 'c1', name: 'bosun', ref: 'bosun:latest', imageId: 'sha256:i1', repoDigests: `["bosun@sha256:${ID}"]` },
+      { cid: 'c2', name: 'bosun2', ref: 'ghcr.io/o/bosun:1.2', imageId: 'sha256:i2', repoDigests: `["ghcr.io/o/bosun@sha256:${NEW}"]` },
+    ], {});
+    const j = jsonRows(run('image_updates.sh'));
+    expect(j.map((x) => x.note)).toEqual(["updated by Bosun's self-update", "updated by Bosun's self-update"]);
+    expect(j.every((x) => x.update_available === null)).toBe(true);
+    expect(dockerCalls().some((c) => c[0] === 'buildx' && c[1] === 'imagetools')).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('falls back to docker manifest inspect -v when buildx is not installed', () => {
+    imageFake([{ cid: 'c1', name: 'web', ref: 'nginx:latest', imageId: 'sha256:i1', repoDigests: `["nginx@sha256:${ID}"]` }], {
+      'nginx:latest': `{"Ref":"nginx:latest","Descriptor":{"mediaType":"application/vnd.oci.image.manifest.v1+json","digest":"sha256:${NEW}","size":1}}`,
+    }, false);
+    expect(jsonRows(run('image_updates.sh'))[0]).toMatchObject({ local_digest: `sha256:${ID}`, remote_digest: `sha256:${NEW}`, update_available: true, update: 'available', note: '' });
+    expect(dockerCalls().some((c) => c[0] === 'manifest' && c[1] === 'inspect')).toBe(true);
+  });
+
+  it.skipIf(!hasSh)('compares a multi-architecture tag by its platform manifests when buildx is not installed', () => {
+    const idx = 'c'.repeat(64);
+    const p1 = 'd'.repeat(64);
+    const p2 = 'e'.repeat(64);
+    imageFake([{ cid: 'c1', name: 'web', ref: 'multi:1', imageId: 'sha256:i1', repoDigests: `["multi@sha256:${idx}"]` }], {
+      'multi:1': `[{"Descriptor":{"digest":"sha256:${ID}"}},{"Descriptor":{"digest":"sha256:${NEW}"}}]`,
+      [`multi@sha256:${idx}`]: `[{"Descriptor":{"digest":"sha256:${p1}"}},{"Descriptor":{"digest":"sha256:${p2}"}}]`,
+    }, false);
+    expect(jsonRows(run('image_updates.sh'))[0]).toMatchObject({ local_digest: `sha256:${idx}`, remote_digest: '', update_available: true, update: 'available', note: 'compared by platform manifests (docker buildx is not installed)' });
+  });
+
+  it.skipIf(!hasSh)('prints the one-line summary for the Overview tile', () => {
+    imageFake([
+      { cid: 'c1', name: 'a', ref: 'nginx:latest', imageId: 'sha256:i1', repoDigests: `["nginx@sha256:${ID}"]` },
+      { cid: 'c2', name: 'b', ref: 'postgres:16', imageId: 'sha256:i2', repoDigests: `["postgres@sha256:${NEW}"]` },
+      { cid: 'c3', name: 'c', ref: 'myapp:latest', imageId: 'sha256:i3', repoDigests: '[]' },
+    ], {
+      'nginx:latest': `{"digest":"sha256:${ID}"}`,
+      'postgres:16': `{"digest":"sha256:${ID}"}`,
+    });
+    expect(JSON.parse(run('image_updates.sh', { mode: 'summary' }).stdout)).toEqual({ available: 1, total: 3, unknown: 1 });
+  });
+
+  it.skipIf(!hasSh)('leaves out a container whose image is referenced only by id', () => {
+    imageFake([
+      { cid: 'c1', name: 'web', ref: 'nginx:latest', imageId: 'sha256:i1', repoDigests: `["nginx@sha256:${ID}"]` },
+      { cid: 'c2', name: 'tmp', ref: `sha256:${'f'.repeat(64)}`, imageId: 'sha256:i2', repoDigests: '[]' },
+    ], { 'nginx:latest': `{"digest":"sha256:${ID}"}` });
+    expect(jsonRows(run('image_updates.sh')).map((x) => x.container)).toEqual(['web']);
+  });
+
+  it.skipIf(!hasSh)('says when Docker is not available', () => {
+    noDocker();
+    const r = run('image_updates.sh');
+    expect(r.status).toBe(3);
+    expect(r.stdout).toBe('');
+    expect(r.stderr).toMatch(/Docker is not available/);
+  });
+});
+
+
+describe('backup and restore (restic in a container)', () => {
+  it('keeps the restic runner identical in the backup and restore scripts', () => {
+    const grab = (name: string) => {
+      const s = script(name);
+      return s.slice(s.indexOf('# >>> restic runner'), s.indexOf('# <<< restic runner'));
+    };
+    expect(grab('backup_run.sh')).toBe(grab('backup_restore.sh'));
+  });
+
+
+  const DIG = '1'.repeat(64);
+  const IMGID = 'sha256:' + '2'.repeat(64);
+  const CID = 'a'.repeat(64);
+  const SNAP = 'c'.repeat(64);
+  // What `restic cat snapshot` answers: the tags Bosun writes on a snapshot of the container web and the stack demo.
+  const SNAPSHOT_TAGS = '{"tags":["bosun:kind=container","bosun:container=web","bosun:kind=stack","bosun:stack=demo"]}';
+  const NEWID = 'd'.repeat(64);
+  const CAPTURE_META = `meta=''; prev=''
+for a in "$@"; do [ "$prev" = -v ] && case "$a" in *:/bosun/meta:ro) meta=\${a%:/bosun/meta:ro} ;; esac; prev=$a; done
+[ -z "$meta" ] || cp -r "$meta"/. "$CAPTURE"/ 2>/dev/null`;
+
+  /** A fake docker for a standalone container; `backup` is the body of the restic backup call. */
+  const backupDocker = (opts: {
+    label?: string; mounts?: string; backup?: string; facts?: string;
+    save?: string; onBackup?: string; pinned?: string; exportFacts?: string; ifacts?: string; snapshots?: string;
+    snapshotsFail?: boolean; stats?: string; snapshotTags?: string;
+  } = {}) => {
+    const label = opts.label ?? '1.2.3';
+    const mounts = opts.mounts ?? 'volume\\tdata\\t/var/lib/docker/volumes/data/_data\\t/data\\ttrue\\nbind\\t-\\t/srv/app\\t/app\\tfalse';
+    const backup = opts.backup ?? `echo '{"snapshot_id":"${SNAP}"}'`;
+    const facts = opts.facts ?? `printf 'ID %s\\nRUN true\\nREF nginx:latest\\nIMGID ${IMGID}\\nPROJ \\nSVC \\n' ${CID}`;
+    const exportFacts = opts.exportFacts ?? `ID "${CID}"\nNAME "/web"\nIMAGE "nginx:latest"\nIMGID ${IMGID}\n`;
+    const ifacts = opts.ifacts ?? '';
+    fs.writeFileSync(path.join(bin, 'export-facts.txt'), exportFacts);
+    fs.writeFileSync(path.join(bin, 'image-facts.txt'), ifacts);
+    return fake(`case "$1" in
+  ps) case "$*" in *-aq*) echo ${CID} ;; esac; exit 0 ;;
+  image) case "$2" in inspect) case "$*" in *RepoDigests*) echo '["nginx@sha256:${DIG}"]' ;; *opencontainers*) echo '${label}' ;; *'{{$c := .Config}}'*) cat "${sp(path.join(bin, 'image-facts.txt'))}" ;; *) exit 0 ;; esac ;; *) exit 0 ;; esac ;;
+  inspect) case "$*" in
+    *web-bosun-old*) exit 1 ;;
+    *'{{$c := .Config}}'*) cat "${sp(path.join(bin, 'export-facts.txt'))}" ;;
+    *'{{range .Mounts}}'*) printf '${mounts}\\n' ;;
+    *'{{json .Config.Labels}}'*) echo '{"com.docker.compose.project":"","com.docker.compose.service":""}' ;;
+    *'{{.Name}}'*) echo /web ;;
+    *'--format {{.State.Running}}'*) echo true ;;
+    *'--format {{.Id}}'*) echo ${CID} ;;
+    *'--format {{.Image}}'*) echo ${IMGID} ;;
+    *RUN*) ${facts} ;;
+    *REF*) printf 'ID %s\\nREF nginx:latest\\nIMGID ${IMGID}\\nPROJ \\nSVC \\n' ${CID} ;;
+    *) exit 0 ;;
+  esac ;;
+  create) echo ${NEWID} ;;
+  rename|stop|start|rm|pull) exit 0 ;;
+  run) case "$*" in
+    *'--entrypoint /bin/sh'*) case "$*" in *'du -sk'*) echo 123 ;; *'restore'*) echo restored ;; *'compose.yaml'*) printf '# Managed by Bosun\\nservices:\\n  web:\\n    image: nginx:latest\\n' ;; *) echo ok ;; esac ;;
+    *' backup '*) ${CAPTURE_META}${opts.onBackup ? `; ${opts.onBackup}` : ''}; ${backup} ;;
+    *' forget '*) echo forgot ;;
+    *' cat config'*) exit 0 ;;
+    *' cat snapshot'*) echo '${opts.snapshotTags ?? SNAPSHOT_TAGS}' ;;
+    *' snapshots --json'*) ${opts.snapshotsFail ? 'exit 1' : `echo '${opts.snapshots ?? '[]'}'`} ;;
+    *' stats '*) echo '${opts.stats ?? '{"total_size":0}'}' ;;
+    *' dump '*) case "$*" in
+      *'/bosun/meta/restore_map'*) printf 'web\\tvolume\\tdata\\t/data\\ttrue\\t/bosun/data/0-v1\\nweb\\tbind\\t${bin}/app\\t/app\\tfalse\\t/bosun/data/0-b1\\n' ;;
+      *'/bosun/meta/pinned_map'*) printf '${opts.pinned ?? 'web\\t-\\tnginx:1.2.3\\t1.2.3'}\\n' ;;
+      *) exit 1 ;;
+    esac ;;
+    *) exit 0 ;;
+  esac ;;
+  save) ${opts.save ?? 'exit 0'} ;;
+  *) exit 0 ;;
+esac`);
+  };
+
+  const env = (repo: string, extra: Record<string, string> = {}) => ({
+    BOSUN_SECRET_backup_repository: repo, BOSUN_SECRET_backup_password: 'repo-pw', ...extra,
+  });
+  const repoPath = () => path.join(bin, 'repo');
+
+  it.skipIf(!hasSh)('backs up only what was chosen, and records the pinned image version in the metadata', () => {
+    backupDocker();
+    const r = run('backup_run.sh', {
+      mode: 'run', kind: 'container', name: 'web',
+      settings: 'volumes=false\nbinds=true\nstack_files=false\nimage=false\nconsistency=live\nkeep_daily=3',
+    }, env(repoPath()));
+    expect(r.stdout).not.toContain('ERROR:');
+    const backup = dockerCalls().find(c => c[0] === 'run' && c.includes('backup'))!;
+    expect(backup.some(a => a.includes('/bosun/data/0-b1'))).toBe(true);
+    expect(backup.some(a => a.includes('/bosun/data/0-v1'))).toBe(false);
+    expect(backup).toEqual(expect.arrayContaining(['--tag', 'bosun:binds=1', '--tag', 'bosun:pinned=nginx:1.2.3', '--tag', 'bosun:version=1.2.3']));
+    expect(backup).not.toContain('bosun:volumes=1');
+    expect(backup).not.toContain('bosun:files=1');
+    const meta = JSON.parse(fs.readFileSync(path.join(capture, 'web.json'), 'utf8'));
+    expect(meta).toMatchObject({
+      kind: 'container', name: 'web', container: 'web', image: 'nginx:latest', image_id: IMGID,
+      repo_digest: 'sha256:' + DIG, resolved_version: '1.2.3', pinned_ref: 'nginx:1.2.3', version_source: 'label',
+      included: { volumes: false, binds: true, stack_files: false, image: false },
+    });
+    expect(meta.mounts).toEqual([{ type: 'bind', source: '/srv/app', destination: '/app', target: '/bosun/data/0-b1', read_only: false }]);
+    expect(meta.labels).toHaveProperty('com.docker.compose.project');
+  });
+
+  it.skipIf(!hasSh)('refuses a sensitive bind path and never starts restic', () => {
+    backupDocker({ mounts: 'bind\\t-\\t/etc\\t/etc\\tfalse' });
+    const r = run('backup_run.sh', {
+      mode: 'run', kind: 'container', name: 'web', settings: 'binds=true\nvolumes=false\nimage=false',
+    }, env(repoPath()));
+    expect(r.stdout).toMatch(/sensitive host path/);
+    expect(dockerCalls().some(c => c[0] === 'run' && c.includes('backup'))).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('resolves a moving tag from the registry tags when there is no version label', () => {
+    backupDocker({ label: '' });
+    fakeCmd('curl', `case "$*" in
+  *auth.docker.io*) echo '{"token":"tok"}' ;;
+  *tags/list*) echo '{"name":"library/nginx","tags":["latest","1.2.3","1.2.4"]}' ;;
+  *manifests/1.2.4*) printf 'HTTP/1.1 200 OK\\r\\nDocker-Content-Digest: sha256:${DIG}\\r\\n' ;;
+  *manifests/*) printf 'HTTP/1.1 200 OK\\r\\nDocker-Content-Digest: sha256:0000000000000000000000000000000000000000000000000000000000000000\\r\\n' ;;
+  *) exit 0 ;;
+esac`);
+    const r = run('backup_run.sh', { mode: 'run', kind: 'container', name: 'web', settings: 'volumes=true\nbinds=false\nimage=false' }, env(repoPath()));
+    expect(r.stdout).not.toContain('ERROR:');
+    const meta = JSON.parse(fs.readFileSync(path.join(capture, 'web.json'), 'utf8'));
+    expect(meta).toMatchObject({ resolved_version: '1.2.4', pinned_ref: 'nginx:1.2.4', version_source: 'registry' });
+    const backup = dockerCalls().find(c => c[0] === 'run' && c.includes('backup'))!;
+    expect(backup).toContain('bosun:pinned=nginx:1.2.4');
+  });
+
+  it.skipIf(!hasSh)('falls back to the repo digest when no tag can be resolved', () => {
+    backupDocker({ label: '' });
+    fakeCmd('curl', `case "$*" in *tags/list*) echo '{"name":"library/nginx","tags":[]}' ;; *) exit 0 ;; esac`);
+    const r = run('backup_run.sh', { mode: 'run', kind: 'container', name: 'web', settings: 'volumes=true\nbinds=false\nimage=false' }, env(repoPath()));
+    expect(r.stdout).not.toContain('ERROR:');
+    const meta = JSON.parse(fs.readFileSync(path.join(capture, 'web.json'), 'utf8'));
+    expect(meta).toMatchObject({ resolved_version: 'sha256:' + DIG, pinned_ref: 'nginx@sha256:' + DIG, version_source: 'digest' });
+  });
+
+  it.skipIf(!hasSh)('applies retention only to this container', () => {
+    backupDocker();
+    const r = run('backup_run.sh', {
+      mode: 'run', kind: 'container', name: 'web',
+      settings: 'volumes=true\nbinds=false\nimage=false\nkeep_last=2\nkeep_daily=3\nkeep_weekly=4\nkeep_monthly=5',
+    }, env(repoPath()));
+    expect(r.stdout).not.toContain('ERROR:');
+    const forget = dockerCalls().find(c => c[0] === 'run' && c.includes('forget'))!;
+    expect(forget).toEqual(expect.arrayContaining(['--tag', 'bosun:container=web', '--keep-last', '2', '--keep-daily', '3', '--keep-weekly', '4', '--keep-monthly', '5']));
+    expect(forget).not.toContain('bosun:stack=web');
+  });
+
+  it.skipIf(!hasSh)('stop mode stops the container and always starts it again, even when the backup fails', () => {
+    backupDocker({ backup: 'exit 1' });
+    const r = run('backup_run.sh', { mode: 'run', kind: 'container', name: 'web', settings: 'consistency=stop\nvolumes=false\nbinds=false\nimage=false' }, env(repoPath()));
+    expect(r.stdout).toContain('ERROR:');
+    expect(verbs()).toContain('stop ' + CID);
+    expect(verbs()).toContain('start ' + CID);
+  });
+
+  it.skipIf(!hasSh)('restores the recorded volumes and folders without touching the image when pinning is off', () => {
+    backupDocker();
+    const r = run('backup_restore.sh', {
+      mode: 'restore', kind: 'container', name: 'web', snapshot: CID,
+      settings: 'pin_image=false\nrestore_mode=replace\nmode=restore',
+    }, env(repoPath()));
+    expect(r.stdout).not.toContain('ERROR:');
+    const restore = dockerCalls().find(c => c[0] === 'run' && c.includes('restore') && !c.includes('--entrypoint'))!;
+    expect(restore).toEqual(expect.arrayContaining(['-v', `data:/bosun/target-root/bosun/data/0-v1`, '-v', `${bin}/app:/bosun/target-root/bosun/data/0-b1`]));
+    expect(dockerCalls().some(c => c[0] === 'create')).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('pins a standalone container to the image version recorded in the snapshot', () => {
+    backupDocker();
+    const r = run('backup_restore.sh', {
+      mode: 'restore', kind: 'container', name: 'web', snapshot: CID,
+      settings: 'pin_image=true\nrestore_mode=replace\nmode=restore',
+    }, env(repoPath()));
+    expect(r.stdout).not.toContain('ERROR:');
+    const create = dockerCalls().find(c => c[0] === 'create')!;
+    expect(create).toEqual(expect.arrayContaining(['--name=web', 'nginx:1.2.3']));
+    expect(verbs()).toEqual(expect.arrayContaining(['start ' + NEWID, 'rename web', 'rm -f']));
+  });
+
+  it.skipIf(!hasSh)('keeps an anonymous volume by its name when it pins the image', () => {
+    const anon = 'e'.repeat(64);
+    backupDocker({
+      exportFacts: `ID "${CID}"\nNAME "/web"\nIMAGE "nginx:latest"\nIMGID ${IMGID}\nMNT "volume" "${anon}" "/var/lib/docker/volumes/${anon}/_data" "/anon" true\n`,
+    });
+    const r = run('backup_restore.sh', {
+      mode: 'restore', kind: 'container', name: 'web', snapshot: CID,
+      settings: 'pin_image=true\nrestore_mode=replace\nmode=restore',
+    }, env(repoPath()));
+    expect(r.stdout).not.toContain('ERROR:');
+    const create = dockerCalls().find(c => c[0] === 'create')!;
+    expect(create.join(' ')).toContain(`-v ${anon}:/anon`);
+  });
+
+  it.skipIf(!hasSh)('pins a Bosun-managed stack with an extra override file, leaving the compose file alone', () => {
+    backupDocker({ pinned: 'web\\tweb\\tnginx:1.2.3\\t1.2.3' });
+    const stackDir = path.join(home, 'bosun-stacks', 'demo');
+    fs.mkdirSync(stackDir, { recursive: true });
+    fs.writeFileSync(path.join(stackDir, 'compose.yaml'), '# Managed by Bosun\nservices:\n  web:\n    image: nginx:latest\n');
+    const r = run('backup_restore.sh', {
+      mode: 'restore', kind: 'stack', name: 'demo', snapshot: 'b'.repeat(64),
+      settings: 'pin_image=true\nrestore_mode=replace\nmode=restore',
+    }, env(repoPath()));
+    expect(r.stdout).not.toContain('ERROR:');
+    expect(fs.readFileSync(path.join(stackDir, 'compose.yaml'), 'utf8')).toContain('nginx:latest');
+    expect(fs.readFileSync(path.join(stackDir, 'compose.backup-pin.yaml'), 'utf8')).toContain('image: "nginx:1.2.3"');
+    const up = dockerCalls().find(c => c[0] === 'compose' && c.includes('up'))!;
+    expect(up).toContain(path.join(stackDir, 'compose.backup-pin.yaml'));
+  });
+
+  it.skipIf(!hasSh)('saves the image itself when asked', () => {
+    backupDocker();
+    const r = run('backup_run.sh', { mode: 'run', kind: 'container', name: 'web', settings: 'volumes=false\nbinds=false\nimage=true' }, env(repoPath()));
+    expect(r.stdout).not.toContain('ERROR:');
+    const save = dockerCalls().find(c => c[0] === 'save')!;
+    expect(save.join(' ')).toContain('web.tar');
+    const backup = dockerCalls().find(c => c[0] === 'run' && c.includes('backup'))!;
+    expect(backup.some(a => a.includes('/bosun/images'))).toBe(true);
+    expect(backup).toContain('bosun:image=1');
+    const meta = JSON.parse(fs.readFileSync(path.join(capture, 'web.json'), 'utf8'));
+    expect(meta.included.image).toBe(true);
+  });
+
+  it.skipIf(!hasSh)('backs up a stack with its files and scopes retention to the stack', () => {
+    backupDocker();
+    const stackDir = path.join(home, 'bosun-stacks', 'demo');
+    fs.mkdirSync(stackDir, { recursive: true });
+    fs.writeFileSync(path.join(stackDir, 'compose.yaml'), '# Managed by Bosun\nservices:\n  web:\n    image: nginx:latest\n');
+    fs.writeFileSync(path.join(stackDir, '.env'), 'TAG=1\n');
+    const r = run('backup_run.sh', { mode: 'run', kind: 'stack', name: 'demo', settings: 'volumes=true\nbinds=true\nstack_files=true\nimage=false\nkeep_weekly=2' }, env(repoPath()));
+    expect(r.stdout).not.toContain('ERROR:');
+    const backup = dockerCalls().find(c => c[0] === 'run' && c.includes('backup'))!;
+    expect(backup).toContain('bosun:stack=demo');
+    expect(backup).toContain('bosun:files=1');
+    expect(backup.some(a => a.includes('/bosun/stack'))).toBe(true);
+    const forget = dockerCalls().find(c => c[0] === 'run' && c.includes('forget'))!;
+    expect(forget).toContain('bosun:stack=demo');
+    expect(forget).toEqual(expect.arrayContaining(['--keep-weekly', '2']));
+    const meta = JSON.parse(fs.readFileSync(path.join(capture, 'web.json'), 'utf8'));
+    expect(meta).toMatchObject({ kind: 'stack', stack: 'demo', service: 'web', included: { stack_files: true } });
+  });
+
+  it.skipIf(!hasSh)('can restore into new volumes without stopping the container', () => {
+    backupDocker();
+    const r = run('backup_restore.sh', {
+      mode: 'restore', kind: 'container', name: 'web', snapshot: CID,
+      settings: 'pin_image=false\nrestore_mode=new_volume\nmode=restore',
+    }, env(repoPath()));
+    expect(r.stdout).not.toContain('ERROR:');
+    expect(r.stdout).toContain('bosun-restore-');
+    expect(verbs()).not.toContain('stop ' + CID);
+    const create = dockerCalls().find(c => c[0] === 'volume' && c[1] === 'create')!;
+    expect(create[2]).toContain('bosun-restore-');
+  });
+
+  it.skipIf(!hasSh)('restores only a snapshot that belongs to the container or stack it names', () => {
+    backupDocker({ snapshotTags: '{"tags":["bosun:kind=stack","bosun:stack=other"]}' });
+    const r = run('backup_restore.sh', {
+      mode: 'restore', kind: 'stack', name: 'demo', snapshot: SNAP,
+      settings: 'pin_image=false\nrestore_mode=new_volume\nmode=restore',
+    }, env(repoPath()));
+    expect(r.stdout).toContain('ERROR: the backup ' + SNAP + ' is not a backup of the stack demo');
+    expect(dockerCalls().some(c => c[0] === 'run' && c.some(a => a.endsWith(' restore')))).toBe(false);
+    expect(verbs()).not.toContain('stop ' + CID);
+  });
+
+  it.skipIf(!hasSh)('deletes only a snapshot that belongs to the container or stack it names', () => {
+    backupDocker({ snapshotTags: '{"tags":["bosun:kind=container","bosun:container=other"]}' });
+    const r = run('backup_restore.sh', { mode: 'forget', kind: 'container', name: 'web', snapshot: SNAP }, env(repoPath()));
+    expect(r.stdout).toContain('ERROR: the backup ' + SNAP + ' is not a backup of the container web');
+    expect(dockerCalls().some(c => c[0] === 'run' && c.includes('forget'))).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('never puts the repository password or the credentials on a command line or in the output', () => {
+    backupDocker();
+    const secret = 'sup3r-secret-pw';
+    const creds = Buffer.from('-----BEGIN OPENSSH PRIVATE KEY-----\nKEY\n-----END OPENSSH PRIVATE KEY-----').toString('base64');
+    const r = run('backup_run.sh', { mode: 'run', kind: 'container', name: 'web', settings: 'volumes=true\nbinds=false\nimage=false' }, {
+      BOSUN_SECRET_backup_repository: `sftp:user@host:${repoPath()}`,
+      BOSUN_SECRET_backup_password: secret,
+      BOSUN_SECRET_backup_credentials: creds,
+    });
+    expect(r.stdout).not.toContain('ERROR:');
+    for (const c of dockerCalls()) expect(c.join(' '), 'arguments').not.toContain(secret);
+    expect(r.stdout).not.toContain(secret);
+    expect(r.stderr).not.toContain(secret);
+    const backup = dockerCalls().find(c => c[0] === 'run' && c.includes('backup'))!;
+    expect(backup.join(' ')).not.toContain(creds);
+    expect(backup.join(' ')).toContain('/bosun/secret/id');
+  });
+
+  it.skipIf(!hasSh)('uses this target\'s latest snapshot as the parent, so unchanged files are skipped', () => {
+    backupDocker({ snapshots: `[{"id":"${SNAP}","short_id":"${SNAP.slice(0, 8)}"}]` });
+    const r = run('backup_run.sh', { mode: 'run', kind: 'container', name: 'web', settings: 'volumes=true\nbinds=false\nimage=false' }, env(repoPath()));
+    expect(r.stdout).not.toContain('ERROR:');
+    const lookup = dockerCalls().find(c => c[0] === 'run' && c.includes('snapshots'))!;
+    expect(lookup).toEqual(expect.arrayContaining(['snapshots', '--json', '--latest', '1', '--tag', 'bosun:container=web']));
+    const backup = dockerCalls().find(c => c[0] === 'run' && c.includes('backup'))!;
+    expect(backup).toEqual(expect.arrayContaining(['--parent', SNAP]));
+  });
+
+  it.skipIf(!hasSh)('backs up without a parent when the target has none or the lookup fails', () => {
+    backupDocker({ snapshots: '[]' });
+    let r = run('backup_run.sh', { mode: 'run', kind: 'container', name: 'web', settings: 'volumes=true\nbinds=false\nimage=false' }, env(repoPath()));
+    expect(r.stdout).not.toContain('ERROR:');
+    expect(dockerCalls().find(c => c[0] === 'run' && c.includes('backup'))).not.toContain('--parent');
+
+    backupDocker({ snapshotsFail: true });
+    r = run('backup_run.sh', { mode: 'run', kind: 'container', name: 'web', settings: 'volumes=true\nbinds=false\nimage=false' }, env(repoPath()));
+    expect(r.stdout).not.toContain('ERROR:');
+    expect(dockerCalls().find(c => c[0] === 'run' && c.includes('backup'))).not.toContain('--parent');
+  });
+
+  it.skipIf(!hasSh)('records what this backup added and its file counts, not the full size', () => {
+    backupDocker({
+      backup: `echo '{"message_type":"summary","files_new":12,"files_changed":3,"files_unmodified":480,"data_added":39845888,"data_added_packed":40000000,"snapshot_id":"${SNAP}"}'`,
+    });
+    const r = run('backup_run.sh', { mode: 'run', kind: 'container', name: 'web', settings: 'volumes=true\nbinds=false\nimage=false' }, env(repoPath()));
+    expect(r.stdout).not.toContain('ERROR:');
+    const tag = dockerCalls().find(c => c[0] === 'run' && c.includes('tag'))!;
+    expect(tag).toEqual(expect.arrayContaining([SNAP, '--add', 'bosun:added=39845888', '--add', 'bosun:added_files=12/3/480']));
+    expect(tag).not.toContain('bosun:added=40000000');
+  });
+
+  it.skipIf(!hasSh)('falls back to data_added_packed when restic reports no data_added', () => {
+    backupDocker({ backup: `echo '{"data_added_packed":1234,"snapshot_id":"${SNAP}"}'` });
+    const r = run('backup_run.sh', { mode: 'run', kind: 'container', name: 'web', settings: 'volumes=true\nbinds=false\nimage=false' }, env(repoPath()));
+    expect(r.stdout).not.toContain('ERROR:');
+    const tag = dockerCalls().find(c => c[0] === 'run' && c.includes('tag'))!;
+    expect(tag).toEqual(expect.arrayContaining(['--add', 'bosun:added=1234']));
+  });
+
+  it.skipIf(!hasSh)('shows the added size, the file counts and the repository on disk in the backups dataset', () => {
+    const snap = {
+      id: SNAP, short_id: SNAP.slice(0, 8), time: '2026-11-27T00:00:00Z', hostname: 'bosun',
+      tags: ['bosun:kind=container', 'bosun:container=web', 'bosun:bytes=4509715660', 'bosun:added=39845888', 'bosun:added_files=12/3/480'],
+    };
+    backupDocker({ snapshots: JSON.stringify([snap]), stats: '{"total_size":4294967296}' });
+    const r = run('backup_restore.sh', { mode: 'list', kind: 'all', name: '-' }, env(repoPath()));
+    expect(r.stdout).not.toContain('ERROR:');
+    const data = JSON.parse(r.stdout);
+    expect(data.status.size_bytes).toBe(4294967296);
+    expect(data.rows[0]).toMatchObject({
+      size_bytes: 4509715660, added_bytes: 39845888, added: '38.0 MiB',
+      size_added: '4.2 GiB · added 38.0 MiB', files: '12 new, 3 changed, 480 unchanged',
+    });
+  });
+});
+
+describe('container rebuild: one implementation for every caller', () => {
+  // A container with the settings an edit must preserve, in the shape the shared collector prints.
+  const FACTS = lines([
+    `ID "${'a'.repeat(64)}"`,
+    'NAME "/web"',
+    'IMAGE "nginx:1.2.3"',
+    `IMGID sha256:${'2'.repeat(64)}`,
+    'ENV "A=1"', 'ENV "B=a b"',
+    'CMDJ ["-c","sleep 600"]',
+    'EPJ ["sh"]',
+    'CMD "-c"', 'CMD "sleep 600"',
+    'EP "sh"',
+    'LABEL "mine=1"',
+    'PORT "127.0.0.1" "18080" "80/tcp"',
+    'PORT "" "8443" "443/tcp"',
+    'MNT "volume" "data" "/var/lib/docker/volumes/data/_data" "/data" true',
+    'MNT "bind" null "/srv/app" "/app" false',
+    'TMPFS "/run:size=10m"',
+    'NETMODE "shop"',
+    'NETN "shop"',
+    'ALIAS "shop" "web1"',
+    'RP "on-failure"',
+    'RPN 3',
+    'HOSTNAME "webhost"',
+    'USER "1000:1000"',
+    'WORKDIR "/srv"',
+    'MEM 268435456',
+    'NANO 500000000',
+    'DNS "1.1.1.1"',
+    'EXTRAHOST "db:10.0.0.2"',
+    'LOGT "json-file"',
+    'LOGO "max-size=1m"',
+    'STOPSIG "SIGINT"',
+    'STOPTO 7',
+    'TTY true',
+    'OPEN true',
+    'INIT true',
+    'RO true',
+    'HEALTHJ {"Interval":30000000000,"Test":["CMD-SHELL","true"]}',
+    'HKIND "CMD-SHELL"',
+    'HARG "true"',
+    'HINT 30000000000',
+    'HTO <no value>',
+    'HRET <no value>',
+    'HSTART <no value>',
+    'PRIV false',
+    'PIDM ""',
+    'IPCM "private"',
+    'CAPADD "CAP_NET_ADMIN"',
+    'CAPDROP "CAP_MKNOD"',
+    'DEVICE "/dev/sda:/dev/xvda:rwm"',
+    'SECOPT "no-new-privileges"',
+    'SYSCTL "net.ipv4.ip_unprivileged_port_start=0"',
+    'DCR "c 1:3 rwm"',
+    'GPU -1',
+    'ULIM "nofile" 1024 2048',
+    'SHM 134217728',
+    'OOM 0',
+    'CGP ""',
+    'RT "runc"',
+    'SOPT "size=10G"',
+    'CPUSET ""',
+    'CPUSHARES 0',
+    'PIDSLIM <no value>',
+    'MEMRES 0',
+    'UTS ""',
+    'USERNS ""',
+  ]);
+  const IFACTS = lines([
+    'ENV "PATH=/usr/bin"',
+    'CMDJ ["/bin/sh"]',
+    'EPJ null',
+    'USER null',
+    'WORKDIR "/"',
+    'STOPSIG null',
+    'HEALTHJ null',
+  ]);
+
+  const rebuildFake = () => {
+    fs.writeFileSync(path.join(bin, 'facts.txt'), FACTS);
+    fs.writeFileSync(path.join(bin, 'ifacts.txt'), IFACTS);
+    fake(`
+case "$1" in
+  image) case "$*" in
+    *'{{.Id}}'*) printf 'sha256:%s\\n' '${'3'.repeat(64)}' ;;
+    *'{{$c := .Config}}'*) cat "${sp(path.join(bin, 'ifacts.txt'))}" ;;
+    *) exit 0 ;;
+  esac ;;
+  inspect) case "$*" in
+    *'{{$c := .Config}}{{$h := .HostConfig}}'*) cat "${sp(path.join(bin, 'facts.txt'))}" ;;
+    *'{{.Config.Image}}'*) printf '%s\\n' 'nginx:1.2.3' ;;
+    *'{{.Image}}'*) printf 'sha256:%s\\n' '${'2'.repeat(64)}' ;;
+    *'State.Health'*) printf '%s\\n' 'true healthy' ;;
+    *'{{.State.Running}}'*) printf '%s\\n' 'true' ;;
+    *'web-bosun-old'*) exit 1 ;;
+    *'{{.Id}}'*) printf '%s\\n' '${ID}' ;;
+    *) exit 0 ;;
+  esac ;;
+  create) printf '%s\\n' '${NEW}' ;;
+  volume) exit 0 ;;
+  network) exit 0 ;;
+  run) case "$*" in
+    *' cat snapshot'*) printf '{"tags":["bosun:kind=container","bosun:container=web"]}\\n' ;;
+    *'/bosun/meta/restore_map'*) printf 'web\\tvolume\\tdata\\t/data\\ttrue\\t/bosun/data/0-v1\\n' ;;
+    *'/bosun/meta/pinned_map'*) printf 'web\\t-\\tnginx:1.2.3\\t1.2.3\\n' ;;
+    *) exit 0 ;;
+  esac ;;
+  *) exit 0 ;;
+esac`);
+  };
+
+  /** Run a `docker run -d` command text (what export_run prints) through the fake docker and return its arguments. */
+  const runText = (text: string) => {
+    fs.writeFileSync(log, '');
+    const r = spawnSync('sh', ['-c', text], {
+      cwd: bin, encoding: 'utf8',
+      env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, LOG: log, HOME: home },
+    });
+    expect(r.status, r.stderr).toBe(0);
+    const call = dockerCalls().find((c) => c[0] === 'run');
+    expect(call).toBeTruthy();
+    return call!;
+  };
+
+  it.skipIf(!hasSh)('export_run, container_update and the pinned-image restore build the same command', () => {
+    rebuildFake();
+    const text = json('export_run.sh', { name: 'web' }).text as string;
+    const fromExport = runText(text);
+
+    rebuildFake();
+    fs.writeFileSync(log, '');
+    const update = out('container_update.sh', { name: 'web', health_timeout: '5' }, { BOSUN_UPDATE_POLL: '0' });
+    expect(update.error).toBeNull();
+    expect(update.done).toBe('updated web');
+    const fromUpdate = dockerCalls().find((c) => c[0] === 'create')!;
+
+    rebuildFake();
+    fs.writeFileSync(log, '');
+    const restore = out('backup_restore.sh', {
+      mode: 'restore', kind: 'container', name: 'web', snapshot: 'c'.repeat(64),
+      settings: 'pin_image=true\nrestore_mode=replace\nmode=restore',
+    }, {
+      BOSUN_SECRET_backup_repository: path.join(bin, 'repo'), BOSUN_SECRET_backup_password: 'pw',
+    });
+    expect(restore.error).toBeNull();
+    const fromRestore = dockerCalls().find((c) => c[0] === 'create')!;
+
+    // export_run prints `docker run -d`, container_update runs `docker create` with the rest.
+    expect(fromUpdate.slice(1)).toEqual(fromExport.slice(2));
+    // backup_restore asks the shared writer for `--name=web` (its own spelling); everything else is identical.
+    const normalised = fromRestore.slice(1).flatMap((a) => (a === '--name=web' ? ['--name', 'web'] : [a]));
+    expect(normalised).toEqual(fromUpdate.slice(1));
+    expect(fromUpdate).toEqual(expect.arrayContaining([
+      '--restart', 'on-failure:3', '--network', 'shop', '--network-alias', 'web1',
+      '-p', '127.0.0.1:18080:80', '-p', '8443:443', '-v', 'data:/data', '-v', '/srv/app:/app:ro',
+      '-e', 'A=1', '-e', 'B=a b', '--label', 'mine=1',
+      '--health-cmd', 'true', '--health-interval', '30s',
+      '--device', '/dev/sda:/dev/xvda:rwm', '--cap-add', 'NET_ADMIN', '--cap-drop', 'MKNOD', '--gpus', 'all',
+      'nginx:1.2.3',
+    ]));
   });
 });

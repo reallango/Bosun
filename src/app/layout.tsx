@@ -4,6 +4,7 @@ import { AuthProvider } from "@/providers/AuthProvider";
 import { NotificationProvider } from "@/providers/NotificationProvider";
 import { ThemeProvider } from "@/providers/ThemeProvider";
 import { ToastProvider } from "@/components/ui/toast";
+import { BrowserErrorCollector } from "@/components/shared/BrowserErrorCollector";
 
 export const metadata: Metadata = {
   title: "Bosun",
@@ -28,6 +29,7 @@ export default function RootLayout({
   return (
     <html lang="en" suppressHydrationWarning>
       <body className="min-h-dvh overflow-x-hidden">
+        <BrowserErrorCollector />
         <ThemeProvider>
           <ToastProvider>
             <AuthProvider>

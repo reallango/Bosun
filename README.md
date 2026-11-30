@@ -5,6 +5,12 @@ Linux and Windows hosts: CPU/memory/disk/network/GPU, Docker containers, Ollama
 models, services, OS updates, an in-browser SSH terminal and metric history.
 Hosts are reached over plain SSH; nothing is installed on them.
 
+## Releases
+
+The release version lives in `package.json` and follows `0.MINOR.PATCH` while Bosun is
+pre-1.0. Dev builds keep updating by commit; a dev → main pull request bumps the version and
+becomes a tagged GitHub Release. See [docs/releasing.md](docs/releasing.md).
+
 ## Architecture
 
 One container, supervised by s6-overlay:
@@ -50,9 +56,11 @@ hosts nothing. "Refresh" on a widget asks the poller for an immediate full poll.
 | `metric_rollups` | 5-minute (30 days) and 1-hour (400 days) avg/min/max, updated incrementally with every sample, so there is no separate downsampling job. |
 
 Retention is configurable under Settings → Database. The **Statistics** page compares a
-metric across hosts. The **Metrics History** widget charts a host's metrics. Queries pick
-raw samples, 5-minute or 1-hour rollups depending on the range and return at most ~400
-points.
+metric across hosts; its server names open a per-host page with every recorded metric.
+Choose a preset range or a custom start and end, or drag across a chart to zoom. The
+**Metrics History** widget charts a host's metrics; its settings choose the metrics and
+the window it opens with. Queries pick raw samples, 5-minute or 1-hour rollups depending
+on the range and return at most ~400 points.
 
 ### Schema management
 
@@ -77,7 +85,7 @@ join an existing cluster with a join code (see *Clustering*).
 
 | Variable | Purpose |
 | --- | --- |
-| `MASTER_KEY` | Encrypts stored SSH private keys, SMTP password and MFA seeds. If unset, Bosun generates one into `<data volume>/bosun/secrets.json`. Changing it makes stored secrets unreadable, so back up the data volume (or set it explicitly). |
+| `MASTER_KEY` | Encrypts stored SSH private keys, SMTP password and MFA seeds. If unset, Bosun generates one into `<data volume>/bosun/secrets.json`. Changing it makes stored secrets unreadable, so back up the data volume (or set it explicitly). A value set here is also saved to that file, so recreating the container without it keeps the same key. Bosun never generates new secrets for a node that already has a database: if the file is lost, copy it back from another cluster node. |
 | `AUTH_SECRET` | Signs login and terminal tokens. Generated like `MASTER_KEY` if unset. |
 | `COOKIE_SECURE` | `true` when served over HTTPS (e.g. behind Cloudflare). |
 | `TRUSTED_PROXIES` | Comma-separated addresses, CIDRs or host names of reverse proxies in front of Bosun (a cloudflared container, nginx, Traefik), e.g. `cloudflared` or `172.18.0.0/16`. A name (such as a container on the same Docker network) is looked up when Bosun starts and every minute, so it follows the container to a new address; the container log shows what it resolved to (`[trusted-proxies] cloudflared -> 172.18.0.5`). Only requests from these addresses may name the client in `X-Forwarded-For`; everyone else is identified by the address that connected. Login rate limits and audit entries use this address. Unset: no proxy is trusted. |
@@ -203,6 +211,52 @@ fixed server or the container.
 
 If `wakeonlan` is missing on the sending host, admins are offered to install it (needs
 passwordless sudo).
+
+### Run a container only while its dependencies answer
+
+Each Docker host in a cluster can run a `bosun` container and a `cloudflared` container
+that reaches it as `http://bosun:3042`. If Bosun stops answering, Cloudflare keeps sending
+users to that host and they get a 502. A dependency check closes that gap: Bosun checks
+one or more URLs from the Docker host and stops the container after a few failed checks,
+then starts it again after a few successful ones. Nothing runs inside the containers and no
+container name is special: a check can watch any container and any http/https URL.
+
+On the Docker widget's **Manage → Containers** tab, open a container's ⋮ menu and choose
+**Dependency check…**. For the cloudflared example, use
+`http://bosun:3042/api/health`, leave the network on its default (every Docker network the
+container is attached to), and set **Stop after failures** to 3 and **Start after
+successes** to 2. Add more URLs when a container depends on several services. **Mode** says
+whether every URL must answer (`all`, the default) or one is enough (`any`). The host
+resolves a URL host name that names a container to that container's IP on the chosen Docker
+network, so the check works even while the gated container itself is stopped. **Check now**
+runs every URL once without changing any state and shows each URL's status, latency and
+what the host resolved it to.
+
+A failure is a connection error, a timeout, or a status outside the accepted ranges
+(default `200-399`), so a container that is running but hung counts as down. The failure
+threshold counts checks, not individual URLs: one failed check after three failures stops
+the container even when only one of its URLs is down. If any URL's check cannot run at all
+(SSH or Docker did not answer), the result is *unknown* and nothing is changed. The check
+never starts a container it did not stop: a container someone stopped by hand stays
+stopped, and if someone starts a held container by hand the check releases it. A stop made
+by a check survives the `unless-stopped` restart policy, not `always`: after a Docker daemon
+or host restart, `always` can bring the held container back, Bosun sees it running, and it
+treats that as a manual start that releases the check. Disabling or deleting a check leaves
+a container it stopped stopped. Saving a check makes the person (or API key) saving it the
+creator, which is the identity its checks run as; **Run as me** in the gate list does the
+same and resumes a check that paused because its creator lost access, while a check someone
+turned off by hand stays off. Checks are listed on the Dependencies tab
+of the Docker widget's Manage page and under **Settings → Dependencies** for every server at
+once, and over the REST API at `/api/gates` and
+`/api/servers/{serverId}/gates/{kind}/{name}` (also exposed as MCP tools). They need
+*Docker: manage* on the container's server.
+
+The dependency check engine is generic and lives in core. A widget package declares an optional
+`reachability` block in its manifest: a read-only check dataset, existing `start` and `stop`
+actions, the resource kind they target, the check's state field and where the UI lists the
+checks. Core never names a container or Docker; a package can be copied into, for example, a
+VM package with `"target": "vm"` and its own check script and permissions without a Bosun
+code change.
 
 ### Shutdown and restart
 
@@ -526,12 +580,113 @@ if it is ever found to have admin rights, API access is refused.
   WebSocket), maximum session length (60 min), idle timeout (10 min) and open terminals per API key (3).
   Values are clamped to sane ranges, so a bad value cannot switch a limit off.
 
-**Widget packages with a declarative `spec`** (Settings → Widgets) render in Bosun without any code in the package:
+**Widget packages with a declarative `spec`** (Settings → Widgets) render in Bosun without any code in the package.
+Packages can come from the built-in `reallango/Bosun` repository or from other public GitHub repositories you add
+(owner/name, a folder, and Stable/Dev branches); the list of repositories and the selected channel are under
+Settings → Widgets. Installing a package whose id is already installed from another repository asks for explicit
+confirmation, because the replacement runs different code. The spec format is documented in `widgets/README.md`:
 a list, table or text view over data from a poller section or a command, plus actions with strictly validated
 parameters. Each action names a permission the package declares and is also an API endpoint
 (`POST /api/servers/:id/widget-actions/:widgetType/:actionId`); `GET /api/openapi.json` describes every installed
 package's data and actions. Installing a package shows every command it can run and the account it runs as, and asks for
 confirmation. The spec format is documented in `widgets/README.md`.
+
+### MCP (for AI agents)
+
+Bosun has a built-in [Model Context Protocol](https://modelcontextprotocol.io/) endpoint at `POST /api/mcp`
+(Streamable HTTP, JSON-RPC 2.0, stateless). It uses the same API keys, permissions, resource limits, audit log and
+job system as the REST API; it adds no privileges. Create a key under **Settings → API access**, then point a client
+at the endpoint with `Authorization: Bearer bosun_...`. A signed-in browser session also works, but an API key is
+what you want for an agent.
+
+Discovery: `GET /api/mcp` (or `GET /api/mcp/info`) without MCP headers returns the endpoint URL, protocol versions
+and ready-to-copy client snippets. Every tool call is checked exactly like its REST counterpart. A refused call is an
+MCP tool error that includes the same `POST /api/access-requests` body the REST 403 returns.
+
+Tools:
+
+- `bosun_overview` orients in one call: Bosun version, cluster nodes and each visible server with CPU, memory, load
+  and disk use. `servers_list` and `server_get` add detail.
+- **Every REST route an API key may call is also a tool.** The mapping is declared on each tool as a route + method,
+  and `src/lib/mcp/parity.test.ts` walks `src/app/api` and fails when a route+method has neither a tool nor an entry
+  with a reason in `src/lib/mcp/parity.allow.json` (browser-only auth flows, the WebSocket token, the MCP endpoint
+  itself and the proxy catch-all are the only exceptions). Each tool invokes the route handler with the caller's own
+  `Authorization`/`Cookie`, so validation, permission checks, rate limits and audit logging cannot drift from REST.
+  Covered groups: servers (get/update/delete/test/detect/health/NICs/setup/Bosun/provision/Portainer), power, wake,
+  refresh, metrics history, dashboards and layout, widget instances/settings/data/screens, widget definitions and
+  runtime, widget jobs (list/get/cancel/origin), widget packages (list/available/install/import/export/settings/
+  delete and secrets) and repositories (list/create/import/delete), schedules (update/delete/runs/kinds), notifications (read/delete) and channels, alert rules,
+  server groups, SSH keys, permission groups and permissions, users and API keys, audit logs, cluster
+  (status/nodes/config/actions), database (health/settings/export/import), SMTP and WOL settings, system update and
+  health (including rollout and rollback), and access requests.
+- **Destructive or high-risk tools require `confirm: true`** with a short confirmation text, exactly like the
+  existing widget action tools. A package secret can be set through `widget_package_secret_set`, but no tool ever
+  returns a secret's value (the REST route does not either).
+- **Host commands.** `server_command(server_id, command, as, timeout)` runs one command and returns stdout, stderr
+  and the exit code (truncated). `as: "user"` uses the non-admin shell account (`shell.user`); `as: "service"` uses
+  the privileged service account (`exec.service`, PowerShell on Windows). `container_exec(server_id, container,
+  command)` runs one `docker exec` and needs the Docker package's container-shell permission.
+- **Terminal sessions.** `terminal_open(server_id, as, container?)` returns a `session_id`;
+  `terminal_send(session_id, input, wait_ms)`, `terminal_read`, `terminal_screen` (a headless terminal emulator, for
+  htop/vim/less) and `terminal_close` follow. Input accepts `{ctrl-c}`, `{tab}`, `{enter}`, `{esc}`, `{up}`,
+  `{down}`, `{left}`, `{right}`, `{home}`, `{end}`, `{pageup}`, `{pagedown}`, `{delete}` and `{space}`. A container
+  session always runs as the service account and needs the Docker package's container-shell permission. Output is
+  returned without ANSI escapes, with a `more` flag when more is waiting. If the PTY asks for a password
+  (`password_required`), a person must type it; the agent must not. Sessions belong to the principal that opened
+  them, live on the node that opened them (another node answers "Session not found on this node"), close after 15
+  idle minutes and are capped at 4 per principal. Opening a session and sending input are audited; typed input is
+  recorded only as a length, never its text. `docker_containers__shell` still returns a browser WebSocket token that
+  MCP clients cannot use; use `terminal_open` with `container` instead.
+- One tool per installed widget dataset (`<widget_type>__<dataset>`, read) and runnable action
+  (`<widget_type>__<action>`). They are generated from the same package specs as `GET /api/openapi.json`, so they
+  appear and disappear with the widgets you install. `tools/list` only shows what the caller may use on at least one
+  server. Destructive actions are annotated and still require `confirm: true`.
+- `job_wait` long-polls a widget job (up to 120 s) and `job_log` returns its full output.
+- `access_whoami` shows what the caller holds; `access_request` asks for a grant, one action run, one command
+  (`kind: "command"`) or one terminal session (`kind: "terminal"`). When a caller lacks `shell.user` or
+  `exec.service`, `server_command` and a host-shell `terminal_open` create that one-time request themselves and
+  return its id rather than only failing. The approver sees the command verbatim, the account and the server, with a
+  warning for the service account. Approval runs the command or opens the session exactly once;
+  `access_request_wait` long-polls the decision (up to 50 s) and then carries the result.
+
+Claude Code:
+
+```bash
+claude mcp add --transport http bosun https://bosun.example.com/api/mcp \
+  --header "Authorization: Bearer bosun_..."
+```
+
+Claude Desktop (through `mcp-remote`, because Desktop speaks stdio):
+
+```json
+{
+  "mcpServers": {
+    "bosun": {
+      "command": "npx",
+      "args": ["-y", "mcp-remote", "https://bosun.example.com/api/mcp",
+               "--header", "Authorization: Bearer bosun_..."]
+    }
+  }
+}
+```
+
+Any MCP client that supports Streamable HTTP can use the URL and header directly. A quick check with `curl`:
+
+```bash
+curl -sS -X POST https://bosun.example.com/api/mcp \
+  -H "Authorization: Bearer bosun_..." \
+  -H "Content-Type: application/json" \
+  -H "Accept: application/json, text/event-stream" \
+  -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}'
+```
+
+**Behind Cloudflare Access or another proxy.** An MCP client that is refused (or reconnects) fetches
+`/.well-known/oauth-protected-resource` and `/.well-known/oauth-authorization-server` *without* the custom headers,
+so a proxy that guards every path answers those probes with a sign-in page and the client fails with
+`SDK auth failed: JSON Parse error`. Let the proxy pass `/.well-known/oauth-*` through unauthenticated: Bosun only
+answers a `404` JSON saying OAuth is not offered there (this endpoint is keyed, not OAuth). Keep `/api/mcp` behind
+the same protection as the rest of Bosun, and have the client send `Authorization: Bearer bosun_...` (and your
+Cloudflare Access service-token headers) on it.
 
 **Hiding servers and widgets.** A permission group can *deny* as well as allow. Denying *See a server* for a server
 (or a server group) hides it from everyone in that group: it is not listed, its dashboards and widgets are gone and
@@ -570,7 +725,9 @@ Shared collector code lives in `src/lib/collect/` as dependency-free CommonJS so
 
 ## Self-update
 
-Settings → **Updates** keeps every node on the newest published image of a branch:
+Settings → **Updates** keeps every node on the newest published image of a channel: **Stable** follows `main`, **Dev`
+follows `dev`. While a rollout replaces a node, the Updates page and the cluster banner show that node as updating
+instead of warning that it is offline; a stale rollout record stops doing that after 15 minutes.
 
 - **Images.** The repository's image workflow (`.github/workflows/image.yml`) builds every push to `main` and `dev` (the
   build runs the tests, lint and the production build) and publishes `ghcr.io/<owner>/bosun:<branch>` and

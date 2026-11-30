@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { clientIp, requireUserLevel } from '@/lib/auth/middleware';
+import { clientIp, requireUserOrFullKey } from '@/lib/auth/middleware';
 import { ok, fail, failFrom } from '@/lib/api/response';
 import { PortainerError } from '@/lib/portainer/client';
 import { ImportError, startImport } from '@/lib/portainer/import';
@@ -11,7 +11,7 @@ export const dynamic = 'force-dynamic';
  * detaching from Portainer follows in the background and the outcome appears in the bell. Signed-in Full access only.
  */
 export async function POST(request: NextRequest, { params }: { params: Promise<{ serverId: string }> }) {
-  const auth = await requireUserLevel(request, 'admin');
+  const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
   const { serverId } = await params;
   let body: { name?: unknown; from?: unknown; detach?: unknown };

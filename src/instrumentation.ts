@@ -10,6 +10,9 @@ export async function register() {
   // NEXT_RUNTIME is replaced at build time, so the edge bundle drops this
   // branch. Skip the production build phase.
   if (process.env.NEXT_RUNTIME === 'nodejs' && process.env.NEXT_PHASE !== 'phase-production-build') {
+    // The bug report's "recent server errors" group: capture console.error from the start of the process.
+    const { installConsoleErrorBuffer } = await import('@/lib/diagnostics/console-buffer');
+    installConsoleErrorBuffer();
     const { ensureDatabase } = await import('@/lib/db/initialize');
     void ensureDatabase()
       .then(async () => {
@@ -22,6 +25,15 @@ export async function register() {
         // Self-update: where this node runs, closing a finished rolling update, and new Bosun images (lib/update/rollout.ts).
         const { startUpdateTasks } = await import('@/lib/update/rollout');
         startUpdateTasks();
+        // Retry bundled widget upgrades deferred while a rolling update left a node behind (lib/widgets/bundled-seed.ts).
+        const { startBundledSeedRetry } = await import('@/lib/widgets/bundled-seed');
+        startBundledSeedRetry();
+        // Schedules: the leader runs what widget packages declare (lib/schedules/engine.ts).
+        const { startScheduleEngine } = await import('@/lib/schedules/engine');
+        startScheduleEngine();
+        // Reachability gates: the leader checks the URLs they watch and stops or starts their resources (lib/reachability/engine.ts).
+        const { startReachabilityEngine } = await import('@/lib/reachability/engine');
+        startReachabilityEngine();
       })
       .catch(err => console.error('[db] initialisation failed:', err));
   }

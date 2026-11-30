@@ -21,6 +21,31 @@ describe('validateManifest', () => {
     }
   });
 
+  it('validates the optional requires.api and keeps it through manifestToJson', () => {
+    const r = validateManifest({ ...good(), requires: { api: 3 } });
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.value.requires).toEqual({ api: 3 });
+      const again = validateManifest(manifestToJson(r.value));
+      expect(again.ok).toBe(true);
+      if (again.ok) expect(again.value.requires).toEqual({ api: 3 });
+    }
+    // The shape is checked here; whether this Bosun is new enough is a separate refusal (api-level.ts).
+    expect(validateManifest({ ...good(), requires: { api: 99 } }).ok).toBe(true);
+    // Without requires the package needs level 1.
+    const none = validateManifest(good());
+    expect(none.ok).toBe(true);
+    if (none.ok) {
+      expect(none.value.requires).toBeUndefined();
+      expect(manifestToJson(none.value).requires).toBeUndefined();
+    }
+
+    const bad = (requires: unknown) => validateManifest({ ...good(), requires });
+    for (const requires of [[], '3', 3, null, {}, { api: '3' }, { api: 1.5 }, { api: 0 }, { api: -1 }, { api: Number.NaN }, { api: Number.POSITIVE_INFINITY }]) {
+      expect(bad(requires).ok, JSON.stringify(requires)).toBe(false);
+    }
+  });
+
   it('rejects bad ids, versions, schema and shapes', () => {
     const bad = (mut: (m: any) => void) => { const m: any = good(); mut(m); return validateManifest(m); };
     expect(bad(m => { m.schema = 2; }).ok).toBe(false);
@@ -158,7 +183,6 @@ describe('system packages', () => {
 
 import fs from 'fs';
 import path from 'path';
-import { reservedPackageNames } from './system-packages';
 import { reviewPackage } from './runtime/review';
 
 describe('packages shipped in the repository', () => {
@@ -199,8 +223,46 @@ describe('packages shipped in the repository', () => {
     expect(shell).toMatchObject({ kind: 'terminal', terminal: { ref: 'name', check: 'shell_check' }, permission: 'docker.shell', command: '' });
     expect(shell.terminal?.command).toContain('docker exec -it {{ref}}');
     expect(spec.metrics?.[0]).toMatchObject({ name: 'docker.running', from: { agg: 'count' } });
-    expect(spec.view.row?.actions).toEqual(['logs', 'shell', 'edit', 'restart', 'stop', 'start']);
-    expect(spec.view.filter?.fields).toEqual(['name', 'image']);
-    expect(spec.view.toggles?.[0].key).toBe('stopped');
+    // The list look keeps the built-in list; the tiles and gauges looks come on top (level 11).
+    const layout = spec.view as unknown as { blocks: Array<{ type: string; view?: any }> };
+    const list = layout.blocks.find(b => b.type === 'view')?.view;
+    expect(spec.looks?.default).toBe('list');
+    expect(spec.looks?.options.map(o => o.id)).toEqual(['list', 'tiles', 'gauges', 'shell']);
+    const shellLook = spec.looks?.options.find(o => o.id === 'shell');
+    expect(shellLook).toMatchObject({ min_sizes: [{ w: 8, h: 6 }, { w: 6, h: 10 }], default_size: { w: 12, h: 10 } });
+    const shellBlock = layout.blocks.find(b => b.type === 'terminal');
+    expect(shellBlock).toMatchObject({ action: 'shell', when: { field: 'config.look', equals: 'shell' }, path: 'data' });
+    expect(list.row?.actions).toEqual(['logs', 'shell', 'edit', 'backup_run', 'backup_dialog', 'restart', 'stop', 'start']);
+    expect(list.filter?.fields).toEqual(['name', 'image']);
+    expect(list.toggles?.[0].key).toBe('stopped');
+  });
+});
+
+describe('look sizes in a manifest', () => {
+  const withLooks = (looks: unknown) => {
+    const m: any = good();
+    m.widgets[0].spec.looks = looks;
+    return validateManifest(m);
+  };
+
+  it('accepts a look minimum above the widget default size (a look may need more room)', () => {
+    expect(withLooks({ default: 'tiles', options: [{ id: 'tiles', label: 'Tiles', min_size: { w: 2, h: 2 }, default_size: { w: 4, h: 3 } }] }).ok).toBe(true);
+    expect(withLooks({ default: 'tiles', options: [{ id: 'tiles', label: 'Tiles', min_size: { w: 5, h: 2 } }] }).ok).toBe(true);
+  });
+
+  it('refuses a look minimum above the widget max_size', () => {
+    const m: any = good();
+    m.widgets[0].max_size = { w: 4, h: 4 };
+    m.widgets[0].spec.looks = { default: 'tiles', options: [{ id: 'tiles', label: 'Tiles', min_size: { w: 5, h: 2 } }] };
+    const r = validateManifest(m);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatch(/min_size.*max_size/);
+  });
+
+  it('refuses a look default_size above the widget max_size', () => {
+    const m: any = good();
+    m.widgets[0].max_size = { w: 4, h: 3 };
+    m.widgets[0].spec.looks = { default: 'tiles', options: [{ id: 'tiles', label: 'Tiles', default_size: { w: 6, h: 3 } }] };
+    expect(validateManifest(m).ok).toBe(false);
   });
 });

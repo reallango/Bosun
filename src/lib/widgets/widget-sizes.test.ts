@@ -17,10 +17,15 @@ for (const id of fs.readdirSync(dir)) {
 }
 
 /** Smallest sensible box per kind of screen: a chart or table needs room, a few labelled values do not. */
-const MIN_FLOOR: Record<string, { w: number; h: number }> = { chart: { w: 6, h: 4 }, table: { w: 5, h: 4 }, layout: { w: 4, h: 3 }, list: { w: 4, h: 3 }, fields: { w: 4, h: 3 }, text: { w: 4, h: 3 } };
+const MIN_FLOOR: Record<string, { w: number; h: number }> = { chart: { w: 6, h: 4 }, table: { w: 5, h: 4 }, layout: { w: 3, h: 2 }, list: { w: 3, h: 2 }, fields: { w: 3, h: 2 }, text: { w: 3, h: 2 } };
 
 describe('widget sizes of the bundled packages', () => {
   it('finds the bundled widgets', () => expect(widgets.length).toBeGreaterThanOrEqual(12));
+  it('lets the CPU/Memory widget be three rows high', () => {
+    const cpuMemory = widgets.find(w => w.type === 'cpu_memory');
+    expect(cpuMemory?.min).toEqual({ w: 3, h: 3 });
+    expect(cpuMemory?.def.h).toBeGreaterThanOrEqual(3);
+  });
   for (const w of widgets) {
     it(`${w.type}: default >= smallest, both inside the grid, smallest not below the floor of its screen`, () => {
       expect(w.def.w, 'default width').toBeGreaterThanOrEqual(w.min.w);

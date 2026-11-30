@@ -2,9 +2,12 @@
   "schema": 1,
   "id": "disk_usage",
   "name": "Disk Usage",
-  "version": "1.0.1",
-  "description": "Per-mount disk usage with usage bars. Tracks the fullest disk and the root disk as history.",
+  "version": "1.4.0",
+  "description": "Per-mount disk usage as tiles, bars or a table. Tracks the fullest disk and the root disk as history.",
   "author": "Bosun",
+  "requires": {
+    "api": 17
+  },
   "permissions": [
     {
       "id": "disk_usage.view",
@@ -20,29 +23,330 @@
     {
       "type": "disk_usage",
       "display_name": "Disk Usage",
-      "description": "Per-mount disk usage with usage bars",
+      "description": "Per-mount disk usage with bars and rings",
       "icon": "hard-drive",
       "category": "system",
-      "default_size": { "w": 8, "h": 6 },
-      "min_size": { "w": 6, "h": 4 },
+      "default_size": {
+        "w": 10,
+        "h": 4
+      },
+      "min_size": {
+        "w": 3,
+        "h": 2
+      },
       "refresh_interval": 30,
       "supports_linux": true,
       "supports_windows": true,
       "spec": {
-        "version": 1,
-        "data": { "source": "snapshot", "section": "disks", "permission": "disk_usage.view" },
+        "version": 2,
+        "data": {
+          "source": "snapshot",
+          "section": "disks",
+          "also": [
+            "metrics"
+          ],
+          "permission": "disk_usage.view"
+        },
         "metrics": [
-          { "name": "disk.root_used_pct", "label": "Root disk used", "unit": "%" },
-          { "name": "disk.max_used_pct", "label": "Fullest disk used", "unit": "%" }
+          {
+            "name": "disk.root_used_pct",
+            "label": "Root disk used",
+            "unit": "%"
+          },
+          {
+            "name": "disk.max_used_pct",
+            "label": "Fullest disk used",
+            "unit": "%"
+          }
         ],
+        "looks": {
+          "default": "tiles",
+          "options": [
+            {
+              "id": "tiles",
+              "label": "Tiles",
+              "default_size": {
+                "w": 10,
+                "h": 4
+              },
+              "min_sizes": [
+                {
+                  "w": 10,
+                  "h": 3
+                },
+                {
+                  "w": 4,
+                  "h": 6
+                }
+              ]
+            },
+            {
+              "id": "gauges",
+              "label": "Gauges",
+              "default_size": {
+                "w": 8,
+                "h": 4
+              },
+              "min_sizes": [
+                {
+                  "w": 3,
+                  "h": 4
+                }
+              ]
+            },
+            {
+              "id": "bars",
+              "label": "Bars",
+              "default_size": {
+                "w": 4,
+                "h": 4
+              },
+              "min_sizes": [
+                {
+                  "w": 3,
+                  "h": 2
+                }
+              ]
+            },
+            {
+              "id": "table",
+              "label": "Table",
+              "min_sizes": [
+                {
+                  "w": 5,
+                  "h": 2
+                },
+                {
+                  "w": 3,
+                  "h": 3
+                }
+              ]
+            }
+          ]
+        },
         "view": {
-          "type": "table",
-          "empty": "No disk data",
-          "columns": [
-            { "title": "Mount", "value": "{mountPoint}", "format": "text" },
-            { "title": "Used", "value": "{usedMB}", "format": "mb" },
-            { "title": "Size", "value": "{sizeMB}", "format": "mb" },
-            { "title": "Use", "value": "{usagePercent}", "format": "bar" }
+          "type": "layout",
+          "blocks": [
+            {
+              "type": "notice",
+              "level": "info",
+              "text": "No disk data yet",
+              "when": {
+                "count": {
+                  "path": "data.disks"
+                },
+                "equals": 0
+              }
+            },
+            {
+              "type": "stat",
+              "when": {
+                "field": "config.look",
+                "equals": "tiles"
+              },
+              "items": [
+                {
+                  "label": "Root",
+                  "value": "{data.metrics.disk.root_used_pct}",
+                  "unit": "%",
+                  "bar": "{data.metrics.disk.root_used_pct}",
+                  "trend": {
+                    "metric": "disk.root_used_pct",
+                    "window": "24h"
+                  },
+                  "thresholds": {
+                    "warning": 80,
+                    "danger": 90
+                  },
+                  "when": {
+                    "field": "data.metrics.disk.root_used_pct",
+                    "exists": true
+                  },
+                  "alternatives": [
+                    {
+                      "label": "{data.disks.0.mountPoint}",
+                      "value": "{data.disks.0.usagePercent}",
+                      "unit": "%",
+                      "bar": "{data.disks.0.usagePercent}",
+                      "thresholds": {
+                        "warning": 80,
+                        "danger": 90
+                      },
+                      "sub": "largest disk (no / mount)",
+                      "when": {
+                        "count": {
+                          "path": "data.disks"
+                        },
+                        "gt": 0
+                      }
+                    }
+                  ]
+                },
+                {
+                  "label": "Fullest",
+                  "value": "{data.metrics.disk.max_used_pct}",
+                  "unit": "%",
+                  "bar": "{data.metrics.disk.max_used_pct}",
+                  "trend": {
+                    "metric": "disk.max_used_pct",
+                    "window": "24h"
+                  },
+                  "thresholds": {
+                    "warning": 80,
+                    "danger": 90
+                  },
+                  "when": {
+                    "count": {
+                      "path": "data.disks"
+                    },
+                    "gt": 1
+                  },
+                  "alternatives": [
+                    {
+                      "label": "Read",
+                      "value": "{data.metrics.disk.read_bps}",
+                      "format": "rate",
+                      "trend": {
+                        "metric": "disk.read_bps",
+                        "window": "24h"
+                      },
+                      "sub": "disk throughput"
+                    }
+                  ]
+                },
+                {
+                  "label": "Write",
+                  "value": "{data.metrics.disk.write_bps}",
+                  "format": "rate",
+                  "trend": {
+                    "metric": "disk.write_bps",
+                    "window": "24h"
+                  },
+                  "sub": "disk throughput",
+                  "when": {
+                    "count": {
+                      "path": "data.disks"
+                    },
+                    "equals": 1
+                  }
+                }
+              ],
+              "footer": [
+                {
+                  "label": "Mounts",
+                  "value": "{data.disks.length}"
+                }
+              ],
+              "minItemWidth": "xs"
+            },
+            {
+              "type": "gauges",
+              "when": {
+                "field": "config.look",
+                "equals": "gauges"
+              },
+              "path": "disks",
+              "empty": "No disk data",
+              "item": {
+                "label": "{mountPoint}",
+                "value": "{usagePercent}",
+                "unit": "%",
+                "sub": "{filesystem}",
+                "thresholds": {
+                  "warning": 80,
+                  "danger": 90
+                },
+                "max": 100
+              },
+              "minItemWidth": "xs",
+              "footer": [
+                {
+                  "label": "Mounts",
+                  "value": "{data.disks.length}"
+                }
+              ]
+            },
+            {
+              "type": "meters",
+              "when": {
+                "field": "config.look",
+                "equals": "bars"
+              },
+              "path": "disks",
+              "shape": "bar",
+              "empty": "No disk data",
+              "item": {
+                "label": "{mountPoint}",
+                "value": "{usagePercent}",
+                "unit": "%",
+                "sub": "{filesystem}",
+                "thresholds": {
+                  "warning": 80,
+                  "danger": 90
+                }
+              }
+            },
+            {
+              "type": "info",
+              "when": {
+                "field": "config.look",
+                "equals": "bars"
+              },
+              "items": [
+                {
+                  "label": "Mounts",
+                  "value": "{data.disks.length}"
+                }
+              ]
+            },
+            {
+              "type": "view",
+              "when": {
+                "field": "config.look",
+                "equals": "table"
+              },
+              "path": "disks",
+              "view": {
+                "type": "table",
+                "empty": "No disk data",
+                "columns": [
+                  {
+                    "title": "Mount",
+                    "value": "{mountPoint}",
+                    "format": "text"
+                  },
+                  {
+                    "title": "Used",
+                    "value": "{usedMB}",
+                    "format": "mb"
+                  },
+                  {
+                    "title": "Size",
+                    "value": "{sizeMB}",
+                    "format": "mb",
+                    "hideBelow": "md"
+                  },
+                  {
+                    "title": "Use",
+                    "value": "{usagePercent}",
+                    "format": "bar"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "info",
+              "when": {
+                "field": "config.look",
+                "equals": "table"
+              },
+              "items": [
+                {
+                  "label": "Mounts",
+                  "value": "{data.disks.length}"
+                }
+              ]
+            }
           ]
         }
       }

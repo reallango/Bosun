@@ -24,8 +24,8 @@ export const HEALTH = {
 
 export const WIDGET = {
   DEFAULT_REFRESH_SEC: 15,
-  GRID_COLS: 12,
-  GRID_ROW_HEIGHT: 80,
+  GRID_COLS: 48,
+  GRID_ROW_HEIGHT: 40,
 } as const;
 
 export const RQLITE = {

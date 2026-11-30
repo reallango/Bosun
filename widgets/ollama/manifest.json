@@ -2,9 +2,12 @@
   "schema": 1,
   "id": "ollama",
   "name": "Ollama Status",
-  "version": "1.0.3",
+  "version": "1.4.0",
   "description": "Models, loaded models and their memory split; pull and delete models; shows how Ollama is installed (Windows service with nssm, systemd service, Docker container), updates it, starts and stops it, sets its startup method, restart policy and settings, and installs it.",
   "author": "Bosun",
+  "requires": {
+    "api": 18
+  },
   "network": [
     "api.github.com"
   ],
@@ -55,11 +58,11 @@
       "category": "ai",
       "default_size": {
         "w": 8,
-        "h": 8
+        "h": 6
       },
       "min_size": {
-        "w": 6,
-        "h": 5
+        "w": 3,
+        "h": 3
       },
       "refresh_interval": 30,
       "supports_linux": true,
@@ -446,6 +449,31 @@
             }
           }
         ],
+        "looks": {
+          "default": "tiles",
+          "options": [
+            {
+              "id": "tiles",
+              "label": "Tiles",
+              "min_sizes": [
+                { "w": 6, "h": 3 },
+                { "w": 4, "h": 4 },
+                { "w": 3, "h": 5 }
+              ],
+              "default_size": { "w": 8, "h": 5 }
+            },
+            {
+              "id": "details",
+              "label": "Details",
+              "min_sizes": [
+                { "w": 8, "h": 4 },
+                { "w": 5.5, "h": 5 },
+                { "w": 4, "h": 7.5 }
+              ],
+              "default_size": { "w": 8, "h": 6 }
+            }
+          ]
+        },
         "actions": [
           {
             "id": "start",
@@ -1080,6 +1108,23 @@
           "type": "layout",
           "blocks": [
             {
+              "type": "notice",
+              "level": "warning",
+              "text": "Ollama is not reachable on this server.",
+              "when": {
+                "all": [
+                  {
+                    "field": "config.look",
+                    "equals": "details"
+                  },
+                  {
+                    "field": "data.version",
+                    "exists": false
+                  }
+                ]
+              }
+            },
+            {
               "type": "kv",
               "items": [
                 {
@@ -1107,6 +1152,154 @@
                   "when": {
                     "field": "data.version",
                     "exists": true
+                  }
+                }
+              ],
+              "when": {
+                "field": "config.look",
+                "equals": "details"
+              }
+            },
+            {
+              "type": "stat",
+              "when": {
+                "field": "config.look",
+                "equals": "tiles"
+              },
+              "items": [
+                {
+                  "label": "Models",
+                  "count": {
+                    "path": "data.tags.models"
+                  },
+                  "sub": "installed",
+                  "when": {
+                    "field": "data.version",
+                    "exists": true
+                  },
+                  "alternatives": [
+                    {
+                      "label": "Ollama",
+                      "value": "Not installed",
+                      "sub": "open Details to install",
+                      "tone": "danger",
+                      "when": {
+                        "field": "state.install.kind",
+                        "equals": "none"
+                      }
+                    },
+                    {
+                      "label": "Ollama",
+                      "value": "Stopped",
+                      "sub": "open Details to start",
+                      "tone": "warning",
+                      "when": {
+                        "field": "state.install.kind",
+                        "in": [
+                          "service",
+                          "docker",
+                          "standard"
+                        ]
+                      }
+                    },
+                    {
+                      "label": "Ollama",
+                      "value": "—",
+                      "sub": "checking…",
+                      "emphasis": "muted"
+                    }
+                  ]
+                },
+                {
+                  "label": "Loaded",
+                  "count": {
+                    "path": "data.ps.models"
+                  },
+                  "trend": {
+                    "metric": "ollama.loaded",
+                    "window": "6h"
+                  },
+                  "sub": "in memory",
+                  "when": {
+                    "field": "data.version",
+                    "exists": true
+                  }
+                },
+                {
+                  "label": "Version",
+                  "value": "{data.version}",
+                  "sub": "Ollama",
+                  "when": {
+                    "field": "data.version",
+                    "exists": true
+                  }
+                },
+                {
+                  "label": "VRAM",
+                  "value": "{data.vram_used}",
+                  "format": "bytes",
+                  "sub": "in use",
+                  "when": {
+                    "all": [
+                      {
+                        "field": "data.version",
+                        "exists": true
+                      },
+                      {
+                        "field": "data.vram_used",
+                        "gt": 0
+                      }
+                    ]
+                  },
+                  "alternatives": [
+                    {
+                      "label": "VRAM",
+                      "value": "—",
+                      "sub": "nothing is loaded",
+                      "emphasis": "muted",
+                      "when": {
+                        "field": "data.version",
+                        "exists": true
+                      }
+                    }
+                  ]
+                }
+              ],
+              "footer": [
+                {
+                  "label": "Installed as",
+                  "value": "{state.install.kind}",
+                  "when": {
+                    "field": "state.install.kind",
+                    "in": [
+                      "service",
+                      "docker",
+                      "standard"
+                    ]
+                  }
+                },
+                {
+                  "label": "State",
+                  "value": "{state.install.state}",
+                  "when": {
+                    "field": "state.install.state",
+                    "exists": true
+                  }
+                },
+                {
+                  "label": "Latest",
+                  "value": "{lookups.latest}",
+                  "when": {
+                    "field": "lookups.latest",
+                    "exists": true
+                  }
+                },
+                {
+                  "label": "Ollama",
+                  "value": "not installed",
+                  "when": {
+                    "field": "state.install.kind",
+                    "equals": "none"
                   }
                 }
               ]
@@ -1437,8 +1630,8 @@
               "title": "Models",
               "defaultOpen": false,
               "when": {
-                "field": "data.version",
-                "exists": true
+                "field": "config.look",
+                "equals": "details"
               },
               "blocks": [
                 {
@@ -1489,8 +1682,8 @@
               "title": "Loaded models",
               "defaultOpen": true,
               "when": {
-                "field": "data.version",
-                "exists": true
+                "field": "config.look",
+                "equals": "details"
               },
               "blocks": [
                 {
@@ -1501,22 +1694,29 @@
                     "empty": "No model is loaded",
                     "row": {
                       "title": "{name}",
-                      "subtitle": "{id}",
                       "fields": [
                         {
                           "label": "Size",
-                          "value": "{size}",
+                          "value": "{size_vram}",
                           "format": "bytes"
                         },
                         {
                           "label": "Processor",
                           "value": "{processor}",
-                          "format": "text"
+                          "format": "text",
+                          "when": {
+                            "field": "processor",
+                            "exists": true
+                          }
                         },
                         {
                           "label": "Context",
                           "value": "{context_length}",
-                          "format": "text"
+                          "format": "text",
+                          "when": {
+                            "field": "context_length",
+                            "exists": true
+                          }
                         },
                         {
                           "label": "Until",

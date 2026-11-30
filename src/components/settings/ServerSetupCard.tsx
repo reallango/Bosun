@@ -1,6 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
+import Link from 'next/link';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -20,6 +21,7 @@ interface Deploy {
   mode: 'join' | 'standalone'; node_name: string; image: string; web: string;
   status: 'running' | 'done' | 'failed'; step: string; message: string | null; started_by: string; started_at: string;
 }
+type Running = { kind: 'node'; node: string; self: boolean; web: string | null } | { kind: 'stack'; name: string };
 type Pending = { title: string; body: React.ReactNode; label: string; run: () => Promise<void> };
 
 async function call<T>(url: string, init?: RequestInit): Promise<{ ok: boolean; data?: T; error?: string }> {
@@ -40,6 +42,10 @@ export function ServerSetupCard({ serverId }: { serverId: string }) {
   const [installing, setInstalling] = useState<string | null>(null);
   const [progress, setProgress] = useState<string | null>(null);
   const [deploy, setDeploy] = useState<Deploy | null>(null);
+  const [running, setRunning] = useState<Running | null>(null);
+  const [docker, setDocker] = useState(false);
+  const [requires, setRequires] = useState<{ name: string; install: string } | null>(null);
+  const [checkError, setCheckError] = useState<string | null>(null);
   const [defaults, setDefaults] = useState<{ node_name: string; cluster: boolean } | null>(null);
   const [mode, setMode] = useState<'join' | 'standalone'>('join');
   const [nodeName, setNodeName] = useState('');
@@ -52,9 +58,13 @@ export function ServerSetupCard({ serverId }: { serverId: string }) {
   }, [serverId]);
 
   const loadDeploy = useCallback(async () => {
-    const r = await call<{ deploy: Deploy | null; defaults: { node_name: string; cluster: boolean } }>(`/api/servers/${serverId}/bosun`);
+    const r = await call<{ deploy: Deploy | null; running: Running | null; docker: boolean; requires: { name: string; install: string } | null; check_error: string | null; defaults: { node_name: string; cluster: boolean } }>(`/api/servers/${serverId}/bosun`);
     if (!r.ok) return;
     setDeploy(r.data!.deploy);
+    setRunning(r.data!.running);
+    setDocker(!!r.data!.docker);
+    setRequires(r.data!.requires ?? null);
+    setCheckError(r.data!.check_error);
     setDefaults(d => d ?? r.data!.defaults);
     if (!r.data!.defaults.cluster) setMode('standalone');
     if (r.data!.deploy?.status === 'running') timer.current = setTimeout(loadDeploy, 5000);
@@ -119,7 +129,6 @@ export function ServerSetupCard({ serverId }: { serverId: string }) {
     });
   };
 
-  const docker = setups?.find(s => s.installed && s.running);
   return (
     <Card>
       <CardHeader><CardTitle>Set up this server</CardTitle></CardHeader>
@@ -157,9 +166,34 @@ export function ServerSetupCard({ serverId }: { serverId: string }) {
               {deploy.status === 'done' && deploy.mode === 'standalone' && <> <a className="underline" href={deploy.web} target="_blank" rel="noreferrer">Open it</a></>}
             </p>
           )}
-          {deploy?.status !== 'running' && deploy?.status !== 'done' && (
+          {running && (
+            <div className="rounded-md bg-muted px-2 py-1.5 text-xs text-muted-foreground">
+              {running.kind === 'node' ? (
+                <>
+                  <p>This server runs Bosun node <code>{running.node}</code> of this cluster{running.self ? ' (this one)' : ''}.</p>
+                  <p className="mt-1">
+                    <Link className="underline" href="/settings/cluster">Settings → Cluster</Link>
+                    {' · '}
+                    <Link className="underline" href="/settings/updates">Settings → Updates</Link>
+                  </p>
+                </>
+              ) : (
+                <p>
+                  Bosun already runs here (stack <code>{running.name}</code>).
+                  {deploy?.web && <> <a className="underline" href={deploy.web} target="_blank" rel="noreferrer">Open it</a></>}
+                </p>
+              )}
+            </div>
+          )}
+          {!running && deploy?.status !== 'running' && deploy?.status !== 'done' && (
             <>
-              {!docker && <p className="text-xs text-muted-foreground">Needs Docker on this server first (above).</p>}
+              {requires && (
+                <p className="rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+                  Deploying Bosun is disabled: it needs the <strong>{requires.name}</strong> widget.
+                  <Link className="ml-1 underline" href={requires.install}>Install it under Settings → Widgets</Link>, then reload this page.
+                </p>
+              )}
+              {!docker && !requires && <p className="text-xs text-muted-foreground">Needs Docker on this server first (above).</p>}
               <div className="flex flex-wrap items-end gap-3">
                 <div className="space-y-1.5">
                   <Label htmlFor="bosun-mode">Mode</Label>
@@ -174,10 +208,13 @@ export function ServerSetupCard({ serverId }: { serverId: string }) {
                     <Input id="bosun-node" className="!h-9 w-44" value={nodeName} placeholder={defaults?.node_name} onChange={e => setNodeName(e.target.value)} />
                   </div>
                 )}
-                <Button size="sm" onClick={startDeploy} disabled={!docker}>Deploy Bosun</Button>
+                <Button size="sm" onClick={startDeploy} disabled={!docker || !!requires}>Deploy Bosun</Button>
               </div>
               {defaults?.cluster === false && <p className="text-xs text-muted-foreground">Joining needs clustering enabled on this Bosun (Settings &gt; Cluster).</p>}
             </>
+          )}
+          {!running && checkError && (
+            <p className="text-xs text-muted-foreground">Could not check whether Bosun already runs here: {checkError}</p>
           )}
         </div>
       </CardContent>

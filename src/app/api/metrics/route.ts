@@ -29,6 +29,9 @@ export async function GET(request: NextRequest) {
   const serverId = sp.get('serverId');
   if (!serverId) return fail('serverId is required');
   try {
+    // A server that does not exist is a 404 (and not an empty history): Full access may "see" any id.
+    const known = await rqlite.query('SELECT 1 FROM servers WHERE id = ?', [serverId]);
+    if (!known.values?.length) return NextResponse.json({ error: { message: 'Server not found' } }, { status: 404 });
     if (!(await serverVisible(auth, serverId))) return NextResponse.json({ error: { message: 'Server not found' } }, { status: 404 });
     const defs = await definitions();
     const describe = (m: string) => describeFromDefinitions(defs, m, describeMetric(m));
@@ -37,7 +40,19 @@ export async function GET(request: NextRequest) {
       const list = await listMetrics(serverId);
       return ok({ metrics: list.map(m => ({ metric: m, ...describe(m) })), ranges: Object.keys(RANGES) });
     }
-    const result = await querySeries(serverId, metrics, sp.get('range') || '24h');
+    const fromRaw = sp.get('from');
+    const toRaw = sp.get('to');
+    let window: { from: number; to: number } | undefined;
+    if (fromRaw !== null || toRaw !== null) {
+      const from = Number(fromRaw);
+      const to = Number(toRaw);
+      if (!Number.isFinite(from) || !Number.isFinite(to) || from <= 0 || to <= from) {
+        return fail('"from" and "to" must be epoch seconds, with to later than from');
+      }
+      if (to - from > RANGES['1y']) return fail('The selected window is longer than one year');
+      window = { from: Math.floor(from), to: Math.floor(to) };
+    }
+    const result = await querySeries(serverId, metrics, sp.get('range') || '24h', undefined, window);
     return ok({ ...result, series: result.series.map(s => ({ ...s, ...describe(s.metric) })) });
   } catch (error) {
     return failFrom(error);

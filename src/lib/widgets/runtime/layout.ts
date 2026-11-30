@@ -41,7 +41,57 @@ export type PublicActionLike = Omit<ActionSpec, 'command' | 'windowsCommand' | '
 
 export const visible = (b: { when?: Cond }, ctx: ViewContext): boolean => !b.when || evalCond(b.when, ctx);
 
+/** The number a tab shows after its label: the length of the list at `countPath`, or null when there is none. */
+export function tabCount(countPath: string | undefined, ctx: ViewContext): number | null {
+  if (!countPath) return null;
+  const v = getPath(ctx, countPath);
+  return Array.isArray(v) ? v.length : null;
+}
+
+/** The tab a page shows: the one named in `?tab=`, or the first when that id is missing or unknown. */
+export function activeTabId(tabs: readonly { id: string }[], requested: string | null | undefined): string | undefined {
+  if (requested && tabs.some(t => t.id === requested)) return requested;
+  return tabs[0]?.id;
+}
+
+/** A form or editor that opens in a dialog instead of showing inline (spec key `"open": "dialog"`). */
+export const opensInDialog = (b: Block): b is Extract<Block, { type: 'form' | 'editor' }> =>
+  (b.type === 'form' || b.type === 'editor') && b.open === 'dialog';
+
+export type LayoutRow = { kind: 'toolbar'; blocks: Block[] } | { kind: 'single'; block: Block };
+
+/**
+ * Groups the blocks that belong in a tab's toolbar: a run of `buttons` blocks and dialog forms/editors directly before a
+ * `view` becomes one row, so the create buttons and the actions sit above the list instead of stacking on top of it.
+ */
+export function layoutRows(blocks: Block[]): LayoutRow[] {
+  const rows: LayoutRow[] = [];
+  let i = 0;
+  while (i < blocks.length) {
+    let j = i;
+    while (j < blocks.length && (blocks[j].type === 'buttons' || opensInDialog(blocks[j]))) j++;
+    if (j > i && blocks[j]?.type === 'view') {
+      rows.push({ kind: 'toolbar', blocks: blocks.slice(i, j) });
+      i = j;
+      continue;
+    }
+    rows.push({ kind: 'single', block: blocks[i] });
+    i++;
+  }
+  return rows;
+}
+
 export const visibleBadges = (badges: Badge[], ctx: ViewContext): Badge[] => badges.filter(b => visible(b, ctx));
+
+/**
+ * Which entry of a toolbar is its single solid button: the first dialog trigger, else the first action that is not
+ * destructive (-1 when every entry is destructive). `entries` are in toolbar order.
+ */
+export function primaryToolbarEntry(entries: readonly { kind: 'dialog' | 'action'; destructive: boolean }[]): number {
+  const dialog = entries.findIndex(e => e.kind === 'dialog');
+  if (dialog >= 0) return dialog;
+  return entries.findIndex(e => !e.destructive);
+}
 
 /** The value of a parameter when nothing supplies one: its default. */
 const defaultOf = (spec: ParamSpec): unknown => spec.default;
@@ -195,7 +245,7 @@ function rowsFromLines(f: EditorField, v: unknown): RowValue[] {
   return asLines(v).filter(l => l.trim() !== '' && !l.trim().startsWith('#')).map(l => parseRowLine(f, l) ?? { ...newRow(f), [f.columns![0].name]: l.trim() });
 }
 
-/** The starting values of an editor: what each field's path holds in the context. */
+/** The starting values of an editor: what each field's path holds in the context (or its `default`). */
 export function editorInitial(fields: EditorField[], ctx: ViewContext): EditorValues {
   const out: EditorValues = {};
   for (const f of fields) {
@@ -203,12 +253,13 @@ export function editorInitial(fields: EditorField[], ctx: ViewContext): EditorVa
     const v = f.value ? getPath(ctx, f.value) : undefined;
     if (isRowsField(f)) out[f.name] = rowsFromLines(f, v);
     else if (isListField(f) || f.input === 'textarea') out[f.name] = f.input === 'textarea' ? asLines(v).join('\n') : asLines(v);
-    else if (f.input === 'checkbox') out[f.name] = v === true || v === 'true';
+    else if (f.input === 'checkbox') out[f.name] = v === true || v === 'true' || (v === undefined && f.default === 'true');
     else if (f.input === 'select') {
       const cur = v === undefined || v === null ? '' : String(v);
       const opts = editorOptions(f, ctx);
-      out[f.name] = cur !== '' || opts.some(o => o.value === '') || f.remote || f.custom ? cur : (opts[0]?.value ?? '');
-    } else out[f.name] = v === undefined || v === null ? '' : String(v);
+      out[f.name] = cur !== '' || (f.default === undefined && (opts.some(o => o.value === '') || f.remote || f.custom)) ? cur
+        : f.default !== undefined ? f.default : (opts[0]?.value ?? '');
+    } else out[f.name] = v === undefined || v === null || v === '' ? (f.default ?? '') : String(v);
   }
   return out;
 }
@@ -219,14 +270,17 @@ const oneLine = (s: string): string => s.replace(/[\r\n]+/g, ' ');
 
 /**
  * Which fields are hidden because they sit under a collapsed heading the person has not opened. `open` holds the names of the
- * headings that are open.
+ * headings that are open. With `tabOf`, a collapsed heading only hides the fields of its own tab, so a heading in one tab
+ * of an editor never hides the fields of another.
  */
-export function hiddenByHeading(fields: EditorField[], open: ReadonlySet<string>): Set<string> {
+export function hiddenByHeading(fields: EditorField[], open: ReadonlySet<string>, tabOf?: (f: EditorField) => string | undefined): Set<string> {
   const hidden = new Set<string>();
   let closed = false;
+  let closedTab: string | undefined;
   for (const f of fields) {
-    if (f.input === 'heading') { closed = f.collapsed === true && !open.has(f.name); continue; }
-    if (closed) hidden.add(f.name);
+    const tab = tabOf?.(f);
+    if (f.input === 'heading') { closed = f.collapsed === true && !open.has(f.name); closedTab = tab; continue; }
+    if (closed && (tabOf === undefined || tab === closedTab)) hidden.add(f.name);
   }
   return hidden;
 }
@@ -262,9 +316,14 @@ const isEmptyValue = (v: EditorValue | undefined): boolean => (
   Array.isArray(v) ? (v as unknown[]).every(x => (typeof x === 'string' ? x.trim() === '' : Object.values(x as RowValue).every(c => c.trim() === ''))) : String(v ?? '').trim() === ''
 );
 
+/** The required, visible fields that are empty. */
+export function editorMissingFields(fields: EditorField[], values: EditorValues): EditorField[] {
+  return fields.filter(f => f.required && carriesValue(f) && f.input !== 'checkbox' && editorFieldVisible(f, values) && isEmptyValue(values[f.name]));
+}
+
 /** The labels of required, visible fields that are empty. */
 export function editorMissing(fields: EditorField[], values: EditorValues): string[] {
-  return fields.filter(f => f.required && carriesValue(f) && f.input !== 'checkbox' && editorFieldVisible(f, values) && isEmptyValue(values[f.name])).map(f => f.label);
+  return editorMissingFields(fields, values).map(f => f.label);
 }
 
 /** The risky-looking fields the person has filled in (their `warn` texts), shown before saving. */
@@ -276,13 +335,15 @@ export function editorWarnings(fields: EditorField[], values: EditorValues): str
  * Apply what a button's dataset answered: `fill` maps field keys (or names) to values. A list or rows field takes a list of lines, a
  * text area takes lines joined, a checkbox "true"/"false". Keys that match no field come back in `unknown`.
  */
-export function applyFill(fields: EditorField[], values: EditorValues, fill: unknown, ctx: ViewContext): { values: EditorValues; unknown: string[] } {
+export function applyFill(fields: EditorField[], values: EditorValues, fill: unknown, ctx: ViewContext): { values: EditorValues; unknown: string[]; filled: string[] } {
   const next: EditorValues = { ...values };
   const unknown: string[] = [];
-  if (!fill || typeof fill !== 'object' || Array.isArray(fill)) return { values: next, unknown };
+  const filled: string[] = [];
+  if (!fill || typeof fill !== 'object' || Array.isArray(fill)) return { values: next, unknown, filled };
   for (const [k, v] of Object.entries(fill as Record<string, unknown>)) {
     const f = fields.find(x => carriesValue(x) && (x.key ?? x.name) === k) ?? fields.find(x => carriesValue(x) && x.name === k);
     if (!f) { unknown.push(k); continue; }
+    filled.push(f.name);
     if (isRowsField(f)) next[f.name] = rowsFromLines(f, v);
     else if (isListField(f)) next[f.name] = asLines(v);
     else if (f.input === 'textarea') next[f.name] = asLines(v).join('\n');
@@ -290,7 +351,7 @@ export function applyFill(fields: EditorField[], values: EditorValues, fill: unk
     else next[f.name] = v === undefined || v === null ? '' : String(v);
     void ctx;
   }
-  return { values: next, unknown };
+  return { values: next, unknown, filled };
 }
 
 /** The value of an argument source: `values.<field>` (the form now), `literal:<text>` or a path into the context. */

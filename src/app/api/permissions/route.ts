@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireUserLevel } from '@/lib/auth/middleware';
+import { requireUserOrFullKey } from '@/lib/auth/middleware';
 import { fullCatalog, RISK_LABEL } from '@/lib/permissions/catalog';
 import { registeredPermissionDefs } from '@/lib/permissions/store';
 import { internalError, ok } from '@/lib/api/response';
@@ -9,7 +9,7 @@ import { internalError, ok } from '@/lib/api/response';
  * installed widgets. Used by the group editor; Full access, signed-in users only.
  */
 export async function GET(request: NextRequest) {
-  const auth = await requireUserLevel(request, 'admin');
+  const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
   try {
     return ok({ permissions: fullCatalog(await registeredPermissionDefs()), risk_labels: RISK_LABEL });

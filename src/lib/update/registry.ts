@@ -1,8 +1,11 @@
 /**
- * Which commit an image tag in a container registry (the GitHub container registry by default) was built from: the
- * `org.opencontainers.image.revision` label the image workflow sets. Anonymous pull access (public images); the
- * Docker Registry v2 API with a bearer token from the registry's token service.
+ * Which commit and release version an image tag in a container registry (the GitHub container registry by default) was
+ * built from: the `org.opencontainers.image.revision` and `org.opencontainers.image.version` labels the image workflow
+ * sets. Anonymous pull access (public images); the Docker Registry v2 API with a bearer token from the registry's token
+ * service.
  */
+
+import { validVersion } from './version';
 
 const ACCEPT = [
   'application/vnd.oci.image.index.v1+json',
@@ -35,27 +38,44 @@ async function token(host: string, repo: string): Promise<string | null> {
   return j.token || j.access_token || null;
 }
 
-export async function imageRevision(image: string, tag: string): Promise<{ commit: string | null; digest: string | null }> {
+export interface ImageInfo {
+  commit: string | null;
+  digest: string | null;
+  /** The release version, from its `org.opencontainers.image.version` label (null when it has none or it is not semver). */
+  version: string | null;
+  /** The widget API level of the build, from its `org.bosun.widget-api-level` label (null when it has none). */
+  apiLevel: number | null;
+}
+
+export async function imageRevision(image: string, tag: string): Promise<ImageInfo> {
   const { host, repo } = parseImage(image);
   const t = await token(host, repo);
   const auth: Record<string, string> = t ? { Authorization: `Bearer ${t}` } : {};
   const get = (path: string, accept = ACCEPT) => fetch(`https://${host}/v2/${repo}/${path}`, { headers: { ...auth, Accept: accept }, signal: AbortSignal.timeout(20_000) });
   let res = await get(`manifests/${encodeURIComponent(tag)}`);
-  if (res.status === 404) return { commit: null, digest: null };
+  if (res.status === 404) return { commit: null, digest: null, version: null, apiLevel: null };
   if (!res.ok) throw new RegistryError(`the registry answered ${res.status} for ${image}:${tag}`);
   const digest = res.headers.get('docker-content-digest');
   let manifest = await res.json() as { manifests?: { digest: string; platform?: { os?: string; architecture?: string } }[]; config?: { digest: string } };
   if (manifest.manifests) {
     const pick = manifest.manifests.find(m => m.platform?.os === 'linux' && m.platform?.architecture === 'amd64') ?? manifest.manifests[0];
-    if (!pick) return { commit: null, digest };
+    if (!pick) return { commit: null, digest, version: null, apiLevel: null };
     res = await get(`manifests/${pick.digest}`);
     if (!res.ok) throw new RegistryError(`the registry answered ${res.status} for the linux/amd64 image`);
     manifest = await res.json();
   }
-  if (!manifest.config?.digest) return { commit: null, digest };
+  if (!manifest.config?.digest) return { commit: null, digest, version: null, apiLevel: null };
   const blob = await get(`blobs/${manifest.config.digest}`, '*/*');
   if (!blob.ok) throw new RegistryError(`the registry answered ${blob.status} for the image configuration`);
   const cfg = await blob.json() as { config?: { Labels?: Record<string, string> } };
-  const rev = cfg.config?.Labels?.['org.opencontainers.image.revision'] ?? null;
-  return { commit: rev && /^[0-9a-f]{7,40}$/.test(rev) ? rev : null, digest };
+  const labels = cfg.config?.Labels ?? {};
+  const rev = labels['org.opencontainers.image.revision'] ?? null;
+  const version = validVersion(labels['org.opencontainers.image.version']);
+  const level = Number(labels['org.bosun.widget-api-level']);
+  return {
+    commit: rev && /^[0-9a-f]{7,40}$/.test(rev) ? rev : null,
+    digest,
+    version: version === 'unknown' ? null : version,
+    apiLevel: Number.isInteger(level) && level > 0 ? level : null,
+  };
 }

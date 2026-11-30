@@ -1,8 +1,9 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'fs';
 import path from 'path';
-import { validateWidgetSpec, publicSpec, evalCond, isNewerVersion } from './spec';
+import { validateWidgetSpec, publicSpec, evalCond, getPath, isNewerVersion } from './spec';
 import { cond } from './spec-util';
+import type { Block } from './spec-v2';
 import { validateManifest, scriptFilesOf, validateScriptFiles, manifestToJson } from '@/lib/widgets/package-manifest';
 import { extractMetrics } from './data';
 
@@ -168,6 +169,25 @@ describe('script actions', () => {
     expect(act({ variants: [{ script: 'a', args: { name: 'x; rm -rf /' } }] }).ok).toBe(false);
   });
 
+  it('may run a preparatory script first, with its own arguments checked like the main one', () => {
+    const withBefore = (before: unknown) => check(s => {
+      s.scripts.b = { as: 'service', linux: 'scripts/b.sh', params: { name: { type: 'string', pattern: '^[a-z]{1,10}$' } } };
+      s.scripts.c = { as: 'service', linux: 'scripts/c.sh', params: { other: { type: 'string', pattern: '^[a-z]{1,10}$' } } };
+      s.actions = [{ id: 'go', label: 'Go', permission: 'dk.run', kind: 'script', params: { name: { type: 'string', pattern: '^[a-z]{1,10}$' } }, variants: [{ script: 'a', before }] }];
+    });
+    expect(withBefore({ script: 'b', args: { name: 'param.name' } }).ok).toBe(true);
+    expect(withBefore({ script: 'b', args: { name: 'literal:fixed' } }).ok).toBe(true);
+    expect(withBefore({ script: 'nope', args: {} }).ok).toBe(false);
+    expect(withBefore({ script: 'b', args: { other: 'param.name' } }).ok).toBe(false);
+    expect(withBefore({ script: 'b', args: { name: 'x; rm -rf /' } }).ok).toBe(false);
+    expect(withBefore({ script: 'b' }).ok).toBe(true);            // the action parameter of the same name supplies it
+    expect(withBefore({ script: 'c' }).ok).toBe(false);           // nothing supplies "other"
+    expect(withBefore('b').ok).toBe(false);
+    const kept = withBefore({ script: 'b', args: { name: 'param.name' } });
+    if (!kept.ok) throw new Error(kept.error);
+    expect(kept.value.actions?.[0].variants?.[0].before).toEqual({ script: 'b', args: { name: 'param.name' } });
+  });
+
   it('cannot carry a command, need their own permission, and take only known flags', () => {
     expect(act({ command: 'ls' }).ok).toBe(false);
     expect(act({ windowsCommand: 'dir' }).ok).toBe(false);
@@ -227,6 +247,22 @@ describe('layout views', () => {
     if (ok.ok) expect(ok.value.view.blocks?.[0]).toMatchObject({ type: 'section', defaultOpen: false });
   });
 
+  it('accepts a terminal block for an action this widget declares, and refuses a missing action or bad parts', () => {
+    const r = layout([{
+      type: 'terminal', action: 'go', path: 'data', label: '{name}', detail: '{image}',
+      only: { field: 'state', equals: 'running' }, empty: 'No running containers',
+    }], [action]);
+    if (!r.ok) throw new Error(r.error);
+    expect(r.value.view.blocks?.[0]).toMatchObject({
+      type: 'terminal', action: 'go', path: 'data', label: '{name}', detail: '{image}',
+      only: { field: 'state', equals: 'running' }, empty: 'No running containers',
+    });
+    expect(layout([{ type: 'terminal', action: 'ghost' }], [action]).ok).toBe(false);
+    expect(layout([{ type: 'terminal', action: 'go', path: 'data[0]' }], [action]).ok).toBe(false);
+    expect(layout([{ type: 'terminal', action: 'go', only: { nope: 1 } }], [action]).ok).toBe(false);
+    expect(layout([{ type: 'terminal', action: 'go', label: 'x'.repeat(121) }], [action]).ok).toBe(false);
+  });
+
   it('refuse unknown block types, actions that do not exist and bad forms', () => {
     expect(layout([{ type: 'iframe', src: 'x' }]).ok).toBe(false);
     expect(layout([{ type: 'buttons', actions: ['ghost'] }], [action]).ok).toBe(false);
@@ -243,6 +279,160 @@ describe('layout views', () => {
     expect(layout(nest(5)).ok).toBe(false);
     expect(layout(Array.from({ length: 31 }, () => ({ type: 'text', text: 'x' }))).ok).toBe(false);
     expect(layout([{ type: 'view', view: { type: 'layout', blocks: [{ type: 'text', text: 'x' }] } }]).ok).toBe(false);
+  });
+
+  it('take a size class below which a block hides, and keep it', () => {
+    const r = layout([{ type: 'text', text: 'x', hideBelow: 'md' }, { type: 'section', title: 's', hideBelow: 'sm', blocks: [{ type: 'text', text: 'y', hideBelow: 'lg' }] }]);
+    if (!r.ok) throw new Error(r.error);
+    const blocks = r.value.view.blocks!;
+    expect(blocks[0].hideBelow).toBe('md');
+    expect(blocks[1].hideBelow).toBe('sm');
+    expect((blocks[1] as { blocks: { hideBelow?: string }[] }).blocks[0].hideBelow).toBe('lg');
+    // Blocks without it stay as they were.
+    const plain = layout([{ type: 'text', text: 'x' }]);
+    expect(plain.ok && 'hideBelow' in plain.value.view.blocks![0]).toBe(false);
+    expect(layout([{ type: 'text', text: 'x', hideBelow: 'xs' }]).ok).toBe(false);
+    expect(layout([{ type: 'text', text: 'x', hideBelow: 'huge' }]).ok).toBe(false);
+  });
+
+  it('take a tab count and forms or editors that open in a dialog', () => {
+    const r = layout([
+      { type: 'tabs', tabs: [{ id: 'images', label: 'Images', count: 'datasets.images', blocks: [{ type: 'text', text: 'x' }] }] },
+      { type: 'form', open: 'dialog', label: 'Pull image', fields: [{ name: 'ref', label: 'Image', input: 'text' }], submit: { action: 'go', label: 'Pull', params: { name: 'ref' } } },
+      { type: 'editor', open: 'dialog', label: 'New volume', fields: [{ name: 'name', label: 'Name', input: 'text' }], submits: [{ action: 'go', label: 'Create' }] },
+    ], [action]);
+    if (!r.ok) throw new Error(r.error);
+    const blocks = r.value.view.blocks!;
+    expect(blocks[0]).toMatchObject({ type: 'tabs', tabs: [{ id: 'images', label: 'Images', count: 'datasets.images' }] });
+    expect(blocks[1]).toMatchObject({ type: 'form', open: 'dialog', label: 'Pull image' });
+    expect(blocks[2]).toMatchObject({ type: 'editor', open: 'dialog', label: 'New volume' });
+  });
+
+  it('accept stat tiles with templates, a fixed or conditional tone and a tab of the same screen', () => {
+    const r = layout([
+      { type: 'tabs', tabs: [
+        { id: 'overview', label: 'Overview', blocks: [
+          { type: 'stat', items: [
+            { label: 'Running', value: '{state.running}', sub: 'of {state.total}', tab: 'containers' },
+            { label: 'Stopped', value: '{state.stopped}', tone: 'warning' },
+            { label: 'Cache', value: '{state.cache}', tone: { danger: { field: 'state.cache', gt: 10 }, warning: { field: 'state.cache', gt: 0 } } },
+          ] },
+        ] },
+        { id: 'containers', label: 'Containers', blocks: [{ type: 'text', text: 'x' }] },
+      ] },
+    ]);
+    if (!r.ok) throw new Error(r.error);
+    const tabs = r.value.view.blocks![0] as Extract<Block, { type: 'tabs' }>;
+    const stat = tabs.tabs[0].blocks[0] as Extract<Block, { type: 'stat' }>;
+    expect(stat.items.map(i => i.label)).toEqual(['Running', 'Stopped', 'Cache']);
+    expect(stat.items[0]).toMatchObject({ tab: 'containers', sub: 'of {state.total}' });
+    expect(stat.items[1].tone).toBe('warning');
+    expect(stat.items[2].tone).toEqual({ danger: { field: 'state.cache', gt: 10 }, warning: { field: 'state.cache', gt: 0 } });
+  });
+
+  it('refuse stat tiles without a value, a bad tone or a tab that does not exist', () => {
+    const stat = (item: unknown) => layout([{ type: 'stat', items: [item] }]);
+    expect(stat({ label: 'A', value: '{a}' }).ok).toBe(true);
+    expect(stat({ label: 'A' }).ok).toBe(false);
+    expect(stat({ value: '{a}' }).ok).toBe(false);
+    expect(stat({ label: 'A', value: '{a}', tone: 'purple' }).ok).toBe(false);
+    expect(stat({ label: 'A', value: '{a}', tone: { purple: { field: 'a', equals: 1 } } }).ok).toBe(false);
+    expect(stat({ label: 'A', value: '{a}', tone: { warning: { field: 'a' } } }).ok).toBe(false);
+    expect(stat({ label: 'A', value: '{a}', tab: 'Not A Tab' }).ok).toBe(false);
+    expect(layout([{ type: 'stat', items: [] }]).ok).toBe(false);
+    // A tab link needs a tab in the same screen, even when it sits outside the tab group.
+    expect(layout([{ type: 'stat', items: [{ label: 'A', value: '{a}', tab: 'missing' }] }]).ok).toBe(false);
+  });
+
+  it('refuse unknown tab counts, open values and a dialog without a label', () => {
+    expect(layout([{ type: 'tabs', tabs: [{ id: 'a', label: 'A', count: 'not a path', blocks: [{ type: 'text', text: 'x' }] }] }]).ok).toBe(false);
+    expect(layout([{ type: 'tabs', tabs: [{ id: 'a', label: 'A', count: 3, blocks: [{ type: 'text', text: 'x' }] }] }]).ok).toBe(false);
+    const form = { type: 'form', fields: [{ name: 'a', label: 'A', input: 'text' }], submit: { action: 'go', label: 'Go' } };
+    expect(layout([{ ...form, open: 'page', label: 'New' }], [action]).ok).toBe(false);
+    expect(layout([{ ...form, open: 'dialog' }], [action]).ok).toBe(false);
+    expect(layout([{ ...form, label: 'New' }], [action]).ok).toBe(false);
+    const editor = { type: 'editor', fields: [{ name: 'a', label: 'A', input: 'text' }], submits: [{ action: 'go', label: 'Go' }] };
+    expect(layout([{ ...editor, open: 'page', label: 'New' }], [action]).ok).toBe(false);
+    expect(layout([{ ...editor, open: 'dialog' }], [action]).ok).toBe(false);
+  });
+
+  it('group the fields of an editor into tabs, with validation and a review panel (level 14)', () => {
+    const editor = {
+      type: 'editor', open: 'dialog', label: 'New container',
+      tabs: [{ id: 'basics', label: 'Basics' }, { id: 'advanced', label: 'Advanced' }],
+      fields: [
+        { name: 'image', label: 'Image', input: 'text', required: true, suggest: { path: 'datasets.images', value: 'ref' } },
+        { name: 'name', label: 'Name', input: 'text', tab: 'basics', defaultFrom: { field: 'image', slug: true } },
+        { name: 'restart', label: 'Restart', input: 'select', tab: 'basics', default: 'unless-stopped', options: [{ value: 'no', label: 'Never' }, { value: 'unless-stopped', label: 'Unless stopped' }] },
+        { name: 'memory', label: 'Memory', input: 'text', tab: 'advanced', validate: 'memory' },
+        { name: 'port', label: 'Ports', input: 'rows', tab: 'basics', conflict: { column: 'host_port', path: 'data', value: 'ports' },
+          columns: [{ name: 'host_port', label: 'Host port', input: 'number', validate: 'port', advanced: true }, { name: 'container_port', label: 'Container port', input: 'number' }],
+          format: [{ col: 'host_port', suffix: ':' }, { col: 'container_port' }], parse: '^(?<host_port>[0-9]+):(?<container_port>[0-9]+)$' },
+        { name: 'env', label: 'Environment', input: 'pairs', tab: 'advanced', bulk: 'env', mask: 'secret-names' },
+        { name: 'cap_add', label: 'Capabilities', input: 'lines', tab: 'advanced', elevated: { except: ['NET_BIND_SERVICE'] } },
+        { name: 'yaml', label: 'Compose', input: 'textarea', tab: 'advanced', validate: 'yaml', templates: [{ label: 'Empty', text: '' }] },
+      ],
+      submits: [
+        { action: 'go', label: 'Create', params: { name: 'name' } },
+        { action: 'go', label: 'Create with elevated options', style: 'danger', onlyWhenElevated: true },
+      ],
+      review: { label: 'Command', preview: { program: 'docker run -d', settings: { name: '--name' }, image: 'image', args: ['image'] } },
+    };
+    const r = layout([editor], [action]);
+    if (!r.ok) throw new Error(r.error);
+    const block = r.value.view.blocks![0] as Extract<Block, { type: 'editor' }>;
+    expect(block.tabs!.map(t => t.id)).toEqual(['basics', 'advanced']);
+    expect(block.fields.find(f => f.name === 'name')!.defaultFrom).toEqual({ field: 'image', slug: true });
+    expect(block.fields.find(f => f.name === 'port')!.conflict).toEqual({ column: 'host_port', path: 'data', value: 'ports' });
+    expect(block.submits.map(s => [s.label, s.onlyWhenElevated])).toEqual([['Create', undefined], ['Create with elevated options', true]]);
+    expect(block.fields.find(f => f.name === 'cap_add')!.elevated).toEqual({ except: ['NET_BIND_SERVICE'] });
+    expect(block.review!.preview!.program).toBe('docker run -d');
+  });
+
+  it('refuse an editor tab that no field names, an unknown validator and a review of a missing field', () => {
+    const base = {
+      type: 'editor', tabs: [{ id: 'basics', label: 'Basics' }],
+      fields: [{ name: 'a', label: 'A', input: 'text' }],
+      submits: [{ action: 'go', label: 'Go' }],
+    };
+    const bad = (patch: object) => layout([{ ...base, ...patch }], [action]).ok;
+    expect(bad({ fields: [{ name: 'a', label: 'A', input: 'text', tab: 'ghost' }] })).toBe(false);
+    expect(bad({ fields: [{ name: 'a', label: 'A', input: 'text', validate: 'ip' }] })).toBe(false);
+    expect(bad({ fields: [{ name: 'a', label: 'A', input: 'text', defaultFrom: { field: 'a' } }] })).toBe(false);
+    expect(bad({ fields: [{ name: 'a', label: 'A', input: 'select', options: [{ value: 'x', label: 'X' }], suggest: { path: 'data', value: 'x' } }] })).toBe(false);
+    expect(bad({ fields: [{ name: 'a', label: 'A', input: 'text', templates: [{ label: 'x', text: '' }] }] })).toBe(false);
+    expect(bad({ submits: [{ action: 'go', label: 'Go', onlyWhenElevated: true }] })).toBe(false);
+    expect(bad({ review: { label: 'R', text: 'ghost' } })).toBe(false);
+    expect(bad({ review: { label: 'R', preview: { program: 'docker run', settings: { ghost: '--x' } } } })).toBe(false);
+    expect(bad({ tabs: [{ id: 'a', label: 'A' }, { id: 'a', label: 'B' }] })).toBe(false);
+    expect(bad({ fields: [{ name: 'a', label: 'A', input: 'pairs', bulk: 'lines' }] })).toBe(false);
+  });
+
+  it('refuse an elevated rule that does not fit its field', () => {
+    const base = {
+      type: 'editor',
+      fields: [{ name: 'a', label: 'A', input: 'text' }],
+      submits: [{ action: 'go', label: 'Go' }],
+    };
+    const bad = (fields: object[]) => layout([{ ...base, fields }], [action]).ok;
+    expect(bad([{ name: 'a', label: 'A', input: 'text', elevated: true }])).toBe(true);
+    expect(bad([{ name: 'a', label: 'A', input: 'text', elevated: 'yes' }])).toBe(false);
+    expect(bad([{ name: 'a', label: 'A', input: 'text', elevated: {} }])).toBe(false);
+    expect(bad([{ name: 'a', label: 'A', input: 'text', elevated: { values: ['host'] } }])).toBe(false);
+    expect(bad([{ name: 'a', label: 'A', input: 'lines', elevated: { except: [] } }])).toBe(false);
+    expect(bad([{ name: 'a', label: 'A', input: 'lines', elevated: { values: ['host'] } }])).toBe(false);
+    expect(bad([{
+      name: 'v', label: 'Volumes', input: 'rows',
+      columns: [{ name: 'source', label: 'Source', input: 'text' }, { name: 'target', label: 'Target', input: 'text' }],
+      format: [{ col: 'source', suffix: ':' }, { col: 'target' }], parse: '^(?<source>[^:]+):(?<target>.+)$',
+      elevated: { pathColumn: 'ghost', paths: ['/etc'] },
+    }])).toBe(false);
+    expect(bad([{
+      name: 'v', label: 'Volumes', input: 'rows',
+      columns: [{ name: 'source', label: 'Source', input: 'text' }, { name: 'target', label: 'Target', input: 'text' }],
+      format: [{ col: 'source', suffix: ':' }, { col: 'target' }], parse: '^(?<source>[^:]+):(?<target>.+)$',
+      elevated: { pathColumn: 'source', paths: ['relative'] },
+    }])).toBe(false);
   });
 });
 
@@ -281,5 +471,90 @@ describe('tracked metrics from a list inside the data', () => {
     const metrics = [{ name: 'ollama.loaded', from: { agg: 'count', path: 'ps.models' } }];
     expect(extractMetrics(metrics, { ps: { models: [{ name: 'a' }, { name: 'b' }] } })).toEqual({ 'ollama.loaded': 2 });
     expect(extractMetrics(metrics, { ps: {} })).toEqual({ 'ollama.loaded': 0 });
+  });
+});
+
+describe('paths into the data', () => {
+  it('reaches a key that contains dots, such as a metric name', () => {
+    const data = { metrics: { 'cpu.usage': 89.9, 'disk.root_used_pct': 100 } };
+    expect(getPath({ data }, 'data.metrics.cpu.usage')).toBe(89.9);
+    expect(getPath({ data }, 'data.metrics.disk.root_used_pct')).toBe(100);
+  });
+  it('still follows nested keys and returns undefined for a missing one', () => {
+    const data = { cpu: { usagePercent: 42 }, 'cpu.usage': 7 };
+    expect(getPath({ data }, 'data.cpu.usagePercent')).toBe(42);
+    expect(getPath({ data }, 'data.cpu.usage')).toBe(7);
+    expect(getPath({ data }, 'data.cpu.nope')).toBeUndefined();
+  });
+});
+
+describe('level 11: adaptive items, footers and info lines', () => {
+  const layout = (blocks: unknown[]) => check(s => { s.view = { type: 'layout', blocks }; });
+  const stat = (items: unknown[], extra: object = {}) => layout([{ type: 'stat', items, ...extra }]);
+
+  it('allows when and alternatives on stat and gauge items', () => {
+    const item = { label: 'Errors', value: '{n}', when: { field: 'n', gt: 0 } };
+    const alternatives = { label: 'Uptime', value: '{u}' };
+    expect(stat([item, { label: 'Cores', value: '{c}', format: 'percent' }]).ok).toBe(true);
+    expect(stat([{ ...item, alternatives: [alternatives] }]).ok).toBe(true);
+    expect(stat([{ ...item, alternatives: [] }]).ok).toBe(false);
+    expect(stat([{ ...item, alternatives: [{ label: 'x' }] }]).ok).toBe(false);
+    expect(layout([{ type: 'gauges', items: [{ label: 'Disk', value: '{p}', when: { field: 'p', gt: 50 }, alternatives: [{ label: 'Fullest', value: '{q}' }] }] }]).ok).toBe(true);
+    expect(layout([{ type: 'gauges', items: [{ label: 'Disk', value: '{p}', when: { nope: 1 } }] }]).ok).toBe(false);
+  });
+
+  it('validates a footer on stat and gauges, and a standalone info block', () => {
+    const footer = [{ label: 'Mounts', value: '{n}' }, { label: 'eth0', value: '{ip}', when: { field: 'ip', exists: true } }];
+    expect(stat([{ label: 'Used', value: '{u}' }], { footer }).ok).toBe(true);
+    expect(layout([{ type: 'gauges', items: [{ label: 'Disk', value: '{p}' }], footer }]).ok).toBe(true);
+    expect(layout([{ type: 'info', items: footer }]).ok).toBe(true);
+    expect(layout([{ type: 'info', items: [] }]).ok).toBe(false);
+    expect(layout([{ type: 'info', items: [{ label: 'x' }] }]).ok).toBe(false);
+    expect(layout([{ type: 'info', items: [{ label: 'x', value: 'y', when: { nope: 1 } }] }]).ok).toBe(false);
+    expect(stat([{ label: 'Used', value: '{u}' }], { footer: [] }).ok).toBe(false);
+  });
+
+  it('accepts count conditions with a where clause, and rejects a malformed one', () => {
+    expect(cond({ count: { path: 'data.items', where: { field: 'state', equals: 'error' } }, gt: 0 }, 'c').ok).toBe(true);
+    expect(cond({ count: { path: 'data.items' }, gt: 0 }, 'c').ok).toBe(true);
+    expect(cond({ count: { path: 'data.items', where: { count: { path: 'tags' }, gt: 0 } }, gt: 0 }, 'c').ok).toBe(true);
+    expect(cond({ count: { path: 'data[0]' } }, 'c').ok).toBe(false);
+    expect(cond({ count: 'data.items' }, 'c').ok).toBe(false);
+    expect(cond({ count: { path: 'data.items', where: { nope: 1 } } }, 'c').ok).toBe(false);
+  });
+
+  it('validates a look min_size and default_size on the spec', () => {
+    expect(check(s => { s.looks = { default: 'tiles', options: [{ id: 'tiles', label: 'Tiles', min_size: { w: 2, h: 2 }, default_size: { w: 4, h: 3 } }] }; }).ok).toBe(true);
+    expect(check(s => { s.looks = { default: 'tiles', options: [{ id: 'tiles', label: 'Tiles', min_size: { w: 2 } }] }; }).ok).toBe(false);
+    expect(check(s => { s.looks = { default: 'tiles', options: [{ id: 'tiles', label: 'Tiles', min_size: { w: 3, h: 3 }, default_size: { w: 2, h: 2 } }] }; }).ok).toBe(false);
+  });
+
+  it('accepts meters layout and row conditions', () => {
+    expect(layout([{ type: 'meters', path: 'data.cores', shape: 'bar', layout: 'grid', item: { label: '{id}', value: '{usagePercent}', when: { field: 'usagePercent', gte: 50 } } }]).ok).toBe(true);
+    expect(layout([{ type: 'meters', path: 'data.cores', shape: 'bar', layout: 'columns', item: { label: '{id}', value: '{usagePercent}' } }]).ok).toBe(true);
+    expect(layout([{ type: 'meters', shape: 'bar', layout: 'pie', item: { label: '{x}', value: '{y}' } }]).ok).toBe(false);
+    expect(layout([{ type: 'meters', shape: 'ring', item: { label: '{x}', value: '{y}' } }]).ok).toBe(true);
+  });
+});
+
+describe('level 13: gauges over a list, and a format on info pairs', () => {
+  const layout = (blocks: unknown[]) => check(s => { s.view = { type: 'layout', blocks }; });
+
+  it('draws one ring per row with path and item', () => {
+    expect(layout([{ type: 'gauges', path: 'data.disks', empty: 'No disk data', item: { label: '{mountPoint}', value: '{usagePercent}', unit: '%', thresholds: { warning: 80 } } }]).ok).toBe(true);
+    expect(layout([{ type: 'gauges', items: [{ label: 'CPU', value: '{p}' }] }]).ok).toBe(true);
+  });
+
+  it('refuses both forms at once, a missing item and a malformed path', () => {
+    expect(layout([{ type: 'gauges', items: [{ label: 'CPU', value: '{p}' }], path: 'data.disks', item: { label: '{m}', value: '{u}' } }]).ok).toBe(false);
+    expect(layout([{ type: 'gauges', path: 'data.disks' }]).ok).toBe(false);
+    expect(layout([{ type: 'gauges', path: 'data[0]', item: { label: '{m}', value: '{u}' } }]).ok).toBe(false);
+  });
+
+  it('accepts a format on an info or footer pair', () => {
+    const footer = [{ label: 'Uptime', value: '{s}', format: 'duration' }];
+    expect(layout([{ type: 'info', items: footer }]).ok).toBe(true);
+    expect(layout([{ type: 'stat', items: [{ label: 'CPU', value: '{p}' }], footer }]).ok).toBe(true);
+    expect(layout([{ type: 'info', items: [{ label: 'Uptime', value: '{s}', format: 'nope' }] }]).ok).toBe(false);
   });
 });

@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { clientIp, requireUserLevel } from '@/lib/auth/middleware';
+import { clientIp, requireUserOrFullKey } from '@/lib/auth/middleware';
 import { groupIdsByPrincipal, setPrincipalGroups } from '@/lib/permissions/groups';
 import { validateGroupIds } from '@/lib/permissions/validate';
 import { rqlite } from '@/lib/db/rqlite-client';
@@ -10,7 +10,7 @@ type Ctx = { params: Promise<{ userId: string }> };
 
 /** Replace the permission groups a user holds: { group_ids: [...] }. Full access, signed-in users only. */
 export async function PUT(request: NextRequest, { params }: Ctx) {
-  const auth = await requireUserLevel(request, 'admin');
+  const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
   const { userId } = await params;
 

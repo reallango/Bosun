@@ -56,6 +56,27 @@ describe('validateWidgetSpec', () => {
     expect(bad(s => { s.data.permission = 'nope.x'; }).ok).toBe(false);
   });
 
+  it('accepts a target whose kind comes from a parameter, and checks both parameter names', () => {
+    const good = dockerLike();
+    good.actions[1].params.kind = { type: 'string', values: ['container', 'stack'] };
+    good.actions[1].target = { byKind: 'kind', param: 'name' };
+    expect(ok(good).actions[1].target).toEqual({ byKind: 'kind', param: 'name' });
+
+    expect(bad(s => {
+      s.actions[1].params.kind = { type: 'string', values: ['container', 'stack'] };
+      s.actions[1].target = { kind: 'container', byKind: 'kind', param: 'name' };
+    }).ok).toBe(false);
+    expect(bad(s => { s.actions[1].target = { byKind: 'kind', param: 'name' }; }).ok).toBe(false);
+    expect(bad(s => {
+      s.actions[1].params.kind = { type: 'string', values: ['container', 'stack'] };
+      s.actions[1].target = { byKind: 'name', param: 'name' };
+    }).ok).toBe(false);
+    expect(bad(s => {
+      s.actions[1].params.kind = { type: 'string', values: ['container', 'stack'] };
+      s.actions[1].target = { byKind: 'kind', param: 'name', extra: true };
+    }).ok).toBe(false);
+  });
+
   it('forces an explicit account for every command', () => {
     expect(bad(s => { delete s.actions[0].as; }).ok).toBe(false);
     expect(bad(s => { s.actions[0].as = 'root'; }).ok).toBe(false);
@@ -146,6 +167,48 @@ describe('validateWidgetSpec', () => {
     expect(bad(s => { s.view = { type: 'text' }; }).ok).toBe(false);
   });
 
+  it('sorts a table by raw column fields and opens a screen from a row', () => {
+    const good = bad(s => {
+      s.view = {
+        type: 'table',
+        columns: [{ title: 'Name', value: '{name}', sort: 'name' }, { title: 'Size', value: '{size}', sort: 'size_bytes' }],
+        defaultSort: { column: 'Size', dir: 'desc' },
+        open: 'image_detail',
+      };
+    });
+    if (!good.ok) throw new Error(good.error);
+    expect(good.value.view.columns?.[1].sort).toBe('size_bytes');
+    expect(good.value.view.defaultSort).toEqual({ column: 'Size', dir: 'desc' });
+    expect(good.value.view.open).toBe('image_detail');
+    // A list may open a row's details too.
+    expect(bad(s => { s.view = { type: 'list', row: { title: '{name}', actions: [] }, open: 'detail' }; }).ok).toBe(true);
+
+    expect(bad(s => { s.view = { type: 'table', columns: [{ title: 'Name', value: '{name}', sort: 'a b' }] }; }).ok).toBe(false);
+    expect(bad(s => { s.view = { type: 'table', columns: [{ title: 'Name', value: '{name}', sort: 'name' }], defaultSort: { column: 'Size', dir: 'desc' } }; }).ok).toBe(false);
+    expect(bad(s => { s.view = { type: 'table', columns: [{ title: 'Name', value: '{name}' }], defaultSort: { column: 'Name', dir: 'desc' } }; }).ok).toBe(false);
+    expect(bad(s => { s.view = { type: 'table', columns: [{ title: 'Name', value: '{name}', sort: 'name' }], defaultSort: { column: 'Name', dir: 'up' } }; }).ok).toBe(false);
+    expect(bad(s => { s.view = { type: 'table', columns: [{ title: 'Name', value: '{name}' }], open: 'Bad Id' }; }).ok).toBe(false);
+  });
+
+  it('names bulk actions that are row actions of the same table, and only on tables', () => {
+    const good = bad(s => {
+      s.view = { type: 'table', columns: [{ title: 'Name', value: '{name}' }], rowActions: ['logs', 'restart'], bulk: ['restart', 'logs'] };
+    });
+    if (!good.ok) throw new Error(good.error);
+    expect(good.value.view.bulk).toEqual(['restart', 'logs']);
+
+    expect(bad(s => { s.view = { type: 'table', columns: [{ title: 'Name', value: '{name}' }], rowActions: ['restart'], bulk: ['logs'] }; }).ok).toBe(false);
+    expect(bad(s => { s.view = { type: 'table', columns: [{ title: 'Name', value: '{name}' }], rowActions: ['restart'], bulk: ['nuke'] }; }).ok).toBe(false);
+    expect(bad(s => { s.view = { type: 'table', columns: [{ title: 'Name', value: '{name}' }], rowActions: ['restart'], bulk: [] }; }).ok).toBe(false);
+    expect(bad(s => { s.view = { type: 'list', row: { title: '{name}', actions: ['restart'] }, bulk: ['restart'] }; }).ok).toBe(false);
+
+    // A bulk action must be able to aim at a row: a target, or a parameter taken from one.
+    expect(bad(s => {
+      s.actions.push({ id: 'prune', label: 'Prune', permission: 'dk.control', as: 'service', command: 'docker prune' });
+      s.view = { type: 'table', columns: [{ title: 'Name', value: '{name}' }], rowActions: ['prune'], bulk: ['prune'] };
+    }).ok).toBe(false);
+  });
+
   it('is validated as part of a package manifest, against the package permissions', () => {
     const perm = (id: string) => ({ id, label: id, description: 'd', group: 'Dk', defaultLevel: 'admin', risk: 'high', scope: 'server' });
     const manifest = (spec: any) => ({ schema: 1, id: 'dk', name: 'Dk', version: '0.0.1', permissions: [perm('dk.control'), perm('dk.logs'), perm('dk.view')], widgets: [{ type: 'dk_w', display_name: 'Dk', spec }] });
@@ -172,6 +235,9 @@ describe('conditions and templates', () => {
   it('fills row templates, treating missing fields as empty and never evaluating anything', () => {
     expect(fillTemplate('{name} · {nested.a}{nope}', { name: 'web', nested: { a: 1 } })).toBe('web · 1');
     expect(fillTemplate('{__proto__}{constructor}', {})).toBe('');
+    // An array index in the path (the disk tile's fallback to the first disk).
+    expect(fillTemplate('{data.disks.0.mountPoint} {data.disks.0.usagePercent}%', { data: { disks: [{ mountPoint: '/data', usagePercent: 22 }] } })).toBe('/data 22%');
+    expect(fillTemplate('{data.disks.1.mountPoint}', { data: { disks: [{ mountPoint: '/' }] } })).toBe('');
     // `{process.env.X}` is just a (missing) field reference; nothing is evaluated.
     expect(fillTemplate('${process.env.X} {a.b}', { a: { b: 'ok' } })).toBe('$ ok');
   });
@@ -298,6 +364,14 @@ describe('terminal actions', () => {
     expect(withShell({ terminal: t({ check: 'probe' }) }).ok).toBe(false);                // a check needs version 2
   });
 
+  it('keeps the optional session prefix that lets its button and a shell screen share one live shell', () => {
+    const r = withShell({ terminal: { ref: 'name', refPattern: '^[a-z]+$', command: 'docker exec -it {{ref}} sh', session: 'docker-shell' } });
+    if (!r.ok) throw new Error(r.error);
+    expect(r.value.actions.find(x => x.id === 'shell')?.terminal?.session).toBe('docker-shell');
+    const t = (session: unknown) => ({ ref: 'name', refPattern: '^[a-z]+$', command: 'docker exec -it {{ref}} sh', session });
+    for (const session of ['Docker', 'docker shell', '-docker', 'a'.repeat(42), 5]) expect(withShell({ terminal: t(session) }).ok, String(session)).toBe(false);
+  });
+
   it('survives being stored and validated again (the normalised form)', () => {
     const first = withShell();
     if (!first.ok) throw new Error(first.error);
@@ -309,8 +383,8 @@ describe('terminal actions', () => {
     const r = withShell();
     if (!r.ok) throw new Error(r.error);
     const pub = publicSpec(r.value);
-    expect(pub.actions.find(a => a.id === 'shell')).toMatchObject({ kind: 'terminal', terminal: { ref: 'name' } });
-    expect(JSON.stringify(pub)).not.toMatch(/"command":|"as":|docker exec|refPattern/);
+    expect(pub.actions.find(a => a.id === 'shell')).toMatchObject({ kind: 'terminal', terminal: { ref: 'name', refPattern: '^[a-z][a-z0-9_.-]{0,60}$' } });
+    expect(JSON.stringify(pub)).not.toMatch(/"command":|"as":|docker exec/);
   });
 });
 
@@ -416,7 +490,7 @@ describe('the stacks declaration (import from other tools)', () => {
     const m = JSON.parse(fs.readFileSync('widgets/docker/manifest.json', 'utf8'));
     const own = m.permissions.map((p: { id: string }) => p.id);
     const spec = m.widgets[0].spec;
-    const ok = validateWidgetSpec(spec, own, m.id);
+    const ok = validateWidgetSpec(spec, own, m.id, m.credentials.map((c: { id: string }) => c.id));
     expect(ok.ok && ok.value.stacks?.deploy).toBeTruthy();
     for (const [k, v] of [['deploy', 'nope'], ['guard', 'stack_edit'], ['list', 'nope'], ['export', 'nope']] as const) {
       const bad = validateWidgetSpec({ ...spec, stacks: { ...spec.stacks, [k]: v } }, own, m.id);
@@ -430,7 +504,7 @@ describe('the stacks declaration (import from other tools)', () => {
     const m = JSON.parse(fs.readFileSync('widgets/docker/manifest.json', 'utf8'));
     const own = m.permissions.map((p: { id: string }) => p.id);
     const spec = m.widgets[0].spec;
-    const ok = validateWidgetSpec(spec, own, m.id);
+    const ok = validateWidgetSpec(spec, own, m.id, m.credentials.map((c: { id: string }) => c.id));
     expect(ok.ok && ok.value.setup).toMatchObject({ label: 'Docker Engine', detect: 'host_detect', install: 'docker_install' });
     for (const bad of [{ ...spec.setup, detect: 'nope' }, { ...spec.setup, install: 'nope' }, { ...spec.setup, install: 'stack_deploy' }, { ...spec.setup, label: '' }, 'x']) {
       expect(validateWidgetSpec({ ...spec, setup: bad }, own, m.id).ok, JSON.stringify(bad)).toBe(false);
@@ -442,14 +516,14 @@ describe('the stacks declaration (import from other tools)', () => {
     const m = JSON.parse(fs.readFileSync('widgets/docker/manifest.json', 'utf8'));
     const own = m.permissions.map((p: { id: string }) => p.id);
     const spec = m.widgets[0].spec;
-    const ok = validateWidgetSpec(spec, own, m.id);
+    const ok = validateWidgetSpec(spec, own, m.id, m.credentials.map((c: { id: string }) => c.id));
     expect(ok.ok && ok.value.stacks).toMatchObject({ deployLater: 'stack_deploy_later', deployPrivilegedLater: 'stack_deploy_privileged_later' });
     for (const v of ['nope', 3]) {
       expect(validateWidgetSpec({ ...spec, stacks: { ...spec.stacks, deployLater: v } }, own, m.id).ok, String(v)).toBe(false);
     }
     // a widget without them: own stacks are imported from another node, as before
     const { deployLater: _a, deployPrivilegedLater: _b, ...without } = spec.stacks;
-    const old = validateWidgetSpec({ ...spec, stacks: without }, own, m.id);
+    const old = validateWidgetSpec({ ...spec, stacks: without }, own, m.id, m.credentials.map((c: { id: string }) => c.id));
     expect(old.ok && old.value.stacks?.deployLater).toBeUndefined();
   });
 

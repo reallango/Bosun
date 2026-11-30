@@ -7,6 +7,18 @@ export interface QueryResult {
     values: any[][];
 }
 
+/**
+ * How much a read may lag behind the leader.
+ * - `none`: this node's local copy, no leader round trip (cheapest; fine for display data).
+ * - `weak` (default): a follower asks the leader, so every node answers the same.
+ * - `linearizable`/`strong`: a quorum read (see rqlite's read consistency levels).
+ */
+export type ReadLevel = 'none' | 'weak' | 'linearizable' | 'strong';
+
+export interface QueryOptions {
+    level?: ReadLevel;
+}
+
 export interface ExecuteResult {
     last_insert_id: string;
     rows_affected: number;
@@ -96,14 +108,17 @@ export class RqliteClient {
         return { status: res.status, text: await res.text() };
     }
 
-    async query(sql: string, params?: any[]): Promise<QueryResult> {
+    async query(sql: string, params?: any[], options: QueryOptions = {}): Promise<QueryResult> {
         // rqlite expects POST to /db/query with body: [[sql, p1, p2, ...]]
         const statement = params && params.length > 0 ? [sql, ...params] : [sql];
-        let r = await this.post('/db/query', [statement]);
+        const level = options.level;
+        // The default (weak) read is what rqlite does without a parameter, so only a different level needs one.
+        const path = level && level !== 'weak' ? `/db/query?level=${level}` : '/db/query';
+        let r = await this.post(path, [statement]);
         let json: any = null;
         try { json = JSON.parse(r.text); } catch { /* handled below */ }
         const err = json?.results?.[0]?.error || json?.error || (r.status >= 300 ? r.text : '');
-        if (err && isNoLeaderResponse(r.status, String(err))) {
+        if (err && level !== 'none' && isNoLeaderResponse(r.status, String(err))) {
             // No leader: serve from this node's local copy (stale but available).
             r = await this.post('/db/query?level=none', [statement]);
             try { json = JSON.parse(r.text); } catch { json = null; }

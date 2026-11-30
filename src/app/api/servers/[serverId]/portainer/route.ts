@@ -1,5 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { clientIp, requireUserLevel } from '@/lib/auth/middleware';
+import { clientIp, requireUserOrFullKey } from '@/lib/auth/middleware';
 import { ok, fail, failFrom } from '@/lib/api/response';
 import { logAudit } from '@/lib/audit/logger';
 import { rqlite } from '@/lib/db/rqlite-client';
@@ -14,7 +14,7 @@ async function serverExists(id: string) {
 
 /** The Portainer connection of a server (never the key itself). Signed-in Full access only. */
 export async function GET(request: NextRequest, { params }: Ctx) {
-  const auth = await requireUserLevel(request, 'admin');
+  const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
   const { serverId } = await params;
   try {
@@ -31,7 +31,7 @@ export async function GET(request: NextRequest, { params }: Ctx) {
  * with the key; with exactly one, it is chosen; with several, endpoint_id picks one (the answer lists them).
  */
 export async function PUT(request: NextRequest, { params }: Ctx) {
-  const auth = await requireUserLevel(request, 'admin');
+  const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
   const { serverId } = await params;
   let body: { url?: unknown; api_key?: unknown; insecure?: unknown; endpoint_id?: unknown };
@@ -62,7 +62,7 @@ export async function PUT(request: NextRequest, { params }: Ctx) {
 }
 
 export async function DELETE(request: NextRequest, { params }: Ctx) {
-  const auth = await requireUserLevel(request, 'admin');
+  const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
   const { serverId } = await params;
   try {

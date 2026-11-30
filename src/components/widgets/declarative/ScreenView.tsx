@@ -1,54 +1,128 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Loader2, RefreshCw } from 'lucide-react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { Eye, EyeOff, Loader2, RefreshCw } from 'lucide-react';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { readJson } from '@/lib/api/readJson';
 import type { ScreenSpec } from '@/lib/widgets/runtime/spec-screens';
+import type { CredentialKindView, CredentialResult, CredentialWriteView } from '@/lib/widgets/runtime/credential-view';
 import { screenArgs, text, type PublicActionLike, type ViewContext } from '@/lib/widgets/runtime/layout';
+import { applyStored, EMPTY_STORED, storedEntries, type StoredPayload } from '@/lib/widgets/runtime/stored-display';
 import { LayoutBlocks, type LayoutUi } from './LayoutView';
+import { TrendProvider } from './trends';
+import { buttonClass } from './styles';
 
 type Datasets = Record<string, unknown>;
 
 /**
- * Loads the datasets a screen asks for (POST /api/servers/:id/widget-datasets/:type/:dataset), each with the arguments its
- * `load` entry takes from the screen's context. `reload` loads them again (after something was changed).
+ * Loads the datasets a screen asks for. The stored copies come first, in one batch request
+ * (POST /api/servers/:id/widget-datasets/:type/stored) and are shown as soon as they arrive; then each dataset is
+ * loaded live (POST /api/servers/:id/widget-datasets/:type/:dataset), each with the arguments its `load` entry takes
+ * from the screen's context. `reload` loads them again (after something was changed).
  */
 export function useScreenDatasets(serverId: string, widgetType: string, screen: ScreenSpec | null, context: ViewContext) {
   const [datasets, setDatasets] = useState<Datasets>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
   const [loadedAt, setLoadedAt] = useState(0);
+  // Secret values come back sealed; with `reveal` the datasets are asked for the real values (audited on the server).
+  const [reveal, setReveal] = useState(false);
+  const [revealDenied, setRevealDenied] = useState(false);
+  const [loadedRevealed, setLoadedRevealed] = useState(false);
   const key = JSON.stringify(Object.entries(screen?.load ?? {}).map(([alias, l]) => [alias, l.dataset, screenArgs(l.args, context)]));
+  // Only the newest load may write state. A reload can start while another runs (the widget's data arriving changes
+  // `key`); the older one must not turn the frame's spinner off or show its stale rows.
+  const run = useRef(0);
 
   const load = useCallback(async () => {
     if (!screen) return;
+    const mine = ++run.current;
+    const current = () => mine === run.current;
     const entries = Object.entries(screen.load);
-    if (!entries.length) { setLoadedAt(Date.now()); return; }
+    if (!entries.length) { setLoading(false); setLoadedAt(Date.now()); return; }
     setLoading(true);
     const next: Datasets = {};
     const errs: Record<string, string> = {};
+    let denied = false;
+    let shown: Datasets = {};
+    const base = `/api/servers/${serverId}/widget-datasets/${encodeURIComponent(widgetType)}/`;
+    const fetchOne = async (dataset: string, args: Record<string, unknown>) => {
+      const res = await fetchWithAuth(`/api/servers/${serverId}/widget-datasets/${encodeURIComponent(widgetType)}/${encodeURIComponent(dataset)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ args }),
+      });
+      return { res, json: await readJson<{ data?: { data: unknown }; error?: { message?: string; code?: string } }>(res) };
+    };
+    const fetchStored = async (dataset: string, args: Record<string, unknown>) => {
+      const res = await fetchWithAuth(`${base}${encodeURIComponent(dataset)}?args=${encodeURIComponent(JSON.stringify(args))}`);
+      return { res, json: await readJson<{ data?: { data: unknown; collectedAt?: string } }>(res) };
+    };
+    if (!reveal) {
+      let state = EMPTY_STORED;
+      const apply = (arrived: Record<string, StoredPayload | undefined>) => {
+        state = applyStored(state, arrived);
+        if (!current() || !Object.keys(state.datasets).length) return;
+        setDatasets(state.datasets);
+        setLoadedAt(state.loadedAt || Date.now());
+      };
+      try {
+        const res = await fetchWithAuth(`${base}stored`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ entries: storedEntries(screen, context) }),
+        });
+        if (res.ok) {
+          const json = await readJson<{ data?: { datasets?: Record<string, StoredPayload> } }>(res);
+          apply(json.data?.datasets ?? {});
+        } else if (res.status === 404 || res.status === 405 || res.status === 501) {
+          // A node without the batch route: ask for each dataset and show each one as it arrives.
+          await Promise.all(entries.map(async ([alias, l]) => {
+            try {
+              const r = await fetchStored(l.dataset, screenArgs(l.args, context));
+              if (r.res.ok && r.json.data) apply({ [alias]: r.json.data });
+            } catch { /* the live load below is the source of truth */ }
+          }));
+        }
+      } catch { /* the live load below is the source of truth */ }
+      shown = state.datasets;
+      if (Object.keys(shown).length && current()) setErrors({});
+    }
     await Promise.all(entries.map(async ([alias, l]) => {
       try {
-        const res = await fetchWithAuth(`/api/servers/${serverId}/widget-datasets/${encodeURIComponent(widgetType)}/${encodeURIComponent(l.dataset)}`, {
-          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ args: screenArgs(l.args, context) }),
-        });
-        const json = await readJson<{ data?: { data: unknown }; error?: { message?: string } }>(res);
-        if (!res.ok || !json.data) errs[alias] = json.error?.message || `HTTP ${res.status}`;
-        else next[alias] = json.data.data;
+        const args = screenArgs(l.args, context);
+        let r = await fetchOne(l.dataset, reveal ? { ...args, reveal_secrets: true } : args);
+        if (reveal && r.res.status === 403 && r.json.error?.code === 'REVEAL_NOT_ALLOWED') { denied = true; r = await fetchOne(l.dataset, args); }
+        if (!r.res.ok || !r.json.data) errs[alias] = r.json.error?.message || `HTTP ${r.res.status}`;
+        else next[alias] = r.json.data.data;
       } catch (err) {
         errs[alias] = err instanceof Error ? err.message : String(err);
       }
     }));
-    setDatasets(next);
+    if (!current()) return;
+    setDatasets({ ...shown, ...next });
     setErrors(errs);
+    setRevealDenied(denied);
+    setLoadedRevealed(reveal);
     setLoading(false);
     setLoadedAt(Date.now());
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [serverId, widgetType, screen, key]);
+  }, [serverId, widgetType, screen, key, reveal]);
 
   useEffect(() => { void load(); }, [load]);
-  return { datasets, errors, loading, loadedAt, reload: load };
+  const sealed = useMemo(() => JSON.stringify(datasets).includes('bosun-sealed:'), [datasets]);
+  return { datasets, errors, loading, loadedAt, reload: load, reveal, setReveal, sealed, revealDenied, loadedRevealed };
+}
+
+/** "Show hidden values" / "Hide values": shown when the screen's data has sealed secrets, or while they are shown. */
+function RevealButton({ reveal, sealed, denied, loading, onChange }: { reveal: boolean; sealed: boolean; denied: boolean; loading: boolean; onChange: (v: boolean) => void }) {
+  if (!reveal && !sealed) return null;
+  return (
+    <div className="flex items-center gap-2">
+      {reveal && denied && <span className="text-xs text-muted-foreground">Some values stay hidden: your permissions do not allow showing them.</span>}
+      <button type="button" className={buttonClass} disabled={loading} onClick={() => onChange(!reveal)}
+        title={reveal ? 'Hide secret values again' : 'Load the real values of hidden settings. Showing them is recorded in the audit log.'}>
+        {reveal ? <EyeOff className="size-3" aria-hidden /> : <Eye className="size-3" aria-hidden />} {reveal ? 'Hide values' : 'Show hidden values'}
+      </button>
+    </div>
+  );
 }
 
 interface Props {
@@ -61,12 +135,17 @@ interface Props {
   onDone?: () => void;
   /** Reload the screen's datasets whenever this changes (an action changed something). */
   reloadToken?: number;
+  /** Leave out the built-in Reload button (a page frame has its own refresh control). */
+  hideReload?: boolean;
+  /** Reports when the datasets were last loaded, for a page frame's "updated N s ago". */
+  onStatus?: (status: { loadedAt: number; loading: boolean }) => void;
 }
 
 /** The body of a screen: its datasets, then its blocks. Shared by the pop-up and the full page. */
-export function ScreenView({ screen, context, serverId, widgetType, ui, onDone, reloadToken }: Props) {
-  const { datasets, errors, loading, loadedAt, reload } = useScreenDatasets(serverId, widgetType, screen, context);
+export function ScreenView({ screen, context, serverId, widgetType, ui, onDone, reloadToken, hideReload, onStatus }: Props) {
+  const { datasets, errors, loading, loadedAt, reload, reveal, setReveal, sealed, revealDenied, loadedRevealed } = useScreenDatasets(serverId, widgetType, screen, context);
   useEffect(() => { if (reloadToken) void reload(); }, [reloadToken, reload]);
+  useEffect(() => { onStatus?.({ loadedAt, loading }); }, [loadedAt, loading, onStatus]);
   const ctx: ViewContext = useMemo(() => ({ ...context, datasets }), [context, datasets]);
   const loadDataset = useCallback(async (dataset: string, args: Record<string, string>): Promise<{ ok: true; data: unknown } | { ok: false; error: string }> => {
     try {
@@ -80,33 +159,94 @@ export function ScreenView({ screen, context, serverId, widgetType, ui, onDone, 
       return { ok: false, error: err instanceof Error ? err.message : String(err) };
     }
   }, [serverId, widgetType]);
+  const credentialsBase = `/api/widgets/${encodeURIComponent(widgetType)}/credentials`;
+  const loadCredentialKind = useCallback(async (kind: string): Promise<CredentialResult<CredentialKindView>> => {
+    try {
+      const res = await fetchWithAuth(`${credentialsBase}?kind=${encodeURIComponent(kind)}&server_id=${encodeURIComponent(serverId)}`);
+      const json = await readJson<{ data?: { kinds?: CredentialKindView[] }; error?: { message?: string } }>(res);
+      if (!res.ok || !json.data) return { ok: false, error: json.error?.message || `HTTP ${res.status}` };
+      const found = json.data.kinds?.[0];
+      return found ? { ok: true, value: found } : { ok: false, error: 'This widget type declares no such credential kind.' };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }, [credentialsBase, serverId]);
+  const saveCredential = useCallback(async (kind: string, entry: CredentialWriteView): Promise<CredentialResult> => {
+    try {
+      const res = await fetchWithAuth(credentialsBase, {
+        method: entry.id ? 'PUT' : 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ...entry, kind }),
+      });
+      const json = await readJson<{ error?: { message?: string } }>(res);
+      return res.ok ? { ok: true, value: json } : { ok: false, error: json.error?.message || `HTTP ${res.status}` };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }, [credentialsBase]);
+  const removeCredential = useCallback(async (kind: string, id: string): Promise<CredentialResult> => {
+    try {
+      const res = await fetchWithAuth(`${credentialsBase}?kind=${encodeURIComponent(kind)}&id=${encodeURIComponent(id)}`, { method: 'DELETE' });
+      const json = await readJson<{ error?: { message?: string } }>(res);
+      return res.ok ? { ok: true, value: json } : { ok: false, error: json.error?.message || `HTTP ${res.status}` };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }, [credentialsBase]);
+  const serverChoices = useCallback(async () => {
+    const res = await fetchWithAuth(`${credentialsBase}/servers`);
+    const json = await readJson<{ data?: { servers?: { id: string; name: string }[] } }>(res);
+    return json.data?.servers ?? [];
+  }, [credentialsBase]);
+  const credentialOptions = useCallback(async (kind: string) => {
+    const r = await loadCredentialKind(kind);
+    if (!r.ok) throw new Error(r.error);
+    return [{ value: 'auto', label: 'Automatic (match by URL)' }, ...r.value.entries.map(e => ({ value: e.id, label: e.name }))];
+  }, [loadCredentialKind]);
+  const fillHeight = screen.kind === 'page' && screen.blocks.some(b => b.type === 'terminal');
   const screenUi: LayoutUi = useMemo(() => ({
     ...ui,
     large: true,
+    page: screen.kind === 'page',
+    fillHeight,
+    serverId,
+    widgetType,
     loadDataset,
+    credentials: { load: loadCredentialKind, save: saveCredential, remove: removeCredential, servers: serverChoices },
+    credentialOptions,
     onSubmitted: ok => { if (ok) { onDone?.(); void reload(); } },
-  }), [ui, onDone, reload, loadDataset]);
+  }), [ui, serverId, widgetType, onDone, reload, loadDataset, screen.kind, fillHeight, loadCredentialKind, saveCredential, removeCredential, serverChoices, credentialOptions]);
   const failed = Object.entries(errors);
   const waiting = loading && loadedAt === 0;
   return (
-    <div className="space-y-3">
-      {screen.description && <p className="text-sm text-gray-600 dark:text-gray-400">{text(screen.description, ctx)}</p>}
+    <div className={fillHeight ? 'flex min-h-0 flex-1 flex-col gap-3' : 'space-y-3'}>
+      {screen.description && <p className="shrink-0 text-sm text-muted-foreground">{text(screen.description, ctx)}</p>}
       {failed.map(([alias, msg]) => (
-        <div key={alias} role="alert" className="rounded-md border border-red-300 bg-red-50 px-3 py-2 text-sm text-red-900 dark:border-red-900 dark:bg-red-950/40 dark:text-red-200">{msg}</div>
+        <div key={alias} role="alert" className="shrink-0 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">{msg}</div>
       ))}
       {waiting ? (
-        <div className="flex items-center gap-2 py-6 text-sm text-gray-500"><Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden /> Loading from the host…</div>
+        <div className="flex shrink-0 items-center gap-2 py-6 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden /> Loading from the host…</div>
       ) : (
-        <div>
-          {screen.kind === 'page' && Object.keys(screen.load).length > 0 && (
-            <div className="mb-2 flex justify-end">
-              <button type="button" onClick={() => void reload()} disabled={loading}
-                className="inline-flex items-center gap-1 rounded-md border border-gray-200 px-2 py-1 text-xs hover:bg-gray-100 disabled:opacity-40 dark:border-gray-700 dark:hover:bg-gray-800">
-                <RefreshCw className={`size-3 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`} aria-hidden /> Reload
-              </button>
+        <div className={fillHeight ? 'flex min-h-0 flex-1 flex-col' : undefined}>
+          {((screen.kind === 'page' && !hideReload && Object.keys(screen.load).length > 0) || sealed || reveal || (loading && loadedAt > 0 && !hideReload)) && (
+            <div className="mb-2 flex shrink-0 flex-wrap items-center justify-end gap-2">
+              {loading && loadedAt > 0 && !hideReload && (
+                <span className="mr-auto flex items-center gap-1 text-xs text-muted-foreground">
+                  <Loader2 className="size-3 animate-spin motion-reduce:animate-none" aria-hidden /> Refreshing…
+                </span>
+              )}
+              <RevealButton reveal={reveal} sealed={sealed} denied={revealDenied} loading={loading} onChange={setReveal} />
+              {screen.kind === 'page' && !hideReload && Object.keys(screen.load).length > 0 && (
+                <button type="button" onClick={() => void reload()} disabled={loading}
+                  className={buttonClass}>
+                  <RefreshCw className={`size-3 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`} aria-hidden /> Reload
+                </button>
+              )}
             </div>
           )}
-          <LayoutBlocks blocks={screen.blocks} ctx={ctx} ui={screenUi} />
+          <TrendProvider serverId={serverId} source={screen} refreshKey={context.data}>
+            {/* Remounted when hidden values are shown or hidden again, so editors start from the newly loaded values. */}
+            <LayoutBlocks key={loadedRevealed ? 'revealed' : 'sealed'} blocks={screen.blocks} ctx={ctx} ui={screenUi} />
+          </TrendProvider>
         </div>
       )}
     </div>
