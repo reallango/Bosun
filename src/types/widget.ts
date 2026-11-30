@@ -31,12 +31,13 @@ export interface WidgetDefinition {
   description: string;
   icon: string;
   category: WidgetCategory;
+  /** Sizes from the package manifest, in its old 24-column units; consumers convert them to fine grid units. */
   defaultSize: { w: number; h: number };
   minSize: { w: number; h: number };
   /** Alternative minimum footprints; `minSize` is the loosest one when this is set. */
   minSizes?: { w: number; h: number }[];
   maxSize?: { w: number; h: number };
-  /** Rows to use when the widget is stacked on a phone; without it the 3-12 row clamp applies. */
+  /** Rows to use when the widget is stacked on a phone; without it the 6-24 fine-row clamp applies. */
   phoneHeight?: number;
   refreshInterval: number;
   supportsStream?: boolean;
@@ -67,13 +68,14 @@ export interface Widget {
   server_host?: string;
   title_override: string | null;
   config: Record<string, unknown>;
+  /** Fine 48-column grid units (half the old step). */
   grid_x: number;
   grid_y: number;
   grid_w: number;
   grid_h: number;
   grid_min_w: number;
   grid_min_h: number;
-  /** Alternative minimum footprints, as JSON text; null on rows written before options existed. */
+  /** Alternative minimum footprints in fine units, as JSON text; null on rows written before options existed. */
   grid_min_sizes?: string | null;
   /** Per-breakpoint layouts other than lg (lg lives in grid_*). */
   layouts?: WidgetLayouts;

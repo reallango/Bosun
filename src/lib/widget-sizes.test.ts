@@ -2,18 +2,18 @@ import { describe, it, expect } from 'vitest';
 import { layoutForBreakpoint, GRID_COLS, applyLayoutEdit, applyLayoutEverywhere, resetLayoutAt, toBaseRect, hasOwnLayout, sizePresetsFor, type LayoutSource } from './widget-sizes';
 import type { GridBreakpoint } from '@/types/dashboard';
 
-const row = [0, 8, 16].map((x, i) => ({ id: `w${i}`, grid_x: x, grid_y: 0, grid_w: 8, grid_h: 5, grid_min_w: 2, grid_min_h: 2 }));
+const row = [0, 16, 32].map((x, i) => ({ id: `w${i}`, grid_x: x, grid_y: 0, grid_w: 16, grid_h: 10, grid_min_w: 4, grid_min_h: 4 }));
 
 describe('size presets for a look', () => {
   it('lists only presets that reach one of the look\'s footprints', () => {
-    const ids = sizePresetsFor([{ w: 6, h: 4 }]).map(p => p.id);
+    const ids = sizePresetsFor([{ w: 12, h: 8 }]).map(p => p.id);
     expect(ids).not.toContain('tiny');
     expect(ids).not.toContain('small');
     expect(ids).toContain('medium-sm');
   });
 
   it('keeps a wide preset that reaches the wide-and-short shape, but not a short one that misses it', () => {
-    const ids = sizePresetsFor([{ w: 10, h: 4 }, { w: 6, h: 5 }, { w: 4, h: 8 }]).map(p => p.id);
+    const ids = sizePresetsFor([{ w: 20, h: 8 }, { w: 12, h: 10 }, { w: 8, h: 16 }]).map(p => p.id);
     expect(ids).toContain('medium');
     expect(ids).not.toContain('wide-sm');
     expect(ids).not.toContain('tiny');
@@ -40,7 +40,7 @@ describe('layoutForBreakpoint', () => {
   it('stacks widgets full width on phones', () => {
     const items = layoutForBreakpoint(row, 'xxs');
     expect(items.map(i => [i.x, i.w])).toEqual([[0, GRID_COLS.xxs], [0, GRID_COLS.xxs], [0, GRID_COLS.xxs]]);
-    expect(items.map(i => i.y)).toEqual([0, 5, 10]);
+    expect(items.map(i => i.y)).toEqual([0, 10, 20]);
   });
 });
 
@@ -54,31 +54,31 @@ describe('one base layout that follows the last edit', () => {
 
   it('leaves old data exactly as it was: lg shows grid_* when nothing was arranged on lg', () => {
     const items = layoutForBreakpoint(row, 'lg');
-    expect(items.map(i => [i.x, i.y, i.w, i.h])).toEqual([[0, 0, 8, 5], [8, 0, 8, 5], [16, 0, 8, 5]]);
+    expect(items.map(i => [i.x, i.y, i.w, i.h])).toEqual([[0, 0, 16, 10], [16, 0, 16, 10], [32, 0, 16, 10]]);
   });
 
   it('an edit on a large screen is saved for it and becomes the base the other sizes follow', () => {
-    // Arranged on xl (30 columns): two widgets of 15 side by side.
-    const a = applyLayoutEdit({}, 'xl', { x: 0, y: 0, w: 15, h: 6 });
-    const b = applyLayoutEdit({}, 'xl', { x: 15, y: 0, w: 15, h: 6 });
-    expect(a.layouts.xl).toEqual({ x: 0, y: 0, w: 15, h: 6 });
-    expect(a.grid).toEqual({ x: 0, y: 0, w: 12, h: 6 });
-    expect(b.grid).toEqual({ x: 12, y: 0, w: 12, h: 6 });
+    // Arranged on xl (60 columns): two widgets of 30 side by side.
+    const a = applyLayoutEdit({}, 'xl', { x: 0, y: 0, w: 30, h: 6 });
+    const b = applyLayoutEdit({}, 'xl', { x: 30, y: 0, w: 30, h: 6 });
+    expect(a.layouts.xl).toEqual({ x: 0, y: 0, w: 30, h: 6 });
+    expect(a.grid).toEqual({ x: 0, y: 0, w: 24, h: 6 });
+    expect(b.grid).toEqual({ x: 24, y: 0, w: 24, h: 6 });
     const widgets = [asSource('a', a, row[0]), asSource('b', b, row[1])];
     // A laptop (lg) that was never arranged now shows the same split, and so does md.
-    expect(layoutForBreakpoint(widgets, 'lg').map(i => [i.x, i.w])).toEqual([[0, 12], [12, 12]]);
-    expect(layoutForBreakpoint(widgets, 'md').map(i => [i.x, i.w])).toEqual([[0, 10], [10, 10]]);
-    expect(layoutForBreakpoint(widgets, 'xl').map(i => [i.x, i.w])).toEqual([[0, 15], [15, 15]]);
+    expect(layoutForBreakpoint(widgets, 'lg').map(i => [i.x, i.w])).toEqual([[0, 24], [24, 24]]);
+    expect(layoutForBreakpoint(widgets, 'md').map(i => [i.x, i.w])).toEqual([[0, 20], [20, 20]]);
+    expect(layoutForBreakpoint(widgets, 'xl').map(i => [i.x, i.w])).toEqual([[0, 30], [30, 30]]);
   });
 
   it('a size that was arranged keeps its own arrangement when another size is edited', () => {
     const onLaptop = applyLayoutEdit({}, 'lg', { x: 4, y: 0, w: 6, h: 4 });
     expect(onLaptop.layouts.lg).toEqual({ x: 4, y: 0, w: 6, h: 4 });
-    const thenWide = applyLayoutEdit(onLaptop.layouts, 'xl', { x: 0, y: 0, w: 30, h: 4 });
-    expect(thenWide.grid).toEqual({ x: 0, y: 0, w: 24, h: 4 });
-    const w = { id: 'w', grid_x: 0, grid_y: 0, grid_w: 24, grid_h: 4, layouts: thenWide.layouts };
+    const thenWide = applyLayoutEdit(onLaptop.layouts, 'xl', { x: 0, y: 0, w: 60, h: 4 });
+    expect(thenWide.grid).toEqual({ x: 0, y: 0, w: 48, h: 4 });
+    const w = { id: 'w', grid_x: 0, grid_y: 0, grid_w: 48, grid_h: 4, layouts: thenWide.layouts };
     expect(layoutForBreakpoint([w], 'lg')[0]).toMatchObject({ x: 4, w: 6 });
-    expect(layoutForBreakpoint([w], 'md')[0]).toMatchObject({ x: 0, w: 20 });
+    expect(layoutForBreakpoint([w], 'md')[0]).toMatchObject({ x: 0, w: 40 });
   });
 
   it('phone edits only change the phone order', () => {
@@ -94,11 +94,11 @@ describe('one base layout that follows the last edit', () => {
   });
 
   it('scaling to the base keeps neighbours touching and every widget at least one column wide', () => {
-    const left = toBaseRect({ x: 0, y: 0, w: 7, h: 2 }, 20);
-    const right = toBaseRect({ x: 7, y: 0, w: 13, h: 2 }, 20);
+    const left = toBaseRect({ x: 0, y: 0, w: 7, h: 2 }, 40);
+    const right = toBaseRect({ x: 7, y: 0, w: 13, h: 2 }, 40);
     expect(left.x + left.w).toBe(right.x);
     expect(right.x + right.w).toBe(24);
-    expect(toBaseRect({ x: 29, y: 0, w: 1, h: 1 }, 30).w).toBeGreaterThanOrEqual(1);
+    expect(toBaseRect({ x: 59, y: 0, w: 1, h: 1 }, 60).w).toBeGreaterThanOrEqual(1);
     expect(hasOwnLayout([{ id: 'x', layouts: { md: { x: 0, y: 0, w: 1, h: 1 } } }], 'md')).toBe(true);
     expect(hasOwnLayout([{ id: 'x', grid_x: 0 }], 'lg')).toBe(false);
   });
@@ -129,11 +129,11 @@ describe('optional max_size and phone_height hints', () => {
     expect(layoutForBreakpoint([saved], 'md')[0]).toMatchObject({ w: 10, h: 8 });
   });
 
-  it('uses phone_height when stacked, instead of the 3-12 row clamp', () => {
+  it('uses phone_height when stacked, instead of the 6-24 row clamp', () => {
     expect(layoutForBreakpoint([hinted({ grid_h: 15, phone_height: 7 })], 'xxs')[0]).toMatchObject({ h: 7, w: GRID_COLS.xxs });
     expect(layoutForBreakpoint([hinted({ grid_h: 1, phone_height: 2 })], 'xs')[0].h).toBe(2);
-    expect(layoutForBreakpoint([hinted({ grid_h: 15 })], 'xxs')[0].h).toBe(12);
-    expect(layoutForBreakpoint([hinted({ grid_h: 1 })], 'xs')[0].h).toBe(3);
+    expect(layoutForBreakpoint([hinted({ grid_h: 30 })], 'xxs')[0].h).toBe(24);
+    expect(layoutForBreakpoint([hinted({ grid_h: 1 })], 'xs')[0].h).toBe(6);
   });
 
   it('caps a stacked widget at max_size, including a saved phone arrangement', () => {
@@ -144,7 +144,7 @@ describe('optional max_size and phone_height hints', () => {
   });
 
   it('keeps a phone arrangement the person saved', () => {
-    const saved = hinted({ phone_height: 7, layouts: { xxs: { x: 0, y: 0, w: 2, h: 9 } } });
+    const saved = hinted({ phone_height: 7, layouts: { xxs: { x: 0, y: 0, w: 4, h: 9 } } });
     expect(layoutForBreakpoint([saved], 'xxs')[0]).toMatchObject({ h: 9, w: GRID_COLS.xxs });
   });
 
@@ -169,14 +169,17 @@ describe('alternative minimum footprints', () => {
     expect(layoutForBreakpoint([alternatives()], 'xl')[0]).toMatchObject({
       minW: 4, minH: 4, minSizes: [{ w: 8, h: 4 }, { w: 4, h: 7 }],
     });
+    expect(layoutForBreakpoint([alternatives()], 'md')[0]).toMatchObject({
+      minW: 4, minH: 4, minSizes: [{ w: 6, h: 4 }, { w: 4, h: 7 }],
+    });
     expect(layoutForBreakpoint([alternatives()], 'sm')[0]).toMatchObject({
-      minW: 2, minH: 4, minSizes: [{ w: 3, h: 4 }, { w: 2, h: 7 }],
+      minW: 2, minH: 4, minSizes: [{ w: 4, h: 4 }, { w: 2, h: 7 }],
     });
   });
 
   it('uses the shortest option as the stacked height floor', () => {
     expect(layoutForBreakpoint([alternatives({ grid_h: 1 })], 'xxs')[0]).toMatchObject({
-      w: GRID_COLS.xxs, minH: 4, minSizes: [{ w: 1, h: 4 }],
+      w: GRID_COLS.xxs, minH: 4, minSizes: [{ w: 2, h: 4 }],
     });
   });
 

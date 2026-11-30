@@ -16,10 +16,11 @@ import { countRows, statTone, withUnit } from '@/lib/widgets/runtime/stat';
 import { thresholdTone } from '@/lib/widgets/runtime/thresholds';
 import { formatStatValue, formatValue } from '@/lib/widgets/runtime/number-format';
 import { meterRowView, visibleMeterRows } from '@/lib/widgets/runtime/meters';
+import { meterColumnLayout } from '@/lib/widgets/runtime/meter-columns';
 import { pickAdaptive, visibleInfo } from '@/lib/widgets/runtime/adaptive';
 import { gaugeLabelFontSize, labelFontSize, fitGaugeValues, fitTileValues, longestValueLength, unitOnOwnLine, type BlockSize, type MinItemWidth, type ValueFit, type ValueText } from '@/lib/widgets/runtime/sizing';
 import { gaugeGeometry, gaugeItemsFromRows, gaugeStroke, GAUGE_VIEWBOX, type GaugeItem } from '@/lib/widgets/runtime/gauges';
-import { useWidgetSize } from '@/components/dashboard/widget-size';
+import { useElementSize, useWidgetSize } from '@/components/dashboard/widget-size';
 import { useWidgetDensity, useWidgetFill } from './fill';
 import { CodeBlock, EditorBlock } from './EditorBlock';
 import { ItemGrid } from './ItemGrid';
@@ -599,6 +600,7 @@ function MeterRing({ pct, tone, label, compact }: { pct: number; tone: ReturnTyp
  */
 export function MetersBlock({ block, ctx }: { block: Extract<Block, { type: 'meters' }>; ctx: ViewContext }) {
   const { height } = useWidgetSize();
+  const { ref: listRef, width: listWidth, height: listHeight } = useElementSize<HTMLUListElement>();
   const fill = useWidgetFill();
   const density = useWidgetDensity();
   const compact = fill && (density === 'compact' || (height > 0 && height < COMPACT_HEIGHT));
@@ -610,20 +612,44 @@ export function MetersBlock({ block, ctx }: { block: Extract<Block, { type: 'met
   // A list of many short items (one per CPU core): each item is one line of label, horizontal bar and value, in as many
   // columns as fit. The row floor keeps a short list readable; only a list too tall for the room scrolls.
   if (block.layout === 'columns') {
-    const rowFont = fill ? { fontSize: 'clamp(0.6rem, max(2.6cqw, 5cqh), 0.85rem)' } : undefined;
-    const barHeight = fill
-      ? (compact ? '[height:clamp(0.18rem,3.5cqh,0.6rem)]' : '[height:clamp(0.22rem,4.5cqh,0.8rem)]')
-      : 'h-1.5';
+    const measured = fill && listWidth > 0 && listHeight > 0 ? meterColumnLayout(views.length, listWidth, listHeight, compact) : null;
+    const rowFont = measured
+      ? { fontSize: measured.fontPx, lineHeight: 1 }
+      : fill ? { fontSize: 'clamp(0.6rem, max(2.6cqw, 5cqh), 0.85rem)' } : undefined;
+    const barHeight = measured
+      ? undefined
+      : fill ? (compact ? '[height:clamp(0.18rem,3.5cqh,0.6rem)]' : '[height:clamp(0.22rem,4.5cqh,0.8rem)]') : 'h-1.5';
+    const listStyle = measured
+      ? {
+        gridTemplateColumns: `repeat(${measured.columns}, minmax(0, 1fr))`,
+        columnGap: compact ? 8 : 12,
+        rowGap: measured.gapY,
+        gridAutoRows: measured.scroll ? 'minmax(10px, 1fr)' : 'minmax(0, 1fr)',
+      }
+      : undefined;
     return (
       <div className={fill ? 'h-full min-h-0 [container-type:size]' : undefined}>
-        <ul className={`${compact ? METER_COLUMNS_COMPACT : METER_COLUMNS} ${fill ? METER_COLUMNS_FILL : ''}`}>
+        <ul
+          ref={listRef}
+          className={`${compact ? METER_COLUMNS_COMPACT : METER_COLUMNS} ${fill ? METER_COLUMNS_FILL : ''} ${measured ? (measured.scroll ? 'overflow-auto' : 'overflow-hidden') : fill ? 'overflow-auto' : ''}`}
+          style={listStyle}
+        >
           {views.map((v, i) => {
             const toneClass = v.tone ? STAT_TONE_CLASS[v.tone] : v.emphasis === 'muted' ? 'text-muted-foreground' : 'text-foreground';
             return (
-              <li key={i} className={METER_COLUMN_ITEM} title={`${v.label}: ${v.valueText}`}>
+              <li key={i} className={METER_COLUMN_ITEM} style={measured ? { minHeight: 0 } : undefined} title={`${v.label}: ${v.valueText}`}>
                 <span className={METER_COLUMN_LABEL} style={rowFont}>{v.label}</span>
-                <Bar value={v.pct} tone={v.tone} className={`flex-1 ${barHeight}`} />
-                <span className={`${METER_COLUMN_VALUE} ${toneClass}`} style={rowFont}>{v.valueText}</span>
+                {measured ? (
+                  <span className="flex min-w-0 flex-1 items-center" style={{ height: measured.barPx }}>
+                    <Bar value={v.pct} tone={v.tone} className="h-full" />
+                  </span>
+                ) : (
+                  <Bar value={v.pct} tone={v.tone} className={`flex-1 ${barHeight}`} />
+                )}
+                <span
+                  className={`${METER_COLUMN_VALUE} ${toneClass}`}
+                  style={measured ? { ...rowFont, width: 'auto', minWidth: '2.5rem', flexShrink: 1 } : rowFont}
+                >{v.valueText}</span>
               </li>
             );
           })}

@@ -23,29 +23,42 @@ export interface LooksMinSizeDeclaration {
 }
 
 export const MAX_MIN_SIZES = 4;
-const BASE_COLS = 24;
+/** A package manifest uses the old 24-column units; an instance stores the fine 48-column units. */
+export const GRID_UNITS_PER_MANIFEST = 2;
+const BASE_COLS = 48;
 const clamp = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
 
-/** Read one `{w, h}` size in 24-column units; null when it is malformed. */
-export function readMinSize(raw: unknown): MinSize | null {
+/** Read one `{w, h}` size; manifest sizes are old units and may be multiples of 0.5. */
+export function readMinSize(raw: unknown, max = 48): MinSize | null {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   const value = raw as Record<string, unknown>;
   if (typeof value.w !== 'number' || typeof value.h !== 'number') return null;
-  const w = Math.round(value.w);
-  const h = Math.round(value.h);
-  return w >= 1 && w <= 48 && h >= 1 && h <= 48 ? { w, h } : null;
+  const w = value.w;
+  const h = value.h;
+  const valid = (n: number) => Number.isFinite(n) && n >= 0.5 && n <= max && Number.isInteger(n * 2);
+  return valid(w) && valid(h) ? { w, h } : null;
 }
 
 /** Read a list of 1-4 alternative footprints; null when the list is malformed. */
-export function readMinSizes(raw: unknown): MinSize[] | null {
+export function readMinSizes(raw: unknown, max = 48): MinSize[] | null {
   if (!Array.isArray(raw) || raw.length < 1 || raw.length > MAX_MIN_SIZES) return null;
   const out: MinSize[] = [];
   for (const entry of raw) {
-    const size = readMinSize(entry);
+    const size = readMinSize(entry, max);
     if (!size) return null;
     out.push(size);
   }
   return out;
+}
+
+/** Convert one manifest size to the fine grid units an instance stores. */
+export function toGridSize(size: MinSize): MinSize {
+  return { w: Math.round(size.w * GRID_UNITS_PER_MANIFEST), h: Math.round(size.h * GRID_UNITS_PER_MANIFEST) };
+}
+
+/** Convert manifest footprint options to fine grid units. */
+export function toGridSizes(sizes: readonly MinSize[]): MinSize[] {
+  return sizes.map(toGridSize);
 }
 
 /** True when `a` is at least as large as `b` in both dimensions (so `b` adds nothing). */
@@ -99,11 +112,14 @@ export function nearestAllowed(options: readonly MinSize[], w: number, h: number
   return candidates[0];
 }
 
-/** Scale widths to a breakpoint exactly like the old single minimum; heights stay in rows. */
+/** Scale widths to a breakpoint. At another breakpoint, round up to a whole old column so a minimum never gets
+ * narrower than the pre-fine-grid layout; lg keeps exact half-step minimums. Heights stay in rows. */
 export function scaleOptions(options: readonly MinSize[], cols: number): MinSize[] {
   if (!Number.isFinite(cols) || cols < 1) return [...options];
   return dedupe(options.map(option => ({
-    w: clamp(Math.round((option.w * cols) / BASE_COLS), 1, cols),
+    w: cols === BASE_COLS
+      ? clamp(option.w, 1, cols)
+      : clamp(2 * Math.ceil((option.w / 2) * cols / BASE_COLS), 1, cols),
     h: option.h,
   })));
 }

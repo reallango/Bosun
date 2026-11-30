@@ -20,6 +20,8 @@ import { historyStatements } from '@/lib/widgets/package-history';
 import { cancelJob } from '@/lib/widgets/jobs/runtime';
 import { finishJob, getJob } from '@/lib/widgets/jobs/store';
 import { minSizeStatements, parseMinSize, parseStoredMinSizes, type MinSizeRow } from '@/lib/widgets/instance-min-size';
+import { toGridSizes } from '@/lib/widgets/min-sizes';
+import { looksInGridUnits } from '@/lib/widgets/runtime/looks';
 import { BUILTIN_REPO, packageRepository } from '@/lib/widgets/package-repository';
 
 export class PackageError extends Error {
@@ -288,8 +290,8 @@ export async function installPackage(opts: InstallOptions): Promise<InstallResul
   // A new version can lower a widget's smallest size. Lower the floor stored on the instances already on dashboards
   // too, so they can be made smaller without being removed and added again. An instance whose look asks for a larger
   // floor keeps it.
-  const declaredMin = new Map(manifest.widgets.map(w => [w.type, parseStoredMinSizes(w.columns.min_sizes) ?? [parseMinSize(w.columns.min_size)]]));
-  const looksByType = new Map(manifest.widgets.map(w => [w.type, w.spec?.looks]));
+  const declaredMin = new Map(manifest.widgets.map(w => [w.type, toGridSizes(parseStoredMinSizes(w.columns.min_sizes) ?? [parseMinSize(w.columns.min_size)])]));
+  const looksByType = new Map(manifest.widgets.map(w => [w.type, looksInGridUnits(w.spec?.looks)]));
   const instances = await rqlite.query(
     `SELECT id, widget_type, grid_min_w, grid_min_h, grid_min_sizes, config FROM widgets WHERE widget_type IN (${placeholders(newTypes.length)})`,
     newTypes,

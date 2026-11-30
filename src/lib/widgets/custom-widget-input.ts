@@ -5,7 +5,7 @@
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-import { minSizesProblem, readMinSizes, type MinSize } from '@/lib/widgets/min-sizes';
+import { minSizesProblem, readMinSize, readMinSizes, type MinSize } from '@/lib/widgets/min-sizes';
 
 const FIELD_TYPES = ['string', 'number', 'boolean', 'select', 'multiselect'];
 const CATEGORIES = ['system', 'docker', 'gpu', 'ai', 'network', 'utility', 'advanced', 'custom'];
@@ -15,10 +15,7 @@ export type CustomWidgetColumns = Partial<Record<
   'supports_linux' | 'supports_windows' | 'config_schema' | 'enabled', string | number | null>>;
 
 function size(v: any): { w: number; h: number } | null {
-  const w = Math.round(Number(v?.w));
-  const h = Math.round(Number(v?.h));
-  if (!(w >= 1 && w <= 48 && h >= 1 && h <= 48)) return null;
-  return { w, h };
+  return readMinSize(v);
 }
 
 function schema(v: any): string | null {
@@ -66,14 +63,14 @@ export function sanitizeCustomWidget(body: any, creating: boolean): { values: Cu
   for (const key of ['default_size', 'min_size', 'max_size'] as const) {
     if (body?.[key] !== undefined) {
       const s = size(body[key]);
-      if (!s) return { error: `${key} must be {w, h} between 1 and 48` };
+      if (!s) return { error: `${key} must be {w, h} between 0.5 and 48 in half steps` };
       sizes[key] = s;
       values[key] = JSON.stringify(s);
     }
   }
   if (body?.min_sizes !== undefined) {
     const list = readMinSizes(body.min_sizes);
-    if (!list) return { error: 'min_sizes must list 1-4 footprints of {w, h} between 1 and 48' };
+    if (!list) return { error: 'min_sizes must list 1-4 footprints of {w, h} between 0.5 and 48 in half steps' };
     minList = list;
     values.min_sizes = JSON.stringify(list);
   }

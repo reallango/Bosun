@@ -8,11 +8,11 @@ describe('sanitizeCustomWidget', () => {
   });
   it('serialises sizes, schema and booleans', () => {
     const r = sanitizeCustomWidget({
-      display_name: ' Ollama ', default_size: { w: 8.4, h: 6 }, supports_windows: false, enabled: true,
+      display_name: ' Ollama ', default_size: { w: 8.5, h: 6 }, supports_windows: false, enabled: true,
       config_schema: [{ key: 'filter', label: 'Show', type: 'select', options: ['a', 'b'], default: 'a' }],
     }, true);
     expect(r).toEqual({ values: {
-      display_name: 'Ollama', default_size: '{"w":8,"h":6}', supports_windows: 0, enabled: 1,
+      display_name: 'Ollama', default_size: '{"w":8.5,"h":6}', supports_windows: 0, enabled: 1,
       config_schema: '[{"key":"filter","label":"Show","type":"select","default":"a","options":["a","b"]}]',
     } });
   });

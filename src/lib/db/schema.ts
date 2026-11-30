@@ -55,6 +55,7 @@ export interface DBWidget {
   server_id: string;
   title_override: string | null;
   config: string;
+  /** Fine 48-column grid units (half the old step). */
   grid_x: number;
   grid_y: number;
   grid_w: number;

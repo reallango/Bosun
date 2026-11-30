@@ -21,7 +21,7 @@ export interface DashboardUpdateInput {
   icon?: string;
 }
 
-/** Grid breakpoints, widest first. `lg` is the canonical 24-column layout (widgets.grid_*). */
+/** Grid breakpoints, widest first. `lg` is the canonical 48-column fine layout (widgets.grid_*). */
 export const GRID_BREAKPOINT_NAMES = ['xxl', 'xl', 'lg', 'md', 'sm', 'xs', 'xxs'] as const;
 export type GridBreakpoint = (typeof GRID_BREAKPOINT_NAMES)[number];
 

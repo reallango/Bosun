@@ -113,14 +113,14 @@ describe('per-look sizes', () => {
     expect(lookMinSize(alternatives, 'a')).toEqual({ w: 3, h: 4 });
     expect(lookSizesProblem(alternatives, { w: 6, h: 5 }, { w: 6, h: 8 })).toBeNull();
     expect(lookConfigField(alternatives).lookSizes).toEqual({
-      a: { min: { w: 3, h: 4 }, mins: [{ w: 6, h: 4 }, { w: 3, h: 7 }], default: { w: 6, h: 5 } },
+      a: { min: { w: 6, h: 8 }, mins: [{ w: 12, h: 8 }, { w: 6, h: 14 }], default: { w: 12, h: 10 } },
     });
   });
 
   it('exposes the sizes on the settings field', () => {
     expect(lookConfigField(sized).lookSizes).toEqual({
-      tiles: { min: { w: 4, h: 3 }, mins: [{ w: 4, h: 3 }] },
-      bars: { min: { w: 2, h: 2 }, mins: [{ w: 2, h: 2 }], default: { w: 3, h: 4 } },
+      tiles: { min: { w: 8, h: 6 }, mins: [{ w: 8, h: 6 }] },
+      bars: { min: { w: 4, h: 4 }, mins: [{ w: 4, h: 4 }], default: { w: 6, h: 8 } },
     });
     expect(lookConfigField(looks).lookSizes).toBeUndefined();
   });

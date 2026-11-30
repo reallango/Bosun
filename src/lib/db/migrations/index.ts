@@ -12,11 +12,22 @@
  * set BOSUN_DB_RESET=1 once to drop every table and re-create the schema.
  */
 import { rqlite } from '@/lib/db/rqlite-client';
+import { widgetGridUpdateStatements } from '@/lib/db/grid-scale';
+
+export interface MigrationStatement {
+    sql: string;
+    params?: unknown[];
+}
 
 export interface Migration {
     version: number;
     name: string;
     statements: string[];
+    /**
+     * A data step: reads the rows it must rewrite and returns the statements for them. The runner executes these in
+     * the same transaction as `statements` and the version row, so a crash or a losing cluster race cannot double-apply it.
+     */
+    data?: () => Promise<MigrationStatement[]>;
 }
 
 // ---- Version 1: baseline ----
@@ -954,6 +965,23 @@ const V30_REACHABILITY_GATE_URLS: string[] = [
     `UPDATE reachability_gates SET urls = json_array(url) WHERE urls IS NULL OR urls = '[]' OR urls = ''`,
 ];
 
+// V31: the dashboard grid moves to half-size steps. Every stored grid unit is doubled: the widget columns, the
+// per-breakpoint rects in `layouts`, and the alternative floors in `grid_min_sizes`. Package manifests keep their old
+// units and are converted when they are read into the grid. SQLite's JSON1 functions are not guaranteed, so a data
+// step computes the rewrites; it runs in the same transaction as the version row.
+const V31_FINE_GRID: Migration = {
+    version: 31,
+    name: 'finer_grid',
+    statements: [],
+    data: async () => {
+        const info = await rqlite.query('PRAGMA table_info(widgets)');
+        const columns = info.values.map(row => String(row[1]));
+        const result = await rqlite.query('SELECT * FROM widgets');
+        const rows = result.values.map(values => Object.fromEntries(result.columns.map((column, index) => [column, values[index]])));
+        return widgetGridUpdateStatements(columns, rows);
+    },
+};
+
 export const MIGRATIONS: Migration[] = [
     {
         version: 1,
@@ -993,6 +1021,7 @@ export const MIGRATIONS: Migration[] = [
     { version: 28, name: 'widget_repositories', statements: V28_WIDGET_REPOSITORIES },
     { version: 29, name: 'screen_dataset_cache', statements: V29_SCREEN_DATASET_CACHE },
     { version: 30, name: 'reachability_gate_urls', statements: V30_REACHABILITY_GATE_URLS },
+    V31_FINE_GRID,
 ];
 
 /** The schema version this build expects. */
@@ -1096,11 +1125,13 @@ export async function runMigrations(): Promise<void> {
 
     for (const m of MIGRATIONS) {
         if (m.version <= current) continue;
-        console.log(`[db] applying schema migration ${m.version} (${m.name}, ${m.statements.length} statements)`);
         try {
+            const dataStatements = m.data ? await m.data() : [];
+            console.log(`[db] applying schema migration ${m.version} (${m.name}, ${m.statements.length + dataStatements.length} statements)`);
             await rqlite.executeBatch(
                 [
                     ...m.statements.map(sql => ({ sql })),
+                    ...dataStatements,
                     { sql: 'INSERT INTO schema_migrations (version, name) VALUES (?, ?)', params: [m.version, m.name] },
                 ],
                 { transaction: true },

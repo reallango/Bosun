@@ -3,7 +3,7 @@ import { requireAuth, requireRole } from '@/lib/auth/middleware';
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { ok, fail, failFrom } from '@/lib/api/response';
 import { sanitizeCustomWidget, withoutSpec } from '@/lib/widgets/custom-widget-input';
-import { minSizesProblem, readMinSizes } from '@/lib/widgets/min-sizes';
+import { minSizesProblem, readMinSize, readMinSizes } from '@/lib/widgets/min-sizes';
 
 /**
  * Admin management of one database-defined widget type: rename, resize
@@ -40,8 +40,8 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     const windows = v.values.supports_windows ?? Number(existing.values[0][1]);
     if (!linux && !windows) return fail('A widget must support at least one platform');
     const parse = (raw: unknown) => { try { return JSON.parse(String(raw)); } catch { return null; } };
-    const def = parse(v.values.default_size ?? existing.values[0][2]);
-    const min = parse(v.values.min_size !== undefined ? v.values.min_size : existing.values[0][3]);
+    const def = readMinSize(parse(v.values.default_size ?? existing.values[0][2]));
+    const min = readMinSize(parse(v.values.min_size !== undefined ? v.values.min_size : existing.values[0][3]));
     const minList = readMinSizes(parse(v.values.min_sizes !== undefined ? v.values.min_sizes : existing.values[0][4]));
     const max = parse(v.values.max_size ?? existing.values[0][5]);
     if (minList) {
