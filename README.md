@@ -243,7 +243,9 @@ by a check survives the `unless-stopped` restart policy, not `always`: after a D
 or host restart, `always` can bring the held container back, Bosun sees it running, and it
 treats that as a manual start that releases the check. Disabling or deleting a check leaves
 a container it stopped stopped. Saving a check makes the person (or API key) saving it the
-creator, which is the identity its checks run as. Checks are listed on the Dependencies tab
+creator, which is the identity its checks run as; **Run as me** in the gate list does the
+same and resumes a check that paused because its creator lost access, while a check someone
+turned off by hand stays off. Checks are listed on the Dependencies tab
 of the Docker widget's Manage page and under **Settings → Dependencies** for every server at
 once, and over the REST API at `/api/gates` and
 `/api/servers/{serverId}/gates/{kind}/{name}` (also exposed as MCP tools). They need

@@ -334,7 +334,11 @@ export async function upsertGate(viewer: TokenPayload, serverId: string, kind: s
   const failAfter = integer(raw.fail_after === undefined ? existing?.fail_after : raw.fail_after, 'fail_after', 1, 20, 3);
   const recoverAfter = integer(raw.recover_after === undefined ? existing?.recover_after : raw.recover_after, 'recover_after', 1, 20, 2);
   const accept = validateAccept(raw.accept ?? existing?.accept ?? '200-399');
-  const enabled = raw.enabled === undefined ? (existing ? existing.enabled === 1 : true) : raw.enabled;
+  // A paused gate resumes when it is saved again without an explicit flag (the UI's "Run as me" sends {}).
+  // A gate someone disabled by hand stays disabled unless the save says otherwise.
+  const enabled = raw.enabled === undefined
+    ? (existing ? (existing.paused_reason ? true : existing.enabled === 1) : true)
+    : raw.enabled;
   if (typeof enabled !== 'boolean') throw new GateError('enabled must be true or false');
 
   const at = nowIso();
