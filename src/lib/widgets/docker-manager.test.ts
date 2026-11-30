@@ -29,8 +29,8 @@ const RISKY_KEYS = ['privileged', 'pid', 'ipc', 'cap_add', 'device', 'security_o
 
 describe('the Docker manager package', () => {
   it('has screens, datasets and menu entries that exist, and a review that lists what runs', () => {
-    expect(Object.keys(spec.screens ?? {}).sort()).toEqual(['backup_target', 'create', 'edit', 'manage', 'restore_backup', 'stack_edit', 'stack_new']);
-    expect(spec.menu?.map(m => m.id)).toEqual(['new_container', 'new_stack', 'manage']);
+    expect(Object.keys(spec.screens ?? {}).sort()).toEqual(['backup_target', 'create', 'edit', 'manage', 'restore_backup', 'shell', 'stack_edit', 'stack_new']);
+    expect(spec.menu?.map(m => m.id)).toEqual(['new_container', 'new_stack', 'manage', 'shell']);
     expect(Object.keys(spec.datasets ?? {}).sort()).toEqual(['backups', 'convert', 'export_compose', 'export_run', 'exposed_ports', 'git_branches', 'git_files', 'git_services', 'host_detect', 'image_updates', 'image_updates_summary', 'images', 'inspect', 'networks', 'reachability_check', 'stack_get', 'stacks', 'system', 'volumes']);
     const review = reviewPackage(manifest);
     expect(review.runsAsService).toBe(true);
@@ -64,7 +64,24 @@ describe('the Docker manager package', () => {
     expect(tab('images').blocks[0]).toMatchObject({ type: 'form', open: 'dialog', label: 'Pull image' });
     expect(tab('volumes').blocks[0]).toMatchObject({ type: 'editor', open: 'dialog', label: 'New volume' });
     expect(tab('networks').blocks[0]).toMatchObject({ type: 'editor', open: 'dialog', label: 'New network' });
-    expect(manifest.requires).toEqual({ api: 17 }); // level 12: credential kinds; level 14: editor tabs, validation and the review panel; level 15: reachability gates; level 16: the Manage gates tab; level 17: measured look min_sizes
+    expect(manifest.requires).toEqual({ api: 18 }); // level 12: credential kinds; level 14: editor tabs, validation and the review panel; level 15: reachability gates; level 16: the Manage gates tab; level 17: measured look min_sizes; level 18: the terminal (shell view) block
+  });
+
+  it('offers a Shell screen and Manage tab that reuse the Shell action and its session', () => {
+    const shell = spec.actions.find(a => a.id === 'shell')!;
+    expect(shell).toMatchObject({ kind: 'terminal', permission: 'docker.shell' });
+    expect(shell.terminal).toMatchObject({ ref: 'name', session: 'docker-shell', check: 'shell_check' });
+    const screen = spec.screens!.shell;
+    expect(screen).toMatchObject({ kind: 'page', load: {} });
+    const block = {
+      type: 'terminal', action: 'shell', path: 'data', only: { field: 'state', equals: 'running' },
+      label: '{name}', detail: '{image} · {status}', empty: 'No running containers',
+    };
+    expect(screen.blocks).toEqual([block]);
+    expect(spec.menu?.find(m => m.id === 'shell')).toMatchObject({ label: 'Shell', icon: 'terminal', screen: 'shell', permission: 'docker.shell' });
+    const tabs = spec.screens!.manage.blocks.find(b => b.type === 'tabs') as Extract<Block, { type: 'tabs' }>;
+    expect(tabs.tabs.map(t => t.id)).toContain('shell');
+    expect(tabs.tabs.find(t => t.id === 'shell')?.blocks).toEqual([block]);
   });
 
   it('has a Backups tab over the backups dataset, with the destination state and the pinned image', () => {

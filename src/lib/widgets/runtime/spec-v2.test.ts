@@ -247,6 +247,22 @@ describe('layout views', () => {
     if (ok.ok) expect(ok.value.view.blocks?.[0]).toMatchObject({ type: 'section', defaultOpen: false });
   });
 
+  it('accepts a terminal block for an action this widget declares, and refuses a missing action or bad parts', () => {
+    const r = layout([{
+      type: 'terminal', action: 'go', path: 'data', label: '{name}', detail: '{image}',
+      only: { field: 'state', equals: 'running' }, empty: 'No running containers',
+    }], [action]);
+    if (!r.ok) throw new Error(r.error);
+    expect(r.value.view.blocks?.[0]).toMatchObject({
+      type: 'terminal', action: 'go', path: 'data', label: '{name}', detail: '{image}',
+      only: { field: 'state', equals: 'running' }, empty: 'No running containers',
+    });
+    expect(layout([{ type: 'terminal', action: 'ghost' }], [action]).ok).toBe(false);
+    expect(layout([{ type: 'terminal', action: 'go', path: 'data[0]' }], [action]).ok).toBe(false);
+    expect(layout([{ type: 'terminal', action: 'go', only: { nope: 1 } }], [action]).ok).toBe(false);
+    expect(layout([{ type: 'terminal', action: 'go', label: 'x'.repeat(121) }], [action]).ok).toBe(false);
+  });
+
   it('refuse unknown block types, actions that do not exist and bad forms', () => {
     expect(layout([{ type: 'iframe', src: 'x' }]).ok).toBe(false);
     expect(layout([{ type: 'buttons', actions: ['ghost'] }], [action]).ok).toBe(false);
