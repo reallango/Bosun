@@ -20,7 +20,7 @@ import { meterColumnLayout } from '@/lib/widgets/runtime/meter-columns';
 import { pickAdaptive, visibleInfo } from '@/lib/widgets/runtime/adaptive';
 import { gaugeLabelFontSize, labelFontSize, fitGaugeValues, fitTileValues, longestValueLength, unitOnOwnLine, type BlockSize, type MinItemWidth, type ValueFit, type ValueText } from '@/lib/widgets/runtime/sizing';
 import { gaugeGeometry, gaugeItemsFromRows, gaugeStroke, GAUGE_VIEWBOX, type GaugeItem } from '@/lib/widgets/runtime/gauges';
-import { useWidgetSize } from '@/components/dashboard/widget-size';
+import { useElementSize, useWidgetSize } from '@/components/dashboard/widget-size';
 import { useWidgetDensity, useWidgetFill } from './fill';
 import { CodeBlock, EditorBlock } from './EditorBlock';
 import { ItemGrid } from './ItemGrid';
@@ -593,7 +593,8 @@ function MeterRing({ pct, tone, label, compact }: { pct: number; tone: ReturnTyp
  * one template per row field, so a widget never needs code for its own list.
  */
 export function MetersBlock({ block, ctx }: { block: Extract<Block, { type: 'meters' }>; ctx: ViewContext }) {
-  const { width, height } = useWidgetSize();
+  const { height } = useWidgetSize();
+  const { ref: listRef, width: listWidth, height: listHeight } = useElementSize<HTMLUListElement>();
   const fill = useWidgetFill();
   const density = useWidgetDensity();
   const compact = fill && (density === 'compact' || (height > 0 && height < COMPACT_HEIGHT));
@@ -605,7 +606,7 @@ export function MetersBlock({ block, ctx }: { block: Extract<Block, { type: 'met
   // A list of many short items (one per CPU core): each item is one line of label, horizontal bar and value, in as many
   // columns as fit. The row floor keeps a short list readable; only a list too tall for the room scrolls.
   if (block.layout === 'columns') {
-    const measured = fill && width > 0 && height > 0 ? meterColumnLayout(views.length, width, height, compact) : null;
+    const measured = fill && listWidth > 0 && listHeight > 0 ? meterColumnLayout(views.length, listWidth, listHeight, compact) : null;
     const rowFont = measured
       ? { fontSize: measured.fontPx, lineHeight: 1 }
       : fill ? { fontSize: 'clamp(0.6rem, max(2.6cqw, 5cqh), 0.85rem)' } : undefined;
@@ -623,6 +624,7 @@ export function MetersBlock({ block, ctx }: { block: Extract<Block, { type: 'met
     return (
       <div className={fill ? 'h-full min-h-0 [container-type:size]' : undefined}>
         <ul
+          ref={listRef}
           className={`${compact ? METER_COLUMNS_COMPACT : METER_COLUMNS} ${fill ? METER_COLUMNS_FILL : ''} ${measured ? (measured.scroll ? 'overflow-auto' : 'overflow-hidden') : fill ? 'overflow-auto' : ''}`}
           style={listStyle}
         >
@@ -638,7 +640,10 @@ export function MetersBlock({ block, ctx }: { block: Extract<Block, { type: 'met
                 ) : (
                   <Bar value={v.pct} tone={v.tone} className={`flex-1 ${barHeight}`} />
                 )}
-                <span className={`${METER_COLUMN_VALUE} ${toneClass}`} style={rowFont}>{v.valueText}</span>
+                <span
+                  className={`${METER_COLUMN_VALUE} ${toneClass}`}
+                  style={measured ? { ...rowFont, width: 'auto', minWidth: '2.5rem', flexShrink: 1 } : rowFont}
+                >{v.valueText}</span>
               </li>
             );
           })}

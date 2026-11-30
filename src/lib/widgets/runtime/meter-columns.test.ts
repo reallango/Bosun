@@ -19,6 +19,15 @@ describe('meter column sizing', () => {
     expect(layout.barPx).toBeGreaterThanOrEqual(2);
   });
 
+  it('fits the font to the list box instead of the whole widget', () => {
+    const four = meterColumnLayout(4, 99, 66);
+    expect(four.scroll).toBe(false);
+    expect(four.fontPx).toBeLessThanOrEqual(14);
+    expect(four.fontPx).toBeLessThanOrEqual(four.rowPitch);
+    const twelve = meterColumnLayout(12, 99, 66);
+    expect(twelve.scroll).toBe(true);
+  });
+
   it('scrolls only when even the floor does not fit, and never grows a bar past the old maximum', () => {
     const tight = meterColumnLayout(12, 120, 100);
     expect(tight.scroll).toBe(true);

@@ -20,6 +20,36 @@ export function useWidgetSize(): WidgetSizeInfo {
   return useContext(WidgetSizeContext);
 }
 
+/** Exact content-box pixels of one element; use when a block must fit its own box rather than the widget body. */
+export function useElementSize<T extends HTMLElement>() {
+  const ref = useRef<T>(null);
+  const [size, setSize] = useState({ width: 0, height: 0 });
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = (width: number, height: number) => {
+      const next = { width: Math.round(width), height: Math.round(height) };
+      setSize(prev => (prev.width === next.width && prev.height === next.height ? prev : next));
+    };
+    const read = () => {
+      const box = el.getBoundingClientRect();
+      measure(box.width, box.height);
+    };
+    read();
+    if (typeof ResizeObserver === 'undefined') {
+      window.addEventListener('resize', read);
+      return () => window.removeEventListener('resize', read);
+    }
+    const ro = new ResizeObserver(entries => {
+      const box = entries[0]?.contentRect;
+      if (box) measure(box.width, box.height);
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+  return { ref, ...size };
+}
+
 /** Measures an element with a ResizeObserver; the state only changes when the size class or the (rounded) pixels change. */
 export function useMeasuredSize<T extends HTMLElement>() {
   const ref = useRef<T>(null);
