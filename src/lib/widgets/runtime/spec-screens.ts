@@ -37,6 +37,8 @@ export interface DatasetSpec {
   resources?: ResourceFields;
   /** Credentials the dataset's script receives (see credentials-schema.ts); they reach it as BOSUN_CRED_* only. */
   credentials?: CredentialUse[];
+  /** Runtime data Bosun adds to the script's parameters (`registry`: the shared Docker Hub budget and digest cache). */
+  runtime?: 'registry';
 }
 
 export interface ScreenLoad {
@@ -88,7 +90,9 @@ export function validateDatasets(raw: unknown, scripts: Record<string, ScriptSpe
     if (!resources.ok) return fail(resources.error);
     const credentials = validateCredentialUses(d.credentials, where, kinds, new Set(Object.keys(scripts[d.script].params)));
     if (!credentials.ok) return fail(credentials.error);
-    out[id] = { script: d.script, cacheSec, permission: d.permission, ...(target.value ? { target: target.value } : {}), ...(resources.value ? { resources: resources.value } : {}), ...(credentials.value ? { credentials: credentials.value } : {}) };
+    if (d.runtime !== undefined && d.runtime !== 'registry') return fail(`${where}: "runtime" must be "registry"`);
+    const runtime = d.runtime === 'registry' ? 'registry' as const : undefined;
+    out[id] = { script: d.script, cacheSec, permission: d.permission, ...(target.value ? { target: target.value } : {}), ...(resources.value ? { resources: resources.value } : {}), ...(credentials.value ? { credentials: credentials.value } : {}), ...(runtime ? { runtime } : {}) };
   }
   return { ok: true, value: out };
 }

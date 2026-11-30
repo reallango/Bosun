@@ -689,6 +689,15 @@ the parameter lists.
       { "id": "credentials", "label": "Key or credentials", "type": "secret", "optional": true }
     ],
     "servers": "required", "default_per_server": true
+  },
+  {
+    "id": "registry", "label": "Registry login", "permission": "docker.credentials", "view_permission": "docker.view",
+    "fields": [
+      { "id": "registry", "label": "Registry", "type": "string", "public": true, "default": "docker.io", "normalize": "registry" },
+      { "id": "username", "label": "Username", "type": "string", "public": true },
+      { "id": "token", "label": "Password or access token", "type": "secret" }
+    ],
+    "match": { "image": "registry" }, "servers": "optional"
   }
 ]
 ```
@@ -701,6 +710,12 @@ may be `"optional": true`. `servers` is `"optional"` (an empty server list means
 nothing else is default there yet, and deleting the default promotes the oldest remaining entry that covers the server,
 so a server that has a destination always has a default.
 
+A registry kind matches an image reference by its registry host. Docker Hub short names (`busybox`, `library/busybox`,
+`user/app`) mean `docker.io`; `index.docker.io`, `registry-1.docker.io` and an `https://` prefix are normalised away. The
+most specific entry wins (one limited to the server over a global one). A registry login is used only through a private
+temporary `DOCKER_CONFIG` for the duration of one script run, so it never becomes the account's own
+`~/.docker/config.json`.
+
 A secret is never returned by a read path: the list routes, the credentials block and the MCP tools return only the
 public fields, whether each secret is set and at most its last four characters. Creating, editing and deleting needs
 the kind's `permission` on every server the entry applies to. Viewing the list needs only its `view_permission` (which
@@ -711,7 +726,7 @@ only the action's own permission.
 
 ### Resolution for scripts
 
-An action variant or a dataset declares the credentials it needs:
+An action variant, a dataset or the state probe declares the credentials it needs:
 
 ```jsonc
 "credentials": [ { "kind": "git", "entry": "credential", "url": "repo" } ]
@@ -719,11 +734,13 @@ An action variant or a dataset declares the credentials it needs:
 
 `entry` names the parameter that may pin an entry id (the UI shows a "Credential" select: "Automatic" plus the entries
 the caller may see); `url` names the parameter that holds a repository URL, matched against the entries by `host` and
-then the longest `scope` (`my-org/my-repo` beats `my-org` beats the whole host). A `default` use (for example a backup
-destination) takes the entry named by `entry`, or the server's default; when no entry is marked default and the server
-has exactly one, that one is used (an older destination still configures the server). A URL use with no match is left out
-unless it is `required: true`; a missing required credential stops the call with a clear message instead of running the
-script without it.
+then the longest `scope` (`my-org/my-repo` beats `my-org` beats the whole host); `image` names a parameter that holds an
+image reference, matched by registry host. A `default` use (for example a backup destination) takes the entry named by
+`entry`, or the server's default; when no entry is marked default and the server has exactly one, that one is used (an
+older destination still configures the server). `all: true` hands over every entry that covers the server as one
+newline-separated `BOSUN_CRED_<KIND>_LIST` value (the registry login block reads it); it cannot be combined with `entry`,
+`url`, `image` or `default`. A URL or image use with no match is left out unless it is `required: true`; a missing required
+credential stops the call with a clear message instead of running the script without it.
 
 Only the resolved entry reaches the script, as `BOSUN_CRED_<KIND>_<FIELD>` (uppercase, non-alphanumerics as `_`), plus
 `BOSUN_CRED_<KIND>_ID` for the entry id and `BOSUN_CRED_<KIND>_NAME` for its name. Public fields and secrets alike are exported; a script should copy them into
@@ -740,8 +757,23 @@ A package screen shows one kind with a `credentials` block:
 ```
 
 It lists the entries with their public fields, server scope, "set" for each secret, last use and the default marker,
-and offers add, edit and delete dialogs to the people who may manage them. A select field can take its options from a
-kind with `"credentialsKind": "git"`: "Automatic" first, then the entries.
+and offers add, edit and delete dialogs to the people who may manage them. `"open": "add"` opens the add dialog when the
+block first loads (a page that only adds one entry). A select field can take its options from a kind with
+`"credentialsKind": "git"`: "Automatic" first, then the entries.
+
+A `notice` block may carry a button and a dismiss button: `"action"` + `"actionLabel"` name an action of the widget,
+and `"dismissKey"` remembers a dismissal in the browser per user and server. `"dismissReset"` names a timestamp field
+that brings the notice back when it is newer than the dismissal (for example the last Docker Hub 429).
+
+### Registry logins and Docker Hub's limit
+
+Docker Hub limits anonymous registry requests per public IP. A homelab shares one IP, so an image update check can use
+the whole allowance and leave nothing for pulls or another machine. A free Docker Hub account's read-only access token
+raises the limit; Bosun uses it through the temporary `DOCKER_CONFIG` described above. The `image_updates` dataset and
+the `summary` state probe reserve at most one third of the last known limit in rqlite, shared by every server and node,
+and reuse a digest another host looked up within the dataset's or state probe's `cacheSec`. A skipped reference keeps its last digest or
+is reported as not checked. When a registry answers 429 the note says "registry rate limit (add a registry login)"
+instead of "registry unreachable".
 
 ### Migrating package secrets
 

@@ -5,6 +5,7 @@
  */
 
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
+import { prepareRegistryRun } from '@/lib/collect/registry-run';
 import { runOnServerId } from '@/lib/ssh/connection-pool';
 import { loadShellTarget, assertShellAccountSafe, runOnShellTarget, ShellUnavailableError } from '@/lib/ssh/shell-target';
 import { validateWidgetSpec, applyConfigFilters, evalCond, fillTemplate, type ActionSpec, type DataSpec, type RunAs, type WidgetSpec } from '@/lib/widgets/runtime/spec';
@@ -205,7 +206,19 @@ export async function loadDataset(serverId: string, loaded: LoadedSpec, datasetI
     if (e instanceof CredentialError) throw new RuntimeError(e.message, e.status, e.code);
     throw e;
   }
-  const r = await runScript(serverId, loaded, ds.script, values, { credentials });
+  let registry: Awaited<ReturnType<typeof prepareRegistryRun>> | null = null;
+  if (ds.runtime === 'registry') {
+    registry = await prepareRegistryRun({ query: rqlite.query, execute: rqlite.execute, packageId: loaded.packageId, serverId, cacheSec: ds.cacheSec });
+    Object.assign(values, registry.params);
+  }
+  let r: Awaited<ReturnType<typeof runScript>>;
+  try {
+    r = await runScript(serverId, loaded, ds.script, values, { credentials });
+  } catch (e) {
+    if (registry) await registry.finish('').catch(() => undefined);
+    throw e;
+  }
+  if (registry) await registry.finish(r.stdout).catch(() => undefined);
   if (r.protocol.error) throw new RuntimeError(r.protocol.error, 502, 'DATASET_FAILED');
   if (r.timedOut) throw new RuntimeError('The host took too long to answer', 504, 'DATASET_TIMEOUT');
   const out = r.stdout.trim();

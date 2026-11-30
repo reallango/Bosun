@@ -24,6 +24,10 @@ export interface CredentialFieldDef {
   optional: boolean;
   pattern?: string;
   help?: string;
+  /** A canonical form for a string field: `registry` lower-cases the host and maps Docker Hub aliases to `docker.io`. */
+  normalize?: 'registry';
+  /** The value used when the field is left empty (a registry defaults to `docker.io`). */
+  default?: string;
 }
 
 /** A migration rule in a package manifest: how a legacy package secret becomes a credential entry. */
@@ -45,8 +49,8 @@ export interface CredentialKindDef {
   /** The permission needed to see the public fields (defaults to `permission`). */
   viewPermission: string;
   fields: CredentialFieldDef[];
-  /** How to pick an entry for a URL: `host` + the longest matching `scope`. */
-  match?: { url: 'host+scope' };
+  /** How to pick an entry: `host` + the longest matching `scope`, or the registry host of an image reference. */
+  match?: { url: 'host+scope' } | { image: 'registry' };
   /** Whether an entry must name the servers it applies to (`required`) or may apply to all of them (`optional`). */
   servers: 'required' | 'optional';
   /** Each server may have one default entry of this kind. */
@@ -122,18 +126,40 @@ export function validateCredentialKinds(
       const help = f.help === undefined ? undefined : text(f.help, 300);
       if (help === null) return fail(`credential kind "${id}", field "${fid}": "help" must be text (max 300 characters)`);
       if (f.optional !== undefined && typeof f.optional !== 'boolean') return fail(`credential kind "${id}", field "${fid}": "optional" must be true or false`);
-      fields.push({ id: fid, label: flabel, type, public: isPublic, optional: f.optional === true, ...(pattern ? { pattern } : {}), ...(help ? { help } : {}) });
+      if (fid === 'list') return fail(`credential kind "${id}", field "${fid}": the field id "list" is reserved for the entry list of an "all" use`);
+      let normalize: 'registry' | undefined;
+      if (f.normalize !== undefined) {
+        if (type !== 'string' || f.normalize !== 'registry') return fail(`credential kind "${id}", field "${fid}": "normalize" must be "registry" on a string field`);
+        normalize = 'registry';
+      }
+      let dflt: string | undefined;
+      if (f.default !== undefined) {
+        if (type !== 'string') return fail(`credential kind "${id}", field "${fid}": "default" is only for string fields`);
+        const d = text(f.default, 300);
+        if (!d) return fail(`credential kind "${id}", field "${fid}": "default" must be short text`);
+        dflt = normalize === 'registry' ? normalizeRegistryHost(d) : d;
+      }
+      fields.push({ id: fid, label: flabel, type, public: isPublic, optional: f.optional === true, ...(pattern ? { pattern } : {}), ...(help ? { help } : {}), ...(normalize ? { normalize } : {}), ...(dflt !== undefined ? { default: dflt } : {}) });
     }
 
-    let match: { url: 'host+scope' } | undefined;
+    let match: CredentialKindDef['match'];
     if (k.match !== undefined) {
-      if (!isObj(k.match) || k.match.url !== 'host+scope') return fail(`credential kind "${id}": "match" must be { "url": "host+scope" }`);
-      const host = fields.find(f => f.id === 'host');
-      const scope = fields.find(f => f.id === 'scope');
-      if (!host || host.type !== 'string' || !scope || scope.type !== 'string') {
-        return fail(`credential kind "${id}": matching by URL needs string fields "host" and "scope"`);
+      if (!isObj(k.match)) return fail(`credential kind "${id}": "match" must be { "url": "host+scope" } or { "image": "registry" }`);
+      if (k.match.url !== undefined) {
+        if (k.match.url !== 'host+scope' || k.match.image !== undefined) return fail(`credential kind "${id}": "match" must be { "url": "host+scope" } or { "image": "registry" }`);
+        const host = fields.find(f => f.id === 'host');
+        const scope = fields.find(f => f.id === 'scope');
+        if (!host || host.type !== 'string' || !scope || scope.type !== 'string') {
+          return fail(`credential kind "${id}": matching by URL needs string fields "host" and "scope"`);
+        }
+        match = { url: 'host+scope' };
+      } else if (k.match.image === 'registry') {
+        const registry = fields.find(f => f.id === 'registry');
+        if (!registry || registry.type !== 'string') return fail(`credential kind "${id}": matching an image needs a string field "registry"`);
+        match = { image: 'registry' };
+      } else {
+        return fail(`credential kind "${id}": "match" must be { "url": "host+scope" } or { "image": "registry" }`);
       }
-      match = { url: 'host+scope' };
     }
 
     const servers = k.servers === undefined ? 'optional' : k.servers;
@@ -241,17 +267,22 @@ export function validateCredentialValues(
       continue;
     }
     const raw = fields[field.id];
-    if (raw === undefined) {
-      if (!field.optional && !opts.partial) return fail(`"${field.label}" is required`);
-      continue;
+    if (raw !== undefined && typeof raw !== 'string') return fail(`"${field.label}" must be text`);
+    let value = typeof raw === 'string' ? raw.trim() : '';
+    if (value.length === 0) {
+      if (field.default !== undefined) value = field.default;
+      else {
+        if (!field.optional && !opts.partial) return fail(`"${field.label}" is required`);
+        continue;
+      }
     }
-    if (typeof raw !== 'string') return fail(`"${field.label}" must be text`);
-    const value = raw.trim();
+    if (field.normalize === 'registry') value = normalizeRegistryHost(value);
     if (value.length === 0) {
       if (!field.optional && !opts.partial) return fail(`"${field.label}" is required`);
       continue;
     }
     if (value.length > 300) return fail(`"${field.label}" is too long`);
+    if (/[\u0000-\u001f\u007f]/.test(value)) return fail(`"${field.label}" must be on one line`);
     if (field.pattern) {
       const re = safeRegex(field.pattern);
       if (!re || !re.test(value)) return fail(`"${field.label}" has an invalid format`);
@@ -272,6 +303,32 @@ export function validateCredentialMeta(kind: CredentialKindDef, name: unknown, s
   const list = Array.from(new Set(servers as string[]));
   if (kind.servers === 'required' && list.length === 0) return fail('Choose at least one server for this entry');
   return { ok: true, value: { name: n, servers: list } };
+}
+
+/** Canonical registry host: lower-case, no scheme or path, Docker Hub aliases folded to `docker.io`. */
+export function normalizeRegistryHost(raw: string): string {
+  let host = String(raw ?? '').trim().toLowerCase();
+  host = host.replace(/^https?:\/\//, '');
+  host = host.split('/')[0].replace(/\/+$/, '');
+  if (host === 'index.docker.io' || host === 'registry-1.docker.io' || host === 'registry.hub.docker.com') return 'docker.io';
+  return host;
+}
+
+/**
+ * The registry host of an image reference. A name whose first component has no dot or port is a Docker Hub short
+ * name (`busybox`, `library/busybox`, `user/app`), so it means `docker.io`.
+ */
+export function registryOfImage(ref: string): string | null {
+  let r = String(ref ?? '').trim();
+  if (!r) return null;
+  r = r.replace(/^https?:\/\//i, '');
+  r = r.split('@')[0];
+  const slash = r.indexOf('/');
+  const first = slash === -1 ? '' : r.slice(0, slash);
+  if (first && (first.includes('.') || first.includes(':') || first.toLowerCase() === 'localhost')) {
+    return normalizeRegistryHost(first);
+  }
+  return 'docker.io';
 }
 
 /** Parse an https repository URL into its host (lowercase, with a port when given) and path segments. */
@@ -319,6 +376,21 @@ export function matchCredentialByUrl(entries: MatchableCredential[], url: string
   if (!candidates.length) return null;
   candidates.sort((a, b) => b.rank - a.rank || b.specific - a.specific || String(b.entry.updatedAt ?? '').localeCompare(String(a.entry.updatedAt ?? '')) || a.entry.id.localeCompare(b.entry.id));
   return candidates[0].entry;
+}
+
+/**
+ * Pick the entry for an image reference: the registry host must match (Docker Hub short names mean `docker.io`). A
+ * server-specific entry beats an entry for all servers at the same registry, then the newest one wins.
+ */
+export function matchCredentialByRegistry(entries: MatchableCredential[], ref: string): MatchableCredential | null {
+  const registry = registryOfImage(ref);
+  if (!registry) return null;
+  const candidates = entries.filter(e => (normalizeRegistryHost(String(e.fields.registry ?? '')) || 'docker.io') === registry);
+  if (!candidates.length) return null;
+  candidates.sort((a, b) => (b.servers.length ? 1 : 0) - (a.servers.length ? 1 : 0)
+    || String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? ''))
+    || a.id.localeCompare(b.id));
+  return candidates[0];
 }
 
 /**

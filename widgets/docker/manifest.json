@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "docker",
   "name": "Docker Containers",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Containers on the host with logs, a shell, start, stop and restart; edit a container, create containers and stacks (a compose file, or one from a Git repository), back containers and stacks up with restic (volumes, mapped folders, stack files and the image, with the pinned image version) and restore them, update containers and stacks to newer images with a health check and automatic rollback, a Shell page, a Shell look for a dashboard, and a Manage page for images, volumes, networks and backups.",
   "author": "Bosun",
   "requires": {
@@ -241,6 +241,36 @@
                 ],
                 "maxLength": 10,
                 "default": "list"
+              },
+              "registry_budget": {
+                "type": "text",
+                "maxLength": 20000,
+                "maxLines": 200,
+                "default": ""
+              },
+              "registry_cache": {
+                "type": "text",
+                "maxLength": 60000,
+                "maxLines": 2000,
+                "default": ""
+              },
+              "registry_now": {
+                "type": "number",
+                "min": 0,
+                "max": 9999999999,
+                "integer": true,
+                "default": 0
+              },
+              "registry_ttl": {
+                "type": "number",
+                "min": 0,
+                "max": 3600,
+                "integer": true,
+                "default": 0
+              },
+              "registry_probe": {
+                "type": "boolean",
+                "default": false
               }
             }
           },
@@ -952,7 +982,57 @@
             "as": "service",
             "timeoutSec": 900,
             "linux": "scripts/summary.sh",
-            "params": {}
+            "params": {
+              "registry_budget": {
+                "type": "text",
+                "maxLength": 20000,
+                "maxLines": 200,
+                "default": ""
+              },
+              "registry_cache": {
+                "type": "text",
+                "maxLength": 60000,
+                "maxLines": 2000,
+                "default": ""
+              },
+              "registry_now": {
+                "type": "number",
+                "min": 0,
+                "max": 9999999999,
+                "integer": true,
+                "default": 0
+              },
+              "registry_ttl": {
+                "type": "number",
+                "min": 0,
+                "max": 3600,
+                "integer": true,
+                "default": 0
+              },
+              "registry_probe": {
+                "type": "boolean",
+                "default": false
+              }
+            }
+          },
+          "registry_test": {
+            "as": "service",
+            "timeoutSec": 60,
+            "linux": "scripts/registry_test.sh",
+            "params": {
+              "image": {
+                "type": "string",
+                "pattern": "^(auto|[A-Za-z0-9][A-Za-z0-9._:/@-]{0,254})$",
+                "maxLength": 255,
+                "default": "auto"
+              },
+              "destination": {
+                "type": "string",
+                "pattern": "^(auto|-|[A-Za-z0-9_-]{1,64})$",
+                "maxLength": 64,
+                "default": "auto"
+              }
+            }
           }
         },
         "data": {
@@ -1512,7 +1592,13 @@
                 "script": "container_create",
                 "args": {
                   "allow_risky": "literal:false"
-                }
+                },
+                "credentials": [
+                  {
+                    "kind": "registry",
+                    "all": true
+                  }
+                ]
               }
             ],
             "after": "refresh",
@@ -1536,7 +1622,13 @@
                 "script": "container_create",
                 "args": {
                   "allow_risky": "literal:true"
-                }
+                },
+                "credentials": [
+                  {
+                    "kind": "registry",
+                    "all": true
+                  }
+                ]
               }
             ],
             "after": "refresh",
@@ -1570,7 +1662,13 @@
                 "script": "container_recreate",
                 "args": {
                   "allow_risky": "literal:false"
-                }
+                },
+                "credentials": [
+                  {
+                    "kind": "registry",
+                    "all": true
+                  }
+                ]
               }
             ],
             "after": "refresh",
@@ -1609,7 +1707,13 @@
                 "script": "container_recreate",
                 "args": {
                   "allow_risky": "literal:true"
-                }
+                },
+                "credentials": [
+                  {
+                    "kind": "registry",
+                    "all": true
+                  }
+                ]
               }
             ],
             "after": "refresh",
@@ -1668,7 +1772,13 @@
                 "script": "container_update",
                 "args": {
                   "health_timeout": "param.health_timeout"
-                }
+                },
+                "credentials": [
+                  {
+                    "kind": "registry",
+                    "all": true
+                  }
+                ]
               },
               {
                 "script": "stack_action",
@@ -1677,7 +1787,13 @@
                   "name": "param.stack",
                   "service": "param.service",
                   "health_timeout": "param.health_timeout"
-                }
+                },
+                "credentials": [
+                  {
+                    "kind": "registry",
+                    "all": true
+                  }
+                ]
               }
             ],
             "after": "refresh",
@@ -1763,9 +1879,19 @@
                       "kind": "backup_destination",
                       "entry": "destination",
                       "default": true
+                    },
+                    {
+                      "kind": "registry",
+                      "all": true
                     }
                   ]
-                }
+                },
+                "credentials": [
+                  {
+                    "kind": "registry",
+                    "all": true
+                  }
+                ]
               },
               {
                 "script": "stack_action",
@@ -1788,9 +1914,19 @@
                       "kind": "backup_destination",
                       "entry": "destination",
                       "default": true
+                    },
+                    {
+                      "kind": "registry",
+                      "all": true
                     }
                   ]
-                }
+                },
+                "credentials": [
+                  {
+                    "kind": "registry",
+                    "all": true
+                  }
+                ]
               }
             ],
             "after": "refresh",
@@ -1855,7 +1991,13 @@
             },
             "variants": [
               {
-                "script": "image_pull"
+                "script": "image_pull",
+                "credentials": [
+                  {
+                    "kind": "registry",
+                    "image": "ref"
+                  }
+                ]
               }
             ],
             "icon": "download",
@@ -2170,6 +2312,10 @@
                     "kind": "git",
                     "entry": "credential",
                     "url": "repo"
+                  },
+                  {
+                    "kind": "registry",
+                    "all": true
                   }
                 ]
               }
@@ -2263,6 +2409,10 @@
                     "kind": "git",
                     "entry": "credential",
                     "url": "repo"
+                  },
+                  {
+                    "kind": "registry",
+                    "all": true
                   }
                 ]
               }
@@ -2361,6 +2511,10 @@
                     "kind": "git",
                     "entry": "credential",
                     "url": "repo"
+                  },
+                  {
+                    "kind": "registry",
+                    "all": true
                   }
                 ]
               }
@@ -2453,6 +2607,10 @@
                     "kind": "git",
                     "entry": "credential",
                     "url": "repo"
+                  },
+                  {
+                    "kind": "registry",
+                    "all": true
                   }
                 ]
               }
@@ -2591,7 +2749,13 @@
                   "op": "literal:update_images",
                   "service": "literal:-",
                   "health_timeout": "param.health_timeout"
-                }
+                },
+                "credentials": [
+                  {
+                    "kind": "registry",
+                    "all": true
+                  }
+                ]
               }
             ],
             "icon": "download",
@@ -2661,9 +2825,19 @@
                       "kind": "backup_destination",
                       "entry": "destination",
                       "default": true
+                    },
+                    {
+                      "kind": "registry",
+                      "all": true
                     }
                   ]
-                }
+                },
+                "credentials": [
+                  {
+                    "kind": "registry",
+                    "all": true
+                  }
+                ]
               }
             ],
             "icon": "download",
@@ -2717,6 +2891,10 @@
                     "kind": "git",
                     "entry": "credential",
                     "url": "repo"
+                  },
+                  {
+                    "kind": "registry",
+                    "all": true
                   }
                 ]
               }
@@ -2769,6 +2947,10 @@
                     "kind": "git",
                     "entry": "credential",
                     "url": "repo"
+                  },
+                  {
+                    "kind": "registry",
+                    "all": true
                   }
                 ]
               }
@@ -2805,7 +2987,13 @@
                 "script": "stack_action",
                 "args": {
                   "op": "literal:guard_up"
-                }
+                },
+                "credentials": [
+                  {
+                    "kind": "registry",
+                    "all": true
+                  }
+                ]
               }
             ],
             "icon": "refresh-cw"
@@ -2850,7 +3038,13 @@
                   "image": "param.image",
                   "as": "param.as",
                   "service": "param.service"
-                }
+                },
+                "credentials": [
+                  {
+                    "kind": "registry",
+                    "all": true
+                  }
+                ]
               }
             ],
             "icon": "download"
@@ -2931,6 +3125,10 @@
                     "kind": "backup_destination",
                     "entry": "destination",
                     "default": true
+                  },
+                  {
+                    "kind": "registry",
+                    "all": true
                   }
                 ]
               }
@@ -3008,6 +3206,10 @@
                     "kind": "backup_destination",
                     "entry": "destination",
                     "default": true
+                  },
+                  {
+                    "kind": "registry",
+                    "all": true
                   }
                 ]
               }
@@ -3087,6 +3289,10 @@
                     "kind": "backup_destination",
                     "entry": "destination",
                     "default": true
+                  },
+                  {
+                    "kind": "registry",
+                    "all": true
                   }
                 ]
               }
@@ -3104,6 +3310,54 @@
               "byKind": "kind",
               "param": "name"
             }
+          },
+          {
+            "id": "registry_test",
+            "label": "Test login",
+            "icon": "play",
+            "permission": "docker.credentials",
+            "kind": "script",
+            "params": {
+              "destination": {
+                "type": "string",
+                "pattern": "^(auto|-|[A-Za-z0-9_-]{1,64})$",
+                "maxLength": 64,
+                "default": "auto"
+              },
+              "image": {
+                "type": "string",
+                "pattern": "^(auto|[A-Za-z0-9][A-Za-z0-9._:/@-]{0,254})$",
+                "maxLength": 255,
+                "default": "auto"
+              }
+            },
+            "variants": [
+              {
+                "script": "registry_test",
+                "args": {
+                  "image": "param.image",
+                  "destination": "param.destination"
+                },
+                "credentials": [
+                  {
+                    "kind": "registry",
+                    "entry": "destination",
+                    "required": true
+                  }
+                ]
+              }
+            ],
+            "result": "text",
+            "after": "none"
+          },
+          {
+            "id": "registry_login_open",
+            "label": "Add Registry login",
+            "icon": "plus",
+            "permission": "docker.credentials",
+            "kind": "screen",
+            "screen": "registry_login",
+            "params": {}
           }
         ],
         "datasets": {
@@ -3133,12 +3387,26 @@
           "image_updates": {
             "script": "image_updates",
             "cacheSec": 300,
-            "permission": "docker.view"
+            "permission": "docker.view",
+            "credentials": [
+              {
+                "kind": "registry",
+                "all": true
+              }
+            ],
+            "runtime": "registry"
           },
           "image_updates_summary": {
             "script": "image_updates",
             "cacheSec": 300,
-            "permission": "docker.view"
+            "permission": "docker.view",
+            "credentials": [
+              {
+                "kind": "registry",
+                "all": true
+              }
+            ],
+            "runtime": "registry"
           },
           "volumes": {
             "script": "volumes",
@@ -3198,7 +3466,13 @@
           "exposed_ports": {
             "script": "exposed_ports",
             "cacheSec": 0,
-            "permission": "docker.manage"
+            "permission": "docker.manage",
+            "credentials": [
+              {
+                "kind": "registry",
+                "all": true
+              }
+            ]
           },
           "git_branches": {
             "script": "git_branches",
@@ -5490,6 +5764,42 @@
                       {
                         "type": "notice",
                         "level": "warning",
+                        "text": "These containers use Docker Hub without a login. Docker Hub limits anonymous requests per network, so update checks and pulls may fail with rate-limit errors. Add a Registry login (a free account's read-only token is enough).",
+                        "when": {
+                          "count": {
+                            "path": "datasets.updates",
+                            "where": {
+                              "all": [
+                                {
+                                  "field": "registry",
+                                  "equals": "docker.io"
+                                },
+                                {
+                                  "field": "login",
+                                  "equals": "anonymous"
+                                }
+                              ]
+                            }
+                          },
+                          "gt": 0
+                        },
+                        "action": "registry_login_open",
+                        "actionLabel": "Add Registry login",
+                        "dismissKey": "docker-hub-login",
+                        "dismissReset": "datasets.updates_summary.rate_limited_at"
+                      },
+                      {
+                        "type": "notice",
+                        "level": "info",
+                        "text": "{datasets.updates_summary.skipped} containers not checked: Docker Hub rate limit",
+                        "when": {
+                          "field": "datasets.updates_summary.skipped",
+                          "gt": 0
+                        }
+                      },
+                      {
+                        "type": "notice",
+                        "level": "warning",
                         "text": "Docker Compose is not installed on this host, so stacks are not available.",
                         "when": {
                           "field": "datasets.system.compose",
@@ -5599,6 +5909,42 @@
                     "label": "Containers",
                     "count": "data",
                     "blocks": [
+                      {
+                        "type": "notice",
+                        "level": "warning",
+                        "text": "These containers use Docker Hub without a login. Docker Hub limits anonymous requests per network, so update checks and pulls may fail with rate-limit errors. Add a Registry login (a free account's read-only token is enough).",
+                        "when": {
+                          "count": {
+                            "path": "datasets.updates",
+                            "where": {
+                              "all": [
+                                {
+                                  "field": "registry",
+                                  "equals": "docker.io"
+                                },
+                                {
+                                  "field": "login",
+                                  "equals": "anonymous"
+                                }
+                              ]
+                            }
+                          },
+                          "gt": 0
+                        },
+                        "action": "registry_login_open",
+                        "actionLabel": "Add Registry login",
+                        "dismissKey": "docker-hub-login",
+                        "dismissReset": "datasets.updates_summary.rate_limited_at"
+                      },
+                      {
+                        "type": "notice",
+                        "level": "info",
+                        "text": "{datasets.updates_summary.skipped} containers not checked: Docker Hub rate limit",
+                        "when": {
+                          "field": "datasets.updates_summary.skipped",
+                          "gt": 0
+                        }
+                      },
                       {
                         "type": "buttons",
                         "actions": [
@@ -6383,10 +6729,48 @@
                     "label": "Credentials",
                     "blocks": [
                       {
+                        "type": "notice",
+                        "level": "warning",
+                        "text": "These containers use Docker Hub without a login. Docker Hub limits anonymous requests per network, so update checks and pulls may fail with rate-limit errors. Add a Registry login (a free account's read-only token is enough).",
+                        "when": {
+                          "count": {
+                            "path": "datasets.updates",
+                            "where": {
+                              "all": [
+                                {
+                                  "field": "registry",
+                                  "equals": "docker.io"
+                                },
+                                {
+                                  "field": "login",
+                                  "equals": "anonymous"
+                                }
+                              ]
+                            }
+                          },
+                          "gt": 0
+                        },
+                        "action": "registry_login_open",
+                        "actionLabel": "Add Registry login",
+                        "dismissKey": "docker-hub-login",
+                        "dismissReset": "datasets.updates_summary.rate_limited_at"
+                      },
+                      {
                         "type": "credentials",
                         "kind": "git",
                         "title": "Git access",
                         "description": "Tokens used when a stack is deployed or updated from a private repository. An entry covers one host, or one owner/repository on it; the longest match wins."
+                      },
+                      {
+                        "type": "credentials",
+                        "kind": "registry",
+                        "title": "Registry logins",
+                        "description": "Docker Hub and private registry logins. Docker Hub's anonymous limit is per public IP, so a free account's read-only token raises it for every host behind the same address.",
+                        "rowAction": {
+                          "action": "registry_test",
+                          "label": "Test login",
+                          "icon": "play"
+                        }
                       }
                     ]
                   },
@@ -6808,6 +7192,28 @@
                 ]
               }
             ]
+          },
+          "registry_login": {
+            "kind": "dialog",
+            "title": "Registry login",
+            "description": "A read-only access token for a registry. Docker Hub's anonymous limit is per network, so a free account's token raises it for every host behind the same IP.",
+            "size": "lg",
+            "load": {},
+            "keepOpenAfterSubmit": true,
+            "blocks": [
+              {
+                "type": "credentials",
+                "kind": "registry",
+                "title": "Registry login",
+                "description": "Bosun uses these logins for image update checks and pulls. The token is never shown again.",
+                "open": "add",
+                "rowAction": {
+                  "action": "registry_test",
+                  "label": "Test login",
+                  "icon": "play"
+                }
+              }
+            ]
           }
         },
         "menu": [
@@ -7094,8 +7500,20 @@
             "docker.avg_uptime": "number",
             "docker.updates": "number",
             "docker.updates_checked": "number",
-            "docker.updates_unknown": "number"
-          }
+            "docker.updates_unknown": "number",
+            "docker.updates_needs_login": "boolean",
+            "docker.updates_rate_limited": "boolean",
+            "docker.updates_rate_limited_at": "string",
+            "docker.updates_skipped": "number"
+          },
+          "credentials": [
+            {
+              "kind": "registry",
+              "all": true
+            }
+          ],
+          "runtime": "registry",
+          "cacheSec": 300
         }
       }
     }
@@ -7231,6 +7649,42 @@
           "default_for_package_servers": true
         }
       ]
+    },
+    {
+      "id": "registry",
+      "label": "Registry login",
+      "permission": "docker.credentials",
+      "view_permission": "docker.view",
+      "fields": [
+        {
+          "id": "registry",
+          "label": "Registry",
+          "type": "string",
+          "public": true,
+          "default": "docker.io",
+          "normalize": "registry",
+          "pattern": "^[a-z0-9.-]+(:[0-9]{1,5})?$",
+          "help": "docker.io, ghcr.io or registry.lan:5000. Docker Hub short names are docker.io."
+        },
+        {
+          "id": "username",
+          "label": "Username",
+          "type": "string",
+          "public": true,
+          "pattern": "^[A-Za-z0-9._@+-]{1,200}$",
+          "help": "The account name for this token."
+        },
+        {
+          "id": "token",
+          "label": "Password or access token",
+          "type": "secret",
+          "help": "Use a read-only access token (Docker Hub: Account settings -> Security -> New access token)."
+        }
+      ],
+      "match": {
+        "image": "registry"
+      },
+      "servers": "optional"
     }
   ]
 }

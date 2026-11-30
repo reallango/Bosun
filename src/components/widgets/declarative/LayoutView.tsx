@@ -22,6 +22,8 @@ import { gaugeLabelFontSize, labelFontSize, fitGaugeValues, fitTileValues, longe
 import { gaugeGeometry, gaugeItemsFromRows, gaugeStroke, GAUGE_VIEWBOX, type GaugeItem } from '@/lib/widgets/runtime/gauges';
 import { useElementSize, useWidgetSize } from '@/components/dashboard/widget-size';
 import { useWidgetDensity, useWidgetFill } from './fill';
+import { useAuth } from '@/hooks/useAuth';
+import { noticeStorageKey, noticeVisible } from '@/lib/widgets/runtime/notice-dismiss';
 import { CodeBlock, EditorBlock } from './EditorBlock';
 import { ItemGrid } from './ItemGrid';
 import { shortCardFromOuter, tileLayout, type TileParts } from '@/lib/widgets/runtime/tile-layout';
@@ -172,7 +174,7 @@ function BlockView({ block, ctx, ui, toolbar }: { block: Block; ctx: ViewContext
     case 'meters': return <MetersBlock block={block} ctx={ctx} />;
     case 'info': return <InfoLine items={block.items} ctx={ctx} />;
     case 'text': return <TextBlock block={block} ctx={ctx} />;
-    case 'notice': return <div role={block.level === 'error' ? 'alert' : 'status'} className={`rounded-md border px-2 py-1.5 text-xs ${NOTICE[block.level]}`}>{text(block.text, ctx)}</div>;
+    case 'notice': return <Notice block={block} ctx={ctx} ui={ui} />;
     case 'buttons': return <Buttons block={block} ctx={ctx} ui={ui} toolbar={toolbar} />;
     case 'form': return block.open === 'dialog' ? <DialogBlock block={block} ctx={ctx} ui={ui} toolbar={toolbar} /> : <Form block={block} ctx={ctx} ui={ui} />;
     case 'select': return <SelectBlock block={block} ctx={ctx} ui={ui} />;
@@ -736,6 +738,40 @@ function Section({ block, ctx, ui }: { block: Extract<Block, { type: 'section' }
       </button>
       {open && <div className="border-t border-border p-2"><LayoutBlocks blocks={block.blocks} ctx={ctx} ui={ui} /></div>}
     </section>
+  );
+}
+
+function Notice({ block, ctx, ui }: { block: Extract<Block, { type: 'notice' }>; ctx: ViewContext; ui: LayoutUi }) {
+  const { user } = useAuth();
+  const key = block.dismissKey ? noticeStorageKey(user?.id ?? 'anonymous', ui.serverId ?? '', block.dismissKey) : null;
+  const [dismissedAt, setDismissedAt] = useState<number | null>(null);
+  useEffect(() => {
+    if (!key) { setDismissedAt(null); return; }
+    try {
+      const raw = localStorage.getItem(key);
+      const n = raw ? Number(raw) : NaN;
+      setDismissedAt(Number.isFinite(n) ? n : null);
+    } catch { setDismissedAt(null); }
+  }, [key]);
+  if (key && dismissedAt !== null && !noticeVisible(dismissedAt, block.dismissReset ? pathOf(ctx, block.dismissReset) : null)) return null;
+  const action = block.action ? ui.actions.get(block.action) : undefined;
+  const usable = action && ui.allowed(action);
+  return (
+    <div role={block.level === 'error' ? 'alert' : 'status'} className={`rounded-md border px-2 py-1.5 text-xs ${NOTICE[block.level]}`}>
+      <div className="flex items-start gap-2">
+        <div className="min-w-0 flex-1">{text(block.text, ctx)}</div>
+        {usable && block.actionLabel && (
+          <button type="button" className="shrink-0 font-medium underline underline-offset-2" onClick={() => ui.onAction(action, {})}>{block.actionLabel}</button>
+        )}
+        {key && (
+          <button type="button" className="-m-1 shrink-0 rounded p-1 opacity-70 hover:opacity-100" aria-label="Dismiss" title="Dismiss" onClick={() => {
+            const at = Date.now();
+            setDismissedAt(at);
+            try { localStorage.setItem(key, String(at)); } catch { /* the notice simply comes back */ }
+          }}><X className="size-3" aria-hidden /></button>
+        )}
+      </div>
+    </div>
   );
 }
 

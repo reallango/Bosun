@@ -6,14 +6,14 @@
  * and the default marker. Secrets are write-only: the form shows whether one is set and its last four characters, and an
  * edit leaves it unchanged unless a new value is typed.
  */
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Dialog } from 'radix-ui';
 import { KeyRound, Plus, Trash2, X } from 'lucide-react';
 import { buttonClass, DIALOG_CONTENT, DIALOG_FOOTER, DIALOG_HEADER, DIALOG_OVERLAY, DIALOG_TITLE, DIALOG_WIDTH, iconButtonClass, inputClass, primarySubmitClass } from './styles';
 import type { LayoutUi } from './LayoutView';
 import type { CredentialEntryView, CredentialKindView, CredentialWriteView } from '@/lib/widgets/runtime/credential-view';
 
-type Block = { type: 'credentials'; kind: string; title?: string; description?: string; rowAction?: { action: string; label: string; icon?: string } };
+type Block = { type: 'credentials'; kind: string; title?: string; description?: string; rowAction?: { action: string; label: string; icon?: string }; open?: 'add' };
 
 const emptyDraft = (kind: CredentialKindView | null): CredentialWriteView => ({
   name: '', fields: Object.fromEntries((kind?.fields ?? []).filter(f => f.type === 'string').map(f => [f.id, ''])),
@@ -39,6 +39,13 @@ export function CredentialsBlock({ block, ui }: { block: Block; ui: LayoutUi }) 
 
   useEffect(() => { void reload(); }, [reload]);
   useEffect(() => { if (api) void api.servers().then(setServers).catch(() => undefined); }, [api]);
+  const openedAdd = useRef(false);
+  useEffect(() => {
+    if (block.open !== 'add' || openedAdd.current || !kind?.canManage) return;
+    openedAdd.current = true;
+    setEditing(null);
+    setDraft(emptyDraft(kind));
+  }, [block.open, kind]);
 
   const serverName = useMemo(() => new Map(servers.map(s => [s.id, s.name])), [servers]);
   const publicFields = (kind?.fields ?? []).filter(f => f.type === 'string');
@@ -79,10 +86,10 @@ export function CredentialsBlock({ block, ui }: { block: Block; ui: LayoutUi }) 
     if (!r.ok) setError(r.error); else void reload();
   };
 
+  const rowAction = block.rowAction ? ui.actions.get(block.rowAction.action) : undefined;
+  const canRunRowAction = !!rowAction && ui.allowed(rowAction);
   const runRowAction = (entry: CredentialEntryView) => {
-    if (!block.rowAction) return;
-    const action = ui.actions.get(block.rowAction.action);
-    if (action) ui.onAction(action, { destination: entry.id });
+    if (rowAction) ui.onAction(rowAction, { destination: entry.id });
   };
 
   const title = block.title ?? kind?.label ?? 'Credentials';
@@ -135,7 +142,7 @@ export function CredentialsBlock({ block, ui }: { block: Block; ui: LayoutUi }) 
                       </td>
                       <td className="py-1 pr-2">
                         <div className="flex items-center justify-end gap-1">
-                          {block.rowAction && <button type="button" className={buttonClass} onClick={() => runRowAction(entry)}>{block.rowAction.label}</button>}
+                          {block.rowAction && canRunRowAction && <button type="button" className={buttonClass} onClick={() => runRowAction(entry)}>{block.rowAction.label}</button>}
                           {kind.defaultPerServer && kind.canManage && !entry.isDefault && (
                             <button type="button" className={buttonClass} disabled={busy} onClick={() => void makeDefault(entry)}>Make default</button>
                           )}

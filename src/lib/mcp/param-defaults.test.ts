@@ -13,7 +13,10 @@ import { buildWidgetTools, type WidgetToolSource } from './tools';
 import { callWidgetAction, type WidgetDeps } from './actions';
 import { actionInputSchema, datasetInputSchema } from './schema';
 
-const query = vi.hoisted(() => vi.fn(async () => { throw new Error('the credential store must not be queried'); }));
+const query = vi.hoisted(() => vi.fn(async (_sql: string, params?: unknown[]) => {
+  if (Array.isArray(params) && params[1] === 'registry') return { values: [] };
+  throw new Error('the Git credential store must not be queried');
+}));
 vi.mock('@/lib/db/rqlite-client', () => ({
   rqlite: { query, execute: vi.fn(async () => { throw new Error('the credential store must not be queried'); }) },
   rowsToObjects: () => [],
@@ -56,7 +59,7 @@ function deps(overrides: Partial<WidgetDeps> = {}): WidgetDeps {
 }
 
 describe('stack_deploy through the MCP action path', () => {
-  it('fills every omitted parameter with its declared default and does not look up a credential for an editor stack', async () => {
+  it('fills every omitted parameter with its declared default and does not look up a Git credential for an editor stack', async () => {
     const d = deps();
     const result = await callWidgetAction(
       { auth: { userId: 'u1', username: 'uma', role: 'user' }, ip: '127.0.0.1' },
@@ -83,7 +86,7 @@ describe('stack_deploy through the MCP action path', () => {
       yaml: 'services: {}', env: '', override: '', repo: '-', branch: '-', file: '-', pull: 'false', credential: 'auto',
     });
 
-    expect(query).not.toHaveBeenCalled();
+    expect(query.mock.calls.every(c => Array.isArray(c[1]) && c[1][1] === 'registry')).toBe(true);
     expect(await resolveCredentialUses('docker', dockerKinds, variant.credentials, values, 's1', 'docker:stack_deploy'))
       .toEqual({ env: {}, secrets: [] });
   });

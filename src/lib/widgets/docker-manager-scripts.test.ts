@@ -30,6 +30,7 @@ afterEach(() => { fs.rmSync(bin, { recursive: true, force: true }); fs.rmSync(ho
 /** A fake command: the availability probe (`docker ps` alone) answers silently, every other call is logged, then `body` answers. */
 const fakeCmd = (cmd: string, body: string) => fs.writeFileSync(path.join(bin, cmd), `#!/bin/sh
 ${cmd === 'docker' ? '[ "$1" = ps ] && [ $# -eq 1 ] && exit 0' : ''}
+${cmd === 'docker' ? '[ -z "$DOCKER_CONFIG" ] || { printf "%s" "$DOCKER_CONFIG" > "$CAPTURE/docker-config-path"; [ ! -f "$DOCKER_CONFIG/config.json" ] || cp "$DOCKER_CONFIG/config.json" "$CAPTURE/registry-config.json"; }' : ''}
 { echo "CALL ${cmd}"; for a in "$@"; do printf 'ARG %s\\n' "$a"; done; } >> "$LOG"
 ${body}
 `, { mode: 0o755 });
@@ -859,6 +860,18 @@ exit 0`);
     deploy({ pull: 'true', env: '' });
     expect(fs.existsSync(path.join(d, '.env'))).toBe(false);
     expect(dockerCalls().filter((x) => x[1] === '-p').map((x) => x.slice(-1)[0] === 'json' ? 'config' : x[x.length - 1] === '--remove-orphans' ? 'up' : x.slice(-1)[0])).toEqual(['config', 'pull', 'up']);
+  });
+
+  it.skipIf(!hasSh)('stack_deploy gives a no-argument registry_env every server login, so compose pull can use them', () => {
+    composeFake(config('      "ports": []'));
+    const token = 'tok-stack-secret';
+    const r = deploy({ pull: 'true' }, { BOSUN_CRED_REGISTRY_LIST: `docker.io\tme\t${token}\nghcr.io\tme\ttok-ghcr` });
+    expect(parseScriptOutput(r.stdout).error).toBeNull();
+    expect(r.stdout).not.toContain(token);
+    expect(dockerCalls().flat().join(' ')).not.toContain(token);
+    const cfg = JSON.parse(fs.readFileSync(path.join(capture, 'registry-config.json'), 'utf8'));
+    expect(Object.keys(cfg.auths).sort()).toEqual(['ghcr.io', 'https://index.docker.io/v1/']);
+    expect(Buffer.from(cfg.auths['https://index.docker.io/v1/'].auth, 'base64').toString()).toBe(`me:${token}`);
   });
 
   it.skipIf(!hasSh)('stack_deploy start=later stores the stack, answers at once, and starts it from a background job', async () => {
@@ -2780,6 +2793,23 @@ exit 0`);
     expect(block('git_services.sh', 'json flatten').length).toBeGreaterThan(2000);
   });
 
+  it.skipIf(!hasSh)('the registry login and budget blocks are the very same text in every script that uses them', () => {
+    const block = (f: string, name: string) => new RegExp(`# >>> ${name}[\\s\\S]*# <<< ${name}`).exec(script(f))![0];
+    for (const f of ['summary.sh', 'image_pull.sh', 'container_update.sh', 'container_create.sh', 'container_recreate.sh', 'stack_deploy.sh', 'stack_action.sh', 'backup_run.sh', 'backup_restore.sh', 'exposed_ports.sh', 'registry_test.sh']) {
+      expect(block(f, 'registry login'), f).toBe(block('image_updates.sh', 'registry login'));
+    }
+    expect(block('summary.sh', 'registry budget')).toBe(block('image_updates.sh', 'registry budget'));
+    expect(block('image_updates.sh', 'registry login').length).toBeGreaterThan(4000);
+  });
+
+  it.skipIf(!hasSh)('never puts a registry token on a curl command line', () => {
+    for (const f of ['image_updates.sh', 'summary.sh']) {
+      const text = script(f);
+      expect(text, f).not.toMatch(/curl[^\n]*-H\s+"Authorization:/);
+      expect(text, f).toContain('-K "$auth_cfg"');
+    }
+  });
+
   it.skipIf(!hasSh)('git_branches: the default branch first, then alphabetical; names stack_deploy would refuse are left out; only ls-remote runs', () => {
     gitFake({ lsremote: `ref: refs/heads/main${T}HEAD\n1111${T}HEAD\n2222${T}refs/heads/zeta\n3333${T}refs/heads/main\n4444${T}refs/heads/dev\n5555${T}refs/heads/feature/x-1\n6666${T}refs/heads/bad name\n7777${T}refs/heads/a..b\n8888${T}refs/heads/-x\n` });
     expect(json('git_branches.sh', { repo: R })).toEqual({ items: [{ name: 'main', default: true }, { name: 'dev', default: false }, { name: 'feature/x-1', default: false }, { name: 'zeta', default: false }] });
@@ -3064,8 +3094,8 @@ esac`);
       'postgres:16': `{"digest":"sha256:${ID}"}`,
     });
     expect(jsonRows(run('image_updates.sh'))).toEqual([
-      { container: 'web', stack: 'shop', service: 'web', image: 'nginx:latest', local_digest: `sha256:${ID}`, remote_digest: `sha256:${ID}`, update_available: false, update: 'up to date', note: '' },
-      { container: 'db', stack: '', service: '', image: 'postgres:16', local_digest: `sha256:${NEW}`, remote_digest: `sha256:${ID}`, update_available: true, update: 'available', note: '' },
+      { container: 'web', stack: 'shop', service: 'web', image: 'nginx:latest', local_digest: `sha256:${ID}`, remote_digest: `sha256:${ID}`, update_available: false, update: 'up to date', note: '', registry: 'docker.io', login: 'anonymous' },
+      { container: 'db', stack: '', service: '', image: 'postgres:16', local_digest: `sha256:${NEW}`, remote_digest: `sha256:${ID}`, update_available: true, update: 'available', note: '', registry: 'docker.io', login: 'anonymous' },
     ]);
   });
 
@@ -3193,7 +3223,7 @@ esac`);
       'nginx:latest': `{"digest":"sha256:${ID}"}`,
       'postgres:16': `{"digest":"sha256:${ID}"}`,
     });
-    expect(JSON.parse(run('image_updates.sh', { mode: 'summary' }).stdout)).toEqual({ available: 1, total: 3, unknown: 1 });
+    expect(JSON.parse(run('image_updates.sh', { mode: 'summary' }).stdout)).toEqual({ available: 1, total: 3, unknown: 1, needs_login: true, rate_limited: false, rate_limited_at: '', skipped: 0 });
   });
 
   it.skipIf(!hasSh)('leaves out a container whose image is referenced only by id', () => {
@@ -3210,6 +3240,105 @@ esac`);
     expect(r.status).toBe(3);
     expect(r.stdout).toBe('');
     expect(r.stderr).toMatch(/Docker is not available/);
+  });
+
+  it.skipIf(!hasSh)('uses a private DOCKER_CONFIG with only the logins the run needs, keeps the account settings, and removes it', () => {
+    fs.mkdirSync(path.join(home, '.docker'), { recursive: true });
+    fs.writeFileSync(path.join(home, '.docker', 'config.json'), JSON.stringify({
+      currentContext: 'default', cliPluginsExtraDirs: ['/opt/docker/cli-plugins'], auths: { 'evil.example': { auth: 'x' } },
+    }));
+    imageFake([{ cid: 'c1', name: 'web', ref: 'nginx:latest', imageId: 'sha256:i1', repoDigests: `["nginx@sha256:${ID}"]` }], {
+      'nginx:latest': `{"digest":"sha256:${ID}"}`,
+    });
+    const token = 'tok-docker-secret';
+    const r = run('image_updates.sh', {}, {
+      BOSUN_CRED_REGISTRY_LIST: `docker.io\tme\t${token}\nghcr.io\tme\ttok-ghcr`,
+      BOSUN_PARAM_registry_budget: 'docker.io\tcred-1\t5', BOSUN_PARAM_registry_now: '1700000000',
+    });
+    expect(r.stdout).not.toContain(token);
+    expect(dockerCalls().flat().join(' ')).not.toContain(token);
+    const cfgPath = fs.readFileSync(path.join(capture, 'docker-config-path'), 'utf8');
+    expect(fs.existsSync(cfgPath)).toBe(false);
+    const cfg = JSON.parse(fs.readFileSync(path.join(capture, 'registry-config.json'), 'utf8'));
+    expect(cfg.currentContext).toBe('default');
+    expect(cfg.cliPluginsExtraDirs).toEqual(['/opt/docker/cli-plugins']);
+    expect(Object.keys(cfg.auths)).toEqual(['https://index.docker.io/v1/']);
+    expect(Buffer.from(cfg.auths['https://index.docker.io/v1/'].auth, 'base64').toString()).toBe(`me:${token}`);
+    expect(cfg.auths['evil.example']).toBeUndefined();
+  });
+
+  it.skipIf(!hasSh)('removes the temporary DOCKER_CONFIG when a pull fails, and hints at a login for 429', () => {
+    fake('case "$1" in pull) printf "toomanyrequests: 429 Too Many Requests\\n" >&2; exit 1 ;; esac');
+    const r = run('image_pull.sh', { ref: 'nginx:latest' }, { BOSUN_CRED_REGISTRY_LIST: 'docker.io\tme\ttok-pull' });
+    expect(r.stdout).toContain('ERROR:');
+    expect(r.stdout).toContain('add a Registry login');
+    const cfgPath = fs.readFileSync(path.join(capture, 'docker-config-path'), 'utf8');
+    expect(fs.existsSync(cfgPath)).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('maps a 429 to the registry rate limit note, not registry unreachable', () => {
+    imageFake([{ cid: 'c1', name: 'web', ref: 'nginx:latest', imageId: 'sha256:i1', repoDigests: `["nginx@sha256:${ID}"]` }], {}, true, {
+      'nginx:latest': 'toomanyrequests: 429 Too Many Requests',
+    });
+    const row = jsonRows(run('image_updates.sh'))[0];
+    expect(row.note).toBe('registry rate limit (add a registry login)');
+    expect(row.update_available).toBeNull();
+  });
+
+  it.skipIf(!hasSh)('uses a cached digest without asking the registry, and reports what it spent', () => {
+    imageFake([{ cid: 'c1', name: 'web', ref: 'nginx:latest', imageId: 'sha256:i1', repoDigests: `["nginx@sha256:${NEW}"]` }], {
+      'nginx:latest': `{"digest":"sha256:${ID}"}`,
+    });
+    const r = run('image_updates.sh', {}, {
+      BOSUN_PARAM_registry_budget: 'docker.io\tcred-1\t2',
+      BOSUN_PARAM_registry_cache: `docker.io\tnginx:latest\tsha256:${ID}\t2026-11-30T12:00:00Z`,
+      BOSUN_PARAM_registry_ttl: '300', BOSUN_PARAM_registry_now: '1700000000',
+    });
+    expect(lookups()).toHaveLength(0);
+    expect(jsonRows(r)[0]).toMatchObject({ remote_digest: `sha256:${ID}`, update_available: true, login: 'cred-1' });
+    expect(r.stdout).not.toContain('REGISTRY_USAGE');
+  });
+
+  it.skipIf(!hasSh)('keeps a reference when the shared Docker Hub allowance is spent, with a clear note', () => {
+    imageFake([{ cid: 'c1', name: 'web', ref: 'nginx:latest', imageId: 'sha256:i1', repoDigests: `["nginx@sha256:${NEW}"]` }], {
+      'nginx:latest': `{"digest":"sha256:${ID}"}`,
+    });
+    const r = run('image_updates.sh', {}, {
+      BOSUN_PARAM_registry_budget: 'docker.io\tcred-1\t0', BOSUN_PARAM_registry_now: '1700000000',
+    });
+    expect(lookups()).toHaveLength(0);
+    expect(jsonRows(r)[0]).toMatchObject({ remote_digest: '', update_available: null, login: 'cred-1' });
+    expect(jsonRows(r)[0].note).toContain('keeping under Docker Hub rate limit');
+  });
+
+  it.skipIf(!hasSh)('records the lookups it spent for the server', () => {
+    imageFake([{ cid: 'c1', name: 'web', ref: 'nginx:latest', imageId: 'sha256:i1', repoDigests: `["nginx@sha256:${NEW}"]` }], {
+      'nginx:latest': `{"digest":"sha256:${ID}"}`,
+    });
+    const r = run('image_updates.sh', {}, {
+      BOSUN_PARAM_registry_budget: 'docker.io\tcred-1\t2', BOSUN_PARAM_registry_now: '1700000000',
+    });
+    expect(r.stdout).toContain('REGISTRY_USAGE docker.io cred-1 1');
+    expect(r.stdout).toContain(`REGISTRY_DIGEST docker.io nginx:latest sha256:${ID}`);
+  });
+
+  it.skipIf(!hasSh)('registry_test: reports success, a rejection and a rate limit with the one resolved login', () => {
+    fake('case "$1" in buildx) if [ "$2" = version ]; then exit 0; fi; echo "{}" ;; esac');
+    const ok = run('registry_test.sh', {}, { BOSUN_CRED_REGISTRY_REGISTRY: 'ghcr.io', BOSUN_CRED_REGISTRY_USERNAME: 'me', BOSUN_CRED_REGISTRY_TOKEN: 'tok-ghcr' });
+    expect(ok.stdout).toContain('DONE login works: ghcr.io/renovatebot/renovate:latest');
+    const cfg = JSON.parse(fs.readFileSync(path.join(capture, 'registry-config.json'), 'utf8'));
+    expect(Object.keys(cfg.auths)).toEqual(['ghcr.io']);
+    expect(Buffer.from(cfg.auths['ghcr.io'].auth, 'base64').toString()).toBe('me:tok-ghcr');
+    expect(ok.stdout).not.toContain('tok-ghcr');
+    expect(dockerCalls().flat().join(' ')).not.toContain('tok-ghcr');
+
+    fake('case "$1" in buildx) if [ "$2" = version ]; then exit 0; fi; printf "unauthorized: authentication required\\n" >&2; exit 1 ;; esac');
+    expect(run('registry_test.sh', {}, { BOSUN_CRED_REGISTRY_REGISTRY: 'ghcr.io', BOSUN_CRED_REGISTRY_USERNAME: 'me', BOSUN_CRED_REGISTRY_TOKEN: 'bad' }).stdout)
+      .toContain('ERROR: rejected (check the username/token)');
+
+    fake('case "$1" in buildx) if [ "$2" = version ]; then exit 0; fi; printf "429 Too Many Requests\\n" >&2; exit 1 ;; esac');
+    expect(run('registry_test.sh', {}, { BOSUN_CRED_REGISTRY_REGISTRY: 'docker.io', BOSUN_CRED_REGISTRY_USERNAME: 'me', BOSUN_CRED_REGISTRY_TOKEN: 'tok' }).stdout)
+      .toContain('ERROR: rate limited');
   });
 });
 

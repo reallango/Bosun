@@ -982,6 +982,32 @@ const V31_FINE_GRID: Migration = {
     },
 };
 
+// V32: the shared registry request budget and digest cache. Docker Hub limits anonymous manifest requests per public
+// IP, and a homelab shares one IP, so the counter is one row per registry and login for the whole cluster. The digest
+// cache lets a reference looked up on one host answer for another within the dataset's cache time.
+const V32_REGISTRY_BUDGET: string[] = [
+    `CREATE TABLE IF NOT EXISTS registry_budget (
+        registry TEXT NOT NULL,
+        login TEXT NOT NULL,
+        window_start INTEGER NOT NULL,
+        window_sec INTEGER NOT NULL,
+        limit_count INTEGER NOT NULL,
+        remaining INTEGER,
+        spent INTEGER NOT NULL DEFAULT 0,
+        reserved INTEGER NOT NULL DEFAULT 0,
+        updated_at INTEGER NOT NULL,
+        PRIMARY KEY (registry, login)
+    )`,
+    `CREATE TABLE IF NOT EXISTS registry_digests (
+        registry TEXT NOT NULL,
+        ref TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        checked_at INTEGER NOT NULL,
+        PRIMARY KEY (registry, ref)
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_registry_digests_checked ON registry_digests(checked_at)`,
+];
+
 export const MIGRATIONS: Migration[] = [
     {
         version: 1,
@@ -1022,6 +1048,7 @@ export const MIGRATIONS: Migration[] = [
     { version: 29, name: 'screen_dataset_cache', statements: V29_SCREEN_DATASET_CACHE },
     { version: 30, name: 'reachability_gate_urls', statements: V30_REACHABILITY_GATE_URLS },
     V31_FINE_GRID,
+    { version: 32, name: 'registry_budget', statements: V32_REGISTRY_BUDGET },
 ];
 
 /** The schema version this build expects. */
@@ -1068,6 +1095,8 @@ export const CORE_TABLES: string[] = [
     'widget_package_history',
     'widget_repositories',
     'screen_dataset_cache',
+    'registry_budget',
+    'registry_digests',
 ];
 
 export class LegacySchemaError extends Error {

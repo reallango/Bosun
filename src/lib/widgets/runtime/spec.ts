@@ -923,7 +923,7 @@ export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string
   const allowGates = raw.reachability !== undefined;
   const view = validateView(raw.view, ids, v2on, rowTargetIds, kinds, allowGates);
   if (!view.ok) return view;
-  const state = v2on ? validateState(raw.state, scripts.value) : { ok: true as const, value: undefined };
+  const state = v2on ? validateState(raw.state, scripts.value, kinds) : { ok: true as const, value: undefined };
   if (!state.ok) return state;
   const lookups = v2on ? validateLookups(raw.lookups) : { ok: true as const, value: {} as Record<string, LookupSpec> };
   if (!lookups.ok) return lookups;
