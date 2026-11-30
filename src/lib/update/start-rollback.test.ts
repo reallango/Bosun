@@ -162,7 +162,7 @@ describe('starting a rollback', () => {
 
   const node = (over: Record<string, unknown> = {}) => ({
     id: 'n1', leader: true, reachable: true, web: 'http://n1:3042', healthy: true, commit: NEW, channel: 'dev',
-    apiLevel: 15, self: true, record: { server_id: 's1', container_id: CID, commit: NEW, at },
+    version: '0.2.0', apiLevel: 15, self: true, record: { server_id: 's1', container_id: CID, commit: NEW, at },
     ...over,
   });
 

@@ -22,9 +22,9 @@ import { channelName, channelOptionsWith } from '@/lib/channels';
 
 interface Status {
   config: { image: string; channel: string; webPort: number };
-  running: { commit: string; short: string; channel: string };
-  latest: { commit: string | null; checked_at: string; error: string | null } | null;
-  nodes: { id: string; leader: boolean; reachable: boolean; healthy: boolean; web: string | null; commit: string | null; channel: string | null; self: boolean; record: { server_id: string | null } | null }[];
+  running: { commit: string; short: string; channel: string; version: string };
+  latest: { commit: string | null; checked_at: string; error: string | null; version?: string | null } | null;
+  nodes: { id: string; leader: boolean; reachable: boolean; healthy: boolean; web: string | null; commit: string | null; channel: string | null; version: string | null; self: boolean; record: { server_id: string | null } | null }[];
   plan: { node: string; server_id: string | null; project: string | null; service: string | null; as: string | null }[];
   problems: string[];
   /** Nodes a fresh rollout is restarting right now. */
@@ -117,9 +117,9 @@ export default function UpdatesPage() {
             <Card>
               <CardHeader><CardTitle>Bosun version</CardTitle></CardHeader>
               <CardContent className="space-y-3 text-sm">
-                <p>This node runs <span className="font-mono">{short(s.running.commit)}</span> ({channelName(s.running.channel)}).
+                <p>This node runs <span className="font-mono">{s.running.version !== 'unknown' ? `${s.running.version} · ` : ''}{short(s.running.commit)}</span> ({channelName(s.running.channel)}).
                   {' '}Newest image for <strong>{channelName(s.config.channel)}</strong>:{' '}
-                  {latest ? <span className="font-mono">{short(latest)}</span> : <span className="text-muted-foreground">{s.latest?.error ?? 'not checked yet'}</span>}
+                  {latest ? <span className="font-mono">{s.latest?.version ? `${s.latest.version} · ` : ''}{short(latest)}</span> : <span className="text-muted-foreground">{s.latest?.error ?? 'not checked yet'}</span>}
                   {s.latest && <span className="text-muted-foreground"> (checked {formatDistanceToNow(new Date(s.latest.checked_at))})</span>}
                 </p>
                 <div className="overflow-x-auto">
@@ -132,7 +132,7 @@ export default function UpdatesPage() {
                         return (
                           <tr key={n.id} className="border-t">
                             <td className="py-1 pr-3 font-medium">{n.id}{n.self ? ' (this node)' : ''}{n.leader ? ' · leader' : ''}</td>
-                            <td className="pr-3 font-mono">{short(n.commit)}{latest && (same(n.commit, latest) ? <CircleCheck className="ml-1 inline size-3 text-success" aria-label="up to date" /> : <span className="ml-1 text-warning">update available</span>)}</td>
+                            <td className="pr-3 font-mono">{n.version ? `${n.version} · ` : ''}{short(n.commit)}{latest && (same(n.commit, latest) ? <CircleCheck className="ml-1 inline size-3 text-success" aria-label="up to date" /> : <span className="ml-1 text-warning">update available</span>)}</td>
                             <td className="pr-3">{updating ? 'updating' : n.healthy && n.reachable ? 'running' : 'not reachable'}</td>
                             <td className="pr-3">{p?.project ? <span className="font-mono">{p.project}/{p.service} ({p.as})</span> : <span className="text-muted-foreground">unknown</span>}</td>
                           </tr>

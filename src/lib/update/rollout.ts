@@ -37,7 +37,7 @@ export type { RolloutKind } from './rollback';
 export type { PackageChoice, PackageSnapshotEntry, PackageRollbackOutcome } from '@/lib/widgets/package-rollback';
 
 export interface UpdateConfig { image: string; channel: string; webPort: number }
-export interface Latest { commit: string | null; checked_at: string; error: string | null; api_level?: number | null }
+export interface Latest { commit: string | null; checked_at: string; error: string | null; version?: string | null; api_level?: number | null }
 export interface PlanStep {
   node: string; self: boolean; server_id: string | null; project: string | null; service: string | null; as: string | null;
   /** The container Bosun runs in on that server. */
@@ -116,6 +116,7 @@ export async function checkForUpdate(): Promise<Latest> {
     latest = {
       commit: r.commit, checked_at: new Date().toISOString(),
       error: r.commit ? null : `no image for "${cfg.channel}" yet (the image workflow publishes main and dev)`,
+      version: r.version ?? null,
       api_level: r.apiLevel ?? null,
     };
   } catch (e) {

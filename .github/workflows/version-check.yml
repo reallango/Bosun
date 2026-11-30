@@ -1,0 +1,29 @@
+# A pull request into main is a release. Its package.json version must be semver and higher than main's, so a
+# dev -> main PR cannot land without a version bump. Dev itself keeps updating by commit, not by version.
+name: version-check
+
+on:
+  pull_request:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    name: version
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Read the base package.json
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: |
+          git fetch --no-tags --depth=1 origin "$BASE_REF"
+          git show FETCH_HEAD:package.json > "$RUNNER_TEMP/base-package.json"
+
+      - name: Compare versions
+        env:
+          BASE_REF: ${{ github.base_ref }}
+        run: node scripts/version-check.mjs package.json "$RUNNER_TEMP/base-package.json" "$BASE_REF"
