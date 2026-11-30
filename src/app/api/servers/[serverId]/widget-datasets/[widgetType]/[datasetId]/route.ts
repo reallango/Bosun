@@ -1,14 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/auth/middleware';
-import { requirePermission } from '@/lib/permissions/authorize';
 import { serverVisible } from '@/lib/permissions/effective';
 import { ok, fail, failFrom } from '@/lib/api/response';
+import { serverTiming } from '@/lib/api/server-timing';
 import { loadWidgetSpec, loadDataset, RuntimeError } from '@/lib/widgets/runtime/execute';
 import { ParamError } from '@/lib/widgets/runtime/command';
 import { validateParamValues } from '@/lib/widgets/runtime/script-run';
-import { filterRows, resolveTarget, TargetError, viewFilter } from '@/lib/widgets/runtime/resource-check';
-import { auditReveal, revealAllowed, sealForViewer, takeReveal, targetName } from '@/lib/widgets/runtime/dataset-secrets';
-import { datasetCacheKey, readStoredDataset, storeDataset } from '@/lib/widgets/runtime/dataset-cache';
+import { takeReveal, revealAllowed, sealForViewer, targetName } from '@/lib/widgets/runtime/dataset-secrets';
+import { viewDatasetResult } from '@/lib/widgets/runtime/dataset-view';
+import { datasetCacheKey, readStoredDataset, storeDataset, type StoredDatasetResult } from '@/lib/widgets/runtime/dataset-cache';
 import type { DatasetSpec } from '@/lib/widgets/runtime/spec-screens';
 
 type AuthUser = Exclude<Awaited<ReturnType<typeof requireAuth>>, NextResponse>;
@@ -27,42 +27,46 @@ class CacheMiss extends Error {}
  * back to a live POST so it is audited. A screen shows it while the live POST runs.
  */
 export async function POST(request: NextRequest, { params }: { params: Promise<{ serverId: string; widgetType: string; datasetId: string }> }) {
+  const timing = serverTiming();
   const auth = await requireAuth(request);
-  if (auth instanceof NextResponse) return auth;
+  timing.mark('auth');
+  if (auth instanceof NextResponse) return timing.apply(auth);
   const { serverId, widgetType, datasetId } = await params;
   try {
     const found = await findDataset(serverId, widgetType, datasetId, auth);
-    if (found instanceof NextResponse) return found;
+    if (found instanceof NextResponse) return timing.apply(found);
     let body: { args?: unknown };
     try { body = await request.json(); } catch { body = {}; }
     const { args: dsArgs, reveal } = takeReveal(body.args);
-    if (reveal && !revealAllowed(found.ds.permission)) return fail('Hidden values cannot be shown for this data', 403, 'REVEAL_NOT_ALLOWED');
+    if (reveal && !revealAllowed(found.ds.permission)) return timing.apply(fail('Hidden values cannot be shown for this data', 403, 'REVEAL_NOT_ALLOWED'));
     const values = validateArgs(found, dsArgs);
-    return await respondWithDataset(auth, request, serverId, widgetType, datasetId, found.loaded, found.ds, values, reveal, false);
+    return timing.apply(await respondWithDataset(auth, request, serverId, widgetType, datasetId, found.loaded, found.ds, values, reveal, false, timing));
   } catch (error) {
-    return datasetError(error);
+    return timing.apply(datasetError(error));
   }
 }
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ serverId: string; widgetType: string; datasetId: string }> }) {
+  const timing = serverTiming();
   const auth = await requireAuth(request);
-  if (auth instanceof NextResponse) return auth;
+  timing.mark('auth');
+  if (auth instanceof NextResponse) return timing.apply(auth);
   const { serverId, widgetType, datasetId } = await params;
   try {
     const found = await findDataset(serverId, widgetType, datasetId, auth);
-    if (found instanceof NextResponse) return found;
+    if (found instanceof NextResponse) return timing.apply(found);
     const raw = new URL(request.url).searchParams.get('args');
     let parsed: unknown = {};
     if (raw) {
-      try { parsed = JSON.parse(raw); } catch { return fail('args must be JSON', 400, 'INVALID_PARAMS'); }
+      try { parsed = JSON.parse(raw); } catch { return timing.apply(fail('args must be JSON', 400, 'INVALID_PARAMS')); }
     }
     const { args: dsArgs, reveal } = takeReveal(parsed);
-    if (reveal && !revealAllowed(found.ds.permission)) return fail('Hidden values cannot be shown for this data', 403, 'REVEAL_NOT_ALLOWED');
+    if (reveal && !revealAllowed(found.ds.permission)) return timing.apply(fail('Hidden values cannot be shown for this data', 403, 'REVEAL_NOT_ALLOWED'));
     const values = validateArgs(found, dsArgs);
-    return await respondWithDataset(auth, request, serverId, widgetType, datasetId, found.loaded, found.ds, values, reveal, true);
+    return timing.apply(await respondWithDataset(auth, request, serverId, widgetType, datasetId, found.loaded, found.ds, values, reveal, true, timing));
   } catch (error) {
-    if (error instanceof CacheMiss) return fail('No stored result', 404, 'NOT_CACHED');
-    return datasetError(error);
+    if (error instanceof CacheMiss) return timing.apply(fail('No stored result', 404, 'NOT_CACHED'));
+    return timing.apply(datasetError(error));
   }
 }
 
@@ -83,14 +87,10 @@ function validateArgs(found: { loaded: LoadedWidget; ds: DatasetSpec }, raw: unk
 async function respondWithDataset(
   auth: AuthUser, request: NextRequest, serverId: string, widgetType: string, datasetId: string,
   loaded: LoadedWidget, ds: DatasetSpec, args: Record<string, unknown>, reveal: boolean, cached: boolean,
+  timing: ReturnType<typeof serverTiming>,
 ): Promise<NextResponse> {
   const target = targetName(ds, args);
-  const present = async (r: { data: unknown; collectedAt: string }) => {
-    if (!reveal) return { ...r, data: sealForViewer(r.data, { serverId, target }) };
-    await auditReveal(auth.userId, serverId, widgetType, datasetId, target, request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || undefined);
-    return r;
-  };
-  const raw = async (): Promise<{ data: unknown; collectedAt: string }> => {
+  const raw = async (): Promise<StoredDatasetResult> => {
     if (cached) {
       // A reveal must do a live load so its audit entry is written; a stored copy is always sealed.
       if (reveal) throw new CacheMiss();
@@ -111,29 +111,14 @@ async function respondWithDataset(
     return r;
   };
 
-  if (ds.target) {
-    // About one stack/container (inspect, the files of a stack): checked against that one.
-    const value = args?.[ds.target.param];
-    const kindValue = 'byKind' in ds.target
-      ? (args?.[ds.target.byKind] ?? loaded.spec.scripts?.[ds.script]?.params[ds.target.byKind]?.default)
-      : undefined;
-    let resource;
-    try { resource = await resolveTarget(serverId, loaded, ds.target, value, kindValue); } catch (e) {
-      if (e instanceof TargetError) return fail(e.message, e.status, e.code);
-      throw e;
-    }
-    const denied = await requirePermission(auth, ds.permission, serverId, resource);
-    if (denied) return denied;
-    return ok(await present(await raw()), { headers: { 'Cache-Control': 'no-store' } });
-  }
-
-  // A list (ds.resources) is filtered for a view limited to some stacks/containers; anything else needs the whole server.
-  const view = await viewFilter(auth, ds.permission, serverId, ds.resources);
-  if (!view) return (await requirePermission(auth, ds.permission, serverId))!;
-  const r = await raw();
-  // Server-wide manage data (a conversion of text the caller pasted): the caller can already do anything there, nothing to seal.
-  if (view === 'all' && revealAllowed(ds.permission)) return ok(r, { headers: { 'Cache-Control': 'no-store' } });
-  return ok(await present(view === 'all' ? r : { ...r, data: filterRows(r.data, ds.resources!, view) }), { headers: { 'Cache-Control': 'no-store' } });
+  const outcome = await viewDatasetResult({
+    auth, serverId, widgetType, datasetId, loaded, ds, args, reveal,
+    load: async () => { const r = await raw(); timing.mark('db'); return r; },
+    ip: request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || undefined,
+  });
+  if (!outcome.ok) return fail(outcome.message, outcome.status, outcome.code);
+  timing.mark('seal');
+  return ok(outcome.result, { headers: { 'Cache-Control': 'no-store' } });
 }
 
 function datasetError(error: unknown): NextResponse {

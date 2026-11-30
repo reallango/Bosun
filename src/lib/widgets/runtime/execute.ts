@@ -59,10 +59,10 @@ export async function loadWidgetSpec(type: string): Promise<LoadedSpec | null> {
   const hit = specCache.get(type);
   if (hit && Date.now() - hit.at < SPEC_TTL_MS) return hit.value;
   let value: LoadedSpec | null = null;
-  const r = await rqlite.query('SELECT package_id, spec, enabled FROM custom_widgets WHERE type = ? AND package_id IS NOT NULL AND spec IS NOT NULL', [type]);
+  const r = await rqlite.query('SELECT package_id, spec, enabled FROM custom_widgets WHERE type = ? AND package_id IS NOT NULL AND spec IS NOT NULL', [type], { level: 'none' });
   const row = rowsToObjects(r)[0];
   if (row && Number(row.enabled) === 1) {
-    const perms = await rqlite.query('SELECT id FROM permission_definitions WHERE source = ?', [`package:${row.package_id}`]);
+    const perms = await rqlite.query('SELECT id FROM permission_definitions WHERE source = ?', [`package:${row.package_id}`], { level: 'none' });
     const meta = await packageMetaOf(String(row.package_id));
     let raw: unknown = null;
     try { raw = JSON.parse(String(row.spec)); } catch { raw = null; }
@@ -74,7 +74,7 @@ export async function loadWidgetSpec(type: string): Promise<LoadedSpec | null> {
 }
 
 async function packageMetaOf(packageId: string): Promise<{ network: string[]; credentials: CredentialKindDef[] }> {
-  const r = rowsToObjects(await rqlite.query('SELECT manifest FROM widget_packages WHERE id = ?', [packageId]))[0];
+  const r = rowsToObjects(await rqlite.query('SELECT manifest FROM widget_packages WHERE id = ?', [packageId], { level: 'none' }))[0];
   try {
     const m = JSON.parse(String(r?.manifest ?? '{}'));
     const network = Array.isArray(m.network) ? m.network.filter((h: unknown): h is string => typeof h === 'string') : [];
@@ -313,13 +313,13 @@ export interface RuntimeData {
 async function withExtras(serverId: string, ds: Extract<DataSpec, { source: 'snapshot' }>, main: unknown): Promise<unknown> {
   const out: Record<string, unknown> = { [ds.section]: main };
   if (ds.also?.length) {
-    const r = await rqlite.query(`SELECT section, data FROM host_snapshots WHERE server_id = ? AND section IN (${ds.also.map(() => '?').join(',')})`, [serverId, ...ds.also]);
+    const r = await rqlite.query(`SELECT section, data FROM host_snapshots WHERE server_id = ? AND section IN (${ds.also.map(() => '?').join(',')})`, [serverId, ...ds.also], { level: 'none' });
     for (const v of r.values ?? []) {
       try { out[String(v[0])] = JSON.parse(String(v[1])); } catch { /* unreadable section: leave it out */ }
     }
   }
   if (ds.server) {
-    const s = await rqlite.query('SELECT id, name, hostname, platform, os_type, os_version, is_online, last_seen, last_error FROM servers WHERE id = ?', [serverId]);
+    const s = await rqlite.query('SELECT id, name, hostname, platform, os_type, os_version, is_online, last_seen, last_error FROM servers WHERE id = ?', [serverId], { level: 'none' });
     const o = rowsToObjects(s)[0];
     if (o) out.server = { ...o, is_online: !!o.is_online, platform: o.platform || 'linux' };
   }
@@ -333,8 +333,8 @@ export async function loadRuntimeData(serverId: string, loaded: LoadedSpec, forc
   if (!spec.state && !spec.lookups) return base;
   const extra: Pick<RuntimeData, 'state' | 'stateError' | 'lookups'> = {};
   if (spec.state) {
-    const r = await rqlite.query('SELECT data FROM host_snapshots WHERE server_id = ? AND section = ?', [serverId, `pkg:${loaded.type}:state`]);
-    if (!r.values?.length) { extra.state = null; if (force) await requestPoll(serverId, true); } else {
+    const r = await rqlite.query('SELECT data FROM host_snapshots WHERE server_id = ? AND section = ?', [serverId, `pkg:${loaded.type}:state`], { level: 'none' });
+    if (!r.values?.length) { extra.state = null; if (force) void requestPoll(serverId, true).catch(() => undefined); } else {
       let s: { ok?: boolean; data?: unknown; error?: string } = {};
       try { s = JSON.parse(String(r.values[0][0])); } catch { s = { ok: false, error: 'The stored state is unreadable' }; }
       if (s.ok === false) { extra.state = null; extra.stateError = s.error || 'The state check failed'; } else extra.state = s.data ?? null;
@@ -347,7 +347,7 @@ export async function loadRuntimeData(serverId: string, loaded: LoadedSpec, forc
 async function loadMainData(serverId: string, loaded: LoadedSpec, force: boolean, config: Record<string, unknown>, instanceId?: string): Promise<RuntimeData> {
   const ds: DataSpec = loaded.spec.data;
   if (ds.source === 'snapshot') {
-    const r = await rqlite.query('SELECT data, collected_at FROM host_snapshots WHERE server_id = ? AND section = ?', [serverId, ds.section]);
+    const r = await rqlite.query('SELECT data, collected_at FROM host_snapshots WHERE server_id = ? AND section = ?', [serverId, ds.section], { level: 'none' });
     const row = r.values?.[0];
     if (!row) return { data: null, collectedAt: null, pending: true };
     let parsed: unknown = null;
@@ -360,9 +360,10 @@ async function loadMainData(serverId: string, loaded: LoadedSpec, force: boolean
 
   // Command-sourced data is collected by the poller (see lib/collect/packages.js) and stored as the host
   // snapshot section `pkg:<type>`, so opening a dashboard never runs an SSH command from the web process.
-  const r = await rqlite.query('SELECT data, collected_at FROM host_snapshots WHERE server_id = ? AND section = ?', [serverId, dataSectionFor(loaded.type, ds, instanceId)]);
+  const r = await rqlite.query('SELECT data, collected_at FROM host_snapshots WHERE server_id = ? AND section = ?', [serverId, dataSectionFor(loaded.type, ds, instanceId)], { level: 'none' });
   const row = r.values?.[0];
-  if (force || !row) await requestPoll(serverId, force);
+  // Never wait on the poll request: the page renders the cached rows now, the poller fills them in later.
+  if (force || !row) void requestPoll(serverId, force).catch(() => undefined);
   if (!row) return { data: null, collectedAt: null, pending: true };
   let stored: { ok?: boolean; data?: unknown; error?: string } = {};
   try { stored = JSON.parse(String(row[0])); } catch { stored = { ok: false, error: 'The stored result is unreadable' }; }

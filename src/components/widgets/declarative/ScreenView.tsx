@@ -1,12 +1,13 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Eye, EyeOff, Loader2, RefreshCw } from 'lucide-react';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { readJson } from '@/lib/api/readJson';
 import type { ScreenSpec } from '@/lib/widgets/runtime/spec-screens';
 import type { CredentialKindView, CredentialResult, CredentialWriteView } from '@/lib/widgets/runtime/credential-view';
 import { screenArgs, text, type PublicActionLike, type ViewContext } from '@/lib/widgets/runtime/layout';
+import { applyStored, EMPTY_STORED, storedEntries, type StoredPayload } from '@/lib/widgets/runtime/stored-display';
 import { LayoutBlocks, type LayoutUi } from './LayoutView';
 import { TrendProvider } from './trends';
 import { buttonClass } from './styles';
@@ -14,8 +15,10 @@ import { buttonClass } from './styles';
 type Datasets = Record<string, unknown>;
 
 /**
- * Loads the datasets a screen asks for (POST /api/servers/:id/widget-datasets/:type/:dataset), each with the arguments its
- * `load` entry takes from the screen's context. `reload` loads them again (after something was changed).
+ * Loads the datasets a screen asks for. The stored copies come first, in one batch request
+ * (POST /api/servers/:id/widget-datasets/:type/stored) and are shown as soon as they arrive; then each dataset is
+ * loaded live (POST /api/servers/:id/widget-datasets/:type/:dataset), each with the arguments its `load` entry takes
+ * from the screen's context. `reload` loads them again (after something was changed).
  */
 export function useScreenDatasets(serverId: string, widgetType: string, screen: ScreenSpec | null, context: ViewContext) {
   const [datasets, setDatasets] = useState<Datasets>({});
@@ -27,16 +30,21 @@ export function useScreenDatasets(serverId: string, widgetType: string, screen: 
   const [revealDenied, setRevealDenied] = useState(false);
   const [loadedRevealed, setLoadedRevealed] = useState(false);
   const key = JSON.stringify(Object.entries(screen?.load ?? {}).map(([alias, l]) => [alias, l.dataset, screenArgs(l.args, context)]));
+  // Only the newest load may write state. A reload can start while another runs (the widget's data arriving changes
+  // `key`); the older one must not turn the frame's spinner off or show its stale rows.
+  const run = useRef(0);
 
   const load = useCallback(async () => {
     if (!screen) return;
+    const mine = ++run.current;
+    const current = () => mine === run.current;
     const entries = Object.entries(screen.load);
-    if (!entries.length) { setLoadedAt(Date.now()); return; }
+    if (!entries.length) { setLoading(false); setLoadedAt(Date.now()); return; }
     setLoading(true);
     const next: Datasets = {};
-    const shown: Datasets = {};
     const errs: Record<string, string> = {};
     let denied = false;
+    let shown: Datasets = {};
     const base = `/api/servers/${serverId}/widget-datasets/${encodeURIComponent(widgetType)}/`;
     const fetchOne = async (dataset: string, args: Record<string, unknown>) => {
       const res = await fetchWithAuth(`/api/servers/${serverId}/widget-datasets/${encodeURIComponent(widgetType)}/${encodeURIComponent(dataset)}`, {
@@ -49,22 +57,33 @@ export function useScreenDatasets(serverId: string, widgetType: string, screen: 
       return { res, json: await readJson<{ data?: { data: unknown; collectedAt?: string } }>(res) };
     };
     if (!reveal) {
-      let storedAt = 0;
-      await Promise.all(entries.map(async ([alias, l]) => {
-        try {
-          const args = screenArgs(l.args, context);
-          const r = await fetchStored(l.dataset, args);
-          if (!r.res.ok || !r.json.data) return;
-          shown[alias] = r.json.data.data;
-          const at = r.json.data.collectedAt ? Date.parse(r.json.data.collectedAt) : NaN;
-          if (Number.isFinite(at)) storedAt = Math.max(storedAt, at);
-        } catch { /* the live load below is the source of truth */ }
-      }));
-      if (Object.keys(shown).length) {
-        setDatasets(shown);
-        setErrors({});
-        setLoadedAt(storedAt || Date.now());
-      }
+      let state = EMPTY_STORED;
+      const apply = (arrived: Record<string, StoredPayload | undefined>) => {
+        state = applyStored(state, arrived);
+        if (!current() || !Object.keys(state.datasets).length) return;
+        setDatasets(state.datasets);
+        setLoadedAt(state.loadedAt || Date.now());
+      };
+      try {
+        const res = await fetchWithAuth(`${base}stored`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ entries: storedEntries(screen, context) }),
+        });
+        if (res.ok) {
+          const json = await readJson<{ data?: { datasets?: Record<string, StoredPayload> } }>(res);
+          apply(json.data?.datasets ?? {});
+        } else if (res.status === 404 || res.status === 405 || res.status === 501) {
+          // A node without the batch route: ask for each dataset and show each one as it arrives.
+          await Promise.all(entries.map(async ([alias, l]) => {
+            try {
+              const r = await fetchStored(l.dataset, screenArgs(l.args, context));
+              if (r.res.ok && r.json.data) apply({ [alias]: r.json.data });
+            } catch { /* the live load below is the source of truth */ }
+          }));
+        }
+      } catch { /* the live load below is the source of truth */ }
+      shown = state.datasets;
+      if (Object.keys(shown).length && current()) setErrors({});
     }
     await Promise.all(entries.map(async ([alias, l]) => {
       try {
@@ -77,6 +96,7 @@ export function useScreenDatasets(serverId: string, widgetType: string, screen: 
         errs[alias] = err instanceof Error ? err.message : String(err);
       }
     }));
+    if (!current()) return;
     setDatasets({ ...shown, ...next });
     setErrors(errs);
     setRevealDenied(denied);
@@ -207,9 +227,9 @@ export function ScreenView({ screen, context, serverId, widgetType, ui, onDone, 
         <div className="flex shrink-0 items-center gap-2 py-6 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden /> Loading from the host…</div>
       ) : (
         <div className={fillHeight ? 'flex min-h-0 flex-1 flex-col' : undefined}>
-          {((screen.kind === 'page' && !hideReload && Object.keys(screen.load).length > 0) || sealed || reveal || (loading && loadedAt > 0)) && (
+          {((screen.kind === 'page' && !hideReload && Object.keys(screen.load).length > 0) || sealed || reveal || (loading && loadedAt > 0 && !hideReload)) && (
             <div className="mb-2 flex shrink-0 flex-wrap items-center justify-end gap-2">
-              {loading && loadedAt > 0 && (
+              {loading && loadedAt > 0 && !hideReload && (
                 <span className="mr-auto flex items-center gap-1 text-xs text-muted-foreground">
                   <Loader2 className="size-3 animate-spin motion-reduce:animate-none" aria-hidden /> Refreshing…
                 </span>

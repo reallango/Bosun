@@ -32,7 +32,8 @@ export function datasetCacheKey(serverId: string, widgetType: string, datasetId:
 }
 
 export async function readStoredDataset(cacheKey: string): Promise<StoredDatasetResult | null> {
-  const r = await rqlite.query('SELECT data, collected_at FROM screen_dataset_cache WHERE cache_key = ?', [cacheKey]);
+  // A local read: stored results are display data, so the cheapest correct level (no leader round trip) wins.
+  const r = await rqlite.query('SELECT data, collected_at FROM screen_dataset_cache WHERE cache_key = ?', [cacheKey], { level: 'none' });
   if (!r.values?.length) return null;
   try {
     return { data: JSON.parse(String(r.values[0][0])), collectedAt: String(r.values[0][1]) };
@@ -40,6 +41,25 @@ export async function readStoredDataset(cacheKey: string): Promise<StoredDataset
     await rqlite.execute('DELETE FROM screen_dataset_cache WHERE cache_key = ?', [cacheKey]).catch(() => undefined);
     return null;
   }
+}
+
+/** The stored results for several keys in one query (a screen shows all of its datasets at once). */
+export async function readStoredDatasets(cacheKeys: string[]): Promise<Map<string, StoredDatasetResult>> {
+  const out = new Map<string, StoredDatasetResult>();
+  if (!cacheKeys.length) return out;
+  const r = await rqlite.query(
+    `SELECT cache_key, data, collected_at FROM screen_dataset_cache WHERE cache_key IN (${cacheKeys.map(() => '?').join(',')})`,
+    cacheKeys,
+    { level: 'none' },
+  );
+  for (const row of r.values ?? []) {
+    try {
+      out.set(String(row[0]), { data: JSON.parse(String(row[1])), collectedAt: String(row[2]) });
+    } catch {
+      await rqlite.execute('DELETE FROM screen_dataset_cache WHERE cache_key = ?', [String(row[0])]).catch(() => undefined);
+    }
+  }
+  return out;
 }
 
 export async function storeDataset(input: StoreDatasetInput): Promise<void> {
