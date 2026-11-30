@@ -172,6 +172,7 @@ function widgetLevel(w: Obj): number {
     if (isObj(ds) && isObj(ds.params)) for (const p of Object.values(ds.params)) if (isObj(p) && p.format === 'rate') bump(10);
   }
   for (const s of isObj(spec.scripts) ? Object.values(spec.scripts) : []) {
+    if (isObj(s) && given(s, 'include')) bump(19);
     if (isObj(s) && isObj(s.params)) for (const p of Object.values(s.params)) {
       if (isObj(p) && (p.type === 'text' || given(p, 'maxLines') || given(p, 'linePattern'))) bump(2);
       if (isObj(p) && p.format === 'rate') bump(10);
@@ -213,11 +214,19 @@ describe('every bundled package declares the API level it uses', () => {
       const raw = JSON.parse(fs.readFileSync(path.join(widgetsDir(), id, 'manifest.json'), 'utf8')) as Obj;
       const needed = manifestLevel(raw);
       const declared = requiredApiLevel(isObj(raw.requires) ? (raw.requires as never) : undefined);
-      // Derived from the README's history table; 18 is the newest level this build knows.
-      expect(needed).toBeLessThanOrEqual(18);
+      // Derived from the README's history table; 19 is the newest level this build knows.
+      expect(needed).toBeLessThanOrEqual(19);
       expect(declared).toBeGreaterThanOrEqual(needed);
     });
   }
+
+  it('asks for level 19 for an included script fragment', () => {
+    const included = { widgets: [{ type: 'sample', spec: {
+      version: 2,
+      scripts: { run: { as: 'service', linux: 'scripts/run.sh', include: { linux: ['scripts/lib/shared.sh'] } } },
+    } }] };
+    expect(manifestLevel(included)).toBe(19);
+  });
 
   it('asks for level 18 for a terminal (shell view) block', () => {
     const terminal = { widgets: [{ type: 'sample', spec: {

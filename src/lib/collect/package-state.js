@@ -12,6 +12,7 @@
 const windows = require('./windows');
 const { parseOutput, shapeData } = require('../widgets/runtime/data');
 const { buildScriptInvocation, parseStateOutput, scriptFileFor, validateParamValues } = require('../widgets/runtime/script-run');
+const { composeScript, includePathsFor } = require('../widgets/runtime/script-compose');
 
 const STATE_SUFFIX = ':state';
 const MIN_PERIOD_SEC = 5;
@@ -33,7 +34,13 @@ function scriptSource(spec, scriptId, filesRaw) {
   for (const platform of ['linux', 'windows']) {
     const file = scriptFileFor(script, platform);
     if (file && typeof files[file] !== 'string') return null;   // a declared file that the package does not hold
-    texts[platform] = file ? files[file] : null;
+    if (!file) { texts[platform] = null; continue; }
+    const fragments = [];
+    for (const fragment of includePathsFor(script, platform)) {
+      if (typeof files[fragment] !== 'string') return null;   // an included file that the package does not hold
+      fragments.push(files[fragment]);
+    }
+    texts[platform] = composeScript(files[file], fragments);
   }
   return { as: script.as, timeoutSec: script.timeoutSec, params: script.params || {}, texts };
 }

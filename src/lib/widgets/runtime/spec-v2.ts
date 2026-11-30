@@ -25,6 +25,7 @@ import { validateGaugeItem, type GaugeItem } from './gauges';
 import { validateMeters, type MeterItem, type MeterLayout, type MeterShape } from './meters';
 import { VALUE_FORMATS, type ValueFormat } from './number-format';
 import { cond, fail, FIELD_RE, ID_RE, intIn, isObj, PARAM_RE, text, validateParam, type Obj, type Validated } from './spec-util';
+import { MAX_INCLUDES } from './script-compose';
 
 export const SCRIPT_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
 export const MAX_SCRIPTS = 48;
@@ -36,12 +37,20 @@ const STATE_KEY_RE = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+)*$/;
 const IPV4_RE = /^[0-9]+(\.[0-9]+){3}$/;
 const HOST_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
 
+/** Level 19: package files prepended to a script's text before it runs (see script-compose.js). */
+export interface ScriptInclude {
+  linux?: string[];
+  windows?: string[];
+}
+
 export interface ScriptSpec {
   as: RunAs;
   timeoutSec: number;
   /** Package file per platform (`linux` ends in .sh, `windows` in .ps1); a script need not exist on both. */
   linux?: string;
   windows?: string;
+  /** Package files prepended to the script's text, in order, after its shebang or first comment line. */
+  include?: ScriptInclude;
   params: Record<string, ParamSpec>;
   /** Secrets of the package (declared in its manifest) this script receives as BOSUN_SECRET_<id> (Linux hosts only). */
   secrets?: string[];
@@ -415,6 +424,31 @@ export function validateScripts(raw: unknown): Validated<Record<string, ScriptSp
       files[platform] = f;
     }
     if (!files.linux && !files.windows) return fail(`${where}: give a "linux" and/or a "windows" file`);
+    let include: ScriptInclude | undefined;
+    if (s.include !== undefined) {
+      if (!isObj(s.include)) return fail(`${where}: "include" must be an object of "linux" and/or "windows" file lists`);
+      for (const k of Object.keys(s.include)) if (k !== 'linux' && k !== 'windows') return fail(`${where}: "include" only knows "linux" and "windows"`);
+      const inc: ScriptInclude = {};
+      for (const [platform, ext] of [['linux', '.sh'], ['windows', '.ps1']] as const) {
+        const list = (s.include as Obj)[platform];
+        if (list === undefined) continue;
+        if (!files[platform]) return fail(`${where}: "include.${platform}" needs a "${platform}" script file`);
+        if (!Array.isArray(list) || list.length < 1 || list.length > MAX_INCLUDES) {
+          return fail(`${where}: "include.${platform}" must be a list of 1-${MAX_INCLUDES} files`);
+        }
+        const paths: string[] = [];
+        for (const p of list) {
+          if (typeof p !== 'string' || p.length > 120 || !SCRIPT_FILE_RE.test(p) || p.split('/').some(x => x === '.' || x === '..') || !p.endsWith(ext)) {
+            return fail(`${where}: include files must be package files ending in ${ext}`);
+          }
+          if (paths.includes(p)) return fail(`${where}: "${p}" is included twice`);
+          paths.push(p);
+        }
+        inc[platform] = paths;
+      }
+      if (!inc.linux && !inc.windows) return fail(`${where}: "include" needs a "linux" and/or "windows" list`);
+      include = inc;
+    }
     const params: Record<string, ParamSpec> = {};
     if (s.params !== undefined) {
       if (!isObj(s.params) || Object.keys(s.params).length > 12) return fail(`${where}: "params" must be an object of up to 12 parameters`);
@@ -432,7 +466,21 @@ export function validateScripts(raw: unknown): Validated<Record<string, ScriptSp
       if (files.windows) return fail(`${where}: a script that uses secrets cannot have a Windows file (secrets are not available there)`);
       secrets = s.secrets as string[];
     }
-    out[id] = { as: s.as, timeoutSec, ...files, params, ...(secrets ? { secrets } : {}) };
+    out[id] = { as: s.as, timeoutSec, ...files, ...(include ? { include } : {}), params, ...(secrets ? { secrets } : {}) };
+  }
+  // One level only: a fragment that is itself a script with includes would silently lose its own fragments.
+  const scriptsWithIncludes = new Set<string>();
+  for (const spec of Object.values(out)) {
+    for (const platform of ['linux', 'windows'] as const) {
+      if (spec[platform] && spec.include?.[platform]?.length) scriptsWithIncludes.add(spec[platform]!);
+    }
+  }
+  for (const [id, spec] of Object.entries(out)) {
+    for (const platform of ['linux', 'windows'] as const) {
+      for (const p of spec.include?.[platform] ?? []) {
+        if (scriptsWithIncludes.has(p)) return fail(`script "${id}": "${p}" is a script that itself has includes; includes cannot be nested`);
+      }
+    }
   }
   return { ok: true, value: out };
 }

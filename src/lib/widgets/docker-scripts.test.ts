@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { dockerScriptText } from '../../../test/docker-script-text';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -9,8 +10,7 @@ import { buildScriptInvocation, parseScriptOutput } from './runtime/script-run';
 // as in the Docker build, not Git Bash on Windows). The real `docker inspect` templates are exercised against real
 // containers in the integration check; here the decision logic of the shell check is tested with the lines the templates print.
 const hasSh = process.platform !== 'win32' && spawnSync('sh', ['-c', 'exit 0']).status === 0;
-const dir = path.join(process.cwd(), 'widgets', 'docker', 'scripts');
-const script = (name: string) => fs.readFileSync(path.join(dir, name), 'utf8');
+const script = dockerScriptText;
 
 let bin = '';
 let log = '';

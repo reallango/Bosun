@@ -81,9 +81,38 @@ until the node is updated.
 | 16 | A `gates` layout block (`{ "type": "gates" }`, optional `empty`): the container gates of the screen's server and this widget type, with enable, delete, edit, Run as me and the empty hint. It needs the widget's `reachability` block, and opens gates on the Manage page instead of a Bosun settings page. |
 | 17 | Alternative minimum footprints: `min_sizes` on a widget or on `looks.options` (`[{ "w": 6, "h": 4 }, { "w": 3, "h": 7 }]`, 1-4 shapes). A size is allowed when it reaches one shape in both dimensions, so a widget can be wide and short or narrow and tall. `min_size` remains shorthand for one shape; `min_size` and `min_sizes` cannot both be set on the same object. Also `layout: "columns"` on a `meters` block: one horizontal line per item in as many 8rem columns as fit, with the row pitch shrinking the font, bar and gap before it scrolls. A package that uses either sets `requires.api` to 17. |
 | 18 | A `terminal` layout block: an interactive shell view for one target of a terminal action. `{ "type": "terminal", "action": "shell", "path": "data", "only": { "field": "state", "equals": "running" }, "label": "{name}", "detail": "{image}", "empty": "No running containers" }`. It reuses that action's command, target field and `refPattern` (the server signs and checks it exactly as for the action's own button) and its `terminal.session` prefix; the browser keeps the live shell under `<terminal.session>:<serverId>:<target>` so it survives leaving the page. A package that uses it sets `requires.api` to 18. Also manifest sizes (`min_size`, `min_sizes`, `default_size`) may use half steps such as `3.5`, which an older Bosun rejects; a package that uses them sets `requires.api` to 18. |
+| 19 | `include` on a script: package files whose text is prepended to the script before it runs, so a block shared by several scripts lives in one file (see [Included script fragments](#included-script-fragments)). A package that uses it sets `requires.api` to 19. |
 
 New spec keys that an older Bosun cannot honour raise the level in `src/lib/widgets/api-level.ts`; keys an older
 Bosun can safely ignore (because it renders the widget sensibly without them) do not.
+
+### Included script fragments
+
+A script may list package files that Bosun prepends to its text before the script is sent to a host. Every script on a
+platform declares its own list; independent files per platform keep the `linux` / `windows` split of the script keys:
+
+```jsonc
+"scripts": {
+  "backup": {
+    "as": "service",
+    "linux": "scripts/backup.sh",
+    "include": { "linux": ["scripts/lib/restic_runner.sh", "scripts/lib/registry_login.sh"] },
+    "params": {}
+  }
+}
+```
+
+Rules (validated with the manifest and its files):
+
+- paths are package-relative, never absolute and never contain `.` or `..`;
+- a `linux` list holds `.sh` files and a `windows` list `.ps1` files, and the script must exist on that platform;
+- at most 8 files per platform, each listed once;
+- every included file must be shipped with the package and must not be empty;
+- includes do not nest: an included file may not be a script that has its own `include`.
+
+The files are inserted in the listed order, right after the script's shebang (or after its first comment line when it has
+no shebang). The composed text is exactly what is sent over SSH, so secrets and credentials are redacted from its output
+as usual. Export, import, the install review and the content hash all include the fragment files.
 
 ## Widget specs
 

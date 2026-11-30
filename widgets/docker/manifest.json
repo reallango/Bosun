@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "docker",
   "name": "Docker Containers",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "Containers on the host with logs, a shell, start, stop and restart; edit a container, create containers and stacks (a compose file, or one from a Git repository), back containers and stacks up with restic (volumes, mapped folders, stack files and the image, with the pinned image version) and restore them, update containers and stacks to newer images with a health check and automatic rollback, a Shell page, a Shell look for a dashboard, and a Manage page for images, volumes, networks and backups.",
   "author": "Bosun",
   "requires": {
-    "api": 18
+    "api": 19
   },
   "permissions": [
     {
@@ -272,6 +272,11 @@
                 "type": "boolean",
                 "default": false
               }
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/registry_login.sh"
+              ]
             }
           },
           "volumes": {
@@ -366,6 +371,11 @@
                 "maxLength": 20,
                 "default": "false"
               }
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/registry_login.sh"
+              ]
             }
           },
           "container_recreate": {
@@ -393,6 +403,11 @@
                 "maxLength": 20,
                 "default": "false"
               }
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/registry_login.sh"
+              ]
             }
           },
           "container_update": {
@@ -412,6 +427,11 @@
                 "integer": true,
                 "default": 180
               }
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/registry_login.sh"
+              ]
             }
           },
           "container_remove": {
@@ -445,6 +465,11 @@
                 "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_./:@-]{0,254}$",
                 "maxLength": 255
               }
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/registry_login.sh"
+              ]
             }
           },
           "image_remove": {
@@ -656,6 +681,11 @@
                 "maxLength": 64,
                 "default": "auto"
               }
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/registry_login.sh"
+              ]
             }
           },
           "stack_action": {
@@ -730,6 +760,11 @@
                 "maxLength": 64,
                 "default": "auto"
               }
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/registry_login.sh"
+              ]
             }
           },
           "stack_remove": {
@@ -799,6 +834,11 @@
                 "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_./:@-]{0,254}$",
                 "maxLength": 255
               }
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/registry_login.sh"
+              ]
             }
           },
           "git_branches": {
@@ -924,6 +964,12 @@
                 "maxLength": 64,
                 "default": "auto"
               }
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/restic_runner.sh",
+                "scripts/lib/registry_login.sh"
+              ]
             }
           },
           "backup_restore": {
@@ -976,6 +1022,12 @@
                 "maxLength": 64,
                 "default": "auto"
               }
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/restic_runner.sh",
+                "scripts/lib/registry_login.sh"
+              ]
             }
           },
           "summary": {
@@ -1013,6 +1065,11 @@
                 "type": "boolean",
                 "default": false
               }
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/registry_login.sh"
+              ]
             }
           },
           "registry_test": {
@@ -1032,6 +1089,11 @@
                 "maxLength": 64,
                 "default": "auto"
               }
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/registry_login.sh"
+              ]
             }
           }
         },

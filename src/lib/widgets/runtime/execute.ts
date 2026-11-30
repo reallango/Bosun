@@ -19,7 +19,8 @@ import { dataSectionFor } from '@/lib/widgets/runtime/store-data';
 import { getPackageSecrets } from '@/lib/widgets/package-secrets';
 import { resolveCredentialUses, CredentialError, type ResolvedCredentials } from '@/lib/widgets/credentials';
 import type { CredentialKindDef } from '@/lib/widgets/credentials-schema';
-import type { CredentialUse } from '@/lib/widgets/runtime/spec-v2';
+import type { CredentialUse, ScriptSpec } from '@/lib/widgets/runtime/spec-v2';
+import { composeScript, includePathsFor } from '@/lib/widgets/runtime/script-compose';
 
 export class RuntimeError extends Error {
   status: number;
@@ -156,6 +157,23 @@ export interface ScriptResult extends ActionResult {
   protocol: ReturnType<typeof parseScriptOutput>;
 }
 
+/** The text a script is run from: its package file with its included fragments prepended, in order. */
+async function loadScriptText(packageId: string, script: ScriptSpec, platform: 'linux' | 'windows'): Promise<string> {
+  const file = scriptFileFor(script, platform);
+  if (!file) throw new RuntimeError(`This script is not available on ${platform === 'windows' ? 'Windows' : 'Linux'} hosts`, 409, 'PLATFORM_UNSUPPORTED');
+  const text = await getPackageFile(packageId, file);
+  if (text === null) throw new RuntimeError(`The package file "${file}" is missing`, 500, 'SCRIPT_MISSING');
+  const includes = includePathsFor(script, platform);
+  if (!includes.length) return text;
+  const fragments: string[] = [];
+  for (const fragment of includes) {
+    const content = await getPackageFile(packageId, fragment);
+    if (content === null) throw new RuntimeError(`The package file "${fragment}" is missing`, 500, 'SCRIPT_MISSING');
+    fragments.push(content);
+  }
+  return composeScript(text, fragments);
+}
+
 /**
  * Run one of a package's host scripts on a server, as the account the script declares. The parameters are validated
  * against the script's declaration and reach the script as data (environment variables), never as part of its text.
@@ -165,10 +183,7 @@ export async function runScript(serverId: string, loaded: LoadedSpec, scriptId: 
   const script = loaded.spec.scripts?.[scriptId];
   if (!script) throw new RuntimeError(`The package has no script "${scriptId}"`, 404, 'SCRIPT_NOT_FOUND');
   const server = await loadServer(serverId);
-  const file = scriptFileFor(script, server.platform);
-  if (!file) throw new RuntimeError(`This script is not available on ${server.platform === 'windows' ? 'Windows' : 'Linux'} hosts`, 409, 'PLATFORM_UNSUPPORTED');
-  const text = await getPackageFile(loaded.packageId, file);
-  if (text === null) throw new RuntimeError(`The package file "${file}" is missing`, 500, 'SCRIPT_MISSING');
+  const text = await loadScriptText(loaded.packageId, script, server.platform);
   const values = validateParamValues(script.params, args);
   const secrets = script.secrets?.length ? await getPackageSecrets(loaded.packageId, script.secrets) : {};
   const stdinParams = Object.entries(script.params).filter(([, p]) => p.type === 'text').map(([n]) => n);

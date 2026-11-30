@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { dockerScriptText } from '../../../test/docker-script-text';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -10,8 +11,7 @@ import { buildScriptInvocation, parseScriptOutput } from './runtime/script-run';
 // shell is needed (Linux, as in the Docker build; set BOSUN_TEST_SH=1 to run them in Git Bash on Windows). The scripts are also
 // checked against a real Docker daemon by hand (see the integration notes of the change), not here.
 const hasSh = (process.platform !== 'win32' || !!process.env.BOSUN_TEST_SH) && spawnSync('sh', ['-c', 'exit 0']).status === 0;
-const dir = path.join(process.cwd(), 'widgets', 'docker', 'scripts');
-const script = (name: string) => fs.readFileSync(path.join(dir, name), 'utf8');
+const script = dockerScriptText;
 
 let bin = '';
 let log = '';
@@ -2793,13 +2793,9 @@ exit 0`);
     expect(block('git_services.sh', 'json flatten').length).toBeGreaterThan(2000);
   });
 
-  it.skipIf(!hasSh)('the registry login and budget blocks are the very same text in every script that uses them', () => {
+  it.skipIf(!hasSh)('the registry budget block is the very same text in the two scripts that use it', () => {
     const block = (f: string, name: string) => new RegExp(`# >>> ${name}[\\s\\S]*# <<< ${name}`).exec(script(f))![0];
-    for (const f of ['summary.sh', 'image_pull.sh', 'container_update.sh', 'container_create.sh', 'container_recreate.sh', 'stack_deploy.sh', 'stack_action.sh', 'backup_run.sh', 'backup_restore.sh', 'exposed_ports.sh', 'registry_test.sh']) {
-      expect(block(f, 'registry login'), f).toBe(block('image_updates.sh', 'registry login'));
-    }
     expect(block('summary.sh', 'registry budget')).toBe(block('image_updates.sh', 'registry budget'));
-    expect(block('image_updates.sh', 'registry login').length).toBeGreaterThan(4000);
   });
 
   it.skipIf(!hasSh)('never puts a registry token on a curl command line', () => {
@@ -3356,14 +3352,6 @@ esac`);
 
 
 describe('backup and restore (restic in a container)', () => {
-  it('keeps the restic runner identical in the backup and restore scripts', () => {
-    const grab = (name: string) => {
-      const s = script(name);
-      return s.slice(s.indexOf('# >>> restic runner'), s.indexOf('# <<< restic runner'));
-    };
-    expect(grab('backup_run.sh')).toBe(grab('backup_restore.sh'));
-  });
-
 
   const DIG = '1'.repeat(64);
   const IMGID = 'sha256:' + '2'.repeat(64);
