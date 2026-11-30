@@ -1,6 +1,7 @@
 'use client';
 
-import { LogOut, Menu, Monitor, Moon, Sun, UserRound } from 'lucide-react';
+import { useState } from 'react';
+import { Bug, LogOut, Menu, Monitor, Moon, Sun, UserRound } from 'lucide-react';
 import { useTheme } from '@/providers/ThemeProvider';
 import { useAuth } from '@/hooks/useAuth';
 import {
@@ -13,6 +14,7 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { cn } from '@/lib/utils';
 import { NotificationBell } from './NotificationBell';
+import { ReportIssueDialog } from './ReportIssueDialog';
 import { Breadcrumb } from './Breadcrumb';
 import { useShell } from './ShellContext';
 import { roleLabel } from '@/lib/auth/levels';
@@ -38,6 +40,7 @@ export default function Header({ title, currentLabel, hideBreadcrumb }: HeaderPr
   const { theme, setTheme } = useTheme();
   const { user, logout } = useAuth();
   const { setMobileOpen } = useShell();
+  const [reportOpen, setReportOpen] = useState(false);
 
   const ThemeIcon = THEMES.find(t => t.id === theme)?.icon ?? Monitor;
 
@@ -82,6 +85,15 @@ export default function Header({ title, currentLabel, hideBreadcrumb }: HeaderPr
         <div className="flex shrink-0 items-center gap-0.5 sm:gap-1">
           <button
             type="button"
+            onClick={() => setReportOpen(true)}
+            className={cn(iconButton, 'hidden sm:inline-flex')}
+            aria-label="Report a bug or request a feature"
+            title="Report a bug or request a feature"
+          >
+            <Bug className="size-[18px]" />
+          </button>
+          <button
+            type="button"
             onClick={cycleTheme}
             className={cn(iconButton, 'hidden xs:inline-flex')}
             aria-label={`Theme: ${theme}. Switch theme`}
@@ -118,6 +130,11 @@ export default function Header({ title, currentLabel, hideBreadcrumb }: HeaderPr
                 </DropdownMenuItem>
               ))}
               <DropdownMenuSeparator />
+              <DropdownMenuItem onSelect={() => setReportOpen(true)}>
+                <Bug />
+                Report a bug…
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
               <DropdownMenuItem onSelect={handleLogout}>
                 <LogOut />
                 Log out
@@ -126,6 +143,7 @@ export default function Header({ title, currentLabel, hideBreadcrumb }: HeaderPr
           </DropdownMenu>
         </div>
       </div>
+      <ReportIssueDialog open={reportOpen} onOpenChange={setReportOpen} />
     </header>
   );
 }

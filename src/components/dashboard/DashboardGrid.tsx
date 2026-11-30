@@ -229,6 +229,7 @@ export function DashboardGrid({
               title={widget.title_override || getWidgetDefinition(widget.widget_type)?.displayName || names[widget.widget_type] || widget.widget_type}
               serverId={widget.server_id}
               serverName={widget.server_name}
+              config={widget.config}
               showServer={showServer}
               editable={interactive}
               onRemoved={onWidgetRemoved}
