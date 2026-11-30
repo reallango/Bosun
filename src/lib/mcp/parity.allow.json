@@ -124,6 +124,11 @@
       "reason": "mcp endpoint"
     },
     {
+      "route": "GET servers/[serverId]/widget-datasets/[widgetType]/[datasetId]",
+      "reason": "covered by another tool",
+      "note": "The generated widget dataset tool runs the dataset live; the GET is the stored-result shortcut the screen UI uses before refreshing."
+    },
+    {
       "route": "GET health",
       "reason": "covered by another tool",
       "note": "bosun_overview reports cluster health; system_health reports host health."

@@ -14,7 +14,7 @@ import { JobProgressBar } from '@/components/widgets/shared/JobProgressBar';
 import { PageBreadcrumb } from '@/components/widgets/shared/PageBreadcrumb';
 import { RefreshAge } from '@/components/widgets/shared/RefreshAge';
 import { WidgetInstanceSwitcher } from '@/components/widgets/shared/WidgetInstanceSwitcher';
-import type { WidgetInstance } from '@/components/widgets/shared/screen-page';
+import { instanceScreenHref, type WidgetInstance } from '@/components/widgets/shared/screen-page';
 import type { LayoutUi } from './LayoutView';
 import { ScreenView } from './ScreenView';
 import { ScreenDialog } from './ScreenDialog';
@@ -51,7 +51,8 @@ function Inner({ widget, screenId }: { widget: WidgetRow; screenId: string }) {
   const router = useRouter();
   const { spec, error } = usePublicSpec(widget.widget_type);
   const { data, refresh, extra } = useWidgetData(widget.id, 15);
-  const jobId = useSearchParams().get('job');
+  const searchParams = useSearchParams();
+  const jobId = searchParams.get('job');
 
   // Every placement of this widget type the person may open, for the server switcher and the dashboard's name.
   const [instances, setInstances] = useState<WidgetInstance[]>([]);
@@ -133,8 +134,8 @@ function Inner({ widget, screenId }: { widget: WidgetRow; screenId: string }) {
   }, []);
   const openInstance = useCallback((id: string) => {
     if (id === widget.id) return;
-    router.push(`/widgets/${encodeURIComponent(id)}/${encodeURIComponent(screenId)}`);
-  }, [router, widget.id, screenId]);
+    router.push(instanceScreenHref(id, screenId, searchParams.get('tab')));
+  }, [router, searchParams, widget.id, screenId]);
 
   return (
     <>
