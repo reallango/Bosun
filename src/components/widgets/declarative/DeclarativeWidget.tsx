@@ -473,6 +473,8 @@ export function DeclarativeWidget({ widgetId, widgetType, serverId }: Props) {
     submit: runner.submit,
     serverId,
     widgetType,
+    widgetId,
+    refresh,
     reachability: spec.reachability,
   };
 

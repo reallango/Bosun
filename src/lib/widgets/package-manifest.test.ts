@@ -227,6 +227,11 @@ describe('packages shipped in the repository', () => {
     const layout = spec.view as unknown as { blocks: Array<{ type: string; view?: any }> };
     const list = layout.blocks.find(b => b.type === 'view')?.view;
     expect(spec.looks?.default).toBe('list');
+    expect(spec.looks?.options.map(o => o.id)).toEqual(['list', 'tiles', 'gauges', 'shell']);
+    const shellLook = spec.looks?.options.find(o => o.id === 'shell');
+    expect(shellLook).toMatchObject({ min_sizes: [{ w: 8, h: 6 }, { w: 6, h: 10 }], default_size: { w: 12, h: 10 } });
+    const shellBlock = layout.blocks.find(b => b.type === 'terminal');
+    expect(shellBlock).toMatchObject({ action: 'shell', when: { field: 'config.look', equals: 'shell' }, path: 'data' });
     expect(list.row?.actions).toEqual(['logs', 'shell', 'edit', 'backup_run', 'backup_dialog', 'restart', 'stop', 'start']);
     expect(list.filter?.fields).toEqual(['name', 'image']);
     expect(list.toggles?.[0].key).toBe('stopped');

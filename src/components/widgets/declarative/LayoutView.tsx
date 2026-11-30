@@ -86,6 +86,10 @@ export interface LayoutUi {
   /** What the widget around the layout is, for blocks that read the widget's server (a `gates` block). */
   serverId?: string;
   widgetType?: string;
+  /** The widget instance, so a block can save its own hidden config (the shell look's chosen container). */
+  widgetId?: string;
+  /** Reload the widget after a block saved its config. */
+  refresh?: () => void;
   reachability?: ReachabilitySpec;
 }
 

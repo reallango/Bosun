@@ -124,6 +124,8 @@ function Inner({ widget, screenId }: { widget: WidgetRow; screenId: string }) {
       openRow={(id, row) => { if (spec?.screens?.[id]) setDetail({ id, row }); }} />,
     onCancelJob: () => { void runner.cancelJob(); },
     submit: runner.submit,
+    widgetId: widget.id,
+    refresh: reloadScreen,
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }), [spec, runner.allowed, runner.busy, runner.start, runner.run, runner.setNotice, runner.submit, runner.cancelJob, reloadScreen]);
 

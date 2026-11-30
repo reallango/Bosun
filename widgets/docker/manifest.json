@@ -2,8 +2,8 @@
   "schema": 1,
   "id": "docker",
   "name": "Docker Containers",
-  "version": "1.5.0",
-  "description": "Containers on the host with logs, a shell, start, stop and restart; edit a container, create containers and stacks (a compose file, or one from a Git repository), back containers and stacks up with restic (volumes, mapped folders, stack files and the image, with the pinned image version) and restore them, update containers and stacks to newer images with a health check and automatic rollback, a Shell page, and a Manage page for images, volumes, networks and backups.",
+  "version": "1.6.0",
+  "description": "Containers on the host with logs, a shell, start, stop and restart; edit a container, create containers and stacks (a compose file, or one from a Git repository), back containers and stacks up with restic (volumes, mapped folders, stack files and the image, with the pinned image version) and restore them, update containers and stacks to newer images with a health check and automatic rollback, a Shell page, a Shell look for a dashboard, and a Manage page for images, volumes, networks and backups.",
   "author": "Bosun",
   "requires": {
     "api": 18
@@ -1282,6 +1282,22 @@
                   }
                 }
               ]
+            },
+            {
+              "type": "terminal",
+              "when": {
+                "field": "config.look",
+                "equals": "shell"
+              },
+              "action": "shell",
+              "path": "data",
+              "only": {
+                "field": "state",
+                "equals": "running"
+              },
+              "label": "{name}",
+              "detail": "{image} · {status}",
+              "empty": "No running containers"
             }
           ]
         },
@@ -7036,6 +7052,24 @@
                   "h": 8
                 }
               ]
+            },
+            {
+              "id": "shell",
+              "label": "Shell",
+              "min_sizes": [
+                {
+                  "w": 8,
+                  "h": 6
+                },
+                {
+                  "w": 6,
+                  "h": 10
+                }
+              ],
+              "default_size": {
+                "w": 12,
+                "h": 10
+              }
             }
           ]
         },

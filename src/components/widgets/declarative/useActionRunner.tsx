@@ -180,7 +180,7 @@ export function useActionRunner(o: Options) {
               <Dialog.Close asChild><IconBtn label="Close shell"><X /></IconBtn></Dialog.Close>
             </div>
             <div className="min-h-0 flex-1">
-              {shellFor && <SSHTerminalWidget widgetId={o.widgetId} sessionId={shellFor.sessionId} serverId={o.serverId} cmdToken={shellFor.token} cmdLabel={shellFor.label} />}
+              {shellFor && <SSHTerminalWidget widgetId={o.widgetId} sessionId={shellFor.sessionId} serverId={o.serverId} cmdToken={shellFor.token} cmdLabel={shellFor.label} takeOverOnMount />}
             </div>
           </Dialog.Content>
         </Dialog.Portal>
