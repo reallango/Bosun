@@ -248,8 +248,9 @@ same and resumes a check that paused because its creator lost access, while a ch
 turned off by hand stays off. Checks are listed on the Dependencies tab
 of the Docker widget's Manage page and under **Settings → Dependencies** for every server at
 once, and over the REST API at `/api/gates` and
-`/api/servers/{serverId}/gates/{kind}/{name}` (also exposed as MCP tools). They need
-*Docker: manage* on the container's server.
+`/api/servers/{serverId}/gates/{kind}/{name}` (also exposed as MCP tools). The older
+`/api/container-gates` and `/api/servers/{serverId}/container-gates/{container}` paths are
+kept as aliases. They need *Docker: manage* on the container's server.
 
 The dependency check engine is generic and lives in core. A widget package declares an optional
 `reachability` block in its manifest: a read-only check dataset, existing `start` and `stop`

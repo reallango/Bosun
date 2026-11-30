@@ -24,6 +24,10 @@ import { GET as listAll } from './route';
 import { GET as listServer } from '../servers/[serverId]/gates/route';
 import { DELETE, GET, PUT } from '../servers/[serverId]/gates/[kind]/[name]/route';
 import { POST as checkNow } from '../servers/[serverId]/gates/[kind]/[name]/check/route';
+import { GET as legacyList } from '@/app/api/container-gates/route';
+import { GET as legacyServerList } from '@/app/api/servers/[serverId]/container-gates/route';
+import { DELETE as legacyDelete, GET as legacyGet, PUT as legacyPut } from '@/app/api/servers/[serverId]/container-gates/[container]/route';
+import { POST as legacyCheck } from '@/app/api/servers/[serverId]/container-gates/[container]/check/route';
 
 const gate = { id: 'g1', resource: { kind: 'service', name: 'edge' } };
 const ctx = (kind = 'service', name = 'edge') => ({ params: Promise.resolve({ serverId: 's1', kind, name }) });
@@ -90,6 +94,27 @@ describe('the reachability gate API', () => {
     const deleted = await DELETE(request('DELETE'), ctx());
     expect(deleted.status).toBe(200);
     expect(vi.mocked(service.deleteGate)).toHaveBeenCalledWith(expect.objectContaining({ userId: 7 }), 's1', 'service', 'edge', '127.0.0.1');
+  });
+
+  it('keeps the old container-gate paths working as aliases', async () => {
+    const service = await import('@/lib/reachability/service');
+    vi.mocked(service.listGates).mockResolvedValue([gate] as never);
+    vi.mocked(service.listServerGates).mockResolvedValue([gate] as never);
+    vi.mocked(service.getGate).mockResolvedValue(gate as never);
+    vi.mocked(service.upsertGate).mockResolvedValue(gate as never);
+    vi.mocked(service.checkGateNow).mockResolvedValue({ ok: true });
+    vi.mocked(service.deleteGate).mockResolvedValue();
+
+    expect((await legacyList(request())).status).toBe(200);
+    expect((await legacyServerList(request(), { params: Promise.resolve({ serverId: 's1' }) })).status).toBe(200);
+    const legacyCtx = { params: Promise.resolve({ serverId: 's1', container: 'edge' }) };
+    expect((await legacyGet(request(), legacyCtx)).status).toBe(200);
+    expect((await legacyPut(request('PUT', JSON.stringify({ url: 'http://edge/' })), legacyCtx)).status).toBe(200);
+    expect(vi.mocked(service.upsertGate)).toHaveBeenLastCalledWith(
+      expect.objectContaining({ userId: 7 }), 's1', 'container', 'edge', { url: 'http://edge/' }, '127.0.0.1',
+    );
+    expect((await legacyCheck(request('POST'), legacyCtx)).status).toBe(200);
+    expect((await legacyDelete(request('DELETE'), legacyCtx)).status).toBe(200);
   });
 
   it('returns 404 when the service does not know the gate', async () => {
