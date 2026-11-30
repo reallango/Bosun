@@ -223,7 +223,7 @@ export async function loadDataset(serverId: string, loaded: LoadedSpec, datasetI
   }
   let registry: Awaited<ReturnType<typeof prepareRegistryRun>> | null = null;
   if (ds.runtime === 'registry') {
-    registry = await prepareRegistryRun({ query: rqlite.query, execute: rqlite.execute, packageId: loaded.packageId, serverId, cacheSec: ds.cacheSec });
+    registry = await prepareRegistryRun({ query: rqlite.query.bind(rqlite), execute: rqlite.execute.bind(rqlite), packageId: loaded.packageId, serverId, cacheSec: ds.cacheSec });
     Object.assign(values, registry.params);
   }
   let r: Awaited<ReturnType<typeof runScript>>;

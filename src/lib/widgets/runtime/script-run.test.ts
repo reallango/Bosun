@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { spawn, spawnSync } from 'child_process';
-import { buildScriptInvocation, buildCancelInvocation, parseScriptOutput, parseStateOutput, quotePs, quoteSh, scriptFileFor, validateParamValues, ParamError } from './script-run';
+import { buildScriptInvocation, buildCancelInvocation, parseScriptOutput, parseStateOutput, quotePs, quoteSh, scriptFileFor, validateParamValues, CONTROL_RE, ParamError } from './script-run';
 
 const hasSh = spawnSync('sh', ['-c', 'exit 0']).status === 0;
 // Stopping a whole process tree needs pgrep or a ps that can list parents (as on any real host).
@@ -43,6 +43,13 @@ describe('validating parameter values', () => {
     expect(once.force).toBe('true');
     expect(validateParamValues(declared, once)).toEqual(once);
     expect(() => validateParamValues(declared, { name: 'web', force: 'yes' })).toThrow('force must be true or false');
+  });
+
+  it('CONTROL_RE covers every C0 control character and DEL, and nothing else', () => {
+    for (let code = 0x00; code <= 0x1f; code++) expect(CONTROL_RE.test(String.fromCharCode(code)), `U+${code.toString(16)}`).toBe(true);
+    expect(CONTROL_RE.test('\x7f')).toBe(true);
+    expect(CONTROL_RE.test(' ')).toBe(false);
+    expect(CONTROL_RE.test('\u0080')).toBe(false);
   });
 
   it('validates the default with the same rules as any value', () => {
