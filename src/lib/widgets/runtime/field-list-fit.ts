@@ -15,7 +15,7 @@ export interface FieldListFit {
   tolerancePx: number;
 }
 
-/** Sub-pixel layout rounding is not a reason to show a scrollbar. */
+/** The outer body hides up to this many pixels of sub-pixel rounding overflow. */
 export const FIELD_FIT_TOLERANCE_PX = 2;
 
 const NATURAL = { gap: 6, line: 16, bar: 6 } as const;
@@ -37,7 +37,8 @@ export function fieldListFit(count: number, bars: number, height: number): Field
   // Before the list has a measured height, keep the reading size.
   if (!(height > 0)) return result(NATURAL.gap, NATURAL.line, NATURAL.bar, false);
 
-  const limit = height + FIELD_FIT_TOLERANCE_PX;
+  // Round down to whole pixels and fit the box itself, not a tolerance band: overflow-auto draws a bar for 1px.
+  const limit = Math.max(0, Math.floor(height));
   if (total(NATURAL.gap, NATURAL.line, NATURAL.bar) <= limit) return result(NATURAL.gap, NATURAL.line, NATURAL.bar, false);
 
   // 1. Tighten the row gap.
