@@ -5,7 +5,8 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import { Dialog } from 'radix-ui';
 import { ChevronDown, ChevronRight, Loader2, X } from 'lucide-react';
 import type { Block, FormField, InfoItem } from '@/lib/widgets/runtime/spec-v2';
-import { fillTemplate, type ViewSpec } from '@/lib/widgets/runtime/spec';
+import { fillTemplate, type ViewJoin, type ViewSpec } from '@/lib/widgets/runtime/spec';
+import type { JoinInput } from '@/lib/widgets/runtime/join';
 import {
   actionApplies, activeTabId, formInitial, formParams, jobHeadline, layoutRows, opensInDialog, primaryToolbarEntry, selectCurrent, selectParams, tabCount, text, visible, visibleBadges,
   type JobState, type PublicActionLike, type ViewContext,
@@ -59,8 +60,8 @@ export interface LayoutUi {
   busy: string | null;
   /** Start an action with these parameters (asks for confirmation first when the action does). */
   onAction: (action: PublicActionLike, params: Record<string, unknown>) => void;
-  /** A version 1 view over a part of the data (a `view` block). */
-  renderView: (view: ViewSpec, data: unknown) => React.ReactNode;
+  /** A version 1 view over a part of the data (a `view` block), with the joined list when the view names one. */
+  renderView: (view: ViewSpec, data: unknown, join?: JoinInput) => React.ReactNode;
   onCancelJob: () => void;
   /** Submit an action from an editor and learn how it went (true = it ran and succeeded). */
   submit?: (action: PublicActionLike, params: Record<string, unknown>, extra?: { origin?: unknown; savedFrom?: string }) => Promise<{ ok: boolean; error?: string }>;
@@ -188,7 +189,7 @@ function BlockView({ block, ctx, ui, toolbar }: { block: Block; ctx: ViewContext
     case 'view': {
       // A path that starts with `datasets.` or `context.` reads the screen's context; any other reads the widget's data.
       const data = block.path ? (/^(datasets|context)\./.test(block.path) ? pathOf(ctx, block.path) : pathOf(ctx.data, block.path)) : ctx.data;
-      return <>{ui.renderView(block.view, data)}</>;
+      return <>{ui.renderView(block.view, data, joinInputFor(block.view.join, ctx))}</>;
     }
   }
 }
@@ -200,6 +201,16 @@ function pathOf(data: unknown, path: string): unknown {
     cur = (cur as Record<string, unknown>)[part];
   }
   return cur;
+}
+
+/** The other list of a table's `join`, with whether it is ready: a dataset that has not arrived yet keeps the table painting. */
+function joinInputFor(join: ViewJoin | undefined, ctx: ViewContext): JoinInput | undefined {
+  if (!join) return undefined;
+  const data = pathOf(ctx, join.path);
+  if (data !== undefined) return { spec: join, data, status: 'ready' };
+  const alias = join.path.startsWith('datasets.') ? join.path.slice('datasets.'.length).split('.')[0] : '';
+  const state = alias ? ctx.datasetState?.[alias] : undefined;
+  return { spec: join, data, status: state === 'error' ? 'error' : 'loading' };
 }
 
 function Tabs({ block, ctx, ui }: { block: Extract<Block, { type: 'tabs' }>; ctx: ViewContext; ui: LayoutUi }) {

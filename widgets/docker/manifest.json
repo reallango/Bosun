@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "docker",
   "name": "Docker Containers",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Containers on the host with logs, a shell, start, stop and restart; edit a container, create containers and stacks (a compose file, or one from a Git repository), back containers and stacks up with restic (volumes, mapped folders, stack files and the image, with the pinned image version) and restore them, update containers and stacks to newer images with a health check and automatic rollback, a Shell page, a Shell look for a dashboard, and a Manage page for images, volumes, networks and backups.",
   "author": "Bosun",
   "requires": {
-    "api": 18
+    "api": 19
   },
   "permissions": [
     {
@@ -1630,7 +1630,7 @@
               "param": "name"
             },
             "when": {
-              "field": "update_available",
+              "field": "update.update_available",
               "equals": true
             },
             "kind": "script",
@@ -1639,17 +1639,17 @@
                 "type": "string",
                 "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$",
                 "maxLength": 128,
-                "from": "container"
+                "from": "update.container"
               },
               "stack": {
                 "type": "text",
                 "maxLength": 63,
-                "from": "stack"
+                "from": "update.stack"
               },
               "service": {
                 "type": "text",
                 "maxLength": 63,
-                "from": "service"
+                "from": "update.service"
               },
               "health_timeout": {
                 "type": "number",
@@ -1682,7 +1682,7 @@
             ],
             "after": "refresh",
             "confirm": {
-              "title": "Update {container}?",
+              "title": "Update {name}?",
               "text": "Bosun pulls the image, replaces the container (or only the changed services of its stack) with the same settings on the new image, waits for it to be healthy and rolls back automatically if it is not. The previous image is kept.",
               "destructive": false
             },
@@ -1698,7 +1698,7 @@
               "param": "name"
             },
             "when": {
-              "field": "update_available",
+              "field": "update.update_available",
               "equals": true
             },
             "kind": "script",
@@ -1707,17 +1707,17 @@
                 "type": "string",
                 "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$",
                 "maxLength": 128,
-                "from": "container"
+                "from": "update.container"
               },
               "stack": {
                 "type": "text",
                 "maxLength": 63,
-                "from": "stack"
+                "from": "update.stack"
               },
               "service": {
                 "type": "text",
                 "maxLength": 63,
-                "from": "service"
+                "from": "update.service"
               },
               "health_timeout": {
                 "type": "number",
@@ -1795,7 +1795,7 @@
             ],
             "after": "refresh",
             "confirm": {
-              "title": "Back up, then update {container}?",
+              "title": "Back up, then update {name}?",
               "text": "Bosun takes a restic backup first and stops when it fails. Otherwise it pulls the image, replaces the container (or only the changed services of its stack) with the same settings on the new image, waits for it to be healthy and rolls back automatically if it is not. The previous image is kept.",
               "destructive": false
             },
@@ -5465,12 +5465,6 @@
                 "dataset": "image_updates",
                 "args": {}
               },
-              "updates_summary": {
-                "dataset": "image_updates_summary",
-                "args": {
-                  "mode": "literal:summary"
-                }
-              },
               "backups": {
                 "dataset": "backups",
                 "args": {}
@@ -5519,11 +5513,23 @@
                           },
                           {
                             "label": "Updates available",
-                            "value": "{datasets.updates_summary.available}",
-                            "sub": "of {datasets.updates_summary.total} containers",
+                            "count": {
+                              "path": "datasets.updates",
+                              "where": {
+                                "field": "update_available",
+                                "equals": true
+                              }
+                            },
+                            "sub": "of {datasets.system.containers.total} containers",
                             "tone": {
                               "warning": {
-                                "field": "datasets.updates_summary.available",
+                                "count": {
+                                  "path": "datasets.updates",
+                                  "where": {
+                                    "field": "update_available",
+                                    "equals": true
+                                  }
+                                },
                                 "gt": 0
                               }
                             },
@@ -5734,12 +5740,32 @@
                         "view": {
                           "type": "table",
                           "empty": "No containers",
+                          "summary": [
+                            {
+                              "label": "containers"
+                            },
+                            {
+                              "label": "updates available",
+                              "where": {
+                                "field": "update.update_available",
+                                "equals": true
+                              }
+                            }
+                          ],
                           "filter": {
                             "fields": [
                               "name",
-                              "image"
+                              "image",
+                              "update.note"
                             ],
                             "placeholder": "Filter"
+                          },
+                          "join": {
+                            "path": "datasets.updates",
+                            "on": {
+                              "name": "container"
+                            },
+                            "as": "update"
                           },
                           "columns": [
                             {
@@ -5767,6 +5793,17 @@
                               "title": "Ports",
                               "value": "{ports}",
                               "format": "text"
+                            },
+                            {
+                              "title": "Update",
+                              "value": "{update.update}",
+                              "format": "badge"
+                            },
+                            {
+                              "title": "Note",
+                              "value": "{update.note}",
+                              "format": "text",
+                              "hideBelow": "md"
                             }
                           ],
                           "rowActions": [
@@ -5778,69 +5815,18 @@
                             "restart",
                             "stop",
                             "start",
+                            "container_update",
+                            "container_update_backup",
                             "remove"
                           ],
                           "bulk": [
                             "stop",
                             "start",
+                            "container_update",
+                            "container_update_backup",
                             "remove"
                           ]
                         }
-                      },
-                      {
-                        "type": "section",
-                        "title": "Image updates",
-                        "defaultOpen": true,
-                        "summary": "{datasets.updates_summary.available} available",
-                        "blocks": [
-                          {
-                            "type": "view",
-                            "path": "datasets.updates",
-                            "view": {
-                              "type": "table",
-                              "empty": "No containers to check",
-                              "filter": {
-                                "fields": [
-                                  "container",
-                                  "image",
-                                  "note"
-                                ],
-                                "placeholder": "Filter"
-                              },
-                              "columns": [
-                                {
-                                  "title": "Container",
-                                  "value": "{container}",
-                                  "format": "text",
-                                  "sort": "container"
-                                },
-                                {
-                                  "title": "Image",
-                                  "value": "{image}",
-                                  "format": "text"
-                                },
-                                {
-                                  "title": "Update",
-                                  "value": "{update}",
-                                  "format": "text"
-                                },
-                                {
-                                  "title": "Note",
-                                  "value": "{note}",
-                                  "format": "text"
-                                }
-                              ],
-                              "rowActions": [
-                                "container_update",
-                                "container_update_backup"
-                              ],
-                              "bulk": [
-                                "container_update",
-                                "container_update_backup"
-                              ]
-                            }
-                          }
-                        ]
                       }
                     ]
                   },

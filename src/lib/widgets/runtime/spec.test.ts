@@ -209,6 +209,28 @@ describe('validateWidgetSpec', () => {
     }).ok).toBe(false);
   });
 
+  it('joins another list into a table by a matching field', () => {
+    const good = bad(s => {
+      s.view = {
+        type: 'table',
+        columns: [{ title: 'Name', value: '{name}' }, { title: 'Update', value: '{update.update}' }],
+        filter: { fields: ['name', 'update.note'] },
+        join: { path: 'datasets.updates', on: { name: 'container' }, as: 'update' },
+      };
+    });
+    if (!good.ok) throw new Error(good.error);
+    expect(good.value.view.join).toEqual({ path: 'datasets.updates', on: { name: 'container' }, as: 'update' });
+
+    const table = (join: unknown) => (s: any) => { s.view = { type: 'table', columns: [{ title: 'Name', value: '{name}' }], join }; };
+    expect(bad(s => { s.view = { type: 'list', row: { title: '{name}', actions: [] }, join: { path: 'datasets.updates', on: { name: 'container' }, as: 'update' } }; }).ok).toBe(false);
+    expect(bad(table({ path: 'not a path', on: { name: 'container' }, as: 'update' })).ok).toBe(false);
+    expect(bad(table({ path: 'datasets.updates', on: {}, as: 'update' })).ok).toBe(false);
+    expect(bad(table({ path: 'datasets.updates', on: { name: 'container' }, as: 'Bad As' })).ok).toBe(false);
+    expect(bad(table({ path: 'datasets.updates', on: { 'bad field': 'container' }, as: 'update' })).ok).toBe(false);
+    expect(bad(table({ path: 'datasets.updates', on: { name: 'bad field' }, as: 'update' })).ok).toBe(false);
+    expect(bad(table('datasets.updates')).ok).toBe(false);
+  });
+
   it('is validated as part of a package manifest, against the package permissions', () => {
     const perm = (id: string) => ({ id, label: id, description: 'd', group: 'Dk', defaultLevel: 'admin', risk: 'high', scope: 'server' });
     const manifest = (spec: any) => ({ schema: 1, id: 'dk', name: 'Dk', version: '0.0.1', permissions: [perm('dk.control'), perm('dk.logs'), perm('dk.view')], widgets: [{ type: 'dk_w', display_name: 'Dk', spec }] });

@@ -97,6 +97,7 @@ function blockLevel(b: Obj, widgetDefault: Size | null): number {
     case 'credentials': bump(12); break;
     case 'gates': bump(16); break;
     case 'terminal': bump(18); break;
+    case 'view': if (isObj(b.view)) bump(viewLevel(b.view, widgetDefault)); break;
     default: break;
   }
   return level;
@@ -109,6 +110,7 @@ function viewLevel(view: Obj, widgetDefault: Size | null): number {
   const walk = (v: Obj) => {
     if (given(v, 'defaultSort') || given(v, 'open')) bump(4);
     if (given(v, 'bulk')) bump(4);
+    if (given(v, 'join')) bump(19);
     if (Array.isArray(v.blocks)) {
       for (const b of v.blocks) if (isObj(b)) bump(blockLevel(b, widgetDefault));
     }
@@ -213,8 +215,8 @@ describe('every bundled package declares the API level it uses', () => {
       const raw = JSON.parse(fs.readFileSync(path.join(widgetsDir(), id, 'manifest.json'), 'utf8')) as Obj;
       const needed = manifestLevel(raw);
       const declared = requiredApiLevel(isObj(raw.requires) ? (raw.requires as never) : undefined);
-      // Derived from the README's history table; 18 is the newest level this build knows.
-      expect(needed).toBeLessThanOrEqual(18);
+      // Derived from the README's history table; 19 is the newest level this build knows.
+      expect(needed).toBeLessThanOrEqual(19);
       expect(declared).toBeGreaterThanOrEqual(needed);
     });
   }
@@ -225,6 +227,17 @@ describe('every bundled package declares the API level it uses', () => {
       screens: { shell: { kind: 'page', blocks: [{ type: 'terminal', action: 'go' }] } },
     } }] };
     expect(manifestLevel(terminal)).toBe(18);
+  });
+
+  it('asks for level 19 for a joined table, including inside a view block', () => {
+    const joined = { widgets: [{ type: 'sample', spec: {
+      version: 2,
+      screens: { manage: { kind: 'page', blocks: [{ type: 'view', view: {
+        type: 'table', columns: [{ title: 'Name', value: '{name}' }],
+        join: { path: 'datasets.updates', on: { name: 'container' }, as: 'update' },
+      } }] } },
+    } }] };
+    expect(manifestLevel(joined)).toBe(19);
   });
 
   it('asks for level 17 for a columns meter layout and keeps grid at level 11', () => {

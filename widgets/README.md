@@ -81,6 +81,7 @@ until the node is updated.
 | 16 | A `gates` layout block (`{ "type": "gates" }`, optional `empty`): the container gates of the screen's server and this widget type, with enable, delete, edit, Run as me and the empty hint. It needs the widget's `reachability` block, and opens gates on the Manage page instead of a Bosun settings page. |
 | 17 | Alternative minimum footprints: `min_sizes` on a widget or on `looks.options` (`[{ "w": 6, "h": 4 }, { "w": 3, "h": 7 }]`, 1-4 shapes). A size is allowed when it reaches one shape in both dimensions, so a widget can be wide and short or narrow and tall. `min_size` remains shorthand for one shape; `min_size` and `min_sizes` cannot both be set on the same object. Also `layout: "columns"` on a `meters` block: one horizontal line per item in as many 8rem columns as fit, with the row pitch shrinking the font, bar and gap before it scrolls. A package that uses either sets `requires.api` to 17. |
 | 18 | A `terminal` layout block: an interactive shell view for one target of a terminal action. `{ "type": "terminal", "action": "shell", "path": "data", "only": { "field": "state", "equals": "running" }, "label": "{name}", "detail": "{image}", "empty": "No running containers" }`. It reuses that action's command, target field and `refPattern` (the server signs and checks it exactly as for the action's own button) and its `terminal.session` prefix; the browser keeps the live shell under `<terminal.session>:<serverId>:<target>` so it survives leaving the page. A package that uses it sets `requires.api` to 18. Also manifest sizes (`min_size`, `min_sizes`, `default_size`) may use half steps such as `3.5`, which an older Bosun rejects; a package that uses them sets `requires.api` to 18. |
+| 19 | `join` on a table view: each row of the table also gets the matching row of another list of the context (usually a screen dataset), under a name the columns, `when` conditions, filters, sorts and action parameters can read. `{ "join": { "path": "datasets.updates", "on": { "name": "container" }, "as": "update" } }` matches a container row whose `name` equals the update row's `container` and makes `{update.update}`, `{update.note}` and `{ "field": "update.update_available", "equals": true }` available. A base row without a match keeps its own fields. While the other list is still loading (or has failed) the table shows its base rows, the joined cells show "Checking…" (or "—" on failure), and conditions on the joined fields are false. A joined dataset does not hold back the screen's first paint. A package that uses it sets `requires.api` to 19. |
 
 New spec keys that an older Bosun cannot honour raise the level in `src/lib/widgets/api-level.ts`; keys an older
 Bosun can safely ignore (because it renders the widget sensibly without them) do not.
@@ -340,6 +341,35 @@ screen would pass it. Rows answer Enter as well as a click. Without `open`, rows
 At the largest size class (a full-page or dialog screen, or a wide widget) a table shows at most two row actions as icons
 and puts the rest in a per-row ⋯ menu, destructive actions last and in red. A smaller table keeps showing every action,
 as before. An older Bosun ignores these keys and renders the table without sorting or row details.
+
+### Joining another list
+
+A table can read a second list of the context (level 19) and add the matching row of it to each base row. This keeps two
+datasets apart when one is slow: the Docker package lists containers from its fast `data` and joins the `updates` dataset,
+which asks each registry, so the container list does not wait for that check.
+
+```jsonc
+"view": {
+  "type": "table",
+  "join": { "path": "datasets.updates", "on": { "name": "container" }, "as": "update" },
+  "columns": [
+    { "title": "Name", "value": "{name}" },
+    { "title": "Update", "value": "{update.update}", "format": "badge" },
+    { "title": "Note", "value": "{update.note}" }
+  ],
+  "filter": { "fields": ["name", "image", "update.note"] }
+}
+```
+
+`on` maps a field of the base row to a field of the other list; every pair must be equal (compared as text). The first
+matching row is added under `as`, so columns, `when` conditions, filter fields, `sort` fields and action parameters
+(`"from": "update.stack"`) can read it. A base row without a match keeps its own fields, and conditions on the joined
+fields are false for it (so an update action stays hidden).
+
+While the joined list is loading, the table still shows its base rows: the cells that read `{as.…}` show "Checking…"
+(and "—" when the list failed), and actions whose `when` reads a joined field stay hidden. A joined dataset also does not
+hold back a screen's first paint; the rest of the screen shows as soon as the other datasets are there. An older Bosun
+ignores `join` and renders the table without the joined fields.
 
 ### Bulk actions
 
@@ -899,11 +929,13 @@ server; the API action is `{ "action": "set_setting", "name": "OLLAMA_CONTEXT_LE
 
 ## Docker Containers: manual updates
 
-The Docker Containers package (1.0.28) can install a newer image by hand, one container or all at once, with a
-health check and an automatic rollback. On the Manage page, the Containers tab lists every container whose registry has
-a newer image for the tag it runs; each row with an update has an **Update** action, and the table's selection offers the
-same action as a bulk update (select the rows, or the header checkbox for all of them). The Stacks tab has **Update
-images** for a Bosun-managed stack.
+The Docker Containers package (1.7.0) can install a newer image by hand, one container or all at once, with a
+health check and an automatic rollback. On the Manage page, the Containers tab lists every container in one table: its
+**Update** column comes from the registry check (the `image_updates` dataset, joined by container name), its **Note**
+column says why a check could not decide, and the summary above the table counts how many containers have an update. A
+row with an update has **Update** and **Back up, then update** actions; the table's selection offers the same as bulk
+updates, and rows without an update are skipped and counted. The Stacks tab has **Update images** for a Bosun-managed
+stack.
 
 What the update does:
 

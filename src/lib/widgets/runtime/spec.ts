@@ -155,6 +155,16 @@ export interface FieldSpec { label: string; value: string; format: (typeof FORMA
 /** One column of a table view. `sort` names a raw row field to sort by (the value shown may be formatted). */
 export interface TableColumn { title: string; value: string; format: (typeof FORMATS)[number]; hideBelow?: WidgetSize; sort?: string }
 
+/**
+ * A table view that also reads another list of the context (usually a screen dataset, `datasets.updates`). Each base row
+ * gets the first row of that list whose `on` fields equal its own, under the name `as`, so columns, `when` conditions,
+ * filters, sorts and action parameters can read `{as.field}`. A base row without a match keeps its own fields only.
+ *
+ * `on` maps a field of the base row to a field of the other list: `{ "name": "container" }` matches a container row
+ * whose `name` equals the update row's `container`.
+ */
+export interface ViewJoin { path: string; on: Record<string, string>; as: string }
+
 export interface ViewSpec {
   type: 'list' | 'table' | 'text' | 'fields' | 'chart' | 'layout';
   /** A layout view (version 2): sections, forms, buttons and the other views as blocks. */
@@ -170,6 +180,8 @@ export interface ViewSpec {
   /** `inline`: how many row actions show as buttons per size class (the rest go into the row's "more" menu); `subtitleHideBelow` hides the subtitle on small widgets. */
   row?: { dot?: { field: string; colors: Record<string, (typeof DOT_COLORS)[number]> }; title: string; subtitle?: string; badge?: string; actions: string[]; fields?: FieldSpec[]; inline?: InlineActions; subtitleHideBelow?: WidgetSize };
   columns?: TableColumn[];
+  /** A table can read a second list of the context and add its matching row to each base row (level 19). */
+  join?: ViewJoin;
   rowActions?: string[];
   /** A table starts sorted by this column (which must have `sort`) in this direction. */
   defaultSort?: { column: string; dir: 'asc' | 'desc' };
@@ -756,6 +768,7 @@ function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false, 
     view.open = raw.open;
   }
   if (raw.bulk !== undefined && raw.type !== 'table') return fail('view.bulk is only for table views');
+  if (raw.join !== undefined && raw.type !== 'table') return fail('view.join is only for table views');
   if (raw.type === 'list') {
     if (!isObj(raw.row)) return fail('a list view needs "row"');
     const title = text(raw.row.title, 200);
@@ -832,6 +845,22 @@ function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false, 
       if (!target) return fail(`view.defaultSort names the unknown column "${column}"`);
       if (!target.sort) return fail(`view.defaultSort names the column "${column}", which has no "sort"`);
       view.defaultSort = { column, dir: raw.defaultSort.dir };
+    }
+    if (raw.join !== undefined) {
+      if (!isObj(raw.join)) return fail('view.join must be an object');
+      const path = raw.join.path;
+      if (typeof path !== 'string' || !FIELD_RE.test(path)) return fail('view.join.path must be a dotted path such as "datasets.updates"');
+      const on = raw.join.on;
+      if (!isObj(on) || Object.keys(on).length < 1 || Object.keys(on).length > 4) return fail('view.join.on must map 1-4 fields of this table to fields of the other list');
+      const pairs: Record<string, string> = {};
+      for (const [baseField, otherField] of Object.entries(on)) {
+        if (!FIELD_RE.test(baseField) || typeof otherField !== 'string' || !FIELD_RE.test(otherField)) {
+          return fail('view.join.on maps a field name to a field name of the other list');
+        }
+        pairs[baseField] = otherField;
+      }
+      if (typeof raw.join.as !== 'string' || !ID_RE.test(raw.join.as)) return fail('view.join.as must be a field name (lowercase letters, digits and underscores)');
+      view.join = { path, on: pairs, as: raw.join.as };
     }
   }
   return { ok: true, value: view };

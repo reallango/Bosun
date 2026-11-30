@@ -8,6 +8,8 @@ import { useWidgetSize } from '@/components/dashboard/widget-size';
 import { fitsSize, splitActions, splitRowActions } from '@/lib/widgets/runtime/size';
 import { nextSortDir, sortRows, type SortState } from '@/lib/widgets/runtime/sort';
 import { bulkCandidates, bulkNames, rowKey, rowLabel, selectAll, selectedRows, toggleSelected, type BulkCandidate } from '@/lib/widgets/runtime/bulk';
+import { joinRows, type JoinInput } from '@/lib/widgets/runtime/join';
+import { matchesQuery } from '@/lib/widgets/runtime/row-filter';
 import { ConfirmActionDialog } from '@/components/widgets/shared/ConfirmActionDialog';
 import { LayoutGrid, List, Package, Plus, RefreshCw, Settings, SquareTerminal } from 'lucide-react';
 import { useWidgetData } from '@/hooks/useWidgetData';
@@ -111,10 +113,12 @@ export interface V1Props {
   settings?: Record<string, unknown>;
   /** A layout widget body: the fields list fits its measured box and leaves the outer body as the only scroller. */
   fit?: boolean;
+  /** A table's other list (`view.join`), and whether it has arrived yet. */
+  join?: JoinInput;
 }
 
 /** A version 1 view (list, table, fields, text, chart) over some data, with its filter, toggles, summary and row actions. */
-export function V1View({ view, data, widgetId, serverId, widgetType, reachability, actions, allowed, busy, start, run, waitForJob, refresh, notify, page, openRow, settings, fit = false }: V1Props) {
+export function V1View({ view, data, widgetId, serverId, widgetType, reachability, actions, allowed, busy, start, run, waitForJob, refresh, notify, page, openRow, settings, fit = false, join }: V1Props) {
   const [query, setQuery] = useState('');
   const [gateRow, setGateRow] = useState<Row | null>(null);
   const gates = useGates(serverId, !!reachability);
@@ -136,17 +140,20 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
   }, [view.defaultSort, view.columns]);
   const [sort, setSort] = useState<SortState | null>(defaultSort);
 
+  // The base rows, each with the matching row of the joined list under `join.spec.as` (when there is one).
+  const all: Row[] = useMemo(() => {
+    const base = Array.isArray(data) ? (data as Row[]) : data && typeof data === 'object' ? [data as Row] : [];
+    return joinRows(base, join);
+  }, [data, join]);
+
   const rows: Row[] = useMemo(() => {
     if (view.type === 'text' || view.type === 'fields' || view.type === 'chart' || view.type === 'layout') return [];
-    const list = Array.isArray(data) ? (data as Row[]) : data && typeof data === 'object' ? [data as Row] : [];
-    const q = query.trim().toLowerCase();
-    const filtered = list.filter(r => {
+    const filtered = all.filter(r => {
       for (const t of view.toggles ?? []) if (!toggles[t.key] && evalCond(t.hideWhen, r)) return false;
-      if (q && view.filter) return view.filter.fields.some(f => String(getPath(r, f) ?? '').toLowerCase().includes(q));
-      return true;
+      return matchesQuery(r, query, view.filter?.fields);
     });
     return sort ? sortRows(filtered, sort.field, sort.dir) : filtered;
-  }, [data, view, query, toggles, sort]);
+  }, [all, view, query, toggles, sort]);
   const { size } = useWidgetSize();
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   const [bulkConfirm, setBulkConfirm] = useState<BulkCandidate<PublicAction> | null>(null);
@@ -154,7 +161,6 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
 
   if (view.type === 'chart') return <MetricsChartWidget widgetId={widgetId} serverId={serverId} defaultMetrics={view.chart?.metrics} config={settings} />;
   if (data === null || data === undefined) return <div className="p-2 text-sm text-muted-foreground">Waiting for the first data from this host…</div>;
-  const all: Row[] = Array.isArray(data) ? (data as Row[]) : [];
 
   // Bulk selection is for page-size tables: a dashboard widget keeps its compact row actions.
   const bulkEnabled = page === true && view.type === 'table' && (view.bulk?.length ?? 0) > 0 && !!run;
@@ -234,6 +240,12 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
     onKeyDown: (e: React.KeyboardEvent) => { if (e.key === 'Enter') { e.preventDefault(); openRowFor(row); } },
   } : {};
   const columns = (view.columns ?? []).filter(c => fitsSize(c, size));
+  // A cell that reads the joined list says so while that list is missing, instead of looking empty.
+  const joinPending = !!join && join.status !== 'ready';
+  const joinedPlaceholder = (template: string): string | null => {
+    if (!joinPending || !join || !template.includes(`{${join.spec.as}.`)) return null;
+    return join.status === 'loading' ? 'Checking…' : '—';
+  };
   const showSubtitle = !view.row?.subtitleHideBelow || fitsSize({ hideBelow: view.row.subtitleHideBelow }, size);
   const summary = (view.summary ?? []).filter(s => fitsSize(s, size));
   const showFilter = !!view.filter && fitsSize(view.filter, size);
@@ -316,6 +328,8 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
                   </td>
                 )}
                 {cols.map((c, ci) => {
+                  const placeholder = joinedPlaceholder(c.value);
+                  if (placeholder !== null) return <td key={c.title} className="px-2 py-1 text-muted-foreground">{placeholder}</td>;
                   const text = formatValue(fillTemplate(c.value, row), c.format);
                   const bar = c.format === 'bar' ? Number(fillTemplate(c.value, row)) : NaN;
                   return <td key={c.title} className="px-2 py-1">{c.format === 'badge' ? <span className="rounded bg-muted px-1">{text}</span> : Number.isFinite(bar) ? <div className="min-w-[4rem]"><div className="text-right">{text}</div><Bar value={bar} /></div> : text}{ci === 0 && <ReachabilityBadge gate={gates.byResource.get(resourceOf(row))} />}</td>;
@@ -485,9 +499,9 @@ export function DeclarativeWidget({ widgetId, widgetType, serverId }: Props) {
   const actionsById = new Map(spec.actions.map(a => [a.id, a]));
   const fullCtx: ViewContext = { ...ctx, job };
 
-  const renderV1 = (v: ViewSpec, d: unknown, inLayout: boolean) => (
+  const renderV1 = (v: ViewSpec, d: unknown, inLayout: boolean, join?: JoinInput) => (
     <V1View view={v} data={d} widgetId={widgetId} serverId={serverId} widgetType={widgetType} reachability={spec.reachability} actions={actionsById} allowed={allowed} busy={busy} start={start}
-      run={runner.run} waitForJob={runner.waitForJob} refresh={refresh} notify={setNotice} page={false} settings={ctx.config} fit={inLayout}
+      run={runner.run} waitForJob={runner.waitForJob} refresh={refresh} notify={setNotice} page={false} settings={ctx.config} fit={inLayout} join={join}
       openRow={(id, row) => { if (spec.screens?.[id]) setDetail({ id, row }); }} />
   );
   const v1 = (v: ViewSpec, d: unknown) => renderV1(v, d, false);
@@ -497,7 +511,7 @@ export function DeclarativeWidget({ widgetId, widgetType, serverId }: Props) {
     allowed,
     busy,
     onAction: (a, params) => start(a, null, params),
-    renderView: (v, d) => renderV1(v, d, true),
+    renderView: (v, d, join) => renderV1(v, d, true, join),
     onCancelJob: () => { runner.cancelJob().catch(err => setNotice(`Cancel failed: ${err instanceof Error ? err.message : String(err)}`)); },
     submit: runner.submit,
     serverId,
