@@ -108,6 +108,7 @@ export function DashboardView({ dashboardId, name, type, serverId, serverName, o
         )}
         dashboardId={dashboardId}
         widgets={widgets}
+        showServer={type !== 'server'}
         onLayoutChange={updateLayout}
         editable={editing && canEdit}
         onWidgetRemoved={refresh}
