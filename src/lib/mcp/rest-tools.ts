@@ -981,7 +981,7 @@ export function restTools(): CatalogTool[] {
     def({
       name: 'widget_packages_available', title: 'List available widget packages', method: 'GET', route: 'widget-packages/available',
       query: [{ arg: 'refresh', trueValue: '1' }], readOnly: true,
-      description: 'Packages offered by the configured repository and branch, with install/upgrade state. Full access (a Full access API key or a signed-in user).',
+      description: 'Packages offered by the configured repository and branch, with install/upgrade state, required widget API levels, blocked updates and the cluster level. Full access (a Full access API key or a signed-in user).',
       properties: { refresh: bool('Skip the 5-minute cache.') },
     }),
     def({

@@ -85,6 +85,52 @@ function str(v: unknown, max: number): string | null {
   return typeof v === 'string' && v.trim().length > 0 && v.length <= max ? v.trim() : null;
 }
 
+/** The fields a listing can show before full validation, read best-effort from raw JSON. */
+export interface ManifestPreview {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  author: string;
+  requiresApi: number;
+}
+
+/**
+ * Read the fields the package list needs without validating the rest of the manifest. A package that needs a newer
+ * widget API may use keys this Bosun does not know, so its API level is checked before validation.
+ */
+export function previewManifest(raw: unknown): ManifestPreview {
+  const m = raw && typeof raw === 'object' && !Array.isArray(raw) ? raw as Record<string, unknown> : {};
+  const text = (v: unknown, max: number) => typeof v === 'string' && v.trim() ? v.trim().slice(0, max) : '';
+  const req = m.requires && typeof m.requires === 'object' && !Array.isArray(m.requires)
+    ? (m.requires as Record<string, unknown>).api
+    : undefined;
+  return {
+    id: text(m.id, 40), name: text(m.name, 80), version: text(m.version, 40),
+    description: text(m.description, 500), author: text(m.author, 120),
+    requiresApi: typeof req === 'number' && Number.isInteger(req) && req >= 1 && req <= 1_000_000 ? req : 1,
+  };
+}
+
+/** A safe, minimal manifest for a package that is listed but refused before validation. */
+export function previewPackageManifest(raw: unknown, fallbackId: string): PackageManifest {
+  const p = previewManifest(raw);
+  return {
+    schema: MANIFEST_SCHEMA,
+    id: PACKAGE_ID_RE.test(p.id) ? p.id : fallbackId,
+    name: p.name || fallbackId,
+    version: VERSION_RE.test(p.version) ? p.version : '0.0.0',
+    description: p.description,
+    author: p.author,
+    widgets: [],
+    permissions: [],
+    network: [],
+    secrets: [],
+    credentials: [],
+    requires: { api: p.requiresApi },
+  };
+}
+
 /**
  * Validate a parsed manifest. `reservedTypes` / `reservedIds` are the system widget types and
  * package ids a package must not take over.

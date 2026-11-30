@@ -50,6 +50,24 @@ describe('POST /api/widget-packages/import and the widget API level', () => {
     expect(install).not.toHaveBeenCalled();
   });
 
+
+  it('refuses a package for a newer API before validating spec keys this Bosun does not know', async () => {
+    const futureWidget = {
+      type: 'alpha_w', display_name: 'Alpha',
+      spec: { version: 1, data: { source: 'snapshot', section: 'services', permission: 'alpha.view' }, view: { type: 'future-view' } },
+    };
+    const res = await importZip(manifest({
+      requires: { api: 99 },
+      permissions: [{ id: 'alpha.view', label: 'View', description: 'View it', group: 'Alpha', defaultLevel: 'viewer', risk: 'low', scope: 'server' }],
+      widgets: [futureWidget],
+    }));
+    expect(res.status).toBe(422);
+    expect(await res.json()).toEqual({
+      error: { message: 'This widget needs a newer Bosun (widget API level 99; this Bosun has 18). Update Bosun first.', code: 'NEWER_BOSUN_REQUIRED' },
+    });
+    expect(install).not.toHaveBeenCalled();
+  });
+
   it('refuses the same package on a dry run too', async () => {
     const res = await importZip(manifest({ requires: { api: 99 } }), '?dry_run=1');
     expect(res.status).toBe(422);

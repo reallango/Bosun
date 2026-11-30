@@ -1,7 +1,8 @@
 'use client';
 
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { Download, KeyRound, Lock, Package, Settings as Cog, Trash2 } from 'lucide-react';
+import Link from 'next/link';
+import { Download, KeyRound, Lock, Package, Settings as Cog, Trash2, TriangleAlert } from 'lucide-react';
 import { PageHeader } from '@/components/settings/PageHeader';
 import { Button } from '@/components/ui/button';
 import { LoadingSpinner } from '@/components/shared/LoadingSpinner';
@@ -14,6 +15,8 @@ import PackageSecrets from '@/components/settings/PackageSecrets';
 import { ConfirmActionDialog } from '@/components/widgets/shared/ConfirmActionDialog';
 import { WidgetRepositories, type WidgetRepository } from '@/components/settings/WidgetRepositories';
 import { channelName } from '@/lib/channels';
+import { WIDGET_API_LEVEL } from '@/lib/widgets/api-level';
+import type { ApiLevelBanner, BlockedUpdate } from '@/lib/widgets/api-level-status';
 
 interface InstalledItem {
   id: string;
@@ -28,6 +31,8 @@ interface InstalledItem {
   sourceRepo: string | null;
   widgetTypes: string[];
   permissions: string[];
+  /** The widget API level this package needs. */
+  requiresApi: number;
   secrets?: { id: string; label: string; description: string }[];
 }
 
@@ -39,6 +44,8 @@ interface AvailableItem {
   author: string;
   widgetTypes: string[];
   permissions: string[];
+  /** The widget API level this package needs. */
+  requiresApi: number;
   installedVersion: string | null;
   upgradable: boolean;
   /** The repository the installed package came from, and whether this one is a different repository. */
@@ -107,6 +114,10 @@ export default function WidgetPackagesPage() {
   const [repositories, setRepositories] = useState<WidgetRepository[]>([]);
   const [source, setSource] = useState<SourceInfo | null>(null);
   const [available, setAvailable] = useState<AvailableItem[]>([]);
+  const [apiLevel, setApiLevel] = useState(WIDGET_API_LEVEL);
+  const [banner, setBanner] = useState<ApiLevelBanner | null>(null);
+  const [installedBanner, setInstalledBanner] = useState<ApiLevelBanner | null>(null);
+  const [blockedUpdates, setBlockedUpdates] = useState<Record<string, BlockedUpdate | null>>({});
   const [skipped, setSkipped] = useState<{ dir: string; error: string }[]>([]);
   const [availableError, setAvailableError] = useState('');
   const [loading, setLoading] = useState(true);
@@ -134,10 +145,12 @@ export default function WidgetPackagesPage() {
 
   const loadInstalled = useCallback(async () => {
     try {
-      const d = await api<{ installed: InstalledItem[]; source: SourceInfo; repositories: WidgetRepository[] }>('/api/widget-packages');
+      const d = await api<{ installed: InstalledItem[]; source: SourceInfo; repositories: WidgetRepository[]; apiLevel?: number; banner?: ApiLevelBanner | null }>('/api/widget-packages');
       setInstalled(d.installed);
       setSource(d.source);
       setRepositories(d.repositories);
+      setApiLevel(d.apiLevel ?? WIDGET_API_LEVEL);
+      setInstalledBanner(d.banner ?? null);
       const w = await api<{ widgets: WidgetTypeRow[] }>('/api/custom-widgets');
       setRows(Object.fromEntries(w.widgets.map(r => [r.type, r])));
     } catch (err) {
@@ -151,12 +164,20 @@ export default function WidgetPackagesPage() {
     setLoadingAvailable(true);
     setAvailableError('');
     try {
-      const d = await api<{ packages: AvailableItem[]; skipped: { dir: string; error: string }[] }>(`/api/widget-packages/available${refresh ? '?refresh=1' : ''}`);
+      const d = await api<{
+        packages: AvailableItem[]; skipped: { dir: string; error: string }[]; apiLevel?: number;
+        banner?: ApiLevelBanner | null; installed?: { id: string; blockedUpdate: BlockedUpdate | null }[];
+      }>(`/api/widget-packages/available${refresh ? '?refresh=1' : ''}`);
       setAvailable(d.packages);
       setSkipped(d.skipped);
+      setApiLevel(d.apiLevel ?? WIDGET_API_LEVEL);
+      setBanner(d.banner ?? null);
+      setBlockedUpdates(Object.fromEntries((d.installed ?? []).map(p => [p.id, p.blockedUpdate])));
     } catch (err) {
       setAvailable([]);
       setSkipped([]);
+      setBanner(null);
+      setBlockedUpdates({});
       setAvailableError(errText(err) || 'Could not load the list');
     } finally {
       setLoadingAvailable(false);
@@ -272,6 +293,7 @@ export default function WidgetPackagesPage() {
 
   const system = installed.filter(p => p.system);
   const added = installed.filter(p => !p.system);
+  const warning = banner ?? installedBanner;
 
   if (!isAdmin && !loading) {
     return (
@@ -284,8 +306,18 @@ export default function WidgetPackagesPage() {
 
   return (
     <>
-      <PageHeader title="Widgets" description="Install, update and configure widget packages." />
+      <PageHeader
+        title="Widgets"
+        description="Install, update and configure widget packages."
+        actions={<span className="rounded-md border bg-muted px-2 py-1 text-xs text-muted-foreground">Widget API {apiLevel}</span>}
+      />
       <div className="space-y-4">
+        {warning && (
+          <div role="status" className="flex items-start gap-2 rounded-md border border-yellow-500/40 bg-yellow-500/10 p-3 text-sm">
+            <TriangleAlert className="mt-0.5 size-4 shrink-0 text-yellow-700 dark:text-yellow-400" aria-hidden />
+            <p>{warning.message} <Link className="underline" href="/settings/updates">Settings → Updates</Link></p>
+          </div>
+        )}
         <p className="text-sm text-muted-foreground">
           Widget packages add widgets and the permissions they need. Available packages come from the folder chosen under a repository&apos;s Stable or Dev channel;
           you can also import a package zip. System widgets are built in to Bosun. Use the cog of an installed widget to change its sizes, refresh interval and platforms.
@@ -415,6 +447,7 @@ export default function WidgetPackagesPage() {
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="font-medium">{p.name}</span>
                             <span className="rounded bg-muted px-1 text-xs">v{p.version}</span>
+                            <span className={`text-xs ${p.requiresApi > apiLevel ? 'text-destructive' : 'text-muted-foreground'}`}>needs API {p.requiresApi}</span>
                             {p.installedVersion && !p.upgradable && !p.differentRepository && <span className="rounded bg-green-500/15 px-1 text-[10px] uppercase text-green-700 dark:text-green-400">installed</span>}
                           </div>
                           {p.description && <p className="mt-0.5 text-sm text-muted-foreground">{p.description}</p>}
@@ -472,6 +505,7 @@ export default function WidgetPackagesPage() {
                           <div className="flex flex-wrap items-center gap-2">
                             <span className="font-medium">{p.name}</span>
                             <span className="rounded bg-muted px-1 text-xs">v{p.version}</span>
+                            <span className={`text-xs ${p.requiresApi > apiLevel ? 'text-destructive' : 'text-muted-foreground'}`}>needs API {p.requiresApi}</span>
                             <span className={`rounded px-1 text-[10px] uppercase ${p.source === 'upload' ? 'bg-primary/10 text-primary' : 'bg-muted text-muted-foreground'}`}>{p.source === 'upload' ? 'custom' : 'optional'}</span>
                             <span className="rounded bg-muted px-1 text-[10px] uppercase text-muted-foreground">
                               {p.source === 'github'
@@ -480,6 +514,7 @@ export default function WidgetPackagesPage() {
                             </span>
                           </div>
                           {p.description && <p className="mt-0.5 text-sm text-muted-foreground">{p.description}</p>}
+                          {blockedUpdates[p.id] && <p className="mt-1 text-xs text-amber-700 dark:text-amber-400" role="status">{blockedUpdates[p.id]?.message}</p>}
                         </div>
                       </div>
                       {(() => {
@@ -551,6 +586,7 @@ export default function WidgetPackagesPage() {
                     <Lock className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                     <span className="font-medium">{p.name}</span>
                     <span className="rounded bg-muted px-1 text-xs">v{p.version}</span>
+                    <span className={`text-xs ${p.requiresApi > apiLevel ? 'text-destructive' : 'text-muted-foreground'}`}>needs API {p.requiresApi}</span>
                     <span className="rounded bg-primary/10 px-1 text-[10px] uppercase text-primary">system</span>
                     <span className="min-w-0 basis-full text-xs text-muted-foreground sm:basis-auto sm:flex-1">{p.description}</span>
                   </li>

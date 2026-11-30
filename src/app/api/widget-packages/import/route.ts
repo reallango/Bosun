@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { ok, fail, failFrom } from '@/lib/api/response';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { readZip, ZipError } from '@/lib/widgets/zip';
-import { validateManifest, validateFiles } from '@/lib/widgets/package-manifest';
+import { validateManifest, validateFiles, previewManifest } from '@/lib/widgets/package-manifest';
 import { apiLevelProblem, requiredApiLevel } from '@/lib/widgets/api-level';
 import { clusterInstallProblem } from '@/lib/widgets/cluster-level';
 import { reservedPackageNames } from '@/lib/widgets/system-packages';
@@ -45,11 +45,12 @@ export async function POST(request: NextRequest) {
 
     let raw: unknown;
     try { raw = JSON.parse(entries['manifest.json'].toString('utf8')); } catch { return fail('manifest.json is not valid JSON', 422, 'INVALID_MANIFEST'); }
+    // Check the API level before validation: a package for a newer Bosun may use keys this one does not know.
+    const blockedReason = apiLevelProblem({ api: previewManifest(raw).requiresApi });
+    if (blockedReason) return fail(blockedReason, 422, 'NEWER_BOSUN_REQUIRED');
     const { types, ids } = reservedPackageNames();
     const manifest = validateManifest(raw, { reservedTypes: types, reservedIds: ids });
     if (!manifest.ok) return fail(manifest.error, 422, 'INVALID_MANIFEST');
-    const blockedReason = apiLevelProblem(manifest.value.requires);
-    if (blockedReason) return fail(blockedReason, 422, 'NEWER_BOSUN_REQUIRED');
     // Nodes still on an older Bosun cannot use this version; refuse rather than break the widget there.
     const clusterProblem = await clusterInstallProblem(requiredApiLevel(manifest.value.requires));
     if (clusterProblem) return fail(clusterProblem.message, clusterProblem.status, clusterProblem.code);
