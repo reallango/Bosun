@@ -37,16 +37,6 @@ export const WIDGET_ROUTE_COVERAGE = [
   'POST servers/[serverId]/widget-actions/[widgetType]/[actionId]',
 ];
 
-/** Backwards-compatible container-gate paths that delegate to the generic gate routes. */
-export const COMPAT_ROUTE_COVERAGE = [
-  'GET container-gates',
-  'GET servers/[serverId]/container-gates',
-  'GET servers/[serverId]/container-gates/[container]',
-  'PUT servers/[serverId]/container-gates/[container]',
-  'DELETE servers/[serverId]/container-gates/[container]',
-  'POST servers/[serverId]/container-gates/[container]/check',
-];
-
 export function allowList(): AllowEntry[] {
   return (allowJson as { routes: AllowEntry[] }).routes;
 }
@@ -69,11 +59,6 @@ export function mappedRoutes(tools: CatalogTool[] = allDeclaredTools()): Map<str
   for (const route of WIDGET_ROUTE_COVERAGE) {
     const names = out.get(route) ?? [];
     names.push('generated widget tool');
-    out.set(route, names);
-  }
-  for (const route of COMPAT_ROUTE_COVERAGE) {
-    const names = out.get(route) ?? [];
-    names.push('compatibility alias');
     out.set(route, names);
   }
   return out;

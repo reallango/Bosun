@@ -1,7 +1,7 @@
 import fs from 'fs';
 import path from 'path';
 import { describe, expect, it } from 'vitest';
-import { allowList, checkParity, COMPAT_ROUTE_COVERAGE, mappedRoutes, routeRequiredArgs, VALID_ALLOW_REASONS, allDeclaredTools } from './parity';
+import { allowList, checkParity, mappedRoutes, routeRequiredArgs, VALID_ALLOW_REASONS, allDeclaredTools } from './parity';
 
 const API_DIR = path.resolve(__dirname, '../../app/api');
 const METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS', 'HEAD'] as const;
@@ -102,11 +102,6 @@ describe('MCP parity with the REST API', () => {
       'POST servers/[serverId]/widget-datasets/[widgetType]/[datasetId]',
       'POST servers/[serverId]/widget-actions/[widgetType]/[actionId]',
     ]) expect(mapped.get(route)).toContain('generated widget tool');
-  });
-
-  it('covers the old container-gate paths through compatibility aliases', () => {
-    const mapped = mappedRoutes();
-    for (const route of COMPAT_ROUTE_COVERAGE) expect(mapped.get(route)).toContain('compatibility alias');
   });
 
   it('registers a route loader for every REST-backed tool', () => {
