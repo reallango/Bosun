@@ -4,6 +4,7 @@ import { requireAuth, clientIp } from '@/lib/auth/middleware';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { getInstalledPackage } from '@/lib/widgets/package-store';
+import { invalidateDatasets } from '@/lib/widgets/runtime/execute';
 import {
   createCredential, deleteCredential, getCredentialEntry, listCredentialEntries, updateCredential,
 } from '@/lib/widgets/credentials';
@@ -27,6 +28,11 @@ async function packageOf(type: string): Promise<{ packageId: string; kinds: Cred
   if (!row) return null;
   const found = await getInstalledPackage(String(row.package_id));
   return found ? { packageId: found.pkg.id, kinds: found.pkg.manifest.credentials } : null;
+}
+
+/** Every server an edit can affect; `null` means every server (an entry with no server scope). */
+function affectedServers(...scopes: string[][]): string[] | null {
+  return scopes.some(s => s.length === 0) ? null : Array.from(new Set(scopes.flat()));
 }
 
 async function body(request: NextRequest): Promise<Record<string, unknown>> {
@@ -83,6 +89,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const entry = await createCredential(ctx.packageId, ctx.kind, {
       name: b.name, fields: b.fields, secrets: b.secrets, servers, isDefault: b.isDefault,
     }, auth.userId);
+    if (ctx.kind.id === 'registry') await invalidateDatasets(type, affectedServers(entry.servers));
     await logAudit({ userId: auth.userId, action: AuditActions.WIDGET_CREDENTIAL, status: 'success', ipAddress: clientIp(request) ?? undefined, details: `Created ${ctx.kind.id} credential "${entry.name}" of ${ctx.packageId}` });
     return ok({ entry }, { status: 201 });
   } catch (error) {
@@ -107,6 +114,7 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
     const entry = await updateCredential(ctx.packageId, ctx.kind, id, {
       name: b.name, fields: b.fields, secrets: b.secrets, servers: b.servers, isDefault: b.isDefault,
     }, auth.userId);
+    if (ctx.kind.id === 'registry') await invalidateDatasets(type, affectedServers(existing.servers, entry.servers));
     await logAudit({ userId: auth.userId, action: AuditActions.WIDGET_CREDENTIAL, status: 'success', ipAddress: clientIp(request) ?? undefined, details: `Updated ${ctx.kind.id} credential "${entry.name}" of ${ctx.packageId}` });
     return ok({ entry });
   } catch (error) {
@@ -128,6 +136,7 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
     const denied = await requireKindManage(auth, ctx.kind, existing.servers);
     if (denied) return denied;
     await deleteCredential(ctx.packageId, id, ctx.kind);
+    if (ctx.kind.id === 'registry') await invalidateDatasets(type, affectedServers(existing.servers));
     await logAudit({ userId: auth.userId, action: AuditActions.WIDGET_CREDENTIAL, status: 'success', ipAddress: clientIp(request) ?? undefined, details: `Deleted ${ctx.kind.id} credential "${existing.name}" of ${ctx.packageId}` });
     return ok({ deleted: true });
   } catch (error) {

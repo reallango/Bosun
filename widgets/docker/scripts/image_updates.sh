@@ -88,7 +88,7 @@ budget_skip_note() { # $1 ref
 }
 budget_rate_limited() { REGISTRY_RATE_LIMITED=1; [ -n "$REGISTRY_RATE_LIMITED_AT" ] || REGISTRY_RATE_LIMITED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '%s' "$REGISTRY_NOW"); }
 budget_probe() { # $1 registry, $2 ref; sets PROBE_DIGEST and PROBE_STATUS; reads the rate-limit headers with one HEAD
-  PROBE_DIGEST=''; PROBE_STATUS=''
+  PROBE_DIGEST=''; PROBE_STATUS=''; PROBE_TOKEN_STATUS=''
   [ "$REGISTRY_PROBE" = true ] || return 0
   command -v curl >/dev/null 2>&1 || return 0
   reg=$1; ref=$2
@@ -112,7 +112,10 @@ budget_probe() { # $1 registry, $2 ref; sets PROBE_DIGEST and PROBE_STATUS; read
     service=$(printf '%s' "$www" | sed -n 's/.*service="\([^"]*\)".*/\1/p')
     scope=$(printf '%s' "$www" | sed -n 's/.*scope="\([^"]*\)".*/\1/p')
     if [ -n "$realm" ]; then
-      tok=$(curl -s --max-time 15 ${auth_cfg:+-K "$auth_cfg"} "$realm?service=$service&scope=$scope" 2>/dev/null | sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+      tok_resp=$(curl -s --max-time 15 -w '\n%{http_code}' ${auth_cfg:+-K "$auth_cfg"} "$realm?service=$service&scope=$scope" 2>/dev/null)
+      PROBE_TOKEN_STATUS=$(printf '%s\n' "$tok_resp" | tail -n 1)
+      tok=$(printf '%s\n' "$tok_resp" | sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+      unset tok_resp
       if [ -n "$tok" ]; then
         ( umask 077; printf 'header = "Authorization: Bearer %s"\n' "$tok" > "$auth_cfg" ) 2>/dev/null || :
         HDR=$(curl -s -I --max-time 15 ${auth_cfg:+-K "$auth_cfg"} -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' "$url" 2>/dev/null) || HDR=''
@@ -180,8 +183,8 @@ classify_error() { # $1 = exit code, $2 = stderr file; sets $note
   else
     msg=$(tr -d '\r' < "$2" 2>/dev/null | tail -n 1 | cut -c1-160 | tr -d "$S")
     case "$msg" in
-      *[Uu]nauthorized*|*"authentication required"*|*[Dd]enied*|*"no basic auth"*|*"401"*) note='needs credentials' ;;
-      *"429"*|*[Tt]oo\ [Mm]any\ [Rr]equests*|*toomanyrequests*) note='registry rate limit (add a registry login)' ;;
+      *[Uu]nauthorized*|*"authentication required"*|*[Dd]enied*|*[Ff]orbidden*|*"no basic auth"*|*[Ii]ncorrect\ [Uu]sername*|*[Ii]ncorrect\ [Pp]assword*|*[Ii]nvalid\ [Tt]oken*|*[Ii]nvalid_grant*|*"401"*|*"403"*) note='needs credentials' ;;
+      *"429"*|*[Tt]oo\ [Mm]any\ [Rr]equests*|*toomanyrequests*) note='registry rate limit (add a Registry login under Docker -> Manage -> Credentials)' ;;
       *"not found"*|*"manifest unknown"*|*"no such manifest"*|*"404"*) note='reference not found in the registry' ;;
       *"connection refused"*|*"no such host"*|*"network is unreachable"*|*"i/o timeout"*|*"TLS handshake"*|*x509*|*"dial tcp"*) note='registry unreachable' ;;
       *) note='registry lookup failed' ;;
@@ -198,12 +201,17 @@ registry_host() {
 
 remote_failed() { # $1 = exit code, $2 = stderr file; uses $ref, $repo, $maybe
   classify_error "$1" "$2"
+  # A configured login that the registry refuses is not a missing credential: name the fix.
+  if [ "$note" = 'needs credentials' ]; then
+    login=$(budget_login "$(registry_image_host "$ref")")
+    case "$login" in ''|anonymous) ;; *) note='registry login rejected (check Docker -> Manage -> Credentials)' ;; esac
+  fi
   # A refusal for a name that implies Docker Hub, on an image Docker does not record a pull for, means the repository
   # does not exist there: the image was built here. An image that came from a registry is not refused this way.
   if [ "$maybe" = 1 ] && [ -z "$(registry_host "$repo")" ]; then
     case "$note" in 'needs credentials'|'reference not found in the registry') note='built locally' ;; esac
   fi
-  case "$note" in 'registry rate limit (add a registry login)') budget_rate_limited ;; esac
+  case "$note" in 'registry rate limit (add a Registry login under Docker -> Manage -> Credentials)') budget_rate_limited ;; esac
   printf '%s|||%s\n' "$ref" "$note"
 }
 
@@ -218,6 +226,14 @@ lookup_remote() { # $1 = reference, $2 = repository, $3 = local digest, $4 = may
     return
   fi
   budget_probe "$reg" "$ref"
+  login=$(budget_login "$reg")
+  case "$PROBE_TOKEN_STATUS" in
+    429) budget_rate_limited; printf '%s|||%s\n' "$ref" 'registry rate limit (add a Registry login under Docker -> Manage -> Credentials)'; return ;;
+    401|403) case "$login" in ''|anonymous) ;; *) printf '%s|||%s\n' "$ref" 'registry login rejected (check Docker -> Manage -> Credentials)'; return ;; esac ;;
+  esac
+  if [ "$PROBE_STATUS" = 401 ] || [ "$PROBE_STATUS" = 403 ]; then
+    case "$login" in ''|anonymous) ;; *) printf '%s|||%s\n' "$ref" 'registry login rejected (check Docker -> Manage -> Credentials)'; return ;; esac
+  fi
   if [ -n "$PROBE_DIGEST" ]; then
     printf '%s|%s||\n' "$ref" "$PROBE_DIGEST"
     printf 'REGISTRY_DIGEST %s %s %s\n' "$reg" "$ref" "$PROBE_DIGEST" >> "$REGISTRY_BUDGET_DIR/digests"
@@ -225,7 +241,7 @@ lookup_remote() { # $1 = reference, $2 = repository, $3 = local digest, $4 = may
   fi
   if [ "$PROBE_STATUS" = 429 ]; then
     budget_rate_limited
-    printf '%s|||%s\n' "$ref" 'registry rate limit (add a registry login)'
+    printf '%s|||%s\n' "$ref" 'registry rate limit (add a Registry login under Docker -> Manage -> Credentials)'
     return
   fi
   : > "$errf"

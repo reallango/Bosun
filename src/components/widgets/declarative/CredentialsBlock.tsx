@@ -16,7 +16,7 @@ import type { CredentialEntryView, CredentialKindView, CredentialWriteView } fro
 type Block = { type: 'credentials'; kind: string; title?: string; description?: string; rowAction?: { action: string; label: string; icon?: string }; open?: 'add' };
 
 const emptyDraft = (kind: CredentialKindView | null): CredentialWriteView => ({
-  name: '', fields: Object.fromEntries((kind?.fields ?? []).filter(f => f.type === 'string').map(f => [f.id, ''])),
+  name: '', fields: Object.fromEntries((kind?.fields ?? []).filter(f => f.type === 'string').map(f => [f.id, f.default ?? ''])),
   secrets: {}, servers: [], isDefault: false,
 });
 

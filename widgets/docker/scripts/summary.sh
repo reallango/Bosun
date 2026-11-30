@@ -137,7 +137,7 @@ budget_skip_note() { # $1 ref
 }
 budget_rate_limited() { REGISTRY_RATE_LIMITED=1; [ -n "$REGISTRY_RATE_LIMITED_AT" ] || REGISTRY_RATE_LIMITED_AT=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || printf '%s' "$REGISTRY_NOW"); }
 budget_probe() { # $1 registry, $2 ref; sets PROBE_DIGEST and PROBE_STATUS; reads the rate-limit headers with one HEAD
-  PROBE_DIGEST=''; PROBE_STATUS=''
+  PROBE_DIGEST=''; PROBE_STATUS=''; PROBE_TOKEN_STATUS=''
   [ "$REGISTRY_PROBE" = true ] || return 0
   command -v curl >/dev/null 2>&1 || return 0
   reg=$1; ref=$2
@@ -161,7 +161,10 @@ budget_probe() { # $1 registry, $2 ref; sets PROBE_DIGEST and PROBE_STATUS; read
     service=$(printf '%s' "$www" | sed -n 's/.*service="\([^"]*\)".*/\1/p')
     scope=$(printf '%s' "$www" | sed -n 's/.*scope="\([^"]*\)".*/\1/p')
     if [ -n "$realm" ]; then
-      tok=$(curl -s --max-time 15 ${auth_cfg:+-K "$auth_cfg"} "$realm?service=$service&scope=$scope" 2>/dev/null | sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+      tok_resp=$(curl -s --max-time 15 -w '\n%{http_code}' ${auth_cfg:+-K "$auth_cfg"} "$realm?service=$service&scope=$scope" 2>/dev/null)
+      PROBE_TOKEN_STATUS=$(printf '%s\n' "$tok_resp" | tail -n 1)
+      tok=$(printf '%s\n' "$tok_resp" | sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
+      unset tok_resp
       if [ -n "$tok" ]; then
         ( umask 077; printf 'header = "Authorization: Bearer %s"\n' "$tok" > "$auth_cfg" ) 2>/dev/null || :
         HDR=$(curl -s -I --max-time 15 ${auth_cfg:+-K "$auth_cfg"} -H 'Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json' "$url" 2>/dev/null) || HDR=''
@@ -237,7 +240,7 @@ while IFS= read -r ref; do
     if [ -n "$PROBE_DIGEST" ]; then
       remote_digest=$PROBE_DIGEST
       printf 'REGISTRY_DIGEST %s %s %s\n' "$reg" "$ref" "$remote_digest" >> "$REGISTRY_BUDGET_DIR/digests"
-    elif [ "$PROBE_STATUS" = 429 ]; then
+    elif [ "$PROBE_STATUS" = 429 ] || [ "$PROBE_TOKEN_STATUS" = 429 ]; then
       budget_rate_limited; unknown=$((unknown + 1)); continue
     elif [ "$use_buildx" = 1 ]; then
       remote_digest=$($TMO $D buildx imagetools inspect --format '{{json .Manifest}}' "$ref" 2>/dev/null \

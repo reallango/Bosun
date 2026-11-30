@@ -250,6 +250,26 @@ export async function loadDataset(serverId: string, loaded: LoadedSpec, datasetI
   return { data, collectedAt: new Date(now).toISOString() };
 }
 
+/**
+ * Drop the cached screen-dataset results of a widget type, for some servers or for every server (`null`), after
+ * something outside the scripts changes what they return (a Registry login). The memory cache and the stored copies
+ * are both cleared, so the next view runs the dataset again.
+ */
+export async function invalidateDatasets(widgetType: string, serverIds: string[] | null): Promise<void> {
+  if (serverIds && !serverIds.length) return;
+  for (const key of Array.from(datasetCache.keys())) {
+    const [serverId, type] = key.split('|');
+    if (type === widgetType && (serverIds === null || serverIds.includes(serverId))) datasetCache.delete(key);
+  }
+  const params: unknown[] = [widgetType];
+  let sql = 'DELETE FROM screen_dataset_cache WHERE widget_type = ?';
+  if (serverIds) {
+    sql += ` AND server_id IN (${serverIds.map(() => '?').join(',')})`;
+    params.push(...serverIds);
+  }
+  await rqlite.execute(sql, params).catch(() => undefined);
+}
+
 /** Stop a running job's script on the host (best effort; nothing happens when it has already finished). */
 export async function cancelScript(serverId: string, loaded: LoadedSpec, scriptId: string, jobId: string): Promise<void> {
   const script = loaded.spec.scripts?.[scriptId];

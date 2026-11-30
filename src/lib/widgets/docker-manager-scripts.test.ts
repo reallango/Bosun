@@ -3154,6 +3154,36 @@ esac`);
     expect(jsonRows(r)[0]).toMatchObject({ update_available: null, update: '', note: 'registry unreachable' });
   });
 
+  const fakeCurlToken = (code: string) => fakeCmd('curl', `
+case "$*" in
+  *auth.example*)
+    if [ "${code}" = 429 ]; then printf '{"errors":[{"code":"TOOMANYREQUESTS"}]}\\n429\\n';
+    else printf '{"errors":[{"code":"UNAUTHORIZED","message":"incorrect username or password"}]}\\n401\\n'; fi ;;
+  *) printf 'HTTP/1.1 401 Unauthorized\\nWWW-Authenticate: Bearer realm="https://auth.example/token",service="registry.docker.io",scope="repository:library/nginx:pull"\\n\\n' ;;
+esac`);
+
+  it.skipIf(!hasSh)('names a rejected configured login and points at Credentials', () => {
+    imageFake([{ cid: 'c1', name: 'web', ref: 'nginx:latest', imageId: 'sha256:i1', repoDigests: `["nginx@sha256:${ID}"]` }], {});
+    fakeCurlToken('401');
+    const r = run('image_updates.sh', {}, {
+      BOSUN_PARAM_registry_probe: 'true', BOSUN_PARAM_registry_budget: 'docker.io\tcred-1\t5',
+      BOSUN_PARAM_registry_now: '1700000000', BOSUN_CRED_REGISTRY_LIST: 'docker.io\tme\ttok',
+    });
+    expect(JSON.parse(r.stdout.split('\n')[0])[0]).toMatchObject({ update_available: null, note: 'registry login rejected (check Docker -> Manage -> Credentials)' });
+    expect(lookups()).toHaveLength(0);
+  });
+
+  it.skipIf(!hasSh)('gives a rate limit on the token endpoint its specific note', () => {
+    imageFake([{ cid: 'c1', name: 'web', ref: 'nginx:latest', imageId: 'sha256:i1', repoDigests: `["nginx@sha256:${ID}"]` }], {});
+    fakeCurlToken('429');
+    const r = run('image_updates.sh', {}, {
+      BOSUN_PARAM_registry_probe: 'true', BOSUN_PARAM_registry_budget: 'docker.io\tcred-1\t5',
+      BOSUN_PARAM_registry_now: '1700000000', BOSUN_CRED_REGISTRY_LIST: 'docker.io\tme\ttok',
+    });
+    expect(JSON.parse(r.stdout.split('\n')[0])[0]).toMatchObject({ update_available: null, note: 'registry rate limit (add a Registry login under Docker -> Manage -> Credentials)' });
+    expect(lookups()).toHaveLength(0);
+  });
+
   it.skipIf(!hasSh)('records a registry that needs credentials', () => {
     imageFake([{ cid: 'c1', name: 'app', ref: 'private/app:1', imageId: 'sha256:i1', repoDigests: `["private/app@sha256:${ID}"]` }], {}, true, {
       'private/app:1': 'Error response from daemon: unauthorized: authentication required',
@@ -3289,7 +3319,7 @@ esac`);
       'nginx:latest': 'toomanyrequests: 429 Too Many Requests',
     });
     const row = jsonRows(run('image_updates.sh'))[0];
-    expect(row.note).toBe('registry rate limit (add a registry login)');
+    expect(row.note).toBe('registry rate limit (add a Registry login under Docker -> Manage -> Credentials)');
     expect(row.update_available).toBeNull();
   });
 
