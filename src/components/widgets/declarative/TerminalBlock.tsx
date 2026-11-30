@@ -120,8 +120,8 @@ export function TerminalBlock({ block, ctx, ui }: { block: Extract<Block, { type
   const statusText = status === 'connected' ? 'Connected' : status === 'connecting' ? 'Connecting…' : status === 'error' ? 'Error' : 'Not connected';
 
   return (
-    <div className="flex min-h-[360px] flex-col overflow-hidden rounded-lg border border-border">
-      <div className="flex flex-wrap items-center gap-2 border-b border-border bg-muted/40 px-2 py-1.5">
+    <div className={`flex ${ui.fillHeight ? 'min-h-[320px] flex-1' : 'min-h-[360px]'} flex-col overflow-hidden rounded-lg border border-border`}>
+      <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border bg-muted/40 px-2 py-1.5">
         <label htmlFor={`shell-${block.action}`} className="sr-only">Container</label>
         <select
           id={`shell-${block.action}`}
@@ -154,7 +154,7 @@ export function TerminalBlock({ block, ctx, ui }: { block: Extract<Block, { type
         </div>
       </div>
 
-      <div className="min-h-0 flex-1">
+      <div className="flex min-h-0 flex-1 flex-col">
         {sessionId && (
           <SSHTerminalWidget
             key={sessionId}

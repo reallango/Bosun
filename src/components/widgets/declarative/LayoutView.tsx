@@ -72,6 +72,8 @@ export interface LayoutUi {
   large?: boolean;
   /** A full-page screen: tabs keep the open one in the URL. */
   page?: boolean;
+  /** A page whose terminal block should take the rest of the viewport (every wrapper is a flex column). */
+  fillHeight?: boolean;
   /** The entries of a credential kind (a `credentials` block), their writes, and the server choices. */
   credentials?: {
     load: (kind: string) => Promise<import('@/lib/widgets/runtime/credential-view').CredentialResult<import('@/lib/widgets/runtime/credential-view').CredentialKindView>>;
@@ -103,10 +105,12 @@ export function LayoutBlocks({ blocks, ctx, ui, groupToolbar }: { blocks: Block[
     );
   }
   // Inside a widget the blocks share the whole body; a grid of numbers or a list takes the space the others leave.
+  // A page's terminal block fills the viewport the same way, and the blocks before it keep their own height.
+  const pageFill = !!ui.fillHeight;
   return (
-    <div className={fill ? 'flex h-full min-h-0 flex-col gap-2' : 'space-y-2'}>
+    <div className={fill ? 'flex h-full min-h-0 flex-col gap-2' : pageFill ? 'flex min-h-0 flex-1 flex-col gap-2' : 'space-y-2'}>
       {shown.map((b, i) => (
-        <div key={i} className={bodyBlockClass(fill, b)}>
+        <div key={i} className={pageFill ? (b.type === 'terminal' ? 'flex min-h-0 flex-1 flex-col' : 'shrink-0') : bodyBlockClass(fill, b)}>
           <BlockView block={b} ctx={ctx} ui={ui} />
         </div>
       ))}
