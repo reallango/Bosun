@@ -36,12 +36,13 @@ describe('the columns meter layout', () => {
     expect(items[2]).toContain('>100%<');
   });
 
-  it('flows into at least 8rem columns with rows that share the height', () => {
+  it('uses measured columns and rows that share the height without scrolling', () => {
     const html = render({ width: 360, height: 220, size: 'md' });
     expect(html).toContain('repeat(auto-fill,minmax(8rem,1fr))');
     expect(html).toContain('auto-rows-fr');
-    expect(html).toContain('min-h-[1.1rem]');
-    expect(html).toContain('overflow-auto');
+    expect(html).toContain('grid-template-columns:repeat(2, minmax(0, 1fr))');
+    expect(html).toContain('grid-auto-rows:minmax(0, 1fr)');
+    expect(html).toContain('overflow-hidden');
   });
 
   it('tightens the gaps on a short widget', () => {

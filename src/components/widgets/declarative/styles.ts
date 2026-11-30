@@ -146,12 +146,12 @@ export const METER_GRID_TRACK = 'flex w-full min-h-0 flex-1 items-end overflow-h
 
 /**
  * `layout: "columns"`: one line per item (label, horizontal bar, value) in as many columns as fit. Every column is at
- * least 8rem wide, rows share the height evenly, and each row keeps a 1.1rem floor so the list scrolls only when even
- * that does not fit. The compact variant tightens the gaps for a short widget.
+ * least 8rem wide. A measured, filled list computes its own columns, row pitch and scroll; these classes are the
+ * fallback for a list outside a sized frame.
  */
 export const METER_COLUMNS = 'grid auto-rows-fr gap-x-3 gap-y-1 [grid-template-columns:repeat(auto-fill,minmax(8rem,1fr))]';
 export const METER_COLUMNS_COMPACT = 'grid auto-rows-fr gap-x-2 gap-y-0.5 [grid-template-columns:repeat(auto-fill,minmax(8rem,1fr))]';
-export const METER_COLUMNS_FILL = 'h-full min-h-0 overflow-auto';
+export const METER_COLUMNS_FILL = 'h-full min-h-0';
 export const METER_COLUMN_ITEM = 'flex min-h-[1.1rem] min-w-0 items-center gap-1.5';
 export const METER_COLUMN_LABEL = 'w-9 shrink-0 truncate text-right text-xs tabular-nums text-muted-foreground';
 export const METER_COLUMN_VALUE = 'w-10 shrink-0 truncate text-right text-xs tabular-nums';
