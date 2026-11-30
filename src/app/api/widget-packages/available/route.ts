@@ -6,6 +6,8 @@ import { isDifferentRepository, listInstalledPackages, sameOrigin } from '@/lib/
 import { packageSecretStatus } from '@/lib/widgets/package-secrets';
 import { reviewPackage } from '@/lib/widgets/runtime/review';
 import { requirePackageAdmin, configuredSource } from '@/lib/widgets/package-routes';
+import { requiredApiLevel } from '@/lib/widgets/api-level';
+import { apiLevelBanner, apiLevelStatus, installedApiStatus } from '@/lib/widgets/api-level-status';
 
 /**
  * Packages offered by the configured repository and branch (its package folder), with whether each is installed,
@@ -20,6 +22,15 @@ export async function GET(request: NextRequest) {
     const listing = await listRemotePackagesCached(ref, new URL(request.url).searchParams.get('refresh') === '1', repository);
     const installedList = await listInstalledPackages();
     const installed = new Map(installedList.map(p => [p.id, p]));
+    const level = await apiLevelStatus();
+    const remoteApi = listing.packages.map(p => ({
+      id: p.id, name: p.manifest.name, version: p.manifest.version, requiresApi: p.requiresApi,
+    }));
+    const installedApi = installedList.map(p => ({
+      id: p.id, name: p.name, version: p.version, requiresApi: requiredApiLevel(p.manifest.requires),
+    }));
+    const blocked = installedApiStatus(installedApi, remoteApi, level.apiLevel, { minimum: level.clusterMinimum, nodes: level.nodes });
+    const banner = apiLevelBanner(remoteApi, installedApi, level.apiLevel);
     // Installing over a package from another source or author deletes the secrets stored for it: say so in the review.
     const clears = new Set<string>();
     for (const p of installedList) {
@@ -38,11 +49,17 @@ export async function GET(request: NextRequest) {
         installedVersion: have?.version ?? null, upgradable: !!have && compareVersions(p.manifest.version, have.version) > 0,
         installedRepository: have?.sourceRepo ?? null,
         differentRepository: isDifferentRepository(have, repository.repo),
+        requiresApi: p.requiresApi,
         installable: p.installable, blockedReason: p.blockedReason,
         review: reviewPackage(p.manifest),
       };
     });
-    return ok({ ref, repository, packages, skipped: listing.skipped });
+    return ok({
+      ref, repository, apiLevel: level.apiLevel,
+      clusterMinimum: level.clusterMinimum, laggingNodes: level.lagging, laggingNodeNames: level.lagging.map(n => n.id),
+      cluster: { minimum: level.clusterMinimum, lagging: level.lagging },
+      banner, installed: blocked, packages, skipped: listing.skipped,
+    });
   } catch (error) {
     return failFrom(error);
   }

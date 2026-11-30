@@ -5,7 +5,7 @@
  */
 import crypto from 'crypto';
 import { validateManifest, validateFiles, manifestToJson, MAX_FILES, type PackageManifest, type PackageFiles } from '@/lib/widgets/package-manifest';
-import { apiLevelProblem } from '@/lib/widgets/api-level';
+import { apiLevelProblem, requiredApiLevel } from '@/lib/widgets/api-level';
 import { reservedPackageNames } from '@/lib/widgets/system-packages';
 import { validateRef } from '@/lib/widgets/repository-input';
 import { DEFAULT_SOURCE_REPOSITORY, type SourceRepository } from '@/lib/widgets/repositories';
@@ -25,6 +25,8 @@ type FetchLike = (url: string, init?: { headers?: Record<string, string>; signal
 export interface RemoteEntry {
   id: string;
   manifest: PackageManifest;
+  /** The widget API level the manifest requires (1 when it names none). */
+  requiresApi: number;
   /** False when this Bosun's widget API level is too low for the package; it is still listed so the admin sees why. */
   installable: boolean;
   /** The message to show when `installable` is false. */
@@ -122,7 +124,10 @@ export async function listRemotePackages(
       const parsed = parseManifest(await getText(f, rawUrl(source, ref, `${source.path}/${d.name}/manifest.json`)), d.name);
       if (parsed.ok) {
         const blockedReason = apiLevelProblem(parsed.manifest.requires);
-        packages.push({ id: d.name, manifest: parsed.manifest, installable: blockedReason === null, blockedReason });
+        packages.push({
+          id: d.name, manifest: parsed.manifest, requiresApi: requiredApiLevel(parsed.manifest.requires),
+          installable: blockedReason === null, blockedReason,
+        });
       } else skipped.push({ dir: d.name, error: parsed.error });
     } catch (err) {
       skipped.push({ dir: d.name, error: err instanceof Error ? err.message : String(err) });

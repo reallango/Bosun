@@ -1,5 +1,10 @@
-import { describe, it, expect, vi, afterEach } from 'vitest';
+import { describe, it, expect, vi, afterEach, beforeEach } from 'vitest';
 import { NextRequest } from 'next/server';
+
+const state = vi.hoisted(() => ({
+  installed: [] as Record<string, unknown>[],
+  cluster: { minimum: 18 as number | null, nodes: [{ id: 'node-a', level: 18 as number | null }] },
+}));
 
 const repository = { id: 'bosun', name: 'Bosun', repo: 'reallango/Bosun', path: 'widgets', stableRef: 'main', devRef: 'dev', builtin: true, createdBy: null, createdAt: '' };
 vi.mock('@/lib/widgets/package-routes', () => ({
@@ -7,10 +12,14 @@ vi.mock('@/lib/widgets/package-routes', () => ({
   configuredSource: async () => ({ repository, ref: 'main' }),
 }));
 vi.mock('@/lib/widgets/package-store', () => ({
-  listInstalledPackages: async () => [],
+  listInstalledPackages: async () => state.installed,
   sameOrigin: () => true,
   isDifferentRepository: () => false,
 }));
+vi.mock('@/lib/widgets/cluster-level', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('@/lib/widgets/cluster-level')>();
+  return { ...actual, clusterApiState: async () => state.cluster };
+});
 vi.mock('@/lib/widgets/package-secrets', () => ({ packageSecretStatus: async () => ({}) }));
 
 import { GET } from './route';
@@ -49,6 +58,10 @@ function fakeGithub(manifests: Record<string, unknown>) {
 }
 
 afterEach(() => { vi.unstubAllGlobals(); });
+beforeEach(() => {
+  state.installed = [];
+  state.cluster = { minimum: 18, nodes: [{ id: 'node-a', level: 18 }] };
+});
 
 describe('GET /api/widget-packages/available and the widget API level', () => {
   it('lists a package that needs a newer Bosun as not installable, with the reason', async () => {
@@ -62,10 +75,52 @@ describe('GET /api/widget-packages/available and the widget API level', () => {
     const body = await res.json();
     const byId = new Map(body.data.packages.map((p: { id: string }) => [p.id, p]));
     expect(byId.get('future')).toMatchObject({
+      requiresApi: 99,
       installable: false,
       blockedReason: 'This widget needs a newer Bosun (widget API level 99; this Bosun has 18). Update Bosun first.',
     });
-    expect(byId.get('current')).toMatchObject({ installable: true, blockedReason: null });
-    expect(byId.get('plain')).toMatchObject({ installable: true, blockedReason: null });
+    expect(byId.get('current')).toMatchObject({ requiresApi: 3, installable: true, blockedReason: null });
+    expect(byId.get('plain')).toMatchObject({ requiresApi: 1, installable: true, blockedReason: null });
+    expect(body.data.apiLevel).toBe(18);
+    expect(body.data.cluster).toEqual({ minimum: 18, lagging: [] });
+    expect(body.data.banner).toMatchObject({ count: 1 });
+    expect(body.data.banner.message).toContain('FUTURE 1.0.0 needs 99');
+  });
+
+  it('reports a newer installed version this node cannot run, with the installed row blocked', async () => {
+    state.installed = [{
+      id: 'gpu', name: 'GPU', version: '1.0.0', source: 'github', author: 'Bosun', sourceRepo: repository.repo,
+      manifest: { requires: { api: 18 }, secrets: [] },
+    }];
+    vi.stubGlobal('fetch', fakeGithub({ gpu: manifest('gpu', { version: '2.0.0', requires: { api: 19 } }) }));
+    const res = await GET(new NextRequest('http://localhost/api/widget-packages/available?refresh=1'));
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.data.installed).toEqual([{
+      id: 'gpu', name: 'GPU', version: '1.0.0', requiresApi: 18,
+      blockedUpdate: {
+        version: '2.0.0', requiresApi: 19, reason: 'node', node: null,
+        message: 'Update to 2.0.0 needs widget API 19 (this Bosun: 18). Update Bosun.',
+      },
+    }]);
+    expect(body.data.banner).toMatchObject({ count: 1 });
+    expect(body.data.banner.message).toContain('GPU 2.0.0 needs 19');
+  });
+
+  it('reports a blocked update that only a lagging cluster node holds back', async () => {
+    state.installed = [{
+      id: 'gpu', name: 'GPU', version: '1.0.0', source: 'github', author: 'Bosun', sourceRepo: repository.repo,
+      manifest: { requires: { api: 18 }, secrets: [] },
+    }];
+    state.cluster = { minimum: 17, nodes: [{ id: 'node-a', level: 18 }, { id: 'node-old', level: 17 }] };
+    vi.stubGlobal('fetch', fakeGithub({ gpu: manifest('gpu', { version: '2.0.0', requires: { api: 18 } }) }));
+    const res = await GET(new NextRequest('http://localhost/api/widget-packages/available?refresh=1'));
+    expect(res.status).toBe(200);
+    const body = await res.json();
+    expect(body.data.installed[0].blockedUpdate).toMatchObject({
+      version: '2.0.0', requiresApi: 18, reason: 'cluster', node: { id: 'node-old', level: 17 },
+    });
+    expect(body.data.installed[0].blockedUpdate.message).toContain('Finish updating the cluster');
+    expect(body.data.banner).toBeNull();
   });
 });

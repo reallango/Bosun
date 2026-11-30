@@ -9,7 +9,6 @@
 import { compareVersions } from '@/lib/widgets/package-manifest';
 import { notify, resolveByKeyPrefix } from '@/lib/notifications/store';
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
-import { requiredApiLevel } from '@/lib/widgets/api-level';
 import { clusterApiState, clusterCanRun } from '@/lib/widgets/cluster-level';
 import { packageRepository } from '@/lib/widgets/package-repository';
 
@@ -110,7 +109,7 @@ export async function checkWidgetUpdates(): Promise<number> {
     // Do not offer an upgrade that a node still on an older Bosun cannot run: it is deferred until the cluster catches up.
     const { minimum } = await clusterApiState();
     const remote = listing.packages
-      .map(p => ({ id: p.id, name: p.manifest.name, version: p.manifest.version, requiresApi: requiredApiLevel(p.manifest.requires) }))
+      .map(p => ({ id: p.id, name: p.manifest.name, version: p.manifest.version, requiresApi: p.requiresApi }))
       .filter(p => clusterCanRun(p.requiresApi, minimum));
     const n = await announceUpdates(pendingUpdates(installed, remote), ref);
     if (n) console.log(`[widgets] ${n} widget update${n === 1 ? '' : 's'} available`);

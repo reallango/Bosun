@@ -10,6 +10,7 @@ import { isSafeRef } from '@/lib/widgets/package-source';
 import { selectedRepository, type PackageRepository } from '@/lib/widgets/repositories';
 import { systemPackages } from '@/lib/widgets/system-packages';
 import { listInstalledPackages } from '@/lib/widgets/package-store';
+import { requiredApiLevel } from '@/lib/widgets/api-level';
 
 /**
  * Managing widget packages changes what code-defined widgets, actions and permissions the
@@ -44,6 +45,8 @@ export interface PackageListItem {
   sourceRepo: string | null;
   widgetTypes: string[];
   permissions: string[];
+  /** The widget API level this package needs (system widgets need 1). */
+  requiresApi: number;
   installedAt: string | null;
   /** Secrets the package declares (never their values). */
   secrets: { id: string; label: string; description: string }[];
@@ -53,11 +56,12 @@ export interface PackageListItem {
 export async function listAllInstalled(): Promise<PackageListItem[]> {
   const system: PackageListItem[] = systemPackages().map(p => ({
     id: p.id, name: p.name, version: p.version, description: p.description, author: 'Bosun', system: true, source: 'system',
-    sourceRef: null, sourceRepo: null, widgetTypes: p.widgetTypes, permissions: p.permissions, installedAt: null, secrets: [],
+    sourceRef: null, sourceRepo: null, widgetTypes: p.widgetTypes, permissions: p.permissions, requiresApi: 1, installedAt: null, secrets: [],
   }));
   const installed: PackageListItem[] = (await listInstalledPackages()).map(p => ({
     id: p.id, name: p.name, version: p.version, description: p.description, author: p.author, system: false, source: p.source,
-    sourceRef: p.sourceRef, sourceRepo: p.sourceRepo ?? null, widgetTypes: p.widgetTypes, permissions: p.permissions, installedAt: p.installedAt, secrets: p.manifest.secrets.filter(s => !s.legacy),
+    sourceRef: p.sourceRef, sourceRepo: p.sourceRepo ?? null, widgetTypes: p.widgetTypes, permissions: p.permissions,
+    requiresApi: requiredApiLevel(p.manifest.requires), installedAt: p.installedAt, secrets: p.manifest.secrets.filter(s => !s.legacy),
   }));
   return [...system, ...installed];
 }

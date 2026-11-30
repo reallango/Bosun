@@ -74,9 +74,10 @@ describe('listRemotePackages', () => {
     expect(r.skipped).toEqual([]);
     const future = r.packages.find(p => p.id === 'future');
     expect(future?.installable).toBe(false);
+    expect(future?.requiresApi).toBe(99);
     expect(future?.blockedReason).toBe('This widget needs a newer Bosun (widget API level 99; this Bosun has 18). Update Bosun first.');
-    expect(r.packages.find(p => p.id === 'current')).toMatchObject({ installable: true, blockedReason: null });
-    expect(r.packages.find(p => p.id === 'plain')).toMatchObject({ installable: true, blockedReason: null });
+    expect(r.packages.find(p => p.id === 'current')).toMatchObject({ requiresApi: 3, installable: true, blockedReason: null });
+    expect(r.packages.find(p => p.id === 'plain')).toMatchObject({ requiresApi: 1, installable: true, blockedReason: null });
   });
 
   it('uses the selected repository, folder and branch', async () => {
