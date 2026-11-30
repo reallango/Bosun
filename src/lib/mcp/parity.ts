@@ -28,12 +28,13 @@ export const VALID_ALLOW_REASONS = new Set([
 ]);
 
 /**
- * Routes served by generated widget tools rather than one declared tool per route: the tool name depends on the
+ * Routes covered by generated widget tools rather than one declared tool per route: the tool name depends on the
  * installed package and is built at runtime.
  */
 export const WIDGET_ROUTE_COVERAGE = [
   'GET servers/[serverId]/widget-data/[widgetType]',
   'POST servers/[serverId]/widget-datasets/[widgetType]/[datasetId]',
+  'POST servers/[serverId]/widget-datasets/[widgetType]/stored',
   'POST servers/[serverId]/widget-actions/[widgetType]/[actionId]',
 ];
 

@@ -2,29 +2,33 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/auth/middleware';
 import { requirePermission } from '@/lib/permissions/authorize';
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
+import { serverTiming } from '@/lib/api/server-timing';
 import { widgetVisible } from '@/lib/widgets/visibility';
 import { denyGuardedConfigChange } from '@/lib/widgets/config-guard-http';
 import { resolveWidgetDefinition } from '@/components/widgets/registry-loader';
 import { visibleWidgets } from '@/lib/widgets/visibility';
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ widgetId: string }> }) {
+  const timing = serverTiming();
   const auth = await requireAuth(request);
-  if (auth instanceof NextResponse) return auth;
+  timing.mark('auth');
+  if (auth instanceof NextResponse) return timing.apply(auth);
   const { widgetId } = await params;
-  // A widget of a server this caller may not see does not exist for them.
-  if (!(await widgetVisible(auth, widgetId))) return NextResponse.json({ error: { message: 'Widget not found' } }, { status: 404 });
   try {
-    const r = await rqlite.query('SELECT * FROM widgets WHERE id=?', [widgetId]);
+    // A local read: this is what the page needs to render, so it must not wait on a leader round trip.
+    const r = await rqlite.query('SELECT * FROM widgets WHERE id=?', [widgetId], { level: 'none' });
+    timing.mark('db');
     const widgets = rowsToObjects(r);
     if (!widgets.length) {
-      return NextResponse.json({ error: { message: 'Widget not found' } }, { status: 404 });
+      return timing.apply(NextResponse.json({ error: { message: 'Widget not found' } }, { status: 404 }));
     }
+    // A widget of a server this caller may not see does not exist for them.
     if ((await visibleWidgets(auth, widgets as unknown as { widget_type: string; server_id: string }[])).length === 0) {
-      return NextResponse.json({ error: { message: 'Widget not found' } }, { status: 404 });
+      return timing.apply(NextResponse.json({ error: { message: 'Widget not found' } }, { status: 404 }));
     }
-    return NextResponse.json({ data: { widget: widgets[0] } });
+    return timing.apply(NextResponse.json({ data: { widget: widgets[0] } }));
   } catch (error) {
-    return NextResponse.json({ error: { message: String(error) } }, { status: 500 });
+    return timing.apply(NextResponse.json({ error: { message: String(error) } }, { status: 500 }));
   }
 }
 
