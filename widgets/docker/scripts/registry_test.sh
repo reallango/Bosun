@@ -165,7 +165,6 @@ $reg
   grep -q ' INT$' "$tfile" 2>/dev/null || trap 'exit 130' INT
   grep -q ' HUP$' "$tfile" 2>/dev/null || trap 'exit 129' HUP
   rm -f "$tfile"
-  rm -f "$REGISTRY_TMP"; REGISTRY_TMP=''
   DOCKER_CONFIG=$REGISTRY_CONFIG; export DOCKER_CONFIG
   D_ORIG=$D
   case "${D:-}" in 'sudo -n docker') D="sudo -n env DOCKER_CONFIG=$REGISTRY_CONFIG docker" ;; esac
