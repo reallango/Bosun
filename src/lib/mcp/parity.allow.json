@@ -167,6 +167,11 @@
       "route": "PUT api-keys/[keyId]/groups",
       "reason": "never for API keys",
       "note": "An API key may never manage API keys or decide access requests, whatever its level (#73)."
+    },
+    {
+      "route": "GET diagnostics/report",
+      "reason": "never for API keys",
+      "note": "The bug report dialog calls it with the browser session; the route refuses API keys (requireUserSession)."
     }
   ]
 }

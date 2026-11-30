@@ -25,6 +25,7 @@ import { DeclarativeWidget } from '@/components/widgets/declarative/DeclarativeW
 import { WidgetLoading } from '@/components/widgets/WidgetLoading';
 import { useAuth } from '@/hooks/useAuth';
 import { hasRole } from '@/lib/auth/levels';
+import { registerPageWidget } from '@/lib/diagnostics/page-widgets';
 
 // xterm and its addons are ~390 kB of JS. Loading the terminal lazily keeps
 // them out of every dashboard route's first load; the chunk is fetched only
@@ -40,6 +41,8 @@ interface WidgetFrameProps {
   title: string;
   serverId: string;
   serverName?: string;
+  /** The widget's saved config (the bug report reads its look). */
+  config?: Record<string, unknown>;
   /** False hides the server badge (and its title suffix) on a single-server dashboard. */
   showServer?: boolean;
   editable?: boolean;
@@ -89,13 +92,16 @@ function prettyType(type: string) {
   return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
-export function WidgetFrame({ widgetId, widgetType, title, serverId, serverName, showServer = true, editable = false, onRemoved, onRefresh }: WidgetFrameProps) {
+export function WidgetFrame({ widgetId, widgetType, title, serverId, serverName, config, showServer = true, editable = false, onRemoved, onRefresh }: WidgetFrameProps) {
   const { toast } = useToast();
   const [removing, setRemoving] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [deleteOpen, setDeleteOpen] = useState(false);
   const { can } = useAuth();
+  const look = typeof config?.look === 'string' ? config.look : null;
+  // What the bug report's "This page" section lists: the type and look, never the widget's title.
+  useEffect(() => registerPageWidget(widgetId, widgetType, look), [widgetId, widgetType, look]);
   // The room the widget has (size class xs-lg), measured on the content box and shared with whatever renders inside.
   const { ref: bodyRef, info: size } = useMeasuredSize<HTMLDivElement>();
   // Settings and removal edit the dashboard.

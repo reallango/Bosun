@@ -10,6 +10,9 @@ export async function register() {
   // NEXT_RUNTIME is replaced at build time, so the edge bundle drops this
   // branch. Skip the production build phase.
   if (process.env.NEXT_RUNTIME === 'nodejs' && process.env.NEXT_PHASE !== 'phase-production-build') {
+    // The bug report's "recent server errors" group: capture console.error from the start of the process.
+    const { installConsoleErrorBuffer } = await import('@/lib/diagnostics/console-buffer');
+    installConsoleErrorBuffer();
     const { ensureDatabase } = await import('@/lib/db/initialize');
     void ensureDatabase()
       .then(async () => {

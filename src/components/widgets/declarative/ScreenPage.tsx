@@ -22,6 +22,7 @@ import { RowSheet } from './RowSheet';
 import type { Row } from './parts';
 import { useActionRunner } from './useActionRunner';
 import { usePublicSpec, V1View } from './DeclarativeWidget';
+import { registerPageWidget } from '@/lib/diagnostics/page-widgets';
 
 interface WidgetRow { id: string; widget_type: string; server_id: string; dashboard_id: string }
 
@@ -93,6 +94,9 @@ function Inner({ widget, screenId }: { widget: WidgetRow; screenId: string }) {
   // The widget's data carries the server; until it arrives the name from the instances list fills the screen title.
   const serverFallback = useMemo(() => (currentInstance?.server_name ? { name: currentInstance.server_name } : undefined), [currentInstance?.server_name]);
   const ctx: ViewContext = useMemo(() => ({ data, collectedAt: extra.collectedAt, state: extra.state, config: extra.config, lookups: extra.lookups, server: extra.server ? { ...serverFallback, ...extra.server } : serverFallback }), [data, extra, serverFallback]);
+  const look = typeof extra.config?.look === 'string' ? extra.config.look : null;
+  // The bug report's "This page" section: the widget type and look, never the widget's title.
+  useEffect(() => registerPageWidget(`${widget.id}:${screenId}`, widget.widget_type, look), [widget.id, widget.widget_type, screenId, look]);
 
   /** Reload the widget's data and the screen's datasets, the same way an action that changed the host does. */
   const reloadScreen = useCallback(() => {
