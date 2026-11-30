@@ -940,10 +940,11 @@ server; the API action is `{ "action": "set_setting", "name": "OLLAMA_CONTEXT_LE
 
 ## Docker Containers: manual updates
 
-The Docker Containers package (1.7.1) can install a newer image by hand, one container or all at once, with a
+The Docker Containers package (1.7.2) can install a newer image by hand, one container or all at once, with a
 health check and an automatic rollback. On the Manage page, the Containers tab lists every container in one table: its
-**Update** column comes from the registry check (the `image_updates` dataset, joined by container name and image
-reference), its **Note** column says why a check could not decide, and the summary above the table counts how many
+**Update** column comes from the registry check (the `image_updates` dataset, joined by container name and the image
+reference the container was created from, even when Docker reports a bare id after the tag moved), its **Note** column
+says why a check could not decide, and the summary above the table counts how many
 containers have an update. A row with an update has **Update** and **Back up, then update** actions; the table's
 selection offers the same as bulk updates, and rows without an update are skipped and counted. The Stacks tab has
 **Update images** for a Bosun-managed stack.

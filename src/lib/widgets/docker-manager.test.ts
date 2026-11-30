@@ -236,10 +236,13 @@ describe('the Docker manager package', () => {
     expect(schedule.target).toBe('container');
   });
 
-  it('joins updates on the same image reference both scripts read from docker ps', () => {
+  it('joins updates on the configured image reference both scripts read', () => {
     expect(spec.data?.map?.image).toBe('Image');
+    expect(spec.data?.map?.image_id).toBe('ImageId');
+    // ps.sh keeps the fast `docker ps` value, but replaces a bare id with `.Config.Image`; image_updates.sh reads it directly.
     expect(script('ps')).toContain('{{json .Image}}');
-    expect(script('image_updates')).toContain('{{.Image}}');
+    expect(script('ps')).toContain('{{.Config.Image}}');
+    expect(script('image_updates')).toContain('{{.Config.Image}}');
   });
 
   it('keeps risky things behind their own permissions', () => {
