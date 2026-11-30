@@ -6,8 +6,9 @@ import { evalCond, fillTemplate, type FieldSpec } from '@/lib/widgets/runtime/sp
 import { formatValue } from '@/lib/widgets/runtime/number-format';
 import { fitsSize } from '@/lib/widgets/runtime/size';
 import { shapeSparkline, sparklinePath, trendWindowSec, type TrendSpec } from '@/lib/widgets/runtime/trends';
-import { useWidgetSize } from '@/components/dashboard/widget-size';
+import { useElementSize, useWidgetSize } from '@/components/dashboard/widget-size';
 import { useTrendData } from './trends';
+import { fieldListFit } from '@/lib/widgets/runtime/field-list-fit';
 import { iconButtonClass, SPARKLINE } from './styles';
 
 /** Small pieces shared by the version 1 views and the layout blocks of the declarative widget. */
@@ -35,10 +36,10 @@ export type StatToneName = 'warning' | 'danger' | 'success';
 
 const TONE_BAR: Record<StatToneName, string> = { danger: 'bg-destructive', warning: 'bg-warning', success: 'bg-success' };
 
-export function Bar({ value, color, tone, className }: { value: number; color?: string; tone?: StatToneName | null; className?: string }) {
+export function Bar({ value, color, tone, className, heightPx }: { value: number; color?: string; tone?: StatToneName | null; className?: string; heightPx?: number }) {
   const pct = Math.max(0, Math.min(100, value));
   return (
-    <div className={`${className ?? 'h-1.5'} w-full overflow-hidden rounded bg-muted`} role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}>
+    <div className={`${className ?? (heightPx === undefined ? 'h-1.5' : '')} w-full overflow-hidden rounded bg-muted`} style={heightPx === undefined ? undefined : { height: heightPx }} role="progressbar" aria-valuenow={Math.round(pct)} aria-valuemin={0} aria-valuemax={100}>
       <div className={`h-full ${color ?? (tone ? TONE_BAR[tone] : barColor(pct))}`} style={{ width: `${pct}%` }} />
     </div>
   );
@@ -57,26 +58,37 @@ export function Sparkline({ trend, tone, className }: { trend: TrendSpec; tone?:
   );
 }
 
-/** Labelled values of one object: gauges for the ones with a `bar`, plain pairs for the rest. */
-export function Fields({ fields, data }: { fields: FieldSpec[]; data: unknown }) {
+/**
+ * Labelled values of one object: gauges for the ones with a `bar`, plain pairs for the rest. In a layout widget body
+ * (`fit`), the list measures its own box and tightens its gaps, lines and bars before it lets the single outer body
+ * scroll.
+ */
+export function Fields({ fields, data, fit = false }: { fields: FieldSpec[]; data: unknown; fit?: boolean }) {
   const { size } = useWidgetSize();
+  const { ref, height } = useElementSize<HTMLDivElement>();
   const shown = fields.filter(f => fitsSize(f, size) && (!f.when || evalCond(f.when, data)));
+  const rows = shown.map(f => {
+    const text = formatValue(fillTemplate(f.value, data), f.format);
+    const bar = f.bar ? Number(fillTemplate(f.bar, data)) : NaN;
+    return { f, text, bar };
+  });
+  const layout = fit && height > 0 ? fieldListFit(rows.length, rows.filter(r => Number.isFinite(r.bar)).length, height) : null;
   return (
-    <div className="space-y-1.5">
-      {shown.map(f => {
-        const text = formatValue(fillTemplate(f.value, data), f.format);
-        const bar = f.bar ? Number(fillTemplate(f.bar, data)) : NaN;
-        return (
-          <div key={f.label}>
-            <div className="flex items-baseline justify-between gap-2 text-xs">
-              <span className="text-muted-foreground">{f.label}</span>
-              <span className="truncate font-medium text-foreground">{text || '—'}</span>
-            </div>
-            {Number.isFinite(bar) && <Bar value={bar} />}
-            {f.trend && <Sparkline trend={f.trend} />}
+    <div
+      ref={fit ? ref : undefined}
+      className={fit ? 'flex min-h-0 flex-1 flex-col' : 'space-y-1.5'}
+      style={layout ? { rowGap: layout.gapPx } : undefined}
+    >
+      {rows.map(({ f, text, bar }) => (
+        <div key={f.label}>
+          <div className="flex items-baseline justify-between gap-2 text-xs" style={layout ? { lineHeight: `${layout.lineHeightPx}px` } : undefined}>
+            <span className="text-muted-foreground">{f.label}</span>
+            <span className="truncate font-medium text-foreground">{text || '—'}</span>
           </div>
-        );
-      })}
+          {Number.isFinite(bar) && <Bar value={bar} heightPx={layout?.barHeightPx} />}
+          {f.trend && <Sparkline trend={f.trend} />}
+        </div>
+      ))}
     </div>
   );
 }

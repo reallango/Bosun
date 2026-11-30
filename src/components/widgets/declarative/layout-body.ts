@@ -9,7 +9,11 @@ export const fillsBody = (b: BodyBlockLike): boolean =>
 
 export const FILLED_BODY_CLASS = 'flex min-h-0 flex-1 flex-col overflow-hidden';
 
+/** A fields view fills the body without clipping: its list compresses to the box, and the outer body scrolls if the floor cannot fit. */
+export const FIELDS_BODY_CLASS = 'flex min-h-0 flex-1 flex-col';
+
 export function bodyBlockClass(fill: boolean, block: BodyBlockLike): string | undefined {
+  if (fill && block.type === 'view' && block.view?.type === 'fields') return FIELDS_BODY_CLASS;
   if (fill && fillsBody(block)) return FILLED_BODY_CLASS;
   if (fill && block.type === 'info') return 'mt-auto shrink-0';
   return undefined;

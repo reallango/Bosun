@@ -108,10 +108,12 @@ export interface V1Props {
   openRow?: (screenId: string, row: Row) => void;
   /** The widget's saved config, so a chart's chosen metrics and default range apply on the first render. */
   settings?: Record<string, unknown>;
+  /** A layout widget body: the fields list fits its measured box and leaves the outer body as the only scroller. */
+  fit?: boolean;
 }
 
 /** A version 1 view (list, table, fields, text, chart) over some data, with its filter, toggles, summary and row actions. */
-export function V1View({ view, data, widgetId, serverId, widgetType, reachability, actions, allowed, busy, start, run, waitForJob, refresh, notify, page, openRow, settings }: V1Props) {
+export function V1View({ view, data, widgetId, serverId, widgetType, reachability, actions, allowed, busy, start, run, waitForJob, refresh, notify, page, openRow, settings, fit = false }: V1Props) {
   const [query, setQuery] = useState('');
   const [gateRow, setGateRow] = useState<Row | null>(null);
   const gates = useGates(serverId, !!reachability);
@@ -240,7 +242,9 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
     if (view.type === 'fields') {
       const obj = (Array.isArray(data) ? (data[0] ?? null) : data) as Row | null;
       if (!obj || typeof obj !== 'object') return <div className="py-4 text-center text-xs text-muted-foreground">{view.empty || 'Nothing to show'}</div>;
-      return <div className="min-h-0 flex-1 overflow-auto"><Fields fields={view.fields ?? []} data={obj} /></div>;
+      return fit
+        ? <Fields fields={view.fields ?? []} data={obj} fit />
+        : <div className="min-h-0 flex-1 overflow-auto"><Fields fields={view.fields ?? []} data={obj} /></div>;
     }
     if (view.type === 'text') {
       const root = (data && typeof data === 'object' ? data : { text: String(data) }) as Row;
@@ -457,18 +461,19 @@ export function DeclarativeWidget({ widgetId, widgetType, serverId }: Props) {
   const actionsById = new Map(spec.actions.map(a => [a.id, a]));
   const fullCtx: ViewContext = { ...ctx, job };
 
-  const v1 = (v: ViewSpec, d: unknown) => (
+  const renderV1 = (v: ViewSpec, d: unknown, inLayout: boolean) => (
     <V1View view={v} data={d} widgetId={widgetId} serverId={serverId} widgetType={widgetType} reachability={spec.reachability} actions={actionsById} allowed={allowed} busy={busy} start={start}
-      run={runner.run} waitForJob={runner.waitForJob} refresh={refresh} notify={setNotice} page={false} settings={ctx.config}
+      run={runner.run} waitForJob={runner.waitForJob} refresh={refresh} notify={setNotice} page={false} settings={ctx.config} fit={inLayout}
       openRow={(id, row) => { if (spec.screens?.[id]) setDetail({ id, row }); }} />
   );
+  const v1 = (v: ViewSpec, d: unknown) => renderV1(v, d, false);
 
   const ui: LayoutUi = {
     actions: actionsById,
     allowed,
     busy,
     onAction: (a, params) => start(a, null, params),
-    renderView: v1,
+    renderView: (v, d) => renderV1(v, d, true),
     onCancelJob: () => { runner.cancelJob().catch(err => setNotice(`Cancel failed: ${err instanceof Error ? err.message : String(err)}`)); },
     submit: runner.submit,
     serverId,

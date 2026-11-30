@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { bodyBlockClass, fillsBody, FILLED_BODY_CLASS } from './layout-body';
+import { bodyBlockClass, fillsBody, FIELDS_BODY_CLASS, FILLED_BODY_CLASS } from './layout-body';
 
 describe('layout body blocks', () => {
   it('gives a list the flex column its own scroll area needs', () => {
@@ -17,6 +17,14 @@ describe('layout body blocks', () => {
     for (const type of ['stat', 'gauges', 'meters']) expect(fillsBody({ type })).toBe(true);
     expect(fillsBody({ type: 'text' })).toBe(false);
     expect(fillsBody({ type: 'view', view: { type: 'fields' } })).toBe(false);
+  });
+
+  it('gives a fields view a bounded flex column without a second scroller', () => {
+    const block = { type: 'view', view: { type: 'fields' } };
+    expect(bodyBlockClass(true, block)).toBe(FIELDS_BODY_CLASS);
+    expect(FIELDS_BODY_CLASS).toContain('flex-1');
+    expect(FIELDS_BODY_CLASS).toContain('min-h-0');
+    expect(FIELDS_BODY_CLASS).not.toContain('overflow');
   });
 
   it('keeps an info line at the bottom and outside does not assign a class', () => {
