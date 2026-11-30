@@ -110,6 +110,8 @@ function Inner({ widget, screenId }: { widget: WidgetRow; screenId: string }) {
     },
   });
   const screen = spec?.screens?.[screenId];
+  // The Shell screen's terminal takes the rest of the viewport; other pages keep their natural height.
+  const screenFill = !!screen && screen.kind === 'page' && screen.blocks.some(b => b.type === 'terminal');
   const full: ViewContext = useMemo(() => ({ ...ctx, job: runner.job, screenId, context: restore?.context ?? undefined, restore: restore ? { values: restore.values, savedFrom: restore.savedFrom } : undefined }), [ctx, runner.job, screenId, restore]);
   const ui: LayoutUi = useMemo(() => ({
     // A `gates` block opens the widget's reachability dialog, so the page passes the spec's reachability down.
@@ -141,8 +143,8 @@ function Inner({ widget, screenId }: { widget: WidgetRow; screenId: string }) {
     <>
       <Header title={title} hideBreadcrumb />
       <JobProgressBar job={runner.job} label={title} />
-      <div className="page max-w-7xl space-y-4">
-        <div className="flex flex-wrap items-start justify-between gap-x-3 gap-y-2">
+      <div className={`page max-w-7xl space-y-4${screenFill ? ' flex min-h-0 flex-1 flex-col' : ''}`}>
+        <div className="flex shrink-0 flex-wrap items-start justify-between gap-x-3 gap-y-2">
           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2 gap-y-1">
             <PageBreadcrumb items={[
               { label: dashboardName, href: `/dashboards/${encodeURIComponent(widget.dashboard_id)}` },

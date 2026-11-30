@@ -537,7 +537,7 @@ export function SSHTerminalWidget({ widgetId, serverId, sessionId, cmdToken, cmd
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-[#0b1020]">
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[#0b1020]">
       {/* Terminal container */}
       <div className="relative min-h-[120px] flex-1">
         <div

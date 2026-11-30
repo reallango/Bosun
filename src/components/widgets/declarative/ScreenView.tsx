@@ -182,31 +182,33 @@ export function ScreenView({ screen, context, serverId, widgetType, ui, onDone, 
     if (!r.ok) throw new Error(r.error);
     return [{ value: 'auto', label: 'Automatic (match by URL)' }, ...r.value.entries.map(e => ({ value: e.id, label: e.name }))];
   }, [loadCredentialKind]);
+  const fillHeight = screen.kind === 'page' && screen.blocks.some(b => b.type === 'terminal');
   const screenUi: LayoutUi = useMemo(() => ({
     ...ui,
     large: true,
     page: screen.kind === 'page',
+    fillHeight,
     serverId,
     widgetType,
     loadDataset,
     credentials: { load: loadCredentialKind, save: saveCredential, remove: removeCredential, servers: serverChoices },
     credentialOptions,
     onSubmitted: ok => { if (ok) { onDone?.(); void reload(); } },
-  }), [ui, serverId, widgetType, onDone, reload, loadDataset, screen.kind, loadCredentialKind, saveCredential, removeCredential, serverChoices, credentialOptions]);
+  }), [ui, serverId, widgetType, onDone, reload, loadDataset, screen.kind, fillHeight, loadCredentialKind, saveCredential, removeCredential, serverChoices, credentialOptions]);
   const failed = Object.entries(errors);
   const waiting = loading && loadedAt === 0;
   return (
-    <div className="space-y-3">
-      {screen.description && <p className="text-sm text-muted-foreground">{text(screen.description, ctx)}</p>}
+    <div className={fillHeight ? 'flex min-h-0 flex-1 flex-col gap-3' : 'space-y-3'}>
+      {screen.description && <p className="shrink-0 text-sm text-muted-foreground">{text(screen.description, ctx)}</p>}
       {failed.map(([alias, msg]) => (
-        <div key={alias} role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">{msg}</div>
+        <div key={alias} role="alert" className="shrink-0 rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-sm text-destructive">{msg}</div>
       ))}
       {waiting ? (
-        <div className="flex items-center gap-2 py-6 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden /> Loading from the host…</div>
+        <div className="flex shrink-0 items-center gap-2 py-6 text-sm text-muted-foreground"><Loader2 className="size-4 animate-spin motion-reduce:animate-none" aria-hidden /> Loading from the host…</div>
       ) : (
-        <div>
+        <div className={fillHeight ? 'flex min-h-0 flex-1 flex-col' : undefined}>
           {((screen.kind === 'page' && !hideReload && Object.keys(screen.load).length > 0) || sealed || reveal || (loading && loadedAt > 0)) && (
-            <div className="mb-2 flex flex-wrap items-center justify-end gap-2">
+            <div className="mb-2 flex shrink-0 flex-wrap items-center justify-end gap-2">
               {loading && loadedAt > 0 && (
                 <span className="mr-auto flex items-center gap-1 text-xs text-muted-foreground">
                   <Loader2 className="size-3 animate-spin motion-reduce:animate-none" aria-hidden /> Refreshing…
