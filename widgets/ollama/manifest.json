@@ -6,7 +6,7 @@
   "description": "Models, loaded models and their memory split; pull and delete models; shows how Ollama is installed (Windows service with nssm, systemd service, Docker container), updates it, starts and stops it, sets its startup method, restart policy and settings, and installs it.",
   "author": "Bosun",
   "requires": {
-    "api": 17
+    "api": 18
   },
   "network": [
     "api.github.com"

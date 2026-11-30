@@ -6,7 +6,7 @@
   "description": "NVIDIA GPU utilisation, memory, temperature and power. Tracks each GPU as history.",
   "author": "Bosun",
   "requires": {
-    "api": 17
+    "api": 18
   },
   "permissions": [
     {
@@ -32,7 +32,7 @@
       },
       "min_size": {
         "w": 3,
-        "h": 3
+        "h": 2
       },
       "refresh_interval": 10,
       "supports_linux": true,
@@ -81,41 +81,73 @@
               "id": "gauges",
               "label": "Gauges",
               "min_sizes": [
-                { "w": 6, "h": 3 },
-                { "w": 4, "h": 4 },
-                { "w": 3, "h": 5 }
+                {
+                  "w": 5.5,
+                  "h": 2
+                },
+                {
+                  "w": 2.5,
+                  "h": 3.5
+                }
               ],
-              "default_size": { "w": 8, "h": 4 }
+              "default_size": {
+                "w": 8,
+                "h": 4
+              }
             },
             {
               "id": "tiles",
               "label": "Tiles",
               "min_sizes": [
-                { "w": 6, "h": 3 },
-                { "w": 4, "h": 4 },
-                { "w": 3, "h": 5 }
+                {
+                  "w": 6,
+                  "h": 3
+                },
+                {
+                  "w": 3.5,
+                  "h": 5
+                }
               ],
-              "default_size": { "w": 8, "h": 4 }
+              "default_size": {
+                "w": 8,
+                "h": 4
+              }
             },
             {
               "id": "gpus",
               "label": "Per GPU",
               "min_sizes": [
-                { "w": 6, "h": 3.5 },
-                { "w": 4.5, "h": 4.5 },
-                { "w": 3, "h": 5.5 }
+                {
+                  "w": 4.5,
+                  "h": 1.5
+                },
+                {
+                  "w": 3.5,
+                  "h": 3
+                }
               ],
-              "default_size": { "w": 8, "h": 5 }
+              "default_size": {
+                "w": 8,
+                "h": 5
+              }
             },
             {
               "id": "list",
               "label": "List",
               "min_sizes": [
-                { "w": 8, "h": 3 },
-                { "w": 6, "h": 4 },
-                { "w": 4, "h": 6 }
+                {
+                  "w": 4.5,
+                  "h": 1.5
+                },
+                {
+                  "w": 4,
+                  "h": 4
+                }
               ],
-              "default_size": { "w": 8, "h": 6 }
+              "default_size": {
+                "w": 8,
+                "h": 6
+              }
             }
           ]
         },
