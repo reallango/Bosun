@@ -3267,6 +3267,18 @@ esac`);
     expect(cfg.auths['evil.example']).toBeUndefined();
   });
 
+  it.skipIf(!hasSh)('uses the first (server-scoped) entry when two cover the same registry', () => {
+    imageFake([{ cid: 'c1', name: 'web', ref: 'nginx:latest', imageId: 'sha256:i1', repoDigests: `["nginx@sha256:${ID}"]` }], {
+      'nginx:latest': `{"digest":"sha256:${ID}"}`,
+    });
+    run('image_updates.sh', {}, {
+      BOSUN_CRED_REGISTRY_LIST: 'docker.io\tscoped\ttok-scoped\ndocker.io\tglobal\ttok-global',
+      BOSUN_PARAM_registry_budget: 'docker.io\tcred-scoped\t5', BOSUN_PARAM_registry_now: '1700000000',
+    });
+    const cfg = JSON.parse(fs.readFileSync(path.join(capture, 'registry-config.json'), 'utf8'));
+    expect(Buffer.from(cfg.auths['https://index.docker.io/v1/'].auth, 'base64').toString()).toBe('scoped:tok-scoped');
+  });
+
   it.skipIf(!hasSh)('removes the temporary DOCKER_CONFIG when a pull fails, and hints at a login for 429', () => {
     fake('case "$1" in pull) printf "toomanyrequests: 429 Too Many Requests\\n" >&2; exit 1 ;; esac');
     const r = run('image_pull.sh', { ref: 'nginx:latest' }, { BOSUN_CRED_REGISTRY_LIST: 'docker.io\tme\ttok-pull' });

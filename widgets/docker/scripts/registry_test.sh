@@ -128,7 +128,7 @@ registry_env() { # $@ = image references the run will touch (none = every login 
 $(registry_image_host "$r")"; done
   [ -z "$WANT" ] || WANT="$WANT
 "
-  AUTHF=''; AUTHN=0
+  AUTHF=''; AUTHN=0; SEEN='|'
   TAB=$(printf '\t')
   while IFS=$TAB read -r reg user token; do
     [ -n "$token" ] || continue
@@ -136,6 +136,8 @@ $(registry_image_host "$r")"; done
     if [ -n "$WANT" ]; then case "$WANT" in *"
 $reg
 "*) ;; *) continue ;; esac; fi
+    case "$SEEN" in *"|$reg|"*) continue ;; esac
+    SEEN="$SEEN$reg|"
     pair="$user:$token"
     if command -v base64 >/dev/null 2>&1; then b64=$(printf '%s' "$pair" | base64 | tr -d '\n')
     elif command -v openssl >/dev/null 2>&1; then b64=$(printf '%s' "$pair" | openssl base64 -A)
