@@ -5,10 +5,10 @@
  */
 import { fail, ID_RE, isObj, text, type Validated } from './spec-util';
 import {
-  loosest, minSizesProblem, readMinSize, readMinSizes, type MinSize,
+  loosest, minSizesProblem, readMinSize, readMinSizes, toGridSize, type MinSize,
 } from '@/lib/widgets/min-sizes';
 
-/** A grid size in 24-column units. */
+/** A grid size in a package manifest's old 24-column units; instances use fine units. */
 export type LookSize = MinSize;
 
 /**
@@ -26,7 +26,7 @@ export interface LooksSpec {
 
 export const MAX_LOOKS = 6;
 
-/** Read a `{w, h}` grid size (1-48), or null when it is malformed. */
+/** Read a `{w, h}` manifest size (0.5-48 in half steps), or null when it is malformed. */
 export function readLookSize(raw: unknown): LookSize | null {
   return readMinSize(raw);
 }
@@ -34,14 +34,14 @@ export function readLookSize(raw: unknown): LookSize | null {
 function lookSize(raw: unknown, where: string, key: 'min_size' | 'default_size'): Validated<LookSize | undefined> {
   if (raw === undefined) return { ok: true, value: undefined };
   const size = readLookSize(raw);
-  if (!size) return fail(`${where}: "${key}" must be {"w": <1-48>, "h": <1-48>}`);
+  if (!size) return fail(`${where}: "${key}" must be {"w": <0.5-48>, "h": <0.5-48>} in half steps`);
   return { ok: true, value: size };
 }
 
 function lookSizes(raw: unknown, where: string): Validated<LookSize[] | undefined> {
   if (raw === undefined) return { ok: true, value: undefined };
   const sizes = readMinSizes(raw);
-  if (!sizes) return fail(`${where}: "min_sizes" must list 1-4 {"w": <1-48>, "h": <1-48>} footprints`);
+  if (!sizes) return fail(`${where}: "min_sizes" must list 1-4 {"w": <0.5-48>, "h": <0.5-48>} footprints in half steps`);
   return { ok: true, value: sizes };
 }
 
@@ -102,6 +102,20 @@ export function lookSizesProblem(looks: LooksSpec | undefined, _widgetDefault: L
   return null;
 }
 
+/** The same looks with every size converted from manifest units to the fine grid units an instance stores. */
+export function looksInGridUnits(looks: LooksSpec | undefined): LooksSpec | undefined {
+  if (!looks) return undefined;
+  return {
+    default: looks.default,
+    options: looks.options.map(option => ({
+      ...option,
+      ...(option.min_size ? { min_size: toGridSize(option.min_size) } : {}),
+      ...(option.min_sizes ? { min_sizes: option.min_sizes.map(toGridSize) } : {}),
+      ...(option.default_size ? { default_size: toGridSize(option.default_size) } : {}),
+    })),
+  };
+}
+
 /** The look's own alternatives, or null when it does not change the widget's minimum. */
 export function lookMinSizes(looks: LooksSpec | undefined, lookId: unknown): LookSize[] | null {
   if (typeof lookId !== 'string') return null;
@@ -132,17 +146,18 @@ export interface LookConfigField {
 export const LOOK_CONFIG_KEY = 'look';
 
 export function lookConfigField(looks: LooksSpec): LookConfigField {
+  const grid = looksInGridUnits(looks)!;
   return {
     key: LOOK_CONFIG_KEY,
     label: 'Look',
     type: 'select',
-    options: looks.options.map(o => o.id),
-    optionLabels: Object.fromEntries(looks.options.map(o => [o.id, o.label])),
-    default: looks.default,
+    options: grid.options.map(o => o.id),
+    optionLabels: Object.fromEntries(grid.options.map(o => [o.id, o.label])),
+    default: grid.default,
     description: 'How this widget draws its main numbers.',
-    ...(looks.options.some(o => o.min_size || o.min_sizes || o.default_size)
+    ...(grid.options.some(o => o.min_size || o.min_sizes || o.default_size)
       ? {
-        lookSizes: Object.fromEntries(looks.options.map(o => {
+        lookSizes: Object.fromEntries(grid.options.map(o => {
           const mins = o.min_sizes ?? (o.min_size ? [o.min_size] : undefined);
           return [o.id, {
             ...(mins ? { min: loosest(mins) ?? undefined, mins } : {}),

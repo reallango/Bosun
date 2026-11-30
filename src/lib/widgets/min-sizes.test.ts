@@ -44,9 +44,9 @@ describe('nearestAllowed', () => {
 
 describe('scaleOptions', () => {
   it('scales widths to the breakpoint and leaves heights alone', () => {
-    expect(scaleOptions(options, 24)).toEqual(options);
-    expect(scaleOptions(options, 12)).toEqual([{ w: 3, h: 4 }, { w: 2, h: 7 }]);
-    expect(scaleOptions(options, 30)).toEqual([{ w: 8, h: 4 }, { w: 4, h: 7 }]);
+    expect(scaleOptions(options, 48)).toEqual(options);
+    expect(scaleOptions(options, 24)).toEqual([{ w: 3, h: 4 }, { w: 2, h: 7 }]);
+    expect(scaleOptions(options, 60)).toEqual([{ w: 8, h: 4 }, { w: 4, h: 7 }]);
   });
 
   it('never leaves a width below one column and folds shapes that become redundant', () => {
@@ -87,6 +87,8 @@ describe('effectiveMinSizes', () => {
 describe('minSizesProblem', () => {
   it('refuses malformed lists, redundancy, a cap and an unreachable default', () => {
     expect(readMinSizes([])).toBeNull();
+    expect(readMinSizes([{ w: 3.5, h: 2.5 }])).toEqual([{ w: 3.5, h: 2.5 }]);
+    expect(readMinSizes([{ w: 3.25, h: 2 }])).toBeNull();
     expect(readMinSizes([{ w: 6, h: 4 }, { w: 3, h: 7 }, { w: 1, h: 1 }, { w: 2, h: 2 }, { w: 5, h: 5 }])).toBeNull();
     expect(minSizesProblem(options, { max: { w: 5, h: 4 } })).toMatch(/max_size/);
     expect(minSizesProblem([{ w: 6, h: 4 }, { w: 4, h: 4 }])).toMatch(/redundant/);

@@ -10,7 +10,8 @@ import { visibleWidgets } from '@/lib/widgets/visibility';
 import { serverVisible } from '@/lib/permissions/effective';
 import { loadWidgetSpec } from '@/lib/widgets/runtime/execute';
 import { viewFilter } from '@/lib/widgets/runtime/resource-check';
-import { effectiveMinSizes, loosest, nearestAllowed } from '@/lib/widgets/min-sizes';
+import { effectiveMinSizes, loosest, nearestAllowed, toGridSize, toGridSizes } from '@/lib/widgets/min-sizes';
+import { looksInGridUnits } from '@/lib/widgets/runtime/looks';
 import crypto from 'crypto';
 
 export async function GET(request: NextRequest, { params }: { params: Promise<{ dashboardId: string }> }) {
@@ -81,12 +82,14 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const wid = crypto.randomUUID();
     // Use user-provided grid_w/grid_h if explicitly passed, otherwise use widget definition defaults. The initial
     // look's footprints decide which shapes are allowed, so an explicit size that misses them grows to the nearest.
+    const looks = looksInGridUnits(loaded?.spec.looks);
     const options = effectiveMinSizes(
-      { min_size: def.minSize, min_sizes: def.minSizes },
-      loaded?.spec.looks,
-      initialConfig.look ?? loaded?.spec.looks?.default,
+      { min_size: toGridSize(def.minSize), min_sizes: def.minSizes ? toGridSizes(def.minSizes) : undefined },
+      looks,
+      initialConfig.look ?? looks?.default,
     );
-    const target = nearestAllowed(options, grid_w !== undefined ? grid_w : (def?.defaultSize?.w ?? 4), grid_h !== undefined ? grid_h : (def?.defaultSize?.h ?? 3));
+    const defaultSize = toGridSize(def.defaultSize);
+    const target = nearestAllowed(options, grid_w !== undefined ? grid_w : defaultSize.w, grid_h !== undefined ? grid_h : defaultSize.h);
     const w = target.w;
     const h = target.h;
     const floor = loosest(options) ?? { w: 1, h: 1 };

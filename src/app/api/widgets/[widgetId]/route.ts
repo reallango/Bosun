@@ -50,10 +50,10 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       u.push('config=?'); v.push(JSON.stringify(config));
     }
     if (title_override!==undefined) { u.push('title_override=?'); v.push(title_override); }
-    if (grid_x!==undefined) { u.push('grid_x=?'); v.push(grid_x); }
-    if (grid_y!==undefined) { u.push('grid_y=?'); v.push(grid_y); }
-    if (grid_w!==undefined) { u.push('grid_w=?'); v.push(grid_w); }
-    if (grid_h!==undefined) { u.push('grid_h=?'); v.push(grid_h); }
+    if (grid_x!==undefined) { u.push('grid_x=?'); v.push(Math.max(0, Math.round(Number(grid_x) || 0))); }
+    if (grid_y!==undefined) { u.push('grid_y=?'); v.push(Math.max(0, Math.round(Number(grid_y) || 0))); }
+    if (grid_w!==undefined) { u.push('grid_w=?'); v.push(Math.max(1, Math.min(96, Math.round(Number(grid_w) || 8)))); }
+    if (grid_h!==undefined) { u.push('grid_h=?'); v.push(Math.max(1, Math.min(96, Math.round(Number(grid_h) || 6)))); }
     if (!u.length) return NextResponse.json({ error: { message: 'Nothing to update' } }, { status: 400 });
     u.push('updated_at=CURRENT_TIMESTAMP'); v.push(widgetId);
     await rqlite.execute(`UPDATE widgets SET ${u.join(',')} WHERE id=?`, v);

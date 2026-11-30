@@ -727,7 +727,7 @@ export function restTools(): CatalogTool[] {
       description: 'Add a widget instance to a dashboard. Needs dashboards.edit and the widget\'s data permission.',
       properties: {
         dashboard_id: ID('Dashboard'), widget_type: str('Widget type.'), server_id: SERVER_ID,
-        config: obj('Widget config.'), title_override: str('Title.'), grid_x: int('X.'), grid_y: int('Y.'), grid_w: int('Width.'), grid_h: int('Height.'),
+        config: obj('Widget config.'), title_override: str('Title.'), grid_x: int('X in fine grid columns (48 at lg).'), grid_y: int('Y in fine grid rows.'), grid_w: int('Width in fine grid columns (half the old step).'), grid_h: int('Height in fine grid rows (half the old step).'),
       },
       required: ['dashboard_id', 'widget_type', 'server_id'],
     }),
@@ -759,7 +759,7 @@ export function restTools(): CatalogTool[] {
       description: 'Change a widget\'s config, title or size. Needs dashboards.edit.',
       properties: {
         widget_id: ID('Widget'), config: obj('Widget config.'), title_override: str('Title.'),
-        grid_x: int('X.'), grid_y: int('Y.'), grid_w: int('Width.'), grid_h: int('Height.'),
+        grid_x: int('X in fine grid columns (48 at lg).'), grid_y: int('Y in fine grid rows.'), grid_w: int('Width in fine grid columns (half the old step).'), grid_h: int('Height in fine grid rows (half the old step).'),
       },
       required: ['widget_id'],
     }),
@@ -782,7 +782,7 @@ export function restTools(): CatalogTool[] {
       properties: {
         widget_id: ID('Widget'), config: obj('Widget config.'), display_name: str('Display name.'),
         poll_interval_sec: int('Server poll interval (Full access).', { minimum: 5, maximum: 3600 }),
-        enabled: bool('Server polling (Full access).'), grid_w: int('Width.'), grid_h: int('Height.'),
+        enabled: bool('Server polling (Full access).'), grid_w: int('Width in fine grid columns (half the old step).'), grid_h: int('Height in fine grid rows (half the old step).'),
       },
       required: ['widget_id'],
     }),

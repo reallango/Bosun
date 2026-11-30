@@ -5,9 +5,9 @@ import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { widgetVisible } from '@/lib/widgets/visibility';
 import { resolveWidgetDefinition } from '@/components/widgets/registry-loader';
 import { loadWidgetSpec } from '@/lib/widgets/runtime/execute';
-import { lookConfigField, withLookDefault } from '@/lib/widgets/runtime/looks';
+import { lookConfigField, looksInGridUnits, withLookDefault } from '@/lib/widgets/runtime/looks';
 import { applyLookMinSize, parseMinSize, parseStoredMinSizes } from '@/lib/widgets/instance-min-size';
-import { effectiveMinSizes, type MinSize } from '@/lib/widgets/min-sizes';
+import { effectiveMinSizes, toGridSize, toGridSizes, type MinSize } from '@/lib/widgets/min-sizes';
 import { denyGuardedConfigChange } from '@/lib/widgets/config-guard-http';
 import { widgetSettingsProblem } from '@/lib/widgets/settings-validation';
 import { describeMetric, listMetrics } from '@/lib/metrics/query';
@@ -72,8 +72,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         // Fields the settings dialog renders into widgets.config.
         config_schema: schema,
         // The widget's own footprints, so the dialog can filter presets for a look that has no floor of its own.
-        widget_min_size: def?.minSize ?? null,
-        widget_min_sizes: def?.minSizes ?? null,
+        widget_min_size: def?.minSize ? toGridSize(def.minSize) : null,
+        widget_min_sizes: def?.minSizes ? toGridSizes(def.minSizes) : null,
         storage_mode: 'server',
         ttl_sec: null,
         display_name: widget.title_override,
@@ -107,8 +107,8 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
     const values: unknown[] = [];
     const name = title_override ?? display_name;
     if (name !== undefined) { sets.push('title_override = ?'); values.push(name ? String(name).slice(0, 100) : null); }
-    const nextGridW = grid_w !== undefined ? Math.max(1, Math.min(48, Number(grid_w) || 4)) : Number(widget.grid_w) || 4;
-    const nextGridH = grid_h !== undefined ? Math.max(1, Math.min(48, Number(grid_h) || 3)) : Number(widget.grid_h) || 3;
+    const nextGridW = grid_w !== undefined ? Math.max(1, Math.min(96, Number(grid_w) || 8)) : Number(widget.grid_w) || 8;
+    const nextGridH = grid_h !== undefined ? Math.max(1, Math.min(96, Number(grid_h) || 6)) : Number(widget.grid_h) || 6;
     if (grid_w !== undefined) { sets.push('grid_w = ?'); values.push(nextGridW); }
     if (grid_h !== undefined) { sets.push('grid_h = ?'); values.push(nextGridH); }
 
@@ -133,23 +133,25 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
     // The options that apply to the look being saved: the package's widget-level footprints, overridden by the look.
     const baseRows = rowsToObjects(await rqlite.query('SELECT min_size, min_sizes FROM custom_widgets WHERE type = ?', [String(widget.widget_type)]));
     const instanceOptions = parseStoredMinSizes(widget.grid_min_sizes)
-      ?? [{ w: Number(widget.grid_min_w) || 4, h: Number(widget.grid_min_h) || 4 }];
+      ?? [{ w: Number(widget.grid_min_w) || 8, h: Number(widget.grid_min_h) || 8 }];
+    const declaredMinSizes = baseRows[0] ? parseStoredMinSizes(baseRows[0].min_sizes) : null;
     const declaration: { min_size?: MinSize; min_sizes?: MinSize[] } = baseRows[0]
       ? {
-        min_size: parseMinSize(baseRows[0].min_size),
-        ...(parseStoredMinSizes(baseRows[0].min_sizes) ? { min_sizes: parseStoredMinSizes(baseRows[0].min_sizes)! } : {}),
+        min_size: toGridSize(parseMinSize(baseRows[0].min_size)),
+        ...(declaredMinSizes ? { min_sizes: toGridSizes(declaredMinSizes) } : {}),
       }
       : { min_size: instanceOptions[0], min_sizes: instanceOptions };
-    const options = effectiveMinSizes(declaration, loaded?.spec.looks, nextConfig.look);
+    const looks = looksInGridUnits(loaded?.spec.looks);
+    const options = effectiveMinSizes(declaration, looks, nextConfig.look);
 
     // Only a save that changes the config can change the look; a rename or resize must not trip over a stored look.
     const problem = widgetSettingsProblem({
-      looks: loaded?.spec.looks,
+      looks,
       config: config !== undefined ? nextConfig : {},
       gridW: grid_w !== undefined || grid_h !== undefined ? nextGridW : undefined,
       gridH: grid_w !== undefined || grid_h !== undefined ? nextGridH : undefined,
-      minW: Number(widget.grid_min_w) || 4,
-      minH: Number(widget.grid_min_h) || 4,
+      minW: Number(widget.grid_min_w) || 8,
+      minH: Number(widget.grid_min_h) || 8,
       minSizes: options,
     });
     if (problem) return NextResponse.json({ error: { message: problem } }, { status: 400 });
@@ -158,7 +160,7 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
     // an allowed shape is kept, and an invalid current size grows to the nearest one.
     if (loaded?.spec.looks || widget.grid_min_sizes) {
       const applied = applyLookMinSize(
-        { grid_min_w: Number(widget.grid_min_w) || 4, grid_min_h: Number(widget.grid_min_h) || 4, grid_w: nextGridW, grid_h: nextGridH },
+        { grid_min_w: Number(widget.grid_min_w) || 8, grid_min_h: Number(widget.grid_min_h) || 8, grid_w: nextGridW, grid_h: nextGridH },
         options,
       );
       if (applied) {

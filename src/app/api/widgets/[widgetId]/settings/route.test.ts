@@ -8,7 +8,7 @@ import { NextRequest } from 'next/server';
 const h = vi.hoisted(() => ({
   widget: {
     id: 'w1', server_id: 's1', widget_type: 'cpu_memory', config: '{"look":"tiles"}',
-    grid_w: 8, grid_h: 6, grid_min_w: 4, grid_min_h: 3, grid_min_sizes: null as string | null,
+    grid_w: 16, grid_h: 12, grid_min_w: 8, grid_min_h: 6, grid_min_sizes: null as string | null,
   },
   batches: [] as { sql: string; params: unknown[] }[][],
 }));
@@ -63,7 +63,7 @@ describe('PUT /api/widgets/[widgetId]/settings — look with alternative footpri
     h.batches = [];
     h.widget = {
       id: 'w1', server_id: 's1', widget_type: 'cpu_memory', config: '{"look":"tiles"}',
-      grid_w: 8, grid_h: 6, grid_min_w: 4, grid_min_h: 3, grid_min_sizes: null,
+      grid_w: 16, grid_h: 12, grid_min_w: 8, grid_min_h: 6, grid_min_sizes: null,
     };
   });
 
@@ -73,18 +73,18 @@ describe('PUT /api/widgets/[widgetId]/settings — look with alternative footpri
     const update = h.batches[0].find(statement => statement.sql.startsWith('UPDATE widgets SET'));
     expect(update?.sql).toContain('grid_min_w = ?');
     expect(update?.params).toEqual([
-      JSON.stringify({ look: 'stack' }), 3, 4, 8, 6, JSON.stringify([{ w: 6, h: 4 }, { w: 3, h: 7 }]), 'w1',
+      JSON.stringify({ look: 'stack' }), 6, 8, 16, 12, JSON.stringify([{ w: 12, h: 8 }, { w: 6, h: 14 }]), 'w1',
     ]);
   });
 
   it('grows an invalid current size to the nearest allowed shape', async () => {
-    h.widget.grid_w = 4;
-    h.widget.grid_h = 5;
+    h.widget.grid_w = 8;
+    h.widget.grid_h = 10;
     const res = await PUT(put({ config: { look: 'stack' } }), params);
     expect(res.status).toBe(200);
     const update = h.batches[0].find(statement => statement.sql.startsWith('UPDATE widgets SET'));
     expect(update?.params).toEqual([
-      JSON.stringify({ look: 'stack' }), 3, 4, 4, 7, JSON.stringify([{ w: 6, h: 4 }, { w: 3, h: 7 }]), 'w1',
+      JSON.stringify({ look: 'stack' }), 6, 8, 8, 14, JSON.stringify([{ w: 12, h: 8 }, { w: 6, h: 14 }]), 'w1',
     ]);
   });
 
@@ -97,14 +97,14 @@ describe('PUT /api/widgets/[widgetId]/settings — look with alternative footpri
 
   it('falls back to the widget minimum when the look declares none', async () => {
     h.widget.config = '{"look":"stack"}';
-    h.widget.grid_min_w = 3;
-    h.widget.grid_min_h = 4;
-    h.widget.grid_min_sizes = JSON.stringify([{ w: 6, h: 4 }, { w: 3, h: 7 }]);
+    h.widget.grid_min_w = 6;
+    h.widget.grid_min_h = 8;
+    h.widget.grid_min_sizes = JSON.stringify([{ w: 12, h: 8 }, { w: 6, h: 14 }]);
     const res = await PUT(put({ config: { look: 'tiles' } }), params);
     expect(res.status).toBe(200);
     const update = h.batches[0].find(statement => statement.sql.startsWith('UPDATE widgets SET'));
     expect(update?.params).toEqual([
-      JSON.stringify({ look: 'tiles' }), 4, 3, 8, 6, JSON.stringify([{ w: 4, h: 3 }]), 'w1',
+      JSON.stringify({ look: 'tiles' }), 8, 6, 16, 12, JSON.stringify([{ w: 8, h: 6 }]), 'w1',
     ]);
   });
 });

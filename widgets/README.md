@@ -79,7 +79,7 @@ until the node is updated.
 | 14 | The easier editor: `tabs` on an `editor` block with a `tab` on its fields (grouped sections with a badge of how many fields are set, a picker on a phone, and a jump to the tab of the first problem), `validate` (memory, cpus, port, duration, number, yaml) on a field or a rows column, `default`, `suggest`, `defaultFrom`, `elevated`, `bulk: "env"`, `templates` on a text area, `advanced` and `custom` on a rows column, `conflict` on a rows field (a host port another container publishes), `onlyWhenElevated` on a submit (a plain submit always stays), `elevated` rules that follow a script's own risk classification, and `review` (the command the settings become, or the text of a field) as a last tab. |
 | 15 | `reachability` on a widget (`{ "check", "start", "stop", "target": "container" }`): Bosun's cluster leader runs the `check` dataset for each container someone gated and calls `stop` / `start` when its URL stops or starts answering (see the README, "Run a container only while a URL answers"). |
 | 16 | A `gates` layout block (`{ "type": "gates" }`, optional `empty`): the container gates of the screen's server and this widget type, with enable, delete, edit, Run as me and the empty hint. It needs the widget's `reachability` block, and opens gates on the Manage page instead of a Bosun settings page. |
-| 17 | Alternative minimum footprints: `min_sizes` on a widget or on `looks.options` (`[{ "w": 6, "h": 4 }, { "w": 3, "h": 7 }]`, 1-4 shapes). A size is allowed when it reaches one shape in both dimensions, so a widget can be wide and short or narrow and tall. `min_size` remains shorthand for one shape; `min_size` and `min_sizes` cannot both be set on the same object. Also `layout: "columns"` on a `meters` block: one horizontal line per item in as many 8rem columns as fit. A package that uses either sets `requires.api` to 17. |
+| 17 | Alternative minimum footprints: `min_sizes` on a widget or on `looks.options` (`[{ "w": 6, "h": 4 }, { "w": 3, "h": 7 }]`, 1-4 shapes). A size is allowed when it reaches one shape in both dimensions, so a widget can be wide and short or narrow and tall. `min_size` remains shorthand for one shape; `min_size` and `min_sizes` cannot both be set on the same object. Also `layout: "columns"` on a `meters` block: one horizontal line per item in as many 8rem columns as fit, with the row pitch shrinking the font, bar and gap before it scrolls. A package that uses either sets `requires.api` to 17. |
 
 New spec keys that an older Bosun cannot honour raise the level in `src/lib/widgets/api-level.ts`; keys an older
 Bosun can safely ignore (because it renders the widget sensibly without them) do not.
@@ -271,8 +271,8 @@ stacks widgets on a phone:
 
 - `max_size` is scaled per breakpoint like `min_size`; the dashboard grid stops a resize at that size. Without it a
   widget may grow to the whole grid.
-- `phone_height` replaces the 3-12 row clamp for widgets stacked on phones, so a stat tile can ask for 2 rows and a
-  chart for 8. A phone arrangement the person saved still wins. `max_size` still caps the height when both are set.
+- `phone_height` replaces the 6-24 fine-row clamp for widgets stacked on phones, so a stat tile can ask for 2 rows and
+  a chart for 8. A phone arrangement the person saved still wins. `max_size` still caps the height when both are set.
 - Both keys are optional and older packages keep their old behaviour. Older Bosun versions ignore them and use their
   own limits, so a widget that sets them must still look sensible there.
 
@@ -449,7 +449,7 @@ automatically and exposes the saved value to conditions as `config.look`, so the
   settings dialog shows. `default` must be one of the ids.
 - A look may declare its own grid sizes (level 11): `min_size` (or alternative `min_sizes`, level 17) replaces the
   widget's minimum while that look is selected, and `default_size` is the size the settings dialog suggests for it.
-  All sizes are `{ "w": 1-48, "h": 1-48 }`; `min_size` and `min_sizes` are mutually exclusive on one object.
+  All sizes are `{ "w": 0.5-48, "h": 0.5-48 }` in half steps; `min_size` and `min_sizes` are mutually exclusive on one object.
   A look minimum may be larger than the widget's `default_size` (level 13), up to the widget's `max_size` when it sets one;
   a look such as a per-core grid needs more room than the widget opens at. When a person switches look, Bosun lowers or raises
   the instance's `grid_min_w`/`grid_min_h` to the look's minimum, and grows the instance if its current size no longer
@@ -533,7 +533,7 @@ large tiles would waste the room.
   do on a stat tile.
 - A `meters` block is a list, so it takes the room the other blocks leave and scrolls; it does not use the filling
   tile grid. `layout: rows` spreads its rows over the height they get, and `columns` does the same for each line in its
-  grid; the bar thickness and text scale a little with the room. In a widget of about three rows it tightens its gaps and
+  grid; the bar thickness and text scale with the room, and the row pitch shrinks before the list scrolls. In a widget of about three rows it tightens its gaps and
   drops the `sub` line, keeping every row's label and value. When it does fill the body, it scales its bar thickness and
   text modestly with the spare height (container query units with a readable minimum and maximum), like tiles.
 - The rows are plain text and theme tokens; the bar is the same one a stat tile uses and the ring is the same

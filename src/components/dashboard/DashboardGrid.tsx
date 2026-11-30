@@ -24,7 +24,7 @@ import { EmptyState } from '@/components/shared/EmptyState';
 import { useWidgetDefinitions } from '@/hooks/useWidgetDefinitions';
 import { useWidgetNames } from '@/hooks/useWidgetNames';
 import { ensureArray } from '@/lib/api/ensureArray';
-import { allows, draggedDimension, nearestAllowed, type MinSize } from '@/lib/widgets/min-sizes';
+import { allows, draggedDimension, nearestAllowed, toGridSize, type MinSize } from '@/lib/widgets/min-sizes';
 
 // The container is measured with a ResizeObserver (not WidthProvider, which only
 // listens to window resizes and misses sidebar collapse); never a fixed width.
@@ -32,6 +32,8 @@ import { allows, draggedDimension, nearestAllowed, type MinSize } from '@/lib/wi
 interface DashboardGridProps {
   dashboardId: string;
   widgets: Widget[];
+  /** Show each widget's server badge (false on a dashboard that is already for one server). */
+  showServer?: boolean;
   /** Called only after the user drags/resizes, with the layout of the breakpoint that was edited. */
   onLayoutChange?: (breakpoint: GridBreakpoint, items: LayoutItem[]) => void;
   /** Edit mode: enables drag & resize. */
@@ -84,6 +86,7 @@ function useCoarsePointer() {
 export function DashboardGrid({
   dashboardId,
   widgets,
+  showServer = true,
   onLayoutChange,
   editable = false,
   onWidgetRemoved,
@@ -100,9 +103,9 @@ export function DashboardGrid({
     const def = definitions[w.widget_type];
     return {
       ...w,
-      grid_max_w: def?.maxSize?.w ?? null,
-      grid_max_h: def?.maxSize?.h ?? null,
-      phone_height: def?.phoneHeight ?? null,
+      grid_max_w: def?.maxSize ? toGridSize(def.maxSize).w : null,
+      grid_max_h: def?.maxSize ? toGridSize(def.maxSize).h : null,
+      phone_height: def?.phoneHeight ? def.phoneHeight * 2 : null,
     };
   }), [safeWidgets, definitions]);
 
@@ -226,6 +229,7 @@ export function DashboardGrid({
               title={widget.title_override || getWidgetDefinition(widget.widget_type)?.displayName || names[widget.widget_type] || widget.widget_type}
               serverId={widget.server_id}
               serverName={widget.server_name}
+              showServer={showServer}
               editable={interactive}
               onRemoved={onWidgetRemoved}
               onRefresh={onRefresh}

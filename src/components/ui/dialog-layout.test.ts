@@ -34,7 +34,7 @@ describe('dialog layout', () => {
     const src = read('src/components/dialogs/WidgetSettingsDialog.tsx');
     const bodyEnd = src.indexOf('</DialogBody>');
     const footerStart = src.indexOf('<DialogFooter>');
-    const help = src.indexOf('Applies to the desktop (24-column) layout');
+    const help = src.indexOf('Applies to the desktop (48-column) layout');
     expect(help).toBeGreaterThan(-1);
     expect(help).toBeLessThan(bodyEnd);
     expect(bodyEnd).toBeLessThan(footerStart);

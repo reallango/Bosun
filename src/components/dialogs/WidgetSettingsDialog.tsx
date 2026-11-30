@@ -107,8 +107,8 @@ export function WidgetSettingsDialog({ widgetId, open, onOpenChange, onSave }: W
       // Keep the chosen shape when a look's footprint allows it; otherwise grow to the nearest allowed one.
       const look = lookSize(config[lookField?.key ?? ''] ?? lookField?.default);
       const options = look?.mins ?? (look?.min ? [look.min] : []);
-      const width = selectedSize ? selectedSize.gridW : Number(data?.grid_w) || 4;
-      const height = selectedSize ? selectedSize.gridH : Number(data?.grid_h) || 3;
+      const width = selectedSize ? selectedSize.gridW : Number(data?.grid_w) || 8;
+      const height = selectedSize ? selectedSize.gridH : Number(data?.grid_h) || 6;
       const near = nearestAllowed(options, width, height);
       payload.grid_w = near.w;
       payload.grid_h = near.h;
@@ -244,7 +244,7 @@ export function WidgetSettingsDialog({ widgetId, open, onOpenChange, onSave }: W
                     </option>
                   ))}
                 </select>
-                <p className="text-xs text-muted-foreground">Applies to the desktop (24-column) layout; other screen sizes adapt automatically.</p>
+                <p className="text-xs text-muted-foreground">Applies to the desktop (48-column) layout; other screen sizes adapt automatically.</p>
               </div>
             </div>
           )}

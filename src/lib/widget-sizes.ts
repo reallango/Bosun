@@ -1,7 +1,7 @@
 import type { GridBreakpoint, GridRect, WidgetLayouts } from '@/types/dashboard';
 import { allows, loosest, readMinSizes, scaleOptions, type MinSize } from '@/lib/widgets/min-sizes';
 
-// Size presets for widgets based on a 24-column grid with rowHeight=50
+// Size presets for widgets on the fine 48-column grid. Two fine columns and one margin equal one old column.
 
 export interface SizePreset {
   id: string;
@@ -13,25 +13,25 @@ export interface SizePreset {
 
 export const SIZE_PRESETS: SizePreset[] = [
   // Small sizes
-  { id: 'tiny', name: 'Tiny', gridW: 3, gridH: 2, description: '3x2' },
-  { id: 'small', name: 'Small', gridW: 4, gridH: 3, description: '4x3' },
-  { id: 'medium-sm', name: 'Medium (S)', gridW: 6, gridH: 4, description: '6x4' },
+  { id: 'tiny', name: 'Tiny', gridW: 6, gridH: 4, description: '6x4' },
+  { id: 'small', name: 'Small', gridW: 8, gridH: 6, description: '8x6' },
+  { id: 'medium-sm', name: 'Medium (S)', gridW: 12, gridH: 8, description: '12x8' },
   // Medium sizes
-  { id: 'medium', name: 'Medium', gridW: 8, gridH: 5, description: '8x5' },
-  { id: 'medium-lg', name: 'Medium (L)', gridW: 12, gridH: 6, description: '12x6' },
+  { id: 'medium', name: 'Medium', gridW: 16, gridH: 10, description: '16x10' },
+  { id: 'medium-lg', name: 'Medium (L)', gridW: 24, gridH: 12, description: '24x12' },
   // Wide sizes
-  { id: 'wide-sm', name: 'Wide (S)', gridW: 12, gridH: 3, description: '12x3' },
-  { id: 'wide', name: 'Wide', gridW: 16, gridH: 4, description: '16x4' },
-  { id: 'wide-lg', name: 'Wide (L)', gridW: 20, gridH: 5, description: '20x5' },
+  { id: 'wide-sm', name: 'Wide (S)', gridW: 24, gridH: 6, description: '24x6' },
+  { id: 'wide', name: 'Wide', gridW: 32, gridH: 8, description: '32x8' },
+  { id: 'wide-lg', name: 'Wide (L)', gridW: 40, gridH: 10, description: '40x10' },
   // Large sizes
-  { id: 'large', name: 'Large', gridW: 12, gridH: 8, description: '12x8' },
-  { id: 'large-xl', name: 'Large (XL)', gridW: 16, gridH: 10, description: '16x10' },
+  { id: 'large', name: 'Large', gridW: 24, gridH: 16, description: '24x16' },
+  { id: 'large-xl', name: 'Large (XL)', gridW: 32, gridH: 20, description: '32x20' },
   // Full width
-  { id: 'full', name: 'Full Width', gridW: 24, gridH: 6, description: '24x6' },
-  { id: 'full-tall', name: 'Full (Tall)', gridW: 24, gridH: 12, description: '24x12' },
+  { id: 'full', name: 'Full Width', gridW: 48, gridH: 12, description: '48x12' },
+  { id: 'full-tall', name: 'Full (Tall)', gridW: 48, gridH: 24, description: '48x24' },
 ];
 
-export const DEFAULT_SIZE_PRESET = SIZE_PRESETS[2]; // Medium (S) 6x4
+export const DEFAULT_SIZE_PRESET = SIZE_PRESETS[2]; // Medium (S) 12x8
 
 /** The presets that reach one of a look's allowed footprints (no options means every preset is allowed). */
 export function sizePresetsFor(options: readonly MinSize[]): SizePreset[] {
@@ -42,22 +42,23 @@ export function sizePresetsFor(options: readonly MinSize[]): SizePreset[] {
 // Responsive grid scheme
 //
 // Breakpoints are compared against the *grid container* width (not the
-// viewport). `lg` keeps the historical 24-column semantics; wider screens get
-// proportionally more columns so a 6-col widget stays roughly the same pixel
-// width, narrower ones fewer. xs/xxs stack every widget full width.
+// viewport). `lg` has 48 fine columns (two fine columns and one margin equal
+// one old column); wider screens get proportionally more columns so a widget
+// stays roughly the same pixel width, narrower ones fewer. xs/xxs stack every
+// widget full width.
 //
 //   bp    min width  cols  rowHeight  margin
-//   xxl   2200       36    56         16
-//   xl    1600       30    52         14
-//   lg    1200       24    50         12
-//   md     996       20    48         10
-//   sm     768       12    48         10
-//   xs     480        4    44          8   (stacked)
-//   xxs      0        2    44          8   (stacked)
+//   xxl   2200       72    20         16
+//   xl    1600       60    19         14
+//   lg    1200       48    19         12
+//   md     996       40    19         10
+//   sm     768       24    19         10
+//   xs     480        8    18          8   (stacked)
+//   xxs      0        4    18          8   (stacked)
 // ---------------------------------------------------------------------------
 
 
-export const BASE_COLS = 24;
+export const BASE_COLS = 48;
 
 export const GRID_BREAKPOINTS: Record<GridBreakpoint, number> = {
   xxl: 2200,
@@ -109,23 +110,23 @@ export function stickyBreakpoint(width: number, current: GridBreakpoint | null):
 }
 
 export const GRID_COLS: Record<GridBreakpoint, number> = {
-  xxl: 36,
-  xl: 30,
-  lg: 24,
-  md: 20,
-  sm: 12,
-  xs: 4,
-  xxs: 2,
+  xxl: 72,
+  xl: 60,
+  lg: 48,
+  md: 40,
+  sm: 24,
+  xs: 8,
+  xxs: 4,
 };
 
 export const GRID_ROW_HEIGHT: Record<GridBreakpoint, number> = {
-  xxl: 56,
-  xl: 52,
-  lg: 50,
-  md: 48,
-  sm: 48,
-  xs: 44,
-  xxs: 44,
+  xxl: 20,
+  xl: 19,
+  lg: 19,
+  md: 19,
+  sm: 19,
+  xs: 18,
+  xxs: 18,
 };
 
 export const GRID_MARGIN: Record<GridBreakpoint, [number, number]> = {
@@ -151,10 +152,10 @@ export interface LayoutSource {
   grid_min_h?: number | null;
   /** Alternative minimum footprints, as JSON text (or an already parsed list). */
   grid_min_sizes?: string | MinSize[] | null;
-  /** Optional cap, in base columns/rows, scaled per breakpoint like `grid_min_*`. */
+  /** Optional cap, in fine base columns/rows, scaled per breakpoint like `grid_min_*`. */
   grid_max_w?: number | null;
   grid_max_h?: number | null;
-  /** Rows to use when the widget is stacked on a phone, instead of the 3-12 row clamp. */
+  /** Rows to use when the widget is stacked on a phone, instead of the 6-24 row clamp. */
   phone_height?: number | null;
   layouts?: WidgetLayouts | null;
 }
@@ -176,8 +177,8 @@ export function lgRect(w: LayoutSource): GridRect {
   return {
     x: Math.max(0, int(w.grid_x, 0)),
     y: Math.max(0, int(w.grid_y, 0)),
-    w: clamp(int(w.grid_w, 4), 1, BASE_COLS),
-    h: Math.max(1, int(w.grid_h, 3)),
+    w: clamp(int(w.grid_w, 8), 1, BASE_COLS),
+    h: Math.max(1, int(w.grid_h, 6)),
   };
 }
 
@@ -193,7 +194,7 @@ function minOptionsOf(w: LayoutSource): MinSize[] | null {
   if (Array.isArray(w.grid_min_sizes) && w.grid_min_sizes.length) return w.grid_min_sizes;
   if (typeof w.grid_min_sizes === 'string' && w.grid_min_sizes) {
     try {
-      const parsed = readMinSizes(JSON.parse(w.grid_min_sizes));
+      const parsed = readMinSizes(JSON.parse(w.grid_min_sizes), 96);
       if (parsed) return parsed;
     } catch {
       // An unreadable list falls back to the single floor the row still stores.
@@ -256,10 +257,10 @@ export function layoutForBreakpoint(widgets: LayoutSource[], bp: GridBreakpoint)
       const minH = fits.length ? Math.min(...fits) : undefined;
       const saved = w.layouts?.[bp];
       if (saved) return { i: w.id, ...fitRect(saved, cols, undefined, maxH), minH, minSizes, maxH };
-      // A widget may say how tall it wants to be on a phone; the rest keep the 3-12 row clamp.
+      // A widget may say how tall it wants to be on a phone; the rest keep the 6-24 row clamp.
       const wanted = w.phone_height && w.phone_height > 0
-        ? clamp(int(w.phone_height, 3), 1, 48)
-        : clamp(lgRect(w).h, Math.max(3, minH || 0), 12);
+        ? clamp(int(w.phone_height, 6), 1, 96)
+        : clamp(lgRect(w).h, Math.max(6, minH || 0), 24);
       const h = maxH ? Math.min(wanted, maxH) : wanted;
       const item = { i: w.id, x: 0, y, w: cols, h, minH, minSizes, maxH };
       y += h;
@@ -294,7 +295,7 @@ export function layoutForBreakpoint(widgets: LayoutSource[], bp: GridBreakpoint)
 // ---------------------------------------------------------------------------
 // Editing: one base layout that follows the last edit, plus per-size overrides
 //
-// widgets.grid_* is the *base* layout in 24-column units. Every screen size
+// widgets.grid_* is the *base* layout in fine 48-column units. Every screen size
 // without its own arrangement is derived from it (scaled, or stacked on
 // phones). An edit on a multi-column size saves that size's arrangement as an
 // override (`layouts[bp]`, `layouts.lg` for lg) AND becomes the new base, so
@@ -305,7 +306,7 @@ export function layoutForBreakpoint(widgets: LayoutSource[], bp: GridBreakpoint)
 // Old data stays valid: without `layouts.lg`, lg shows the base exactly as before.
 // ---------------------------------------------------------------------------
 
-/** Scale a rect from `cols` columns to the 24-column base (both edges, so neighbours keep touching). */
+/** Scale a rect from `cols` columns to the 48-column base (both edges, so neighbours keep touching). */
 export function toBaseRect(r: GridRect, cols: number): GridRect {
   if (cols === BASE_COLS) return { ...r };
   const f = BASE_COLS / cols;

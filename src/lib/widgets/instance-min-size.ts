@@ -38,7 +38,7 @@ export function parseMinSize(raw: unknown): MinSize {
 export function parseStoredMinSizes(raw: unknown): MinSize[] | null {
   if (typeof raw !== 'string' || !raw) return null;
   try {
-    return readMinSizes(JSON.parse(raw));
+    return readMinSizes(JSON.parse(raw), 96);
   } catch {
     return null;
   }
