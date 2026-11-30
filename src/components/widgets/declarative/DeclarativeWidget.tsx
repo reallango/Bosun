@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { ChevronDown, ChevronUp, Ellipsis, Info, Loader2, Search, X } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -33,6 +33,7 @@ import { RowSheet } from './RowSheet';
 import { useActionRunner, paramsFor, type PublicAction } from './useActionRunner';
 import { ReachabilityBadge, ReachabilityGateDialog, useGates } from './ReachabilityGateDialog';
 import { reachabilityMenuLabel, type ReachabilitySpec } from '@/lib/widgets/runtime/spec-reachability';
+import { FIELD_FIT_TOLERANCE_PX } from '@/lib/widgets/runtime/field-list-fit';
 
 /** What the browser gets from /api/widget-runtime/:type (no commands, no scripts). */
 export interface PublicSpec {
@@ -108,10 +109,12 @@ export interface V1Props {
   openRow?: (screenId: string, row: Row) => void;
   /** The widget's saved config, so a chart's chosen metrics and default range apply on the first render. */
   settings?: Record<string, unknown>;
+  /** A layout widget body: the fields list fits its measured box and leaves the outer body as the only scroller. */
+  fit?: boolean;
 }
 
 /** A version 1 view (list, table, fields, text, chart) over some data, with its filter, toggles, summary and row actions. */
-export function V1View({ view, data, widgetId, serverId, widgetType, reachability, actions, allowed, busy, start, run, waitForJob, refresh, notify, page, openRow, settings }: V1Props) {
+export function V1View({ view, data, widgetId, serverId, widgetType, reachability, actions, allowed, busy, start, run, waitForJob, refresh, notify, page, openRow, settings, fit = false }: V1Props) {
   const [query, setQuery] = useState('');
   const [gateRow, setGateRow] = useState<Row | null>(null);
   const gates = useGates(serverId, !!reachability);
@@ -240,7 +243,9 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
     if (view.type === 'fields') {
       const obj = (Array.isArray(data) ? (data[0] ?? null) : data) as Row | null;
       if (!obj || typeof obj !== 'object') return <div className="py-4 text-center text-xs text-muted-foreground">{view.empty || 'Nothing to show'}</div>;
-      return <div className="min-h-0 flex-1 overflow-auto"><Fields fields={view.fields ?? []} data={obj} /></div>;
+      return fit
+        ? <Fields fields={view.fields ?? []} data={obj} fit />
+        : <div className="min-h-0 flex-1 overflow-auto"><Fields fields={view.fields ?? []} data={obj} /></div>;
     }
     if (view.type === 'text') {
       const root = (data && typeof data === 'object' ? data : { text: String(data) }) as Row;
@@ -391,6 +396,29 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
   );
 }
 
+/**
+ * The single scroller of a layout widget body. A scrollbar for one or two pixels of sub-pixel rounding is hidden;
+ * anything larger still scrolls, so content is never lost.
+ */
+function LayoutBody({ children }: { children: React.ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [hideOverflow, setHideOverflow] = useState(false);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const measure = () => {
+      const overflow = el.scrollHeight - el.clientHeight;
+      setHideOverflow(overflow > 0 && overflow <= FIELD_FIT_TOLERANCE_PX);
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver(measure);
+    ro.observe(el);
+    return () => ro.disconnect();
+  });
+  return <div ref={ref} className={`min-h-0 flex-1 ${hideOverflow ? 'overflow-hidden' : 'overflow-auto'}`}>{children}</div>;
+}
+
 interface Props {
   widgetId: string;
   widgetType: string;
@@ -457,18 +485,19 @@ export function DeclarativeWidget({ widgetId, widgetType, serverId }: Props) {
   const actionsById = new Map(spec.actions.map(a => [a.id, a]));
   const fullCtx: ViewContext = { ...ctx, job };
 
-  const v1 = (v: ViewSpec, d: unknown) => (
+  const renderV1 = (v: ViewSpec, d: unknown, inLayout: boolean) => (
     <V1View view={v} data={d} widgetId={widgetId} serverId={serverId} widgetType={widgetType} reachability={spec.reachability} actions={actionsById} allowed={allowed} busy={busy} start={start}
-      run={runner.run} waitForJob={runner.waitForJob} refresh={refresh} notify={setNotice} page={false} settings={ctx.config}
+      run={runner.run} waitForJob={runner.waitForJob} refresh={refresh} notify={setNotice} page={false} settings={ctx.config} fit={inLayout}
       openRow={(id, row) => { if (spec.screens?.[id]) setDetail({ id, row }); }} />
   );
+  const v1 = (v: ViewSpec, d: unknown) => renderV1(v, d, false);
 
   const ui: LayoutUi = {
     actions: actionsById,
     allowed,
     busy,
     onAction: (a, params) => start(a, null, params),
-    renderView: v1,
+    renderView: (v, d) => renderV1(v, d, true),
     onCancelJob: () => { runner.cancelJob().catch(err => setNotice(`Cancel failed: ${err instanceof Error ? err.message : String(err)}`)); },
     submit: runner.submit,
     serverId,
@@ -478,7 +507,7 @@ export function DeclarativeWidget({ widgetId, widgetType, serverId }: Props) {
 
   const body = isLayout
     ? (
-      <div className="min-h-0 flex-1 overflow-auto">
+      <LayoutBody>
         {extra.stateError && <div role="alert" className="mb-2 rounded-md border border-amber-300 bg-amber-50 px-2 py-1.5 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">Checking this host failed: {extra.stateError}</div>}
         {/* A widget fills its body; its dialogs and pages do not. */}
         <WidgetFillContext.Provider value>
@@ -488,7 +517,7 @@ export function DeclarativeWidget({ widgetId, widgetType, serverId }: Props) {
             </TrendProvider>
           </WidgetDensityContext.Provider>
         </WidgetFillContext.Provider>
-      </div>
+      </LayoutBody>
     )
     : <TrendProvider serverId={serverId} source={view} refreshKey={data}>{v1(view, data)}</TrendProvider>;
 
