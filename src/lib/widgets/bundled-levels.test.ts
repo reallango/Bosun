@@ -96,6 +96,7 @@ function blockLevel(b: Obj, widgetDefault: Size | null): number {
     }
     case 'credentials': bump(12); break;
     case 'gates': bump(16); break;
+    case 'terminal': bump(18); break;
     default: break;
   }
   return level;
@@ -186,6 +187,7 @@ function widgetLevel(w: Obj): number {
     if (!isObj(sc)) continue;
     if (isObj(sc.view)) bump(viewLevel(sc.view, widgetDefault));
     if (isObj(sc.layout)) bump(viewLevel(sc.layout, widgetDefault));
+    if (Array.isArray(sc.blocks)) for (const b of sc.blocks) if (isObj(b)) bump(blockLevel(b, widgetDefault));
   }
   return level;
 }
@@ -211,11 +213,19 @@ describe('every bundled package declares the API level it uses', () => {
       const raw = JSON.parse(fs.readFileSync(path.join(widgetsDir(), id, 'manifest.json'), 'utf8')) as Obj;
       const needed = manifestLevel(raw);
       const declared = requiredApiLevel(isObj(raw.requires) ? (raw.requires as never) : undefined);
-      // Derived from the README's history table; 17 is the newest level this build knows.
-      expect(needed).toBeLessThanOrEqual(17);
+      // Derived from the README's history table; 18 is the newest level this build knows.
+      expect(needed).toBeLessThanOrEqual(18);
       expect(declared).toBeGreaterThanOrEqual(needed);
     });
   }
+
+  it('asks for level 18 for a terminal (shell view) block', () => {
+    const terminal = { widgets: [{ type: 'sample', spec: {
+      version: 2,
+      screens: { shell: { kind: 'page', blocks: [{ type: 'terminal', action: 'go' }] } },
+    } }] };
+    expect(manifestLevel(terminal)).toBe(18);
+  });
 
   it('asks for level 17 for a columns meter layout and keeps grid at level 11', () => {
     const meters = (layout: string) => ({ widgets: [{ type: 'sample', spec: {

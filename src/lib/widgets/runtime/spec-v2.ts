@@ -356,6 +356,13 @@ export type Block = (
   | { type: 'credentials'; kind: string; title?: string; description?: string; rowAction?: { action: string; label: string; icon?: string }; when?: Cond }
   /** The container gates of the screen's server and widget type. The widget must declare `reachability`. */
   | { type: 'gates'; empty?: string; when?: Cond }
+  /**
+   * Level 18: an interactive shell view. The `action` is a terminal action of this widget (its command, target field and
+   * `refPattern` are reused, and the server signs the command exactly as it does for the action's own button); the rows
+   * of `path` (default: the widget's data) that match `only` become the choices of its drop-down. A live shell is kept
+   * under `terminal.session:<serverId>:<target>` and survives leaving the page.
+   */
+  | { type: 'terminal'; action: string; path?: string; label?: string; detail?: string; only?: Cond; empty?: string; when?: Cond }
 ) & { hideBelow?: WidgetSize };
 
 /** What the validators of version 1 give version 2 to work with. */
@@ -1312,6 +1319,23 @@ export function validateLayout(
           out.push({ type: 'gates', ...(empty ? { empty } : {}), ...base });
           break;
         }
+        case 'terminal': {
+          if (actionRef(b.action) === null) return fail(`${w}: "action" must name an action this widget declares`);
+          if (b.path !== undefined && (typeof b.path !== 'string' || !FIELD_RE.test(b.path))) return fail(`${w}: "path" must be a dotted path into the widget's data`);
+          const label = b.label === undefined ? undefined : text(b.label, 120);
+          if (label === null) return fail(`${w}: "label" must be a template of up to 120 characters`);
+          const detail = b.detail === undefined ? undefined : text(b.detail, 120);
+          if (detail === null) return fail(`${w}: "detail" must be a template of up to 120 characters`);
+          const only = b.only === undefined ? undefined : cond(b.only, `${w} "only"`);
+          if (only && !only.ok) return only;
+          const empty = b.empty === undefined ? undefined : text(b.empty, 80);
+          if (empty === null) return fail(`${w}: "empty" must be short text`);
+          out.push({
+            type: 'terminal', action: b.action as string, ...(typeof b.path === 'string' ? { path: b.path } : {}),
+            ...(label ? { label } : {}), ...(detail ? { detail } : {}), ...(only && only.value ? { only: only.value } : {}), ...(empty ? { empty } : {}), ...base,
+          });
+          break;
+        }
         case 'credentials': {
           if (typeof b.kind !== 'string' || !kinds.has(b.kind)) return fail(`${w}: "kind" must name a credential kind this package declares`);
           const title = b.title === undefined ? undefined : text(b.title, 80);
@@ -1330,7 +1354,7 @@ export function validateLayout(
           break;
         }
         default:
-          return fail(`${w}: unknown block type "${b.type}" (section, tabs, kv, stat, gauges, meters, text, code, notice, buttons, form, editor, select, jobProgress, credentials, gates or view)`);
+          return fail(`${w}: unknown block type "${b.type}" (section, tabs, kv, stat, gauges, meters, text, code, notice, buttons, form, editor, select, jobProgress, credentials, gates, terminal or view)`);
       }
     }
     return { ok: true, value: out };

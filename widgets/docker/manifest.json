@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "docker",
   "name": "Docker Containers",
-  "version": "1.4.0",
-  "description": "Containers on the host with logs, a shell, start, stop and restart; edit a container, create containers and stacks (a compose file, or one from a Git repository), back containers and stacks up with restic (volumes, mapped folders, stack files and the image, with the pinned image version) and restore them, update containers and stacks to newer images with a health check and automatic rollback, and a Manage page for images, volumes, networks and backups.",
+  "version": "1.5.0",
+  "description": "Containers on the host with logs, a shell, start, stop and restart; edit a container, create containers and stacks (a compose file, or one from a Git repository), back containers and stacks up with restic (volumes, mapped folders, stack files and the image, with the pinned image version) and restore them, update containers and stacks to newer images with a health check and automatic rollback, a Shell page, and a Manage page for images, volumes, networks and backups.",
   "author": "Bosun",
   "requires": {
-    "api": 17
+    "api": 18
   },
   "permissions": [
     {
@@ -135,7 +135,7 @@
     {
       "type": "docker_containers",
       "display_name": "Docker Containers",
-      "description": "Containers on the host with logs, a shell, edit, start, stop and restart; a Manage page and New container / New stack in the menu.",
+      "description": "Containers on the host with logs, a shell, edit, start, stop and restart; a Shell page, a Manage page and New container / New stack in the menu.",
       "icon": "box",
       "category": "system",
       "default_size": {
@@ -1336,7 +1336,8 @@
               "ref": "name",
               "refPattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$",
               "command": "docker exec -it {{ref}} sh -c 'if command -v bash >/dev/null 2>&1; then exec bash; else exec sh; fi'",
-              "check": "shell_check"
+              "check": "shell_check",
+              "session": "docker-shell"
             }
           },
           {
@@ -5399,6 +5400,26 @@
               }
             ]
           },
+          "shell": {
+            "kind": "page",
+            "title": "Shell on {server.name}",
+            "description": "An interactive shell in a running container, over SSH as your own account. It stays open when you leave this page, so you can come back to it; Disconnect keeps it for a while, Close session ends it.",
+            "load": {},
+            "blocks": [
+              {
+                "type": "terminal",
+                "action": "shell",
+                "path": "data",
+                "only": {
+                  "field": "state",
+                  "equals": "running"
+                },
+                "label": "{name}",
+                "detail": "{image} · {status}",
+                "empty": "No running containers"
+              }
+            ]
+          },
           "manage": {
             "kind": "page",
             "title": "Docker on {server.name}",
@@ -5804,6 +5825,24 @@
                             }
                           }
                         ]
+                      }
+                    ]
+                  },
+                  {
+                    "id": "shell",
+                    "label": "Shell",
+                    "blocks": [
+                      {
+                        "type": "terminal",
+                        "action": "shell",
+                        "path": "data",
+                        "only": {
+                          "field": "state",
+                          "equals": "running"
+                        },
+                        "label": "{name}",
+                        "detail": "{image} · {status}",
+                        "empty": "No running containers"
                       }
                     ]
                   },
@@ -6775,6 +6814,13 @@
             "label": "Manage",
             "icon": "settings",
             "screen": "manage"
+          },
+          {
+            "id": "shell",
+            "label": "Shell",
+            "icon": "terminal",
+            "screen": "shell",
+            "permission": "docker.shell"
           }
         ],
         "stacks": {

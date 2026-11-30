@@ -9,9 +9,27 @@ import { getTerminalSessionManager } from '@/lib/terminal-session-manager';
 interface SSHTerminalWidgetProps {
   widgetId: string;
   serverId: string;
+  /**
+   * The id the live shell is kept under (default: widgetId). A package's shell view passes one deterministic id per
+   * (server, container), so its own Connect button, the container's Shell action and a reloaded screen all reattach
+   * to the same session.
+   */
+  sessionId?: string;
   /** When set, run the command of a widget package's terminal action instead of a login shell (admin only): the signed token and a name for it. */
   cmdToken?: string;
   cmdLabel?: string;
+  /** A shell view fetches a fresh command token here on every connect (a token is single use and expires quickly). */
+  resolveCmd?: () => Promise<{ token: string; label: string }>;
+  /** Bump to connect with the current login fields (the shell view's Connect button). */
+  connectSignal?: number;
+  /** Bump to close the session completely (the shell view's Disconnect button). */
+  disconnectSignal?: number;
+  /** Leave out the built-in status and Disconnect bar (the shell view has its own toolbar). */
+  hideControlBar?: boolean;
+  /** Reports the connection status to a toolbar above the terminal. */
+  onStatus?: (status: ConnectionStatus) => void;
+  /** Reports whether the login fields are filled in, so a Connect button can stay disabled until they are. */
+  onCanConnect?: (can: boolean) => void;
 }
 
 type ConnectionStatus = 'idle' | 'connecting' | 'connected' | 'error' | 'disconnected';
@@ -100,7 +118,8 @@ function ensureXtermCss() {
   }
 }
 
-export function SSHTerminalWidget({ widgetId, serverId, cmdToken, cmdLabel }: SSHTerminalWidgetProps) {
+export function SSHTerminalWidget({ widgetId, serverId, sessionId, cmdToken, cmdLabel, resolveCmd, connectSignal, disconnectSignal, hideControlBar, onStatus, onCanConnect }: SSHTerminalWidgetProps) {
+  const sid = sessionId || widgetId;
   const terminalRef = useRef<HTMLDivElement>(null);
   const termRef = useRef<Terminal | null>(null);
   const wsRef = useRef<WebSocket | null>(null);
@@ -116,7 +135,6 @@ export function SSHTerminalWidget({ widgetId, serverId, cmdToken, cmdLabel }: SS
     localStorage.getItem(`bosun-terminal-user-${serverId}`) || ''
   );
   const [password, setPassword] = useState<string>('');
-  const sessionId = widgetId; // Deterministic based on widgetId
 
   useEffect(() => { passwordRef.current = password; }, [password]);
 
@@ -141,7 +159,7 @@ export function SSHTerminalWidget({ widgetId, serverId, cmdToken, cmdLabel }: SS
 
     if (keepAlive) {
       detachedRef.current = true;
-      tsm.detachFromSession(widgetId);
+      tsm.detachFromSession(sid);
       if (termRef.current) {
         termRef.current.dispose();
         termRef.current = null;
@@ -151,12 +169,12 @@ export function SSHTerminalWidget({ widgetId, serverId, cmdToken, cmdLabel }: SS
         resizeObserverRef.current.disconnect();
         resizeObserverRef.current = null;
       }
-      tsm.setSessionStatus(widgetId, 'disconnected');
+      tsm.setSessionStatus(sid, 'disconnected');
       return;
     }
 
     // Full destroy - close WebSocket and clean up completely
-    tsm.destroySession(widgetId);
+    tsm.destroySession(sid);
 
     if (wsRef.current) {
       wsRef.current.onopen = null;
@@ -176,7 +194,7 @@ export function SSHTerminalWidget({ widgetId, serverId, cmdToken, cmdLabel }: SS
       resizeObserverRef.current = null;
     }
     detachedRef.current = false;
-  }, [widgetId]);
+  }, [sid]);
 
   // The remote shell ended (e.g. the user typed `exit` or the session was
   // closed). Tear down the dead session and return to the login prompt rather
@@ -216,10 +234,10 @@ export function SSHTerminalWidget({ widgetId, serverId, cmdToken, cmdLabel }: SS
       wsRef.current.close();
       wsRef.current = null;
     }
-    const existingSession = tsm.getSession(widgetId);
+    const existingSession = tsm.getSession(sid);
     if (existingSession?.ws && existingSession.ws.readyState === WebSocket.OPEN) {
       existingSession.ws.close();
-      tsm.setSessionWebSocket(widgetId, null);
+      tsm.setSessionWebSocket(sid, null);
     }
 
     console.log('[WS] Connecting to:', getWsUrl(), 'serverId:', serverId, 'user:', userToUse);
@@ -236,7 +254,7 @@ export function SSHTerminalWidget({ widgetId, serverId, cmdToken, cmdLabel }: SS
 
     termRef.current = term;
     fitAddonRef.current = fitAddon;
-    tsm.setSessionTerminal(widgetId, term);
+    tsm.setSessionTerminal(sid, term);
 
     const handleResize = createResizeHandler(termRef, fitAddonRef, wsRef);
     resizeObserverRef.current = new ResizeObserver(handleResize);
@@ -256,6 +274,18 @@ export function SSHTerminalWidget({ widgetId, serverId, cmdToken, cmdLabel }: SS
     setError(null);
 
     try {
+      // A package's terminal command needs a fresh signed token for this attempt (a token is single use).
+      let commandToken = cmdToken;
+      let commandLabel = cmdLabel;
+      if (resolveCmd) {
+        const r = await resolveCmd();
+        if (!r.token || !r.label) throw new Error('The server did not return a terminal token');
+        commandToken = r.token;
+        commandLabel = r.label;
+      }
+      if (commandToken && !commandLabel) throw new Error('A terminal command needs its label');
+      if (commandLabel && !commandToken) throw new Error('A terminal command needs its token');
+
       // Get a short-lived WebSocket token
       const tokenRes = await fetchWithAuth('/api/ws-token', { method: 'POST' });
       const tokenJson = await tokenRes.json();
@@ -265,9 +295,9 @@ export function SSHTerminalWidget({ widgetId, serverId, cmdToken, cmdLabel }: SS
       }
 
       const url = new URL(getWsUrl());
-      url.searchParams.set('sessionId', sessionId);
+      url.searchParams.set('sessionId', sid);
       url.searchParams.set('serverId', serverId);
-      if (cmdLabel) { url.searchParams.set('cmdLabel', cmdLabel); if (cmdToken) url.searchParams.set('cmdToken', cmdToken); }
+      if (commandLabel) { url.searchParams.set('cmdLabel', commandLabel); if (commandToken) url.searchParams.set('cmdToken', commandToken); }
       url.searchParams.set('token', tokenJson.data.token);
       // Username is needed to match reattached sessions; the password is sent
       // as the first WebSocket frame so it never lands in URLs or access logs.
@@ -276,9 +306,9 @@ export function SSHTerminalWidget({ widgetId, serverId, cmdToken, cmdLabel }: SS
       const ws = new WebSocket(url.toString());
       wsRef.current = ws;
 
-      tsm.registerSession(widgetId, serverId, userToUse);
-      tsm.setSessionWebSocket(widgetId, ws);
-      tsm.setSessionStatus(widgetId, 'connecting');
+      tsm.registerSession(sid, serverId, userToUse);
+      tsm.setSessionWebSocket(sid, ws);
+      tsm.setSessionStatus(sid, 'connecting');
 
       ws.onopen = () => {
         console.log('[WS] Connected, authenticating as', userToUse);
@@ -301,7 +331,7 @@ export function SSHTerminalWidget({ widgetId, serverId, cmdToken, cmdLabel }: SS
 
         // If detached (terminal disposed but WS kept alive), only buffer data
         if (detachedRef.current) {
-          tsm.appendToBuffer(widgetId, data);
+          tsm.appendToBuffer(sid, data);
           return;
         }
 
@@ -311,7 +341,7 @@ export function SSHTerminalWidget({ widgetId, serverId, cmdToken, cmdLabel }: SS
           setError(failure[1] || 'Connection failed');
           setStatus('error');
           statusRef.current = 'error';
-          tsm.setSessionStatus(widgetId, 'error');
+          tsm.setSessionStatus(sid, 'error');
           if (termRef.current) termRef.current.write(data);
           return;
         }
@@ -321,7 +351,7 @@ export function SSHTerminalWidget({ widgetId, serverId, cmdToken, cmdLabel }: SS
         if (statusRef.current !== 'connected') {
           setStatus('connected');
           statusRef.current = 'connected';
-          tsm.setSessionStatus(widgetId, 'connected');
+          tsm.setSessionStatus(sid, 'connected');
           setTimeout(() => {
             if (fitAddonRef.current && termRef.current) {
               try { fitAddonRef.current.fit(); } catch {}
@@ -338,7 +368,7 @@ export function SSHTerminalWidget({ widgetId, serverId, cmdToken, cmdLabel }: SS
 
         if (termRef.current) {
           termRef.current.write(data);
-          tsm.appendToBuffer(widgetId, data);
+          tsm.appendToBuffer(sid, data);
         }
       };
 
@@ -352,7 +382,7 @@ export function SSHTerminalWidget({ widgetId, serverId, cmdToken, cmdLabel }: SS
           setError(event.reason || 'Connection failed');
           setStatus('error');
           statusRef.current = 'error';
-          tsm.setSessionStatus(widgetId, 'error');
+          tsm.setSessionStatus(sid, 'error');
         } else if (statusRef.current === 'connected') {
           resetToLogin();
         }
@@ -368,7 +398,7 @@ export function SSHTerminalWidget({ widgetId, serverId, cmdToken, cmdLabel }: SS
       setStatus('error');
       statusRef.current = 'error';
     }
-  }, [username, sessionId, serverId, cmdToken, cmdLabel, cleanup, resetToLogin, widgetId]);
+  }, [username, sid, serverId, cmdToken, cmdLabel, resolveCmd, cleanup, resetToLogin]);
 
   // Disconnect from WebSocket server - FULL destroy (user clicked disconnect)
   const disconnect = useCallback(() => {
@@ -376,6 +406,26 @@ export function SSHTerminalWidget({ widgetId, serverId, cmdToken, cmdLabel }: SS
     setStatus('idle');
     statusRef.current = 'idle';
   }, [cleanup]);
+
+  // Report what a toolbar above the terminal shows, and keep its Connect button disabled until the login is filled in.
+  useEffect(() => { onStatus?.(status); }, [status, onStatus]);
+  useEffect(() => { onCanConnect?.(!!username.trim() && !!password); }, [username, password, onCanConnect]);
+
+  // A shell view's Connect button bumps this after it fetched a fresh token; the props are already in place here.
+  // Start from the value at mount: a remount (another container) must not replay an earlier Connect.
+  const lastConnect = useRef(connectSignal ?? 0);
+  useEffect(() => {
+    if (!connectSignal || connectSignal === lastConnect.current) return;
+    lastConnect.current = connectSignal;
+    if (username.trim() && password) void connect(username, password);
+  }, [connectSignal, username, password, connect]);
+
+  const lastDisconnect = useRef(disconnectSignal ?? 0);
+  useEffect(() => {
+    if (!disconnectSignal || disconnectSignal === lastDisconnect.current) return;
+    lastDisconnect.current = disconnectSignal;
+    disconnect();
+  }, [disconnectSignal, disconnect]);
 
   // Cleanup on unmount - detach but KEEP session alive on server so it persists
   // across dashboard switches.
@@ -389,7 +439,7 @@ export function SSHTerminalWidget({ widgetId, serverId, cmdToken, cmdLabel }: SS
   // Reattach to a live session after a dashboard switch.
   useEffect(() => {
     const tsm = getTerminalSessionManager();
-    const existingSession = tsm.getSession(widgetId);
+    const existingSession = tsm.getSession(sid);
 
     if (existingSession?.ws && existingSession.ws.readyState === WebSocket.OPEN) {
       // A session that was still handshaking can never finish now that its
@@ -400,7 +450,7 @@ export function SSHTerminalWidget({ widgetId, serverId, cmdToken, cmdLabel }: SS
         return;
       }
 
-      console.log('[TSM] Found existing session, reattaching:', widgetId);
+      console.log('[TSM] Found existing session, reattaching:', sid);
       ensureXtermCss();
 
       const term = createTerminal(fontSizeFor(terminalRef.current?.clientWidth ?? 0));
@@ -413,7 +463,7 @@ export function SSHTerminalWidget({ widgetId, serverId, cmdToken, cmdLabel }: SS
       fitAddonRef.current = fitAddon;
 
       // Replay scrollback buffer
-      for (const chunk of tsm.getBuffer(widgetId)) {
+      for (const chunk of tsm.getBuffer(sid)) {
         term.write(chunk);
       }
 
@@ -423,8 +473,8 @@ export function SSHTerminalWidget({ widgetId, serverId, cmdToken, cmdLabel }: SS
 
       setStatus('connected');
       statusRef.current = 'connected';
-      tsm.setSessionStatus(widgetId, 'connected');
-      tsm.setSessionTerminal(widgetId, term);
+      tsm.setSessionStatus(sid, 'connected');
+      tsm.setSessionTerminal(sid, term);
 
       term.onData((data) => {
         if (wsRef.current?.readyState === WebSocket.OPEN) {
@@ -444,11 +494,11 @@ export function SSHTerminalWidget({ widgetId, serverId, cmdToken, cmdLabel }: SS
       ws.onmessage = (event) => {
         const data = typeof event.data === 'string' ? event.data : new TextDecoder().decode(event.data);
         if (detachedRef.current) {
-          tsm.appendToBuffer(widgetId, data);
+          tsm.appendToBuffer(sid, data);
           return;
         }
         if (termRef.current) termRef.current.write(data);
-        tsm.appendToBuffer(widgetId, data);
+        tsm.appendToBuffer(sid, data);
       };
       ws.onclose = () => {
         // Shell ended - return to the login prompt.
@@ -457,16 +507,16 @@ export function SSHTerminalWidget({ widgetId, serverId, cmdToken, cmdLabel }: SS
       ws.onerror = () => {
         setStatus('error');
         statusRef.current = 'error';
-        tsm.setSessionStatus(widgetId, 'error');
+        tsm.setSessionStatus(sid, 'error');
       };
 
-      tsm.setSessionWebSocket(widgetId, ws);
-      console.log('[TSM] Reattached to session:', widgetId);
+      tsm.setSessionWebSocket(sid, ws);
+      console.log('[TSM] Reattached to session:', sid);
       return;
     }
 
     // No auto-connect when no existing session - let the user sign in.
-  }, [cleanup, resetToLogin, widgetId]);
+  }, [cleanup, resetToLogin, sid]);
 
   const handleConnect = () => {
     if (status === 'idle' || status === 'disconnected' || status === 'error') {
@@ -487,7 +537,7 @@ export function SSHTerminalWidget({ widgetId, serverId, cmdToken, cmdLabel }: SS
   };
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden bg-[#0b1020]">
+    <div className="flex h-full min-h-0 flex-1 flex-col overflow-hidden bg-[#0b1020]">
       {/* Terminal container */}
       <div className="relative min-h-[120px] flex-1">
         <div
@@ -556,8 +606,8 @@ export function SSHTerminalWidget({ widgetId, serverId, cmdToken, cmdLabel }: SS
         )}
       </div>
 
-      {/* Control bar */}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-t border-gray-700 bg-gray-900 px-2 py-1">
+      {/* Control bar (a shell view above it has its own toolbar) */}
+      {!hideControlBar && <div className="flex shrink-0 items-center justify-between gap-2 border-t border-gray-700 bg-gray-900 px-2 py-1">
         {/* Status indicator */}
         <div className="flex items-center gap-2">
           <span
@@ -605,7 +655,7 @@ export function SSHTerminalWidget({ widgetId, serverId, cmdToken, cmdLabel }: SS
             </button>
           )}
         </div>
-      </div>
+      </div>}
     </div>
   );
 }

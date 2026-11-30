@@ -30,6 +30,7 @@ let sessionManagerInstance: TerminalSessionManager | null = null;
 
 class TerminalSessionManager {
   private sessions: Map<string, TerminalSessionState> = new Map();
+  private listeners = new Set<() => void>();
   
   private constructor() {
     // Clean up all sessions on page unload
@@ -45,6 +46,30 @@ class TerminalSessionManager {
       sessionManagerInstance = new TerminalSessionManager();
     }
     return sessionManagerInstance;
+  }
+
+  /** Watch the set of live sessions (a shell view shows a dot next to the targets that have one). */
+  subscribe(listener: () => void): () => void {
+    this.listeners.add(listener);
+    return () => { this.listeners.delete(listener); };
+  }
+
+  private notify(): void {
+    for (const listener of Array.from(this.listeners)) {
+      try { listener(); } catch { /* one view failing must not stop the others */ }
+    }
+  }
+
+  /** The ids of the sessions whose WebSocket is still open (attached or detached). */
+  liveSessionIds(): string[] {
+    const open = typeof WebSocket !== 'undefined' ? WebSocket.OPEN : 1;
+    return Array.from(this.sessions.values()).filter(s => s.ws && s.ws.readyState === open).map(s => s.widgetId);
+  }
+
+  hasLiveSession(widgetId: string): boolean {
+    const session = this.sessions.get(widgetId);
+    const open = typeof WebSocket !== 'undefined' ? WebSocket.OPEN : 1;
+    return !!session?.ws && session.ws.readyState === open;
   }
   
   /**
@@ -86,6 +111,7 @@ class TerminalSessionManager {
     
     this.sessions.set(widgetId, session);
     console.log('[TSM] Created session:', widgetId);
+    this.notify();
     return session;
   }
   
@@ -118,6 +144,7 @@ class TerminalSessionManager {
     if (session) {
       session.status = status;
       session.lastActivity = Date.now();
+      this.notify();
     }
   }
   
@@ -129,6 +156,7 @@ class TerminalSessionManager {
     if (session) {
       session.ws = ws;
       session.lastActivity = Date.now();
+      this.notify();
     }
   }
   
@@ -140,6 +168,7 @@ class TerminalSessionManager {
     if (session) {
       session.term = term;
       session.lastActivity = Date.now();
+      this.notify();
     }
   }
   
@@ -160,9 +189,22 @@ class TerminalSessionManager {
       session.term = null;
       session.lastActivity = Date.now();
       console.log('[TSM] Detached from session:', widgetId);
+      this.notify();
     }
   }
   
+  /**
+   * Close a session on the server too (the person pressed Close), not just release it locally.
+   */
+  closeSession(widgetId: string): void {
+    const session = this.sessions.get(widgetId);
+    const open = typeof WebSocket !== 'undefined' ? WebSocket.OPEN : 1;
+    try {
+      if (session?.ws && session.ws.readyState === open) session.ws.send(JSON.stringify({ type: 'close' }));
+    } catch { /* the socket may already be gone; closing it below is what matters */ }
+    this.destroySession(widgetId);
+  }
+
   /**
    * Destroy a specific session
    */
@@ -183,6 +225,7 @@ class TerminalSessionManager {
       }
       this.sessions.delete(widgetId);
       console.log('[TSM] Destroyed session:', widgetId);
+      this.notify();
     }
   }
   

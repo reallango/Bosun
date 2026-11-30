@@ -31,14 +31,15 @@ const sshSessions = new Map();
 const HEARTBEAT_MS = Number(process.env.WS_HEARTBEAT_MS) || 30000;
 
 // How long an SSH session is kept with no browser attached, so a reload or a
-// dropped connection can reattach to it.
-const DETACHED_TTL_MS = Number(process.env.WS_DETACHED_TTL_MS) || 15 * 60 * 1000;
+// dropped connection can reattach to it (WS_DETACHED_TTL_MS, clamped to a minute..an hour).
+const { sessionKeyFor, sessionOwnedBy, sameSessionTarget, detachedTtlMs } = require('./src/lib/terminal/session-binding');
+const DETACHED_TTL_MS = detachedTtlMs(process.env);
 
 /** End a session's SSH connection and forget it. */
-function destroySession(sessionId) {
-  const session = sshSessions.get(sessionId);
+function destroySession(sessionKey) {
+  const session = sshSessions.get(sessionKey);
   if (!session) return;
-  sshSessions.delete(sessionId);
+  sshSessions.delete(sessionKey);
   if (session.detachTimer) clearTimeout(session.detachTimer);
   session.detachTimer = null;
   try { if (session.stream) session.stream.close(); } catch {}
@@ -47,7 +48,7 @@ function destroySession(sessionId) {
 }
 
 /** Attach a browser to a session (cancels its detached timer). */
-function attachSocket(sessionId, session, ws) {
+function attachSocket(sessionKey, session, ws) {
   if (session.detachTimer) clearTimeout(session.detachTimer);
   session.detachTimer = null;
   // A previous browser still attached to this session is replaced.
@@ -58,15 +59,15 @@ function attachSocket(sessionId, session, ws) {
   session.lastActivity = Date.now();
   ws.on('close', () => {
     // Only the socket currently attached may detach the session (an older one closing late must not).
-    if (sshSessions.get(sessionId) !== session || session.ws !== ws) return;
-    console.log('[WS] Client disconnected: session=' + sessionId + ' (keeping SSH for ' + Math.round(DETACHED_TTL_MS / 1000) + 's)');
+    if (sshSessions.get(sessionKey) !== session || session.ws !== ws) return;
+    console.log('[WS] Client disconnected: session=' + sessionKey + ' (keeping SSH for ' + Math.round(DETACHED_TTL_MS / 1000) + 's)');
     session.ws = null;
     session.detachTimer = setTimeout(() => {
-      console.log('[WS] Detached session expired: ' + sessionId);
-      destroySession(sessionId);
+      console.log('[WS] Detached session expired: ' + sessionKey);
+      destroySession(sessionKey);
     }, DETACHED_TTL_MS);
   });
-  ws.on('error', (err) => console.error('[WS] Error on session: ' + sessionId, err.message));
+  ws.on('error', (err) => console.error('[WS] Error on session: ' + sessionKey, err.message));
 }
 
 /** Send terminal output to whichever browser is attached now. */
@@ -338,23 +339,24 @@ wss.on('connection', async (ws, req) => {
   }
 
   console.log('[WS] Client connected: session=' + sessionId + ', server=' + serverId + ', ip=' + clientIP);
-  
+
+  // Sessions are keyed by user and session id: a deterministic shell id (server + container) is shared by one
+  // person's views, but never by two people.
+  const sessionKey = sessionKeyFor(payload.userId, sessionId);
+
   // ========== CHECK FOR EXISTING SESSION (REATTACH) ==========
-  const existingSession = sshSessions.get(sessionId);
+  const existingSession = sshSessions.get(sessionKey);
   // Another user's session is never reattached or torn down from here.
-  if (existingSession && existingSession.ownerUserId !== payload.userId) {
+  if (existingSession && !sessionOwnedBy(existingSession, payload.userId)) {
     ws.close(4003, 'Session belongs to someone else');
     return;
   }
   // A session can only be reattached for the same server/terminal and SSH
   // account; anything else starts a fresh session.
-  const sameTarget = existingSession &&
-    existingSession.serverId === serverId &&
-    (existingSession.cmdLabel || '') === cmdLabel &&
-    existingSession.username === sshUser;
+  const sameTarget = sameSessionTarget(existingSession, { serverId, cmdLabel, username: sshUser });
   if (existingSession && existingSession.stream && sameTarget) {
     console.log('[WS] Reattaching to existing session: ' + sessionId);
-    attachSocket(sessionId, existingSession, ws);
+    attachSocket(sessionKey, existingSession, ws);
 
     ws.send('\r\n\x1b[33m[Session restored]\x1b[0m\r\n');
     // Replay buffer so user sees previous output
@@ -367,6 +369,8 @@ wss.on('connection', async (ws, req) => {
         // A reconnect may still send the auth frame; the session is already
         // authenticated, so drop it rather than typing it into the shell.
         if (parsed.type === 'auth') return;
+        // The person pressed Close in the shell view: end the SSH session now instead of keeping it detached.
+        if (parsed.type === 'close') { destroySession(sessionKey); return; }
         if (parsed.type === 'resize') {
           existingSession.stream.setWindow(parsed.rows, parsed.cols);
           return;
@@ -381,7 +385,7 @@ wss.on('connection', async (ws, req) => {
   // The same user's session for another target (or one still connecting) is replaced.
   if (existingSession) {
     console.log('[WS] Replacing session for a different target: ' + sessionId);
-    destroySession(sessionId);
+    destroySession(sessionKey);
   }
 
   // A package terminal needs its signed command token (a reattach above needs none: the session already exists).
@@ -413,9 +417,9 @@ wss.on('connection', async (ws, req) => {
     cmdLabel: cmdLabel,
     ownerUserId: payload.userId,
   };
-  sshSessions.set(sessionId, session);
-  attachSocket(sessionId, session, ws);
-  const abandoned = () => sshSessions.get(sessionId) !== session || session.ws === null;
+  sshSessions.set(sessionKey, session);
+  attachSocket(sessionKey, session, ws);
+  const abandoned = () => sshSessions.get(sessionKey) !== session || session.ws === null;
 
   // Single input handler for the new session. Until the PTY is ready we buffer
   // browser input (and resolve the password frame); afterwards it goes straight
@@ -425,6 +429,9 @@ wss.on('connection', async (ws, req) => {
     const msg = data.toString();
     let parsed = null;
     try { parsed = JSON.parse(msg); } catch {}
+
+    // The person pressed Close before the shell was ready: end it instead of opening one.
+    if (parsed && parsed.type === 'close') { destroySession(sessionKey); return; }
 
     if (parsed && parsed.type === 'auth') {
       if (typeof parsed.password === 'string' && passwordResolver) {
@@ -459,11 +466,11 @@ wss.on('connection', async (ws, req) => {
       waitForPassword(),
       new Promise((resolve) => setTimeout(() => resolve(''), 15000)),
     ]);
-    if (abandoned()) { destroySession(sessionId); return; }
+    if (abandoned()) { destroySession(sessionKey); return; }
     if (!sshPassword) {
       ws.send('\r\n*** SSH connection failed: credentials not provided ***\r\n');
       ws.close(4002, 'credentials not provided');
-      destroySession(sessionId);
+      destroySession(sessionKey);
       return;
     }
 
@@ -473,11 +480,11 @@ wss.on('connection', async (ws, req) => {
     // The browser left (or the session was replaced) while logging in: don't keep a shell nobody asked for.
     if (abandoned()) {
       try { connected.client.end(); } catch {}
-      if (sshSessions.get(sessionId) === session) sshSessions.delete(sessionId);
+      if (sshSessions.get(sessionKey) === session) sshSessions.delete(sessionKey);
       return;
     }
     connected.client.on('close', () => {
-      if (sshSessions.get(sessionId) === session) destroySession(sessionId);
+      if (sshSessions.get(sessionKey) === session) destroySession(sessionKey);
     });
 
     // Open a PTY. Windows hosts get an interactive PowerShell session; Linux
@@ -487,10 +494,10 @@ wss.on('connection', async (ws, req) => {
       if (err) {
         sendToSession(session, '\r\n*** SSH shell failed: ' + err.message + ' ***\r\n');
         if (session.ws) session.ws.close(4002, err.message);
-        destroySession(sessionId);
+        destroySession(sessionKey);
         return;
       }
-      if (sshSessions.get(sessionId) !== session) { try { stream.close(); } catch {} return; }
+      if (sshSessions.get(sessionKey) !== session) { try { stream.close(); } catch {} return; }
 
       session.stream = stream;
       // Windows sessions have no MOTD/"Last login" preamble, so only Linux
@@ -538,7 +545,7 @@ wss.on('connection', async (ws, req) => {
 
       stream.on('close', () => {
         console.log('[WS] SSH stream closed for session: ' + sessionId);
-        if (sshSessions.get(sessionId) === session) destroySession(sessionId);
+        if (sshSessions.get(sessionKey) === session) destroySession(sessionKey);
       });
     };
 
@@ -559,7 +566,7 @@ wss.on('connection', async (ws, req) => {
       ws.send('\r\n*** SSH connection failed: ' + err.message + ' ***\r\n');
       ws.close(4002, String(err.message).slice(0, 120));
     }
-    if (sshSessions.get(sessionId) === session) destroySession(sessionId);
+    if (sshSessions.get(sessionKey) === session) destroySession(sessionKey);
   }
 });
 
