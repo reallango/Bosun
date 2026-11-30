@@ -788,6 +788,7 @@ $reg
   KEEP=''; [ ! -f "$ORIG/config.json" ] || KEEP=$(registry_json_keep "$ORIG/config.json")
   ( umask 077; { printf '{'; [ -z "$KEEP" ] || printf '%s,' "$KEEP"; printf '"auths":{%s}}' "$AUTHF"; } > "$REGISTRY_CONFIG/config.json" && chmod 600 "$REGISTRY_CONFIG/config.json" ) \
     || { registry_cleanup; return 0; }
+  unset AUTHF
   [ ! -d "$ORIG/cli-plugins" ] || ln -s "$ORIG/cli-plugins" "$REGISTRY_CONFIG/cli-plugins" 2>/dev/null || :
   [ ! -d "$ORIG/contexts" ] || ln -s "$ORIG/contexts" "$REGISTRY_CONFIG/contexts" 2>/dev/null || :
   tfile="$REGISTRY_TMP.traps"; trap > "$tfile" 2>/dev/null || :
@@ -797,6 +798,7 @@ $reg
   grep -q ' INT$' "$tfile" 2>/dev/null || trap 'exit 130' INT
   grep -q ' HUP$' "$tfile" 2>/dev/null || trap 'exit 129' HUP
   rm -f "$tfile"
+  rm -f "$REGISTRY_TMP"; REGISTRY_TMP=''
   DOCKER_CONFIG=$REGISTRY_CONFIG; export DOCKER_CONFIG
   D_ORIG=$D
   case "${D:-}" in 'sudo -n docker') D="sudo -n env DOCKER_CONFIG=$REGISTRY_CONFIG docker" ;; esac
