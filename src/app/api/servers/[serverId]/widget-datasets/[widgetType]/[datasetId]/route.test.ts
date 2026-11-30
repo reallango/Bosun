@@ -48,6 +48,9 @@ describe('screen dataset cache', () => {
   it('filters a stored result with the same per-user row filter as a live load', async () => {
     const res = await GET(new NextRequest('https://bosun.test/api/servers/s1/widget-datasets/docker/containers?args=%7B%7D'), params);
     expect(res.status).toBe(200);
+    // A stored read is a database read; it must not claim host collection time.
+    expect(res.headers.get('Server-Timing')).toMatch(/db;dur=/);
+    expect(res.headers.get('Server-Timing')).not.toMatch(/host;dur=/);
     const body = await res.json();
     expect(body.data.data).toEqual([{ name: 'a', container: 'c1' }]);
     expect(h.loadDataset).not.toHaveBeenCalled();
@@ -58,6 +61,8 @@ describe('screen dataset cache', () => {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ args: {} }),
     }), params);
     expect(res.status).toBe(200);
+    // A live load collects from the host, so its time is labelled host, not db.
+    expect(res.headers.get('Server-Timing')).toMatch(/host;dur=/);
     expect(h.storeDataset).toHaveBeenCalledWith(expect.objectContaining({ data: h.stored.data }));
     const body = await res.json();
     expect(body.data.data).toEqual([{ name: 'a', container: 'c1' }]);

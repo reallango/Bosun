@@ -95,10 +95,13 @@ async function respondWithDataset(
       // A reveal must do a live load so its audit entry is written; a stored copy is always sealed.
       if (reveal) throw new CacheMiss();
       const hit = await readStoredDataset(datasetCacheKey(serverId, widgetType, datasetId, args));
+      timing.mark('db');
       if (!hit) throw new CacheMiss();
       return hit;
     }
     const r = await loadDataset(serverId, loaded, datasetId, args);
+    // A live load collects from the host (SSH); it is not a database read.
+    timing.mark('host');
     // Store the sealed copy, never the raw one: a secret value must not reach the cache, an export or a backup.
     // Sealing is per server and target, not per person, so one stored copy is safe to share.
     if ((ds as DatasetSpec & { sensitive?: unknown }).sensitive !== true) {
@@ -107,13 +110,15 @@ async function respondWithDataset(
         data: sealForViewer(r.data, { serverId, target }),
         collectedAt: r.collectedAt,
       }).catch(err => console.warn('Could not store screen dataset result:', err));
+      timing.mark('db');
     }
     return r;
   };
 
   const outcome = await viewDatasetResult({
     auth, serverId, widgetType, datasetId, loaded, ds, args, reveal,
-    load: async () => { const r = await raw(); timing.mark('db'); return r; },
+    // The spec load and the permission checks before the load are database reads.
+    load: async () => { timing.mark('db'); return raw(); },
     ip: request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || undefined,
   });
   if (!outcome.ok) return fail(outcome.message, outcome.status, outcome.code);
