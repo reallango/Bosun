@@ -11,6 +11,7 @@ import { readJson } from '@/lib/api/readJson';
 import { WidgetLoading } from '@/components/widgets/WidgetLoading';
 import { ConfirmActionDialog, apiAction } from '@/components/widgets/shared/ConfirmActionDialog';
 import { fillTemplate, getPath, type ParamSpec } from '@/lib/widgets/runtime/spec';
+import { shellSessionId } from '@/lib/widgets/runtime/shell-session';
 import type { PublicActionLike } from '@/lib/widgets/runtime/layout';
 import { hasRole } from '@/lib/auth/levels';
 import { IconBtn, type Row } from './parts';
@@ -64,7 +65,7 @@ export function useActionRunner(o: Options) {
   const [notice, setNotice] = useState<string | null>(null);
   const [pending, setPending] = useState<Pending | null>(null);
   const [output, setOutput] = useState<{ title: string; text: string } | null>(null);
-  const [shellFor, setShellFor] = useState<{ token: string; label: string } | null>(null);
+  const [shellFor, setShellFor] = useState<{ token: string; label: string; sessionId: string } | null>(null);
   const { job, refresh: refreshJob, cancel } = useWidgetJob(o.serverId, o.widgetType, o.actions.some(a => a.job));
   const settled = useRef(false);
   const lastConfirmError = useRef<string | undefined>(undefined);
@@ -123,8 +124,9 @@ export function useActionRunner(o: Options) {
       const ref = action.terminal ? String(getPath(row, action.terminal.ref) ?? '') : '';
       if (!ref) { setNotice(`${action.label}: this row has nothing to open it in`); return; }
       // The server checks the target and signs the command the package declared; the terminal then asks for the person's own login.
+      const sessionId = shellSessionId(action.terminal?.session || action.id, o.serverId, ref);
       apiAction(fetchWithAuth, `/api/servers/${o.serverId}/widget-actions/${encodeURIComponent(o.widgetType)}/${encodeURIComponent(action.id)}`, 'POST', { ref })
-        .then(d => { const x = d as { token?: string; label?: string }; if (x.token) setShellFor({ token: x.token, label: x.label || ref }); else setNotice(`${action.label}: no terminal token was returned`); })
+        .then(d => { const x = d as { token?: string; label?: string }; if (x.token) setShellFor({ token: x.token, label: x.label || ref, sessionId }); else setNotice(`${action.label}: no terminal token was returned`); })
         .catch(err => setNotice(`${action.label}: ${err instanceof Error ? err.message : String(err)}`));
       return;
     }
@@ -178,7 +180,7 @@ export function useActionRunner(o: Options) {
               <Dialog.Close asChild><IconBtn label="Close shell"><X /></IconBtn></Dialog.Close>
             </div>
             <div className="min-h-0 flex-1">
-              {shellFor && <SSHTerminalWidget widgetId={`${o.widgetId}:exec:${shellFor.label}`} serverId={o.serverId} cmdToken={shellFor.token} cmdLabel={shellFor.label} />}
+              {shellFor && <SSHTerminalWidget widgetId={o.widgetId} sessionId={shellFor.sessionId} serverId={o.serverId} cmdToken={shellFor.token} cmdLabel={shellFor.label} />}
             </div>
           </Dialog.Content>
         </Dialog.Portal>

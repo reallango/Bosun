@@ -364,6 +364,14 @@ describe('terminal actions', () => {
     expect(withShell({ terminal: t({ check: 'probe' }) }).ok).toBe(false);                // a check needs version 2
   });
 
+  it('keeps the optional session prefix that lets its button and a shell screen share one live shell', () => {
+    const r = withShell({ terminal: { ref: 'name', refPattern: '^[a-z]+$', command: 'docker exec -it {{ref}} sh', session: 'docker-shell' } });
+    if (!r.ok) throw new Error(r.error);
+    expect(r.value.actions.find(x => x.id === 'shell')?.terminal?.session).toBe('docker-shell');
+    const t = (session: unknown) => ({ ref: 'name', refPattern: '^[a-z]+$', command: 'docker exec -it {{ref}} sh', session });
+    for (const session of ['Docker', 'docker shell', '-docker', 'a'.repeat(42), 5]) expect(withShell({ terminal: t(session) }).ok, String(session)).toBe(false);
+  });
+
   it('survives being stored and validated again (the normalised form)', () => {
     const first = withShell();
     if (!first.ok) throw new Error(first.error);
@@ -375,8 +383,8 @@ describe('terminal actions', () => {
     const r = withShell();
     if (!r.ok) throw new Error(r.error);
     const pub = publicSpec(r.value);
-    expect(pub.actions.find(a => a.id === 'shell')).toMatchObject({ kind: 'terminal', terminal: { ref: 'name' } });
-    expect(JSON.stringify(pub)).not.toMatch(/"command":|"as":|docker exec|refPattern/);
+    expect(pub.actions.find(a => a.id === 'shell')).toMatchObject({ kind: 'terminal', terminal: { ref: 'name', refPattern: '^[a-z][a-z0-9_.-]{0,60}$' } });
+    expect(JSON.stringify(pub)).not.toMatch(/"command":|"as":|docker exec/);
   });
 });
 

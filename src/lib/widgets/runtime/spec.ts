@@ -128,9 +128,11 @@ export interface ActionSpec {
    * Terminal actions only. `ref` is the row field that names what to open a terminal in (for example a container),
    * `refPattern` an anchored pattern the name must match, `command` the one command the terminal runs with `{{ref}}` in
    * its place (reviewed at install), and `check` (version 2) a package script, with a `ref` parameter, that API keys
-   * must pass first: it may refuse (ERROR:) and may pin the target by printing `REF <exact name>`.
+   * must pass first: it may refuse (ERROR:) and may pin the target by printing `REF <exact name>`. `session` (level 18)
+   * is the prefix of the id the browser keeps the live shell under, so the action's button and a `terminal` block that
+   * opens the same target reattach to one session.
    */
-  terminal?: { ref: string; refPattern: string; command: string; check?: string };
+  terminal?: { ref: string; refPattern: string; command: string; check?: string; session?: string };
   as: RunAs;
   command: string;
   windowsCommand?: string;
@@ -532,6 +534,9 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
     if ((t.command.match(/\{\{ref\}\}/g) ?? []).length !== 1 || t.command.replace('{{ref}}', '').includes('{{')) return fail(`${where}: "terminal.command" must contain {{ref}} exactly once and no other placeholder`);
     const tp = placeholderPlacementProblem(t.command, 'linux', { allowQuoted: true });
     if (tp) return fail(`${where}: "terminal.command": ${tp}`);
+    if (t.session !== undefined && (typeof t.session !== 'string' || !/^[a-z][a-z0-9-]{0,40}$/.test(t.session))) {
+      return fail(`${where}: "terminal.session" must be lowercase letters, digits and dashes, starting with a letter (max 41)`);
+    }
     let check: string | undefined;
     if (t.check !== undefined) {
       if (!v2) return fail(`${where}: "terminal.check" needs spec version 2`);
@@ -555,7 +560,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
       value: {
         id, label, ...(description ? { description } : {}), ...(raw.icon ? { icon: raw.icon as ActionSpec['icon'] } : {}), permission: raw.permission,
         ...(ttarget.value ? { target: ttarget.value } : {}),
-        kind: 'terminal', terminal: { ref: t.ref, refPattern: t.refPattern, command: t.command, ...(check ? { check } : {}) }, as: 'service', command: '', params: {}, timeoutSec: 30,
+        kind: 'terminal', terminal: { ref: t.ref, refPattern: t.refPattern, command: t.command, ...(check ? { check } : {}), ...(t.session ? { session: t.session } : {}) }, as: 'service', command: '', params: {}, timeoutSec: 30,
         ...(when ? { when } : {}), result: 'none', after: 'none',
       },
     };
@@ -1122,7 +1127,7 @@ export function fillTemplate(template: string, row: unknown): string {
  */
 export function publicSpec(spec: WidgetSpec): Omit<WidgetSpec, 'data' | 'actions' | 'scripts' | 'state' | 'lookups' | 'datasets'> & {
   data: { source: DataSpec['source'] };
-  actions: (Omit<ActionSpec, 'command' | 'windowsCommand' | 'as' | 'timeoutSec' | 'variants' | 'terminal'> & { variants?: { when?: Cond }[]; terminal?: { ref: string } })[];
+  actions: (Omit<ActionSpec, 'command' | 'windowsCommand' | 'as' | 'timeoutSec' | 'variants' | 'terminal'> & { variants?: { when?: Cond }[]; terminal?: { ref: string; refPattern: string; session?: string } })[];
 } {
   // Scripts, the state probe, lookups and the arguments of script variants are never sent to the browser; it only
   // gets what it needs to draw the widget and to decide which actions to offer (a variant's condition).
@@ -1137,7 +1142,7 @@ export function publicSpec(spec: WidgetSpec): Omit<WidgetSpec, 'data' | 'actions
     actions: spec.actions.map(a => {
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
       const { command, windowsCommand, as, timeoutSec, variants, terminal, ...rest } = a;
-      return { ...rest, ...(variants ? { variants: variants.map(v => (v.when ? { when: v.when } : {})) } : {}), ...(terminal ? { terminal: { ref: terminal.ref } } : {}) };
+      return { ...rest, ...(variants ? { variants: variants.map(v => (v.when ? { when: v.when } : {})) } : {}), ...(terminal ? { terminal: { ref: terminal.ref, refPattern: terminal.refPattern, ...(terminal.session ? { session: terminal.session } : {}) } } : {}) };
     }),
   };
 }

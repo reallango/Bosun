@@ -26,6 +26,7 @@ import { ItemGrid } from './ItemGrid';
 import { shortCardFromOuter, tileLayout, type TileParts } from '@/lib/widgets/runtime/tile-layout';
 import { CredentialsBlock } from './CredentialsBlock';
 import { GatesBlock } from './GatesBlock';
+import { TerminalBlock } from './TerminalBlock';
 import type { ReachabilitySpec } from '@/lib/widgets/runtime/spec-reachability';
 import {
   buttonClass, DIALOG_CONTENT, DIALOG_FOOTER, DIALOG_HEADER, DIALOG_OVERLAY, DIALOG_TITLE, DIALOG_WIDTH, FILL_CARD, FILL_CARD_COMPACT, FILL_GAUGE_CARD,
@@ -168,6 +169,7 @@ function BlockView({ block, ctx, ui, toolbar }: { block: Block; ctx: ViewContext
     case 'select': return <SelectBlock block={block} ctx={ctx} ui={ui} />;
     case 'jobProgress': return <JobProgress job={ctx.job ?? null} ui={ui} />;
     case 'credentials': return <CredentialsBlock block={block} ui={ui} />;
+    case 'terminal': return <TerminalBlock block={block} ctx={ctx} ui={ui} />;
     case 'gates': return ui.serverId && ui.widgetType
       ? <GatesBlock serverId={ui.serverId} widgetType={ui.widgetType} reachability={ui.reachability} empty={block.empty} />
       : null;
