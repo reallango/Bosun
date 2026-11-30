@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import type { GateRow } from './model';
 
+let rowOverrides: Partial<GateRow> = {};
 const row = (): GateRow => ({
   id: 'g1', server_id: 's1', widget_type: 'edge_widget', resource_kind: 'service', resource_name: 'edge',
   url: 'http://edge:3042/api/health', options: '{"network":"net1"}', interval_s: 30, timeout_s: 5, fail_after: 3, recover_after: 2,
@@ -9,6 +10,7 @@ const row = (): GateRow => ({
   action_fail_action: 'stop', action_fail_count: 2, action_fail_notice_at: null,
   created_by_type: 'user', created_by_id: '1', created_by_name: 'ana',
   created_at: '2026-11-01T00:00:00.000Z', updated_at: '2026-11-01T00:00:00.000Z',
+  ...rowOverrides,
 });
 
 vi.mock('@/lib/db/rqlite-client', () => ({
@@ -67,7 +69,7 @@ const params = (): unknown[] => {
   return call[1] as unknown[];
 };
 
-beforeEach(() => { vi.clearAllMocks(); });
+beforeEach(() => { vi.clearAllMocks(); rowOverrides = {}; });
 
 describe('saving an existing gate', () => {
   it('makes the person saving it the creator, even when only it is re-enabled', async () => {
@@ -75,6 +77,22 @@ describe('saving an existing gate', () => {
     const p = params();
     expect(p.slice(11, 14)).toEqual(['user', '2', 'bob']);
     expect(p[15]).toBe(1);
+  });
+
+  it('resumes a paused gate when it is saved again without an explicit enabled flag', async () => {
+    rowOverrides = { enabled: 0, paused_reason: 'The creator lost permission' };
+    await upsertGate(viewer, 's1', 'service', 'edge', {});
+    const p = params();
+    expect(p[8]).toBe(1);
+    expect(p[15]).toBe(1);
+  });
+
+  it('leaves a gate someone disabled by hand disabled when saved without an explicit enabled flag', async () => {
+    rowOverrides = { enabled: 0, paused_reason: null };
+    await upsertGate(viewer, 's1', 'service', 'edge', {});
+    const p = params();
+    expect(p[8]).toBe(0);
+    expect(p[15]).toBe(0);
   });
 
   it('keeps the counters when the check itself did not change', async () => {
