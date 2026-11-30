@@ -196,10 +196,13 @@ describe('the Docker manager package', () => {
       summary?: { label: string; where?: { field: string; equals: boolean } }[];
       join?: { path: string; on: Record<string, string>; as: string };
     };
-    expect(containers.join).toEqual({ path: 'datasets.updates', on: { name: 'container' }, as: 'update' });
+    // The image reference is part of the match: a container name alone is not unique across stacks.
+    expect(containers.join).toEqual({ path: 'datasets.updates', on: { name: 'container', image: 'image' }, as: 'update' });
     expect(containers.columns?.map(c => c.title)).toEqual(['Name', 'Image', 'State', 'Status', 'Ports', 'Update', 'Note']);
     expect(containers.columns?.find(c => c.title === 'Name')?.sort).toBe('name');
-    expect(containers.columns?.find(c => c.title === 'Update')).toMatchObject({ value: '{update.update}', format: 'badge' });
+    expect(containers.columns?.find(c => c.title === 'Update')).toMatchObject({
+      value: '{update.update}', format: 'badge', tones: { available: 'warning', 'up to date': 'success' },
+    });
     expect(containers.columns?.find(c => c.title === 'Note')?.value).toBe('{update.note}');
     expect(containers.filter?.fields).toEqual(['name', 'image', 'update.note']);
     expect(containers.summary?.find(s => s.label === 'updates available')?.where).toEqual({ field: 'update.update_available', equals: true });
@@ -221,11 +224,22 @@ describe('the Docker manager package', () => {
       expect(a.params.stack.from, id).toBe('update.stack');
       expect(a.params.service.from, id).toBe('update.service');
       expect(a.confirm?.title, id).toContain('{name}');
+      // The slow registry check is dropped after a successful update, so the next refresh checks again at once.
+      expect(a.invalidates, id).toEqual(['image_updates', 'image_updates_summary']);
+    }
+    for (const id of ['stack_update_images', 'stack_update_images_backup', 'stack_update', 'stack_update_privileged']) {
+      expect(spec.actions.find(x => x.id === id)!.invalidates, id).toEqual(['image_updates', 'image_updates_summary']);
     }
     // The schedules and MCP tools still call the actions with explicit parameters; only the view's `from` paths changed.
     const schedule = spec.schedules!.find(s => s.id === 'image_update_container')!;
     expect(schedule.run).toEqual({ action: 'container_update', params: { stack: '', service: '', health_timeout: 180 } });
     expect(schedule.target).toBe('container');
+  });
+
+  it('joins updates on the same image reference both scripts read from docker ps', () => {
+    expect(spec.data?.map?.image).toBe('Image');
+    expect(script('ps')).toContain('{{json .Image}}');
+    expect(script('image_updates')).toContain('{{.Image}}');
   });
 
   it('keeps risky things behind their own permissions', () => {

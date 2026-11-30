@@ -27,12 +27,19 @@ const rows = [
   { name: 'db', state: 'running' },
   { name: 'old', state: 'exited' },
 ];
-const all = new Set(rows.map(rowKey));
+const all = new Set(rows.map(row => rowKey(row)));
 
 describe('row identity and names', () => {
   it('gives equal rows the same key and different rows different keys', () => {
     expect(rowKey({ name: 'web', state: 'running' })).toBe(rowKey({ name: 'web', state: 'running' }));
     expect(rowKey({ name: 'web' })).not.toBe(rowKey({ name: 'db' }));
+  });
+
+  it('can leave a joined row out, so the key survives the joined list arriving', () => {
+    const base = { name: 'web', state: 'running' };
+    expect(rowKey({ ...base, update: { update_available: false } }, 'update'))
+      .toBe(rowKey({ ...base, update: { update_available: true } }, 'update'));
+    expect(rowKey({ ...base, update: {} }, 'update')).not.toBe(rowKey({ name: 'db', state: 'running', update: {} }, 'update'));
   });
 
   it('uses the first column of a table, or the row title of a list', () => {
@@ -83,6 +90,14 @@ describe('selection helpers', () => {
     const allVisible = selectAll(one, rows, true);
     expect(selectedRows(rows, allVisible).map(r => r.name)).toEqual(['web', 'db', 'old']);
     expect(selectedRows(rows, selectAll(allVisible, rows.slice(0, 2), false)).map(r => r.name)).toEqual(['old']);
+  });
+
+  it('keeps a selected row selected when its joined row arrives', () => {
+    const before = [{ name: 'web', state: 'running' }];
+    const selected = selectAll(new Set(), before, true, 'update');
+    const after = [{ name: 'web', state: 'running', update: { update_available: true } }];
+    expect(selectedRows(after, selected, 'update').map(r => r.name)).toEqual(['web']);
+    expect(bulkCandidates(table(), after, selected, actions, () => true, 'update').find(c => c.action.id === 'stop')!.rows).toHaveLength(1);
   });
 });
 

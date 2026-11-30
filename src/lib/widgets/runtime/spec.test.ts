@@ -46,6 +46,18 @@ describe('validateWidgetSpec', () => {
     expect(s.actions[0].params.lines).toMatchObject({ type: 'number', integer: true });
   });
 
+  it('accepts badge tones, and only on badge columns with a known tone', () => {
+    const table = (column: unknown) => {
+      const s = dockerLike();
+      s.view = { type: 'table', columns: [column] };
+      return validateWidgetSpec(s, PERMS);
+    };
+    expect(table({ title: 'State', value: '{state}', format: 'badge', tones: { running: 'success', exited: 'warning' } }).ok).toBe(true);
+    expect(table({ title: 'State', value: '{state}', format: 'badge', tones: { running: 'blue' } }).ok).toBe(false);
+    expect(table({ title: 'State', value: '{state}', format: 'text', tones: { running: 'success' } }).ok).toBe(false);
+    expect(table({ title: 'State', value: '{state}', format: 'badge', tones: {} }).ok).toBe(false);
+  });
+
   it('rejects view actions that are not declared', () => {
     expect(bad(s => { s.view.row.actions = ['logs', 'nuke']; }).ok).toBe(false);
   });

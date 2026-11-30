@@ -5,6 +5,7 @@
  */
 
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
+import { getCachedDataset, putCachedDataset } from './dataset-memory-cache';
 import { runOnServerId } from '@/lib/ssh/connection-pool';
 import { loadShellTarget, assertShellAccountSafe, runOnShellTarget, ShellUnavailableError } from '@/lib/ssh/shell-target';
 import { validateWidgetSpec, applyConfigFilters, evalCond, fillTemplate, type ActionSpec, type DataSpec, type RunAs, type WidgetSpec } from '@/lib/widgets/runtime/spec';
@@ -181,8 +182,6 @@ export async function runScript(serverId: string, loaded: LoadedSpec, scriptId: 
   return { ...out, stdout, stderr: scrub(out.stderr).slice(0, 64 * 1024), success: out.exitCode === 0 && !out.timedOut, protocol: parseScriptOutput(stdout) };
 }
 
-const datasetCache = new Map<string, { at: number; value: unknown }>();
-const MAX_DATASET_CACHE = 200;
 
 /**
  * Load a dataset of a screen: run its (read-only) script and parse the JSON it printed. Results are reused for the dataset's
@@ -196,7 +195,7 @@ export async function loadDataset(serverId: string, loaded: LoadedSpec, datasetI
   const given = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? { ...(rawArgs as Record<string, unknown>) } : {};
   const values = validateParamValues(script.params, given);
   const key = `${serverId}|${loaded.type}|${datasetId}|${JSON.stringify(values)}`;
-  const hit = datasetCache.get(key);
+  const hit = getCachedDataset(key);
   if (ds.cacheSec > 0 && hit && Date.now() - hit.at < ds.cacheSec * 1000) return { data: hit.value, collectedAt: new Date(hit.at).toISOString() };
   let credentials: ResolvedCredentials | undefined;
   try {
@@ -216,9 +215,8 @@ export async function loadDataset(serverId: string, loaded: LoadedSpec, datasetI
     try { data = line ? JSON.parse(line) : undefined; } catch { data = undefined; }
   }
   if (data === undefined) throw new RuntimeError(r.success ? 'The script did not print JSON' : (r.stderr.trim().split('\n').pop() || 'The script failed').slice(0, 300), 502, 'DATASET_FAILED');
-  if (datasetCache.size >= MAX_DATASET_CACHE) datasetCache.delete(datasetCache.keys().next().value as string);
   const now = Date.now();
-  if (ds.cacheSec > 0) datasetCache.set(key, { at: now, value: data });
+  if (ds.cacheSec > 0) putCachedDataset(key, data, now);
   return { data, collectedAt: new Date(now).toISOString() };
 }
 

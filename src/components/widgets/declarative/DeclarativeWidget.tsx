@@ -25,7 +25,7 @@ import type { Density } from '@/lib/widgets/runtime/sizing';
 import type { MenuEntry, ScreenSpec } from '@/lib/widgets/runtime/spec-screens';
 import type { ViewContext } from '@/lib/widgets/runtime/layout';
 import { MetricsChartWidget } from '@/components/widgets/metrics-chart/MetricsChartWidget';
-import { Bar, DOT, Fields, formatValue, ICONS, IconBtn, type Row } from './parts';
+import { Bar, DOT, Fields, formatValue, ICONS, IconBtn, type Row, type StatToneName } from './parts';
 import { LayoutBlocks, type LayoutUi } from './LayoutView';
 import { WidgetDensityContext, WidgetFillContext } from './fill';
 import { TrendProvider } from './trends';
@@ -36,6 +36,12 @@ import { useActionRunner, paramsFor, type PublicAction } from './useActionRunner
 import { ReachabilityBadge, ReachabilityGateDialog, useGates } from './ReachabilityGateDialog';
 import { reachabilityMenuLabel, type ReachabilitySpec } from '@/lib/widgets/runtime/spec-reachability';
 import { FIELD_FIT_TOLERANCE_PX } from '@/lib/widgets/runtime/field-list-fit';
+
+const BADGE_TONE: Record<StatToneName, string> = {
+  warning: 'bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-300',
+  danger: 'bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-300',
+  success: 'bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-300',
+};
 
 /** What the browser gets from /api/widget-runtime/:type (no commands, no scripts). */
 export interface PublicSpec {
@@ -164,10 +170,11 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
 
   // Bulk selection is for page-size tables: a dashboard widget keeps its compact row actions.
   const bulkEnabled = page === true && view.type === 'table' && (view.bulk?.length ?? 0) > 0 && !!run;
-  const picked = selectedRows(rows, selected);
-  const candidates = bulkEnabled ? bulkCandidates(view, rows, selected, actions, allowed) : [];
-  const allSelected = rows.length > 0 && rows.every(row => selected.has(rowKey(row)));
-  const someSelected = !allSelected && rows.some(row => selected.has(rowKey(row)));
+  const keyOf = (row: Row) => rowKey(row, join?.spec.as);
+  const picked = selectedRows(rows, selected, join?.spec.as);
+  const candidates = bulkEnabled ? bulkCandidates(view, rows, selected, actions, allowed, join?.spec.as) : [];
+  const allSelected = rows.length > 0 && rows.every(row => selected.has(keyOf(row)));
+  const someSelected = !allSelected && rows.some(row => selected.has(keyOf(row)));
 
   const openBulk = (candidate: BulkCandidate<PublicAction>) => {
     setBulkProgress(null);
@@ -297,7 +304,7 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
             <tr>
               {bulkEnabled && (
                 <th className="w-0 px-2 py-1">
-                  <SelectAllCheckbox checked={allSelected} indeterminate={someSelected} onChange={on => setSelected(s => selectAll(s, rows, on))} label="Select all rows" />
+                  <SelectAllCheckbox checked={allSelected} indeterminate={someSelected} onChange={on => setSelected(s => selectAll(s, rows, on, join?.spec.as))} label="Select all rows" />
                 </th>
               )}
               {cols.map(c => (
@@ -323,7 +330,7 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
               <tr key={i} {...rowProps(row)} className={clickable ? 'cursor-pointer hover:bg-muted' : undefined}>
                 {bulkEnabled && (
                   <td className="px-2 py-1" onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
-                    <input type="checkbox" checked={selected.has(rowKey(row))} onChange={e => setSelected(s => toggleSelected(s, rowKey(row), e.target.checked))}
+                    <input type="checkbox" checked={selected.has(keyOf(row))} onChange={e => setSelected(s => toggleSelected(s, keyOf(row), e.target.checked))}
                       aria-label={`Select ${rowLabel(view, row) || 'row'}`} className="size-3.5 accent-primary" />
                   </td>
                 )}
@@ -332,7 +339,11 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
                   if (placeholder !== null) return <td key={c.title} className="px-2 py-1 text-muted-foreground">{placeholder}</td>;
                   const text = formatValue(fillTemplate(c.value, row), c.format);
                   const bar = c.format === 'bar' ? Number(fillTemplate(c.value, row)) : NaN;
-                  return <td key={c.title} className="px-2 py-1">{c.format === 'badge' ? <span className="rounded bg-muted px-1">{text}</span> : Number.isFinite(bar) ? <div className="min-w-[4rem]"><div className="text-right">{text}</div><Bar value={bar} /></div> : text}{ci === 0 && <ReachabilityBadge gate={gates.byResource.get(resourceOf(row))} />}</td>;
+                  const tone = c.tones?.[text];
+                  const content = c.format === 'badge'
+                    ? (text ? <span className={`rounded px-1 ${tone ? BADGE_TONE[tone] : 'bg-muted'}`}>{text}</span> : null)
+                    : Number.isFinite(bar) ? <div className="min-w-[4rem]"><div className="text-right">{text}</div><Bar value={bar} /></div> : text;
+                  return <td key={c.title} className="px-2 py-1">{content}{ci === 0 && <ReachabilityBadge gate={gates.byResource.get(resourceOf(row))} />}</td>;
                 })}
                 {(view.rowActions?.length ?? 0) > 0 && <td className="px-2 py-1 text-right" onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}><div className="flex justify-end gap-0.5">{rowButtons(row, view.rowActions ?? [], size === 'lg' ? 'table' : 'all')}</div></td>}
               </tr>

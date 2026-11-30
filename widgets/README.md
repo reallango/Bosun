@@ -81,7 +81,7 @@ until the node is updated.
 | 16 | A `gates` layout block (`{ "type": "gates" }`, optional `empty`): the container gates of the screen's server and this widget type, with enable, delete, edit, Run as me and the empty hint. It needs the widget's `reachability` block, and opens gates on the Manage page instead of a Bosun settings page. |
 | 17 | Alternative minimum footprints: `min_sizes` on a widget or on `looks.options` (`[{ "w": 6, "h": 4 }, { "w": 3, "h": 7 }]`, 1-4 shapes). A size is allowed when it reaches one shape in both dimensions, so a widget can be wide and short or narrow and tall. `min_size` remains shorthand for one shape; `min_size` and `min_sizes` cannot both be set on the same object. Also `layout: "columns"` on a `meters` block: one horizontal line per item in as many 8rem columns as fit, with the row pitch shrinking the font, bar and gap before it scrolls. A package that uses either sets `requires.api` to 17. |
 | 18 | A `terminal` layout block: an interactive shell view for one target of a terminal action. `{ "type": "terminal", "action": "shell", "path": "data", "only": { "field": "state", "equals": "running" }, "label": "{name}", "detail": "{image}", "empty": "No running containers" }`. It reuses that action's command, target field and `refPattern` (the server signs and checks it exactly as for the action's own button) and its `terminal.session` prefix; the browser keeps the live shell under `<terminal.session>:<serverId>:<target>` so it survives leaving the page. A package that uses it sets `requires.api` to 18. Also manifest sizes (`min_size`, `min_sizes`, `default_size`) may use half steps such as `3.5`, which an older Bosun rejects; a package that uses them sets `requires.api` to 18. |
-| 19 | `join` on a table view: each row of the table also gets the matching row of another list of the context (usually a screen dataset), under a name the columns, `when` conditions, filters, sorts and action parameters can read. `{ "join": { "path": "datasets.updates", "on": { "name": "container" }, "as": "update" } }` matches a container row whose `name` equals the update row's `container` and makes `{update.update}`, `{update.note}` and `{ "field": "update.update_available", "equals": true }` available. A base row without a match keeps its own fields. While the other list is still loading (or has failed) the table shows its base rows, the joined cells show "Checking…" (or "—" on failure), and conditions on the joined fields are false. A joined dataset does not hold back the screen's first paint. A package that uses it sets `requires.api` to 19. |
+| 19 | `join` on a table view: each row of the table also gets the matching row of another list of the context (usually a screen dataset), under a name the columns, `when` conditions, filters, sorts and action parameters can read. `{ "join": { "path": "datasets.updates", "on": { "name": "container" }, "as": "update" } }` matches a container row whose `name` equals the update row's `container` and makes `{update.update}`, `{update.note}` and `{ "field": "update.update_available", "equals": true }` available. A base row without a match keeps its own fields. While the other list is still loading (or has failed) the table shows its base rows, the joined cells show "Checking…" (or "—" on failure), and conditions on the joined fields are false. A joined dataset does not hold back the screen's first paint. A `badge` column can map its text to a tone (`"tones": { "available": "warning", "up to date": "success" }`), and an action can name datasets to drop after it succeeds (`"invalidates": ["updates"]`). A package that uses any of these sets `requires.api` to 19. |
 
 New spec keys that an older Bosun cannot honour raise the level in `src/lib/widgets/api-level.ts`; keys an older
 Bosun can safely ignore (because it renders the widget sensibly without them) do not.
@@ -133,6 +133,9 @@ Rules that keep a package from becoming a way to run arbitrary commands:
 - A command may only use `{{placeholders}}` for parameters the action declares. A string parameter needs an anchored
   `pattern` or a fixed list of `values`; a number needs `min` and `max`. Values are validated, then inserted as one quoted word.
 - `as` is explicit on every command. `shell` is the non-admin account (no sudo, no Docker).
+- **After a successful action**, `"after": "refresh"` asks the poller to collect the widget's data again. `"invalidates":
+  ["updates"]` also drops the cached and stored results of those datasets (which must be datasets of the package), so the
+  next refresh runs a slow check again instead of showing its `cacheSec`-old answer. It applies to a finished job too.
 - Installing shows the admin every command, the account and the permissions, and asks for confirmation.
 - **Terminal actions** (`"terminal": { "ref": "<row field>", "refPattern": "...", "command": "docker exec -it {{ref}} sh", "check": "<script>" }`) add a shell button that opens a terminal running that command on the host. The terminal asks for the person's own login and is only available to Full access users, in addition to the permission the action names. Over the API the same action, `POST /api/servers/:serverId/widget-actions/:widgetType/:actionId` with `{ "ref": "name" }`, returns a single-use token for an API terminal, for API keys holding the action's permission. The optional `check` script decides whether an API key may have the shell (it prints `ERROR: reason` to refuse, and `REF <exact target>` to pin what the shell opens); the Docker package uses it to refuse containers that can reach the host.
 - **Elevated options**: a package may offer a plain action and an action that also allows options that can reach the host. The two are linked by the script switch `allow_risky`: the plain action's variant runs the script with `allow_risky: "literal:false"` (or without it), and the elevated action runs the same script with the same other arguments and `allow_risky: "literal:true"`. When the plain action's script refuses with `needs elevated container options (<reasons>)`, Bosun names the elevated action and its permission in the error, and an access request for the plain action points at it too. This needs no new spec key (so no widget API level change).
@@ -336,6 +339,14 @@ screen would pass it. Rows answer Enter as well as a click. Without `open`, rows
   ],
   "open": "image_detail"
 }
+```
+
+A `badge` column can colour its text by value. `tones` maps the exact text shown to `warning`, `danger` or `success`
+(the same tones a stat tile uses); text without an entry keeps the neutral grey badge, and an empty value draws no badge:
+
+```jsonc
+{ "title": "Update", "value": "{update.update}", "format": "badge",
+  "tones": { "available": "warning", "up to date": "success" } }
 ```
 
 At the largest size class (a full-page or dialog screen, or a wide widget) a table shows at most two row actions as icons
@@ -929,13 +940,13 @@ server; the API action is `{ "action": "set_setting", "name": "OLLAMA_CONTEXT_LE
 
 ## Docker Containers: manual updates
 
-The Docker Containers package (1.7.0) can install a newer image by hand, one container or all at once, with a
+The Docker Containers package (1.7.1) can install a newer image by hand, one container or all at once, with a
 health check and an automatic rollback. On the Manage page, the Containers tab lists every container in one table: its
-**Update** column comes from the registry check (the `image_updates` dataset, joined by container name), its **Note**
-column says why a check could not decide, and the summary above the table counts how many containers have an update. A
-row with an update has **Update** and **Back up, then update** actions; the table's selection offers the same as bulk
-updates, and rows without an update are skipped and counted. The Stacks tab has **Update images** for a Bosun-managed
-stack.
+**Update** column comes from the registry check (the `image_updates` dataset, joined by container name and image
+reference), its **Note** column says why a check could not decide, and the summary above the table counts how many
+containers have an update. A row with an update has **Update** and **Back up, then update** actions; the table's
+selection offers the same as bulk updates, and rows without an update are skipped and counted. The Stacks tab has
+**Update images** for a Bosun-managed stack.
 
 What the update does:
 

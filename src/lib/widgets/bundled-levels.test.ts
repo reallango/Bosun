@@ -117,7 +117,7 @@ function viewLevel(view: Obj, widgetDefault: Size | null): number {
     if (isObj(v.row)) {
       if (given(v.row, 'inline') || given(v.row, 'subtitleHideBelow')) bump(3);
     }
-    if (Array.isArray(v.columns)) for (const c of v.columns) if (isObj(c) && given(c, 'sort')) bump(4);
+    if (Array.isArray(v.columns)) for (const c of v.columns) if (isObj(c)) { if (given(c, 'sort')) bump(4); if (given(c, 'tones')) bump(19); }
     if (Array.isArray(v.fields)) for (const f of v.fields) if (isObj(f)) { if (given(f, 'trend')) bump(7); if (v.format === 'rate' || f.format === 'rate') bump(10); }
     if (v.gauge && isObj(v.gauge)) { bump(7); if (given(v.gauge, 'format')) bump(10); }
   };
@@ -163,6 +163,7 @@ function widgetLevel(w: Obj): number {
   for (const a of Array.isArray(spec.actions) ? spec.actions : []) {
     if (!isObj(a)) continue;
     if (isObj(a.target) && given(a.target, 'byKind')) bump(9);
+    if (given(a, 'invalidates')) bump(19);
     if (Array.isArray(a.variants)) for (const v of a.variants) if (isObj(v) && given(v, 'before')) bump(9);
     if (isObj(a.params)) for (const p of Object.values(a.params)) {
       if (isObj(p) && (p.type === 'text' || given(p, 'maxLines') || given(p, 'linePattern'))) bump(2);
@@ -238,6 +239,21 @@ describe('every bundled package declares the API level it uses', () => {
       } }] } },
     } }] };
     expect(manifestLevel(joined)).toBe(19);
+  });
+
+  it('asks for level 19 for badge tones and an invalidating action', () => {
+    const tones = { widgets: [{ type: 'sample', spec: {
+      version: 2,
+      view: { type: 'table', columns: [{ title: 'Update', value: '{update}', format: 'badge', tones: { available: 'warning' } }] },
+    } }] };
+    expect(manifestLevel(tones)).toBe(19);
+    const invalidates = { widgets: [{ type: 'sample', spec: {
+      version: 2,
+      datasets: { updates: { script: 'check', permission: 'sample.view', cacheSec: 300 } },
+      actions: [{ id: 'update', label: 'Update', permission: 'sample.view', kind: 'script', variants: [{ script: 'check' }], invalidates: ['updates'] }],
+      scripts: { check: { as: 'service', timeoutSec: 30, linux: 'check.sh' } },
+    } }] };
+    expect(manifestLevel(invalidates)).toBe(19);
   });
 
   it('asks for level 17 for a columns meter layout and keeps grid at level 11', () => {

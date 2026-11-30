@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "docker",
   "name": "Docker Containers",
-  "version": "1.7.0",
+  "version": "1.7.1",
   "description": "Containers on the host with logs, a shell, start, stop and restart; edit a container, create containers and stacks (a compose file, or one from a Git repository), back containers and stacks up with restic (volumes, mapped folders, stack files and the image, with the pinned image version) and restore them, update containers and stacks to newer images with a health check and automatic rollback, a Shell page, a Shell look for a dashboard, and a Manage page for images, volumes, networks and backups.",
   "author": "Bosun",
   "requires": {
@@ -1686,7 +1686,11 @@
               "text": "Bosun pulls the image, replaces the container (or only the changed services of its stack) with the same settings on the new image, waits for it to be healthy and rolls back automatically if it is not. The previous image is kept.",
               "destructive": false
             },
-            "job": true
+            "job": true,
+            "invalidates": [
+              "image_updates",
+              "image_updates_summary"
+            ]
           },
           {
             "id": "container_update_backup",
@@ -1799,7 +1803,11 @@
               "text": "Bosun takes a restic backup first and stops when it fails. Otherwise it pulls the image, replaces the container (or only the changed services of its stack) with the same settings on the new image, waits for it to be healthy and rolls back automatically if it is not. The previous image is kept.",
               "destructive": false
             },
-            "job": true
+            "job": true,
+            "invalidates": [
+              "image_updates",
+              "image_updates_summary"
+            ]
           },
           {
             "id": "remove",
@@ -2601,7 +2609,11 @@
               "title": "Update the images of {name}?",
               "text": "Bosun pulls the images, recreates only the services whose image changed, waits for them to be healthy and rolls back automatically if one is not. The previous images are kept.",
               "destructive": false
-            }
+            },
+            "invalidates": [
+              "image_updates",
+              "image_updates_summary"
+            ]
           },
           {
             "id": "stack_update_images_backup",
@@ -2673,7 +2685,11 @@
               "title": "Back up, then update the images of {name}?",
               "text": "Bosun takes a restic backup of the stack first and stops when it fails. Otherwise it pulls the images, recreates only the services whose image changed, waits for them to be healthy and rolls back automatically if one is not. The previous images are kept.",
               "destructive": false
-            }
+            },
+            "invalidates": [
+              "image_updates",
+              "image_updates_summary"
+            ]
           },
           {
             "id": "stack_update",
@@ -2723,7 +2739,11 @@
             ],
             "icon": "refresh-cw",
             "job": true,
-            "after": "refresh"
+            "after": "refresh",
+            "invalidates": [
+              "image_updates",
+              "image_updates_summary"
+            ]
           },
           {
             "id": "stack_update_privileged",
@@ -2780,7 +2800,11 @@
               "title": "Update stack {name} with elevated options?",
               "text": "The new version may use privileged mode, the host network, devices, the Docker socket or host folders.",
               "destructive": true
-            }
+            },
+            "invalidates": [
+              "image_updates",
+              "image_updates_summary"
+            ]
           },
           {
             "id": "stack_guard_up",
@@ -5763,7 +5787,8 @@
                           "join": {
                             "path": "datasets.updates",
                             "on": {
-                              "name": "container"
+                              "name": "container",
+                              "image": "image"
                             },
                             "as": "update"
                           },
@@ -5797,7 +5822,11 @@
                             {
                               "title": "Update",
                               "value": "{update.update}",
-                              "format": "badge"
+                              "format": "badge",
+                              "tones": {
+                                "available": "warning",
+                                "up to date": "success"
+                              }
                             },
                             {
                               "title": "Note",

@@ -14,7 +14,7 @@ const updates: JoinRow[] = [
   { container: 'web', image: 'nginx:1', update_available: true, update: 'available', note: 'newer digest', stack: '', service: '' },
   { container: 'db', image: 'postgres:16', update_available: false, update: 'up to date', note: '', stack: '', service: '' },
 ];
-const spec = { path: 'datasets.updates', on: { name: 'container' }, as: 'update' };
+const spec = { path: 'datasets.updates', on: { name: 'container', image: 'image' }, as: 'update' };
 const join = (data: unknown, status: JoinInput['status'] = 'ready'): JoinInput => ({ spec, data, status });
 
 describe('a table join', () => {
@@ -35,6 +35,11 @@ describe('a table join', () => {
     expect(matchJoinedRow({ a: 'x', b: 1 }, { c: 'x', d: '1' }, { a: 'c', b: 'd' })).toBe(true);
     expect(matchJoinedRow({ a: 'x', b: 2 }, { c: 'x', d: '1' }, { a: 'c', b: 'd' })).toBe(false);
     expect(matchJoinedRow({}, { c: 'x' }, { a: 'c' })).toBe(false);
+  });
+
+  it('does not join a row with the same container name but another image', () => {
+    const rows = joinRows([{ name: 'web', image: 'nginx:2', state: 'running' }], join(updates));
+    expect(rows[0]).toEqual({ name: 'web', image: 'nginx:2', state: 'running' });
   });
 
   it('keeps the base rows while the other list is loading, missing or failed', () => {
@@ -89,7 +94,7 @@ describe('a table join', () => {
       view: {
         type: 'table',
         columns: [{ title: 'Name', value: '{name}', format: 'text' as const }],
-        join: { path, on: { name: 'container' }, as: 'update' },
+        join: { path, on: { name: 'container', image: 'image' }, as: 'update' },
       },
     }) as Block;
     const blocks = [

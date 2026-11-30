@@ -159,7 +159,7 @@ code for any particular widget. The Docker package (`widgets/docker`) uses every
 - **Screens** are made of the layout blocks (`section`, `kv`, `notice`, `buttons`, `form`, `view` for tables and lists) plus `tabs` and
   `editor`. A screen opened by a row action (`"kind": "screen"`) gets that row as `context`, and a `load` entry can pass fields of it to a
   dataset (`"args": { "name": "context.name" }`). A `view` block reads a list with `"path": "datasets.images"`. A table can also
-  join a second dataset by a matching field (`"join": { "path": "datasets.updates", "on": { "name": "container" }, "as": "update" }`),
+  join a second dataset by one or more matching fields (`"join": { "path": "datasets.updates", "on": { "name": "container", "image": "image" }, "as": "update" }`),
   so a slow dataset does not hold back the table's own rows; see "Joining another list" in `widgets/README.md`.
 - **Datasets** run one of the package's scripts as the account it declares, with the usual parameter rules, and must print one JSON
   document. They need a permission of the package and are cached for `cacheSec`. They run when a person opens the screen (over the
