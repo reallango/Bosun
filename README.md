@@ -5,6 +5,12 @@ Linux and Windows hosts: CPU/memory/disk/network/GPU, Docker containers, Ollama
 models, services, OS updates, an in-browser SSH terminal and metric history.
 Hosts are reached over plain SSH; nothing is installed on them.
 
+## Releases
+
+The release version lives in `package.json` and follows `0.MINOR.PATCH` while Bosun is
+pre-1.0. Dev builds keep updating by commit; a dev → main pull request bumps the version and
+becomes a tagged GitHub Release. See [docs/releasing.md](docs/releasing.md).
+
 ## Architecture
 
 One container, supervised by s6-overlay:

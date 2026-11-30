@@ -927,6 +927,24 @@ const V28_WIDGET_REPOSITORIES: string[] = [
     `UPDATE widget_package_history SET source_repo = 'reallango/Bosun' WHERE source = 'github' AND source_repo IS NULL`,
 ];
 
+// V29: the last successful result of every screen dataset. Opening a manage screen renders this at once and then
+// refreshes it over SSH, so the screen is useful before the host answers. The key covers server, widget type, dataset
+// and arguments; one row per key is the latest result. Rows go with their server.
+const V29_SCREEN_DATASET_CACHE: string[] = [
+    `CREATE TABLE IF NOT EXISTS screen_dataset_cache (
+        cache_key TEXT PRIMARY KEY,
+        server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE,
+        widget_type TEXT NOT NULL,
+        dataset_id TEXT NOT NULL,
+        args TEXT NOT NULL DEFAULT '{}',
+        data TEXT NOT NULL,
+        collected_at TEXT NOT NULL,
+        updated_at TEXT NOT NULL
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_screen_dataset_cache_server ON screen_dataset_cache(server_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_screen_dataset_cache_updated ON screen_dataset_cache(updated_at)`,
+];
+
 // V30: a gate checks a list of URLs, with "all" (every URL must answer) or "any" (one is enough). Existing gates
 // keep their one URL as a one-element list. The old `url` column stays and always holds the first URL, so a node still
 // running the previous version can read and write the same row during a rolling update.
@@ -973,6 +991,7 @@ export const MIGRATIONS: Migration[] = [
     { version: 26, name: 'reachability_gates', statements: V26_REACHABILITY_GATES },
     { version: 27, name: 'min_size_options', statements: V27_MIN_SIZE_OPTIONS },
     { version: 28, name: 'widget_repositories', statements: V28_WIDGET_REPOSITORIES },
+    { version: 29, name: 'screen_dataset_cache', statements: V29_SCREEN_DATASET_CACHE },
     { version: 30, name: 'reachability_gate_urls', statements: V30_REACHABILITY_GATE_URLS },
 ];
 
@@ -1019,6 +1038,7 @@ export const CORE_TABLES: string[] = [
     'reachability_gates',
     'widget_package_history',
     'widget_repositories',
+    'screen_dataset_cache',
 ];
 
 export class LegacySchemaError extends Error {
