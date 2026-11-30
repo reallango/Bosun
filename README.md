@@ -212,42 +212,47 @@ fixed server or the container.
 If `wakeonlan` is missing on the sending host, admins are offered to install it (needs
 passwordless sudo).
 
-### Run a container only while a URL answers
+### Run a container only while its dependencies answer
 
 Each Docker host in a cluster can run a `bosun` container and a `cloudflared` container
 that reaches it as `http://bosun:3042`. If Bosun stops answering, Cloudflare keeps sending
-users to that host and they get a 502. A reachability gate closes that gap: Bosun checks
-the URL from the Docker host and stops the container after a few failed checks, then starts
-it again after a few successful ones. Nothing runs inside the containers and no container
-name is special: a gate can watch any container and any http/https URL.
+users to that host and they get a 502. A dependency check closes that gap: Bosun checks
+one or more URLs from the Docker host and stops the container after a few failed checks,
+then starts it again after a few successful ones. Nothing runs inside the containers and no
+container name is special: a check can watch any container and any http/https URL.
 
 On the Docker widget's **Manage → Containers** tab, open a container's ⋮ menu and choose
-**Run only while reachable…**. For the cloudflared example, use
+**Dependency check…**. For the cloudflared example, use
 `http://bosun:3042/api/health`, leave the network on its default (every Docker network the
 container is attached to), and set **Stop after failures** to 3 and **Start after
-successes** to 2. The host resolves the URL's host name to the container's IP on the
-chosen Docker network, so the check works even while the gated container itself is
-stopped. **Check now** runs the same probe once without changing any state.
+successes** to 2. Add more URLs when a container depends on several services. **Mode** says
+whether every URL must answer (`all`, the default) or one is enough (`any`). The host
+resolves a URL host name that names a container to that container's IP on the chosen Docker
+network, so the check works even while the gated container itself is stopped. **Check now**
+runs every URL once without changing any state and shows each URL's status, latency and
+what the host resolved it to.
 
 A failure is a connection error, a timeout, or a status outside the accepted ranges
-(default `200-399`), so a container that is running but hung counts as down. If the check
-cannot run at all (SSH or Docker did not answer), the result is *unknown* and nothing is
-changed. The gate never starts a container it did not stop: a container someone stopped by
-hand stays stopped, and if someone starts a held container by hand the gate releases it.
-A stop made by a gate survives the `unless-stopped` restart policy, not `always`: after a
-Docker daemon or host restart, `always` can bring the held container back, Bosun sees it
-running, and it treats that as a manual start that releases the gate. Disabling or deleting
-a gate leaves a container it stopped stopped. Saving a gate makes the person (or API key)
-saving it the creator, which is the identity its checks run as. Gates are listed on the
-Reachability tab of the Docker widget's Manage page and under **Settings → Reachability** for every
-server at once, and over the REST API at `/api/gates` and
+(default `200-399`), so a container that is running but hung counts as down. The failure
+threshold counts checks, not individual URLs: one failed check after three failures stops
+the container even when only one of its URLs is down. If any URL's check cannot run at all
+(SSH or Docker did not answer), the result is *unknown* and nothing is changed. The check
+never starts a container it did not stop: a container someone stopped by hand stays
+stopped, and if someone starts a held container by hand the check releases it. A stop made
+by a check survives the `unless-stopped` restart policy, not `always`: after a Docker daemon
+or host restart, `always` can bring the held container back, Bosun sees it running, and it
+treats that as a manual start that releases the check. Disabling or deleting a check leaves
+a container it stopped stopped. Saving a check makes the person (or API key) saving it the
+creator, which is the identity its checks run as. Checks are listed on the Dependencies tab
+of the Docker widget's Manage page and under **Settings → Dependencies** for every server at
+once, and over the REST API at `/api/gates` and
 `/api/servers/{serverId}/gates/{kind}/{name}` (also exposed as MCP tools). They need
 *Docker: manage* on the container's server.
 
-The gate engine is generic and lives in core. A widget package declares an optional
+The dependency check engine is generic and lives in core. A widget package declares an optional
 `reachability` block in its manifest: a read-only check dataset, existing `start` and `stop`
 actions, the resource kind they target, the check's state field and where the UI lists the
-gates. Core never names a container or Docker; a package can be copied into, for example, a
+checks. Core never names a container or Docker; a package can be copied into, for example, a
 VM package with `"target": "vm"` and its own check script and permissions without a Bosun
 code change.
 

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { validateReachability } from './spec-reachability';
+import { reachabilityMenuLabel, validateReachability } from './spec-reachability';
 
 const actions = [
   { id: 'stop', kind: 'command', permission: 'vm.control', target: { kind: 'vm', param: 'name' } },
@@ -73,5 +73,12 @@ describe('a reachability block', () => {
 
   it('rejects unknown fields rather than silently dropping them', () => {
     expect(parse(raw({ container: 'edge' }))).toMatchObject({ ok: false, error: expect.stringContaining('only knows') });
+  });
+});
+
+
+describe('the row menu label', () => {
+  it('calls the gate a dependency check, whatever the package calls its resource', () => {
+    expect(reachabilityMenuLabel()).toBe('Dependency check…');
   });
 });

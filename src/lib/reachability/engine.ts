@@ -25,8 +25,8 @@ import { fixedTargetKind, type ResourceTarget } from '@/lib/widgets/runtime/reso
 import type { ActionSpec } from '@/lib/widgets/runtime/spec';
 import type { ReachabilitySettings, ReachabilitySpec } from '@/lib/widgets/runtime/spec-reachability';
 import {
-  actionNotice, checkResultOf, decideGate, gateConfigOf, gateStateOf, nextActionFailure,
-  type ActionFailureState, type GateCheckResult, type GateRow, type GateState,
+  actionNotice, checkResultOf, combineGateChecks, decideGate, gateConfigOf, gateStateOf, nextActionFailure, unknownUrlCheck,
+  type ActionFailureState, type GateRow, type GateState, type GateUrlCheck,
 } from './model';
 
 const TICK_MS = 5_000;
@@ -98,7 +98,7 @@ async function pauseGate(
     );
     await notify({
       kind: 'alert', severity: 'warning', audience: 'admin', link: await gateLink(row.server_id, row.widget_type, opts.settings),
-      title: `Reachability gate paused: ${row.resource_name}`.slice(0, 200),
+      title: `Dependency check paused: ${row.resource_name}`.slice(0, 200),
       message: `${reason} Open ${where} and choose "Run as me" (or turn the gate on again) to resume it as you.`.slice(0, 2000),
       serverId: row.server_id,
       dedupeKey: `reachability-gate-paused:${row.id}:${at.slice(0, 10)}:${reason.slice(0, 60)}`,
@@ -112,10 +112,6 @@ async function pauseGate(
   } catch (err) {
     console.warn(`[reachability] could not pause ${row.id}: ${err instanceof Error ? err.message : err}`);
   }
-}
-
-function unknownResult(error: string): GateCheckResult {
-  return { ran: false, state: 'stopped', ok: false, status: null, error, ms: null, detail: null };
 }
 
 async function persistState(row: GateRow, state: GateState, actionFailure?: ActionFailureState): Promise<void> {
@@ -142,13 +138,23 @@ async function act(viewer: TokenPayload, row: GateRow, use: ReachabilityUse, act
 }
 
 /** Only the options the current widget declares reach the check; a stale key cannot break every run. */
-function checkArgs(row: GateRow, use: ReachabilityUse, config: ReturnType<typeof gateConfigOf>): Record<string, unknown> {
+function checkArgs(row: GateRow, use: ReachabilityUse, config: ReturnType<typeof gateConfigOf>, url: string): Record<string, unknown> {
   const options = Object.fromEntries(Object.entries(config.options).filter(([key]) => key in use.spec.options));
   return {
     ...options,
     [use.checkParam]: row.resource_name,
-    url: row.url, timeout_s: config.timeout_s, accept: config.accept,
+    url, timeout_s: config.timeout_s, accept: config.accept,
   };
+}
+
+/** Check one URL; a script or host error is an unknown answer for that URL, never a failure. */
+async function checkOne(row: GateRow, use: ReachabilityUse, config: ReturnType<typeof gateConfigOf>, url: string): Promise<GateUrlCheck> {
+  try {
+    const answer = await loadDataset(row.server_id, use.loaded, use.spec.check, checkArgs(row, use, config, url));
+    return checkResultOf(answer.data, use.spec.state, url) ?? unknownUrlCheck(url, 'The check did not return a state and an ok flag.');
+  } catch (err) {
+    return unknownUrlCheck(url, err instanceof Error ? err.message : String(err));
+  }
 }
 
 /** One gate, one check, at most one action. */
@@ -178,13 +184,8 @@ export async function runGate(row: GateRow): Promise<void> {
     return;
   }
 
-  let result: GateCheckResult;
-  try {
-    const answer = await loadDataset(row.server_id, use.loaded, use.spec.check, checkArgs(row, use, config));
-    result = checkResultOf(answer.data, use.spec.state) ?? unknownResult('The check did not return a state and an ok flag.');
-  } catch (err) {
-    result = unknownResult(err instanceof Error ? err.message : String(err));
-  }
+  const checks = await Promise.all(config.urls.map(url => checkOne(row, use, config, url)));
+  const result = combineGateChecks(checks, config.mode, config.accept);
 
   const decision = decideGate(state, result, config);
   let nextState = decision.nextState;
@@ -227,7 +228,7 @@ export async function runGate(row: GateRow): Promise<void> {
       await logAudit({
         userId: requester.userId, serverId: row.server_id, action: decision.action === 'stop' ? AuditActions.GATE_STOP : AuditActions.GATE_START,
         category: 'reachability', status: 'success',
-        details: JSON.stringify({ gate: row.id, kind: row.resource_kind, resource: row.resource_name, url: row.url, reason: decision.reason, message: outcome.message }).slice(0, 900),
+        details: JSON.stringify({ gate: row.id, kind: row.resource_kind, resource: row.resource_name, urls: config.urls, mode: config.mode, reason: decision.reason, message: outcome.message }).slice(0, 900),
       });
     }
   }

@@ -91,6 +91,16 @@ describe('saving an existing gate', () => {
     }
   });
 
+  it('stores a URL list and mode, and still accepts the old single url', async () => {
+    await upsertGate(viewer, 's1', 'service', 'edge', { urls: ['http://edge:3042/a', 'http://edge:3042/b'], mode: 'any' });
+    expect(params()[16]).toBe('["http://edge:3042/a","http://edge:3042/b"]');
+    expect(params()[17]).toBe('any');
+    vi.mocked(rqlite.execute).mockClear();
+    await upsertGate(viewer, 's1', 'service', 'edge', { url: 'http://edge:3042/one' });
+    expect(params()[16]).toBe('["http://edge:3042/one"]');
+    expect(params()[17]).toBe('all');
+  });
+
   it('stores the options as one JSON object and refuses another widget kind', async () => {
     await upsertGate(viewer, 's1', 'service', 'edge', { options: { network: 'net2' } });
     expect(params()[2]).toBe('{"network":"net2"}');

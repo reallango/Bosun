@@ -20,7 +20,8 @@ import type { ReachabilityOptionSpec, ReachabilitySpec } from '@/lib/widgets/run
 import { requesterOf } from '@/lib/access/requests';
 import { validateParamValues } from '@/lib/widgets/runtime/script-run';
 import {
-  acceptsStatus, parseLastResult, parseOptions, type GateRow,
+  acceptsStatus, checkResultOf, combineGateChecks, gateConfigOf, parseLastResult, parseOptions, parseUrls, unknownUrlCheck,
+  type GateMode, type GateRow,
 } from './model';
 import type { ReachabilityGate } from './dto';
 
@@ -75,6 +76,24 @@ export function validateAccept(raw: unknown): string {
   return tokens.join(',');
 }
 
+export function validateGateUrls(raw: unknown): string[] {
+  if (!Array.isArray(raw) || raw.length < 1 || raw.length > 10) throw new GateError('urls must be a list of 1-10 URLs');
+  const urls = raw.map((value, i) => {
+    try { return validateGateUrl(value); } catch (err) {
+      const message = err instanceof GateError ? err.message : String(err);
+      throw new GateError(`urls[${i}]: ${message}`);
+    }
+  });
+  if (new Set(urls).size !== urls.length) throw new GateError('urls must not contain duplicate URLs');
+  return urls;
+}
+
+export function validateGateMode(raw: unknown): GateMode {
+  if (raw === undefined || raw === null || raw === '') return 'all';
+  if (raw === 'all' || raw === 'any') return raw;
+  throw new GateError('mode must be "all" (every URL must answer) or "any" (one is enough)');
+}
+
 export function validateGateUrl(raw: unknown): string {
   const value = text(raw, 'url', 500);
   let url: URL;
@@ -88,9 +107,9 @@ export function validateGateUrl(raw: unknown): string {
 async function reachabilityUse(widgetType: string): Promise<ReachabilityUse> {
   const loaded = await loadWidgetSpec(widgetType);
   const spec = loaded?.spec.reachability;
-  if (!loaded || !spec) throw new GateError('That widget does not offer reachability gates', 404, 'NOT_FOUND');
+  if (!loaded || !spec) throw new GateError('That widget does not offer dependency checks', 404, 'NOT_FOUND');
   const dataset = loaded.spec.datasets?.[spec.check];
-  if (!dataset) throw new GateError('The widget no longer offers its reachability check', 409, 'STALE_WIDGET');
+  if (!dataset) throw new GateError('The widget no longer offers its dependency check', 409, 'STALE_WIDGET');
   const controlAction = loaded.spec.actions.find(a => a.id === spec.stop);
   if (!controlAction) throw new GateError('The widget no longer offers the stop action of its gate', 409, 'STALE_WIDGET');
   const startAction = loaded.spec.actions.find(a => a.id === spec.start);
@@ -125,6 +144,8 @@ function dto(row: GateRow, serverName: string | null, canManage: boolean): GateD
     widget_type: row.widget_type,
     resource: { kind: row.resource_kind, name: row.resource_name },
     url: row.url,
+    urls: parseUrls(row.urls, row.url),
+    mode: row.mode === 'any' ? 'any' : 'all',
     options: parseOptions(row.options),
     interval_s: Number(row.interval_s),
     timeout_s: Number(row.timeout_s),
@@ -225,7 +246,10 @@ export async function getGate(viewer: TokenPayload, serverId: string, kind: stri
 
 export interface GateInput {
   widget_type?: unknown;
+  /** The URL list (1-10). `url` is still accepted for older callers. */
+  urls?: unknown;
   url?: unknown;
+  mode?: unknown;
   options?: unknown;
   interval_s?: unknown;
   timeout_s?: unknown;
@@ -293,7 +317,16 @@ export async function upsertGate(viewer: TokenPayload, serverId: string, kind: s
     throw new GateError(`You do not hold the permission this gate needs to stop that resource (${use.controlPermission})`, 403, 'FORBIDDEN');
   }
 
-  const url = validateGateUrl(raw.url ?? existing?.url);
+  const existingConfig = existing ? gateConfigOf(existing) : null;
+  const urls = raw.urls !== undefined
+    ? validateGateUrls(raw.urls)
+    : raw.url !== undefined
+      ? validateGateUrls([raw.url])
+      : existingConfig?.urls.length
+        ? existingConfig.urls
+        : validateGateUrls(raw.urls);
+  const url = urls[0];
+  const mode = raw.mode === undefined ? (existingConfig?.mode ?? 'all') : validateGateMode(raw.mode);
   const oldOptions = parseOptions(existing?.options);
   const options = validateGateOptions(use.spec.options, raw.options, oldOptions);
   const interval = integer(raw.interval_s === undefined ? existing?.interval_s : raw.interval_s, 'interval_s', 10, 3600, 30);
@@ -308,34 +341,37 @@ export async function upsertGate(viewer: TokenPayload, serverId: string, kind: s
   const who = requesterOf(viewer);
   const optionsJson = JSON.stringify(options);
   if (existing) {
-    const checkChanged = url !== existing.url || canonicalOptions(options) !== canonicalOptions(oldOptions) || accept !== existing.accept;
+    const checkChanged = JSON.stringify(urls) !== JSON.stringify(existingConfig?.urls ?? []) || mode !== existingConfig?.mode
+      || canonicalOptions(options) !== canonicalOptions(oldOptions) || accept !== existing.accept;
     await rqlite.execute(
       `UPDATE reachability_gates SET widget_type = ?, url = ?, options = ?, interval_s = ?, timeout_s = ?, fail_after = ?, recover_after = ?,
          accept = ?, enabled = ?, consecutive_fail = ?, consecutive_ok = ?,
          created_by_type = ?, created_by_id = ?, created_by_name = ?,
-         updated_at = ?, paused_reason = CASE WHEN ? = 1 THEN NULL ELSE paused_reason END
+         updated_at = ?, paused_reason = CASE WHEN ? = 1 THEN NULL ELSE paused_reason END,
+         urls = ?, mode = ?
        WHERE id = ?`,
       [widgetType, url, optionsJson, interval, timeout, failAfter, recoverAfter, accept, enabled ? 1 : 0,
         checkChanged ? 0 : Number(existing.consecutive_fail) || 0,
         checkChanged ? 0 : Number(existing.consecutive_ok) || 0,
-        who.type, who.id, who.name, at, enabled ? 1 : 0, existing.id],
+        who.type, who.id, who.name, at, enabled ? 1 : 0,
+        JSON.stringify(urls), mode, existing.id],
     );
     await logAudit({
       userId: viewer.userId, serverId, action: AuditActions.GATE_UPDATE, category: 'reachability', status: 'success', ipAddress: ip,
-      details: JSON.stringify({ gate: existing.id, widget: widgetType, kind, resource: name, url, options, enabled, accept }).slice(0, 900),
+      details: JSON.stringify({ gate: existing.id, widget: widgetType, kind, resource: name, urls, mode, options, enabled, accept }).slice(0, 900),
     });
   } else {
     const id = crypto.randomUUID();
     await rqlite.execute(
-      `INSERT INTO reachability_gates (id, server_id, widget_type, resource_kind, resource_name, url, options, interval_s, timeout_s,
+      `INSERT INTO reachability_gates (id, server_id, widget_type, resource_kind, resource_name, url, urls, mode, options, interval_s, timeout_s,
          fail_after, recover_after, accept, enabled, created_by_type, created_by_id, created_by_name, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-      [id, serverId, widgetType, kind, name, url, optionsJson, interval, timeout, failAfter, recoverAfter, accept, enabled ? 1 : 0,
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      [id, serverId, widgetType, kind, name, url, JSON.stringify(urls), mode, optionsJson, interval, timeout, failAfter, recoverAfter, accept, enabled ? 1 : 0,
         who.type, who.id, who.name, at, at],
     );
     await logAudit({
       userId: viewer.userId, serverId, action: AuditActions.GATE_CREATE, category: 'reachability', status: 'success', ipAddress: ip,
-      details: JSON.stringify({ gate: id, widget: widgetType, kind, resource: name, url, options, interval, timeout, fail_after: failAfter, recover_after: recoverAfter, accept }).slice(0, 900),
+      details: JSON.stringify({ gate: id, widget: widgetType, kind, resource: name, urls, mode, options, interval, timeout, fail_after: failAfter, recover_after: recoverAfter, accept }).slice(0, 900),
     });
   }
   return getGate(viewer, serverId, kind, name);
@@ -358,14 +394,21 @@ export async function deleteGate(viewer: TokenPayload, serverId: string, kind: s
 /** Run the gate's check once and return its row; nothing is written and the state does not change. */
 export async function checkGateNow(viewer: TokenPayload, serverId: string, kind: string, name: string): Promise<Record<string, unknown>> {
   const { row, use } = await loadVisible(viewer, serverId, kind, name);
-  const options = Object.fromEntries(Object.entries(parseOptions(row.options)).filter(([key]) => key in use.spec.options));
-  const args: Record<string, unknown> = {
-    ...options,
-    [use.checkParam]: row.resource_name,
-    url: row.url, timeout_s: Number(row.timeout_s), accept: row.accept,
-  };
-  const answer = await loadDataset(serverId, use.loaded, use.spec.check, args).catch(err => {
-    throw new GateError(err instanceof Error ? err.message : String(err), 502, 'CHECK_FAILED');
-  });
-  return (answer.data && typeof answer.data === 'object' && !Array.isArray(answer.data) ? answer.data : {}) as Record<string, unknown>;
+  const config = gateConfigOf(row);
+  const options = Object.fromEntries(Object.entries(config.options).filter(([key]) => key in use.spec.options));
+  const checks = await Promise.all(config.urls.map(async url => {
+    try {
+      const args: Record<string, unknown> = {
+        ...options,
+        [use.checkParam]: row.resource_name,
+        url, timeout_s: config.timeout_s, accept: config.accept,
+      };
+      const answer = await loadDataset(serverId, use.loaded, use.spec.check, args);
+      return checkResultOf(answer.data, use.spec.state, url) ?? unknownUrlCheck(url, 'The check did not return a state and an ok flag.');
+    } catch (err) {
+      return unknownUrlCheck(url, err instanceof Error ? err.message : String(err));
+    }
+  }));
+  const result = combineGateChecks(checks, config.mode, config.accept);
+  return { ...result, mode: config.mode, [use.spec.state.field]: result.state };
 }

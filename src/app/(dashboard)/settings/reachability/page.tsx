@@ -53,7 +53,7 @@ export default function ReachabilitySettingsPage() {
 
   return (
     <>
-      <PageHeader title="Reachability" description="Every gate on every server this account can see. A package offers gates; core checks the URL and calls the package's own start and stop actions." />
+      <PageHeader title="Dependencies" description="Every dependency check on every server this account can see. A package offers the check; core checks its URLs and calls the package's own start and stop actions." />
       <div className="space-y-4">
         {error && <ErrorState message={`Could not load the gates: ${error}`} onRetry={() => void load()} />}
         {!gates ? <LoadingSpinner /> : (
@@ -63,7 +63,7 @@ export default function ReachabilitySettingsPage() {
             showServer
             viewerId={user?.id ?? null}
             busy={busy}
-            empty="No reachability gates yet. Open a widget's resource menu and choose “Run only while reachable…”."
+            empty="No dependency checks yet. Open a widget's resource menu and choose “Dependency check…”."
             onToggle={(gate, enabled) => void run(gate.id, () => save(gate, { enabled }))}
             onTakeOver={gate => void run(gate.id, () => save(gate, {}))}
             onTakeOverAll={() => void run('all', async () => { for (const gate of others) await save(gate, {}); })}

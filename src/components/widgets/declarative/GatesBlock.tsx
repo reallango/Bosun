@@ -26,9 +26,30 @@ function lastResult(gate: ReachabilityGate): string {
   const r = gate.last_result;
   if (!r) return 'not checked yet';
   if (r.kind === 'unknown') return `unknown: ${r.error || 'the check could not run'}`;
+  if (r.urls?.length) {
+    const down = r.urls.filter(u => !u.ok);
+    return `${r.kind === 'ok' ? 'ok' : 'failed'} · ${r.urls.length - down.length}/${r.urls.length} answered${down.length ? ` · down: ${down.map(u => u.url).join(', ')}` : ''}${r.ms === null ? '' : ` · ${r.ms} ms`}`;
+  }
   const state = r.state ? ` · ${r.state}` : '';
   const detail = r.detail ? ` · ${r.detail}` : '';
   return `${r.kind === 'ok' ? 'ok' : 'failed'}${r.status === null ? '' : ` · ${r.status}`}${r.ms === null ? '' : ` · ${r.ms} ms`}${state}${detail}`;
+}
+
+/** The URLs in the table: one line, or the first plus "+N" when there are many, with failing ones marked. */
+function GateUrls({ gate }: { gate: ReachabilityGate }) {
+  const urls = gate.urls?.length ? gate.urls : [gate.url];
+  const down = new Set((gate.last_result?.urls ?? []).filter(u => !u.ok).map(u => u.url));
+  const shown = urls.length <= 2 ? urls : urls.slice(0, 1);
+  return (
+    <div className="max-w-[14rem] space-y-0.5 font-mono text-xs" title={urls.map(u => `${down.has(u) ? 'down: ' : ''}${u}`).join('\n')}>
+      {shown.map(url => <div key={url} className={down.has(url) ? 'truncate text-destructive' : 'truncate'}>{url}</div>)}
+      {urls.length > shown.length && (
+        <div className={down.size ? 'text-destructive' : 'text-muted-foreground'}>
+          +{urls.length - shown.length} more{down.size ? ` · ${down.size} down` : ''}
+        </div>
+      )}
+    </div>
+  );
 }
 
 interface TableProps {
@@ -68,7 +89,7 @@ export function GatesTable({ gates, noun, viewerId, busy, empty, showServer, onT
             <TableRow>
               <TableHead>{heading}</TableHead>
               {showServer && <TableHead>Server</TableHead>}
-              <TableHead>URL</TableHead>
+              <TableHead>URLs</TableHead>
               <TableHead>State</TableHead>
               <TableHead>Last check</TableHead>
               <TableHead className="w-0">Enabled</TableHead>
@@ -89,11 +110,11 @@ export function GatesTable({ gates, noun, viewerId, busy, empty, showServer, onT
                   </div>
                 </TableCell>
                 {showServer && <TableCell className="whitespace-nowrap text-xs">{gate.server_name || gate.server_id}</TableCell>}
-                <TableCell className="max-w-[14rem] truncate font-mono text-xs" title={gate.url}>{gate.url}</TableCell>
+                <TableCell><GateUrls gate={gate} /></TableCell>
                 <TableCell>
                   <div className="flex flex-wrap gap-1">
                     {gate.paused_reason && <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-700 dark:text-amber-300">checks paused: {gate.paused_reason}</span>}
-                    {gate.held && <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-700 dark:text-amber-300">Stopped by reachability check</span>}
+                    {gate.held && <span className="rounded bg-amber-500/15 px-1.5 py-0.5 text-[11px] text-amber-700 dark:text-amber-300">Stopped by dependency check</span>}
                     {!gate.paused_reason && !gate.held && <span className="rounded bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground">{gate.enabled ? 'checking' : 'off'}</span>}
                   </div>
                 </TableCell>
@@ -200,7 +221,7 @@ export function GatesBlock({ serverId, widgetType, reachability, empty }: Props)
           noun={noun}
           viewerId={user?.id ?? null}
           busy={busy}
-          empty={empty || `No gates yet. Open a ${noun}’s menu and choose “Run only while reachable…”.`}
+          empty={empty || `No dependency checks yet. Open a ${noun}’s menu and choose “Dependency check…”.`}
           onToggle={(gate, enabled) => void run(gate.id, () => save(gate, { enabled }))}
           onTakeOver={gate => void run(gate.id, () => save(gate, {}))}
           onTakeOverAll={() => void run('all', async () => { for (const gate of others) await save(gate, {}); })}

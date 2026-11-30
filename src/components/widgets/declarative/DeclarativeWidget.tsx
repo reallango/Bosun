@@ -215,7 +215,7 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
                 const Icon = iconOf(a);
                 return <DropdownMenuItem key={a.id} variant={a.confirm?.destructive ? 'destructive' : 'default'} onSelect={() => start(a, row)}><Icon />{a.label}</DropdownMenuItem>;
               })}
-              {canGate && <DropdownMenuItem onSelect={() => setGateRow(row)}><Info />{reachabilityMenuLabel(reachability!)}</DropdownMenuItem>}
+              {canGate && <DropdownMenuItem onSelect={() => setGateRow(row)}><Info />{reachabilityMenuLabel()}</DropdownMenuItem>}
             </DropdownMenuContent>
           </DropdownMenu>
         )}

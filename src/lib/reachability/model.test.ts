@@ -1,8 +1,8 @@
 import { describe, it, expect } from 'vitest';
-import { acceptsStatus, actionNotice, decideGate, emptyGateState, nextActionFailure, type GateCheckResult, type GateConfig, type GateState } from './model';
+import { acceptsStatus, actionNotice, combineGateChecks, decideGate, emptyGateState, gateConfigOf, nextActionFailure, parseUrls, type GateCheckResult, type GateConfig, type GateState, type GateUrlCheck } from './model';
 
 const config = (over: Partial<GateConfig> = {}): GateConfig => ({
-  url: 'http://bosun:3042/api/health', options: {}, interval_s: 30, timeout_s: 5,
+  urls: ['http://bosun:3042/api/health'], mode: 'all', options: {}, interval_s: 30, timeout_s: 5,
   fail_after: 3, recover_after: 2, accept: '200-399', enabled: true, ...over,
 });
 const gateState = (over: Partial<GateState> = {}): GateState => ({ ...emptyGateState(), ...over });
@@ -170,5 +170,57 @@ describe('action failure notices', () => {
   it('starts a new run when the gate changes from stop to start', () => {
     const s = nextActionFailure({ action: 'stop', count: 5, noticed_at: '2026-11-29T10:00:00.000Z' }, 'start', '2026-11-29T11:00:00.000Z');
     expect(s).toMatchObject({ action: 'start', count: 1, notify: false });
+  });
+});
+
+
+describe('several URLs in one gate', () => {
+  const urlCheck = (url: string, over: Partial<GateUrlCheck> = {}): GateUrlCheck => ({
+    url, ran: true, state: 'running', ok: true, status: 200, error: null, ms: 10, detail: null, ...over,
+  });
+
+  it('needs every URL in "all" mode and one URL in "any" mode', () => {
+    const checks = [urlCheck('http://a/'), urlCheck('http://b/', { ok: false, status: 502 })];
+    expect(combineGateChecks(checks, 'all')).toMatchObject({ ok: false, status: 502, detail: '1/2 answered' });
+    expect(combineGateChecks(checks, 'any')).toMatchObject({ ok: true, status: 200, detail: '1/2 answered' });
+  });
+
+  it('applies the accept ranges to each URL, not only to the representative one', () => {
+    const checks = [urlCheck('http://a/', { status: 204 }), urlCheck('http://b/', { status: 503, ok: true })];
+    const all = combineGateChecks(checks, 'all', '200-299');
+    expect(all.ok).toBe(false);
+    expect(all.urls?.[1].ok).toBe(false);
+    expect(combineGateChecks(checks, 'any', '200-299').ok).toBe(true);
+  });
+
+  it('counts one failed evaluation, not one failed URL', () => {
+    const result = combineGateChecks([urlCheck('http://a/', { ok: false, status: 502 }), urlCheck('http://b/', { ok: false, status: 502 })], 'all');
+    const d = decideGate(gateState({ consecutive_fail: 2 }), result, config({ urls: ['http://a/', 'http://b/'] }), at);
+    expect(d.action).toBe('stop');
+    expect(d.nextState.consecutive_fail).toBe(3);
+    expect(d.reason).toContain('http://a/ and 1 more');
+  });
+
+  it('changes nothing when any URL check could not run', () => {
+    const result = combineGateChecks([urlCheck('http://a/'), urlCheck('http://b/', { ran: false, ok: false, status: null, error: 'SSH failed' })], 'any');
+    expect(result.ran).toBe(false);
+    const before = gateState({ consecutive_fail: 2, consecutive_ok: 1 });
+    const d = decideGate(before, result, config({ urls: ['http://a/', 'http://b/'] }), at);
+    expect(d.action).toBe('none');
+    expect(d.nextState.consecutive_fail).toBe(2);
+    expect(d.nextState.consecutive_ok).toBe(1);
+    expect(d.nextState.last_result?.urls).toHaveLength(2);
+  });
+
+  it('reads a stored list and falls back to the old single URL', () => {
+    expect(parseUrls('["http://a/","http://b/"]', 'http://old/')).toEqual(['http://a/', 'http://b/']);
+    expect(parseUrls('not json', 'http://old/')).toEqual(['http://old/']);
+    expect(gateConfigOf({ url: 'http://old/', urls: null, mode: 'any', options: null, interval_s: 30, timeout_s: 5, fail_after: 3, recover_after: 2, accept: '200-399', enabled: 1 } as never))
+      .toMatchObject({ urls: ['http://old/'], mode: 'any' });
+  });
+
+  it('names the number of URLs in the notice', () => {
+    const n = actionNotice('proxy', 'host', 'stop', config({ urls: ['http://a/', 'http://b/'] }), gateState({ consecutive_fail: 3 }));
+    expect(n.title).toContain('2 dependency URLs did not answer 3 times');
   });
 });
