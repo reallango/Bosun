@@ -45,12 +45,15 @@ describe('nearestAllowed', () => {
 describe('scaleOptions', () => {
   it('scales widths to the breakpoint and leaves heights alone', () => {
     expect(scaleOptions(options, 48)).toEqual(options);
-    expect(scaleOptions(options, 24)).toEqual([{ w: 3, h: 4 }, { w: 2, h: 7 }]);
+    expect(scaleOptions(options, 24)).toEqual([{ w: 4, h: 4 }, { w: 2, h: 7 }]);
+    expect(scaleOptions([{ w: 6, h: 4 }, { w: 3, h: 7 }], 40)).toEqual([{ w: 6, h: 4 }, { w: 4, h: 7 }]);
+    expect(scaleOptions([{ w: 5, h: 4 }], 40)).toEqual([{ w: 6, h: 4 }]);
+    expect(scaleOptions([{ w: 5, h: 4 }], 48)).toEqual([{ w: 5, h: 4 }]);
     expect(scaleOptions(options, 60)).toEqual([{ w: 8, h: 4 }, { w: 4, h: 7 }]);
   });
 
   it('never leaves a width below one column and folds shapes that become redundant', () => {
-    const narrow = scaleOptions(options, 2);
+    const narrow = scaleOptions(options, 1);
     // 6 and 3 both become one column; 1x4 dominates 1x7, so only the shorter one remains.
     expect(narrow).toEqual([{ w: 1, h: 4 }]);
   });

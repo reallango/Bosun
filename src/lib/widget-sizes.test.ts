@@ -169,14 +169,17 @@ describe('alternative minimum footprints', () => {
     expect(layoutForBreakpoint([alternatives()], 'xl')[0]).toMatchObject({
       minW: 4, minH: 4, minSizes: [{ w: 8, h: 4 }, { w: 4, h: 7 }],
     });
+    expect(layoutForBreakpoint([alternatives()], 'md')[0]).toMatchObject({
+      minW: 4, minH: 4, minSizes: [{ w: 6, h: 4 }, { w: 4, h: 7 }],
+    });
     expect(layoutForBreakpoint([alternatives()], 'sm')[0]).toMatchObject({
-      minW: 2, minH: 4, minSizes: [{ w: 3, h: 4 }, { w: 2, h: 7 }],
+      minW: 2, minH: 4, minSizes: [{ w: 4, h: 4 }, { w: 2, h: 7 }],
     });
   });
 
   it('uses the shortest option as the stacked height floor', () => {
     expect(layoutForBreakpoint([alternatives({ grid_h: 1 })], 'xxs')[0]).toMatchObject({
-      w: GRID_COLS.xxs, minH: 4, minSizes: [{ w: 1, h: 4 }],
+      w: GRID_COLS.xxs, minH: 4, minSizes: [{ w: 2, h: 4 }],
     });
   });
 

@@ -112,11 +112,14 @@ export function nearestAllowed(options: readonly MinSize[], w: number, h: number
   return candidates[0];
 }
 
-/** Scale widths to a breakpoint exactly like the old single minimum; heights stay in rows. */
+/** Scale widths to a breakpoint. At another breakpoint, round up to a whole old column so a minimum never gets
+ * narrower than the pre-fine-grid layout; lg keeps exact half-step minimums. Heights stay in rows. */
 export function scaleOptions(options: readonly MinSize[], cols: number): MinSize[] {
   if (!Number.isFinite(cols) || cols < 1) return [...options];
   return dedupe(options.map(option => ({
-    w: clamp(Math.round((option.w * cols) / BASE_COLS), 1, cols),
+    w: cols === BASE_COLS
+      ? clamp(option.w, 1, cols)
+      : clamp(2 * Math.ceil((option.w / 2) * cols / BASE_COLS), 1, cols),
     h: option.h,
   })));
 }
