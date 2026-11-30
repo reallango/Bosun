@@ -4,7 +4,7 @@
  * is contacted, and every package is validated exactly like an uploaded one before it is offered or installed.
  */
 import crypto from 'crypto';
-import { validateManifest, validateFiles, manifestToJson, MAX_FILES, type PackageManifest, type PackageFiles } from '@/lib/widgets/package-manifest';
+import { validateManifest, validateFiles, manifestToJson, previewManifest, previewPackageManifest, MAX_FILES, type PackageManifest, type PackageFiles } from '@/lib/widgets/package-manifest';
 import { apiLevelProblem, requiredApiLevel } from '@/lib/widgets/api-level';
 import { reservedPackageNames } from '@/lib/widgets/system-packages';
 import { validateRef } from '@/lib/widgets/repository-input';
@@ -94,9 +94,11 @@ async function listDir(f: FetchLike, source: SourceRepository, ref: string, path
     .map(e => ({ name: String(e.name), type: String(e.type), path: String(e.path) }));
 }
 
-function parseManifest(text: string, dir: string): { ok: true; manifest: PackageManifest } | { ok: false; error: string } {
-  let raw: unknown;
-  try { raw = JSON.parse(text); } catch { return { ok: false, error: 'manifest.json is not valid JSON' }; }
+function parseJson(text: string): { ok: true; raw: unknown } | { ok: false; error: string } {
+  try { return { ok: true, raw: JSON.parse(text) }; } catch { return { ok: false, error: 'manifest.json is not valid JSON' }; }
+}
+
+function parseManifest(raw: unknown, dir: string): { ok: true; manifest: PackageManifest } | { ok: false; error: string } {
   const { types, ids } = reservedPackageNames();
   const v = validateManifest(raw, { reservedTypes: types, reservedIds: ids });
   if (!v.ok) return { ok: false, error: v.error };
@@ -121,12 +123,23 @@ export async function listRemotePackages(
   const skipped: { dir: string; error: string }[] = [];
   await Promise.all(dirs.map(async d => {
     try {
-      const parsed = parseManifest(await getText(f, rawUrl(source, ref, `${source.path}/${d.name}/manifest.json`)), d.name);
+      const json = parseJson(await getText(f, rawUrl(source, ref, `${source.path}/${d.name}/manifest.json`)));
+      if (!json.ok) { skipped.push({ dir: d.name, error: json.error }); return; }
+      // Check the API level before validation: a package for a newer Bosun may use keys this one does not know.
+      const preview = previewManifest(json.raw);
+      const blockedReason = apiLevelProblem({ api: preview.requiresApi });
+      if (blockedReason) {
+        packages.push({
+          id: d.name, manifest: previewPackageManifest(json.raw, d.name),
+          requiresApi: preview.requiresApi, installable: false, blockedReason,
+        });
+        return;
+      }
+      const parsed = parseManifest(json.raw, d.name);
       if (parsed.ok) {
-        const blockedReason = apiLevelProblem(parsed.manifest.requires);
         packages.push({
           id: d.name, manifest: parsed.manifest, requiresApi: requiredApiLevel(parsed.manifest.requires),
-          installable: blockedReason === null, blockedReason,
+          installable: true, blockedReason: null,
         });
       } else skipped.push({ dir: d.name, error: parsed.error });
     } catch (err) {
@@ -143,10 +156,13 @@ export async function fetchRemotePackage(
 ): Promise<{ manifest: PackageManifest; files: PackageFiles }> {
   if (!/^[a-z][a-z0-9_]{1,39}$/.test(id)) throw new SourceError('Invalid package id', 400);
   const base = `${source.path}/${id}`;
-  const parsed = parseManifest(await getText(f, rawUrl(source, ref, `${base}/manifest.json`)), id);
+  const json = parseJson(await getText(f, rawUrl(source, ref, `${base}/manifest.json`)));
+  if (!json.ok) throw new SourceError(`Package "${id}" is not valid: ${json.error}`, 422);
+  const preview = previewManifest(json.raw);
+  const previewProblem = apiLevelProblem({ api: preview.requiresApi });
+  if (previewProblem) throw new SourceError(previewProblem, 422);
+  const parsed = parseManifest(json.raw, id);
   if (!parsed.ok) throw new SourceError(`Package "${id}" is not valid: ${parsed.error}`, 422);
-  const problem = apiLevelProblem(parsed.manifest.requires);
-  if (problem) throw new SourceError(problem, 422);
 
   // Other files in the folder (at most two levels deep), text only.
   const found: string[] = [];
