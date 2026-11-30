@@ -1,4 +1,8 @@
 import { describe, it, expect } from 'vitest';
+import fs from 'fs';
+import path from 'path';
+import { validateManifest } from '../widgets/package-manifest';
+import { validateParamValues } from '../widgets/runtime/script-run';
 import { credentialList, loginForRegistry, parseRegistryReports, prepareRegistryRun, registryEntries } from './registry-run';
 
 const rows = [
@@ -92,6 +96,24 @@ describe('registry run', () => {
       headers: [{ registry: 'docker.io', login: 'cred-1', limit: 100, windowSec: 21600, remaining: 87 }],
       digests: [{ registry: 'docker.io', ref: 'nginx:latest', digest: 'sha256:abc' }],
     });
+  });
+
+  it('the Docker image_updates and summary scripts accept these params, also when validated a second time', async () => {
+    const store = fakeStore();
+    const run = await prepareRegistryRun({ query: store.query, execute: store.execute, packageId: 'docker', serverId: 's1', cacheSec: 300, now: 1_700_000_000 });
+    const raw = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'widgets', 'docker', 'manifest.json'), 'utf8'));
+    const parsed = validateManifest(raw);
+    if (!parsed.ok) throw new Error(parsed.error);
+    const spec = parsed.value.widgets[0].spec!;
+    for (const id of ['image_updates', 'summary']) {
+      const params = spec.scripts?.[id].params;
+      if (!params) throw new Error(`the Docker manifest has no ${id} params`);
+      // The poller hands the params straight to the script. A screen load validates the browser's args first and then
+      // validates the result again in loadDataset, so the text form must survive a second pass.
+      expect(() => validateParamValues(params, run.params), id).not.toThrow();
+      const fromRoute = validateParamValues(params, {});
+      expect(() => validateParamValues(params, fromRoute), id).not.toThrow();
+    }
   });
 
   it('reserves the Docker Hub share, hands the cache to the script, and records usage and digests', async () => {

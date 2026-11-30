@@ -38,6 +38,13 @@ describe('validating parameter values', () => {
     });
   });
 
+  it('accepts the text form it produces, so a value can be validated again', () => {
+    const once = validateParamValues(declared, { name: 'web', force: true });
+    expect(once.force).toBe('true');
+    expect(validateParamValues(declared, once)).toEqual(once);
+    expect(() => validateParamValues(declared, { name: 'web', force: 'yes' })).toThrow('force must be true or false');
+  });
+
   it('validates the default with the same rules as any value', () => {
     expect(() => validateParamValues({ bad: { type: 'number', min: 1, max: 2, integer: true, default: 5 } }, {})).toThrow(/between 1 and 2/);
   });
