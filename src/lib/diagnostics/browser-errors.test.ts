@@ -42,6 +42,7 @@ describe('firstStackFrame', () => {
 
   it('handles frames without parentheses and returns null without a stack', () => {
     expect(firstStackFrame('Error: boom\n    at /app/report-issue.ts:55:3')).toBe('/app/report-issue.ts:55');
+    expect(firstStackFrame('Error: boom\n    render@https://bosun.example.com/_next/static/chunks/main.js:12:34')).toBe('/_next/static/chunks/main.js:12');
     expect(firstStackFrame('')).toBeNull();
     expect(firstStackFrame(null)).toBeNull();
   });

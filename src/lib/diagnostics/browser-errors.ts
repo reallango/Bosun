@@ -35,8 +35,13 @@ export function firstStackFrame(stack: string | null | undefined): string | null
     const match = /([^\s()]+):(\d+):\d+\)?$/.exec(line);
     if (!match) continue;
     let file = match[1];
+    // Firefox writes `function@url:line:col`; drop the function name.
+    const at = file.indexOf('@');
+    if (at > 0 && !file.slice(0, at).includes('/')) file = file.slice(at + 1);
     if (/^https?:\/\//i.test(file)) {
       try { file = new URL(file).pathname; } catch { /* keep the raw value */ }
+    } else {
+      file = file.replace(/^[a-z][a-z0-9+.-]*:\/\/+/, '');
     }
     return `${file}:${match[2]}`;
   }
