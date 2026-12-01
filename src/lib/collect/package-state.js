@@ -63,8 +63,7 @@ function invocationFor(source, platform, values, credentials) {
   if (!text) return null;
   const stdinParams = Object.entries(source.params || {}).filter(([, p]) => p.type === 'text').map(([n]) => n);
   const inv = buildScriptInvocation(platform, text, values, { ...(credentials ? { credentials } : {}), stdinParams });
-  // On Windows buildScriptInvocation returns the PowerShell text; it goes to the host on stdin.
-  return platform === 'windows' ? windows.execScript(inv.command) : inv;
+  return { command: platform === 'windows' ? windows.powershellCommand(inv.command) : inv.command, stdin: inv.stdin };
 }
 
 /** The secret values inside a BOSUN_CRED_* value (the last tab-separated column of each line). */

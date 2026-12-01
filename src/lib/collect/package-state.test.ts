@@ -55,19 +55,11 @@ describe('script data collectors', () => {
     expect(r).toEqual({ ok: false, error: 'command has an invalid format' });
   });
 
-  it('sends the script to powershell on stdin on Windows and reports a platform without a script', async () => {
+  it('wraps the script for powershell on Windows and reports a platform without a script', async () => {
     const c = collectorsFrom([row()])[0];
-    let seen: { command: string; stdin?: string } = { command: '' };
-    await runCollector(c, 'windows', async (command: string, o: { stdin?: string }) => {
-      seen = { command, stdin: o.stdin };
-      return { stdout: '{}', stderr: '', exitCode: 0 };
-    });
-    expect(seen.command).toMatch(/^powershell\.exe .* -Command "/);
-    expect(seen.command).not.toContain('-EncodedCommand');
-    // the script (preamble and all) travels as stdin, never on the command line
-    expect(seen.stdin).toContain(`$env:BOSUN_PARAM_command = 'uptime'`);
-    expect(seen.stdin).toContain('Write-Output "{}"');
-    expect(seen.command).not.toContain('uptime');
+    let cmd = '';
+    await runCollector(c, 'windows', async (command: string) => { cmd = command; return { stdout: '{}', stderr: '', exitCode: 0 }; });
+    expect(cmd).toMatch(/^powershell\.exe .* -EncodedCommand /);
     const linuxOnly = spec({ scripts: { run: { as: 'shell', timeoutSec: 20, linux: 'scripts/run.sh', params: {} } }, data: { source: 'command', as: 'shell', command: '', script: 'run', parse: 'json', cacheSec: 30, timeoutSec: 20 } });
     const l = collectorsFrom([row({ spec: linuxOnly })])[0];
     expect(await runCollector(l, 'windows', ok(''))).toEqual({ ok: false, error: 'This widget is not available on Windows hosts' });
