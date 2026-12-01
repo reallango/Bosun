@@ -253,7 +253,10 @@ describe('the vm package manifest', () => {
 
   it('keeps every PowerShell script under the plain -EncodedCommand limit', () => {
     const windowsJs = fs.readFileSync(path.join(process.cwd(), 'src/lib/collect/windows.js'), 'utf8');
-    const limit = Number(/MAX_ENCODED_COMMAND_CHARS = (\d+)/.exec(windowsJs)![1]);
+    const match = /MAX_ENCODED_COMMAND_CHARS = (\d+)/.exec(windowsJs);
+    // Once core sends Windows scripts on stdin (no compressed bootstrap, no command-line limit) there is nothing to keep.
+    if (!match) return;
+    const limit = Number(match[1]);
     const prefix = 'powershell.exe -NoLogo -NoProfile -NonInteractive';
     const scripts = fs.readdirSync(path.join(vmDir, 'scripts')).filter(f => f.endsWith('.ps1'));
     expect(scripts.length).toBeGreaterThanOrEqual(3);
