@@ -245,3 +245,36 @@ Snapshots for Stage 2 (start from a host with no hypervisor):
 - `test-vmhost-linux`: libvirt snapshot `clean` (taken before libvirt was installed in the guest; revert with
   `virsh snapshot-revert test-vmhost-linux clean` on AI-Laptop).
 - `test-vmhost-win`: Hyper-V checkpoint `clean (...)` (Server 2025, sshd, Defender updated, no Hyper-V).
+
+### Stage 1 phase 1 (libvirt and Hyper-V list and power; `widgets/vm` 0.2.0)
+No core change: the phase 0 additions cover it (`stores: "config"` writes `vm.access` too, and the data collector takes
+its `when`, its backend ids and the elevation as arguments).
+
+- **List** (`scripts/vms.sh` / `scripts/vms.ps1`, data source `vms`): one row per VM of the usable backends with
+  `backend`, `id`, `name`, `state`, `vcpus`, `memory_mb`, `disk_gb`, `uptime`, `autostart`, `os` and `access`, plus
+  `running_vms`, `running`/`total`, a `summary_text` line and the per-backend status. libvirt: one
+  `virsh domstats --raw --state --vcpu --balloon --block` call for every domain, then `dominfo` (autostart) and
+  `dumpxml` (libosinfo) per domain; Hyper-V: one `Get-VM` call, `Get-VMHardDiskDrive` + `Get-VHD` for the disks and
+  `Uptime.TotalSeconds`. The old `status` collector is gone (the list carries its per-backend status and `missing`), and
+  the "no longer answers; Rescan" notice is unchanged.
+- **Elevation**: the scan records `access` (`""` or `sudo`) next to `usable_csv`, and the list and every action take it
+  as a parameter, so libvirt is reached the same way the scan reached it. `sudo -n` only; nothing prompts.
+- **Power**: seven row actions (`start`, `shutdown`, `reboot`, `suspend`, `resume` = `vm.control`; `destroy` = force
+  off, `reset` = `vm.force`). Each passes `backend` (fixed list), `id` (UUID/GUID pattern only) and `access`, has a
+  `when` on the row state, confirms shutdown/reboot/force off/reset by name, refreshes the list, and declares
+  `target: { "kind": "vm", "param": "id" }` so it is a row action and can later be limited per VM.
+- **Layout**: Table look (Name, Backend, State badge, vCPU, Memory, Disk, Uptime, Autostart + row actions) and Dashboard
+  look (counts + running VMs). The scan result, its reasons and the button stay reachable in a collapsed "Scan" section;
+  the button reads **Rescan** once `vm.scanned_at` exists (a second action `rescan` sharing the scan script).
+- **Follow-ups from phase 0 fixed here**: WSL is absent unless `HKCU\...\Lxss` lists a distribution (the probe never
+  runs `wsl --install`/`--update`), and the scan's `usable` on Windows is narrowed to Hyper-V for this stage, so the
+  list never runs against a backend it cannot manage. On Linux an unimplemented backend is listed in the "Scan" section
+  as "not managed by this widget yet" instead of being called missing.
+- **PowerShell length**: `detect.ps1`, `vms.ps1` and `control.ps1` are all under the plain `-EncodedCommand` limit
+  (7 000 characters, `src/lib/collect/windows.js`), so core never falls back to the gzip + `iex` bootstrap on these
+  scripts. A test computes the same limit from `windows.js` and asserts it for every `.ps1` in the package.
+- **Tests** (`src/lib/widgets/vm-package.test.ts`, 30): manifest (permissions, confirmations, `when`, UUID-only ids,
+  the settings map, the length limit), `detect.sh` (no tools, Proxmox precedence, sudo fallback, installer stub), `vms.sh`
+  (running / shut off / paused / no disk fixtures, sudo, missing backend, unimplemented backend, nothing to do),
+  `control.sh` (every op, sudo, non-UUID rejection, unknown op/backend, failure text) and the PowerShell scripts (parse;
+  `vms.ps1` against stubbed `Get-VM`; `detect.ps1` with Hyper-V and WSL stubs).
