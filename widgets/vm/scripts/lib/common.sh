@@ -1,6 +1,9 @@
 # Virtual Machines: the helpers the Linux scripts share. detect.sh, vms.sh and control.sh include this file first and
 # then the libvirt fragment (libvirt.sh); nothing here knows a backend.
 esc() { printf '%s' "$1" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g' | cut -c1-200; }
+# Longer ones for a sentence the widget shows in full (the install offer and its warning).
+esc400() { printf '%s' "$1" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g' | cut -c1-400; }
+esc1000() { printf '%s' "$1" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g' | cut -c1-1000; }
 have() { command -v "$1" >/dev/null 2>&1; }
 bool() { [ "$1" = true ] && printf true || printf false; }
 num() { case "$1" in ''|*[!0-9]*) printf 0 ;; *) printf '%s' "$1" ;; esac; }
@@ -8,6 +11,9 @@ num() { case "$1" in ''|*[!0-9]*) printf 0 ;; *) printf '%s' "$1" ;; esac; }
 jnum() { case "$1" in ''|null) printf null ;; *[!0-9.]*|*.*.*) printf 0 ;; *) printf '%s' "$1" ;; esac; }
 run_t() { if have timeout; then timeout "${VM_TIMEOUT:-10}" "$@"; else "$@"; fi; }
 run() { run_t "$@" 2>/dev/null; }
+# The two host checks the Stage 2 install makes; named so a test can stand in for a host that has them.
+host_has_kvm() { [ -e /dev/kvm ]; }
+host_has_cpu_virt() { [ -r /proc/cpuinfo ] && grep -m1 '^flags' /proc/cpuinfo 2>/dev/null | grep -Eq ' (vmx|svm)( |$)'; }
 now_iso() { date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date +%Y-%m-%dT%H:%M:%SZ; }
 
 backend_name() {

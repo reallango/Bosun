@@ -11,6 +11,20 @@ function HVDetect {
   Add 'hyperv' 'Hyper-V' ([bool]($en -or $gv)) $u $ver $c $note
 }
 
+# The Stage 2 install command: Windows Server installs the role, a Pro/Enterprise/Education client enables the optional
+# feature. Windows Home is refused before this is called.
+function HypervInstallCommand($edition) {
+  if ($edition -eq 'Server') { 'Install-WindowsFeature Hyper-V -IncludeManagementTools' }
+  else { 'Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All -All -NoRestart' }
+}
+
+# What the install job says at the end. A client install needs a restart before vmms runs; Bosun never restarts on its own.
+function HypervOutcome($restart, $usable) {
+  if ($usable) { 'Hyper-V was installed and is running.' }
+  elseif ($restart) { 'Hyper-V was installed. Restart required to finish: use Restart now, then Rescan.' }
+  else { 'Hyper-V was installed but is not running yet; Rescan in a moment.' }
+}
+
 # AutomaticStartAction is Nothing, StartIfRunning or Start (older documentation also writes Always): the row reports the
 # real value, not just "on". The words are the ones libvirt uses too: always, if-running, never.
 function HVStart($v) {
