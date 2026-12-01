@@ -266,6 +266,7 @@ D=docker; $D ps >/dev/null 2>&1 || { command -v sudo >/dev/null 2>&1 && sudo -n 
 $D ps >/dev/null 2>&1 || { echo 'ERROR: Docker is not available to this account'; exit 0; }
 errf=$(mktemp) || fail 'cannot create a temporary file'
 trap 'rm -f "$errf"' EXIT
+
 lastline() { tail -n 1 "$errf" | tr -d '\r' | cut -c1-300; }
 WAIT=${BOSUN_RECREATE_WAIT:-2}; is_num "$WAIT" || WAIT=2
 
@@ -340,7 +341,7 @@ EOS
 
 # Before anything is touched: the image must be here (a bad image fails now, with the old container still running).
 if ! $D image inspect --format '{{.Id}}' "$IMG" >/dev/null 2>&1; then
-  echo "[step] Pulling $IMG"; $D pull "$IMG" >/dev/null 2>"$errf" || fail "pulling $IMG failed (the old container was not changed): $(lastline)"
+  echo "[step] Pulling $IMG"; registry_env "$IMG"; $D pull "$IMG" >/dev/null 2>"$errf" || { msg=$(lastline); fail "pulling $IMG failed (the old container was not changed): $msg$(registry_hint "$msg")"; }
 fi
 BACKUP="$OLD-bosun-old"
 if $D inspect --type container --format '{{.Id}}' "$BACKUP" >/dev/null 2>&1; then

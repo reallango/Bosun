@@ -113,7 +113,9 @@ export function buildWidgetTools(sources: WidgetToolSource[], canUse: CanUse, bl
           `Needs the "${label}" permission.`,
           a.kind === 'terminal'
             ? 'Returns a single-use token for a browser WebSocket (/ws/api-terminal?token=...). MCP clients cannot open that WebSocket; use terminal_open with container for an interactive shell.'
-            : `Runs as the ${a.as === 'service' ? 'privileged service account' : 'non-admin shell account'}.`,
+            : a.kind === 'power'
+              ? `Runs Bosun's built-in server ${a.power ?? 'power'} (same permission, confirmation, rate limit and audit entry as the server power menu).`
+              : `Runs as the ${a.as === 'service' ? 'privileged service account' : 'non-admin shell account'}.`,
           a.confirm ? `Asks for confirmation: ${a.confirm.title}${a.confirm.text ? ` — ${a.confirm.text}` : ''} Send confirm: true.` : undefined,
           a.job ? 'Starts a job: use job_wait with the returned job_id to follow it.' : undefined,
           a.target ? `Acts on ${targetLabel(a.target)}; pass "${a.target.param}".` : undefined,
@@ -129,7 +131,7 @@ export function buildWidgetTools(sources: WidgetToolSource[], canUse: CanUse, bl
         widgetDisplayName: w.displayName,
         actionId: a.id,
         actionKind: a.kind,
-        requiresConfirm: !!a.confirm,
+        requiresConfirm: !!a.confirm || a.kind === 'power',
         job: !!a.job,
         permission: a.permission,
       });

@@ -63,6 +63,21 @@ describe('the three ported packages (Ollama, OS Update Check, Custom Command)', 
     expect(spec.data).toMatchObject({ cacheSec: 21600, initialDelaySec: 60, timeoutSec: 600 });
     expect(spec.actions.find(a => a.id === 'check_now')).toMatchObject({ job: true, stores: 'data' });
     expect(spec.actions.find(a => a.id === 'install')).toMatchObject({ job: true, after: 'refresh' });
+    expect(m.value.requires?.api).toBe(19);
+  });
+
+  it('OS Update Check offers "Restart now" next to the restart notice', () => {
+    const m = validateManifest(draft('updates'));
+    if (!m.ok) throw new Error(m.error);
+    const spec = m.value.widgets[0].spec!;
+    expect(spec.actions.find(a => a.id === 'restart_now')).toMatchObject({
+      label: 'Restart now', kind: 'power', power: 'restart', permission: 'power.restart',
+      confirm: { destructive: true }, when: { field: 'data.rebootRequired', equals: true },
+    });
+    const blocks = spec.view.blocks ?? [];
+    const notice = blocks.findIndex(b => b.type === 'notice' && (b as { text?: string }).text === 'Restart required to finish installing updates.');
+    expect(notice).toBeGreaterThanOrEqual(0);
+    expect(blocks[notice + 1]).toMatchObject({ type: 'buttons', actions: ['check_now', 'install', 'restart_now'] });
   });
 
   it('a manifest cannot reach a host it did not declare, nor require a permission it does not have', () => {
@@ -204,6 +219,45 @@ describe('script actions', () => {
   });
 });
 
+describe('power actions', () => {
+  const act = (a: object) => check(s => {
+    s.actions = [{ id: 'restart_now', label: 'Restart now', kind: 'power', power: 'restart', confirm: { title: 'Restart {server.name}?', destructive: true }, ...a }];
+  });
+
+  it('run Bosun\'s built-in restart with the permission fixed by core', () => {
+    const r = act({});
+    if (!r.ok) throw new Error(r.error);
+    expect(r.value.actions?.[0]).toMatchObject({ kind: 'power', power: 'restart', permission: 'power.restart', command: '', params: {} });
+    expect(act({ power: 'shutdown' }).ok).toBe(true);
+    expect(act({ power: 'reboot' }).ok).toBe(false);
+    expect(act({ power: undefined }).ok).toBe(false);
+    // Confirmation is core behaviour, so a package may leave the copy out.
+    expect(act({ confirm: undefined }).ok).toBe(true);
+  });
+
+  it('cannot set or weaken the permission', () => {
+    expect(act({ permission: 'power.restart' }).ok).toBe(true);
+    expect(act({ permission: 'dk.run' }).ok).toBe(false);
+    expect(act({ permission: 'power.shutdown' }).ok).toBe(false);
+  });
+
+  it('cannot carry a command, variants, parameters or a screen', () => {
+    expect(act({ command: 'reboot' }).ok).toBe(false);
+    expect(act({ windowsCommand: 'shutdown /r' }).ok).toBe(false);
+    expect(act({ variants: [{ script: 'a' }] }).ok).toBe(false);
+    expect(act({ params: { name: { type: 'string', pattern: '^x$' } } }).ok).toBe(false);
+    expect(act({ screen: 'manage' }).ok).toBe(false);
+  });
+
+  it('are refused in version 1', () => {
+    expect(check(s => {
+      s.version = 1;
+      delete s.scripts;
+      s.actions = [{ id: 'restart_now', label: 'Restart now', kind: 'power', power: 'restart', confirm: { title: 'Restart?' } }];
+    }).ok).toBe(false);
+  });
+});
+
 describe('script data', () => {
   const data = (d: object) => check(s => { s.data = { source: 'command', script: 'a', parse: 'json', permission: 'dk.view', args: { name: 'config.name' }, ...d }; });
 
@@ -245,6 +299,27 @@ describe('layout views', () => {
     ], [action]);
     expect(ok.ok).toBe(true);
     if (ok.ok) expect(ok.value.view.blocks?.[0]).toMatchObject({ type: 'section', defaultOpen: false });
+  });
+
+  it('accepts a notice with an action and a dismissal, and refuses half of either', () => {
+    const r = layout([{ type: 'notice', level: 'warning', text: 'Rate limited', action: 'go', actionLabel: 'Add login', dismissKey: 'rate', dismissReset: 'data.rate_limited_at' }], [action]);
+    if (!r.ok) throw new Error(r.error);
+    expect(r.value.view.blocks?.[0]).toMatchObject({ type: 'notice', action: 'go', actionLabel: 'Add login', dismissKey: 'rate', dismissReset: 'data.rate_limited_at' });
+    expect(layout([{ type: 'notice', level: 'info', text: 'x', action: 'go' }], [action]).ok).toBe(false);
+    expect(layout([{ type: 'notice', level: 'info', text: 'x', actionLabel: 'Go' }], [action]).ok).toBe(false);
+    expect(layout([{ type: 'notice', level: 'info', text: 'x', dismissReset: 'data.at' }], [action]).ok).toBe(false);
+  });
+
+  it('accepts a credentials block that opens its add dialog', () => {
+    const r = validateWidgetSpec({
+      version: 2,
+      scripts: { a: { as: 'service', linux: 'scripts/a.sh', params: {} } },
+      data: { source: 'snapshot', section: 'services', permission: 'dk.view' },
+      actions: [],
+      view: { type: 'layout', blocks: [{ type: 'credentials', kind: 'registry', open: 'add' }] },
+    }, ['dk.view', 'dk.run'], 'dk', ['registry']);
+    if (!r.ok) throw new Error(r.error);
+    expect(r.value.view.blocks?.[0]).toMatchObject({ type: 'credentials', kind: 'registry', open: 'add' });
   });
 
   it('accepts a terminal block for an action this widget declares, and refuses a missing action or bad parts', () => {

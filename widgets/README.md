@@ -81,9 +81,38 @@ until the node is updated.
 | 16 | A `gates` layout block (`{ "type": "gates" }`, optional `empty`): the container gates of the screen's server and this widget type, with enable, delete, edit, Run as me and the empty hint. It needs the widget's `reachability` block, and opens gates on the Manage page instead of a Bosun settings page. |
 | 17 | Alternative minimum footprints: `min_sizes` on a widget or on `looks.options` (`[{ "w": 6, "h": 4 }, { "w": 3, "h": 7 }]`, 1-4 shapes). A size is allowed when it reaches one shape in both dimensions, so a widget can be wide and short or narrow and tall. `min_size` remains shorthand for one shape; `min_size` and `min_sizes` cannot both be set on the same object. Also `layout: "columns"` on a `meters` block: one horizontal line per item in as many 8rem columns as fit, with the row pitch shrinking the font, bar and gap before it scrolls. A package that uses either sets `requires.api` to 17. |
 | 18 | A `terminal` layout block: an interactive shell view for one target of a terminal action. `{ "type": "terminal", "action": "shell", "path": "data", "only": { "field": "state", "equals": "running" }, "label": "{name}", "detail": "{image}", "empty": "No running containers" }`. It reuses that action's command, target field and `refPattern` (the server signs and checks it exactly as for the action's own button) and its `terminal.session` prefix; the browser keeps the live shell under `<terminal.session>:<serverId>:<target>` so it survives leaving the page. A package that uses it sets `requires.api` to 18. Also manifest sizes (`min_size`, `min_sizes`, `default_size`) may use half steps such as `3.5`, which an older Bosun rejects; a package that uses them sets `requires.api` to 18. |
+| 19 | `join` on a table view: each row of the table also gets the matching row of another list of the context (usually a screen dataset), under a name the columns, `when` conditions, filters, sorts and action parameters can read. `{ "join": { "path": "datasets.updates", "on": { "name": "container" }, "as": "update" } }` matches a container row whose `name` equals the update row's `container` and makes `{update.update}`, `{update.note}` and `{ "field": "update.update_available", "equals": true }` available. A base row without a match keeps its own fields. While the other list is still loading (or has failed) the table shows its base rows, the joined cells show "Checking…" (or "—" on failure), and conditions on the joined fields are false. A joined dataset does not hold back the screen's first paint. A `badge` column can map its text to a tone (`"tones": { "available": "warning", "up to date": "success" }`), and an action can name datasets to drop after it succeeds (`"invalidates": ["updates"]`). This level also adds `include` on a script: package files whose text is prepended to the script before it runs, so a block shared by several scripts lives in one file (see [Included script fragments](#included-script-fragments)). The Docker package uses both: `runtime: "registry"` on a state probe or dataset runs a script that takes no registry parameters (the host lists only what Docker knows locally) and Bosun asks the registry itself; a script action with that runtime runs the "Test login" check inside Bosun. A package that uses any of these sets `requires.api` to 19. Also the `power` action kind: `{ "id": "restart_now", "label": "Restart now", "kind": "power", "power": "restart", "confirm": {...}, "when": {...} }` runs Bosun's built-in server restart through the same permission (`power.restart`), confirmation, rate limit, sudo check and audit log as the server power menu. Its `when` hides the button in a `buttons` block. It takes no command, variants or parameters, and a package cannot set its permission. |
 
 New spec keys that an older Bosun cannot honour raise the level in `src/lib/widgets/api-level.ts`; keys an older
 Bosun can safely ignore (because it renders the widget sensibly without them) do not.
+
+### Included script fragments
+
+A script may list package files that Bosun prepends to its text before the script is sent to a host. Every script on a
+platform declares its own list; independent files per platform keep the `linux` / `windows` split of the script keys:
+
+```jsonc
+"scripts": {
+  "backup": {
+    "as": "service",
+    "linux": "scripts/backup.sh",
+    "include": { "linux": ["scripts/lib/restic_runner.sh", "scripts/lib/registry_login.sh"] },
+    "params": {}
+  }
+}
+```
+
+Rules (validated with the manifest and its files):
+
+- paths are package-relative, never absolute and never contain `.` or `..`;
+- a `linux` list holds `.sh` files and a `windows` list `.ps1` files, and the script must exist on that platform;
+- at most 8 files per platform, each listed once;
+- every included file must be shipped with the package and must not be empty;
+- includes do not nest: an included file may not be a script that has its own `include`.
+
+The files are inserted in the listed order, right after the script's shebang (or after its first comment line when it has
+no shebang). The composed text is exactly what is sent over SSH, so secrets and credentials are redacted from its output
+as usual. Export, import, the install review and the content hash all include the fragment files.
 
 ## Widget specs
 
@@ -127,13 +156,17 @@ whose spec breaks them is rejected):
 
 Rules that keep a package from becoming a way to run arbitrary commands:
 
-- `data.permission` is required, and every action names a permission the package declares, so nothing can be seen or run until an admin grants it.
+- `data.permission` is required, and every action names a permission the package declares, so nothing can be seen or run until an admin grants it. (The one exception is a `power` action: its permission is fixed by Bosun to `power.restart` or `power.shutdown`, so a package cannot weaken it.)
 - A widget is hidden from dashboards, the Add Widget picker and the API for anyone who does not hold its data permission for that server (or whose group denies it).
 - A command may only use `{{placeholders}}` for parameters the action declares. A string parameter needs an anchored
   `pattern` or a fixed list of `values`; a number needs `min` and `max`. Values are validated, then inserted as one quoted word.
 - `as` is explicit on every command. `shell` is the non-admin account (no sudo, no Docker).
+- **After a successful action**, `"after": "refresh"` asks the poller to collect the widget's data again. `"invalidates":
+  ["updates"]` also drops the cached and stored results of those datasets (which must be datasets of the package), so the
+  next refresh runs a slow check again instead of showing its `cacheSec`-old answer. It applies to a finished job too.
 - Installing shows the admin every command, the account and the permissions, and asks for confirmation.
 - **Terminal actions** (`"terminal": { "ref": "<row field>", "refPattern": "...", "command": "docker exec -it {{ref}} sh", "check": "<script>" }`) add a shell button that opens a terminal running that command on the host. The terminal asks for the person's own login and is only available to Full access users, in addition to the permission the action names. Over the API the same action, `POST /api/servers/:serverId/widget-actions/:widgetType/:actionId` with `{ "ref": "name" }`, returns a single-use token for an API terminal, for API keys holding the action's permission. The optional `check` script decides whether an API key may have the shell (it prints `ERROR: reason` to refuse, and `REF <exact target>` to pin what the shell opens); the Docker package uses it to refuse containers that can reach the host.
+- **Power actions** (`"kind": "power", "power": "restart"`, level 19) run Bosun's built-in server restart (or `shutdown`) instead of a package script. They have no command, variants or parameters, and must ask for confirmation. Their permission is fixed to `power.restart`/`power.shutdown`: the server checks it, requires `confirm: true`, rate limits, detects a missing passwordless sudo and writes the same audit entry as the server power menu, so a widget cannot offer a weaker restart path. A `power` action shows the button only to people who hold that permission on the server. After a successful restart Bosun asks the poller to collect the widget's data again, so a stale "restart required" clears once the host answers.
 - **Elevated options**: a package may offer a plain action and an action that also allows options that can reach the host. The two are linked by the script switch `allow_risky`: the plain action's variant runs the script with `allow_risky: "literal:false"` (or without it), and the elevated action runs the same script with the same other arguments and `allow_risky: "literal:true"`. When the plain action's script refuses with `needs elevated container options (<reasons>)`, Bosun names the elevated action and its permission in the error, and an access request for the plain action points at it too. This needs no new spec key (so no widget API level change).
 
 Each action is also an API endpoint, `POST /api/servers/:serverId/widget-actions/:widgetType/:actionId`, with
@@ -337,9 +370,46 @@ screen would pass it. Rows answer Enter as well as a click. Without `open`, rows
 }
 ```
 
+A `badge` column can colour its text by value. `tones` maps the exact text shown to `warning`, `danger` or `success`
+(the same tones a stat tile uses); text without an entry keeps the neutral grey badge, and an empty value draws no badge:
+
+```jsonc
+{ "title": "Update", "value": "{update.update}", "format": "badge",
+  "tones": { "available": "warning", "up to date": "success" } }
+```
+
 At the largest size class (a full-page or dialog screen, or a wide widget) a table shows at most two row actions as icons
 and puts the rest in a per-row ⋯ menu, destructive actions last and in red. A smaller table keeps showing every action,
 as before. An older Bosun ignores these keys and renders the table without sorting or row details.
+
+### Joining another list
+
+A table can read a second list of the context (level 19) and add the matching row of it to each base row. This keeps two
+datasets apart when one is slow: the Docker package lists containers from its fast `data` and joins the `updates` dataset,
+which asks each registry, so the container list does not wait for that check.
+
+```jsonc
+"view": {
+  "type": "table",
+  "join": { "path": "datasets.updates", "on": { "name": "container" }, "as": "update" },
+  "columns": [
+    { "title": "Name", "value": "{name}" },
+    { "title": "Update", "value": "{update.update}", "format": "badge" },
+    { "title": "Note", "value": "{update.note}" }
+  ],
+  "filter": { "fields": ["name", "image", "update.note"] }
+}
+```
+
+`on` maps a field of the base row to a field of the other list; every pair must be equal (compared as text). The first
+matching row is added under `as`, so columns, `when` conditions, filter fields, `sort` fields and action parameters
+(`"from": "update.stack"`) can read it. A base row without a match keeps its own fields, and conditions on the joined
+fields are false for it (so an update action stays hidden).
+
+While the joined list is loading, the table still shows its base rows: the cells that read `{as.…}` show "Checking…"
+(and "—" when the list failed), and actions whose `when` reads a joined field stay hidden. A joined dataset also does not
+hold back a screen's first paint; the rest of the screen shows as soon as the other datasets are there. An older Bosun
+ignores `join` and renders the table without the joined fields.
 
 ### Bulk actions
 
@@ -689,6 +759,15 @@ the parameter lists.
       { "id": "credentials", "label": "Key or credentials", "type": "secret", "optional": true }
     ],
     "servers": "required", "default_per_server": true
+  },
+  {
+    "id": "registry", "label": "Registry login", "permission": "docker.credentials", "view_permission": "docker.view",
+    "fields": [
+      { "id": "registry", "label": "Registry", "type": "string", "public": true, "default": "docker.io", "normalize": "registry" },
+      { "id": "username", "label": "Username", "type": "string", "public": true },
+      { "id": "token", "label": "Password or access token", "type": "secret" }
+    ],
+    "match": { "image": "registry" }, "servers": "optional"
   }
 ]
 ```
@@ -701,8 +780,14 @@ may be `"optional": true`. `servers` is `"optional"` (an empty server list means
 nothing else is default there yet, and deleting the default promotes the oldest remaining entry that covers the server,
 so a server that has a destination always has a default.
 
+A registry kind matches an image reference by its registry host. Docker Hub short names (`busybox`, `library/busybox`,
+`user/app`) mean `docker.io`; `index.docker.io`, `registry-1.docker.io` and an `https://` prefix are normalised away. The
+most specific entry wins (one limited to the server over a global one). For a pull, a registry login is used only
+through a private temporary `DOCKER_CONFIG` for the duration of one script run, so it never becomes the account's own
+`~/.docker/config.json`; the image update check and "Test login" never send it to a host at all.
+
 A secret is never returned by a read path: the list routes, the credentials block and the MCP tools return only the
-public fields, whether each secret is set and at most its last four characters. Creating, editing and deleting needs
+public fields and whether each secret is set, never part of its value. Creating, editing and deleting needs
 the kind's `permission` on every server the entry applies to. Viewing the list needs only its `view_permission` (which
 defaults to `permission`), per server: the list holds the entries whose servers the caller may both see and view, so an
 entry scoped to a server a group hides — or where it takes the view permission away — is not listed. A grant limited to
@@ -711,7 +796,7 @@ only the action's own permission.
 
 ### Resolution for scripts
 
-An action variant or a dataset declares the credentials it needs:
+An action variant, a dataset or the state probe declares the credentials it needs:
 
 ```jsonc
 "credentials": [ { "kind": "git", "entry": "credential", "url": "repo" } ]
@@ -719,11 +804,13 @@ An action variant or a dataset declares the credentials it needs:
 
 `entry` names the parameter that may pin an entry id (the UI shows a "Credential" select: "Automatic" plus the entries
 the caller may see); `url` names the parameter that holds a repository URL, matched against the entries by `host` and
-then the longest `scope` (`my-org/my-repo` beats `my-org` beats the whole host). A `default` use (for example a backup
-destination) takes the entry named by `entry`, or the server's default; when no entry is marked default and the server
-has exactly one, that one is used (an older destination still configures the server). A URL use with no match is left out
-unless it is `required: true`; a missing required credential stops the call with a clear message instead of running the
-script without it.
+then the longest `scope` (`my-org/my-repo` beats `my-org` beats the whole host); `image` names a parameter that holds an
+image reference, matched by registry host. A `default` use (for example a backup destination) takes the entry named by
+`entry`, or the server's default; when no entry is marked default and the server has exactly one, that one is used (an
+older destination still configures the server). `all: true` hands over every entry that covers the server as one
+newline-separated `BOSUN_CRED_<KIND>_LIST` value (the registry login block reads it); it cannot be combined with `entry`,
+`url`, `image` or `default`. A URL or image use with no match is left out unless it is `required: true`; a missing required
+credential stops the call with a clear message instead of running the script without it.
 
 Only the resolved entry reaches the script, as `BOSUN_CRED_<KIND>_<FIELD>` (uppercase, non-alphanumerics as `_`), plus
 `BOSUN_CRED_<KIND>_ID` for the entry id and `BOSUN_CRED_<KIND>_NAME` for its name. Public fields and secrets alike are exported; a script should copy them into
@@ -740,8 +827,39 @@ A package screen shows one kind with a `credentials` block:
 ```
 
 It lists the entries with their public fields, server scope, "set" for each secret, last use and the default marker,
-and offers add, edit and delete dialogs to the people who may manage them. A select field can take its options from a
-kind with `"credentialsKind": "git"`: "Automatic" first, then the entries.
+and offers add, edit and delete dialogs to the people who may manage them. `"open": "add"` opens the add dialog when the
+block first loads (a page that only adds one entry). A select field can take its options from a kind with
+`"credentialsKind": "git"`: "Automatic" first, then the entries.
+
+A `notice` block may carry a button and a dismiss button: `"action"` + `"actionLabel"` name an action of the widget,
+and `"dismissKey"` remembers a dismissal in the browser per user and server. `"dismissReset"` names a timestamp field
+that brings the notice back when it is newer than the dismissal (for example the last Docker Hub 429).
+
+### Registry logins and Docker Hub's limit
+
+Docker Hub limits anonymous registry requests per public IP. A homelab shares one IP, so an image update check can use
+the whole allowance and leave nothing for pulls or another machine. A free Docker Hub account's read-only access token
+raises the limit.
+
+The image update check runs in two parts. The `image_updates` dataset and the `summary` state probe ask the host only
+what Docker knows locally (the reference and its `RepoDigests`); no token and no registry request reaches the host.
+Bosun then asks each registry over HTTPS itself, decrypting a matching Registry login in its own process, and compares
+the answer with the local digest. For Docker Hub, Bosun reserves at most one third of the last known limit (100 until
+Docker Hub reports one) in rqlite, shared by every server and node. Another registry has no cap until it reports
+`ratelimit-*` headers; then Bosun uses one third of that reported limit. Every run still stops at the per-run maximum,
+and the digest cache lets another host reuse a lookup within the dataset's or state probe's `cacheSec`. When the budget
+is spent the row keeps its last digest and says it was not checked. When a registry answers 429 the note says
+"rate limited by <registry>", and that registry is left alone for 15 minutes. A rejected login says so instead of
+looking up to date. Deleting a Registry login also deletes its budget row, and the budget view hides a row whose login
+no longer exists, shows a registry with no reported limit as "no limit reported", and shows a passed window as
+"window reset".
+
+The token reaches a host only for a pull a person or a job starts (image pull, stack deploy, container
+create/recreate/update, and the other scripts that make the host's Docker daemon pull): those scripts use a private
+temporary `DOCKER_CONFIG` for the duration of one run. "Test login" also runs in Bosun: one token exchange and one
+manifest HEAD against `library/busybox` on Docker Hub (or a small public image on another registry), reported as a
+toast with a clear rejection or rate-limit message. The Credentials section shows the shared budget (requests used,
+Bosun's cap, the last limit/remaining headers and the window reset).
 
 ### Migrating package secrets
 
@@ -770,6 +888,7 @@ POST   /api/widgets/:type/credentials      { kind, name, fields, secrets, server
 PUT    /api/widgets/:type/credentials      { id, kind, ... }
 DELETE /api/widgets/:type/credentials?kind=<id>&id=<entry id>
 GET    /api/widgets/:type/credentials/servers
+GET    /api/widgets/:type/registry-budget?server_id=<id>
 ```
 
 `secrets` is write-only: leave a field out or send `""` to keep it unchanged, send `null` to clear it. The MCP tools
@@ -808,10 +927,10 @@ drives", default on; sensitive paths such as `/`, `/etc` and `/var/run/docker.so
 file, `.env` and override of a Bosun-managed stack (default on), and the image itself through `docker save` (default
 off; large). Every backup also stores a small metadata file with the container, its stack and service, the image
 reference and id, its repo digest, the resolved version, labels, the mounts and where they belong, and the time.
-The resolved version is the `org.opencontainers.image.version` label when present; otherwise the widget asks the
-registry for the repository's tags (registry v2 `tags/list`, the same anonymous token as the image update check) and
-looks for a version-looking tag whose digest is this image's digest, recording `repo:<tag>` as `pinned_ref`; without
-one it records `repo@sha256:...`, which can still be pulled later.
+The resolved version is the `org.opencontainers.image.version` label when present; otherwise the backup script asks
+the registry for the repository's tags (an anonymous registry v2 `tags/list`, the API the image update check uses
+inside Bosun) and looks for a version-looking tag whose digest is this image's digest, recording `repo:<tag>` as
+`pinned_ref`; without one it records `repo@sha256:...`, which can still be pulled later.
 
 Each run chooses the consistency (`live`, or `stop` to stop the container or stack first and always start it again,
 also on failure) and the retention: `keep_last`, `keep_daily` (default 7), `keep_weekly` (4) and `keep_monthly` (6),
@@ -899,11 +1018,14 @@ server; the API action is `{ "action": "set_setting", "name": "OLLAMA_CONTEXT_LE
 
 ## Docker Containers: manual updates
 
-The Docker Containers package (1.0.28) can install a newer image by hand, one container or all at once, with a
-health check and an automatic rollback. On the Manage page, the Containers tab lists every container whose registry has
-a newer image for the tag it runs; each row with an update has an **Update** action, and the table's selection offers the
-same action as a bulk update (select the rows, or the header checkbox for all of them). The Stacks tab has **Update
-images** for a Bosun-managed stack.
+The Docker Containers package (1.7.2) can install a newer image by hand, one container or all at once, with a
+health check and an automatic rollback. On the Manage page, the Containers tab lists every container in one table: its
+**Update** column comes from the registry check (the `image_updates` dataset, joined by container name and the image
+reference the container was created from, even when Docker reports a bare id after the tag moved), its **Note** column
+says why a check could not decide, and the summary above the table counts how many
+containers have an update. A row with an update has **Update** and **Back up, then update** actions; the table's
+selection offers the same as bulk updates, and rows without an update are skipped and counted. The Stacks tab has
+**Update images** for a Bosun-managed stack.
 
 What the update does:
 

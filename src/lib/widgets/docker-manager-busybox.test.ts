@@ -3,11 +3,11 @@ import { spawnSync, execFileSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { dockerScriptText } from '../../../test/docker-script-text';
 
 // The package runs on the host's /bin/sh: Alpine and most container images are busybox, whose awk, sed, date and grep are
 // not GNU. These tests run the changed scripts under busybox sh with every applet (not the GNU tool of the same name) on
 // PATH, and a fake docker/git that records what the script asked for.
-const scripts = path.join(process.cwd(), 'widgets', 'docker', 'scripts');
 // Alpine ships busybox as one binary without the installer applet, so `--install -s` is not an option there: the applets
 // are symlinks to the real binary here instead, which busybox dispatches on argv[0] exactly the same way.
 const busyboxList = spawnSync('busybox', ['--list'], { encoding: 'utf8' });
@@ -42,7 +42,9 @@ const run = (script: string, params: Record<string, string> = {}, env: Record<st
   const full: NodeJS.ProcessEnv = { PATH: bin, HOME: home, NODE_ENV: 'test' };
   for (const [k, v] of Object.entries(params)) full[`BOSUN_PARAM_${k}`] = v;
   for (const [k, v] of Object.entries(env)) full[k] = v;
-  const r = spawnSync(path.join(bin, 'sh'), [path.join(scripts, script)], { env: full, encoding: 'utf8' });
+  const file = path.join(bin, script);
+  fs.writeFileSync(file, dockerScriptText(script));
+  const r = spawnSync(path.join(bin, 'sh'), [file], { env: full, encoding: 'utf8' });
   return { stdout: r.stdout ?? '', stderr: r.stderr ?? '', status: r.status };
 };
 
@@ -68,9 +70,9 @@ esac`);
     expect(line(r.stdout, 'docker.errors')).toBe('0');
     expect(line(r.stdout, 'docker.health_total')).toBe('0');
     expect(line(r.stdout, 'docker.healthy')).toBe('0');
-    expect(line(r.stdout, 'docker.updates')).toBe('0');
-    expect(line(r.stdout, 'docker.updates_checked')).toBe('0');
-    expect(line(r.stdout, 'docker.updates_unknown')).toBe('0');
+    // The update numbers are filled by Bosun after it asks the registry itself; the host prints its local list.
+    expect(r.stdout).toContain('BOSUN_REGISTRY_ROWS {"docker_images":0,"rows":[]}');
+    expect(line(r.stdout, 'docker.updates')).toBeUndefined();
     // a percentage of nothing is not printed (the widget shows the count instead)
     expect(line(r.stdout, 'docker.running_pct')).toBeUndefined();
     expect(line(r.stdout, 'docker.healthy_pct')).toBeUndefined();

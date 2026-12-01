@@ -182,6 +182,7 @@ if ! take_lock; then
   rm -rf "$LOCK"; take_lock || fail "$busy"
 fi
 trap 'rm -f "$errf"; rm -rf "$LOCK"' EXIT
+
 lastline() { tr -d '\r' < "$errf" | sed '/^$/d' | tail -n 3 | tr '\n' ' ' | cut -c1-400; }
 
 umask 077
@@ -422,9 +423,10 @@ else rm -f "$DIR/compose.override.yaml" "$DIR/bosun.override"; OF=''; fi
 } > "$DIR/bosun.meta"
 NEWDIR=0; GITFRESH=0; GITPREV=''
 
+registry_env
 if [ "$BOSUN_PARAM_pull" = true ]; then
   echo '[step] Pulling the images'
-  dc pull >/dev/null 2>"$errf" || fail "pulling the images failed: $(lastline)"
+  dc pull >/dev/null 2>"$errf" || { msg=$(lastline); fail "pulling the images failed: $msg$(registry_hint "$msg")"; }
 fi
 echo 'PROGRESS 4/5'
 if [ "${BOSUN_PARAM_start-now}" = later ]; then
@@ -433,6 +435,8 @@ if [ "${BOSUN_PARAM_start-now}" = later ]; then
   echo "[step] Starting the stack $name in a few seconds, in the background"
   (
     trap '' HUP
+    [ -z "${D_ORIG:-}" ] || D=$D_ORIG
+    [ -z "$ORIG" ] || { DOCKER_CONFIG=$ORIG; export DOCKER_CONFIG; }
     sleep 3
     dc up -d --remove-orphans
   ) </dev/null >/dev/null 2>&1 &
@@ -441,7 +445,7 @@ if [ "${BOSUN_PARAM_start-now}" = later ]; then
   exit 0
 fi
 echo "[step] Starting the stack $name"
-dc up -d --remove-orphans >/dev/null 2>"$errf" || fail "docker compose up failed: $(lastline)"
+dc up -d --remove-orphans >/dev/null 2>"$errf" || { msg=$(lastline); fail "docker compose up failed: $msg$(registry_hint "$msg")"; }
 echo 'PROGRESS 5/5'
 echo "DONE deployed $name"
 exit 0

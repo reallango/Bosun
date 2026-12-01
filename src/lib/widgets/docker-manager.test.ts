@@ -29,9 +29,9 @@ const RISKY_KEYS = ['privileged', 'pid', 'ipc', 'cap_add', 'device', 'security_o
 
 describe('the Docker manager package', () => {
   it('has screens, datasets and menu entries that exist, and a review that lists what runs', () => {
-    expect(Object.keys(spec.screens ?? {}).sort()).toEqual(['backup_target', 'create', 'edit', 'manage', 'restore_backup', 'shell', 'stack_edit', 'stack_new']);
+    expect(Object.keys(spec.screens ?? {}).sort()).toEqual(['backup_target', 'create', 'edit', 'manage', 'registry_login', 'restore_backup', 'shell', 'stack_edit', 'stack_new']);
     expect(spec.menu?.map(m => m.id)).toEqual(['new_container', 'new_stack', 'manage', 'shell']);
-    expect(Object.keys(spec.datasets ?? {}).sort()).toEqual(['backups', 'convert', 'export_compose', 'export_run', 'exposed_ports', 'git_branches', 'git_files', 'git_services', 'host_detect', 'image_updates', 'image_updates_summary', 'images', 'inspect', 'networks', 'reachability_check', 'stack_get', 'stacks', 'system', 'volumes']);
+    expect(Object.keys(spec.datasets ?? {}).sort()).toEqual(['backups', 'convert', 'detach_result', 'export_compose', 'export_run', 'exposed_ports', 'git_branches', 'git_files', 'git_services', 'host_detect', 'image_updates', 'image_updates_summary', 'images', 'inspect', 'networks', 'reachability_check', 'stack_get', 'stacks', 'system', 'volumes']);
     const review = reviewPackage(manifest);
     expect(review.runsAsService).toBe(true);
     expect(review.widgets[0].commands.some(c => /dataset "inspect"/.test(c.what))).toBe(true);
@@ -64,7 +64,7 @@ describe('the Docker manager package', () => {
     expect(tab('images').blocks[0]).toMatchObject({ type: 'form', open: 'dialog', label: 'Pull image' });
     expect(tab('volumes').blocks[0]).toMatchObject({ type: 'editor', open: 'dialog', label: 'New volume' });
     expect(tab('networks').blocks[0]).toMatchObject({ type: 'editor', open: 'dialog', label: 'New network' });
-    expect(manifest.requires).toEqual({ api: 18 }); // level 12: credential kinds; level 14: editor tabs, validation and the review panel; level 15: reachability gates; level 16: the Manage gates tab; level 17: measured look min_sizes; level 18: the terminal (shell view) block
+    expect(manifest.requires).toEqual({ api: 19 }); // level 12: credential kinds; level 14: editor tabs, validation and the review panel; level 15: reachability gates; level 16: the Manage gates tab; level 17: measured look min_sizes; level 18: the terminal (shell view) block; level 19: the joined Containers table and included script fragments
   });
 
   it('offers a Shell screen and Manage tab that reuse the Shell action and its session', () => {
@@ -170,7 +170,7 @@ describe('the Docker manager package', () => {
     const tab = (id: string) => tabs.tabs.find(t => t.id === id)!;
     const view = (id: string) => (tab(id).blocks.find(b => b.type === 'view') as Extract<Block, { type: 'view' }>).view;
     expect(view('images').bulk).toEqual(['image_remove']);
-    expect(view('containers').bulk).toEqual(['stop', 'start', 'remove']);
+    expect(view('containers').bulk).toEqual(['stop', 'start', 'container_update', 'container_update_backup', 'remove']);
     expect(view('volumes').bulk).toEqual(['volume_remove']);
     expect(view('stacks').bulk).toEqual(['stack_remove']);
     expect(view('networks').bulk).toBeUndefined();
@@ -179,17 +179,71 @@ describe('the Docker manager package', () => {
     const stat = overview.find(b => b.type === 'stat') as Extract<Block, { type: 'stat' }>;
     expect(stat.items.map(i => i.label)).toEqual(['Running', 'Stopped', 'Updates available', 'Images', 'Volumes', 'Build cache']);
     expect(stat.items.find(i => i.label === 'Stopped')).toMatchObject({ tab: 'containers', tone: { warning: { field: 'datasets.system.containers.stopped', gt: 0 } } });
-    expect(stat.items.find(i => i.label === 'Updates available')).toMatchObject({ tab: 'containers', value: '{datasets.updates_summary.available}', tone: { warning: { field: 'datasets.updates_summary.available', gt: 0 } } });
+    expect(stat.items.find(i => i.label === 'Updates available')).toMatchObject({
+      tab: 'containers',
+      count: { path: 'datasets.updates', where: { field: 'update_available', equals: true } },
+      tone: { warning: { count: { path: 'datasets.updates', where: { field: 'update_available', equals: true } }, gt: 0 } },
+    });
+    // The slow registry check is loaded once, for the joined table; the overview tile counts that same list.
+    expect(manage.load?.updates?.dataset).toBe('image_updates');
+    expect(manage.load?.updates_summary).toBeUndefined();
     expect(stat.items.find(i => i.label === 'Images')).toMatchObject({ tab: 'images', sub: '{datasets.system.disk.images}' });
     expect(stat.items.find(i => i.label === 'Build cache')).toMatchObject({ tab: 'images', value: '{datasets.system.disk.cache}' });
-    // a join is not part of the view spec, so the Containers tab has a small table over the image_updates dataset
-    const section = tab('containers').blocks.find(b => b.type === 'section') as Extract<Block, { type: 'section' }>;
-    expect(section.title).toBe('Image updates');
-    const updates = section.blocks.find(b => b.type === 'view') as Extract<Block, { type: 'view' }>;
-    expect(updates.path).toBe('datasets.updates');
-    expect((updates.view as { columns?: { title: string }[] }).columns?.map(c => c.title)).toEqual(['Container', 'Image', 'Update', 'Note']);
+    // The Containers tab is one table: the container rows joined with the image_updates dataset.
+    const containers = (tab('containers').blocks.find(b => b.type === 'view') as Extract<Block, { type: 'view' }>).view as {
+      columns?: { title: string; value: string; sort?: string; hideBelow?: string }[];
+      filter?: { fields: string[] };
+      summary?: { label: string; where?: { field: string; equals: boolean } }[];
+      join?: { path: string; on: Record<string, string>; as: string };
+    };
+    // The image reference is part of the match: a container name alone is not unique across stacks.
+    expect(containers.join).toEqual({ path: 'datasets.updates', on: { name: 'container', image: 'image' }, as: 'update' });
+    expect(containers.columns?.map(c => c.title)).toEqual(['Name', 'Image', 'State', 'Status', 'Ports', 'Update', 'Note']);
+    expect(containers.columns?.find(c => c.title === 'Name')?.sort).toBe('name');
+    expect(containers.columns?.find(c => c.title === 'Update')).toMatchObject({
+      value: '{update.update}', format: 'badge', tones: { available: 'warning', 'up to date': 'success' },
+    });
+    expect(containers.columns?.find(c => c.title === 'Note')?.value).toBe('{update.note}');
+    expect(containers.filter?.fields).toEqual(['name', 'image', 'update.note']);
+    expect(containers.summary?.find(s => s.label === 'updates available')?.where).toEqual({ field: 'update.update_available', equals: true });
+    // The old collapsible "Image updates" section is gone.
+    expect(tab('containers').blocks.some(b => b.type === 'section')).toBe(false);
     const facts = overview.find(b => b.type === 'kv') as Extract<Block, { type: 'kv' }>;
     expect(facts.items.map(i => i.label)).toEqual(['Docker version', 'Compose', 'Compose', 'Volume drivers', 'Network drivers', 'Disk used by containers']);
+  });
+
+  it('offers the image update actions on a container row that has an update', () => {
+    const containers = (spec.screens!.manage.blocks.find(b => b.type === 'tabs') as Extract<Block, { type: 'tabs' }>)
+      .tabs.find(t => t.id === 'containers')!.blocks.find(b => b.type === 'view') as Extract<Block, { type: 'view' }>;
+    const actions = containers.view.rowActions ?? [];
+    for (const id of ['container_update', 'container_update_backup']) {
+      expect(actions, id).toContain(id);
+      const a = spec.actions.find(x => x.id === id)!;
+      expect(a.when, id).toEqual({ field: 'update.update_available', equals: true });
+      expect(a.params.name.from, id).toBe('update.container');
+      expect(a.params.stack.from, id).toBe('update.stack');
+      expect(a.params.service.from, id).toBe('update.service');
+      expect(a.confirm?.title, id).toContain('{name}');
+      // The slow registry check is dropped after a successful update, so the next refresh checks again at once.
+      expect(a.invalidates, id).toEqual(['image_updates', 'image_updates_summary']);
+    }
+    for (const id of ['stack_update_images', 'stack_update_images_backup', 'stack_update', 'stack_update_privileged']) {
+      expect(spec.actions.find(x => x.id === id)!.invalidates, id).toEqual(['image_updates', 'image_updates_summary']);
+    }
+    // The schedules and MCP tools still call the actions with explicit parameters; only the view's `from` paths changed.
+    const schedule = spec.schedules!.find(s => s.id === 'image_update_container')!;
+    expect(schedule.run).toEqual({ action: 'container_update', params: { stack: '', service: '', health_timeout: 180 } });
+    expect(schedule.target).toBe('container');
+  });
+
+  it('joins updates on the configured image reference both scripts read', () => {
+    expect(spec.data?.map?.image).toBe('Image');
+    expect(spec.data?.map?.image_id).toBe('ImageId');
+    // ps.sh keeps the fast `docker ps` value, but replaces a bare id with `.Config.Image`; image_updates.sh reads it directly.
+    expect(script('ps')).toContain('{{json .Image}}');
+    expect(script('ps')).toContain('{{.Config.Image}}');
+    expect(script('image_updates')).toContain('local_image_rows');
+    expect(fs.readFileSync(path.join(dir, 'scripts', 'lib', 'image_local.sh'), 'utf8')).toContain('{{.Config.Image}}');
   });
 
   it('keeps risky things behind their own permissions', () => {
@@ -283,7 +337,7 @@ describe('the Docker manager package', () => {
       for (const v of a.variants ?? []) {
         const usesGit = gitScripts.includes(v.script) || (v.script === 'stack_action' && v.args?.op === 'literal:update');
         if (!usesGit) continue;
-        expect(v.credentials, a.id).toEqual([{ kind: 'git', entry: 'credential', url: 'repo' }]);
+        expect(v.credentials, a.id).toEqual(expect.arrayContaining([{ kind: 'git', entry: 'credential', url: 'repo' }]));
       }
     }
     // The actions that never reach git do not take its parameters or credential either (self-update retags with four
@@ -292,7 +346,7 @@ describe('the Docker manager package', () => {
       const action = actions.find(a => a.id === id)!;
       expect(Object.keys(action.params ?? {}), id).not.toContain('repo');
       expect(Object.keys(action.params ?? {}), id).not.toContain('credential');
-      for (const v of action.variants ?? []) expect(v.credentials, id).toBeUndefined();
+      for (const v of action.variants ?? []) expect(((v.credentials ?? []) as { kind?: string }[]).some(c => c.kind === 'git'), id).toBe(false);
     }
     expect(spec.datasets!.backups!.credentials).toMatchObject([{ kind: 'backup_destination', entry: 'destination', default: true }]);
   });
@@ -373,7 +427,7 @@ describe('the credential entry a dialog names', () => {
       expect(action.variants!.length).toBeGreaterThan(0);
       for (const v of action.variants!) {
         expect(v.before?.script, id).toBe('backup_run');
-        expect(v.before?.credentials, `${id} -> ${v.script}`).toMatchObject(want);
+        expect(v.before?.credentials, `${id} -> ${v.script}`).toEqual(expect.arrayContaining(want));
       }
     }
   });

@@ -84,7 +84,7 @@ export interface CatalogTool extends McpTool {
   widgetDisplayName?: string;
   datasetId?: string;
   actionId?: string;
-  actionKind?: 'command' | 'terminal' | 'script' | 'screen';
+  actionKind?: 'command' | 'terminal' | 'script' | 'screen' | 'power';
   requiresConfirm?: boolean;
   job?: boolean;
   permission?: string;

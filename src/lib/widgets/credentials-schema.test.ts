@@ -1,11 +1,12 @@
 import { describe, it, expect } from 'vitest';
 import {
-  credentialEnvName, defaultCredentialForServer, matchCredentialByUrl, parseHostList, parseRepositoryUrl,
-  planCredentialMigration, validateCredentialKinds, validateCredentialMeta, validateCredentialValues,
+  credentialEnvName, defaultCredentialForServer, matchCredentialByRegistry, matchCredentialByUrl, normalizeRegistryHost,
+  parseHostList, parseRepositoryUrl, planCredentialMigration, registryOfImage,
+  validateCredentialKinds, validateCredentialMeta, validateCredentialValues,
   type CredentialKindDef, type MatchableCredential,
 } from './credentials-schema';
 
-const own = new Set(['docker.credentials', 'docker.backup_config', 'docker.manage']);
+const own = new Set(['docker.credentials', 'docker.backup_config', 'docker.manage', 'docker.view']);
 const secrets = new Set(['git_token', 'git_credentials', 'backup_repository', 'backup_password']);
 const rawKinds = [
   {
@@ -32,6 +33,15 @@ const rawKinds = [
     servers: 'required', default_per_server: true,
     migrate: [{ name: 'Backups (migrated)', default_for_package_servers: true, fields: { repository: 'secret:backup_repository', password: 'secret:backup_password' } }],
   },
+  {
+    id: 'registry', label: 'Registry login', permission: 'docker.credentials', view_permission: 'docker.view',
+    fields: [
+      { id: 'registry', label: 'Registry', type: 'string', public: true, default: 'https://index.docker.io/', normalize: 'registry' },
+      { id: 'username', label: 'Username', type: 'string', public: true },
+      { id: 'token', label: 'Password or access token', type: 'secret' },
+    ],
+    match: { image: 'registry' }, servers: 'optional',
+  },
 ];
 
 const kinds = (raw: unknown = rawKinds): CredentialKindDef[] => {
@@ -53,6 +63,11 @@ describe('validateCredentialKinds', () => {
     expect(g.fields.map(f => [f.id, f.type, f.public])).toEqual([['host', 'string', true], ['scope', 'string', true], ['username', 'string', true], ['token', 'secret', false]]);
     expect(b).toMatchObject({ servers: 'required', defaultPerServer: true });
     expect(b.migrate[0]).toMatchObject({ name: 'Backups (migrated)', defaultForPackageServers: true });
+    const r = kinds().find(k => k.id === 'registry')!;
+    expect(r).toMatchObject({ permission: 'docker.credentials', viewPermission: 'docker.view', servers: 'optional', match: { image: 'registry' } });
+    expect(r.fields.map(f => [f.id, f.type, f.public, f.default])).toEqual([
+      ['registry', 'string', true, 'docker.io'], ['username', 'string', true, undefined], ['token', 'secret', false, undefined],
+    ]);
   });
 
   it('refuses two fields that would reach scripts under the same variable (#76)', () => {
@@ -193,5 +208,35 @@ describe('parseHostList', () => {
       { host: 'a.com', token: 'x' }, { host: 'b.com', username: 'u', token: 't' }, { host: 'c.com', token: 'y' }, { host: 'z.com', token: 'v' },
     ]);
     expect(parseHostList('not a list')).toEqual([]);
+  });
+});
+
+describe('registry matching', () => {
+  const reg = (id: string, registry: string, extra: Partial<MatchableCredential> = {}): MatchableCredential => ({
+    id, name: id, fields: { registry }, servers: [], isDefault: false, ...extra,
+  });
+
+  it('normalises Docker Hub aliases and schemes, and maps short names to docker.io', () => {
+    for (const v of ['docker.io', 'index.docker.io', 'registry-1.docker.io', 'registry.hub.docker.com', 'https://index.docker.io/v1/', 'DOCKER.IO']) {
+      expect(normalizeRegistryHost(v), v).toBe('docker.io');
+    }
+    expect(normalizeRegistryHost('https://ghcr.io/')).toBe('ghcr.io');
+    expect(normalizeRegistryHost('registry.lan:5000')).toBe('registry.lan:5000');
+    for (const ref of ['busybox', 'busybox:1.36', 'library/busybox', 'user/app:tag', 'docker.io/library/busybox']) {
+      expect(registryOfImage(ref), ref).toBe('docker.io');
+    }
+    expect(registryOfImage('ghcr.io/o/app:1.2')).toBe('ghcr.io');
+    expect(registryOfImage('registry.lan:5000/o/app')).toBe('registry.lan:5000');
+    expect(registryOfImage('localhost:5000/app')).toBe('localhost:5000');
+  });
+
+  it('picks the matching registry, and a server-scoped entry over a global one', () => {
+    const entries = [reg('global', 'docker.io'), reg('ghcr', 'ghcr.io'), reg('scoped', 'docker.io', { servers: ['s1'] })];
+    expect(matchCredentialByRegistry(entries, 'busybox:1.36')?.id).toBe('scoped');
+    expect(matchCredentialByRegistry(entries, 'ghcr.io/o/app:1')?.id).toBe('ghcr');
+    expect(matchCredentialByRegistry(entries, 'registry.lan:5000/app')).toBeNull();
+    const globalOnly = entries.filter(e => e.id !== 'scoped');
+    expect(matchCredentialByRegistry(globalOnly, 'library/busybox')?.id).toBe('global');
+    expect(matchCredentialByRegistry(globalOnly, 'https://registry-1.docker.io/v2/library/busybox/manifests/1')?.id).toBe('global');
   });
 });

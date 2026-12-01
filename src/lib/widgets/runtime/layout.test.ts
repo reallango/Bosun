@@ -44,6 +44,11 @@ describe('coerceParam', () => {
 describe('actionApplies', () => {
   const act = (variants?: { when?: object }[]): PublicActionLike => ({ id: 'a', label: 'A', permission: 'p', kind: 'script', params: {}, result: 'none', after: 'none', ...(variants ? { variants } : {}) } as never);
   it('an action without variants always applies', () => expect(actionApplies(act(), ctx)).toBe(true));
+  it('honours the action own condition', () => {
+    const a = { ...act(), when: { field: 'data.n', gt: 5 } } as PublicActionLike;
+    expect(actionApplies(a, ctx)).toBe(false);
+    expect(actionApplies({ ...a, when: { field: 'data.n', gt: 1 } }, ctx)).toBe(true);
+  });
   it('needs one variant that holds', () => {
     expect(actionApplies(act([{ when: { field: 'state.install.kind', equals: 'service' } }, { when: { field: 'state.install.kind', equals: 'docker' } }]), ctx)).toBe(true);
     expect(actionApplies(act([{ when: { field: 'state.install.kind', equals: 'service' } }]), ctx)).toBe(false);

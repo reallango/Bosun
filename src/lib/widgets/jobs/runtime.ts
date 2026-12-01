@@ -14,6 +14,7 @@ import { rqlite } from '@/lib/db/rqlite-client';
 import type { ActionSpec } from '@/lib/widgets/runtime/spec';
 import { createJob, finishJob, getJob, JobConflictError, reportProgress, requestCancel, type JobRecord, type JobStatus } from '@/lib/widgets/jobs/store';
 import { explainElevatedFor } from '@/lib/widgets/runtime/elevated';
+import { invalidateActionDatasets } from '@/lib/widgets/runtime/invalidate';
 
 /** How often a running job reports its progress (changed by tests only). */
 export const timing = { flushMs: 1500 };
@@ -57,6 +58,8 @@ async function afterSuccess(input: StartJobInput, stdout: string): Promise<void>
     if (action.stores === 'data') await storeActionData(serverId, loaded.type, loaded.spec.data, input.instanceId, stdout);
     if (action.after === 'refresh') await rqlite.execute('UPDATE servers SET poll_requested_at = ? WHERE id = ?', [Date.now(), serverId]);
   } catch { /* the job itself succeeded; the next collection brings the data up to date */ }
+  try { await invalidateActionDatasets(serverId, loaded.type, action); }
+  catch { /* a stale dataset only lasts until its cacheSec runs out */ }
 }
 
 /** Start the job and return at once; the script runs in the background of this process. */

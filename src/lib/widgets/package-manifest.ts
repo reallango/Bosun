@@ -339,19 +339,21 @@ function parseSchema(raw: unknown): { key: string; requires_permission?: string 
   } catch { return []; }
 }
 
-/** Every script file the specs of a package name (relative paths inside the package). */
+/** Every file the scripts of a package name (the scripts themselves and their included fragments). */
 export function scriptFilesOf(m: PackageManifest): string[] {
   const out = new Set<string>();
   for (const w of m.widgets) {
     for (const s of Object.values(w.spec?.scripts ?? {})) {
       if (s.linux) out.add(s.linux);
       if (s.windows) out.add(s.windows);
+      for (const p of s.include?.linux ?? []) out.add(p);
+      for (const p of s.include?.windows ?? []) out.add(p);
     }
   }
   return Array.from(out);
 }
 
-/** Do the files shipped with a package include every script its specs name? */
+/** Do the files shipped with a package include every script and fragment its specs name? */
 export function validateScriptFiles(m: PackageManifest, files: PackageFiles): Validated<true> {
   for (const f of scriptFilesOf(m)) {
     if (typeof files[f] !== 'string') return fail(`the package does not contain the script file "${f}"`);

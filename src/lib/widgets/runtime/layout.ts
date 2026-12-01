@@ -19,6 +19,9 @@ export interface JobState {
   finishedAt?: number | null;
 }
 
+/** How one screen dataset is doing: still loading, loaded, or failed. */
+export type DatasetLoadState = 'loading' | 'ready' | 'error';
+
 export interface ViewContext {
   data?: unknown;
   /** When the widget's data was collected (ISO text). */
@@ -31,6 +34,8 @@ export interface ViewContext {
   /** Screens: the row a screen was opened for, and what its `load` fetched (alias -> data). */
   context?: unknown;
   datasets?: Record<string, unknown>;
+  /** Screens: how each `load` alias is doing, so a joined table can say "Checking…" until its other list arrives. */
+  datasetState?: Record<string, DatasetLoadState>;
   /** The id of the screen being shown, and the values of a task it is reopened from (secrets are placeholders only the server can resolve). */
   screenId?: string;
   restore?: { values: Record<string, unknown>; savedFrom: string };
@@ -109,10 +114,11 @@ export function coerceParam(spec: ParamSpec, raw: unknown): unknown {
 }
 
 /**
- * Is an action worth offering in this context? It must have a variant that applies (a variant without a condition always
- * does); the variant conditions are tested with the action's default parameter values.
+ * Is an action worth offering in this context? Its own `when` must hold, and it must have a variant that applies (a
+ * variant without a condition always does); the variant conditions are tested with the action's default parameter values.
  */
 export function actionApplies(action: PublicActionLike, ctx: ViewContext): boolean {
+  if (action.when && !evalCond(action.when, ctx)) return false;
   if (!action.variants) return true;
   const param: Record<string, unknown> = {};
   for (const [name, spec] of Object.entries(action.params ?? {})) { const d = defaultOf(spec); if (d !== undefined) param[name] = d; }

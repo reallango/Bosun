@@ -8,7 +8,8 @@ export const dynamic = 'force-dynamic';
 
 /**
  * Detach a stack Bosun already manages from Portainer: POST { name }. Answers 202; Portainer stops the stack while deleting
- * it, Bosun's waiter starts it again, and the outcome appears in the bell. Signed-in Full access only.
+ * it, Bosun's waiter starts it again, and the outcome appears in the bell. Full access (a signed-in user, or a Full access
+ * API key for another stack); detaching this Bosun's own stack needs a signed-in user.
  */
 export async function POST(request: NextRequest, { params }: { params: Promise<{ serverId: string }> }) {
   const auth = await requireUserOrFullKey(request, 'admin');

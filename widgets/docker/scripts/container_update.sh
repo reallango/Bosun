@@ -34,7 +34,8 @@ case "$curid" in ''|*[!0-9a-zA-Z:]*) fail 'the image of the container could not 
 case "$wasrun" in true|false) ;; *) wasrun=true ;; esac
 
 echo 'PROGRESS 1/6'; echo "[step] Pulling $image"
-$D pull "$image" >/dev/null 2>"$errf" || fail "pulling $image failed (the container was not changed): $(lastline)"
+registry_env "$image"
+$D pull "$image" >/dev/null 2>"$errf" || { msg=$(lastline); fail "pulling $image failed (the container was not changed): $msg$(registry_hint "$msg")"; }
 newid=$($D image inspect --format '{{.Id}}' "$image" 2>"$errf") || fail "the pulled image $image could not be read: $(lastline)"
 case "$newid" in ''|*[!0-9a-zA-Z:]*) fail 'docker image inspect gave an unexpected answer' ;; esac
 if [ "$newid" = "$curid" ]; then

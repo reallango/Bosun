@@ -172,6 +172,11 @@
       "route": "GET diagnostics/report",
       "reason": "never for API keys",
       "note": "The bug report dialog calls it with the browser session; the route refuses API keys (requireUserSession)."
+    },
+    {
+      "route": "GET widgets/[widgetId]/registry-budget",
+      "reason": "covered by another tool",
+      "note": "The widget data tools show the rows; this read-only budget panel is for the Manage page."
     }
   ]
 }

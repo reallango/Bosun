@@ -37,6 +37,8 @@ export interface DatasetSpec {
   resources?: ResourceFields;
   /** Credentials the dataset's script receives (see credentials-schema.ts); they reach it as BOSUN_CRED_* only. */
   credentials?: CredentialUse[];
+  /** The script lists local data only; Bosun asks the registry itself with the shared digest cache (`registry`). */
+  runtime?: 'registry';
 }
 
 export interface ScreenLoad {
@@ -88,7 +90,9 @@ export function validateDatasets(raw: unknown, scripts: Record<string, ScriptSpe
     if (!resources.ok) return fail(resources.error);
     const credentials = validateCredentialUses(d.credentials, where, kinds, new Set(Object.keys(scripts[d.script].params)));
     if (!credentials.ok) return fail(credentials.error);
-    out[id] = { script: d.script, cacheSec, permission: d.permission, ...(target.value ? { target: target.value } : {}), ...(resources.value ? { resources: resources.value } : {}), ...(credentials.value ? { credentials: credentials.value } : {}) };
+    if (d.runtime !== undefined && d.runtime !== 'registry') return fail(`${where}: "runtime" must be "registry"`);
+    const runtime = d.runtime === 'registry' ? 'registry' as const : undefined;
+    out[id] = { script: d.script, cacheSec, permission: d.permission, ...(target.value ? { target: target.value } : {}), ...(resources.value ? { resources: resources.value } : {}), ...(credentials.value ? { credentials: credentials.value } : {}), ...(runtime ? { runtime } : {}) };
   }
   return { ok: true, value: out };
 }
@@ -175,7 +179,7 @@ function checkEditors(blocks: Block[], actions: ActionSpec[], datasets: Record<s
     for (const s of b.submits) {
       const a = byId.get(s.action);
       if (!a) return `an editor submits to the unknown action "${s.action}"`;
-      if (a.kind === 'terminal' || a.kind === 'screen') return `an editor cannot submit to the ${a.kind} action "${a.id}"`;
+      if (a.kind === 'terminal' || a.kind === 'screen' || a.kind === 'power') return `an editor cannot submit to the ${a.kind} action "${a.id}"`;
       const p: ParamSpec | undefined = b.param ? a.params[b.param] : undefined;
       if (b.param && (!p || p.type !== 'text')) return `action "${a.id}" must declare "${b.param}" as a text parameter to receive the editor's settings`;
       for (const [name, spec] of Object.entries(a.params)) {

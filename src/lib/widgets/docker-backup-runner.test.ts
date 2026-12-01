@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { dockerScriptText } from '../../../test/docker-script-text';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -10,8 +11,7 @@ import { buildScriptInvocation, parseScriptOutput } from './runtime/script-run';
 // `docker run` matters: every docker option, then the image, then restic's own options and the subcommand. A script test
 // that only compares text once let a missing image (and restic options in the docker option list) through.
 const hasSh = process.platform !== 'win32' && spawnSync('sh', ['-c', 'exit 0']).status === 0;
-const dir = path.join(process.cwd(), 'widgets', 'docker', 'scripts');
-const script = (name: string) => fs.readFileSync(path.join(dir, name), 'utf8');
+const script = dockerScriptText;
 
 const IMAGE = 'restic/restic:0.17.3';
 const CID = 'a'.repeat(64);
