@@ -383,7 +383,10 @@ if [ "$op" = detach_up ]; then
   command -v curl >/dev/null 2>&1 || fail 'curl is not installed on this host (it is needed to remove the stack from Portainer)'
   key=${BOSUN_SECRET_portainer_api_key-}
   [ -n "$key" ] || fail 'the Portainer API key did not reach this script'
-  case "$key" in *[!A-Za-z0-9_.:-]*) key=''; fail 'the Portainer API key has unexpected characters' ;; esac
+  # A Portainer token is ptr_ + standard base64 (32 bytes -> 44 chars ending in '='), so + / = are part of the key.
+  # Nothing else is allowed: the key goes into a quoted header line in curl's -K config, where " \ or a newline would
+  # break out of the value.
+  case "$key" in *[!A-Za-z0-9_.:+/=-]*) key=''; fail 'the Portainer API key has unexpected characters' ;; esac
   unset BOSUN_SECRET_portainer_api_key
   rf="$HOME/bosun-stacks/.detach-$name.result"
   rm -f "$rf"

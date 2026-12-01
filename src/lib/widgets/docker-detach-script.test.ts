@@ -10,7 +10,7 @@ import { buildScriptInvocation, parseScriptOutput } from './runtime/script-run';
 // command line (it travels in the script text on stdin and in a private curl config file that is removed).
 const hasSh = (process.platform !== 'win32' || !!process.env.BOSUN_TEST_SH) && spawnSync('sh', ['-c', 'exit 0']).status === 0;
 const script = fs.readFileSync(path.join(process.cwd(), 'widgets', 'docker', 'scripts', 'stack_action.sh'), 'utf8');
-const KEY = 'ptr_secret_key_123';
+const KEY = 'ptr_kT3n+Zq0v8Yb/9XwL2mHcR5uJp1sGdE7aN4oQiBf6Vk=';
 
 let bin = '';
 let home = '';
@@ -38,7 +38,8 @@ for a in "$@"; do
   prev=$a
 done
 if [ -n "$cfg" ]; then
-  if grep -q 'X-API-Key: ${KEY}' "$cfg" 2>/dev/null; then echo "KEYFILE ok $cfg" >> "$LOG"; fi
+  if grep -Fq 'X-API-Key: ${KEY}' "$cfg" 2>/dev/null; then echo "KEYFILE ok $cfg" >> "$LOG"; fi
+  echo "KEYFILE value $(sed -n 's/^header = "X-API-Key: \\(.*\\)"$/\\1/p' "$cfg" 2>/dev/null)" >> "$LOG"
   echo "KEYFILE mode $(stat -c '%a' "$cfg" 2>/dev/null)" >> "$LOG"
 fi
 [ -z "$out" ] || printf '%s' "$CURL_BODY" > "$out"
@@ -88,8 +89,12 @@ describe('detach_up: this node\'s own stack, handed over from Portainer', () => 
     expect(seq[curlAt]).toContain('https://portainer.example:9443/api/stacks/8?endpointId=3');
     expect(seq[curlAt]).toContain('-k'); // the connection accepts a self-signed certificate
     expect(seq[curlAt].join(' ')).not.toContain(KEY);
-    expect(fs.readFileSync(log, 'utf8')).toContain('KEYFILE mode 600');
-    const keyFile = fs.readFileSync(log, 'utf8').split('\n').find(l => l.startsWith('KEYFILE ok '))!.slice('KEYFILE ok '.length);
+    expect(seq[curlAt].join(' ')).not.toContain('X-API-Key');
+    const logText = fs.readFileSync(log, 'utf8');
+    expect(logText).toContain('KEYFILE mode 600');
+    const keyValue = logText.split('\n').find(l => l.startsWith('KEYFILE value '))!.slice('KEYFILE value '.length);
+    expect(keyValue).toBe(KEY); // the full standard-base64 token, including + / =
+    const keyFile = logText.split('\n').find(l => l.startsWith('KEYFILE ok '))!.slice('KEYFILE ok '.length);
     expect(fs.existsSync(keyFile)).toBe(false); // removed as soon as curl had read it
   });
 
@@ -114,6 +119,16 @@ describe('detach_up: this node\'s own stack, handed over from Portainer', () => 
     await outcome();
     const curl = calls().find(c => c[0] === 'curl')!;
     expect(curl).not.toContain('-k');
+  });
+
+  it.skipIf(!hasSh)('refuses a key with a quote, a backslash or a newline before writing any config', () => {
+    for (const bad of [`${KEY}"`, `${KEY}\\`, `${KEY}\n`]) {
+      const r = run({ portainer_api_key: bad });
+      expect(parseScriptOutput(r.stdout).error).toMatch(/unexpected characters/);
+      expect(calls().some(c => c[0] === 'curl')).toBe(false);
+      expect(fs.readFileSync(log, 'utf8')).not.toContain('KEYFILE');
+      expect(fs.existsSync(path.join(home, 'bosun-stacks', '.detach-bosun.result'))).toBe(false);
+    }
   });
 
   it.skipIf(!hasSh)('refuses without the Portainer API key, and never calls curl', () => {

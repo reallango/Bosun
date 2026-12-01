@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+const KEY = 'ptr_kT3n+Zq0v8Yb/9XwL2mHcR5uJp1sGdE7aN4oQiBf6Vk=';
 const calls: string[] = [];
 const audits: string[] = [];
 let lastAction: { id: string; params: Record<string, unknown>; secrets?: Record<string, string> } | null = null;
@@ -46,7 +47,7 @@ vi.mock('./client', () => ({
     { Id: 9, Name: 'ext', EndpointId: 3, Env: [], GitConfig: null },
   ],
   deleteStack: async (_s: string, id: number, ep: number) => { calls.push(`portainer delete ${id}@${ep}`); },
-  portainerApiKey: async () => 'ptr_secret_key_123',
+  portainerApiKey: async () => KEY,
   stackFile: async () => '',
 }));
 
@@ -109,10 +110,10 @@ describe('detaching this node\'s own stack', () => {
   it('passes the Portainer API key as a script secret, never as a parameter or in the audit log', async () => {
     const { detachStack } = await import('./import');
     await detachStack(auth, 's1', loaded as never, 'bosun', ownStack, true, undefined, true);
-    expect(lastAction?.secrets).toEqual({ portainer_api_key: 'ptr_secret_key_123' });
-    expect(JSON.stringify(lastAction?.params)).not.toContain('ptr_secret_key_123');
+    expect(lastAction?.secrets).toEqual({ portainer_api_key: KEY });
+    expect(JSON.stringify(lastAction?.params)).not.toContain(KEY);
     expect(JSON.stringify(lastAction?.params)).not.toContain('X-API-Key');
-    expect(audits.join('\n')).not.toContain('ptr_secret_key_123');
+    expect(audits.join('\n')).not.toContain(KEY);
   });
 
   it('keeps the old guard + delete path for a package that has no detach_up action', async () => {
