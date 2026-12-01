@@ -143,3 +143,66 @@ After an install the widget runs Scan again automatically.
 - Real control needs real hosts: **AI-Laptop** for Linux (libvirt / KVM) and **Game-Bed** for Windows (Hyper-V).
   Test VMs are named `test-*` and safe to destroy.
 - Stage 2 installs are tested on throwaway machines or VMs with nested virtualization, never on a production host.
+
+## Test bed (built 2026-12-01) and lessons for later stages
+
+### What exists
+
+| Name | Runs on | How | Address for test-bosun | test-bosun server |
+|---|---|---|---|---|
+| `test-vmhost-linux` | AI-Laptop (libvirt/KVM) | Ubuntu 24.04 cloud image, cloud-init, 4 vCPU / 8 GB / 60 GB qcow2 overlay, `--cpu host-passthrough` (nested KVM) | 192.168.1.92:22 (macvtap on `enp7s0f1`, DHCP from the LAN) | `test-vmhost-linux` |
+| `test-vmhost-win` | Game-Bed (Hyper-V) | Windows Server 2025 Datacenter evaluation VHDX (differencing disk), Gen 2, 4 vCPU / 8 GB static, `ExposeVirtualizationExtensions`, MAC spoofing on | 192.168.1.171:2222 (portproxy to 172.30.0.10:22 on internal switch `bosuntest` + NetNat `bosun-test-nat` 172.30.0.0/24) | `test-vmhost-win` |
+
+Neither guest has a hypervisor installed yet: they are the clean targets for Stage 2 (install). Base images are kept for
+re-creating them: `/var/lib/libvirt/images/base/noble-server-cloudimg-amd64.img` (checksum verified) and
+`C:\VMs\base\ws2025-eval.vhdx`. Login secrets were generated randomly and never printed; they live only in the
+operator's session files and in test-bosun.
+
+### Linux (libvirt) lessons
+- Ubuntu 24.04: `apt-get install --no-install-recommends qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients virtinst cloud-image-utils ovmf`.
+  It pulled a **systemd/udev upgrade** through `systemd-container` (newer point release in noble-updates). Pinning
+  `systemd-container=<installed systemd version>` avoided upgrading systemd. Stage 2 must simulate (`apt-get -s`) and
+  refuse or warn when core packages (systemd, kernel, docker, containerd, firewall tools) would change, and say why.
+- libvirt's `default` NAT network is created by the package; it was not active here, and autostart was disabled
+  (`virsh net-autostart default --disable`). It adds its own firewall rules next to Docker's; Stage 2 should leave it off
+  unless the user wants NAT guests.
+- `/dev/kvm` and `kvm_intel nested=Y` were present by default (i7, Ubuntu 24.04).
+- **macvtap** (`--network type=direct,source=<nic>,source_mode=bridge`) gives a guest a LAN address without touching the
+  host's network config, but **the host itself cannot reach the guest** (and neither can containers on it). Fine for
+  Bosun on another machine; the widget should explain this when it offers macvtap.
+- Without host reachability, the guest IP comes from **qemu-guest-agent**: `virsh domifaddr <vm> --source agent`
+  (virt-install adds the agent channel; cloud-init installs the agent). `--source lease`/`arp` do not work for macvtap.
+- Headless creation: `qemu-img create -f qcow2 -F qcow2 -b <base> <disk> <size>` +
+  `virt-install --import --osinfo ubuntu24.04 --graphics none --noautoconsole --cloud-init user-data=<file>`; a
+  `passwd:` SHA-512 hash in user-data keeps the plain password out of commands and logs. Boot to SSH: about 1 minute.
+
+### Windows (Hyper-V) lessons
+- Windows 11 Pro: `Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All -All -NoRestart` returns
+  `RestartNeeded=True`; after one restart `vmms` runs and a `Default Switch` exists.
+- **Detection gotcha:** with a hypervisor already running (VBS/WSL/Hyper-V), `Win32_Processor.VirtualizationFirmwareEnabled`
+  and `SecondLevelAddressTranslationExtensions` read **False**. Use `Win32_ComputerSystem.HypervisorPresent` and the
+  feature state instead, or the scan will wrongly say "virtualization disabled in firmware".
+- `New-VMSwitch -SwitchType Internal` failed once with 0x800700B7 ("file already exists") and succeeded with another
+  name. Retry with a new name, and never leave a half-created NetNat (only **one NetNat per host** is allowed).
+- **WinNAT static mappings did not forward LAN traffic** on Windows 11; `netsh interface portproxy add v4tov4` (needs the
+  `iphlpsvc` service) works. An External switch would avoid NAT but rebinds the host NIC (brief outage, risky on USB NICs).
+- Windows Server 2025 eval VHDX: `go.microsoft.com/fwlink/p/?linkid=2293215` (11.7 GB, ~13 MB/s here). A
+  **differencing disk** (`New-VHD -Differencing -ParentPath`) creates the VM disk instantly.
+- Headless first boot: mount the VHDX, write `Windows\Panther\unattend.xml` (computer name, skip OOBE,
+  AdministratorPassword) and `Windows\Setup\Scripts\SetupComplete.cmd` (static IP, enable `sshd` — preinstalled on
+  Server 2025 — firewall rule, then delete the unattend file). First boot to SSH: about 3 minutes.
+- The Administrator password was generated on the host and returned only RSA-OAEP encrypted to the operator, so it never
+  appeared in a command, an output or Bosun's audit log (which keeps the first 500 characters of each command).
+- **Microsoft Defender in the eval image (definitions from 2023-12) flagged Bosun's long-script bootstrap**
+  (gzip + base64 + `iex`) as `Behavior:Win32/PShellCobStager.A` and killed it: the poller saw "no output from collector
+  (exit 0)" and Windows provisioning could not create the non-admin shell account. `Update-MpSignature` fixed the
+  collector. Stage 2/3 must update Defender signatures right after creating a Windows guest, and Bosun core should stop
+  sending long scripts through `iex` of a compressed blob (send them as a file or on stdin instead).
+
+### Bosun / operations lessons
+- The server command API stops a command after **60 seconds**, whatever timeout the caller asks for. Long work
+  (downloads, installs, image copies) must run detached: `nohup` on Linux, a **scheduled task** on Windows (OpenSSH for
+  Windows kills child processes when the session ends, so `Start-Process` from a command is not enough).
+- On Windows, a file's length reported by `Get-ChildItem` lags while another process writes it; open it with
+  `[IO.File]::Open(..., 'ReadWrite')` to read the real length for progress.
+- On AI-Laptop (which also runs Claude Box) nothing restarted Docker: the same 9 containers ran before and after.
