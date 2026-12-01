@@ -57,6 +57,14 @@ async function apiKeyOf(serverId: string): Promise<string> {
   try { return decrypt(v, getMasterKey()); } catch { throw new PortainerError('The stored Portainer API key cannot be read; enter it again', 409, 'PORTAINER_NOT_SET'); }
 }
 
+/**
+ * The decrypted API key of a server's Portainer, for core code that hands it to a host script (the stack widget's
+ * detach_up) so the key never travels as a parameter. Server side only; it is never sent to the browser.
+ */
+export async function portainerApiKey(serverId: string): Promise<string> {
+  return apiKeyOf(serverId);
+}
+
 export async function saveConnection(serverId: string, c: PortainerConnection, apiKey?: string | null): Promise<void> {
   const stmts: { sql: string; params: unknown[] }[] = [{
     sql: `INSERT INTO app_config (key, value, description, updated_at) VALUES (?, ?, ?, CURRENT_TIMESTAMP)

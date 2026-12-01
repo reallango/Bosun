@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { spawnSync } from 'child_process';
 import { validateManifest } from './package-manifest';
 import { buildScriptInvocation } from './runtime/script-run';
 
@@ -31,6 +32,16 @@ describe('package secrets', () => {
     expect(inv.stdin).toBe("export BOSUN_PARAM_settings='env=DB_PASSWORD=hunter2'\necho hi\n");
     // on Windows (no such channel) they stay where they were
     expect(buildScriptInvocation('windows', 'echo hi', { settings: 'a=1' }, { stdinParams: ['settings'] }).command).toContain('BOSUN_PARAM_settings');
+  });
+
+  it('round-trips a standard-base64 Portainer key (+ / =) unchanged on stdin', () => {
+    const key = 'ptr_kT3n+Zq0v8Yb/9XwL2mHcR5uJp1sGdE7aN4oQiBf6Vk=';
+    const inv = buildScriptInvocation('linux', 'printf %s "$BOSUN_SECRET_portainer_api_key"\n', {}, { secrets: { portainer_api_key: key } });
+    expect(inv.command).not.toContain(key);
+    expect(inv.stdin).toBe(`export BOSUN_SECRET_portainer_api_key='${key}'\nprintf %s "$BOSUN_SECRET_portainer_api_key"\n`);
+    const r = spawnSync('sh', ['-c', inv.command], { input: inv.stdin, encoding: 'utf8' });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe(key);
   });
 
   it('reach the script on stdin, never on the command line, and not on Windows', () => {

@@ -28,6 +28,8 @@ const IPV6_RE = /(?<![0-9a-z:])(?=[0-9a-f:]*:)[0-9a-f:]{2,45}(?![0-9a-z:])/gi;
 const AUTH_BEARER_RE = /\b(authorization)\b(\s*[:=]\s*)(Bearer\s+\S+)/gi;
 const BEARER_RE = /\b(Bearer)\s+[A-Za-z0-9._~+/=-]+/gi;
 const SECRET_RE = /\b(password|passwd|pwd|token|secret|api[_-]?key|key|auth|authorization)\b(\s*[:=]\s*)(?!Bearer\s)(?:"[^"]*"|'[^']*'|[^\s,;<][^\s,;]*)/gi;
+// A bare credential of a known shape (a Portainer API token, a GitHub token, ...) that a message may quote on its own.
+const TOKEN_RE = /\b(?:ptr_[A-Za-z0-9+/=_.:-]{10,}(?![A-Za-z0-9+/=_.:-])|gh[pousr]_[A-Za-z0-9]{20,}\b|github_pat_[A-Za-z0-9_]{20,}\b|sk-[A-Za-z0-9_-]{20,}\b|xox[abpr]-[A-Za-z0-9-]{10,}\b|AKIA[0-9A-Z]{16}\b)/g;
 const HOST_RE = /(?<![A-Za-z0-9_/.@-])(?:[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?\.)+([A-Za-z]{2,24})(?![A-Za-z0-9_-])/g;
 
 /** Extensions that look like a domain but are files (stack traces name them); keep them readable. */
@@ -87,6 +89,7 @@ export function scrub(text: string, options: ScrubOptions = {}): string {
   out = out.replace(AUTH_BEARER_RE, `$1$2Bearer ${PLACEHOLDER.secret}`);
   out = out.replace(BEARER_RE, `$1 ${PLACEHOLDER.secret}`);
   out = out.replace(SECRET_RE, (_match, key: string, separator: string) => `${key}${separator}${PLACEHOLDER.secret}`);
+  out = out.replace(TOKEN_RE, PLACEHOLDER.secret);
   out = out.replace(HOST_RE, (match, tld: string) => (FILE_TLDS.has(tld.toLowerCase()) ? match : PLACEHOLDER.host));
   for (const name of usableNames(options.names)) out = out.replace(nameRegExp(name), PLACEHOLDER.name);
   return out;
