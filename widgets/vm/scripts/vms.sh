@@ -21,6 +21,13 @@ if [ -z "$ids" ] && [ -n "$BOSUN_PARAMS" ]; then
   [ -n "$access" ] || access=$(printf '%s' "$BOSUN_PARAMS" | sed -n 's/.*"access"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')
 fi
 [ "$access" = sudo ] || access=''
+# A scan from an older package version did not record the elevation: use the same rule as the scan (direct first,
+# then passwordless sudo) instead of failing.
+if [ -z "$access" ] && command -v virsh >/dev/null 2>&1 \
+   && ! virsh -c qemu:///system list --all >/dev/null 2>&1 \
+   && sudo -n virsh -c qemu:///system list --all >/dev/null 2>&1; then
+  access=sudo
+fi
 if [ "$access" = sudo ]; then virsh_cmd="sudo -n virsh -c qemu:///system"; else virsh_cmd="virsh -c qemu:///system"; fi
 
 name_of() {

@@ -90,7 +90,8 @@
                 "type": "string",
                 "maxLength": 20,
                 "pattern": "^[a-z]*$",
-                "description": "How the scan reaches libvirt: empty, or sudo."
+                "description": "How the scan reaches libvirt: empty, or sudo.",
+                "default": "direct"
               }
             }
           },
@@ -133,7 +134,8 @@
                 "type": "string",
                 "maxLength": 20,
                 "pattern": "^[a-z]*$",
-                "description": "How the scan reaches libvirt: empty, or sudo."
+                "description": "How the scan reaches libvirt: empty, or sudo.",
+                "default": "direct"
               }
             }
           }

@@ -4,7 +4,7 @@ import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
 import { readBundledPackages } from './bundled';
-import { buildScriptInvocation } from './runtime/script-run';
+import { buildScriptInvocation, validateParamValues } from './runtime/script-run';
 import type { WidgetSpec } from './runtime/spec';
 
 const root = path.join(process.cwd(), 'widgets');
@@ -261,6 +261,15 @@ describe('the vm package manifest', () => {
       // Over the limit, core sends gzip + base64 + iex, which Defender flags on hosts with old definitions.
       expect(plain.length, `${file} must stay under ${limit} characters`).toBeLessThanOrEqual(limit);
     }
+  });
+});
+
+describe('upgrading from a 0.1.0 scan', () => {
+  it('lists VMs from settings an older scan saved, which have no vm.access', () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(vmDir, 'manifest.json'), 'utf8'));
+    const params = manifest.widgets[0].spec.scripts.vms.params;
+    // The data source resolves config.vm.access to undefined for such a widget.
+    expect(validateParamValues(params, { backends: 'libvirt' })).toMatchObject({ backends: 'libvirt', access: 'direct' });
   });
 });
 
