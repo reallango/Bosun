@@ -46,6 +46,18 @@ describe('validateWidgetSpec', () => {
     expect(s.actions[0].params.lines).toMatchObject({ type: 'number', integer: true });
   });
 
+  it('accepts badge tones, and only on badge columns with a known tone', () => {
+    const table = (column: unknown) => {
+      const s = dockerLike();
+      s.view = { type: 'table', columns: [column] };
+      return validateWidgetSpec(s, PERMS);
+    };
+    expect(table({ title: 'State', value: '{state}', format: 'badge', tones: { running: 'success', exited: 'warning' } }).ok).toBe(true);
+    expect(table({ title: 'State', value: '{state}', format: 'badge', tones: { running: 'blue' } }).ok).toBe(false);
+    expect(table({ title: 'State', value: '{state}', format: 'text', tones: { running: 'success' } }).ok).toBe(false);
+    expect(table({ title: 'State', value: '{state}', format: 'badge', tones: {} }).ok).toBe(false);
+  });
+
   it('rejects view actions that are not declared', () => {
     expect(bad(s => { s.view.row.actions = ['logs', 'nuke']; }).ok).toBe(false);
   });
@@ -207,6 +219,28 @@ describe('validateWidgetSpec', () => {
       s.actions.push({ id: 'prune', label: 'Prune', permission: 'dk.control', as: 'service', command: 'docker prune' });
       s.view = { type: 'table', columns: [{ title: 'Name', value: '{name}' }], rowActions: ['prune'], bulk: ['prune'] };
     }).ok).toBe(false);
+  });
+
+  it('joins another list into a table by a matching field', () => {
+    const good = bad(s => {
+      s.view = {
+        type: 'table',
+        columns: [{ title: 'Name', value: '{name}' }, { title: 'Update', value: '{update.update}' }],
+        filter: { fields: ['name', 'update.note'] },
+        join: { path: 'datasets.updates', on: { name: 'container' }, as: 'update' },
+      };
+    });
+    if (!good.ok) throw new Error(good.error);
+    expect(good.value.view.join).toEqual({ path: 'datasets.updates', on: { name: 'container' }, as: 'update' });
+
+    const table = (join: unknown) => (s: any) => { s.view = { type: 'table', columns: [{ title: 'Name', value: '{name}' }], join }; };
+    expect(bad(s => { s.view = { type: 'list', row: { title: '{name}', actions: [] }, join: { path: 'datasets.updates', on: { name: 'container' }, as: 'update' } }; }).ok).toBe(false);
+    expect(bad(table({ path: 'not a path', on: { name: 'container' }, as: 'update' })).ok).toBe(false);
+    expect(bad(table({ path: 'datasets.updates', on: {}, as: 'update' })).ok).toBe(false);
+    expect(bad(table({ path: 'datasets.updates', on: { name: 'container' }, as: 'Bad As' })).ok).toBe(false);
+    expect(bad(table({ path: 'datasets.updates', on: { 'bad field': 'container' }, as: 'update' })).ok).toBe(false);
+    expect(bad(table({ path: 'datasets.updates', on: { name: 'bad field' }, as: 'update' })).ok).toBe(false);
+    expect(bad(table('datasets.updates')).ok).toBe(false);
   });
 
   it('is validated as part of a package manifest, against the package permissions', () => {

@@ -257,7 +257,7 @@ export function restTools(): CatalogTool[] {
       name: 'portainer_detach', title: 'Detach a Portainer stack', method: 'POST', route: 'servers/[serverId]/portainer/detach',
       path: { serverId: 'server_id' }, destructive: true, openWorld: true,
       confirmText: 'Detaching stops Portainer from managing the stack.',
-      description: 'Detach a Portainer-managed stack. Full access (a Full access API key or a signed-in user). Requires confirm: true.',
+      description: 'Detach a Portainer-managed stack. Full access (a Full access API key or a signed-in user); detaching this Bosun\'s own stack needs a signed-in user, not an API key. Requires confirm: true.',
       properties: { server_id: SERVER_ID, name: str('Stack name.') }, required: ['server_id', 'name'],
     }),
     def({

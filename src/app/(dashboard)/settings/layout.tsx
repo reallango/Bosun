@@ -22,7 +22,7 @@ function SettingsNavLink({ href, label, active }: { href: string; label: string;
         'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring',
         active
           ? 'bg-primary/10 font-medium text-primary'
-          : 'text-muted-foreground hover:bg-accent hover:text-accent-foreground'
+          : 'text-foreground/80 hover:bg-accent hover:text-accent-foreground'
       )}
     >
       {label}
@@ -61,10 +61,14 @@ export default function SettingsLayout({ children }: { children: React.ReactNode
               {SETTINGS_NAV.map((group, i) => (
                 <div key={group.label} className="flex shrink-0 items-center gap-2 md:block">
                   {i > 0 && <span aria-hidden className="h-5 w-px shrink-0 self-center bg-border md:hidden" />}
-                  <h2 className="hidden text-[11px] font-semibold uppercase tracking-wider text-muted-foreground md:block md:px-2.5 md:pb-1">
+                  {/* Wide screens: a section heading (not clickable) above an indented list of page tabs on a rail. */}
+                  <h2 className={cn(
+                    'hidden cursor-default select-none text-[11px] font-semibold uppercase tracking-wider text-muted-foreground/70 md:block md:pb-1.5',
+                    i > 0 && 'md:border-t md:border-border md:pt-4',
+                  )}>
                     {group.label}
                   </h2>
-                  <ul className="flex items-center gap-1 md:flex-col md:items-stretch md:gap-0.5">
+                  <ul className="flex items-center gap-1 md:ml-1 md:flex-col md:items-stretch md:gap-0.5 md:border-l md:border-border md:pl-2">
                     {group.items.map(item => (
                       <li key={item.href} className="shrink-0">
                         <SettingsNavLink

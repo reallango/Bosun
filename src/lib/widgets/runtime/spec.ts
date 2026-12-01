@@ -27,7 +27,7 @@ import { validateTrend, type TrendSpec } from './trends';
 export type { TrendSpec, TrendWindow } from './trends';
 import { validateDensity, type Density } from './sizing';
 export type { Density } from './sizing';
-import { validateLayout, validateLookups, validateScripts, validateState, validateVariants, type ActionVariant, type Block, type LookupSpec, type ScriptSpec, type StateSpec } from './spec-v2';
+import { STAT_TONES, validateLayout, validateLookups, validateScripts, validateState, validateVariants, type ActionVariant, type Block, type LookupSpec, type ScriptSpec, type StateSpec, type StatTone } from './spec-v2';
 export type { ActionVariant, Block, LookupSpec, ScriptSpec, StateSpec } from './spec-v2';
 import { validateSchedules, type ScheduleSpec } from './spec-schedules';
 export type { ScheduleNotify, ScheduleOptions, ScheduleRun, ScheduleSpec, ScheduleTarget } from './spec-schedules';
@@ -148,6 +148,8 @@ export interface ActionSpec {
   confirm?: { title: string; text?: string; destructive: boolean; requireText?: string };
   result: 'toast' | 'text' | 'none';
   after: 'refresh' | 'none';
+  /** Datasets of this package whose cached results this action makes stale; dropped after it succeeds (level 19). */
+  invalidates?: string[];
   /** The parameter that names the stack or container this action acts on (grants limited to one are checked against it). */
   target?: ResourceTarget;
 }
@@ -157,8 +159,21 @@ export interface ActionSpec {
 /** `trend` (version 7) draws a small line of the metric's recent history under the value. */
 export interface FieldSpec { label: string; value: string; format: (typeof FORMATS)[number]; bar?: string; trend?: TrendSpec; when?: Cond; hideBelow?: WidgetSize }
 
-/** One column of a table view. `sort` names a raw row field to sort by (the value shown may be formatted). */
-export interface TableColumn { title: string; value: string; format: (typeof FORMATS)[number]; hideBelow?: WidgetSize; sort?: string }
+/**
+ * One column of a table view. `sort` names a raw row field to sort by (the value shown may be formatted). A `badge`
+ * column can map the text it shows to a tone: `"tones": { "available": "warning", "up to date": "success" }`.
+ */
+export interface TableColumn { title: string; value: string; format: (typeof FORMATS)[number]; hideBelow?: WidgetSize; sort?: string; tones?: Record<string, StatTone> }
+
+/**
+ * A table view that also reads another list of the context (usually a screen dataset, `datasets.updates`). Each base row
+ * gets the first row of that list whose `on` fields equal its own, under the name `as`, so columns, `when` conditions,
+ * filters, sorts and action parameters can read `{as.field}`. A base row without a match keeps its own fields only.
+ *
+ * `on` maps a field of the base row to a field of the other list: `{ "name": "container" }` matches a container row
+ * whose `name` equals the update row's `container`.
+ */
+export interface ViewJoin { path: string; on: Record<string, string>; as: string }
 
 export interface ViewSpec {
   type: 'list' | 'table' | 'text' | 'fields' | 'chart' | 'layout';
@@ -175,6 +190,8 @@ export interface ViewSpec {
   /** `inline`: how many row actions show as buttons per size class (the rest go into the row's "more" menu); `subtitleHideBelow` hides the subtitle on small widgets. */
   row?: { dot?: { field: string; colors: Record<string, (typeof DOT_COLORS)[number]> }; title: string; subtitle?: string; badge?: string; actions: string[]; fields?: FieldSpec[]; inline?: InlineActions; subtitleHideBelow?: WidgetSize };
   columns?: TableColumn[];
+  /** A table can read a second list of the context and add its matching row to each base row (level 19). */
+  join?: ViewJoin;
   rowActions?: string[];
   /** A table starts sorted by this column (which must have `sort`) in this direction. */
   defaultSort?: { column: string; dir: 'asc' | 'desc' };
@@ -491,7 +508,7 @@ function actionParams(raw: Obj, where: string): Validated<Record<string, ParamSp
 }
 
 /** The parts every kind of action shares: when it is offered, its confirmation, what it shows afterwards. */
-function actionTail(raw: Obj, where: string): Validated<Pick<ActionSpec, 'when' | 'confirm' | 'result' | 'after'>> {
+function actionTail(raw: Obj, where: string): Validated<Pick<ActionSpec, 'when' | 'confirm' | 'result' | 'after' | 'invalidates'>> {
   let when: Cond | undefined;
   if (raw.when !== undefined) {
     const c = cond(raw.when, `${where} "when"`);
@@ -512,7 +529,16 @@ function actionTail(raw: Obj, where: string): Validated<Pick<ActionSpec, 'when' 
   if (result !== 'toast' && result !== 'text' && result !== 'none') return fail(`${where}: result must be toast, text or none`);
   const after = raw.after === undefined ? 'none' : raw.after;
   if (after !== 'refresh' && after !== 'none') return fail(`${where}: after must be refresh or none`);
-  return { ok: true, value: { ...(when ? { when } : {}), ...(confirm ? { confirm } : {}), result, after } };
+  let invalidates: string[] | undefined;
+  if (raw.invalidates !== undefined) {
+    if (!Array.isArray(raw.invalidates) || raw.invalidates.length < 1 || raw.invalidates.length > 16) {
+      return fail(`${where}: "invalidates" must list 1-16 dataset ids`);
+    }
+    if (!raw.invalidates.every(x => typeof x === 'string' && ID_RE.test(x))) return fail(`${where}: "invalidates" must list dataset ids`);
+    if (new Set(raw.invalidates).size !== raw.invalidates.length) return fail(`${where}: "invalidates" lists a dataset twice`);
+    invalidates = raw.invalidates as string[];
+  }
+  return { ok: true, value: { ...(when ? { when } : {}), ...(confirm ? { confirm } : {}), result, after, ...(invalidates ? { invalidates } : {}) } };
 }
 
 function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scripts: Record<string, ScriptSpec> }, credentialKinds: ReadonlySet<string> = new Set()): Validated<ActionSpec> {
@@ -785,6 +811,7 @@ function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false, 
     view.open = raw.open;
   }
   if (raw.bulk !== undefined && raw.type !== 'table') return fail('view.bulk is only for table views');
+  if (raw.join !== undefined && raw.type !== 'table') return fail('view.join is only for table views');
   if (raw.type === 'list') {
     if (!isObj(raw.row)) return fail('a list view needs "row"');
     const title = text(raw.row.title, 200);
@@ -837,7 +864,20 @@ function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false, 
       if (c.sort !== undefined && (typeof c.sort !== 'string' || !FIELD_RE.test(c.sort))) {
         return fail(`column "${title}": "sort" must be a row field such as "size_bytes"`);
       }
-      view.columns.push({ title, value, format: format as (typeof FORMATS)[number], ...hb.value, ...(typeof c.sort === 'string' ? { sort: c.sort } : {}) });
+      let tones: Record<string, StatTone> | undefined;
+      if (c.tones !== undefined) {
+        if (format !== 'badge') return fail(`column "${title}": "tones" is only for badge columns`);
+        if (!isObj(c.tones) || Object.keys(c.tones).length < 1 || Object.keys(c.tones).length > 12) {
+          return fail(`column "${title}": "tones" must map 1-12 badge texts to a tone`);
+        }
+        tones = {};
+        for (const [badgeText, tone] of Object.entries(c.tones)) {
+          if (!badgeText || badgeText.length > 40) return fail(`column "${title}": each badge text must be 1-40 characters`);
+          if (!(STAT_TONES as readonly string[]).includes(String(tone))) return fail(`column "${title}": badge tones must be one of: ${STAT_TONES.join(', ')}`);
+          tones[badgeText] = tone as StatTone;
+        }
+      }
+      view.columns.push({ title, value, format: format as (typeof FORMATS)[number], ...hb.value, ...(typeof c.sort === 'string' ? { sort: c.sort } : {}), ...(tones ? { tones } : {}) });
     }
     const a = refActions(raw.rowActions, 'view.rowActions');
     if (!a.ok) return a;
@@ -861,6 +901,22 @@ function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false, 
       if (!target) return fail(`view.defaultSort names the unknown column "${column}"`);
       if (!target.sort) return fail(`view.defaultSort names the column "${column}", which has no "sort"`);
       view.defaultSort = { column, dir: raw.defaultSort.dir };
+    }
+    if (raw.join !== undefined) {
+      if (!isObj(raw.join)) return fail('view.join must be an object');
+      const path = raw.join.path;
+      if (typeof path !== 'string' || !FIELD_RE.test(path)) return fail('view.join.path must be a dotted path such as "datasets.updates"');
+      const on = raw.join.on;
+      if (!isObj(on) || Object.keys(on).length < 1 || Object.keys(on).length > 4) return fail('view.join.on must map 1-4 fields of this table to fields of the other list');
+      const pairs: Record<string, string> = {};
+      for (const [baseField, otherField] of Object.entries(on)) {
+        if (!FIELD_RE.test(baseField) || typeof otherField !== 'string' || !FIELD_RE.test(otherField)) {
+          return fail('view.join.on maps a field name to a field name of the other list');
+        }
+        pairs[baseField] = otherField;
+      }
+      if (typeof raw.join.as !== 'string' || !ID_RE.test(raw.join.as)) return fail('view.join.as must be a field name (lowercase letters, digits and underscores)');
+      view.join = { path, on: pairs, as: raw.join.as };
     }
   }
   return { ok: true, value: view };
@@ -958,6 +1014,11 @@ export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string
   if (!lookups.ok) return lookups;
   const datasets = v2on ? validateDatasets(raw.datasets, scripts.value, own, kinds) : { ok: true as const, value: {} as Record<string, DatasetSpec> };
   if (!datasets.ok) return datasets;
+  for (const a of actions) {
+    for (const id of a.invalidates ?? []) {
+      if (!(id in datasets.value)) return fail(`action "${a.id}": "invalidates" names the dataset "${id}", which is not declared`);
+    }
+  }
   const screens = v2on
     ? validateScreens(raw.screens, actions, datasets.value, scripts.value, inner => validateView(inner, ids, true, rowTargetIds, kinds, allowGates), validateFields, kinds, allowGates)
     : { ok: true as const, value: {} as Record<string, ScreenSpec> };

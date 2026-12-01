@@ -97,6 +97,7 @@ function blockLevel(b: Obj, widgetDefault: Size | null): number {
     case 'credentials': bump(12); break;
     case 'gates': bump(16); break;
     case 'terminal': bump(18); break;
+    case 'view': if (isObj(b.view)) bump(viewLevel(b.view, widgetDefault)); break;
     default: break;
   }
   return level;
@@ -109,13 +110,14 @@ function viewLevel(view: Obj, widgetDefault: Size | null): number {
   const walk = (v: Obj) => {
     if (given(v, 'defaultSort') || given(v, 'open')) bump(4);
     if (given(v, 'bulk')) bump(4);
+    if (given(v, 'join')) bump(19);
     if (Array.isArray(v.blocks)) {
       for (const b of v.blocks) if (isObj(b)) bump(blockLevel(b, widgetDefault));
     }
     if (isObj(v.row)) {
       if (given(v.row, 'inline') || given(v.row, 'subtitleHideBelow')) bump(3);
     }
-    if (Array.isArray(v.columns)) for (const c of v.columns) if (isObj(c) && given(c, 'sort')) bump(4);
+    if (Array.isArray(v.columns)) for (const c of v.columns) if (isObj(c)) { if (given(c, 'sort')) bump(4); if (given(c, 'tones')) bump(19); }
     if (Array.isArray(v.fields)) for (const f of v.fields) if (isObj(f)) { if (given(f, 'trend')) bump(7); if (v.format === 'rate' || f.format === 'rate') bump(10); }
     if (v.gauge && isObj(v.gauge)) { bump(7); if (given(v.gauge, 'format')) bump(10); }
   };
@@ -161,6 +163,7 @@ function widgetLevel(w: Obj): number {
   for (const a of Array.isArray(spec.actions) ? spec.actions : []) {
     if (!isObj(a)) continue;
     if (isObj(a.target) && given(a.target, 'byKind')) bump(9);
+    if (given(a, 'invalidates')) bump(19);
     if (Array.isArray(a.variants)) for (const v of a.variants) if (isObj(v) && given(v, 'before')) bump(9);
     if (isObj(a.params)) for (const p of Object.values(a.params)) {
       if (isObj(p) && (p.type === 'text' || given(p, 'maxLines') || given(p, 'linePattern'))) bump(2);
@@ -213,8 +216,8 @@ describe('every bundled package declares the API level it uses', () => {
       const raw = JSON.parse(fs.readFileSync(path.join(widgetsDir(), id, 'manifest.json'), 'utf8')) as Obj;
       const needed = manifestLevel(raw);
       const declared = requiredApiLevel(isObj(raw.requires) ? (raw.requires as never) : undefined);
-      // Derived from the README's history table; 18 is the newest level this build knows.
-      expect(needed).toBeLessThanOrEqual(18);
+      // Derived from the README's history table; 19 is the newest level this build knows.
+      expect(needed).toBeLessThanOrEqual(19);
       expect(declared).toBeGreaterThanOrEqual(needed);
     });
   }
@@ -225,6 +228,32 @@ describe('every bundled package declares the API level it uses', () => {
       screens: { shell: { kind: 'page', blocks: [{ type: 'terminal', action: 'go' }] } },
     } }] };
     expect(manifestLevel(terminal)).toBe(18);
+  });
+
+  it('asks for level 19 for a joined table, including inside a view block', () => {
+    const joined = { widgets: [{ type: 'sample', spec: {
+      version: 2,
+      screens: { manage: { kind: 'page', blocks: [{ type: 'view', view: {
+        type: 'table', columns: [{ title: 'Name', value: '{name}' }],
+        join: { path: 'datasets.updates', on: { name: 'container' }, as: 'update' },
+      } }] } },
+    } }] };
+    expect(manifestLevel(joined)).toBe(19);
+  });
+
+  it('asks for level 19 for badge tones and an invalidating action', () => {
+    const tones = { widgets: [{ type: 'sample', spec: {
+      version: 2,
+      view: { type: 'table', columns: [{ title: 'Update', value: '{update}', format: 'badge', tones: { available: 'warning' } }] },
+    } }] };
+    expect(manifestLevel(tones)).toBe(19);
+    const invalidates = { widgets: [{ type: 'sample', spec: {
+      version: 2,
+      datasets: { updates: { script: 'check', permission: 'sample.view', cacheSec: 300 } },
+      actions: [{ id: 'update', label: 'Update', permission: 'sample.view', kind: 'script', variants: [{ script: 'check' }], invalidates: ['updates'] }],
+      scripts: { check: { as: 'service', timeoutSec: 30, linux: 'check.sh' } },
+    } }] };
+    expect(manifestLevel(invalidates)).toBe(19);
   });
 
   it('asks for level 17 for a columns meter layout and keeps grid at level 11', () => {

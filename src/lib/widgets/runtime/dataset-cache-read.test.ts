@@ -7,7 +7,7 @@ const h = vi.hoisted(() => ({
 
 vi.mock('@/lib/db/rqlite-client', () => ({ rqlite: { query: h.query, execute: h.execute } }));
 
-import { readStoredDataset, readStoredDatasets } from './dataset-cache';
+import { invalidateStoredDatasets, readStoredDataset, readStoredDatasets } from './dataset-cache';
 
 beforeEach(() => { h.query.mockReset(); h.execute.mockClear(); });
 
@@ -40,5 +40,18 @@ describe('reading stored screen datasets', () => {
     h.query.mockResolvedValue({ values: [['{"x":1}', '2026-01-01T00:00:00.000Z']] });
     expect(await readStoredDataset('a')).toEqual({ data: { x: 1 }, collectedAt: '2026-01-01T00:00:00.000Z' });
     expect(h.query.mock.calls[0][2]).toEqual({ level: 'none' });
+  });
+
+  it('drops every argument variant of the named datasets', async () => {
+    await invalidateStoredDatasets('s1', 'docker', ['updates', 'summary']);
+    expect(h.execute).toHaveBeenCalledWith(
+      'DELETE FROM screen_dataset_cache WHERE server_id = ? AND widget_type = ? AND dataset_id IN (?,?)',
+      ['s1', 'docker', 'updates', 'summary'],
+    );
+  });
+
+  it('does nothing when there is nothing to drop', async () => {
+    await invalidateStoredDatasets('s1', 'docker', []);
+    expect(h.execute).not.toHaveBeenCalled();
   });
 });

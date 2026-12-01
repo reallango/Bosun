@@ -5,6 +5,7 @@
  */
 
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
+import { getCachedDataset, putCachedDataset } from './dataset-memory-cache';
 import { runOnServerId } from '@/lib/ssh/connection-pool';
 import { loadShellTarget, assertShellAccountSafe, runOnShellTarget, ShellUnavailableError } from '@/lib/ssh/shell-target';
 import { validateWidgetSpec, applyConfigFilters, evalCond, fillTemplate, type ActionSpec, type DataSpec, type RunAs, type WidgetSpec } from '@/lib/widgets/runtime/spec';
@@ -163,7 +164,7 @@ export interface ScriptResult extends ActionResult {
  * against the script's declaration and reach the script as data (environment variables), never as part of its text.
  * `ext.credentials` are the BOSUN_CRED_* values already resolved for this one script (see prepareScriptAction).
  */
-export async function runScript(serverId: string, loaded: LoadedSpec, scriptId: string, args: unknown, ext: RunExtras & { jobId?: string; credentials?: ResolvedCredentials } = {}): Promise<ScriptResult> {
+export async function runScript(serverId: string, loaded: LoadedSpec, scriptId: string, args: unknown, ext: RunExtras & { jobId?: string; credentials?: ResolvedCredentials; secrets?: Record<string, string> } = {}): Promise<ScriptResult> {
   const script = loaded.spec.scripts?.[scriptId];
   if (!script) throw new RuntimeError(`The package has no script "${scriptId}"`, 404, 'SCRIPT_NOT_FOUND');
   const server = await loadServer(serverId);
@@ -172,7 +173,7 @@ export async function runScript(serverId: string, loaded: LoadedSpec, scriptId: 
   const text = await getPackageFile(loaded.packageId, file);
   if (text === null) throw new RuntimeError(`The package file "${file}" is missing`, 500, 'SCRIPT_MISSING');
   const values = validateParamValues(script.params, args);
-  const secrets = script.secrets?.length ? await getPackageSecrets(loaded.packageId, script.secrets) : {};
+  const secrets = { ...(script.secrets?.length ? await getPackageSecrets(loaded.packageId, script.secrets) : {}), ...(ext.secrets ?? {}) };
   const stdinParams = Object.entries(script.params).filter(([, p]) => p.type === 'text').map(([n]) => n);
   const inv = buildScriptInvocation(server.platform, text, values, { jobId: ext.jobId, secrets, credentials: ext.credentials?.env, stdinParams });
   // Whatever a script prints, a secret or credential it was given never leaves it (live output included).
@@ -184,8 +185,6 @@ export async function runScript(serverId: string, loaded: LoadedSpec, scriptId: 
   return { ...out, stdout, stderr: scrub(out.stderr).slice(0, 64 * 1024), success: out.exitCode === 0 && !out.timedOut, protocol: parseScriptOutput(stdout) };
 }
 
-const datasetCache = new Map<string, { at: number; value: unknown }>();
-const MAX_DATASET_CACHE = 200;
 
 /**
  * Load a dataset of a screen: run its (read-only) script and parse the JSON it printed. Results are reused for the dataset's
@@ -199,7 +198,7 @@ export async function loadDataset(serverId: string, loaded: LoadedSpec, datasetI
   const given = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? { ...(rawArgs as Record<string, unknown>) } : {};
   const values = validateParamValues(script.params, given);
   const key = `${serverId}|${loaded.type}|${datasetId}|${JSON.stringify(values)}`;
-  const hit = datasetCache.get(key);
+  const hit = getCachedDataset(key);
   if (ds.cacheSec > 0 && hit && Date.now() - hit.at < ds.cacheSec * 1000) return { data: hit.value, collectedAt: new Date(hit.at).toISOString() };
   let credentials: ResolvedCredentials | undefined;
   try {
@@ -219,9 +218,8 @@ export async function loadDataset(serverId: string, loaded: LoadedSpec, datasetI
     try { data = line ? JSON.parse(line) : undefined; } catch { data = undefined; }
   }
   if (data === undefined) throw new RuntimeError(r.success ? 'The script did not print JSON' : (r.stderr.trim().split('\n').pop() || 'The script failed').slice(0, 300), 502, 'DATASET_FAILED');
-  if (datasetCache.size >= MAX_DATASET_CACHE) datasetCache.delete(datasetCache.keys().next().value as string);
   const now = Date.now();
-  if (ds.cacheSec > 0) datasetCache.set(key, { at: now, value: data });
+  if (ds.cacheSec > 0) putCachedDataset(key, data, now);
   return { data, collectedAt: new Date(now).toISOString() };
 }
 

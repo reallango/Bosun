@@ -82,6 +82,32 @@ esac`);
     expect(Number(lines['docker.avg_uptime'])).toBeGreaterThan(0);
   });
 
+  it.skipIf(!hasSh)('summary counts a container whose tag moved to a newer local image', () => {
+    const OLD = 'a'.repeat(64);
+    const NEW = 'b'.repeat(64);
+    fake(`case "$1" in
+ps) case "$*" in
+  *'{{.ID}}|{{.Image}}'*) printf 'old|sha256:${OLD}\\nnew|busybox:latest\\n' ;;
+  *'{{.ID}}|{{.State}}'*) exit 0 ;;
+  *-q*) exit 0 ;;
+esac ;;
+version) echo 27.1.1 ;;
+inspect) case "$*" in *'{{.Config.Image}}|{{.Image}}'*) echo 'busybox:latest|sha256:i-old' ;; esac ;;
+image) case "$4" in
+  '{{.Id}}') case "$5" in busybox:latest) echo sha256:i-new ;; esac ;;
+  '{{json .RepoDigests}}') case "$5" in sha256:i-old) echo '["busybox@sha256:${OLD}"]' ;; sha256:i-new) echo '["busybox@sha256:${NEW}"]' ;; esac ;;
+esac ;;
+buildx) if [ "$2" = version ]; then exit 0; fi; echo '{"digest":"sha256:${NEW}"}' ;;
+esac`);
+    const lines = Object.fromEntries(run('summary.sh').stdout.trim().split('\n').map(l => {
+      const i = l.indexOf('=');
+      return [l.slice(0, i), l.slice(i + 1)];
+    }));
+    expect(lines['docker.updates']).toBe('1');
+    expect(lines['docker.updates_checked']).toBe('2');
+    expect(lines['docker.updates_unknown']).toBe('0');
+  });
+
   it.skipIf(!hasSh)('control runs the operation it was given and reports a failure with Docker\'s own message', () => {
     fake(`case "$1" in ps) exit 0 ;; restart) echo "docker $*" >> "$LOG" ;; stop) echo "Error: No such container: x" >&2; exit 1 ;; esac`);
     expect(parseScriptOutput(run('control.sh', { name: 'web', op: 'restart' }).stdout).done).toBe('restart: web');

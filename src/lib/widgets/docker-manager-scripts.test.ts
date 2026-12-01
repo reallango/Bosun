@@ -4,6 +4,7 @@ import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
 import { buildScriptInvocation, parseScriptOutput } from './runtime/script-run';
+import { joinRows } from './runtime/join';
 
 // The Docker manager's host scripts (widgets/docker/scripts) against a fake `docker` (and `git`) placed first on the PATH. Every
 // call of the fake is logged with its exact arguments, so what reaches Docker can be compared argument by argument. A real POSIX
@@ -503,6 +504,15 @@ exit 0`);
     expect(c.find((x) => x[0] === 'start')).toEqual(['start', `sha256:${NEW}`]);
     expect(c.find((x) => x[0] === 'rm')).toEqual(['rm', '-f', 'web-bosun-old']);
     expect(c.some((x) => x[0] === 'tag' || x[0] === 'rmi')).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('recreates from the configured reference when docker ps shows a bare image id', () => {
+    updateFake({ image: 'busybox:latest', newId: NEW });
+    const r = out('container_update.sh', P, E);
+    expect(r.error).toBeNull();
+    expect(r.done).toBe('updated web');
+    expect(verbs()).toContain('pull busybox:latest');
+    expect(dockerCalls().find((x) => x[0] === 'create')).toEqual(expect.arrayContaining(['--name', 'web', 'busybox:latest']));
   });
 
   it.skipIf(!hasSh)('rolls back when the new container is unhealthy and starts the old one again', () => {
@@ -3022,16 +3032,25 @@ exit 0
 describe('image_updates (dataset)', () => {
   // `identity` is what the containerd image store says the image came from: "pull" (pulled), "build" (built here), or
   // undefined (nothing recorded: a classic image store, or an imported image).
-  type ImageRow = { cid: string; name: string; ref: string; stack?: string; service?: string; imageId: string; repoDigests: string; identity?: 'pull' | 'build' };
-  // A fake Docker for image_updates.sh: the containers, their image ids, RepoDigests and origin, and the registry lookup
-  // (buildx when `buildx`, docker manifest inspect otherwise). A reference in `failures` makes the lookup fail with that message.
-  const imageFake = (list: ImageRow[], remote: Record<string, string>, buildx = true, failures: Record<string, string> = {}) => {
+  type ImageRow = { cid: string; name: string; ref: string; psRef?: string; stack?: string; service?: string; imageId: string; repoDigests: string; identity?: 'pull' | 'build' };
+  // A fake Docker for image_updates.sh and ps.sh: the containers, their configured references, image ids, RepoDigests and
+  // origin, and the registry lookup (buildx when `buildx`, docker manifest inspect otherwise). `psRef` is what `docker ps`
+  // prints when it differs from `.Config.Image` (a bare id after the tag moved). `tagIds` is the image id each tag points
+  // to locally now; it defaults to the first row's image id for that reference. A reference in `failures` makes the lookup
+  // fail with that message.
+  const imageFake = (list: ImageRow[], remote: Record<string, string>, buildx = true, failures: Record<string, string> = {}, tagIds: Record<string, string> = {}) => {
     const lines = (xs: string[]) => xs.join('\\n');
-    const ps = lines(list.map((r) => `${r.cid}|${r.name}|${r.ref}|${r.stack ?? ''}|${r.service ?? ''}`));
+    const ps = lines(list.map((r) => `${r.cid}|${r.name}|${r.psRef ?? r.ref}|${r.stack ?? ''}|${r.service ?? ''}`));
+    const psjson = lines(list.map((r) => JSON.stringify({
+      ID: r.cid, Names: r.name, Image: r.psRef ?? r.ref, State: 'running', Status: 'Up 1 minute', Ports: '', CreatedAt: '2026-01-01 00:00:00 +0000 UTC', RunningFor: '1 minute',
+      ComposeProject: r.stack ?? '', ComposeService: r.service ?? '',
+    })));
     const cids = lines(list.map((r) => r.cid));
-    const cid = lines(list.map((r) => `${r.cid}|${r.imageId}`));
+    const cid = lines(list.map((r) => `${r.cid}|${r.ref}|${r.imageId}`));
     const ident = (r: ImageRow) => (r.identity === 'pull' ? '{"Pull":[{"Repository":"o/app"}]}' : r.identity === 'build' ? '{"Build":[{"Ref":"abc"}]}' : 'null');
     const imgs = lines(Array.from(new Map(list.map((r) => [r.imageId, `${r.repoDigests}|${ident(r)}`])).entries()).map(([id, d]) => `${id}|${d}`));
+    const tagId = (ref: string) => tagIds[ref] ?? list.find((r) => r.ref === ref)?.imageId ?? '';
+    const tagCases = Array.from(new Set(list.map((r) => r.ref))).filter((ref) => !ref.includes('@')).map((ref) => `    ${ref}) printf '%s\\n' '${tagId(ref)}' ;;`).join('\n');
     const cases = [
       ...Object.entries(remote).map(([ref, json]) => `    ${ref}) printf '%s\\n' '${json}' ;;`),
       ...Object.entries(failures).map(([ref, msg]) => `    ${ref}) printf '%s\\n' '${msg}' >&2; exit 1 ;;`),
@@ -3039,10 +3058,20 @@ describe('image_updates (dataset)', () => {
     const buildxBody = buildx ? `if [ "$2" = version ]; then exit 0; fi\n  case "$6" in\n${cases}\n  esac` : 'exit 1';
     fake(`case "$1" in
   ps)
-    if [ "$2" = "-a" ] && [ "$3" = "--no-trunc" ]; then printf '%b\\n' '${ps}';
-    elif [ "$2" = "-aq" ]; then printf '%b\\n' '${cids}'; fi ;;
+    case "$5" in
+      *'"ID":'*) printf '%b\\n' '${psjson}' ;;
+      *'{{.ID}}|'*) printf '%b\\n' '${ps}' ;;
+    esac
+    if [ "$2" = "-aq" ]; then printf '%b\\n' '${cids}'; fi ;;
   inspect) printf '%b\\n' '${cid}' ;;
-  image) printf '%b\\n' '${imgs}' ;;
+  image)
+    if [ "$4" = '{{.Id}}' ]; then
+      case "$5" in
+${tagCases}
+      esac
+    else
+      printf '%b\\n' '${imgs}'
+    fi ;;
   buildx)
     ${buildxBody} ;;
   manifest)
@@ -3064,9 +3093,57 @@ esac`);
       'postgres:16': `{"digest":"sha256:${ID}"}`,
     });
     expect(jsonRows(run('image_updates.sh'))).toEqual([
-      { container: 'web', stack: 'shop', service: 'web', image: 'nginx:latest', local_digest: `sha256:${ID}`, remote_digest: `sha256:${ID}`, update_available: false, update: 'up to date', note: '' },
-      { container: 'db', stack: '', service: '', image: 'postgres:16', local_digest: `sha256:${NEW}`, remote_digest: `sha256:${ID}`, update_available: true, update: 'available', note: '' },
+      { container: 'web', stack: 'shop', service: 'web', image: 'nginx:latest', image_id: 'sha256:i1', local_digest: `sha256:${ID}`, remote_digest: `sha256:${ID}`, update_available: false, update: 'up to date', note: '' },
+      { container: 'db', stack: '', service: '', image: 'postgres:16', image_id: 'sha256:i2', local_digest: `sha256:${NEW}`, remote_digest: `sha256:${ID}`, update_available: true, update: 'available', note: '' },
     ]);
+  });
+
+  it.skipIf(!hasSh)('keeps a container whose tag moved to a newer local image, and joins every case', () => {
+    const OLD = '1'.repeat(64);
+    const NEWID = '2'.repeat(64);
+    imageFake([
+      { cid: 'web', name: 'web', ref: 'nginx:latest', imageId: `sha256:${ID}`, repoDigests: `["nginx@sha256:${ID}"]`, identity: 'pull' },
+      { cid: 'old', name: 'old', ref: 'busybox:latest', psRef: `sha256:${OLD}`, imageId: `sha256:${OLD}`, repoDigests: `["busybox@sha256:${OLD}"]`, identity: 'pull' },
+      { cid: 'tmp', name: 'tmp', ref: `sha256:${NEW}`, imageId: `sha256:${NEW}`, repoDigests: '[]' },
+    ], {
+      'nginx:latest': `{"digest":"sha256:${ID}"}`,
+      'busybox:latest': `{"digest":"sha256:${NEWID}"}`,
+    }, true, {}, { 'busybox:latest': `sha256:${NEWID}` });
+    const rows = jsonRows(run('image_updates.sh'));
+    expect(rows[0]).toMatchObject({ container: 'web', image: 'nginx:latest', image_id: `sha256:${ID}`, update_available: false, update: 'up to date' });
+    expect(rows[1]).toMatchObject({ container: 'old', image: 'busybox:latest', image_id: `sha256:${OLD}`, local_digest: `sha256:${OLD}`, remote_digest: `sha256:${NEWID}`, update_available: true, update: 'available' });
+    expect(rows[2]).toMatchObject({ container: 'tmp', image: `sha256:${NEW}`, image_id: `sha256:${NEW}`, update_available: null, update: '', note: 'created from an image ID' });
+
+    // The containers data must say the same image reference, or the Manage table's join cannot match.
+    // The data map renames Names/Image to name/image before the table sees the rows.
+    const containers = run('ps.sh').stdout.trim().split('\n').map((line) => {
+      const row = JSON.parse(line) as Record<string, unknown>;
+      return { ...row, name: row.Names, image: row.Image };
+    });
+    expect(containers[1]).toMatchObject({ Names: 'old', Image: 'busybox:latest', ImageId: `sha256:${OLD}` });
+    expect(containers[2]).toMatchObject({ Names: 'tmp', Image: `sha256:${NEW}`, ImageId: `sha256:${NEW}` });
+    const joined = joinRows(containers, {
+      spec: { path: 'datasets.updates', on: { name: 'container', image: 'image' }, as: 'update' },
+      data: rows,
+      status: 'ready',
+    });
+    expect(joined).toMatchObject([
+      { name: 'web', update: { update_available: false } },
+      { name: 'old', update: { update_available: true } },
+      { name: 'tmp', update: { update_available: null } },
+    ]);
+  });
+
+  it.skipIf(!hasSh)('uses the moved local tag when the old image has no RepoDigests', () => {
+    const OLD = '3'.repeat(64);
+    const NEWID = '4'.repeat(64);
+    imageFake([
+      { cid: 'old', name: 'old', ref: 'busybox:latest', psRef: `sha256:${OLD}`, imageId: `sha256:${OLD}`, repoDigests: '[]', identity: 'pull' },
+    ], {}, true, {}, { 'busybox:latest': `sha256:${NEWID}` });
+    expect(jsonRows(run('image_updates.sh'))[0]).toMatchObject({
+      container: 'old', image: 'busybox:latest', image_id: `sha256:${OLD}`, local_digest: '', remote_digest: '',
+      update_available: true, update: 'available', note: 'the tag now points to another local image',
+    });
   });
 
   it.skipIf(!hasSh)('matches a Docker Hub reference written with docker.io/library/', () => {
@@ -3151,7 +3228,9 @@ esac`);
     ], { 'nginx:latest': `{"digest":"sha256:${ID}"}` });
     expect(jsonRows(run('image_updates.sh')).map((x) => x.container)).toEqual(['a', 'b']);
     expect(dockerCalls().filter((c) => c[0] === 'buildx' && c[1] === 'imagetools')).toHaveLength(1);
-    expect(dockerCalls().filter((c) => c[0] === 'image' && c[1] === 'inspect')).toHaveLength(1);
+    const imageInspects = dockerCalls().filter((c) => c[0] === 'image' && c[1] === 'inspect');
+    expect(imageInspects.filter((c) => c.some((arg) => arg.includes('RepoDigests')))).toHaveLength(1);
+    expect(imageInspects.filter((c) => c.includes('{{.Id}}'))).toHaveLength(1);
   });
 
   it.skipIf(!hasSh)("leaves Bosun's own image to the self-update", () => {
@@ -3196,12 +3275,16 @@ esac`);
     expect(JSON.parse(run('image_updates.sh', { mode: 'summary' }).stdout)).toEqual({ available: 1, total: 3, unknown: 1 });
   });
 
-  it.skipIf(!hasSh)('leaves out a container whose image is referenced only by id', () => {
+  it.skipIf(!hasSh)('reports a container created from an image id, with a note, instead of dropping it', () => {
+    const raw = `sha256:${'f'.repeat(64)}`;
     imageFake([
       { cid: 'c1', name: 'web', ref: 'nginx:latest', imageId: 'sha256:i1', repoDigests: `["nginx@sha256:${ID}"]` },
-      { cid: 'c2', name: 'tmp', ref: `sha256:${'f'.repeat(64)}`, imageId: 'sha256:i2', repoDigests: '[]' },
+      { cid: 'c2', name: 'tmp', ref: raw, imageId: 'sha256:i2', repoDigests: '[]' },
     ], { 'nginx:latest': `{"digest":"sha256:${ID}"}` });
-    expect(jsonRows(run('image_updates.sh')).map((x) => x.container)).toEqual(['web']);
+    const rows = jsonRows(run('image_updates.sh'));
+    expect(rows.map((x) => x.container)).toEqual(['web', 'tmp']);
+    expect(rows[1]).toMatchObject({ image: raw, image_id: 'sha256:i2', local_digest: '', remote_digest: '', update_available: null, update: '', note: 'created from an image ID' });
+    expect(lookups()).toHaveLength(1);
   });
 
   it.skipIf(!hasSh)('says when Docker is not available', () => {

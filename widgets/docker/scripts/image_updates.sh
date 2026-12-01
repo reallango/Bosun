@@ -1,11 +1,14 @@
 #!/bin/sh
 # Docker (Linux), dataset: whether the tag each container runs now points to a newer image in its registry. Nothing is
 # pulled and nothing is restarted. One JSON array, a row per container (running and stopped):
-#   {"container","stack","service","image","local_digest","remote_digest","update_available","update","note"}
-# `image` is the reference the container was created from; `local_digest` is the digest of the image it runs, taken from
-# that image's RepoDigests ("" for a locally built image); `remote_digest` is the digest the registry gives for the same
-# reference ("" when it cannot be read); `update_available` is true, false, or null when it cannot be told, with the
-# reason in `note`. `update` is the display text for the Manage table: "available", "up to date", or "".
+#   {"container","stack","service","image","image_id","local_digest","remote_digest","update_available","update","note"}
+# `image` is the reference the container was created from (`.Config.Image`), even when `docker ps` prints a bare id
+# because the tag now points at another image; `image_id` is the image id it actually runs. `local_digest` is the digest
+# of that image, taken from its RepoDigests ("" for a locally built image); `remote_digest` is the digest the registry
+# gives for the same reference ("" when it cannot be read); `update_available` is true, false, or null when it cannot be
+# told, with the reason in `note`. `update` is the display text for the Manage table: "available", "up to date", or "".
+# A container created from an image id with no tag stays in the list with `update_available: null` and the note
+# "created from an image ID".
 # An image is a local build, reported "built locally" and never looked up, when it has no RepoDigests, or when every
 # RepoDigest is the image's own id for a repository without a registry host and Docker does not record a pull for it.
 # The containerd image store (the default since Docker 29) writes such a digest for a local build, so without that check
@@ -23,7 +26,7 @@ if ! $D ps >/dev/null 2>&1; then echo 'Docker is not available to this account (
 S='|'; FSEP='[|]'
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
-c="$tmp/c"; c2="$tmp/c2"; cid="$tmp/cid"; irepo="$tmp/irepo"; rows="$tmp/rows"; refinfo="$tmp/refinfo"; remote="$tmp/remote"; outf="$tmp/out"; lout="$tmp/lout"; errf="$tmp/err"
+c="$tmp/c"; c2="$tmp/c2"; cid="$tmp/cid"; irepo="$tmp/irepo"; rows="$tmp/rows"; refinfo="$tmp/refinfo"; tagids="$tmp/tagids"; remote="$tmp/remote"; outf="$tmp/out"; lout="$tmp/lout"; errf="$tmp/err"
 
 # The Descriptor.digest of every manifest in `docker manifest inspect -v` output (one for a single manifest).
 descriptor_digests() {
@@ -129,23 +132,22 @@ lookup_remote() { # $1 = reference, $2 = repository, $3 = local digest, $4 = may
   esac
 }
 
-# Every container, running or not, with the reference it was created from. A container created from an image id is left out.
+# Every container, running or not, with the reference it was created from and the image id it actually runs. The
+# configured reference is the useful one: `docker ps` prints a bare image id when the tag now points at another image.
 $D ps -a --no-trunc --format '{{.ID}}|{{.Names}}|{{.Image}}|{{.Label "com.docker.compose.project"}}|{{.Label "com.docker.compose.service"}}' > "$c" 2>/dev/null
-awk -F "$FSEP" '
-  function idonly(v) { return v ~ /^sha256:[0-9a-fA-F]+$/ || (v ~ /^[0-9a-fA-F]+$/ && length(v) >= 12) }
-  $1 != "" && $3 != "" && !idonly($3) { print }
-' "$c" > "$c2"
+awk -F "$FSEP" '$1 != "" { print }' "$c" > "$c2"
 
-# The image id of each container, then the RepoDigests of each image and where Docker says it came from (the containerd
-# image store records "Pull" for an image that was pulled, "Build" for one built here, and nothing for an imported one).
+# The configured reference and image id of each container, then the RepoDigests of each image and where Docker says it
+# came from (the containerd image store records "Pull" for an image that was pulled, "Build" for one built here, and
+# nothing for an imported one).
 ids=$(cut -d "$S" -f1 "$c2" | tr '\n' ' ')
 if [ -n "$ids" ]; then
   set -f; set -- $ids; set +f
-  $D inspect --type container --format "{{.Id}}$S{{.Image}}" "$@" > "$cid" 2>/dev/null
+  $D inspect --type container --format "{{.Id}}$S{{.Config.Image}}$S{{.Image}}" "$@" > "$cid" 2>/dev/null
 fi
 : > "$irepo"
 if [ -s "$cid" ]; then
-  iids=$(cut -d "$S" -f2 "$cid" | sort -u | tr '\n' ' ')
+  iids=$(cut -d "$S" -f3 "$cid" | sort -u | tr '\n' ' ')
   if [ -n "$iids" ]; then
     set -f; set -- $iids; set +f
     $D image inspect --format '{{.Id}}'"$S"'{{json .RepoDigests}}'"$S"'{{json (index . "Identity")}}' "$@" > "$irepo" 2>/dev/null
@@ -154,6 +156,7 @@ fi
 
 # One row per container with its local digest and the reason when there is none.
 awk -F "$FSEP" -v cidF="$cid" -v repoF="$irepo" -v S="$S" '
+  function idonly(v) { return v ~ /^sha256:[0-9a-fA-F]+$/ || (v ~ /^[0-9a-fA-F]+$/ && length(v) >= 12) }
   function repo_of(r,  pre, base) {
     sub(/@.*/, "", r)
     sub(/^index\.docker\.io\//, "", r); sub(/^registry-1\.docker\.io\//, "", r); sub(/^docker\.io\//, "", r); sub(/^library\//, "", r)
@@ -186,24 +189,29 @@ awk -F "$FSEP" -v cidF="$cid" -v repoF="$irepo" -v S="$S" '
     return 1
   }
   BEGIN {
-    while ((getline l < cidF) > 0) { split(l, a, FS); imgid[a[1]] = a[2] }
+    while ((getline l < cidF) > 0) { split(l, a, FS); imgref[a[1]] = a[2]; imgid[a[1]] = a[3] }
     while ((getline l < repoF) > 0) {
       split(l, a, FS); repod[a[1]] = a[2]
       prov[a[1]] = (a[3] == "" || a[3] == "null") ? "unknown" : (index(a[3], "\"Pull\"") > 0 ? "pulled" : "local")
     }
   }
   {
-    cid = $1; name = $2; ref = $3; stack = $4; service = $5
+    cid = $1; name = $2; stack = $4; service = $5
+    ref = (imgref[cid] != "" ? imgref[cid] : $3)
     iid = imgid[cid]; repo = repo_of(ref); raw = repod[iid]; maybe = 0
     if (ref ~ /@sha256:/) { ld = ref; sub(/^.*@/, "", ld); type = "pinned"; note = "pinned by digest" }
+    else if (idonly(ref)) { ld = ""; type = "imageid"; note = "created from an image ID" }
     else {
       ld = repo_digest(raw, repo)
-      if (raw == "" || raw == "[]" || raw == "null" || (prov[iid] == "local" && own_digests(raw, iid))) { type = "local"; ld = ""; note = "built locally" }
-      else if (ld == "") { type = "local"; note = "no repo digest for this reference" }
+      if (raw == "" || raw == "[]" || raw == "null" || (prov[iid] == "local" && own_digests(raw, iid))) {
+        if (prov[iid] == "pulled") { type = "normal"; ld = ""; note = "no repo digest for this reference" }
+        else { type = "local"; ld = ""; note = "built locally" }
+      }
+      else if (ld == "") { type = (prov[iid] == "pulled" ? "normal" : "local"); note = "no repo digest for this reference"; maybe = (prov[iid] != "pulled" && own_digests(raw, iid)) ? 1 : 0 }
       else if (repo == "bosun" || repo ~ /\/bosun$/) { type = "bosun"; note = "updated by Bosun\047s self-update" }
       else { type = "normal"; note = ""; maybe = (prov[iid] != "pulled" && own_digests(raw, iid)) ? 1 : 0 }
     }
-    print name S ref S stack S service S ld S type S note S maybe
+    print name S ref S stack S service S ld S type S note S maybe S iid
   }
 ' "$c2" > "$rows"
 
@@ -219,6 +227,15 @@ awk -F "$FSEP" -v S="$S" '
   !seen[$2]++ { print $2 S $6 S $5 S repo_of($2) S $8 }
 ' "$rows" > "$refinfo"
 
+# The image id each tag currently points to locally. A container whose tag has moved to another image is out of date even
+# if the registry cannot be read, so keep that answer for the rows.
+: > "$tagids"
+while IFS="$S" read -r ref type ldig repo maybe; do
+  [ "$type" = normal ] || continue
+  tid=$($D image inspect --format '{{.Id}}' "$ref" 2>/dev/null | tr -d '\r')
+  printf '%s|%s\n' "$ref" "$tid" >> "$tagids"
+done < "$refinfo"
+
 # Ask the registry once for every reference that can be compared. buildx gives the index digest of a multi-architecture
 # tag directly; docker manifest inspect is the fallback for hosts without it.
 use_buildx=0
@@ -232,7 +249,7 @@ while IFS="$S" read -r ref type ldig repo maybe; do
 done < "$refinfo"
 
 # The rows, or the one-line summary for the Overview tile.
-awk -F "$FSEP" -v rF="$remote" -v mode="$mode" '
+awk -F "$FSEP" -v rF="$remote" -v tF="$tagids" -v mode="$mode" '
   function esc(s,   o, n, k, c) {
     o = ""; n = length(s)
     for (k = 1; k <= n; k++) { c = substr(s, k, 1); if (c == "\\") o = o "\\\\"; else if (c == "\"") o = o "\\\""; else if (c < " " || c == "\177") o = o ""; else o = o c }
@@ -240,13 +257,17 @@ awk -F "$FSEP" -v rF="$remote" -v mode="$mode" '
   }
   BEGIN {
     while ((getline l < rF) > 0) { split(l, a, FS); rdig[a[1]] = a[2]; rres[a[1]] = a[3]; rnote[a[1]] = a[4] }
+    while ((getline l < tF) > 0) { split(l, a, FS); tagid[a[1]] = a[2] }
     if (mode != "summary") { printf "["; first = 1 }
   }
   {
-    name = $1; ref = $2; stack = $3; service = $4; ld = $5; type = $6; note = $7
+    name = $1; ref = $2; stack = $3; service = $4; ld = $5; type = $6; note = $7; iid = $9
     rd = rdig[ref]; res = rres[ref]; rn = rnote[ref]
     ua = "null"; upd = ""
-    if (type == "normal" && ld != "") {
+    if (type == "normal" && iid != "" && tagid[ref] != "" && tagid[ref] != iid && (ld == "" || rd == "")) {
+      ua = "true"; upd = "available"; note = "the tag now points to another local image"
+    }
+    else if (type == "normal" && ld != "") {
       if (rd != "") { if (rd == ld) { ua = "false"; upd = "up to date" } else { ua = "true"; upd = "available" } }
       else if (res != "") { ua = res; upd = (res == "true" ? "available" : "up to date"); note = rn }
       else { note = (rn != "" ? rn : "registry lookup failed"); if (note == "built locally") ld = "" }
@@ -256,7 +277,7 @@ awk -F "$FSEP" -v rF="$remote" -v mode="$mode" '
     if (ua == "true") avail++; else if (ua == "null") unknown++
     if (mode == "summary") next
     if (!first) printf ","; first = 0
-    printf "{\"container\":\"%s\",\"stack\":\"%s\",\"service\":\"%s\",\"image\":\"%s\",\"local_digest\":\"%s\",\"remote_digest\":\"%s\",\"update_available\":%s,\"update\":\"%s\",\"note\":\"%s\"}", esc(name), esc(stack), esc(service), esc(ref), esc(ld), esc(rd), ua, upd, esc(note)
+    printf "{\"container\":\"%s\",\"stack\":\"%s\",\"service\":\"%s\",\"image\":\"%s\",\"image_id\":\"%s\",\"local_digest\":\"%s\",\"remote_digest\":\"%s\",\"update_available\":%s,\"update\":\"%s\",\"note\":\"%s\"}", esc(name), esc(stack), esc(service), esc(ref), esc(iid), esc(ld), esc(rd), ua, upd, esc(note)
   }
   END {
     if (mode == "summary") printf "{\"available\":%d,\"total\":%d,\"unknown\":%d}\n", avail, total, unknown
