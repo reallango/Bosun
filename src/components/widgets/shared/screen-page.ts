@@ -116,5 +116,6 @@ export function ageSeconds(loadedAt: number, now: number): number {
  * string too, so only the wording it uses for failures picks the error style.
  */
 export function noticeToastVariant(notice: string): 'default' | 'error' {
-  return /\b(failed|cannot|could not|not available|no terminal token|nothing to open|unavailable)\b/i.test(notice) ? 'error' : 'default';
+  // A failure either says so or carries the script's own `ERROR:` line, so the styling never depends on the label.
+  return /\b(failed|cannot|could not|not available|no terminal token|nothing to open|unavailable)\b|\bERROR:/i.test(notice) ? 'error' : 'default';
 }

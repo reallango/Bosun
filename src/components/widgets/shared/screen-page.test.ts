@@ -125,6 +125,10 @@ describe('noticeToastVariant', () => {
     expect(noticeToastVariant('The saved values of that task are not available')).toBe('error');
     expect(noticeToastVariant('Pull started. Follow it with the bell at the top (Tasks)')).toBe('default');
     expect(noticeToastVariant('Prune: done')).toBe('default');
+    // A failed script reports its own ERROR line, whatever the action is called.
+    expect(noticeToastVariant('Start: ERROR: Configuration file does not exist')).toBe('error');
+    expect(noticeToastVariant('ERROR: a graceful reboot is not supported by VirtualBox, use Reset')).toBe('error');
+    expect(noticeToastVariant('Start: Start requested.')).toBe('default');
   });
 });
 
