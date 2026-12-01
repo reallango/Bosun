@@ -176,6 +176,29 @@ describe('POST /api/servers/provision key replacement order', () => {
     expect(data.steps.join('\n')).toMatch(/Could not remove earlier Bosun keys/i);
   });
 
+  it('reports the OpenSSH Users group and the key file the Windows host used', async () => {
+    h.execReply = () => ({
+      stdout: 'READY\nOK\nBOSUN_KEYFILE C:\\Users\\bosun-user\\.ssh\\authorized_keys\nBOSUN_KEYOWNER NT AUTHORITY\\SYSTEM\nBOSUN_ADMINS False\nBOSUN_SSH_GROUP added\nBOSUN_SHELL_OK\n',
+      stderr: '', exitCode: 0,
+    });
+    const res = await provision(body({ create_shell_account: true }));
+    const steps: string[] = (await res.json()).data.steps;
+    expect(steps.join('\n')).toMatch(/Shell account key installed in C:\\Users\\bosun-user/);
+    expect(steps.join('\n')).toMatch(/Added bosun-user to the OpenSSH Users group/);
+    expect(steps.join('\n')).not.toMatch(/AllowGroups/);
+  });
+
+  it('warns, naming the line, when sshd AllowGroups/AllowUsers excludes the shell account', async () => {
+    h.execReply = () => ({
+      stdout: 'READY\nOK\nBOSUN_KEYFILE C:\\Users\\bosun-user\\.ssh\\authorized_keys\nBOSUN_SSH_GROUP absent\nBOSUN_ALLOW_EXCLUDES AllowGroups administrators "openssh users"\nBOSUN_SHELL_OK\n',
+      stderr: '', exitCode: 0,
+    });
+    const res = await provision(body({ create_shell_account: true }));
+    const steps: string[] = (await res.json()).data.steps;
+    expect(steps.join('\n')).toMatch(/only lets certain groups or users log in \(AllowGroups administrators "openssh users"\)/);
+    expect(steps.join('\n')).toMatch(/Bosun does not edit that line/);
+  });
+
   it('treats a timeout on a remote step as a failed verification, not a hang', async () => {
     h.keyLogin = async () => { throw new Error('Command timed out'); };
     const res = await provision(body());

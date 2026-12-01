@@ -256,15 +256,22 @@ async function setupShellAccount(args: {
         return null;
     }
 
-    // Where the key ended up on a Windows host, and whether Windows had a profile to put it in: the two
-    // things a "permission denied" for a non-admin account comes down to.
+    // What the host reported about the account: where the key went, and whether sshd will even consider a
+    // login. Windows Server 2025 ships "AllowGroups administrators \"openssh users\"", so a standard user
+    // has to be in the built-in OpenSSH Users group or sshd refuses it before it reads any key.
     if (windows) {
         const keyFile = run.stdout.match(/BOSUN_KEYFILE (.+)/)?.[1]?.trim();
         const fallback = run.stdout.match(/BOSUN_PROFILE_FALLBACK (.+)/)?.[1]?.trim();
+        const allowExcludes = run.stdout.match(/BOSUN_ALLOW_EXCLUDES (.+)/)?.[1]?.trim();
+        if (keyFile) steps.push(`Shell account key installed in ${keyFile}`);
+        if (/BOSUN_SSH_GROUP added/.test(run.stdout)) {
+            steps.push(`Added ${shellAccount} to the OpenSSH Users group (Windows Server 2025 only lets members of administrators and OpenSSH Users log in over SSH)`);
+        }
         if (fallback) {
             steps.push(`${WARNING}Windows had no registered profile for ${shellAccount}, so its key was written to ${fallback}; if the login below fails, run Provision again after the account has logged on once.`);
-        } else if (keyFile) {
-            steps.push(`Shell account key installed in ${keyFile}`);
+        }
+        if (allowExcludes) {
+            steps.push(`${WARNING}sshd only lets certain groups or users log in (${allowExcludes.slice(0, 160)}) and ${shellAccount} is not covered by it, so logins as it will be refused until an administrator adds it there. Bosun does not edit that line.`);
         }
     }
 

@@ -70,6 +70,20 @@ foreach ($sid in @(${sids})) {
 }
 $users = Get-LocalGroup -SID 'S-1-5-32-545'
 if (-not (Get-LocalGroupMember -Group $users -ErrorAction SilentlyContinue | Where-Object { $_.Name -like ('*\\' + $acct) })) { Add-LocalGroupMember -Group $users -Member $acct }
+# Windows Server 2025's sshd_config ships "AllowGroups administrators \"openssh users\"" and a built-in
+# "OpenSSH Users" group: a standard user is in neither, so sshd refuses the login with "none of user's
+# groups are listed in AllowGroups" BEFORE it looks at any key. The group is found and joined by SID:
+# its name is localised, and a name-based lookup silently fails on a non-English host.
+$sshUsers = Get-LocalGroup -SID 'S-1-5-32-585' -ErrorAction SilentlyContinue
+$sshInGroup = $false
+if ($sshUsers) {
+  try {
+    if (-not (Get-LocalGroupMember -Group $sshUsers -ErrorAction SilentlyContinue | Where-Object { $_.Name -like ('*\\' + $acct) })) {
+      Add-LocalGroupMember -SID 'S-1-5-32-585' -Member $acct -ErrorAction SilentlyContinue
+    }
+    $sshInGroup = [bool](Get-LocalGroupMember -Group $sshUsers -ErrorAction SilentlyContinue | Where-Object { $_.Name -like ('*\\' + $acct) })
+  } catch { }
+}
 $winlogon = 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\\SpecialAccounts\\UserList'
 New-Item -Path $winlogon -Force | Out-Null
 New-ItemProperty -Path $winlogon -Name $acct -Value 0 -PropertyType DWord -Force | Out-Null
@@ -136,10 +150,6 @@ try {
   $null = icacls $ak /inheritance:r /grant:r ($acct + ':F') /grant:r 'SYSTEM:F' /grant:r 'Administrators:F' 2>&1
 } catch { }
 $adminsOf = Get-LocalGroupMember -Group (Get-LocalGroup -SID 'S-1-5-32-544') -ErrorAction SilentlyContinue | Where-Object { $_.Name -like ('*\\' + $acct) }
-Write-Output ('BOSUN_KEYFILE ' + $ak)
-Write-Output ('BOSUN_KEYBYTES ' + (Get-Item $ak).Length)
-Write-Output ('BOSUN_KEYOWNER ' + (Get-Acl $ak).Owner)
-Write-Output ('BOSUN_ADMINS ' + [bool]$adminsOf)
 if ($adminsOf) { throw ($acct + ' is still in Administrators, so sshd reads administrators_authorized_keys and ignores this account''s own key file') }
 
 # sshd: no forwarding for this account.
@@ -176,6 +186,33 @@ try {
     else { Copy-Item -Path ($cfg + '.bosun-bak') -Destination $cfg -Force }
   }
 } catch { $restricted = $false }
+
+# Diagnostics, all printed together immediately before the result markers (nothing here may abort the
+# script: a live run lost these lines when they sat earlier in the output).
+Write-Output ('BOSUN_KEYFILE ' + $ak)
+try { Write-Output ('BOSUN_KEYOWNER ' + (Get-Acl -LiteralPath $ak).Owner) } catch { }
+Write-Output ('BOSUN_ADMINS ' + [bool]$adminsOf)
+Write-Output ('BOSUN_SSH_GROUP ' + $(if ($sshInGroup) { 'added' } else { 'absent' }))
+# AllowGroups/AllowUsers: report an exclusion, never edit it. Who may log in is the administrator's decision
+# and Bosun is only guessing at an old or hand-edited config.
+$excluded = $null
+if (Test-Path $cfg) {
+  $myGroups = @('Users', 'Everyone', 'Authenticated Users')
+  try { $myGroups += @(([ADSI]('WinNT://' + $env:COMPUTERNAME + '/' + $acct + ',user')).Groups() | ForEach-Object { $_.Name }) } catch { }
+  foreach ($l in ([System.IO.File]::ReadAllLines($cfg))) {
+    $t = $l.Trim()
+    if ($t -match '^AllowUsers\\s+(.+)$') {
+      $ok = $false
+      foreach ($u in ($matches[1] -split '\\s+')) { if ((($u -split '@')[0]).Trim('"') -ieq $acct) { $ok = $true } }
+      if (-not $ok) { $excluded = $t }
+    } elseif ($t -match '^AllowGroups\\s+(.+)$') {
+      $ok = $false
+      foreach ($g in ($matches[1] -split '\\s+')) { if ($myGroups -contains $g.Trim('"')) { $ok = $true } }
+      if (-not $ok) { $excluded = $t }
+    }
+  }
+}
+if ($excluded) { Write-Output ('BOSUN_ALLOW_EXCLUDES ' + $excluded) }
 Write-Output 'BOSUN_SHELL_OK'
 if ($restricted) { Write-Output 'BOSUN_SSHD_RESTRICTED' } else { Write-Output 'BOSUN_SSHD_UNCHANGED' }
 Restart-Service sshd -ErrorAction SilentlyContinue

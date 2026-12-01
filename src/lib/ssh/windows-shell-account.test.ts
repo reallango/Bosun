@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { windowsShellAccountScript, WINDOWS_SHELL_VERIFY_COMMAND, parseWindowsShellVerification, WINDOWS_ADMIN_LIKE_SIDS } from './windows-shell-account';
+import { windowsShellAccountScript, WINDOWS_SHELL_VERIFY_COMMAND, parseWindowsShellVerification, WINDOWS_ADMIN_LIKE_SIDS, WINDOWS_ADMIN_LIKE_NAMES } from './windows-shell-account';
 
 const opts = { account: 'bosun-user', publicKey: 'ssh-ed25519 AAAAC3NzaC1 host-bosun-user', replaceKeys: true };
 
@@ -79,6 +79,21 @@ describe('windowsShellAccountScript', () => {
     expect(s).toContain('[System.IO.File]::WriteAllText($cfg,');
   });
 
+  it('joins the built-in OpenSSH Users group by SID so sshd accepts a standard user', () => {
+    // Windows Server 2025 ships AllowGroups administrators "openssh users": a user in neither is refused.
+    expect(s).toContain("Get-LocalGroup -SID 'S-1-5-32-585'");
+    expect(s).toContain("Add-LocalGroupMember -SID 'S-1-5-32-585' -Member $acct");
+    expect(s).toContain('BOSUN_SSH_GROUP');
+  });
+
+  it('reports an AllowGroups/AllowUsers line that would exclude the account instead of editing it', () => {
+    expect(s).toContain('BOSUN_ALLOW_EXCLUDES');
+    expect(s).toMatch(/AllowUsers/);
+    expect(s).toMatch(/AllowGroups/);
+    // Never writes to sshd_config's Allow* lines: only our own Match block is added.
+    expect(s).not.toMatch(/Set-Content[^\n]*AllowGroups/);
+  });
+
   it('replaces or appends the key as asked', () => {
     expect(s).toContain('$replace = $true');
     expect(windowsShellAccountScript({ ...opts, replaceKeys: false })).toContain('$replace = $false');
@@ -113,6 +128,13 @@ describe('parseWindowsShellVerification', () => {
     expect(bad('WRITE_WINDIR NO', 'WRITE_WINDIR YES').problems.join(' ')).toMatch(/Windows folder/);
     expect(bad('READ_ADMIN_KEYS NO', 'READ_ADMIN_KEYS YES').problems.join(' ')).toMatch(/authorized keys/);
     expect(bad('DESKTOP-1\\bosun-user', 'DESKTOP-1\\bosun-svc').problems.join(' ')).toMatch(/not "bosun-user"/);
+  });
+
+  it('accepts a member of the built-in OpenSSH Users group (it grants no admin rights)', () => {
+    const withSshGroup = clean.replace('BUILTIN\\Users', 'BUILTIN\\Users;BUILTIN\\OpenSSH Users');
+    expect(parseWindowsShellVerification(withSshGroup, 'bosun-user')).toEqual({ ok: true, problems: [] });
+    expect(WINDOWS_ADMIN_LIKE_SIDS).not.toContain('S-1-5-32-585');
+    expect(WINDOWS_ADMIN_LIKE_NAMES).not.toContain('openssh users');
   });
 
   it('treats missing output as a problem: unknown is never safe', () => {
