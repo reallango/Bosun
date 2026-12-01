@@ -13,7 +13,7 @@ import { deletePackageSecret, getPackageSecrets } from '@/lib/widgets/package-se
 import { listInstalledPackages } from '@/lib/widgets/package-store';
 import type { CredentialUse } from '@/lib/widgets/runtime/spec-v2';
 import {
-  credentialEnvName, defaultCredentialForServer, matchCredentialByUrl, planCredentialMigration,
+  credentialEnvName, defaultCredentialForServer, matchCredentialByRegistry, matchCredentialByUrl, planCredentialMigration,
   validateCredentialMeta, validateCredentialValues,
   type CredentialKindDef, type MatchableCredential,
 } from '@/lib/widgets/credentials-schema';
@@ -80,7 +80,8 @@ const parseServers = (raw: unknown): string[] => {
   } catch { return []; }
 };
 
-const secretHint = (value: string): string | null => (value.length > 8 ? value.slice(-4) : null);
+// A read path says only that a secret is set: not even its last characters are returned.
+const secretHint = (_value: string): string | null => null;
 
 function decryptFields(raw: unknown): Record<string, string> {
   const out: Record<string, string> = {};
@@ -324,23 +325,48 @@ export async function resolveCredentialUses(
     // named entry is ignored rather than an error.
     if (use.url && (!url || url === '-')) continue;
     const candidates = await candidatesFor(packageId, kind, serverId);
+    if (use.all) {
+      // Every entry that applies here, newest server-specific first, so a script can pick the most specific login for
+      // each registry it touches. One line per entry: the kind's field values in order, tab-separated.
+      candidates.sort((a, b) => (b.servers.length ? 1 : 0) - (a.servers.length ? 1 : 0)
+        || String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? ''))
+        || a.id.localeCompare(b.id));
+      const lines: string[] = [];
+      for (const c of candidates) {
+        const secretValues = decryptFields(await secretColumn(c.id));
+        lines.push(kind.fields.map(f => (f.type === 'secret' ? secretValues[f.id] : (c.fields[f.id] ?? f.default)) ?? '').join('\t'));
+        for (const f of kind.fields) {
+          if (f.type === 'secret' && secretValues[f.id]) secrets.push(secretValues[f.id]);
+        }
+        await markUsed(c.id, usedBy);
+      }
+      if (lines.length) env[credentialEnvName(kind.id, 'list')] = lines.join('\n');
+      else if (use.required) throw new CredentialError(`No ${kind.label.toLowerCase()} is set for this server`);
+      continue;
+    }
     const pinnedId = use.entry ? String(values[use.entry] ?? '').trim() : '';
     let chosen: Candidate | null = null;
     if (pinnedId && pinnedId !== 'auto' && pinnedId !== '-') {
       chosen = candidates.find(c => c.id === pinnedId) ?? null;
       if (!chosen) throw new CredentialError(`The chosen ${kind.label.toLowerCase()} is not available on this server`);
+    } else if (use.image) {
+      const image = String(values[use.image] ?? '').trim();
+      if (image && image !== '-') chosen = matchCredentialByRegistry(candidates, image) as Candidate | null;
     } else if (use.url) {
       // "-" is the "not a Git source" value of a deploy form; there is nothing to match then.
       if (url && url !== '-') chosen = matchCredentialByUrl(candidates, url) as Candidate | null;
     } else if (use.default) {
       chosen = defaultCredentialForServer(candidates, serverId) as Candidate | null;
     }
-    const required = use.required ?? (use.default === true && !use.url);
+    const required = use.required ?? (use.default === true && !use.url && !use.image);
     if (!chosen) {
       if (!required) continue;
+      const image = use.image ? String(values[use.image] ?? '').trim() : '';
       throw new CredentialError(url
         ? `No ${kind.label.toLowerCase()} matches ${url}`
-        : `No ${kind.label.toLowerCase()} is set for this server`);
+        : image
+          ? `No ${kind.label.toLowerCase()} matches the registry of ${image}`
+          : `No ${kind.label.toLowerCase()} is set for this server`);
     }
     const secretValues = decryptFields(await secretColumn(chosen.id));
     // The entry's id and name, so a listing (and the backups status panel) can say which entry is in use.

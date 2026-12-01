@@ -65,7 +65,7 @@ describe('scrub', () => {
   });
 
   it('leaves ordinary text alone', () => {
-    const text = 'Bosun version 0.2.0 on linux/x64, widget API level 18';
+    const text = 'Bosun version 0.2.0 on linux/x64, widget API level 19';
     expect(scrub(text)).toBe(text);
   });
 

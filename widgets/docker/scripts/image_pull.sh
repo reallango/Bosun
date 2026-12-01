@@ -10,8 +10,10 @@ $D ps >/dev/null 2>&1 || { echo 'ERROR: Docker is not available to this account'
 logf=$(mktemp) || fail 'cannot create a temporary file'
 codef=$(mktemp) || fail 'cannot create a temporary file'
 trap 'rm -f "$logf" "$codef"' EXIT
+
 echo 'PROGRESS 0/1'; echo "[step] Pulling $ref"
 # The pipe hides docker's exit status, so it is added as a last line and written to a file.
+registry_env "$ref"
 { $D pull "$ref" 2>&1; echo "BSB-EXIT $?"; } | {
   total=0; fin=0; last=''
   while IFS= read -r line; do
@@ -26,7 +28,8 @@ echo 'PROGRESS 0/1'; echo "[step] Pulling $ref"
   done
 }
 if [ "$(cat "$codef" 2>/dev/null)" != 0 ]; then
-  fail "$(tr -d '\r' < "$logf" | sed '/^$/d' | tail -n 1 | cut -c1-300)"
+  msg=$(tr -d '\r' < "$logf" | sed '/^$/d' | tail -n 1 | cut -c1-300)
+  fail "$msg$(registry_hint "$msg")"
 fi
 echo "PROGRESS 1/1"
 echo "DONE pulled $ref"

@@ -25,6 +25,7 @@ import { validateGaugeItem, type GaugeItem } from './gauges';
 import { validateMeters, type MeterItem, type MeterLayout, type MeterShape } from './meters';
 import { VALUE_FORMATS, type ValueFormat } from './number-format';
 import { cond, fail, FIELD_RE, ID_RE, intIn, isObj, PARAM_RE, text, validateParam, type Obj, type Validated } from './spec-util';
+import { MAX_INCLUDES } from './script-compose';
 
 export const SCRIPT_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
 export const MAX_SCRIPTS = 48;
@@ -36,12 +37,20 @@ const STATE_KEY_RE = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+)*$/;
 const IPV4_RE = /^[0-9]+(\.[0-9]+){3}$/;
 const HOST_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
 
+/** Level 19: package files prepended to a script's text before it runs (see script-compose.js). */
+export interface ScriptInclude {
+  linux?: string[];
+  windows?: string[];
+}
+
 export interface ScriptSpec {
   as: RunAs;
   timeoutSec: number;
   /** Package file per platform (`linux` ends in .sh, `windows` in .ps1); a script need not exist on both. */
   linux?: string;
   windows?: string;
+  /** Package files prepended to the script's text, in order, after its shebang or first comment line. */
+  include?: ScriptInclude;
   params: Record<string, ParamSpec>;
   /** Secrets of the package (declared in its manifest) this script receives as BOSUN_SECRET_<id> (Linux hosts only). */
   secrets?: string[];
@@ -54,7 +63,13 @@ export interface StateSpec {
   script: string;
   periodSec: number;
   initialDelaySec: number;
+  /** Reuse a registry digest another host looked up within this many seconds (`runtime: "registry"`). */
+  cacheSec?: number;
   fields: Record<string, StateFieldType>;
+  /** Credentials the state script receives (see credentials-schema.ts); they reach it as BOSUN_CRED_* only. */
+  credentials?: CredentialUse[];
+  /** The script lists local data only; Bosun asks the registry itself with the shared digest cache (`registry`). */
+  runtime?: 'registry';
 }
 
 export interface LookupSpec {
@@ -88,6 +103,14 @@ export interface CredentialUse {
   entry?: string;
   /** Script parameter naming a repository URL to match (with `match.url` in the manifest). */
   url?: string;
+  /** Script parameter naming an image reference; the entry whose registry host matches is used. */
+  image?: string;
+  /**
+   * Every entry of this kind that applies to the server, in one newline-separated list in
+   * `BOSUN_CRED_<KIND>_LIST` (one line per entry, field values in the kind's field order, tab-separated). The script
+   * picks the entry it needs (for example by the registry of each image it touches).
+   */
+  all?: boolean;
   /** Use the server's default entry of this kind. */
   default?: boolean;
   /**
@@ -345,7 +368,13 @@ export type Block = (
   | { type: 'meters'; path?: string; shape: MeterShape; layout?: MeterLayout; item: MeterItem; empty?: string; when?: Cond }
   | { type: 'info'; items: InfoItem[]; when?: Cond }
   | { type: 'text'; text: string; when?: Cond }
-  | { type: 'notice'; level: 'info' | 'warning' | 'error'; text: string; when?: Cond }
+  | {
+      type: 'notice'; level: 'info' | 'warning' | 'error'; text: string; when?: Cond;
+      /** An optional button inside the notice (for example "Add Registry login"). */
+      action?: string; actionLabel?: string;
+      /** A dismiss button; the browser remembers it per user and server. `dismissReset` names a timestamp that brings it back when newer. */
+      dismissKey?: string; dismissReset?: string;
+    }
   | { type: 'buttons'; actions: string[]; when?: Cond }
   | { type: 'form'; title?: string; fields: FormField[]; submit: { action: string; label: string; params: Record<string, string> }; open?: 'dialog'; label?: string; when?: Cond }
   | { type: 'select'; label: string; value: string; options: { value: string; label: string }[]; action: string; param: string; when?: Cond }
@@ -353,7 +382,7 @@ export type Block = (
   /** `path`: the part of the widget's data the inner view shows (default: all of it). */
   | { type: 'view'; view: ViewSpec; path?: string; when?: Cond }
   /** The entries of one credential kind (public fields, secret status, last use), with add/edit/delete dialogs. */
-  | { type: 'credentials'; kind: string; title?: string; description?: string; rowAction?: { action: string; label: string; icon?: string }; when?: Cond }
+  | { type: 'credentials'; kind: string; title?: string; description?: string; rowAction?: { action: string; label: string; icon?: string }; open?: 'add'; when?: Cond }
   /** The container gates of the screen's server and widget type. The widget must declare `reachability`. */
   | { type: 'gates'; empty?: string; when?: Cond }
   /**
@@ -395,6 +424,31 @@ export function validateScripts(raw: unknown): Validated<Record<string, ScriptSp
       files[platform] = f;
     }
     if (!files.linux && !files.windows) return fail(`${where}: give a "linux" and/or a "windows" file`);
+    let include: ScriptInclude | undefined;
+    if (s.include !== undefined) {
+      if (!isObj(s.include)) return fail(`${where}: "include" must be an object of "linux" and/or "windows" file lists`);
+      for (const k of Object.keys(s.include)) if (k !== 'linux' && k !== 'windows') return fail(`${where}: "include" only knows "linux" and "windows"`);
+      const inc: ScriptInclude = {};
+      for (const [platform, ext] of [['linux', '.sh'], ['windows', '.ps1']] as const) {
+        const list = (s.include as Obj)[platform];
+        if (list === undefined) continue;
+        if (!files[platform]) return fail(`${where}: "include.${platform}" needs a "${platform}" script file`);
+        if (!Array.isArray(list) || list.length < 1 || list.length > MAX_INCLUDES) {
+          return fail(`${where}: "include.${platform}" must be a list of 1-${MAX_INCLUDES} files`);
+        }
+        const paths: string[] = [];
+        for (const p of list) {
+          if (typeof p !== 'string' || p.length > 120 || !SCRIPT_FILE_RE.test(p) || p.split('/').some(x => x === '.' || x === '..') || !p.endsWith(ext)) {
+            return fail(`${where}: include files must be package files ending in ${ext}`);
+          }
+          if (paths.includes(p)) return fail(`${where}: "${p}" is included twice`);
+          paths.push(p);
+        }
+        inc[platform] = paths;
+      }
+      if (!inc.linux && !inc.windows) return fail(`${where}: "include" needs a "linux" and/or "windows" list`);
+      include = inc;
+    }
     const params: Record<string, ParamSpec> = {};
     if (s.params !== undefined) {
       if (!isObj(s.params) || Object.keys(s.params).length > 12) return fail(`${where}: "params" must be an object of up to 12 parameters`);
@@ -412,20 +466,40 @@ export function validateScripts(raw: unknown): Validated<Record<string, ScriptSp
       if (files.windows) return fail(`${where}: a script that uses secrets cannot have a Windows file (secrets are not available there)`);
       secrets = s.secrets as string[];
     }
-    out[id] = { as: s.as, timeoutSec, ...files, params, ...(secrets ? { secrets } : {}) };
+    out[id] = { as: s.as, timeoutSec, ...files, ...(include ? { include } : {}), params, ...(secrets ? { secrets } : {}) };
+  }
+  // One level only: a fragment that is itself a script with includes would silently lose its own fragments.
+  const scriptsWithIncludes = new Set<string>();
+  for (const spec of Object.values(out)) {
+    for (const platform of ['linux', 'windows'] as const) {
+      if (spec[platform] && spec.include?.[platform]?.length) scriptsWithIncludes.add(spec[platform]!);
+    }
+  }
+  for (const [id, spec] of Object.entries(out)) {
+    for (const platform of ['linux', 'windows'] as const) {
+      for (const p of spec.include?.[platform] ?? []) {
+        if (scriptsWithIncludes.has(p)) return fail(`script "${id}": "${p}" is a script that itself has includes; includes cannot be nested`);
+      }
+    }
   }
   return { ok: true, value: out };
 }
 
-export function validateState(raw: unknown, scripts: Record<string, ScriptSpec>): Validated<StateSpec | undefined> {
+export function validateState(raw: unknown, scripts: Record<string, ScriptSpec>, kinds: ReadonlySet<string> = new Set()): Validated<StateSpec | undefined> {
   if (raw === undefined) return { ok: true, value: undefined };
   if (!isObj(raw)) return fail('"state" must be an object');
   if (typeof raw.script !== 'string' || !(raw.script in scripts)) return fail('state.script must name one of the package scripts');
   const script = scripts[raw.script];
-  if (Object.keys(script.params).length > 0) return fail('state.script must be a script without parameters');
+  if (raw.runtime !== undefined && raw.runtime !== 'registry') return fail('state.runtime must be "registry"');
+  const runtime = raw.runtime === 'registry' ? 'registry' as const : undefined;
+  const params = new Set(Object.keys(script.params));
+  const credentials = validateCredentialUses(raw.credentials, 'state', kinds, params);
+  if (!credentials.ok) return credentials;
+  if (!runtime && Object.keys(script.params).length > 0) return fail('state.script must be a script without parameters');
   const periodSec = intIn(raw.periodSec, 30, 86400, 60);
   const initialDelaySec = intIn(raw.initialDelaySec, 0, 3600, 0);
-  if (periodSec === null || initialDelaySec === null) return fail('state.periodSec must be 30-86400 and state.initialDelaySec 0-3600');
+  const cacheSec = intIn(raw.cacheSec, 0, 3600, 0);
+  if (periodSec === null || initialDelaySec === null || cacheSec === null) return fail('state.periodSec must be 30-86400, state.initialDelaySec 0-3600 and state.cacheSec 0-3600');
   const fields: Record<string, StateFieldType> = {};
   if (raw.fields !== undefined) {
     if (!isObj(raw.fields) || Object.keys(raw.fields).length > 40) return fail('state.fields must be an object of up to 40 fields');
@@ -435,7 +509,7 @@ export function validateState(raw: unknown, scripts: Record<string, ScriptSpec>)
       fields[k] = t;
     }
   }
-  return { ok: true, value: { script: raw.script, periodSec, initialDelaySec, fields } };
+  return { ok: true, value: { script: raw.script, periodSec, initialDelaySec, ...(raw.cacheSec !== undefined ? { cacheSec } : {}), fields, ...(credentials.value ? { credentials: credentials.value } : {}), ...(runtime ? { runtime } : {}) } };
 }
 
 export function validateLookups(raw: unknown): Validated<Record<string, LookupSpec>> {
@@ -521,7 +595,7 @@ export function validateCredentialUses(
     seen.add(u.kind);
     const use: CredentialUse = { kind: u.kind };
     let any = false;
-    for (const key of ['entry', 'url'] as const) {
+    for (const key of ['entry', 'url', 'image'] as const) {
       if (u[key] === undefined) continue;
       if (typeof u[key] !== 'string' || !PARAM_RE.test(u[key] as string) || !paramNames.has(u[key] as string)) {
         return fail(`${where}: "${key}" must name a parameter of the script`);
@@ -534,11 +608,19 @@ export function validateCredentialUses(
       use.default = u.default;
       any = true;
     }
+    if (u.all !== undefined) {
+      if (typeof u.all !== 'boolean') return fail(`${where}: "all" must be true or false`);
+      use.all = u.all;
+      any = true;
+    }
     if (u.required !== undefined) {
       if (typeof u.required !== 'boolean') return fail(`${where}: "required" must be true or false`);
       use.required = u.required;
     }
-    if (!any) return fail(`${where}: a credential use needs "entry", "url" or "default"`);
+    if (use.all && (use.entry !== undefined || use.url !== undefined || use.image !== undefined || use.default !== undefined)) {
+      return fail(`${where}: "all" cannot be combined with "entry", "url", "image" or "default"`);
+    }
+    if (!any) return fail(`${where}: a credential use needs "entry", "url", "image", "all" or "default"`);
     out.push(use);
   }
   return { ok: true, value: out };
@@ -1124,7 +1206,26 @@ export function validateLayout(
         case 'notice': {
           const t = text(b.text, 400);
           if (!t || (b.level !== 'info' && b.level !== 'warning' && b.level !== 'error')) return fail(`${w}: needs "level" (info, warning or error) and "text"`);
-          out.push({ type: 'notice', level: b.level, text: t, ...base });
+          let action: string | undefined;
+          let actionLabel: string | undefined;
+          if (b.action !== undefined || b.actionLabel !== undefined) {
+            if (typeof b.action !== 'string' || actionRef(b.action) === null) return fail(`${w}: "action" must name an action this widget declares`);
+            const label = text(b.actionLabel, 40);
+            if (!label) return fail(`${w}: "actionLabel" is required with "action"`);
+            action = b.action; actionLabel = label;
+          }
+          let dismissKey: string | undefined;
+          if (b.dismissKey !== undefined) {
+            if (typeof b.dismissKey !== 'string' || !/^[A-Za-z0-9_.-]{1,80}$/.test(b.dismissKey)) return fail(`${w}: "dismissKey" must be 1-80 letters, digits, dots, dashes or underscores`);
+            dismissKey = b.dismissKey;
+          }
+          let dismissReset: string | undefined;
+          if (b.dismissReset !== undefined) {
+            if (typeof b.dismissReset !== 'string' || !FIELD_RE.test(b.dismissReset)) return fail(`${w}: "dismissReset" must be a dotted path`);
+            dismissReset = b.dismissReset;
+          }
+          if (dismissReset && !dismissKey) return fail(`${w}: "dismissReset" needs a "dismissKey"`);
+          out.push({ type: 'notice', level: b.level, text: t, ...(action ? { action, actionLabel } : {}), ...(dismissKey ? { dismissKey } : {}), ...(dismissReset ? { dismissReset } : {}), ...base });
           break;
         }
         case 'buttons': {
@@ -1350,7 +1451,8 @@ export function validateLayout(
             if (ra.icon !== undefined && typeof ra.icon !== 'string') return fail(`${w}: "rowAction.icon" must be a name`);
             rowAction = { action: ra.action, label, ...(typeof ra.icon === 'string' ? { icon: ra.icon } : {}) };
           }
-          out.push({ type: 'credentials', kind: b.kind, ...(title ? { title } : {}), ...(description ? { description } : {}), ...(rowAction ? { rowAction } : {}), ...base });
+          if (b.open !== undefined && b.open !== 'add') return fail(`${w}: "open" must be "add"`);
+          out.push({ type: 'credentials', kind: b.kind, ...(title ? { title } : {}), ...(description ? { description } : {}), ...(rowAction ? { rowAction } : {}), ...(b.open === 'add' ? { open: 'add' as const } : {}), ...base });
           break;
         }
         default:

@@ -44,6 +44,23 @@ const base = (): any => ({
 
 const bad = (mut: (s: any) => void) => { const s = base(); mut(s); return validateWidgetSpec(s, PERMS, 'pk'); };
 
+describe('an action that invalidates datasets', () => {
+  const save = (s: any) => s.actions.find((a: any) => a.id === 'save');
+  it('accepts datasets of the package, and rejects one it does not declare', () => {
+    const yes = bad(s => { save(s).invalidates = ['all']; });
+    expect(yes.ok).toBe(true);
+    if (yes.ok) expect(yes.value.actions.find(a => a.id === 'save')!.invalidates).toEqual(['all']);
+    const no = bad(s => { save(s).invalidates = ['missing']; });
+    expect(no.ok).toBe(false);
+    if (!no.ok) expect(no.error).toContain('which is not declared');
+  });
+  it('rejects an empty list, duplicates and a non-id entry', () => {
+    expect(bad(s => { save(s).invalidates = []; }).ok).toBe(false);
+    expect(bad(s => { save(s).invalidates = ['all', 'all']; }).ok).toBe(false);
+    expect(bad(s => { save(s).invalidates = ['not an id']; }).ok).toBe(false);
+  });
+});
+
 describe('the text parameter', () => {
   const declared = { s: { type: 'text', maxLength: 50, maxLines: 3, linePattern: '^[a-z]+=.*$' } };
   it('allows several lines, tidies line ends, and checks each line', () => {

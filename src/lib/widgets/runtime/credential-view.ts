@@ -6,6 +6,7 @@ export interface CredentialFieldView {
   public: boolean;
   optional: boolean;
   pattern?: string;
+  default?: string;
   help?: string;
 }
 

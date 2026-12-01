@@ -7,7 +7,7 @@ import { NextResponse } from 'next/server';
 import type { TokenPayload } from '@/lib/auth/jwt';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { ok, fail } from '@/lib/api/response';
-import { runAction, runScript, prepareScriptAction, loadInstance, type LoadedSpec } from '@/lib/widgets/runtime/execute';
+import { runAction, runRegistryAction, runScript, prepareScriptAction, loadInstance, type LoadedSpec } from '@/lib/widgets/runtime/execute';
 import type { ActionSpec } from '@/lib/widgets/runtime/spec';
 import { startJob } from '@/lib/widgets/jobs/runtime';
 import { rqlite } from '@/lib/db/rqlite-client';
@@ -18,8 +18,13 @@ import { getJob, getOriginEnc, redactParams } from '@/lib/widgets/jobs/store';
 import { explainElevatedFor } from '@/lib/widgets/runtime/elevated';
 import { unsealParams } from '@/lib/widgets/runtime/dataset-secrets';
 import { targetName } from '@/lib/widgets/runtime/sealed-secrets';
+import { invalidateActionDatasets, invalidateServerPackageData } from '@/lib/widgets/runtime/invalidate';
+import { performServerPower } from '@/lib/servers/power';
 
 export interface ActionBody { params?: unknown; confirm?: unknown; ref?: unknown; widgetId?: unknown; origin?: unknown; savedFrom?: unknown }
+
+/** A restart command returns before the host goes down; give it time to come back before the forced poll. */
+const POWER_RESTART_SETTLE_MS = 15_000;
 
 export async function runWidgetAction(
   auth: TokenPayload, serverId: string, loaded: LoadedSpec, action: ActionSpec, body: ActionBody,
@@ -42,6 +47,47 @@ export async function runWidgetAction(
       body.origin = o.params;
       unsealed = [...p.opened, ...o.opened];
     } catch (e) { return fail(e instanceof Error ? e.message : 'A hidden value can no longer be used', 409, 'SEALED_GONE'); }
+
+    // A registry action ("Test login") runs inside Bosun against the registry: no host and no token to one.
+    if (action.runtime === 'registry') {
+      try {
+        const r = await runRegistryAction(serverId, loaded, action, body.params);
+        await logAudit({
+          userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: r.success ? 'success' : 'failure',
+          details: JSON.stringify({ widget: widgetType, action: actionId, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), params: auditParams, registry: true, message: r.stdout.slice(0, 200) }).slice(0, 900),
+          durationMs: Date.now() - started, ipAddress: ip,
+        });
+        return ok({ success: r.success, output: r.stdout, error: r.stderr, exitCode: r.exitCode, timedOut: r.timedOut, message: r.stdout });
+      } catch (error) {
+        await logAudit({
+          userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: 'failure',
+          details: JSON.stringify({ widget: widgetType, action: actionId, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), params: auditParams, registry: true, error: String(error).slice(0, 300) }).slice(0, 900),
+          ipAddress: ip,
+        });
+        if (error instanceof ParamError) return fail(error.message, 400, 'INVALID_PARAMS');
+        throw error;
+      }
+    }
+
+    // Version 2 power action: Bosun's own restart/shutdown, with the same permission, confirmation, rate limit,
+    // sudo check and audit entry as the server power menu. Nothing of the package runs.
+    if (action.kind === 'power') {
+      const outcome = await performServerPower(auth, serverId, action.power, body.confirm, ip);
+      if (!outcome.ok) return outcome.response;
+      await logAudit({
+        userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: 'success',
+        details: JSON.stringify({ widget: widgetType, action: actionId, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), power: action.power }).slice(0, 900),
+        ipAddress: ip,
+      });
+      // The host is about to go down: everything the package collectors stored for it is stale, and polling now would
+      // only collect the pre-reboot answer again. Drop it and ask for a forced poll once the host has had time to come
+      // back; a poll that still fails forces a full collection when the connection returns.
+      await invalidateServerPackageData(serverId);
+      if (outcome.action === 'restart') {
+        await rqlite.execute('UPDATE servers SET poll_requested_at = ? WHERE id = ?', [Date.now() + POWER_RESTART_SETTLE_MS, serverId]).catch(() => undefined);
+      }
+      return ok({ success: true, action: outcome.action });
+    }
 
     // Version 2 script action: the variant that applies to this host runs its package script. With `job: true` it runs
     // in the background (answers 202 with the job to follow), otherwise the answer comes when the script ends.
@@ -92,6 +138,7 @@ export async function runWidgetAction(
         if (r.success && !r.protocol.error && action.stores === 'data') await storeActionData(serverId, loaded.type, loaded.spec.data, instance?.id, r.stdout);
         // The action changed something on the host: have the poller look again now (state and data), not at its next period.
         if (r.success && !r.protocol.error && action.after === 'refresh') await rqlite.execute('UPDATE servers SET poll_requested_at = ? WHERE id = ?', [Date.now(), serverId]).catch(() => undefined);
+        if (r.success && !r.protocol.error) await invalidateActionDatasets(serverId, widgetType, action);
         await logAudit({
           userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: r.success ? 'success' : 'failure',
           details: JSON.stringify({ widget: widgetType, action: actionId, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), as: action.as, params: auditParams, exitCode: r.exitCode, output: r.stdout.slice(0, 200) }).slice(0, 900),
@@ -110,6 +157,7 @@ export async function runWidgetAction(
     }
     try {
       const r = await runAction(serverId, action, body.params);
+      if (r.success) await invalidateActionDatasets(serverId, widgetType, action);
       await logAudit({
         userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: r.success ? 'success' : 'failure',
         details: JSON.stringify({ widget: widgetType, action: actionId, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), as: action.as, params: auditParams, exitCode: r.exitCode, output: r.stdout.slice(0, 200) }).slice(0, 900),

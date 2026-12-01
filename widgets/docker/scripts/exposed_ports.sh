@@ -13,13 +13,16 @@ D=docker; $D ps >/dev/null 2>&1 || { command -v sudo >/dev/null 2>&1 && sudo -n 
 $D ps >/dev/null 2>&1 || fail 'Docker is not available to this account'
 tmp=$(mktemp -d) || fail 'cannot create a temporary folder'
 trap 'rm -rf "$tmp"' EXIT
+
 jmsg() { printf '%s' "$1" | tr '\n\t' '  ' | tr -d '[:cntrl:]' | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' | cut -c1-400; }
 answer_error() { printf '{"fill":{"port":[]},"errors":["%s"],"notes":[]}\n' "$(jmsg "$1")"; exit 0; }
 
 # the image (pulled when missing)
 if ! $D image inspect --format '{{.Id}}' "$ref" >/dev/null 2>&1; then
+  registry_env "$ref"
   if ! $D pull "$ref" >/dev/null 2>"$tmp/pullerr" < /dev/null; then
-    answer_error "The image $ref is not on this host and could not be pulled: $(tr -d '\r' < "$tmp/pullerr" | sed '/^$/d' | tail -n 1)"
+    msg=$(tr -d '\r' < "$tmp/pullerr" | sed '/^$/d' | tail -n 1)
+    answer_error "The image $ref is not on this host and could not be pulled: $msg$(registry_hint "$msg")"
   fi
 fi
 # one declared port per line, e.g. 80/tcp (the template prints the keys of the map)
