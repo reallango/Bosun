@@ -134,9 +134,24 @@ else
 fi
 
 # ---- QEMU processes no manager owns ------------------------------------------------------------------------------
+# A QEMU process a manager started is not "unmanaged": libvirt names its guest (`-name guest=`), and Incus and LXD point
+# every path of theirs at /var/lib/incus, /run/incus, /var/lib/lxd or /var/snap/lxd. A QEMU whose parent is one of those
+# managers' helpers is theirs as well, whatever its command line says. Only a stand-alone QEMU is reported.
 unmanaged=0
 if have ps; then
-  unmanaged=$(ps -eo args= 2>/dev/null | grep -E '^[^ ]*qemu-system-' | grep -v -- '-name guest=' | grep -c . || true)
+  managers=$(ps -eo pid=,comm= 2>/dev/null | awk '$2 ~ /^(incusd|lxd|forkexec|forkuevent|libvirtd|virtqemud)$/ { printf " %s ", $1 }' || true)
+  unmanaged=$(ps -eo pid=,ppid=,args= 2>/dev/null | awk -v managers=" $managers " '
+    {
+      ppid = $2
+      args = $0
+      sub(/^[ \t]*[0-9]+[ \t]+[0-9]+[ \t]*/, "", args)
+      if (args !~ /^[^ ]*qemu-system-/) next
+      if (args ~ /-name guest=/) next
+      if (args ~ /\/var\/lib\/incus|\/run\/incus|\/var\/lib\/lxd|\/var\/snap\/lxd/) next
+      if (index(managers, " " ppid " ")) next
+      n++
+    }
+    END { print n + 0 }' || true)
 fi
 if [ "$unmanaged" -gt 0 ]; then
   add qemu_unmanaged 'Unmanaged QEMU' true true false '' "$unmanaged" 'QEMU processes are running outside a manager; Bosun cannot control them' unmanaged
