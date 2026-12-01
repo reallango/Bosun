@@ -2,8 +2,8 @@
   "schema": 1,
   "id": "vm",
   "name": "Virtual Machines",
-  "version": "0.1.0",
-  "description": "Find the VM software on a Linux or Windows host: libvirt/KVM, Proxmox VE, Incus and LXD, VirtualBox, VMware, Xen and TrueNAS, with why each one is or is not usable for this account, and the host's virtualisation capabilities. Scans on demand; nothing runs on a host where the scan found nothing.",
+  "version": "0.2.0",
+  "description": "Find the VM software on a Linux or Windows host and list its virtual machines with their state and resources: libvirt/KVM and Hyper-V today, with the reasons a backend is not usable for this account, the host's virtualisation capabilities, and start, shutdown, reboot, suspend, resume, force off and reset. Scans on demand; nothing runs on a host where the scan found nothing.",
   "author": "Bosun",
   "requires": {
     "api": 20
@@ -12,7 +12,7 @@
     {
       "id": "vm.view",
       "label": "See virtual machines",
-      "description": "See the Virtual Machines widget and the backends a scan found on a server.",
+      "description": "See the Virtual Machines widget, the backends a scan found on a server and the VMs it lists.",
       "group": "Virtual Machines",
       "defaultLevel": "viewer",
       "risk": "low",
@@ -26,13 +26,31 @@
       "defaultLevel": "operator",
       "risk": "medium",
       "scope": "server"
+    },
+    {
+      "id": "vm.control",
+      "label": "Control VM power",
+      "description": "Start, shut down, reboot, suspend and resume the virtual machines of a server.",
+      "group": "Virtual Machines",
+      "defaultLevel": "operator",
+      "risk": "medium",
+      "scope": "server"
+    },
+    {
+      "id": "vm.force",
+      "label": "Force VM power changes",
+      "description": "Force a virtual machine off and reset it, which can lose unsaved data inside the guest.",
+      "group": "Virtual Machines",
+      "defaultLevel": "admin",
+      "risk": "high",
+      "scope": "server"
     }
   ],
   "widgets": [
     {
       "type": "vm",
       "display_name": "Virtual Machines",
-      "description": "The VM software on this host, whether Bosun can use it, and the host's virtualisation capabilities",
+      "description": "The virtual machines of this host, their state and resources, with power controls",
       "icon": "layers",
       "category": "system",
       "default_size": {
@@ -56,17 +74,66 @@
             "windows": "scripts/detect.ps1",
             "params": {}
           },
-          "status": {
+          "vms": {
             "as": "service",
-            "timeoutSec": 90,
-            "linux": "scripts/status.sh",
-            "windows": "scripts/status.ps1",
+            "timeoutSec": 60,
+            "linux": "scripts/vms.sh",
+            "windows": "scripts/vms.ps1",
             "params": {
               "backends": {
                 "type": "string",
                 "maxLength": 200,
                 "pattern": "^[a-z_,]*$",
                 "description": "The usable backend ids the scan found, comma separated."
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[a-z]*$",
+                "description": "How the scan reaches libvirt: empty, or sudo."
+              }
+            }
+          },
+          "control": {
+            "as": "service",
+            "timeoutSec": 60,
+            "linux": "scripts/control.sh",
+            "windows": "scripts/control.ps1",
+            "params": {
+              "backend": {
+                "type": "string",
+                "values": [
+                  "libvirt",
+                  "hyperv"
+                ],
+                "maxLength": 20,
+                "description": "The backend the VM belongs to."
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The libvirt domain UUID or the Hyper-V VMId."
+              },
+              "op": {
+                "type": "string",
+                "maxLength": 10,
+                "values": [
+                  "start",
+                  "shutdown",
+                  "reboot",
+                  "suspend",
+                  "resume",
+                  "destroy",
+                  "reset"
+                ],
+                "description": "The power operation to run."
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[a-z]*$",
+                "description": "How the scan reaches libvirt: empty, or sudo."
               }
             }
           }
@@ -75,13 +142,14 @@
           "source": "command",
           "as": "service",
           "command": "",
-          "script": "status",
+          "script": "vms",
           "args": {
-            "backends": "config.vm.usable_csv"
+            "backends": "config.vm.usable_csv",
+            "access": "config.vm.access"
           },
           "parse": "json",
           "cacheSec": 30,
-          "timeoutSec": 90,
+          "timeoutSec": 60,
           "permission": "vm.view",
           "when": {
             "field": "config.vm.usable_count",
@@ -110,11 +178,430 @@
               "vm.usable": "usable",
               "vm.usable_count": "usable_count",
               "vm.usable_csv": "usable_csv",
+              "vm.access": "access",
               "vm.host": "host"
             },
             "after": "refresh"
+          },
+          {
+            "id": "rescan",
+            "label": "Rescan",
+            "description": "Look for VM software on this server again",
+            "icon": "refresh-cw",
+            "permission": "vm.scan",
+            "kind": "script",
+            "variants": [
+              {
+                "script": "detect"
+              }
+            ],
+            "params": {},
+            "job": true,
+            "stores": "config",
+            "configMap": {
+              "vm.scanned_at": "scanned_at",
+              "vm.backends": "backends",
+              "vm.usable": "usable",
+              "vm.usable_count": "usable_count",
+              "vm.usable_csv": "usable_csv",
+              "vm.access": "access",
+              "vm.host": "host"
+            },
+            "after": "refresh"
+          },
+          {
+            "id": "start",
+            "label": "Start",
+            "icon": "play",
+            "permission": "vm.control",
+            "target": {
+              "kind": "vm",
+              "param": "id"
+            },
+            "kind": "script",
+            "after": "refresh",
+            "when": {
+              "field": "state",
+              "in": [
+                "shut off",
+                "saved",
+                "other"
+              ]
+            },
+            "params": {
+              "backend": {
+                "type": "string",
+                "values": [
+                  "libvirt",
+                  "hyperv"
+                ],
+                "maxLength": 20,
+                "from": "backend",
+                "description": "The backend the row came from."
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 36,
+                "from": "id",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The libvirt domain UUID or the Hyper-V VMId."
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "from": "access",
+                "pattern": "^[a-z]*$",
+                "description": "How the scan reaches libvirt: empty, or sudo for passwordless sudo."
+              }
+            },
+            "variants": [
+              {
+                "script": "control",
+                "args": {
+                  "op": "literal:start"
+                }
+              }
+            ]
+          },
+          {
+            "id": "shutdown",
+            "label": "Shut down",
+            "icon": "power",
+            "permission": "vm.control",
+            "target": {
+              "kind": "vm",
+              "param": "id"
+            },
+            "kind": "script",
+            "after": "refresh",
+            "when": {
+              "field": "state",
+              "equals": "running"
+            },
+            "params": {
+              "backend": {
+                "type": "string",
+                "values": [
+                  "libvirt",
+                  "hyperv"
+                ],
+                "maxLength": 20,
+                "from": "backend",
+                "description": "The backend the row came from."
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 36,
+                "from": "id",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The libvirt domain UUID or the Hyper-V VMId."
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "from": "access",
+                "pattern": "^[a-z]*$",
+                "description": "How the scan reaches libvirt: empty, or sudo for passwordless sudo."
+              }
+            },
+            "variants": [
+              {
+                "script": "control",
+                "args": {
+                  "op": "literal:shutdown"
+                }
+              }
+            ],
+            "confirm": {
+              "title": "Shut down {name}?",
+              "text": "The guest is asked to shut down gracefully. Anything it is serving stops when it does.",
+              "destructive": true
+            }
+          },
+          {
+            "id": "reboot",
+            "label": "Reboot",
+            "icon": "rotate-cw",
+            "permission": "vm.control",
+            "target": {
+              "kind": "vm",
+              "param": "id"
+            },
+            "kind": "script",
+            "after": "refresh",
+            "when": {
+              "field": "state",
+              "equals": "running"
+            },
+            "params": {
+              "backend": {
+                "type": "string",
+                "values": [
+                  "libvirt",
+                  "hyperv"
+                ],
+                "maxLength": 20,
+                "from": "backend",
+                "description": "The backend the row came from."
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 36,
+                "from": "id",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The libvirt domain UUID or the Hyper-V VMId."
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "from": "access",
+                "pattern": "^[a-z]*$",
+                "description": "How the scan reaches libvirt: empty, or sudo for passwordless sudo."
+              }
+            },
+            "variants": [
+              {
+                "script": "control",
+                "args": {
+                  "op": "literal:reboot"
+                }
+              }
+            ],
+            "confirm": {
+              "title": "Reboot {name}?",
+              "text": "The guest is asked to reboot. Anything it is serving is interrupted.",
+              "destructive": true
+            }
+          },
+          {
+            "id": "suspend",
+            "label": "Suspend",
+            "icon": "pause",
+            "permission": "vm.control",
+            "target": {
+              "kind": "vm",
+              "param": "id"
+            },
+            "kind": "script",
+            "after": "refresh",
+            "when": {
+              "field": "state",
+              "equals": "running"
+            },
+            "params": {
+              "backend": {
+                "type": "string",
+                "values": [
+                  "libvirt",
+                  "hyperv"
+                ],
+                "maxLength": 20,
+                "from": "backend",
+                "description": "The backend the row came from."
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 36,
+                "from": "id",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The libvirt domain UUID or the Hyper-V VMId."
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "from": "access",
+                "pattern": "^[a-z]*$",
+                "description": "How the scan reaches libvirt: empty, or sudo for passwordless sudo."
+              }
+            },
+            "variants": [
+              {
+                "script": "control",
+                "args": {
+                  "op": "literal:suspend"
+                }
+              }
+            ]
+          },
+          {
+            "id": "resume",
+            "label": "Resume",
+            "icon": "play",
+            "permission": "vm.control",
+            "target": {
+              "kind": "vm",
+              "param": "id"
+            },
+            "kind": "script",
+            "after": "refresh",
+            "when": {
+              "field": "state",
+              "equals": "paused"
+            },
+            "params": {
+              "backend": {
+                "type": "string",
+                "values": [
+                  "libvirt",
+                  "hyperv"
+                ],
+                "maxLength": 20,
+                "from": "backend",
+                "description": "The backend the row came from."
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 36,
+                "from": "id",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The libvirt domain UUID or the Hyper-V VMId."
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "from": "access",
+                "pattern": "^[a-z]*$",
+                "description": "How the scan reaches libvirt: empty, or sudo for passwordless sudo."
+              }
+            },
+            "variants": [
+              {
+                "script": "control",
+                "args": {
+                  "op": "literal:resume"
+                }
+              }
+            ]
+          },
+          {
+            "id": "destroy",
+            "label": "Force off",
+            "icon": "square",
+            "permission": "vm.force",
+            "target": {
+              "kind": "vm",
+              "param": "id"
+            },
+            "kind": "script",
+            "after": "refresh",
+            "when": {
+              "field": "state",
+              "in": [
+                "running",
+                "paused",
+                "saved",
+                "other"
+              ]
+            },
+            "params": {
+              "backend": {
+                "type": "string",
+                "values": [
+                  "libvirt",
+                  "hyperv"
+                ],
+                "maxLength": 20,
+                "from": "backend",
+                "description": "The backend the row came from."
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 36,
+                "from": "id",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The libvirt domain UUID or the Hyper-V VMId."
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "from": "access",
+                "pattern": "^[a-z]*$",
+                "description": "How the scan reaches libvirt: empty, or sudo for passwordless sudo."
+              }
+            },
+            "variants": [
+              {
+                "script": "control",
+                "args": {
+                  "op": "literal:destroy"
+                }
+              }
+            ],
+            "confirm": {
+              "title": "Force off {name}?",
+              "text": "This is a hard power off: the guest is not asked, and unsaved data in it is lost.",
+              "destructive": true
+            }
+          },
+          {
+            "id": "reset",
+            "label": "Reset",
+            "icon": "refresh-cw",
+            "permission": "vm.force",
+            "target": {
+              "kind": "vm",
+              "param": "id"
+            },
+            "kind": "script",
+            "after": "refresh",
+            "when": {
+              "field": "state",
+              "equals": "running"
+            },
+            "params": {
+              "backend": {
+                "type": "string",
+                "values": [
+                  "libvirt",
+                  "hyperv"
+                ],
+                "maxLength": 20,
+                "from": "backend",
+                "description": "The backend the row came from."
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 36,
+                "from": "id",
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The libvirt domain UUID or the Hyper-V VMId."
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "from": "access",
+                "pattern": "^[a-z]*$",
+                "description": "How the scan reaches libvirt: empty, or sudo for passwordless sudo."
+              }
+            },
+            "variants": [
+              {
+                "script": "control",
+                "args": {
+                  "op": "literal:reset"
+                }
+              }
+            ],
+            "confirm": {
+              "title": "Reset {name}?",
+              "text": "This is a hard reset: the guest is not asked, and unsaved data in it is lost.",
+              "destructive": true
+            }
           }
         ],
+        "looks": {
+          "default": "table",
+          "options": [
+            {
+              "id": "table",
+              "label": "Table"
+            },
+            {
+              "id": "dashboard",
+              "label": "Dashboard"
+            }
+          ]
+        },
         "view": {
           "type": "layout",
           "blocks": [
@@ -133,94 +620,6 @@
               "type": "jobProgress"
             },
             {
-              "type": "info",
-              "when": {
-                "field": "config.vm.scanned_at",
-                "exists": true
-              },
-              "items": [
-                {
-                  "label": "Scanned",
-                  "value": "{config.vm.scanned_at}"
-                },
-                {
-                  "label": "Usable backends",
-                  "value": "{config.vm.usable_count}"
-                }
-              ]
-            },
-            {
-              "type": "notice",
-              "level": "warning",
-              "text": "No usable VM software found. The backends below say why.",
-              "when": {
-                "all": [
-                  {
-                    "field": "config.vm.scanned_at",
-                    "exists": true
-                  },
-                  {
-                    "field": "config.vm.usable_count",
-                    "equals": 0
-                  }
-                ]
-              }
-            },
-            {
-              "type": "view",
-              "when": {
-                "field": "config.vm.scanned_at",
-                "exists": true
-              },
-              "path": "config.vm.backends",
-              "view": {
-                "type": "table",
-                "columns": [
-                  {
-                    "title": "Backend",
-                    "value": "{name}"
-                  },
-                  {
-                    "title": "State",
-                    "value": "{state}",
-                    "format": "badge",
-                    "tones": {
-                      "usable": "success",
-                      "installed": "warning",
-                      "managed": "warning"
-                    }
-                  },
-                  {
-                    "title": "Version",
-                    "value": "{version}"
-                  },
-                  {
-                    "title": "VMs",
-                    "value": "{vm_count}",
-                    "sort": "vm_count"
-                  },
-                  {
-                    "title": "Note",
-                    "value": "{note}"
-                  }
-                ],
-                "empty": "No VM software found"
-              }
-            },
-            {
-              "type": "notice",
-              "level": "warning",
-              "text": "A usable backend stopped answering: {data.missing_text}. Rescan to look again.",
-              "action": "scan",
-              "actionLabel": "Rescan",
-              "when": {
-                "count": {
-                  "path": "data.missing"
-                },
-                "gt": 0
-              }
-            },
-            {
               "type": "text",
               "text": "Checking the usable backends\u2026",
               "when": {
@@ -237,50 +636,333 @@
               }
             },
             {
-              "type": "view",
+              "type": "notice",
+              "level": "warning",
+              "text": "No usable VM software found. The scan below says why.",
               "when": {
-                "field": "data.checked_at",
-                "exists": true
+                "all": [
+                  {
+                    "field": "config.vm.scanned_at",
+                    "exists": true
+                  },
+                  {
+                    "field": "config.vm.usable_count",
+                    "equals": 0
+                  }
+                ]
+              }
+            },
+            {
+              "type": "notice",
+              "level": "warning",
+              "text": "A usable backend stopped answering: {data.missing_text}. Rescan to look again.",
+              "action": "rescan",
+              "actionLabel": "Rescan",
+              "when": {
+                "count": {
+                  "path": "data.missing"
+                },
+                "gt": 0
+              }
+            },
+            {
+              "type": "section",
+              "title": "Virtual machines",
+              "defaultOpen": true,
+              "summary": "{data.summary_text}",
+              "when": {
+                "all": [
+                  {
+                    "field": "data.checked_at",
+                    "exists": true
+                  },
+                  {
+                    "field": "config.look",
+                    "equals": "table"
+                  }
+                ]
               },
-              "path": "data.backends",
+              "blocks": [
+                {
+                  "type": "view",
+                  "path": "data.vms",
+                  "view": {
+                    "type": "table",
+                    "columns": [
+                      {
+                        "title": "Name",
+                        "value": "{name}",
+                        "sort": "name"
+                      },
+                      {
+                        "title": "Backend",
+                        "value": "{backend_name}",
+                        "sort": "backend"
+                      },
+                      {
+                        "title": "State",
+                        "value": "{state}",
+                        "format": "badge",
+                        "sort": "state",
+                        "tones": {
+                          "running": "success",
+                          "paused": "warning",
+                          "saved": "warning",
+                          "other": "danger"
+                        }
+                      },
+                      {
+                        "title": "vCPU",
+                        "value": "{vcpus}",
+                        "sort": "vcpus"
+                      },
+                      {
+                        "title": "Memory",
+                        "value": "{memory_mb}",
+                        "format": "mb",
+                        "sort": "memory_mb"
+                      },
+                      {
+                        "title": "Disk",
+                        "value": "{disk_gb} GB",
+                        "sort": "disk_gb",
+                        "hideBelow": "md"
+                      },
+                      {
+                        "title": "Uptime",
+                        "value": "{uptime}",
+                        "format": "duration",
+                        "sort": "uptime",
+                        "hideBelow": "md"
+                      },
+                      {
+                        "title": "Autostart",
+                        "value": "{autostart}",
+                        "format": "badge",
+                        "sort": "autostart",
+                        "hideBelow": "lg"
+                      }
+                    ],
+                    "rowActions": [
+                      "start",
+                      "shutdown",
+                      "reboot",
+                      "suspend",
+                      "resume",
+                      "destroy",
+                      "reset"
+                    ],
+                    "defaultSort": {
+                      "column": "Name",
+                      "dir": "asc"
+                    },
+                    "empty": "No VMs on this server"
+                  }
+                }
+              ]
+            },
+            {
+              "type": "stat",
+              "when": {
+                "all": [
+                  {
+                    "field": "data.checked_at",
+                    "exists": true
+                  },
+                  {
+                    "field": "config.look",
+                    "equals": "dashboard"
+                  }
+                ]
+              },
+              "items": [
+                {
+                  "label": "Running",
+                  "count": {
+                    "path": "data.running_vms"
+                  },
+                  "tone": "success"
+                },
+                {
+                  "label": "Total",
+                  "count": {
+                    "path": "data.vms"
+                  }
+                },
+                {
+                  "label": "Stopped",
+                  "count": {
+                    "path": "data.vms",
+                    "where": {
+                      "field": "state",
+                      "notEquals": "running"
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "type": "view",
+              "path": "data.running_vms",
+              "when": {
+                "all": [
+                  {
+                    "field": "data.checked_at",
+                    "exists": true
+                  },
+                  {
+                    "field": "config.look",
+                    "equals": "dashboard"
+                  }
+                ]
+              },
               "view": {
                 "type": "table",
                 "columns": [
                   {
-                    "title": "Backend",
+                    "title": "Name",
                     "value": "{name}"
                   },
                   {
-                    "title": "State",
-                    "value": "{ok}",
-                    "format": "badge",
-                    "tones": {
-                      "true": "success",
-                      "false": "danger"
-                    }
+                    "title": "Backend",
+                    "value": "{backend_name}"
                   },
                   {
-                    "title": "VMs",
-                    "value": "{vm_count}",
-                    "sort": "vm_count"
-                  },
-                  {
-                    "title": "Note",
-                    "value": "{note}"
+                    "title": "Uptime",
+                    "value": "{uptime}",
+                    "format": "duration"
                   }
                 ],
-                "empty": "Nothing to show"
+                "rowActions": [
+                  "shutdown",
+                  "reboot",
+                  "destroy"
+                ],
+                "empty": "No VM is running"
               }
             },
             {
-              "type": "buttons",
-              "actions": [
-                "scan"
-              ],
-              "when": {
-                "field": "config.vm.scanned_at",
-                "exists": true
-              }
+              "type": "section",
+              "title": "Scan",
+              "defaultOpen": false,
+              "summary": "{config.vm.usable_count} usable backend(s)",
+              "blocks": [
+                {
+                  "type": "info",
+                  "when": {
+                    "field": "config.vm.scanned_at",
+                    "exists": true
+                  },
+                  "items": [
+                    {
+                      "label": "Scanned",
+                      "value": "{config.vm.scanned_at}"
+                    },
+                    {
+                      "label": "Usable backends",
+                      "value": "{config.vm.usable_count}"
+                    }
+                  ]
+                },
+                {
+                  "type": "view",
+                  "path": "config.vm.backends",
+                  "when": {
+                    "field": "config.vm.scanned_at",
+                    "exists": true
+                  },
+                  "view": {
+                    "type": "table",
+                    "columns": [
+                      {
+                        "title": "Backend",
+                        "value": "{name}"
+                      },
+                      {
+                        "title": "State",
+                        "value": "{state}",
+                        "format": "badge",
+                        "tones": {
+                          "usable": "success",
+                          "installed": "warning",
+                          "managed": "warning",
+                          "absent": "danger"
+                        }
+                      },
+                      {
+                        "title": "Version",
+                        "value": "{version}"
+                      },
+                      {
+                        "title": "VMs",
+                        "value": "{vm_count}",
+                        "sort": "vm_count"
+                      },
+                      {
+                        "title": "Note",
+                        "value": "{note}"
+                      }
+                    ],
+                    "empty": "No VM software found"
+                  }
+                },
+                {
+                  "type": "view",
+                  "path": "data.backends",
+                  "when": {
+                    "field": "data.checked_at",
+                    "exists": true
+                  },
+                  "view": {
+                    "type": "table",
+                    "columns": [
+                      {
+                        "title": "Backend",
+                        "value": "{name}"
+                      },
+                      {
+                        "title": "Answers",
+                        "value": "{ok}",
+                        "format": "badge",
+                        "tones": {
+                          "true": "success",
+                          "false": "danger"
+                        }
+                      },
+                      {
+                        "title": "VMs",
+                        "value": "{vm_count}",
+                        "sort": "vm_count"
+                      },
+                      {
+                        "title": "Note",
+                        "value": "{note}"
+                      }
+                    ],
+                    "empty": "Nothing to show"
+                  }
+                },
+                {
+                  "type": "buttons",
+                  "actions": [
+                    "scan"
+                  ],
+                  "when": {
+                    "field": "config.vm.scanned_at",
+                    "exists": false
+                  }
+                },
+                {
+                  "type": "buttons",
+                  "actions": [
+                    "rescan"
+                  ],
+                  "when": {
+                    "field": "config.vm.scanned_at",
+                    "exists": true
+                  }
+                }
+              ]
             }
           ]
         }

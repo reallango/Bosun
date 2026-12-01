@@ -2,7 +2,8 @@
 # Virtual Machines (Linux): which VM software this host has, whether Bosun can use it as this account, and the host
 # capabilities later stages need (KVM, CPU virtualisation, whether this is itself a VM, the package manager). Read-only:
 # every probe has a short timeout and `sudo -n` is the only way to raise rights (never a password prompt). One JSON object:
-#   {"scanned_at":ISO,"backends":[{...}],"usable":[ids],"usable_count":n,"host":{...}}
+#   {"scanned_at":ISO,"backends":[{...}],"usable":[ids],"usable_count":n,"usable_csv":"...","access":"...","host":{...}}
+# `access` records how libvirt is reached: `sudo` means every later libvirt script must run `sudo -n virsh ...`.
 # Every value is JSON-escaped; nothing here is a secret.
 esc() { printf '%s' "$1" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g' | cut -c1-200; }
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -16,6 +17,7 @@ backends=''
 usable=''
 usable_csv=''
 usable_count=0
+libvirt_access=''
 add() {
   # id name installed running usable version vm_count note state
   backends="${backends}${backends:+,}{\"id\":\"$(esc "$1")\",\"name\":\"$(esc "$2")\",\"installed\":$(bool "$3"),\"running\":$(bool "$4"),\"usable\":$(bool "$5"),\"version\":\"$(esc "$6")\",\"vm_count\":$(num "$7"),\"note\":\"$(esc "$8")\",\"state\":\"$(esc "$9")\"}"
@@ -64,8 +66,11 @@ if [ "$libvirt_installed" = true ]; then
   if [ "$libvirt_running" = false ] && { pgrep -x libvirtd >/dev/null 2>&1 || pgrep -x virtqemud >/dev/null 2>&1; }; then libvirt_running=true; fi
   virsh_cmd='virsh -c qemu:///system'
   libvirt_usable=false
+  libvirt_access=''
   if run $virsh_cmd list --all >/dev/null 2>&1; then libvirt_usable=true; virsh_prefix=$virsh_cmd;
-  elif have sudo && run sudo -n $virsh_cmd list --all >/dev/null 2>&1; then libvirt_usable=true; virsh_prefix="sudo -n $virsh_cmd"; fi
+  elif have sudo && run sudo -n $virsh_cmd list --all >/dev/null 2>&1; then
+    libvirt_usable=true; virsh_prefix="sudo -n $virsh_cmd"; libvirt_access=sudo
+  fi
   version=$(run virsh --version | head -n 1)
   [ -n "$version" ] || version=$(run libvirtd --version | sed -n 's/.*libvirtd[^0-9]*\([0-9][0-9.]*\).*/\1/p' | head -n 1)
   vm_count=0; libvirt_note=''
@@ -216,7 +221,7 @@ else
   add qemu_unmanaged 'Unmanaged QEMU' false false false '' 0 'No unmanaged QEMU processes are running' absent
 fi
 
-printf '{"scanned_at":"%s","backends":[%s],"usable":[%s],"usable_count":%s,"usable_csv":"%s","host":{"os":"%s","id_like":"%s","kvm":%s,"cpu_virt":%s,"nested":%s,"is_vm":%s,"virt":"%s","package_manager":"%s"}}\n' \
-  "$(esc "$now")" "$backends" "$usable" "$usable_count" "$(esc "$usable_csv")" \
+printf '{"scanned_at":"%s","backends":[%s],"usable":[%s],"usable_count":%s,"usable_csv":"%s","access":"%s","host":{"os":"%s","id_like":"%s","kvm":%s,"cpu_virt":%s,"nested":%s,"is_vm":%s,"virt":"%s","package_manager":"%s"}}\n' \
+  "$(esc "$now")" "$backends" "$usable" "$usable_count" "$(esc "$usable_csv")" "$(esc "$libvirt_access")" \
   "$(esc "$os")" "$(esc "$id_like")" "$(bool "$kvm")" "$(bool "$cpu_virt")" "$(bool "$nested")" "$(bool "$is_vm")" "$(esc "$virt")" "$(esc "$package_manager")"
 exit 0
