@@ -82,26 +82,32 @@ export function useActionRunner(o: Options) {
 
   // A web terminal asks for the person's own login and is only available to Full access; the action's permission still applies.
   const allowed = useCallback((a: PublicAction) => can(a.permission, o.serverId) && (a.kind !== 'terminal' || hasRole(user?.role, 'admin')), [can, o.serverId, user?.role]);
+  // Bosun's own power action always asks first, even if the package left `confirm` out.
+  const needsConfirm = useCallback((a: PublicAction) => !!a.confirm || a.kind === 'power', []);
 
   /** Runs the action; throws when it fails (a confirmation dialog shows the message). Resolves with the job id for a background job. */
   const run = useCallback(async (action: PublicAction, row: Row | null, override?: Record<string, unknown>, extra?: SubmitExtra): Promise<{ jobId?: string }> => {
     setBusy(action.id);
     try {
       const d = await apiAction(fetchWithAuth, `/api/servers/${o.serverId}/widget-actions/${encodeURIComponent(o.widgetType)}/${encodeURIComponent(action.id)}`, 'POST', {
-        params: override ?? paramsFor(action, row), ...(action.confirm ? { confirm: true } : {}), ...(o.version >= 2 ? { widgetId: o.widgetId } : {}),
+        params: override ?? paramsFor(action, row), ...(needsConfirm(action) ? { confirm: true } : {}), ...(o.version >= 2 ? { widgetId: o.widgetId } : {}),
         ...(extra?.origin ? { origin: extra.origin } : {}), ...(extra?.savedFrom ? { savedFrom: extra.savedFrom } : {}),
       }) as { success?: boolean; output?: string; error?: string; exitCode?: number; timedOut?: boolean; message?: string; jobId?: string };
       if (d.jobId) { setNotice(`${action.label} started. Follow it with the bell at the top (Tasks): its steps, its log, and the way back to this screen.`); await refreshJob(); return { jobId: d.jobId }; }   // started in the background
       const text = [d.output, d.error].filter(s => s && s.trim()).join('\n').trim();
       if (!d.success) throw new Error((d.message || text).slice(0, 300) || (d.timedOut ? 'The command timed out' : `The command failed (exit ${d.exitCode})`));
-      if (action.result === 'text') setOutput({ title: `${action.label}${row && o.rowTitle ? `: ${o.rowTitle(row)}` : ''}`, text: text || '(no output)' });
+      if (action.kind === 'power') {
+        const name = (o.templateContext as { server?: { name?: string } } | null)?.server?.name || 'the server';
+        setNotice(`${action.power === 'shutdown' ? 'Shutdown' : 'Restart'} sent to ${name}`);
+      } else if (action.result === 'text') setOutput({ title: `${action.label}${row && o.rowTitle ? `: ${o.rowTitle(row)}` : ''}`, text: text || '(no output)' });
       else if (action.result === 'toast') setNotice(`${action.label}: ${d.message || (text ? text.split('\n')[0].slice(0, 120) : 'done')}`);
-      if (action.after === 'refresh') setTimeout(o.changed, 2500);
+      // A power action takes the host down: look again once it is back (the poller also re-checks its data).
+      if (action.after === 'refresh' || action.kind === 'power') setTimeout(o.changed, action.kind === 'power' ? 10_000 : 2500);
       return {};
     } finally {
       setBusy(null);
     }
-  }, [o.serverId, o.widgetType, o.widgetId, o.version, o.rowTitle, o.changed, refreshJob]);
+  }, [o.serverId, o.widgetType, o.widgetId, o.version, o.rowTitle, o.changed, o.templateContext, refreshJob, needsConfirm]);
 
   /** Wait until a background job ends; throws when it failed, was cancelled or disappeared. */
   const waitForJob = useCallback(async (jobId: string): Promise<void> => {
@@ -130,32 +136,38 @@ export function useActionRunner(o: Options) {
         .catch(err => setNotice(`${action.label}: ${err instanceof Error ? err.message : String(err)}`));
       return;
     }
-    if (action.confirm) setPending({ action, row, params });
+    if (needsConfirm(action)) setPending({ action, row, params });
     else run(action, row, params).catch(err => setNotice(`${action.label} failed: ${err instanceof Error ? err.message : String(err)}`));
-  }, [o, run]);
+  }, [o, run, needsConfirm]);
 
   /** Like `start` for a form that wants to know how it went: resolves true when the action ran and succeeded. */
   const submit = useCallback((action: PublicAction, params: Record<string, unknown>, extra?: SubmitExtra): Promise<SubmitResult> => {
-    if (action.confirm) {
+    if (needsConfirm(action)) {
       settled.current = false;
       lastConfirmError.current = undefined;
       return new Promise<SubmitResult>(resolve => setPending({ action, row: null, params, extra, resolve }));
     }
     // The message goes back to the form that asked (it shows it where the person is looking), not to the page behind a pop-up.
     return run(action, null, params, extra).then(() => ({ ok: true }), err => ({ ok: false, error: err instanceof Error ? err.message : String(err) }));
-  }, [run]);
+  }, [run, needsConfirm]);
 
   const confirmCtx = (pending?.row ?? o.templateContext) as unknown;
+  const powerConfirm = pending?.action.kind === 'power' ? pending.action.power : undefined;
+  const powerServer = (o.templateContext as { server?: { name?: string } } | null)?.server?.name || 'the server';
+  const fallbackTitle = powerConfirm ? `${powerConfirm === 'shutdown' ? 'Shut down' : 'Restart'} ${powerServer}?` : '';
+  const fallbackText = powerConfirm
+    ? `${powerServer} will ${powerConfirm === 'shutdown' ? 'shut down' : 'restart'}. Running services and sessions on it are interrupted and it is unreachable until it is back up. This action will be logged.`
+    : (pending?.action.label ?? '');
 
   const dialogs = (
     <>
       <ConfirmActionDialog
         open={!!pending}
         onOpenChange={open => { if (!open) { if (pending?.resolve && !settled.current) pending.resolve({ ok: false, error: lastConfirmError.current }); setPending(null); } }}
-        title={pending?.action.confirm ? fillTemplate(pending.action.confirm.title, confirmCtx) : ''}
-        description={pending?.action.confirm?.text ? fillTemplate(pending.action.confirm.text, confirmCtx) : (pending?.action.label ?? '')}
+        title={pending?.action.confirm ? fillTemplate(pending.action.confirm.title, confirmCtx) : fallbackTitle}
+        description={pending?.action.confirm?.text ? fillTemplate(pending.action.confirm.text, confirmCtx) : fallbackText}
         confirmLabel={pending?.action.label ?? ''}
-        destructive={!!pending?.action.confirm?.destructive}
+        destructive={!!pending?.action.confirm?.destructive || !!powerConfirm}
         requireText={pending?.action.confirm?.requireText ? fillTemplate(pending.action.confirm.requireText, confirmCtx) : undefined}
         onConfirm={async () => {
           if (!pending) return;

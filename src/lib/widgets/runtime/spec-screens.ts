@@ -175,7 +175,7 @@ function checkEditors(blocks: Block[], actions: ActionSpec[], datasets: Record<s
     for (const s of b.submits) {
       const a = byId.get(s.action);
       if (!a) return `an editor submits to the unknown action "${s.action}"`;
-      if (a.kind === 'terminal' || a.kind === 'screen') return `an editor cannot submit to the ${a.kind} action "${a.id}"`;
+      if (a.kind === 'terminal' || a.kind === 'screen' || a.kind === 'power') return `an editor cannot submit to the ${a.kind} action "${a.id}"`;
       const p: ParamSpec | undefined = b.param ? a.params[b.param] : undefined;
       if (b.param && (!p || p.type !== 'text')) return `action "${a.id}" must declare "${b.param}" as a text parameter to receive the editor's settings`;
       for (const [name, spec] of Object.entries(a.params)) {

@@ -141,6 +141,9 @@ export async function runAction(serverId: string, action: ActionSpec, params: un
   if (action.kind === 'terminal') {
     throw new RuntimeError('This action opens a terminal, not a command: call it through the widget-actions endpoint to get an API terminal token.', 400, 'NOT_RUNNABLE');
   }
+  if (action.kind === 'power') {
+    throw new RuntimeError('This action restarts the server through Bosun; call it through the widget-actions endpoint.', 400, 'NOT_RUNNABLE');
+  }
   const server = await loadServer(serverId);
   const template = commandFor(action, server.platform);
   if (template === null) throw new RuntimeError(`"${action.label}" is not available on Windows hosts`, 409, 'PLATFORM_UNSUPPORTED');

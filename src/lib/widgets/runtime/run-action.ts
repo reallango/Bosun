@@ -18,6 +18,7 @@ import { getJob, getOriginEnc, redactParams } from '@/lib/widgets/jobs/store';
 import { explainElevatedFor } from '@/lib/widgets/runtime/elevated';
 import { unsealParams } from '@/lib/widgets/runtime/dataset-secrets';
 import { targetName } from '@/lib/widgets/runtime/sealed-secrets';
+import { performServerPower } from '@/lib/servers/power';
 
 export interface ActionBody { params?: unknown; confirm?: unknown; ref?: unknown; widgetId?: unknown; origin?: unknown; savedFrom?: unknown }
 
@@ -42,6 +43,22 @@ export async function runWidgetAction(
       body.origin = o.params;
       unsealed = [...p.opened, ...o.opened];
     } catch (e) { return fail(e instanceof Error ? e.message : 'A hidden value can no longer be used', 409, 'SEALED_GONE'); }
+
+    // Version 2 power action: Bosun's own restart/shutdown, with the same permission, confirmation, rate limit,
+    // sudo check and audit entry as the server power menu. Nothing of the package runs.
+    if (action.kind === 'power') {
+      const outcome = await performServerPower(auth, serverId, action.power, body.confirm, ip);
+      if (!outcome.ok) return outcome.response;
+      await logAudit({
+        userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: 'success',
+        details: JSON.stringify({ widget: widgetType, action: actionId, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), power: action.power }).slice(0, 900),
+        ipAddress: ip,
+      });
+      // The host is about to go down: ask the poller to collect again. After the reboot the first successful poll
+      // forces every package collector, so the stale "restart required" clears once the host answers.
+      await rqlite.execute('UPDATE servers SET poll_requested_at = ? WHERE id = ?', [Date.now(), serverId]).catch(() => undefined);
+      return ok({ success: true, action: outcome.action });
+    }
 
     // Version 2 script action: the variant that applies to this host runs its package script. With `job: true` it runs
     // in the background (answers 202 with the job to follow), otherwise the answer comes when the script ends.

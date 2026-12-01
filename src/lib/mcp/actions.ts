@@ -45,9 +45,12 @@ function requiredString(value: unknown, name: string): string {
 }
 
 /** The same confirmation rule as the REST action route: a confirmed action needs `confirm: true`. */
-export function confirmProblem(action: Pick<ActionSpec, 'confirm'>, confirm: unknown, context?: unknown): string | null {
-  if (!action.confirm) return null;
+export function confirmProblem(action: Pick<ActionSpec, 'confirm'> & Partial<Pick<ActionSpec, 'kind' | 'power'>>, confirm: unknown, context?: unknown): string | null {
+  if (!action.confirm && action.kind !== 'power') return null;
   if (confirm === true) return null;
+  if (!action.confirm) {
+    return `Confirmation required: ${action.power === 'shutdown' ? 'Shut down' : 'Restart'} the server? Running services are interrupted and this action is logged. (send confirm: true)`;
+  }
   // Titles and text are templates such as "Stop stack {name}?"; fill them from the call's arguments.
   const title = fillTemplate(action.confirm.title, context ?? {});
   const detail = action.confirm.text ? ` — ${fillTemplate(action.confirm.text, context ?? {})}` : '';

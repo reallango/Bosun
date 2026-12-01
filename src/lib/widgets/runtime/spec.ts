@@ -9,7 +9,8 @@
  *  - an action's command may only use `{{name}}` placeholders for parameters the action declares;
  *  - every parameter has a strict type (a string must carry an anchored pattern or a fixed list of values);
  *  - Bosun quotes each value as one shell word itself, so authors must not quote placeholders;
- *  - each action names a permission the package declares, so nothing runs without an explicit grant.
+ *  - each action names a permission the package declares, so nothing runs without an explicit grant
+ *    (a `power` action is the exception: its permission is fixed by Bosun to `power.restart`/`power.shutdown`).
  *
  * Pure (no I/O) so it can be used from the routes, the browser and the tests.
  */
@@ -32,6 +33,7 @@ import { validateSchedules, type ScheduleSpec } from './spec-schedules';
 export type { ScheduleNotify, ScheduleOptions, ScheduleRun, ScheduleSpec, ScheduleTarget } from './spec-schedules';
 import { validateReachability, type ReachabilitySpec } from './spec-reachability';
 export type { ReachabilitySpec, ReachabilityTarget } from './spec-reachability';
+import type { PowerAction } from '@/lib/ssh/power';
 
 export const SPEC_VERSION = 1;
 /** Versions the validators accept. Version 2 adds scripts, state, lookups, script actions and layout views (spec-v2.ts). */
@@ -113,11 +115,14 @@ export interface ActionSpec {
   permission: string;
   /**
    * `command` runs a command on the host; `terminal` opens an interactive terminal running a command of the package (see `terminal`);
-   * `script` (version 2) runs the first of `variants` whose condition holds.
+   * `script` (version 2) runs the first of `variants` whose condition holds; `power` (level 19) runs Bosun's built-in
+   * server restart/shutdown; `screen` opens one of the widget's screens.
    */
-  kind: 'command' | 'terminal' | 'script' | 'screen';
+  kind: 'command' | 'terminal' | 'script' | 'screen' | 'power';
   /** A `screen` action opens this screen of the widget with the row it was clicked on as its context (it runs nothing). */
   screen?: string;
+  /** A `power` action: which built-in server power operation the button runs. Its permission is fixed by Bosun. */
+  power?: PowerAction;
   /** Script actions only. */
   variants?: ActionVariant[];
   /** Script actions only: the output of the script (parsed like `data.parse`) replaces the widget's stored data (a "check now" action). */
@@ -520,6 +525,30 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
   const description = raw.description === undefined ? undefined : text(raw.description, 300);
   if (description === null) return fail(`${where}: description is too long`);
   if (raw.icon !== undefined && !(ICONS as readonly string[]).includes(String(raw.icon))) return fail(`${where}: unknown icon (use one of: ${ICONS.join(', ')})`);
+
+  // A power action runs Bosun's built-in server restart/shutdown. It is not a package script: there is nothing to
+  // review or run, and its permission is fixed by core so a package cannot weaken it.
+  if (raw.kind === 'power') {
+    if (!v2) return fail(`${where}: power actions need spec version 2`);
+    const power = raw.power;
+    if (power !== 'restart' && power !== 'shutdown') return fail(`${where}: "power" must be "restart" or "shutdown"`);
+    const fixed = power === 'restart' ? 'power.restart' : 'power.shutdown';
+    if (raw.permission !== undefined && raw.permission !== fixed) return fail(`${where}: a power action's permission is fixed to "${fixed}"`);
+    if ((typeof raw.command === 'string' && raw.command !== '') || raw.windowsCommand !== undefined || raw.variants !== undefined
+      || raw.screen !== undefined || (isObj(raw.params) && Object.keys(raw.params).length > 0)) {
+      return fail(`${where}: a power action runs Bosun's built-in ${power}: it has no command, variants, parameters or screen`);
+    }
+    const ptail = actionTail(raw, where);
+    if (!ptail.ok) return ptail;
+    return {
+      ok: true,
+      value: {
+        id, label, ...(description ? { description } : {}), ...(raw.icon ? { icon: raw.icon as ActionSpec['icon'] } : {}),
+        permission: fixed, kind: 'power', power, as: 'service', command: '', params: {}, timeoutSec: 30, ...ptail.value,
+      },
+    };
+  }
+  if (raw.power !== undefined) return fail(`${where}: "power" is only for a power action`);
   if (typeof raw.permission !== 'string' || !ownPerms.has(raw.permission)) return fail(`${where}: "permission" must be a permission this package declares`);
 
   // A terminal action opens an interactive terminal that runs one command the package declares. The person types
@@ -608,7 +637,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
       },
     };
   }
-  if (raw.kind !== undefined && raw.kind !== 'command') return fail(`${where}: "kind" must be "command", "script", "screen" or left out`);
+  if (raw.kind !== undefined && raw.kind !== 'command') return fail(`${where}: "kind" must be "command", "script", "screen", "power" or left out`);
 
   if (raw.as !== 'service' && raw.as !== 'shell') return fail(`${where}: "as" must be "service" (the privileged account) or "shell" (the non-admin account)`);
 
