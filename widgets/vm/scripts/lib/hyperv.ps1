@@ -11,9 +11,10 @@ function HVDetect {
   Add 'hyperv' 'Hyper-V' ([bool]($en -or $gv)) $u $ver $c $note
 }
 
-# AutomaticStartAction is Nothing, StartIfRunning or Always: the row reports the real value, not just "on".
+# AutomaticStartAction is Nothing, StartIfRunning or Start (older documentation also writes Always): the row reports the
+# real value, not just "on". The words are the ones libvirt uses too: always, if-running, never.
 function HVStart($v) {
-  switch -Regex ([string]$v.AutomaticStartAction) { '^Always$' { 'always' } '^StartIfRunning$' { 'if-running' } default { 'never' } }
+  switch -Regex ([string]$v.AutomaticStartAction) { '^(Start|Always)$' { 'always' } '^StartIfRunning$' { 'if-running' } default { 'never' } }
 }
 
 function HVRow($v) {

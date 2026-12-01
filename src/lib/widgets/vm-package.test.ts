@@ -478,6 +478,37 @@ SUDO=1 exec "$@"
     expect(fs.existsSync(marker)).toBe(false);
   });
 
+  it('counts only the QEMU processes no manager owns', () => {
+    // fixture: the shape of `ps -eo pid=,ppid=,args=` on the Ubuntu 24.04 host where a running Incus VM (test-ivm-a) was
+    // reported as unmanaged. Replace with the full capture when it is taken.
+    //   libvirt names its guest (`-name guest=`); Incus and LXD point their paths at /var/lib/incus, /run/incus,
+    //   /var/lib/lxd and /var/snap/lxd; and a QEMU started by incusd/forkexec/libvirtd is theirs by parent alone.
+    const ps = `#!/bin/sh
+case "$*" in
+  *"pid=,comm="*) printf '%s\n' '  900 libvirtd' ' 1500 incusd' ' 1520 forkexec' ' 1700 systemd' ;;
+  *) cat '${path.join(fixtures, 'ps-qemu.txt')}' ;;
+esac
+`;
+    const r = runScript('detect.sh', {}, { ps });
+    expect(r.status, r.stderr).toBe(0);
+    const row = JSON.parse(r.stdout).backends.find((b: { id: string }) => b.id === 'qemu_unmanaged');
+    // Only the stand-alone QEMU of the fixture counts: the libvirt VM, the two Incus VMs (one by path, one by parent),
+    // the LXD VM (by path), the process that merely mentions qemu-system in its arguments and init/journald do not.
+    expect(row).toMatchObject({ installed: true, vm_count: 1, state: 'unmanaged' });
+    expect(row.note).toContain('cannot control them');
+  });
+
+  it('reports no unmanaged QEMU when every QEMU process has a manager', () => {
+    const ps = `#!/bin/sh
+case "$*" in
+  *"pid=,comm="*) printf '%s\n' ' 1500 incusd' ' 1520 forkexec' ;;
+  *) printf '%s\n' ' 1520  1500 /usr/lib/incus/forkexec' ' 1533  1520 /usr/bin/qemu-system-x86_64 -S -name test-ivm-a -m 512' ;;
+esac
+`;
+    const row = JSON.parse(runScript('detect.sh', {}, { ps }).stdout).backends.find((b: { id: string }) => b.id === 'qemu_unmanaged');
+    expect(row).toMatchObject({ installed: false, vm_count: 0, state: 'absent' });
+  });
+
   it('reports a libvirt that is installed but out of reach, with the reason', () => {
     const r = runScript('detect.sh', {}, { virsh: VIRSH_FAIL, systemctl: '#!/bin/sh\nexit 0\n' });
     const doc = JSON.parse(r.stdout);
@@ -720,6 +751,31 @@ describe('vm PowerShell scripts', () => {
     expect(doc.running_vms.map((v: { name: string }) => v.name)).toEqual(['test-nested-a']);
     expect(doc.backends).toEqual([{ id: 'hyperv', name: 'Hyper-V', ok: true, vm_count: 3, note: '' }]);
     expect(doc.missing).toEqual([]);
+  });
+
+  it('maps the real AutomaticStartAction values: Start is always, not never', () => {
+    const text = composed('vms.ps1');
+    expect(text).toContain("'^(Start|Always)$'");
+    if (!hasPwsh) return;
+    // The Hyper-V enum is Nothing / StartIfRunning / Start: a VM set to start with the host reported "never" before.
+    const stub = `
+function Get-VM { param($ErrorAction, $Id)
+  [pscustomobject]@{ Id = [guid]'${UUID_A}'; Name = 'test-nested-a'; State = 'Off'; ProcessorCount = 1
+    MemoryAssigned = 0; MemoryStartup = 134217728; Uptime = $null
+    AutomaticStartAction = 'Start'; KVPItems = @() },
+  [pscustomobject]@{ Id = [guid]'${UUID_B}'; Name = 'test-nested-b'; State = 'Off'; ProcessorCount = 1
+    MemoryAssigned = 0; MemoryStartup = 134217728; Uptime = $null
+    AutomaticStartAction = 'StartIfRunning'; KVPItems = @() },
+  [pscustomobject]@{ Id = [guid]'${UUID_C}'; Name = 'test-nested-c'; State = 'Off'; ProcessorCount = 1
+    MemoryAssigned = 0; MemoryStartup = 134217728; Uptime = $null
+    AutomaticStartAction = 'Nothing'; KVPItems = @() }
+}
+function Get-VMHardDiskDrive { param($VM) }
+`;
+    const r = runPwsh(stub, 'vms.ps1', { BOSUN_PARAM_backends: 'hyperv' });
+    expect(r.status, r.stderr).toBe(0);
+    const doc = JSON.parse(r.stdout);
+    expect(doc.vms.map((v: { autostart: string }) => v.autostart)).toEqual(['always', 'if-running', 'never']);
   });
 
   it('says a Hyper-V host that stopped answering needs a rescan', () => {
