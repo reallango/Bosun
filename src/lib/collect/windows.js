@@ -3,15 +3,14 @@
 /**
  * Batched Windows collection over OpenSSH + PowerShell.
  *
- * One `powershell -EncodedCommand` exec per poll (no quoting issues). Every
- * probe prints compact JSON under the same `@@BOSUN <name>` markers as the
+ * One exec per poll; the script travels on the channel's stdin (see execScript).
+ * Every probe prints compact JSON under the same `@@BOSUN <name>` markers as the
  * Linux script, and the sections are normalised to the Linux shapes so the
  * widgets do not care about the platform. CPU and network use raw perf
  * counters and are turned into rates by diffing against the previous poll, so
  * nothing sleeps on the host. The process runs at BelowNormal priority.
  */
 
-const zlib = require('zlib');
 const linux = require('./linux');
 const macs = require('./macs');
 const { metricsSection, withSlowMetrics } = require('./metrics-section');
@@ -67,44 +66,38 @@ foreach ($p in $Probes) {
 M 'end'
 `;
 
-// Windows OpenSSH runs an exec request through cmd.exe by default, and cmd.exe refuses
-// command lines over 8191 characters ("The command line is too long."): the command
-// never runs, there is no output, and the poller sees a failed poll every time. A
-// UTF-16 + base64 -EncodedCommand is about 2.7x the script, so scripts over ~2.5 KB
-// (the collector is 3.6 KB) need a more compact encoding.
-const MAX_ENCODED_COMMAND_CHARS = 7000;
-const MAX_COMMAND_CHARS = 8000;
+// Windows OpenSSH runs an exec request through cmd.exe by default, and cmd.exe refuses command
+// lines over 8191 characters ("The command line is too long."): the command never runs, there is
+// no output, and the caller sees a silent failure. So a script is never put on the command line:
+// it travels on the exec channel's stdin and the command line is the same short one every time.
+//
+// It is also never compressed or encoded: `-EncodedCommand` of a gzipped script, decompressed and
+// run with `iex`, is the exact shape of a malware stager, and endpoint protection may kill the
+// process (Defender reported Behavior:Win32/PShellCobStager.A and PowerShell died with no output).
+// `-Command -` would read stdin line by line, so a function or a here-string spanning several
+// lines would fail to parse: the whole text is read first and run as one script block. UTF-8 is
+// named explicitly because a pipe is otherwise decoded in the host's OEM code page. No `$` in it,
+// so a host whose default shell is PowerShell (which would expand variables in the quoted
+// argument) still runs the inner command unchanged. The block is dot-sourced (`.`, not `&`): it then
+// runs in the top-level scope, as the script did with -EncodedCommand, so `$script:` variables that a
+// package script's functions write (e.g. widgets/vm detect.ps1) are the same ones the script reads.
+const PS_STDIN_COMMAND = 'powershell.exe -NoLogo -NoProfile -NonInteractive -Command '
+  + '". ([ScriptBlock]::Create((New-Object IO.StreamReader([Console]::OpenStandardInput(),[Text.Encoding]::UTF8)).ReadToEnd()))"';
 
 /**
- * Build the `powershell.exe` command line that runs `script`.
- * Short scripts use -EncodedCommand (UTF-16, base64). Longer ones are gzipped
- * and base64-encoded inside a small bootstrap that decompresses and runs them;
- * base64 contains only characters that are safe for cmd.exe.
+ * The command and the stdin that run `script` on a Windows host. The script's own `exit N` is the
+ * process exit code; stdout and stderr come back as they did before, CLIXML included.
+ * @param {string} script PowerShell text (UTF-8)
+ * @returns {{ command: string, stdin: string }}
  */
-function execScript(script, flags = '') {
-  const text = String(script);
-  const prefix = `powershell.exe -NoLogo -NoProfile -NonInteractive${flags ? ` ${flags}` : ''}`;
-  const plain = `${prefix} -EncodedCommand ${Buffer.from(text, 'utf16le').toString('base64')}`;
-  if (plain.length <= MAX_ENCODED_COMMAND_CHARS) return plain;
-  const gz = zlib.gzipSync(Buffer.from(text, 'utf8')).toString('base64');
-  const boot = "iex (New-Object IO.StreamReader((New-Object IO.Compression.GZipStream((New-Object IO.MemoryStream(,[Convert]::FromBase64String('"
-    + gz + "'))),[IO.Compression.CompressionMode]::Decompress)),[Text.Encoding]::UTF8)).ReadToEnd()";
-  const command = `${prefix} -Command "${boot}"`;
-  if (command.length > MAX_COMMAND_CHARS) {
-    throw new Error(`PowerShell script is too large to send to a Windows host (${command.length} characters after compression)`);
-  }
-  return command;
+function execScript(script) {
+  return { command: PS_STDIN_COMMAND, stdin: String(script) };
 }
 
-/** Build the remote command for the given probes (names are validated). */
+/** The command (and stdin) for the given probes (names are validated). */
 function buildCommand(probes) {
   const list = probes.filter(p => PROBES.includes(p)).map(p => `'${p}'`).join(',');
-  return execScript(`$Probes = @(${list})\n${SCRIPT}`, '-ExecutionPolicy Bypass');
-}
-
-/** Wrap an arbitrary PowerShell script for exec (custom commands, actions). */
-function powershellCommand(script) {
-  return execScript(script);
+  return execScript(`$Probes = @(${list})\n${SCRIPT}`);
 }
 
 const jsonOf = t => {
@@ -294,8 +287,8 @@ function buildSnapshot(raw, prev, now = Date.now()) {
 }
 
 /**
- * PowerShell run through -EncodedCommand reports its error and progress streams as CLIXML on
- * stderr ("#< CLIXML <Objs ...>"). Turn that into the plain text it represents, dropping progress records.
+ * PowerShell reports its error and progress streams as CLIXML on stderr ("#< CLIXML <Objs ...>")
+ * when stderr is not a console. Turn that into the plain text it represents, dropping progress records.
  */
 function cleanPowerShellOutput(text) {
   const s = String(text || '');
@@ -309,4 +302,4 @@ function cleanPowerShellOutput(text) {
   return [rest, lines.join('').trim()].filter(Boolean).join('\n');
 }
 
-module.exports = { PROBES, SCRIPT, buildCommand, powershellCommand, execScript, cleanPowerShellOutput, splitSections, buildSnapshot };
+module.exports = { PROBES, SCRIPT, buildCommand, execScript, cleanPowerShellOutput, splitSections, buildSnapshot };

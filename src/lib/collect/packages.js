@@ -127,17 +127,17 @@ function isDue(collector, last, now, force = false, firstSeen = undefined) {
 }
 
 /**
- * Run one collector. `exec(command, { timeoutMs })` resolves `{ stdout, stderr, exitCode, timedOut }` for the
+ * Run one collector. `exec(command, { timeoutMs, stdin })` resolves `{ stdout, stderr, exitCode, timedOut }` for the
  * account the collector needs. Returns what to store: `{ ok: true, data }` or `{ ok: false, error }`.
  */
 async function runCollector(collector, platform, exec) {
   if (collector.script) return scripts.runScriptCollector(collector, platform, exec);
   const template = platform === 'windows' ? collector.windowsCommand : collector.command;
   if (!template) return { ok: false, error: 'This widget is not available on Windows hosts' };
-  const command = platform === 'windows' ? windows.powershellCommand(template) : template;
+  const inv = platform === 'windows' ? windows.execScript(template) : { command: template };
   let r;
   try {
-    r = await exec(command, { timeoutMs: collector.timeoutMs });
+    r = await exec(inv.command, { timeoutMs: collector.timeoutMs, stdin: inv.stdin });
   } catch (err) {
     return { ok: false, error: String((err && err.message) || err).slice(0, 300) };
   }
