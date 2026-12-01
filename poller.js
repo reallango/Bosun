@@ -315,7 +315,9 @@ class HostAgent {
     }
     if (Date.now() - (this.shellVerifiedAt || 0) > 5 * 60 * 1000) {
       const windowsHost = this.platform === 'windows';
-      const r = await ssh.exec(this.shellClient, windowsHost ? windows.powershellCommand(WINDOWS_SHELL_VERIFY_COMMAND) : SHELL_VERIFY_COMMAND, { timeoutMs: 30000 });
+      // A Windows script travels on stdin, never on the command line (see collect/windows execScript).
+      const verify = windowsHost ? windows.execScript(WINDOWS_SHELL_VERIFY_COMMAND) : { command: SHELL_VERIFY_COMMAND, stdin: undefined };
+      const r = await ssh.exec(this.shellClient, verify.command, { stdin: verify.stdin, timeoutMs: 30000 });
       const v = windowsHost ? parseWindowsShellVerification(r.stdout, this.row.shell_user) : parseShellVerification(r.stdout, this.row.shell_user);
       if (!v.ok) {
         try { this.shellClient.end(); } catch { /* ignore */ }
@@ -481,11 +483,9 @@ class HostAgent {
       const client = await this.ensureConnected();
       // First poll after (re)connecting collects everything so widgets fill in.
       const probes = this.dueProbes(started, forceAll || this.polls === 0);
-      const cmd = lib.buildCommand(probes);
-      const r = await ssh.exec(client, cmd, {
-        stdin: this.platform === 'windows' ? undefined : linux.SCRIPT,
-        timeoutMs: 45000,
-      });
+      // Linux sends the script on stdin as well; only the command line differs.
+      const inv = this.platform === 'windows' ? windows.buildCommand(probes) : { command: linux.buildCommand(probes), stdin: linux.SCRIPT };
+      const r = await ssh.exec(client, inv.command, { stdin: inv.stdin, timeoutMs: 45000 });
       if (r.timedOut) throw new Error(`collection timed out after ${r.durationMs} ms`);
       const raw = lib.splitSections(r.stdout);
       if (!Object.keys(raw).length) {

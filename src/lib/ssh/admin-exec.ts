@@ -52,7 +52,7 @@ export async function connectPinned(
   });
 }
 
-/** Run a command over SSH with a password. */
+/** Run a command (or a command with stdin) over SSH with a password. */
 export async function sshExec(config: SshAuth, command: string | RootCommand): Promise<ExecResult> {
   const cmd = typeof command === 'string' ? { command, stdin: undefined } : command;
   const conn = await withTimeout(connectPinned(config, config), 15000, 'SSH connection timeout');
@@ -64,15 +64,16 @@ export async function sshExec(config: SshAuth, command: string | RootCommand): P
   }
 }
 
-/** Run one command over SSH with a private key, held to `pin.hostKey` the same way. */
+/** Run one command (or a command with stdin) over SSH with a private key, held to `pin.hostKey` the same way. */
 export async function sshExecWithKey(
   target: { host: string; port: number; username: string; privateKey: string },
-  command: string,
+  command: string | RootCommand,
   pin: { hostKey?: string },
 ): Promise<ExecResult> {
+  const cmd = typeof command === 'string' ? { command, stdin: undefined } : command;
   const conn = await withTimeout(connectPinned(target, pin), 15000, 'SSH connection timeout');
   try {
-    const r = await sshHelpers.exec(conn, command, { timeoutMs: 30000 });
+    const r = await sshHelpers.exec(conn, cmd.command, { stdin: cmd.stdin, timeoutMs: 30000 });
     return { stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode };
   } finally {
     try { conn.end(); } catch { /* ignore */ }
