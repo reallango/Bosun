@@ -113,7 +113,7 @@ option and explains why.
 |---|---|---|---|
 | Debian / Ubuntu with `/dev/kvm` | libvirt / KVM | `apt install qemu-kvm libvirt-daemon-system virtinst`, add the SSH account to `libvirt`, enable the service (same pattern as Docker's host install) | No `/dev/kvm` or no `vmx`/`svm` flag: virtualization is off in the BIOS or the host is itself a VM without nested virtualization |
 | Other Linux | libvirt / KVM where the package manager is supported; otherwise explain | dnf / zypper later | same |
-| Linux, alternative | Incus | official packages or Zabbly repository | same |
+| Linux, alternative | Incus | official packages or Zabbly repository. On Ubuntu 24.04 the archive's `incus` also needs `ovmf` and `qemu-system-modules-spice` before a VM will start ("QEMU failed to run feature checks" / "There is no option group 'spice'"); install them with the same simulation step | same |
 | Windows Pro / Enterprise / Server | Hyper-V | `Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V -All` (Server: `Install-WindowsFeature Hyper-V`) | Needs a restart: the widget offers the `power` restart action (API level 19) |
 | Windows Home | VirtualBox | silent installer | Per-user VMs and the session caveat above |
 
@@ -311,7 +311,47 @@ Lessons for the next phases:
 - On Ubuntu, installing `libvirt-daemon-system` adds existing `sudo` members (here `bosun-svc`) to the `libvirt` group,
   so direct `virsh -c qemu:///system` works without sudo.
 
-Open follow-ups for phase 2:
-- At the default widget size the table's action columns are cut off; use a compact row menu or a wider default size.
-- Hyper-V `AutomaticStartAction = StartIfRunning` is reported as autostart true; show the three values instead.
-- A failed action returns HTTP 200 with `ERROR:` output; confirm the UI shows it as a failure toast.
+### Stage 1 phase 2 (Proxmox, Incus/LXD and VirtualBox; `widgets/vm` 0.3.0)
+Branch `oh/vm-phase2`, PR into `feature/vm`. Package 0.3.0, widget API level unchanged (20), no DB migration.
+
+What was built:
+- One fragment per backend, inserted at the top of each script by the manifest's `include`: `scripts/lib/common.sh`
+  (JSON helpers, sizes, state and autostart normalisation, `add_row`/`add_status`, `sudo -n` elevation with a fallback
+  for a scan saved by an older version), `libvirt.sh`, `proxmox.sh`, `incus.sh`, `vbox.sh`, and on Windows
+  `hyperv.ps1` + `vbox.ps1`. `detect`/`vms`/`control` on both platforms are thin dispatchers now.
+- Proxmox VE: `pvesh get /nodes/<node>/qemu` (this node only, `qm list` fallback), paused from `qmpstatus`, `onboot`
+  and `ostype` from the per-VM config inside a 35 s budget, `qm start|shutdown --timeout 60|reboot|suspend|resume|
+  stop|reset`. LXC (`pct`) is out of scope.
+- Incus / LXD: `incus list --format json` (default project), VMs by default and containers with the new
+  `show_containers` setting, limits from `expanded_config` (a CPU range or list counts its CPUs, a container without
+  `limits.memory` shows no memory instead of the host's), `boot.autostart` from the expanded config, uptime from
+  `last_used_at` only while running and never from 1970, `incus start|stop|restart|pause|resume` with `--force` for
+  the force actions. `incus` wins over `lxc`, and the installer stub is still never executed.
+- VirtualBox: `list vms` + `list runningvms` + `showvminfo --machinereadable` + `showhdinfo` per disk, states
+  running/paused/saved/shut off/other, `autostart-enabled` as always/never, uptime from `VMStateChangeTime`; power
+  through `startvm --type headless` and `controlvm acpipowerbutton|pause|resume|poweroff|reset`; a graceful reboot is
+  refused (use Reset). On Windows the binary is looked up in `%VBOX_MSI_INSTALL_PATH%` and Program Files. VMs belong to
+  the SSH user, which the scan note and the README say.
+- Phase-1 follow-ups: the table became a compact **list** with a row menu (one or two buttons plus a "more" menu at every
+  size) so the default widget size fits; `autostart` is now `always|if-running|never` (Hyper-V reports the real
+  `AutomaticStartAction`) and is shown as text; a failed script action now reports its own `ERROR:` line instead of a
+  `DONE` line (`actionResultMessage` in `run-action.ts`, generic) and the toast styles any notice carrying `ERROR:` as a
+  failure.
+- Tests: the Incus fixture is a real `sudo -n incus list --format json` capture and the VirtualBox fixtures are a real
+  `VBoxManage` capture from Windows Server 2025 (7.2.22), both marked captured live 2026-12-01; Proxmox fixtures are
+  marked as from docs. Detection, listing, every control command per backend, id refusals and the VirtualBox reboot
+  refusal are covered with stub binaries on `PATH`.
+
+Tested live (2026-12-01): Incus 6.0.0 on Ubuntu 24.04 (list only, through `sudo -n`; the SSH account is in `sudo` and
+`libvirt` but not `incus-admin`) and VirtualBox 7.2.22 on Windows Server 2025 (`list vms`, `showvminfo`, and
+`startvm --type headless` staying up after the SSH command ended).
+
+Not tested live: Proxmox VE at all (no host), Incus/LXD power actions, LXD (only Incus was present), VirtualBox power
+actions and disks on either platform, the Windows VirtualBox scan through the package (the binary lookup is covered by
+unit tests only), and a full SSH disconnect after a Windows `startvm`.
+
+Open follow-ups:
+- Core: send Windows scripts on stdin. The two Windows fragments push every `.ps1` over the plain `-EncodedCommand`
+  limit, so they use the gzip + `iex` bootstrap that old Defender definitions flag; the test now asserts the cmd.exe
+  line limit instead of the plain one.
+- Proxmox LXC containers, snapshots and per-VM history are Stage 1 phase 3.
