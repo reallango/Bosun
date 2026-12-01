@@ -81,11 +81,13 @@ export function actionInputSchema(action: ActionSpec): ObjectJsonSchema {
     const { properties: params, required: paramNames } = paramProperties(action.params);
     Object.assign(properties, params);
     required.push(...paramNames);
-    if (action.confirm) {
+    if (action.confirm || action.kind === 'power') {
       properties.confirm = {
         type: 'boolean',
         const: true,
-        description: `Must be true. ${action.confirm.title}${action.confirm.text ? ` ${action.confirm.text}` : ''}`,
+        description: action.confirm
+          ? `Must be true. ${action.confirm.title}${action.confirm.text ? ` ${action.confirm.text}` : ''}`
+          : `Must be true. The server will ${action.power === 'shutdown' ? 'shut down' : 'restart'}; this action is logged.`,
       };
       required.push('confirm');
     }

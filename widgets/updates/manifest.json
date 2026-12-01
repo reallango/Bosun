@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "updates",
   "name": "OS Update Check",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "description": "Check for and install operating system updates (apt, dnf and yum on Linux, Windows Update on Windows).",
   "author": "Bosun",
   "requires": {
-    "api": 17
+    "api": 19
   },
   "permissions": [
     {
@@ -234,6 +234,16 @@
             {
               "type": "buttons",
               "actions": [
+                "restart_now"
+              ],
+              "when": {
+                "field": "data.rebootRequired",
+                "equals": true
+              }
+            },
+            {
+              "type": "buttons",
+              "actions": [
                 "check_now",
                 "install"
               ]
@@ -343,6 +353,23 @@
             "when": {
               "field": "data.updatesAvailable",
               "gt": 0
+            }
+          },
+          {
+            "id": "restart_now",
+            "label": "Restart now",
+            "description": "Restart the server to finish installing updates",
+            "icon": "rotate-cw",
+            "kind": "power",
+            "power": "restart",
+            "confirm": {
+              "title": "Restart {server.name}?",
+              "text": "{server.name} will reboot. Running services and sessions on it are interrupted and it is unreachable until it is back up. This action will be logged.",
+              "destructive": true
+            },
+            "when": {
+              "field": "data.rebootRequired",
+              "equals": true
             }
           }
         ]

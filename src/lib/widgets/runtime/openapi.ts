@@ -113,23 +113,26 @@ export function buildOpenApi(widgets: OpenApiWidget[], serverUrl = '/'): Json {
       const names = Object.keys(a.params);
       const requiredNames = names.filter(n => a.params[n].default === undefined);
       const props: Json = { ...(names.length ? { params: { type: 'object', ...(requiredNames.length ? { required: requiredNames } : {}), additionalProperties: false, properties: Object.fromEntries(names.map(n => [n, paramSchema(a.params[n])])) } } : {}) };
-      if (a.confirm) props.confirm = { type: 'boolean', enum: [true], description: 'Must be true: this action asks for confirmation in the widget' };
+      if (a.confirm || a.kind === 'power') props.confirm = { type: 'boolean', enum: [true], description: a.confirm ? 'Must be true: this action asks for confirmation in the widget' : 'Must be true: the server will restart and this action is logged' };
       if (a.kind === 'script') props.widgetId = { type: 'string', description: 'The widget (instance) whose settings the action reads, when it uses any' };
-      const required = [...(requiredNames.length ? ['params'] : []), ...(a.confirm ? ['confirm'] : [])];
+      const required = [...(requiredNames.length ? ['params'] : []), ...((a.confirm || a.kind === 'power') ? ['confirm'] : [])];
+      const permissionLabel = w.permissionLabels[a.permission] ?? CATALOG.find(d => d.id === a.permission)?.label ?? a.permission;
       paths[`/api/servers/{serverId}/widget-actions/${w.type}/${a.id}`] = {
         post: {
           operationId: `widgetAction_${w.type}_${a.id}`, summary: a.label, tags: [tag],
           description: [
             a.description,
-            `Needs the "${w.permissionLabels[a.permission] ?? a.permission}" permission. Runs on the host as the ${a.as === 'service' ? 'privileged service account' : 'non-admin shell account'}.`,
-            a.confirm ? `Asks for confirmation: ${a.confirm.title}` : undefined,
+            a.kind === 'power'
+              ? `Needs the "${permissionLabel}" permission. Runs Bosun's built-in server ${a.power ?? 'power'} through the same route as the server power menu (permission, confirmation, rate limit, sudo check and audit log).`
+              : `Needs the "${permissionLabel}" permission. Runs on the host as the ${a.as === 'service' ? 'privileged service account' : 'non-admin shell account'}.`,
+            a.confirm ? `Asks for confirmation: ${a.confirm.title}` : a.kind === 'power' ? 'Asks for confirmation: the server will restart.' : undefined,
             a.job ? `Runs as a job: answers 202 with a jobId at once; follow it with GET /api/servers/{serverId}/widget-jobs/${w.type}.` : undefined,
           ].filter(Boolean).join(' '),
           parameters: [serverIdParam],
           ...(Object.keys(props).length ? { requestBody: { required: required.length > 0, content: { 'application/json': { schema: { type: 'object', ...(required.length ? { required } : {}), properties: props } } } } } : {}),
           responses: a.job ? { '202': { description: 'jobId, status: the job was started' }, ...errorResponses } : { '200': { description: 'success, output, error, exitCode, timedOut' }, ...errorResponses },
           'x-bosun-permission': a.permission,
-          'x-bosun-runs-as': a.as,
+          'x-bosun-runs-as': a.kind === 'power' ? 'power' : a.as,
         },
       };
     }

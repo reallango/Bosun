@@ -105,6 +105,10 @@ export function reviewPackage(m: PackageManifest, files?: PackageFiles): Package
         commands.push({ what: a.label, actionId: a.id, permission: a.permission, as: 'terminal', command: `Interactive terminal running: ${a.terminal?.command ?? ''}. In the web UI it asks for your own login (Full access only); for API keys holding this permission it hands out an API terminal token for any target of that kind on the host, running as the service account${a.terminal?.check ? ` after the package's check script "${a.terminal.check}" allows it` : ''}`, confirm: false });
         continue;
       }
+      if (a.kind === 'power') {
+        commands.push({ what: a.label, actionId: a.id, permission: a.permission, as: a.as, command: `Bosun's built-in server ${a.power ?? 'power'} (no package command)`, confirm: true });
+        continue;
+      }
       if (a.kind === 'script') {
         const names = (a.variants ?? []).map(v => v.script);
         for (const n of names) use(n, `the action "${a.label}"`);
