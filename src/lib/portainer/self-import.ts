@@ -18,7 +18,7 @@ import { nodeName } from '@/lib/network/node-host';
 import { notify } from '@/lib/notifications/store';
 import { loadDataset } from '@/lib/widgets/runtime/execute';
 import { listStacks } from './client';
-import { detachStack, stackManager } from './import'; // a cycle (import.ts starts self-imports); both are only used inside functions
+import { DETACH_PENDING, detachResult, detachStack, stackManager } from './import'; // a cycle (import.ts starts self-imports); both are only used inside functions
 
 export interface SelfImport {
   name: string;
@@ -33,6 +33,8 @@ export interface SelfImport {
 
 /** How long a self-import may take before it is reported as failed. */
 const GIVE_UP_MS = 60 * 60_000;
+/** How long after starting the host-side detach a surviving process waits before it reports (the DELETE may take up to 180 s). */
+const DETACH_CHECK_MS = 210_000;
 
 export const selfKey = (node = nodeName()) => `import.self.${node.replace(/[^A-Za-z0-9_.-]/g, '_')}`;
 
@@ -108,8 +110,15 @@ export async function advanceSelfImport(): Promise<void> {
       await done(rec, false, `Imported ${rec.name}; not detached`, `${rec.name} is now a Bosun stack, but ${rec.user.username} no longer has Full access, so it was not detached from Portainer.`);
       return;
     }
-    // Portainer's delete stops this Bosun; the waiter brings it back and the restarted process reports below.
-    const outcome = await detachStack(auth, rec.serverId, loaded, rec.name, rec.portainer, true);
+    // Portainer's delete stops this Bosun; the waiter on the host brings it back and the restarted process reports below.
+    const outcome = await detachStack(auth, rec.serverId, loaded, rec.name, rec.portainer, true, undefined, true);
+    if (outcome === DETACH_PENDING) {
+      // The host waiter removes the stack from Portainer itself and starts it again. This process may stop at any moment,
+      // so the record stays in 'detaching' for the restarted process; when the delete failed and this process survived,
+      // the check below reports the reason.
+      setTimeout(() => { advanceSelfImport().catch(err => console.error('[detach] own stack:', err)); }, DETACH_CHECK_MS);
+      return;
+    }
     if (await claim(key, JSON.stringify(next), null)) {
       const failed = outcome.startsWith('Detaching from Portainer failed');
       await done(rec, !failed, failed ? `Imported ${rec.name}; detaching failed` : `Imported ${rec.name} and detached it`, `${rec.name} is now a Bosun stack. ${outcome}`);
@@ -121,7 +130,17 @@ export async function advanceSelfImport(): Promise<void> {
   let still: boolean | null = null;
   try { still = (await listStacks(rec.serverId)).some(p => p.Id === rec.portainer?.id); } catch { still = null; }
   if (await claim(key, raw, null)) {
-    if (still === false) await done(rec, true, `Imported ${rec.name} and detached it`, `${rec.name} is now a Bosun stack. It was removed from Portainer and started again from Bosun's copy.`);
-    else await done(rec, false, `Imported ${rec.name}; detaching is unconfirmed`, `${rec.name} is now a Bosun stack, but ${still ? 'Portainer still lists it' : 'Portainer could not be asked'}. Detach it again on the import card if it is still listed.`);
+    // What the host waiter recorded (HTTP status, why the delete failed, whether the stack came back) turns the generic
+    // "unconfirmed" into the actual reason.
+    const result = await detachResult(rec.serverId, loaded, rec.name).catch(() => null);
+    const why = result?.ok === false
+      ? `Portainer's delete failed${result.status ? ` (HTTP ${result.status})` : ''}${result.reason ? `: ${result.reason}` : ''}`
+      : null;
+    const upProblem = result?.up === false ? `starting it again from Bosun's copy failed${result.upReason ? `: ${result.upReason}` : ''}` : null;
+    if (still === false && !upProblem) await done(rec, true, `Imported ${rec.name} and detached it`, `${rec.name} is now a Bosun stack. It was removed from Portainer and started again from Bosun's copy.`);
+    else {
+      const state = why ?? (still === false ? 'Portainer no longer lists it' : still ? 'Portainer still lists it' : 'Portainer could not be asked');
+      await done(rec, false, `Imported ${rec.name}; detaching is unconfirmed`, `${rec.name} is now a Bosun stack, but ${state}${upProblem ? `; ${upProblem}` : ''}. Detach it again on the import card if it is still listed.`);
+    }
   }
 }

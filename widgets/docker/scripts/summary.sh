@@ -1,8 +1,8 @@
 #!/bin/sh
 # Docker (Linux): the summary numbers of the dashboard widget, as `dotted.key=value` lines (a state probe).
 # The Docker version, the number of compose stacks, how many containers run and how many are healthy, containers in an
-# error state and their average uptime, and how many images have a newer tag in their registry. Nothing is pulled or
-# restarted; a registry that cannot be read is counted as unknown instead of as an update.
+# error state and their average uptime. The host also prints the image references and RepoDigests it knows locally;
+# Bosun asks the registry itself and fills the docker.updates* fields. Nothing is pulled or restarted here.
 D=docker; $D ps >/dev/null 2>&1 || { command -v sudo >/dev/null 2>&1 && sudo -n docker ps >/dev/null 2>&1 && D='sudo -n docker'; }
 if ! $D ps >/dev/null 2>&1; then echo 'docker.available=false'; exit 0; fi
 echo 'docker.available=true'

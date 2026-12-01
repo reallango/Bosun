@@ -68,6 +68,11 @@ describe('redactCommandText', () => {
     const input5 = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig';
     const expected5 = '********';
     expect(redactCommandText(input5)).toBe(expected5);
+
+    const input6 = 'ptr_kT3n+Zq0v8Yb/9XwL2mHcR5uJp1sGdE7aN4oQiBf6Vk=';
+    const expected6 = '********';
+    expect(redactCommandText(input6)).toBe(expected6);
+    expect(redactCommandText(`before ${input6} after`)).toBe('before ******** after');
   });
 
   it('should handle lowercase assignments in URLs', () => {
