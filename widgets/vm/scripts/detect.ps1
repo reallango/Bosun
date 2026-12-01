@@ -33,6 +33,11 @@ $supportsHyperV = $edition -in @('Pro', 'Enterprise', 'Server')
 $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
 $firmwareVirt = $null
 if ($cpu -and $null -ne $cpu.VirtualizationFirmwareEnabled) { $firmwareVirt = [bool]$cpu.VirtualizationFirmwareEnabled }
+# While a hypervisor already runs (Hyper-V, VBS, WSL 2) Windows reports VirtualizationFirmwareEnabled as False even though
+# virtualization is on in the firmware: a running hypervisor proves it is enabled.
+$hypervisorPresent = $false
+try { $hypervisorPresent = [bool](Get-CimInstance Win32_ComputerSystem).HypervisorPresent } catch { }
+if ($hypervisorPresent) { $firmwareVirt = $true }
 
 # ---- Hyper-V -----------------------------------------------------------------------------------------------------
 $vmms = Get-Service -Name vmms -ErrorAction SilentlyContinue
@@ -112,6 +117,7 @@ $hostInfo = [ordered]@{
   hyperv_capable = [bool]($supportsHyperV -and ($firmwareVirt -ne $false))
   hyperv_enabled = $hypervEnabled
   virtualization_firmware_enabled = $firmwareVirt
+  hypervisor_present = $hypervisorPresent
 }
 
 $doc = [ordered]@{
