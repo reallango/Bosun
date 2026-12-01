@@ -47,6 +47,10 @@ describe('Windows script transport', () => {
     expect(command).not.toMatch(/-Command -"?$/);
     expect(command).toContain('[Console]::OpenStandardInput()');
     expect(command).toContain('[ScriptBlock]::Create(');
+    // Dot-sourced, not called with &: a called block gets its own scope, and `$script:` writes from functions in it
+    // land in the caller's scope, which lost every result of the VM scan live on Windows Server 2025.
+    expect(command).toContain('". ([ScriptBlock]::Create(');
+    expect(command).not.toContain('"& ([ScriptBlock]');
     // UTF-8 is named explicitly: a pipe is decoded in the host's OEM code page otherwise.
     expect(command).toContain('[Text.Encoding]::UTF8');
   });
