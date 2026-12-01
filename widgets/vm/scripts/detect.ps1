@@ -1,6 +1,6 @@
 # Virtual Machines (Windows): which VM software this host has and the host capabilities later stages need (edition,
-# Hyper-V capability, virtualisation). Read-only, one JSON object. The backend fragments (hyperv.ps1, vbox.ps1) are
-# included above this comment by the package.
+# Hyper-V capability, virtualisation). Read-only, one JSON object. The Hyper-V fragment (hyperv.ps1) is included above
+# this comment by the package.
 $ErrorActionPreference='SilentlyContinue'
 $B=@();$Uids=@()
 function Add($i,$n,$ins,$use,$v,$c,$note){
@@ -12,11 +12,12 @@ $pf=$env:ProgramFiles;$p86=${env:ProgramFiles(x86)}
 $cap=[string](Get-CimInstance Win32_OperatingSystem).Caption
 $ed=if($cap -match 'Server'){'Server'}elseif($cap -match 'Enterprise|Education'){'Enterprise'}elseif($cap -match 'Home'){'Home'}else{'Pro'}
 HVDetect
-VBoxDetect
-# VMware is only detected until a later phase manages it.
-foreach($o in @(@('vmware','VMware (vmrun)','vmrun.exe',@("$pf\VMware\VMware Workstation\vmrun.exe","$pf\VMware\VMware Player\vmrun.exe","$p86\VMware\VMware Workstation\vmrun.exe")))){
+# Only detected until a later phase manages them: `usable` stays false, so nothing ever polls them.
+foreach($o in @(
+@('virtualbox','VirtualBox','VBoxManage.exe',@("$pf\Oracle\VirtualBox\VBoxManage.exe","$p86\Oracle\VirtualBox\VBoxManage.exe")),
+@('vmware','VMware (vmrun)','vmrun.exe',@("$pf\VMware\VMware Workstation\vmrun.exe","$pf\VMware\VMware Player\vmrun.exe","$p86\VMware\VMware Workstation\vmrun.exe")))){
 $x=Find $o[2] $o[3]
-Add $o[0] $o[1] ([bool]$x) $false '' 0 $(if($x){"$($o[1]) is installed; not managed"}else{"$($o[1]) is not installed"})}
+Add $o[0] $o[1] ([bool]$x) $false '' 0 $(if($x){"$($o[1]) was detected, not supported yet"}else{"$($o[1]) is not installed"})}
 # wsl.exe is a stub on Server 2025 and running it can install: read the registry only.
 $d=@(Get-ChildItem HKCU:\Software\Microsoft\Windows\CurrentVersion\Lxss|?{$_.GetValue('DistributionName')})
 Add 'wsl' 'WSL' ([bool]$d.Count) $false '' $d.Count $(if($d.Count){'WSL is not managed yet'}else{'WSL has no distribution for this account'})

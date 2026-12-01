@@ -3,7 +3,7 @@
   "id": "vm",
   "name": "Virtual Machines",
   "version": "0.3.0",
-  "description": "Find the VM software on a Linux or Windows host and list its virtual machines with their state and resources: libvirt/KVM, Proxmox VE, Incus/LXD, VirtualBox and Hyper-V, with the reasons a backend is not usable for this account, the host's virtualisation capabilities, and start, shutdown, reboot, suspend, resume, force off and reset. Scans on demand; nothing runs on a host where the scan found nothing.",
+  "description": "Find the VM software on a Linux or Windows host and list its virtual machines with their state and resources. libvirt/KVM and Hyper-V are supported; the other VM software a host runs is only detected, with the reason it is not usable. Start, shutdown, reboot, suspend, resume, force off and reset, plus the host's virtualisation capabilities. Scans on demand; nothing runs on a host where the scan found nothing.",
   "author": "Bosun",
   "requires": {
     "api": 20
@@ -64,15 +64,7 @@
       "refresh_interval": 30,
       "supports_linux": true,
       "supports_windows": true,
-      "config_schema": [
-        {
-          "key": "show_containers",
-          "label": "Show containers",
-          "type": "boolean",
-          "default": false,
-          "description": "Incus and LXD system containers are listed next to their virtual machines only when this is on."
-        }
-      ],
+      "config_schema": [],
       "spec": {
         "version": 2,
         "scripts": {
@@ -84,14 +76,10 @@
             "include": {
               "linux": [
                 "scripts/lib/common.sh",
-                "scripts/lib/libvirt.sh",
-                "scripts/lib/proxmox.sh",
-                "scripts/lib/incus.sh",
-                "scripts/lib/vbox.sh"
+                "scripts/lib/libvirt.sh"
               ],
               "windows": [
-                "scripts/lib/hyperv.ps1",
-                "scripts/lib/vbox.ps1"
+                "scripts/lib/hyperv.ps1"
               ]
             },
             "params": {}
@@ -104,14 +92,10 @@
             "include": {
               "linux": [
                 "scripts/lib/common.sh",
-                "scripts/lib/libvirt.sh",
-                "scripts/lib/proxmox.sh",
-                "scripts/lib/incus.sh",
-                "scripts/lib/vbox.sh"
+                "scripts/lib/libvirt.sh"
               ],
               "windows": [
-                "scripts/lib/hyperv.ps1",
-                "scripts/lib/vbox.ps1"
+                "scripts/lib/hyperv.ps1"
               ]
             },
             "params": {
@@ -127,11 +111,6 @@
                 "pattern": "^[a-z]*$",
                 "default": "direct",
                 "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo."
-              },
-              "show_containers": {
-                "type": "boolean",
-                "default": false,
-                "description": "Also list Incus and LXD system containers."
               }
             }
           },
@@ -143,14 +122,10 @@
             "include": {
               "linux": [
                 "scripts/lib/common.sh",
-                "scripts/lib/libvirt.sh",
-                "scripts/lib/proxmox.sh",
-                "scripts/lib/incus.sh",
-                "scripts/lib/vbox.sh"
+                "scripts/lib/libvirt.sh"
               ],
               "windows": [
-                "scripts/lib/hyperv.ps1",
-                "scripts/lib/vbox.ps1"
+                "scripts/lib/hyperv.ps1"
               ]
             },
             "params": {
@@ -158,10 +133,6 @@
                 "type": "string",
                 "values": [
                   "libvirt",
-                  "proxmox",
-                  "incus",
-                  "lxd",
-                  "virtualbox",
                   "hyperv"
                 ],
                 "maxLength": 20,
@@ -169,9 +140,9 @@
               },
               "id": {
                 "type": "string",
-                "maxLength": 64,
-                "pattern": "^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[1-9][0-9]{2,8}|[a-zA-Z][a-zA-Z0-9-]{0,62})$",
-                "description": "The VM's id: a UUID/GUID (libvirt, Hyper-V, VirtualBox), a Proxmox VMID or an Incus/LXD instance name."
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The VM's id: the domain's UUID on libvirt, the VM's GUID on Hyper-V."
               },
               "op": {
                 "type": "string",
@@ -204,8 +175,7 @@
           "script": "vms",
           "args": {
             "backends": "config.vm.usable_csv",
-            "access": "config.vm.access",
-            "show_containers": "config.show_containers"
+            "access": "config.vm.access"
           },
           "parse": "json",
           "cacheSec": 30,
@@ -293,10 +263,6 @@
                 "type": "string",
                 "values": [
                   "libvirt",
-                  "proxmox",
-                  "incus",
-                  "lxd",
-                  "virtualbox",
                   "hyperv"
                 ],
                 "maxLength": 20,
@@ -305,9 +271,9 @@
               },
               "id": {
                 "type": "string",
-                "maxLength": 64,
-                "pattern": "^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[1-9][0-9]{2,8}|[a-zA-Z][a-zA-Z0-9-]{0,62})$",
-                "description": "The VM's id: a UUID/GUID (libvirt, Hyper-V, VirtualBox), a Proxmox VMID or an Incus/LXD instance name.",
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The VM's id: the domain's UUID on libvirt, the VM's GUID on Hyper-V.",
                 "from": "id"
               },
               "access": {
@@ -348,10 +314,6 @@
                 "type": "string",
                 "values": [
                   "libvirt",
-                  "proxmox",
-                  "incus",
-                  "lxd",
-                  "virtualbox",
                   "hyperv"
                 ],
                 "maxLength": 20,
@@ -360,9 +322,9 @@
               },
               "id": {
                 "type": "string",
-                "maxLength": 64,
-                "pattern": "^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[1-9][0-9]{2,8}|[a-zA-Z][a-zA-Z0-9-]{0,62})$",
-                "description": "The VM's id: a UUID/GUID (libvirt, Hyper-V, VirtualBox), a Proxmox VMID or an Incus/LXD instance name.",
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The VM's id: the domain's UUID on libvirt, the VM's GUID on Hyper-V.",
                 "from": "id"
               },
               "access": {
@@ -403,10 +365,6 @@
                 "type": "string",
                 "values": [
                   "libvirt",
-                  "proxmox",
-                  "incus",
-                  "lxd",
-                  "virtualbox",
                   "hyperv"
                 ],
                 "maxLength": 20,
@@ -415,9 +373,9 @@
               },
               "id": {
                 "type": "string",
-                "maxLength": 64,
-                "pattern": "^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[1-9][0-9]{2,8}|[a-zA-Z][a-zA-Z0-9-]{0,62})$",
-                "description": "The VM's id: a UUID/GUID (libvirt, Hyper-V, VirtualBox), a Proxmox VMID or an Incus/LXD instance name.",
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The VM's id: the domain's UUID on libvirt, the VM's GUID on Hyper-V.",
                 "from": "id"
               },
               "access": {
@@ -463,10 +421,6 @@
                 "type": "string",
                 "values": [
                   "libvirt",
-                  "proxmox",
-                  "incus",
-                  "lxd",
-                  "virtualbox",
                   "hyperv"
                 ],
                 "maxLength": 20,
@@ -475,9 +429,9 @@
               },
               "id": {
                 "type": "string",
-                "maxLength": 64,
-                "pattern": "^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[1-9][0-9]{2,8}|[a-zA-Z][a-zA-Z0-9-]{0,62})$",
-                "description": "The VM's id: a UUID/GUID (libvirt, Hyper-V, VirtualBox), a Proxmox VMID or an Incus/LXD instance name.",
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The VM's id: the domain's UUID on libvirt, the VM's GUID on Hyper-V.",
                 "from": "id"
               },
               "access": {
@@ -523,10 +477,6 @@
                 "type": "string",
                 "values": [
                   "libvirt",
-                  "proxmox",
-                  "incus",
-                  "lxd",
-                  "virtualbox",
                   "hyperv"
                 ],
                 "maxLength": 20,
@@ -535,9 +485,9 @@
               },
               "id": {
                 "type": "string",
-                "maxLength": 64,
-                "pattern": "^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[1-9][0-9]{2,8}|[a-zA-Z][a-zA-Z0-9-]{0,62})$",
-                "description": "The VM's id: a UUID/GUID (libvirt, Hyper-V, VirtualBox), a Proxmox VMID or an Incus/LXD instance name.",
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The VM's id: the domain's UUID on libvirt, the VM's GUID on Hyper-V.",
                 "from": "id"
               },
               "access": {
@@ -578,10 +528,6 @@
                 "type": "string",
                 "values": [
                   "libvirt",
-                  "proxmox",
-                  "incus",
-                  "lxd",
-                  "virtualbox",
                   "hyperv"
                 ],
                 "maxLength": 20,
@@ -590,9 +536,9 @@
               },
               "id": {
                 "type": "string",
-                "maxLength": 64,
-                "pattern": "^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[1-9][0-9]{2,8}|[a-zA-Z][a-zA-Z0-9-]{0,62})$",
-                "description": "The VM's id: a UUID/GUID (libvirt, Hyper-V, VirtualBox), a Proxmox VMID or an Incus/LXD instance name.",
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The VM's id: the domain's UUID on libvirt, the VM's GUID on Hyper-V.",
                 "from": "id"
               },
               "access": {
@@ -643,10 +589,6 @@
                 "type": "string",
                 "values": [
                   "libvirt",
-                  "proxmox",
-                  "incus",
-                  "lxd",
-                  "virtualbox",
                   "hyperv"
                 ],
                 "maxLength": 20,
@@ -655,9 +597,9 @@
               },
               "id": {
                 "type": "string",
-                "maxLength": 64,
-                "pattern": "^(?:[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}|[1-9][0-9]{2,8}|[a-zA-Z][a-zA-Z0-9-]{0,62})$",
-                "description": "The VM's id: a UUID/GUID (libvirt, Hyper-V, VirtualBox), a Proxmox VMID or an Incus/LXD instance name.",
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The VM's id: the domain's UUID on libvirt, the VM's GUID on Hyper-V.",
                 "from": "id"
               },
               "access": {

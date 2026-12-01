@@ -51,14 +51,41 @@ if have qm || [ -x /usr/sbin/qm ] || have pvesh || have pveversion || [ -e /etc/
 truenas_present=false
 if have midclt; then truenas_present=true; fi
 
-# ---- the backends this widget lists and controls (one fragment each) --------------------------------------------
+# ---- the backend this widget manages (one fragment) -------------------------------------------------------------
 libvirt_detect
-proxmox_detect
-incus_detect incus 'Incus' incus
-incus_detect lxd 'LXD' lxc
-vbox_detect
 
-# ---- VMware Workstation / Player (vmrun) -------------------------------------------------------------------------
+# ---- backends that are only detected: a later phase manages them --------------------------------------------------
+# `installed` says the software is there; `usable` stays false, so nothing ever polls a backend Bosun cannot control.
+parked() {
+  # id name command
+  _id=$1; _name=$2; _cmd=$3
+  if ! have "$_cmd"; then add "$_id" "$_name" false false false '' 0 "$_name ($_cmd) is not installed" absent; return; fi
+  # Ubuntu ships installer stubs (lxd-installer: /usr/sbin/lxc) that install the snap the first time they run (through
+  # /run/lxd-installer.socket). A scan must never install anything, so a command that is a script pointing at an
+  # installer or at a /snap/bin binary that does not exist yet is reported as absent and never executed.
+  _path=$(command -v "$_cmd")
+  if [ -f "$_path" ] && [ "$(head -c 2 "$_path" 2>/dev/null)" = '#!' ] \
+     && grep -Eq 'lxd-installer|incus-installer|snap install|/snap/bin/' "$_path" 2>/dev/null \
+     && [ ! -x "/snap/bin/$_cmd" ]; then
+    add "$_id" "$_name" false false false '' 0 "$_name is not installed (only Ubuntu's installer stub $_path, which installs the snap when run)" absent
+    return
+  fi
+  add "$_id" "$_name" true false false '' 0 "$_name was detected, not supported yet" unsupported
+}
+if [ "$proxmox_present" = true ]; then
+  add proxmox 'Proxmox VE' true false false '' 0 'Proxmox VE was detected, not supported yet' unsupported
+else
+  add proxmox 'Proxmox VE' false false false '' 0 'Proxmox VE (qm) is not installed' absent
+fi
+parked incus 'Incus' incus
+parked lxd 'LXD' lxc
+if have VBoxManage || [ -x /usr/bin/VBoxManage ]; then
+  add virtualbox 'VirtualBox' true false false '' 0 'VirtualBox was detected, not supported yet' unsupported
+else
+  add virtualbox 'VirtualBox' false false false '' 0 'VirtualBox (VBoxManage) is not installed' absent
+fi
+
+# ---- VMware Workstation / Player (vmrun), also detected only -----------------------------------------------------
 if have vmrun || [ -x /usr/bin/vmrun ]; then
   vmrun=vmrun; have vmrun || vmrun=/usr/bin/vmrun
   running_list=$(run $vmrun list)
