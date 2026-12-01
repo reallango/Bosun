@@ -462,6 +462,8 @@ containers once from Bosun's copy, so importing is a short restart of the stack.
   (Docker widget 1.0.13 or newer). Bosun stores the stack and the widget starts it from a job on the host a few seconds
   later; Bosun restarts (again when it is detached), and the restarted Bosun reports the outcome in the bell about a minute
   after it is back. From another node's Bosun it works as for any other stack, without the restart of the page you use.
+  Detaching (or importing) this Bosun's own stack needs a signed-in Full access user: the restarted Bosun finishes the
+  detach as that user, so an API key is refused.
 
 Detaching this node's own stack is done by a waiter on the host, not by the Bosun that is about to stop. The waiter asks
 Portainer to delete the stack, waits for Portainer's `docker compose down` to finish, then starts the stack again from

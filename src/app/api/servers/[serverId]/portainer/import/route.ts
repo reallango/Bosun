@@ -8,7 +8,8 @@ export const dynamic = 'force-dynamic';
 
 /**
  * Import one stack: POST { name, from: 'portainer' | 'containers', detach: boolean }. Answers 202 with the deployment's job;
- * detaching from Portainer follows in the background and the outcome appears in the bell. Signed-in Full access only.
+ * detaching from Portainer follows in the background and the outcome appears in the bell. Full access (a signed-in user, or
+ * a Full access API key for another stack); importing this Bosun's own stack needs a signed-in user.
  */
 export async function POST(request: NextRequest, { params }: { params: Promise<{ serverId: string }> }) {
   const auth = await requireUserOrFullKey(request, 'admin');

@@ -25,6 +25,10 @@ export class ImportError extends Error {
   constructor(message: string, readonly status = 400, readonly code = 'IMPORT_FAILED') { super(message); }
 }
 
+/** An API key principal rather than a signed-in user (see requireUserOrFullKey). */
+function isApiKeyPrincipal(auth: TokenPayload): boolean {
+  return auth.authType === 'api_key' || String(auth.userId).startsWith('apikey:');
+}
 /**
  * The stack widget action that removes this node's own stack from Portainer on the host, then starts it again: Portainer's
  * delete stops the Bosun that asked, so that Bosun cannot make the request itself (see detachStack).
@@ -271,7 +275,8 @@ export async function detachResult(serverId: string, loaded: LoadedSpec, name: s
 
 /**
  * Detach a stack that was imported earlier without detaching (Bosun manages it, Portainer still lists it). Runs in the
- * background; the outcome goes to the bell. Signed-in Full access only (the route checks).
+ * background; the outcome goes to the bell. Full access (a signed-in user, or a Full access API key for another stack);
+ * this node's own stack needs a signed-in user, because the restarted Bosun finishes the detach as that user.
  */
 export async function startDetach(auth: TokenPayload, serverId: string, name: string, ip?: string): Promise<{ name: string }> {
   const loaded = await stackManager();
@@ -282,6 +287,9 @@ export async function startDetach(auth: TokenPayload, serverId: string, name: st
   const c = detachable.find(x => x.name === name);
   if (!c) throw new ImportError('Bosun does not manage a stack of that name that Portainer still lists', 404, 'NOT_FOUND');
   if (!c.detachable) throw new ImportError(c.reason || 'This stack cannot be detached here', 409, 'NOT_DETACHABLE');
+  if (c.own && isApiKeyPrincipal(auth)) {
+    throw new ImportError('Detaching this Bosun\'s own stack restarts it, and the restart is finished by a signed-in Full access user. Do this from the Import stacks card while signed in, not with an API key.', 409, 'OWN_STACK_NEEDS_USER');
+  }
   if (c.own) {
     // Portainer's delete stops this Bosun: the record lets the restarted process report the outcome (see self-import.ts).
     const started = await beginSelfImport({
@@ -310,7 +318,9 @@ export interface ImportStarted { name: string; jobId: string | null; notes: stri
 
 /**
  * Store and (re)start one stack in Bosun, then (in the background, reported in the bell) detach it from Portainer when asked.
- * Signed-in Full access only (the route checks); stacks with elevated options are imported as they run (privileged deploy).
+ * Full access (a signed-in user, or a Full access API key for another stack); this node's own stack needs a signed-in user,
+ * because the restarted Bosun finishes the import as that user. Stacks with elevated options are imported as they run
+ * (privileged deploy).
  */
 export async function startImport(auth: TokenPayload, serverId: string, name: string, from: 'portainer' | 'containers', detach: boolean, ip?: string): Promise<ImportStarted> {
   const loaded = await stackManager();
@@ -322,6 +332,9 @@ export async function startImport(auth: TokenPayload, serverId: string, name: st
   if (!c.importable) throw new ImportError(c.reason || 'This stack cannot be imported', 409, 'NOT_IMPORTABLE');
   if (!c.from.includes(from)) throw new ImportError(`This stack cannot be imported from ${from === 'portainer' ? 'Portainer' : 'its containers'}`, 400, 'BAD_SOURCE');
   if (detach && !c.portainer) throw new ImportError('There is no Portainer record to detach from', 400, 'NO_PORTAINER');
+  if (c.own && isApiKeyPrincipal(auth)) {
+    throw new ImportError('Importing this Bosun\'s own stack restarts it, and the restart is finished by a signed-in Full access user. Do this from the Import stacks card while signed in, not with an API key.', 409, 'OWN_STACK_NEEDS_USER');
+  }
   const src = await sourceFor(serverId, loaded, c, from);
 
   // This Bosun's own stack: the "later" deploy, which starts the stack after answering (re-creating it ends this process).
