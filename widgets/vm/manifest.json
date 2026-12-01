@@ -687,7 +687,7 @@
               "blocks": [
                 {
                   "type": "view",
-                  "path": "data.vms",
+                  "path": "vms",
                   "view": {
                     "type": "table",
                     "columns": [
@@ -805,7 +805,7 @@
             },
             {
               "type": "view",
-              "path": "data.running_vms",
+              "path": "running_vms",
               "when": {
                 "all": [
                   {
@@ -910,7 +910,7 @@
                 },
                 {
                   "type": "view",
-                  "path": "data.backends",
+                  "path": "backends",
                   "when": {
                     "field": "data.checked_at",
                     "exists": true

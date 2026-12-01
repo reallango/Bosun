@@ -266,6 +266,23 @@ describe('the vm package manifest', () => {
   });
 });
 
+describe('layout view paths', () => {
+  it('read the widget data without a "data." prefix (that prefix is only for conditions)', () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(vmDir, 'manifest.json'), 'utf8'));
+    const paths: string[] = [];
+    const walk = (b: unknown): void => {
+      if (Array.isArray(b)) { b.forEach(walk); return; }
+      if (!b || typeof b !== 'object') return;
+      const o = b as Record<string, unknown>;
+      if (o.type === 'view' && typeof o.path === 'string') paths.push(o.path);
+      Object.values(o).forEach(walk);
+    };
+    walk(manifest.widgets[0].spec);
+    expect(paths.length).toBeGreaterThan(0);
+    expect(paths.filter(p => p.startsWith('data.'))).toEqual([]);
+  });
+});
+
 describe('upgrading from a 0.1.0 scan', () => {
   it('lists VMs from settings an older scan saved, which have no vm.access', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(vmDir, 'manifest.json'), 'utf8'));
