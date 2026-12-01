@@ -6,6 +6,7 @@
 import crypto from 'crypto';
 import type { PackageManifest, PackageFiles } from '@/lib/widgets/package-manifest';
 import type { ScriptSpec } from '@/lib/widgets/runtime/spec-v2';
+import { includePathsFor } from '@/lib/widgets/runtime/script-compose';
 
 export interface ReviewCommand {
   /** What triggers it: "data" (runs when the widget refreshes) or the action label. */
@@ -54,19 +55,24 @@ export interface PackageReview {
 
 const MAX_TEXT = 20_000;
 
+function fileEntry(platform: 'linux' | 'windows', file: string, files?: PackageFiles): ReviewScriptFile {
+  const entry: ReviewScriptFile = { platform, file };
+  const content = files?.[file];
+  if (typeof content === 'string') {
+    entry.sha256 = crypto.createHash('sha256').update(content, 'utf8').digest('hex');
+    entry.text = content.slice(0, MAX_TEXT);
+    if (content.length > MAX_TEXT) entry.truncated = true;
+  }
+  return entry;
+}
+
 function scriptFiles(s: ScriptSpec, files?: PackageFiles): ReviewScriptFile[] {
   const out: ReviewScriptFile[] = [];
   for (const platform of ['linux', 'windows'] as const) {
     const file = s[platform];
     if (!file) continue;
-    const entry: ReviewScriptFile = { platform, file };
-    const content = files?.[file];
-    if (typeof content === 'string') {
-      entry.sha256 = crypto.createHash('sha256').update(content, 'utf8').digest('hex');
-      entry.text = content.slice(0, MAX_TEXT);
-      if (content.length > MAX_TEXT) entry.truncated = true;
-    }
-    out.push(entry);
+    for (const fragment of includePathsFor(s, platform)) out.push(fileEntry(platform, fragment, files));
+    out.push(fileEntry(platform, file, files));
   }
   return out;
 }

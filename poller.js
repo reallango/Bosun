@@ -36,6 +36,7 @@ const alerts = require('./src/lib/collect/alerts');
 const mailer = require('./src/lib/collect/mailer');
 const packages = require('./src/lib/collect/packages');
 const packageState = require('./src/lib/collect/package-state');
+const registryRun = require('./src/lib/collect/registry-run');
 const { extractMetrics, shapeData } = require('./src/lib/widgets/runtime/data');
 const { SHELL_VERIFY_COMMAND, parseShellVerification } = require('./src/lib/ssh/shell-account');
 const { WINDOWS_SHELL_VERIFY_COMMAND, parseWindowsShellVerification } = require('./src/lib/ssh/windows-shell-account');
@@ -95,6 +96,21 @@ async function executeBatch(statements) {
   const json = await rq('/db/execute?transaction', statements.map(s => [s.sql, ...(s.params || [])]), 30000);
   const bad = (json.results || []).find(r => r && r.error);
   if (json.error || bad) throw new Error(`execute failed: ${json.error || bad.error}`);
+}
+
+/** rqlite wrappers for the shared registry budget (registry-run.js expects {values} and rows_affected). */
+async function budgetQuery(sql, params = []) {
+  const json = await rq('/db/query', [[sql, ...params]]);
+  const r = json.results && json.results[0];
+  if (!r || r.error) throw new Error(`query failed: ${(r && r.error) || 'no result'}`);
+  return { values: r.values || [] };
+}
+
+async function budgetExecute(sql, params = []) {
+  const json = await rq('/db/execute', [[sql, ...params]], 30000);
+  const r = json.results && json.results[0];
+  if (json.error || (r && r.error)) throw new Error(`execute failed: ${json.error || r.error}`);
+  return { rows_affected: r && r.rows_affected != null ? r.rows_affected : 1 };
 }
 
 async function isLeader() {
@@ -257,7 +273,7 @@ class HostAgent {
     const now = Date.now();
     if (!force && this.pkgListAt && now - this.pkgListAt < 30000) return this.pkgList;
     const rows = await query(
-      'SELECT c.type AS type, c.spec AS spec, p.files AS files, w.id AS widget_id, w.config AS config FROM widgets w ' +
+      'SELECT c.type AS type, c.package_id AS package_id, c.spec AS spec, p.files AS files, w.id AS widget_id, w.config AS config FROM widgets w ' +
       'JOIN custom_widgets c ON c.type = w.widget_type JOIN widget_packages p ON p.id = c.package_id ' +
       'WHERE w.server_id = ? AND c.spec IS NOT NULL AND c.enabled = 1 ORDER BY w.id', [this.id]);
     this.pkgList = packages.collectorsFrom(rows);
@@ -355,7 +371,41 @@ class HostAgent {
           const conn = p.script.as === 'shell' ? await this.ensureShellClient() : client;
           return ssh.exec(conn, command, { timeoutMs: opts.timeoutMs, stdin: opts.stdin });
         };
-        const result = await packageState.runStateProbe(p, this.platform, exec);
+        let result;
+        if (p.runtime === 'registry') {
+          // The host only reports what Docker knows locally; Bosun asks the registry itself, with the login decrypted
+          // here and never sent to the host.
+          const probe = await packageState.runStateProbe(p, this.platform, exec, {}, undefined, { captureStdout: true });
+          result = probe;
+          if (probe.ok && probe.stdout) {
+            const local = registryRun.parseLocalImageRows(probe.stdout);
+            if (local) {
+              try {
+                const checked = await registryRun.checkRegistryImages({
+                  query: budgetQuery, execute: budgetExecute, packageId: p.packageId, serverId: this.id,
+                  cacheSec: p.cacheSec, local, now: Math.floor(Date.now() / 1000),
+                  decrypt: (enc) => ssh.decryptSecret(enc, getMasterKey()),
+                });
+                const data = probe.data && typeof probe.data === 'object' ? probe.data : {};
+                const docker = data.docker && typeof data.docker === 'object' ? data.docker : {};
+                docker.updates = checked.summary.available;
+                docker.updates_checked = checked.summary.checked;
+                docker.updates_unknown = checked.summary.unknown;
+                docker.updates_needs_login = checked.summary.needs_login;
+                docker.updates_rate_limited = checked.summary.rate_limited;
+                docker.updates_rate_limited_at = checked.summary.rate_limited_at;
+                docker.updates_skipped = checked.summary.skipped;
+                data.docker = docker;
+                probe.data = data;
+              } catch (err) {
+                warn(`${this.row.name}: ${p.type} registry check failed: ${err.message}`);
+              }
+            }
+          }
+          delete result.stdout;
+        } else {
+          result = await packageState.runStateProbe(p, this.platform, exec);
+        }
         await executeBatch([{
           sql: 'INSERT INTO host_snapshots (server_id, section, data, data_hash, collected_at) VALUES (?, ?, ?, ?, ?) ' +
             'ON CONFLICT(server_id, section) DO UPDATE SET data = excluded.data, data_hash = excluded.data_hash, collected_at = excluded.collected_at',

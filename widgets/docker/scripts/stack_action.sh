@@ -92,6 +92,7 @@ if ! take_lock; then
   rm -rf "$LOCK"; take_lock || fail "$busy"
 fi
 trap 'rm -f "$errf"; rm -rf "$LOCK"' EXIT
+
 lastline() { tr -d '\r' < "$errf" | sed '/^$/d' | tail -n 3 | tr '\n' ' ' | cut -c1-400; }
 # the override file of a stack deployed with overrides (ports, volumes, networks, container name) belongs to every operation
 OF=''; [ -z "$CF" ] || [ ! -f "$DIR/compose.override.yaml" ] || OF="$DIR/compose.override.yaml"
@@ -102,6 +103,7 @@ dc() { # the compose file, the override file when there is one, the .env file wh
   elif [ -n "$OF" ]; then $D compose -p "$name" --project-directory "$PD" -f "$CF" -f "$OF" "$@"
   else $D compose -p "$name" --project-directory "$PD" -f "$CF" "$@"; fi
 }
+case "$op" in up|pull|update|guard_up|retag|update_images) registry_env ;; esac
 
 # update_images: pull the images, recreate only the services whose image changed, then wait for each new container to be
 # running and (when it defines one) healthy. A failure re-tags the recorded previous image and recreates that service, so the
@@ -135,7 +137,7 @@ if [ "$op" = update_images ]; then
   done
   [ -s "$tmpd/rows" ] || fail "the stack $name has no containers to update"
   echo 'PROGRESS 1/4'; echo "[step] Pulling the images of $name"
-  dc pull $services >/dev/null 2>"$errf" || fail "pulling the images of $name failed (nothing was changed): $(lastline)"
+  dc pull $services >/dev/null 2>"$errf" || { msg=$(lastline); fail "pulling the images of $name failed (nothing was changed): $msg$(registry_hint "$msg")"; }
   changed=''
   while IFS='|' read -r s ref prev; do
     new=$($D image inspect --format '{{.Id}}' "$ref" 2>/dev/null)
@@ -146,7 +148,7 @@ if [ "$op" = update_images ]; then
     echo 'PROGRESS 4/4'; echo "DONE no newer images: $name"; exit 0
   fi
   echo 'PROGRESS 2/4'; echo "[step] Recreating the changed services:$changed"
-  dc up -d --no-deps $changed >/dev/null 2>"$errf" || fail "recreating the changed services of $name failed: $(lastline)"
+  dc up -d --no-deps $changed >/dev/null 2>"$errf" || { msg=$(lastline); fail "recreating the changed services of $name failed: $msg$(registry_hint "$msg")"; }
   echo 'PROGRESS 3/4'; echo '[step] Waiting for the updated containers to be healthy'
   why=''
   deadline=$(( $(date +%s) + ht ))
@@ -344,7 +346,7 @@ if [ "$op" = retag ]; then
   [ "${#img}" -le 255 ] && [ "${#as}" -le 255 ] || fail 'image: too long'
   case "$svc" in ''|[!A-Za-z0-9]*|*[!A-Za-z0-9_.-]*) fail 'service: invalid name' ;; esac
   echo "[step] Pulling $img"
-  $D pull "$img" >/dev/null 2>"$errf" || fail "pulling $img failed: $(lastline)"
+  $D pull "$img" >/dev/null 2>"$errf" || { msg=$(lastline); fail "pulling $img failed: $msg$(registry_hint "$msg")"; }
   $D tag "$img" "$as" 2>"$errf" || fail "tagging failed: $(lastline)"
   repo=${img%%@*}; case "${repo##*/}" in *:*) repo=${repo%:*} ;; esac
   newid=$($D image inspect --format '{{.Id}}' "$img" 2>/dev/null)
@@ -356,6 +358,8 @@ if [ "$op" = retag ]; then
   # Bosun asked, the answer has to arrive before the re-creation restarts that Bosun (self-update records it).
   (
     trap '' HUP PIPE
+    [ -z "${D_ORIG:-}" ] || D=$D_ORIG
+    [ -z "$ORIG" ] || { DOCKER_CONFIG=$ORIG; export DOCKER_CONFIG; }
     sleep 2
     if dc up -d --no-build --no-deps "$svc"; then
       [ -z "$newid" ] || clean_images "$repo" "$newid" "$previd" "$img" "$as"
@@ -427,6 +431,8 @@ fi
 if [ "$op" = guard_up ]; then
   (
     trap '' HUP
+    [ -z "${D_ORIG:-}" ] || D=$D_ORIG
+    [ -z "$ORIG" ] || { DOCKER_CONFIG=$ORIG; export DOCKER_CONFIG; }
     i=0
     while [ "$i" -lt 300 ]; do
       [ -z "$($D ps -q --filter "label=com.docker.compose.project=$name" --filter status=running 2>/dev/null)" ] && break

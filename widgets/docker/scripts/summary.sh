@@ -1,8 +1,8 @@
 #!/bin/sh
 # Docker (Linux): the summary numbers of the dashboard widget, as `dotted.key=value` lines (a state probe).
 # The Docker version, the number of compose stacks, how many containers run and how many are healthy, containers in an
-# error state and their average uptime, and how many images have a newer tag in their registry. Nothing is pulled or
-# restarted; a registry that cannot be read is counted as unknown instead of as an update.
+# error state and their average uptime. The host also prints the image references and RepoDigests it knows locally;
+# Bosun asks the registry itself and fills the docker.updates* fields. Nothing is pulled or restarted here.
 D=docker; $D ps >/dev/null 2>&1 || { command -v sudo >/dev/null 2>&1 && sudo -n docker ps >/dev/null 2>&1 && D='sudo -n docker'; }
 if ! $D ps >/dev/null 2>&1; then echo 'docker.available=false'; exit 0; fi
 echo 'docker.available=true'
@@ -66,77 +66,10 @@ if [ -n "$now" ]; then
   [ "$n" -gt 0 ] && printf 'docker.avg_uptime=%d\n' $((sum / n))
 fi
 
-# How many containers use an image whose tag points to a newer digest in its registry. The comparison mirrors the
-# `image_updates` dataset (`docker buildx imagetools` when it is there, otherwise `docker manifest inspect -v`, whose
-# Ref carries the index digest of a multi-architecture tag); a lookup that fails is counted as unknown, never as an
-# update. An image created from an id or pinned by digest, and a locally built image, are left out. When `docker ps`
-# prints a bare image id because the tag now points at another image, the container's configured reference and actual
-# image id are read with `docker inspect`, so that container is still counted.
+# What this host knows locally about the images its containers run. Bosun asks the registry itself over HTTPS and fills
+# docker.updates, docker.updates_checked, docker.updates_unknown, docker.updates_needs_login, docker.updates_rate_limited,
+# docker.updates_rate_limited_at and docker.updates_skipped from this list. Nothing is pulled; no token is read here.
 tmp=$(mktemp -d 2>/dev/null) || exit 0
 trap 'rm -rf "$tmp"' EXIT
-$D ps -a --no-trunc --format '{{.ID}}|{{.Image}}' 2>/dev/null | tr -d '\r' > "$tmp/containers"
-idonly() {
-  case "$1" in sha256:*) return 0 ;; esac
-  case "$1" in */*|*:*) return 1 ;; esac
-  [ "${#1}" -ge 12 ] && [ "${#1}" -le 64 ] && [ -z "$(printf '%s' "$1" | tr -d '0-9a-f')" ]
-}
-: > "$tmp/refs"
-while IFS='|' read -r cid ref; do
-  [ -n "$cid" ] || continue
-  [ -n "$ref" ] || continue
-  image_id=''
-  if idonly "$ref"; then
-    facts=$($D inspect --type container --format '{{.Config.Image}}|{{.Image}}' "$cid" 2>/dev/null | tr -d '\r')
-    [ -n "$facts" ] || continue
-    ref=${facts%%|*}
-    case "$facts" in *'|'*) image_id=${facts#*|} ;; esac
-  fi
-  [ -n "$ref" ] || continue
-  case "$ref" in *@sha256:*|sha256:*) continue ;; esac
-  idonly "$ref" && continue
-  if [ -z "$image_id" ]; then image_id=$($D image inspect --format '{{.Id}}' "$ref" 2>/dev/null | tr -d '\r'); fi
-  printf '%s|%s\n' "$ref" "$image_id" >> "$tmp/refs"
-done < "$tmp/containers"
-sort -u "$tmp/refs" > "$tmp/refs.sorted"
-mv "$tmp/refs.sorted" "$tmp/refs"
-updates=0; unknown=0; checked=0
-use_buildx=0; $D buildx version >/dev/null 2>&1 && use_buildx=1
-TMO=''; command -v timeout >/dev/null 2>&1 && TMO='timeout 20'
-while IFS='|' read -r ref image_id; do
-  [ -n "$ref" ] || continue
-  # The repository part (a tag is after the last colon, but only when it comes after the last slash).
-  case "$ref" in
-    */*) prefix=${ref%/*}; base=${ref##*/} ;;
-    *) prefix=''; base=$ref ;;
-  esac
-  case "$base" in *:*) repo="${prefix:+$prefix/}${base%%:*}" ;; *) repo=$ref ;; esac
-  # The tag now points at another image: this container is not running what the tag names.
-  tag_id=$($D image inspect --format '{{.Id}}' "$ref" 2>/dev/null | tr -d '\r')
-  if [ -n "$tag_id" ] && [ -n "$image_id" ] && [ "$tag_id" != "$image_id" ]; then
-    updates=$((updates + 1)); checked=$((checked + 1)); continue
-  fi
-  digests=$($D image inspect --format '{{json .RepoDigests}}' "${image_id:-$ref}" 2>/dev/null | tr -d '\r')
-  case "$digests" in ''|'[]'|'null') continue ;; esac
-  local_digest=$(printf '%s' "$digests" | tr -d '[]" ' | tr ',' '\n' | awk -F '@' -v p="$repo" '
-    function norm(r) { sub(/^index\.docker\.io\//, "", r); sub(/^registry-1\.docker\.io\//, "", r); sub(/^docker\.io\//, "", r); sub(/^library\//, "", r); return r }
-    norm($1) == norm(p) && $2 != "" { print $2; exit }')
-  [ -n "$local_digest" ] || continue
-  # An image built here records its own id as the repo digest; it has no registry tag to compare with.
-  image_hex=${image_id#sha256:}
-  if [ -n "$image_hex" ]; then case "$local_digest" in *"$image_hex"*) continue ;; esac; fi
-  if [ "$use_buildx" = 1 ]; then
-    remote_digest=$($TMO $D buildx imagetools inspect --format '{{json .Manifest}}' "$ref" 2>/dev/null \
-      | sed -n 's/.*"digest": *"\(sha256:[0-9a-fA-F]*\)".*/\1/p' | head -n 1)
-  else
-    manifest=$($TMO $D manifest inspect -v "$ref" 2>/dev/null)
-    remote_digest=$(printf '%s' "$manifest" | sed -n 's/.*"Ref": *"[^"]*@\(sha256:[0-9a-fA-F]*\)".*/\1/p' | head -n 1)
-    [ -n "$remote_digest" ] || remote_digest=$(printf '%s' "$manifest" | sed -n 's/.*"digest": *"\(sha256:[0-9a-fA-F]*\)".*/\1/p' | head -n 1)
-  fi
-  if [ -z "$remote_digest" ]; then unknown=$((unknown + 1)); continue; fi
-  checked=$((checked + 1))
-  [ "$remote_digest" = "$local_digest" ] || updates=$((updates + 1))
-done < "$tmp/refs"
-printf 'docker.updates=%d\n' "$updates"
-printf 'docker.updates_checked=%d\n' "$checked"
-printf 'docker.updates_unknown=%d\n' "$unknown"
+local_image_rows "$tmp"
 exit 0

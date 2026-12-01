@@ -120,6 +120,11 @@ export interface ActionSpec {
   screen?: string;
   /** Script actions only. */
   variants?: ActionVariant[];
+  /**
+   * `registry`: the action runs inside Bosun against a registry (the "Test login" check) instead of a host script.
+   * It needs `kind: "script"` and its parameters, and has no variants.
+   */
+  runtime?: 'registry';
   /** Script actions only: the output of the script (parsed like `data.parse`) replaces the widget's stored data (a "check now" action). */
   stores?: 'data';
   /** Script actions only: run as a long-running job (answers 202; progress and result through the job endpoint). */
@@ -609,6 +614,28 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
     };
   }
 
+  if (raw.runtime !== undefined) {
+    // A registry action runs in Bosun (a token exchange and one manifest HEAD); no package script or host is involved.
+    if (raw.runtime !== 'registry') return fail(`${where}: "runtime" must be "registry" or left out`);
+    if (raw.kind !== 'script') return fail(`${where}: a registry action needs "kind": "script"`);
+    if (raw.variants !== undefined) return fail(`${where}: a registry action runs in Bosun and has no "variants"`);
+    if (raw.job === true) return fail(`${where}: a registry action does not run as a job`);
+    const sparams = actionParams(raw, where);
+    if (!sparams.ok) return sparams;
+    const stail = actionTail(raw, where);
+    if (!stail.ok) return stail;
+    const starget = validateTarget(raw.target, where, Object.keys(sparams.value));
+    if (!starget.ok) return fail(starget.error);
+    return {
+      ok: true,
+      value: {
+        id, label, ...(description ? { description } : {}), ...(raw.icon ? { icon: raw.icon as ActionSpec['icon'] } : {}), permission: raw.permission,
+        kind: 'script', runtime: 'registry', as: 'service', command: '', params: sparams.value, timeoutSec: 60, ...stail.value,
+        ...(starget.value ? { target: starget.value } : {}),
+      },
+    };
+  }
+
   if (raw.kind === 'script') {
     // Version 2: runs the first variant whose condition holds (a script of the package, as the account it declares).
     if (!v2) return fail(`${where}: script actions need spec version 2`);
@@ -979,7 +1006,7 @@ export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string
   const allowGates = raw.reachability !== undefined;
   const view = validateView(raw.view, ids, v2on, rowTargetIds, kinds, allowGates);
   if (!view.ok) return view;
-  const state = v2on ? validateState(raw.state, scripts.value) : { ok: true as const, value: undefined };
+  const state = v2on ? validateState(raw.state, scripts.value, kinds) : { ok: true as const, value: undefined };
   if (!state.ok) return state;
   const lookups = v2on ? validateLookups(raw.lookups) : { ok: true as const, value: {} as Record<string, LookupSpec> };
   if (!lookups.ok) return lookups;

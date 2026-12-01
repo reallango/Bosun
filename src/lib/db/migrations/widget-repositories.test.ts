@@ -8,8 +8,8 @@ describe('the widget_repositories migration', () => {
   it('is the newest migration', () => {
     expect(m).toBeDefined();
     expect(m.version).toBe(28);
-    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(31);
-    expect(SCHEMA_VERSION).toBe(31);
+    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(32);
+    expect(SCHEMA_VERSION).toBe(32);
   });
 
   it('creates the repository table, seeds the built-in Bosun repository and selects it by default', () => {

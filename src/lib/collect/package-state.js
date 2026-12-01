@@ -12,6 +12,7 @@
 const windows = require('./windows');
 const { parseOutput, shapeData } = require('../widgets/runtime/data');
 const { buildScriptInvocation, parseStateOutput, scriptFileFor, validateParamValues } = require('../widgets/runtime/script-run');
+const { composeScript, includePathsFor } = require('../widgets/runtime/script-compose');
 
 const STATE_SUFFIX = ':state';
 const MIN_PERIOD_SEC = 5;
@@ -33,7 +34,13 @@ function scriptSource(spec, scriptId, filesRaw) {
   for (const platform of ['linux', 'windows']) {
     const file = scriptFileFor(script, platform);
     if (file && typeof files[file] !== 'string') return null;   // a declared file that the package does not hold
-    texts[platform] = file ? files[file] : null;
+    if (!file) { texts[platform] = null; continue; }
+    const fragments = [];
+    for (const fragment of includePathsFor(script, platform)) {
+      if (typeof files[fragment] !== 'string') return null;   // an included file that the package does not hold
+      fragments.push(files[fragment]);
+    }
+    texts[platform] = composeScript(files[file], fragments);
   }
   return { as: script.as, timeoutSec: script.timeoutSec, params: script.params || {}, texts };
 }
@@ -51,11 +58,24 @@ function resolveArgs(argMap, params, config) {
 }
 
 /** The command (and stdin) for a script on a platform, wrapped for exec. */
-function invocationFor(source, platform, values) {
+function invocationFor(source, platform, values, credentials) {
   const text = source.texts[platform === 'windows' ? 'windows' : 'linux'];
   if (!text) return null;
-  const inv = buildScriptInvocation(platform, text, values);
+  const stdinParams = Object.entries(source.params || {}).filter(([, p]) => p.type === 'text').map(([n]) => n);
+  const inv = buildScriptInvocation(platform, text, values, { ...(credentials ? { credentials } : {}), stdinParams });
   return { command: platform === 'windows' ? windows.powershellCommand(inv.command) : inv.command, stdin: inv.stdin };
+}
+
+/** The secret values inside a BOSUN_CRED_* value (the last tab-separated column of each line). */
+function credentialSecrets(credentials) {
+  const out = [];
+  for (const value of Object.values(credentials || {})) {
+    for (const line of String(value).split('\n')) {
+      const token = line.split('\t').pop();
+      if (token && token.length >= 4) out.push(token);
+    }
+  }
+  return out;
 }
 
 const clean = (platform) => (platform === 'windows' ? windows.cleanPowerShellOutput : (s) => String(s || ''));
@@ -103,12 +123,16 @@ function stateProbesFrom(rows) {
     const st = spec && spec.state;
     if (!st || typeof st.script !== 'string' || !st.fields) continue;
     const src = scriptSource(spec, st.script, row.files);
-    if (!src || Object.keys(src.params).length) continue;   // a probe takes no parameters
+    const runtime = st.runtime === 'registry';
+    if (!src || (!runtime && Object.keys(src.params).length)) continue;   // a probe takes no parameters
     seen.add(type);
     out.push({
       type,
+      packageId: String(row.package_id || ''),
       script: src,
       fields: st.fields,
+      runtime: runtime ? 'registry' : undefined,
+      cacheSec: Number(st.cacheSec) || 0,
       periodMs: Math.max(MIN_PERIOD_SEC, Number(st.periodSec) || 60) * 1000,
       initialDelayMs: Math.max(0, Number(st.initialDelaySec) || 0) * 1000,
       timeoutMs: Math.min(900, Math.max(1, src.timeoutSec || 60)) * 1000,
@@ -127,8 +151,8 @@ function isStateDue(probe, last, firstSeen, now, force = false) {
 }
 
 /** Run a probe: `{ ok: true, data }` with the typed object, or `{ ok: false, error }`. */
-async function runStateProbe(probe, platform, exec) {
-  const inv = invocationFor(probe.script, platform, {});
+async function runStateProbe(probe, platform, exec, values = {}, credentials, opts = {}) {
+  const inv = invocationFor(probe.script, platform, values, credentials);
   if (!inv) return { ok: false, error: `This widget is not available on ${platform === 'windows' ? 'Windows' : 'Linux'} hosts` };
   let r;
   try {
@@ -137,10 +161,15 @@ async function runStateProbe(probe, platform, exec) {
     return { ok: false, error: String((err && err.message) || err).slice(0, 300) };
   }
   const c = clean(platform);
-  const stdout = c(r.stdout);
-  if (r.timedOut) return { ok: false, error: 'The probe timed out' };
-  if (r.exitCode !== 0) return { ok: false, error: (c(r.stderr) || stdout).trim().slice(0, 300) || `The probe failed (exit ${r.exitCode})` };
-  return { ok: true, data: parseStateOutput(stdout.slice(0, 256 * 1024), probe.fields) };
+  const secrets = credentialSecrets(credentials);
+  const scrub = (s) => secrets.reduce((acc, v) => acc.split(v).join('***'), String(s || ''));
+  const stdout = scrub(c(r.stdout));
+  const stderr = scrub(c(r.stderr));
+  // A registry probe leaves its local image list on stdout; the poller reads that line and asks the registry itself.
+  const extra = credentials || opts.captureStdout ? { stdout } : {};
+  if (r.timedOut) return { ok: false, error: 'The probe timed out', ...extra };
+  if (r.exitCode !== 0) return { ok: false, error: (stderr || stdout).trim().slice(0, 300) || `The probe failed (exit ${r.exitCode})`, ...extra };
+  return { ok: true, data: parseStateOutput(stdout.slice(0, 256 * 1024), probe.fields), ...extra };
 }
 
-module.exports = { STATE_SUFFIX, stateSectionFor, scriptSource, resolveArgs, runScriptCollector, stateProbesFrom, isStateDue, runStateProbe };
+module.exports = { STATE_SUFFIX, stateSectionFor, scriptSource, resolveArgs, runScriptCollector, stateProbesFrom, isStateDue, runStateProbe, credentialSecrets };

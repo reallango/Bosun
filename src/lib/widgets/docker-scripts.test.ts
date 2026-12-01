@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { dockerScriptText } from '../../../test/docker-script-text';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -9,8 +10,7 @@ import { buildScriptInvocation, parseScriptOutput } from './runtime/script-run';
 // as in the Docker build, not Git Bash on Windows). The real `docker inspect` templates are exercised against real
 // containers in the integration check; here the decision logic of the shell check is tested with the lines the templates print.
 const hasSh = process.platform !== 'win32' && spawnSync('sh', ['-c', 'exit 0']).status === 0;
-const dir = path.join(process.cwd(), 'widgets', 'docker', 'scripts');
-const script = (name: string) => fs.readFileSync(path.join(dir, name), 'utf8');
+const script = dockerScriptText;
 
 let bin = '';
 let log = '';
@@ -80,32 +80,6 @@ esac`);
     expect(lines['docker.healthy']).toBe('1');
     expect(lines['docker.health_total']).toBe('2');
     expect(Number(lines['docker.avg_uptime'])).toBeGreaterThan(0);
-  });
-
-  it.skipIf(!hasSh)('summary counts a container whose tag moved to a newer local image', () => {
-    const OLD = 'a'.repeat(64);
-    const NEW = 'b'.repeat(64);
-    fake(`case "$1" in
-ps) case "$*" in
-  *'{{.ID}}|{{.Image}}'*) printf 'old|sha256:${OLD}\\nnew|busybox:latest\\n' ;;
-  *'{{.ID}}|{{.State}}'*) exit 0 ;;
-  *-q*) exit 0 ;;
-esac ;;
-version) echo 27.1.1 ;;
-inspect) case "$*" in *'{{.Config.Image}}|{{.Image}}'*) echo 'busybox:latest|sha256:i-old' ;; esac ;;
-image) case "$4" in
-  '{{.Id}}') case "$5" in busybox:latest) echo sha256:i-new ;; esac ;;
-  '{{json .RepoDigests}}') case "$5" in sha256:i-old) echo '["busybox@sha256:${OLD}"]' ;; sha256:i-new) echo '["busybox@sha256:${NEW}"]' ;; esac ;;
-esac ;;
-buildx) if [ "$2" = version ]; then exit 0; fi; echo '{"digest":"sha256:${NEW}"}' ;;
-esac`);
-    const lines = Object.fromEntries(run('summary.sh').stdout.trim().split('\n').map(l => {
-      const i = l.indexOf('=');
-      return [l.slice(0, i), l.slice(i + 1)];
-    }));
-    expect(lines['docker.updates']).toBe('1');
-    expect(lines['docker.updates_checked']).toBe('2');
-    expect(lines['docker.updates_unknown']).toBe('0');
   });
 
   it.skipIf(!hasSh)('control runs the operation it was given and reports a failure with Docker\'s own message', () => {

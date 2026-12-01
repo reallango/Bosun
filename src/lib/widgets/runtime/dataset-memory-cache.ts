@@ -20,3 +20,11 @@ export function invalidateDatasetCache(serverId: string, widgetType: string, dat
   const prefixes = datasetIds.map(id => `${serverId}|${widgetType}|${id}|`);
   for (const key of Array.from(cache.keys())) if (prefixes.some(prefix => key.startsWith(prefix))) cache.delete(key);
 }
+
+/** Drop every dataset of one widget type, for some servers or for every server (`null`). */
+export function invalidateAllDatasetCache(widgetType: string, serverIds: readonly string[] | null): void {
+  for (const key of Array.from(cache.keys())) {
+    const [serverId, type] = key.split('|');
+    if (type === widgetType && (serverIds === null || serverIds.includes(serverId))) cache.delete(key);
+  }
+}

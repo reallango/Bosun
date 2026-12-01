@@ -147,10 +147,10 @@ beforeEach(() => {
 });
 
 describe('reading credentials never returns a secret', () => {
-  it('lists public fields, server scope and only whether each secret is set (its last four characters at most)', async () => {
+  it('lists public fields, server scope and only whether each secret is set', async () => {
     add('a', git, { host: 'github.com', scope: 'my-org' }, { token: 'supersecretvalue' });
     const [entry] = await listCredentialEntries('pkg', git);
-    expect(entry).toMatchObject({ id: 'a', name: 'a', fields: { host: 'github.com', scope: 'my-org' }, secrets: { token: { set: true, hint: 'alue' } } });
+    expect(entry).toMatchObject({ id: 'a', name: 'a', fields: { host: 'github.com', scope: 'my-org' }, secrets: { token: { set: true, hint: null } } });
     expect(JSON.stringify(entry)).not.toContain('supersecretvalue');
     expect(JSON.stringify(entry)).not.toContain('enc:');
     const one = await getCredentialEntry('pkg', git, 'a');
@@ -186,7 +186,7 @@ describe('writing credentials', () => {
   it('leaves a secret unchanged on an edit that does not type a new one, and clears it with null', async () => {
     add('a', git, { host: 'github.com' }, { token: 'keep-me-please' });
     const renamed = await updateCredential('pkg', git, 'a', { name: 'renamed' }, 'u1');
-    expect(renamed.secrets.token).toEqual({ set: true, hint: 'ease' });
+    expect(renamed.secrets.token).toEqual({ set: true, hint: null });
     const cleared = await updateCredential('pkg', git, 'a', { secrets: { token: null } }, 'u1');
     expect(cleared.secrets.token).toEqual({ set: false, hint: null });
   });

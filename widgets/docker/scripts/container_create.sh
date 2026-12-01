@@ -271,12 +271,13 @@ D=docker; $D ps >/dev/null 2>&1 || { command -v sudo >/dev/null 2>&1 && sudo -n 
 $D ps >/dev/null 2>&1 || { echo 'ERROR: Docker is not available to this account'; exit 0; }
 errf=$(mktemp) || fail 'cannot create a temporary file'
 trap 'rm -f "$errf"' EXIT
+
 lastline() { tail -n 1 "$errf" | tr -d '\r' | cut -c1-300; }
 
 echo 'PROGRESS 1/4'
 echo "[step] Checking the image $S_IMAGE"
 if ! $D image inspect --format '{{.Id}}' "$S_IMAGE" >/dev/null 2>&1; then
-  echo "[step] Pulling $S_IMAGE"; $D pull "$S_IMAGE" >/dev/null 2>"$errf" || fail "pulling $S_IMAGE failed: $(lastline)"
+  echo "[step] Pulling $S_IMAGE"; registry_env "$S_IMAGE"; $D pull "$S_IMAGE" >/dev/null 2>"$errf" || { msg=$(lastline); fail "pulling $S_IMAGE failed: $msg$(registry_hint "$msg")"; }
 fi
 echo 'PROGRESS 2/4'
 echo "[step] Creating the container"

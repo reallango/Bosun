@@ -247,6 +247,27 @@ describe('layout views', () => {
     if (ok.ok) expect(ok.value.view.blocks?.[0]).toMatchObject({ type: 'section', defaultOpen: false });
   });
 
+  it('accepts a notice with an action and a dismissal, and refuses half of either', () => {
+    const r = layout([{ type: 'notice', level: 'warning', text: 'Rate limited', action: 'go', actionLabel: 'Add login', dismissKey: 'rate', dismissReset: 'data.rate_limited_at' }], [action]);
+    if (!r.ok) throw new Error(r.error);
+    expect(r.value.view.blocks?.[0]).toMatchObject({ type: 'notice', action: 'go', actionLabel: 'Add login', dismissKey: 'rate', dismissReset: 'data.rate_limited_at' });
+    expect(layout([{ type: 'notice', level: 'info', text: 'x', action: 'go' }], [action]).ok).toBe(false);
+    expect(layout([{ type: 'notice', level: 'info', text: 'x', actionLabel: 'Go' }], [action]).ok).toBe(false);
+    expect(layout([{ type: 'notice', level: 'info', text: 'x', dismissReset: 'data.at' }], [action]).ok).toBe(false);
+  });
+
+  it('accepts a credentials block that opens its add dialog', () => {
+    const r = validateWidgetSpec({
+      version: 2,
+      scripts: { a: { as: 'service', linux: 'scripts/a.sh', params: {} } },
+      data: { source: 'snapshot', section: 'services', permission: 'dk.view' },
+      actions: [],
+      view: { type: 'layout', blocks: [{ type: 'credentials', kind: 'registry', open: 'add' }] },
+    }, ['dk.view', 'dk.run'], 'dk', ['registry']);
+    if (!r.ok) throw new Error(r.error);
+    expect(r.value.view.blocks?.[0]).toMatchObject({ type: 'credentials', kind: 'registry', open: 'add' });
+  });
+
   it('accepts a terminal block for an action this widget declares, and refuses a missing action or bad parts', () => {
     const r = layout([{
       type: 'terminal', action: 'go', path: 'data', label: '{name}', detail: '{image}',

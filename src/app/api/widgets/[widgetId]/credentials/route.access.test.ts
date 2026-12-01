@@ -186,13 +186,13 @@ describe('the credentials list a caller sees', () => {
     const admin = await list('?kind=backup_destination');
     const a = admin.body.data!.kinds[0].entries[0] as unknown as { secrets: Record<string, { set: boolean; hint: string | null }> };
     expect(admin.body.data!.kinds[0].canManage).toBe(true);
-    expect(a.secrets.password).toEqual({ set: true, hint: 'tery' });
+    expect(a.secrets.password).toEqual({ set: true, hint: null });
   });
 
   it('shows every entry, of every kind, to Full access', async () => {
     h.auth = apiKey({ role: 'admin' });
     const { body } = await list('');
-    expect(body.data!.kinds.map(k => k.id)).toEqual(['git', 'backup_destination']);
+    expect(body.data!.kinds.map(k => k.id)).toEqual(['git', 'backup_destination', 'registry']);
     expect(names(body)).toEqual(['Backup-Test', 'Elsewhere', 'Everywhere']);
     expect(names(body, 'git')).toEqual(['GitHub']);
   });

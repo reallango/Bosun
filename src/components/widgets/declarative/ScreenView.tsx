@@ -188,7 +188,7 @@ export function ScreenView({ screen, context, serverId, widgetType, ui, onDone, 
   const credentialsBase = `/api/widgets/${encodeURIComponent(widgetType)}/credentials`;
   const loadCredentialKind = useCallback(async (kind: string): Promise<CredentialResult<CredentialKindView>> => {
     try {
-      const res = await fetchWithAuth(`${credentialsBase}?kind=${encodeURIComponent(kind)}&server_id=${encodeURIComponent(serverId)}`);
+      const res = await fetchWithAuth(`${credentialsBase}?kind=${encodeURIComponent(kind)}&server_id=${encodeURIComponent(serverId)}`, { cache: 'no-store' });
       const json = await readJson<{ data?: { kinds?: CredentialKindView[] }; error?: { message?: string } }>(res);
       if (!res.ok || !json.data) return { ok: false, error: json.error?.message || `HTTP ${res.status}` };
       const found = json.data.kinds?.[0];
@@ -229,6 +229,9 @@ export function ScreenView({ screen, context, serverId, widgetType, ui, onDone, 
     return [{ value: 'auto', label: 'Automatic (match by URL)' }, ...r.value.entries.map(e => ({ value: e.id, label: e.name }))];
   }, [loadCredentialKind]);
   const fillHeight = screen.kind === 'page' && screen.blocks.some(b => b.type === 'terminal');
+  // Stable identity: a credentials block reloads when its API changes, and a re-render must not race a save with a stale list.
+  const credentialsUi = useMemo(() => ({ load: loadCredentialKind, save: saveCredential, remove: removeCredential, servers: serverChoices }),
+    [loadCredentialKind, saveCredential, removeCredential, serverChoices]);
   const screenUi: LayoutUi = useMemo(() => ({
     ...ui,
     large: true,
@@ -237,10 +240,10 @@ export function ScreenView({ screen, context, serverId, widgetType, ui, onDone, 
     serverId,
     widgetType,
     loadDataset,
-    credentials: { load: loadCredentialKind, save: saveCredential, remove: removeCredential, servers: serverChoices },
+    credentials: credentialsUi,
     credentialOptions,
     onSubmitted: ok => { if (ok) { onDone?.(); void reload(); } },
-  }), [ui, serverId, widgetType, onDone, reload, loadDataset, screen.kind, fillHeight, loadCredentialKind, saveCredential, removeCredential, serverChoices, credentialOptions]);
+  }), [ui, serverId, widgetType, onDone, reload, loadDataset, screen.kind, fillHeight, credentialsUi, credentialOptions]);
   const failed = Object.entries(errors);
   const waiting = loading && loadedAt === 0;
   return (

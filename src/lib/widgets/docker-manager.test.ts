@@ -29,7 +29,7 @@ const RISKY_KEYS = ['privileged', 'pid', 'ipc', 'cap_add', 'device', 'security_o
 
 describe('the Docker manager package', () => {
   it('has screens, datasets and menu entries that exist, and a review that lists what runs', () => {
-    expect(Object.keys(spec.screens ?? {}).sort()).toEqual(['backup_target', 'create', 'edit', 'manage', 'restore_backup', 'shell', 'stack_edit', 'stack_new']);
+    expect(Object.keys(spec.screens ?? {}).sort()).toEqual(['backup_target', 'create', 'edit', 'manage', 'registry_login', 'restore_backup', 'shell', 'stack_edit', 'stack_new']);
     expect(spec.menu?.map(m => m.id)).toEqual(['new_container', 'new_stack', 'manage', 'shell']);
     expect(Object.keys(spec.datasets ?? {}).sort()).toEqual(['backups', 'convert', 'detach_result', 'export_compose', 'export_run', 'exposed_ports', 'git_branches', 'git_files', 'git_services', 'host_detect', 'image_updates', 'image_updates_summary', 'images', 'inspect', 'networks', 'reachability_check', 'stack_get', 'stacks', 'system', 'volumes']);
     const review = reviewPackage(manifest);
@@ -64,7 +64,7 @@ describe('the Docker manager package', () => {
     expect(tab('images').blocks[0]).toMatchObject({ type: 'form', open: 'dialog', label: 'Pull image' });
     expect(tab('volumes').blocks[0]).toMatchObject({ type: 'editor', open: 'dialog', label: 'New volume' });
     expect(tab('networks').blocks[0]).toMatchObject({ type: 'editor', open: 'dialog', label: 'New network' });
-    expect(manifest.requires).toEqual({ api: 19 }); // level 12: credential kinds; level 14: editor tabs, validation and the review panel; level 15: reachability gates; level 16: the Manage gates tab; level 17: measured look min_sizes; level 18: the terminal (shell view) block; level 19: the joined Containers table
+    expect(manifest.requires).toEqual({ api: 19 }); // level 12: credential kinds; level 14: editor tabs, validation and the review panel; level 15: reachability gates; level 16: the Manage gates tab; level 17: measured look min_sizes; level 18: the terminal (shell view) block; level 19: the joined Containers table and included script fragments
   });
 
   it('offers a Shell screen and Manage tab that reuse the Shell action and its session', () => {
@@ -242,7 +242,8 @@ describe('the Docker manager package', () => {
     // ps.sh keeps the fast `docker ps` value, but replaces a bare id with `.Config.Image`; image_updates.sh reads it directly.
     expect(script('ps')).toContain('{{json .Image}}');
     expect(script('ps')).toContain('{{.Config.Image}}');
-    expect(script('image_updates')).toContain('{{.Config.Image}}');
+    expect(script('image_updates')).toContain('local_image_rows');
+    expect(fs.readFileSync(path.join(dir, 'scripts', 'lib', 'image_local.sh'), 'utf8')).toContain('{{.Config.Image}}');
   });
 
   it('keeps risky things behind their own permissions', () => {
@@ -336,7 +337,7 @@ describe('the Docker manager package', () => {
       for (const v of a.variants ?? []) {
         const usesGit = gitScripts.includes(v.script) || (v.script === 'stack_action' && v.args?.op === 'literal:update');
         if (!usesGit) continue;
-        expect(v.credentials, a.id).toEqual([{ kind: 'git', entry: 'credential', url: 'repo' }]);
+        expect(v.credentials, a.id).toEqual(expect.arrayContaining([{ kind: 'git', entry: 'credential', url: 'repo' }]));
       }
     }
     // The actions that never reach git do not take its parameters or credential either (self-update retags with four
@@ -345,7 +346,7 @@ describe('the Docker manager package', () => {
       const action = actions.find(a => a.id === id)!;
       expect(Object.keys(action.params ?? {}), id).not.toContain('repo');
       expect(Object.keys(action.params ?? {}), id).not.toContain('credential');
-      for (const v of action.variants ?? []) expect(v.credentials, id).toBeUndefined();
+      for (const v of action.variants ?? []) expect(((v.credentials ?? []) as { kind?: string }[]).some(c => c.kind === 'git'), id).toBe(false);
     }
     expect(spec.datasets!.backups!.credentials).toMatchObject([{ kind: 'backup_destination', entry: 'destination', default: true }]);
   });
@@ -426,7 +427,7 @@ describe('the credential entry a dialog names', () => {
       expect(action.variants!.length).toBeGreaterThan(0);
       for (const v of action.variants!) {
         expect(v.before?.script, id).toBe('backup_run');
-        expect(v.before?.credentials, `${id} -> ${v.script}`).toMatchObject(want);
+        expect(v.before?.credentials, `${id} -> ${v.script}`).toEqual(expect.arrayContaining(want));
       }
     }
   });
