@@ -1,0 +1,147 @@
+captured live 2026-12-01 on Windows Server 2025, VirtualBox 7.2.22r175245, run as the SSH service account.
+Sections are separated by ===NAME markers; each section is the verbatim output of the command named by the marker.
+===LISTVMS  VBoxManage list vms
+"test-vbox-a" {35c5337c-4515-4975-bb37-e67ab3ce7f84}
+"test-vbox-b" {05453395-d0db-41fd-b482-41b3b86c9d5f}
+===RUNNING  VBoxManage list runningvms
+"test-vbox-a" {35c5337c-4515-4975-bb37-e67ab3ce7f84}
+===INFO_A  VBoxManage showvminfo 35c5337c-4515-4975-bb37-e67ab3ce7f84 --machinereadable
+name="test-vbox-a"
+encryption="disabled"
+groups="/"
+platformArchitecture="x86"
+ostype="Other Linux (64-bit)"
+UUID="35c5337c-4515-4975-bb37-e67ab3ce7f84"
+CfgFile="C:\\Users\\bosun-svc\\VirtualBox VMs\\test-vbox-a\\test-vbox-a.vbox"
+SnapFldr="C:\\Users\\bosun-svc\\VirtualBox VMs\\test-vbox-a\\Snapshots"
+LogFldr="C:\\Users\\bosun-svc\\VirtualBox VMs\\test-vbox-a\\Logs"
+hardwareuuid="35c5337c-4515-4975-bb37-e67ab3ce7f84"
+memory=256
+pagefusion="off"
+vram=8
+cpuexecutioncap=100
+cpu-profile="host"
+chipset="piix3"
+firmware="BIOS"
+cpus=1
+hpet="off"
+pae="on"
+longmode="on"
+triplefaultreset="off"
+apic="on"
+x2apic="on"
+nested-hw-virt="off"
+hwvirtex="on"
+nestedpaging="on"
+largepages="on"
+vtxvpid="on"
+vtxux="on"
+virtvmsavevmload="on"
+cpuid-portability-level=0
+bootmenu="messageandmenu"
+boot1="floppy"
+boot2="dvd"
+boot3="disk"
+boot4="none"
+acpi="on"
+ioapic="on"
+biosapic="apic"
+biossystemtimeoffset=0
+NvramFile="C:\\Users\\bosun-svc\\VirtualBox VMs\\test-vbox-a\\test-vbox-a.nvram"
+rtcuseutc="on"
+iommu="none"
+paravirtprovider="default"
+effparavirtprovider="kvm"
+VMState="paused"
+VMStateChangeTime="2026-12-01T18:41:34.721000000"
+graphicscontroller="vboxvga"
+monitorcount=1
+accelerate3d="off"
+teleporterenabled="off"
+teleporterport=0
+teleporteraddress=""
+teleporterpassword=""
+tracing-enabled="off"
+tracing-allow-vm-access="off"
+tracing-config=""
+autostart-enabled="on"
+autostart-delay=0
+defaultfrontend=""
+vmprocpriority="default"
+natnet1="nat"
+macaddress1="080027303296"
+cableconnected1="on"
+nic1="nat"
+nictype1="82540EM"
+nicspeed1="0"
+mtu="0"
+sockSnd="64"
+sockRcv="64"
+tcpWndSnd="64"
+tcpWndRcv="64"
+localhostReachable="1"
+forwardBroadcast="0"
+enableTFTP="0"
+nic2="none"
+nic3="none"
+nic4="none"
+nic5="none"
+nic6="none"
+nic7="none"
+nic8="none"
+hidpointing="ps2mouse"
+hidkeyboard="ps2kbd"
+uart1="off"
+uart2="off"
+uart3="off"
+uart4="off"
+lpt1="off"
+lpt2="off"
+audio="default"
+audio_out="off"
+audio_in="off"
+clipboard="disabled"
+clipboard_file_transfers="off"
+draganddrop="disabled"
+SessionName="headless"
+VideoMode="720,400,0"@0,0 1
+vrde="off"
+usb="off"
+ehci="off"
+xhci="off"
+VRDEActiveConnection="off"
+VRDEClients==0
+recording_started="off"
+recording_enabled="off"
+recording_screens=1
+ rec_screen0
+rec_screen_enabled="on"
+rec_screen_id=0
+rec_screen_video_enabled="on"
+rec_screen_audio_enabled="off"
+rec_screen_dest="File"
+rec_screen_dest_filename="C:\\Users\\bosun-svc\\VirtualBox VMs\\test-vbox-a\\test-vbox-a-screen0.webm"
+rec_screen_opts="ac_profile=med"
+rec_screen_video_res_xy="1024x768"
+rec_screen_video_rate_kbps=512
+rec_screen_video_fps=25
+GuestMemoryBalloon=0
+GuestOSType="Linux_64"
+GuestAdditionsRunLevel=0
+===INFO_B  VBoxManage showvminfo 05453395-d0db-41fd-b482-41b3b86c9d5f --machinereadable  (trimmed to the relevant keys)
+name="test-vbox-b"
+encryption="disabled"
+groups="/"
+platformArchitecture="x86"
+ostype="Other Linux (64-bit)"
+UUID="05453395-d0db-41fd-b482-41b3b86c9d5f"
+CfgFile="C:\\Users\\bosun-svc\\VirtualBox VMs\\test-vbox-b\\test-vbox-b.vbox"
+memory=256
+firmware="BIOS"
+cpus=1
+VMState="poweroff"
+VMStateChangeTime="2026-12-01T18:40:52.000000000"
+autostart-enabled="off"
+autostart-delay=0
+GuestMemoryBalloon=0
+===END
