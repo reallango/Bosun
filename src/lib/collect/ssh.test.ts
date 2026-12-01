@@ -217,9 +217,9 @@ describe('streamLines settle safety', () => {
   });
 });
 
-describe('exec start deadlines (the fresh-boot hang)', () => {
-  // A Windows OpenSSH server can withhold the reply to the exec request until the child exits, and the
-  // child (a script fed on stdin) waits for that stdin: without these deadlines nothing ever settles.
+describe('exec start deadlines (a host-side stall)', () => {
+  // A host can withhold the reply to the exec request (seen with a network filter driver installed),
+  // and a script fed on stdin waits for stdin: without these deadlines nothing ever settles.
   it('runs the timeout from the call, not from the reply, when the server never answers', async () => {
     const client = new FakeClient();
     client.onExec = () => { /* the reply never comes */ };
@@ -237,6 +237,7 @@ describe('exec start deadlines (the fresh-boot hang)', () => {
     expect(Date.now() - started).toBeLessThan(1000);
     expect(err.code).toBe('SSH_EXEC_NO_REPLY');
     expect(err.stdinPending).toBe(true);
+    expect(err.message).toMatch(/never started it .*network filter driver or security software/);
   });
 
   it('never claims stdinPending for a command that had no stdin', async () => {
@@ -300,6 +301,14 @@ describe('execRetrying', () => {
     const r = await execRetrying(first as any, 'uptime', { timeoutMs: 5000 }, async () => second as any);
     expect(r.exitCode).toBe(0);
     expect(second.commands).toEqual(['uptime']);
+  });
+
+  it('says it was retried when the fresh connection stalls as well', async () => {
+    const second = stuck();
+    const err = await execRetrying(stuck() as any, 'launcher', { stdin: 'script', timeoutMs: 5000, startTimeoutMs: 10 }, async () => second as any)
+      .catch(e => e);
+    expect(err.code).toBe('SSH_EXEC_NO_REPLY');
+    expect(err.message).toMatch(/retried once on a new connection/);
   });
 
   it('does not retry a command whose connection was lost mid-run', async () => {

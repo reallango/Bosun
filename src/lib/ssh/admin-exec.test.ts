@@ -56,7 +56,7 @@ class FakeClient extends EventEmitter {
 
 const cfg = { host: 'h', port: 22, username: 'admin', password: 'pw' };
 
-describe('sshExec retry (fresh-boot hang)', () => {
+describe('sshExec retry (host-side stall)', () => {
   beforeEach(() => h.connect.mockReset());
 
   it('retries the script once on a fresh connection when the exec reply never came', async () => {
@@ -79,7 +79,10 @@ describe('sshExec retry (fresh-boot hang)', () => {
     stuck.onExec = () => { };
     h.connect.mockResolvedValue(stuck);
 
-    await expect(sshExec(cfg, 'reboot', { startTimeoutMs: 20 })).rejects.toMatchObject({ code: 'SSH_EXEC_NO_REPLY' });
+    const err = await sshExec(cfg, 'reboot', { startTimeoutMs: 20 }).catch(e => e);
+    expect(err.code).toBe('SSH_EXEC_NO_REPLY');
+    expect(err.message).toMatch(/network filter driver or security software/);
+    expect(err.message).not.toMatch(/retried/);
     expect(h.connect).toHaveBeenCalledTimes(1);
   });
 });

@@ -104,8 +104,8 @@ const CHANNEL_OPEN_FAILED = 'SSH_CHANNEL_OPEN_FAILED';
 
 /**
  * How long to wait for the server's reply to the exec request itself. ssh2 only calls back once the
- * server answers, and a Windows OpenSSH server can stay silent until the child exits (see the
- * deadlock described on exec()). Without this, that wait has no deadline at all.
+ * server answers, and a host-side stall (a network filter driver, security software, a Windows
+ * OpenSSH server that waits for the child) can hold that reply back indefinitely (see exec()).
  */
 const EXEC_START_TIMEOUT_MS = 15000;
 
@@ -120,11 +120,11 @@ const NO_REPLY = 'SSH_EXEC_NO_REPLY';
  * `stdinPending` when the stdin the command needs was never sent). A connection lost after the
  * channel opened resolves with connectionLost: true and the output so far.
  *
- * Both timers start when exec() is called, not when the server replies. ssh2 calls back only after
- * the server answers the exec request, and a Windows OpenSSH server can stay silent until the child
- * it just spawned exits — which is exactly the old deadlock: Bosun waited for the reply to send the
- * script on stdin, and the child waited for stdin before it could run and exit. Only a script that
- * travels on stdin can deadlock this way, and only that case is safe to retry (it never ran).
+ * Both timers start when exec() is called, not when the server replies: ssh2 calls back only after
+ * the server answers the exec request, so a host that stalls that reply used to leave the call with
+ * no deadline at all. When the command travels on stdin, Bosun also waits for the reply before it
+ * sends the stdin the command needs, so a stalled reply leaves nothing running that could be
+ * retried — only that case is retried, because it provably never ran.
  */
 /**
  * @param {any} client
@@ -250,7 +250,7 @@ function exec(client, command, opts = {}) {
       startTimer = setTimeout(() => {
         startTimer = null;
         if (settled || opened) return;
-        const err = new Error(`the SSH server did not answer the exec request within ${startTimeoutMs} ms`);
+        const err = new Error(`the host accepted the command but never started it (no reply to the exec request within ${startTimeoutMs} ms); a network filter driver or security software on the host may be interfering`);
         err.code = NO_REPLY;
         // A script sent on stdin cannot have run: the launcher executes only what it reads from stdin.
         err.stdinPending = stdin !== undefined && !stdinSent;
@@ -284,7 +284,13 @@ async function execRetrying(client, command, opts = {}, reconnect) {
   } catch (err) {
     if (!isRetryableExecError(err, opts) || typeof reconnect !== 'function') throw err;
     const fresh = await reconnect(err);
-    return exec(fresh, command, opts);
+    try {
+      return await exec(fresh, command, opts);
+    } catch (again) {
+      // The stall can be host-wide (a filter driver), so a fresh connection is no guarantee: say so.
+      if (again && again.code === NO_REPLY) again.message += ' (retried once on a new connection)';
+      throw again;
+    }
   }
 }
 
@@ -380,7 +386,7 @@ function streamLines(client, command, onLine, { timeoutMs = 6 * 3600 * 1000, sta
       startTimer = setTimeout(() => {
         startTimer = null;
         if (settled || channel) return;
-        const err = new Error(`the SSH server did not answer the exec request within ${startTimeoutMs} ms`);
+        const err = new Error(`the host accepted the command but never started it (no reply to the exec request within ${startTimeoutMs} ms); a network filter driver or security software on the host may be interfering`);
         err.code = NO_REPLY;
         err.stdinPending = false;
         finish(err);
