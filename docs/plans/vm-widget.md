@@ -206,3 +206,41 @@ operator's session files and in test-bosun.
 - On Windows, a file's length reported by `Get-ChildItem` lags while another process writes it; open it with
   `[IO.File]::Open(..., 'ReadWrite')` to read the real length for progress.
 - On AI-Laptop (which also runs Claude Box) nothing restarted Docker: the same 9 containers ran before and after.
+
+## Progress log
+
+### Stage 1 phase 0 (PR #127, merged into `feature/vm` 2026-12-01)
+Core: widget API level 20 (`when` on data/state collectors, evaluated on the widget's settings; `stores: "config"` with
+`configMap` on script actions). Package `widgets/vm` 0.1.0: Scan/Rescan, scan result saved into the widget settings,
+periodic status only when the scan found a usable backend.
+
+Tested live on test-bosun (image `sha-90a175d` plus the package re-imported from `19ded5f`):
+- New widget: "Not scanned yet" + Scan; the data API reports `notCollected: true` and nothing is polled.
+- test-vmhost-linux (no hypervisor): scan saves 9 backends, all absent, host `kvm/cpu_virt/nested/is_vm` true; still not polled.
+- test-vmhost-win (no Hyper-V): edition Server, `hyperv_capable` true, `hyperv_enabled` false; still not polled.
+- After installing libvirt **inside** test-vmhost-linux and defining two nested VMs (one running): scan reports libvirt
+  usable (10.0.0, 2 VMs); the status collector started on its own 4 s later.
+- Stopping libvirt in the guest: the next status says "libvirt no longer answers for this account; Rescan to look again".
+
+Bugs found and fixed during testing:
+- **The scan started an LXD snap install** on Ubuntu: `/usr/sbin/lxc` is the `lxd-installer` stub, and running
+  `lxc list` asks `/run/lxd-installer.socket` to install the snap. Scripts that point at an installer or a missing
+  `/snap/bin` binary are now never executed (test with a stub that leaves a marker file). The install was aborted.
+- Windows: `VirtualizationFirmwareEnabled` reads False while a hypervisor runs; `HypervisorPresent` now wins.
+- `src/lib/collect/image-files.test.ts` failed `tsc --noEmit` (`matchAll` iteration); fixed here. **`dev` still has it.**
+
+Open follow-ups:
+- `wsl.exe` on Windows Server 2025 is an inbox stub; the scan calls WSL "installed but not set up". Report it as absent
+  when no distribution is registered, and make sure the probe can never trigger an install.
+- The button reads "Scan" after a scan; the plan says "Rescan".
+- Intermittent: a server page sometimes showed only the loading spinner for about 30 s on first navigation (seen three
+  times with this build, not reproducible on demand; reloading fixed it). Check whether it predates level 20.
+- Bosun core on Windows: the gzip+`iex` long-script bootstrap is flagged by Defender (`PShellCobStager.A`) on hosts with
+  old definitions. Send long scripts as a file or on stdin instead.
+- Windows provisioning reported "could not create the non-admin shell account bosun-user (exit 0)" on the new VM; most
+  likely the same Defender block (it ran before the definitions update). Re-provision to confirm.
+
+Snapshots for Stage 2 (start from a host with no hypervisor):
+- `test-vmhost-linux`: libvirt snapshot `clean` (taken before libvirt was installed in the guest; revert with
+  `virsh snapshot-revert test-vmhost-linux clean` on AI-Laptop).
+- `test-vmhost-win`: Hyper-V checkpoint `clean (...)` (Server 2025, sshd, Defender updated, no Hyper-V).
