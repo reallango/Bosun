@@ -19,7 +19,7 @@ listed or controlled yet.
 | Xen | `xl` or `xe` | detected only |
 | TrueNAS | `midclt` | detected only |
 | WSL (Windows) | a registered distribution in the registry | detected only |
-| Unmanaged QEMU | `qemu-system-*` processes | never: Bosun did not start them and cannot control them |
+| Unmanaged QEMU | stand-alone `qemu-system-*` processes | never: Bosun did not start them and cannot control them |
 
 A backend that is only detected is reported as `installed: true`, `usable: false` and the note "… was detected, not
 supported yet". A detected backend is never asked to list or change anything, so no poll and no action ever runs on it.
@@ -77,8 +77,14 @@ Per-backend notes:
   domain with a managed save is shown as `saved`. `dumpxml --inactive` is only used for the guest OS (from libosinfo
   metadata); the per-domain calls stay inside a 35-second budget so a large host is never killed at the command limit.
 - **Hyper-V** needs an Administrator or the "Hyper-V Administrators" group. `AutomaticStartAction` is reported as it is:
-  `Always` is `always`, `StartIfRunning` is `if-running`, `Nothing` is `never`. A graceful shutdown or reboot needs the
-  guest's shutdown integration service: without it the action is refused rather than cutting the VM's power.
+  `Start` is `always` (older documentation writes `Always`, which is accepted too), `StartIfRunning` is `if-running`
+  and `Nothing` is `never`. A graceful shutdown or reboot needs the guest's shutdown integration service: without it the
+  action is refused rather than cutting the VM's power.
+- **Unmanaged QEMU** counts only the QEMU processes no manager owns. A QEMU that libvirt started (its command line has
+  `-name guest=`), one that Incus or LXD started (its command line points at `/var/lib/incus`, `/run/incus`,
+  `/var/lib/lxd` or `/var/snap/lxd`), and one whose parent is `incusd`, `lxd`, `forkexec`, `forkuevent`, `libvirtd` or
+  `virtqemud` are all excluded: an Incus VM belongs to the Incus entry the scan reports (detected only for now), not
+  to the stand-alone QEMU list.
 
 ### Ids
 
@@ -134,3 +140,7 @@ Bosun sends a short PowerShell script as a plain `-EncodedCommand`, but a longer
 Microsoft Defender on hosts with old definitions flags (`Behavior:Win32/PShellCobStager.A`). The three Windows scripts
 grew past the plain limit, so they use the compressed form; a test asserts that each still fits core's command-line
 limit. Sending Windows scripts on stdin (no command-line limit at all) is a core follow-up; it is not VM-specific.
+
+Core switches every Windows script to UTF-8 output before it runs (`[Console]::OutputEncoding` and `$OutputEncoding`), so
+the ` · ` separator in a row and a VM name with an accent reach Bosun as they are instead of as `?`. That is generic,
+not part of this package.

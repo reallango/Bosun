@@ -340,16 +340,29 @@ What was built:
   "… was detected, not supported yet". Nothing polls a detected-only backend and no command of it is ever run — the
   Ubuntu LXD installer stub is still detected by its shebang and never executed.
 
-Tests: `src/lib/widgets/vm-package.test.ts` (43 tests) covers the manifest (validation, version, 0.2.0 → 0.3.0 upgrade,
+Tests: `src/lib/widgets/vm-package.test.ts` (46 tests) covers the manifest (validation, version, 0.2.0 → 0.3.0 upgrade,
 permission and `when`/confirm of every action, UUID-only ids, the compact rows, autostart as text, the script-size
 guard, the `include` lists), libvirt detection and listing (fixture based, stub binaries on `PATH`), every libvirt
 control command, the id refusals, the detection of the parked backends with proof that none of them is executed, and the
 Hyper-V scripts under `pwsh` when it is installed. `run-action.test.ts` and `screen-page.test.ts` cover the toast fix.
 `tsc --noEmit`, `vitest run` and eslint are green.
 
-Tested live: nothing new in this phase. The libvirt and Hyper-V paths are the phase-1 ones (see the phase-1 entry and
-the test bed notes); the live Incus 6.0.0 and VirtualBox 7.2.22 captures from 2026-12-01 are kept as fixtures for the
-later phase (see below).
+Tested live (2026-12-02, image sha-4da33c9): a Windows Server 2025 Hyper-V host and the Ubuntu 24.04 libvirt host. Scan,
+list, start, suspend/resume, force off with its confirmation and the graceful-shutdown refusal all worked. Three bugs
+came out of it and are fixed on the same branch:
+
+- **Hyper-V autostart was always "never".** `AutomaticStartAction` is `Nothing`, `StartIfRunning` or `Start`; the
+  fragment matched `^Always$`, which the enum never contains. `Start` (and the older `Always`) now map to `always`.
+- **Non-ASCII output was mangled** ("Hyper-V ? 1 vCPU ? 128 MiB" instead of " · "). PowerShell writes stdout in the
+  console code page and Bosun decodes UTF-8. Core now sets `[Console]::OutputEncoding` (and `$OutputEncoding`) to UTF-8
+  without a BOM at the top of every Windows script (`UTF8_OUTPUT` in `src/lib/collect/windows.js`), guarded so a host
+  whose stdout has no console handle keeps working. Generic, not VM-specific; a test round-trips `·` and `é`.
+- **An Incus VM was reported as "Unmanaged QEMU".** The detection only excluded libvirt (`-name guest=`). It now also
+  excludes QEMU processes whose command line points at `/var/lib/incus`, `/run/incus`, `/var/lib/lxd` or
+  `/var/snap/lxd`, and those started by `incusd`, `lxd`, `forkexec`, `forkuevent`, `libvirtd` or `virtqemud` (parent),
+  so only a stand-alone QEMU is reported. A `ps` capture is the fixture (`__fixtures__/vm/ps-qemu.txt`).
+
+The live Incus 6.0.0 and VirtualBox 7.2.22 captures from 2026-12-01 stay as fixtures for the later phase (see below).
 
 Open follow-ups:
 - Core: send Windows scripts on stdin. The fragments push every `.ps1` over the plain `-EncodedCommand` limit, so they
@@ -358,6 +371,8 @@ Open follow-ups:
 - libvirt/Hyper-V hardening that still needs real hosts: a graceful Hyper-V shutdown without the guest's shutdown
   integration service (refused today), libvirt `sudo -n` on a host whose account is outside the `libvirt` group, and a
   large host (the 35 s budget for per-domain calls).
+- Confirm the UTF-8 output switch on a host whose SSH session has no console handle: the setter is guarded, so such a
+  host falls back to the old code page instead of failing, and would need `chcp 65001` or the stdin transport.
 
 ## Later backends (parked)
 
