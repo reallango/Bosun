@@ -56,18 +56,14 @@ export async function connectPinned(
 export interface ExecOptions {
   /** Defaults to the command timeout below; exec() settles at the timeout even if the host never confirms the close. */
   timeoutMs?: number;
+  /** How long to wait for the server to answer the exec request itself (default 15 s). */
+  startTimeoutMs?: number;
 }
 
 /** Run a command (or a command with stdin) over SSH with a password. */
 export async function sshExec(config: SshAuth, command: string | RootCommand, opts: ExecOptions = {}): Promise<ExecResult> {
   const cmd = typeof command === 'string' ? { command, stdin: undefined } : command;
-  const conn = await withTimeout(connectPinned(config, config), 15000, 'SSH connection timeout');
-  try {
-    const r = await sshHelpers.exec(conn, cmd.command, { stdin: cmd.stdin, timeoutMs: opts.timeoutMs ?? 120000 });
-    return { stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode, connectionLost: r.connectionLost === true, truncated: r.truncated === true };
-  } finally {
-    try { conn.end(); } catch { /* ignore */ }
-  }
+  return runWithRetry(() => connectPinned(config, config), cmd, opts, 120000);
 }
 
 /** Run one command (or a command with stdin) over SSH with a private key, held to `pin.hostKey` the same way. */
@@ -78,9 +74,28 @@ export async function sshExecWithKey(
   opts: ExecOptions = {},
 ): Promise<ExecResult> {
   const cmd = typeof command === 'string' ? { command, stdin: undefined } : command;
-  const conn = await withTimeout(connectPinned(target, pin), 15000, 'SSH connection timeout');
+  return runWithRetry(() => connectPinned(target, pin), cmd, opts, 30000);
+}
+
+/**
+ * Run one command on its own connection, retrying once on a fresh connection when the command
+ * provably never started (see isRetryableExecError). A Windows OpenSSH server can stay silent on
+ * the exec request until the child exits, and the child (a script fed on stdin) waits for that
+ * stdin: ending the stuck connection makes sshd tear the child down, and the retry is clean.
+ */
+async function runWithRetry(
+  connect: () => Promise<import('ssh2').Client>,
+  cmd: { command: string; stdin: string | undefined },
+  opts: ExecOptions,
+  defaultTimeoutMs: number,
+): Promise<ExecResult> {
+  const execOpts = { stdin: cmd.stdin, timeoutMs: opts.timeoutMs ?? defaultTimeoutMs, startTimeoutMs: opts.startTimeoutMs };
+  const conn = await withTimeout(connect(), 15000, 'SSH connection timeout');
   try {
-    const r = await sshHelpers.exec(conn, cmd.command, { stdin: cmd.stdin, timeoutMs: opts.timeoutMs ?? 30000 });
+    const r = await sshHelpers.execRetrying(conn, cmd.command, execOpts, async () => {
+      try { conn.end(); } catch { /* ignore */ }
+      return withTimeout(connect(), 15000, 'SSH connection timeout');
+    });
     return { stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode, connectionLost: r.connectionLost === true, truncated: r.truncated === true };
   } finally {
     try { conn.end(); } catch { /* ignore */ }

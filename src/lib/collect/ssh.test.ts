@@ -5,7 +5,7 @@
  */
 import { describe, it, expect } from 'vitest';
 import { EventEmitter } from 'events';
-import { exec, streamLines } from './ssh';
+import { exec, execRetrying, streamLines } from './ssh';
 
 const tick = () => new Promise(r => setImmediate(r));
 
@@ -205,13 +205,109 @@ describe('streamLines settle safety', () => {
     await expect(run.done).rejects.toThrow(/connection closed/i);
   });
 
-  it('cancels a stream whose channel had not opened yet', async () => {
+  it('cancels a stream whose channel had not opened yet, and closes the channel if it arrives', async () => {
     const client = new FakeClient();
     client.onExec = (cb, stream) => setImmediate(() => cb(null, stream));
     const run = streamLines(client as any, 'tail -f log', () => {}, { timeoutMs: 5000, graceMs: 10 });
     run.cancel();
     const result = await run.done;
     expect(result.cancelled).toBe(true);
+    await new Promise(r => setImmediate(r));   // the late reply must not be left running
     expect(client.streams[0].closed).toBeGreaterThan(0);
+  });
+});
+
+describe('exec start deadlines (the fresh-boot hang)', () => {
+  // A Windows OpenSSH server can withhold the reply to the exec request until the child exits, and the
+  // child (a script fed on stdin) waits for that stdin: without these deadlines nothing ever settles.
+  it('runs the timeout from the call, not from the reply, when the server never answers', async () => {
+    const client = new FakeClient();
+    client.onExec = () => { /* the reply never comes */ };
+    const started = Date.now();
+    const result = await exec(client as any, 'shutdown /r', { timeoutMs: 10, startTimeoutMs: 0 });
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(result).toMatchObject({ timedOut: true, exitCode: 124 });
+  });
+
+  it('rejects with SSH_EXEC_NO_REPLY and stdinPending when the script was never sent', async () => {
+    const client = new FakeClient();
+    client.onExec = () => { /* the reply never comes */ };
+    const started = Date.now();
+    const err = await exec(client as any, 'launcher', { stdin: 'Write-Output 1', timeoutMs: 5000, startTimeoutMs: 20 }).catch(e => e);
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(err.code).toBe('SSH_EXEC_NO_REPLY');
+    expect(err.stdinPending).toBe(true);
+  });
+
+  it('never claims stdinPending for a command that had no stdin', async () => {
+    const client = new FakeClient();
+    client.onExec = () => { };
+    const err = await exec(client as any, 'uptime', { timeoutMs: 5000, startTimeoutMs: 20 }).catch(e => e);
+    expect(err.code).toBe('SSH_EXEC_NO_REPLY');
+    expect(err.stdinPending).toBe(false);
+  });
+
+  it('closes a channel whose reply arrives after the command settled', async () => {
+    const client = new FakeClient();
+    client.onExec = (cb, stream) => setTimeout(() => cb(null, stream), 60);
+    const err = await exec(client as any, 'launcher', { stdin: 'script', timeoutMs: 5000, startTimeoutMs: 10 }).catch(e => e);
+    expect(err.code).toBe('SSH_EXEC_NO_REPLY');
+    await new Promise(r => setTimeout(r, 100));
+    expect(client.streams[0].closed).toBeGreaterThan(0);
+    expect(client.streams[0].signals).toContain('KILL');
+  });
+});
+
+describe('execRetrying', () => {
+  const stuck = () => {
+    const c = new FakeClient();
+    c.onExec = () => { /* no reply */ };
+    return c;
+  };
+  const answering = () => {
+    const c = new FakeClient();
+    c.onExec = (cb, stream) => { cb(null, stream); stream.emit('close', 0); };
+    return c;
+  };
+
+  it('retries once on a fresh connection when the script never got its stdin', async () => {
+    const first = stuck();
+    const second = answering();
+    let reconnects = 0;
+    const r = await execRetrying(first as any, 'launcher', { stdin: 'script', timeoutMs: 5000, startTimeoutMs: 10 }, async () => {
+      reconnects += 1;
+      return second as any;
+    });
+    expect(r.exitCode).toBe(0);
+    expect([...first.commands, ...second.commands]).toEqual(['launcher', 'launcher']);
+    expect(reconnects).toBe(1);
+  });
+
+  it('never retries a command that had no stdin: it may already be running', async () => {
+    let reconnects = 0;
+    const err = await execRetrying(stuck() as any, 'reboot', { timeoutMs: 5000, startTimeoutMs: 10 }, async () => {
+      reconnects += 1;
+      return answering() as any;
+    }).catch(e => e);
+    expect(err.code).toBe('SSH_EXEC_NO_REPLY');
+    expect(reconnects).toBe(0);
+  });
+
+  it('retries a channel that could not be opened, even without stdin (nothing ran)', async () => {
+    const first = new FakeClient();
+    first.execError = new Error('Channel open failure');
+    const second = answering();
+    const r = await execRetrying(first as any, 'uptime', { timeoutMs: 5000 }, async () => second as any);
+    expect(r.exitCode).toBe(0);
+    expect(second.commands).toEqual(['uptime']);
+  });
+
+  it('does not retry a command whose connection was lost mid-run', async () => {
+    const first = new FakeClient();
+    let reconnects = 0;
+    const p = execRetrying(first as any, 'reboot', { timeoutMs: 5000 }, async () => { reconnects += 1; return answering() as any; });
+    first.emit('close');
+    expect(await p).toMatchObject({ connectionLost: true });
+    expect(reconnects).toBe(0);
   });
 });

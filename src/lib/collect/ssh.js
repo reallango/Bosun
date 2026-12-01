@@ -103,19 +103,39 @@ const CLOSE_GRACE_MS = 5000;
 const CHANNEL_OPEN_FAILED = 'SSH_CHANNEL_OPEN_FAILED';
 
 /**
+ * How long to wait for the server's reply to the exec request itself. ssh2 only calls back once the
+ * server answers, and a Windows OpenSSH server can stay silent until the child exits (see the
+ * deadlock described on exec()). Without this, that wait has no deadline at all.
+ */
+const EXEC_START_TIMEOUT_MS = 15000;
+
+/** Set on the error exec() rejects with when the server never answered the exec request. */
+const NO_REPLY = 'SSH_EXEC_NO_REPLY';
+
+/**
  * Run one command on an open client.
  * Resolves { stdout, stderr, exitCode, durationMs, timedOut, truncated, aborted, connectionLost }.
- * Rejects only if the channel could not be opened (error code SSH_CHANNEL_OPEN_FAILED), which
- * means the command never ran. A connection lost after that resolves with connectionLost: true
- * and the output so far, so no caller re-runs a command that may already be in flight.
+ * Rejects only if the command provably never started: the channel could not be opened
+ * (SSH_CHANNEL_OPEN_FAILED) or the server never answered the exec request (SSH_EXEC_NO_REPLY, with
+ * `stdinPending` when the stdin the command needs was never sent). A connection lost after the
+ * channel opened resolves with connectionLost: true and the output so far.
+ *
+ * Both timers start when exec() is called, not when the server replies. ssh2 calls back only after
+ * the server answers the exec request, and a Windows OpenSSH server can stay silent until the child
+ * it just spawned exits — which is exactly the old deadlock: Bosun waited for the reply to send the
+ * script on stdin, and the child waited for stdin before it could run and exit. Only a script that
+ * travels on stdin can deadlock this way, and only that case is safe to retry (it never ran).
  */
 /**
  * @param {any} client
  * @param {string} command
- * @param {{ stdin?: string, timeoutMs?: number, maxBytes?: number, pty?: object, onData?: (text: string, isErr: boolean) => void, signal?: AbortSignal, graceMs?: number }} [opts]
+ * @param {{ stdin?: string, timeoutMs?: number, startTimeoutMs?: number, maxBytes?: number, pty?: object, onData?: (text: string, isErr: boolean) => void, signal?: AbortSignal, graceMs?: number }} [opts]
  */
 function exec(client, command, opts = {}) {
-  const { stdin, timeoutMs = 30000, maxBytes = 4 * 1024 * 1024, pty, onData, signal, graceMs = CLOSE_GRACE_MS } = opts;
+  const {
+    stdin, timeoutMs = 30000, startTimeoutMs = EXEC_START_TIMEOUT_MS, maxBytes = 4 * 1024 * 1024,
+    pty, onData, signal, graceMs = CLOSE_GRACE_MS,
+  } = opts;
   const start = Date.now();
   return new Promise((resolve, reject) => {
     let stdout = '';
@@ -126,12 +146,15 @@ function exec(client, command, opts = {}) {
     let aborted = false;
     let connectionLost = false;
     let opened = false;
+    let stdinSent = false;
     /** @type {any} */
     let stream = null;
     /** @type {any} */
     let timer = null;
     /** @type {any} */
     let grace = null;
+    /** @type {any} */
+    let startTimer = null;
     let settled = false;
 
     function settle(error, value) {
@@ -139,8 +162,10 @@ function exec(client, command, opts = {}) {
       settled = true;
       clearTimeout(timer);
       clearTimeout(grace);
+      clearTimeout(startTimer);
       timer = null;
       grace = null;
+      startTimer = null;
       if (signal) { try { signal.removeEventListener('abort', onAbort); } catch { /* ignore */ } }
       unwatch();
       if (error) reject(error instanceof Error ? error : new Error(String(error)));
@@ -160,6 +185,8 @@ function exec(client, command, opts = {}) {
       if (settled) return;
       try { if (stream && stream.signal) stream.signal('KILL'); } catch { /* not supported everywhere */ }
       try { if (stream) stream.close(); } catch { /* ignore */ }
+      // No channel to close (the server never answered): nothing to wait for.
+      if (!stream) { settle(null, result()); return; }
       if (grace) return;
       grace = setTimeout(() => {
         grace = null;
@@ -182,7 +209,13 @@ function exec(client, command, opts = {}) {
       settle(null, result());
     });
     const cb = (err, s) => {
-      if (settled) { try { if (s) s.close(); } catch { /* ignore */ } return; }
+      clearTimeout(startTimer);
+      startTimer = null;
+      // Settled while the reply was in flight (timeout or start watchdog): close what just arrived.
+      if (settled) {
+        try { if (s) { if (s.signal) s.signal('KILL'); s.close(); } } catch { /* ignore */ }
+        return;
+      }
       if (err) return settle(setOpenFailed(err));
       opened = true;
       stream = s;
@@ -193,8 +226,8 @@ function exec(client, command, opts = {}) {
         settle(null, { ...result(), exitCode: typeof code === 'number' ? code : -1 });
       });
       if (signal) { if (signal.aborted) onAbort(); else signal.addEventListener('abort', onAbort, { once: true }); }
-      timer = setTimeout(() => { timedOut = true; closeChannel(); }, timeoutMs);
       if (timedOut || aborted) closeChannel();
+      stdinSent = stdin !== undefined;
       if (stdin !== undefined) stream.end(stdin); else stream.end();
     };
     function take(chunk, toErr) {
@@ -211,12 +244,48 @@ function exec(client, command, opts = {}) {
       if (toErr) stderr += chunk.toString('utf8'); else stdout += chunk.toString('utf8');
     }
 
+    // Both deadlines run from here, whatever the server does with the request.
+    timer = setTimeout(() => { timedOut = true; closeChannel(); }, timeoutMs);
+    if (startTimeoutMs > 0) {
+      startTimer = setTimeout(() => {
+        startTimer = null;
+        if (settled || opened) return;
+        const err = new Error(`the SSH server did not answer the exec request within ${startTimeoutMs} ms`);
+        err.code = NO_REPLY;
+        // A script sent on stdin cannot have run: the launcher executes only what it reads from stdin.
+        err.stdinPending = stdin !== undefined && !stdinSent;
+        settle(err);
+      }, startTimeoutMs);
+    }
     try {
       if (pty) client.exec(command, { pty }, cb); else client.exec(command, cb);
     } catch (err) {
       settle(setOpenFailed(err));
     }
   });
+}
+
+/** True when the command provably never ran, so running it again cannot duplicate its effect. */
+function isRetryableExecError(err, opts = {}) {
+  const code = err && err.code;
+  if (code === CHANNEL_OPEN_FAILED) return true;
+  // A no-reply stall is per connection (sshd suspends that channel) and only safe when the stdin the
+  // command needed was never sent. Without stdin a Linux command may already be running.
+  return code === NO_REPLY && err.stdinPending === true && opts.stdin !== undefined;
+}
+
+/**
+ * exec() with one retry on a FRESH connection when the command provably never started (see
+ * isRetryableExecError). `reconnect()` must end the stuck client and return a new one.
+ */
+async function execRetrying(client, command, opts = {}, reconnect) {
+  try {
+    return await exec(client, command, opts);
+  } catch (err) {
+    if (!isRetryableExecError(err, opts) || typeof reconnect !== 'function') throw err;
+    const fresh = await reconnect(err);
+    return exec(fresh, command, opts);
+  }
 }
 
 /** Tag an error as "the command never started" so a caller may safely retry it. */
@@ -254,7 +323,7 @@ function watchConnection(client, fn) {
  * the channel; the remote process gets SIGPIPE/EOF and exits. Like exec(), a close the
  * server never confirms settles after a grace period instead of hanging forever.
  */
-function streamLines(client, command, onLine, { timeoutMs = 6 * 3600 * 1000, graceMs = CLOSE_GRACE_MS } = {}) {
+function streamLines(client, command, onLine, { timeoutMs = 6 * 3600 * 1000, startTimeoutMs = EXEC_START_TIMEOUT_MS, graceMs = CLOSE_GRACE_MS } = {}) {
   let channel = null;
   let cancelled = false;
   let closing = false;
@@ -267,14 +336,18 @@ function streamLines(client, command, onLine, { timeoutMs = 6 * 3600 * 1000, gra
     let timer = null;
     /** @type {any} */
     let grace = null;
+    /** @type {any} */
+    let startTimer = null;
 
     const finish = (error, value) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
       clearTimeout(grace);
+      clearTimeout(startTimer);
       timer = null;
       grace = null;
+      startTimer = null;
       unwatch();
       if (error) reject(error instanceof Error ? error : new Error(String(error)));
       else {
@@ -289,6 +362,8 @@ function streamLines(client, command, onLine, { timeoutMs = 6 * 3600 * 1000, gra
       closing = true;
       try { if (channel && channel.signal) channel.signal('KILL'); } catch { /* ignore */ }
       try { if (channel) channel.close(); } catch { /* ignore */ }
+      // No channel to close (the server never answered): nothing to wait for.
+      if (!channel) { finish(null, flushResult()); return; }
       grace = setTimeout(() => {
         grace = null;
         try { if (channel && channel.destroy) channel.destroy(); } catch { /* ignore */ }
@@ -299,9 +374,26 @@ function streamLines(client, command, onLine, { timeoutMs = 6 * 3600 * 1000, gra
 
     const unwatch = watchConnection(client, (err) => finish(err));
 
+    // Both deadlines run from here: the reply may never come (see exec()).
+    timer = setTimeout(() => { closeChannel(); }, timeoutMs);
+    if (startTimeoutMs > 0) {
+      startTimer = setTimeout(() => {
+        startTimer = null;
+        if (settled || channel) return;
+        const err = new Error(`the SSH server did not answer the exec request within ${startTimeoutMs} ms`);
+        err.code = NO_REPLY;
+        err.stdinPending = false;
+        finish(err);
+      }, startTimeoutMs);
+    }
     try {
       client.exec(command, (err, stream) => {
-        if (settled) { try { if (stream) stream.close(); } catch { /* ignore */ } return; }
+        clearTimeout(startTimer);
+        startTimer = null;
+        if (settled) {
+          try { if (stream) { if (stream.signal) stream.signal('KILL'); stream.close(); } } catch { /* ignore */ }
+          return;
+        }
         if (err) return finish(err);
         channel = stream;
         stream.on('data', d => {
@@ -322,7 +414,6 @@ function streamLines(client, command, onLine, { timeoutMs = 6 * 3600 * 1000, gra
           if (closing) { try { stream.close(); } catch { /* ignore */ } } else closeChannel();
           return;
         }
-        timer = setTimeout(() => { closeChannel(); }, timeoutMs);
         stream.end();
       });
     } catch (err) {
@@ -343,4 +434,7 @@ function shQuote(s) {
   return `'${String(s).replace(/'/g, `'\\''`)}'`;
 }
 
-module.exports = { connect, exec, streamLines, fingerprint, decryptSecret, shQuote, HostKeyMismatchError };
+module.exports = {
+  connect, exec, execRetrying, isRetryableExecError, streamLines, fingerprint, decryptSecret, shQuote, HostKeyMismatchError,
+  SSH_CHANNEL_OPEN_FAILED: CHANNEL_OPEN_FAILED, SSH_EXEC_NO_REPLY: NO_REPLY,
+};

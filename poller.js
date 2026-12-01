@@ -308,6 +308,20 @@ class HostAgent {
    * unprivileged by logging in as it (not an administrator, no sudo or Docker, ...) when it is opened and
    * again every 5 minutes; anything that fails that check is refused, never run as an administrator.
    */
+  /**
+   * exec() with the no-reply retry: when the server never answered the exec request and the stdin the
+   * command needs was never sent, the command provably did not run, so it is re-run once on a NEW
+   * connection (the stall is per connection: sshd suspends that channel, and ending it makes sshd tear
+   * the waiting child down). Anything else is returned or thrown as is.
+   */
+  async execOn(client, command, opts) {
+    const wasShell = client === this.shellClient;
+    return ssh.execRetrying(client, command, opts, async () => {
+      this.close();
+      return wasShell ? this.ensureShellClient() : this.ensureConnected();
+    });
+  }
+
   async ensureShellClient() {
     if (!this.row.shell_user || !this.row.shell_key_id) throw new Error('this server has no non-admin account (re-provision it)');
     if (!this.shellClient) {
@@ -337,7 +351,7 @@ class HostAgent {
       const windowsHost = this.platform === 'windows';
       // A Windows script travels on stdin, never on the command line (see collect/windows execScript).
       const verify = windowsHost ? windows.execScript(WINDOWS_SHELL_VERIFY_COMMAND) : { command: SHELL_VERIFY_COMMAND, stdin: undefined };
-      const r = await ssh.exec(this.shellClient, verify.command, { stdin: verify.stdin, timeoutMs: 30000 });
+      const r = await this.execOn(this.shellClient, verify.command, { stdin: verify.stdin, timeoutMs: 30000 });
       const v = windowsHost ? parseWindowsShellVerification(r.stdout, this.row.shell_user) : parseShellVerification(r.stdout, this.row.shell_user);
       if (!v.ok) {
         try { this.shellClient.end(); } catch { /* ignore */ }
@@ -383,7 +397,7 @@ class HostAgent {
         }
         const exec = async (command, opts) => {
           const conn = c.as === 'shell' ? await this.ensureShellClient() : client;
-          return ssh.exec(conn, command, { timeoutMs: opts.timeoutMs, stdin: opts.stdin });
+          return this.execOn(conn, command, { timeoutMs: opts.timeoutMs, stdin: opts.stdin });
         };
         const result = await packages.runCollector(c, this.platform, exec);
         const json = JSON.stringify(result);
@@ -415,7 +429,7 @@ class HostAgent {
         }
         const exec = async (command, opts) => {
           const conn = p.script.as === 'shell' ? await this.ensureShellClient() : client;
-          return ssh.exec(conn, command, { timeoutMs: opts.timeoutMs, stdin: opts.stdin });
+          return this.execOn(conn, command, { timeoutMs: opts.timeoutMs, stdin: opts.stdin });
         };
         let result;
         if (p.runtime === 'registry') {
@@ -505,7 +519,7 @@ class HostAgent {
       const probes = this.dueProbes(started, forceAll || this.polls === 0);
       // Linux sends the script on stdin as well; only the command line differs.
       const inv = this.platform === 'windows' ? windows.buildCommand(probes) : { command: linux.buildCommand(probes), stdin: linux.SCRIPT };
-      const r = await ssh.exec(client, inv.command, { stdin: inv.stdin, timeoutMs: 45000 });
+      const r = await this.execOn(client, inv.command, { stdin: inv.stdin, timeoutMs: 45000 });
       if (r.timedOut) throw new Error(`collection timed out after ${r.durationMs} ms`);
       const raw = lib.splitSections(r.stdout);
       if (!Object.keys(raw).length) {

@@ -9,6 +9,7 @@ import { EventEmitter } from 'events';
 const h = vi.hoisted(() => ({
   connect: vi.fn(),
   exec: vi.fn(),
+  execRetrying: vi.fn(),
 }));
 
 vi.mock('@/lib/db/rqlite-client', () => ({
@@ -17,7 +18,7 @@ vi.mock('@/lib/db/rqlite-client', () => ({
 }));
 vi.mock('@/lib/crypto/keys', () => ({ decrypt: (v: string) => v }));
 vi.mock('@/lib/secrets', () => ({ getMasterKey: () => 'k'.repeat(32) }));
-vi.mock('@/lib/collect/ssh', () => ({ connect: h.connect, exec: h.exec }));
+vi.mock('@/lib/collect/ssh', () => ({ connect: h.connect, exec: h.exec, execRetrying: h.execRetrying }));
 
 import { SSHConnectionPool } from './connection-pool';
 
@@ -32,7 +33,9 @@ const result = (extra: Record<string, unknown> = {}) => ({ stdout: 'ok', stderr:
 beforeEach(() => {
   h.connect.mockReset();
   h.exec.mockReset();
+  h.execRetrying.mockReset();
   h.connect.mockImplementation(async () => new FakeClient());
+  h.execRetrying.mockImplementation((client: unknown, command: string, opts: unknown) => h.exec(client, command, opts));
 });
 
 describe('SSHConnectionPool.executeCommand retries', () => {
@@ -47,17 +50,28 @@ describe('SSHConnectionPool.executeCommand retries', () => {
     expect(h.connect).toHaveBeenCalledTimes(1);
   });
 
-  it('retries once, on a fresh connection, when the channel could not be opened', async () => {
+  it('hands execRetrying a reconnect that drops the entry and opens a fresh connection', async () => {
     const pool = new SSHConnectionPool();
-    h.exec
-      .mockRejectedValueOnce(Object.assign(new Error('Channel open failure'), { code: 'SSH_CHANNEL_OPEN_FAILED' }))
-      .mockResolvedValueOnce(result({ stdout: 'second try' }));
+    h.execRetrying.mockImplementationOnce(async (_client: unknown, _command: string, _opts: unknown, reconnect: () => Promise<unknown>) => {
+      expect(h.connect).toHaveBeenCalledTimes(1);
+      await reconnect();
+      expect(h.connect).toHaveBeenCalledTimes(2);
+      return result({ stdout: 'second try' });
+    });
 
     const r = await pool.executeCommand('srv1', cfg, 'uptime');
 
     expect(r.stdout).toBe('second try');
-    expect(h.exec).toHaveBeenCalledTimes(2);
+    expect(h.execRetrying).toHaveBeenCalledTimes(1);
     expect(h.connect).toHaveBeenCalledTimes(2);
+  });
+
+  it('passes stdin through, so a no-reply script can be retried on a new connection', async () => {
+    const pool = new SSHConnectionPool();
+    h.execRetrying.mockRejectedValueOnce(Object.assign(new Error('no reply'), { code: 'SSH_EXEC_NO_REPLY', stdinPending: true }));
+
+    await expect(pool.executeCommand('srv1', cfg, 'launcher', { stdin: 'script' })).rejects.toMatchObject({ code: 'SSH_EXEC_NO_REPLY' });
+    expect(h.execRetrying.mock.calls[0][2]).toMatchObject({ stdin: 'script' });
   });
 
   it('passes any other error straight through without retrying', async () => {

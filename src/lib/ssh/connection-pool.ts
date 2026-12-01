@@ -28,8 +28,6 @@ export interface CommandResult {
   connectionLost?: boolean;
 }
 
-/** Error code from exec() when no channel was opened, so the command never ran and a retry is safe. */
-const CHANNEL_OPEN_FAILED = 'SSH_CHANNEL_OPEN_FAILED';
 
 export interface ExecOptions {
   timeoutMs?: number;
@@ -129,18 +127,15 @@ export class SSHConnectionPool {
   async executeCommand(serverId: string, cfg: SSHConnectionConfig, command: string, opts: ExecOptions = {}): Promise<CommandResult> {
     const client = await this.getConnection(serverId, cfg);
     const execOpts = { timeoutMs: opts.timeoutMs ?? 30000, stdin: opts.stdin, onData: opts.onData, signal: opts.signal };
-    try {
-      return await sshHelpers.exec(client, command, execOpts);
-    } catch (err) {
-      // Retry once ONLY when no channel was opened (nothing ran): that is the "connection is dead" case
-      // this was written for. A connection lost mid-command resolves (connectionLost) in exec(), so a
-      // reboot, an OS update or a VM power action is never executed twice.
-      if ((err as { code?: string })?.code !== CHANNEL_OPEN_FAILED) throw err;
+    // Retry once, on a fresh connection, only when the command provably never started: no channel was
+    // opened, or the server never answered the exec request and the stdin it needs was never sent
+    // (a Windows script fed on stdin). A connection lost mid-command resolves (connectionLost) in
+    // exec(), so a reboot, an OS update or a VM power action is never executed twice.
+    return sshHelpers.execRetrying(client, command, execOpts, async () => {
       const e = this.entries.get(this.keyOf(serverId, cfg));
       if (e) this.drop(e);
-      const fresh = await this.getConnection(serverId, cfg);
-      return sshHelpers.exec(fresh, command, execOpts);
-    }
+      return this.getConnection(serverId, cfg);
+    });
   }
 
   /** Kept for API compatibility; channels need no release. */
