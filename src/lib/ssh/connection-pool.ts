@@ -22,7 +22,14 @@ export interface CommandResult {
   timedOut?: boolean;
   /** The command was stopped because the caller's signal aborted. */
   aborted?: boolean;
+  /** The output was capped at maxBytes; the command kept running. */
+  truncated?: boolean;
+  /** The connection died mid-command. The command DID run (callers must not retry it); output is partial. */
+  connectionLost?: boolean;
 }
+
+/** Error code from exec() when no channel was opened, so the command never ran and a retry is safe. */
+const CHANNEL_OPEN_FAILED = 'SSH_CHANNEL_OPEN_FAILED';
 
 export interface ExecOptions {
   timeoutMs?: number;
@@ -121,14 +128,18 @@ export class SSHConnectionPool {
 
   async executeCommand(serverId: string, cfg: SSHConnectionConfig, command: string, opts: ExecOptions = {}): Promise<CommandResult> {
     const client = await this.getConnection(serverId, cfg);
+    const execOpts = { timeoutMs: opts.timeoutMs ?? 30000, stdin: opts.stdin, onData: opts.onData, signal: opts.signal };
     try {
-      return await sshHelpers.exec(client, command, { timeoutMs: opts.timeoutMs ?? 30000, stdin: opts.stdin, onData: opts.onData, signal: opts.signal });
+      return await sshHelpers.exec(client, command, execOpts);
     } catch (err) {
-      // Channel could not be opened: the connection is dead. Retry once fresh.
+      // Retry once ONLY when no channel was opened (nothing ran): that is the "connection is dead" case
+      // this was written for. A connection lost mid-command resolves (connectionLost) in exec(), so a
+      // reboot, an OS update or a VM power action is never executed twice.
+      if ((err as { code?: string })?.code !== CHANNEL_OPEN_FAILED) throw err;
       const e = this.entries.get(this.keyOf(serverId, cfg));
       if (e) this.drop(e);
       const fresh = await this.getConnection(serverId, cfg);
-      return sshHelpers.exec(fresh, command, { timeoutMs: opts.timeoutMs ?? 30000, stdin: opts.stdin, onData: opts.onData, signal: opts.signal });
+      return sshHelpers.exec(fresh, command, execOpts);
     }
   }
 

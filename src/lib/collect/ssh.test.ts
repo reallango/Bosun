@@ -88,13 +88,21 @@ describe('exec settle safety', () => {
     expect(result.exitCode).toBe(124);
   });
 
-  it('settles a size-capped command instead of waiting for a close that never comes', async () => {
+  it('caps the buffered output of a size-capped command but lets it run to the end', async () => {
     const client = new FakeClient();
-    const p = exec(client as any, 'yes', { timeoutMs: 5000, graceMs: 20, maxBytes: 4 });
+    const streamed: string[] = [];
+    const p = exec(client as any, 'apt-get upgrade', {
+      timeoutMs: 5000, maxBytes: 4, onData: (text: string) => streamed.push(text),
+    });
     const stream = client.streams[0];
     stream.emit('data', Buffer.from('0123456789'));
+    stream.emit('data', Buffer.from('later output'));
+    // Not killed: an upgrade that prints more than the cap must still finish.
+    expect(stream.closed).toBe(0);
+    stream.emit('close', 0);
     const result = await p;
-    expect(result).toMatchObject({ truncated: true, timedOut: false, stdout: '' });
+    expect(result).toMatchObject({ truncated: true, timedOut: false, exitCode: 0, stdout: '' });
+    expect(streamed.join('')).toBe('0123456789later output');
   });
 
   it('settles an aborted command through the same grace period', async () => {
@@ -107,32 +115,43 @@ describe('exec settle safety', () => {
     expect(client.streams[0].closed).toBeGreaterThan(0);
   });
 
-  it('rejects when the connection closes while the command is running', async () => {
+  it('resolves with connectionLost when the connection drops mid-command (so nothing is retried)', async () => {
     const client = new FakeClient();
-    const p = exec(client as any, 'sleep 60', { timeoutMs: 5000 });
+    const p = exec(client as any, 'reboot', { timeoutMs: 5000 });
+    client.streams[0].emit('data', Buffer.from('restarting\n'));
     client.emit('close');
-    await expect(p).rejects.toThrow(/connection closed/i);
+    const result = await p;
+    expect(result).toMatchObject({ connectionLost: true, exitCode: -1, timedOut: false, stdout: 'restarting\n' });
   });
 
-  it('rejects when the connection reports an error while the command is running', async () => {
+  it('resolves with connectionLost when the connection reports an error mid-command', async () => {
     const client = new FakeClient();
-    const p = exec(client as any, 'sleep 60', { timeoutMs: 5000 });
+    const p = exec(client as any, 'shutdown -r now', { timeoutMs: 5000 });
     client.emit('error', new Error('socket hang up'));
-    await expect(p).rejects.toThrow('socket hang up');
+    expect(await p).toMatchObject({ connectionLost: true, exitCode: -1 });
   });
 
-  it('rejects when the channel cannot be opened at all', async () => {
+  it('rejects with SSH_CHANNEL_OPEN_FAILED when the channel cannot be opened (nothing ran)', async () => {
     const client = new FakeClient();
     client.execError = new Error('Channel open failure');
-    await expect(exec(client as any, 'true')).rejects.toThrow('Channel open failure');
+    await expect(exec(client as any, 'true')).rejects.toMatchObject({ code: 'SSH_CHANNEL_OPEN_FAILED' });
   });
 
-  it('only settles once: a close after a connection error does not resolve the promise', async () => {
+  it('rejects with SSH_CHANNEL_OPEN_FAILED when the connection dies before the channel opened', async () => {
+    const client = new FakeClient();
+    client.onExec = () => { /* callback never fires: the connection is gone before the channel opened */ };
+    const p = exec(client as any, 'true');
+    client.emit('close');
+    await expect(p).rejects.toMatchObject({ code: 'SSH_CHANNEL_OPEN_FAILED' });
+  });
+
+  it('only settles once: events after a lost connection change nothing', async () => {
     const client = new FakeClient();
     const p = exec(client as any, 'sleep 60', { timeoutMs: 5000 });
     client.emit('error', new Error('boom'));
     client.emit('close');
-    await expect(p).rejects.toThrow('boom');
+    client.streams[0].emit('close', 0);
+    expect(await p).toMatchObject({ connectionLost: true });
     // Only the shared per-client watcher stays; nothing per command is left behind.
     expect(client.listenerCount('close')).toBeLessThanOrEqual(1);
     expect(client.listenerCount('error')).toBeLessThanOrEqual(1);

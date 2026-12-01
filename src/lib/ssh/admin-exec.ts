@@ -22,7 +22,7 @@ export interface SshAuth {
 /** A command plus what to feed it on stdin (keeps the sudo password off the host's process list). */
 export interface RootCommand { command: string; stdin: string }
 
-type ExecResult = { stdout: string; stderr: string; exitCode: number };
+type ExecResult = { stdout: string; stderr: string; exitCode: number; connectionLost?: boolean; truncated?: boolean };
 
 /**
  * The fingerprint pinned for this host, if Bosun has one: by server id, else
@@ -64,7 +64,7 @@ export async function sshExec(config: SshAuth, command: string | RootCommand, op
   const conn = await withTimeout(connectPinned(config, config), 15000, 'SSH connection timeout');
   try {
     const r = await sshHelpers.exec(conn, cmd.command, { stdin: cmd.stdin, timeoutMs: opts.timeoutMs ?? 120000 });
-    return { stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode };
+    return { stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode, connectionLost: r.connectionLost === true, truncated: r.truncated === true };
   } finally {
     try { conn.end(); } catch { /* ignore */ }
   }
@@ -81,7 +81,7 @@ export async function sshExecWithKey(
   const conn = await withTimeout(connectPinned(target, pin), 15000, 'SSH connection timeout');
   try {
     const r = await sshHelpers.exec(conn, cmd.command, { stdin: cmd.stdin, timeoutMs: opts.timeoutMs ?? 30000 });
-    return { stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode };
+    return { stdout: r.stdout, stderr: r.stderr, exitCode: r.exitCode, connectionLost: r.connectionLost === true, truncated: r.truncated === true };
   } finally {
     try { conn.end(); } catch { /* ignore */ }
   }

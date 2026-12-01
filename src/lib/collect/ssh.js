@@ -11,6 +11,10 @@
  * - exec(): output size cap and a timeout that closes the channel (the
  *   connection stays up). A channel close the server never confirms settles
  *   anyway after a short grace period (see CLOSE_GRACE_MS).
+ * - A channel that cannot be opened rejects with code SSH_CHANNEL_OPEN_FAILED
+ *   (nothing ran: safe to retry); a connection that dies mid-command resolves
+ *   with `connectionLost: true`, so a caller never re-runs a command that may
+ *   already have taken effect (a reboot, an upgrade).
  */
 
 const crypto = require('crypto');
@@ -95,10 +99,15 @@ function connect(opts) {
  */
 const CLOSE_GRACE_MS = 5000;
 
+/** Set on the error exec() rejects with when no channel was opened: safe to retry, the command never ran. */
+const CHANNEL_OPEN_FAILED = 'SSH_CHANNEL_OPEN_FAILED';
+
 /**
  * Run one command on an open client.
- * Resolves { stdout, stderr, exitCode, durationMs, timedOut, truncated, aborted }.
- * Rejects only if the channel cannot be opened or the connection goes away.
+ * Resolves { stdout, stderr, exitCode, durationMs, timedOut, truncated, aborted, connectionLost }.
+ * Rejects only if the channel could not be opened (error code SSH_CHANNEL_OPEN_FAILED), which
+ * means the command never ran. A connection lost after that resolves with connectionLost: true
+ * and the output so far, so no caller re-runs a command that may already be in flight.
  */
 /**
  * @param {any} client
@@ -115,6 +124,8 @@ function exec(client, command, opts = {}) {
     let truncated = false;
     let timedOut = false;
     let aborted = false;
+    let connectionLost = false;
+    let opened = false;
     /** @type {any} */
     let stream = null;
     /** @type {any} */
@@ -136,11 +147,14 @@ function exec(client, command, opts = {}) {
       else resolve(value);
     }
     function result() {
-      return { stdout, stderr, exitCode: timedOut ? 124 : -1, durationMs: Date.now() - start, timedOut, truncated, aborted };
+      return {
+        stdout, stderr, exitCode: timedOut ? 124 : -1, durationMs: Date.now() - start,
+        timedOut, truncated, aborted, connectionLost,
+      };
     }
     /**
-     * Ask the remote side to stop (timeout, abort, size cap) and start the grace timer: if the
-     * server never confirms the close, the command still settles, the same way a timeout does.
+     * Ask the remote side to stop (timeout or abort) and start the grace timer: if the server
+     * never confirms the close, the command still settles, the same way a timeout does.
      */
     function closeChannel() {
       if (settled) return;
@@ -158,10 +172,19 @@ function exec(client, command, opts = {}) {
       aborted = true;
       closeChannel();
     }
-    const unwatch = watchConnection(client, (err) => settle(err));
+    const unwatch = watchConnection(client, (err) => {
+      if (!opened) {
+        // Nothing ran yet, so this is as retryable as a channel that would not open.
+        return settle(setOpenFailed(err));
+      }
+      // The command did run (and may have taken effect): report it, never let a caller retry it.
+      connectionLost = true;
+      settle(null, result());
+    });
     const cb = (err, s) => {
       if (settled) { try { if (s) s.close(); } catch { /* ignore */ } return; }
-      if (err) return settle(err);
+      if (err) return settle(setOpenFailed(err));
+      opened = true;
       stream = s;
       stream.on('data', d => take(d, false));
       stream.stderr.on('data', d => take(d, true));
@@ -176,11 +199,13 @@ function exec(client, command, opts = {}) {
     };
     function take(chunk, toErr) {
       if (settled) return;
+      // onData always sees the chunk: long jobs (upgrades, pulls) stream through it and may print more
+      // than maxBytes. Only the buffered stdout/stderr is capped, and the command keeps running.
       if (onData) { try { onData(chunk.toString('utf8'), toErr); } catch { /* a faulty listener must not break the command */ } }
+      if (truncated) return;
       bytes += chunk.length;
       if (bytes > maxBytes) {
         truncated = true;
-        closeChannel();
         return;
       }
       if (toErr) stderr += chunk.toString('utf8'); else stdout += chunk.toString('utf8');
@@ -189,9 +214,16 @@ function exec(client, command, opts = {}) {
     try {
       if (pty) client.exec(command, { pty }, cb); else client.exec(command, cb);
     } catch (err) {
-      settle(err);
+      settle(setOpenFailed(err));
     }
   });
+}
+
+/** Tag an error as "the command never started" so a caller may safely retry it. */
+function setOpenFailed(err) {
+  const e = err instanceof Error ? err : new Error(String(err));
+  e.code = CHANNEL_OPEN_FAILED;
+  return e;
 }
 
 /**

@@ -428,13 +428,16 @@ export async function POST(request: NextRequest) {
         // authorized and the record as it was, or the host is locked out of Bosun.
         let testSuccess = false;
         try {
-            await sshExecWithKey(
+            const check = await sshExecWithKey(
                 { host: hostname, port, username: service_account, privateKey },
                 isWindowsHost ? execScript('Write-Output connected') : 'true',
                 sshConfig,
                 { timeoutMs: KEY_TEST_TIMEOUT_MS },
             );
-            testSuccess = true;
+            // A connection that dropped after the channel opened proves nothing about the key.
+            if (check.connectionLost) throw new Error('the connection dropped before the login could be verified');
+            testSuccess = check.exitCode === 0;
+            if (!testSuccess) throw new Error(`the login returned exit ${check.exitCode}`);
             steps.push('Key-based connection OK');
         } catch (err) {
             steps.push(`Key test failed: ${String(err)}`);
