@@ -33,6 +33,8 @@ export interface ViewContext {
   job?: JobState | null;
   /** Screens: the row a screen was opened for, and what its `load` fetched (alias -> data). */
   context?: unknown;
+  /** How the widget's own collection went: `notCollected` is true when its `when` did not hold (level 20). */
+  collect?: { notCollected: boolean };
   datasets?: Record<string, unknown>;
   /** Screens: how each `load` alias is doing, so a joined table can say "Checking…" until its other list arrives. */
   datasetState?: Record<string, DatasetLoadState>;

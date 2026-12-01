@@ -349,6 +349,16 @@ class HostAgent {
         if (this.pkgSeen[key] === undefined) this.pkgSeen[key] = now;
         if (!packages.isDue(c, this.pkgLast[key], now, force, this.pkgSeen[key])) continue;
         this.pkgLast[key] = now;
+        // A collector whose `when` does not hold for this widget instance runs nothing on the host. The widget gets an
+        // explicit "not collected" answer, so it shows the package's empty state instead of waiting for data forever.
+        if (!packages.applies(c, this.row)) {
+          await executeBatch([{
+            sql: 'INSERT INTO host_snapshots (server_id, section, data, data_hash, collected_at) VALUES (?, ?, ?, ?, ?) ' +
+              'ON CONFLICT(server_id, section) DO UPDATE SET data = excluded.data, data_hash = excluded.data_hash, collected_at = excluded.collected_at',
+            params: [this.id, packages.sectionFor(c.type, c.instanceId), JSON.stringify(packages.notCollected()), null, Date.now()],
+          }]);
+          continue;
+        }
         const exec = async (command, opts) => {
           const conn = c.as === 'shell' ? await this.ensureShellClient() : client;
           return ssh.exec(conn, command, { timeoutMs: opts.timeoutMs, stdin: opts.stdin });
@@ -367,10 +377,20 @@ class HostAgent {
       // State probes of version 2 packages: what a widget needs to know about this host, stored as `pkg:<type>:state`.
       this.probeLast = this.probeLast || {};
       for (const p of this.pkgProbes || []) {
-        const skey = `state:${p.type}`;
+        const probeKey = p.key || p.type;
+        const skey = `state:${probeKey}`;
         if (this.pkgSeen[skey] === undefined) this.pkgSeen[skey] = now;
-        if (!packageState.isStateDue(p, this.probeLast[p.type], this.pkgSeen[skey], now, force)) continue;
-        this.probeLast[p.type] = now;
+        if (!packageState.isStateDue(p, this.probeLast[probeKey], this.pkgSeen[skey], now, force)) continue;
+        this.probeLast[probeKey] = now;
+        // Same as a collector: a probe whose `when` does not hold runs nothing on the host.
+        if (!packageState.probeApplies(p, this.row)) {
+          await executeBatch([{
+            sql: 'INSERT INTO host_snapshots (server_id, section, data, data_hash, collected_at) VALUES (?, ?, ?, ?, ?) ' +
+              'ON CONFLICT(server_id, section) DO UPDATE SET data = excluded.data, data_hash = excluded.data_hash, collected_at = excluded.collected_at',
+            params: [this.id, packageState.stateSectionFor(p.type, p.instanceId), JSON.stringify(packages.notCollected()), null, Date.now()],
+          }]);
+          continue;
+        }
         const exec = async (command, opts) => {
           const conn = p.script.as === 'shell' ? await this.ensureShellClient() : client;
           return ssh.exec(conn, command, { timeoutMs: opts.timeoutMs, stdin: opts.stdin });
@@ -413,7 +433,7 @@ class HostAgent {
         await executeBatch([{
           sql: 'INSERT INTO host_snapshots (server_id, section, data, data_hash, collected_at) VALUES (?, ?, ?, ?, ?) ' +
             'ON CONFLICT(server_id, section) DO UPDATE SET data = excluded.data, data_hash = excluded.data_hash, collected_at = excluded.collected_at',
-          params: [this.id, packageState.stateSectionFor(p.type), JSON.stringify(result), null, Date.now()],
+          params: [this.id, packageState.stateSectionFor(p.type, p.instanceId), JSON.stringify(result), null, Date.now()],
         }]);
         if (!result.ok) warn(`${this.row.name}: ${p.type} state: ${result.error}`);
       }

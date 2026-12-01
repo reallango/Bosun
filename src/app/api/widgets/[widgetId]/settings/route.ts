@@ -11,6 +11,8 @@ import { effectiveMinSizes, toGridSize, toGridSizes, type MinSize } from '@/lib/
 import { denyGuardedConfigChange } from '@/lib/widgets/config-guard-http';
 import { widgetSettingsProblem } from '@/lib/widgets/settings-validation';
 import { describeMetric, listMetrics } from '@/lib/metrics/query';
+import { clientIp } from '@/lib/auth/middleware';
+import { logWidgetConfigChange } from '@/lib/widgets/runtime/store-config';
 
 /**
  * Widget settings. Polling is per server (one batched collection per host),
@@ -112,6 +114,7 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
     if (grid_w !== undefined) { sets.push('grid_w = ?'); values.push(nextGridW); }
     if (grid_h !== undefined) { sets.push('grid_h = ?'); values.push(nextGridH); }
 
+    let configChanged = false;
     let existing: Record<string, unknown> = {};
     try { existing = JSON.parse(String(widget.config || '{}')) || {}; } catch { existing = {}; }
     let nextConfig: Record<string, unknown> = existing;
@@ -126,6 +129,7 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
       const merged = { ...existing, ...config };
       if (JSON.stringify(merged).length > 16 * 1024) return NextResponse.json({ error: { message: 'Widget config too large' } }, { status: 400 });
       nextConfig = merged;
+      configChanged = true;
       sets.push('config = ?');
       values.push(JSON.stringify(merged));
     }
@@ -192,6 +196,13 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
     }
 
     if (stmts.length) await rqlite.executeBatch(stmts, { transaction: true });
+    // The same audit entry an action writes when it saves settings through `stores: "config"`.
+    if (configChanged) {
+      await logWidgetConfigChange({
+        serverId: String(widget.server_id), widgetType: String(widget.widget_type), widgetId, keys: Object.keys(config as object),
+        userId: auth.userId, ip: clientIp(request) ?? undefined, source: 'settings',
+      });
+    }
     return NextResponse.json({ success: true, data: { success: true } });
   } catch (error) {
     return NextResponse.json({ error: { message: String(error) } }, { status: 500 });

@@ -12,6 +12,7 @@ import type { ActionSpec } from '@/lib/widgets/runtime/spec';
 import { startJob } from '@/lib/widgets/jobs/runtime';
 import { rqlite } from '@/lib/db/rqlite-client';
 import { storeActionData } from '@/lib/widgets/runtime/store-data';
+import { storeActionConfig } from '@/lib/widgets/runtime/store-config';
 import { ParamError } from '@/lib/widgets/runtime/command';
 import { decryptOrigin, editorFieldsOf, encryptOrigin, maskValues, resolveTokens, sanitizeOrigin } from '@/lib/widgets/jobs/origin';
 import { getJob, getOriginEnc, redactParams } from '@/lib/widgets/jobs/store';
@@ -105,6 +106,7 @@ export async function runWidgetAction(
           if (savedSecrets.length) { body.params = resolveTokens(body.params, savedSecrets); if (body.origin) body.origin = resolveTokens(body.origin, savedSecrets); }
         } catch (e) { return fail(e instanceof Error ? e.message : 'A saved value is no longer available', 409, 'SAVED_GONE'); }
         const instance = await loadInstance(serverId, widgetType, body.widgetId);
+        if (action.stores === 'config' && !instance) return fail('This action saves settings, so it must run from a widget on a dashboard', 400, 'WIDGET_REQUIRED');
         const prepared = await prepareScriptAction(serverId, loaded, action, body.params, instance);
         if (action.job) {
           // Keep where it came from, with the secrets taken out and encrypted, so the screen can be reopened to correct it.
@@ -135,17 +137,30 @@ export async function runWidgetAction(
           }
         }
         const r = await runScript(serverId, loaded, prepared.scriptId, prepared.args, { credentials: prepared.credentials, secrets: opts.secrets });
-        if (r.success && !r.protocol.error && action.stores === 'data') await storeActionData(serverId, loaded.type, loaded.spec.data, instance?.id, r.stdout);
+        const ran = r.success && !r.protocol.error;
+        if (ran && action.stores === 'data') await storeActionData(serverId, loaded.type, loaded.spec.data, instance?.id, r.stdout);
+        let saved: { ok: true; keys: string[] } | { ok: false; error: string } | null = null;
+        if (ran && action.stores === 'config') {
+          saved = await storeActionConfig({
+            serverId, widgetType, widgetId: instance?.id, actionId, configMap: action.configMap ?? {}, stdout: r.stdout,
+            userId: auth.userId, ip,
+          });
+        }
         // The action changed something on the host: have the poller look again now (state and data), not at its next period.
-        if (r.success && !r.protocol.error && action.after === 'refresh') await rqlite.execute('UPDATE servers SET poll_requested_at = ? WHERE id = ?', [Date.now(), serverId]).catch(() => undefined);
-        if (r.success && !r.protocol.error) await invalidateActionDatasets(serverId, widgetType, action);
+        if (ran && action.after === 'refresh') await rqlite.execute('UPDATE servers SET poll_requested_at = ? WHERE id = ?', [Date.now(), serverId]).catch(() => undefined);
+        if (ran) await invalidateActionDatasets(serverId, widgetType, action);
         await logAudit({
-          userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: r.success ? 'success' : 'failure',
-          details: JSON.stringify({ widget: widgetType, action: actionId, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), as: action.as, params: auditParams, exitCode: r.exitCode, output: r.stdout.slice(0, 200) }).slice(0, 900),
+          userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: ran && (!saved || saved.ok) ? 'success' : 'failure',
+          details: JSON.stringify({
+            widget: widgetType, action: actionId, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}),
+            as: action.as, params: auditParams, exitCode: r.exitCode, output: r.stdout.slice(0, 200),
+            ...(saved?.ok ? { stored: saved.keys } : {}), ...(saved && !saved.ok ? { error: saved.error.slice(0, 300) } : {}),
+          }).slice(0, 900),
           durationMs: Date.now() - started, ipAddress: ip,
         });
+        if (saved && !saved.ok) return fail(saved.error, 500, 'CONFIG_NOT_STORED');
         const message = r.protocol.error ? await explainElevatedFor(r.protocol.error, action, loaded.spec.actions) : r.protocol.done;
-        return ok({ success: r.success && !r.protocol.error, output: r.stdout, error: r.stderr, exitCode: r.exitCode, timedOut: r.timedOut, message });
+        return ok({ success: ran, output: r.stdout, error: r.stderr, exitCode: r.exitCode, timedOut: r.timedOut, message });
       } catch (error) {
         await logAudit({
           userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: 'failure',

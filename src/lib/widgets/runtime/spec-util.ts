@@ -94,6 +94,33 @@ export function cond(raw: unknown, where: string, depth = 0): Validated<Cond> {
   return { ok: true, value: c };
 }
 
+/**
+ * A condition whose paths may only read the namespaces a collector can see: the settings of the widget instance
+ * (`config.`) and the server (`server.`). Used by `when` on a data source and on a state probe, which the poller
+ * evaluates per widget instance before it runs anything on the host.
+ */
+export function condScoped(raw: unknown, where: string, prefixes: readonly string[] = ['config.', 'server.']): Validated<Cond> {
+  const c = cond(raw, where);
+  if (!c.ok) return c;
+  const allowed = (path: string) => prefixes.some(p => path.startsWith(p) && path.length > p.length);
+  const walk = (x: Cond): string | null => {
+    if (x.field !== undefined && !allowed(x.field)) return x.field;
+    if (x.count?.path !== undefined && !allowed(x.count.path)) return x.count.path;
+    for (const list of [x.all, x.any]) {
+      for (const item of list ?? []) {
+        const bad = walk(item);
+        if (bad !== null) return bad;
+      }
+    }
+    if (x.count?.where) { const bad = walk(x.count.where); if (bad !== null) return bad; }
+    if (x.not) return walk(x.not);
+    return null;
+  };
+  const bad = walk(c.value);
+  if (bad !== null) return fail(`${where}: "${bad}" must be a setting of the widget (config.) or of the server (server.)`);
+  return c;
+}
+
 export function validateParam(name: string, raw: unknown, where: string): Validated<ParamSpec> {
   if (!PARAM_RE.test(name)) return fail(`${where}: parameter names are letters, digits and underscores, starting with a lowercase letter`);
   if (!isObj(raw)) return fail(`${where}: parameter "${name}" must be an object`);

@@ -389,12 +389,39 @@ export interface RuntimeData {
   data: unknown;
   collectedAt: string | null;
   pending: boolean;
+  /** Level 20: the collector's `when` did not hold for this widget, so it did not run (nothing was sent to the host). */
+  notCollected?: boolean;
   /** Set when the host cannot provide this data (for example Docker is not installed): shown instead of rows. */
   unavailable?: string;
   /** Version 2: what the widget's state probe found on the host (null until the first run) and the values of its lookups. */
   state?: unknown;
   stateError?: string;
   lookups?: Record<string, string | null>;
+}
+
+/** The server fields a collector's `when` may read (`server.name`, `server.platform`, ...). */
+async function conditionServer(serverId: string): Promise<Record<string, unknown>> {
+  const r = rowsToObjects(await rqlite.query(
+    'SELECT id, name, hostname, platform, os_type, os_version FROM servers WHERE id = ?', [serverId], { level: 'none' }));
+  const o = r[0] ?? {};
+  return { ...o, platform: o.platform === 'windows' ? 'windows' : 'linux' };
+}
+
+/**
+ * The settings and instance a collector's `when` is evaluated against. A caller that names no instance (an API key
+ * reading the widget's data) gets the first widget of that type on the server, so its settings still decide.
+ */
+async function conditionInstance(
+  serverId: string, loaded: LoadedSpec, config: Record<string, unknown>, instanceId?: string,
+): Promise<{ config: Record<string, unknown>; instanceId?: string }> {
+  if (instanceId || (config && Object.keys(config).length)) return { config: config ?? {}, instanceId };
+  const r = rowsToObjects(await rqlite.query(
+    'SELECT id, config FROM widgets WHERE server_id = ? AND widget_type = ? ORDER BY id LIMIT 1', [serverId, loaded.type], { level: 'none' }));
+  const row = r[0];
+  if (!row) return { config: config ?? {}, instanceId };
+  let parsed: Record<string, unknown> = {};
+  try { const c = JSON.parse(String(row.config ?? '{}')); if (c && typeof c === 'object' && !Array.isArray(c)) parsed = c; } catch { /* keep {} */ }
+  return { config: parsed, instanceId: String(row.id) };
 }
 
 /**
@@ -422,13 +449,23 @@ export async function loadRuntimeData(serverId: string, loaded: LoadedSpec, forc
   const base = await loadMainData(serverId, loaded, force, config, instanceId);
   const spec = loaded.spec;
   if (!spec.state && !spec.lookups) return base;
-  const extra: Pick<RuntimeData, 'state' | 'stateError' | 'lookups'> = {};
+  const extra: Pick<RuntimeData, 'state' | 'stateError' | 'lookups' | 'notCollected'> = {};
   if (spec.state) {
-    const r = await rqlite.query('SELECT data FROM host_snapshots WHERE server_id = ? AND section = ?', [serverId, `pkg:${loaded.type}:state`], { level: 'none' });
-    if (!r.values?.length) { extra.state = null; if (force) void requestPoll(serverId, true).catch(() => undefined); } else {
-      let s: { ok?: boolean; data?: unknown; error?: string } = {};
-      try { s = JSON.parse(String(r.values[0][0])); } catch { s = { ok: false, error: 'The stored state is unreadable' }; }
-      if (s.ok === false) { extra.state = null; extra.stateError = s.error || 'The state check failed'; } else extra.state = s.data ?? null;
+    // A probe without a `when` is per host (one section); only a probe with one needs its widget instance.
+    const instance = spec.state.when ? await conditionInstance(serverId, loaded, config, instanceId) : { config, instanceId };
+    if (spec.state.when && !evalCond(spec.state.when, { config: instance.config, server: await conditionServer(serverId) })) {
+      // The probe's `when` does not hold: it is not run, and the widget is told so instead of being shown "loading".
+      extra.state = null;
+      extra.notCollected = true;
+    } else {
+      const section = instance.instanceId && spec.state.when ? `pkg:${loaded.type}:state#${instance.instanceId}` : `pkg:${loaded.type}:state`;
+      const r = await rqlite.query('SELECT data FROM host_snapshots WHERE server_id = ? AND section = ?', [serverId, section], { level: 'none' });
+      if (!r.values?.length) { extra.state = null; if (force) void requestPoll(serverId, true).catch(() => undefined); } else {
+        let s: { ok?: boolean; data?: unknown; error?: string; notCollected?: boolean } = {};
+        try { s = JSON.parse(String(r.values[0][0])); } catch { s = { ok: false, error: 'The stored state is unreadable' }; }
+        if (s.ok === false) { extra.state = null; extra.stateError = s.error || 'The state check failed'; } else extra.state = s.data ?? null;
+        if (s.notCollected === true) extra.notCollected = true;
+      }
     }
   }
   if (spec.lookups) extra.lookups = await loadLookups(loaded.packageId, spec.lookups, loaded.network);
@@ -437,6 +474,16 @@ export async function loadRuntimeData(serverId: string, loaded: LoadedSpec, forc
 
 async function loadMainData(serverId: string, loaded: LoadedSpec, force: boolean, config: Record<string, unknown>, instanceId?: string): Promise<RuntimeData> {
   const ds: DataSpec = loaded.spec.data;
+  // Level 20: a data source whose `when` does not hold for this widget instance is not collected at all. Nothing is
+  // sent to the host (not even a poll request), and the widget is told so instead of waiting for rows forever.
+  let sectionInstanceId = instanceId;
+  if (ds.when) {
+    const instance = await conditionInstance(serverId, loaded, config, instanceId);
+    if (!evalCond(ds.when, { config: instance.config, server: await conditionServer(serverId) })) {
+      return { data: null, collectedAt: null, pending: false, notCollected: true };
+    }
+    sectionInstanceId = instance.instanceId;
+  }
   if (ds.source === 'snapshot') {
     const r = await rqlite.query('SELECT data, collected_at FROM host_snapshots WHERE server_id = ? AND section = ?', [serverId, ds.section], { level: 'none' });
     const row = r.values?.[0];
@@ -451,18 +498,21 @@ async function loadMainData(serverId: string, loaded: LoadedSpec, force: boolean
 
   // Command-sourced data is collected by the poller (see lib/collect/packages.js) and stored as the host
   // snapshot section `pkg:<type>`, so opening a dashboard never runs an SSH command from the web process.
-  const r = await rqlite.query('SELECT data, collected_at FROM host_snapshots WHERE server_id = ? AND section = ?', [serverId, dataSectionFor(loaded.type, ds, instanceId)], { level: 'none' });
+  const r = await rqlite.query('SELECT data, collected_at FROM host_snapshots WHERE server_id = ? AND section = ?', [serverId, dataSectionFor(loaded.type, ds, sectionInstanceId)], { level: 'none' });
   const row = r.values?.[0];
   // Never wait on the poll request: the page renders the cached rows now, the poller fills them in later.
   if (force || !row) void requestPoll(serverId, force).catch(() => undefined);
   if (!row) return { data: null, collectedAt: null, pending: true };
-  let stored: { ok?: boolean; data?: unknown; error?: string } = {};
+  let stored: { ok?: boolean; data?: unknown; error?: string; notCollected?: boolean } = {};
   try { stored = JSON.parse(String(row[0])); } catch { stored = { ok: false, error: 'The stored result is unreadable' }; }
   if (stored.ok === false) {
     const msg = stored.error || 'The command failed';
     throw new RuntimeError(msg, /Windows hosts/.test(msg) ? 409 : 502, /Windows hosts/.test(msg) ? 'PLATFORM_UNSUPPORTED' : 'COMMAND_FAILED');
   }
-  return { data: applyConfigFilters(stored.data ?? null, ds.filter, config), collectedAt: new Date(Number(row[1])).toISOString(), pending: false };
+  return {
+    data: applyConfigFilters(stored.data ?? null, ds.filter, config), collectedAt: new Date(Number(row[1])).toISOString(), pending: false,
+    ...(stored.notCollected === true ? { notCollected: true } : {}),
+  };
 }
 
 /** Ask the poller to collect this host now (when a widget has no data yet, or the person pressed Refresh). Not more than once every 10 s. */
