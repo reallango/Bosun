@@ -2,6 +2,7 @@
 # Docker (Linux): runs one operation on a compose stack: up, down, restart, pull, stop or start (`docker compose -p <name> ...`
 # with the stack's stored files from $HOME/bosun-stacks/<name>/). A stack Bosun did not create (external) can only be
 # stopped, started, restarted or taken down (docker compose finds its containers by label); up and pull need the stored files.
+# `detach_up` (this node's own stack, handed over from Portainer) is described at its branch below.
 # `update` re-fetches a git stack's branch, rebuilds and starts it with the stored .env and override (nothing is re-entered).
 # The fetched version is checked for risky options exactly like a deployment (stack_deploy.sh): without allow_risky (the
 # docker.privileged variant) an update that adds privileged mode, host namespaces, devices, the Docker socket or sensitive
@@ -54,7 +55,8 @@ case "$op" in
   guard_up) set -- up -d --remove-orphans ;;
   retag) ;;
   update_images) ;;
-  *) fail 'op must be up, down, restart, pull, update, stop, start, guard_up, retag or update_images' ;;
+  detach_up) ;;
+  *) fail 'op must be up, down, restart, pull, update, stop, start, guard_up, retag, update_images or detach_up' ;;
 esac
 case "$HOME" in /*) ;; *) fail 'HOME is not set' ;; esac
 D=docker; $D ps >/dev/null 2>&1 || { command -v sudo >/dev/null 2>&1 && sudo -n docker ps >/dev/null 2>&1 && D='sudo -n docker'; }
@@ -73,7 +75,7 @@ if [ -d "$DIR" ]; then
   PD=$(dirname "$CF")
   [ ! -f "$DIR/.env" ] || EF="$DIR/.env"
 else
-  case "$op" in up|pull|update|guard_up|retag|update_images) fail "the stack $name was not created by Bosun (no stored compose file), so $op is not possible; import it first" ;; esac
+  case "$op" in up|pull|update|guard_up|retag|update_images|detach_up) fail "the stack $name was not created by Bosun (no stored compose file), so $op is not possible; import it first" ;; esac
 fi
 errf=$(mktemp) || fail 'cannot create a temporary file'
 # One operation per stack at a time: deploy, update, remove and the compose operations all take this lock, so two of them
@@ -360,6 +362,66 @@ if [ "$op" = retag ]; then
     fi
   ) </dev/null >/dev/null 2>&1 &
   echo "DONE retag: $name $svc -> $img"
+  exit 0
+fi
+# detach_up: remove this stack from Portainer without leaving it stopped (this node's own Bosun stack, which Portainer's
+# delete stops). Started in the background on the host: it sends Portainer's DELETE itself (the Bosun that asked is the
+# stack being stopped, so its own request would be cut off), waits for Portainer's "docker compose down" to finish, then
+# starts the stack again from the stored files. The Portainer API key arrives as BOSUN_SECRET_portainer_api_key (on stdin,
+# never on the command line); curl reads it from a private config file that is removed at once, so it is not in `ps` either.
+# The outcome (HTTP status and the first line of an error body, no key) is written to $HOME/bosun-stacks/.detach-<name>.result.
+if [ "$op" = detach_up ]; then
+  url=${BOSUN_PARAM_url-}; sid=${BOSUN_PARAM_id-}; sep=${BOSUN_PARAM_endpoint-}; insecure=${BOSUN_PARAM_insecure-}
+  case "$url" in http://*|https://*) ;; *) fail 'url must start with http:// or https://' ;; esac
+  [ "${#url}" -le 300 ] || fail 'url is too long'
+  # letters, digits and the characters of a URL; `]` and `[` too (an IPv6 address in brackets)
+  case "$url" in *[!]A-Za-z0-9._~:/%:@+[-]*) fail 'url has unexpected characters' ;; esac
+  case "$sid" in ''|*[!0-9]*) fail 'id must be a number' ;; esac
+  [ "${#sid}" -le 12 ] || fail 'id is too long'
+  case "$sep" in ''|*[!0-9]*) fail 'endpoint must be a number' ;; esac
+  [ "${#sep}" -le 12 ] || fail 'endpoint is too long'
+  command -v curl >/dev/null 2>&1 || fail 'curl is not installed on this host (it is needed to remove the stack from Portainer)'
+  key=${BOSUN_SECRET_portainer_api_key-}
+  [ -n "$key" ] || fail 'the Portainer API key did not reach this script'
+  # A Portainer token is ptr_ + standard base64 (32 bytes -> 44 chars ending in '='), so + / = are part of the key.
+  # Nothing else is allowed: the key goes into a quoted header line in curl's -K config, where " \ or a newline would
+  # break out of the value.
+  case "$key" in *[!A-Za-z0-9_.:+/=-]*) key=''; fail 'the Portainer API key has unexpected characters' ;; esac
+  unset BOSUN_SECRET_portainer_api_key
+  rf="$HOME/bosun-stacks/.detach-$name.result"
+  rm -f "$rf"
+  kf=$(mktemp) || fail 'cannot create a temporary file'
+  bf=$(mktemp) || { rm -f "$kf"; fail 'cannot create a temporary file'; }
+  ( umask 077; printf 'header = "X-API-Key: %s"\n' "$key" > "$kf" ) || { key=''; rm -f "$kf" "$bf"; fail 'cannot write the Portainer API key to a temporary file'; }
+  key=''
+  K=''; if [ "$insecure" = true ]; then K=-k; fi
+  (
+    trap '' HUP
+    # Let the SSH answer ("DONE") reach Bosun before Portainer's delete stops it.
+    sleep 2
+    set -- -sS --max-time 180 -K "$kf" -o "$bf" -w '%{http_code}' -X DELETE
+    [ -z "$K" ] || set -- "$@" "$K"
+    set -- "$@" "$url/api/stacks/$sid?endpointId=$sep"
+    st=$(curl "$@" 2>/dev/null); rc=$?
+    rm -f "$kf"
+    case "$st" in ''|*[!0-9]*) st=0 ;; esac
+    if [ "$rc" -ne 0 ]; then ok=false; reason="curl exit $rc"
+    else
+      case "$st" in 2??) ok=true; reason='' ;; *)
+        ok=false
+        reason=$(tr -d '\r' < "$bf" 2>/dev/null | sed '/^$/d' | head -n 1 | tr -cd 'A-Za-z0-9 .,:;()_/+=!?@#%' | cut -c1-200)
+      esac
+    fi
+    # The stack must never be left stopped, whatever Portainer's answer was.
+    if dc up -d --remove-orphans >/dev/null 2>"$bf"; then up=true; upreason=''
+    else
+      up=false
+      upreason=$(tr -d '\r' < "$bf" 2>/dev/null | sed '/^$/d' | tail -n 1 | tr -cd 'A-Za-z0-9 .,:;()_/+=!?@#%' | cut -c1-200)
+    fi
+    rm -f "$bf"
+    ( umask 077; printf '{"ok":%s,"status":%s,"reason":"%s","up":%s,"upReason":"%s"}\n' "$ok" "$st" "$reason" "$up" "$upreason" > "$rf" )
+  ) </dev/null >/dev/null 2>&1 &
+  echo "DONE detach_up: $name"
   exit 0
 fi
 if [ "$op" = guard_up ]; then

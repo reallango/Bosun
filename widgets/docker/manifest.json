@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "docker",
   "name": "Docker Containers",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Containers on the host with logs, a shell, start, stop and restart; edit a container, create containers and stacks (a compose file, or one from a Git repository), back containers and stacks up with restic (volumes, mapped folders, stack files and the image, with the pinned image version) and restore them, update containers and stacks to newer images with a health check and automatic rollback, a Shell page, a Shell look for a dashboard, and a Manage page for images, volumes, networks and backups.",
   "author": "Bosun",
   "requires": {
@@ -699,6 +699,57 @@
                 "pattern": "^(auto|-|[A-Za-z0-9_-]{1,64})$",
                 "maxLength": 64,
                 "default": "auto"
+              }
+            }
+          },
+          "stack_detach_up": {
+            "as": "service",
+            "timeoutSec": 900,
+            "linux": "scripts/stack_action.sh",
+            "params": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+                "maxLength": 63
+              },
+              "op": {
+                "type": "string",
+                "values": [
+                  "detach_up"
+                ],
+                "maxLength": 20,
+                "default": "detach_up"
+              },
+              "url": {
+                "type": "string",
+                "pattern": "^https?://[!-~]{1,290}$",
+                "maxLength": 300
+              },
+              "id": {
+                "type": "string",
+                "pattern": "^[0-9]{1,12}$",
+                "maxLength": 12
+              },
+              "endpoint": {
+                "type": "string",
+                "pattern": "^[0-9]{1,12}$",
+                "maxLength": 12
+              },
+              "insecure": {
+                "type": "boolean",
+                "default": false
+              }
+            }
+          },
+          "stack_detach_result": {
+            "as": "service",
+            "timeoutSec": 60,
+            "linux": "scripts/stack_detach_result.sh",
+            "params": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+                "maxLength": 63
               }
             }
           },
@@ -2811,6 +2862,56 @@
             "icon": "refresh-cw"
           },
           {
+            "id": "stack_detach_up",
+            "label": "Detach this node's own stack",
+            "description": "Used when detaching this Bosun's own stack from Portainer: the waiter on the host removes it from Portainer itself, waits for that to finish, then starts the stack again from the files Bosun stored.",
+            "permission": "docker.manage",
+            "target": {
+              "kind": "stack",
+              "param": "name"
+            },
+            "kind": "script",
+            "params": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
+                "maxLength": 63,
+                "from": "name"
+              },
+              "url": {
+                "type": "string",
+                "pattern": "^https?://[!-~]{1,290}$",
+                "maxLength": 300
+              },
+              "id": {
+                "type": "string",
+                "pattern": "^[0-9]{1,12}$",
+                "maxLength": 12
+              },
+              "endpoint": {
+                "type": "string",
+                "pattern": "^[0-9]{1,12}$",
+                "maxLength": 12
+              },
+              "insecure": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "variants": [
+              {
+                "script": "stack_detach_up",
+                "args": {
+                  "url": "param.url",
+                  "id": "param.id",
+                  "endpoint": "param.endpoint",
+                  "insecure": "param.insecure"
+                }
+              }
+            ],
+            "icon": "external-link"
+          },
+          {
             "id": "stack_retag",
             "label": "Move a service to a new image",
             "description": "Pulls an image, tags it as the image the service runs and re-creates that service (self-update of Bosun). The compose file is not changed.",
@@ -3165,6 +3266,15 @@
           },
           "stack_get": {
             "script": "stack_get",
+            "cacheSec": 0,
+            "permission": "docker.manage",
+            "target": {
+              "kind": "stack",
+              "param": "name"
+            }
+          },
+          "detach_result": {
+            "script": "stack_detach_result",
             "cacheSec": 0,
             "permission": "docker.manage",
             "target": {

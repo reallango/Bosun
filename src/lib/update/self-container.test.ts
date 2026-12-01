@@ -8,13 +8,29 @@ import { nodeWeb, waitProblem } from './rollout';
 
 const hasSh = (process.platform !== 'win32' || !!process.env.BOSUN_TEST_SH) && spawnSync('sh', ['-c', 'exit 0']).status === 0;
 
+/** The labels Docker Compose puts on a container it creates (the values `docker inspect` shows). */
+const composeLabels = {
+  'com.docker.compose.config-hash': '3f6a9c1d2e4b5a6c7d8e9f0a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c',
+  'com.docker.compose.container-number': '1',
+  'com.docker.compose.depends_on': '',
+  'com.docker.compose.image': `sha256:${'c'.repeat(64)}`,
+  'com.docker.compose.oneoff': 'False',
+  'com.docker.compose.project': 'bosun',
+  'com.docker.compose.project.config_files': '/opt/bosun/docker-compose.yaml',
+  'com.docker.compose.project.environment_file': '/opt/bosun/.env',
+  'com.docker.compose.project.working_dir': '/opt/bosun',
+  'com.docker.compose.replace': 'd'.repeat(64),
+  'com.docker.compose.service': 'bosun',
+  'com.docker.compose.version': '2.29.1',
+};
+
 const raw = {
   Id: 'a'.repeat(64),
   Name: '/bosun',
   Config: {
     Image: 'ghcr.io/reallango/bosun:dev',
     Env: ['NODE_NAME=server-a', 'COOKIE_SECURE=false'],
-    Labels: { 'com.docker.compose.project': 'bosun', 'com.docker.compose.service': 'bosun', mine: '1' },
+    Labels: { ...composeLabels, mine: '1' },
     Entrypoint: ['/init'],
     Cmd: null,
     ExposedPorts: { '3042/tcp': {}, '4001/tcp': {}, '4002/tcp': {} },
@@ -105,6 +121,43 @@ describe('recreating Bosun from its Docker settings', () => {
     expect(args[args.length - 1]).toBe('ghcr.io/reallango/bosun:sha-abcdef1');
   });
 
+  it('keeps every compose label when the old image carries them too (an image built by docker compose build)', () => {
+    // `docker compose build` labels the image with the project, the service and the compose version (see Compose's
+    // getImageBuildLabels). The container has the same three, so they look like image defaults — but they name the
+    // stack the container belongs to, and the image an update pulls is built in CI, not by Compose, so it cannot
+    // supply them. Dropping them made the replaced container leave its stack (no project/service label).
+    const image = {
+      Env: ['PATH=/usr/local/bin:/usr/bin', 'BOSUN_COMMIT=0ldc0mm'],
+      Labels: {
+        'com.docker.compose.project': 'bosun',
+        'com.docker.compose.service': 'bosun',
+        'com.docker.compose.version': '2.29.1',
+        'org.opencontainers.image.revision': '0ldc0mm',
+        'org.opencontainers.image.source': 'https://github.com/reallango/Bosun',
+      },
+      Entrypoint: ['/init'],
+      Cmd: null,
+      WorkingDir: '/app',
+      User: '',
+      ExposedPorts: { '3042/tcp': {}, '4001/tcp': {}, '4002/tcp': {} },
+      Healthcheck: raw.Config.Healthcheck,
+    };
+    const container = {
+      ...raw,
+      Config: {
+        ...raw.Config,
+        Env: [...image.Env, 'NODE_NAME=server-a'],
+        Labels: { ...image.Labels, ...composeLabels, mine: '1' },
+        WorkingDir: '/app',
+      },
+    };
+    const args = createArgs(container, 'ghcr.io/reallango/bosun:sha-abcdef1', image);
+    expect(args).toEqual(expect.arrayContaining(Object.entries(composeLabels).map(([k, v]) => `--label=${k}=${v}`)));
+    // The image's own identity is still left to the new image.
+    expect(args.some(a => a.includes('org.opencontainers.image'))).toBe(false);
+    expect(args.some(a => a.includes('BOSUN_COMMIT'))).toBe(false);
+  });
+
   it('keeps an entrypoint or command the container overrode', () => {
     const image = { Env: [], Labels: {}, Entrypoint: ['/init'], Cmd: null };
     const container = { ...raw, Config: { ...raw.Config, Entrypoint: ['/init'], Cmd: ['--debug'] } };
@@ -183,6 +236,10 @@ describe('the host script', () => {
     expect(verbs).toEqual(expect.arrayContaining(['pull', 'rename', 'create', 'stop', 'start']));
     expect(verbs).not.toContain('rm');
     expect(calls().find(c => c[0] === 'rename')).toEqual(['rename', 'bosun', 'bosun-bosun-prev']);
+    // The compose labels reach `docker create` intact (they keep the container in its stack).
+    expect(calls().find(c => c[0] === 'create')).toEqual(expect.arrayContaining([
+      '--label=com.docker.compose.project=bosun', '--label=com.docker.compose.service=bosun',
+    ]));
   });
 
   it.skipIf(!hasSh)('moves the compose file tag to the new image, so a later compose up keeps it', () => {
@@ -329,6 +386,9 @@ describe('a node that did not come back (diagnostics)', () => {
     expect(failedRename).toBeGreaterThan(-1);
     expect(restoreRename).toBeGreaterThan(failedRename);
     expect(c.some(x => x[0] === 'update' && x.includes('--restart=no'))).toBe(true);
+    // A rollback puts the old container back by renaming it, so its labels (the compose project and service among
+    // them) are the ones it always had; nothing is recreated.
+    expect(c.some(x => x[0] === 'create')).toBe(false);
   });
 
   it('says which check a replaced node failed', () => {
