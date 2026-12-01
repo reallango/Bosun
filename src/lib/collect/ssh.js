@@ -9,7 +9,8 @@
  *   stored (via onNewFingerprint) and later connections with a different key
  *   are refused.
  * - exec(): output size cap and a timeout that closes the channel (the
- *   connection stays up).
+ *   connection stays up). A channel close the server never confirms settles
+ *   anyway after a short grace period (see CLOSE_GRACE_MS).
  */
 
 const crypto = require('crypto');
@@ -87,98 +88,220 @@ function connect(opts) {
 }
 
 /**
+ * How long to wait for the server to confirm a channel close we asked for. A Windows
+ * OpenSSH server sometimes never sends the close confirmation, and the channel's 'close'
+ * event is the only thing that used to settle the command: the whole request (server
+ * provisioning, a poll) then hung forever. After this, the command settles regardless.
+ */
+const CLOSE_GRACE_MS = 5000;
+
+/**
  * Run one command on an open client.
- * Resolves { stdout, stderr, exitCode, durationMs, timedOut, truncated }.
- * Rejects only if the channel cannot be opened (connection-level failure).
+ * Resolves { stdout, stderr, exitCode, durationMs, timedOut, truncated, aborted }.
+ * Rejects only if the channel cannot be opened or the connection goes away.
  */
 /**
  * @param {any} client
  * @param {string} command
- * @param {{ stdin?: string, timeoutMs?: number, maxBytes?: number, pty?: object, onData?: (text: string, isErr: boolean) => void, signal?: AbortSignal }} [opts]
+ * @param {{ stdin?: string, timeoutMs?: number, maxBytes?: number, pty?: object, onData?: (text: string, isErr: boolean) => void, signal?: AbortSignal, graceMs?: number }} [opts]
  */
 function exec(client, command, opts = {}) {
-  const { stdin, timeoutMs = 30000, maxBytes = 4 * 1024 * 1024, pty, onData, signal } = opts;
+  const { stdin, timeoutMs = 30000, maxBytes = 4 * 1024 * 1024, pty, onData, signal, graceMs = CLOSE_GRACE_MS } = opts;
   const start = Date.now();
   return new Promise((resolve, reject) => {
-    const cb = (err, stream) => {
-      if (err) return reject(err);
-      let stdout = '';
-      let stderr = '';
-      let bytes = 0;
-      let truncated = false;
-      let timedOut = false;
-      const timer = setTimeout(() => {
-        timedOut = true;
-        try { if (stream.signal) stream.signal('KILL'); } catch { /* not supported everywhere */ }
-        try { stream.close(); } catch { /* ignore */ }
-      }, timeoutMs);
-      let aborted = false;
-      const onAbort = () => {
-        aborted = true;
-        try { stream.close(); } catch { /* ignore */ }
-      };
-      if (signal) { if (signal.aborted) onAbort(); else signal.addEventListener('abort', onAbort, { once: true }); }
-      const take = (chunk, toErr) => {
-        if (onData) { try { onData(chunk.toString('utf8'), toErr); } catch { /* a faulty listener must not break the command */ } }
-        bytes += chunk.length;
-        if (bytes > maxBytes) {
-          truncated = true;
-          return;
-        }
-        if (toErr) stderr += chunk.toString('utf8'); else stdout += chunk.toString('utf8');
-      };
+    let stdout = '';
+    let stderr = '';
+    let bytes = 0;
+    let truncated = false;
+    let timedOut = false;
+    let aborted = false;
+    /** @type {any} */
+    let stream = null;
+    /** @type {any} */
+    let timer = null;
+    /** @type {any} */
+    let grace = null;
+    let settled = false;
+
+    function settle(error, value) {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(grace);
+      timer = null;
+      grace = null;
+      if (signal) { try { signal.removeEventListener('abort', onAbort); } catch { /* ignore */ } }
+      unwatch();
+      if (error) reject(error instanceof Error ? error : new Error(String(error)));
+      else resolve(value);
+    }
+    function result() {
+      return { stdout, stderr, exitCode: timedOut ? 124 : -1, durationMs: Date.now() - start, timedOut, truncated, aborted };
+    }
+    /**
+     * Ask the remote side to stop (timeout, abort, size cap) and start the grace timer: if the
+     * server never confirms the close, the command still settles, the same way a timeout does.
+     */
+    function closeChannel() {
+      if (settled) return;
+      try { if (stream && stream.signal) stream.signal('KILL'); } catch { /* not supported everywhere */ }
+      try { if (stream) stream.close(); } catch { /* ignore */ }
+      if (grace) return;
+      grace = setTimeout(() => {
+        grace = null;
+        try { if (stream && stream.destroy) stream.destroy(); } catch { /* ignore */ }
+        try { if (stream && stream.signal) stream.signal('KILL'); } catch { /* ignore */ }
+        settle(null, result());
+      }, graceMs);
+    }
+    function onAbort() {
+      aborted = true;
+      closeChannel();
+    }
+    const unwatch = watchConnection(client, (err) => settle(err));
+    const cb = (err, s) => {
+      if (settled) { try { if (s) s.close(); } catch { /* ignore */ } return; }
+      if (err) return settle(err);
+      stream = s;
       stream.on('data', d => take(d, false));
       stream.stderr.on('data', d => take(d, true));
       stream.on('close', (code) => {
-        clearTimeout(timer);
-        if (signal) signal.removeEventListener('abort', onAbort);
-        resolve({ stdout, stderr, exitCode: typeof code === 'number' ? code : (timedOut ? 124 : -1), durationMs: Date.now() - start, timedOut, truncated, aborted });
+        if (timedOut) return settle(null, result());
+        settle(null, { ...result(), exitCode: typeof code === 'number' ? code : -1 });
       });
+      if (signal) { if (signal.aborted) onAbort(); else signal.addEventListener('abort', onAbort, { once: true }); }
+      timer = setTimeout(() => { timedOut = true; closeChannel(); }, timeoutMs);
+      if (timedOut || aborted) closeChannel();
       if (stdin !== undefined) stream.end(stdin); else stream.end();
     };
-    if (pty) client.exec(command, { pty }, cb); else client.exec(command, cb);
+    function take(chunk, toErr) {
+      if (settled) return;
+      if (onData) { try { onData(chunk.toString('utf8'), toErr); } catch { /* a faulty listener must not break the command */ } }
+      bytes += chunk.length;
+      if (bytes > maxBytes) {
+        truncated = true;
+        closeChannel();
+        return;
+      }
+      if (toErr) stderr += chunk.toString('utf8'); else stdout += chunk.toString('utf8');
+    }
+
+    try {
+      if (pty) client.exec(command, { pty }, cb); else client.exec(command, cb);
+    } catch (err) {
+      settle(err);
+    }
   });
 }
 
 /**
- * Start a long-running command and stream its stdout line by line.
- * Returns { done: Promise<{ exitCode, stderr }>, cancel() }. Cancelling closes
- * the channel; the remote process gets SIGPIPE/EOF and exits.
+ * Call `fn(error)` when the connection itself goes away while a command is running. One pair of
+ * listeners per client, however many channels are open on it, so a client with many parallel
+ * commands does not trip the EventEmitter listener limit.
  */
-function streamLines(client, command, onLine, { timeoutMs = 6 * 3600 * 1000 } = {}) {
+const CONN_WATCHERS = Symbol.for('bosun.ssh.connWatchers');
+
+function watchConnection(client, fn) {
+  /** @type {any} */
+  let w = client[CONN_WATCHERS];
+  if (!w) {
+    w = { fns: new Set(), onClose: null, onError: null };
+    w.onClose = () => { for (const f of Array.from(w.fns)) { try { f(new Error('SSH connection closed while the command was running')); } catch { /* ignore */ } } };
+    w.onError = (err) => { for (const f of Array.from(w.fns)) { try { f(err instanceof Error ? err : new Error(String(err))); } catch { /* ignore */ } } };
+    try { client.on('close', w.onClose); } catch { /* ignore */ }
+    try { client.on('error', w.onError); } catch { /* ignore */ }
+    client[CONN_WATCHERS] = w;
+  }
+  w.fns.add(fn);
+  return () => { w.fns.delete(fn); };
+}
+
+/**
+ * Start a long-running command and stream its stdout line by line.
+ * Returns { done: Promise<{ exitCode, stderr, cancelled }>, cancel() }. Cancelling closes
+ * the channel; the remote process gets SIGPIPE/EOF and exits. Like exec(), a close the
+ * server never confirms settles after a grace period instead of hanging forever.
+ */
+function streamLines(client, command, onLine, { timeoutMs = 6 * 3600 * 1000, graceMs = CLOSE_GRACE_MS } = {}) {
   let channel = null;
   let cancelled = false;
+  let closing = false;
+  let settled = false;
+  let closeChannel = () => {};
   const done = new Promise((resolve, reject) => {
-    client.exec(command, (err, stream) => {
-      if (err) return reject(err);
-      channel = stream;
-      if (cancelled) { try { stream.close(); } catch { /* ignore */ } }
-      let buf = '';
-      let stderr = '';
-      const timer = setTimeout(() => { try { stream.close(); } catch { /* ignore */ } }, timeoutMs);
-      stream.on('data', d => {
-        buf += d.toString('utf8');
-        let i;
-        while ((i = buf.indexOf('\n')) >= 0) {
-          const line = buf.slice(0, i).replace(/\r$/, '');
-          buf = buf.slice(i + 1);
-          if (line) { try { onLine(line); } catch { /* consumer errors must not kill the stream */ } }
-        }
-      });
-      stream.stderr.on('data', d => { if (stderr.length < 8192) stderr += d.toString('utf8'); });
-      stream.on('close', code => {
-        clearTimeout(timer);
+    let buf = '';
+    let stderr = '';
+    /** @type {any} */
+    let timer = null;
+    /** @type {any} */
+    let grace = null;
+
+    const finish = (error, value) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      clearTimeout(grace);
+      timer = null;
+      grace = null;
+      unwatch();
+      if (error) reject(error instanceof Error ? error : new Error(String(error)));
+      else {
         if (buf.trim()) { try { onLine(buf.trim()); } catch { /* ignore */ } }
-        resolve({ exitCode: typeof code === 'number' ? code : -1, stderr, cancelled });
+        buf = '';
+        resolve(value);
+      }
+    };
+    const flushResult = () => ({ exitCode: -1, stderr, cancelled });
+    closeChannel = () => {
+      if (settled || closing) return;
+      closing = true;
+      try { if (channel && channel.signal) channel.signal('KILL'); } catch { /* ignore */ }
+      try { if (channel) channel.close(); } catch { /* ignore */ }
+      grace = setTimeout(() => {
+        grace = null;
+        try { if (channel && channel.destroy) channel.destroy(); } catch { /* ignore */ }
+        try { if (channel && channel.signal) channel.signal('KILL'); } catch { /* ignore */ }
+        finish(null, flushResult());
+      }, graceMs);
+    };
+
+    const unwatch = watchConnection(client, (err) => finish(err));
+
+    try {
+      client.exec(command, (err, stream) => {
+        if (settled) { try { if (stream) stream.close(); } catch { /* ignore */ } return; }
+        if (err) return finish(err);
+        channel = stream;
+        stream.on('data', d => {
+          buf += d.toString('utf8');
+          let i;
+          while ((i = buf.indexOf('\n')) >= 0) {
+            const line = buf.slice(0, i).replace(/\r$/, '');
+            buf = buf.slice(i + 1);
+            if (line) { try { onLine(line); } catch { /* consumer errors must not kill the stream */ } }
+          }
+        });
+        stream.stderr.on('data', d => { if (stderr.length < 8192) stderr += d.toString('utf8'); });
+        stream.on('close', code => {
+          finish(null, { exitCode: typeof code === 'number' ? code : -1, stderr, cancelled });
+        });
+        if (cancelled) {
+          // cancel() ran before the channel existed: close it now, the grace timer is already armed.
+          if (closing) { try { stream.close(); } catch { /* ignore */ } } else closeChannel();
+          return;
+        }
+        timer = setTimeout(() => { closeChannel(); }, timeoutMs);
+        stream.end();
       });
-      stream.end();
-    });
+    } catch (err) {
+      finish(err);
+    }
   });
   return {
     done,
     cancel() {
       cancelled = true;
-      if (channel) { try { channel.close(); } catch { /* ignore */ } }
+      closeChannel();
     },
   };
 }

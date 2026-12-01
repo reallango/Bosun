@@ -1,5 +1,5 @@
 import { SSHConnectionPool, SSHConnectionConfig, CommandResult } from './connection-pool';
-import { powershellCommand } from '../collect/windows';
+import { execScript } from '../collect/windows';
 
 /**
  * Platform branching helpers.
@@ -9,9 +9,9 @@ import { powershellCommand } from '../collect/windows';
  * the OpenSSH server. This module is the single place that decides which of the
  * two a given server needs.
  *
- * The PowerShell encoding itself lives in the shared `collect/windows`
+ * The PowerShell transport itself lives in the shared `collect/windows`
  * module (the poller, which cannot import TypeScript, needs it too), so there
- * is exactly one quoter.
+ * is exactly one place that builds it.
  */
 
 export interface PlatformServer {
@@ -23,7 +23,7 @@ export function isWindows(server: { platform?: string | null } | null | undefine
   return server?.platform === 'windows';
 }
 
-export { powershellCommand };
+export { execScript };
 
 /**
  * Run a command on a server, translating it to PowerShell when the server is
@@ -35,6 +35,6 @@ export async function runOnServer(
   sshConfig: SSHConnectionConfig,
   command: string
 ): Promise<CommandResult> {
-  const cmd = isWindows(server) ? powershellCommand(command) : command;
-  return pool.executeCommand(server.id, sshConfig, cmd);
+  const inv = isWindows(server) ? execScript(command) : { command, stdin: undefined };
+  return pool.executeCommand(server.id, sshConfig, inv.command, { stdin: inv.stdin });
 }

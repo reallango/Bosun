@@ -80,16 +80,42 @@ Add-Type -Namespace Bosun -Name Profile -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("userenv.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
 public static extern int CreateProfile([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPWStr)] string sid, [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPWStr)] string name, [System.Runtime.InteropServices.Out] [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPWStr)] System.Text.StringBuilder path, uint size);
 '@ -ErrorAction SilentlyContinue
-$sb = New-Object System.Text.StringBuilder 260
-$hr = [Bosun.Profile]::CreateProfile($sid, $acct, $sb, 260)
-if ($hr -ne 0 -and $hr -ne -2147024713) { throw ('CreateProfile failed: 0x' + $hr.ToString('X')) }
-$home1 = (Get-ItemProperty ('HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\' + $sid)).ProfileImagePath
-if (-not $home1 -or -not (Test-Path $home1)) { throw 'The profile folder was not created' }
+# sshd resolves a non-admin user's key through the profile Windows has registered for its SID, so the
+# profile has to be a real one (a hand-made folder makes Windows create "name.HOST" later and sshd then
+# looks somewhere else). Both views are tried: the profile service and the ProfileList registry entry.
+function Get-ProfilePath {
+  $p = Get-CimInstance Win32_UserProfile -Filter ("SID='" + $sid + "'") -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($p -and $p.LocalPath -and (Test-Path $p.LocalPath)) { return $p.LocalPath }
+  $reg = Get-ItemProperty ('HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\' + $sid) -ErrorAction SilentlyContinue
+  if ($reg -and $reg.ProfileImagePath -and (Test-Path $reg.ProfileImagePath)) { return $reg.ProfileImagePath }
+  return $null
+}
+$home1 = Get-ProfilePath
+if (-not $home1) {
+  $sb = New-Object System.Text.StringBuilder 260
+  $hr = [Bosun.Profile]::CreateProfile($sid, $acct, $sb, 260)
+  # 0x800700B7: the profile is already registered; the registry entry is what sshd reads, so keep it.
+  if ($hr -ne 0 -and $hr -ne -2147024713) { throw ('CreateProfile failed: 0x' + $hr.ToString('X')) }
+  $home1 = Get-ProfilePath
+}
+if (-not $home1) {
+  # Last resort, and only when Windows has no entry at all: the folder sshd would fall back to.
+  $home1 = Join-Path (Join-Path $env:SystemDrive 'Users') $acct
+  New-Item -ItemType Directory -Force -Path $home1 | Out-Null
+  Write-Output ('BOSUN_PROFILE_FALLBACK ' + $home1)
+}
 $dir = Join-Path $home1 '.ssh'
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 $ak = Join-Path $dir 'authorized_keys'
-if ($replace -or -not (Test-Path $ak)) { [System.IO.File]::WriteAllText($ak, $key + [Environment]::NewLine) }
-elseif (-not ((Get-Content $ak -Raw).Contains($key))) { Add-Content -Path $ak -Value $key }
+# Compare by key body, not by line: the comment carries the host label and changes across runs.
+$body = ($key.Trim() -split '\\s+')[1]
+$lines = @()
+if (-not $replace -and (Test-Path $ak)) {
+  $lines = @([System.IO.File]::ReadAllLines($ak, (New-Object System.Text.UTF8Encoding $false)) | Where-Object { $_.Trim() -ne '' -and -not $_.Contains($body) })
+}
+$lines += $key
+# UTF-8 WITHOUT a BOM. What ">" and Out-File write is UTF-16, and sshd silently finds no key in such a file.
+[System.IO.File]::WriteAllText($ak, (($lines -join [Environment]::NewLine) + [Environment]::NewLine), (New-Object System.Text.UTF8Encoding $false))
 $acl = New-Object System.Security.AccessControl.FileSecurity
 $acl.SetAccessRuleProtection($true, $false)
 $userSid = New-Object System.Security.Principal.SecurityIdentifier($sid)
@@ -103,6 +129,18 @@ $dacl.SetAccessRuleProtection($true, $false)
 $dacl.SetOwner($userSid)
 foreach ($s in @($userSid, $adminsSid, $systemSid)) { $dacl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($s, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))) }
 Set-Acl -Path $dir -AclObject $dacl
+# icacls as well: it is what sshd's check effectively looks at, and it drops inherited ACEs the managed
+# objects can miss. Granting the same three principals again is idempotent.
+try {
+  $null = icacls $dir /inheritance:r /grant:r ($acct + ':F') /grant:r 'SYSTEM:F' /grant:r 'Administrators:F' 2>&1
+  $null = icacls $ak /inheritance:r /grant:r ($acct + ':F') /grant:r 'SYSTEM:F' /grant:r 'Administrators:F' 2>&1
+} catch { }
+$adminsOf = Get-LocalGroupMember -Group (Get-LocalGroup -SID 'S-1-5-32-544') -ErrorAction SilentlyContinue | Where-Object { $_.Name -like ('*\\' + $acct) }
+Write-Output ('BOSUN_KEYFILE ' + $ak)
+Write-Output ('BOSUN_KEYBYTES ' + (Get-Item $ak).Length)
+Write-Output ('BOSUN_KEYOWNER ' + (Get-Acl $ak).Owner)
+Write-Output ('BOSUN_ADMINS ' + [bool]$adminsOf)
+if ($adminsOf) { throw ($acct + ' is still in Administrators, so sshd reads administrators_authorized_keys and ignores this account''s own key file') }
 
 # sshd: no forwarding for this account.
 $cfg = Join-Path $env:ProgramData 'ssh\\sshd_config'
@@ -119,16 +157,23 @@ function Test-SshdConfig {
 }
 try {
   if ((Test-Path $cfg) -and (Test-Path $sshd)) {
-    $text = Get-Content $cfg -Raw
-    $appended = $false
-    if (-not $text.Contains($marker)) {
-      Copy-Item -Path $cfg -Destination ($cfg + '.bosun-bak') -Force
-      $block = [Environment]::NewLine + $marker + [Environment]::NewLine + 'Match User ' + $acct + [Environment]::NewLine + '    AllowTcpForwarding no' + [Environment]::NewLine + '    AllowAgentForwarding no' + [Environment]::NewLine + '    X11Forwarding no' + [Environment]::NewLine + '    PermitTunnel no' + [Environment]::NewLine + '    GatewayPorts no' + [Environment]::NewLine
-      Add-Content -Path $cfg -Value $block
-      $appended = $true
+    Copy-Item -Path $cfg -Destination ($cfg + '.bosun-bak') -Force
+    # Our earlier block is dropped first: it may point at a profile path from an older run. A Match
+    # block runs to the next Match (or the end), so only lines up to that belong to us.
+    $kept = New-Object System.Collections.Generic.List[string]
+    $skip = $false
+    foreach ($l in ([System.IO.File]::ReadAllLines($cfg))) {
+      if ($l.Trim() -eq $marker) { $skip = $true; continue }
+      if ($skip) { if ($l -match '^\\s*Match\\s+') { $skip = $false } else { continue } }
+      $kept.Add($l)
     }
+    # AuthorizedKeysFile is pinned to the file written above: an account that is not in Administrators is
+    # not covered by the shipped "Match Group administrators" block, and this leaves nothing to resolve.
+    $block = @($marker, 'Match User ' + $acct, '    AuthorizedKeysFile ' + $ak.Replace('\\', '/'), '    AllowTcpForwarding no', '    AllowAgentForwarding no', '    X11Forwarding no', '    PermitTunnel no', '    GatewayPorts no')
+    foreach ($l in $block) { $kept.Add($l) }
+    [System.IO.File]::WriteAllText($cfg, (($kept -join [Environment]::NewLine) + [Environment]::NewLine), (New-Object System.Text.UTF8Encoding $false))
     if (Test-SshdConfig) { $restricted = $true }
-    elseif ($appended) { Copy-Item -Path ($cfg + '.bosun-bak') -Destination $cfg -Force }
+    else { Copy-Item -Path ($cfg + '.bosun-bak') -Destination $cfg -Force }
   }
 } catch { $restricted = $false }
 Write-Output 'BOSUN_SHELL_OK'

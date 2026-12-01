@@ -42,6 +42,43 @@ describe('windowsShellAccountScript', () => {
     expect(s.indexOf('BOSUN_SHELL_OK')).toBeGreaterThan(s.indexOf('catch { $restricted = $false }'));
   });
 
+  it('resolves the profile the way sshd does, and creates it only when Windows has no entry', () => {
+    expect(s).toContain('Win32_UserProfile');
+    expect(s).toContain('ProfileImagePath');
+    expect(s).toContain('function Get-ProfilePath');
+    expect(s).toContain('$home1 = Get-ProfilePath');
+    expect(s).toContain('CreateProfile');
+    expect(s).toContain('BOSUN_PROFILE_FALLBACK');   // a fallback is reported, never silent
+  });
+
+  it('writes the key as UTF-8 without a BOM and dedupes by key body', () => {
+    expect(s).toContain('[System.IO.File]::WriteAllText($ak,');
+    expect(s).toContain('(New-Object System.Text.UTF8Encoding $false)');
+    expect(s).not.toMatch(/Out-File[^\n]*authorized_keys/);
+    expect(s).not.toContain('Add-Content -Path $ak');
+    expect(s).toContain("$body = ($key.Trim() -split '\\s+')[1]");
+  });
+
+  it('removes inherited ACLs explicitly for the file and its folder', () => {
+    expect(s).toContain('icacls $ak /inheritance:r');
+    expect(s).toContain('icacls $dir /inheritance:r');
+    for (const p of [`($acct + ':F')`, "'SYSTEM:F'", "'Administrators:F'"]) expect(s).toContain(p);
+  });
+
+  it('pins AuthorizedKeysFile for the account and refuses to continue while it is an administrator', () => {
+    expect(s).toContain("'    AuthorizedKeysFile '");
+    expect(s).toContain('BOSUN_KEYFILE');
+    expect(s).toContain('BOSUN_KEYOWNER');
+    expect(s).toContain('BOSUN_ADMINS');
+    expect(s).toContain("if ($adminsOf) { throw");
+  });
+
+  it('replaces a Match block it wrote earlier instead of appending a second one', () => {
+    expect(s).toContain("$l.Trim() -eq $marker");
+    expect(s).toMatch(/\$skip = \$true/);
+    expect(s).toContain('[System.IO.File]::WriteAllText($cfg,');
+  });
+
   it('replaces or appends the key as asked', () => {
     expect(s).toContain('$replace = $true');
     expect(windowsShellAccountScript({ ...opts, replaceKeys: false })).toContain('$replace = $false');
