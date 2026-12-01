@@ -24,7 +24,7 @@ import { validateTrend, type TrendSpec } from './trends';
 import { validateGaugeItem, type GaugeItem } from './gauges';
 import { validateMeters, type MeterItem, type MeterLayout, type MeterShape } from './meters';
 import { VALUE_FORMATS, type ValueFormat } from './number-format';
-import { cond, fail, FIELD_RE, ID_RE, intIn, isObj, PARAM_RE, text, validateParam, type Obj, type Validated } from './spec-util';
+import { cond, condScoped, fail, FIELD_RE, ID_RE, intIn, isObj, PARAM_RE, text, validateParam, type Obj, type Validated } from './spec-util';
 import { MAX_INCLUDES } from './script-compose';
 
 export const SCRIPT_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
@@ -70,6 +70,11 @@ export interface StateSpec {
   credentials?: CredentialUse[];
   /** The script lists local data only; Bosun asks the registry itself with the shared digest cache (`registry`). */
   runtime?: 'registry';
+  /**
+   * Level 20: run this probe only while the condition holds, evaluated per widget instance against `{ config, server }`.
+   * A probe with a `when` is kept per widget instance, so two instances of the widget can need it differently.
+   */
+  when?: Cond;
 }
 
 export interface LookupSpec {
@@ -496,6 +501,12 @@ export function validateState(raw: unknown, scripts: Record<string, ScriptSpec>,
   const credentials = validateCredentialUses(raw.credentials, 'state', kinds, params);
   if (!credentials.ok) return credentials;
   if (!runtime && Object.keys(script.params).length > 0) return fail('state.script must be a script without parameters');
+  let when: Cond | undefined;
+  if (raw.when !== undefined) {
+    const c = condScoped(raw.when, 'state "when"');
+    if (!c.ok) return c;
+    when = c.value;
+  }
   const periodSec = intIn(raw.periodSec, 30, 86400, 60);
   const initialDelaySec = intIn(raw.initialDelaySec, 0, 3600, 0);
   const cacheSec = intIn(raw.cacheSec, 0, 3600, 0);
@@ -509,7 +520,7 @@ export function validateState(raw: unknown, scripts: Record<string, ScriptSpec>,
       fields[k] = t;
     }
   }
-  return { ok: true, value: { script: raw.script, periodSec, initialDelaySec, ...(raw.cacheSec !== undefined ? { cacheSec } : {}), fields, ...(credentials.value ? { credentials: credentials.value } : {}), ...(runtime ? { runtime } : {}) } };
+  return { ok: true, value: { script: raw.script, periodSec, initialDelaySec, ...(raw.cacheSec !== undefined ? { cacheSec } : {}), fields, ...(credentials.value ? { credentials: credentials.value } : {}), ...(runtime ? { runtime } : {}), ...(when ? { when } : {}) } };
 }
 
 export function validateLookups(raw: unknown): Validated<Record<string, LookupSpec>> {
@@ -662,6 +673,25 @@ export function validateVariants(
     out.push(one.value);
   }
   return { ok: true, value: out };
+}
+
+/**
+ * The settings keys an editor block declares as secret/sealed (`mask: "secret-names"`, a text area or pairs of
+ * KEY=value lines whose secret-looking values are hidden). A script action may not write these through `stores: "config"`.
+ */
+export function secretSettingKeys(blocks: readonly Block[] | undefined): string[] {
+  const out: string[] = [];
+  const walk = (list: readonly Block[]) => {
+    for (const b of list) {
+      if (b.type === 'editor') {
+        for (const f of b.fields) if (f.mask === 'secret-names' && f.transient !== true) out.push(f.key ?? f.name);
+      } else if (b.type === 'section') walk(b.blocks);
+      else if (b.type === 'tabs') for (const t of b.tabs) walk(t.blocks);
+      else if (b.type === 'view' && b.view.blocks) walk(b.view.blocks);
+    }
+  };
+  if (blocks) walk(blocks);
+  return out;
 }
 
 // ---- layout view ---------------------------------------------------------------------------------------------

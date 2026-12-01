@@ -15,7 +15,7 @@
  * Pure (no I/O) so it can be used from the routes, the browser and the tests.
  */
 
-import { cond, fail, FIELD_RE, ID_RE, PARAM_RE, intIn, isObj, scalar, text, validateParam, type Obj, type Validated } from './spec-util';
+import { cond, condScoped, fail, FIELD_RE, ID_RE, PARAM_RE, intIn, isObj, scalar, text, validateParam, type Obj, type Validated } from './spec-util';
 export type { Validated } from './spec-util';
 import { validateDatasets, validateMenu, validateScreens, type DatasetSpec, type MenuEntry, type ScreenSpec } from './spec-screens';
 import { validateResourceFields, validateTarget, type ResourceFields, type ResourceTarget } from './resources';
@@ -27,7 +27,7 @@ import { validateTrend, type TrendSpec } from './trends';
 export type { TrendSpec, TrendWindow } from './trends';
 import { validateDensity, type Density } from './sizing';
 export type { Density } from './sizing';
-import { STAT_TONES, validateLayout, validateLookups, validateScripts, validateState, validateVariants, type ActionVariant, type Block, type LookupSpec, type ScriptSpec, type StateSpec, type StatTone } from './spec-v2';
+import { STAT_TONES, secretSettingKeys, validateLayout, validateLookups, validateScripts, validateState, validateVariants, type ActionVariant, type Block, type LookupSpec, type ScriptSpec, type StateSpec, type StatTone } from './spec-v2';
 export type { ActionVariant, Block, LookupSpec, ScriptSpec, StateSpec } from './spec-v2';
 import { validateSchedules, type ScheduleSpec } from './spec-schedules';
 export type { ScheduleNotify, ScheduleOptions, ScheduleRun, ScheduleSpec, ScheduleTarget } from './spec-schedules';
@@ -88,6 +88,11 @@ export interface Unavailable { when: Cond; message: string }
 
 interface DataCommon {
   filter?: ConfigFilter[]; unavailable?: Unavailable;
+  /**
+   * Level 20: run this collector only while the condition holds. It is evaluated per widget instance against
+   * `{ config, server }`; when it is false the poller runs nothing on the host and stores a "not collected" result.
+   */
+  when?: Cond;
   /** Row fields naming each row's container/stack: someone holding the data permission only for some stacks or containers sees only those rows. */
   resources?: ResourceFields;
 }
@@ -130,8 +135,14 @@ export interface ActionSpec {
    * It needs `kind: "script"` and its parameters, and has no variants.
    */
   runtime?: 'registry';
-  /** Script actions only: the output of the script (parsed like `data.parse`) replaces the widget's stored data (a "check now" action). */
-  stores?: 'data';
+  /**
+   * Script actions only: where a successful run saves its JSON output. `data` replaces the widget's stored data (a
+   * "check now" action). `config` (level 20) writes the fields `configMap` names into the settings of the widget
+   * instance the action ran from.
+   */
+  stores?: 'data' | 'config';
+  /** With `stores: "config"`: settings key path -> field of the script's JSON output (for example `{ "vm.scanned_at": "scanned_at" }`). */
+  configMap?: Record<string, string>;
   /** Script actions only: run as a long-running job (answers 202; progress and result through the job endpoint). */
   job?: boolean;
   /**
@@ -371,6 +382,8 @@ function validateCommand(command: unknown, params: Record<string, ParamSpec> | n
 }
 
 const SETTING_RE = /^[a-z][a-zA-Z0-9_]{0,29}$/;
+/** Level 20: a settings key path an action may write (`vm.scanned_at`). */
+const CONFIG_KEY_RE = /^[a-z_][a-z0-9_]*(\.[a-z_][a-z0-9_]*)*$/;
 
 /** `data.filter` and `data.unavailable`, shared by both data sources. */
 function dataExtras(raw: Obj): Validated<DataCommon> {
@@ -387,6 +400,11 @@ function dataExtras(raw: Obj): Validated<DataCommon> {
       if (all === null || dflt === null) return fail('data.filter "all" and "default" must be short text');
       out.filter.push({ field: f.field, config: f.config, ...(all ? { all } : {}), ...(dflt ? { default: dflt } : {}) });
     }
+  }
+  if (raw.when !== undefined) {
+    const c = condScoped(raw.when, 'data "when"');
+    if (!c.ok) return c;
+    out.when = c.value;
   }
   if (raw.unavailable !== undefined) {
     if (!isObj(raw.unavailable)) return fail('data.unavailable must be an object with "when" and "message"');
@@ -677,7 +695,21 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
     const stail = actionTail(raw, where);
     if (!stail.ok) return stail;
     if (raw.job !== undefined && typeof raw.job !== 'boolean') return fail(`${where}: "job" must be true or false`);
-    if (raw.stores !== undefined && raw.stores !== 'data') return fail(`${where}: "stores" must be "data" or left out`);
+    if (raw.stores !== undefined && raw.stores !== 'data' && raw.stores !== 'config') return fail(`${where}: "stores" must be "data", "config" or left out`);
+    let configMap: Record<string, string> | undefined;
+    if (raw.configMap !== undefined) {
+      if (raw.stores !== 'config') return fail(`${where}: "configMap" is only for "stores": "config"`);
+      if (!isObj(raw.configMap) || Object.keys(raw.configMap).length < 1 || Object.keys(raw.configMap).length > 40) {
+        return fail(`${where}: "configMap" must map 1-40 settings keys to fields of the script's output`);
+      }
+      configMap = {};
+      for (const [key, field] of Object.entries(raw.configMap)) {
+        if (key.length > 120 || !CONFIG_KEY_RE.test(key)) return fail(`${where}: "configMap" key "${key}" must be a dotted identifier such as "vm.scanned_at"`);
+        if (typeof field !== 'string' || !FIELD_RE.test(field)) return fail(`${where}: "configMap.${key}" must name a field of the script's JSON output`);
+        configMap[key] = field;
+      }
+    }
+    if (raw.stores === 'config' && !configMap) return fail(`${where}: "stores": "config" needs a "configMap"`);
     const starget = validateTarget(raw.target, where, Object.keys(sparams.value));
     if (!starget.ok) return fail(starget.error);
     return {
@@ -685,7 +717,8 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
       value: {
         id, label, ...(description ? { description } : {}), ...(raw.icon ? { icon: raw.icon as ActionSpec['icon'] } : {}), permission: raw.permission,
         kind: 'script', as: v2.scripts[variants.value[0].script].as, command: '', params: sparams.value, timeoutSec: 30,
-        variants: variants.value, ...(raw.job === true ? { job: true } : {}), ...(raw.stores === 'data' ? { stores: 'data' as const } : {}), ...stail.value,
+        variants: variants.value, ...(raw.job === true ? { job: true } : {}), ...(raw.stores === 'data' ? { stores: 'data' as const } : {}),
+        ...(raw.stores === 'config' ? { stores: 'config' as const, configMap: configMap! } : {}), ...stail.value,
         ...(starget.value ? { target: starget.value } : {}),
       },
     };
@@ -1051,6 +1084,17 @@ export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string
     : { ok: true as const, value: {} as Record<string, ScreenSpec> };
   if (!screens.ok) return screens;
   for (const a of actions) if (a.kind === 'screen' && !(a.screen! in screens.value)) return fail(`action "${a.id}": the screen "${a.screen}" is not declared`);
+  // A settings write may not touch a key an editor declares as secret/sealed (its values never come back from the host).
+  const secretKeys = new Set([
+    ...secretSettingKeys(view.value.blocks),
+    ...Object.values(screens.value).flatMap(sc => secretSettingKeys(sc.blocks)),
+  ]);
+  for (const a of actions) {
+    if (a.stores !== 'config') continue;
+    for (const key of Object.keys(a.configMap ?? {})) {
+      if (secretKeys.has(key)) return fail(`action "${a.id}": "configMap" may not write the secret setting "${key}"`);
+    }
+  }
   const menu = v2on ? validateMenu(raw.menu, screens.value, own) : { ok: true as const, value: [] as MenuEntry[] };
   if (!menu.ok) return menu;
   let stacks: StacksSpec | undefined;

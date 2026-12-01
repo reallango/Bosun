@@ -1,0 +1,290 @@
+{
+  "schema": 1,
+  "id": "vm",
+  "name": "Virtual Machines",
+  "version": "0.1.0",
+  "description": "Find the VM software on a Linux or Windows host: libvirt/KVM, Proxmox VE, Incus and LXD, VirtualBox, VMware, Xen and TrueNAS, with why each one is or is not usable for this account, and the host's virtualisation capabilities. Scans on demand; nothing runs on a host where the scan found nothing.",
+  "author": "Bosun",
+  "requires": {
+    "api": 20
+  },
+  "permissions": [
+    {
+      "id": "vm.view",
+      "label": "See virtual machines",
+      "description": "See the Virtual Machines widget and the backends a scan found on a server.",
+      "group": "Virtual Machines",
+      "defaultLevel": "viewer",
+      "risk": "low",
+      "scope": "server"
+    },
+    {
+      "id": "vm.scan",
+      "label": "Scan for VM software",
+      "description": "Look for VM software on a server and save what the scan found in the widget's settings.",
+      "group": "Virtual Machines",
+      "defaultLevel": "operator",
+      "risk": "medium",
+      "scope": "server"
+    }
+  ],
+  "widgets": [
+    {
+      "type": "vm",
+      "display_name": "Virtual Machines",
+      "description": "The VM software on this host, whether Bosun can use it, and the host's virtualisation capabilities",
+      "icon": "layers",
+      "category": "system",
+      "default_size": {
+        "w": 8,
+        "h": 7
+      },
+      "min_size": {
+        "w": 3,
+        "h": 3
+      },
+      "refresh_interval": 30,
+      "supports_linux": true,
+      "supports_windows": true,
+      "spec": {
+        "version": 2,
+        "scripts": {
+          "detect": {
+            "as": "service",
+            "timeoutSec": 120,
+            "linux": "scripts/detect.sh",
+            "windows": "scripts/detect.ps1",
+            "params": {}
+          },
+          "status": {
+            "as": "service",
+            "timeoutSec": 90,
+            "linux": "scripts/status.sh",
+            "windows": "scripts/status.ps1",
+            "params": {
+              "backends": {
+                "type": "string",
+                "maxLength": 200,
+                "pattern": "^[a-z_,]*$",
+                "description": "The usable backend ids the scan found, comma separated."
+              }
+            }
+          }
+        },
+        "data": {
+          "source": "command",
+          "as": "service",
+          "command": "",
+          "script": "status",
+          "args": {
+            "backends": "config.vm.usable_csv"
+          },
+          "parse": "json",
+          "cacheSec": 30,
+          "timeoutSec": 90,
+          "permission": "vm.view",
+          "when": {
+            "field": "config.vm.usable_count",
+            "gt": 0
+          }
+        },
+        "actions": [
+          {
+            "id": "scan",
+            "label": "Scan",
+            "description": "Look for VM software on this server",
+            "icon": "refresh-cw",
+            "permission": "vm.scan",
+            "kind": "script",
+            "variants": [
+              {
+                "script": "detect"
+              }
+            ],
+            "params": {},
+            "job": true,
+            "stores": "config",
+            "configMap": {
+              "vm.scanned_at": "scanned_at",
+              "vm.backends": "backends",
+              "vm.usable": "usable",
+              "vm.usable_count": "usable_count",
+              "vm.usable_csv": "usable_csv",
+              "vm.host": "host"
+            },
+            "after": "refresh"
+          }
+        ],
+        "view": {
+          "type": "layout",
+          "blocks": [
+            {
+              "type": "notice",
+              "level": "info",
+              "text": "Not scanned yet. Scan this server to find VM software.",
+              "action": "scan",
+              "actionLabel": "Scan",
+              "when": {
+                "field": "config.vm.scanned_at",
+                "exists": false
+              }
+            },
+            {
+              "type": "jobProgress"
+            },
+            {
+              "type": "info",
+              "when": {
+                "field": "config.vm.scanned_at",
+                "exists": true
+              },
+              "items": [
+                {
+                  "label": "Scanned",
+                  "value": "{config.vm.scanned_at}"
+                },
+                {
+                  "label": "Usable backends",
+                  "value": "{config.vm.usable_count}"
+                }
+              ]
+            },
+            {
+              "type": "notice",
+              "level": "warning",
+              "text": "No usable VM software found. The backends below say why.",
+              "when": {
+                "all": [
+                  {
+                    "field": "config.vm.scanned_at",
+                    "exists": true
+                  },
+                  {
+                    "field": "config.vm.usable_count",
+                    "equals": 0
+                  }
+                ]
+              }
+            },
+            {
+              "type": "view",
+              "when": {
+                "field": "config.vm.scanned_at",
+                "exists": true
+              },
+              "path": "config.vm.backends",
+              "view": {
+                "type": "table",
+                "columns": [
+                  {
+                    "title": "Backend",
+                    "value": "{name}"
+                  },
+                  {
+                    "title": "State",
+                    "value": "{state}",
+                    "format": "badge",
+                    "tones": {
+                      "usable": "success",
+                      "installed": "warning",
+                      "managed": "warning"
+                    }
+                  },
+                  {
+                    "title": "Version",
+                    "value": "{version}"
+                  },
+                  {
+                    "title": "VMs",
+                    "value": "{vm_count}",
+                    "sort": "vm_count"
+                  },
+                  {
+                    "title": "Note",
+                    "value": "{note}"
+                  }
+                ],
+                "empty": "No VM software found"
+              }
+            },
+            {
+              "type": "notice",
+              "level": "warning",
+              "text": "A usable backend stopped answering: {data.missing_text}. Rescan to look again.",
+              "action": "scan",
+              "actionLabel": "Rescan",
+              "when": {
+                "count": {
+                  "path": "data.missing"
+                },
+                "gt": 0
+              }
+            },
+            {
+              "type": "text",
+              "text": "Checking the usable backends\u2026",
+              "when": {
+                "all": [
+                  {
+                    "field": "config.vm.usable_count",
+                    "gt": 0
+                  },
+                  {
+                    "field": "data.checked_at",
+                    "exists": false
+                  }
+                ]
+              }
+            },
+            {
+              "type": "view",
+              "when": {
+                "field": "data.checked_at",
+                "exists": true
+              },
+              "path": "data.backends",
+              "view": {
+                "type": "table",
+                "columns": [
+                  {
+                    "title": "Backend",
+                    "value": "{name}"
+                  },
+                  {
+                    "title": "State",
+                    "value": "{ok}",
+                    "format": "badge",
+                    "tones": {
+                      "true": "success",
+                      "false": "danger"
+                    }
+                  },
+                  {
+                    "title": "VMs",
+                    "value": "{vm_count}",
+                    "sort": "vm_count"
+                  },
+                  {
+                    "title": "Note",
+                    "value": "{note}"
+                  }
+                ],
+                "empty": "Nothing to show"
+              }
+            },
+            {
+              "type": "buttons",
+              "actions": [
+                "scan"
+              ],
+              "when": {
+                "field": "config.vm.scanned_at",
+                "exists": true
+              }
+            }
+          ]
+        }
+      }
+    }
+  ]
+}

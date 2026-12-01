@@ -26,6 +26,8 @@ const size = (v: unknown): Size | null => {
 function blockLevel(b: Obj, widgetDefault: Size | null): number {
   let level = 0;
   const bump = (n: number) => { level = Math.max(level, n); };
+  // Level 20: a block may read a path outside the widget's data (its settings or state), which older versions cannot.
+  if (typeof b.path === 'string' && /^(config|state|server|lookups|collect)\./.test(b.path)) bump(20);
   const items = (v: unknown): Obj[] => (Array.isArray(v) ? v.filter(isObj) : []);
   const itemLevel = (item: Obj, gauge: boolean) => {
     for (const it of [item, ...items(item.alternatives)]) {
@@ -132,6 +134,8 @@ function widgetLevel(w: Obj): number {
   const spec = isObj(w.spec) ? w.spec : null;
   if (!spec) return level;
   if (spec.version === 2) bump(2);
+  if (isObj(spec.data) && given(spec.data, 'when')) bump(20);
+  if (isObj(spec.state) && given(spec.state, 'when')) bump(20);
   if (given(spec, 'scripts') || given(spec, 'state') || given(spec, 'lookups') || given(spec, 'schedules') || given(spec, 'screens') || given(spec, 'datasets') || given(spec, 'menu') || given(spec, 'resources')) bump(2);
   if (given(spec, 'schedules')) bump(5);
   if (given(spec, 'credentials')) bump(12);
@@ -164,6 +168,7 @@ function widgetLevel(w: Obj): number {
     if (!isObj(a)) continue;
     if (isObj(a.target) && given(a.target, 'byKind')) bump(9);
     if (given(a, 'invalidates')) bump(19);
+    if (a.stores === 'config' || given(a, 'configMap')) bump(20);
     if (Array.isArray(a.variants)) for (const v of a.variants) if (isObj(v) && given(v, 'before')) bump(9);
     if (isObj(a.params)) for (const p of Object.values(a.params)) {
       if (isObj(p) && (p.type === 'text' || given(p, 'maxLines') || given(p, 'linePattern'))) bump(2);
@@ -217,8 +222,8 @@ describe('every bundled package declares the API level it uses', () => {
       const raw = JSON.parse(fs.readFileSync(path.join(widgetsDir(), id, 'manifest.json'), 'utf8')) as Obj;
       const needed = manifestLevel(raw);
       const declared = requiredApiLevel(isObj(raw.requires) ? (raw.requires as never) : undefined);
-      // Derived from the README's history table; 19 is the newest level this build knows.
-      expect(needed).toBeLessThanOrEqual(19);
+      // Derived from the README's history table; 20 is the newest level this build knows.
+      expect(needed).toBeLessThanOrEqual(20);
       expect(declared).toBeGreaterThanOrEqual(needed);
     });
   }
@@ -248,6 +253,27 @@ describe('every bundled package declares the API level it uses', () => {
       } }] } },
     } }] };
     expect(manifestLevel(joined)).toBe(19);
+  });
+
+  it('asks for level 20 for a collector `when` and settings written by an action', () => {
+    const collector = { widgets: [{ type: 'sample', spec: {
+      version: 2, data: { source: 'command', as: 'service', command: 'true', when: { field: 'config.ready', equals: true } },
+    } }] };
+    expect(manifestLevel(collector)).toBe(20);
+    const probe = { widgets: [{ type: 'sample', spec: {
+      version: 2, state: { script: 'run', periodSec: 60, fields: { a: 'string' }, when: { field: 'config.ready', equals: true } },
+      scripts: { run: { as: 'service', linux: 'scripts/run.sh' } },
+    } }] };
+    expect(manifestLevel(probe)).toBe(20);
+    const saves = { widgets: [{ type: 'sample', spec: {
+      version: 2, scripts: { run: { as: 'service', linux: 'scripts/run.sh' } },
+      actions: [{ id: 'scan', label: 'Scan', permission: 'sample.run', kind: 'script', script: 'run', stores: 'config', configMap: { 'sample.at': 'at' } }],
+    } }] };
+    expect(manifestLevel(saves)).toBe(20);
+    const settingPath = { widgets: [{ type: 'sample', spec: {
+      version: 2, view: { blocks: [{ type: 'view', path: 'config.items', view: { type: 'table', columns: [{ title: 'Name', value: '{name}' }] } }] },
+    } }] };
+    expect(manifestLevel(settingPath)).toBe(20);
   });
 
   it('asks for level 19 for badge tones and an invalidating action', () => {

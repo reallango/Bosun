@@ -10,6 +10,7 @@ import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { runScript, cancelScript, RuntimeError, type LoadedSpec, type PreparedScript } from '@/lib/widgets/runtime/execute';
 import { parseScriptOutput } from '@/lib/widgets/runtime/script-run';
 import { storeActionData } from '@/lib/widgets/runtime/store-data';
+import { storeActionConfig } from '@/lib/widgets/runtime/store-config';
 import { rqlite } from '@/lib/db/rqlite-client';
 import type { ActionSpec } from '@/lib/widgets/runtime/spec';
 import { createJob, finishJob, getJob, JobConflictError, reportProgress, requestCancel, type JobRecord, type JobStatus } from '@/lib/widgets/jobs/store';
@@ -54,6 +55,14 @@ export function outcomeOf(r: { exitCode: number; timedOut: boolean; aborted?: bo
 /** What a successful job does besides finishing: store its output as the widget's data, and/or ask for a fresh collection. */
 async function afterSuccess(input: StartJobInput, stdout: string): Promise<void> {
   const { serverId, loaded, action } = input;
+  // A job that saves settings fails when it cannot save them: the person asked for the scan, not just for its output.
+  if (action.stores === 'config') {
+    const saved = await storeActionConfig({
+      serverId, widgetType: loaded.type, widgetId: input.instanceId, actionId: action.id,
+      configMap: action.configMap ?? {}, stdout, userId: input.userId, ip: input.ip,
+    });
+    if (!saved.ok) throw new Error(saved.error);
+  }
   try {
     if (action.stores === 'data') await storeActionData(serverId, loaded.type, loaded.spec.data, input.instanceId, stdout);
     if (action.after === 'refresh') await rqlite.execute('UPDATE servers SET poll_requested_at = ? WHERE id = ?', [Date.now(), serverId]);

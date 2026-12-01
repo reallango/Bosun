@@ -15,7 +15,7 @@ type Shape = (spec: unknown, parsed: unknown) => unknown;
  * its arguments or interval come from the widget's own settings.
  */
 export function dataSectionFor(type: string, ds: DataSpec, instanceId?: string): string {
-  const perInstance = ds.source === 'command' && !!ds.script && !!(ds.cacheSecFrom || (ds.args && Object.keys(ds.args).length));
+  const perInstance = ds.source === 'command' && !!ds.script && !!(ds.cacheSecFrom || (ds.args && Object.keys(ds.args).length) || ds.when);
   return perInstance && instanceId ? `pkg:${type}#${instanceId}` : `pkg:${type}`;
 }
 
