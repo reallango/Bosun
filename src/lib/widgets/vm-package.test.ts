@@ -61,49 +61,49 @@ const PVEVERSION = `#!/bin/sh
 echo "pve-manager/8.2.4/9e5b2c3d"
 `;
 
-// ---- the two nested test VMs of the live bed (AI-Laptop), in the shapes libvirt 10 prints ----------------------
+// ---- the nested test VMs of the live bed (AI-Laptop), as libvirt 10.0 really prints them -------------------------
+// `domstats --raw` has no UUID and no domain.* keys: the name is only in the header, the state is `state.state`
+// (1 running, 3 paused, 5 shut off) and memory comes from `balloon.*` in KiB. UUIDs come from `list --all --uuid --name`.
 const UUID_A = '6c1b0d8e-5a44-4b6f-9d2e-3f1a2b3c4d5e';
 const UUID_B = 'a7f2c9d0-1e2f-4a3b-8c4d-5e6f7a8b9c0d';
 const UUID_C = 'b8e3d0a1-2f30-4b4c-9d5e-6f7a8b9c0d1e';
 const DOMSTATS = `Domain: 'test-nested-a'
-  domain.name=test-nested-a
-  domain.uuid=${UUID_A}
-  domain.id=1
-  domain.state=running
-  domain.reason=1
+  state.state=1
+  state.reason=1
+  balloon.current=131072
+  balloon.maximum=131072
+  balloon.rss=41892
   vcpu.current=1
   vcpu.maximum=1
   vcpu.0.state=1
-  memory.actual=131072
-  memory.maximum=131072
-  memory.rss=90000
+  block.count=0
+
 Domain: 'test-nested-b'
-  domain.name=test-nested-b
-  domain.uuid=${UUID_B}
-  domain.id=-1
-  domain.state=shutoff
-  domain.reason=1
+  state.state=5
+  state.reason=0
+  balloon.current=1048576
+  balloon.maximum=1048576
   vcpu.current=1
   vcpu.maximum=2
-  memory.actual=0
-  memory.maximum=1048576
+  block.count=1
   block.0.name=vda
   block.0.path=/var/lib/libvirt/images/test-nested-b.qcow2
   block.0.capacity=10737418240
   block.0.allocation=2147483648
+
 Domain: 'test-nested-c'
-  domain.name=test-nested-c
-  domain.uuid=${UUID_C}
-  domain.id=2
-  domain.state=paused
-  domain.reason=1
+  state.state=3
+  state.reason=1
+  balloon.current=2097152
+  balloon.maximum=2097152
   vcpu.current=4
   vcpu.maximum=4
-  memory.actual=2097152
-  memory.maximum=2097152
+  block.count=1
   block.0.name=vda
   block.0.capacity=0
+
 `;
+const UUID_NAMES = `${UUID_A} test-nested-a\n${UUID_B} test-nested-b\n${UUID_C} test-nested-c\n\n`;
 const PS_OUT = `#!/bin/sh
 printf '4321 /usr/bin/qemu-system-x86_64 -name guest=test-nested-a,debug-threads=on -uuid ${UUID_A} -m 128\\n'
 printf '99 /usr/sbin/libvirtd\\n'
@@ -113,6 +113,7 @@ case "$*" in
   *domstats*) cat <<'STATS'
 ${DOMSTATS}STATS
     exit 0 ;;
+  *"list --all --uuid --name"*) printf '${UUID_NAMES}'; exit 0 ;;
 esac
 exit 1
 `, sudo: `#!/bin/sh
@@ -127,6 +128,7 @@ case "$*" in
   *domstats*) cat <<'STATS'
 ${DOMSTATS}STATS
     exit 0 ;;
+  *"list --all --uuid --name"*) printf '${UUID_NAMES}'; exit 0 ;;
   *"list --all"*) printf ' Id   Name             State\n----------------------------------\n 1    test-nested-a    running\n -    test-nested-b    shut off\n 2    test-nested-c    paused\n'
     exit 0 ;;
   *dominfo*) case "$*" in

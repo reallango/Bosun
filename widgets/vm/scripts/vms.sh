@@ -82,30 +82,43 @@ libvirt_vms() {
     return
   fi
   parsed="$stats.rows"
-  # One `domstats` call for every domain: key=value lines under a `Domain: 'name'` header.
-  awk '
+  # `domstats --raw` names each domain only in its `Domain: 'name'` header (no UUID); one `list --uuid --name` call maps
+  # names (unique per host) to UUIDs, which the actions use.
+  uuids="$stats.uuids"
+  run $virsh_cmd list --all --uuid --name > "$uuids" 2>/dev/null || : > "$uuids"
+  awk -v uuidfile="$uuids" '
+    BEGIN {
+      while ((getline l < uuidfile) > 0) { sub(/^[ \t]+/, "", l); n = index(l, " "); if (n > 0) byname[substr(l, n + 1)] = substr(l, 1, n - 1) }
+    }
     function flush() {
+      if (name == "" && uuid == "") return
+      if (uuid == "" && (name in byname)) uuid = byname[name]
       if (uuid == "") return
       cpu = (vmax != "" ? vmax : vcur)
       mem = (mmax != "" ? mmax : mact)
       printf "%s|%s|%s|%s|%s|%s\n", uuid, name, state, cpu, mem, disk
     }
-    /^Domain:/ { flush(); uuid = ""; name = ""; state = ""; vmax = ""; vcur = ""; mmax = ""; mact = ""; disk = 0; next }
+    /^Domain:/ {
+      flush(); uuid = ""; state = ""; vmax = ""; vcur = ""; mmax = ""; mact = ""; disk = 0
+      name = $0; sub(/^Domain:[ \t]*/, "", name); gsub(/^'"'"'|'"'"'[ \t]*$/, "", name)
+      next
+    }
     {
       line = $0; sub(/^[ \t]+/, "", line); i = index(line, "=")
       if (i == 0) next
       k = substr(line, 1, i - 1); v = substr(line, i + 1)
-      if (k == "domain.uuid") uuid = v
+      if (k == "state.state" || k == "domain.state") state = v
+      else if (k == "domain.uuid") uuid = v
       else if (k == "domain.name") name = v
-      else if (k == "domain.state") state = v
       else if (k == "vcpu.maximum") vmax = v
       else if (k == "vcpu.current") vcur = v
-      else if (k == "memory.maximum") mmax = v
-      else if (k == "memory.actual") mact = v
+      else if (k == "balloon.maximum" || k == "memory.maximum") mmax = v
+      else if (k == "balloon.current" || k == "memory.actual") mact = v
       else if (k ~ /^block\.[0-9]+\.capacity$/) disk += v
     }
     END { flush() }
   ' "$stats" > "$parsed" 2>/dev/null
+  rm -f "$uuids"
   rm -f "$stats"
   # libvirt does not report a domain's uptime, but its qemu process start time is that uptime. One `ps` for all of them.
   psfile=$(mktemp 2>/dev/null) || psfile=/tmp/bosun-vmps.$$
