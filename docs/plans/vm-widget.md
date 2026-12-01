@@ -227,16 +227,17 @@ Bugs found and fixed during testing:
   `lxc list` asks `/run/lxd-installer.socket` to install the snap. Scripts that point at an installer or a missing
   `/snap/bin` binary are now never executed (test with a stub that leaves a marker file). The install was aborted.
 - Windows: `VirtualizationFirmwareEnabled` reads False while a hypervisor runs; `HypervisorPresent` now wins.
-- `src/lib/collect/image-files.test.ts` failed `tsc --noEmit` (`matchAll` iteration); fixed here. **`dev` still has it.**
+- `src/lib/collect/image-files.test.ts` failed `tsc --noEmit` (`matchAll` iteration); fixed here and on `dev` (#128).
 
 Open follow-ups:
 - `wsl.exe` on Windows Server 2025 is an inbox stub; the scan calls WSL "installed but not set up". Report it as absent
   when no distribution is registered, and make sure the probe can never trigger an install.
 - The button reads "Scan" after a scan; the plan says "Rescan".
-- Intermittent: a server page sometimes showed only the loading spinner for about 30 s on first navigation (seen three
-  times with this build, not reproducible on demand; reloading fixed it). Check whether it predates level 20.
+- **Possible bug (low priority):** a server page sometimes showed only the loading spinner for about 30 s on first
+  navigation (seen three times with the level-20 build, not reproducible on demand; reloading fixed it). If it is seen
+  again, spend a little time finding the cause (which request or render step waits); otherwise chase it down later.
 - Bosun core on Windows: the gzip+`iex` long-script bootstrap is flagged by Defender (`PShellCobStager.A`) on hosts with
-  old definitions. Send long scripts as a file or on stdin instead.
+  old definitions. Being fixed on `dev` (OpenHands task, branch `oh/windows-script-transport`: send scripts on stdin).
 - Windows provisioning reported "could not create the non-admin shell account bosun-user (exit 0)" on the new VM; most
   likely the same Defender block (it ran before the definitions update). Re-provision to confirm.
 
