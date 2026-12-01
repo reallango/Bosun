@@ -31,8 +31,11 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     const names = new Map<string, string>();
     const creds = await rqlite.query("SELECT id, name FROM widget_credentials WHERE package_id = ? AND kind = 'registry'", [loaded.packageId]);
     for (const [id, name] of creds.values ?? []) names.set(String(id), String(name));
+    // A row whose login no longer exists (an old delete, or one that raced the budget cleanup) would show a raw id.
     return ok({
-      registries: registries.map(r => ({ ...r, loginName: r.login === 'anonymous' ? 'anonymous' : names.get(r.login) ?? r.login })),
+      registries: registries
+        .filter(r => r.login === 'anonymous' || names.has(r.login))
+        .map(r => ({ ...r, loginName: r.login === 'anonymous' ? 'anonymous' : names.get(r.login) ?? r.login })),
     }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     return failFrom(error);

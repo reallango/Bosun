@@ -5,6 +5,7 @@ import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { getInstalledPackage } from '@/lib/widgets/package-store';
 import { invalidateDatasets, invalidateRegistryDigests } from '@/lib/widgets/runtime/execute';
+import { createRegistryBudget } from '@/lib/collect/registry-budget';
 import {
   createCredential, deleteCredential, getCredentialEntry, listCredentialEntries, updateCredential,
 } from '@/lib/widgets/credentials';
@@ -147,6 +148,8 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
     if (ctx.kind.id === 'registry') {
       await invalidateDatasets(type, affectedServers(existing.servers));
       await invalidateRegistryDigests([existing.fields?.registry || 'docker.io']);
+      const budget = createRegistryBudget({ query: rqlite.query.bind(rqlite), execute: rqlite.execute.bind(rqlite) });
+      await budget.deleteLogin(id).catch(err => console.warn('Could not drop the budget of a deleted registry login:', err));
     }
     await logAudit({ userId: auth.userId, action: AuditActions.WIDGET_CREDENTIAL, status: 'success', ipAddress: clientIp(request) ?? undefined, details: `Deleted ${ctx.kind.id} credential "${existing.name}" of ${ctx.packageId}` });
     return ok({ deleted: true });

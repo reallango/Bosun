@@ -80,3 +80,8 @@ export async function invalidateStoredDatasets(serverId: string, widgetType: str
     [serverId, widgetType, ...datasetIds],
   );
 }
+
+/** Drop every stored dataset of one server, across widget types (a reboot makes all of them stale). */
+export async function invalidateStoredServerDatasets(serverId: string): Promise<void> {
+  await rqlite.execute('DELETE FROM screen_dataset_cache WHERE server_id = ?', [serverId]);
+}

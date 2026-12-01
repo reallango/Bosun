@@ -114,10 +114,11 @@ export function coerceParam(spec: ParamSpec, raw: unknown): unknown {
 }
 
 /**
- * Is an action worth offering in this context? It must have a variant that applies (a variant without a condition always
- * does); the variant conditions are tested with the action's default parameter values.
+ * Is an action worth offering in this context? Its own `when` must hold, and it must have a variant that applies (a
+ * variant without a condition always does); the variant conditions are tested with the action's default parameter values.
  */
 export function actionApplies(action: PublicActionLike, ctx: ViewContext): boolean {
+  if (action.when && !evalCond(action.when, ctx)) return false;
   if (!action.variants) return true;
   const param: Record<string, unknown> = {};
   for (const [name, spec] of Object.entries(action.params ?? {})) { const d = defaultOf(spec); if (d !== undefined) param[name] = d; }

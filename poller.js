@@ -333,7 +333,11 @@ class HostAgent {
    * or fails the regular poll or the host's online status.
    */
   collectPackages(client, force) {
-    if (this.pkgRunning) return;
+    if (this.pkgRunning) {
+      // A forced request (a refresh or a restart) must not be lost because a collection was already running.
+      if (force) this.pkgForce = true;
+      return;
+    }
     this.pkgRunning = true;
     (async () => {
       const collectors = await this.packageCollectors(force);
@@ -424,7 +428,10 @@ class HostAgent {
       }
     })()
       .catch(err => warn(`${this.row.name}: package widget collection failed: ${err.message}`))
-      .finally(() => { this.pkgRunning = false; });
+      .finally(() => {
+        this.pkgRunning = false;
+        if (this.pkgForce) { this.pkgForce = false; this.collectPackages(client, true); }
+      });
   }
 
   /** Probes due this poll; marks their tiers as run. */
@@ -579,17 +586,21 @@ async function syncServers() {
     if (Number(row.poll_enabled) !== 1) continue;
     seen.add(row.id);
     const a = agents.get(row.id);
+    const requestedAt = Number(row.poll_requested_at) || 0;
+    // A power action asks for a poll after the host has had time to restart; wait until that time.
+    const requestDue = requestedAt > 0 && requestedAt <= Date.now();
     if (a) {
       a.update(row);
       // "Refresh" in the UI sets poll_requested_at; poll now with all tiers.
-      if (row.poll_requested_at && row.poll_requested_at > (a.lastRequest || 0)) {
-        a.lastRequest = row.poll_requested_at;
+      if (requestDue && requestedAt > (a.lastRequest || 0)) {
+        a.lastRequest = requestedAt;
         a.forceNext = true;
         a.nextDue = Math.min(a.nextDue, Date.now());
       }
     } else {
       const agent = new HostAgent(row);
-      agent.lastRequest = row.poll_requested_at || 0;
+      agent.lastRequest = requestDue ? requestedAt : 0;
+      if (requestDue) agent.forceNext = true;
       try { agent.caps = JSON.parse(row.capabilities || '{}'); } catch { agent.caps = {}; }
       agents.set(row.id, agent);
       log(`${row.name}: added (${row.platform || 'linux'} ${row.hostname})`);

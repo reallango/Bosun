@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "updates",
   "name": "OS Update Check",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Check for and install operating system updates (apt, dnf and yum on Linux, Windows Update on Windows).",
   "author": "Bosun",
   "requires": {
@@ -225,17 +225,7 @@
             {
               "type": "notice",
               "level": "warning",
-              "text": "A restart is required to finish installing updates.",
-              "when": {
-                "field": "data.rebootRequired",
-                "equals": true
-              }
-            },
-            {
-              "type": "buttons",
-              "actions": [
-                "restart_now"
-              ],
+              "text": "Restart required to finish installing updates.",
               "when": {
                 "field": "data.rebootRequired",
                 "equals": true
@@ -245,7 +235,8 @@
               "type": "buttons",
               "actions": [
                 "check_now",
-                "install"
+                "install",
+                "restart_now"
               ]
             },
             {

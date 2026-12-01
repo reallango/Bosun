@@ -19,6 +19,8 @@ const SHARE = 1 / 3;
 const MAX_PER_RUN = 20;
 /** Keep at most this many cached references for one dataset run. */
 const MAX_CACHE_ROWS = 500;
+/** A registry that answered 429 is left alone for this long before another check asks it again. */
+const RATE_LIMIT_BACKOFF_SEC = 15 * 60;
 
 function normalizeRegistry(raw) {
   let host = String(raw == null ? '' : raw).trim().toLowerCase();
@@ -62,20 +64,32 @@ function parseRemainingHeader(value) {
 /**
  * How many lookups a run may make, from the stored row (or the defaults). A row whose window has passed starts again.
  * `remaining` below two thirds of the limit means someone else is using the share, so nothing is allowed until it frees.
+ *
+ * With `requireReported`, a row only has a limit when a registry reported `ratelimit-*` headers (`limit_reported`);
+ * until then there is no cap and a run may use its own `maxPerRun`. Docker Hub always uses the default until then.
+ * A future `backoff_until` blocks the row after a 429.
  */
-function allowanceFor(row, nowSec, maxPerRun = MAX_PER_RUN) {
-  const limit = row && Number(row.limit_count) > 0 ? Number(row.limit_count) : DEFAULT_LIMIT;
-  const windowSec = row && Number(row.window_sec) > 0 ? Number(row.window_sec) : DEFAULT_WINDOW_SEC;
+function allowanceFor(row, nowSec, maxPerRun = MAX_PER_RUN, options = {}) {
+  const requireReported = options.requireReported === true;
+  const defaultLimit = Number(options.defaultLimit) > 0 ? Number(options.defaultLimit) : DEFAULT_LIMIT;
+  const defaultWindowSec = Number(options.defaultWindowSec) > 0 ? Number(options.defaultWindowSec) : DEFAULT_WINDOW_SEC;
+  const reported = !!row && Number(row.limit_reported) === 1;
+  const limit = reported || !requireReported
+    ? (row && Number(row.limit_count) > 0 ? Number(row.limit_count) : defaultLimit)
+    : null;
+  const windowSec = row && Number(row.window_sec) > 0 ? Number(row.window_sec) : defaultWindowSec;
   const windowStart = row && Number(row.window_start) > 0 ? Number(row.window_start) : nowSec;
+  const backoffUntil = row ? Math.max(0, Number(row.backoff_until) || 0) : 0;
   const expired = nowSec >= windowStart + windowSec;
   const spent = expired ? 0 : Math.max(0, Number(row && row.spent) || 0);
   const reserved = expired ? 0 : Math.max(0, Number(row && row.reserved) || 0);
   const remaining = expired || row == null || row.remaining == null ? null : Number(row.remaining);
-  const cap = Math.floor(limit * SHARE);
-  const available = Math.max(0, cap - spent - reserved);
-  const others = remaining != null && remaining < Math.floor(limit * (1 - SHARE));
+  const cap = limit == null ? null : Math.floor(limit * SHARE);
+  const available = cap == null ? maxPerRun : Math.max(0, cap - spent - reserved);
+  const others = cap != null && remaining != null && remaining < Math.floor(limit * (1 - SHARE));
+  const backoff = backoffUntil > nowSec;
   return {
-    allowance: others ? 0 : Math.min(available, maxPerRun),
+    allowance: backoff || others ? 0 : Math.min(available, maxPerRun),
     limit,
     windowSec,
     windowStart: expired ? nowSec : windowStart,
@@ -85,29 +99,44 @@ function allowanceFor(row, nowSec, maxPerRun = MAX_PER_RUN) {
     expired,
     cap,
     others,
+    backoff,
+    backoffUntil,
+    reported,
   };
 }
 
 function createRegistryBudget({ query, execute, now = () => Math.floor(Date.now() / 1000) }) {
   async function readRow(registry, login) {
-    const r = await query('SELECT window_start, window_sec, limit_count, remaining, spent, reserved FROM registry_budget WHERE registry = ? AND login = ?', [registry, login]);
+    const r = await query('SELECT window_start, window_sec, limit_count, remaining, spent, reserved, limit_reported, backoff_until FROM registry_budget WHERE registry = ? AND login = ?', [registry, login]);
     if (!r.values || !r.values.length) return null;
-    const [windowStart, windowSec, limitCount, remaining, spent, reserved] = r.values[0];
-    return { window_start: Number(windowStart), window_sec: Number(windowSec), limit_count: Number(limitCount), remaining: remaining == null ? null : Number(remaining), spent: Number(spent), reserved: Number(reserved) };
+    const [windowStart, windowSec, limitCount, remaining, spent, reserved, limitReported, backoffUntil] = r.values[0];
+    return {
+      window_start: Number(windowStart),
+      window_sec: Number(windowSec),
+      limit_count: Number(limitCount),
+      remaining: remaining == null ? null : Number(remaining),
+      spent: Number(spent),
+      reserved: Number(reserved),
+      limit_reported: Number(limitReported) || 0,
+      backoff_until: Number(backoffUntil) || 0,
+    };
   }
 
-  async function ensureRow(registry, login) {
+  async function ensureRow(registry, login, limitCount) {
     const at = now();
     await execute(
-      `INSERT OR IGNORE INTO registry_budget (registry, login, window_start, window_sec, limit_count, remaining, spent, reserved, updated_at)
-       VALUES (?, ?, ?, ?, ?, NULL, 0, 0, ?)`,
-      [registry, login, at, DEFAULT_WINDOW_SEC, DEFAULT_LIMIT, at],
+      `INSERT OR IGNORE INTO registry_budget (registry, login, window_start, window_sec, limit_count, remaining, spent, reserved, limit_reported, backoff_until, updated_at)
+       VALUES (?, ?, ?, ?, ?, NULL, 0, 0, 0, 0, ?)`,
+      [registry, login, at, DEFAULT_WINDOW_SEC, Number(limitCount) || 0, at],
     );
   }
 
   /** Reserve an allowance for one run. The reservation is atomic, so two nodes cannot spend the same share. */
-  async function reserve(registry, login, maxPerRun = MAX_PER_RUN) {
-    await ensureRow(registry, login);
+  async function reserve(registry, login, maxPerRun = MAX_PER_RUN, options = {}) {
+    const requireReported = options.requireReported == null
+      ? normalizeRegistry(registry) !== DOCKER_HUB
+      : options.requireReported === true;
+    await ensureRow(registry, login, requireReported ? 0 : DEFAULT_LIMIT);
     let row = await readRow(registry, login);
     const at = now();
     if (row && at >= row.window_start + row.window_sec) {
@@ -117,24 +146,30 @@ function createRegistryBudget({ query, execute, now = () => Math.floor(Date.now(
       );
       row = await readRow(registry, login);
     }
-    const info = allowanceFor(row, at, maxPerRun);
-    if (info.allowance <= 0) return { ...info, registry, login, reserved: 0 };
-    const r = await execute(
-      'UPDATE registry_budget SET reserved = reserved + ?, updated_at = ? WHERE registry = ? AND login = ? AND spent + reserved + ? <= ?',
-      [info.allowance, at, registry, login, info.allowance, info.cap],
-    );
+    const info = allowanceFor(row, at, maxPerRun, { requireReported });
+    if (info.allowance <= 0) return { ...info, registry, login, reserved: 0, allowance: 0 };
+    const r = info.cap == null
+      ? await execute(
+        'UPDATE registry_budget SET reserved = reserved + ?, updated_at = ? WHERE registry = ? AND login = ?',
+        [info.allowance, at, registry, login],
+      )
+      : await execute(
+        'UPDATE registry_budget SET reserved = reserved + ?, updated_at = ? WHERE registry = ? AND login = ? AND spent + reserved + ? <= ?',
+        [info.allowance, at, registry, login, info.allowance, info.cap],
+      );
     const changed = r && r.rows_affected != null ? Number(r.rows_affected) : 1;
     return { ...info, registry, login, reserved: changed > 0 ? info.allowance : 0, allowance: changed > 0 ? info.allowance : 0 };
   }
 
   /** Record what a run actually used and any headers it read; release the unused part of its reservation. */
-  async function record({ registry, login, reserved, used, limit, windowSec, remaining }) {
+  async function record({ registry, login, reserved, used, limit, windowSec, remaining, backoffUntil = null }) {
     const at = now();
     const spend = Math.max(0, Number(used) || 0);
     const release = Math.max(0, Number(reserved) || 0);
     const lim = Number(limit) > 0 ? Number(limit) : null;
     const win = Number(windowSec) > 0 ? Number(windowSec) : null;
     const rem = remaining == null || remaining === '' ? null : Math.max(0, Number(remaining));
+    const back = Number(backoffUntil) > 0 ? Number(backoffUntil) : 0;
     await execute(
       `UPDATE registry_budget SET
          reserved = MAX(0, reserved - ?),
@@ -142,9 +177,11 @@ function createRegistryBudget({ query, execute, now = () => Math.floor(Date.now(
          limit_count = COALESCE(?, limit_count),
          window_sec = COALESCE(?, window_sec),
          remaining = COALESCE(?, remaining),
+         limit_reported = CASE WHEN ? IS NOT NULL THEN 1 ELSE limit_reported END,
+         backoff_until = MAX(backoff_until, ?),
          updated_at = ?
        WHERE registry = ? AND login = ?`,
-      [release, spend, lim, win, rem, at, registry, login],
+      [release, spend, lim, win, rem, lim, back, at, registry, login],
     );
   }
 
@@ -173,30 +210,49 @@ function createRegistryBudget({ query, execute, now = () => Math.floor(Date.now(
 
   /** The stored budget of every registry and login, for the read-only view and for tests. */
   async function status() {
+    const at = now();
     const r = await query(
-      'SELECT registry, login, window_start, window_sec, limit_count, remaining, spent, reserved, updated_at FROM registry_budget ORDER BY registry, login',
+      'SELECT registry, login, window_start, window_sec, limit_count, remaining, spent, reserved, updated_at, limit_reported, backoff_until FROM registry_budget ORDER BY registry, login',
       [],
     );
-    return (r.values || []).map(([registry, login, windowStart, windowSec, limitCount, remaining, spent, reserved, updatedAt]) => {
-      const limit = Number(limitCount) > 0 ? Number(limitCount) : DEFAULT_LIMIT;
+    return (r.values || []).map(([registry, login, windowStart, windowSec, limitCount, remaining, spent, reserved, updatedAt, limitReported, backoffUntil]) => {
+      const reg = String(registry);
       const window = Number(windowSec) > 0 ? Number(windowSec) : DEFAULT_WINDOW_SEC;
+      const start = Number(windowStart);
+      const idle = at >= start + window;
+      const reported = Number(limitReported) === 1;
+      // Docker Hub always has the default limit; another registry only has one once it reported headers.
+      const limit = reg === DOCKER_HUB || reported
+        ? (Number(limitCount) > 0 ? Number(limitCount) : DEFAULT_LIMIT)
+        : null;
+      const backoff = Number(backoffUntil) > at;
       return {
-        registry: String(registry),
+        registry: reg,
         login: String(login),
-        used: Math.max(0, Number(spent) || 0),
-        reserved: Math.max(0, Number(reserved) || 0),
-        cap: Math.floor(limit * SHARE),
+        used: idle ? 0 : Math.max(0, Number(spent) || 0),
+        reserved: idle ? 0 : Math.max(0, Number(reserved) || 0),
+        cap: limit == null ? null : Math.floor(limit * SHARE),
         limit,
-        remaining: remaining == null ? null : Number(remaining),
-        windowStart: Number(windowStart),
+        noLimit: limit == null,
+        remaining: idle || remaining == null ? null : Number(remaining),
+        windowStart: start,
         windowSec: window,
-        resetsAt: Number(windowStart) + window,
+        resetsAt: start + window,
+        idle,
+        backoff,
+        backoffUntil: backoff ? Number(backoffUntil) : 0,
+        reported,
         updatedAt: Number(updatedAt),
       };
     });
   }
 
-  return { reserve, record, cached, storeDigests, clearDigests, status };
+  /** Forget the budget rows of a credential that no longer exists (its login id). */
+  async function deleteLogin(login) {
+    await execute('DELETE FROM registry_budget WHERE login = ?', [String(login)]);
+  }
+
+  return { reserve, record, cached, storeDigests, clearDigests, status, deleteLogin };
 }
 
 module.exports = {
@@ -205,6 +261,7 @@ module.exports = {
   DEFAULT_WINDOW_SEC,
   MAX_PER_RUN,
   MAX_CACHE_ROWS,
+  RATE_LIMIT_BACKOFF_SEC,
   normalizeRegistry,
   registryOfImage,
   parseLimitHeader,
