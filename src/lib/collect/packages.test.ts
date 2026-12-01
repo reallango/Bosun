@@ -52,12 +52,17 @@ describe('runCollector', () => {
     expect(await runCollector(c, 'linux', async () => { throw new Error('connection lost'); })).toEqual({ ok: false, error: 'connection lost' });
   });
 
-  it('needs a windowsCommand on Windows, wraps it for PowerShell and cleans CLIXML', async () => {
+  it('needs a windowsCommand on Windows, sends it to PowerShell on stdin and cleans CLIXML', async () => {
     expect(await runCollector(c, 'windows', out({}))).toEqual({ ok: false, error: 'This widget is not available on Windows hosts' });
     const w = collectorsFrom([spec({ ...base, parse: 'text', windowsCommand: 'Get-Date' })])[0];
-    let seen = '';
-    const r = await runCollector(w, 'windows', async (cmd: string) => { seen = cmd; return { stdout: 'ok', stderr: '', exitCode: 0, timedOut: false }; });
-    expect(seen).toMatch(/^powershell\.exe /);
+    let seen: { command: string; stdin?: string } = { command: '' };
+    const r = await runCollector(w, 'windows', async (cmd: string, o: { stdin?: string }) => {
+      seen = { command: cmd, stdin: o.stdin };
+      return { stdout: 'ok', stderr: '', exitCode: 0, timedOut: false };
+    });
+    expect(seen.command).toMatch(/^powershell\.exe /);
+    expect(seen.command).not.toContain('-EncodedCommand');
+    expect(seen.stdin).toBe('Get-Date');
     expect(r).toEqual({ ok: true, data: { text: 'ok' } });
     const failed = await runCollector(w, 'windows', out({ exitCode: 1, stderr: '#< CLIXML\n<Objs><S S="Error">boom_x000D__x000A_</S></Objs>' }));
     expect(failed).toEqual({ ok: false, error: 'boom' });

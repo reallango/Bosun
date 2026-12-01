@@ -45,7 +45,7 @@ describe('runtime image files', () => {
       seen.add(file);
       if (!inImage(file)) missing.push(file);
       const src = fs.readFileSync(path.join(root, file), 'utf8');
-      for (const m of src.matchAll(/require\(\s*['"](\.{1,2}\/[^'"]+)['"]\s*\)/g)) {
+      for (const m of Array.from(src.matchAll(/require\(\s*['"](\.{1,2}\/[^'"]+)['"]\s*\)/g))) {
         const dep = resolveLocal(file, m[1]);
         if (dep) todo.push(dep);
         else missing.push(`unresolved ${m[1]} (from ${file})`);

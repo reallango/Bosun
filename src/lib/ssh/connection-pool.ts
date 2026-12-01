@@ -4,7 +4,7 @@ import { rqlite } from '@/lib/db/rqlite-client';
 import { decrypt } from '@/lib/crypto/keys';
 // Shared CommonJS helpers (also used by poller.js / ws-server.js).
 import * as sshHelpers from '@/lib/collect/ssh';
-import { powershellCommand, cleanPowerShellOutput } from '@/lib/collect/windows';
+import { execScript, cleanPowerShellOutput } from '@/lib/collect/windows';
 
 export interface SSHConnectionConfig {
   host: string;
@@ -188,12 +188,13 @@ export async function loadServerTarget(serverId: string): Promise<ServerTarget> 
 
 /**
  * Run a command on a server by id. On Windows `command` is a PowerShell
- * script; on Linux a POSIX shell command.
+ * script, which travels to the host on stdin (see collect/windows execScript);
+ * on Linux a POSIX shell command.
  */
 export async function runOnServerId(serverId: string, command: string, opts: ExecOptions = {}): Promise<CommandResult & { platform: 'linux' | 'windows' }> {
   const t = await loadServerTarget(serverId);
-  const cmd = t.platform === 'windows' ? powershellCommand(command) : command;
-  const r = await sshPool.executeCommand(t.id, t.config, cmd, opts);
+  const inv = t.platform === 'windows' ? execScript(command) : { command, stdin: opts.stdin };
+  const r = await sshPool.executeCommand(t.id, t.config, inv.command, { ...opts, stdin: inv.stdin });
   // PowerShell wraps its error and progress streams in CLIXML; show the plain text instead.
   return t.platform === 'windows'
     ? { ...r, stdout: cleanPowerShellOutput(r.stdout), stderr: cleanPowerShellOutput(r.stderr), platform: t.platform }

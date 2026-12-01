@@ -11,7 +11,7 @@
  *
  * Linux: the script is sent on stdin to a small `sh` that stores it in a temporary file and runs it with stdin closed
  * (so commands inside it cannot swallow the rest of the script). Windows: the variables are set by a short preamble made
- * only of quoted values, followed by the script; the caller wraps the whole text for powershell.exe.
+ * only of quoted values, followed by the script; the caller sends the whole text to powershell.exe on stdin.
  *
  * What a script prints is read by one generic protocol (see parseScriptOutput) and, for state probes, as typed
  * key=value lines (parseStateOutput). Nothing here knows what any widget is.
@@ -109,7 +109,7 @@ const pidPathSh = (jobId) => `d=$HOME; { [ -n "$d" ] && [ -d "$d" ] && [ -w "$d"
 
 /**
  * The command (and stdin) that runs `scriptText` on a host. `params` holds validated values as strings.
- * On Windows `command` is the PowerShell text to wrap with powershell.exe (what runOnServerId and powershellCommand expect).
+ * On Windows `command` is the PowerShell text to run (runOnServerId and execScript send it on stdin).
  */
 function buildScriptInvocation(platform, scriptText, params = {}, opts = {}) {
   const names = Object.keys(params);
