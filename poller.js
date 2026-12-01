@@ -373,15 +373,36 @@ class HostAgent {
         };
         let result;
         if (p.runtime === 'registry') {
-          let run = null;
-          try {
-            run = await registryRun.prepareRegistryRun({ query: budgetQuery, execute: budgetExecute, packageId: p.packageId, serverId: this.id, cacheSec: p.cacheSec });
-            const list = await registryRun.credentialList({ query: budgetQuery, packageId: p.packageId, serverId: this.id, decrypt: (enc) => ssh.decryptSecret(enc, getMasterKey()) });
-            result = await packageState.runStateProbe(p, this.platform, exec, run.params, list ? { BOSUN_CRED_REGISTRY_LIST: list } : {});
-          } finally {
-            if (run) await run.finish((result && result.stdout) || '').catch(() => undefined);
-            if (result && result.stdout) delete result.stdout;
+          // The host only reports what Docker knows locally; Bosun asks the registry itself, with the login decrypted
+          // here and never sent to the host.
+          const probe = await packageState.runStateProbe(p, this.platform, exec, {}, undefined, { captureStdout: true });
+          result = probe;
+          if (probe.ok && probe.stdout) {
+            const local = registryRun.parseLocalImageRows(probe.stdout);
+            if (local) {
+              try {
+                const checked = await registryRun.checkRegistryImages({
+                  query: budgetQuery, execute: budgetExecute, packageId: p.packageId, serverId: this.id,
+                  cacheSec: p.cacheSec, local, now: Math.floor(Date.now() / 1000),
+                  decrypt: (enc) => ssh.decryptSecret(enc, getMasterKey()),
+                });
+                const data = probe.data && typeof probe.data === 'object' ? probe.data : {};
+                const docker = data.docker && typeof data.docker === 'object' ? data.docker : {};
+                docker.updates = checked.summary.available;
+                docker.updates_checked = checked.summary.checked;
+                docker.updates_unknown = checked.summary.unknown;
+                docker.updates_needs_login = checked.summary.needs_login;
+                docker.updates_rate_limited = checked.summary.rate_limited;
+                docker.updates_rate_limited_at = checked.summary.rate_limited_at;
+                docker.updates_skipped = checked.summary.skipped;
+                data.docker = docker;
+                probe.data = data;
+              } catch (err) {
+                warn(`${this.row.name}: ${p.type} registry check failed: ${err.message}`);
+              }
+            }
           }
+          delete result.stdout;
         } else {
           result = await packageState.runStateProbe(p, this.platform, exec);
         }

@@ -70,9 +70,9 @@ esac`);
     expect(line(r.stdout, 'docker.errors')).toBe('0');
     expect(line(r.stdout, 'docker.health_total')).toBe('0');
     expect(line(r.stdout, 'docker.healthy')).toBe('0');
-    expect(line(r.stdout, 'docker.updates')).toBe('0');
-    expect(line(r.stdout, 'docker.updates_checked')).toBe('0');
-    expect(line(r.stdout, 'docker.updates_unknown')).toBe('0');
+    // The update numbers are filled by Bosun after it asks the registry itself; the host prints its local list.
+    expect(r.stdout).toContain('BOSUN_REGISTRY_ROWS {"docker_images":0,"rows":[]}');
+    expect(line(r.stdout, 'docker.updates')).toBeUndefined();
     // a percentage of nothing is not printed (the widget shows the count instead)
     expect(line(r.stdout, 'docker.running_pct')).toBeUndefined();
     expect(line(r.stdout, 'docker.healthy_pct')).toBeUndefined();

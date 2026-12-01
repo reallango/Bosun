@@ -37,7 +37,7 @@ export interface DatasetSpec {
   resources?: ResourceFields;
   /** Credentials the dataset's script receives (see credentials-schema.ts); they reach it as BOSUN_CRED_* only. */
   credentials?: CredentialUse[];
-  /** Runtime data Bosun adds to the script's parameters (`registry`: the shared Docker Hub budget and digest cache). */
+  /** The script lists local data only; Bosun asks the registry itself with the shared digest cache (`registry`). */
   runtime?: 'registry';
 }
 

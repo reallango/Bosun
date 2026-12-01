@@ -1,11 +1,17 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
 const h = vi.hoisted(() => ({
-  run: vi.fn(async () => ({ stdout: '{"available":1,"total":2}\n', stderr: '', exitCode: 0, timedOut: false })),
+  run: vi.fn(async () => ({
+    stdout: 'BOSUN_REGISTRY_ROWS {"docker_images":1,"rows":[{"container":"web","stack":"","service":"","image":"nginx:1","local_digest":"sha256:x","type":"normal","note":"","maybe":false}]}\n',
+    stderr: '', exitCode: 0, timedOut: false,
+  })),
+  check: vi.fn(async () => ({
+    rows: [{ container: 'web', image: 'nginx:1', update: 'up to date', registry: 'docker.io', login: 'anonymous' }],
+    summary: { available: 0, total: 1, checked: 1, unknown: 0, needs_login: false, rate_limited: false, rate_limited_at: '', skipped: 0 },
+  })),
   executed: [] as { sql: string; params: unknown[] }[],
 }));
 
-// A client whose methods need `this`, like RqliteClient: passing `rqlite.query` unbound must fail.
 vi.mock('@/lib/db/rqlite-client', () => {
   class FakeClient {
     private async post(_path: string, body: unknown) {
@@ -42,21 +48,30 @@ vi.mock('@/lib/widgets/credentials', () => ({
   resolveCredentialUses: async () => ({ env: {}, secrets: [] }),
   CredentialError: class extends Error {},
 }));
+vi.mock('@/lib/collect/registry-run', () => ({
+  parseLocalImageRows: (stdout: string) => {
+    const line = stdout.split('\n').find(l => l.startsWith('BOSUN_REGISTRY_ROWS '));
+    return line ? JSON.parse(line.slice('BOSUN_REGISTRY_ROWS '.length)) : null;
+  },
+  checkRegistryImages: h.check,
+  registryLoginById: async () => null,
+  registryLogins: async () => new Map(),
+  testRegistryLogin: async () => ({ ok: true, message: 'login works' }),
+}));
+vi.mock('@/lib/crypto/keys', () => ({ decrypt: (v: string) => v }));
+vi.mock('@/lib/secrets', () => ({ getMasterKey: () => 'k' }));
 
-import { invalidateDatasets, loadDataset, type LoadedSpec } from './execute';
+import { invalidateDatasets, invalidateRegistryDigests, loadDataset, type LoadedSpec } from './execute';
 
-const params = {
-  registry_budget: { type: 'text', maxLength: 20000, maxLines: 200, default: '' },
-  registry_cache: { type: 'text', maxLength: 60000, maxLines: 2000, default: '' },
-  registry_now: { type: 'number', min: 0, max: 9999999999, integer: true, default: 0 },
-  registry_ttl: { type: 'number', min: 0, max: 3600, integer: true, default: 0 },
-  registry_probe: { type: 'boolean', default: false },
-};
+const params = { mode: { type: 'string', values: ['list', 'summary'], maxLength: 10, default: 'list' } };
 const loaded = {
   type: 'docker_containers', packageId: 'docker', network: [], credentials: [],
   spec: {
     scripts: { image_updates: { as: 'service', timeoutSec: 30, linux: 'scripts/image_updates.sh', params } },
-    datasets: { image_updates: { script: 'image_updates', cacheSec: 300, permission: 'docker.view', runtime: 'registry' } },
+    datasets: {
+      image_updates: { script: 'image_updates', cacheSec: 300, permission: 'docker.view', runtime: 'registry' },
+      image_updates_summary: { script: 'image_updates', cacheSec: 300, permission: 'docker.view', runtime: 'registry' },
+    },
   },
 } as unknown as LoadedSpec;
 
@@ -64,11 +79,25 @@ describe('loadDataset with the registry runtime', () => {
   beforeEach(async () => {
     await invalidateDatasets('docker_containers', null);
     h.run.mockClear();
+    h.check.mockClear();
     h.executed.length = 0;
   });
 
-  it('runs when the client methods depend on this', async () => {
-    await expect(loadDataset('s1', loaded, 'image_updates', {})).resolves.toMatchObject({ data: { available: 1, total: 2 } });
+  it('runs the host script for the local list and asks Bosun for the registry rows', async () => {
+    await expect(loadDataset('s1', loaded, 'image_updates', {})).resolves.toMatchObject({
+      data: [{ container: 'web', image: 'nginx:1', update: 'up to date' }],
+    });
+    expect(h.run).toHaveBeenCalledTimes(1);
+    expect(h.check).toHaveBeenCalledWith(expect.objectContaining({
+      packageId: 'docker', serverId: 's1', cacheSec: 300,
+      local: { docker_images: 1, rows: [expect.objectContaining({ image: 'nginx:1' })] },
+    }));
+  });
+
+  it('returns the summary object for the summary dataset', async () => {
+    await expect(loadDataset('s1', loaded, 'image_updates_summary', { mode: 'summary' })).resolves.toMatchObject({
+      data: { available: 0, total: 1, checked: 1 },
+    });
   });
 
   it('drops the cached result and the stored copy after a registry login change', async () => {
@@ -91,5 +120,11 @@ describe('loadDataset with the registry runtime', () => {
     expect(deletes()).toEqual([]);
     await invalidateDatasets('docker_containers', null);
     expect(deletes()).toContainEqual({ sql: 'DELETE FROM screen_dataset_cache WHERE widget_type = ?', params: ['docker_containers'] });
+  });
+
+  it('clears the shared digest cache of a changed registry', async () => {
+    await invalidateRegistryDigests(['https://index.docker.io/', 'ghcr.io', 'docker.io']);
+    const deletes = h.executed.filter(e => e.sql === 'DELETE FROM registry_digests WHERE registry = ?');
+    expect(deletes.map(e => e.params)).toEqual([['docker.io'], ['ghcr.io']]);
   });
 });

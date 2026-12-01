@@ -166,7 +166,37 @@ function createRegistryBudget({ query, execute, now = () => Math.floor(Date.now(
     }
   }
 
-  return { reserve, record, cached, storeDigests };
+  /** Forget every digest of a registry: a changed login must not be answered from a check the old one made. */
+  async function clearDigests(registry) {
+    await execute('DELETE FROM registry_digests WHERE registry = ?', [normalizeRegistry(registry)]);
+  }
+
+  /** The stored budget of every registry and login, for the read-only view and for tests. */
+  async function status() {
+    const r = await query(
+      'SELECT registry, login, window_start, window_sec, limit_count, remaining, spent, reserved, updated_at FROM registry_budget ORDER BY registry, login',
+      [],
+    );
+    return (r.values || []).map(([registry, login, windowStart, windowSec, limitCount, remaining, spent, reserved, updatedAt]) => {
+      const limit = Number(limitCount) > 0 ? Number(limitCount) : DEFAULT_LIMIT;
+      const window = Number(windowSec) > 0 ? Number(windowSec) : DEFAULT_WINDOW_SEC;
+      return {
+        registry: String(registry),
+        login: String(login),
+        used: Math.max(0, Number(spent) || 0),
+        reserved: Math.max(0, Number(reserved) || 0),
+        cap: Math.floor(limit * SHARE),
+        limit,
+        remaining: remaining == null ? null : Number(remaining),
+        windowStart: Number(windowStart),
+        windowSec: window,
+        resetsAt: Number(windowStart) + window,
+        updatedAt: Number(updatedAt),
+      };
+    });
+  }
+
+  return { reserve, record, cached, storeDigests, clearDigests, status };
 }
 
 module.exports = {

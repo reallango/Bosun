@@ -120,6 +120,11 @@ export interface ActionSpec {
   screen?: string;
   /** Script actions only. */
   variants?: ActionVariant[];
+  /**
+   * `registry`: the action runs inside Bosun against a registry (the "Test login" check) instead of a host script.
+   * It needs `kind: "script"` and its parameters, and has no variants.
+   */
+  runtime?: 'registry';
   /** Script actions only: the output of the script (parsed like `data.parse`) replaces the widget's stored data (a "check now" action). */
   stores?: 'data';
   /** Script actions only: run as a long-running job (answers 202; progress and result through the job endpoint). */
@@ -579,6 +584,28 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
       value: {
         id, label, ...(description ? { description } : {}), ...(raw.icon ? { icon: raw.icon as ActionSpec['icon'] } : {}), permission: raw.permission,
         kind: 'screen', screen: raw.screen, as: 'service', command: '', params: {}, timeoutSec: 30, ...(swhen ? { when: swhen } : {}), result: 'none', after: 'none',
+      },
+    };
+  }
+
+  if (raw.runtime !== undefined) {
+    // A registry action runs in Bosun (a token exchange and one manifest HEAD); no package script or host is involved.
+    if (raw.runtime !== 'registry') return fail(`${where}: "runtime" must be "registry" or left out`);
+    if (raw.kind !== 'script') return fail(`${where}: a registry action needs "kind": "script"`);
+    if (raw.variants !== undefined) return fail(`${where}: a registry action runs in Bosun and has no "variants"`);
+    if (raw.job === true) return fail(`${where}: a registry action does not run as a job`);
+    const sparams = actionParams(raw, where);
+    if (!sparams.ok) return sparams;
+    const stail = actionTail(raw, where);
+    if (!stail.ok) return stail;
+    const starget = validateTarget(raw.target, where, Object.keys(sparams.value));
+    if (!starget.ok) return fail(starget.error);
+    return {
+      ok: true,
+      value: {
+        id, label, ...(description ? { description } : {}), ...(raw.icon ? { icon: raw.icon as ActionSpec['icon'] } : {}), permission: raw.permission,
+        kind: 'script', runtime: 'registry', as: 'service', command: '', params: sparams.value, timeoutSec: 60, ...stail.value,
+        ...(starget.value ? { target: starget.value } : {}),
       },
     };
   }

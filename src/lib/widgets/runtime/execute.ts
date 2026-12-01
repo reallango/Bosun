@@ -5,7 +5,11 @@
  */
 
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
-import { prepareRegistryRun } from '@/lib/collect/registry-run';
+import { checkRegistryImages, parseLocalImageRows, registryLoginById, registryLogins, testRegistryLogin } from '@/lib/collect/registry-run';
+import { createRegistryClient } from '@/lib/collect/registry-client';
+import { createRegistryBudget, normalizeRegistry } from '@/lib/collect/registry-budget';
+import { decrypt } from '@/lib/crypto/keys';
+import { getMasterKey } from '@/lib/secrets';
 import { runOnServerId } from '@/lib/ssh/connection-pool';
 import { loadShellTarget, assertShellAccountSafe, runOnShellTarget, ShellUnavailableError } from '@/lib/ssh/shell-target';
 import { validateWidgetSpec, applyConfigFilters, evalCond, fillTemplate, type ActionSpec, type DataSpec, type RunAs, type WidgetSpec } from '@/lib/widgets/runtime/spec';
@@ -214,36 +218,44 @@ export async function loadDataset(serverId: string, loaded: LoadedSpec, datasetI
   const key = `${serverId}|${loaded.type}|${datasetId}|${JSON.stringify(values)}`;
   const hit = datasetCache.get(key);
   if (ds.cacheSec > 0 && hit && Date.now() - hit.at < ds.cacheSec * 1000) return { data: hit.value, collectedAt: new Date(hit.at).toISOString() };
+  // A registry check never sends a token to the host: the script only lists what Docker knows locally, and the
+  // registry is asked here, in Bosun's process.
+  const registryRuntime = ds.runtime === 'registry';
   let credentials: ResolvedCredentials | undefined;
-  try {
-    credentials = await resolveCredentialUses(loaded.packageId, loaded.credentials, ds.credentials, values, serverId, `dataset:${datasetId}`);
-  } catch (e) {
-    if (e instanceof CredentialError) throw new RuntimeError(e.message, e.status, e.code);
-    throw e;
+  if (!registryRuntime) {
+    try {
+      credentials = await resolveCredentialUses(loaded.packageId, loaded.credentials, ds.credentials, values, serverId, `dataset:${datasetId}`);
+    } catch (e) {
+      if (e instanceof CredentialError) throw new RuntimeError(e.message, e.status, e.code);
+      throw e;
+    }
   }
-  let registry: Awaited<ReturnType<typeof prepareRegistryRun>> | null = null;
-  if (ds.runtime === 'registry') {
-    registry = await prepareRegistryRun({ query: rqlite.query.bind(rqlite), execute: rqlite.execute.bind(rqlite), packageId: loaded.packageId, serverId, cacheSec: ds.cacheSec });
-    Object.assign(values, registry.params);
-  }
-  let r: Awaited<ReturnType<typeof runScript>>;
-  try {
-    r = await runScript(serverId, loaded, ds.script, values, { credentials });
-  } catch (e) {
-    if (registry) await registry.finish('').catch(() => undefined);
-    throw e;
-  }
-  if (registry) await registry.finish(r.stdout).catch(() => undefined);
+  const r = await runScript(serverId, loaded, ds.script, values, { credentials });
   if (r.protocol.error) throw new RuntimeError(r.protocol.error, 502, 'DATASET_FAILED');
   if (r.timedOut) throw new RuntimeError('The host took too long to answer', 504, 'DATASET_TIMEOUT');
-  const out = r.stdout.trim();
   let data: unknown;
-  try { data = JSON.parse(out); } catch {
-    // Tolerate banners or warnings before the document: the document is the last line that starts a JSON value.
-    const line = out.split('\n').reverse().find(l => /^[[{]/.test(l.trim()));
-    try { data = line ? JSON.parse(line) : undefined; } catch { data = undefined; }
+  if (registryRuntime) {
+    const local = parseLocalImageRows(r.stdout);
+    if (!local) throw new RuntimeError(r.success ? 'The host did not report its local images' : (r.stderr.trim().split('\n').pop() || 'The script failed').slice(0, 300), 502, 'DATASET_FAILED');
+    try {
+      const checked = await checkRegistryImages({
+        query: rqlite.query.bind(rqlite), execute: rqlite.execute.bind(rqlite),
+        packageId: loaded.packageId, serverId, cacheSec: ds.cacheSec, local,
+        decrypt: (enc: string) => decrypt(enc, getMasterKey()),
+      });
+      data = values.mode === 'summary' ? checked.summary : checked.rows;
+    } catch (e) {
+      throw new RuntimeError(e instanceof Error ? e.message : 'The registry check failed', 502, 'REGISTRY_CHECK_FAILED');
+    }
+  } else {
+    const out = r.stdout.trim();
+    try { data = JSON.parse(out); } catch {
+      // Tolerate banners or warnings before the document: the document is the last line that starts a JSON value.
+      const line = out.split('\n').reverse().find(l => /^[[{]/.test(l.trim()));
+      try { data = line ? JSON.parse(line) : undefined; } catch { data = undefined; }
+    }
+    if (data === undefined) throw new RuntimeError(r.success ? 'The script did not print JSON' : (r.stderr.trim().split('\n').pop() || 'The script failed').slice(0, 300), 502, 'DATASET_FAILED');
   }
-  if (data === undefined) throw new RuntimeError(r.success ? 'The script did not print JSON' : (r.stderr.trim().split('\n').pop() || 'The script failed').slice(0, 300), 502, 'DATASET_FAILED');
   if (datasetCache.size >= MAX_DATASET_CACHE) datasetCache.delete(datasetCache.keys().next().value as string);
   const now = Date.now();
   if (ds.cacheSec > 0) datasetCache.set(key, { at: now, value: data });
@@ -268,6 +280,39 @@ export async function invalidateDatasets(widgetType: string, serverIds: string[]
     params.push(...serverIds);
   }
   await rqlite.execute(sql, params).catch(() => undefined);
+}
+
+/** Forget the shared digest cache of a registry, so a changed login is not answered from the old one's check. */
+export async function invalidateRegistryDigests(registries: string[]): Promise<void> {
+  const budget = createRegistryBudget({ query: rqlite.query.bind(rqlite), execute: rqlite.execute.bind(rqlite) });
+  const normalized = new Set(registries.filter(Boolean).map(normalizeRegistry).filter(Boolean));
+  for (const registry of Array.from(normalized)) {
+    await budget.clearDigests(registry).catch(() => undefined);
+  }
+}
+
+/**
+ * A registry action (`runtime: "registry"`) runs in Bosun: it decrypts the named Registry login and asks the registry
+ * for one small manifest. No host is involved, so the token never leaves this process.
+ */
+export async function runRegistryAction(serverId: string, loaded: LoadedSpec, action: ActionSpec, rawParams: unknown): Promise<ActionResult> {
+  if (action.runtime !== 'registry') throw new RuntimeError('This is not a registry action', 400, 'NOT_RUNNABLE');
+  const values = validateParamValues(action.params, rawParams);
+  const destination = String(values.destination || 'auto');
+  const decryptSecret = (enc: string) => decrypt(enc, getMasterKey());
+  let login = destination === 'auto' || destination === '-'
+    ? null
+    : await registryLoginById({ query: rqlite.query.bind(rqlite), packageId: loaded.packageId, serverId, id: destination, decrypt: decryptSecret });
+  if (!login && (destination === 'auto' || destination === '-')) {
+    const all = await registryLogins({ query: rqlite.query.bind(rqlite), packageId: loaded.packageId, serverId, decrypt: decryptSecret });
+    login = all.values().next().value ?? null;
+  }
+  if (!login) throw new RuntimeError('No Registry login was found for this entry', 404, 'CREDENTIAL_MISSING');
+  const result = await testRegistryLogin({ registry: login.registry, login, image: values.image, client: createRegistryClient() });
+  return {
+    stdout: result.message, stderr: result.ok ? '' : result.message,
+    exitCode: result.ok ? 0 : 1, timedOut: false, success: result.ok,
+  };
 }
 
 /** Stop a running job's script on the host (best effort; nothing happens when it has already finished). */

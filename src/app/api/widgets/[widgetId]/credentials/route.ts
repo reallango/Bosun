@@ -4,7 +4,7 @@ import { requireAuth, clientIp } from '@/lib/auth/middleware';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { getInstalledPackage } from '@/lib/widgets/package-store';
-import { invalidateDatasets } from '@/lib/widgets/runtime/execute';
+import { invalidateDatasets, invalidateRegistryDigests } from '@/lib/widgets/runtime/execute';
 import {
   createCredential, deleteCredential, getCredentialEntry, listCredentialEntries, updateCredential,
 } from '@/lib/widgets/credentials';
@@ -23,6 +23,8 @@ import type { CredentialKindDef } from '@/lib/widgets/credentials-schema';
  *   PUT    { id, kind, name, fields, secrets, servers, isDefault }
  *   DELETE ?kind=<id>&id=<entry id>
  */
+export const dynamic = 'force-dynamic';
+
 async function packageOf(type: string): Promise<{ packageId: string; kinds: CredentialKindDef[] } | null> {
   const row = rowsToObjects(await rqlite.query('SELECT package_id FROM custom_widgets WHERE type = ? AND package_id IS NOT NULL', [type]))[0];
   if (!row) return null;
@@ -69,7 +71,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
       }));
       items.push({ ...publicKind(kind), entries, canManage });
     }
-    return ok({ kinds: items, server_id: serverId ?? null });
+    return ok({ kinds: items, server_id: serverId ?? null }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     return failFrom(error);
   }
@@ -89,7 +91,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const entry = await createCredential(ctx.packageId, ctx.kind, {
       name: b.name, fields: b.fields, secrets: b.secrets, servers, isDefault: b.isDefault,
     }, auth.userId);
-    if (ctx.kind.id === 'registry') await invalidateDatasets(type, affectedServers(entry.servers));
+    if (ctx.kind.id === 'registry') {
+      await invalidateDatasets(type, affectedServers(entry.servers));
+      await invalidateRegistryDigests([entry.fields.registry || 'docker.io']);
+    }
     await logAudit({ userId: auth.userId, action: AuditActions.WIDGET_CREDENTIAL, status: 'success', ipAddress: clientIp(request) ?? undefined, details: `Created ${ctx.kind.id} credential "${entry.name}" of ${ctx.packageId}` });
     return ok({ entry }, { status: 201 });
   } catch (error) {
@@ -114,7 +119,10 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<{ 
     const entry = await updateCredential(ctx.packageId, ctx.kind, id, {
       name: b.name, fields: b.fields, secrets: b.secrets, servers: b.servers, isDefault: b.isDefault,
     }, auth.userId);
-    if (ctx.kind.id === 'registry') await invalidateDatasets(type, affectedServers(existing.servers, entry.servers));
+    if (ctx.kind.id === 'registry') {
+      await invalidateDatasets(type, affectedServers(existing.servers, entry.servers));
+      await invalidateRegistryDigests([existing.fields?.registry || 'docker.io', entry.fields?.registry || 'docker.io']);
+    }
     await logAudit({ userId: auth.userId, action: AuditActions.WIDGET_CREDENTIAL, status: 'success', ipAddress: clientIp(request) ?? undefined, details: `Updated ${ctx.kind.id} credential "${entry.name}" of ${ctx.packageId}` });
     return ok({ entry });
   } catch (error) {
@@ -136,7 +144,10 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
     const denied = await requireKindManage(auth, ctx.kind, existing.servers);
     if (denied) return denied;
     await deleteCredential(ctx.packageId, id, ctx.kind);
-    if (ctx.kind.id === 'registry') await invalidateDatasets(type, affectedServers(existing.servers));
+    if (ctx.kind.id === 'registry') {
+      await invalidateDatasets(type, affectedServers(existing.servers));
+      await invalidateRegistryDigests([existing.fields?.registry || 'docker.io']);
+    }
     await logAudit({ userId: auth.userId, action: AuditActions.WIDGET_CREDENTIAL, status: 'success', ipAddress: clientIp(request) ?? undefined, details: `Deleted ${ctx.kind.id} credential "${existing.name}" of ${ctx.packageId}` });
     return ok({ deleted: true });
   } catch (error) {

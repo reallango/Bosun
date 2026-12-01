@@ -81,7 +81,7 @@ until the node is updated.
 | 16 | A `gates` layout block (`{ "type": "gates" }`, optional `empty`): the container gates of the screen's server and this widget type, with enable, delete, edit, Run as me and the empty hint. It needs the widget's `reachability` block, and opens gates on the Manage page instead of a Bosun settings page. |
 | 17 | Alternative minimum footprints: `min_sizes` on a widget or on `looks.options` (`[{ "w": 6, "h": 4 }, { "w": 3, "h": 7 }]`, 1-4 shapes). A size is allowed when it reaches one shape in both dimensions, so a widget can be wide and short or narrow and tall. `min_size` remains shorthand for one shape; `min_size` and `min_sizes` cannot both be set on the same object. Also `layout: "columns"` on a `meters` block: one horizontal line per item in as many 8rem columns as fit, with the row pitch shrinking the font, bar and gap before it scrolls. A package that uses either sets `requires.api` to 17. |
 | 18 | A `terminal` layout block: an interactive shell view for one target of a terminal action. `{ "type": "terminal", "action": "shell", "path": "data", "only": { "field": "state", "equals": "running" }, "label": "{name}", "detail": "{image}", "empty": "No running containers" }`. It reuses that action's command, target field and `refPattern` (the server signs and checks it exactly as for the action's own button) and its `terminal.session` prefix; the browser keeps the live shell under `<terminal.session>:<serverId>:<target>` so it survives leaving the page. A package that uses it sets `requires.api` to 18. Also manifest sizes (`min_size`, `min_sizes`, `default_size`) may use half steps such as `3.5`, which an older Bosun rejects; a package that uses them sets `requires.api` to 18. |
-| 19 | `include` on a script: package files whose text is prepended to the script before it runs, so a block shared by several scripts lives in one file (see [Included script fragments](#included-script-fragments)). A package that uses it sets `requires.api` to 19. |
+| 19 | `include` on a script: package files whose text is prepended to the script before it runs, so a block shared by several scripts lives in one file (see [Included script fragments](#included-script-fragments)). A package that uses it sets `requires.api` to 19. The Docker package also uses this level for `runtime: "registry"`: a state probe or dataset runs a script that takes no registry parameters (the host lists only what Docker knows locally) and Bosun asks the registry itself; a script action with that runtime runs the "Test login" check inside Bosun. |
 
 New spec keys that an older Bosun cannot honour raise the level in `src/lib/widgets/api-level.ts`; keys an older
 Bosun can safely ignore (because it renders the widget sensibly without them) do not.
@@ -741,12 +741,12 @@ so a server that has a destination always has a default.
 
 A registry kind matches an image reference by its registry host. Docker Hub short names (`busybox`, `library/busybox`,
 `user/app`) mean `docker.io`; `index.docker.io`, `registry-1.docker.io` and an `https://` prefix are normalised away. The
-most specific entry wins (one limited to the server over a global one). A registry login is used only through a private
-temporary `DOCKER_CONFIG` for the duration of one script run, so it never becomes the account's own
-`~/.docker/config.json`.
+most specific entry wins (one limited to the server over a global one). For a pull, a registry login is used only
+through a private temporary `DOCKER_CONFIG` for the duration of one script run, so it never becomes the account's own
+`~/.docker/config.json`; the image update check and "Test login" never send it to a host at all.
 
 A secret is never returned by a read path: the list routes, the credentials block and the MCP tools return only the
-public fields, whether each secret is set and at most its last four characters. Creating, editing and deleting needs
+public fields and whether each secret is set, never part of its value. Creating, editing and deleting needs
 the kind's `permission` on every server the entry applies to. Viewing the list needs only its `view_permission` (which
 defaults to `permission`), per server: the list holds the entries whose servers the caller may both see and view, so an
 entry scoped to a server a group hides — or where it takes the view permission away — is not listed. A grant limited to
@@ -798,11 +798,23 @@ that brings the notice back when it is newer than the dismissal (for example the
 
 Docker Hub limits anonymous registry requests per public IP. A homelab shares one IP, so an image update check can use
 the whole allowance and leave nothing for pulls or another machine. A free Docker Hub account's read-only access token
-raises the limit; Bosun uses it through the temporary `DOCKER_CONFIG` described above. The `image_updates` dataset and
-the `summary` state probe reserve at most one third of the last known limit in rqlite, shared by every server and node,
-and reuse a digest another host looked up within the dataset's or state probe's `cacheSec`. A skipped reference keeps its last digest or
-is reported as not checked. When a registry answers 429 the note says "registry rate limit (add a registry login)"
-instead of "registry unreachable".
+raises the limit.
+
+The image update check runs in two parts. The `image_updates` dataset and the `summary` state probe ask the host only
+what Docker knows locally (the reference and its `RepoDigests`); no token and no registry request reaches the host.
+Bosun then asks each registry over HTTPS itself, decrypting a matching Registry login in its own process, and compares
+the answer with the local digest. Bosun reserves at most one third of the last known limit in rqlite, shared by every
+server and node, and reuses a digest another host looked up within the dataset's or state probe's `cacheSec`. When the
+budget is spent the row keeps its last digest and says it was not checked. When a registry answers 429 the note says
+"registry rate limit (add a Registry login under Docker -> Manage -> Credentials)" instead of "registry unreachable";
+a rejected login says so instead of looking up to date.
+
+The token reaches a host only for a pull a person or a job starts (image pull, stack deploy, container
+create/recreate/update, and the other scripts that make the host's Docker daemon pull): those scripts use a private
+temporary `DOCKER_CONFIG` for the duration of one run. "Test login" also runs in Bosun: one token exchange and one
+manifest HEAD against `library/busybox` on Docker Hub (or a small public image on another registry), reported as a
+toast with a clear rejection or rate-limit message. The Credentials section shows the shared budget (requests used,
+Bosun's cap, the last limit/remaining headers and the window reset).
 
 ### Migrating package secrets
 
@@ -831,6 +843,7 @@ POST   /api/widgets/:type/credentials      { kind, name, fields, secrets, server
 PUT    /api/widgets/:type/credentials      { id, kind, ... }
 DELETE /api/widgets/:type/credentials?kind=<id>&id=<entry id>
 GET    /api/widgets/:type/credentials/servers
+GET    /api/widgets/:type/registry-budget?server_id=<id>
 ```
 
 `secrets` is write-only: leave a field out or send `""` to keep it unchanged, send `null` to clear it. The MCP tools
@@ -869,10 +882,10 @@ drives", default on; sensitive paths such as `/`, `/etc` and `/var/run/docker.so
 file, `.env` and override of a Bosun-managed stack (default on), and the image itself through `docker save` (default
 off; large). Every backup also stores a small metadata file with the container, its stack and service, the image
 reference and id, its repo digest, the resolved version, labels, the mounts and where they belong, and the time.
-The resolved version is the `org.opencontainers.image.version` label when present; otherwise the widget asks the
-registry for the repository's tags (registry v2 `tags/list`, the same anonymous token as the image update check) and
-looks for a version-looking tag whose digest is this image's digest, recording `repo:<tag>` as `pinned_ref`; without
-one it records `repo@sha256:...`, which can still be pulled later.
+The resolved version is the `org.opencontainers.image.version` label when present; otherwise the backup script asks
+the registry for the repository's tags (an anonymous registry v2 `tags/list`, the API the image update check uses
+inside Bosun) and looks for a version-looking tag whose digest is this image's digest, recording `repo:<tag>` as
+`pinned_ref`; without one it records `repo@sha256:...`, which can still be pulled later.
 
 Each run chooses the consistency (`live`, or `stop` to stop the container or stack first and always start it again,
 also on failure) and the retention: `keep_last`, `keep_daily` (default 7), `keep_weekly` (4) and `keep_monthly` (6),

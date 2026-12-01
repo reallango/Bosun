@@ -151,7 +151,7 @@ function isStateDue(probe, last, firstSeen, now, force = false) {
 }
 
 /** Run a probe: `{ ok: true, data }` with the typed object, or `{ ok: false, error }`. */
-async function runStateProbe(probe, platform, exec, values = {}, credentials) {
+async function runStateProbe(probe, platform, exec, values = {}, credentials, opts = {}) {
   const inv = invocationFor(probe.script, platform, values, credentials);
   if (!inv) return { ok: false, error: `This widget is not available on ${platform === 'windows' ? 'Windows' : 'Linux'} hosts` };
   let r;
@@ -165,9 +165,8 @@ async function runStateProbe(probe, platform, exec, values = {}, credentials) {
   const scrub = (s) => secrets.reduce((acc, v) => acc.split(v).join('***'), String(s || ''));
   const stdout = scrub(c(r.stdout));
   const stderr = scrub(c(r.stderr));
-  // A registry run reports what it spent and looked up on stdout; the poller reads those lines. Other probes keep the
-  // result they always had.
-  const extra = credentials ? { stdout } : {};
+  // A registry probe leaves its local image list on stdout; the poller reads that line and asks the registry itself.
+  const extra = credentials || opts.captureStdout ? { stdout } : {};
   if (r.timedOut) return { ok: false, error: 'The probe timed out', ...extra };
   if (r.exitCode !== 0) return { ok: false, error: (stderr || stdout).trim().slice(0, 300) || `The probe failed (exit ${r.exitCode})`, ...extra };
   return { ok: true, data: parseStateOutput(stdout.slice(0, 256 * 1024), probe.fields), ...extra };

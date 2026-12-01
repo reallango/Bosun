@@ -241,41 +241,11 @@
                 ],
                 "maxLength": 10,
                 "default": "list"
-              },
-              "registry_budget": {
-                "type": "text",
-                "maxLength": 20000,
-                "maxLines": 200,
-                "default": ""
-              },
-              "registry_cache": {
-                "type": "text",
-                "maxLength": 60000,
-                "maxLines": 2000,
-                "default": ""
-              },
-              "registry_now": {
-                "type": "number",
-                "min": 0,
-                "max": 9999999999,
-                "integer": true,
-                "default": 0
-              },
-              "registry_ttl": {
-                "type": "number",
-                "min": 0,
-                "max": 3600,
-                "integer": true,
-                "default": 0
-              },
-              "registry_probe": {
-                "type": "boolean",
-                "default": false
               }
             },
             "include": {
               "linux": [
-                "scripts/lib/registry_login.sh"
+                "scripts/lib/image_local.sh"
               ]
             }
           },
@@ -1034,65 +1004,10 @@
             "as": "service",
             "timeoutSec": 900,
             "linux": "scripts/summary.sh",
-            "params": {
-              "registry_budget": {
-                "type": "text",
-                "maxLength": 20000,
-                "maxLines": 200,
-                "default": ""
-              },
-              "registry_cache": {
-                "type": "text",
-                "maxLength": 60000,
-                "maxLines": 2000,
-                "default": ""
-              },
-              "registry_now": {
-                "type": "number",
-                "min": 0,
-                "max": 9999999999,
-                "integer": true,
-                "default": 0
-              },
-              "registry_ttl": {
-                "type": "number",
-                "min": 0,
-                "max": 3600,
-                "integer": true,
-                "default": 0
-              },
-              "registry_probe": {
-                "type": "boolean",
-                "default": false
-              }
-            },
+            "params": {},
             "include": {
               "linux": [
-                "scripts/lib/registry_login.sh"
-              ]
-            }
-          },
-          "registry_test": {
-            "as": "service",
-            "timeoutSec": 60,
-            "linux": "scripts/registry_test.sh",
-            "params": {
-              "image": {
-                "type": "string",
-                "pattern": "^(auto|[A-Za-z0-9][A-Za-z0-9._:/@-]{0,254})$",
-                "maxLength": 255,
-                "default": "auto"
-              },
-              "destination": {
-                "type": "string",
-                "pattern": "^(auto|-|[A-Za-z0-9_-]{1,64})$",
-                "maxLength": 64,
-                "default": "auto"
-              }
-            },
-            "include": {
-              "linux": [
-                "scripts/lib/registry_login.sh"
+                "scripts/lib/image_local.sh"
               ]
             }
           }
@@ -3393,24 +3308,9 @@
                 "default": "auto"
               }
             },
-            "variants": [
-              {
-                "script": "registry_test",
-                "args": {
-                  "image": "param.image",
-                  "destination": "param.destination"
-                },
-                "credentials": [
-                  {
-                    "kind": "registry",
-                    "entry": "destination",
-                    "required": true
-                  }
-                ]
-              }
-            ],
-            "result": "text",
-            "after": "none"
+            "result": "toast",
+            "after": "none",
+            "runtime": "registry"
           },
           {
             "id": "registry_login_open",
@@ -3450,24 +3350,12 @@
             "script": "image_updates",
             "cacheSec": 300,
             "permission": "docker.view",
-            "credentials": [
-              {
-                "kind": "registry",
-                "all": true
-              }
-            ],
             "runtime": "registry"
           },
           "image_updates_summary": {
             "script": "image_updates",
             "cacheSec": 300,
             "permission": "docker.view",
-            "credentials": [
-              {
-                "kind": "registry",
-                "all": true
-              }
-            ],
             "runtime": "registry"
           },
           "volumes": {
@@ -7568,12 +7456,6 @@
             "docker.updates_rate_limited_at": "string",
             "docker.updates_skipped": "number"
           },
-          "credentials": [
-            {
-              "kind": "registry",
-              "all": true
-            }
-          ],
           "runtime": "registry",
           "cacheSec": 300
         }

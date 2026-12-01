@@ -7,10 +7,11 @@ import { NextRequest } from 'next/server';
 
 const h = vi.hoisted(() => ({
   manageCalls: [] as string[][],
-  entry: { id: 'e1', name: 'Backup', servers: ['s1'] } as { id: string; name: string; servers: string[] },
+  entry: { id: 'e1', name: 'Backup', fields: { registry: 'docker.io' }, servers: ['s1'] } as { id: string; name: string; fields: Record<string, string>; servers: string[] },
   updates: [] as Array<Record<string, unknown>>,
   created: [] as Array<Record<string, unknown>>,
   invalidations: [] as Array<[string, string[] | null]>,
+  digestInvalidations: [] as string[][],
   kind: { id: 'backup', label: 'Backup', permission: 'docker.credentials' } as { id: string; label: string; permission: string },
 }));
 
@@ -23,16 +24,17 @@ vi.mock('@/lib/db/rqlite-client', () => ({ rqlite: { query: async () => ({ colum
 vi.mock('@/lib/widgets/package-store', () => ({ getInstalledPackage: async () => null }));
 vi.mock('@/lib/widgets/runtime/execute', () => ({
   invalidateDatasets: async (type: string, servers: string[] | null) => { h.invalidations.push([type, servers]); },
+  invalidateRegistryDigests: async (registries: string[]) => { h.digestInvalidations.push(registries); },
 }));
 vi.mock('@/lib/widgets/credentials', () => ({
   getCredentialEntry: async () => h.entry,
   updateCredential: async (_pkg: string, _kind: unknown, id: string, body: Record<string, unknown>) => {
     h.updates.push(body);
-    return { id, name: String(body.name ?? 'Backup'), servers: body.servers ?? [] };
+    return { id, name: String(body.name ?? 'Backup'), fields: { registry: 'docker.io' }, servers: body.servers ?? [] };
   },
   createCredential: async (_pkg: string, _kind: unknown, body: Record<string, unknown>) => {
     h.created.push(body);
-    return { id: 'new', name: 'new', servers: body.servers ?? [] };
+    return { id: 'new', name: 'new', fields: { registry: 'ghcr.io' }, servers: body.servers ?? [] };
   },
   deleteCredential: async () => true,
   listCredentialEntries: async () => [],
@@ -65,8 +67,8 @@ const post = (b: Record<string, unknown>) => new NextRequest('https://bosun.test
 
 describe('PUT /api/widgets/[widgetId]/credentials', () => {
   beforeEach(() => {
-    h.manageCalls = []; h.updates = []; h.created = []; h.invalidations = [];
-    h.entry = { id: 'e1', name: 'Backup', servers: ['s1'] };
+    h.manageCalls = []; h.updates = []; h.created = []; h.invalidations = []; h.digestInvalidations = [];
+    h.entry = { id: 'e1', name: 'Backup', fields: { registry: 'docker.io' }, servers: ['s1'] };
     h.kind = { id: 'backup', label: 'Backup', permission: 'docker.credentials' };
   });
 
@@ -91,17 +93,20 @@ describe('PUT /api/widgets/[widgetId]/credentials', () => {
     h.kind = { id: 'registry', label: 'Registry login', permission: 'docker.credentials' };
     await PUT(put({ kind: 'registry', name: 'Docker Hub', servers: ['s2'] }), params);
     expect(h.invalidations).toEqual([['docker_containers', ['s1', 's2']]]);
+    expect(h.digestInvalidations).toEqual([['docker.io', 'docker.io']]);
   });
 
   it('drops registry datasets for every server when a new login is unscoped', async () => {
     h.kind = { id: 'registry', label: 'Registry login', permission: 'docker.credentials' };
     await POST(post({ kind: 'registry', name: 'Docker Hub', fields: {}, secrets: {} }), params);
     expect(h.invalidations).toEqual([['docker_containers', null]]);
+    expect(h.digestInvalidations).toEqual([['ghcr.io']]);
   });
 
   it('drops registry datasets after a delete', async () => {
     h.kind = { id: 'registry', label: 'Registry login', permission: 'docker.credentials' };
     await DELETE(del('?kind=registry&id=e1'), params);
     expect(h.invalidations).toEqual([['docker_containers', ['s1']]]);
+    expect(h.digestInvalidations).toEqual([['docker.io']]);
   });
 });

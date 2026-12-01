@@ -80,7 +80,8 @@ const parseServers = (raw: unknown): string[] => {
   } catch { return []; }
 };
 
-const secretHint = (value: string): string | null => (value.length > 8 ? value.slice(-4) : null);
+// A read path says only that a secret is set: not even its last characters are returned.
+const secretHint = (_value: string): string | null => null;
 
 function decryptFields(raw: unknown): Record<string, string> {
   const out: Record<string, string> = {};

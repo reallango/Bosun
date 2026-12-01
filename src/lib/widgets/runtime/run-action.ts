@@ -7,7 +7,7 @@ import { NextResponse } from 'next/server';
 import type { TokenPayload } from '@/lib/auth/jwt';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { ok, fail } from '@/lib/api/response';
-import { runAction, runScript, prepareScriptAction, loadInstance, type LoadedSpec } from '@/lib/widgets/runtime/execute';
+import { runAction, runRegistryAction, runScript, prepareScriptAction, loadInstance, type LoadedSpec } from '@/lib/widgets/runtime/execute';
 import type { ActionSpec } from '@/lib/widgets/runtime/spec';
 import { startJob } from '@/lib/widgets/jobs/runtime';
 import { rqlite } from '@/lib/db/rqlite-client';
@@ -42,6 +42,27 @@ export async function runWidgetAction(
       body.origin = o.params;
       unsealed = [...p.opened, ...o.opened];
     } catch (e) { return fail(e instanceof Error ? e.message : 'A hidden value can no longer be used', 409, 'SEALED_GONE'); }
+
+    // A registry action ("Test login") runs inside Bosun against the registry: no host and no token to one.
+    if (action.runtime === 'registry') {
+      try {
+        const r = await runRegistryAction(serverId, loaded, action, body.params);
+        await logAudit({
+          userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: r.success ? 'success' : 'failure',
+          details: JSON.stringify({ widget: widgetType, action: actionId, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), params: auditParams, registry: true, message: r.stdout.slice(0, 200) }).slice(0, 900),
+          durationMs: Date.now() - started, ipAddress: ip,
+        });
+        return ok({ success: r.success, output: r.stdout, error: r.stderr, exitCode: r.exitCode, timedOut: r.timedOut, message: r.stdout });
+      } catch (error) {
+        await logAudit({
+          userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: 'failure',
+          details: JSON.stringify({ widget: widgetType, action: actionId, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), params: auditParams, registry: true, error: String(error).slice(0, 300) }).slice(0, 900),
+          ipAddress: ip,
+        });
+        if (error instanceof ParamError) return fail(error.message, 400, 'INVALID_PARAMS');
+        throw error;
+      }
+    }
 
     // Version 2 script action: the variant that applies to this host runs its package script. With `job: true` it runs
     // in the background (answers 202 with the job to follow), otherwise the answer comes when the script ends.

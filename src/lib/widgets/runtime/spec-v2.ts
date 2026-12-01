@@ -68,7 +68,7 @@ export interface StateSpec {
   fields: Record<string, StateFieldType>;
   /** Credentials the state script receives (see credentials-schema.ts); they reach it as BOSUN_CRED_* only. */
   credentials?: CredentialUse[];
-  /** Runtime data Bosun adds to the script's parameters (`registry`: the shared Docker Hub budget and digest cache). */
+  /** The script lists local data only; Bosun asks the registry itself with the shared digest cache (`registry`). */
   runtime?: 'registry';
 }
 
@@ -496,7 +496,6 @@ export function validateState(raw: unknown, scripts: Record<string, ScriptSpec>,
   const credentials = validateCredentialUses(raw.credentials, 'state', kinds, params);
   if (!credentials.ok) return credentials;
   if (!runtime && Object.keys(script.params).length > 0) return fail('state.script must be a script without parameters');
-  if (runtime && Object.keys(script.params).length === 0) return fail('state.runtime "registry" needs a script that declares its registry parameters');
   const periodSec = intIn(raw.periodSec, 30, 86400, 60);
   const initialDelaySec = intIn(raw.initialDelaySec, 0, 3600, 0);
   const cacheSec = intIn(raw.cacheSec, 0, 3600, 0);

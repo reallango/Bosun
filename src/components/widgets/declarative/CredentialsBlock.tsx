@@ -3,8 +3,8 @@
 /**
  * The `credentials` block: the entries of one credential kind of a package (a Git token for one owner/repository, a
  * backup destination for one server) with their public fields, server scope, whether each secret is set, the last use
- * and the default marker. Secrets are write-only: the form shows whether one is set and its last four characters, and an
- * edit leaves it unchanged unless a new value is typed.
+ * and the default marker. Secrets are write-only: the form shows only whether one is set, and an edit leaves it
+ * unchanged unless a new value is typed.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Dialog } from 'radix-ui';
@@ -12,8 +12,13 @@ import { KeyRound, Plus, Trash2, X } from 'lucide-react';
 import { buttonClass, DIALOG_CONTENT, DIALOG_FOOTER, DIALOG_HEADER, DIALOG_OVERLAY, DIALOG_TITLE, DIALOG_WIDTH, iconButtonClass, inputClass, primarySubmitClass } from './styles';
 import type { LayoutUi } from './LayoutView';
 import type { CredentialEntryView, CredentialKindView, CredentialWriteView } from '@/lib/widgets/runtime/credential-view';
+import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 
 type Block = { type: 'credentials'; kind: string; title?: string; description?: string; rowAction?: { action: string; label: string; icon?: string }; open?: 'add' };
+type BudgetRow = {
+  registry: string; login: string; loginName: string;
+  used: number; cap: number; limit: number; remaining: number | null; resetsAt: number;
+};
 
 const emptyDraft = (kind: CredentialKindView | null): CredentialWriteView => ({
   name: '', fields: Object.fromEntries((kind?.fields ?? []).filter(f => f.type === 'string').map(f => [f.id, f.default ?? ''])),
@@ -29,6 +34,20 @@ export function CredentialsBlock({ block, ui }: { block: Block; ui: LayoutUi }) 
   const [editing, setEditing] = useState<CredentialEntryView | null>(null);
   const [servers, setServers] = useState<{ id: string; name: string }[]>([]);
   const [busy, setBusy] = useState(false);
+  const [budget, setBudget] = useState<BudgetRow[] | null>(null);
+  const isRegistry = block.kind === 'registry';
+
+  const loadBudget = useCallback(async () => {
+    if (!isRegistry || !ui.widgetType || !ui.serverId) return;
+    try {
+      const res = await fetchWithAuth(
+        `/api/widgets/${encodeURIComponent(ui.widgetType)}/registry-budget?server_id=${encodeURIComponent(ui.serverId)}`,
+        { cache: 'no-store' },
+      );
+      const json = await res.json() as { data?: { registries?: BudgetRow[] } };
+      if (res.ok) setBudget(json.data?.registries ?? []);
+    } catch { /* the budget is a read-only extra */ }
+  }, [isRegistry, ui.widgetType, ui.serverId]);
 
   const reload = useCallback(async () => {
     if (!api) { setError('Credentials are not available here.'); setLoading(false); return; }
@@ -38,6 +57,7 @@ export function CredentialsBlock({ block, ui }: { block: Block; ui: LayoutUi }) 
   }, [api, block.kind]);
 
   useEffect(() => { void reload(); }, [reload]);
+  useEffect(() => { void loadBudget(); }, [loadBudget, kind]);
   useEffect(() => { if (api) void api.servers().then(setServers).catch(() => undefined); }, [api]);
   const openedAdd = useRef(false);
   useEffect(() => {
@@ -135,7 +155,7 @@ export function CredentialsBlock({ block, ui }: { block: Block; ui: LayoutUi }) 
                       <td className="py-1 pr-2">{entry.servers.length ? entry.servers.map(s => serverName.get(s) ?? s).join(', ') : <span className="text-muted-foreground">All servers</span>}</td>
                       {secretFields.map(f => {
                         const s = entry.secrets[f.id];
-                        return <td key={f.id} className="py-1 pr-2">{s?.set ? <span title="A secret is set">{s.hint ? `set …${s.hint}` : 'set'}</span> : <span className="text-muted-foreground">not set</span>}</td>;
+                        return <td key={f.id} className="py-1 pr-2">{s?.set ? <span title="A secret is set">••••</span> : <span className="text-muted-foreground">not set</span>}</td>;
                       })}
                       <td className="py-1 pr-2 text-muted-foreground">
                         {entry.lastUsedAt ? `${new Date(entry.lastUsedAt).toLocaleString()}${entry.lastUsedAction ? ` (${entry.lastUsedAction})` : ''}` : '—'}
@@ -158,6 +178,38 @@ export function CredentialsBlock({ block, ui }: { block: Block; ui: LayoutUi }) 
           )
       )}
 
+      {isRegistry && budget && (
+        <div className="mt-2 rounded-md border border-border/60 p-2">
+          <h4 className="text-xs font-medium">Docker Hub budget</h4>
+          {budget.length === 0 ? (
+            <p className="text-[11px] text-muted-foreground">No check has used the budget yet.</p>
+          ) : (
+            <table className="mt-1 w-full text-[11px]">
+              <thead className="text-left text-muted-foreground">
+                <tr>
+                  <th className="py-1 pr-2 font-medium">Registry</th>
+                  <th className="py-1 pr-2 font-medium">Login</th>
+                  <th className="py-1 pr-2 font-medium">Used / cap</th>
+                  <th className="py-1 pr-2 font-medium">Last limit / remaining</th>
+                  <th className="py-1 pr-2 font-medium">Resets</th>
+                </tr>
+              </thead>
+              <tbody>
+                {budget.map(r => (
+                  <tr key={`${r.registry}|${r.login}`} className="border-t border-border/60">
+                    <td className="py-1 pr-2 font-mono">{r.registry}</td>
+                    <td className="py-1 pr-2">{r.loginName}</td>
+                    <td className="py-1 pr-2">{r.used} / {r.cap}</td>
+                    <td className="py-1 pr-2">{r.limit}{r.remaining == null ? '' : ` / ${r.remaining}`}</td>
+                    <td className="py-1 pr-2 text-muted-foreground">{new Date(r.resetsAt * 1000).toLocaleString()}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </div>
+      )}
+
       <Dialog.Root open={draft !== null} onOpenChange={open => { if (!open) { setDraft(null); setEditing(null); } }}>
         <Dialog.Portal>
           <Dialog.Overlay className={DIALOG_OVERLAY} />
@@ -177,7 +229,7 @@ export function CredentialsBlock({ block, ui }: { block: Block; ui: LayoutUi }) 
                     <span className="text-xs text-muted-foreground">{f.label}{!f.optional && <span className="text-destructive"> *</span>}</span>
                     {f.type === 'secret' ? (
                       <input className={inputClass} type="password" autoComplete="new-password"
-                        placeholder={editing?.secrets[f.id]?.set ? `set${editing.secrets[f.id]?.hint ? ` …${editing.secrets[f.id]?.hint}` : ''} — leave blank to keep it` : 'not set'}
+                        placeholder={editing?.secrets[f.id]?.set ? 'set — leave blank to keep it' : 'not set'}
                         onChange={e => setDraft({ ...draft, secrets: { ...draft.secrets, [f.id]: e.target.value } })} />
                     ) : (
                       <input className={inputClass} value={draft.fields[f.id] ?? ''} onChange={e => setDraft({ ...draft, fields: { ...draft.fields, [f.id]: e.target.value } })} />
