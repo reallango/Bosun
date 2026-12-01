@@ -22,6 +22,9 @@ function fakePath(stubs: Record<string, string> = {}): string {
   }
   for (const [name, body] of Object.entries(stubs)) {
     const file = path.join(dir, name);
+    // A stub may replace a base tool, which is a symlink to the real binary: remove the link first, or the write would
+    // go through it and overwrite the host's own tool.
+    fs.rmSync(file, { force: true });
     fs.writeFileSync(file, body, { mode: 0o755 });
   }
   return dir;
