@@ -38,6 +38,7 @@ describe('scrub', () => {
     expect(scrub('api_key="s3cr3t"')).toBe('api_key=<redacted>');
     expect(scrub('Authorization: Bearer abc.def.ghi')).toBe('Authorization: Bearer <redacted>');
     expect(scrub('secret = topsecret, then')).toBe('secret = <redacted>, then');
+    expect(scrub('answer used ptr_1234567890abcdef')).toBe('answer used <redacted>');
   });
 
   it('removes hostnames and FQDNs but keeps file names from a stack trace', () => {

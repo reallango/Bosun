@@ -160,7 +160,7 @@ export interface ScriptResult extends ActionResult {
  * against the script's declaration and reach the script as data (environment variables), never as part of its text.
  * `ext.credentials` are the BOSUN_CRED_* values already resolved for this one script (see prepareScriptAction).
  */
-export async function runScript(serverId: string, loaded: LoadedSpec, scriptId: string, args: unknown, ext: RunExtras & { jobId?: string; credentials?: ResolvedCredentials } = {}): Promise<ScriptResult> {
+export async function runScript(serverId: string, loaded: LoadedSpec, scriptId: string, args: unknown, ext: RunExtras & { jobId?: string; credentials?: ResolvedCredentials; secrets?: Record<string, string> } = {}): Promise<ScriptResult> {
   const script = loaded.spec.scripts?.[scriptId];
   if (!script) throw new RuntimeError(`The package has no script "${scriptId}"`, 404, 'SCRIPT_NOT_FOUND');
   const server = await loadServer(serverId);
@@ -169,7 +169,7 @@ export async function runScript(serverId: string, loaded: LoadedSpec, scriptId: 
   const text = await getPackageFile(loaded.packageId, file);
   if (text === null) throw new RuntimeError(`The package file "${file}" is missing`, 500, 'SCRIPT_MISSING');
   const values = validateParamValues(script.params, args);
-  const secrets = script.secrets?.length ? await getPackageSecrets(loaded.packageId, script.secrets) : {};
+  const secrets = { ...(script.secrets?.length ? await getPackageSecrets(loaded.packageId, script.secrets) : {}), ...(ext.secrets ?? {}) };
   const stdinParams = Object.entries(script.params).filter(([, p]) => p.type === 'text').map(([n]) => n);
   const inv = buildScriptInvocation(server.platform, text, values, { jobId: ext.jobId, secrets, credentials: ext.credentials?.env, stdinParams });
   // Whatever a script prints, a secret or credential it was given never leaves it (live output included).

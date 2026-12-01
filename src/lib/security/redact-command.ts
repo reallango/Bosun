@@ -12,6 +12,7 @@ const TOKEN_SHAPES: RegExp[] = [
   /\bsk-(?:[A-Za-z0-9_-]{20,})/g,
   /\bxox[abpr]-[A-Za-z0-9-]{10,}/g,
   /\bAKIA[0-9A-Z]{16}\b/g,
+  /\bptr_[A-Za-z0-9_.:-]{10,}\b/g, // a Portainer API token
   /\beyJ[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]+/g, // a JWT: base64url JSON header, payload, signature
 ];
 

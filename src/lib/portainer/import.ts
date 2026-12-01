@@ -17,13 +17,25 @@ import { loadDataset, loadRuntimeData, loadWidgetSpec, type LoadedSpec } from '@
 import { runWidgetAction } from '@/lib/widgets/runtime/run-action';
 import { getJob } from '@/lib/widgets/jobs/store';
 import { STACK_WIDGET, WIDGETS_SETTINGS_PATH } from '@/lib/widgets/core-dependencies';
-import { deleteStack, getConnection, listStacks, stackFile, type PortainerStack } from './client';
+import { deleteStack, getConnection, listStacks, portainerApiKey, stackFile, type PortainerStack } from './client';
 import { advanceSelfImport, beginSelfImport, cancelSelfImport } from './self-import';
 import { adaptCopiedCompose, envText, gitSourceOf, mergeComposeExports, STACK_NAME, type DeploySource } from './import-spec';
 
 export class ImportError extends Error {
   constructor(message: string, readonly status = 400, readonly code = 'IMPORT_FAILED') { super(message); }
 }
+
+/**
+ * The stack widget action that removes this node's own stack from Portainer on the host, then starts it again: Portainer's
+ * delete stops the Bosun that asked, so that Bosun cannot make the request itself (see detachStack).
+ */
+const DETACH_ACTION = 'stack_detach_up';
+/** The dataset that reports what that action's waiter found (HTTP status, why it failed, whether the stack came back). */
+const DETACH_RESULT_DATASET = 'detach_result';
+/** The secret variable the Portainer key reaches the host script in (BOSUN_SECRET_portainer_api_key), never a parameter. */
+const PORTAINER_KEY_SECRET = 'portainer_api_key';
+/** detachStack's answer when the host-side waiter, not this process, removes the stack from Portainer. */
+export const DETACH_PENDING = 'Detaching from Portainer in the background';
 
 /** The installed widget that manages Compose stacks (declares `stacks`), or null. */
 export async function stackManager(): Promise<LoadedSpec | null> {
@@ -183,14 +195,22 @@ async function waitForJob(jobId: string, timeoutMs = 30 * 60_000): Promise<{ sta
 /**
  * Remove a stack Bosun manages from Portainer. Portainer cannot forget a stack without stopping it ("docker compose down",
  * volumes kept), so for a running stack the host waiter (`guard`) is started first: it waits until Portainer has taken the
- * stack down and starts it again from Bosun's copy. Answers a sentence for the bell; never throws.
+ * stack down and starts it again from Bosun's copy. This node's own stack (`own`) is different: the host waiter removes it
+ * from Portainer itself (detach_up), because Portainer's delete stops the Bosun that would otherwise make the request.
+ * Answers a sentence for the bell (DETACH_PENDING when the host waiter has it); never throws.
  */
 export async function detachStack(
   auth: TokenPayload, serverId: string, loaded: LoadedSpec, name: string,
-  portainer: { id: number; endpointId: number }, running: boolean, ip?: string,
+  portainer: { id: number; endpointId: number }, running: boolean, ip?: string, own = false,
 ): Promise<string> {
   const s = loaded.spec.stacks!;
   try {
+    if (own) {
+      // Portainer's delete stops this Bosun, so the waiter on the host makes the request: a request from this process
+      // would be cut off while Portainer is stopping the stack (its compose down is cancelled with the client).
+      const pending = await detachOnHost(auth, serverId, loaded, name, portainer, ip);
+      if (pending) return pending;
+    }
     if (running) {
       const guard = loaded.spec.actions.find(a => a.id === s.guard);
       if (!guard) throw new Error('the stack widget cannot restart a stack after a hand-over');
@@ -202,6 +222,51 @@ export async function detachStack(
   } catch (e) {
     return `Detaching from Portainer failed: ${e instanceof Error ? e.message : String(e)}. The stack is managed by Bosun; Portainer still lists it.`;
   }
+}
+
+/**
+ * Remove this node's own stack from Portainer through the host waiter (the stack widget's detach_up): it sends the DELETE
+ * from a process that outlives Bosun, waits for Portainer's compose down to finish, then starts the stack again. The API
+ * key reaches that script as BOSUN_SECRET_portainer_api_key on stdin, so it is not in the action's parameters (the audit
+ * log) or on a command line. Answers DETACH_PENDING, or null when the installed stack widget has no such action (an older
+ * package: the caller keeps the old guard + delete path).
+ */
+async function detachOnHost(
+  auth: TokenPayload, serverId: string, loaded: LoadedSpec, name: string,
+  portainer: { id: number; endpointId: number }, ip?: string,
+): Promise<string | null> {
+  const action = loaded.spec.actions.find(a => a.id === DETACH_ACTION);
+  if (!action) return null;
+  const conn = await getConnection(serverId);
+  if (!conn) throw new Error('Portainer is not set up for this server');
+  const key = await portainerApiKey(serverId);
+  const res = await runWidgetAction(auth, serverId, loaded, action, {
+    params: { name, url: conn.url, id: String(portainer.id), endpoint: String(portainer.endpointId), insecure: conn.insecure },
+    confirm: true,
+  }, { ip, secrets: { [PORTAINER_KEY_SECRET]: key } });
+  const body = await res.json().catch(() => null) as { data?: { success?: boolean; message?: string }; error?: { message?: string } } | null;
+  if (res.status >= 400) throw new Error(body?.error?.message || `the host refused the hand-over (HTTP ${res.status})`);
+  if (body?.data && body.data.success === false) throw new Error(body.data.message || 'the host could not start the hand-over');
+  return DETACH_PENDING;
+}
+
+export interface DetachResult {
+  /** Whether Portainer's delete succeeded; null when the waiter has not recorded anything. */
+  ok: boolean | null;
+  status?: number;
+  /** The first line of Portainer's error body, with anything but plain text removed. */
+  reason?: string;
+  /** Whether the stack was started again from Bosun's copy. */
+  up?: boolean;
+  upReason?: string;
+}
+
+/** What the host waiter of the last own-stack detach recorded, or null when the package has no such dataset. */
+export async function detachResult(serverId: string, loaded: LoadedSpec, name: string): Promise<DetachResult | null> {
+  if (!loaded.spec.datasets?.[DETACH_RESULT_DATASET]) return null;
+  const r = await loadDataset(serverId, loaded, DETACH_RESULT_DATASET, { name });
+  const d = r.data as DetachResult | null;
+  return d && typeof d === 'object' ? d : null;
 }
 
 /**

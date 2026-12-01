@@ -463,6 +463,11 @@ containers once from Bosun's copy, so importing is a short restart of the stack.
   later; Bosun restarts (again when it is detached), and the restarted Bosun reports the outcome in the bell about a minute
   after it is back. From another node's Bosun it works as for any other stack, without the restart of the page you use.
 
+Detaching this node's own stack is done by a waiter on the host, not by the Bosun that is about to stop. The waiter asks
+Portainer to delete the stack, waits for Portainer's `docker compose down` to finish, then starts the stack again from
+Bosun's copy; the restarted Bosun reports the outcome in the bell, with Portainer's own reason when the delete failed. The
+Portainer API key reaches that waiter as a secret on its input, never as a parameter or on a command line.
+
 The outcome of each import and detach appears in the bell.
 
 ### Setting up a new server (Docker, then Bosun itself)

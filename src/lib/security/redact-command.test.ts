@@ -68,6 +68,10 @@ describe('redactCommandText', () => {
     const input5 = 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig';
     const expected5 = '********';
     expect(redactCommandText(input5)).toBe(expected5);
+
+    const input6 = 'ptr_1234567890abcdefABCDEF';
+    const expected6 = '********';
+    expect(redactCommandText(input6)).toBe(expected6);
   });
 
   it('should handle lowercase assignments in URLs', () => {
