@@ -278,3 +278,40 @@ its `when`, its backend ids and the elevation as arguments).
   (running / shut off / paused / no disk fixtures, sudo, missing backend, unimplemented backend, nothing to do),
   `control.sh` (every op, sudo, non-UUID rejection, unknown op/backend, failure text) and the PowerShell scripts (parse;
   `vms.ps1` against stubbed `Get-VM`; `detect.ps1` with Hyper-V and WSL stubs).
+
+### Stage 1 phase 1 (PR #129, merged into `feature/vm` 2026-12-01)
+Package `widgets/vm` 0.2.0: VM list for libvirt and Hyper-V (name, backend, state, vCPU, memory, disk, uptime,
+autostart, OS), row power actions (`vm.control`: start, shutdown, reboot, suspend, resume; `vm.force`: force off, reset)
+addressed by UUID/GUID only, with confirmations. "Rescan" label after a scan; WSL stub reported as absent.
+
+Tested live (package re-imported on test-bosun, image `sha-90a175d`):
+- libvirt (inside test-vmhost-linux): list shows test-nested-a running / test-nested-b shut off with real UUIDs, uptime
+  from the qemu process; start, suspend, resume and force off all change the real state; a malformed id is refused by
+  Bosun before any script runs (400 INVALID_PARAMS).
+- Hyper-V (inside test-vmhost-win): list shows both nested VMs; start, suspend, resume, force off work; graceful
+  shutdown of a VM without integration services is refused with "Use Force off instead" instead of cutting power.
+
+Bugs found live and fixed before merging (all were invisible to the unit tests):
+- The test helper wrote stubs **through symlinks to real tools** (`ps`), i.e. into `/usr/bin` when run as root.
+- `domstats --raw` fixtures were invented (`domain.uuid/name/state` keys libvirt never prints): the live list was empty.
+  The parser now reads the `Domain: 'name'` header, `state.state`, `balloon.*`, and maps UUIDs from one
+  `virsh list --all --uuid --name`; fixtures are real captured output.
+- Hyper-V power cmdlets have no `-Id` (only `Get-VM`): every action failed. Now `Get-VM -Id` then `-VM $v`.
+- `Stop-VM -Force` would hard-stop a guest without integration services; shutdown/reboot now check the shutdown
+  integration service (id `9F8233AC-BE49-4C79-8EE3-E7E1985B2077`, names are localised).
+- Upgrade from 0.1.0: the list needed `config.vm.access`, which old scans lack, so the widget showed only an error and
+  hid Rescan. `access` defaults to `direct` and vms.sh falls back to `sudo -n` like the scan.
+- Layout view paths used `data.vms`; view paths read the widget data already (the `data.` prefix is for conditions),
+  so the table waited forever. **This is the likely cause of the slow server page loads**: after the fix the page with
+  the VM widget renders in ~0.5 s. Watch whether it recurs.
+
+Lessons for the next phases:
+- Capture real command output from the test bed before writing parsers and fixtures; review fixtures against it.
+- Windows cmdlet signatures cannot be checked without pwsh in CI: test every PowerShell path live on test-vmhost-win.
+- On Ubuntu, installing `libvirt-daemon-system` adds existing `sudo` members (here `bosun-svc`) to the `libvirt` group,
+  so direct `virsh -c qemu:///system` works without sudo.
+
+Open follow-ups for phase 2:
+- At the default widget size the table's action columns are cut off; use a compact row menu or a wider default size.
+- Hyper-V `AutomaticStartAction = StartIfRunning` is reported as autostart true; show the three values instead.
+- A failed action returns HTTP 200 with `ERROR:` output; confirm the UI shows it as a failure toast.
