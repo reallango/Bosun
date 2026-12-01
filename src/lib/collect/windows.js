@@ -78,9 +78,11 @@ M 'end'
 // lines would fail to parse: the whole text is read first and run as one script block. UTF-8 is
 // named explicitly because a pipe is otherwise decoded in the host's OEM code page. No `$` in it,
 // so a host whose default shell is PowerShell (which would expand variables in the quoted
-// argument) still runs the inner command unchanged.
+// argument) still runs the inner command unchanged. The block is dot-sourced (`.`, not `&`): it then
+// runs in the top-level scope, as the script did with -EncodedCommand, so `$script:` variables that a
+// package script's functions write (e.g. widgets/vm detect.ps1) are the same ones the script reads.
 const PS_STDIN_COMMAND = 'powershell.exe -NoLogo -NoProfile -NonInteractive -Command '
-  + '"& ([ScriptBlock]::Create((New-Object IO.StreamReader([Console]::OpenStandardInput(),[Text.Encoding]::UTF8)).ReadToEnd()))"';
+  + '". ([ScriptBlock]::Create((New-Object IO.StreamReader([Console]::OpenStandardInput(),[Text.Encoding]::UTF8)).ReadToEnd()))"';
 
 /**
  * The command and the stdin that run `script` on a Windows host. The script's own `exit N` is the
