@@ -141,7 +141,7 @@ describe('the Docker manager package', () => {
     expect(perm?.implies.sort()).toEqual(['docker.backup', 'docker.manage']);
   });
 
-  it('opens the backup dialog prefilled with the row and keeps the quick backup in the menus', () => {
+  it('opens the backup dialog prefilled with the row and keeps one backup entry in each row menu', () => {
     const screen = spec.screens!.backup_target;
     const editor = screen.blocks.find(b => b.type === 'editor') as Extract<Block, { type: 'editor' }>;
     expect(editor.param).toBe('settings');
@@ -153,14 +153,13 @@ describe('the Docker manager package', () => {
 
     const list = (spec.view as unknown as { blocks: Array<{ type: string; view?: { row?: { actions?: string[] } } }> })
       .blocks.find(b => b.type === 'view')!.view!;
-    expect(list.row?.actions).toContain('backup_run');
-    expect(list.row?.actions).toContain('backup_dialog');
+    const backups = (ids: string[] | undefined) => (ids ?? []).filter(id => id === 'backup_run' || id === 'backup_dialog');
+    expect(backups(list.row?.actions)).toEqual(['backup_dialog']);
     const manage = spec.screens!.manage;
     const tabs = manage.blocks.find(b => b.type === 'tabs') as Extract<Block, { type: 'tabs' }>;
     for (const id of ['containers', 'stacks']) {
       const view = (tabs.tabs.find(t => t.id === id)!.blocks.find(b => b.type === 'view') as Extract<Block, { type: 'view' }>).view;
-      expect(view.rowActions, id).toContain('backup_run');
-      expect(view.rowActions, id).toContain('backup_dialog');
+      expect(backups(view.rowActions), id).toEqual(['backup_dialog']);
     }
   });
 
@@ -216,6 +215,9 @@ describe('the Docker manager package', () => {
     const containers = (spec.screens!.manage.blocks.find(b => b.type === 'tabs') as Extract<Block, { type: 'tabs' }>)
       .tabs.find(t => t.id === 'containers')!.blocks.find(b => b.type === 'view') as Extract<Block, { type: 'view' }>;
     const actions = containers.view.rowActions ?? [];
+    // The plain update comes first, then the backup-first variant, so both are offered side by side.
+    expect(actions.filter(id => id === 'container_update' || id === 'container_update_backup')).toEqual(['container_update', 'container_update_backup']);
+    expect((containers.view.bulk ?? []).filter(id => id === 'container_update' || id === 'container_update_backup')).toEqual(['container_update', 'container_update_backup']);
     for (const id of ['container_update', 'container_update_backup']) {
       expect(actions, id).toContain(id);
       const a = spec.actions.find(x => x.id === id)!;
@@ -227,6 +229,12 @@ describe('the Docker manager package', () => {
       // The slow registry check is dropped after a successful update, so the next refresh checks again at once.
       expect(a.invalidates, id).toEqual(['image_updates', 'image_updates_summary']);
     }
+    const stacks = (spec.screens!.manage.blocks.find(b => b.type === 'tabs') as Extract<Block, { type: 'tabs' }>)
+      .tabs.find(t => t.id === 'stacks')!.blocks.find(b => b.type === 'view') as Extract<Block, { type: 'view' }>;
+    expect((stacks.view.rowActions ?? []).filter(id => id === 'stack_update_images' || id === 'stack_update_images_backup')).toEqual(['stack_update_images', 'stack_update_images_backup']);
+    // The plain variants say that no backup is taken, so they are not mistaken for the backup-first pair.
+    expect(spec.actions.find(x => x.id === 'container_update')!.confirm?.title).toContain('without a backup');
+    expect(spec.actions.find(x => x.id === 'stack_update_images')!.confirm?.title).toContain('without a backup');
     for (const id of ['stack_update_images', 'stack_update_images_backup', 'stack_update', 'stack_update_privileged']) {
       expect(spec.actions.find(x => x.id === id)!.invalidates, id).toEqual(['image_updates', 'image_updates_summary']);
     }

@@ -281,7 +281,7 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
               <div className="min-w-0 flex-1">
                 <div className="flex items-baseline gap-2">
                   <span className="truncate font-medium">{fillTemplate(r.title, row)}</span>
-                  {r.badge && fillTemplate(r.badge, row) && <span className="hidden truncate rounded bg-muted px-1 text-[10px] text-muted-foreground sm:inline">{fillTemplate(r.badge, row)}</span>}
+                  {r.badge && fillTemplate(r.badge, row) && <span className="hidden truncate whitespace-nowrap rounded bg-muted px-1 text-[10px] text-muted-foreground sm:inline">{fillTemplate(r.badge, row)}</span>}
                   <ReachabilityBadge gate={gates.byResource.get(resourceOf(row))} />
                 </div>
                 {r.subtitle && showSubtitle && <div className="truncate text-xs text-muted-foreground" title={fillTemplate(r.subtitle, row)}>{fillTemplate(r.subtitle, row)}</div>}
@@ -341,9 +341,9 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
                   const bar = c.format === 'bar' ? Number(fillTemplate(c.value, row)) : NaN;
                   const tone = c.tones?.[text];
                   const content = c.format === 'badge'
-                    ? (text ? <span className={`rounded px-1 ${tone ? BADGE_TONE[tone] : 'bg-muted'}`}>{text}</span> : null)
+                    ? (text ? <span className={`inline-block whitespace-nowrap rounded px-1 ${tone ? BADGE_TONE[tone] : 'bg-muted'}`}>{text}</span> : null)
                     : Number.isFinite(bar) ? <div className="min-w-[4rem]"><div className="text-right">{text}</div><Bar value={bar} /></div> : text;
-                  return <td key={c.title} className="px-2 py-1">{content}{ci === 0 && <ReachabilityBadge gate={gates.byResource.get(resourceOf(row))} />}</td>;
+                  return <td key={c.title} className={`px-2 py-1 ${c.format === 'badge' ? 'whitespace-nowrap' : ''}`}>{content}{ci === 0 && <ReachabilityBadge gate={gates.byResource.get(resourceOf(row))} />}</td>;
                 })}
                 {(view.rowActions?.length ?? 0) > 0 && <td className="px-2 py-1 text-right" onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}><div className="flex justify-end gap-0.5">{rowButtons(row, view.rowActions ?? [], size === 'lg' ? 'table' : 'all')}</div></td>}
               </tr>

@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "docker",
   "name": "Docker Containers",
-  "version": "1.8.0",
+  "version": "1.8.1",
   "description": "Containers on the host with logs, a shell, start, stop and restart; edit a container, create containers and stacks (a compose file, or one from a Git repository), back containers and stacks up with restic (volumes, mapped folders, stack files and the image, with the pinned image version) and restore them, update containers and stacks to newer images with a health check and automatic rollback, a Shell page, a Shell look for a dashboard, and a Manage page for images, volumes, networks and backups.",
   "author": "Bosun",
   "requires": {
@@ -1353,7 +1353,6 @@
                     "logs",
                     "shell",
                     "edit",
-                    "backup_run",
                     "backup_dialog",
                     "restart",
                     "stop",
@@ -1827,8 +1826,8 @@
             ],
             "after": "refresh",
             "confirm": {
-              "title": "Update {name}?",
-              "text": "Bosun pulls the image, replaces the container (or only the changed services of its stack) with the same settings on the new image, waits for it to be healthy and rolls back automatically if it is not. The previous image is kept.",
+              "title": "Update {name} without a backup?",
+              "text": "Bosun pulls the image, replaces the container (or only the changed services of its stack) with the same settings on the new image, waits for it to be healthy and rolls back automatically if it is not. No backup is taken first; use Back up, then update if you want one. The previous image is kept.",
               "destructive": false
             },
             "job": true,
@@ -2799,8 +2798,8 @@
             "job": true,
             "after": "refresh",
             "confirm": {
-              "title": "Update the images of {name}?",
-              "text": "Bosun pulls the images, recreates only the services whose image changed, waits for them to be healthy and rolls back automatically if one is not. The previous images are kept.",
+              "title": "Update the images of {name} without a backup?",
+              "text": "Bosun pulls the images, recreates only the services whose image changed, waits for them to be healthy and rolls back automatically if one is not. No backup is taken first; use Back up, then update images if you want one. The previous images are kept.",
               "destructive": false
             },
             "invalidates": [
@@ -6246,7 +6245,6 @@
                             "edit",
                             "logs",
                             "shell",
-                            "backup_run",
                             "backup_dialog",
                             "restart",
                             "stop",
@@ -6776,7 +6774,6 @@
                           ],
                           "rowActions": [
                             "stack_edit",
-                            "backup_run",
                             "backup_dialog",
                             "stack_start",
                             "stack_stop",
