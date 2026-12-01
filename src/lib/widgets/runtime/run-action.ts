@@ -18,6 +18,7 @@ import { getJob, getOriginEnc, redactParams } from '@/lib/widgets/jobs/store';
 import { explainElevatedFor } from '@/lib/widgets/runtime/elevated';
 import { unsealParams } from '@/lib/widgets/runtime/dataset-secrets';
 import { targetName } from '@/lib/widgets/runtime/sealed-secrets';
+import { invalidateActionDatasets } from '@/lib/widgets/runtime/invalidate';
 
 export interface ActionBody { params?: unknown; confirm?: unknown; ref?: unknown; widgetId?: unknown; origin?: unknown; savedFrom?: unknown }
 
@@ -113,6 +114,7 @@ export async function runWidgetAction(
         if (r.success && !r.protocol.error && action.stores === 'data') await storeActionData(serverId, loaded.type, loaded.spec.data, instance?.id, r.stdout);
         // The action changed something on the host: have the poller look again now (state and data), not at its next period.
         if (r.success && !r.protocol.error && action.after === 'refresh') await rqlite.execute('UPDATE servers SET poll_requested_at = ? WHERE id = ?', [Date.now(), serverId]).catch(() => undefined);
+        if (r.success && !r.protocol.error) await invalidateActionDatasets(serverId, widgetType, action);
         await logAudit({
           userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: r.success ? 'success' : 'failure',
           details: JSON.stringify({ widget: widgetType, action: actionId, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), as: action.as, params: auditParams, exitCode: r.exitCode, output: r.stdout.slice(0, 200) }).slice(0, 900),
@@ -131,6 +133,7 @@ export async function runWidgetAction(
     }
     try {
       const r = await runAction(serverId, action, body.params);
+      if (r.success) await invalidateActionDatasets(serverId, widgetType, action);
       await logAudit({
         userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: r.success ? 'success' : 'failure',
         details: JSON.stringify({ widget: widgetType, action: actionId, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), as: action.as, params: auditParams, exitCode: r.exitCode, output: r.stdout.slice(0, 200) }).slice(0, 900),

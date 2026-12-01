@@ -71,3 +71,12 @@ export async function storeDataset(input: StoreDatasetInput): Promise<void> {
     [key, input.serverId, input.widgetType, input.datasetId, JSON.stringify(stable(input.args)), JSON.stringify(input.data), input.collectedAt],
   );
 }
+
+/** Drop the stored results of these datasets (every argument variant) for one server and widget type. */
+export async function invalidateStoredDatasets(serverId: string, widgetType: string, datasetIds: readonly string[]): Promise<void> {
+  if (!datasetIds.length) return;
+  await rqlite.execute(
+    `DELETE FROM screen_dataset_cache WHERE server_id = ? AND widget_type = ? AND dataset_id IN (${datasetIds.map(() => '?').join(',')})`,
+    [serverId, widgetType, ...datasetIds],
+  );
+}

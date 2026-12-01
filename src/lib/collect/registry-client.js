@@ -26,6 +26,14 @@ const ACCEPT = [
 const DEFAULT_TIMEOUT_MS = 15000;
 const TOKEN_FALLBACK_SEC = 300;
 
+/** True for a registry on the host itself (Bosun's container cannot reach it). */
+function isLoopbackRegistry(registry) {
+  let host = String(registry == null ? '' : registry).trim().replace(/^https?:\/\//i, '').split('/')[0];
+  if (host.startsWith('[')) host = host.slice(0, host.indexOf(']') + 1);
+  else host = host.split(':')[0];
+  return host === 'localhost' || host === '::1' || host === '[::1]' || /^127\./.test(host);
+}
+
 /** The host that serves the v2 API for a registry name. */
 function apiHostFor(registry) {
   return normalizeRegistry(registry) === DOCKER_HUB ? DOCKER_API_HOST : normalizeRegistry(registry);
@@ -144,7 +152,15 @@ function createRegistryClient({ fetch: fetchImpl = globalThis.fetch, now = () =>
     const hit = tokens.get(key);
     if (hit && hit.expiresAt > now()) return { kind: 'ok', token: hit.token };
 
-    const url = new URL(challenge.realm);
+    let url;
+    try {
+      url = new URL(challenge.realm);
+    } catch {
+      return { kind: login ? 'login_rejected' : 'error', reason: 'invalid_realm' };
+    }
+    // Never send Basic credentials to a plain-http token service. Anonymous requests may only follow http when the
+    // registry itself was reached over http; Bosun always uses https, so a realm must be https too.
+    if (url.protocol !== 'https:') return { kind: login ? 'login_rejected' : 'error', reason: 'insecure_realm' };
     if (challenge.service) url.searchParams.set('service', challenge.service);
     if (challenge.scope) url.searchParams.set('scope', challenge.scope);
     const headers = {};
@@ -181,6 +197,7 @@ function createRegistryClient({ fetch: fetchImpl = globalThis.fetch, now = () =>
    * @param {{ registry: string, repository: string, tag?: string, login?: { id?: string, username?: string, token?: string } | null }} opts
    */
   async function headManifest({ registry, repository, tag = 'latest', login = null }) {
+    if (isLoopbackRegistry(registry)) return { kind: 'local_registry' };
     const host = apiHostFor(registry);
     const url = `https://${host}/v2/${repository}/manifests/${encodeURIComponent(tag)}`;
     const accept = { Accept: ACCEPT };
@@ -223,6 +240,7 @@ module.exports = {
   ACCEPT,
   DEFAULT_TIMEOUT_MS,
   apiHostFor,
+  isLoopbackRegistry,
   parseImageRef,
   parseChallenge,
   headerValue,

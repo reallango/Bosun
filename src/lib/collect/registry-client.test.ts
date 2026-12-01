@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
-import { createRegistryClient, parseChallenge, parseImageRef } from './registry-client';
+import { createRegistryClient, isLoopbackRegistry, parseChallenge, parseImageRef } from './registry-client';
 
 type Call = { url: string; init: RequestInit };
 type Reply = { status: number; headers?: Record<string, string>; body?: unknown };
@@ -45,6 +45,44 @@ describe('parseChallenge', () => {
 });
 
 describe('registry client', () => {
+  it('recognises a registry on the host itself', () => {
+    for (const registry of ['localhost', 'localhost:5000', '127.0.0.1', '127.1.2.3:5000', '[::1]', '[::1]:5000']) {
+      expect(isLoopbackRegistry(registry), registry).toBe(true);
+    }
+    for (const registry of ['docker.io', 'ghcr.io', 'registry.example:5000']) expect(isLoopbackRegistry(registry), registry).toBe(false);
+  });
+
+  it('does not request a registry that runs on the host', async () => {
+    const { client, calls } = clientWith([]);
+    for (const registry of ['localhost:5000', '127.0.0.1', '[::1]']) {
+      expect(await client.headManifest({ registry, repository: 'team/app', tag: 'dev' })).toEqual({ kind: 'local_registry' });
+    }
+    expect(calls).toHaveLength(0);
+  });
+
+  it('never sends basic credentials to a plain-http token realm', async () => {
+    const { client, calls } = clientWith([
+      { status: 401, headers: { 'www-authenticate': 'Bearer realm="http://auth.example/token",service="registry.example",scope="repository:team/app:pull"' } },
+    ]);
+    const result = await client.headManifest({
+      registry: 'registry.example', repository: 'team/app', tag: 'v1',
+      login: { id: 'cred', username: 'me', token: 'secret-token' },
+    });
+    expect(result).toMatchObject({ kind: 'login_rejected', reason: 'insecure_realm' });
+    expect(calls).toHaveLength(1);
+    expect(JSON.stringify(result)).not.toContain('secret-token');
+  });
+
+  it('treats an anonymous plain-http realm as an error without a request', async () => {
+    const { client, calls } = clientWith([
+      { status: 401, headers: { 'www-authenticate': 'Bearer realm="http://auth.example/token"' } },
+    ]);
+    expect(await client.headManifest({ registry: 'registry.example', repository: 'team/app', tag: 'v1' })).toMatchObject({
+      kind: 'error', reason: 'insecure_realm',
+    });
+    expect(calls).toHaveLength(1);
+  });
+
   it('asks for an OCI index, a Docker manifest list and a manifest v2', async () => {
     const { client, calls } = clientWith([
       { status: 200, headers: { 'docker-content-digest': 'sha256:abc' } },

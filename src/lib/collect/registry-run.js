@@ -12,7 +12,7 @@
 const {
   DOCKER_HUB, MAX_PER_RUN, createRegistryBudget, normalizeRegistry, registryOfImage,
 } = require('./registry-budget');
-const { createRegistryClient, parseImageRef } = require('./registry-client');
+const { createRegistryClient, isLoopbackRegistry, parseImageRef } = require('./registry-client');
 
 /** The line the host scripts print with the local image list. */
 const LOCAL_MARKER = 'BOSUN_REGISTRY_ROWS ';
@@ -25,6 +25,10 @@ const NOTE = {
   timeout: 'registry lookup timed out',
   needsCredentials: 'needs credentials',
   builtLocally: 'built locally',
+  tagMoved: 'the tag now points to another local image',
+  imageId: 'created from an image ID',
+  localRegistry: 'local registry on the host: not checked from Bosun',
+  insecureRealm: 'registry login rejected: the token service is not HTTPS (check Docker -> Manage -> Credentials)',
   failed: 'registry lookup failed',
 };
 
@@ -166,8 +170,10 @@ function isoAt(seconds) {
 function noteForResult(result, { login, maybe, registry }) {
   switch (result.kind) {
     case 'login_rejected':
+      if (result.reason === 'insecure_realm' || result.reason === 'invalid_realm') return NOTE.insecureRealm;
       if (!login && maybe && registry === DOCKER_HUB) return NOTE.builtLocally;
       return login ? NOTE.loginRejected : NOTE.needsCredentials;
+    case 'local_registry': return NOTE.localRegistry;
     case 'not_found':
       if (!login && maybe && registry === DOCKER_HUB) return NOTE.builtLocally;
       return NOTE.notFound;
@@ -176,6 +182,12 @@ function noteForResult(result, { login, maybe, registry }) {
     case 'timeout': return NOTE.timeout;
     default: return NOTE.failed;
   }
+}
+
+function tagMoved(row) {
+  const tag = String(row.tag_id || '');
+  const image = String(row.image_id || '');
+  return !!tag && !!image && tag !== image;
 }
 
 /**
@@ -194,10 +206,11 @@ async function checkRegistryImages({
   const registryClient = client || createRegistryClient();
   const budget = createRegistryBudget({ query, execute, now: () => now });
 
-  const normal = rows.filter(r => r.type === 'normal' && r.local_digest);
+  const normal = rows.filter(r => r.type === 'normal');
+  const lookup = normal.filter(r => r.local_digest && !tagMoved(r) && !isLoopbackRegistry(parseImageRef(r.image).registry));
   const refs = new Map();
   const registries = new Map();
-  for (const row of normal) {
+  for (const row of lookup) {
     const parsed = parseImageRef(row.image);
     const cacheRef = `${parsed.repository}:${parsed.tag}`;
     const key = `${parsed.registry}|${cacheRef}`;
@@ -282,7 +295,10 @@ async function checkRegistryImages({
   if (newDigests.length) await budget.storeDigests(newDigests);
 
   const outRows = rows.map((row) => {
-    const parsed = parseImageRef(row.image);
+    const imageId = String(row.image_id || '');
+    const moved = tagMoved(row);
+    const isImageId = row.type === 'imageid';
+    const parsed = isImageId ? { registry: DOCKER_HUB, repository: '', tag: '' } : parseImageRef(row.image);
     const registry = parsed.registry;
     const cacheRef = `${parsed.repository}:${parsed.tag}`;
     const key = `${registry}|${cacheRef}`;
@@ -293,9 +309,15 @@ async function checkRegistryImages({
     let update = '';
     let note = String(row.note || '');
 
-    if (row.type === 'normal' && localDigest) {
+    if (moved) {
+      updateAvailable = true;
+      update = 'available';
+      note = NOTE.tagMoved;
+    } else if (row.type === 'normal' && isLoopbackRegistry(registry)) {
+      note = NOTE.localRegistry;
+    } else if (row.type === 'normal' && localDigest) {
       const item = refs.get(key);
-      const result = item ? item.result : { kind: 'error' };
+      const result = item ? item.result : { kind: 'local_registry' };
       if (result.kind === 'cached' || result.kind === 'ok') {
         remoteDigest = result.digest;
         note = '';
@@ -316,6 +338,8 @@ async function checkRegistryImages({
         updateAvailable = !same;
         update = same ? 'up to date' : 'available';
       }
+    } else if (isImageId) {
+      note = NOTE.imageId;
     } else if (!note) {
       note = 'no local digest';
     }
@@ -325,6 +349,7 @@ async function checkRegistryImages({
       stack: row.stack,
       service: row.service,
       image: row.image,
+      image_id: imageId,
       local_digest: localDigest,
       remote_digest: remoteDigest,
       update_available: updateAvailable,

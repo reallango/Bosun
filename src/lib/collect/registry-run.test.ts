@@ -168,6 +168,62 @@ describe('checkRegistryImages', () => {
     });
   });
 
+  it('reports a tag that moved locally as available without asking the registry', async () => {
+    const store = fakeStore();
+    const client = { headManifest: vi.fn(async () => ({ kind: 'ok', digest: 'sha256:old' })) };
+    const checked = await checkRegistryImages({
+      query: store.query, execute: store.execute, packageId: 'docker', serverId: 's1',
+      cacheSec: 300, local: { docker_images: 1, rows: [localRow('busybox:latest', '', {
+        container: 'old', image_id: 'sha256:old', tag_id: 'sha256:new',
+      })] },
+      now: 1_700_000_000, decrypt: (v: string) => v, client: client as never,
+    });
+    expect(client.headManifest).not.toHaveBeenCalled();
+    expect(checked.rows[0]).toMatchObject({
+      update_available: true, update: 'available', note: 'the tag now points to another local image', image_id: 'sha256:old',
+    });
+  });
+
+  it('keeps a container created from an image id unknown with a note', async () => {
+    const store = fakeStore();
+    const client = { headManifest: vi.fn(async () => ({ kind: 'ok', digest: 'sha256:x' })) };
+    const checked = await checkRegistryImages({
+      query: store.query, execute: store.execute, packageId: 'docker', serverId: 's1',
+      cacheSec: 300, local: { docker_images: 0, rows: [localRow('sha256:abc', '', { container: 'tmp', type: 'imageid', image_id: 'sha256:abc', note: 'created from an image ID' })] },
+      now: 1_700_000_000, decrypt: (v: string) => v, client: client as never,
+    });
+    expect(client.headManifest).not.toHaveBeenCalled();
+    expect(checked.rows[0]).toMatchObject({ update_available: null, update: '', note: 'created from an image ID' });
+  });
+
+  it('does not check a registry that runs on the host itself', async () => {
+    const store = fakeStore();
+    const client = { headManifest: vi.fn(async () => ({ kind: 'local_registry' })) };
+    const checked = await checkRegistryImages({
+      query: store.query, execute: store.execute, packageId: 'docker', serverId: 's1',
+      cacheSec: 300, local: { docker_images: 0, rows: [localRow('localhost:5000/team/app:dev', 'sha256:same')] },
+      now: 1_700_000_000, decrypt: (v: string) => v, client: client as never,
+    });
+    expect(client.headManifest).not.toHaveBeenCalled();
+    expect(checked.rows[0]).toMatchObject({
+      update_available: null, note: 'local registry on the host: not checked from Bosun',
+    });
+  });
+
+  it('says when a token realm is not HTTPS instead of reusing a digest', async () => {
+    const store = fakeStore();
+    const client = { headManifest: vi.fn(async () => ({ kind: 'login_rejected', reason: 'insecure_realm' })) };
+    const checked = await checkRegistryImages({
+      query: store.query, execute: store.execute, packageId: 'docker', serverId: 's1',
+      cacheSec: 300, local: { docker_images: 1, rows: [localRow('nginx:1', 'sha256:same')] },
+      now: 1_700_000_000, decrypt: (v: string) => v, client: client as never,
+    });
+    expect(checked.rows[0]).toMatchObject({
+      update: '', remote_digest: '',
+      note: 'registry login rejected: the token service is not HTTPS (check Docker -> Manage -> Credentials)',
+    });
+  });
+
   it('shares one digest cache between servers and equivalent references within the TTL', async () => {
     const store = fakeStore();
     const client = { headManifest: vi.fn(async () => ({ kind: 'ok', digest: 'sha256:same' })) };

@@ -19,6 +19,9 @@ export interface JobState {
   finishedAt?: number | null;
 }
 
+/** How one screen dataset is doing: still loading, loaded, or failed. */
+export type DatasetLoadState = 'loading' | 'ready' | 'error';
+
 export interface ViewContext {
   data?: unknown;
   /** When the widget's data was collected (ISO text). */
@@ -31,6 +34,8 @@ export interface ViewContext {
   /** Screens: the row a screen was opened for, and what its `load` fetched (alias -> data). */
   context?: unknown;
   datasets?: Record<string, unknown>;
+  /** Screens: how each `load` alias is doing, so a joined table can say "Checking…" until its other list arrives. */
+  datasetState?: Record<string, DatasetLoadState>;
   /** The id of the screen being shown, and the values of a task it is reopened from (secrets are placeholders only the server can resolve). */
   screenId?: string;
   restore?: { values: Record<string, unknown>; savedFrom: string };

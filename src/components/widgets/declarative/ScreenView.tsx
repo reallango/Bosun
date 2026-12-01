@@ -6,7 +6,8 @@ import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { readJson } from '@/lib/api/readJson';
 import type { ScreenSpec } from '@/lib/widgets/runtime/spec-screens';
 import type { CredentialKindView, CredentialResult, CredentialWriteView } from '@/lib/widgets/runtime/credential-view';
-import { screenArgs, text, type PublicActionLike, type ViewContext } from '@/lib/widgets/runtime/layout';
+import { screenArgs, text, type DatasetLoadState, type PublicActionLike, type ViewContext } from '@/lib/widgets/runtime/layout';
+import { joinedAliases } from '@/lib/widgets/runtime/join';
 import { applyStored, EMPTY_STORED, storedEntries, type StoredPayload } from '@/lib/widgets/runtime/stored-display';
 import { LayoutBlocks, type LayoutUi } from './LayoutView';
 import { TrendProvider } from './trends';
@@ -29,6 +30,9 @@ export function useScreenDatasets(serverId: string, widgetType: string, screen: 
   const [reveal, setReveal] = useState(false);
   const [revealDenied, setRevealDenied] = useState(false);
   const [loadedRevealed, setLoadedRevealed] = useState(false);
+  // A list another table joins (a slow registry check) must not hold back the screen's first paint: its table shows
+  // its own rows with a "Checking…" placeholder until it arrives.
+  const deferred = useMemo(() => joinedAliases(screen?.blocks ?? []), [screen]);
   const key = JSON.stringify(Object.entries(screen?.load ?? {}).map(([alias, l]) => [alias, l.dataset, screenArgs(l.args, context)]));
   // Only the newest load may write state. A reload can start while another runs (the widget's data arriving changes
   // `key`); the older one must not turn the frame's spinner off or show its stale rows.
@@ -45,6 +49,16 @@ export function useScreenDatasets(serverId: string, widgetType: string, screen: 
     const errs: Record<string, string> = {};
     let denied = false;
     let shown: Datasets = {};
+    let readyAt = 0;
+    const blocking = entries.filter(([alias]) => !deferred.has(alias));
+    const finished = new Set<string>();
+    const markReady = () => {
+      if (readyAt || !current()) return;
+      readyAt = Date.now();
+      setDatasets({ ...shown, ...next });
+      setErrors({ ...errs });
+      setLoadedAt(readyAt);
+    };
     const base = `/api/servers/${serverId}/widget-datasets/${encodeURIComponent(widgetType)}/`;
     const fetchOne = async (dataset: string, args: Record<string, unknown>) => {
       const res = await fetchWithAuth(`/api/servers/${serverId}/widget-datasets/${encodeURIComponent(widgetType)}/${encodeURIComponent(dataset)}`, {
@@ -85,6 +99,7 @@ export function useScreenDatasets(serverId: string, widgetType: string, screen: 
       shown = state.datasets;
       if (Object.keys(shown).length && current()) setErrors({});
     }
+    if (!blocking.length) markReady();
     await Promise.all(entries.map(async ([alias, l]) => {
       try {
         const args = screenArgs(l.args, context);
@@ -95,6 +110,8 @@ export function useScreenDatasets(serverId: string, widgetType: string, screen: 
       } catch (err) {
         errs[alias] = err instanceof Error ? err.message : String(err);
       }
+      finished.add(alias);
+      if (blocking.every(([a]) => finished.has(a))) markReady();
     }));
     if (!current()) return;
     setDatasets({ ...shown, ...next });
@@ -146,7 +163,16 @@ export function ScreenView({ screen, context, serverId, widgetType, ui, onDone, 
   const { datasets, errors, loading, loadedAt, reload, reveal, setReveal, sealed, revealDenied, loadedRevealed } = useScreenDatasets(serverId, widgetType, screen, context);
   useEffect(() => { if (reloadToken) void reload(); }, [reloadToken, reload]);
   useEffect(() => { onStatus?.({ loadedAt, loading }); }, [loadedAt, loading, onStatus]);
-  const ctx: ViewContext = useMemo(() => ({ ...context, datasets }), [context, datasets]);
+  const datasetState = useMemo(() => {
+    const out: Record<string, DatasetLoadState> = {};
+    for (const alias of Object.keys(screen.load)) {
+      if (datasets[alias] !== undefined) out[alias] = 'ready';
+      else if (errors[alias]) out[alias] = 'error';
+      else out[alias] = loading || loadedAt === 0 ? 'loading' : 'error';
+    }
+    return out;
+  }, [screen.load, datasets, errors, loading, loadedAt]);
+  const ctx: ViewContext = useMemo(() => ({ ...context, datasets, datasetState }), [context, datasets, datasetState]);
   const loadDataset = useCallback(async (dataset: string, args: Record<string, string>): Promise<{ ok: true; data: unknown } | { ok: false; error: string }> => {
     try {
       const res = await fetchWithAuth(`/api/servers/${serverId}/widget-datasets/${encodeURIComponent(widgetType)}/${encodeURIComponent(dataset)}`, {
