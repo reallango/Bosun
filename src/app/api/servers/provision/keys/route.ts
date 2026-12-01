@@ -2,7 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, requireRole } from '@/lib/auth/middleware';
 import { rqlite } from '@/lib/db/rqlite-client';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
-import { execScript } from '@/lib/collect/windows';
+import { powershellCommand } from '@/lib/collect/windows';
 import { pruneWindowsKeysScript } from '@/lib/ssh/windows-keys';
 import { linuxPruneScript, linuxRemoveScript, windowsRemoveScript, parseCandidates, keyBody } from '@/lib/ssh/key-cleanup';
 import { sshExec, stripSudo, asRootCommand, pinnedHostKey, type SshAuth } from '@/lib/ssh/admin-exec';
@@ -43,14 +43,14 @@ export async function POST(request: NextRequest) {
     // Held to the host key Bosun pinned for this address (or the first one seen in this request).
     const ssh: SshAuth = { host: hostname, port, username: adminUser, password: adminPassword, hostKey: await pinnedHostKey({ host: hostname, port }) };
     try {
-      await sshExec(ssh, platform === 'windows' ? execScript('Write-Output connected') : 'echo connected');
+      await sshExec(ssh, platform === 'windows' ? powershellCommand('Write-Output connected') : 'echo connected');
     } catch (err) {
       return bad(`Cannot connect: ${String(err)}`, 400, 'SSH_CONNECT_FAILED');
     }
 
     // Look the candidates up again on the host (their current state, not what the browser remembers).
     const listed = platform === 'windows'
-      ? await sshExec(ssh, execScript(pruneWindowsKeysScript({ account, label, publicKey })))
+      ? await sshExec(ssh, powershellCommand(pruneWindowsKeysScript({ account, label, publicKey })))
       : await sshExec(ssh, asRootCommand(ssh, adminPassword, linuxPruneScript({ account, label, publicKey })));
     const candidates = parseCandidates(listed.stdout);
     const chosen = candidates.filter(c => (fingerprints as string[]).includes(c.fingerprint));
@@ -60,7 +60,7 @@ export async function POST(request: NextRequest) {
 
     const bodies = chosen.map(c => c.body);
     const removal = platform === 'windows'
-      ? await sshExec(ssh, execScript(windowsRemoveScript({ publicKey, bodies })))
+      ? await sshExec(ssh, powershellCommand(windowsRemoveScript({ publicKey, bodies })))
       : await sshExec(ssh, asRootCommand(ssh, adminPassword, linuxRemoveScript({ account, publicKey, bodies })));
     const removed = removal.stdout.match(/BOSUN_REMOVED=(\d+)/);
     if (!removed) {

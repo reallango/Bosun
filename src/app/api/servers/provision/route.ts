@@ -5,7 +5,7 @@ import { requireAuth, requireRole } from '@/lib/auth/middleware';
 import { rqlite } from '@/lib/db/rqlite-client';
 import { encrypt } from '@/lib/crypto/keys';
 import { generateSSHKeyPair } from '@/lib/ssh/keygen';
-import { execScript } from '@/lib/collect/windows';
+import { powershellCommand } from '@/lib/collect/windows';
 import { pruneWindowsKeysScript } from '@/lib/ssh/windows-keys';
 import { linuxPruneScript, linuxRemoveScript, windowsRemoveScript, keyBody, parseCandidates, type KeyCandidate } from '@/lib/ssh/key-cleanup';
 import { windowsShellAccountScript, WINDOWS_SHELL_VERIFY_COMMAND, parseWindowsShellVerification } from '@/lib/ssh/windows-shell-account';
@@ -150,7 +150,7 @@ New-ItemProperty -Path $winlogon -Name $acct -Value 0 -PropertyType DWord -Force
 Write-Output 'READY'
 `.trim();
 
-    const accountResult = await sshExec(sshConfig, execScript(accountScript));
+    const accountResult = await sshExec(sshConfig, powershellCommand(accountScript));
     if (accountResult.exitCode !== 0 || !accountResult.stdout.includes('READY')) {
         return { error: { message: `Failed to create account: ${accountResult.stderr.trim() || accountResult.stdout.trim()}`, code: 'ACCOUNT_CREATE_FAILED' } };
     }
@@ -180,7 +180,7 @@ Set-Acl -Path $ak -AclObject $acl
 Write-Output 'OK'
 `.trim();
 
-    const keyResult = await sshExec(sshConfig, execScript(keyScript));
+    const keyResult = await sshExec(sshConfig, powershellCommand(keyScript));
     if (keyResult.exitCode !== 0 || !keyResult.stdout.includes('OK')) {
         return { error: { message: `Failed to install key: ${keyResult.stderr.trim() || keyResult.stdout.trim()}`, code: 'KEY_INSTALL_FAILED' } };
     }
@@ -203,7 +203,7 @@ Set-Content -Path $cfg -Value $out
 Write-Output 'OK'
 Restart-Service sshd -ErrorAction SilentlyContinue
 `.trim();
-    const passwordAuthResult = await sshExec(sshConfig, execScript(passwordAuthScript));
+    const passwordAuthResult = await sshExec(sshConfig, powershellCommand(passwordAuthScript));
     if (passwordAuthResult.stdout.includes('OK')) {
         steps.push('Enabled password authentication for sshd');
     } else {
@@ -231,7 +231,7 @@ async function setupShellAccount(args: {
         // The script restarts sshd as its last line, which can cut this connection: the marker it
         // printed before that is what counts, and the login check below is the real proof.
         try {
-            run = await sshExec(sshConfig, execScript(windowsShellAccountScript({ account: shellAccount, publicKey: pair.publicKey, replaceKeys })));
+            run = await sshExec(sshConfig, powershellCommand(windowsShellAccountScript({ account: shellAccount, publicKey: pair.publicKey, replaceKeys })));
         } catch (err) {
             run = { stdout: '', stderr: String(err), exitCode: -1 };
         }
@@ -257,7 +257,7 @@ async function setupShellAccount(args: {
         try {
             const check = await sshExecWithKey(
                 { host: hostname, port, username: shellAccount, privateKey: pair.privateKey },
-                windows ? execScript(WINDOWS_SHELL_VERIFY_COMMAND) : SHELL_VERIFY_COMMAND,
+                windows ? powershellCommand(WINDOWS_SHELL_VERIFY_COMMAND) : SHELL_VERIFY_COMMAND,
                 sshConfig,
             );
             verification = windows ? parseWindowsShellVerification(check.stdout, shellAccount) : parseShellVerification(check.stdout, shellAccount);
@@ -357,7 +357,7 @@ export async function POST(request: NextRequest) {
 
         // Step 1: Test admin connection
         try {
-            await sshExec(sshConfig, isWindowsHost ? execScript('Write-Output connected') : 'echo "connected"');
+            await sshExec(sshConfig, isWindowsHost ? powershellCommand('Write-Output connected') : 'echo "connected"');
         } catch (err) {
             return NextResponse.json({
                 error: { message: `Cannot connect: ${String(err)}`, code: 'SSH_CONNECT_FAILED' },
@@ -398,7 +398,7 @@ export async function POST(request: NextRequest) {
         // Step 4: Test connection with the new key
         let testSuccess = false;
         try {
-            await sshExecWithKey({ host: hostname, port, username: service_account, privateKey }, isWindowsHost ? execScript('Write-Output connected') : 'true', sshConfig);
+            await sshExecWithKey({ host: hostname, port, username: service_account, privateKey }, isWindowsHost ? powershellCommand('Write-Output connected') : 'true', sshConfig);
             testSuccess = true;
             steps.push('Key-based connection OK');
         } catch (err) {
@@ -420,7 +420,7 @@ export async function POST(request: NextRequest) {
                 try {
                     const plural = (n: number) => `${n} earlier Bosun key${n === 1 ? '' : 's'}`;
                     if (isWindowsHost) {
-                        const pruned = await sshExec(sshConfig, execScript(pruneWindowsKeysScript({ account: service_account, label: keyName, publicKey })));
+                        const pruned = await sshExec(sshConfig, powershellCommand(pruneWindowsKeysScript({ account: service_account, label: keyName, publicKey })));
                         const removed = pruned.stdout.match(/BOSUN_REMOVED=(\d+)/);
                         const lookalike = Number(pruned.stdout.match(/BOSUN_LOOKALIKE=(\d+)/)?.[1] ?? 0);
                         if (removed) {
@@ -489,7 +489,7 @@ export async function POST(request: NextRequest) {
             if (bodies.length) {
                 try {
                     const gone = isWindowsHost
-                        ? await sshExec(sshConfig, execScript(windowsRemoveScript({ publicKey, bodies })))
+                        ? await sshExec(sshConfig, powershellCommand(windowsRemoveScript({ publicKey, bodies })))
                         : await sshExec(sshConfig, asRootCommand(sshConfig, admin_password, linuxRemoveScript({ account: oldFileAccount, publicKey, bodies, requireKeep: oldFileAccount === service_account })));
                     const n = gone.stdout.match(/BOSUN_REMOVED=(\d+)/);
                     if (n) {

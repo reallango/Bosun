@@ -4,7 +4,7 @@ import { decrypt } from '@/lib/crypto/keys';
 import { sshPool, type SSHConnectionConfig } from '@/lib/ssh/connection-pool';
 import { SHELL_VERIFY_COMMAND, parseShellVerification } from '@/lib/ssh/shell-account';
 import { WINDOWS_SHELL_VERIFY_COMMAND, parseWindowsShellVerification } from '@/lib/ssh/windows-shell-account';
-import { execScript, cleanPowerShellOutput } from '@/lib/collect/windows';
+import { powershellCommand, cleanPowerShellOutput } from '@/lib/collect/windows';
 import type { CommandResult, ExecOptions } from '@/lib/ssh/connection-pool';
 
 export interface ShellTarget {
@@ -67,8 +67,8 @@ export async function assertShellAccountSafe(target: ShellTarget): Promise<void>
   verifiedAt.delete(key);
   let stdout = '';
   try {
-    const inv = target.platform === 'windows' ? execScript(WINDOWS_SHELL_VERIFY_COMMAND) : { command: SHELL_VERIFY_COMMAND, stdin: undefined };
-    stdout = (await sshPool.executeCommand(target.id, target.config, inv.command, { stdin: inv.stdin, timeoutMs: target.platform === 'windows' ? 30_000 : 15_000 })).stdout;
+    const command = target.platform === 'windows' ? powershellCommand(WINDOWS_SHELL_VERIFY_COMMAND) : SHELL_VERIFY_COMMAND;
+    stdout = (await sshPool.executeCommand(target.id, target.config, command, { timeoutMs: target.platform === 'windows' ? 30_000 : 15_000 })).stdout;
   } catch (err) {
     throw new ShellUnavailableError(`Could not log in as the shell account: ${String(err).slice(0, 160)}`, 502, 'SHELL_LOGIN_FAILED');
   }
@@ -83,11 +83,11 @@ export async function assertShellAccountSafe(target: ShellTarget): Promise<void>
 }
 
 /**
- * Run a command as the shell account. On Windows `command` is a PowerShell script (sent to the
- * host on stdin); on Linux a POSIX shell command. Output is cleaned of PowerShell's XML wrapper.
+ * Run a command as the shell account. On Windows `command` is a PowerShell script (wrapped
+ * for exec); on Linux a POSIX shell command. Output is cleaned of PowerShell's XML wrapper.
  */
 export async function runOnShellTarget(target: ShellTarget, command: string, opts: ExecOptions = {}): Promise<CommandResult> {
-  const inv = target.platform === 'windows' ? execScript(command) : { command, stdin: opts.stdin };
-  const r = await sshPool.executeCommand(target.id, target.config, inv.command, { ...opts, stdin: inv.stdin });
+  const wrapped = target.platform === 'windows' ? powershellCommand(command) : command;
+  const r = await sshPool.executeCommand(target.id, target.config, wrapped, opts);
   return target.platform === 'windows' ? { ...r, stdout: cleanPowerShellOutput(r.stdout), stderr: cleanPowerShellOutput(r.stderr) } : r;
 }

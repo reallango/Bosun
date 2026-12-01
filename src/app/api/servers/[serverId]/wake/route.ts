@@ -9,7 +9,7 @@ import { normalizeMac, formatMac, sendMagicPacket, broadcastForIp, WOL_PORT } fr
 import { wakeViaLinuxHost, wakeViaWindowsHost, wolInstallPlanLinux, wolInstallPlanWindows, HostWakeOutcome } from '@/lib/network/host-wol';
 import { resolveWolSender } from '@/lib/network/node-host';
 import { sshPool, loadServerTarget, CommandResult } from '@/lib/ssh/connection-pool';
-import { execScript } from '@/lib/ssh/platform';
+import { powershellCommand } from '@/lib/ssh/platform';
 import { consumeActionRateLimit } from '@/lib/utils/rate-limiter';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -39,10 +39,7 @@ async function senderContext(serverId: string): Promise<SenderCtx> {
     server: s,
     platform: t.platform,
     run: (cmd: string) => sshPool.executeCommand(t.id, t.config, cmd, { timeoutMs: 120_000 }),
-    runPS: (script: string) => {
-      const inv = execScript(script);
-      return sshPool.executeCommand(t.id, t.config, inv.command, { stdin: inv.stdin, timeoutMs: 120_000 });
-    },
+    runPS: (script: string) => sshPool.executeCommand(t.id, t.config, powershellCommand(script), { timeoutMs: 120_000 }),
   };
 }
 

@@ -1,6 +1,6 @@
 import { rqlite } from '../db/rqlite-client';
 import { sshPool, SSHConnectionConfig } from './connection-pool';
-import { isWindows, execScript } from './platform';
+import { isWindows, powershellCommand } from './platform';
 
 export interface DetectedOs {
   os_type: string;
@@ -29,10 +29,7 @@ export async function detectServerOs(
   const run = async (cmd: string) => sshPool.executeCommand(serverId, sshConfig, cmd);
 
   if (isWindows(server)) {
-    const runPS = async (script: string) => {
-      const inv = execScript(script);
-      return sshPool.executeCommand(serverId, sshConfig, inv.command, { stdin: inv.stdin });
-    };
+    const runPS = async (script: string) => sshPool.executeCommand(serverId, sshConfig, powershellCommand(script));
     const script = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $os = Get-CimInstance Win32_OperatingSystem; $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1; [pscustomobject]@{ caption=$os.Caption; version=$os.Version; arch=$os.OSArchitecture; cpu=$cpu.Name; cores=[int]$cpu.NumberOfCores; ramMB=[math]::Round([double]$os.TotalVisibleMemorySize/1024) } | ConvertTo-Json -Compress";
     const r = await runPS(script);
     let d: any = {};

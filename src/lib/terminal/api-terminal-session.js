@@ -22,7 +22,7 @@ const { getMasterKey } = require('../secrets');
 const api = require('./api-terminal');
 const { SHELL_VERIFY_COMMAND, parseShellVerification } = require('../ssh/shell-account');
 const { WINDOWS_SHELL_VERIFY_COMMAND, parseWindowsShellVerification } = require('../ssh/windows-shell-account');
-const { execScript } = require('../collect/windows');
+const { powershellCommand } = require('../collect/windows');
 
 const usedTokens = new api.UsedTokens();
 const limiter = new api.SessionLimiter();
@@ -117,8 +117,7 @@ async function handleApiTerminal(ws, parsedUrl, deps) {
     let command = null;
     if (isHost) {
       // Prove, on every open, that the account still has no admin rights.
-      const inv = isWindows ? execScript(WINDOWS_SHELL_VERIFY_COMMAND) : { command: SHELL_VERIFY_COMMAND };
-      const v = await sshExec(client, inv.command, { stdin: inv.stdin, timeoutMs: isWindows ? 30000 : 15000 });
+      const v = await sshExec(client, isWindows ? powershellCommand(WINDOWS_SHELL_VERIFY_COMMAND) : SHELL_VERIFY_COMMAND, { timeoutMs: isWindows ? 30000 : 15000 });
       const verdict = isWindows ? parseWindowsShellVerification(v.stdout, account) : parseShellVerification(v.stdout, account);
       if (!verdict.ok) return fail('The shell account is not safe to use: ' + verdict.problems.join('; '), 4003);
       // Windows: an interactive PowerShell on a PTY (client.shell() would start cmd.exe). Still the same
