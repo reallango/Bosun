@@ -130,6 +130,19 @@ describe('vm detect.sh', () => {
     expect(doc.usable_csv).toBe('proxmox');
   });
 
+  it('never runs an installer stub (Ubuntu lxd-installer), which would install the LXD snap', () => {
+    const marker = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'vm-stub-')), 'ran');
+    // The shape of Ubuntu 24.04's /usr/sbin/lxc: a script that triggers the snap install, then execs /snap/bin/lxc.
+    const stub = `#!/bin/sh\nSNAP_BIN="/snap/bin/$(basename "$0")"\necho ran > ${marker}\n`
+      + `python3 -c 'import socket; s=socket.socket(socket.AF_UNIX); s.connect("/run/lxd-installer.socket")'\nexec "$SNAP_BIN" "$@"\n`;
+    const r = runScript('detect.sh', {}, { lxc: stub });
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.existsSync(marker)).toBe(false);
+    const lxd = JSON.parse(r.stdout).backends.find((b: { id: string }) => b.id === 'lxd');
+    expect(lxd).toMatchObject({ installed: false, usable: false, state: 'absent' });
+    expect(lxd.note).toContain('installer stub');
+  });
+
   it('reports a libvirt that is installed but out of reach, with the reason', () => {
     const r = runScript('detect.sh', {}, { virsh: VIRSH_FAIL, systemctl: '#!/bin/sh\nexit 0\n' });
     const doc = JSON.parse(r.stdout);

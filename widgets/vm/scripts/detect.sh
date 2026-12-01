@@ -109,6 +109,16 @@ container_backend() {
   # id name command
   id=$1; name=$2; cmd=$3
   if ! have "$cmd"; then add "$id" "$name" false false false '' 0 "$name ($cmd) is not installed" absent; return; fi
+  # Ubuntu ships installer stubs (lxd-installer: /usr/sbin/lxc) that install the snap the first time they run (through
+  # /run/lxd-installer.socket). A scan must never install anything, so a command that is a script pointing at an
+  # installer or at a /snap/bin binary that does not exist yet is never executed.
+  cmd_path=$(command -v "$cmd")
+  if [ -f "$cmd_path" ] && [ "$(head -c 2 "$cmd_path" 2>/dev/null)" = '#!' ] \
+     && grep -Eq 'lxd-installer|incus-installer|snap install|/snap/bin/' "$cmd_path" 2>/dev/null \
+     && [ ! -x "/snap/bin/$cmd" ]; then
+    add "$id" "$name" false false false '' 0 "$name is not installed (only Ubuntu's installer stub $cmd_path, which installs the snap when run)" absent
+    return
+  fi
   usable_backend=false; prefix=$cmd
   if run $cmd list --format json >/dev/null 2>&1; then usable_backend=true;
   elif have sudo && run sudo -n $cmd list --format json >/dev/null 2>&1; then usable_backend=true; prefix="sudo -n $cmd"; fi
