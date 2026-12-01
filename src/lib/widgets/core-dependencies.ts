@@ -37,7 +37,7 @@ export const CORE_WIDGET_DEPENDENCIES: CoreWidgetDependency[] = [
     id: 'portainer-import',
     feature: 'Import stacks from Portainer and detach them',
     package: { name: STACK_WIDGET.name },
-    capability: 'A package that declares the stacks spec (list, deploy, deployLater, guard, export)',
+    capability: 'A package that declares the stacks spec (list, deploy, deployLater, guard, export) and the stack_detach_up action',
     files: ['src/lib/portainer/import.ts', 'src/lib/portainer/self-import.ts'],
     markers: ['stackManager(', 'spec.stacks'],
     reason: 'The import rebuilds or copies a compose file and deploys it through the package that owns stack files; moving it into core would duplicate the stack file format and deployment engine.',

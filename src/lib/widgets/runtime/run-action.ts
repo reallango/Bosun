@@ -24,7 +24,7 @@ export interface ActionBody { params?: unknown; confirm?: unknown; ref?: unknown
 
 export async function runWidgetAction(
   auth: TokenPayload, serverId: string, loaded: LoadedSpec, action: ActionSpec, body: ActionBody,
-  opts: { ip?: string; approvedBy?: string; requestId?: string } = {},
+  opts: { ip?: string; approvedBy?: string; requestId?: string; secrets?: Record<string, string> } = {},
 ): Promise<NextResponse> {
   const widgetType = loaded.type;
   const actionId = action.id;
@@ -89,7 +89,7 @@ export async function runWidgetAction(
             return fail(`The action did not run because "${prepared.before.scriptId}" failed: ${message}`, 500, 'BEFORE_FAILED');
           }
         }
-        const r = await runScript(serverId, loaded, prepared.scriptId, prepared.args, { credentials: prepared.credentials });
+        const r = await runScript(serverId, loaded, prepared.scriptId, prepared.args, { credentials: prepared.credentials, secrets: opts.secrets });
         if (r.success && !r.protocol.error && action.stores === 'data') await storeActionData(serverId, loaded.type, loaded.spec.data, instance?.id, r.stdout);
         // The action changed something on the host: have the poller look again now (state and data), not at its next period.
         if (r.success && !r.protocol.error && action.after === 'refresh') await rqlite.execute('UPDATE servers SET poll_requested_at = ? WHERE id = ?', [Date.now(), serverId]).catch(() => undefined);

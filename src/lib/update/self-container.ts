@@ -75,6 +75,7 @@ const isTrue = (v: unknown) => v === true;
 
 const COMPOSE_PROJECT = 'com.docker.compose.project';
 const COMPOSE_SERVICE = 'com.docker.compose.service';
+const COMPOSE_PREFIX = 'com.docker.compose.';
 
 /** Single-quote a value for a POSIX shell. */
 export const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
@@ -110,6 +111,10 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stri
  * working directory, user, health check and exposed ports). Passing those back with `docker create` would pin the OLD
  * image's values onto the new one: the new Bosun would report the old BOSUN_COMMIT, run the old command and keep the old
  * revision label. With `imageConfig` (the old image's `Config`), every setting equal to the image's is left out.
+ *
+ * The `com.docker.compose.*` labels are the exception: they name the stack the container belongs to, not the image it
+ * runs. Compose also puts project, service and version on the images it builds (`docker compose build`), so they would
+ * look like image defaults; the image an update pulls is built in CI, not by Compose, and does not put them back.
  */
 export function createArgs(raw: Record<string, unknown>, image: string, imageConfig?: Record<string, unknown>, extraLabels: Record<string, string> = {}): string[] {
   const config = obj(raw.Config);
@@ -119,7 +124,8 @@ export function createArgs(raw: Record<string, unknown>, image: string, imageCon
   const imageEnv = new Set(arr(img.Env).map(str));
   const imageLabels = obj(img.Labels);
   const labels = {
-    ...Object.fromEntries(Object.entries(obj(config.Labels)).filter(([k, v]) => !(k in imageLabels && str(imageLabels[k]) === str(v)))),
+    ...Object.fromEntries(Object.entries(obj(config.Labels)).filter(([k, v]) =>
+      k.startsWith(COMPOSE_PREFIX) || !(k in imageLabels && str(imageLabels[k]) === str(v)))),
     ...extraLabels,
   };
   const args: string[] = [];
