@@ -22,6 +22,19 @@ import { targetName } from '@/lib/widgets/runtime/sealed-secrets';
 import { invalidateActionDatasets, invalidateServerPackageData } from '@/lib/widgets/runtime/invalidate';
 import { performServerPower } from '@/lib/servers/power';
 
+/**
+ * The one line a script action's result carries. A failure never reports the `DONE` text of a script that then failed:
+ * the script's own `ERROR:` line (explained when it is a refusal that another action would answer) or nothing, so the
+ * caller falls back to the output and the exit code. Generic: every package's scripts use the same protocol.
+ */
+export function actionResultMessage(
+  result: { success: boolean; protocol: { done: string | null; error: string | null } },
+  explained?: string | null,
+): string | null {
+  if (result.protocol.error) return explained ?? result.protocol.error;
+  return result.success ? result.protocol.done : null;
+}
+
 export interface ActionBody { params?: unknown; confirm?: unknown; ref?: unknown; widgetId?: unknown; origin?: unknown; savedFrom?: unknown }
 
 /** A restart command returns before the host goes down; give it time to come back before the forced poll. */
@@ -159,7 +172,8 @@ export async function runWidgetAction(
           durationMs: Date.now() - started, ipAddress: ip,
         });
         if (saved && !saved.ok) return fail(saved.error, 500, 'CONFIG_NOT_STORED');
-        const message = r.protocol.error ? await explainElevatedFor(r.protocol.error, action, loaded.spec.actions) : r.protocol.done;
+        const explained = r.protocol.error ? await explainElevatedFor(r.protocol.error, action, loaded.spec.actions) : null;
+        const message = actionResultMessage({ success: ran, protocol: r.protocol }, explained);
         return ok({ success: ran, output: r.stdout, error: r.stderr, exitCode: r.exitCode, timedOut: r.timedOut, message });
       } catch (error) {
         await logAudit({

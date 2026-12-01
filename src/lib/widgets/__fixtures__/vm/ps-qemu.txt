@@ -1,0 +1,11 @@
+    1     0 /sbin/init splash
+  712     1 /usr/lib/systemd/systemd-journald
+  900     1 /usr/sbin/libvirtd --timeout 120
+ 1043   900 /usr/bin/qemu-system-x86_64 -name guest=test-nested-a,debug-threads=on -S -object {"qom-type":"memory-backend-memfd","id":"mem0","size":134217728} -machine pc,accel=kvm -m 128 -blockdev {"driver":"file","filename":"/var/lib/libvirt/images/test-nested-a.qcow2"} -uuid 6c1b0d8e-5a44-4b6f-9d2e-3f1a2b3c4d5e
+ 1500     1 /usr/lib/incus/incusd --group incus-admin --logfile /var/log/incus/incusd.log
+ 1520  1500 /usr/lib/incus/forkexec
+ 1533  1520 /usr/bin/qemu-system-x86_64 -S -name test-ivm-a -uuid 0f4c2f0e-1111-4a2b-9c3d-4e5f6a7b8c9d -daemonize -blockdev {"driver":"file","filename":"/var/lib/incus/virtual-machines/test-ivm-a/qemu.nvram"} -monitor unix:/run/incus/test-ivm-a/qemu.monitor,server,nowait
+ 1602  1520 /usr/bin/qemu-system-x86_64 -S -name test-ivm-c -m 512
+ 1700     1 /usr/bin/qemu-system-x86_64 -S -name test-lvm-a -blockdev {"driver":"file","filename":"/var/snap/lxd/common/lxd/virtual-machines/test-lvm-a/qemu.nvram"}
+ 2100     1 /usr/bin/qemu-system-x86_64 -m 1024 -hda /home/bosun/standalone.img -nographic
+ 2400  2200 vim /home/bosun/notes-qemu-system-.txt

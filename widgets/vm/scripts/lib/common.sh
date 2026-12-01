@@ -1,0 +1,84 @@
+# Virtual Machines: the helpers the Linux scripts share. detect.sh, vms.sh and control.sh include this file first and
+# then the libvirt fragment (libvirt.sh); nothing here knows a backend.
+esc() { printf '%s' "$1" | tr -d '\000-\037' | sed 's/\\/\\\\/g; s/"/\\"/g' | cut -c1-200; }
+have() { command -v "$1" >/dev/null 2>&1; }
+bool() { [ "$1" = true ] && printf true || printf false; }
+num() { case "$1" in ''|*[!0-9]*) printf 0 ;; *) printf '%s' "$1" ;; esac; }
+# A nullable number: null stays null (the backend does not know it), anything else becomes a number.
+jnum() { case "$1" in ''|null) printf null ;; *[!0-9.]*|*.*.*) printf 0 ;; *) printf '%s' "$1" ;; esac; }
+run_t() { if have timeout; then timeout "${VM_TIMEOUT:-10}" "$@"; else "$@"; fi; }
+run() { run_t "$@" 2>/dev/null; }
+now_iso() { date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date +%Y-%m-%dT%H:%M:%SZ; }
+
+backend_name() {
+  case "$1" in
+    libvirt) printf 'libvirt / KVM' ;;
+    proxmox) printf 'Proxmox VE' ;;
+    incus) printf 'Incus' ;;
+    lxd) printf 'LXD' ;;
+    virtualbox) printf 'VirtualBox' ;;
+    hyperv) printf 'Hyper-V' ;;
+    vmware) printf 'VMware (vmrun)' ;;
+    xen) printf 'Xen' ;;
+    truenas) printf 'TrueNAS' ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# Every backend normalises its own state words (and libvirt's numbers) to these five.
+norm_state() {
+  case "$1" in
+    running|blocked|shutdown|1|2|4) printf 'running' ;;
+    paused|pmsuspended|frozen|3|7) printf 'paused' ;;
+    "shut off"|shutoff|stopped|poweroff|off|5) printf 'shut off' ;;
+    saved|suspended) printf 'saved' ;;
+    *) printf 'other' ;;
+  esac
+}
+
+# Seconds as a short text for the row subtitle ("3 d 4 h", "12 min", "45 s").
+fmt_uptime() {
+  case "$1" in ''|*[!0-9]*) return ;; esac
+  if [ "$1" -ge 86400 ]; then printf '%s d %s h' "$(( $1 / 86400 ))" "$(( $1 % 86400 / 3600 ))";
+  elif [ "$1" -ge 3600 ]; then printf '%s h %s min' "$(( $1 / 3600 ))" "$(( $1 % 3600 / 60 ))";
+  elif [ "$1" -ge 60 ]; then printf '%s min' "$(( $1 / 60 ))";
+  else printf '%s s' "$1"; fi
+}
+
+# ---- what vms.sh collects: the per-backend status, the summary line and the rows ---------------------------------
+add_status() {
+  # id ok vm_count note [count_as_missing]
+  backends="${backends}${backends:+,}{\"id\":\"$(esc "$1")\",\"name\":\"$(esc "$(backend_name "$1")")\",\"ok\":$(bool "$2"),\"vm_count\":$(num "$3"),\"note\":\"$(esc "$4")\"}"
+  [ "$2" = true ] && return 0
+  [ "${5:-yes}" = yes ] || return 0
+  missing="${missing}${missing:+,}\"$(esc "$1")\""
+  missing_text="${missing_text}${missing_text:+, }$(backend_name "$1")"
+}
+
+summary_add() { summary="${summary}${summary:+; }$(backend_name "$1") $2"; }
+
+# add_row backend id name state vcpus memory_mb disk_gb uptime autostart os [kind]. vcpus, memory_mb, disk_gb and uptime
+# may be `null` when the backend does not know them; `detail_text` is the one-line summary the list shows.
+add_row() {
+  _vcpus=$(jnum "$5")
+  _mem=$(jnum "$6")
+  _disk=$(jnum "$7")
+  _up=$8
+  case "$_up" in ''|*[!0-9]*) _up=null ;; esac
+  _detail="$(backend_name "$1")"
+  [ "$_vcpus" != null ] && _detail="$_detail · $_vcpus vCPU"
+  [ "$_mem" != null ] && _detail="$_detail · $_mem MiB"
+  [ "$_disk" != null ] && _detail="$_detail · $_disk GB"
+  [ "$_up" != null ] && _detail="$_detail · up $(fmt_uptime "$_up")"
+  [ "$9" != null ] && _detail="$_detail · autostart $9"
+  [ -n "${10}" ] && _detail="$_detail · ${10}"
+  _auto=null
+  [ "$9" != null ] && _auto="\"$(esc "$9")\""
+  row="{\"backend\":\"$(esc "$1")\",\"backend_name\":\"$(esc "$(backend_name "$1")")\",\"id\":\"$(esc "$2")\",\"name\":\"$(esc "$3")\",\"state\":\"$(esc "$4")\",\"vcpus\":$_vcpus,\"memory_mb\":$_mem,\"disk_gb\":$_disk,\"uptime\":$_up,\"uptime_text\":\"$(esc "$(fmt_uptime "$_up")")\",\"detail_text\":\"$(esc "$_detail")\",\"autostart\":$_auto,\"os\":\"$(esc "${10}")\",\"kind\":\"$(esc "${11:-vm}")\",\"access\":\"$(esc "$access")\"}"
+  rows="${rows}${rows:+,}$row"
+  total=$((total + 1))
+  if [ "$4" = running ]; then
+    running=$((running + 1))
+    running_vms="${running_vms}${running_vms:+,}$row"
+  fi
+}

@@ -86,10 +86,11 @@ Both are useful beyond VMs (for example Docker or Ollama could stop polling a ho
 ### Package layout
 
 - One script per job, with a dispatcher on the `backend` parameter, and one fragment per backend through script
-  `include`s: `scripts/lib/libvirt.sh`, `scripts/lib/proxmox.sh`, `scripts/lib/incus.sh`, `scripts/lib/vbox.sh`,
-  `scripts/lib/hyperv.ps1`, `scripts/lib/vbox.ps1`.
-- Every VM row has `backend`, `id` (UUID or backend id), `name`, `state`, `vcpus`, `memory`, `disk`, `uptime`, and
-  `autostart`.
+  `include`s: `scripts/lib/libvirt.sh` and `scripts/lib/hyperv.ps1`, next to `scripts/lib/common.sh` for the helpers
+  every script shares. A backend that comes later adds its own fragment (`lib/proxmox.sh`, `lib/incus.sh`, `lib/vbox.sh`,
+  `lib/vbox.ps1`), and the three entry scripts stay dispatchers.
+- Every VM row has `backend`, `id` (a UUID/GUID), `name`, `state`, `vcpus`, `memory`, `disk`, `uptime`, and
+  `autostart` (`always`, `if-running`, `never` or `null`).
 - Row actions pass `backend` (a parameter with a fixed list of values) and `id` (anchored pattern); variant conditions
   can already read action parameters, so dispatch needs no core change.
 - Permissions: `vm.view`, `vm.scan`, `vm.control` (start, shutdown, reboot, suspend, resume), `vm.force` (force off,
@@ -101,8 +102,14 @@ Both are useful beyond VMs (for example Docker or Ollama could stop polling a ho
 
 0. Scan plus the two core additions: the widget shows what was found and why something is not usable.
 1. libvirt and Hyper-V: list with state and resources; start, shutdown, reboot, force off, suspend, resume.
-2. Proxmox, Incus and VirtualBox: list and power.
+2. Follow-ups from phase 1 and hardening of libvirt and Hyper-V: a compact row menu that fits the default widget size,
+   `autostart` as `always|if-running|never` (Hyper-V reports the real `AutomaticStartAction`), and a failed action shown
+   as a failure toast with its `ERROR:` line. The per-backend fragment layout lands here.
 3. Snapshots (list, create, revert, delete), per-VM CPU and memory history, serial console.
+
+Proxmox VE, Incus/LXD and VirtualBox move to **after Stage 3**: the two main backends (libvirt on Linux, Hyper-V on
+Windows) are made fully functional through every stage first, and the list of supported solutions stays short. Their
+live findings are kept in "Later backends (parked)" so that phase starts from real output.
 
 ## Stage 2: install
 
@@ -113,7 +120,7 @@ option and explains why.
 |---|---|---|---|
 | Debian / Ubuntu with `/dev/kvm` | libvirt / KVM | `apt install qemu-kvm libvirt-daemon-system virtinst`, add the SSH account to `libvirt`, enable the service (same pattern as Docker's host install) | No `/dev/kvm` or no `vmx`/`svm` flag: virtualization is off in the BIOS or the host is itself a VM without nested virtualization |
 | Other Linux | libvirt / KVM where the package manager is supported; otherwise explain | dnf / zypper later | same |
-| Linux, alternative | Incus | official packages or Zabbly repository | same |
+| Linux, alternative | Incus | official packages or Zabbly repository. On Ubuntu 24.04 the archive's `incus` also needs `ovmf` and `qemu-system-modules-spice` before a VM will start ("QEMU failed to run feature checks" / "There is no option group 'spice'"); install them with the same simulation step | same |
 | Windows Pro / Enterprise / Server | Hyper-V | `Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V -All` (Server: `Install-WindowsFeature Hyper-V`) | Needs a restart: the widget offers the `power` restart action (API level 19) |
 | Windows Home | VirtualBox | silent installer | Per-user VMs and the session caveat above |
 
@@ -311,7 +318,101 @@ Lessons for the next phases:
 - On Ubuntu, installing `libvirt-daemon-system` adds existing `sudo` members (here `bosun-svc`) to the `libvirt` group,
   so direct `virsh -c qemu:///system` works without sudo.
 
-Open follow-ups for phase 2:
-- At the default widget size the table's action columns are cut off; use a compact row menu or a wider default size.
-- Hyper-V `AutomaticStartAction = StartIfRunning` is reported as autostart true; show the three values instead.
-- A failed action returns HTTP 200 with `ERROR:` output; confirm the UI shows it as a failure toast.
+### Stage 1 phase 2 (follow-ups and libvirt/Hyper-V hardening; `widgets/vm` 0.3.0)
+Branch `oh/vm-phase2`, PR #133 into `feature/vm`. Package 0.3.0, widget API level unchanged (20), no DB migration.
+
+What was built:
+- One fragment per supported backend, inserted at the top of each script by the manifest's `include`:
+  `scripts/lib/common.sh` (number and text helpers, state normalisation, `add_row`/`add_status`) plus `libvirt.sh`, and
+  `hyperv.ps1` on Windows. `detect`/`vms`/`control` on both platforms are thin dispatchers on `backend`. The libvirt
+  and Hyper-V code was moved, not rewritten: the phase-1 behaviour and its tests are unchanged.
+- Follow-ups from phase 1:
+  - the per-action table columns became a compact **list** with a row menu (`row.inline`: one button at `xs`, two at
+    `sm`/`md`, four at `lg`, the rest in the "more" menu), so the default 8×7 size never cuts an action off;
+  - `autostart` is `always|if-running|never` (`null` when the backend does not say), Hyper-V reporting the real
+    `AutomaticStartAction`, and the view shows it as text instead of a yes/no badge;
+  - a failed script action is reported by its own `ERROR:` line instead of a `DONE` line (`actionResultMessage` in
+    `src/lib/widgets/runtime/run-action.ts`, generic), and the toast styles any notice carrying `ERROR:` as a failure.
+- Scope: libvirt and Hyper-V only. The manifest's `backend` parameter is `libvirt|hyperv`, the id pattern is a single
+  anchored UUID/GUID, and the `show_containers` setting is gone (no settings at all in 0.3.0). A widget saved by 0.2.0
+  upgrades without a rescan; a test covers it.
+- Detection for the other solutions stays as it was, but is now report-only: `installed: true`, `usable: false`, note
+  "… was detected, not supported yet". Nothing polls a detected-only backend and no command of it is ever run — the
+  Ubuntu LXD installer stub is still detected by its shebang and never executed.
+
+Tests: `src/lib/widgets/vm-package.test.ts` (46 tests) covers the manifest (validation, version, 0.2.0 → 0.3.0 upgrade,
+permission and `when`/confirm of every action, UUID-only ids, the compact rows, autostart as text, the script-size
+guard, the `include` lists), libvirt detection and listing (fixture based, stub binaries on `PATH`), every libvirt
+control command, the id refusals, the detection of the parked backends with proof that none of them is executed, and the
+Hyper-V scripts under `pwsh` when it is installed. `run-action.test.ts` and `screen-page.test.ts` cover the toast fix.
+`tsc --noEmit`, `vitest run` and eslint are green.
+
+Tested live (2026-12-02, image sha-4da33c9): a Windows Server 2025 Hyper-V host and the Ubuntu 24.04 libvirt host. Scan,
+list, start, suspend/resume, force off with its confirmation and the graceful-shutdown refusal all worked. Three bugs
+came out of it and are fixed on the same branch:
+
+- **Hyper-V autostart was always "never".** `AutomaticStartAction` is `Nothing`, `StartIfRunning` or `Start`; the
+  fragment matched `^Always$`, which the enum never contains. `Start` (and the older `Always`) now map to `always`.
+- **Non-ASCII output was mangled** ("Hyper-V ? 1 vCPU ? 128 MiB" instead of " · "). PowerShell writes stdout in the
+  console code page and Bosun decodes UTF-8. Core now sets `[Console]::OutputEncoding` (and `$OutputEncoding`) to UTF-8
+  without a BOM at the top of every Windows script (`UTF8_OUTPUT` in `src/lib/collect/windows.js`), guarded so a host
+  whose stdout has no console handle keeps working. Generic, not VM-specific; a test round-trips `·` and `é`.
+- **An Incus VM was reported as "Unmanaged QEMU".** The detection only excluded libvirt (`-name guest=`). It now also
+  excludes QEMU processes whose command line points at `/var/lib/incus`, `/run/incus`, `/var/lib/lxd` or
+  `/var/snap/lxd`, and those started by `incusd`, `lxd`, `forkexec`, `forkuevent`, `libvirtd` or `virtqemud` (parent),
+  so only a stand-alone QEMU is reported. A `ps` capture is the fixture (`__fixtures__/vm/ps-qemu.txt`).
+
+The live Incus 6.0.0 and VirtualBox 7.2.22 captures from 2026-12-01 stay as fixtures for the later phase (see below).
+
+Open follow-ups:
+- Core: send Windows scripts on stdin. The fragments push every `.ps1` over the plain `-EncodedCommand` limit, so they
+  travel in the gzip + `iex` bootstrap that old Defender definitions flag; the test now asserts the `cmd.exe` line
+  limit instead of the plain one.
+- libvirt/Hyper-V hardening that still needs real hosts: a graceful Hyper-V shutdown without the guest's shutdown
+  integration service (refused today), libvirt `sudo -n` on a host whose account is outside the `libvirt` group, and a
+  large host (the 35 s budget for per-domain calls).
+- Confirm the UTF-8 output switch on a host whose SSH session has no console handle: the setter is guarded, so such a
+  host falls back to the old code page instead of failing, and would need `chcp 65001` or the stdin transport.
+
+## Later backends (parked)
+
+These come after Stage 3. Nothing in the package lists or controls them today; the scan only reports them. The live
+captures are checked in under `src/lib/widgets/__fixtures__/vm/` (`incus-list.json`, `vbox-windows.txt`, with a README
+that says they are parked) so that phase starts from real output.
+
+### Incus / LXD (captured live 2026-12-01, Ubuntu 24.04, Incus 6.0.0)
+
+- `sudo -n incus list --format json` works when the SSH account is in `sudo` but not in `incus-admin`; the socket is
+  root-only otherwise. Instances are unique per project, so only the default project is listed.
+- `type` is `virtual-machine` or `container`; `status` is capitalised (`Running`, `Stopped`, `Frozen`).
+- CPU and memory limits come from `expanded_config` (`limits.cpu` may be `2`, `0-3` or `1,3`; `limits.memory` may be
+  `1GiB`), not from `config`: a profile can set them. A container without `limits.memory` must not show the host's
+  `state.memory.total`; a VM does report its own guest RAM there.
+- `boot.autostart` is absent by default (Incus then autostarts the instance, so "not set" is not "never").
+- `last_used_at` is the only uptime source, and it is `1970-01-01T00:00:00Z` for an instance that never started.
+- Power: `incus start|stop|restart|pause|resume <name>`, `stop --force` and `restart --force` for the force actions.
+- Ubuntu's `/usr/sbin/lxc` is an installer stub (lxd-installer) that installs the snap when run: it must never be
+  executed, and `incus` wins over `lxc` when both exist.
+
+### Incus VMs on Ubuntu (Stage 2)
+
+Installing Incus from the Ubuntu 24.04 archive is not enough for VMs: `ovmf` and `qemu-system-modules-spice` are needed
+before a VM will start ("QEMU failed to run feature checks" / "There is no option group 'spice'"). The Stage 2 install
+step must install them with the same simulation.
+
+### VirtualBox (captured live 2026-12-01, Windows Server 2025, 7.2.22r175245)
+
+- `VBoxManage` only sees the VMs of the account that runs it: Bosun lists and controls the SSH user's VMs and nobody
+  else's, which the scan note and the README must say.
+- `list vms` prints `"name" {uuid}` and `list runningvms` the running subset; `showvminfo <uuid> --machinereadable` has
+  `VMState` (`running`, `paused`, `poweroff`, `saved`, `aborted`), `cpus`, `memory`, `VMStateChangeTime`,
+  `autostart-enabled` and the disk keys (`SATA-0-0`, `IDE-0-0`, ...). The capture contains lines that are not `key=value`
+  (`VRDEClients==0`, a leading-space line, an unquoted value), so the parser must not lose the VM over one bad line.
+- Disk size needs one `showhdinfo <path>` per attached disk (`Capacity: ... MBytes`).
+- A saved VM is shut off from the host's point of view but keeps its memory image: Start continues where it stopped.
+- Power: `startvm <uuid> --type headless`, `controlvm <uuid> acpipowerbutton|pause|resume|poweroff|reset`. VirtualBox has
+  no graceful reboot, so Reboot is refused with a pointer at Reset.
+- On Windows the silent installer does not add `VBoxManage.exe` to `PATH`: look in `%VBOX_MSI_INSTALL_PATH%` and under
+  `%ProgramFiles%\Oracle\VirtualBox`. A VM started from an SSH session may be killed when the session ends; a
+  one-shot scheduled task (`Register-ScheduledTask` + `Start-ScheduledTask`, then unregister) is the way to start it
+  detached, and must be tested on a real host. Linux `startvm --type headless` already detaches.

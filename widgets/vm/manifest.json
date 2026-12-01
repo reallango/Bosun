@@ -2,8 +2,8 @@
   "schema": 1,
   "id": "vm",
   "name": "Virtual Machines",
-  "version": "0.2.0",
-  "description": "Find the VM software on a Linux or Windows host and list its virtual machines with their state and resources: libvirt/KVM and Hyper-V today, with the reasons a backend is not usable for this account, the host's virtualisation capabilities, and start, shutdown, reboot, suspend, resume, force off and reset. Scans on demand; nothing runs on a host where the scan found nothing.",
+  "version": "0.3.0",
+  "description": "Find the VM software on a Linux or Windows host and list its virtual machines with their state and resources. libvirt/KVM and Hyper-V are supported; the other VM software a host runs is only detected, with the reason it is not usable. Start, shutdown, reboot, suspend, resume, force off and reset, plus the host's virtualisation capabilities. Scans on demand; nothing runs on a host where the scan found nothing.",
   "author": "Bosun",
   "requires": {
     "api": 20
@@ -64,6 +64,7 @@
       "refresh_interval": 30,
       "supports_linux": true,
       "supports_windows": true,
+      "config_schema": [],
       "spec": {
         "version": 2,
         "scripts": {
@@ -72,6 +73,15 @@
             "timeoutSec": 120,
             "linux": "scripts/detect.sh",
             "windows": "scripts/detect.ps1",
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh",
+                "scripts/lib/libvirt.sh"
+              ],
+              "windows": [
+                "scripts/lib/hyperv.ps1"
+              ]
+            },
             "params": {}
           },
           "vms": {
@@ -79,6 +89,15 @@
             "timeoutSec": 60,
             "linux": "scripts/vms.sh",
             "windows": "scripts/vms.ps1",
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh",
+                "scripts/lib/libvirt.sh"
+              ],
+              "windows": [
+                "scripts/lib/hyperv.ps1"
+              ]
+            },
             "params": {
               "backends": {
                 "type": "string",
@@ -90,8 +109,8 @@
                 "type": "string",
                 "maxLength": 20,
                 "pattern": "^[a-z]*$",
-                "description": "How the scan reaches libvirt: empty, or sudo.",
-                "default": "direct"
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo."
               }
             }
           },
@@ -100,6 +119,15 @@
             "timeoutSec": 60,
             "linux": "scripts/control.sh",
             "windows": "scripts/control.ps1",
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh",
+                "scripts/lib/libvirt.sh"
+              ],
+              "windows": [
+                "scripts/lib/hyperv.ps1"
+              ]
+            },
             "params": {
               "backend": {
                 "type": "string",
@@ -114,7 +142,7 @@
                 "type": "string",
                 "maxLength": 36,
                 "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
-                "description": "The libvirt domain UUID or the Hyper-V VMId."
+                "description": "The VM's id: the domain's UUID on libvirt, the VM's GUID on Hyper-V."
               },
               "op": {
                 "type": "string",
@@ -134,8 +162,8 @@
                 "type": "string",
                 "maxLength": 20,
                 "pattern": "^[a-z]*$",
-                "description": "How the scan reaches libvirt: empty, or sudo.",
-                "default": "direct"
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo."
               }
             }
           }
@@ -238,22 +266,23 @@
                   "hyperv"
                 ],
                 "maxLength": 20,
-                "from": "backend",
-                "description": "The backend the row came from."
+                "description": "The backend the VM belongs to.",
+                "from": "backend"
               },
               "id": {
                 "type": "string",
                 "maxLength": 36,
-                "from": "id",
                 "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
-                "description": "The libvirt domain UUID or the Hyper-V VMId."
+                "description": "The VM's id: the domain's UUID on libvirt, the VM's GUID on Hyper-V.",
+                "from": "id"
               },
               "access": {
                 "type": "string",
                 "maxLength": 20,
-                "from": "access",
                 "pattern": "^[a-z]*$",
-                "description": "How the scan reaches libvirt: empty, or sudo for passwordless sudo."
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo.",
+                "from": "access"
               }
             },
             "variants": [
@@ -261,6 +290,57 @@
                 "script": "control",
                 "args": {
                   "op": "literal:start"
+                }
+              }
+            ]
+          },
+          {
+            "id": "resume",
+            "label": "Resume",
+            "icon": "play",
+            "permission": "vm.control",
+            "target": {
+              "kind": "vm",
+              "param": "id"
+            },
+            "kind": "script",
+            "after": "refresh",
+            "when": {
+              "field": "state",
+              "equals": "paused"
+            },
+            "params": {
+              "backend": {
+                "type": "string",
+                "values": [
+                  "libvirt",
+                  "hyperv"
+                ],
+                "maxLength": 20,
+                "description": "The backend the VM belongs to.",
+                "from": "backend"
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The VM's id: the domain's UUID on libvirt, the VM's GUID on Hyper-V.",
+                "from": "id"
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[a-z]*$",
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo.",
+                "from": "access"
+              }
+            },
+            "variants": [
+              {
+                "script": "control",
+                "args": {
+                  "op": "literal:resume"
                 }
               }
             ]
@@ -288,22 +368,23 @@
                   "hyperv"
                 ],
                 "maxLength": 20,
-                "from": "backend",
-                "description": "The backend the row came from."
+                "description": "The backend the VM belongs to.",
+                "from": "backend"
               },
               "id": {
                 "type": "string",
                 "maxLength": 36,
-                "from": "id",
                 "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
-                "description": "The libvirt domain UUID or the Hyper-V VMId."
+                "description": "The VM's id: the domain's UUID on libvirt, the VM's GUID on Hyper-V.",
+                "from": "id"
               },
               "access": {
                 "type": "string",
                 "maxLength": 20,
-                "from": "access",
                 "pattern": "^[a-z]*$",
-                "description": "How the scan reaches libvirt: empty, or sudo for passwordless sudo."
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo.",
+                "from": "access"
               }
             },
             "variants": [
@@ -343,22 +424,23 @@
                   "hyperv"
                 ],
                 "maxLength": 20,
-                "from": "backend",
-                "description": "The backend the row came from."
+                "description": "The backend the VM belongs to.",
+                "from": "backend"
               },
               "id": {
                 "type": "string",
                 "maxLength": 36,
-                "from": "id",
                 "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
-                "description": "The libvirt domain UUID or the Hyper-V VMId."
+                "description": "The VM's id: the domain's UUID on libvirt, the VM's GUID on Hyper-V.",
+                "from": "id"
               },
               "access": {
                 "type": "string",
                 "maxLength": 20,
-                "from": "access",
                 "pattern": "^[a-z]*$",
-                "description": "How the scan reaches libvirt: empty, or sudo for passwordless sudo."
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo.",
+                "from": "access"
               }
             },
             "variants": [
@@ -398,22 +480,23 @@
                   "hyperv"
                 ],
                 "maxLength": 20,
-                "from": "backend",
-                "description": "The backend the row came from."
+                "description": "The backend the VM belongs to.",
+                "from": "backend"
               },
               "id": {
                 "type": "string",
                 "maxLength": 36,
-                "from": "id",
                 "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
-                "description": "The libvirt domain UUID or the Hyper-V VMId."
+                "description": "The VM's id: the domain's UUID on libvirt, the VM's GUID on Hyper-V.",
+                "from": "id"
               },
               "access": {
                 "type": "string",
                 "maxLength": 20,
-                "from": "access",
                 "pattern": "^[a-z]*$",
-                "description": "How the scan reaches libvirt: empty, or sudo for passwordless sudo."
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo.",
+                "from": "access"
               }
             },
             "variants": [
@@ -424,116 +507,6 @@
                 }
               }
             ]
-          },
-          {
-            "id": "resume",
-            "label": "Resume",
-            "icon": "play",
-            "permission": "vm.control",
-            "target": {
-              "kind": "vm",
-              "param": "id"
-            },
-            "kind": "script",
-            "after": "refresh",
-            "when": {
-              "field": "state",
-              "equals": "paused"
-            },
-            "params": {
-              "backend": {
-                "type": "string",
-                "values": [
-                  "libvirt",
-                  "hyperv"
-                ],
-                "maxLength": 20,
-                "from": "backend",
-                "description": "The backend the row came from."
-              },
-              "id": {
-                "type": "string",
-                "maxLength": 36,
-                "from": "id",
-                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
-                "description": "The libvirt domain UUID or the Hyper-V VMId."
-              },
-              "access": {
-                "type": "string",
-                "maxLength": 20,
-                "from": "access",
-                "pattern": "^[a-z]*$",
-                "description": "How the scan reaches libvirt: empty, or sudo for passwordless sudo."
-              }
-            },
-            "variants": [
-              {
-                "script": "control",
-                "args": {
-                  "op": "literal:resume"
-                }
-              }
-            ]
-          },
-          {
-            "id": "destroy",
-            "label": "Force off",
-            "icon": "square",
-            "permission": "vm.force",
-            "target": {
-              "kind": "vm",
-              "param": "id"
-            },
-            "kind": "script",
-            "after": "refresh",
-            "when": {
-              "field": "state",
-              "in": [
-                "running",
-                "paused",
-                "saved",
-                "other"
-              ]
-            },
-            "params": {
-              "backend": {
-                "type": "string",
-                "values": [
-                  "libvirt",
-                  "hyperv"
-                ],
-                "maxLength": 20,
-                "from": "backend",
-                "description": "The backend the row came from."
-              },
-              "id": {
-                "type": "string",
-                "maxLength": 36,
-                "from": "id",
-                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
-                "description": "The libvirt domain UUID or the Hyper-V VMId."
-              },
-              "access": {
-                "type": "string",
-                "maxLength": 20,
-                "from": "access",
-                "pattern": "^[a-z]*$",
-                "description": "How the scan reaches libvirt: empty, or sudo for passwordless sudo."
-              }
-            },
-            "variants": [
-              {
-                "script": "control",
-                "args": {
-                  "op": "literal:destroy"
-                }
-              }
-            ],
-            "confirm": {
-              "title": "Force off {name}?",
-              "text": "This is a hard power off: the guest is not asked, and unsaved data in it is lost.",
-              "destructive": true
-            }
           },
           {
             "id": "reset",
@@ -558,22 +531,23 @@
                   "hyperv"
                 ],
                 "maxLength": 20,
-                "from": "backend",
-                "description": "The backend the row came from."
+                "description": "The backend the VM belongs to.",
+                "from": "backend"
               },
               "id": {
                 "type": "string",
                 "maxLength": 36,
-                "from": "id",
                 "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
-                "description": "The libvirt domain UUID or the Hyper-V VMId."
+                "description": "The VM's id: the domain's UUID on libvirt, the VM's GUID on Hyper-V.",
+                "from": "id"
               },
               "access": {
                 "type": "string",
                 "maxLength": 20,
-                "from": "access",
                 "pattern": "^[a-z]*$",
-                "description": "How the scan reaches libvirt: empty, or sudo for passwordless sudo."
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo.",
+                "from": "access"
               }
             },
             "variants": [
@@ -589,14 +563,75 @@
               "text": "This is a hard reset: the guest is not asked, and unsaved data in it is lost.",
               "destructive": true
             }
+          },
+          {
+            "id": "destroy",
+            "label": "Force off",
+            "icon": "power",
+            "permission": "vm.force",
+            "target": {
+              "kind": "vm",
+              "param": "id"
+            },
+            "kind": "script",
+            "after": "refresh",
+            "when": {
+              "field": "state",
+              "in": [
+                "running",
+                "paused",
+                "saved",
+                "other"
+              ]
+            },
+            "params": {
+              "backend": {
+                "type": "string",
+                "values": [
+                  "libvirt",
+                  "hyperv"
+                ],
+                "maxLength": 20,
+                "description": "The backend the VM belongs to.",
+                "from": "backend"
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The VM's id: the domain's UUID on libvirt, the VM's GUID on Hyper-V.",
+                "from": "id"
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[a-z]*$",
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo.",
+                "from": "access"
+              }
+            },
+            "variants": [
+              {
+                "script": "control",
+                "args": {
+                  "op": "literal:destroy"
+                }
+              }
+            ],
+            "confirm": {
+              "title": "Force off {name}?",
+              "text": "This is a hard power off: the guest is not asked, and unsaved data in it is lost.",
+              "destructive": true
+            }
           }
         ],
         "looks": {
-          "default": "table",
+          "default": "list",
           "options": [
             {
-              "id": "table",
-              "label": "Table"
+              "id": "list",
+              "label": "List"
             },
             {
               "id": "dashboard",
@@ -623,7 +658,7 @@
             },
             {
               "type": "text",
-              "text": "Checking the usable backends\u2026",
+              "text": "Checking the usable backends…",
               "when": {
                 "all": [
                   {
@@ -680,7 +715,10 @@
                   },
                   {
                     "field": "config.look",
-                    "equals": "table"
+                    "in": [
+                      "list",
+                      "table"
+                    ]
                   }
                 ]
               },
@@ -689,74 +727,36 @@
                   "type": "view",
                   "path": "vms",
                   "view": {
-                    "type": "table",
-                    "columns": [
-                      {
-                        "title": "Name",
-                        "value": "{name}",
-                        "sort": "name"
-                      },
-                      {
-                        "title": "Backend",
-                        "value": "{backend_name}",
-                        "sort": "backend"
-                      },
-                      {
-                        "title": "State",
-                        "value": "{state}",
-                        "format": "badge",
-                        "sort": "state",
-                        "tones": {
-                          "running": "success",
-                          "paused": "warning",
-                          "saved": "warning",
-                          "other": "danger"
+                    "type": "list",
+                    "row": {
+                      "dot": {
+                        "field": "state",
+                        "colors": {
+                          "running": "green",
+                          "paused": "amber",
+                          "saved": "amber",
+                          "shut off": "gray",
+                          "other": "red"
                         }
                       },
-                      {
-                        "title": "vCPU",
-                        "value": "{vcpus}",
-                        "sort": "vcpus"
-                      },
-                      {
-                        "title": "Memory",
-                        "value": "{memory_mb}",
-                        "format": "mb",
-                        "sort": "memory_mb"
-                      },
-                      {
-                        "title": "Disk",
-                        "value": "{disk_gb} GB",
-                        "sort": "disk_gb",
-                        "hideBelow": "md"
-                      },
-                      {
-                        "title": "Uptime",
-                        "value": "{uptime}",
-                        "format": "duration",
-                        "sort": "uptime",
-                        "hideBelow": "md"
-                      },
-                      {
-                        "title": "Autostart",
-                        "value": "{autostart}",
-                        "format": "badge",
-                        "sort": "autostart",
-                        "hideBelow": "lg"
+                      "title": "{name}",
+                      "badge": "{state}",
+                      "subtitle": "{detail_text}",
+                      "actions": [
+                        "start",
+                        "resume",
+                        "shutdown",
+                        "reboot",
+                        "suspend",
+                        "reset",
+                        "destroy"
+                      ],
+                      "inline": {
+                        "xs": 1,
+                        "sm": 2,
+                        "md": 2,
+                        "lg": 4
                       }
-                    ],
-                    "rowActions": [
-                      "start",
-                      "shutdown",
-                      "reboot",
-                      "suspend",
-                      "resume",
-                      "destroy",
-                      "reset"
-                    ],
-                    "defaultSort": {
-                      "column": "Name",
-                      "dir": "asc"
                     },
                     "empty": "No VMs on this server"
                   }
@@ -830,6 +830,10 @@
                     "value": "{backend_name}"
                   },
                   {
+                    "title": "Autostart",
+                    "value": "{autostart}"
+                  },
+                  {
                     "title": "Uptime",
                     "value": "{uptime}",
                     "format": "duration"
@@ -837,7 +841,6 @@
                 ],
                 "rowActions": [
                   "shutdown",
-                  "reboot",
                   "destroy"
                 ],
                 "empty": "No VM is running"
@@ -887,6 +890,7 @@
                         "tones": {
                           "usable": "success",
                           "installed": "warning",
+                          "unsupported": "warning",
                           "managed": "warning",
                           "absent": "danger"
                         }
