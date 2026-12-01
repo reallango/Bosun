@@ -21,6 +21,12 @@ export function invalidateDatasetCache(serverId: string, widgetType: string, dat
   for (const key of Array.from(cache.keys())) if (prefixes.some(prefix => key.startsWith(prefix))) cache.delete(key);
 }
 
+/** Drop every dataset of one server, across widget types (a reboot makes all of them stale). */
+export function invalidateServerDatasetCache(serverId: string): void {
+  const prefix = `${serverId}|`;
+  for (const key of Array.from(cache.keys())) if (key.startsWith(prefix)) cache.delete(key);
+}
+
 /** Drop every dataset of one widget type, for some servers or for every server (`null`). */
 export function invalidateAllDatasetCache(widgetType: string, serverIds: readonly string[] | null): void {
   for (const key of Array.from(cache.keys())) {

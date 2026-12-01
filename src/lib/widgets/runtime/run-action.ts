@@ -18,10 +18,13 @@ import { getJob, getOriginEnc, redactParams } from '@/lib/widgets/jobs/store';
 import { explainElevatedFor } from '@/lib/widgets/runtime/elevated';
 import { unsealParams } from '@/lib/widgets/runtime/dataset-secrets';
 import { targetName } from '@/lib/widgets/runtime/sealed-secrets';
-import { invalidateActionDatasets } from '@/lib/widgets/runtime/invalidate';
+import { invalidateActionDatasets, invalidateServerPackageData } from '@/lib/widgets/runtime/invalidate';
 import { performServerPower } from '@/lib/servers/power';
 
 export interface ActionBody { params?: unknown; confirm?: unknown; ref?: unknown; widgetId?: unknown; origin?: unknown; savedFrom?: unknown }
+
+/** A restart command returns before the host goes down; give it time to come back before the forced poll. */
+const POWER_RESTART_SETTLE_MS = 15_000;
 
 export async function runWidgetAction(
   auth: TokenPayload, serverId: string, loaded: LoadedSpec, action: ActionSpec, body: ActionBody,
@@ -76,9 +79,13 @@ export async function runWidgetAction(
         details: JSON.stringify({ widget: widgetType, action: actionId, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), power: action.power }).slice(0, 900),
         ipAddress: ip,
       });
-      // The host is about to go down: ask the poller to collect again. After the reboot the first successful poll
-      // forces every package collector, so the stale "restart required" clears once the host answers.
-      await rqlite.execute('UPDATE servers SET poll_requested_at = ? WHERE id = ?', [Date.now(), serverId]).catch(() => undefined);
+      // The host is about to go down: everything the package collectors stored for it is stale, and polling now would
+      // only collect the pre-reboot answer again. Drop it and ask for a forced poll once the host has had time to come
+      // back; a poll that still fails forces a full collection when the connection returns.
+      await invalidateServerPackageData(serverId);
+      if (outcome.action === 'restart') {
+        await rqlite.execute('UPDATE servers SET poll_requested_at = ? WHERE id = ?', [Date.now() + POWER_RESTART_SETTLE_MS, serverId]).catch(() => undefined);
+      }
       return ok({ success: true, action: outcome.action });
     }
 

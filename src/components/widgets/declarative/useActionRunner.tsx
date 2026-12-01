@@ -101,8 +101,10 @@ export function useActionRunner(o: Options) {
         setNotice(`${action.power === 'shutdown' ? 'Shutdown' : 'Restart'} sent to ${name}`);
       } else if (action.result === 'text') setOutput({ title: `${action.label}${row && o.rowTitle ? `: ${o.rowTitle(row)}` : ''}`, text: text || '(no output)' });
       else if (action.result === 'toast') setNotice(`${action.label}: ${d.message || (text ? text.split('\n')[0].slice(0, 120) : 'done')}`);
-      // A power action takes the host down: look again once it is back (the poller also re-checks its data).
-      if (action.after === 'refresh' || action.kind === 'power') setTimeout(o.changed, action.kind === 'power' ? 10_000 : 2500);
+      // A power action takes the host down: look again once it is back (the poller also re-checks its data after the
+      // settle delay, so the second look sees the post-reboot answer).
+      if (action.kind === 'power') { setTimeout(o.changed, 10_000); setTimeout(o.changed, 30_000); }
+      else if (action.after === 'refresh') setTimeout(o.changed, 2500);
       return {};
     } finally {
       setBusy(null);
