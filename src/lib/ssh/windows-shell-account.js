@@ -25,6 +25,13 @@ const WINDOWS_ADMIN_LIKE_NAMES = ['administrators', 'server operators', 'account
 const psq = (s) => `'${String(s).replace(/'/g, "''")}'`;
 
 /**
+ * How sshd_config splits an AllowUsers/AllowGroups value: a double-quoted token may contain spaces
+ * (`AllowGroups administrators "openssh users"`, the Windows Server 2025 default), so a plain
+ * whitespace split would read that as `"openssh` and `users"` and warn on every host.
+ */
+const ALLOW_TOKEN_PATTERN = '"([^"]*)"|(\\S+)';
+
+/**
  * Script (run by the Windows administrator) that creates or repairs the shell account:
  *  - a local account with a long random password that is never stored or shown (Windows will
  *    not allow a key logon for an account without one, and nobody needs to know it);
@@ -40,6 +47,39 @@ const psq = (s) => `'${String(s).replace(/'/g, "''")}'`;
  * @param {{ account: string, publicKey: string, replaceKeys: boolean }} opts
  * @returns {string}
  */
+function allowExclusionCheckScript() {
+  return `
+# AllowGroups/AllowUsers: report an exclusion, never edit it. Who may log in is the administrator's
+# decision and Bosun is only guessing at an old or hand-edited config. Reads $cfg, $acct, $myGroups.
+$excluded = $null
+if (Test-Path $cfg) {
+  foreach ($l in ([System.IO.File]::ReadAllLines($cfg))) {
+    # Only the global section: after the first Match line everything belongs to that block.
+    if ($l -match '^\\s*Match\\s+') { break }
+    $t = $l.Trim()
+    if ($t -match '^AllowUsers\\s+(.+)$') {
+      $value = $matches[1]
+      $ok = $false
+      foreach ($m in [regex]::Matches($value, '${ALLOW_TOKEN_PATTERN}')) {
+        $v = $(if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value })
+        if (($v -split '@')[0] -ieq $acct) { $ok = $true }
+      }
+      if (-not $ok) { $excluded = $t }
+    } elseif ($t -match '^AllowGroups\\s+(.+)$') {
+      $value = $matches[1]
+      $ok = $false
+      foreach ($m in [regex]::Matches($value, '${ALLOW_TOKEN_PATTERN}')) {
+        $v = $(if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value })
+        if ($myGroups -contains $v) { $ok = $true }
+      }
+      if (-not $ok) { $excluded = $t }
+    }
+  }
+}
+if ($excluded) { Write-Output ('BOSUN_ALLOW_EXCLUDES ' + $excluded) }
+`;
+}
+
 function windowsShellAccountScript(opts) {
   const sids = WINDOWS_ADMIN_LIKE_SIDS.map(psq).join(',');
   return `
@@ -193,26 +233,10 @@ Write-Output ('BOSUN_KEYFILE ' + $ak)
 try { Write-Output ('BOSUN_KEYOWNER ' + (Get-Acl -LiteralPath $ak).Owner) } catch { }
 Write-Output ('BOSUN_ADMINS ' + [bool]$adminsOf)
 Write-Output ('BOSUN_SSH_GROUP ' + $(if ($sshInGroup) { 'added' } else { 'absent' }))
-# AllowGroups/AllowUsers: report an exclusion, never edit it. Who may log in is the administrator's decision
-# and Bosun is only guessing at an old or hand-edited config.
-$excluded = $null
-if (Test-Path $cfg) {
-  $myGroups = @('Users', 'Everyone', 'Authenticated Users')
-  try { $myGroups += @(([ADSI]('WinNT://' + $env:COMPUTERNAME + '/' + $acct + ',user')).Groups() | ForEach-Object { $_.Name }) } catch { }
-  foreach ($l in ([System.IO.File]::ReadAllLines($cfg))) {
-    $t = $l.Trim()
-    if ($t -match '^AllowUsers\\s+(.+)$') {
-      $ok = $false
-      foreach ($u in ($matches[1] -split '\\s+')) { if ((($u -split '@')[0]).Trim('"') -ieq $acct) { $ok = $true } }
-      if (-not $ok) { $excluded = $t }
-    } elseif ($t -match '^AllowGroups\\s+(.+)$') {
-      $ok = $false
-      foreach ($g in ($matches[1] -split '\\s+')) { if ($myGroups -contains $g.Trim('"')) { $ok = $true } }
-      if (-not $ok) { $excluded = $t }
-    }
-  }
-}
-if ($excluded) { Write-Output ('BOSUN_ALLOW_EXCLUDES ' + $excluded) }
+$myGroups = @('Users', 'Everyone', 'Authenticated Users')
+if ($sshInGroup) { $myGroups += @($sshUsers.Name) }
+try { $myGroups += @(([ADSI]('WinNT://' + $env:COMPUTERNAME + '/' + $acct + ',user')).Groups() | ForEach-Object { $_.Name }) } catch { }
+${allowExclusionCheckScript()}
 Write-Output 'BOSUN_SHELL_OK'
 if ($restricted) { Write-Output 'BOSUN_SSHD_RESTRICTED' } else { Write-Output 'BOSUN_SSHD_UNCHANGED' }
 Restart-Service sshd -ErrorAction SilentlyContinue
@@ -272,5 +296,6 @@ function parseWindowsShellVerification(stdout, expectedAccount) {
 }
 
 module.exports = {
-  WINDOWS_ADMIN_LIKE_SIDS, WINDOWS_ADMIN_LIKE_NAMES, windowsShellAccountScript, WINDOWS_SHELL_VERIFY_COMMAND, parseWindowsShellVerification,
+  WINDOWS_ADMIN_LIKE_SIDS, WINDOWS_ADMIN_LIKE_NAMES, ALLOW_TOKEN_PATTERN, allowExclusionCheckScript,
+  windowsShellAccountScript, WINDOWS_SHELL_VERIFY_COMMAND, parseWindowsShellVerification,
 };
