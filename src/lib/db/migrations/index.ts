@@ -1008,6 +1008,13 @@ const V32_REGISTRY_BUDGET: string[] = [
     `CREATE INDEX IF NOT EXISTS idx_registry_digests_checked ON registry_digests(checked_at)`,
 ];
 
+// V33: only Docker Hub has a known default share. Another registry has no limit until it reports ratelimit-* headers;
+// existing rows start as "not reported", so they stop using Docker Hub's default. A 429 also stores a short backoff.
+const V33_REGISTRY_BUDGET_LIMITS: string[] = [
+    `ALTER TABLE registry_budget ADD COLUMN limit_reported INTEGER NOT NULL DEFAULT 0`,
+    `ALTER TABLE registry_budget ADD COLUMN backoff_until INTEGER NOT NULL DEFAULT 0`,
+];
+
 export const MIGRATIONS: Migration[] = [
     {
         version: 1,
@@ -1049,6 +1056,7 @@ export const MIGRATIONS: Migration[] = [
     { version: 30, name: 'reachability_gate_urls', statements: V30_REACHABILITY_GATE_URLS },
     V31_FINE_GRID,
     { version: 32, name: 'registry_budget', statements: V32_REGISTRY_BUDGET },
+    { version: 33, name: 'registry_budget_limits', statements: V33_REGISTRY_BUDGET_LIMITS },
 ];
 
 /** The schema version this build expects. */

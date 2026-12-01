@@ -10,12 +10,12 @@ const rows = [
 ];
 
 function fakeStore(initial: { spent?: number; limit?: number; cache?: { registry: string; ref: string; digest: string; checked_at: number }[] } = {}) {
-  type Row = { window_start: number; window_sec: number; limit_count: number; remaining: number | null; spent: number; reserved: number };
+  type Row = { window_start: number; window_sec: number; limit_count: number; remaining: number | null; spent: number; reserved: number; limit_reported: number; backoff_until: number };
   const budget = new Map<string, Row>();
   const cache = [...(initial.cache ?? [])];
   const key = (r: string, l: string) => `${r}|${l}`;
   if (initial.spent || initial.limit) {
-    budget.set('docker.io|scoped', { window_start: 1_700_000_000, window_sec: 21600, limit_count: initial.limit ?? 100, remaining: null, spent: initial.spent ?? 0, reserved: 0 });
+    budget.set('docker.io|scoped', { window_start: 1_700_000_000, window_sec: 21600, limit_count: initial.limit ?? 100, remaining: null, spent: initial.spent ?? 0, reserved: 0, limit_reported: 0, backoff_until: 0 });
   }
   const query = async (sql: string, params: unknown[]) => {
     if (sql.startsWith('SELECT id, name, public_fields, servers')) {
@@ -30,20 +30,20 @@ function fakeStore(initial: { spent?: number; limit?: number; cache?: { registry
     }
     if (sql.startsWith('SELECT window_start')) {
       const row = budget.get(key(String(params[0]), String(params[1])));
-      return { values: row ? [[row.window_start, row.window_sec, row.limit_count, row.remaining, row.spent, row.reserved]] : [] };
+      return { values: row ? [[row.window_start, row.window_sec, row.limit_count, row.remaining, row.spent, row.reserved, row.limit_reported, row.backoff_until]] : [] };
     }
     if (sql.startsWith('SELECT ref, digest')) {
       return { values: cache.filter(c => c.registry === params[0] && c.checked_at >= Number(params[1])).map(c => [c.ref, c.digest, c.checked_at]) };
     }
     if (sql.startsWith('SELECT registry, login')) {
-      return { values: Array.from(budget.entries()).map(([k, v]) => { const [registry, login] = k.split('|'); return [registry, login, v.window_start, v.window_sec, v.limit_count, v.remaining, v.spent, v.reserved, 1_700_000_000]; }) };
+      return { values: Array.from(budget.entries()).map(([k, v]) => { const [registry, login] = k.split('|'); return [registry, login, v.window_start, v.window_sec, v.limit_count, v.remaining, v.spent, v.reserved, 1_700_000_000, v.limit_reported, v.backoff_until]; }) };
     }
     throw new Error(`unexpected query: ${sql}`);
   };
   const execute = async (sql: string, params: unknown[]) => {
     if (sql.startsWith('INSERT OR IGNORE')) {
       const k = key(String(params[0]), String(params[1]));
-      if (!budget.has(k)) budget.set(k, { window_start: Number(params[2]), window_sec: Number(params[3]), limit_count: Number(params[4]), remaining: null, spent: 0, reserved: 0 });
+      if (!budget.has(k)) budget.set(k, { window_start: Number(params[2]), window_sec: Number(params[3]), limit_count: Number(params[4]), remaining: null, spent: 0, reserved: 0, limit_reported: 0, backoff_until: 0 });
       return { rows_affected: 1 };
     }
     if (sql.startsWith('UPDATE registry_budget SET window_start')) {
@@ -53,20 +53,22 @@ function fakeStore(initial: { spent?: number; limit?: number; cache?: { registry
     }
     if (sql.startsWith('UPDATE registry_budget SET reserved = reserved +')) {
       const row = budget.get(key(String(params[2]), String(params[3])));
-      if (row && row.spent + row.reserved + Number(params[4]) <= Number(params[5])) {
+      if (row && (params[4] == null || row.spent + row.reserved + Number(params[4]) <= Number(params[5]))) {
         row.reserved += Number(params[0]);
         return { rows_affected: 1 };
       }
       return { rows_affected: 0 };
     }
     if (sql.startsWith('UPDATE registry_budget SET\n         reserved = MAX')) {
-      const row = budget.get(key(String(params[6]), String(params[7])));
+      const row = budget.get(key(String(params[8]), String(params[9])));
       if (row) {
         row.reserved = Math.max(0, row.reserved - Number(params[0]));
         row.spent += Number(params[1]);
         if (params[2] != null) row.limit_count = Number(params[2]);
         if (params[3] != null) row.window_sec = Number(params[3]);
         if (params[4] != null) row.remaining = Number(params[4]);
+        if (params[5] != null) row.limit_reported = 1;
+        row.backoff_until = Math.max(row.backoff_until, Number(params[6]) || 0);
       }
       return { rows_affected: 1 };
     }
@@ -253,21 +255,80 @@ describe('checkRegistryImages', () => {
     expect(row!.spent + row!.reserved).toBeLessThanOrEqual(33);
   });
 
-  it('marks cached results as stale when the budget is exhausted', async () => {
-    const store = fakeStore({
-      spent: 33, limit: 100,
-      cache: [{ registry: 'docker.io', ref: 'library/nginx:1', digest: 'sha256:new', checked_at: 1_699_000_000 }],
-    });
-    const client = { headManifest: vi.fn(async () => ({ kind: 'ok', digest: 'sha256:new' })) };
+  it('does not cap a registry other than Docker Hub at 33 when it reports no limit', async () => {
+    const store = fakeStore();
+    const client = { headManifest: vi.fn(async () => ({ kind: 'ok', digest: 'sha256:x' })) };
+    const local = {
+      docker_images: 50,
+      rows: Array.from({ length: 50 }, (_, i) => localRow(`ghcr.io/owner/app${i}:1`, 'sha256:x', { container: `c${i}` })),
+    };
     const checked = await checkRegistryImages({
       query: store.query, execute: store.execute, packageId: 'docker', serverId: 's1',
-      cacheSec: 300, local: { docker_images: 1, rows: [localRow('nginx:1', 'sha256:old')] },
-      now: 1_700_000_000, decrypt: (v: string) => v, client: client as never, maxPerRun: 100,
+      cacheSec: 0, local, now: 1_700_000_000, decrypt: (v: string) => v, client: client as never, maxPerRun: 100,
     });
+    expect(client.headManifest).toHaveBeenCalledTimes(50);
+    expect(store.budget.get('ghcr.io|anonymous')).toMatchObject({ limit_count: 0, limit_reported: 0, spent: 50 });
+    expect(checked.summary).toMatchObject({ checked: 50, skipped: 0, rate_limited: false });
+  });
+
+  it('uses one third of a limit another registry reports, and marks the rest as budget-skipped', async () => {
+    const store = fakeStore();
+    store.budget.set('ghcr.io|anonymous', {
+      window_start: 1_700_000_000, window_sec: 21600, limit_count: 30, remaining: 30,
+      spent: 0, reserved: 0, limit_reported: 1, backoff_until: 0,
+    });
+    const client = { headManifest: vi.fn(async () => ({ kind: 'ok', digest: 'sha256:x' })) };
+    const local = {
+      docker_images: 50,
+      rows: Array.from({ length: 50 }, (_, i) => localRow(`ghcr.io/owner/app${i}:1`, 'sha256:x', { container: `c${i}` })),
+    };
+    const checked = await checkRegistryImages({
+      query: store.query, execute: store.execute, packageId: 'docker', serverId: 's1',
+      cacheSec: 0, local, now: 1_700_000_000, decrypt: (v: string) => v, client: client as never, maxPerRun: 100,
+    });
+    expect(client.headManifest).toHaveBeenCalledTimes(10);
+    expect(store.budget.get('ghcr.io|anonymous')).toMatchObject({ limit_count: 30, limit_reported: 1, spent: 10 });
+    expect(checked.summary).toMatchObject({ skipped: 40, rate_limited: true });
+    expect(checked.rows[49].note).toContain('keeping under ghcr.io rate limit');
+  });
+
+  it('uses a limit reported during the run for the rest of that run', async () => {
+    const store = fakeStore();
+    const client = {
+      headManifest: vi.fn(async () => ({ kind: 'ok', digest: 'sha256:x', rateLimit: { limit: 30, windowSec: 21600, remaining: 30 } })),
+    };
+    const local = {
+      docker_images: 50,
+      rows: Array.from({ length: 50 }, (_, i) => localRow(`ghcr.io/owner/app${i}:1`, 'sha256:x', { container: `c${i}` })),
+    };
+    await checkRegistryImages({
+      query: store.query, execute: store.execute, packageId: 'docker', serverId: 's1',
+      cacheSec: 0, local, now: 1_700_000_000, decrypt: (v: string) => v, client: client as never, maxPerRun: 100,
+    });
+    expect(client.headManifest.mock.calls.length).toBeLessThanOrEqual(10);
+    expect(store.budget.get('ghcr.io|anonymous')).toMatchObject({ limit_count: 30, limit_reported: 1 });
+  });
+
+  it('backs off a registry that answers 429 and checks it again after the backoff', async () => {
+    const store = fakeStore();
+    const client = { headManifest: vi.fn(async () => ({ kind: 'rate_limited', status: 429 })) };
+    const opts = {
+      query: store.query, execute: store.execute, packageId: 'docker', serverId: 's1',
+      cacheSec: 0, local: { docker_images: 1, rows: [localRow('ghcr.io/owner/app:1', 'sha256:x')] },
+      decrypt: (v: string) => v, client: client as never,
+    };
+    const first = await checkRegistryImages({ ...opts, now: 1_700_000_000 });
+    expect(first.rows[0].note).toBe('rate limited by ghcr.io');
+    expect(store.budget.get('ghcr.io|anonymous')!.backoff_until).toBe(1_700_000_900);
+
+    client.headManifest.mockClear();
+    const during = await checkRegistryImages({ ...opts, now: 1_700_000_060 });
     expect(client.headManifest).not.toHaveBeenCalled();
-    expect(checked.rows[0]).toMatchObject({ update: 'available', remote_digest: 'sha256:new' });
-    expect(checked.rows[0].note).toContain('keeping under Docker Hub rate limit');
-    expect(checked.summary).toMatchObject({ rate_limited: true, skipped: 1 });
+    expect(during.rows[0].note).toContain('rate limited by ghcr.io');
+
+    const after = await checkRegistryImages({ ...opts, now: 1_700_000_901 });
+    expect(client.headManifest).toHaveBeenCalledTimes(1);
+    expect(after.rows[0].note).toBe('rate limited by ghcr.io');
   });
 });
 

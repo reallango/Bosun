@@ -10,7 +10,7 @@
  */
 
 const {
-  DOCKER_HUB, MAX_PER_RUN, createRegistryBudget, normalizeRegistry, registryOfImage,
+  DOCKER_HUB, MAX_PER_RUN, RATE_LIMIT_BACKOFF_SEC, createRegistryBudget, normalizeRegistry, registryOfImage,
 } = require('./registry-budget');
 const { createRegistryClient, isLoopbackRegistry, parseImageRef } = require('./registry-client');
 
@@ -177,7 +177,7 @@ function noteForResult(result, { login, maybe, registry }) {
     case 'not_found':
       if (!login && maybe && registry === DOCKER_HUB) return NOTE.builtLocally;
       return NOTE.notFound;
-    case 'rate_limited': return NOTE.rateLimited;
+    case 'rate_limited': return `rate limited by ${registry}`;
     case 'unreachable': return NOTE.unreachable;
     case 'timeout': return NOTE.timeout;
     default: return NOTE.failed;
@@ -218,8 +218,11 @@ async function checkRegistryImages({
     if (!registries.has(parsed.registry)) {
       const login = logins.get(parsed.registry) || null;
       const loginId = login ? login.id : 'anonymous';
-      const reserved = await budget.reserve(parsed.registry, loginId, maxPerRun);
-      registries.set(parsed.registry, { registry: parsed.registry, login, loginId, reserved, left: reserved.allowance, used: 0, headers: null });
+      const reserved = await budget.reserve(parsed.registry, loginId, maxPerRun, { requireReported: parsed.registry !== DOCKER_HUB });
+      registries.set(parsed.registry, {
+        registry: parsed.registry, login, loginId, reserved, left: reserved.allowance, used: 0, headers: null,
+        backoff: !!reserved.backoff, backoffUntil: reserved.backoffUntil || 0,
+      });
     }
   }
 
@@ -242,8 +245,12 @@ async function checkRegistryImages({
       item.result = { kind: 'cached', digest: fresh.get(item.key).digest, checkedAt: fresh.get(item.key).checkedAt };
       continue;
     }
+    if (state.backoff) {
+      item.result = { kind: 'skipped', reason: 'backoff', backoffUntil: state.backoffUntil };
+      continue;
+    }
     if (state.left <= 0) {
-      item.result = { kind: 'skipped' };
+      item.result = { kind: 'skipped', reason: state.reserved.cap == null ? 'per-run' : 'budget' };
       continue;
     }
     state.left -= 1;
@@ -255,14 +262,27 @@ async function checkRegistryImages({
   const newDigests = [];
   await mapLimit(tasks, concurrency, async (item) => {
     const state = registries.get(item.registry);
+    if (state.backoff) {
+      item.result = { kind: 'skipped', reason: 'backoff', backoffUntil: state.backoffUntil };
+      return;
+    }
+    // A header seen during this run can lower the share below the reservation (a registry other than Docker Hub).
+    const liveLimit = state.headers && Number(state.headers.limit) > 0 ? Number(state.headers.limit) : null;
+    const liveCap = liveLimit == null ? null : Math.floor(liveLimit / 3);
+    if (liveCap != null && state.used >= liveCap) {
+      item.result = { kind: 'skipped', reason: 'budget' };
+      return;
+    }
+    state.used += 1;
     const result = await registryClient.headManifest({
       registry: item.registry, repository: item.repository, tag: item.tag, login: state.login,
     });
     item.result = result;
-    state.used += 1;
     if (result.rateLimit) state.headers = result.rateLimit;
     if (result.kind === 'rate_limited') {
       rateLimited = true;
+      state.backoff = true;
+      state.backoffUntil = now + RATE_LIMIT_BACKOFF_SEC;
       if (!rateLimitedAt) rateLimitedAt = isoAt(now);
     }
     if (result.kind === 'ok') {
@@ -277,6 +297,8 @@ async function checkRegistryImages({
   for (const item of refs.values()) {
     if (item.result.kind !== 'skipped') continue;
     skipped += 1;
+    // Beyond the per-run maximum is not a rate limit; a budget share or a backoff is.
+    if (item.result.reason === 'per-run') continue;
     rateLimited = true;
     if (!rateLimitedAt) rateLimitedAt = isoAt(now);
   }
@@ -290,6 +312,7 @@ async function checkRegistryImages({
       limit: state.headers ? state.headers.limit : null,
       windowSec: state.headers ? state.headers.windowSec : null,
       remaining: state.headers ? state.headers.remaining : null,
+      backoffUntil: state.backoff ? state.backoffUntil : null,
     });
   }
   if (newDigests.length) await budget.storeDigests(newDigests);
@@ -323,11 +346,15 @@ async function checkRegistryImages({
         note = '';
       } else if (result.kind === 'skipped') {
         const known = lastKnown.get(key);
-        if (known) {
-          remoteDigest = known.digest;
-          note = `not checked: keeping under Docker Hub rate limit (last checked ${isoAt(known.checkedAt)})`;
+        if (known) remoteDigest = known.digest;
+        const last = known ? ` (last checked ${isoAt(known.checkedAt)})` : '';
+        if (result.reason === 'backoff') {
+          note = `rate limited by ${registry}${result.backoffUntil ? ` (retry after ${isoAt(result.backoffUntil)})` : ''}`;
+        } else if (result.reason === 'per-run') {
+          note = `not checked: per-run limit of ${maxPerRun} lookups${last}`;
         } else {
-          note = 'not checked: keeping under Docker Hub rate limit';
+          const label = registry === DOCKER_HUB ? 'Docker Hub' : registry;
+          note = `not checked: keeping under ${label} rate limit${last}`;
         }
       } else {
         note = noteForResult(result, { login, maybe: Number(row.maybe) === 1, registry });

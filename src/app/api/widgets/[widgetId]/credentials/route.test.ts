@@ -12,6 +12,7 @@ const h = vi.hoisted(() => ({
   created: [] as Array<Record<string, unknown>>,
   invalidations: [] as Array<[string, string[] | null]>,
   digestInvalidations: [] as string[][],
+  budgetDeletes: [] as string[],
   kind: { id: 'backup', label: 'Backup', permission: 'docker.credentials' } as { id: string; label: string; permission: string },
 }));
 
@@ -20,11 +21,14 @@ vi.mock('@/lib/auth/middleware', () => ({
   clientIp: () => '10.0.0.1',
 }));
 vi.mock('@/lib/audit/logger', () => ({ logAudit: async () => {}, AuditActions: { WIDGET_CREDENTIAL: 'widget_credential.change' } }));
-vi.mock('@/lib/db/rqlite-client', () => ({ rqlite: { query: async () => ({ columns: [], values: [] }) }, rowsToObjects: () => [] }));
+vi.mock('@/lib/db/rqlite-client', () => ({ rqlite: { query: async () => ({ columns: [], values: [] }), execute: async () => ({}) }, rowsToObjects: () => [] }));
 vi.mock('@/lib/widgets/package-store', () => ({ getInstalledPackage: async () => null }));
 vi.mock('@/lib/widgets/runtime/execute', () => ({
   invalidateDatasets: async (type: string, servers: string[] | null) => { h.invalidations.push([type, servers]); },
   invalidateRegistryDigests: async (registries: string[]) => { h.digestInvalidations.push(registries); },
+}));
+vi.mock('@/lib/collect/registry-budget', () => ({
+  createRegistryBudget: () => ({ deleteLogin: async (login: string) => { h.budgetDeletes.push(login); } }),
 }));
 vi.mock('@/lib/widgets/credentials', () => ({
   getCredentialEntry: async () => h.entry,
@@ -67,7 +71,7 @@ const post = (b: Record<string, unknown>) => new NextRequest('https://bosun.test
 
 describe('PUT /api/widgets/[widgetId]/credentials', () => {
   beforeEach(() => {
-    h.manageCalls = []; h.updates = []; h.created = []; h.invalidations = []; h.digestInvalidations = [];
+    h.manageCalls = []; h.updates = []; h.created = []; h.invalidations = []; h.digestInvalidations = []; h.budgetDeletes = [];
     h.entry = { id: 'e1', name: 'Backup', fields: { registry: 'docker.io' }, servers: ['s1'] };
     h.kind = { id: 'backup', label: 'Backup', permission: 'docker.credentials' };
   });
@@ -105,8 +109,10 @@ describe('PUT /api/widgets/[widgetId]/credentials', () => {
 
   it('drops registry datasets after a delete', async () => {
     h.kind = { id: 'registry', label: 'Registry login', permission: 'docker.credentials' };
-    await DELETE(del('?kind=registry&id=e1'), params);
+    const res = await DELETE(del('?kind=registry&id=e1'), params);
+    expect(res.status).toBe(200);
     expect(h.invalidations).toEqual([['docker_containers', ['s1']]]);
     expect(h.digestInvalidations).toEqual([['docker.io']]);
+    expect(h.budgetDeletes).toEqual(['e1']);
   });
 });

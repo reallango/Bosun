@@ -17,7 +17,8 @@ import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 type Block = { type: 'credentials'; kind: string; title?: string; description?: string; rowAction?: { action: string; label: string; icon?: string }; open?: 'add' };
 type BudgetRow = {
   registry: string; login: string; loginName: string;
-  used: number; cap: number; limit: number; remaining: number | null; resetsAt: number;
+  used: number; cap: number | null; limit: number | null; remaining: number | null; resetsAt: number;
+  noLimit?: boolean; idle?: boolean; backoff?: boolean; backoffUntil?: number;
 };
 
 const emptyDraft = (kind: CredentialKindView | null): CredentialWriteView => ({
@@ -180,7 +181,7 @@ export function CredentialsBlock({ block, ui }: { block: Block; ui: LayoutUi }) 
 
       {isRegistry && budget && (
         <div className="mt-2 rounded-md border border-border/60 p-2">
-          <h4 className="text-xs font-medium">Docker Hub budget</h4>
+          <h4 className="text-xs font-medium">Registry budget</h4>
           {budget.length === 0 ? (
             <p className="text-[11px] text-muted-foreground">No check has used the budget yet.</p>
           ) : (
@@ -191,7 +192,7 @@ export function CredentialsBlock({ block, ui }: { block: Block; ui: LayoutUi }) 
                   <th className="py-1 pr-2 font-medium">Login</th>
                   <th className="py-1 pr-2 font-medium">Used / cap</th>
                   <th className="py-1 pr-2 font-medium">Last limit / remaining</th>
-                  <th className="py-1 pr-2 font-medium">Resets</th>
+                  <th className="py-1 pr-2 font-medium">Reset</th>
                 </tr>
               </thead>
               <tbody>
@@ -199,9 +200,13 @@ export function CredentialsBlock({ block, ui }: { block: Block; ui: LayoutUi }) 
                   <tr key={`${r.registry}|${r.login}`} className="border-t border-border/60">
                     <td className="py-1 pr-2 font-mono">{r.registry}</td>
                     <td className="py-1 pr-2">{r.loginName}</td>
-                    <td className="py-1 pr-2">{r.used} / {r.cap}</td>
-                    <td className="py-1 pr-2">{r.limit}{r.remaining == null ? '' : ` / ${r.remaining}`}</td>
-                    <td className="py-1 pr-2 text-muted-foreground">{new Date(r.resetsAt * 1000).toLocaleString()}</td>
+                    <td className="py-1 pr-2">{r.used} / {r.cap == null ? 'no cap' : r.cap}</td>
+                    <td className="py-1 pr-2">{r.noLimit ? 'no limit reported' : `${r.limit}${r.remaining == null ? '' : ` / ${r.remaining}`}`}</td>
+                    <td className="py-1 pr-2 text-muted-foreground">
+                      {r.backoff && r.backoffUntil
+                        ? `rate limited until ${new Date(r.backoffUntil * 1000).toLocaleString()}`
+                        : r.idle ? 'window reset' : new Date(r.resetsAt * 1000).toLocaleString()}
+                    </td>
                   </tr>
                 ))}
               </tbody>

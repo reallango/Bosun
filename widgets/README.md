@@ -844,11 +844,15 @@ raises the limit.
 The image update check runs in two parts. The `image_updates` dataset and the `summary` state probe ask the host only
 what Docker knows locally (the reference and its `RepoDigests`); no token and no registry request reaches the host.
 Bosun then asks each registry over HTTPS itself, decrypting a matching Registry login in its own process, and compares
-the answer with the local digest. Bosun reserves at most one third of the last known limit in rqlite, shared by every
-server and node, and reuses a digest another host looked up within the dataset's or state probe's `cacheSec`. When the
-budget is spent the row keeps its last digest and says it was not checked. When a registry answers 429 the note says
-"registry rate limit (add a Registry login under Docker -> Manage -> Credentials)" instead of "registry unreachable";
-a rejected login says so instead of looking up to date.
+the answer with the local digest. For Docker Hub, Bosun reserves at most one third of the last known limit (100 until
+Docker Hub reports one) in rqlite, shared by every server and node. Another registry has no cap until it reports
+`ratelimit-*` headers; then Bosun uses one third of that reported limit. Every run still stops at the per-run maximum,
+and the digest cache lets another host reuse a lookup within the dataset's or state probe's `cacheSec`. When the budget
+is spent the row keeps its last digest and says it was not checked. When a registry answers 429 the note says
+"rate limited by <registry>", and that registry is left alone for 15 minutes. A rejected login says so instead of
+looking up to date. Deleting a Registry login also deletes its budget row, and the budget view hides a row whose login
+no longer exists, shows a registry with no reported limit as "no limit reported", and shows a passed window as
+"window reset".
 
 The token reaches a host only for a pull a person or a job starts (image pull, stack deploy, container
 create/recreate/update, and the other scripts that make the host's Docker daemon pull): those scripts use a private
