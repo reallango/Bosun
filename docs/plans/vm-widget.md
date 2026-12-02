@@ -193,34 +193,87 @@ choice, the restart-required path, idempotency and permissions. Shell tests stub
 AI-Laptop or Game-Bed in this stage: it must only be run on throwaway machines or nested-virtualization VMs, never on a
 production host.
 
-## Stage 3: create and delete
+## Stage 3: create and delete (package 0.7.0, widget API level 23)
 
-- **Headless first (no graphical console needed):** create from a cloud image with cloud-init (name, vCPUs, memory, disk
-  size, network, SSH key or password). libvirt: `virt-install --import` with a cloud-init seed; Hyper-V: VHDX cloud image
-  plus a cloud-init or unattend seed; Proxmox: `qm create` plus cloud-init; Incus: `incus launch --vm`.
-- **Image library:** download and cache cloud images per host (Ubuntu, Debian, Fedora), with checksums.
-- **Delete:** confirmation that names the VM; option to keep or delete its disks; refuse while running unless forced.
-- **Storage and networks:** choose from what the backend reports (libvirt pools and networks, Hyper-V switches,
-  Proxmox storages and bridges).
-- **Graphical console (core feature, generic) — in progress (libvirt/VNC and Hyper-V snapshot):**
-  - Widget API level 21 adds a `display` action: a package script prints `protocol=vnc`, `host=127.0.0.1`, `port=N`,
-    optional `password`/`name`/`warning`. Core owns the session, the console page (`/display/<sessionId>`), the
-    ws-server bridge, the bundled noVNC page and the `display_*` MCP tools (screenshot, click, move, scroll, type, key).
-  - Widget API level 22 adds `display.screenshot` and `display.input` script ids (or `display.type: "snapshot"`). The same page polls
-    the screenshot script (RGB565 -> PNG in core), maps clicks/scrolls to guest coordinates and maps printable keys to
-    ordered VK `keyseq` events (only non-printing keys/modifiers are raw VK events; TypeText is not used); the same six
-    MCP tools route by endpoint type.
-    A session stores the provider config (V36 `display_sessions.config`).
-  - libvirt: `virsh domdisplay --type vnc <uuid>` gives the VNC display number (0, 1, ...), not the TCP port. The
-    live `dumpxml` graphics `port` is the port (autoport is resolved there); 5900 + the display number is the fallback
-    when the XML has none or `-1`. `dumpxml --security-info` supplies a VNC password; if that is not permitted, the
-    console opens without one. Enabled with `virsh define` when missing (VNC, a video device and a USB tablet for
-    absolute clicks), effective after a full power off/start.
-  - Hyper-V has no VNC; its console is a screenshot+input provider over `Msvm_*` (implemented in `display.ps1`,
-    `console-screenshot.ps1` and `console-input.ps1`; findings below). It plugs into the same `display` action, page
-    and tools (the provider interface is protocol-based). No Enable console step: the provider is always present for a
-    Running/Paused VM. The 32775 first-thumbnail answer is retried briefly in both the script and core.
-- ISO installs (and Windows guests) wait for the graphical console.
+**Owner decision (2026-12-02): ISO first.** The main path is a Windows 11 install driven through the existing graphical
+console; a headless cloud-image path follows for the guests that do not need one. Only libvirt/KVM and Hyper-V are
+implemented; Proxmox VE, Incus/LXD and VirtualBox stay detect-only (the scan stores a `creatable` flag, and the create
+buttons and the Delete row action are gated on it or on the row's backend).
+
+### Create from an ISO (both backends)
+
+The form asks for a name, vCPUs, static memory (MiB), a thin disk (GB, default 128), an ISO, an OS type (Windows 11,
+Windows other, Linux, other), a network (from what the host reports, or none) and whether to start it. The ISO list is a
+scan of the configured folders: `/var/lib/libvirt/images` and `/var/lib/libvirt/images/iso` on libvirt, `C:\ISOs` and
+the Hyper-V default VHD folder on Windows. A free-text absolute `.iso` path is validated on the host. The form also
+offers *Download an ISO*: an https URL with a required SHA-256 (or exact size), run as a job that writes progress and
+verifies the file before moving it into the first folder.
+
+**Hyper-V.** Generation 2; a dynamic VHDX in `<VirtualMachinePath>\<name>\`; static memory;
+`AutomaticCheckpointsEnabled $false`; Secure Boot with `MicrosoftWindows` for Windows and
+`MicrosoftUEFICertificateAuthority` for Linux; a vTPM for Windows 11 (`Set-VMKeyProtector -NewLocalKeyProtector` and
+`Enable-VMTPM`); the DVD first in the boot order. This exact recipe boots Windows 11 Setup. The script is small enough
+for the Windows command limit, and the VHDX is created by `New-VM` (no long copy).
+
+**libvirt.** `virt-install` with `--cdrom`, a qcow2 disk in the default pool, `--osinfo` matching the OS type
+(`detect=on,require=off`), UEFI (`--boot uefi`), VNC on `127.0.0.1`, a USB tablet and a video device, so the Console works
+immediately. Windows 11 adds `--tpm backend.type=emulator,model=tpm-crb` (swtpm; if `swtpm` is missing the script says so
+and the widget offers the Stage 2 apt helper as *Install swtpm*) and secure boot firmware
+(`firmware.feature0.name=secure-boot`). The domain is defined from `virt-install --print-xml` and started only when
+asked; the libvirt `default` NAT network is attached only when the owner picks it.
+
+The row offers **Console** as soon as the VM exists. The Windows install is driven through that console.
+
+### Create from a cloud image (headless)
+
+Ubuntu 24.04 and Debian 12 come from their official cloud image URLs, checked against the SHA-256 in the project's
+`SHA256SUMS` and cached per host in `<default pool>/bosun-cloud/`. The form adds a user name, an SSH public key and/or a
+password. **The password is hashed in core** with SHA-512 crypt and only the `$6$...` hash is written to cloud-init's
+`passwd:`; the plain password never reaches a command line, the job log or the script. This is widget API level 23's
+`hash: "sha512-crypt"` script parameter.
+
+**libvirt.** `qemu-img create -f qcow2 -F qcow2 -b <base>` then `virt-install --import --cloud-init user-data=...` with
+`--graphics none`, `--boot uefi`, qemu-guest-agent in the user-data, and the chosen network. The base image is never
+modified.
+
+**Hyper-V** cloud images are a documented follow-up, not part of this PR. They need a VHDX cloud image (the Azure VHD
+images, or a conversion) and a NoCloud seed ISO; the Windows create-cloud script refuses clearly and points at the ISO
+path. Hyper-V ISO creation is complete.
+
+### Delete
+
+Per-VM row action, permission `vm.manage` (new, admin, risk high, scope server). The dialog requires typing the VM name;
+*Also delete its disks* is off by default, and a running/paused/saved VM is refused unless *Force off first* is ticked.
+
+- **libvirt**: `virsh destroy` when forced, then `virsh undefine --nvram --managed-save [--tpm]`. Disks are removed only
+  when asked, only regular files inside the VM's own folder (<default pool>/<name>); every other disk is kept and
+  named in the result with the reason (outside the folder, not a regular file, not readable, or not removable).
+- **Hyper-V**: `Stop-VM -TurnOff` when forced, then `Remove-VM -Force`. VHDX files are removed only when asked, only
+  inside `<VirtualMachinePath>\<name>\`, and never when another VM uses them or they are differencing disks; kept disks
+  are named in the result, and an empty VM folder is removed.
+
+### Networks and storage listing
+
+The forms read what the host reports: libvirt pools and networks (`virsh pool-list`/`net-list --all`) plus host bridges,
+Hyper-V switches (`Get-VMSwitch`) and the default VM/VHD paths (`Get-VMHost`). The dataset is read-only, short-timeout,
+and needs `vm.view`.
+
+### Limitations
+
+- **Hyper-V parameter channel.** A Windows package script has no stdin channel today, so all parameters travel in the
+  PowerShell command text, visible to local administrators in the process list and in process-creation audit logs when
+  enabled. This includes the cloud-init password hash and console key sequences. libvirt sends `text` parameters on
+  stdin. PR #132's Windows stdin transport is the fix.
+- **`create_cloud.password` is a plain tool argument.** An AI caller puts the password in its conversation. The
+  follow-up is a `secret:<name>` handle resolved by `resolveSecretRef` (PR #144) as an approved sink whose output is
+  only the hash.
+
+### Graphical console (merged)
+
+Widget API levels 21 and 22 added the `display` action, the console page, the ws-server bridge and the `display_*` MCP
+tools. libvirt uses VNC (`virsh domdisplay` gives the display number; `dumpxml` gives the port); Hyper-V uses the
+snapshot provider (`display.ps1`, `console-screenshot.ps1`, `console-input.ps1`). The create-ISO path relies on it for
+Windows. Details and the live findings stay in the test-bed section below.
 
 ## Testing
 
@@ -516,12 +569,30 @@ Open follow-ups:
   because Windows PowerShell 5.1 otherwise treats the array as one object. `capslock`, `numlock` and `scrolllock` are
   named keys. Scroll deltas are multiplied by `WHEEL_DELTA` (120) because `SetScrollPosition` takes wheel units, not
   notches; the API still accepts and caps `dy` in notches.
+- Live follow-ups (Windows 11 Pro host `Game-Bed`, Gen2 VM booting the Windows 11 Setup ISO): the UEFI Boot Summary
+  screen has no VMBus mouse yet, so `SetAbsolutePosition` returns 32768 (and a restarting VM returns 32775); both now
+  say the mouse is not available and to use the keyboard. Keyboard methods retry 32775 three times at 300 ms, then say
+  the VM is restarting. `TypeCtrlAltDel`'s CIM "Generic failure" on the firmware screen is reported as sent because the
+  reset still happens. `display_screenshot max_width=640` and scaled `display_click`, clicks, scroll and keys were
+  confirmed live.
+- Live follow-up 2: MCP `display_key` and `SnapshotDriver.key` route `ctrl+alt+delete`/`ctrl+alt+del` to
+  `driver.ctrlAltDel()` (`TypeCtrlAltDel`), and `PressKey`/`ReleaseKey` retry the firmware's CIM "Generic failure" like
+  32775 before reporting the restart message. `TypeCtrlAltDel` keeps its own Generic-failure success path.
+- Core regression fix from #138: `validateWidgetSpec` no longer stores an inferred `display.type = snapshot` when a
+  display action names screenshot/input scripts. Without an explicit `display.type`, `endpointForDisplay` lets the
+  script's `protocol` choose, so the VM package's one Console action accepts VNC on libvirt and snapshot on Hyper-V.
+  `run-action.ts` and `provider.ts` share that endpoint selection. Tested with a VNC endpoint and a snapshot endpoint
+  for an action with screenshot/input and no type.
+- The package now declares the `vms` MCP dataset (`vm.view`, same `vms` script and row shape as the widget list). Its
+  `backends` argument is the scan's `usable_csv`; dataset scripts cannot read stored widget settings, so MCP callers pass
+  it after `vm__scan`. A stored `scan` dataset does not fit the dataset runtime (parameters only) and would collide with
+  the `vm__scan` action, so it is not added.
 - The Hyper-V console helpers live in their own `scripts/lib/hyperv_console.ps1`, included only by `display.ps1`,
   `console-screenshot.ps1` and `console-input.ps1`; `hyperv.ps1` stays the scan/list/control fragment. This keeps the
   console code out of commands that do not use it and keeps a clean merge with the Stage 2 `hyperv_detect.ps1` split.
-  Measured as core sends them (job pid line + `execScript`, 8000-character limit): `detect` 4732, `console-input` 4624,
-  `console-screenshot` 4528, `display` 4492, `vms` 4152, `control` 3828, `enable-console` 1786; the smallest headroom is
-  3268 characters (test asserts >= 400, and a full keyseq chunk gets its own headroom check).
+  Measured as core sends them (job pid line + `execScript`, 8000-character limit): `install` 6356, `console-input` 5160,
+  `console-screenshot` 5072, `display` 5040, `detect` 4276, `vms` 3812, `control` 3488, `enable-console` 1786; the
+  smallest headroom is 1644 characters (test asserts >= 400, and a full keyseq chunk gets its own headroom check).
 - Tested: RGB565 parsing/PNG scaling (including the Server 2025 length header), the snapshot driver's script calls,
   keysym -> Windows VK mapping and text-to-VK sequences, snapshot session endpoint/config, MCP routing by session
   endpoint, raw-key audit aggregation (no codes or printable characters), per-session input ordering through a fake
@@ -604,3 +675,36 @@ on Windows Server 2025 (install -> Restart now -> Rescan -> 1 usable backend). F
   (dismissable, and a Rescan clears it) and the Windows restart notice with Restart now + Rescan.
 - The Windows periodic list checks `vmms` and `Get-VM`, so a host that lost Hyper-V reports the backend as not
   answering instead of showing the last VM list.
+
+### Stage 3 (create and delete; `widgets/vm` 0.7.0, widget API level 23, 2026-12-02)
+
+ISO first, per the owner: the Windows 11 install through the console is the main path, and the headless cloud-image path
+follows for guests that do not need one.
+
+- New **`vm.manage`** permission (admin, high risk, server scope) gates create and delete. Widget API level 23 adds
+  `hash: "sha512-crypt"` on a `text`/`string` script parameter: the password is hashed in core and only the `$6$...` value
+  reaches cloud-init's `passwd:`.
+- **Create from ISO** (both backends): name, vCPUs, static memory, thin disk (default 128 GB), ISO from the scanned
+  folders or a validated absolute path, OS type, network from the host (or none), start after create (default yes).
+  libvirt: `virt-install --cdrom` with `--osinfo` (`detect=on,require=off`), `--boot uefi`, VNC on 127.0.0.1, USB tablet
+  and video, swtpm + secure boot for Windows 11. Hyper-V: Generation 2, Secure Boot templates, vTPM/key protector for
+  Windows 11, static memory, checkpoints off, DVD first, VHDX in `<VirtualMachinePath>\<name>\`. The row offers Console
+  immediately.
+- **Create from a cloud image** (libvirt): Ubuntu 24.04 / Debian 12, SHA-256 checked against `SHA256SUMS`, cached in
+  `<default pool>/bosun-cloud/`; qcow2 overlay + `virt-install --import --cloud-init`, qemu-guest-agent. Hyper-V cloud
+  images are the documented follow-up (VHDX image + NoCloud seed ISO); Windows ISO creation is complete.
+- **Downloads**: ISO by https URL with a required SHA-256 or exact size, and the cloud-image cache; both detached
+  (SYSTEM scheduled task on Windows, `nohup` on Linux), with progress and verification before the file is moved into
+  place.
+- **Delete**: typed-name dialog, force-off option, keep/delete disks (default keep). libvirt `undefine --nvram
+  --managed-save [--tpm]`; Hyper-V `Remove-VM -Force`. Only regular files inside the VM's own folder are removed; a
+  shared or differencing disk, or one outside the folder, is kept and named.
+- **Inventory**: libvirt pools/networks/bridges and Hyper-V switches/default paths feed the forms.
+- Tests: parameter validation, the SHA-512 crypt vectors, the `password` -> `password_hash` mapping, the Windows command
+  size test for every new `.ps1`, and the fake-root shell tests for create (libvirt), cloud-init (hash only, no
+  password), delete (running refusal, typed-name refusal, forced destroy, disk inside/outside the folder) and the ISO
+  download checksum. `tsc --noEmit` and the full vitest suite pass.
+- **Not tested live in this PR**: no create or delete ran on a real host. The Hyper-V recipe (Gen 2, Secure Boot, vTPM,
+  DVD first) was verified earlier by hand and is covered by static/stub tests here; the libvirt `virt-install` command
+  and cloud-init seed are covered by stubs. Real hosts for the next pass: Hyper-V on Windows Server 2025 and Windows 11
+  Pro, libvirt on Ubuntu 24.04.

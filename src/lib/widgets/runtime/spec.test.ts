@@ -37,6 +37,22 @@ const ok = (spec: unknown, perms = PERMS) => {
 };
 const bad = (mut: (s: any) => void, perms = PERMS) => { const s = dockerLike(); mut(s); return validateWidgetSpec(s, perms); };
 
+const displayLike = (display: Record<string, unknown>) => {
+  const s = dockerLike();
+  s.version = 2;
+  const params = { id: { type: 'string', pattern: '^[a-z0-9-]+$', maxLength: 64 } };
+  s.scripts = {
+    endpoint: { as: 'service', timeoutSec: 10, linux: 'endpoint.sh', params },
+    screenshot: { as: 'service', timeoutSec: 10, linux: 'screenshot.sh', params },
+    input: { as: 'service', timeoutSec: 10, linux: 'input.sh', params },
+  };
+  s.actions.push({
+    id: 'console', label: 'Console', permission: 'dk.view', kind: 'display',
+    display: { script: 'endpoint', ...display }, params, target: { kind: 'vm', param: 'id' },
+  });
+  return s;
+};
+
 describe('validateWidgetSpec', () => {
   it('accepts a Docker-style spec and fills defaults', () => {
     const s = ok(dockerLike());
@@ -44,6 +60,17 @@ describe('validateWidgetSpec', () => {
     expect(s.actions[0].timeoutSec).toBe(30);
     expect(s.actions[1].result).toBe('toast');
     expect(s.actions[0].params.lines).toMatchObject({ type: 'number', integer: true });
+  });
+
+  it('does not infer display.type from screenshot/input scripts', () => {
+    const consoleAction = (s: WidgetSpec) => s.actions.find(a => a.id === 'console')!;
+    const inferred = consoleAction(ok(displayLike({ screenshot: 'screenshot', input: 'input' }))).display;
+    expect(inferred).toEqual({ script: 'endpoint', screenshot: 'screenshot', input: 'input' });
+    expect(inferred && 'type' in inferred).toBe(false);
+    expect(consoleAction(ok(displayLike({ type: 'vnc' }))).display).toMatchObject({ type: 'vnc' });
+    expect(consoleAction(ok(displayLike({ type: 'snapshot', screenshot: 'screenshot', input: 'input' }))).display)
+      .toMatchObject({ type: 'snapshot', screenshot: 'screenshot', input: 'input' });
+    expect(validateWidgetSpec(displayLike({ type: 'vnc', screenshot: 'screenshot', input: 'input' }), PERMS).ok).toBe(false);
   });
 
   it('accepts badge tones, and only on badge columns with a known tone', () => {
