@@ -494,6 +494,32 @@ esac
 exit 0
 `;
 
+  const imagePoolsVirshStub = (defaultPath = '') => {
+    const defaultName = defaultPath ? 'default   \\n' : '';
+    const defaultCase = defaultPath
+      ? `*"pool-dumpxml default"*) echo "<pool><path>${defaultPath}</path></pool>"; exit 0 ;;`
+      : `*"pool-dumpxml default"*) exit 1 ;;`;
+    return `#!/bin/sh
+echo "$*" >> "$BOSUN_TEST_ROOT/virsh.log"
+case "$*" in
+  *"pool-list"*) printf 'boot   \\nimages   \\n${defaultName}'; exit 0 ;;
+  ${defaultCase}
+  *"pool-dumpxml boot"*) echo "<pool><path>$BOSUN_TEST_ROOT/var/lib/libvirt/boot</path></pool>"; exit 0 ;;
+  *"pool-dumpxml images"*) echo "<pool><path>$BOSUN_TEST_ROOT/var/lib/libvirt/images</path></pool>"; exit 0 ;;
+  *"net-list"*) echo default; exit 0 ;;
+  *"list --all"*) exit 0 ;;
+  *dominfo*) exit 1 ;;
+  *domname*) echo lab; exit 0 ;;
+  *domstate*) echo "shut off"; exit 0 ;;
+  *dumpxml*) cat "$BOSUN_TEST_ROOT/dumpxml.xml"; exit 0 ;;
+  *define*) exit 0 ;;
+  *start*) exit 0 ;;
+  *undefine*) exit 0 ;;
+esac
+exit 0
+`;
+  };
+
   it('creates a Windows 11 libvirt VM with UEFI secure boot, a TPM, VNC, a tablet and a video device', () => {
     clear();
     const iso = path.join(TEST_ROOT, 'win11.iso');
@@ -556,7 +582,7 @@ case "$*" in
   *"list --all"*) exit 0 ;;
   *dominfo*) exit 1 ;;
   *define*) exit 0 ;;
-  *start*) echo "error: Failed to start domain 'startfail'" >&2; exit 1 ;;
+  *start*) echo "error: Failed to start domain 'startfail'" >&2; echo "error: Network not found: no network with matching name 'nosuchnet'" >&2; exit 1 ;;
 esac
 exit 0
 `;
@@ -564,7 +590,8 @@ exit 0
       name: 'startfail', vcpus: '2', memory: '2048', disk: '10', iso, ostype: 'linux', network: 'none', start: 'true', access: 'direct',
     }, { virsh, 'virt-install': virtInstallStub, 'qemu-img': qemuImgStub });
     expect(r.status).not.toBe(0);
-    expect(r.stdout).toContain("the VM was defined but it could not start: Failed to start domain 'startfail'");
+    expect(r.stdout).toContain("the VM was defined but it could not start: Network not found: no network with matching name 'nosuchnet'");
+    expect(r.stdout).not.toContain('Failed to start domain');
     const calls = readLog('virsh.log');
     expect(calls).toContain('define');
     expect(calls).toContain('start startfail');
@@ -915,6 +942,54 @@ exit 1
     const calls = readLog('virsh.log');
     expect(calls).toMatch(/pool-undefine lab\n/);
     expect(calls).not.toContain('pool-undefine default');
+  });
+
+  it('uses the images pool, not boot, when there is no default pool', () => {
+    clear();
+    const ip = '#!/bin/sh\nexit 0\n';
+    const r = runScript('inventory.sh', { access: 'direct' }, { virsh: imagePoolsVirshStub(), ip, swtpm: swtpmStub });
+    expect(r.status, r.stderr).toBe(0);
+    const doc = JSON.parse(r.stdout.trim());
+    expect(doc.vm_path).toBe(path.join(TEST_ROOT, 'var/lib/libvirt/images'));
+    expect(doc.vm_path).not.toContain('/boot');
+  });
+
+  it('uses a default pool at another path when one exists', () => {
+    clear();
+    const defaultPath = path.join(TEST_ROOT, 'srv/vms');
+    const ip = '#!/bin/sh\nexit 0\n';
+    const r = runScript('inventory.sh', { access: 'direct' }, { virsh: imagePoolsVirshStub(defaultPath), ip, swtpm: swtpmStub });
+    expect(r.status, r.stderr).toBe(0);
+    const doc = JSON.parse(r.stdout.trim());
+    expect(doc.vm_path).toBe(defaultPath);
+  });
+
+  it('creates the VM folder under the images pool when there is no default pool', () => {
+    clear();
+    const iso = path.join(TEST_ROOT, 'pool-images.iso');
+    fs.writeFileSync(iso, 'iso');
+    const r = runScript('create-iso.sh', {
+      name: 'lab', vcpus: '2', memory: '2048', disk: '10', iso, ostype: 'linux', network: 'none', start: 'true', access: 'direct',
+    }, { virsh: imagePoolsVirshStub(), 'virt-install': virtInstallStub, 'qemu-img': qemuImgStub });
+    expect(r.status, r.stderr).toBe(0);
+    expect(readLog('qemu-img.args')).toContain(path.join(TEST_ROOT, 'var/lib/libvirt/images', 'lab', 'lab.qcow2'));
+    fs.rmSync(path.join(imageDir, 'lab'), { recursive: true, force: true });
+  });
+
+  it('deletes a disk under the images pool when there is no default pool', () => {
+    clear();
+    const dir = path.join(imageDir, 'lab');
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(dir, { recursive: true });
+    const disk = path.join(dir, 'lab.qcow2');
+    fs.writeFileSync(disk, 'disk');
+    fs.writeFileSync(log('dumpxml.xml'), `<domain><devices><disk type='file' device='disk'><source file='${disk}'/></disk></devices></domain>`);
+    const r = runScript('delete-vm.sh', {
+      id: '11111111-1111-4111-8111-111111111111', typed_name: 'lab', force: 'false', delete_disks: 'true', access: 'direct',
+    }, { virsh: imagePoolsVirshStub() });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('removed 1 disk(s)');
+    expect(fs.existsSync(disk)).toBe(false);
   });
 
   it('lists the ISO folders, networks, bridges, pools and swtpm for the forms', () => {

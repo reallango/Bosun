@@ -34,19 +34,28 @@ lv_ready() {
 }
 
 lv_pool_path() {
-  # The path of the named pool, or of the first pool that has one.
+  # The path of the named pool. A bare name is required: an arbitrary "first pool" is unsafe, because virt-install's
+  # scratch pool (`boot`) can be listed before the image pool.
   _pool=${1:-}
-  if [ -z "$_pool" ]; then
-    _pool=$($virsh_cmd pool-list --all --name 2>/dev/null | sed -n '1p' | sed 's/[[:space:]]*$//')
-  fi
   [ -n "$_pool" ] || return 1
   $virsh_cmd pool-dumpxml "$_pool" 2>/dev/null | sed -n 's|.*<path>\(.*\)</path>.*|\1|p' | sed -n '1p'
 }
 
 lv_default_pool_path() {
+  # Prefer the pool literally named default, then any pool whose target is the conventional image folder, then the
+  # conventional path itself. Never fall back to the first pool libvirt lists.
   _p=$(lv_pool_path default)
-  [ -n "$_p" ] || _p=$(lv_pool_path '')
-  [ -n "$_p" ] || _p=${BOSUN_TEST_ROOT:-}/var/lib/libvirt/images
+  if [ -z "$_p" ]; then
+    _want="${VM_ROOT}/var/lib/libvirt/images"
+    for _n in $($virsh_cmd pool-list --all --name 2>/dev/null); do
+      [ "$_n" = default ] && continue
+      _got=$(lv_pool_path "$_n")
+      [ "$_got" = "$_want" ] || continue
+      _p=$_got
+      break
+    done
+  fi
+  [ -n "$_p" ] || _p="${VM_ROOT}/var/lib/libvirt/images"
   printf '%s' "$_p"
 }
 
@@ -141,14 +150,30 @@ lv_json_isos() {
 }
 
 lv_error_reason() {
-  # Prefer the first stderr line with ERROR; virt-install's last line is often a generic "otherwise, please restart"
-  # hint. Strip a leading timestamp and the ERROR label, then cap the result.
+  # virt-install ends with a generic "otherwise, please restart" hint; virsh often prints a generic "Failed to start
+  # domain" line before the useful cause. Use every ERROR line except those generic lines, joined with "; ", and fall
+  # back to the last stderr line. A leading timestamp and the ERROR label are stripped, and the result is capped.
   _err=$1
-  _line=$(grep -i -m1 'ERROR' "$_err" 2>/dev/null | sed -n '1p')
-  [ -n "$_line" ] || _line=$(sed -n '$p' "$_err" 2>/dev/null)
-  printf '%s' "$_line" | sed -e 's/^[[:space:]]*//' -e 's/^\[[^]]*\][[:space:]]*//' \
-    -e 's/^[0-9][0-9T:._-]*[[:space:]]*//' -e 's/^[0-9][0-9:._-]*[[:space:]]*//' \
-    -e 's/^[Ee][Rr][Rr][Oo][Rr][[:space:]:]*//' | cut -c1-300
+  _lines=$(grep -i 'ERROR' "$_err" 2>/dev/null)
+  [ -n "$_lines" ] || _lines=$(sed -n '$p' "$_err" 2>/dev/null)
+  _first=''
+  _out=''
+  while IFS= read -r _l; do
+    [ -n "$_l" ] || continue
+    _l=$(printf '%s' "$_l" | sed -e 's/^[[:space:]]*//' -e 's/^\[[^]]*\][[:space:]]*//' \
+      -e 's/^[0-9][0-9T:._-]*[[:space:]]*//' -e 's/^[0-9][0-9:._-]*[[:space:]]*//' \
+      -e 's/^[Ee][Rr][Rr][Oo][Rr][[:space:]:]*//')
+    [ -n "$_l" ] || continue
+    [ -n "$_first" ] || _first=$_l
+    case "$_l" in
+      'Failed to start domain'*|'Failed to define domain'*) continue ;;
+    esac
+    if [ -z "$_out" ]; then _out=$_l; else _out="$_out; $_l"; fi
+  done <<EOF
+$_lines
+EOF
+  [ -n "$_out" ] || _out=$_first
+  printf '%s' "$_out" | cut -c1-300
 }
 
 lv_remove_pool_path() {
