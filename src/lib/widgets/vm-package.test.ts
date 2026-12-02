@@ -224,7 +224,7 @@ describe('the vm package manifest', () => {
     expect(text).toContain('$list = @((ConvertFrom-Json $events) | ForEach-Object { $_ })');
     expect(text).toContain('@{ KeyCode = [uint32]$code }');
     expect(text).toContain('@{ HorizontalPosition = [int]$x; VerticalPosition = [int]$y }');
-    expect(text).toContain('@{ ScrollPositionDelta = [int](-$delta) }');
+    expect(text).toContain('@{ ScrollPositionDelta = [int](-$delta * 120) }');
     expect(text).toContain('@{ ButtonIndex = [uint32]$index }');
     expect(text).not.toContain('TypeText');
   });
@@ -243,6 +243,25 @@ describe('the vm package manifest', () => {
     expect(Object.keys(scriptSpec('console_input').params).sort()).toEqual([
       'action', 'button', 'double', 'down', 'dy', 'events', 'id', 'keys', 'text', 'vk', 'x', 'y',
     ]);
+  });
+
+  it('sends scroll deltas in Windows wheel units (120 per notch)', () => {
+    const text = read('lib/hyperv_console.ps1');
+    expect(text).toContain('ScrollPositionDelta = [int](-$delta * 120)');
+    if (!hasPwsh) return;
+    const r = runPwshSnippet(['scripts/lib/hyperv_console.ps1'], `
+function Get-VM { param($Id, $ErrorAction) [pscustomobject]@{ State = 'Running' } }
+function Get-CimInstance { param($Namespace, $ClassName, $Filter, $ErrorAction) [pscustomobject]@{ Kind = $ClassName } }
+function Get-CimAssociatedInstance { param($InputObject, $ResultClassName, $ErrorAction) $null }
+function Invoke-CimMethod {
+  param($InputObject, $MethodName, $Arguments, $ErrorAction)
+  if ($MethodName -eq 'SetScrollPosition') { [Console]::WriteLine("SCROLL=$($Arguments.ScrollPositionDelta)") }
+  [pscustomobject]@{ ReturnValue = 0 }
+}
+HVConsoleInput '${UUID_A}' 'scroll' '' '' 'left' 'false' '3' '' '' '' '' ''
+`);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('SCROLL=-360');
   });
 
   it('includes the shared helpers and one fragment per supported backend, each a file of the package', () => {

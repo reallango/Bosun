@@ -151,7 +151,8 @@ function HVConsoleInput($id, $action, $x, $y, $button, $double, $dy, $text, $key
       if ($action -eq 'move') { return 'DONE Moved the pointer.' }
       if ($action -eq 'scroll') {
         $delta = [int]$dy
-        if ($delta -ne 0) { HVConsoleInvoke $mouse 'SetScrollPosition' @{ ScrollPositionDelta = [int](-$delta) } $true }
+        # SetScrollPosition takes Windows wheel units (WHEEL_DELTA = 120 per notch), not notches.
+        if ($delta -ne 0) { HVConsoleInvoke $mouse 'SetScrollPosition' @{ ScrollPositionDelta = [int](-$delta * 120) } $true }
         return 'DONE Scrolled.'
       }
       $index = switch ($button) { 'right' { 2 } 'middle' { 4 } default { 1 } }

@@ -514,7 +514,8 @@ Open follow-ups:
   and the WMI parameter names are the exact `AsciiText`/`KeyCode`/`HorizontalPosition`/`VerticalPosition`/
   `ScrollPositionDelta`/`ButtonIndex` cases. `keyseq` parses `@((ConvertFrom-Json $events) | ForEach-Object { $_ })`,
   because Windows PowerShell 5.1 otherwise treats the array as one object. `capslock`, `numlock` and `scrolllock` are
-  named keys.
+  named keys. Scroll deltas are multiplied by `WHEEL_DELTA` (120) because `SetScrollPosition` takes wheel units, not
+  notches; the API still accepts and caps `dy` in notches.
 - The Hyper-V console helpers live in their own `scripts/lib/hyperv_console.ps1`, included only by `display.ps1`,
   `console-screenshot.ps1` and `console-input.ps1`; `hyperv.ps1` stays the scan/list/control fragment. This keeps the
   console code out of commands that do not use it and keeps a clean merge with the Stage 2 `hyperv_detect.ps1` split.
