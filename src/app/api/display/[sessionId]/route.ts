@@ -3,7 +3,7 @@ import { clientIp, requireAuth } from '@/lib/auth/middleware';
 import { hasPermission } from '@/lib/permissions/authorize';
 import { fail, ok } from '@/lib/api/response';
 import { logAudit } from '@/lib/audit/logger';
-import { closeDisplaySession, getDisplaySession, idleTimeoutMs, sessionUsable } from '@/lib/display/session';
+import { closeDisplaySession, displaySessionInfo, getDisplaySession, sessionConnectable, sessionUsable } from '@/lib/display/session';
 
 /**
  * The console page's own view of its display session: the name, protocol, warning and (for the owner only) the VNC
@@ -15,25 +15,13 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   if (auth instanceof NextResponse) return auth;
   const { sessionId } = await params;
   const session = await getDisplaySession(sessionId);
-  if (!session || !sessionUsable(session, String(auth.userId))) {
-    return fail('This console session has expired or belongs to someone else. Open the console again.', 404, 'DISPLAY_SESSION_NOT_FOUND');
+  if (!session || !sessionConnectable(session, String(auth.userId))) {
+    return fail('This console session has expired, was already used, or belongs to someone else. Open the console again.', 404, 'DISPLAY_SESSION_NOT_FOUND');
   }
   if (!(await hasPermission(auth, session.permission, session.serverId))) {
     return fail('Not permitted: the console permission for this server is no longer held.', 403, 'FORBIDDEN');
   }
-  return ok({
-    session: {
-      id: session.id,
-      server_id: session.serverId,
-      vm_id: session.vmId,
-      vm_name: session.vmName,
-      protocol: session.protocol,
-      warning: session.warning,
-      ...(session.password ? { password: session.password } : {}),
-      idle_timeout_sec: Math.round(idleTimeoutMs() / 1000),
-      expires_at: new Date(session.expiresAt).toISOString(),
-    },
-  });
+  return ok({ session: displaySessionInfo(session) });
 }
 
 /** Close a session from the page (the tab is closing or the person pressed Close). */

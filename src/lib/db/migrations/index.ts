@@ -1038,6 +1038,12 @@ const V34_DISPLAY_SESSIONS: string[] = [
     `CREATE INDEX IF NOT EXISTS idx_display_sessions_expiry ON display_sessions(expires_at)`,
 ];
 
+// V35: a display session is single-use. The WebSocket bridge claims it atomically (used_at) so a second connection
+// for the same session is refused; the console page asks for a fresh session when it reconnects.
+const V35_DISPLAY_SESSION_USED: string[] = [
+    `ALTER TABLE display_sessions ADD COLUMN used_at DATETIME`,
+];
+
 export const MIGRATIONS: Migration[] = [
     {
         version: 1,
@@ -1081,6 +1087,7 @@ export const MIGRATIONS: Migration[] = [
     { version: 32, name: 'registry_budget', statements: V32_REGISTRY_BUDGET },
     { version: 33, name: 'registry_budget_limits', statements: V33_REGISTRY_BUDGET_LIMITS },
     { version: 34, name: 'display_sessions', statements: V34_DISPLAY_SESSIONS },
+    { version: 35, name: 'display_session_used', statements: V35_DISPLAY_SESSION_USED },
 ];
 
 /** The schema version this build expects. */

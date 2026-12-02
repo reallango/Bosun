@@ -187,6 +187,11 @@
       "route": "DELETE display/[sessionId]",
       "reason": "covered by another tool",
       "note": "The console page closes its session when the tab goes away; the WebSocket close already does this, so no MCP tool needs it."
+    },
+    {
+      "route": "POST display/[sessionId]/reconnect",
+      "reason": "browser-only auth flow",
+      "note": "The console page mints a fresh single-use session when its WebSocket drops; it is the browser half of the display_* tools, not an MCP tool."
     }
   ]
 }

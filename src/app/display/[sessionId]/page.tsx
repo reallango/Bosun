@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useParams } from 'next/navigation';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { readJson } from '@/lib/api/readJson';
-import { displayWsUrl } from '@/lib/display/endpoint';
+import { displayBasePath, displayWsUrl } from '@/lib/display/endpoint';
 import { textToKeyEvents } from '@/lib/display/keysym';
 
 interface SessionInfo {
@@ -38,6 +38,7 @@ export default function DisplayPage() {
   const [status, setStatus] = useState<Status>('loading');
   const [error, setError] = useState<string | null>(null);
   const [reconnectKey, setReconnectKey] = useState(0);
+  const [reconnecting, setReconnecting] = useState(false);
   const [pasteOpen, setPasteOpen] = useState(false);
   const [pasteText, setPasteText] = useState('');
 
@@ -79,7 +80,7 @@ export default function DisplayPage() {
         const mod = await import('@novnc/novnc');
         const RFB = mod.default;
         if (disposed || !containerRef.current) return;
-        const url = displayWsUrl(window.location, sessionId);
+        const url = displayWsUrl(window.location, info.id);
         rfb = new RFB(containerRef.current, url, {
           credentials: { password: info.password || '' },
           shared: true,
@@ -117,7 +118,29 @@ export default function DisplayPage() {
       rfbRef.current = null;
       try { rfb?.disconnect(); } catch { /* ignore */ }
     };
-  }, [info, reconnectKey, sessionId]);
+  }, [info, reconnectKey]);
+
+  // A session is single-use, so Reconnect asks the server for a fresh one instead of reusing the old id.
+  const reconnect = useCallback(async () => {
+    const current = info?.id || sessionId;
+    if (!current || reconnecting) return;
+    setReconnecting(true);
+    setStatus('connecting');
+    setError(null);
+    try {
+      const res = await fetchWithAuth(`/api/display/${encodeURIComponent(current)}/reconnect`, { method: 'POST' });
+      const json = await readJson<{ data?: { session?: SessionInfo; url?: string }; error?: { message?: string } }>(res);
+      if (!res.ok || !json.data?.session) throw new Error(json.error?.message || 'Could not open a new console session.');
+      setInfo(json.data.session);
+      if (json.data.url) window.history.replaceState(null, '', `${displayBasePath(window.location)}${json.data.url}`);
+      setReconnectKey(k => k + 1);
+    } catch (err) {
+      setStatus('error');
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setReconnecting(false);
+    }
+  }, [info?.id, sessionId, reconnecting]);
 
   const fullscreen = useCallback(() => {
     const el = containerRef.current;
@@ -154,7 +177,7 @@ export default function DisplayPage() {
         <button type="button" onClick={sendCtrlAltDel} disabled={!connected} className="rounded border border-gray-700 px-2 py-1 text-xs hover:bg-gray-800 disabled:opacity-40">Ctrl+Alt+Del</button>
         <button type="button" onClick={() => setPasteOpen(v => !v)} disabled={!connected} className="rounded border border-gray-700 px-2 py-1 text-xs hover:bg-gray-800 disabled:opacity-40">Paste text</button>
         <button type="button" onClick={fullscreen} className="rounded border border-gray-700 px-2 py-1 text-xs hover:bg-gray-800">Fullscreen</button>
-        <button type="button" onClick={() => setReconnectKey(k => k + 1)} className="rounded border border-gray-700 px-2 py-1 text-xs hover:bg-gray-800">Reconnect</button>
+        <button type="button" onClick={reconnect} disabled={reconnecting} className="rounded border border-gray-700 px-2 py-1 text-xs hover:bg-gray-800 disabled:opacity-40">Reconnect</button>
       </header>
 
       {info?.warning ? (

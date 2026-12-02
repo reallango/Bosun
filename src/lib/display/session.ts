@@ -32,6 +32,8 @@ export interface DisplaySession {
   createdAt: number;
   expiresAt: number;
   closedAt: number | null;
+  /** Set when the browser bridge claims the session; a second WebSocket for it is refused. */
+  usedAt: number | null;
 }
 
 export interface CreateDisplaySessionInput {
@@ -65,6 +67,26 @@ export function idleTimeoutMs(env: Record<string, string | undefined> = process.
 /** A session may only be used by the principal that created it, and only within its connect window. */
 export function sessionUsable(session: Pick<DisplaySession, 'userId' | 'expiresAt' | 'closedAt'>, principal: string, now = Date.now()): boolean {
   return !!principal && session.userId === principal && session.closedAt === null && session.expiresAt > now;
+}
+
+/** Like sessionUsable, but a single-use session may only be connected once. */
+export function sessionConnectable(session: Pick<DisplaySession, 'userId' | 'expiresAt' | 'closedAt' | 'usedAt'>, principal: string, now = Date.now()): boolean {
+  return sessionUsable(session, principal, now) && session.usedAt === null;
+}
+
+/** The owner-facing shape of a session (the console page's GET and the reconnect route). */
+export function displaySessionInfo(session: DisplaySession) {
+  return {
+    id: session.id,
+    server_id: session.serverId,
+    vm_id: session.vmId,
+    vm_name: session.vmName,
+    protocol: session.protocol,
+    warning: session.warning,
+    ...(session.password ? { password: session.password } : {}),
+    idle_timeout_sec: Math.round(idleTimeoutMs() / 1000),
+    expires_at: new Date(session.expiresAt).toISOString(),
+  };
 }
 
 function masterKey(): string | null {
@@ -108,6 +130,7 @@ function rowToSession(row: Record<string, unknown>): DisplaySession {
     createdAt: toMillis(row.created_at),
     expiresAt: toMillis(row.expires_at),
     closedAt: row.closed_at == null ? null : toMillis(row.closed_at),
+    usedAt: row.used_at == null ? null : toMillis(row.used_at),
   };
 }
 
@@ -128,7 +151,7 @@ export async function createDisplaySession(input: CreateDisplaySessionInput): Pr
   return {
     id, userId: input.userId, serverId: input.serverId, vmId: input.vmId, vmName: input.vmName ?? null,
     protocol: input.protocol, host: input.host, port: input.port, ...(input.password ? { password: input.password } : {}),
-    warning: input.warning ?? null, permission: input.permission, createdAt: now, expiresAt, closedAt: null,
+    warning: input.warning ?? null, permission: input.permission, createdAt: now, expiresAt, closedAt: null, usedAt: null,
   };
 }
 

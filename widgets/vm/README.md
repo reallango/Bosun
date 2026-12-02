@@ -119,13 +119,15 @@ A running VM shows **Console** when its backend reports a VNC display. The butto
 `/display/<sessionId>` in a new tab: Bosun's own page, with bundled noVNC (MPL-2.0), a scale-to-fit screen, fullscreen,
 Ctrl+Alt+Del, "paste text", connection status and Reconnect. The page's WebSocket goes to Bosun's ws-server, which
 bridges it to `127.0.0.1:<vnc port>` on the VM host over the SSH connection Bosun already has: no new port, no CDN, and
-it works behind a reverse proxy (the URL keeps the base path and uses `wss` under https).
+it works behind a reverse proxy (the URL keeps the base path and uses `wss` under https). Each session is single-use:
+the bridge claims it, so a second WebSocket for the same id is refused. Reconnect asks for a fresh session.
 
 Many libvirt domains have no VNC display. The row then shows **Enable console** (`vm.control`, with a confirmation):
 it adds `<graphics type='vnc' listen='127.0.0.1' autoport='yes'/>`, a video device if missing, and a USB tablet (an
 absolute pointer, so clicks land on the right spot) to the persistent definition. The change takes effect after the next
 full power off and start, **not** after a reboot. The VM package only prints the endpoint
-(`virsh domdisplay --type vnc <uuid>` → `protocol=vnc`, `host=127.0.0.1`, `port`, optional `password`/`name`/`warning`);
+(`virsh domdisplay --type vnc <uuid>` gives the display number; the live `dumpxml` `port` is the TCP port, with 5900 +
+the display number as the fallback; `--security-info` supplies a VNC password when permitted);
 the display action kind, the session, the page, the bridge and the MCP tools are core (widget API level 21), so another
 package can offer a display the same way.
 

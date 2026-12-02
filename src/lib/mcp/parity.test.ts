@@ -77,7 +77,7 @@ describe('MCP parity with the REST API', () => {
 
   it('only uses valid allow-list reasons, and keeps the list short', () => {
     const entries = allowList();
-    expect(entries.length).toBeLessThan(45);
+    expect(entries.length).toBeLessThan(47);
     expect(checkParity(actual).invalidReasons).toEqual([]);
     for (const e of entries) expect(VALID_ALLOW_REASONS.has(e.reason), `${e.route}: ${e.reason}`).toBe(true);
   });

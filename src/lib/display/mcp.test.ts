@@ -12,7 +12,7 @@ const now = Date.now();
 const session: DisplaySession = {
   id: 'sess-12345678', userId: 'user-1', serverId: 'srv-1', vmId: 'vm-1', vmName: 'web-01',
   protocol: 'vnc', host: '127.0.0.1', port: 5900, warning: null, permission: 'vm.console',
-  createdAt: now, expiresAt: now + 60_000, closedAt: null,
+  createdAt: now, expiresAt: now + 60_000, closedAt: null, usedAt: null,
 };
 
 const image = PNG.sync.write({ width: 2, height: 1, data: Buffer.from([255, 0, 0, 255, 0, 255, 0, 255]) });

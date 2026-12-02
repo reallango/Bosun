@@ -65,10 +65,10 @@ async function handleDisplay(ws, parsedUrl, deps) {
   let session;
   try {
     const rows = await queryRqlite(
-      'SELECT id, user_id, server_id, protocol, host, port, expires_at, closed_at FROM display_sessions WHERE id = ?', [sessionId]);
+      'SELECT id, user_id, server_id, protocol, host, port, expires_at, closed_at, used_at FROM display_sessions WHERE id = ?', [sessionId]);
     if (!rows.length) return refuse(ws, 4003, 'Console session not found');
     const r = rows[0];
-    session = { id: r[0], userId: r[1], serverId: r[2], protocol: r[3], host: r[4], port: Number(r[5]), expiresAt: r[6], closedAt: r[7] };
+    session = { id: r[0], userId: r[1], serverId: r[2], protocol: r[3], host: r[4], port: Number(r[5]), expiresAt: r[6], closedAt: r[7], usedAt: r[8] };
   } catch (err) {
     console.error('[WS] display: session lookup failed:', err.message);
     return refuse(ws, 4000, 'Could not read the console session');
@@ -77,7 +77,21 @@ async function handleDisplay(ws, parsedUrl, deps) {
   if (String(session.userId) !== String(payload.userId)) return refuse(ws, 4003, 'This console session belongs to someone else');
   const expires = Date.parse(String(session.expiresAt || '').replace(' ', 'T') + (String(session.expiresAt || '').endsWith('Z') ? '' : 'Z'));
   if (!Number.isFinite(expires) || expires <= Date.now()) return refuse(ws, 4003, 'This console session has expired; open the console again');
+  if (session.usedAt) return refuse(ws, 4003, 'This console session was already used; open the console again');
   if (session.protocol !== 'vnc') return refuse(ws, 4000, 'This display type is not supported by the browser console');
+
+  // Single-use: claim the session atomically before opening SSH. Two WebSockets that raced this far cannot both win;
+  // the console page requests a fresh session when it reconnects (POST /api/display/<id>/reconnect).
+  const nowIso = new Date().toISOString();
+  let claimed = 0;
+  try {
+    claimed = await execute(
+      'UPDATE display_sessions SET used_at = ? WHERE id = ? AND used_at IS NULL AND closed_at IS NULL AND expires_at > ?',
+      [nowIso, sessionId, nowIso]);
+  } catch (err) {
+    console.error('[WS] display: could not claim the session:', err.message);
+  }
+  if (!claimed) return refuse(ws, 4003, 'This console session was already used; open the console again');
 
   let client = null;
   let stream = null;

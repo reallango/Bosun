@@ -165,16 +165,24 @@ async function connectToServer(serverId, sshUser, sshPassword) {
   return { client, platform };
 }
 
-// Run one write statement (best effort; never throws).
+// Run one write statement (never throws). Returns rows affected, so a conditional claim can tell whether it won.
 async function rqliteExecute(sql, params = []) {
   try {
-    await fetch(`http://${RQLITE_HOST}/db/execute`, {
+    const res = await fetch(`http://${RQLITE_HOST}/db/execute`, {
       method: 'POST',
       headers: { ...rqliteAuthHeaders(), 'Content-Type': 'application/json' },
       body: JSON.stringify([[sql, ...params]]),
     });
+    const json = await res.json().catch(() => null);
+    const result = json && Array.isArray(json.results) ? json.results[0] : null;
+    if (!res.ok || (result && result.error)) {
+      console.error('[WS] rqlite write failed:', (result && result.error) || `HTTP ${res.status}`);
+      return 0;
+    }
+    return Number(result && result.rows_affected) || 0;
   } catch (err) {
     console.error('[WS] rqlite write failed:', err.message);
+    return 0;
   }
 }
 

@@ -141,8 +141,11 @@ After an install the widget runs Scan again automatically.
   - Widget API level 21 adds a `display` action: a package script prints `protocol=vnc`, `host=127.0.0.1`, `port=N`,
     optional `password`/`name`/`warning`. Core owns the session, the console page (`/display/<sessionId>`), the
     ws-server bridge, the bundled noVNC page and the `display_*` MCP tools (screenshot, click, move, scroll, type, key).
-  - libvirt: `virsh domdisplay --type vnc <uuid>` gives the host-local port; enabled with `virsh define` when missing
-    (VNC, a video device and a USB tablet for absolute clicks), effective after a full power off/start.
+  - libvirt: `virsh domdisplay --type vnc <uuid>` gives the VNC display number (0, 1, ...), not the TCP port. The
+    live `dumpxml` graphics `port` is the port (autoport is resolved there); 5900 + the display number is the fallback
+    when the XML has none or `-1`. `dumpxml --security-info` supplies a VNC password; if that is not permitted, the
+    console opens without one. Enabled with `virsh define` when missing (VNC, a video device and a USB tablet for
+    absolute clicks), effective after a full power off/start.
   - Hyper-V has no VNC; its console is RDP (VMConnect enhanced session). A browser console needs an RDP-to-web gateway
     or a screenshot+input provider over `Msvm_*` (findings below); it plugs into the same `display` action, page and
     tools (the provider interface is protocol-based).
@@ -388,8 +391,8 @@ Open follow-ups:
 
 ### Stage 3 graphical console, libvirt/VNC (`widgets/vm` 0.5.0, widget API level 21; branch `oh/vm-console`)
 - New generic remote-display subsystem in core (`src/lib/display/`): RFB 3.8 client (security None/VNC auth, Raw +
-  CopyRect + DesktopSize, PNG via `pngjs`), keysym mapping, encrypted display sessions (V34 `display_sessions`),
-  per-(principal, server, VM) connection cache, the `display_*` MCP tools, and the `/ws/display` byte bridge in
+  CopyRect + DesktopSize, PNG via `pngjs`), keysym mapping, encrypted display sessions (V34 `display_sessions`, V35
+  `used_at`), per-(principal, server, VM) connection cache, the `display_*` MCP tools, and the `/ws/display` byte bridge in
   ws-server. noVNC (`@novnc/novnc`, MPL-2.0) is bundled and served by Bosun; the page derives its WebSocket from
   `location` (wss under https, base path kept), so there is no new port and no CDN.
 - `display` action kind (level 21): a package script prints the endpoint; core creates a user-bound, short-lived session
@@ -397,12 +400,18 @@ Open follow-ups:
   and the `console` / `enable_console` row actions. `enable_console` adds
   `<graphics type='vnc' listen='127.0.0.1' autoport='yes'/>`, a video device and a USB tablet; it is effective only
   after a full power off/start. A non-local VNC listen is reported as a warning on the console page.
-- Audit: `display.open`/`display.close`; MCP input actions log the action and coordinates; typed text logs only its
-  length. Each MCP call re-checks `vm.console` and the session owner/expiry.
+- Audit: `display.open`/`display.close`/`display.reconnect`; MCP input actions log the action and coordinates; typed
+  text logs only its length. Each MCP call re-checks `vm.console` and the session owner/expiry.
+- Sessions are single-use: the bridge claims `used_at` atomically, so a second WebSocket for the same id is refused;
+  the page's Reconnect asks `POST /api/display/<id>/reconnect` for a fresh session (ownership and permission checked).
+- Live fix (2026-12-01, Ubuntu 24.04): `domdisplay` printed `vnc://127.0.0.1:0` (display 0, not port 5900). The script
+  now reads the live XML `port` and ignores `port='-1'`, with 5900 + display as the fallback; `--security-info` is used
+  for the password and the script continues without one when that is not permitted.
 - Tested: RFB against an in-process fake server (handshake, VNC auth, Raw/CopyRect/DesktopSize, pointer/key events),
-  keysym mapping, session expiry/ownership, URL building, endpoint parsing, the real `display.sh`/`enable-console.sh`
-  with a fake `virsh`, the XML edit on fixtures, and the MCP permission/audit rules. Not tested live against a real VM
-  (no KVM host in this environment), and the browser page was not opened in a real browser here.
+  keysym mapping, session expiry/ownership/single-use, URL building, endpoint parsing, the real
+  `display.sh`/`enable-console.sh` with a fake `virsh`, the XML edit on fixtures, and the MCP permission/audit rules.
+  Not tested live against a real VM (no KVM host in this environment), and the browser page was not opened in a real
+  browser here.
 
 ## Later backends (parked)
 

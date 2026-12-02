@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_CONNECT_TTL_SEC, MAX_CONNECT_TTL_SEC, MIN_CONNECT_TTL_SEC, connectTtlSec, idleTimeoutMs, sessionUsable } from './session';
+import { DEFAULT_CONNECT_TTL_SEC, MAX_CONNECT_TTL_SEC, MIN_CONNECT_TTL_SEC, connectTtlSec, idleTimeoutMs, sessionConnectable, sessionUsable } from './session';
 
 describe('connectTtlSec', () => {
   it('defaults and clamps the connect window', () => {
@@ -34,5 +34,17 @@ describe('sessionUsable', () => {
     expect(sessionUsable({ ...base, expiresAt: now - 1 }, 'user-1', now)).toBe(false);
     expect(sessionUsable({ ...base, closedAt: now - 5 }, 'user-1', now)).toBe(false);
     expect(sessionUsable(base, '', now)).toBe(false);
+  });
+});
+
+describe('sessionConnectable', () => {
+  const now = 1_000_000;
+  const base = { userId: 'user-1', expiresAt: now + 1000, closedAt: null, usedAt: null };
+
+  it('allows only the first connect for a single-use session', () => {
+    expect(sessionConnectable(base, 'user-1', now)).toBe(true);
+    expect(sessionConnectable({ ...base, usedAt: now - 1 }, 'user-1', now)).toBe(false);
+    expect(sessionConnectable({ ...base, closedAt: now - 1 }, 'user-1', now)).toBe(false);
+    expect(sessionConnectable({ ...base, expiresAt: now }, 'user-1', now)).toBe(false);
   });
 });
