@@ -142,6 +142,12 @@ describe('display.sh', () => {
     ].join('\n'));
   });
 
+  it('prefers the live XML port even when it differs from 5900 + display', () => {
+    const xml = fixture('custom-port.xml', withGraphics.replace("port='5901'", "port='5999'"));
+    const r = runScript('display.sh', { BOSUN_PARAM_id: UUID, FAKE_XML: xml, FAKE_DISPLAY: 'vnc://127.0.0.1:1' });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('port=5999\n');
+  });
   it('reads the TCP port from the live XML for display 0 (domdisplay prints 0, not 5900)', () => {
     const xml = fixture('display-0.xml', withGraphics.replace("port='5901'", "port='5900'"));
     const r = runScript('display.sh', { BOSUN_PARAM_id: UUID, FAKE_XML: xml, FAKE_DISPLAY: 'vnc://127.0.0.1:0' });
