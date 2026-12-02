@@ -429,7 +429,8 @@ Open follow-ups:
 - A second display provider for Hyper-V, which has no VNC: the package's `display.ps1` reports `protocol=snapshot`, and
   `console-screenshot.ps1` / `console-input.ps1` supply one RGB565 frame and one pointer/key event. Core decodes RGB565
   to PNG, polls the frame on the page, maps the browser's clicks/scrolls back to the guest's native resolution and
-  forwards keyboard events as Windows virtual-key codes. The same six `display_*` MCP tools route by endpoint type.
+  batches printable typing into `TypeText` (only non-printing keys/modifiers are raw Windows virtual-key events). The
+  same six `display_*` MCP tools route by endpoint type.
 - The `display` action may name `screenshot` and `input` scripts (level 22) without a fixed `type`; the endpoint's own
   `protocol` selects VNC or snapshot, so the VM package's one Console action serves libvirt on Linux and Hyper-V on
   Windows. A snapshot session stores the script ids in V36 `display_sessions.config` and lives for the idle timeout
