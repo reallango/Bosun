@@ -187,7 +187,7 @@
                 "scripts/lib/libvirt.sh"
               ],
               "windows": [
-                "scripts/lib/hyperv.ps1"
+                "scripts/lib/hyperv_console.ps1"
               ]
             },
             "params": {
@@ -212,7 +212,7 @@
             "windows": "scripts/console-screenshot.ps1",
             "include": {
               "windows": [
-                "scripts/lib/hyperv.ps1"
+                "scripts/lib/hyperv_console.ps1"
               ]
             },
             "params": {
@@ -237,7 +237,7 @@
             "windows": "scripts/console-input.ps1",
             "include": {
               "windows": [
-                "scripts/lib/hyperv.ps1"
+                "scripts/lib/hyperv_console.ps1"
               ]
             },
             "params": {

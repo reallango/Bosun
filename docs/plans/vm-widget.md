@@ -87,8 +87,9 @@ Both are useful beyond VMs (for example Docker or Ollama could stop polling a ho
 ### Package layout
 
 - One script per job, with a dispatcher on the `backend` parameter, and one fragment per backend through script
-  `include`s: `scripts/lib/libvirt.sh` and `scripts/lib/hyperv.ps1`, next to `scripts/lib/common.sh` for the helpers
-  every script shares. A backend that comes later adds its own fragment (`lib/proxmox.sh`, `lib/incus.sh`, `lib/vbox.sh`,
+  `include`s: `scripts/lib/libvirt.sh`, `scripts/lib/hyperv.ps1` and `scripts/lib/hyperv_console.ps1`, next to
+  `scripts/lib/common.sh` for the helpers every script shares. The console fragment is included only by the display,
+  screenshot and input scripts, so a console change does not grow the scan/list/control commands. A backend that comes later adds its own fragment (`lib/proxmox.sh`, `lib/incus.sh`, `lib/vbox.sh`,
   `lib/vbox.ps1`), and the three entry scripts stay dispatchers.
 - Every VM row has `backend`, `id` (a UUID/GUID), `name`, `state`, `vcpus`, `memory`, `disk`, `uptime`, and
   `autostart` (`always`, `if-running`, `never` or `null`).
@@ -387,8 +388,9 @@ The live Incus 6.0.0 and VirtualBox 7.2.22 captures from 2026-12-01 stay as fixt
 
 Open follow-ups:
 - Core: send Windows scripts on stdin. The fragments push every `.ps1` over the plain `-EncodedCommand` limit, so they
-  travel in the gzip + `iex` bootstrap that old Defender definitions flag; the test now asserts the `cmd.exe` line
-  limit instead of the plain one.
+  travel in the gzip + `iex` bootstrap that old Defender definitions flag; the test now builds the exact core command
+  (`buildScriptInvocation('windows', composed, params, { jobId })` then `execScript`) and asserts at least 400 characters
+  of headroom under `MAX_COMMAND_CHARS` (8000), not a bare-script estimate.
 - libvirt/Hyper-V hardening that still needs real hosts: a graceful Hyper-V shutdown without the guest's shutdown
   integration service (refused today), libvirt `sudo -n` on a host whose account is outside the `libvirt` group, and a
   large host (the 35 s budget for per-domain calls).
@@ -433,6 +435,12 @@ Open follow-ups:
   (extended by each frame) rather than the VNC connect window; the page closes it on `pagehide`.
 - `enable_console` on Windows says Hyper-V always has a snapshot console, so there is nothing to enable. Paused VMs show
   the last frame but refuse input until resumed.
+- The Hyper-V console helpers live in their own `scripts/lib/hyperv_console.ps1`, included only by `display.ps1`,
+  `console-screenshot.ps1` and `console-input.ps1`; `hyperv.ps1` stays the scan/list/control fragment. This keeps the
+  console code out of commands that do not use it and keeps a clean merge with the Stage 2 `hyperv_detect.ps1` split.
+  Measured as core sends them (job pid line + `execScript`, 8000-character limit): `detect` 4732, `console-input` 4484,
+  `console-screenshot` 4396, `display` 4360, `vms` 4152, `control` 3828, `enable-console` 1786; the smallest headroom is
+  3268 characters (test asserts >= 400).
 - Tested: RGB565 parsing/PNG scaling, the snapshot driver's script calls, keysym -> Windows VK mapping, snapshot session
   endpoint/config, MCP routing by session endpoint, the VM manifest/scripts, type-check and the full vitest suite.
   Not tested against a live Hyper-V host in this environment; PowerShell syntax was reviewed but not executed.

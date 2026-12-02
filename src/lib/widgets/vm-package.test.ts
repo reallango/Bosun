@@ -2,11 +2,11 @@ import { describe, expect, it } from 'vitest';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import zlib from 'zlib';
 import { spawnSync } from 'child_process';
 import { readBundledPackages } from './bundled';
 import { buildScriptInvocation, validateParamValues } from './runtime/script-run';
 import { composeScript } from './runtime/script-compose.js';
+import { execScript } from '../collect/windows';
 import { withLookDefault } from './runtime/looks';
 import type { WidgetSpec } from './runtime/spec';
 
@@ -198,14 +198,17 @@ describe('the vm package manifest', () => {
 
   it('includes the shared helpers and one fragment per supported backend, each a file of the package', () => {
     const files = Object.keys(packages[0].files);
-    for (const id of ['detect', 'vms', 'control', 'display']) {
+    for (const id of ['detect', 'vms', 'control']) {
       expect(includesFor(id, 'linux'), id).toEqual(['scripts/lib/common.sh', 'scripts/lib/libvirt.sh']);
       expect(includesFor(id, 'windows'), id).toEqual(['scripts/lib/hyperv.ps1']);
     }
-    for (const id of ['console_screenshot', 'console_input']) {
-      expect(includesFor(id, 'windows'), id).toEqual(['scripts/lib/hyperv.ps1']);
+    for (const id of ['display', 'console_screenshot', 'console_input']) {
+      expect(includesFor(id, 'windows'), id).toEqual(['scripts/lib/hyperv_console.ps1']);
     }
-    for (const file of includesFor('vms', 'linux').concat(includesFor('vms', 'windows'))) {
+    for (const file of [
+      ...includesFor('vms', 'linux'), ...includesFor('vms', 'windows'),
+      ...includesFor('display', 'windows'),
+    ]) {
       expect(files, file).toContain(file);
     }
     // The backends of a later phase have no fragment, so nothing can list or control them.
@@ -315,24 +318,24 @@ describe('the vm package manifest', () => {
     expect(blocks).not.toContain('"value":"{autostart}","format":"badge"');
   });
 
-  it('keeps every PowerShell script small enough to reach a Windows host', () => {
+  it('leaves at least 400 characters under the Windows command limit for every PowerShell script', () => {
     const windowsJs = fs.readFileSync(path.join(process.cwd(), 'src/lib/collect/windows.js'), 'utf8');
-    const max = /MAX_ENCODED_COMMAND_CHARS = (\d+)/.exec(windowsJs);
-    const hard = /MAX_COMMAND_CHARS = (\d+)/.exec(windowsJs);
-    // Once core sends Windows scripts on stdin (no command-line limit at all) there is nothing to keep.
-    if (!max || !hard) return;
-    const prefix = 'powershell.exe -NoLogo -NoProfile -NonInteractive';
+    const hard = Number(/MAX_COMMAND_CHARS = (\d+)/.exec(windowsJs)?.[1]);
+    expect(hard).toBeGreaterThan(0);
+    const jobId = '00000000-0000-4000-8000-000000000000';
     const scripts = fs.readdirSync(path.join(vmDir, 'scripts')).filter(f => f.endsWith('.ps1'));
     expect(scripts.length).toBeGreaterThanOrEqual(3);
     for (const file of scripts) {
-      const text = composed(file);
-      const plain = `${prefix} -EncodedCommand ${Buffer.from(text, 'utf16le').toString('base64')}`;
-      if (plain.length <= Number(max[1])) continue;
-      // Over the plain limit, core sends gzip + base64 + iex, which Defender flags on hosts with old definitions: the
-      // command must still fit cmd.exe's line. See the plan's follow-up (core: send scripts on stdin).
-      const gz = zlib.gzipSync(Buffer.from(text, 'utf8')).toString('base64');
-      const boot = `${prefix} -Command "iex (New-Object IO.StreamReader((New-Object IO.Compression.GZipStream((New-Object IO.MemoryStream(,[Convert]::FromBase64String('${gz}'))),[IO.Compression.CompressionMode]::Decompress)),[Text.Encoding]::UTF8)).ReadToEnd()"`;
-      expect(boot.length, `${file} must still fit cmd.exe`).toBeLessThanOrEqual(Number(hard[1]));
+      const id = file.replace(/\.(sh|ps1)$/, '').replace(/-/g, '_');
+      const params: Record<string, string> = {};
+      for (const [name, raw] of Object.entries(scriptSpec(id).params ?? {})) {
+        const p = raw as { type?: string; maxLength?: number; default?: string };
+        params[name] = p.default !== undefined ? String(p.default) : 'x'.repeat(p.maxLength ?? 1);
+      }
+      // This is exactly what core builds for a job: Windows env vars, the job pid line, then the composed script.
+      const inv = buildScriptInvocation('windows', composed(file), params, { jobId });
+      const command = execScript(inv.command);
+      expect(command.length, `${file} must leave at least 400 characters for cmd.exe`).toBeLessThanOrEqual(hard - 400);
     }
   });
 });

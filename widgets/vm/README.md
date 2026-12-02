@@ -176,6 +176,8 @@ fragment per supported backend, inserted at the top of each script by the manife
 
 - `scripts/lib/libvirt.sh`
 - `scripts/lib/hyperv.ps1`
+- `scripts/lib/hyperv_console.ps1` (only the Hyper-V console helpers; included by `display.ps1`,
+  `console-screenshot.ps1` and `console-input.ps1`, not by the scan/list/control scripts)
 
 - `scripts/detect.sh` / `scripts/detect.ps1`: the scan. One JSON object, printed once.
 - `scripts/display.sh` / `scripts/display.ps1`: the console endpoint. Linux prints the libvirt VNC endpoint; Windows
