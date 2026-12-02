@@ -44,7 +44,7 @@ const TEST_ROOT = (() => {
 })();
 
 /** A PATH with the shell tools the scripts use and only the VM tools a test stubs, so the host's own tools never count. */
-const BASE_TOOLS = ['sh', 'sed', 'grep', 'cut', 'tr', 'date', 'head', 'tail', 'wc', 'ps', 'cat', 'env', 'mktemp', 'rm', 'awk', 'mkdir', 'rmdir', 'basename', 'dirname', 'find', 'sleep', 'chmod', 'nohup', 'id', 'sha256sum', 'sha512sum', 'install', 'cp', 'mv', 'sort'];
+const BASE_TOOLS = ['sh', 'sed', 'grep', 'cut', 'tr', 'date', 'head', 'tail', 'wc', 'ps', 'cat', 'env', 'mktemp', 'rm', 'awk', 'mkdir', 'rmdir', 'basename', 'dirname', 'find', 'sleep', 'chmod', 'nohup', 'id', 'stat', 'sha256sum', 'sha512sum', 'install', 'cp', 'mv', 'sort'];
 function fakePath(stubs: Record<string, string> = {}): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-path-'));
   for (const tool of BASE_TOOLS) {
@@ -590,6 +590,23 @@ printf '%s\n' "$*" >> "$BOSUN_TEST_ROOT/qemu-img.args"
 exit 0
 `;
   const swtpmStub = '#!/bin/sh\nexit 0\n';
+  const poolVirshStub = (poolPath = path.join(imageDir, 'lab')) => `#!/bin/sh
+echo "$*" >> "$BOSUN_TEST_ROOT/virsh.log"
+case "$*" in
+  *"pool-list"*) printf 'default\\nlab\\n'; exit 0 ;;
+  *"pool-dumpxml default"*) echo "<pool><path>$BOSUN_TEST_ROOT/var/lib/libvirt/images</path></pool>"; exit 0 ;;
+  *"pool-dumpxml lab"*) echo "<pool><path>${poolPath}</path></pool>"; exit 0 ;;
+  *"pool-destroy lab"*) exit 0 ;;
+  *"pool-undefine lab"*) exit 0 ;;
+  *"list --all"*) exit 0 ;;
+  *dominfo*) exit 1 ;;
+  *domname*) echo lab; exit 0 ;;
+  *domstate*) echo "shut off"; exit 0 ;;
+  *dumpxml*) cat "$BOSUN_TEST_ROOT/dumpxml.xml"; exit 0 ;;
+  *undefine*) exit 0 ;;
+esac
+exit 0
+`;
 
   it('creates a Windows 11 libvirt VM with UEFI secure boot, a TPM, VNC, a tablet and a video device', () => {
     clear();
@@ -666,6 +683,25 @@ exit 0
     expect(userData).toContain('ssh_authorized_keys');
     expect(userData).toContain('qemu-guest-agent');
     expect(userData).not.toContain('password:');
+  });
+
+  it('removes the auto-created pool when cloud create fails', () => {
+    clear();
+    const base = path.join(imageDir, 'bosun-cloud', 'ubuntu-24.04.qcow2');
+    fs.mkdirSync(path.dirname(base), { recursive: true });
+    fs.writeFileSync(base, 'base');
+    const fail = `#!/bin/sh
+echo 'virt-install: cannot start storage pool: Permission denied' >&2
+exit 1
+`;
+    const r = runScript('create-cloud.sh', {
+      name: 'lab', vcpus: '2', memory: '2048', disk: '20', image: 'ubuntu-24.04', username: 'ubuntu',
+      ssh_key: 'ssh-ed25519 AAAA test', password_hash: '', network: 'none', access: 'direct',
+    }, { virsh: poolVirshStub(path.join(imageDir, 'lab')), 'virt-install': fail, 'qemu-img': qemuImgStub });
+    expect(r.status).not.toBe(0);
+    const calls = readLog('virsh.log');
+    expect(calls).toContain('pool-undefine lab');
+    expect(calls).not.toContain('pool-undefine default');
   });
 
   it('refuses a relative ISO, a bad name and a missing cloud image before touching the host', () => {
@@ -850,8 +886,102 @@ esac
     expect(r.stdout).toContain('notfile.qcow2 (not a regular file)');
   });
 
+  it('finds ISOs through sudo when the pool folder is root-owned', () => {
+    clear();
+    fs.mkdirSync(imageDir, { recursive: true });
+    fs.writeFileSync(path.join(imageDir, 'sudo.iso'), 'iso');
+    const sudo = `#!/bin/sh
+[ "$1" = -n ] && shift
+echo "sudo $*" >> "$BOSUN_TEST_ROOT/sudo.log"
+[ "$1" = true ] && exit 0
+exec "$@"
+`;
+    const id = `#!/bin/sh
+if [ "$1" = -u ]; then echo 1000; exit 0; fi
+exec /usr/bin/id "$@"
+`;
+    const ip = '#!/bin/sh\nexit 0\n';
+    const r = runScript('inventory.sh', { access: 'direct' }, { virsh: virshStub('shut off'), ip, swtpm: swtpmStub, sudo, id });
+    expect(r.status, r.stderr).toBe(0);
+    const doc = JSON.parse(r.stdout.trim());
+    expect(doc.isos.map((x: { name: string }) => x.name)).toContain('sudo.iso');
+    const calls = readLog('sudo.log');
+    expect(calls).toContain('sudo find');
+    expect(calls).toContain('sudo stat -c %s');
+  });
+
+  it('removes a disk when S is sudo inside the newline disk loop', () => {
+    clear();
+    const dir = path.join(imageDir, 'lab');
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(dir, { recursive: true });
+    const disk = path.join(dir, 'lab.qcow2');
+    fs.writeFileSync(disk, 'disk');
+    fs.writeFileSync(log('dumpxml.xml'), `<domain><devices><disk type='file' device='disk'><source file='${disk}'/></disk></devices></domain>`);
+    const sudo = `#!/bin/sh
+[ "$1" = -n ] && shift
+echo "sudo $*" >> "$BOSUN_TEST_ROOT/sudo.log"
+[ "$1" = true ] && exit 0
+exec "$@"
+`;
+    const id = `#!/bin/sh
+if [ "$1" = -u ]; then echo 1000; exit 0; fi
+exec /usr/bin/id "$@"
+`;
+    const testStub = '#!/bin/sh\nexec /usr/bin/test "$@"\n';
+    const r = runScript('delete-vm.sh', {
+      id: '11111111-1111-4111-8111-111111111111', typed_name: 'lab', force: 'false', delete_disks: 'true', access: 'direct',
+    }, { virsh: virshStub('shut off'), sudo, id, test: testStub });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('removed 1 disk(s)');
+    expect(fs.existsSync(disk)).toBe(false);
+    const calls = readLog('sudo.log');
+    expect(calls).toContain('sudo test -f');
+    expect(calls).toContain('sudo rm -f');
+  });
+
+  it('removes only the storage pool whose target is the VM folder', () => {
+    clear();
+    const dir = path.join(imageDir, 'lab');
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(dir, { recursive: true });
+    const disk = path.join(dir, 'lab.qcow2');
+    fs.writeFileSync(disk, 'disk');
+    fs.writeFileSync(log('dumpxml.xml'), `<domain><devices><disk type='file' device='disk'><source file='${disk}'/></disk></devices></domain>`);
+    const r = runScript('delete-vm.sh', {
+      id: '11111111-1111-4111-8111-111111111111', typed_name: 'lab', force: 'false', delete_disks: 'true', access: 'direct',
+    }, { virsh: poolVirshStub(dir) });
+    expect(r.status, r.stderr).toBe(0);
+    const calls = readLog('virsh.log');
+    expect(calls).toContain('pool-destroy lab');
+    expect(calls).toContain('pool-undefine lab');
+    expect(calls).not.toContain('pool-destroy default');
+    expect(calls).not.toContain('pool-undefine default');
+    expect(fs.existsSync(disk)).toBe(false);
+  });
+
+  it('removes the auto-created pool when create fails', () => {
+    clear();
+    const dir = path.join(imageDir, 'lab');
+    fs.rmSync(dir, { recursive: true, force: true });
+    const iso = path.join(TEST_ROOT, 'pool-fail.iso');
+    fs.writeFileSync(iso, 'iso');
+    const fail = `#!/bin/sh
+echo 'virt-install: cannot start storage pool: Permission denied' >&2
+exit 1
+`;
+    const r = runScript('create-iso.sh', {
+      name: 'lab', vcpus: '2', memory: '2048', disk: '10', iso, ostype: 'linux', network: 'none', start: 'true', access: 'direct',
+    }, { virsh: poolVirshStub(dir), 'virt-install': fail, 'qemu-img': qemuImgStub });
+    expect(r.status).not.toBe(0);
+    const calls = readLog('virsh.log');
+    expect(calls).toContain('pool-undefine lab');
+    expect(calls).not.toContain('pool-undefine default');
+  });
+
   it('lists the ISO folders, networks, bridges, pools and swtpm for the forms', () => {
     clear();
+    fs.rmSync(path.join(imageDir, 'sudo.iso'), { force: true });
     const isoDir = path.join(imageDir, 'iso');
     fs.mkdirSync(isoDir, { recursive: true });
     fs.writeFileSync(path.join(imageDir, 'a.iso'), 'a');

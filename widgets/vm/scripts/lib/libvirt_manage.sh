@@ -120,16 +120,17 @@ lv_json_pools() {
 
 lv_json_isos() {
   # The .iso files under the two default folders (up to 200, with a little recursion). A missing folder is skipped.
+  # The folders are root-owned 0711 on a stock Debian host, so the scan uses the same $S as the rest of the file work.
   _list=$(mktemp 2>/dev/null) || return 1
   for _d in "${VM_ROOT}/var/lib/libvirt/images" "${VM_ROOT}/var/lib/libvirt/images/iso"; do
     [ -d "$_d" ] || continue
-    find "$_d" -maxdepth 3 -type f -iname '*.iso' 2>/dev/null >> "$_list"
+    $S find "$_d" -maxdepth 3 -type f -iname '*.iso' 2>/dev/null >> "$_list"
   done
   sort -u "$_list" > "$_list.u" 2>/dev/null
   _first=1
   while IFS= read -r _p; do
     [ -n "$_p" ] || continue
-    _sz=$(wc -c < "$_p" 2>/dev/null | tr -d ' ')
+    _sz=$($S stat -c %s "$_p" 2>/dev/null | tr -d ' ')
     case "$_sz" in ''|*[!0-9]*) _sz=0 ;; esac
     _gb=$(awk -v b="$_sz" 'BEGIN { if (b == 0) print "0"; else printf "%.1f", b / 1073741824 }')
     [ "$_first" = 1 ] || printf ','
@@ -137,6 +138,21 @@ lv_json_isos() {
     printf '{"path":"%s","name":"%s","size_gb":%s}' "$(esc "$_p")" "$(esc "$(basename "$_p")")" "$_gb"
   done < "$_list.u"
   rm -f "$_list" "$_list.u"
+}
+
+lv_remove_pool_path() {
+  # Remove only the pool whose target path is exactly $1. virt-install registers one per VM folder; the default pool and
+  # every other path are left alone.
+  _want=$1
+  $virsh_cmd pool-list --all --name 2>/dev/null | while IFS= read -r _p; do
+    [ -n "$_p" ] || continue
+    [ "$_p" = default ] && continue
+    _x=$($virsh_cmd pool-dumpxml "$_p" 2>/dev/null)
+    _got=$(printf '%s\n' "$_x" | sed -n 's:.*<path>\(.*\)</path>.*:\1:p' | sed -n '1p')
+    [ "$_got" = "$_want" ] || continue
+    $virsh_cmd pool-destroy "$_p" >/dev/null 2>&1 || true
+    $virsh_cmd pool-undefine "$_p" >/dev/null 2>&1 || true
+  done
 }
 
 lv_first_iso_dir() {
