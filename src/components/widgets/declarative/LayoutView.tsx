@@ -189,11 +189,19 @@ function BlockView({ block, ctx, ui, toolbar }: { block: Block; ctx: ViewContext
     case 'editor': return block.open === 'dialog' ? <DialogBlock block={block} ctx={ctx} ui={ui} toolbar={toolbar} /> : <EditorBlock block={block} ctx={ctx} ui={ui} />;
     case 'code': return <CodeBlock title={block.title} text={String(pathOf(ctx, block.value) ?? '')} filename={block.filename} />;
     case 'view': {
-      // A path that starts with `datasets.` or `context.` reads the screen's context; any other reads the widget's data.
-      const data = block.path ? (/^(datasets|context)\./.test(block.path) ? pathOf(ctx, block.path) : pathOf(ctx.data, block.path)) : ctx.data;
+      const data = block.path ? pathIn(ctx, block.path) : ctx.data;
       return <>{ui.renderView(block.view, data, joinInputFor(block.view.join, ctx))}</>;
     }
   }
+}
+
+/**
+ * The value a block's `path` names. `datasets.`, `context.`, `config.`, `state.`, `server.`, `lookups.` and `collect.`
+ * read the view's context (a screen's row, the widget's settings or its state); any other path reads the widget's data.
+ */
+const CONTEXT_PATH_RE = /^(datasets|context|config|state|server|lookups|collect)\./;
+function pathIn(ctx: ViewContext, path: string): unknown {
+  return CONTEXT_PATH_RE.test(path) ? pathOf(ctx, path) : pathOf(ctx.data, path);
 }
 
 function pathOf(data: unknown, path: string): unknown {
@@ -566,7 +574,7 @@ function GaugeBlock({ block, ctx }: { block: Extract<Block, { type: 'gauges' }>;
   const card = useCardSize();
   // A block either lists its rings, or names a data list and draws one ring per row.
   const items = block.path
-    ? (block.item ? gaugeItemsFromRows(block.item, /^(datasets|context)\./.test(block.path) ? pathOf(ctx, block.path) : pathOf(ctx.data, block.path)) : [])
+    ? (block.item ? gaugeItemsFromRows(block.item, pathIn(ctx, block.path)) : [])
     : (block.items ?? []).map(item => pickAdaptive(item, ctx)).filter((item): item is NonNullable<typeof item> => item !== null);
   if (!items.length) return <div className="py-4 text-center text-xs text-muted-foreground">{block.empty || 'Nothing to show'}</div>;
   const values: ValueText[] = items.map(item => {
@@ -621,7 +629,7 @@ export function MetersBlock({ block, ctx }: { block: Extract<Block, { type: 'met
   const fill = useWidgetFill();
   const density = useWidgetDensity();
   const compact = fill && (density === 'compact' || (height > 0 && height < COMPACT_HEIGHT));
-  const source = block.path ? (/^(datasets|context)\./.test(block.path) ? pathOf(ctx, block.path) : pathOf(ctx.data, block.path)) : ctx.data;
+  const source = block.path ? pathIn(ctx, block.path) : ctx.data;
   const rows = visibleMeterRows(block.item, source);
   if (!rows.length) return <div className="py-4 text-center text-xs text-muted-foreground">{block.empty || 'Nothing to show'}</div>;
   const views = rows.map(row => meterRowView(block.item, row));

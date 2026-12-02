@@ -12,6 +12,7 @@
 
 const windows = require('./windows');
 const { parseOutput, shapeData, extractMetrics } = require('../widgets/runtime/data');
+const { collectorApplies, notCollected } = require('../widgets/runtime/cond');
 const scripts = require('./package-state');
 
 const SECTION_PREFIX = 'pkg:';
@@ -26,6 +27,12 @@ const sectionFor = (type, instanceId) => (instanceId ? `${SECTION_PREFIX}${type}
  * The collectors for a list of `{ type, spec }` rows (spec as stored JSON): only command-sourced widgets,
  * with their account, interval and timeout. Anything malformed is skipped.
  */
+function configOf(row) {
+  let config = row.config;
+  if (typeof config === 'string') { try { config = JSON.parse(config); } catch { config = {}; } }
+  return config && typeof config === 'object' && !Array.isArray(config) ? config : {};
+}
+
 function collectorsFrom(rows) {
   const out = [];
   const have = new Set();
@@ -34,19 +41,19 @@ function collectorsFrom(rows) {
     if (typeof spec === 'string') { try { spec = JSON.parse(spec); } catch { continue; } }
     const d = spec && spec.data;
     if (!d || d.source !== 'command' || (d.as !== 'service' && d.as !== 'shell') || typeof d.command !== 'string') continue;
+    const config = configOf(row);
+    // Level 20: a `when` reads the settings of the widget, so a collector with one runs per widget instance.
+    const when = d.when;
     if (d.script) {
-      // Version 2: the data comes from a package script. Arguments and the interval may come from the settings of the
-      // widget, so such a collector runs per widget instance and stores its own section.
+      // Version 2: the data comes from a package script. Arguments, the interval and a `when` may come from the settings
+      // of the widget, so such a collector runs per widget instance and stores its own section.
       const src = scripts.scriptSource(spec, d.script, row.files);
       if (!src) continue;
-      const perInstance = !!(d.args && Object.keys(d.args).length) || !!d.cacheSecFrom;
+      const perInstance = !!(d.args && Object.keys(d.args).length) || !!d.cacheSecFrom || !!when;
       if (perInstance && !row.widget_id) continue;
-      let config = row.config;
-      if (typeof config === 'string') { try { config = JSON.parse(config); } catch { config = {}; } }
-      config = config && typeof config === 'object' ? config : {};
       let sec = Number(d.cacheSec) || 10;
       if (d.cacheSecFrom) {
-        const n = Number(config[String(d.cacheSecFrom).replace(/^config./, '')]);
+        const n = Number(scripts.configValue(config, d.cacheSecFrom));
         if (Number.isFinite(n) && n > 0) sec = Math.min(MAX_INTERVAL_SEC, Math.max(MIN_INTERVAL_SEC, n));
       }
       const k = perInstance ? `${row.type}#${row.widget_id}` : String(row.type);
@@ -54,7 +61,7 @@ function collectorsFrom(rows) {
       have.add(k);
       out.push({
         type: String(row.type),
-        key: perInstance ? `${row.type}#${row.widget_id}` : String(row.type),
+        key: k,
         instanceId: perInstance ? String(row.widget_id) : null,
         as: src.as,
         command: '',
@@ -62,6 +69,7 @@ function collectorsFrom(rows) {
         script: src,
         args: d.args || {},
         config,
+        when,
         parse: d.parse,
         path: d.path,
         map: d.map,
@@ -72,22 +80,34 @@ function collectorsFrom(rows) {
       });
       continue;
     }
-    if (have.has(String(row.type))) continue;
-    have.add(String(row.type));
+    const perInstance = !!when;
+    if (perInstance && !row.widget_id) continue;
+    const k = perInstance ? `${row.type}#${row.widget_id}` : String(row.type);
+    if (have.has(k)) continue;
+    have.add(k);
     out.push({
       type: String(row.type),
+      key: k,
+      instanceId: perInstance ? String(row.widget_id) : null,
       as: d.as,
       command: d.command,
       windowsCommand: typeof d.windowsCommand === 'string' ? d.windowsCommand : null,
       parse: d.parse,
       path: d.path,
       map: d.map,
+      config,
+      when,
       intervalMs: Math.max(MIN_INTERVAL_SEC, Number(d.cacheSec) || 10) * 1000,
       timeoutMs: Math.min(60, Math.max(1, Number(d.timeoutSec) || 20)) * 1000,
       metrics: computedMetrics(spec),
     });
   }
   return out;
+}
+
+/** Does this collector run for the widget instance it belongs to? A `when` reads its settings and the server's fields. */
+function applies(collector, server) {
+  return collectorApplies(collector.when, collector.config, server);
 }
 
 /** The metrics of a spec that are computed from the widget's data (the others name built-in collector metrics). */
@@ -153,4 +173,4 @@ async function runCollector(collector, platform, exec) {
   }
 }
 
-module.exports = { SECTION_PREFIX, stateSectionFor: scripts.stateSectionFor, sectionFor, collectorsFrom, snapshotTrackersFrom, metricsOf, isDue, runCollector };
+module.exports = { SECTION_PREFIX, stateSectionFor: scripts.stateSectionFor, sectionFor, collectorsFrom, applies, notCollected, snapshotTrackersFrom, metricsOf, isDue, runCollector };

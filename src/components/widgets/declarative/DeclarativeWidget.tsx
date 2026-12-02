@@ -470,7 +470,10 @@ export function DeclarativeWidget({ widgetId, widgetType, serverId }: Props) {
   const view = spec?.view;
   const isLayout = view?.type === 'layout';
   const rowTitle = useMemo(() => (view?.type === 'list' && view.row ? (r: Row) => fillTemplate(view.row!.title, r) : undefined), [view]);
-  const ctx: ViewContext = { data, collectedAt: extra.collectedAt, state: extra.state, config: extra.config, lookups: extra.lookups, server: extra.server };
+  const ctx: ViewContext = {
+    data, collectedAt: extra.collectedAt, state: extra.state, config: extra.config, lookups: extra.lookups, server: extra.server,
+    collect: { notCollected: extra.notCollected === true },
+  };
 
   const runner = useActionRunner({
     actions: spec?.actions ?? [], version: spec?.version ?? 1, serverId, widgetType, widgetId, templateContext: ctx, rowTitle,

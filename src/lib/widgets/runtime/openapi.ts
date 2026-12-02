@@ -5,6 +5,7 @@
  */
 import type { ParamSpec, WidgetSpec } from '@/lib/widgets/runtime/spec';
 import { CATALOG } from '@/lib/permissions/catalog';
+import { targetLabel } from '@/lib/widgets/runtime/resources';
 
 export interface OpenApiWidget {
   type: string;
@@ -106,6 +107,27 @@ export function buildOpenApi(widgets: OpenApiWidget[], serverUrl = '/'): Json {
             responses: { "200": { description: "token, expiresInSec, path" }, ...errorResponses },
             "x-bosun-permission": a.permission,
             "x-bosun-runs-as": "terminal",
+          },
+        };
+        continue;
+      }
+      if (a.kind === 'display') {
+        const names = Object.keys(a.params);
+        const requiredNames = names.filter(n => a.params[n].default === undefined);
+        const props: Json = names.length ? { params: { type: 'object', ...(requiredNames.length ? { required: requiredNames } : {}), additionalProperties: false, properties: Object.fromEntries(names.map(n => [n, paramSchema(a.params[n])])) } } : {};
+        paths[`/api/servers/{serverId}/widget-actions/${w.type}/${a.id}`] = {
+          post: {
+            operationId: `widgetDisplay_${w.type}_${a.id}`, summary: `${a.label} (remote display)`, tags: [tag],
+            description: [
+              a.description,
+              `Needs the "${w.permissionLabels[a.permission] ?? a.permission}" permission. Runs the package's display script "${a.display?.script ?? ''}" on the host as the ${a.as === 'service' ? 'privileged service account' : 'non-admin shell account'} and returns a short-lived display session (id, url, protocol, warning). Open the url in a browser, or pass the session id to the display_* MCP tools.`,
+              a.target ? `Acts on ${targetLabel(a.target)}; pass "${a.target.param}".` : undefined,
+            ].filter(Boolean).join(' '),
+            parameters: [serverIdParam],
+            ...(Object.keys(props).length ? { requestBody: { required: requiredNames.length > 0, content: { 'application/json': { schema: { type: 'object', ...(requiredNames.length ? { required: requiredNames } : {}), properties: props } } } } } : {}),
+            responses: { '200': { description: 'display: { sessionId, url, protocol, name, warning, expiresInSec, idleTimeoutSec }' }, ...errorResponses },
+            'x-bosun-permission': a.permission,
+            'x-bosun-runs-as': a.as,
           },
         };
         continue;

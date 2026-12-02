@@ -13,12 +13,13 @@ const windows = require('./windows');
 const { parseOutput, shapeData } = require('../widgets/runtime/data');
 const { buildScriptInvocation, parseStateOutput, scriptFileFor, validateParamValues } = require('../widgets/runtime/script-run');
 const { composeScript, includePathsFor } = require('../widgets/runtime/script-compose');
+const { collectorApplies } = require('../widgets/runtime/cond');
 
 const STATE_SUFFIX = ':state';
 const MIN_PERIOD_SEC = 5;
 
-/** The snapshot section a package's state probe is stored in. */
-const stateSectionFor = (type) => `pkg:${type}${STATE_SUFFIX}`;
+/** The snapshot section a package's state probe is stored in; a probe with a `when` is per widget instance. */
+const stateSectionFor = (type, instanceId) => (instanceId ? `pkg:${type}${STATE_SUFFIX}#${instanceId}` : `pkg:${type}${STATE_SUFFIX}`);
 
 function parseJson(v) {
   if (typeof v !== 'string') return v;
@@ -46,11 +47,21 @@ function scriptSource(spec, scriptId, filesRaw) {
 }
 
 /** Argument values from a widget instance's settings (`config.<key>`); a setting that is not set falls back to the parameter's default. */
+/** A settings value by path (`config.vm.usable_csv` reads `config.vm.usable_csv`). */
+function configValue(config, path) {
+  const parts = String(path || '').replace(/^config\./, '').split('.');
+  let cur = config;
+  for (const part of parts) {
+    if (!cur || typeof cur !== 'object' || !Object.prototype.hasOwnProperty.call(cur, part)) return undefined;
+    cur = cur[part];
+  }
+  return cur;
+}
+
 function resolveArgs(argMap, params, config) {
   const values = {};
   for (const [name, path] of Object.entries(argMap || {})) {
-    const key = String(path).replace(/^config\./, '');
-    const v = config && Object.prototype.hasOwnProperty.call(config, key) ? config[key] : undefined;
+    const v = configValue(config, path);
     const dflt = params[name] && params[name].default;
     values[name] = v === undefined || v === null || v === '' ? dflt : v;
   }
@@ -118,27 +129,41 @@ function stateProbesFrom(rows) {
   const seen = new Set();
   for (const row of rows || []) {
     const type = String(row.type);
-    if (seen.has(type)) continue;
     const spec = parseJson(row.spec);
     const st = spec && spec.state;
     if (!st || typeof st.script !== 'string' || !st.fields) continue;
     const src = scriptSource(spec, st.script, row.files);
     const runtime = st.runtime === 'registry';
     if (!src || (!runtime && Object.keys(src.params).length)) continue;   // a probe takes no parameters
-    seen.add(type);
+    // Level 20: a `when` reads the settings of the widget, so a probe with one runs per widget instance.
+    const when = st.when;
+    if (when && !row.widget_id) continue;
+    const key = when ? `${type}#${row.widget_id}` : type;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const config = parseJson(row.config);
     out.push({
       type,
+      key,
+      instanceId: when ? String(row.widget_id) : null,
       packageId: String(row.package_id || ''),
       script: src,
       fields: st.fields,
       runtime: runtime ? 'registry' : undefined,
       cacheSec: Number(st.cacheSec) || 0,
+      config: config && typeof config === 'object' && !Array.isArray(config) ? config : {},
+      when,
       periodMs: Math.max(MIN_PERIOD_SEC, Number(st.periodSec) || 60) * 1000,
       initialDelayMs: Math.max(0, Number(st.initialDelaySec) || 0) * 1000,
       timeoutMs: Math.min(900, Math.max(1, src.timeoutSec || 60)) * 1000,
     });
   }
   return out;
+}
+
+/** Does this probe run for the widget instance it belongs to? A `when` reads its settings and the server's fields. */
+function probeApplies(probe, server) {
+  return collectorApplies(probe.when, probe.config, server);
 }
 
 /**
@@ -172,4 +197,4 @@ async function runStateProbe(probe, platform, exec, values = {}, credentials, op
   return { ok: true, data: parseStateOutput(stdout.slice(0, 256 * 1024), probe.fields), ...extra };
 }
 
-module.exports = { STATE_SUFFIX, stateSectionFor, scriptSource, resolveArgs, runScriptCollector, stateProbesFrom, isStateDue, runStateProbe, credentialSecrets };
+module.exports = { STATE_SUFFIX, stateSectionFor, scriptSource, configValue, resolveArgs, runScriptCollector, stateProbesFrom, probeApplies, isStateDue, runStateProbe, credentialSecrets };

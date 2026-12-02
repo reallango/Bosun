@@ -109,6 +109,13 @@ export function reviewPackage(m: PackageManifest, files?: PackageFiles): Package
         commands.push({ what: a.label, actionId: a.id, permission: a.permission, as: a.as, command: `Bosun's built-in server ${a.power ?? 'power'} (no package command)`, confirm: true });
         continue;
       }
+      if (a.kind === 'display') {
+        const scripts = [a.display?.script, a.display?.screenshot, a.display?.input].filter((s): s is string => !!s);
+        for (const script of scripts) use(script, `the action "${a.label}"`);
+        const suffix = a.display?.type === 'snapshot' ? ' (polled screenshot + input)' : '';
+        commands.push({ what: a.label, actionId: a.id, permission: a.permission, as: a.as, command: `script ${scripts.map(s => `"${s}"`).join(', ')}${suffix} (opens a remote display in a new tab and for MCP)`, confirm: !!a.confirm });
+        continue;
+      }
       if (a.kind === 'script') {
         const names = (a.variants ?? []).map(v => v.script);
         for (const n of names) use(n, `the action "${a.label}"`);

@@ -12,6 +12,7 @@ import type { ActionSpec } from '@/lib/widgets/runtime/spec';
 import { startJob } from '@/lib/widgets/jobs/runtime';
 import { rqlite } from '@/lib/db/rqlite-client';
 import { storeActionData } from '@/lib/widgets/runtime/store-data';
+import { storeActionConfig } from '@/lib/widgets/runtime/store-config';
 import { ParamError } from '@/lib/widgets/runtime/command';
 import { decryptOrigin, editorFieldsOf, encryptOrigin, maskValues, resolveTokens, sanitizeOrigin } from '@/lib/widgets/jobs/origin';
 import { getJob, getOriginEnc, redactParams } from '@/lib/widgets/jobs/store';
@@ -20,6 +21,21 @@ import { unsealParams } from '@/lib/widgets/runtime/dataset-secrets';
 import { targetName } from '@/lib/widgets/runtime/sealed-secrets';
 import { invalidateActionDatasets, invalidateServerPackageData } from '@/lib/widgets/runtime/invalidate';
 import { performServerPower } from '@/lib/servers/power';
+import { parseDisplayEndpoint } from '@/lib/display/endpoint';
+import { connectTtlSec, createDisplaySession, idleTimeoutMs } from '@/lib/display/session';
+
+/**
+ * The one line a script action's result carries. A failure never reports the `DONE` text of a script that then failed:
+ * the script's own `ERROR:` line (explained when it is a refusal that another action would answer) or nothing, so the
+ * caller falls back to the output and the exit code. Generic: every package's scripts use the same protocol.
+ */
+export function actionResultMessage(
+  result: { success: boolean; protocol: { done: string | null; error: string | null } },
+  explained?: string | null,
+): string | null {
+  if (result.protocol.error) return explained ?? result.protocol.error;
+  return result.success ? result.protocol.done : null;
+}
 
 export interface ActionBody { params?: unknown; confirm?: unknown; ref?: unknown; widgetId?: unknown; origin?: unknown; savedFrom?: unknown }
 
@@ -89,6 +105,79 @@ export async function runWidgetAction(
       return ok({ success: true, action: outcome.action });
     }
 
+    // Level 21 display action: the package's display script prints the endpoint; core creates the short-lived session
+    // (bound to this principal) and returns the URL of the console page. Nothing VM-specific is known here.
+    if (action.kind === 'display') {
+      const scriptId = action.display?.script;
+      const targetParam = action.target && 'param' in action.target ? action.target.param : undefined;
+      const targetValue = targetParam && body.params && typeof body.params === 'object'
+        ? String((body.params as Record<string, unknown>)[targetParam] ?? '').trim() : '';
+      if (!scriptId) return fail('This display action has no script', 400, 'NOT_RUNNABLE');
+      if (!targetValue) return fail('The display action needs a target', 400, 'INVALID_PARAMS');
+      try {
+        const r = await runScript(serverId, loaded, scriptId, body.params);
+        if (!r.success) {
+          const message = r.protocol.error || r.stderr.trim().split('\n').pop() || 'The display script failed';
+          await logAudit({
+            userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: 'failure',
+            details: JSON.stringify({ widget: widgetType, action: actionId, params: auditParams, error: message.slice(0, 300) }).slice(0, 900),
+            ipAddress: ip,
+          });
+          return fail(message, 409, 'DISPLAY_UNAVAILABLE');
+        }
+        const parsed = parseDisplayEndpoint(r.stdout);
+        if (!parsed.ok) return fail(parsed.error, 409, 'DISPLAY_UNAVAILABLE');
+        const display = action.display;
+        const endpointProtocol = parsed.value.protocol;
+        if (display?.type === 'snapshot' && endpointProtocol !== 'snapshot') {
+          return fail('The display script must report protocol=snapshot for this action.', 409, 'DISPLAY_UNAVAILABLE');
+        }
+        if (display?.type === 'vnc' && endpointProtocol === 'snapshot') {
+          return fail('The display script reported a snapshot but the action declares VNC.', 409, 'DISPLAY_UNAVAILABLE');
+        }
+        const snapshot = endpointProtocol === 'snapshot';
+        if (snapshot && (!display?.screenshot || !display?.input)) {
+          return fail('The snapshot display action has no screenshot/input script.', 409, 'DISPLAY_UNAVAILABLE');
+        }
+        const endpoint = snapshot
+          ? { ...parsed.value, protocol: 'snapshot', screenshot: display!.screenshot!, input: display!.input!, widgetType, actionId, targetParam }
+          : { ...parsed.value, widgetType, actionId, targetParam };
+        const session = await createDisplaySession({
+          userId: auth.userId, serverId, vmId: targetValue, vmName: endpoint.name ?? null,
+          protocol: endpoint.protocol, host: endpoint.host ?? '127.0.0.1', port: endpoint.port ?? 0, password: endpoint.password,
+          warning: endpoint.warning ?? null, permission: action.permission,
+          config: snapshot
+            ? { type: 'snapshot', provider: endpoint.provider, screenshot: endpoint.screenshot, input: endpoint.input, widgetType, actionId, targetParam }
+            : null,
+        });
+        await logAudit({
+          userId: auth.userId, serverId, action: 'display.open', status: 'success',
+          details: `session ${session.id} (${endpoint.protocol}) for ${targetValue}${endpoint.name ? ` (${endpoint.name})` : ''}`,
+          ipAddress: ip,
+        });
+        return ok({
+          success: true,
+          display: {
+            sessionId: session.id,
+            url: `/display/${session.id}`,
+            protocol: endpoint.protocol,
+            name: endpoint.name ?? null,
+            warning: endpoint.warning ?? null,
+            expiresInSec: connectTtlSec(),
+            idleTimeoutSec: Math.round(idleTimeoutMs() / 1000),
+          },
+        });
+      } catch (error) {
+        await logAudit({
+          userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: 'failure',
+          details: JSON.stringify({ widget: widgetType, action: actionId, params: auditParams, error: String(error).slice(0, 300) }).slice(0, 900),
+          ipAddress: ip,
+        });
+        if (error instanceof ParamError) return fail(error.message, 400, 'INVALID_PARAMS');
+        throw error;
+      }
+    }
+
     // Version 2 script action: the variant that applies to this host runs its package script. With `job: true` it runs
     // in the background (answers 202 with the job to follow), otherwise the answer comes when the script ends.
     if (action.kind === 'script') {
@@ -105,6 +194,7 @@ export async function runWidgetAction(
           if (savedSecrets.length) { body.params = resolveTokens(body.params, savedSecrets); if (body.origin) body.origin = resolveTokens(body.origin, savedSecrets); }
         } catch (e) { return fail(e instanceof Error ? e.message : 'A saved value is no longer available', 409, 'SAVED_GONE'); }
         const instance = await loadInstance(serverId, widgetType, body.widgetId);
+        if (action.stores === 'config' && !instance) return fail('This action saves settings, so it must run from a widget on a dashboard', 400, 'WIDGET_REQUIRED');
         const prepared = await prepareScriptAction(serverId, loaded, action, body.params, instance);
         if (action.job) {
           // Keep where it came from, with the secrets taken out and encrypted, so the screen can be reopened to correct it.
@@ -135,17 +225,31 @@ export async function runWidgetAction(
           }
         }
         const r = await runScript(serverId, loaded, prepared.scriptId, prepared.args, { credentials: prepared.credentials, secrets: opts.secrets });
-        if (r.success && !r.protocol.error && action.stores === 'data') await storeActionData(serverId, loaded.type, loaded.spec.data, instance?.id, r.stdout);
+        const ran = r.success && !r.protocol.error;
+        if (ran && action.stores === 'data') await storeActionData(serverId, loaded.type, loaded.spec.data, instance?.id, r.stdout);
+        let saved: { ok: true; keys: string[] } | { ok: false; error: string } | null = null;
+        if (ran && action.stores === 'config') {
+          saved = await storeActionConfig({
+            serverId, widgetType, widgetId: instance?.id, actionId, configMap: action.configMap ?? {}, stdout: r.stdout,
+            userId: auth.userId, ip,
+          });
+        }
         // The action changed something on the host: have the poller look again now (state and data), not at its next period.
-        if (r.success && !r.protocol.error && action.after === 'refresh') await rqlite.execute('UPDATE servers SET poll_requested_at = ? WHERE id = ?', [Date.now(), serverId]).catch(() => undefined);
-        if (r.success && !r.protocol.error) await invalidateActionDatasets(serverId, widgetType, action);
+        if (ran && action.after === 'refresh') await rqlite.execute('UPDATE servers SET poll_requested_at = ? WHERE id = ?', [Date.now(), serverId]).catch(() => undefined);
+        if (ran) await invalidateActionDatasets(serverId, widgetType, action);
         await logAudit({
-          userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: r.success ? 'success' : 'failure',
-          details: JSON.stringify({ widget: widgetType, action: actionId, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}), as: action.as, params: auditParams, exitCode: r.exitCode, output: r.stdout.slice(0, 200) }).slice(0, 900),
+          userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: ran && (!saved || saved.ok) ? 'success' : 'failure',
+          details: JSON.stringify({
+            widget: widgetType, action: actionId, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}),
+            as: action.as, params: auditParams, exitCode: r.exitCode, output: r.stdout.slice(0, 200),
+            ...(saved?.ok ? { stored: saved.keys } : {}), ...(saved && !saved.ok ? { error: saved.error.slice(0, 300) } : {}),
+          }).slice(0, 900),
           durationMs: Date.now() - started, ipAddress: ip,
         });
-        const message = r.protocol.error ? await explainElevatedFor(r.protocol.error, action, loaded.spec.actions) : r.protocol.done;
-        return ok({ success: r.success && !r.protocol.error, output: r.stdout, error: r.stderr, exitCode: r.exitCode, timedOut: r.timedOut, message });
+        if (saved && !saved.ok) return fail(saved.error, 500, 'CONFIG_NOT_STORED');
+        const explained = r.protocol.error ? await explainElevatedFor(r.protocol.error, action, loaded.spec.actions) : null;
+        const message = actionResultMessage({ success: ran, protocol: r.protocol }, explained);
+        return ok({ success: ran, output: r.stdout, error: r.stderr, exitCode: r.exitCode, timedOut: r.timedOut, message });
       } catch (error) {
         await logAudit({
           userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: 'failure',

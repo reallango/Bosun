@@ -23,6 +23,8 @@ const WS_PATH = '/ws/terminal';
 // route, token type and handler: see src/lib/terminal/api-terminal-session.js.
 const API_WS_PATH = '/ws/api-terminal';
 const { handleApiTerminal } = require('./src/lib/terminal/api-terminal-session');
+// Remote displays (widget API level 21): a byte bridge to the host's VNC port, authenticated by the session cookie.
+const { DISPLAY_WS_PATH, handleDisplay } = require('./src/lib/display/ws-bridge');
 
 // SSH sessions map
 const sshSessions = new Map();
@@ -163,16 +165,24 @@ async function connectToServer(serverId, sshUser, sshPassword) {
   return { client, platform };
 }
 
-// Run one write statement (best effort; never throws).
+// Run one write statement (never throws). Returns rows affected, so a conditional claim can tell whether it won.
 async function rqliteExecute(sql, params = []) {
   try {
-    await fetch(`http://${RQLITE_HOST}/db/execute`, {
+    const res = await fetch(`http://${RQLITE_HOST}/db/execute`, {
       method: 'POST',
       headers: { ...rqliteAuthHeaders(), 'Content-Type': 'application/json' },
       body: JSON.stringify([[sql, ...params]]),
     });
+    const json = await res.json().catch(() => null);
+    const result = json && Array.isArray(json.results) ? json.results[0] : null;
+    if (!res.ok || (result && result.error)) {
+      console.error('[WS] rqlite write failed:', (result && result.error) || `HTTP ${res.status}`);
+      return 0;
+    }
+    return Number(result && result.rows_affected) || 0;
   } catch (err) {
     console.error('[WS] rqlite write failed:', err.message);
+    return 0;
   }
 }
 
@@ -217,7 +227,7 @@ server.on('upgrade', (req, socket, head) => {
   const pathname = parsedUrl.pathname;
 
   // Validate path
-  if (pathname !== WS_PATH && pathname !== API_WS_PATH) {
+  if (pathname !== WS_PATH && pathname !== API_WS_PATH && pathname !== DISPLAY_WS_PATH) {
     console.log('[WS] Invalid path:', pathname);
     socket.write('HTTP/1.1 400 Bad Request\r\n\r\nInvalid WS path');
     socket.destroy();
@@ -287,6 +297,16 @@ wss.on('connection', async (ws, req) => {
   // API terminals have their own handler and token type; nothing below is shared with them.
   if (parsedUrl.pathname === API_WS_PATH) {
     return handleApiTerminal(ws, parsedUrl, { verifyToken, queryRqlite, audit: auditLog, clientIP });
+  }
+
+  // Remote displays: the session cookie (access token) authenticates the upgrade; the display session row says which
+  // host port to reach. The browser's noVNC does the RFB handshake through this byte bridge.
+  // A reverse proxy may prefix the whole app (e.g. /bosun/ws/display): match the suffix, not the exact path.
+  if (parsedUrl.pathname === DISPLAY_WS_PATH || String(parsedUrl.pathname).endsWith(DISPLAY_WS_PATH)) {
+    return handleDisplay(ws, parsedUrl, {
+      verifyToken, queryRqlite, execute: rqliteExecute, audit: auditLog, clientIP,
+      cookieHeader: req.headers.cookie,
+    });
   }
 
   // Validate token first (most common failure - log without exposing token)

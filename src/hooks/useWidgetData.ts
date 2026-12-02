@@ -11,6 +11,8 @@ export interface WidgetDataExtra {
   config?: Record<string, unknown>;
   server?: Record<string, unknown>;
   collectedAt?: string | null;
+  /** The collector's `when` did not hold for this widget: nothing ran on the host (level 20). */
+  notCollected?: boolean;
 }
 
 /**
@@ -44,7 +46,7 @@ export function useWidgetData(widgetId: string, refreshInterval: number = 15) {
       } else {
         setData(json.data);
         setUnavailable(json.unavailable ?? null);
-        setExtra({ state: json.state, stateError: json.stateError, lookups: json.lookups, config: json.config, server: json.server, collectedAt: json.collectedAt });
+        setExtra({ state: json.state, stateError: json.stateError, lookups: json.lookups, config: json.config, server: json.server, collectedAt: json.collectedAt, notCollected: json.notCollected });
         setError(null);
       }
     } catch (err) {

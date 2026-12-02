@@ -9,6 +9,7 @@ import { targetLabel } from '@/lib/widgets/runtime/resources';
 import { revealAllowed } from '@/lib/widgets/runtime/sealed-secrets';
 import type { CatalogTool, JsonSchema, ObjectJsonSchema } from './types';
 import { actionInputSchema, datasetInputSchema } from './schema';
+import { displayTools } from '@/lib/display/mcp';
 
 export interface WidgetToolSource {
   type: string;
@@ -115,7 +116,9 @@ export function buildWidgetTools(sources: WidgetToolSource[], canUse: CanUse, bl
             ? 'Returns a single-use token for a browser WebSocket (/ws/api-terminal?token=...). MCP clients cannot open that WebSocket; use terminal_open with container for an interactive shell.'
             : a.kind === 'power'
               ? `Runs Bosun's built-in server ${a.power ?? 'power'} (same permission, confirmation, rate limit and audit entry as the server power menu).`
-              : `Runs as the ${a.as === 'service' ? 'privileged service account' : 'non-admin shell account'}.`,
+              : a.kind === 'display'
+                ? 'Runs the package\'s display script and returns a display session id. Use display_screenshot with that session_id, then display_click/display_move/display_scroll/display_type/display_key.'
+                : `Runs as the ${a.as === 'service' ? 'privileged service account' : 'non-admin shell account'}.`,
           a.confirm ? `Asks for confirmation: ${a.confirm.title}${a.confirm.text ? ` — ${a.confirm.text}` : ''} Send confirm: true.` : undefined,
           a.job ? 'Starts a job: use job_wait with the returned job_id to follow it.' : undefined,
           a.target ? `Acts on ${targetLabel(a.target)}; pass "${a.target.param}".` : undefined,
@@ -370,6 +373,8 @@ export function coreTools(): CatalogTool[] {
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
   ];
+  // The generic remote-display tools (a package declares the display; core owns the tools).
+  tools.push(...displayTools());
   // The REST route+method each core tool covers, for the parity test (composite tools cover none).
   const routes: Record<string, string[]> = {
     servers_list: ['GET servers'],

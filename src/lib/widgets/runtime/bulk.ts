@@ -44,7 +44,7 @@ export function rowLabel(view: ViewSpec, row: BulkRow): string {
  * and its `when` condition must hold, exactly as for a single row action.
  */
 export function actionRunsOnRow(action: BulkActionLike, row: BulkRow): boolean {
-  if (action.kind === 'screen' || action.kind === 'terminal') return false;
+  if (action.kind === 'screen' || action.kind === 'terminal' || action.kind === 'display') return false;
   if (!action.target && !Object.values(action.params ?? {}).some(p => p.from)) return false;
   return !action.when || evalCond(action.when, row);
 }

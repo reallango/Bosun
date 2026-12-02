@@ -72,6 +72,7 @@ export const AuditActions = {
   TERMINAL_MCP_CLOSE: 'terminal.mcp_close',
   TERMINAL_MCP_INPUT: 'terminal.mcp_input',
   WIDGET_ACTION: 'widget.action',
+  WIDGET_SETTINGS: 'widget.settings',
   WIDGET_SECRETS_REVEAL: 'widget.secrets_reveal',
   WIDGET_PACKAGE_INSTALL: 'widget_package.install',
   WIDGET_PACKAGE_REMOVE: 'widget_package.remove',

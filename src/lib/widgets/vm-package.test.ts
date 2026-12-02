@@ -1,0 +1,1474 @@
+import { describe, expect, it } from 'vitest';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { spawnSync } from 'child_process';
+import { readBundledPackages } from './bundled';
+import { buildScriptInvocation, validateParamValues } from './runtime/script-run';
+import { composeScript } from './runtime/script-compose.js';
+import { execScript } from '../collect/windows';
+import { chunkVkEvents, MAX_KEYSEQ_JSON_CHARS, textToVkEvents } from '../display/vk';
+import { withLookDefault } from './runtime/looks';
+import { evalCond } from './runtime/spec';
+import type { WidgetSpec } from './runtime/spec';
+
+const root = path.join(process.cwd(), 'widgets');
+const vmDir = path.join(root, 'vm');
+const fixtures = path.join(process.cwd(), 'src/lib/widgets/__fixtures__/vm');
+const read = (name: string) => fs.readFileSync(path.join(vmDir, 'scripts', name), 'utf8');
+const manifestJson = () => JSON.parse(fs.readFileSync(path.join(vmDir, 'manifest.json'), 'utf8'));
+const scriptSpec = (id: string) => manifestJson().widgets[0].spec.scripts[id];
+const includesFor = (id: string, platform: 'linux' | 'windows'): string[] => scriptSpec(id).include?.[platform] ?? [];
+/** The script as the host receives it: the file with its fragments inserted after the shebang (as core does). */
+function composed(name: string): string {
+  const id = name.replace(/\.(sh|ps1)$/, '').replace(/-/g, '_');
+  const platform = name.endsWith('.ps1') ? 'windows' : 'linux';
+  const fragments = includesFor(id, platform).map(f => fs.readFileSync(path.join(vmDir, f), 'utf8'));
+  return composeScript(read(name), fragments);
+}
+const hasPwsh = spawnSync('pwsh', ['-NoProfile', '-Command', 'exit 0']).status === 0;
+
+/** A fake host root for the scripts: Debian, /dev/kvm, a vmx flag and systemd. Tests set BOSUN_TEST_ROOT to it. */
+const TEST_ROOT = (() => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-root-'));
+  fs.mkdirSync(path.join(root, 'etc'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'etc/os-release'), 'ID=debian\nPRETTY_NAME="Debian GNU/Linux 13"\nID_LIKE=debian\n');
+  fs.mkdirSync(path.join(root, 'dev'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'dev/kvm'), '');
+  fs.mkdirSync(path.join(root, 'proc'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'proc/cpuinfo'), 'processor\t: 0\nflags\t\t: fpu vmx\n');
+  fs.mkdirSync(path.join(root, 'run/systemd/system'), { recursive: true });
+  return root;
+})();
+
+/** A PATH with the shell tools the scripts use and only the VM tools a test stubs, so the host's own tools never count. */
+const BASE_TOOLS = ['sh', 'sed', 'grep', 'cut', 'tr', 'date', 'head', 'wc', 'ps', 'cat', 'env', 'mktemp', 'rm', 'awk'];
+function fakePath(stubs: Record<string, string> = {}): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-path-'));
+  for (const tool of BASE_TOOLS) {
+    const found = spawnSync('sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim();
+    if (found) fs.symlinkSync(found, path.join(dir, tool));
+  }
+  for (const [name, body] of Object.entries({
+    ps: '#!/bin/sh\nexit 0\n',
+    'systemd-detect-virt': '#!/bin/sh\necho none\n',
+    docker: '#!/bin/sh\nexit 1\n',
+    podman: '#!/bin/sh\nexit 1\n',
+    ...stubs,
+  })) {
+    const file = path.join(dir, name);
+    // A stub may replace a base tool, which is a symlink to the real binary: remove the link first, or the write would
+    // go through it and overwrite the host's own tool.
+    fs.rmSync(file, { force: true });
+    fs.writeFileSync(file, body, { mode: 0o755 });
+  }
+  return dir;
+}
+
+function runScript(name: string, params: Record<string, string> = {}, stubs: Record<string, string> = {}) {
+  const inv = buildScriptInvocation('linux', composed(name), params);
+  return spawnSync('sh', ['-c', inv.command], {
+    input: inv.stdin, encoding: 'utf8', timeout: 30_000,
+    env: { ...process.env, PATH: fakePath(stubs), HOME: os.tmpdir(), BOSUN_TEST_ROOT: TEST_ROOT },
+  });
+}
+
+/** The script composed with extra fragments after the package's own (a test stands in for a host capability). */
+function composedWith(name: string, extra: string[]): string {
+  const id = name.replace(/\.(sh|ps1)$/, '');
+  const platform = name.endsWith('.ps1') ? 'windows' : 'linux';
+  const fragments = includesFor(id, platform).map(f => fs.readFileSync(path.join(vmDir, f), 'utf8'));
+  return composeScript(read(name), [...fragments, ...extra]);
+}
+
+/** Run a small shell snippet with the same fake PATH as the package scripts (for a pure function of a fragment). */
+function runSh(snippet: string, stubs: Record<string, string> = {}, input = '') {
+  return spawnSync('sh', ['-c', snippet], {
+    input, encoding: 'utf8', timeout: 30_000, env: { ...process.env, PATH: fakePath(stubs), HOME: os.tmpdir(), BOSUN_TEST_ROOT: TEST_ROOT },
+  });
+}
+
+const VIRSH_OK = `#!/bin/sh
+case "$*" in
+  *--version*) echo "10.0.0"; exit 0 ;;
+  *"list --all"*) printf ' Id   Name\\n--------------------\\n 1    web\\n 2    db\\n'; exit 0 ;;
+esac
+exit 1
+`;
+const VIRSH_FAIL = `#!/bin/sh
+case "$*" in
+  *--version*) echo "10.0.0"; exit 0 ;;
+esac
+exit 1
+`;
+// ---- the nested test VMs of the live bed (AI-Laptop), as libvirt 10.0 really prints them -------------------------
+// `domstats --raw` has no UUID and no domain.* keys: the name is only in the header, the state is `state.state`
+// (1 running, 3 paused, 5 shut off) and memory comes from `balloon.*` in KiB. UUIDs come from `list --all --uuid --name`.
+const UUID_A = '6c1b0d8e-5a44-4b6f-9d2e-3f1a2b3c4d5e';
+const UUID_B = 'a7f2c9d0-1e2f-4a3b-8c4d-5e6f7a8b9c0d';
+const UUID_C = 'b8e3d0a1-2f30-4b4c-9d5e-6f7a8b9c0d1e';
+const DOMSTATS = `Domain: 'test-nested-a'
+  state.state=1
+  state.reason=1
+  balloon.current=131072
+  balloon.maximum=131072
+  balloon.rss=41892
+  vcpu.current=1
+  vcpu.maximum=1
+  vcpu.0.state=1
+  block.count=0
+
+Domain: 'test-nested-b'
+  state.state=5
+  state.reason=0
+  balloon.current=1048576
+  balloon.maximum=1048576
+  vcpu.current=1
+  vcpu.maximum=2
+  block.count=1
+  block.0.name=vda
+  block.0.path=/var/lib/libvirt/images/test-nested-b.qcow2
+  block.0.capacity=10737418240
+  block.0.allocation=2147483648
+
+Domain: 'test-nested-c'
+  state.state=3
+  state.reason=1
+  balloon.current=2097152
+  balloon.maximum=2097152
+  vcpu.current=4
+  vcpu.maximum=4
+  block.count=1
+  block.0.name=vda
+  block.0.capacity=0
+
+`;
+const UUID_NAMES = `${UUID_A} test-nested-a\n${UUID_B} test-nested-b\n${UUID_C} test-nested-c\n\n`;
+const PS_OUT = `#!/bin/sh
+printf '4321 /usr/bin/qemu-system-x86_64 -name guest=test-nested-a,debug-threads=on -uuid ${UUID_A} -m 128\\n'
+printf '99 /usr/sbin/libvirtd\\n'
+`;
+// The domstats stub prints the fixture; the other calls are answered by a dispatcher that sees the same arguments.
+const LIBVIRT_FULL = {
+  virsh: `#!/bin/sh
+case "$*" in
+  *domstats*) cat <<'STATS'
+${DOMSTATS}STATS
+    exit 0 ;;
+  *"list --all --uuid --name"*) printf '${UUID_NAMES}'; exit 0 ;;
+  *"list --all"*) printf ' Id   Name             State\n----------------------------------\n 1    test-nested-a    running\n -    test-nested-b    shut off\n 2    test-nested-c    paused\n'
+    exit 0 ;;
+  *dominfo*) case "$*" in
+      *${UUID_A}*) printf 'Id:             1\\nName:           test-nested-a\\nState:          running\\nMax memory:     131072 KiB\\nPersistent:     yes\\nAutostart:      disable\\nManaged save:   no\\n' ;;
+      *${UUID_B}*) printf 'Id:             -\\nName:           test-nested-b\\nState:          shut off\\nMax memory:     1048576 KiB\\nPersistent:     yes\\nAutostart:      enable\\nManaged save:   no\\n' ;;
+      *${UUID_C}*) printf 'Id:             2\\nName:           test-nested-c\\nState:          paused\\nMax memory:     2097152 KiB\\nPersistent:     yes\\nAutostart:      disable\\nManaged save:   no\\n' ;;
+    esac
+    exit 0 ;;
+  *dumpxml*) case "$*" in
+      *${UUID_A}*) printf '<domain><metadata><libosinfo:os id="http://libosinfo.org/linux/org.ubuntu.ubuntu/24.04"/></metadata></domain>\\n' ;;
+      *) printf '<domain/>\\n' ;;
+    esac
+    exit 0 ;;
+esac
+exit 1
+`,
+  ps: PS_OUT,
+  sudo: `#!/bin/sh
+[ "$1" = -n ] && shift
+exec "$@"
+`,
+};
+
+describe('the vm package manifest', () => {
+  const { packages, errors } = readBundledPackages(root, ['vm']);
+  const spec = packages[0]?.manifest.widgets[0].spec;
+  const actions = spec?.actions ?? [];
+  const action = (id: string) => actions.find(a => a.id === id);
+
+  it('validates, is version 0.6.0 for widget API level 22, and declares its permissions', () => {
+    expect(errors).toEqual([]);
+    expect(packages).toHaveLength(1);
+    const m = packages[0].manifest;
+    expect(m.id).toBe('vm');
+    expect(m.version).toBe('0.6.0');
+    expect(m.requires?.api).toBe(22);
+    expect(m.permissions.map(p => [p.id, p.defaultLevel])).toEqual([
+      ['vm.view', 'viewer'], ['vm.scan', 'operator'], ['vm.control', 'operator'], ['vm.force', 'admin'], ['vm.install', 'admin'],
+      ['vm.console', 'operator'],
+    ]);
+  });
+
+  it('scans with a job that saves the result, including how the VM tools are reached, into the settings', () => {
+    const w = packages[0].manifest.widgets[0];
+    expect(w.type).toBe('vm');
+    expect(Number(w.columns.supports_linux)).toBe(1);
+    expect(Number(w.columns.supports_windows)).toBe(1);
+    const map = {
+      'vm.scanned_at': 'scanned_at', 'vm.backends': 'backends', 'vm.usable': 'usable',
+      'vm.usable_count': 'usable_count', 'vm.usable_csv': 'usable_csv', 'vm.access': 'access', 'vm.host': 'host',
+      'vm.install': 'install', 'vm.restart_required': 'restart_required', 'vm.install_result': 'install_result',
+    };
+    for (const id of ['scan', 'rescan']) {
+      const a = action(id);
+      expect(a, id).toMatchObject({ kind: 'script', job: true, stores: 'config', permission: 'vm.scan' });
+      expect(a?.configMap, id).toEqual(map);
+    }
+    expect(action('scan')?.label).toBe('Scan');
+    expect(action('rescan')?.label).toBe('Rescan');
+  });
+
+  it('carries the live Hyper-V console fixes in the helper', () => {
+    const text = read('lib/hyperv_console.ps1');
+    expect(text).toContain('Sort-Object { $_.EnabledState -ne 2 }');
+    expect(text).toContain('[Array]::Copy($image, 4, $pixels, 0, $pixels.Length)');
+    expect(text).toContain('$list = @((ConvertFrom-Json $events) | ForEach-Object { $_ })');
+    expect(text).toContain('@{ KeyCode = [uint32]$code }');
+    expect(text).toContain('@{ HorizontalPosition = [int]$x; VerticalPosition = [int]$y }');
+    expect(text).toContain('@{ ScrollPositionDelta = [int](-$delta * 120) }');
+    expect(text).toContain('@{ ButtonIndex = [uint32]$index }');
+    expect(text).not.toContain('TypeText');
+  });
+
+  it('declares the Hyper-V snapshot provider with its screenshot and input scripts', () => {
+    const consoleAction = action('console');
+    expect(consoleAction).toMatchObject({
+      kind: 'display',
+      display: { script: 'display', screenshot: 'console_screenshot', input: 'console_input' },
+    });
+    expect(consoleAction?.when).toEqual({
+      all: [{ field: 'state', in: ['running', 'paused'] }, { field: 'console_available', equals: true }],
+    });
+    expect(scriptSpec('console_screenshot')).toMatchObject({ windows: 'scripts/console-screenshot.ps1', timeoutSec: 60 });
+    expect(scriptSpec('console_input')).toMatchObject({ windows: 'scripts/console-input.ps1', timeoutSec: 60 });
+    expect(Object.keys(scriptSpec('console_input').params).sort()).toEqual([
+      'action', 'button', 'double', 'down', 'dy', 'events', 'id', 'keys', 'text', 'vk', 'x', 'y',
+    ]);
+  });
+
+  it('sends scroll deltas in Windows wheel units (120 per notch)', () => {
+    const text = read('lib/hyperv_console.ps1');
+    expect(text).toContain('ScrollPositionDelta = [int](-$delta * 120)');
+    if (!hasPwsh) return;
+    const r = runPwshSnippet(['scripts/lib/hyperv_console.ps1'], `
+function Get-VM { param($Id, $ErrorAction) [pscustomobject]@{ State = 'Running' } }
+function Get-CimInstance { param($Namespace, $ClassName, $Filter, $ErrorAction) [pscustomobject]@{ Kind = $ClassName } }
+function Get-CimAssociatedInstance { param($InputObject, $ResultClassName, $ErrorAction) $null }
+function Invoke-CimMethod {
+  param($InputObject, $MethodName, $Arguments, $ErrorAction)
+  if ($MethodName -eq 'SetScrollPosition') { [Console]::WriteLine("SCROLL=$($Arguments.ScrollPositionDelta)") }
+  [pscustomobject]@{ ReturnValue = 0 }
+}
+HVConsoleInput '${UUID_A}' 'scroll' '' '' 'left' 'false' '3' '' '' '' '' ''
+`);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('SCROLL=-360');
+  });
+
+  it('includes the shared helpers and one fragment per supported backend, each a file of the package', () => {
+    const files = Object.keys(packages[0].files);
+    for (const id of ['vms', 'control']) {
+      expect(includesFor(id, 'linux'), id).toEqual(['scripts/lib/common.sh', 'scripts/lib/libvirt.sh']);
+      expect(includesFor(id, 'windows'), id).toEqual(['scripts/lib/hyperv.ps1']);
+    }
+    expect(includesFor('detect', 'linux')).toEqual(['scripts/lib/common.sh', 'scripts/lib/libvirt.sh', 'scripts/lib/apt_install.sh', 'scripts/lib/scan.sh']);
+    expect(includesFor('detect', 'windows')).toEqual(['scripts/lib/hyperv_detect.ps1', 'scripts/lib/scan.ps1']);
+    expect(includesFor('install', 'linux')).toEqual(['scripts/lib/common.sh', 'scripts/lib/libvirt.sh', 'scripts/lib/apt_install.sh', 'scripts/lib/scan.sh']);
+    expect(includesFor('install', 'windows')).toEqual(['scripts/lib/hyperv_detect.ps1', 'scripts/lib/scan.ps1']);
+    for (const id of ['vms', 'detect', 'install']) {
+      for (const file of includesFor(id, 'linux').concat(includesFor(id, 'windows'))) {
+        expect(files, file).toContain(file);
+      }
+    }
+    for (const id of ['display', 'console_screenshot', 'console_input']) {
+      expect(includesFor(id, 'windows'), id).toEqual(['scripts/lib/hyperv_console.ps1']);
+    }
+    for (const file of [
+      ...includesFor('vms', 'linux'), ...includesFor('vms', 'windows'),
+      ...includesFor('display', 'windows'),
+    ]) {
+      expect(files, file).toContain(file);
+    }
+    // The backends of a later phase have no fragment, so nothing can list or control them.
+    for (const file of ['scripts/lib/proxmox.sh', 'scripts/lib/incus.sh', 'scripts/lib/vbox.sh', 'scripts/lib/vbox.ps1']) {
+      expect(files, file).not.toContain(file);
+      expect(fs.existsSync(path.join(vmDir, file)), file).toBe(false);
+    }
+  });
+
+  it('lists the VMs of the usable backends only, and nothing when the scan found nothing', () => {
+    const data = spec?.data as Extract<WidgetSpec['data'], { source: 'command' }> | undefined;
+    expect(data?.script).toBe('vms');
+    expect(data?.permission).toBe('vm.view');
+    expect(data?.when).toEqual({ field: 'config.vm.usable_count', gt: 0 });
+    expect(data?.args).toEqual({ backends: 'config.vm.usable_csv', access: 'config.vm.access' });
+    const w = packages[0].manifest.widgets[0];
+    // Nothing to configure: libvirt and Hyper-V VMs are all listed, and the other backends are only detected.
+    expect(JSON.parse(String(w.columns.config_schema))).toEqual([]);
+  });
+
+  it('gives each power action its permission, its state condition and, when destructive, a confirmation', () => {
+    const running = { field: 'state', equals: 'running' };
+    const expected: Record<string, { permission: string; when: unknown; confirm: boolean }> = {
+      start: { permission: 'vm.control', when: { field: 'state', in: ['shut off', 'saved', 'other'] }, confirm: false },
+      resume: { permission: 'vm.control', when: { field: 'state', equals: 'paused' }, confirm: false },
+      shutdown: { permission: 'vm.control', when: running, confirm: true },
+      reboot: { permission: 'vm.control', when: running, confirm: true },
+      suspend: { permission: 'vm.control', when: running, confirm: false },
+      reset: { permission: 'vm.force', when: running, confirm: true },
+      destroy: { permission: 'vm.force', when: { field: 'state', in: ['running', 'paused', 'saved', 'other'] }, confirm: true },
+    };
+    const declared = new Set(packages[0].manifest.permissions.map(p => p.id));
+    for (const [id, want] of Object.entries(expected)) {
+      const a = action(id);
+      expect(a, id).toMatchObject({ kind: 'script', permission: want.permission, when: want.when, after: 'refresh' });
+      expect(declared.has(want.permission), id).toBe(true);
+      if (want.confirm) {
+        expect(a?.confirm, id).toMatchObject({ destructive: true });
+        expect(a?.confirm?.title, id).toContain('{name}');
+      } else {
+        expect(a?.confirm, id).toBeUndefined();
+      }
+    }
+  });
+
+  it('acts on one VM by its UUID, with the backend from a fixed list of the supported backends', () => {
+    const BACKENDS = ['libvirt', 'hyperv'];
+    for (const id of ['start', 'shutdown', 'reboot', 'suspend', 'resume', 'destroy', 'reset']) {
+      const a = action(id)!;
+      expect(a.target, id).toEqual({ kind: 'vm', param: 'id' });
+      const params = a.params as Record<string, { pattern?: string; values?: string[]; from?: string }>;
+      expect(params.backend.values, id).toEqual(BACKENDS);
+      expect(params.backend.from, id).toBe('backend');
+      expect(params.id.from, id).toBe('id');
+      expect(params.access.from, id).toBe('access');
+      const pattern = new RegExp(params.id.pattern!);
+      expect(pattern.test(UUID_A), id).toBe(true);
+      expect(pattern.test(UUID_A.toUpperCase()), id).toBe(true);
+      // A Proxmox VMID or an Incus name belonged to the backends of a later phase: they are not accepted.
+      expect(pattern.test('100'), id).toBe(false);
+      expect(pattern.test('test-ivm-a'), id).toBe(false);
+      expect(pattern.test('9'), id).toBe(false);
+      expect(pattern.test('-bad'), id).toBe(false);
+      expect(pattern.test('bad name'), id).toBe(false);
+      expect(pattern.test(`${UUID_A} destroy`), id).toBe(false);
+      expect(pattern.test('a;reboot'), id).toBe(false);
+      expect(a.variants?.[0]).toMatchObject({ script: 'control' });
+      expect(a.variants?.[0].args.op).toBe(`literal:${id}`);
+    }
+    // The control script's own parameters accept the same ids.
+    const control = scriptSpec('control').params;
+    const idParam = control.id as { pattern: string; maxLength: number };
+    expect(new RegExp(idParam.pattern).test(UUID_A)).toBe(true);
+    expect(new RegExp(idParam.pattern).test('999999999')).toBe(false);
+    expect(idParam.maxLength).toBe(36);
+  });
+
+  it('keeps the scan reasons and a Rescan button reachable, and offers a list and a dashboard look', () => {
+    const blocks = JSON.stringify(spec?.view);
+    expect(blocks).toContain('Not scanned yet. Scan this server to find VM software.');
+    expect(blocks).toContain('No usable VM software found.');
+    expect(blocks).toContain('A usable backend stopped answering: {data.missing_text}. Rescan to look again.');
+    expect(blocks).toContain('"actions":["rescan"]');
+    expect(blocks).toContain('config.vm.backends');
+    expect(spec?.looks).toEqual({ default: 'list', options: [{ id: 'list', label: 'List' }, { id: 'dashboard', label: 'Dashboard' }] });
+  });
+
+  it('gives the list a compact row menu that fits the default size, instead of one column per action', () => {
+    type Block = { type: string; blocks?: Block[]; view?: { type?: string } };
+    const view = spec?.view as unknown as { blocks: Block[] };
+    const list = (JSON.parse(JSON.stringify(view)).blocks as Block[])
+      .flatMap(b => b.blocks ?? [])
+      .find(b => b.type === 'view' && b.view?.type === 'list') as
+      { view: { row: { actions: string[]; inline: Record<string, number> } } } | undefined;
+    expect(list).toBeTruthy();
+    // Every power action stays reachable from the row; the runtime shows `inline[size]` buttons and a "more" menu.
+    expect(list!.view.row.actions).toEqual(['start', 'resume', 'shutdown', 'reboot', 'suspend', 'reset', 'destroy', 'console', 'enable_console']);
+    expect(list!.view.row.inline.md).toBeLessThanOrEqual(2);
+    expect(list!.view.row.inline.lg).toBeGreaterThanOrEqual(2);
+    // The old per-action columns are gone: no table that lists all seven row actions.
+    expect(JSON.stringify(view)).not.toContain('"rowActions":["start","shutdown","reboot","suspend","resume","destroy","reset"]');
+  });
+
+  it('shows autostart as text (always, if-running or never), not as a yes/no badge', () => {
+    const blocks = JSON.stringify(spec?.view);
+    expect(blocks).toContain('"title":"Autostart","value":"{autostart}"');
+    expect(blocks).not.toContain('"value":"{autostart}","format":"badge"');
+  });
+
+  it('keeps a full keyseq chunk under the Windows command limit', () => {
+    const windowsJs = fs.readFileSync(path.join(process.cwd(), 'src/lib/collect/windows.js'), 'utf8');
+    const hard = Number(/MAX_COMMAND_CHARS = (\d+)/.exec(windowsJs)?.[1]);
+    const jobId = '00000000-0000-4000-8000-000000000000';
+    const chunks = chunkVkEvents(textToVkEvents('A'.repeat(100)));
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) {
+      const events = JSON.stringify(chunk);
+      expect(events.length).toBeLessThanOrEqual(MAX_KEYSEQ_JSON_CHARS);
+      const inv = buildScriptInvocation('windows', composed('console-input.ps1'), {
+        id: UUID_A, action: 'keyseq', events,
+      }, { jobId });
+      expect(execScript(inv.command).length).toBeLessThanOrEqual(hard - 400);
+    }
+  });
+
+  it('leaves at least 400 characters under the Windows command limit for every PowerShell script', () => {
+    const windowsJs = fs.readFileSync(path.join(process.cwd(), 'src/lib/collect/windows.js'), 'utf8');
+    const hard = Number(/MAX_COMMAND_CHARS = (\d+)/.exec(windowsJs)?.[1]);
+    expect(hard).toBeGreaterThan(0);
+    const jobId = '00000000-0000-4000-8000-000000000000';
+    const scripts = fs.readdirSync(path.join(vmDir, 'scripts')).filter(f => f.endsWith('.ps1'));
+    expect(scripts.length).toBeGreaterThanOrEqual(3);
+    for (const file of scripts) {
+      const id = file.replace(/\.(sh|ps1)$/, '').replace(/-/g, '_');
+      const params: Record<string, string> = {};
+      for (const [name, raw] of Object.entries(scriptSpec(id).params ?? {})) {
+        const p = raw as { type?: string; maxLength?: number; default?: string };
+        params[name] = p.default !== undefined ? String(p.default) : 'x'.repeat(p.maxLength ?? 1);
+      }
+      // This is exactly what core builds for a job: Windows env vars, the job pid line, then the composed script.
+      const inv = buildScriptInvocation('windows', composed(file), params, { jobId });
+      const command = execScript(inv.command);
+      expect(command.length, `${file} must leave at least 400 characters for cmd.exe`).toBeLessThanOrEqual(hard - 400);
+    }
+  });
+});
+
+describe('layout view paths', () => {
+  it('read the widget data without a "data." prefix (that prefix is only for conditions)', () => {
+    const manifest = manifestJson();
+    const paths: string[] = [];
+    const walk = (b: unknown): void => {
+      if (Array.isArray(b)) { b.forEach(walk); return; }
+      if (!b || typeof b !== 'object') return;
+      const o = b as Record<string, unknown>;
+      if (o.type === 'view' && typeof o.path === 'string') paths.push(o.path);
+      Object.values(o).forEach(walk);
+    };
+    walk(manifest.widgets[0].spec);
+    expect(paths.length).toBeGreaterThan(0);
+    expect(paths.filter(p => p.startsWith('data.'))).toEqual([]);
+  });
+});
+
+describe('upgrading from a 0.2.0 widget', () => {
+  const manifest = manifestJson();
+  const params = manifest.widgets[0].spec.scripts.vms.params;
+
+  it('lists VMs from settings an older scan saved, which has no vm.access', () => {
+    // The data source resolves config.vm.access to undefined for such a widget, and the parameter takes its default.
+    expect(validateParamValues(params, { backends: 'libvirt' })).toEqual({ backends: 'libvirt', access: 'direct' });
+  });
+
+  it('shows the list for an older widget whose saved look is still "table"', () => {
+    expect(withLookDefault(manifest.widgets[0].spec.looks, { look: 'table' })).toEqual({ look: 'list' });
+  });
+
+  it('adds no setting that has no default', () => {
+    for (const f of manifest.widgets[0].config_schema) expect(f).toHaveProperty('default');
+    // `backends` is the only script parameter without a default, and it existed in 0.2.0.
+    for (const [name, p] of Object.entries(params) as [string, { default?: unknown }][]) {
+      if (name === 'backends') continue;
+      expect(p, name).toHaveProperty('default');
+    }
+  });
+});
+
+describe('the captures of the backends of a later phase', () => {
+  it('are kept with a note that they are parked, so the next phase starts from real output', () => {
+    for (const file of ['incus-list.json', 'vbox-windows.txt']) {
+      expect(fs.existsSync(path.join(fixtures, file)), file).toBe(true);
+    }
+    const readme = fs.readFileSync(path.join(fixtures, 'README.md'), 'utf8');
+    expect(readme).toContain('parked for a later phase');
+    expect(readme).toContain('captured live 2026-12-01');
+    // Nothing in the package reads them yet: a parked backend is detected, never listed.
+    for (const file of ['vms.sh', 'vms.ps1', 'detect.sh', 'detect.ps1']) {
+      expect(read(file), file).not.toContain('__fixtures__');
+    }
+  });
+});
+
+describe('vm detect.sh', () => {
+  it('prints one valid JSON object with every backend not installed on a host with none of the tools', () => {
+    const r = runScript('detect.sh');
+    expect(r.status, r.stderr).toBe(0);
+    const doc = JSON.parse(r.stdout);
+    expect(typeof doc.scanned_at).toBe('string');
+    expect(doc.backends).toHaveLength(9);
+    for (const b of doc.backends) {
+      expect(b, b.id).toMatchObject({ installed: false, running: false, usable: false, vm_count: 0, state: 'absent' });
+      expect(b.note.length, b.id).toBeGreaterThan(0);
+    }
+    expect(doc.usable).toEqual([]);
+    expect(doc.usable_count).toBe(0);
+    expect(doc.usable_csv).toBe('');
+    expect(doc.access).toBe('');
+    expect(doc.host.os).toContain('Debian');
+    expect(doc.host.kvm).toBe(true);
+    expect(doc.host.cpu_virt).toBe(true);
+    expect(doc.host).toHaveProperty('package_manager');
+    expect(doc.install_result).toBeNull();
+  });
+
+  it('uses the backend it finds, and lets a Proxmox host own libvirt', () => {
+    // `qm` only has to exist: a Proxmox host is never asked to list anything, because Bosun does not manage it yet.
+    const marker = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'vm-pve-')), 'ran');
+    const r = runScript('detect.sh', {}, { virsh: VIRSH_OK, qm: `#!/bin/sh\necho ran >> ${marker}\nexit 0\n` });
+    expect(r.status, r.stderr).toBe(0);
+    const doc = JSON.parse(r.stdout);
+    const byId = Object.fromEntries(doc.backends.map((b: { id: string }) => [b.id, b]));
+    expect(byId.libvirt).toMatchObject({ installed: true, usable: false, vm_count: 0, state: 'managed', note: 'Proxmox manages VMs here' });
+    expect(byId.proxmox).toMatchObject({ installed: true, usable: false, vm_count: 0, state: 'unsupported' });
+    expect(byId.proxmox.note).toBe('Proxmox VE was detected, not supported yet');
+    expect(doc.usable).toEqual([]);
+    expect(doc.usable_count).toBe(0);
+    expect(doc.usable_csv).toBe('');
+    // Detection never runs a backend it cannot control.
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it('records how libvirt is reached, so later scripts use the same elevation', () => {
+    const r = runScript('detect.sh', {}, { ...LIBVIRT_FULL });
+    const doc = JSON.parse(r.stdout);
+    const libvirt = doc.backends.find((b: { id: string }) => b.id === 'libvirt');
+    expect(libvirt).toMatchObject({ installed: true, usable: true, vm_count: 3, state: 'usable' });
+    expect(doc.usable_csv).toBe('libvirt');
+    expect(['', 'sudo']).toContain(doc.access);
+  });
+
+  it('falls back to sudo -n only, and records it, when plain virsh cannot list', () => {
+    const sudoOnly = {
+      virsh: `#!/bin/sh
+[ "$SUDO" = 1 ] || exit 1
+case "$*" in
+  *domstats*|*dominfo*|*dumpxml*) exit 0 ;;
+  *) printf ' Id   Name\n--------------\n 1    test-nested-a\n'; exit 0 ;;
+esac
+`,
+      sudo: `#!/bin/sh
+[ "$1" = -n ] || exit 1
+shift
+SUDO=1 exec "$@"
+`,
+    };
+    const r = runScript('detect.sh', {}, sudoOnly);
+    const doc = JSON.parse(r.stdout);
+    expect(doc.backends.find((b: { id: string }) => b.id === 'libvirt')).toMatchObject({ usable: true, vm_count: 1 });
+    expect(doc.access).toBe('sudo');
+    expect(doc.usable_csv).toBe('libvirt');
+  });
+
+  it('never runs an installer stub (Ubuntu lxd-installer), which would install the LXD snap', () => {
+    const marker = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'vm-stub-')), 'ran');
+    // The shape of Ubuntu 24.04's /usr/sbin/lxc: a script that triggers the snap install, then execs /snap/bin/lxc.
+    const stub = `#!/bin/sh\nSNAP_BIN="/snap/bin/$(basename "$0")"\necho ran > ${marker}\n`
+      + `python3 -c 'import socket; s=socket.socket(socket.AF_UNIX); s.connect("/run/lxd-installer.socket")'\nexec "$SNAP_BIN" "$@"\n`;
+    const r = runScript('detect.sh', {}, { lxc: stub });
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.existsSync(marker)).toBe(false);
+    const lxd = JSON.parse(r.stdout).backends.find((b: { id: string }) => b.id === 'lxd');
+    expect(lxd).toMatchObject({ installed: false, usable: false, state: 'absent' });
+    expect(lxd.note).toContain('installer stub');
+  });
+
+  it('reports Incus next to the lxc installer stub, and runs neither of them', () => {
+    const marker = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'vm-stub-')), 'ran');
+    const stub = `#!/bin/sh\necho ran > ${marker}\nexec /snap/bin/lxc "$@"\n`;
+    const incus = `#!/bin/sh\necho ran > ${marker}\nexit 0\n`;
+    const r = runScript('detect.sh', {}, { incus, lxc: stub });
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.existsSync(marker)).toBe(false);
+    const doc = JSON.parse(r.stdout);
+    const byId = Object.fromEntries(doc.backends.map((b: { id: string }) => [b.id, b]));
+    expect(byId.incus).toMatchObject({ installed: true, usable: false, state: 'unsupported' });
+    expect(byId.incus.note).toContain('detected, not supported yet');
+    expect(byId.lxd).toMatchObject({ installed: false, usable: false, state: 'absent' });
+    expect(doc.usable_csv).toBe('');
+  });
+
+  it('detects VirtualBox without listing its VMs', () => {
+    const marker = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'vm-vbox-')), 'ran');
+    const r = runScript('detect.sh', {}, { VBoxManage: `#!/bin/sh\necho ran > ${marker}\nexit 0\n` });
+    const vbox = JSON.parse(r.stdout).backends.find((b: { id: string }) => b.id === 'virtualbox');
+    expect(vbox).toMatchObject({ installed: true, usable: false, vm_count: 0, state: 'unsupported' });
+    expect(vbox.note).toBe('VirtualBox was detected, not supported yet');
+    expect(JSON.parse(r.stdout).usable_csv).toBe('');
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it('counts only the QEMU processes no manager owns', () => {
+    // fixture: the shape of `ps -eo pid=,ppid=,args=` on the Ubuntu 24.04 host where a running Incus VM (test-ivm-a) was
+    // reported as unmanaged. Replace with the full capture when it is taken.
+    //   libvirt names its guest (`-name guest=`); Incus and LXD point their paths at /var/lib/incus, /run/incus,
+    //   /var/lib/lxd and /var/snap/lxd; and a QEMU started by incusd/forkexec/libvirtd is theirs by parent alone.
+    const ps = `#!/bin/sh
+case "$*" in
+  *"pid=,comm="*) printf '%s\n' '  900 libvirtd' ' 1500 incusd' ' 1520 forkexec' ' 1700 systemd' ;;
+  *) cat '${path.join(fixtures, 'ps-qemu.txt')}' ;;
+esac
+`;
+    const r = runScript('detect.sh', {}, { ps });
+    expect(r.status, r.stderr).toBe(0);
+    const row = JSON.parse(r.stdout).backends.find((b: { id: string }) => b.id === 'qemu_unmanaged');
+    // Only the stand-alone QEMU of the fixture counts: the libvirt VM, the two Incus VMs (one by path, one by parent),
+    // the LXD VM (by path), the process that merely mentions qemu-system in its arguments and init/journald do not.
+    expect(row).toMatchObject({ installed: true, vm_count: 1, state: 'unmanaged' });
+    expect(row.note).toContain('cannot control them');
+  });
+
+  it('reports no unmanaged QEMU when every QEMU process has a manager', () => {
+    const ps = `#!/bin/sh
+case "$*" in
+  *"pid=,comm="*) printf '%s\n' ' 1500 incusd' ' 1520 forkexec' ;;
+  *) printf '%s\n' ' 1520  1500 /usr/lib/incus/forkexec' ' 1533  1520 /usr/bin/qemu-system-x86_64 -S -name test-ivm-a -m 512' ;;
+esac
+`;
+    const row = JSON.parse(runScript('detect.sh', {}, { ps }).stdout).backends.find((b: { id: string }) => b.id === 'qemu_unmanaged');
+    expect(row).toMatchObject({ installed: false, vm_count: 0, state: 'absent' });
+  });
+
+  it('reports a libvirt that is installed but out of reach, with the reason', () => {
+    const r = runScript('detect.sh', {}, { virsh: VIRSH_FAIL, systemctl: '#!/bin/sh\nexit 0\n' });
+    const doc = JSON.parse(r.stdout);
+    const libvirt = doc.backends.find((b: { id: string }) => b.id === 'libvirt');
+    expect(libvirt).toMatchObject({ installed: true, usable: false, version: '10.0.0', state: 'installed' });
+    expect(libvirt.note).toContain('not in the libvirt group');
+    expect(doc.usable_count).toBe(0);
+  });
+
+  it('escapes quotes in a value it prints', () => {
+    const r = runScript('detect.sh', {}, { virsh: `#!/bin/sh\ncase "$*" in\n  *--version*) echo 'a"b'; exit 0 ;;\nesac\nexit 1\n` });
+    const doc = JSON.parse(r.stdout);
+    expect(doc.backends.find((b: { id: string }) => b.id === 'libvirt').version).toBe('a"b');
+  });
+});
+
+describe('vm vms.sh', () => {
+  it('lists the running, shut off and paused VMs with their resources, and a VM without a disk', () => {
+    const r = runScript('vms.sh', { backends: 'libvirt', access: '' }, LIBVIRT_FULL);
+    expect(r.status, r.stderr).toBe(0);
+    const doc = JSON.parse(r.stdout);
+    expect(doc.total).toBe(3);
+    expect(doc.running).toBe(1);
+    const byName = Object.fromEntries(doc.vms.map((v: { name: string }) => [v.name, v]));
+    expect(byName['test-nested-a']).toMatchObject({
+      backend: 'libvirt', backend_name: 'libvirt / KVM', id: UUID_A, name: 'test-nested-a', state: 'running',
+      vcpus: 1, memory_mb: 128, disk_gb: 0, uptime: 4321, uptime_text: '1 h 12 min', autostart: 'never',
+      os: 'org.ubuntu.ubuntu 24.04', kind: 'vm', access: '',
+    });
+    expect(byName['test-nested-a'].detail_text).toBe(
+      'libvirt / KVM · 1 vCPU · 128 MiB · 0 GB · up 1 h 12 min · autostart never · org.ubuntu.ubuntu 24.04');
+    expect(byName['test-nested-b']).toMatchObject({
+      state: 'shut off', vcpus: 2, memory_mb: 1024, disk_gb: 10, uptime: null, autostart: 'always', os: '',
+    });
+    expect(byName['test-nested-c']).toMatchObject({ state: 'paused', vcpus: 4, memory_mb: 2048, disk_gb: 0, uptime: null });
+    expect(doc.running_vms.map((v: { name: string }) => v.name)).toEqual(['test-nested-a']);
+    expect(doc.summary_text).toBe('libvirt / KVM 1/3 running');
+    expect(doc.backends).toEqual([{ id: 'libvirt', name: 'libvirt / KVM', ok: true, vm_count: 3, note: '' }]);
+    expect(doc.missing).toEqual([]);
+  });
+
+  it('asks libvirt through sudo when the scan said so, and never prompts', () => {
+    const calls = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'vm-calls-')), 'calls');
+    const sudo = `#!/bin/sh
+[ "$1" = -n ] || { echo "not -n: $*" >> ${calls}; exit 1; }
+shift
+echo "sudo $*" >> ${calls}
+exec "$@"
+`;
+    const r = runScript('vms.sh', { backends: 'libvirt', access: 'sudo' }, { ...LIBVIRT_FULL, sudo });
+    expect(r.status, r.stderr).toBe(0);
+    const doc = JSON.parse(r.stdout);
+    expect(doc.total).toBe(3);
+    expect(doc.vms[0].access).toBe('sudo');
+    expect(fs.readFileSync(calls, 'utf8')).toContain(`sudo virsh -c qemu:///system domstats`);
+  });
+
+  it('says which backend stopped answering, and points at a rescan', () => {
+    const r = runScript('vms.sh', { backends: 'libvirt' }, { virsh: VIRSH_FAIL });
+    const doc = JSON.parse(r.stdout);
+    expect(doc.missing).toEqual(['libvirt']);
+    expect(doc.missing_text).toBe('libvirt / KVM');
+    expect(doc.backends[0]).toMatchObject({ id: 'libvirt', ok: false });
+    expect(doc.backends[0].note).toContain('Rescan');
+    expect(doc.summary_text).toBe('libvirt / KVM not answering');
+  });
+
+  it('names a backend it cannot manage yet, without calling it missing', () => {
+    const r = runScript('vms.sh', { backends: 'vmware,libvirt' }, LIBVIRT_FULL);
+    const doc = JSON.parse(r.stdout);
+    expect(doc.backends.map((b: { id: string }) => b.id)).toEqual(['vmware', 'libvirt']);
+    expect(doc.backends[0]).toMatchObject({ ok: false, note: 'VMware (vmrun) is not managed by this widget yet' });
+    expect(doc.missing).toEqual([]);
+    expect(doc.total).toBe(3);
+  });
+
+  it('runs nothing when the scan found nothing', () => {
+    const r = runScript('vms.sh', { backends: '' });
+    expect(r.status, r.stderr).toBe(0);
+    const doc = JSON.parse(r.stdout);
+    expect(doc.vms).toEqual([]);
+    expect(doc.backends).toEqual([]);
+    expect(doc.missing).toEqual([]);
+    expect(doc.total).toBe(0);
+  });
+
+  it('lists nothing for a backend that is only detected, and never runs its command', () => {
+    const marker = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'vm-parked-')), 'ran');
+    const stub = `#!/bin/sh\necho ran >> ${marker}\nexit 0\n`;
+    const r = runScript('vms.sh', { backends: 'virtualbox,proxmox,incus,lxd' },
+      { VBoxManage: stub, qm: stub, pvesh: stub, incus: stub, lxc: stub });
+    expect(r.status, r.stderr).toBe(0);
+    const doc = JSON.parse(r.stdout);
+    expect(doc.vms).toEqual([]);
+    expect(doc.total).toBe(0);
+    expect(doc.backends.map((b: { id: string }) => b.id)).toEqual(['virtualbox', 'proxmox', 'incus', 'lxd']);
+    for (const b of doc.backends) expect(b, b.id).toMatchObject({ ok: false, note: `${b.name} is not managed by this widget yet` });
+    // A backend that is only detected is not a missing one: a rescan would find it exactly the same.
+    expect(doc.missing).toEqual([]);
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+});
+
+describe('vm control.sh', () => {
+  const calls = () => path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'vm-calls-')), 'calls');
+  const virsh = (file: string) => `#!/bin/sh
+echo "virsh $*" >> ${file}
+exit 0
+`;
+  const sudo = (file: string) => `#!/bin/sh
+[ "$1" = -n ] && shift
+echo "sudo $*" >> ${file}
+exec "$@"
+`;
+
+  it('runs the matching virsh command for every libvirt operation', () => {
+    for (const op of ['start', 'shutdown', 'reboot', 'suspend', 'resume', 'destroy', 'reset']) {
+      const file = calls();
+      const r = runScript('control.sh', { backend: 'libvirt', id: UUID_A, op, access: '' }, { virsh: virsh(file) });
+      expect(r.status, `${op}: ${r.stderr}`).toBe(0);
+      expect(fs.readFileSync(file, 'utf8').trim()).toBe(`virsh -c qemu:///system ${op} ${UUID_A}`);
+      expect(r.stdout).toMatch(/^DONE /);
+    }
+  });
+
+  it('prefixes sudo -n when the scan said the account needs it', () => {
+    const file = calls();
+    const r = runScript('control.sh', { backend: 'libvirt', id: UUID_A, op: 'start', access: 'sudo' }, { virsh: virsh(file), sudo: sudo(file) });
+    expect(r.status, r.stderr).toBe(0);
+    const text = fs.readFileSync(file, 'utf8');
+    expect(text).toContain(`sudo virsh -c qemu:///system start ${UUID_A}`);
+    expect(text).toContain(`virsh -c qemu:///system start ${UUID_A}`);
+  });
+
+  it('refuses an id that is not a UUID, without running anything', () => {
+    const ids = ['test-nested-a', `${UUID_A} destroy`, '$(reboot)', '100', 'test-ivm-a', '-bad', 'bad name', UUID_A.slice(1)];
+    for (const id of ids) {
+      const file = calls();
+      const r = runScript('control.sh', { backend: 'libvirt', id, op: 'start' }, { virsh: virsh(file) });
+      expect(r.status, id).toBe(2);
+      expect(r.stdout.trim(), id).toBe('ERROR: invalid VM id');
+      expect(fs.existsSync(file), id).toBe(false);
+    }
+  });
+
+  it('refuses a backend it does not manage and an unknown operation', () => {
+    const file = calls();
+    // The backends of a later phase, and the Windows backend on Linux, are refused before any command runs.
+    for (const backend of ['hyperv', 'proxmox', 'incus', 'lxd', 'virtualbox']) {
+      const other = runScript('control.sh', { backend, id: UUID_A, op: 'start' }, { virsh: virsh(file) });
+      expect(other.status, backend).toBe(2);
+      expect(other.stdout, backend).toContain('unsupported backend');
+    }
+    const unknown = runScript('control.sh', { backend: 'libvirt', id: UUID_A, op: 'nuke' }, { virsh: virsh(file) });
+    expect(unknown.status).toBe(2);
+    expect(unknown.stdout).toContain('unknown operation');
+    expect(fs.existsSync(file)).toBe(false);
+  });
+
+  it('reports what virsh said when the action fails', () => {
+    const libvirt = runScript('control.sh', { backend: 'libvirt', id: UUID_A, op: 'start', access: '' },
+      { virsh: '#!/bin/sh\necho "error: failed to get domain" >&2\nexit 1\n' });
+    expect(libvirt.status).toBe(1);
+    expect(libvirt.stdout.trim()).toBe('ERROR: error: failed to get domain');
+  });
+});
+
+/** A PowerShell harness that defines the stub cmdlets, then runs one package script in the same session. */
+function runPwsh(stubs: string, script: string, env: Record<string, string> = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-pwsh-'));
+  // One script: the stubs, then the package script with its fragments included (as the package does). A dot-sourced
+  // script would swallow `exit`, so this runs the script the way the host does.
+  const file = path.join(dir, 'script.ps1');
+  fs.writeFileSync(file, `${stubs}\n${composed(script)}\n`);
+  return spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', file], {
+    encoding: 'utf8', timeout: 60_000, env: { ...process.env, ...env },
+  });
+}
+
+const HYPERV_STUB = `
+function Get-Service { param($Name) [pscustomobject]@{ Status = 'Running' } }
+function Get-VM { param($ErrorAction, $Id)
+  [pscustomobject]@{ Id = [guid]'${UUID_A}'; Name = 'test-nested-a'; State = 'Running'; ProcessorCount = 1
+    MemoryAssigned = 134217728; MemoryStartup = 134217728; Uptime = [timespan]::FromSeconds(3600)
+    AutomaticStartAction = 'Nothing'; KVPItems = @([pscustomobject]@{ Name = 'OSName'; Data = 'Ubuntu 24.04' }) },
+  [pscustomobject]@{ Id = [guid]'${UUID_B}'; Name = 'test-nested-b'; State = 'Off'; ProcessorCount = 2
+    MemoryAssigned = 0; MemoryStartup = 536870912; Uptime = $null
+    AutomaticStartAction = 'StartIfRunning'; KVPItems = @() },
+  [pscustomobject]@{ Id = [guid]'${UUID_C}'; Name = 'test-nested-c'; State = 'Off'; ProcessorCount = 1
+    MemoryAssigned = 0; MemoryStartup = 268435456; Uptime = $null
+    AutomaticStartAction = 'Always'; KVPItems = @() }
+}
+function Get-VMHardDiskDrive { param($VM) }
+function Get-VHD { param($Path) [pscustomobject]@{ Size = 10737418240 } }
+`;
+
+const DETECT_STUB = `
+function Get-CimInstance { param($ClassName)
+  switch ($ClassName) {
+    'Win32_OperatingSystem' { [pscustomobject]@{ Caption = 'Microsoft Windows Server 2025 Datacenter' } }
+    'Win32_ComputerSystem' { [pscustomobject]@{ HypervisorPresent = $true } }
+    'Win32_Processor' { [pscustomobject]@{ VirtualizationFirmwareEnabled = $false } }
+  }
+}
+function Get-Service { param($Name) [pscustomobject]@{ Status = 'Running' } }
+function Get-Item { param($Path) [pscustomobject]@{ VersionInfo = [pscustomobject]@{ ProductVersion = '10.0.26100.1' } } }
+function Get-VM { param($ErrorAction) @([pscustomobject]@{ Name = 'test-nested-a'; State = 'Running' }) }
+function Test-Path { param($Path) $false }
+function Get-ChildItem { param($Path) }
+`;
+
+describe('the vm install offer', () => {
+  const manifest = manifestJson();
+  const spec = manifest.widgets[0].spec;
+  // eslint-disable-next-line @typescript-eslint/no-explicit-any
+  const action = (id: string) => (spec.actions as any[]).find(a => a.id === id);
+
+  it('offers an install only when the scan found nothing usable and the host fits', () => {
+    const scanMap = action('scan').configMap;
+    const install = action('install');
+    expect(install).toMatchObject({ kind: 'script', job: true, stores: 'config', permission: 'vm.install' });
+    expect(install.variants).toEqual([{ script: 'install' }]);
+    expect(install.configMap).toEqual(scanMap);
+    expect(install.confirm).toMatchObject({ destructive: true });
+    expect(install.confirm.text).toContain('{config.vm.install.summary}');
+    expect(install.confirm.text).toContain('{config.vm.install.warning}');
+    expect(install.when).toEqual({ all: [
+      { field: 'config.vm.scanned_at', exists: true },
+      { field: 'config.vm.usable_count', equals: 0 },
+      { field: 'config.vm.install.offer', equals: true },
+      { field: 'config.vm.restart_required', notEquals: true },
+      { field: 'config.vm.install_result.ok', notEquals: true },
+    ] });
+    expect(spec.scripts.install).toMatchObject({ as: 'service', timeoutSec: 1800, linux: 'scripts/install.sh', windows: 'scripts/install.ps1' });
+    const restart = action('restart_now');
+    expect(restart).toMatchObject({ kind: 'power', power: 'restart' });
+    expect(restart.confirm).toMatchObject({ destructive: true });
+    expect(restart.when).toEqual({ field: 'config.vm.restart_required', equals: true });
+    const view = JSON.stringify(spec.view);
+    expect(view).toContain('"title":"Install a VM solution"');
+    expect(view).toContain('{config.vm.install.message}');
+    expect(view).toContain('{config.vm.install.warning}');
+    expect(view).toContain('"actions":["install"]');
+    expect(view).toContain('"action":"restart_now"');
+  });
+
+  it('hides the install offer after a successful install or while a restart is pending', () => {
+    const blocks = spec.view.blocks as any[];
+    const section = blocks.find(b => b.type === 'section' && b.title === 'Install a VM solution');
+    const noUsable = blocks.find(b => b.type === 'notice' && String(b.text).startsWith('No usable VM software found'));
+    const result = blocks.find(b => b.type === 'notice' && b.text === '{config.vm.install_result.message}');
+    const restart = blocks.find(b => b.type === 'notice' && String(b.text).startsWith('A restart is required'));
+    const rescan = blocks.find(b => b.type === 'buttons' && JSON.stringify(b.actions) === '["rescan"]');
+    for (const block of [section, noUsable]) {
+      expect(block.when.all).toEqual(expect.arrayContaining([
+        { field: 'config.vm.restart_required', notEquals: true },
+        { field: 'config.vm.install_result.ok', notEquals: true },
+      ]));
+    }
+    expect(result).toMatchObject({ dismissKey: 'vm-install-result', dismissReset: 'config.vm.scanned_at' });
+    expect(restart).toMatchObject({ action: 'restart_now', actionLabel: 'Restart now' });
+    expect(rescan.when).toEqual({ field: 'config.vm.restart_required', equals: true });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const ctx: any = { config: { vm: { scanned_at: '2026-12-02T00:00:00Z', usable_count: 0, install: { offer: true }, restart_required: false, install_result: null } } };
+    expect(evalCond(section.when, ctx)).toBe(true);
+    ctx.config.vm.restart_required = true;
+    expect(evalCond(section.when, ctx)).toBe(false);
+    ctx.config.vm.restart_required = false;
+    ctx.config.vm.install_result = { ok: true };
+    expect(evalCond(section.when, ctx)).toBe(false);
+    expect(evalCond(noUsable.when, ctx)).toBe(false);
+  });
+
+  const planLinux = (...args: (string | number | boolean)[]) => {
+    const snippet = `. ${path.join(vmDir, 'scripts/lib/common.sh')}; . ${path.join(vmDir, 'scripts/lib/scan.sh')}; install_plan_linux ${args.map(a => `'${a}'`).join(' ')}`;
+    const r = runSh(snippet);
+    expect(r.status, r.stderr).toBe(0);
+    return JSON.parse(r.stdout);
+  };
+
+  it('recommends libvirt on Debian/Ubuntu with hardware virtualization, and says why', () => {
+    const p = planLinux(0, false, 'apt-get', 'ubuntu', 'debian', true, true, 'Ubuntu 24.04 LTS');
+    expect(p).toMatchObject({ offer: true, target: 'libvirt', warning: '', bosun_host: false });
+    expect(p.reason).toContain('libvirt/KVM is the supported choice');
+    expect(p.summary).toContain('qemu-system-x86');
+    expect(p.summary).toContain('libvirt-daemon-system');
+    expect(p.summary).toContain('ovmf');
+    expect(p.summary).toContain('default NAT network off');
+  });
+
+  it('carries the apt warning and the stronger Bosun-host flag into the offer', () => {
+    const p = planLinux(0, false, 'apt-get', 'ubuntu', 'debian', true, true, 'Ubuntu 24.04', '', 'WARNING: core changes', true);
+    expect(p).toMatchObject({ offer: true, warning: 'WARNING: core changes', bosun_host: true });
+  });
+
+  it('explains a blocker instead of offering an install when virtualization is off', () => {
+    for (const args of [
+      [0, false, 'apt-get', 'debian', '', false, true, 'Debian 13'],
+      [0, false, 'apt-get', 'debian', '', true, false, 'Debian 13'],
+    ]) {
+      const p = planLinux(...args as (string | number | boolean)[]);
+      expect(p).toMatchObject({ offer: false, target: '' });
+      expect(p.blocker).toContain('BIOS');
+      expect(p.blocker).toMatch(/nested virtualization|vmx\/svm/);
+      expect(p.message).toBe(p.reason);
+    }
+  });
+
+  it('offers nothing on a Linux Bosun does not install on, and says what it can install', () => {
+    const p = planLinux(0, false, 'dnf', 'fedora', '', true, true, 'Fedora Linux 41');
+    expect(p).toMatchObject({ offer: false, target: '' });
+    expect(p.reason).toBe('Bosun can install libvirt on Debian/Ubuntu and Hyper-V on Windows Pro/Server; this host is Fedora Linux 41.');
+  });
+
+  it('does not offer to install again when libvirt is already there but not usable', () => {
+    const p = planLinux(0, true, 'apt-get', 'debian', '', true, true, 'Debian 13');
+    expect(p.offer).toBe(false);
+    expect(p.reason).toContain('already installed');
+  });
+
+  it('does not offer when libvirt is present but Proxmox owns the VMs', () => {
+    const p = planLinux(0, true, 'apt-get', 'debian', '', true, true, 'Debian 13', 'Proxmox manages VMs here');
+    expect(p.offer).toBe(false);
+    expect(p.reason).toContain('Proxmox manages VMs here');
+  });
+
+  it('offers nothing when a backend is usable', () => {
+    expect(planLinux(1, false, 'apt-get', 'debian', '', true, true, 'Debian 13')).toMatchObject({ offer: false, message: '' });
+  });
+
+  it('puts the apt warning, and the stronger Bosun-host warning, in the scan offer', () => {
+    const sim = 'Inst systemd [255.4-1] (255.4-2 Ubuntu:24.04/noble-updates [amd64])\n';
+    const stubs = {
+      'apt-get': `#!/bin/sh\ncase "$*" in *"-s install"*) printf '%s' '${sim}'; exit 0 ;; esac\nexit 0\n`,
+      docker: '#!/bin/sh\necho "bosun:latest bosun"\n',
+    };
+    const inv = buildScriptInvocation('linux', composedWith('detect.sh', [
+      'host_has_kvm(){ return 0; }', 'host_has_cpu_virt(){ return 0; }',
+    ]), {});
+    const r = spawnSync('sh', ['-c', inv.command], {
+      input: inv.stdin, encoding: 'utf8', timeout: 30_000,
+      env: { ...process.env, PATH: fakePath(stubs), HOME: os.tmpdir(), BOSUN_TEST_ROOT: TEST_ROOT },
+    });
+    expect(r.status, r.stderr).toBe(0);
+    const doc = JSON.parse(r.stdout);
+    expect(doc.install.offer).toBe(true);
+    expect(doc.install.warning).toContain('would change core packages');
+    expect(doc.install.warning).toContain('systemd 255.4-1 -> 255.4-2');
+    expect(doc.install.warning).toContain('runs Bosun itself');
+    expect(doc.install.bosun_host).toBe(true);
+  });
+});
+
+describe('the apt simulation parser', () => {
+  const apt = `. ${path.join(vmDir, 'scripts/lib/common.sh')}; . ${path.join(vmDir, 'scripts/lib/apt_install.sh')}`;
+  const warning = (sim: string) => runSh(`${apt}; apt_warning_text`, {}, sim).stdout.trim();
+  const changes = (sim: string) => runSh(`${apt}; apt_sim_changes`, {}, sim).stdout.trim();
+
+  it('says nothing when only the requested packages are new', () => {
+    const sim = `Inst qemu-system-x86 (1:8.2.2+ds-0ubuntu1 Ubuntu:24.04/noble [amd64])
+Inst libvirt-daemon-system (10.0.0-2ubuntu1 Ubuntu:24.04/noble [amd64])
+Conf qemu-system-x86 (1:8.2.2+ds-0ubuntu1 Ubuntu:24.04/noble [amd64])
+`;
+    expect(changes(sim)).toBe('NEW qemu-system-x86 1:8.2.2+ds-0ubuntu1\nNEW libvirt-daemon-system 10.0.0-2ubuntu1');
+    expect(warning(sim)).toBe('');
+  });
+
+  it('warns about a systemd upgrade instead of pinning it', () => {
+    const sim = `Inst libvirt-daemon-system (10.0.0-2ubuntu1 Ubuntu:24.04/noble [amd64])
+Inst systemd [255.4-1ubuntu8.4] (255.4-1ubuntu8.6 Ubuntu:24.04/noble-updates [amd64])
+Inst systemd-container (255.4-1ubuntu8.6 Ubuntu:24.04/noble-updates [amd64])
+Inst udev [255.4-1ubuntu8.4] (255.4-1ubuntu8.6 Ubuntu:24.04/noble-updates [amd64])
+`;
+    const w = warning(sim);
+    expect(w).toContain('would change core packages');
+    expect(w).toContain('systemd 255.4-1ubuntu8.4 -> 255.4-1ubuntu8.6');
+    expect(w).toContain('re-executes the service manager');
+    expect(w).not.toContain('PIN');
+  });
+
+  it('warns about kernel and Docker changes, with removals first and what they mean', () => {
+    const sim = `Inst linux-image-generic [6.8.0-31.31] (6.8.0-45.45 Ubuntu:24.04/noble-updates [amd64])
+Remv docker.io [24.0.7-0ubuntu4]
+`;
+    const w = warning(sim);
+    expect(changes(sim)).toContain('REMOVE docker.io 24.0.7-0ubuntu4');
+    expect(w).toContain('It would REMOVE: docker.io 24.0.7-0ubuntu4');
+    expect(w).toContain('linux-image-generic 6.8.0-31.31 -> 6.8.0-45.45');
+    expect(w.indexOf('REMOVE')).toBeLessThan(w.indexOf('upgrade'));
+    expect(w).toContain('restart running containers');
+    expect(w).toContain('only takes effect after a reboot');
+  });
+
+  it('recognises a core package with an architecture suffix', () => {
+    const sim = 'Inst libc6:amd64 [2.39-1] (2.39-2 Debian:13 [amd64])\n';
+    const w = warning(sim);
+    expect(w).toContain('libc6:amd64 2.39-1 -> 2.39-2');
+    expect(w).toContain('libc6 change can require services to restart');
+  });
+
+  it('detects a host that runs Bosun itself', () => {
+    const on = runSh(`${apt}; apt_bosun_host`, { docker: '#!/bin/sh\necho "bosun:latest bosun"\n' });
+    expect(on.status).toBe(0);
+    const off = runSh(`${apt}; apt_bosun_host`, { docker: '#!/bin/sh\necho "nginx:latest web"\n' });
+    expect(off.status).toBe(1);
+  });
+});
+
+describe('vm install.sh', () => {
+  const CLEAN_SIM = `Inst qemu-system-x86 (1:8.2.2+ds-0ubuntu1 Ubuntu:24.04/noble [amd64])
+Inst libvirt-daemon-system (10.0.0-2ubuntu1 Ubuntu:24.04/noble [amd64])
+`;
+  const SYSTEMD_SIM = `Inst libvirt-daemon-system (10.0.0-2ubuntu1 Ubuntu:24.04/noble [amd64])
+Inst systemd [255.4-1ubuntu8.4] (255.4-1ubuntu8.6 Ubuntu:24.04/noble-updates [amd64])
+Inst systemd-container (255.4-1ubuntu8.6 Ubuntu:24.04/noble-updates [amd64])
+Inst udev [255.4-1ubuntu8.4] (255.4-1ubuntu8.6 Ubuntu:24.04/noble-updates [amd64])
+`;
+  const BAD_SIM = `Inst linux-image-generic [6.8.0-31.31] (6.8.0-45.45 Ubuntu:24.04/noble-updates [amd64])
+Remv docker.io [24.0.7-0ubuntu4]
+`;
+
+  const dir = () => fs.mkdtempSync(path.join(os.tmpdir(), 'vm-install-'));
+  const virshStub = (marker: string, always = false) => `#!/bin/sh
+case "$*" in
+  *--version*) echo 10.0.0; exit 0 ;;
+  *"list --all --uuid --name"*) printf '${UUID_A} web\\n'; exit 0 ;;
+  *"list --all"*) ${always ? ':' : `[ -f ${marker} ] || exit 1`}; printf ' Id   Name\\n----\\n 1 web\\n'; exit 0 ;;
+  *domstats*) printf "Domain: 'web'\\n  state.state=1\\n  balloon.current=131072\\n  vcpu.current=1\\n  vcpu.maximum=1\\n"; exit 0 ;;
+  *dominfo*) printf 'Autostart: disable\\nManaged save: no\\n'; exit 0 ;;
+  *dumpxml*) printf '<domain/>\\n'; exit 0 ;;
+  *"net-info default"*) printf 'Name: default\\nActive: no\\nAutostart: yes\\n'; exit 0 ;;
+  *"net-autostart"*|*"net-destroy"*) exit 0 ;;
+esac
+exit 1
+`;
+
+  const stubsFor = (opts: { sim?: string; laterSim?: string; aptMarker: string; virshMarker: string; always?: boolean; uid?: string; sudoOk?: boolean; calls?: string; docker?: string }) => ({
+    id: `#!/bin/sh
+case "$*" in *-un*) echo tester ;; *-u*) echo ${opts.uid ?? '0'} ;; *) echo tester ;; esac
+`,
+    dpkg: '#!/bin/sh\nexit 0\n',
+    'dpkg-query': '#!/bin/sh\necho 255.4-1ubuntu8.4\n',
+    sudo: opts.sudoOk === false ? '#!/bin/sh\nexit 1\n' : '#!/bin/sh\n[ "$1" = -n ] && shift\nexec "$@"\n',
+    getent: '#!/bin/sh\nexit 0\n',
+    usermod: '#!/bin/sh\nexit 0\n',
+    systemctl: '#!/bin/sh\nexit 0\n',
+    service: '#!/bin/sh\nexit 0\n',
+    'apt-get': `#!/bin/sh
+case "$*" in
+  *"-s install"*) if [ -f ${opts.aptMarker}.after ]; then printf '%s' '${opts.laterSim ?? opts.sim ?? ''}'; else printf '%s' '${opts.sim ?? ''}'; fi; exit 0 ;;
+  *update*) : > ${opts.aptMarker}.after; exit 0 ;;
+  *install*) : > ${opts.aptMarker}; ${opts.calls ? `printf '%s\\n' "$*" >> ${opts.calls};` : ''} exit 0 ;;
+esac
+exit 0
+`,
+    virsh: virshStub(opts.virshMarker, opts.always),
+    ...(opts.docker ? { docker: opts.docker } : {}),
+  });
+
+  const runInstall = (stubs: Record<string, string>, extra = ['host_has_kvm(){ return 0; }', 'host_has_cpu_virt(){ return 0; }']) => {
+    const inv = buildScriptInvocation('linux', composedWith('install.sh', extra), {});
+    return spawnSync('sh', ['-c', inv.command], {
+      input: inv.stdin, encoding: 'utf8', timeout: 30_000,
+      env: { ...process.env, PATH: fakePath(stubs), HOME: os.tmpdir(), BOSUN_TEST_ROOT: TEST_ROOT },
+    });
+  };
+  const scanDoc = (stdout: string) => JSON.parse(stdout.split(/\r?\n/).reverse().find(l => l.startsWith('{"scanned_at"'))!);
+
+  it('reports an existing libvirt and changes nothing', () => {
+    const d = dir(); const aptMarker = path.join(d, 'apt');
+    const r = runInstall(stubsFor({ aptMarker, virshMarker: path.join(d, 'virsh'), always: true }));
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('libvirt is already installed and usable; nothing was changed.');
+    expect(fs.existsSync(aptMarker)).toBe(false);
+  });
+
+  it('simulates, installs with --no-install-recommends, starts libvirt and scans again', () => {
+    const d = dir(); const aptMarker = path.join(d, 'apt'); const calls = path.join(d, 'calls');
+    const r = runInstall(stubsFor({ sim: CLEAN_SIM, aptMarker, virshMarker: aptMarker, calls }));
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('[step] Simulating the apt install');
+    expect(r.stdout).toContain('[step] The simulation shows no core package changes');
+    expect(r.stdout).toContain('Installing qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients virtinst ovmf');
+    expect(r.stdout).toContain('Adding tester to the libvirt,kvm group');
+    expect(r.stdout).toContain('Leaving the libvirt default NAT network off');
+    expect(fs.readFileSync(calls, 'utf8')).toContain('install --no-install-recommends');
+    expect(fs.readFileSync(calls, 'utf8')).not.toContain('upgrade');
+    const doc = scanDoc(r.stdout);
+    expect(doc.usable_csv).toBe('libvirt');
+    expect(doc.install.offer).toBe(false);
+    expect(doc.install_result).toMatchObject({ ok: true, target: 'libvirt', restart_required: false });
+    expect(r.stdout).toMatch(/^DONE libvirt is installed/m);
+  });
+
+  it('warns about a systemd upgrade instead of pinning it, and still installs', () => {
+    const d = dir(); const aptMarker = path.join(d, 'apt');
+    const r = runInstall(stubsFor({ sim: SYSTEMD_SIM, aptMarker, virshMarker: aptMarker }));
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('WARNING: the apt install would change core packages');
+    expect(r.stdout).toContain('systemd 255.4-1ubuntu8.4 -> 255.4-1ubuntu8.6');
+    expect(r.stdout).not.toContain('Pinning');
+    expect(scanDoc(r.stdout).install_result.message).toContain("The apt simulation warned that core packages would change; the package names are in the install job's steps.");
+    expect(fs.existsSync(aptMarker)).toBe(true);
+  });
+
+  it('warns again when only the refreshed package lists show a core change', () => {
+    const d = dir(); const aptMarker = path.join(d, 'apt');
+    const r = runInstall(stubsFor({ sim: CLEAN_SIM, laterSim: SYSTEMD_SIM, aptMarker, virshMarker: aptMarker }));
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('Checking what apt will change after updating the lists');
+    expect(r.stdout).toContain('WARNING: the apt install would change core packages');
+    expect(r.stdout).toContain('systemd 255.4-1ubuntu8.4 -> 255.4-1ubuntu8.6');
+    expect(fs.existsSync(aptMarker)).toBe(true);
+  });
+
+  it('warns about a kernel or Docker change and still installs', () => {
+    const d = dir(); const aptMarker = path.join(d, 'apt');
+    const r = runInstall(stubsFor({ sim: BAD_SIM, aptMarker, virshMarker: aptMarker }));
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('WARNING: the apt install would change core packages');
+    expect(r.stdout).toContain('It would REMOVE: docker.io 24.0.7-0ubuntu4');
+    expect(r.stdout).toContain('linux-image-generic 6.8.0-31.31 -> 6.8.0-45.45');
+    expect(r.stdout).toContain('restart running containers');
+    expect(fs.existsSync(aptMarker)).toBe(true);
+  });
+
+  it('warns more strongly when the host runs Bosun itself, and still installs', () => {
+    const d = dir(); const aptMarker = path.join(d, 'apt');
+    const r = runInstall(stubsFor({ sim: BAD_SIM, aptMarker, virshMarker: aptMarker, docker: '#!/bin/sh\necho "bosun:latest bosun"\n' }));
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('runs Bosun itself');
+    expect(fs.existsSync(aptMarker)).toBe(true);
+  });
+
+  it('refuses when virtualization is off, before touching apt', () => {
+    const d = dir(); const aptMarker = path.join(d, 'apt');
+    const r = runInstall(stubsFor({ aptMarker, virshMarker: path.join(d, 'virsh') }), ['host_has_kvm(){ return 1; }', 'host_has_cpu_virt(){ return 1; }']);
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('virtualization is off in the BIOS');
+    expect(fs.existsSync(aptMarker)).toBe(false);
+  });
+
+  it('needs passwordless sudo when it does not run as root', () => {
+    const d = dir();
+    const r = runInstall(stubsFor({ aptMarker: path.join(d, 'apt'), virshMarker: path.join(d, 'virsh'), uid: '1000', sudoOk: false }));
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('passwordless sudo');
+  });
+});
+
+/** Run package fragments plus a snippet in one PowerShell session (for a pure function of a fragment). */
+function runPwshSnippet(files: string[], snippet: string) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-pwsh-snippet-'));
+  const file = path.join(dir, 'snippet.ps1');
+  const text = files.map(f => fs.readFileSync(path.join(vmDir, f), 'utf8')).join('\n') + '\n' + snippet;
+  fs.writeFileSync(file, text);
+  return spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', file], {
+    encoding: 'utf8', timeout: 60_000,
+    env: { ...process.env, DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1' },
+  });
+}
+
+describe('the Windows install offer', () => {
+  const plan = (edition: string, capable: boolean, usable = 0, installed = false) => {
+    const r = runPwshSnippet(['scripts/lib/hyperv_detect.ps1', 'scripts/lib/scan.ps1'], `
+      (InstallPlan ${usable} $${installed} $false '${edition}' $${capable} $false $false 'Microsoft Windows ${edition}') | ConvertTo-Json -Compress
+    `);
+    expect(r.status, r.stderr).toBe(0);
+    return JSON.parse(r.stdout);
+  };
+
+  it('uses the Server role command and the client optional-feature command', () => {
+    if (!hasPwsh) return;
+    expect(plan('Server', true)).toMatchObject({ offer: true, target: 'hyperv' });
+    expect(plan('Server', true).summary).toContain('Install-WindowsFeature Hyper-V -IncludeManagementTools');
+    expect(plan('Pro', true).summary).toContain('Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All -All -NoRestart');
+    const cmds = runPwshSnippet(['scripts/lib/hyperv_detect.ps1'], `HypervInstallCommand 'Server'; HypervInstallCommand 'Pro'`);
+    expect(cmds.stdout.trim().split(/\r?\n/)).toEqual([
+      'Install-WindowsFeature Hyper-V -IncludeManagementTools',
+      'Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All -All -NoRestart',
+    ]);
+  });
+
+  it('refuses Windows Home and a PC that cannot virtualize, with the reason', () => {
+    if (!hasPwsh) return;
+    const home = plan('Home', false);
+    expect(home).toMatchObject({ offer: false, target: '' });
+    expect(home.blocker).toContain('Windows Home');
+    expect(home.message).toContain('this host is Microsoft Windows Home');
+    const off = plan('Pro', false);
+    expect(off.offer).toBe(false);
+    expect(off.blocker).toContain('BIOS');
+  });
+
+  it('offers nothing when a backend is usable or the target is already installed', () => {
+    if (!hasPwsh) return;
+    expect(plan('Server', true, 1).offer).toBe(false);
+    expect(plan('Server', true, 0, true).reason).toContain('already installed');
+  });
+
+  it('says a restart is needed until Hyper-V answers', () => {
+    if (!hasPwsh) return;
+    const r = runPwshSnippet(['scripts/lib/hyperv_detect.ps1'], `HypervOutcome $true $false; HypervOutcome $false $true`);
+    expect(r.stdout).toContain('Restart required to finish');
+    expect(r.stdout).toContain('installed and is running');
+  });
+});
+
+describe('vm install.ps1', () => {
+  const BASE_STUB = `
+$env:ProgramData = '${os.tmpdir()}/vm-programdata'
+function Get-CimInstance { param($ClassName)
+  switch ($ClassName) {
+    'Win32_OperatingSystem' { [pscustomobject]@{ Caption = $env:OS_CAPTION } }
+    'Win32_ComputerSystem' { [pscustomobject]@{ HypervisorPresent = $true } }
+    'Win32_Processor' { [pscustomobject]@{ VirtualizationFirmwareEnabled = $false } }
+  }
+}
+function Get-Service { param($Name) if ($Name -eq 'vmms') { if ($env:INSTALLED -eq '1') { [pscustomobject]@{ Status = 'Stopped' } } else { $null } } }
+function Get-Item { param($Path) [pscustomobject]@{ VersionInfo = [pscustomobject]@{ ProductVersion = '10.0.26100.1' } } }
+function Get-VM { param($ErrorAction) throw 'The Hyper-V Virtual Machine Management service is not running' }
+function Get-Command { param($Name,$ErrorAction) if ($Name -eq 'Get-VM') { if ($env:INSTALLED -eq '1') { [pscustomobject]@{ Name = 'Get-VM' } } else { return } } else { Microsoft.PowerShell.Core\\Get-Command $Name } }
+function Get-WindowsOptionalFeature { param([switch]$Online,$FeatureName) [pscustomobject]@{ State = $(if ($env:INSTALLED -eq '1') { 'EnablePending' } else { 'Disabled' }) } }
+function Test-Path { param($Path) $Path -like '*vm-install-result.json' }
+function Get-ChildItem { param($Path) }
+function New-Item { param($ItemType,[switch]$Force,$Path) [void][System.IO.Directory]::CreateDirectory([string]$Path) }
+function Remove-Item { param($Path,[switch]$Force,$ErrorAction) }
+function Register-ScheduledTask { param($TaskName,$Action,$Principal,$Settings,[switch]$Force)
+  $env:REGISTERED = '1'; $env:INSTALLED = '1'
+  $d = Join-Path $env:ProgramData 'Bosun'; [void][System.IO.Directory]::CreateDirectory($d)
+  Set-Content -Path (Join-Path $d 'vm-install-result.json') -Value '{"state":"done","restart_required":true}' -Encoding ASCII
+}
+function Start-ScheduledTask { param($TaskName) }
+function Get-ScheduledTask { param($TaskName,$ErrorAction) [pscustomobject]@{ State = 'Ready' } }
+function Unregister-ScheduledTask { param($TaskName,$Confirm,$ErrorAction) }
+function New-ScheduledTaskAction { param($Execute,$Argument) [pscustomobject]@{} }
+function New-ScheduledTaskPrincipal { param($UserId,$LogonType,$RunLevel) [pscustomobject]@{} }
+function New-ScheduledTaskSettingsSet { param($ExecutionTimeLimit,[switch]$AllowStartIfOnBatteries,[switch]$DontStopIfGoingOnBatteries) [pscustomobject]@{} }
+$env:INSTALLED = ''
+$env:REGISTERED = ''
+`;
+  const runInstallPs = (caption: string, extra = '') => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-pwsh-install-'));
+    const file = path.join(dir, 'install-test.ps1');
+    const parts = ['scripts/lib/hyperv_detect.ps1', 'scripts/lib/scan.ps1', 'scripts/install.ps1']
+      .map(f => fs.readFileSync(path.join(vmDir, f), 'utf8'));
+    fs.writeFileSync(file, `${BASE_STUB}\n$env:OS_CAPTION = '${caption}'\n${extra}\n${parts.join('\n')}`);
+    return spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', file], {
+      encoding: 'utf8', timeout: 60_000,
+      env: { ...process.env, DOTNET_SYSTEM_GLOBALIZATION_INVARIANT: '1' },
+    });
+  };
+
+  it('installs with the Server role command and ends with Restart required', () => {
+    if (!hasPwsh) return;
+    const r = runInstallPs('Microsoft Windows Server 2025 Datacenter');
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('Installing Hyper-V with Install-WindowsFeature Hyper-V -IncludeManagementTools');
+    expect(r.stdout).toContain('Install started on the host');
+    expect(r.stdout).toContain('Restart required to finish');
+    const doc = JSON.parse(r.stdout.split(/\r?\n/).find(l => l.startsWith('{"scanned_at"'))!);
+    expect(doc.restart_required).toBe(true);
+    expect(doc.install.offer).toBe(false);
+    expect(doc.install_result).toMatchObject({ ok: true, target: 'hyperv', restart_required: true });
+    expect(r.stdout).not.toContain('Restart-Computer');
+  });
+
+  it('uses the client optional-feature command on Windows Pro', () => {
+    if (!hasPwsh) return;
+    const r = runInstallPs('Microsoft Windows 11 Pro');
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('Installing Hyper-V with Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All -All -NoRestart');
+  });
+
+  it('reports an existing Hyper-V and changes nothing', () => {
+    if (!hasPwsh) return;
+    const extra = `
+function Get-VM { param($ErrorAction) @([pscustomobject]@{ Name = 'vm1'; State = 'Running' }) }
+function Get-Service { param($Name) [pscustomobject]@{ Status = 'Running' } }
+function Get-Command { param($Name,$ErrorAction) if ($Name -eq 'Get-VM') { [pscustomobject]@{ Name = 'Get-VM' } } else { Microsoft.PowerShell.Core\\Get-Command $Name } }
+`;
+    const r = runInstallPs('Microsoft Windows Server 2025 Datacenter', extra);
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('already installed and usable; nothing was changed.');
+    expect(r.stdout).not.toContain('Install started on the host');
+  });
+
+  it('refuses Windows Home before creating a scheduled task', () => {
+    if (!hasPwsh) return;
+    const r = runInstallPs('Microsoft Windows 11 Home');
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('ERROR:');
+    expect(r.stdout).toContain('Windows Home');
+    expect(r.stdout).not.toContain('Install started on the host');
+  });
+});
+
+
+describe('vm PowerShell scripts', () => {
+  it.each(['detect.ps1', 'vms.ps1', 'control.ps1', 'install.ps1', 'display.ps1', 'console-screenshot.ps1', 'console-input.ps1', 'lib/hyperv.ps1', 'lib/hyperv_detect.ps1', 'lib/hyperv_console.ps1', 'lib/scan.ps1'])('%s parses', (file) => {
+    if (!hasPwsh) return;
+    const target = path.join(vmDir, 'scripts', file).replace(/'/g, "''");
+    const r = spawnSync('pwsh', ['-NoProfile', '-Command',
+      `$e=$null; $null=[System.Management.Automation.Language.Parser]::ParseFile('${target}', [ref]$null, [ref]$e); if ($e) { $e | ForEach-Object { $_.Message }; exit 1 }`],
+    { encoding: 'utf8' });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+  });
+
+  it('shapes Hyper-V rows the way the widget reads them, with the real autostart value', () => {
+    const text = composed('vms.ps1');
+    for (const key of ['Get-VM', 'MemoryAssigned', 'MemoryStartup', 'Uptime.TotalSeconds', 'KVPItems', 'ProcessorCount', 'AutomaticStartAction', 'Get-VMHardDiskDrive', 'Get-VHD', 'FmtUp']) {
+      expect(text).toContain(key);
+    }
+    for (const value of ["'always'", "'if-running'", "'never'"]) expect(text).toContain(value);
+    if (!hasPwsh) return;
+    const r = runPwsh(HYPERV_STUB, 'vms.ps1', { BOSUN_PARAM_backends: 'hyperv' });
+    expect(r.status, r.stderr).toBe(0);
+    const doc = JSON.parse(r.stdout);
+    expect(doc.total).toBe(3);
+    expect(doc.running).toBe(1);
+    expect(doc.summary_text).toBe('Hyper-V 1/3 running');
+    expect(doc.vms[0]).toMatchObject({
+      backend: 'hyperv', backend_name: 'Hyper-V', id: UUID_A, name: 'test-nested-a', state: 'running',
+      vcpus: 1, memory_mb: 128, disk_gb: 0, uptime: 3600, autostart: 'never', os: 'Ubuntu 24.04', kind: 'vm', access: '',
+      console: 'snapshot', console_available: true, console_note: '',
+    });
+    expect(doc.vms[1]).toMatchObject({ state: 'shut off', vcpus: 2, memory_mb: 512, uptime: null, autostart: 'if-running', os: '' });
+    expect(doc.vms[2]).toMatchObject({ autostart: 'always' });
+    expect(doc.running_vms.map((v: { name: string }) => v.name)).toEqual(['test-nested-a']);
+    expect(doc.backends).toEqual([{ id: 'hyperv', name: 'Hyper-V', ok: true, vm_count: 3, note: '' }]);
+    expect(doc.missing).toEqual([]);
+  });
+
+  it('maps the real AutomaticStartAction values: Start is always, not never', () => {
+    const text = composed('vms.ps1');
+    expect(text).toContain("'^(Start|Always)$'");
+    if (!hasPwsh) return;
+    // The Hyper-V enum is Nothing / StartIfRunning / Start: a VM set to start with the host reported "never" before.
+    const stub = `
+function Get-Service { param($Name) [pscustomobject]@{ Status = 'Running' } }
+function Get-VM { param($ErrorAction, $Id)
+  [pscustomobject]@{ Id = [guid]'${UUID_A}'; Name = 'test-nested-a'; State = 'Off'; ProcessorCount = 1
+    MemoryAssigned = 0; MemoryStartup = 134217728; Uptime = $null
+    AutomaticStartAction = 'Start'; KVPItems = @() },
+  [pscustomobject]@{ Id = [guid]'${UUID_B}'; Name = 'test-nested-b'; State = 'Off'; ProcessorCount = 1
+    MemoryAssigned = 0; MemoryStartup = 134217728; Uptime = $null
+    AutomaticStartAction = 'StartIfRunning'; KVPItems = @() },
+  [pscustomobject]@{ Id = [guid]'${UUID_C}'; Name = 'test-nested-c'; State = 'Off'; ProcessorCount = 1
+    MemoryAssigned = 0; MemoryStartup = 134217728; Uptime = $null
+    AutomaticStartAction = 'Nothing'; KVPItems = @() }
+}
+function Get-VMHardDiskDrive { param($VM) }
+`;
+    const r = runPwsh(stub, 'vms.ps1', { BOSUN_PARAM_backends: 'hyperv' });
+    expect(r.status, r.stderr).toBe(0);
+    const doc = JSON.parse(r.stdout);
+    expect(doc.vms.map((v: { autostart: string }) => v.autostart)).toEqual(['always', 'if-running', 'never']);
+  });
+
+  it('says a Hyper-V host that stopped answering needs a rescan', () => {
+    const text = composed('vms.ps1');
+    expect(text).toContain('Hyper-V no longer answers for this account; Rescan to look again');
+    if (!hasPwsh) return;
+    const stubs = `function Get-Command { param($Name,$ErrorAction) if ($Name -eq 'Get-VM') { [pscustomobject]@{ Name = 'Get-VM' } } else { Microsoft.PowerShell.Core\\Get-Command $Name } }
+function Get-Service { param($Name) [pscustomobject]@{ Status = 'Running' } }
+function Get-VM { param($ErrorAction) throw 'Access denied' }
+`;
+    const r = runPwsh(stubs, 'vms.ps1', { BOSUN_PARAM_backends: 'hyperv' });
+    const doc = JSON.parse(r.stdout);
+    expect(doc.missing).toEqual(['hyperv']);
+    expect(doc.backends[0].note).toContain('Rescan');
+    expect(doc.summary_text).toBe('Hyper-V not answering');
+  });
+
+  it('reports a missing or stopped Hyper-V as not answering, never as a stale list', () => {
+    const text = composed('vms.ps1');
+    expect(text).toContain('Hyper-V is no longer installed');
+    expect(text).toContain('Hyper-V is not running');
+    if (!hasPwsh) return;
+    const cases = [
+      ['Get-VM missing', `function Get-Command { param($Name,$ErrorAction) if ($Name -eq 'Get-VM') { return } else { Microsoft.PowerShell.Core\\Get-Command $Name } }
+function Get-Service { param($Name) [pscustomobject]@{ Status = 'Running' } }
+`, 'no longer installed'],
+      ['vmms missing', `function Get-Command { param($Name,$ErrorAction) [pscustomobject]@{ Name = 'Get-VM' } }
+function Get-Service { param($Name) $null }
+`, 'no longer installed'],
+      ['vmms stopped', `function Get-Command { param($Name,$ErrorAction) [pscustomobject]@{ Name = 'Get-VM' } }
+function Get-Service { param($Name) [pscustomobject]@{ Status = 'Stopped' } }
+`, 'not running'],
+    ] as const;
+    for (const [label, stubs, note] of cases) {
+      const r = runPwsh(stubs, 'vms.ps1', { BOSUN_PARAM_backends: 'hyperv' });
+      expect(r.status, label + ': ' + r.stderr).toBe(0);
+      const doc = JSON.parse(r.stdout);
+      expect(doc.vms, label).toEqual([]);
+      expect(doc.missing, label).toEqual(['hyperv']);
+      expect(doc.backends[0].ok, label).toBe(false);
+      expect(doc.backends[0].note, label).toContain(note);
+      expect(doc.summary_text, label).toBe('Hyper-V not answering');
+    }
+  });
+
+  it('scans Windows: Hyper-V usable with the vmms.exe version, WSL absent without a distribution', () => {
+    const text = composed('detect.ps1');
+    for (const key of ['vmms.exe', 'ProductVersion', 'Lxss', 'HypervisorPresent', 'usable_csv', 'VBoxManage.exe']) {
+      expect(text).toContain(key);
+    }
+    // The probe must never start an install: only the registry is read.
+    expect(text).not.toMatch(/wsl(\.exe)?\s+(--install|--update)/);
+    if (!hasPwsh) return;
+    const r = runPwsh(DETECT_STUB, 'detect.ps1');
+    expect(r.status, r.stderr).toBe(0);
+    const doc = JSON.parse(r.stdout);
+    const byId = Object.fromEntries(doc.backends.map((b: { id: string }) => [b.id, b]));
+    expect(byId.hyperv).toMatchObject({ installed: true, usable: true, vm_count: 1, version: '10.0.26100.1', state: 'usable' });
+    expect(byId.virtualbox).toMatchObject({ installed: false, usable: false, state: 'absent' });
+    expect(byId.wsl).toMatchObject({ installed: false, usable: false, state: 'absent' });
+    expect(byId.wsl.note).toContain('no distribution');
+    expect(doc.usable_csv).toBe('hyperv');
+    expect(doc.host).toMatchObject({ edition: 'Server', hyperv_capable: true, hypervisor_present: true });
+
+    // A VirtualBox that is installed is reported, with `usable` false, so nothing ever polls it.
+    const installed = runPwsh(`${DETECT_STUB}
+function Test-Path { param($Path) $Path -like '*Oracle\\VirtualBox\\VBoxManage.exe' }
+`, 'detect.ps1');
+    const vbox = JSON.parse(installed.stdout).backends.find((b: { id: string }) => b.id === 'virtualbox');
+    expect(vbox).toMatchObject({ installed: true, usable: false, state: 'installed' });
+    expect(vbox.note).toBe('VirtualBox was detected, not supported yet');
+    expect(JSON.parse(installed.stdout).usable_csv).toBe('hyperv');
+  });
+
+  it('refuses a backend it does not manage on Windows, and never acts on a bad id', () => {
+    const text = composed('control.ps1');
+    expect(text).toContain('if ($id -notmatch');
+    expect(text).toContain('HVControl $op');
+    expect(text).not.toContain('VBoxControl');
+    if (!hasPwsh) return;
+    const parked = runPwsh('', 'control.ps1', { BOSUN_PARAM_id: UUID_A, BOSUN_PARAM_backend: 'virtualbox', BOSUN_PARAM_op: 'start' });
+    expect(parked.status).toBe(2);
+    expect(parked.stdout.trim()).toBe('ERROR: unsupported backend');
+    const bad = runPwsh('', 'control.ps1', { BOSUN_PARAM_id: 'test-vbox-a', BOSUN_PARAM_backend: 'hyperv', BOSUN_PARAM_op: 'start' });
+    expect(bad.status).toBe(2);
+    expect(bad.stdout.trim()).toBe('ERROR: invalid VM id');
+  });
+});

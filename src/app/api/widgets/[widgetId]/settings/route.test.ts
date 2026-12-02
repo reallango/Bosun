@@ -15,6 +15,7 @@ const h = vi.hoisted(() => ({
 
 vi.mock('@/lib/auth/middleware', () => ({
   requireAuth: async () => ({ userId: 'u1', username: 'u', role: 'admin', authType: 'user' }),
+  clientIp: () => '127.0.0.1',
 }));
 vi.mock('@/lib/permissions/authorize', () => ({ requirePermission: async () => null }));
 vi.mock('@/lib/widgets/visibility', () => ({ widgetVisible: async () => true }));

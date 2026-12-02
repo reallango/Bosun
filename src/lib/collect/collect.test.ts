@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest';
 import { gunzipSync } from 'zlib';
 import { randomBytes } from 'crypto';
+import { spawnSync } from 'child_process';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
 import * as linux from './linux';
 import * as windows from './windows';
 import * as store from './store';
@@ -146,6 +150,15 @@ function scriptOf(cmd: string): string {
   return gunzipSync(Buffer.from((gz as RegExpMatchArray)[1], 'base64')).toString('utf8');
 }
 
+/** The script the caller asked for, without the UTF-8 preamble every Windows command starts with. */
+function bodyOf(cmd: string): string {
+  const text = scriptOf(cmd);
+  expect(text.startsWith(windows.UTF8_OUTPUT)).toBe(true);
+  return text.slice(windows.UTF8_OUTPUT.length);
+}
+
+const hasPwsh = spawnSync('pwsh', ['-NoProfile', '-Command', 'exit 0']).status === 0;
+
 // Windows OpenSSH runs exec requests through cmd.exe, which refuses command lines over 8191 characters.
 const CMD_EXE_LIMIT = 8191;
 
@@ -153,7 +166,8 @@ describe('windows collector', () => {
   it('encodes the script and validates probe names', () => {
     const cmd = windows.buildCommand(['stat', "x'; Remove-Item C:\\"]);
     expect(cmd).toMatch(/^powershell\.exe /);
-    const script = scriptOf(cmd);
+    expect(scriptOf(cmd).startsWith(windows.UTF8_OUTPUT)).toBe(true);
+    const script = bodyOf(cmd);
     expect(script.startsWith("$Probes = @('stat')")).toBe(true);
     expect(script).toContain(windows.SCRIPT);
   });
@@ -171,15 +185,32 @@ describe('windows collector', () => {
   it('keeps short scripts on plain -EncodedCommand and long ones under the limit', () => {
     const short = windows.powershellCommand('Write-Output connected');
     expect(short).toMatch(/ -EncodedCommand [A-Za-z0-9+/=]+$/);
-    expect(scriptOf(short)).toBe('Write-Output connected');
+    expect(bodyOf(short)).toBe('Write-Output connected');
 
     const longScript = `Write-Output '${'x'.repeat(4000)}'`;   // the exec route allows 4000 characters of command
     const long = windows.powershellCommand(longScript);
     expect(long.length).toBeLessThan(CMD_EXE_LIMIT);
-    expect(scriptOf(long)).toBe(longScript);
+    expect(bodyOf(long)).toBe(longScript);
 
     const unicode = `Write-Output 'caf\u00e9 \u2713 ${'y'.repeat(4000)}'`;
-    expect(scriptOf(windows.powershellCommand(unicode))).toBe(unicode);
+    expect(bodyOf(windows.powershellCommand(unicode))).toBe(unicode);
+  });
+
+  it('switches the console output to UTF-8 first, so "·" and "é" reach Bosun unchanged', () => {
+    const text = scriptOf(windows.powershellCommand("Write-Output 'Hyper-V · café'"));
+    expect(text).toContain('[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)');
+    expect(text).toContain('$OutputEncoding = [System.Text.UTF8Encoding]::new($false)');
+    // A host whose stdout has no console handle must not fail: the switch is guarded.
+    expect(text).toContain('try { [Console]::OutputEncoding');
+    if (!hasPwsh) return;
+    // PowerShell is what writes the bytes on the host, so the wrapper's own text is run by it here. Raw bytes, because
+    // the point is the encoding: UTF-8 without a BOM, not the console code page.
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bosun-utf8-'));
+    const file = path.join(dir, 'script.ps1');
+    fs.writeFileSync(file, text);
+    const r = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', file], { encoding: 'buffer' });
+    expect(r.status, String(r.stderr)).toBe(0);
+    expect(r.stdout).toEqual(Buffer.from('Hyper-V · café\n', 'utf8'));
   });
 
   it('refuses a script that cannot fit rather than sending a command that will fail', () => {

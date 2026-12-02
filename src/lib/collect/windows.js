@@ -76,13 +76,26 @@ const MAX_ENCODED_COMMAND_CHARS = 7000;
 const MAX_COMMAND_CHARS = 8000;
 
 /**
+ * PowerShell writes its stdout in the console code page (437 or 850 on a Windows host), while Bosun decodes the bytes as
+ * UTF-8: a row detail built with " · " or a VM name with an accent came out as "Hyper-V ? 1 vCPU". Every script
+ * switches the console output encoding to UTF-8 first, without a BOM so the text is unchanged. A host whose stdout has
+ * no console handle refuses the switch (the setter throws) and keeps the old behaviour instead of failing the script.
+ * `$OutputEncoding` is the encoding PowerShell uses when it pipes text to a native program; it is set to the same one.
+ */
+const UTF8_OUTPUT = [
+  'try { [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false) } catch {}',
+  '$OutputEncoding = [System.Text.UTF8Encoding]::new($false)',
+  '',
+].join('\n');
+
+/**
  * Build the `powershell.exe` command line that runs `script`.
  * Short scripts use -EncodedCommand (UTF-16, base64). Longer ones are gzipped
  * and base64-encoded inside a small bootstrap that decompresses and runs them;
  * base64 contains only characters that are safe for cmd.exe.
  */
 function execScript(script, flags = '') {
-  const text = String(script);
+  const text = UTF8_OUTPUT + String(script);
   const prefix = `powershell.exe -NoLogo -NoProfile -NonInteractive${flags ? ` ${flags}` : ''}`;
   const plain = `${prefix} -EncodedCommand ${Buffer.from(text, 'utf16le').toString('base64')}`;
   if (plain.length <= MAX_ENCODED_COMMAND_CHARS) return plain;
@@ -309,4 +322,4 @@ function cleanPowerShellOutput(text) {
   return [rest, lines.join('').trim()].filter(Boolean).join('\n');
 }
 
-module.exports = { PROBES, SCRIPT, buildCommand, powershellCommand, execScript, cleanPowerShellOutput, splitSections, buildSnapshot };
+module.exports = { PROBES, SCRIPT, UTF8_OUTPUT, buildCommand, powershellCommand, execScript, cleanPowerShellOutput, splitSections, buildSnapshot };
