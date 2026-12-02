@@ -26,7 +26,10 @@ function HVRow($v) {
 }
 
 function HVList($id) {
-  if (-not (Get-Command Get-VM -ErrorAction SilentlyContinue)) { Fail $id 'Hyper-V is no longer installed; Rescan to look again'; return }
+  $gv = Get-Command Get-VM -ErrorAction SilentlyContinue
+  $svc = Get-Service vmms -ErrorAction SilentlyContinue
+  if (-not $gv -or -not $svc) { Fail $id 'Hyper-V is no longer installed; Rescan to look again'; return }
+  if ([string]$svc.Status -ne 'Running') { Fail $id 'Hyper-V is not running; Rescan to look again'; return }
   try { $list = @(Get-VM -ErrorAction Stop) } catch { Fail $id 'Hyper-V no longer answers for this account; Rescan to look again'; return }
   $n = 0; $r = 0
   foreach ($v in $list) {

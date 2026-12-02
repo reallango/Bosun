@@ -566,9 +566,20 @@ Pro/Enterprise/Education/Server. Everything else explains why there is no offer.
   is not in this SSH session yet.
 - Windows: Server vs client command, SYSTEM scheduled task + result log so the install survives the SSH session,
   restart-required outcome, and the existing `power` restart action with its own confirm. `install.ps1` includes
-  `hyperv.ps1` + `scan.ps1`; it uses the existing compressed bootstrap and does not add the stdin transport.
-- Tests: 78 in `src/lib/widgets/vm-package.test.ts` (apt parser and warning, offer decisions, command choice, restart,
-  idempotency, permissions, script size/parse). The shell tests set `BOSUN_TEST_ROOT` to a fake Debian root (with
-  `/dev/kvm`, a `vmx` CPU flag and systemd) and stub the host tools on `PATH`, so they pass on the Alpine image build as
-  well as on Debian. `npx tsc --noEmit` and the full vitest suite pass. No real host install was run in
+  `hyperv_detect.ps1` + `scan.ps1` (detection and install helpers); `hyperv.ps1` keeps list and power for `vms.ps1` and
+  `control.ps1`. It uses the existing compressed bootstrap and does not add the stdin transport.
+- Tests: 81 in `src/lib/widgets/vm-package.test.ts` (apt parser and warning, offer decisions, command choice, restart,
+  idempotency, permissions, view conditions, script size/parse). The shell tests set `BOSUN_TEST_ROOT` to a fake Debian
+  root (with `/dev/kvm`, a `vmx` CPU flag and systemd) and stub the host tools on `PATH`, so they pass on the Alpine
+  image build as well as on Debian. `npx tsc --noEmit` and the full vitest suite pass. No real host install was run in
   this stage.
+
+Live Stage 2 test (2026-12-02, package 0.4.0): libvirt on Ubuntu 24.04 (the core-package warning was shown) and Hyper-V
+on Windows Server 2025 (install -> Restart now -> Rescan -> 1 usable backend). Follow-ups fixed here:
+- `install.ps1` was 8088 characters after compression and failed the live Windows command line. `hyperv.ps1` was split
+  into `hyperv_detect.ps1` (detection/install helpers) and `hyperv.ps1` (list/power), and the size test now measures
+  the command as core sends it with 400 characters of headroom.
+- The install section is hidden once the install succeeded or a restart is pending; the card keeps the result note
+  (dismissable, and a Rescan clears it) and the Windows restart notice with Restart now + Rescan.
+- The Windows periodic list checks `vmms` and `Get-VM`, so a host that lost Hyper-V reports the backend as not
+  answering instead of showing the last VM list.

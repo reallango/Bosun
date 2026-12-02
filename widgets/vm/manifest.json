@@ -525,6 +525,14 @@
                 {
                   "field": "config.vm.install.offer",
                   "equals": true
+                },
+                {
+                  "field": "config.vm.restart_required",
+                  "notEquals": true
+                },
+                {
+                  "field": "config.vm.install_result.ok",
+                  "notEquals": true
                 }
               ]
             }
@@ -1084,6 +1092,14 @@
                   {
                     "field": "config.vm.usable_count",
                     "equals": 0
+                  },
+                  {
+                    "field": "config.vm.restart_required",
+                    "notEquals": true
+                  },
+                  {
+                    "field": "config.vm.install_result.ok",
+                    "notEquals": true
                   }
                 ]
               }
@@ -1108,7 +1124,9 @@
               "when": {
                 "field": "config.vm.install_result.ok",
                 "equals": true
-              }
+              },
+              "dismissKey": "vm-install-result",
+              "dismissReset": "config.vm.scanned_at"
             },
             {
               "type": "section",
@@ -1127,6 +1145,14 @@
                   {
                     "field": "config.vm.install",
                     "exists": true
+                  },
+                  {
+                    "field": "config.vm.restart_required",
+                    "notEquals": true
+                  },
+                  {
+                    "field": "config.vm.install_result.ok",
+                    "notEquals": true
                   }
                 ]
               },
@@ -1199,6 +1225,16 @@
               "text": "A restart is required to finish installing Hyper-V. Restart now, then Rescan.",
               "action": "restart_now",
               "actionLabel": "Restart now",
+              "when": {
+                "field": "config.vm.restart_required",
+                "equals": true
+              }
+            },
+            {
+              "type": "buttons",
+              "actions": [
+                "rescan"
+              ],
               "when": {
                 "field": "config.vm.restart_required",
                 "equals": true
