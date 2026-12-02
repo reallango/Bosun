@@ -25,15 +25,24 @@ case "$display" in
   vnc://*:*) ;;
   *) echo 'ERROR: This VM has no graphical console. Use Enable console first; it takes effect after a full power off and start.'; exit 1 ;;
 esac
-port=${display##*:}
-port=$(printf '%s' "$port" | tr -cd '0-9')
-case "$port" in ''|0) echo 'ERROR: The VM reports no VNC port; is it running?'; exit 1 ;; esac
+# `domdisplay` reports the VNC display number, not the TCP port: vnc://127.0.0.1:0 is port 5900.
+display_num=${display##*:}
+case "$display_num" in ''|*[!0-9]*) echo 'ERROR: The VM reports no VNC display; is it running?'; exit 1 ;; esac
 
-# The password and listen address are attributes of the live domain XML, not part of domdisplay's answer.
-xml=$(run $virsh_cmd dumpxml "$id")
+# The password, listen address and real TCP port are attributes of the live domain XML. Plain `dumpxml` hides the
+# password; --security-info asks for it. If that is not permitted, fall back to plain XML (and no password).
+xml=$(run $virsh_cmd dumpxml --security-info "$id")
+[ -n "$xml" ] || xml=$(run $virsh_cmd dumpxml "$id")
 gline=$(printf '%s' "$xml" | sed 's/></>\n</g' | grep '<graphics' | grep "type='vnc'" | head -n 1)
 password=$(printf '%s' "$gline" | sed -n "s/.*passwd='\([^']*\)'.*/\1/p" | head -n 1)
 listen=$(printf '%s' "$gline" | sed -n "s/.*listen='\([^']*\)'.*/\1/p" | head -n 1)
+port=$(printf '%s' "$gline" | sed -n "s/.*port='\([^']*\)'.*/\1/p" | head -n 1)
+case "$port" in
+  ''|-1|*[!0-9]*) port=$((5900 + display_num)) ;;
+esac
+case "$port" in
+  0) echo 'ERROR: The VM reports no VNC port; is it running?'; exit 1 ;;
+esac
 warning=''
 case "$listen" in
   ''|127.0.0.1|localhost|::1) ;;

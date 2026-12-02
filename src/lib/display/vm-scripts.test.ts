@@ -18,7 +18,7 @@ const withGraphics = `\
   <name>web-01</name>
   <devices>
     <disk type='file' device='disk'><source file='/var/lib/libvirt/images/web.qcow2'/></disk>
-    <graphics type='vnc' port='5901' autoport='yes' listen='127.0.0.1' passwd='s3cret'>
+    <graphics type='vnc' port='5901' autoport='yes' listen='127.0.0.1'>
       <listen type='address' address='127.0.0.1'/>
     </graphics>
     <video><model type='virtio'/></video>
@@ -26,6 +26,8 @@ const withGraphics = `\
   </devices>
 </domain>
 `;
+// Plain `dumpxml` hides the VNC password; `dumpxml --security-info` is where it appears.
+const withGraphicsSecret = withGraphics.replace("listen='127.0.0.1'", "listen='127.0.0.1' passwd='s3cret'");
 
 const withoutGraphics = `\
 <domain type='kvm'>
@@ -79,7 +81,16 @@ case "$cmd" in
     [ -n "\${FAKE_DISPLAY-}" ] || exit 1
     printf '%s\\n' "$FAKE_DISPLAY"
     ;;
-  dumpxml) cat "$FAKE_XML" ;;
+  dumpxml)
+    security=0
+    for arg in "$@"; do [ "$arg" = "--security-info" ] && security=1; done
+    if [ "$security" = 1 ]; then
+      [ -z "\${FAKE_SECURITY_INFO_FAIL-}" ] || exit 1
+      if [ -n "\${FAKE_XML_SECURITY-}" ]; then cat "$FAKE_XML_SECURITY"; else cat "$FAKE_XML"; fi
+    else
+      cat "$FAKE_XML"
+    fi
+    ;;
   define)
     last=''
     for arg in "$@"; do last=$arg; done
@@ -114,9 +125,12 @@ function runScript(script: string, env: Record<string, string>): { status: numbe
 }
 
 describe('display.sh', () => {
-  it('prints the endpoint libvirt reports, with the password and name from the domain XML', () => {
+  it('uses the live XML port and the password from --security-info', () => {
     const xml = fixture('graphics.xml', withGraphics);
-    const r = runScript('display.sh', { BOSUN_PARAM_id: UUID, FAKE_XML: xml, FAKE_DISPLAY: 'vnc://127.0.0.1:5901' });
+    const secret = fixture('graphics-secret.xml', withGraphicsSecret);
+    const r = runScript('display.sh', {
+      BOSUN_PARAM_id: UUID, FAKE_XML: xml, FAKE_XML_SECURITY: secret, FAKE_DISPLAY: 'vnc://127.0.0.1:1',
+    });
     expect(r.status).toBe(0);
     expect(r.stdout).toBe([
       'protocol=vnc',
@@ -128,9 +142,41 @@ describe('display.sh', () => {
     ].join('\n'));
   });
 
+  it('reads the TCP port from the live XML for display 0 (domdisplay prints 0, not 5900)', () => {
+    const xml = fixture('display-0.xml', withGraphics.replace("port='5901'", "port='5900'"));
+    const r = runScript('display.sh', { BOSUN_PARAM_id: UUID, FAKE_XML: xml, FAKE_DISPLAY: 'vnc://127.0.0.1:0' });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('port=5900\n');
+  });
+
+  it('falls back to 5900 + the display number when the live XML has no port', () => {
+    const xml = fixture('no-port.xml', withGraphics.replace(" port='5901'", ''));
+    const r = runScript('display.sh', { BOSUN_PARAM_id: UUID, FAKE_XML: xml, FAKE_DISPLAY: 'vnc://127.0.0.1:1' });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('port=5901\n');
+  });
+
+  it('ignores port=-1 and falls back to 5900 + the display number', () => {
+    const xml = fixture('autoport.xml', withGraphics.replace("port='5901'", "port='-1'"));
+    const r = runScript('display.sh', { BOSUN_PARAM_id: UUID, FAKE_XML: xml, FAKE_DISPLAY: 'vnc://127.0.0.1:1' });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('port=5901\n');
+  });
+
+  it('continues without a password when --security-info is not permitted', () => {
+    const xml = fixture('graphics-plain.xml', withGraphics);
+    const secret = fixture('graphics-secret-fail.xml', withGraphicsSecret);
+    const r = runScript('display.sh', {
+      BOSUN_PARAM_id: UUID, FAKE_XML: xml, FAKE_XML_SECURITY: secret, FAKE_SECURITY_INFO_FAIL: '1', FAKE_DISPLAY: 'vnc://127.0.0.1:1',
+    });
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('port=5901\n');
+    expect(r.stdout).not.toContain('password=');
+  });
+
   it('warns when VNC listens on a non-local address', () => {
     const xml = fixture('non-local.xml', withGraphics.replace("listen='127.0.0.1'", "listen='0.0.0.0'"));
-    const r = runScript('display.sh', { BOSUN_PARAM_id: UUID, FAKE_XML: xml, FAKE_DISPLAY: 'vnc://10.0.0.5:5901' });
+    const r = runScript('display.sh', { BOSUN_PARAM_id: UUID, FAKE_XML: xml, FAKE_DISPLAY: 'vnc://10.0.0.5:0' });
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('warning=The console listens on 0.0.0.0; it is reachable from the network.');
   });
