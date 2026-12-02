@@ -23,6 +23,7 @@ import { minSizeStatements, parseMinSize, parseStoredMinSizes, type MinSizeRow }
 import { toGridSizes } from '@/lib/widgets/min-sizes';
 import { looksInGridUnits } from '@/lib/widgets/runtime/looks';
 import { BUILTIN_REPO, packageRepository } from '@/lib/widgets/package-repository';
+import { markCatalogChanged } from '@/lib/mcp/list-changed';
 
 export class PackageError extends Error {
   status: number;
@@ -308,6 +309,7 @@ export async function installPackage(opts: InstallOptions): Promise<InstallResul
   const { announceInstalled } = await import('@/lib/widgets/update-check');
   await announceInstalled({ id: manifest.id, name: manifest.name, version: manifest.version, previousVersion, source: opts.source, userId: opts.userId })
     .catch(() => {});
+  markCatalogChanged();
   return { id: manifest.id, version: manifest.version, previousVersion, widgetTypes: newTypes, permissions: permIds, secretsCleared };
 }
 
@@ -341,6 +343,7 @@ export async function removePackage(id: string, removeWidgets: boolean): Promise
   if (found.pkg.source === 'bundled' || isBundledId(id)) await markBundledRemoved(id).catch(() => {});
   invalidatePermissionCache();
   invalidateRuntimeCache();
+  markCatalogChanged();
   return { removedWidgets: inUse };
 }
 

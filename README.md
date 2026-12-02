@@ -622,9 +622,17 @@ Tools:
   `_meta.bosun`. Calling such a tool returns a structured tool error (`isError: true`) naming the permission and the
   exact request, instead of a bare 403. A permission that a group explicitly denies on every visible server stays
   hidden. Tools whose route needs a Full access API key or a signed-in user stay listed too, with a note that an
-  access request cannot grant them. The endpoint is stateless, so `tools/list` is rebuilt on every request: after
-  installing, upgrading or removing a package, or after a grant is approved or expires, ask the client to list tools
-  again (or reconnect). There is no server-pushed `tools/list_changed`.
+  access request cannot grant them. The endpoint is stateless, so `tools/list` is rebuilt on every request: a
+  grant that is approved or expires needs no reconnect, the next `tools/list` already reflects it.
+- **Tool list changes are pushed.** The server advertises `tools.listChanged`. A client that keeps the standalone
+  Streamable HTTP stream open (`GET /api/mcp` with `Accept: text/event-stream`; Claude Code does this for a `type:
+  http` server) receives `notifications/tools/list_changed` when the catalog changes: a Bosun update, or a widget
+  package installed, upgraded, removed, enabled or disabled, on this node or another one. It then lists tools again
+  and the new tools (for example `secret_generate`) and new schemas appear without `/mcp reconnect`. Only that
+  notification is sent on the stream (no parameters, no data); a comment every 25 s keeps proxies from closing it.
+  A client that never opens the stream must reconnect after such a change. Streams are capped at 4 per principal and
+  200 per node (extra ones get `429`), and each node only notifies the streams it holds; POSTs remain stateless and
+  need no session id.
 - **Every REST route an API key may call is also a tool.** The mapping is declared on each tool as a route + method,
   and `src/lib/mcp/parity.test.ts` walks `src/app/api` and fails when a route+method has neither a tool nor an entry
   with a reason in `src/lib/mcp/parity.allow.json` (browser-only auth flows, the WebSocket token, the MCP endpoint
