@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "vm",
   "name": "Virtual Machines",
-  "version": "0.6.0",
-  "description": "Find the VM software on a Linux or Windows host and list its VMs with their state and resources. libvirt/KVM and Hyper-V are supported; other VM software is only detected, with the reason. Start, shut down, reboot, suspend, resume, force off and reset; install libvirt/KVM (Debian/Ubuntu) or Hyper-V (Windows Pro/Server) when nothing usable is found; open a graphical console (libvirt/VNC, Hyper-V snapshot). Scans on demand.",
+  "version": "0.7.0",
+  "description": "Find the VM software on a Linux or Windows host and list its VMs with their state and resources. libvirt/KVM and Hyper-V are supported; other VM software is only detected, with the reason. Create a VM from an ISO or an official cloud image, download an ISO with a checksum, delete a VM, control its power, install libvirt/KVM or Hyper-V when nothing usable is found, and open a graphical console. Scans on demand.",
   "author": "Bosun",
   "requires": {
-    "api": 22
+    "api": 23
   },
   "permissions": [
     {
@@ -60,6 +60,15 @@
       "description": "Open a graphical console to a virtual machine. It is as powerful as control of the VM: the console can type and click inside the guest.",
       "group": "Virtual Machines",
       "defaultLevel": "operator",
+      "risk": "high",
+      "scope": "server"
+    },
+    {
+      "id": "vm.manage",
+      "label": "Create and delete virtual machines",
+      "description": "Create a virtual machine from an ISO or a cloud image, and delete a virtual machine and (when asked) its disks.",
+      "group": "Virtual Machines",
+      "defaultLevel": "admin",
       "risk": "high",
       "scope": "server"
     }
@@ -400,6 +409,329 @@
                 "description": "empty, or sudo for passwordless sudo."
               }
             }
+          },
+          "inventory": {
+            "as": "service",
+            "timeoutSec": 45,
+            "linux": "scripts/inventory.sh",
+            "windows": "scripts/inventory.ps1",
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh",
+                "scripts/lib/libvirt_manage.sh"
+              ]
+            },
+            "params": {
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[a-z]*$",
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo."
+              }
+            }
+          },
+          "create_iso": {
+            "as": "service",
+            "timeoutSec": 300,
+            "linux": "scripts/create-iso.sh",
+            "windows": "scripts/create-iso.ps1",
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh",
+                "scripts/lib/libvirt_manage.sh"
+              ]
+            },
+            "params": {
+              "name": {
+                "type": "string",
+                "maxLength": 63,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$",
+                "description": "The VM name."
+              },
+              "vcpus": {
+                "type": "number",
+                "min": 1,
+                "max": 128,
+                "integer": true,
+                "description": "Virtual CPUs."
+              },
+              "memory": {
+                "type": "number",
+                "min": 256,
+                "max": 1048576,
+                "integer": true,
+                "description": "Memory in MiB (static)."
+              },
+              "disk": {
+                "type": "number",
+                "min": 1,
+                "max": 65536,
+                "integer": true,
+                "description": "Disk size in GB (thin)."
+              },
+              "iso": {
+                "type": "string",
+                "maxLength": 260,
+                "pattern": "^(/|[A-Za-z]:\\\\)[^\"\\']*[.](iso|ISO)$",
+                "description": "An absolute path to the installer ISO."
+              },
+              "ostype": {
+                "type": "string",
+                "maxLength": 10,
+                "values": [
+                  "win11",
+                  "windows",
+                  "linux",
+                  "other"
+                ],
+                "description": "The guest OS, which picks the firmware and devices."
+              },
+              "network": {
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^(none|network=[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}|bridge=[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}|switch=[A-Za-z0-9][A-Za-z0-9 ._-]{0,62})$",
+                "default": "none",
+                "description": "A libvirt network or host bridge, or none."
+              },
+              "start": {
+                "type": "boolean",
+                "default": true,
+                "description": "Start the VM after it is created."
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[a-z]*$",
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo."
+              }
+            }
+          },
+          "create_cloud": {
+            "as": "service",
+            "timeoutSec": 900,
+            "linux": "scripts/create-cloud.sh",
+            "windows": "scripts/create-cloud.ps1",
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh",
+                "scripts/lib/libvirt_manage.sh"
+              ]
+            },
+            "params": {
+              "name": {
+                "type": "string",
+                "maxLength": 63,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$",
+                "description": "The VM name."
+              },
+              "vcpus": {
+                "type": "number",
+                "min": 1,
+                "max": 128,
+                "integer": true,
+                "description": "Virtual CPUs."
+              },
+              "memory": {
+                "type": "number",
+                "min": 256,
+                "max": 1048576,
+                "integer": true,
+                "description": "Memory in MiB (static)."
+              },
+              "disk": {
+                "type": "number",
+                "min": 1,
+                "max": 65536,
+                "integer": true,
+                "description": "Disk size in GB (thin)."
+              },
+              "image": {
+                "type": "string",
+                "maxLength": 20,
+                "values": [
+                  "ubuntu-24.04",
+                  "debian-12"
+                ],
+                "default": "ubuntu-24.04",
+                "description": "The cached cloud image."
+              },
+              "username": {
+                "type": "string",
+                "maxLength": 32,
+                "pattern": "^[a-z_][a-z0-9_-]{0,31}$",
+                "default": "ubuntu",
+                "description": "The cloud-init user name."
+              },
+              "ssh_key": {
+                "type": "text",
+                "maxLength": 600,
+                "maxLines": 1,
+                "default": "",
+                "description": "An SSH public key for that user."
+              },
+              "password_hash": {
+                "type": "text",
+                "maxLength": 200,
+                "maxLines": 1,
+                "default": "",
+                "hash": "sha512-crypt",
+                "description": "The password, hashed by core before the script sees it."
+              },
+              "network": {
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^(none|network=[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}|bridge=[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}|switch=[A-Za-z0-9][A-Za-z0-9 ._-]{0,62})$",
+                "default": "none",
+                "description": "A libvirt network or host bridge, or none."
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[a-z]*$",
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo."
+              }
+            }
+          },
+          "delete_vm": {
+            "as": "service",
+            "timeoutSec": 180,
+            "linux": "scripts/delete-vm.sh",
+            "windows": "scripts/delete-vm.ps1",
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh",
+                "scripts/lib/libvirt_manage.sh"
+              ]
+            },
+            "params": {
+              "backend": {
+                "type": "string",
+                "maxLength": 20,
+                "values": [
+                  "libvirt",
+                  "hyperv"
+                ],
+                "description": "The backend the VM belongs to."
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The VM id: the domain UUID or the Hyper-V GUID."
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^.{1,128}$",
+                "description": "The VM name, for the audit and the typed-name check."
+              },
+              "confirm": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^.{1,128}$",
+                "description": "What the person typed: it must equal the VM name."
+              },
+              "force": {
+                "type": "boolean",
+                "default": false,
+                "description": "Turn a running VM off first."
+              },
+              "delete_disks": {
+                "type": "boolean",
+                "default": false,
+                "description": "Also delete the VM disks."
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[a-z]*$",
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo."
+              }
+            }
+          },
+          "download_iso": {
+            "as": "service",
+            "timeoutSec": 1800,
+            "linux": "scripts/download-iso.sh",
+            "windows": "scripts/download-iso.ps1",
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh",
+                "scripts/lib/libvirt_manage.sh",
+                "scripts/lib/download.sh"
+              ]
+            },
+            "params": {
+              "url": {
+                "type": "string",
+                "maxLength": 500,
+                "pattern": "^https://[^\"\\' ]+$",
+                "description": "An https URL to the ISO."
+              },
+              "filename": {
+                "type": "string",
+                "maxLength": 104,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}[.](iso|ISO)$",
+                "description": "The file name to save, ending in .iso."
+              },
+              "sha256": {
+                "type": "text",
+                "maxLength": 64,
+                "maxLines": 1,
+                "linePattern": "^[0-9a-fA-F]{64}$",
+                "default": "",
+                "description": "The expected SHA-256 (or give the exact size)."
+              },
+              "size_bytes": {
+                "type": "text",
+                "maxLength": 19,
+                "maxLines": 1,
+                "linePattern": "^[0-9]{1,19}$",
+                "default": "",
+                "description": "The exact size in bytes (or give a SHA-256)."
+              }
+            }
+          },
+          "fetch_image": {
+            "as": "service",
+            "timeoutSec": 1800,
+            "linux": "scripts/fetch-image.sh",
+            "windows": "scripts/fetch-image.ps1",
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh",
+                "scripts/lib/libvirt_manage.sh",
+                "scripts/lib/download.sh"
+              ]
+            },
+            "params": {
+              "image": {
+                "type": "string",
+                "maxLength": 20,
+                "values": [
+                  "ubuntu-24.04",
+                  "debian-12"
+                ],
+                "description": "The official cloud image to cache."
+              }
+            }
+          },
+          "install_swtpm": {
+            "as": "service",
+            "timeoutSec": 900,
+            "linux": "scripts/install-swtpm.sh",
+            "windows": "scripts/install-swtpm.ps1",
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh",
+                "scripts/lib/apt_install.sh"
+              ]
+            },
+            "params": {}
           }
         },
         "data": {
@@ -446,7 +778,8 @@
               "vm.host": "host",
               "vm.install": "install",
               "vm.restart_required": "restart_required",
-              "vm.install_result": "install_result"
+              "vm.install_result": "install_result",
+              "vm.creatable": "creatable"
             },
             "after": "refresh"
           },
@@ -475,7 +808,8 @@
               "vm.host": "host",
               "vm.install": "install",
               "vm.restart_required": "restart_required",
-              "vm.install_result": "install_result"
+              "vm.install_result": "install_result",
+              "vm.creatable": "creatable"
             },
             "after": "refresh"
           },
@@ -504,7 +838,8 @@
               "vm.host": "host",
               "vm.install": "install",
               "vm.restart_required": "restart_required",
-              "vm.install_result": "install_result"
+              "vm.install_result": "install_result",
+              "vm.creatable": "creatable"
             },
             "confirm": {
               "title": "Install a VM solution on this server?",
@@ -1031,15 +1366,403 @@
               "text": "This is a hard power off: the guest is not asked, and unsaved data in it is lost.",
               "destructive": true
             }
+          },
+          {
+            "id": "new_iso",
+            "label": "New VM from ISO",
+            "permission": "vm.manage",
+            "kind": "screen",
+            "icon": "plus",
+            "screen": "create_iso",
+            "when": {
+              "field": "config.vm.creatable",
+              "equals": true
+            }
+          },
+          {
+            "id": "new_cloud",
+            "label": "New VM from cloud image",
+            "permission": "vm.manage",
+            "kind": "screen",
+            "icon": "plus",
+            "screen": "create_cloud",
+            "when": {
+              "field": "config.vm.creatable",
+              "equals": true
+            }
+          },
+          {
+            "id": "download_iso_open",
+            "label": "Download an ISO",
+            "permission": "vm.manage",
+            "kind": "screen",
+            "icon": "download",
+            "screen": "download_iso",
+            "when": {
+              "field": "config.vm.creatable",
+              "equals": true
+            }
+          },
+          {
+            "id": "fetch_image_open",
+            "label": "Fetch a cloud image",
+            "permission": "vm.manage",
+            "kind": "screen",
+            "icon": "download",
+            "screen": "fetch_image",
+            "when": {
+              "field": "config.vm.creatable",
+              "equals": true
+            }
+          },
+          {
+            "id": "download_iso",
+            "label": "Download an ISO",
+            "permission": "vm.manage",
+            "kind": "script",
+            "variants": [
+              {
+                "script": "download_iso"
+              }
+            ],
+            "params": {
+              "url": {
+                "type": "string",
+                "maxLength": 500,
+                "pattern": "^https://[^\"\\' ]+$",
+                "description": "An https URL to the ISO."
+              },
+              "filename": {
+                "type": "string",
+                "maxLength": 104,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,99}[.](iso|ISO)$",
+                "description": "The file name to save, ending in .iso."
+              },
+              "sha256": {
+                "type": "text",
+                "maxLength": 64,
+                "maxLines": 1,
+                "linePattern": "^[0-9a-fA-F]{64}$",
+                "default": "",
+                "description": "The expected SHA-256 (or give the exact size)."
+              },
+              "size_bytes": {
+                "type": "text",
+                "maxLength": 19,
+                "maxLines": 1,
+                "linePattern": "^[0-9]{1,19}$",
+                "default": "",
+                "description": "The exact size in bytes (or give a SHA-256)."
+              }
+            },
+            "job": true,
+            "after": "refresh",
+            "description": "Download an ISO into the first ISO folder, checked against its SHA-256 or exact size.",
+            "invalidates": [
+              "inventory"
+            ]
+          },
+          {
+            "id": "fetch_image",
+            "label": "Fetch a cloud image",
+            "permission": "vm.manage",
+            "kind": "script",
+            "variants": [
+              {
+                "script": "fetch_image"
+              }
+            ],
+            "params": {
+              "image": {
+                "type": "string",
+                "maxLength": 20,
+                "values": [
+                  "ubuntu-24.04",
+                  "debian-12"
+                ],
+                "description": "The official cloud image to cache."
+              }
+            },
+            "job": true,
+            "after": "refresh",
+            "invalidates": [
+              "inventory"
+            ],
+            "description": "Cache an official Ubuntu 24.04 or Debian 12 cloud image for create-cloud."
+          },
+          {
+            "id": "install_swtpm",
+            "label": "Install swtpm",
+            "permission": "vm.install",
+            "kind": "script",
+            "icon": "download",
+            "variants": [
+              {
+                "script": "install_swtpm"
+              }
+            ],
+            "params": {},
+            "job": true,
+            "after": "refresh",
+            "description": "Install swtpm (the Windows 11 virtual TPM) with apt, as a job.",
+            "timeoutSec": 900
+          },
+          {
+            "id": "create_iso",
+            "label": "Create VM",
+            "permission": "vm.manage",
+            "kind": "script",
+            "variants": [
+              {
+                "script": "create_iso"
+              }
+            ],
+            "params": {
+              "name": {
+                "type": "string",
+                "maxLength": 63,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$",
+                "description": "The VM name."
+              },
+              "vcpus": {
+                "type": "number",
+                "min": 1,
+                "max": 128,
+                "integer": true,
+                "description": "Virtual CPUs."
+              },
+              "memory": {
+                "type": "number",
+                "min": 256,
+                "max": 1048576,
+                "integer": true,
+                "description": "Memory in MiB (static)."
+              },
+              "disk": {
+                "type": "number",
+                "min": 1,
+                "max": 65536,
+                "integer": true,
+                "description": "Disk size in GB (thin)."
+              },
+              "iso": {
+                "type": "string",
+                "maxLength": 260,
+                "pattern": "^(/|[A-Za-z]:\\\\)[^\"\\']*[.](iso|ISO)$",
+                "description": "An absolute path to the installer ISO."
+              },
+              "ostype": {
+                "type": "string",
+                "maxLength": 10,
+                "values": [
+                  "win11",
+                  "windows",
+                  "linux",
+                  "other"
+                ],
+                "description": "The guest OS, which picks the firmware and devices."
+              },
+              "network": {
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^(none|network=[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}|bridge=[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}|switch=[A-Za-z0-9][A-Za-z0-9 ._-]{0,62})$",
+                "default": "none",
+                "description": "A libvirt network or host bridge, or none."
+              },
+              "start": {
+                "type": "boolean",
+                "default": true,
+                "description": "Start the VM after it is created."
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[a-z]*$",
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo."
+              }
+            },
+            "job": true,
+            "after": "refresh",
+            "invalidates": [
+              "inventory"
+            ],
+            "description": "Create a libvirt or Hyper-V VM from an ISO."
+          },
+          {
+            "id": "create_cloud",
+            "label": "Create cloud VM",
+            "permission": "vm.manage",
+            "kind": "script",
+            "variants": [
+              {
+                "script": "create_cloud",
+                "args": {
+                  "password_hash": "param.password",
+                  "access": "config.vm.access"
+                }
+              }
+            ],
+            "params": {
+              "name": {
+                "type": "string",
+                "maxLength": 63,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$",
+                "description": "The VM name."
+              },
+              "vcpus": {
+                "type": "number",
+                "min": 1,
+                "max": 128,
+                "integer": true,
+                "description": "Virtual CPUs."
+              },
+              "memory": {
+                "type": "number",
+                "min": 256,
+                "max": 1048576,
+                "integer": true,
+                "description": "Memory in MiB (static)."
+              },
+              "disk": {
+                "type": "number",
+                "min": 1,
+                "max": 65536,
+                "integer": true,
+                "description": "Disk size in GB (thin)."
+              },
+              "image": {
+                "type": "string",
+                "maxLength": 20,
+                "values": [
+                  "ubuntu-24.04",
+                  "debian-12"
+                ],
+                "default": "ubuntu-24.04",
+                "description": "The cached cloud image."
+              },
+              "username": {
+                "type": "string",
+                "maxLength": 32,
+                "pattern": "^[a-z_][a-z0-9_-]{0,31}$",
+                "default": "ubuntu",
+                "description": "The cloud-init user name."
+              },
+              "ssh_key": {
+                "type": "text",
+                "maxLength": 600,
+                "maxLines": 1,
+                "default": "",
+                "description": "An SSH public key for that user."
+              },
+              "password": {
+                "type": "text",
+                "maxLength": 128,
+                "maxLines": 1,
+                "default": "",
+                "description": "The cloud-init password; core hashes it before the script sees it."
+              },
+              "network": {
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^(none|network=[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}|bridge=[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}|switch=[A-Za-z0-9][A-Za-z0-9 ._-]{0,62})$",
+                "default": "none",
+                "description": "A libvirt network or host bridge, or none."
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[a-z]*$",
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo."
+              }
+            },
+            "job": true,
+            "after": "refresh",
+            "invalidates": [
+              "inventory"
+            ],
+            "description": "Create a headless libvirt VM from a cached Ubuntu 24.04 or Debian 12 cloud image."
+          },
+          {
+            "id": "delete_vm",
+            "label": "Delete VM",
+            "permission": "vm.manage",
+            "kind": "script",
+            "variants": [
+              {
+                "script": "delete_vm"
+              }
+            ],
+            "params": {
+              "backend": {
+                "type": "string",
+                "maxLength": 20,
+                "values": [
+                  "libvirt",
+                  "hyperv"
+                ],
+                "description": "The backend the VM belongs to."
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The VM id: the domain UUID or the Hyper-V GUID."
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^.{1,128}$",
+                "description": "The VM name, for the audit and the typed-name check."
+              },
+              "confirm": {
+                "type": "string",
+                "maxLength": 128,
+                "pattern": "^.{1,128}$",
+                "description": "What the person typed: it must equal the VM name."
+              },
+              "force": {
+                "type": "boolean",
+                "default": false,
+                "description": "Turn a running, paused or saved VM off first."
+              },
+              "delete_disks": {
+                "type": "boolean",
+                "default": false,
+                "description": "Also delete the VM disks."
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[a-z]*$",
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo."
+              }
+            },
+            "target": {
+              "kind": "vm",
+              "param": "id"
+            },
+            "after": "refresh",
+            "description": "Delete a VM; the typed name must match and disks are removed only when asked."
+          },
+          {
+            "id": "delete",
+            "label": "Delete",
+            "permission": "vm.manage",
+            "kind": "screen",
+            "icon": "trash-2",
+            "screen": "delete_vm",
+            "when": {
+              "field": "backend",
+              "in": [
+                "libvirt",
+                "hyperv"
+              ]
+            }
           }
         ],
-        "datasets": {
-          "vms": {
-            "script": "vms",
-            "cacheSec": 30,
-            "permission": "vm.view"
-          }
-        },
         "looks": {
           "default": "list",
           "options": [
@@ -1072,7 +1795,7 @@
             },
             {
               "type": "text",
-              "text": "Checking the usable backends\u2026",
+              "text": "Checking the usable backends…",
               "when": {
                 "all": [
                   {
@@ -1227,6 +1950,27 @@
               ]
             },
             {
+              "type": "buttons",
+              "actions": [
+                "new_iso",
+                "new_cloud",
+                "download_iso_open",
+                "fetch_image_open"
+              ],
+              "when": {
+                "all": [
+                  {
+                    "field": "config.vm.scanned_at",
+                    "exists": true
+                  },
+                  {
+                    "field": "config.vm.creatable",
+                    "equals": true
+                  }
+                ]
+              }
+            },
+            {
               "type": "notice",
               "level": "warning",
               "text": "A restart is required to finish installing Hyper-V. Restart now, then Rescan.",
@@ -1296,7 +2040,8 @@
                         "reset",
                         "destroy",
                         "console",
-                        "enable_console"
+                        "enable_console",
+                        "delete"
                       ],
                       "inline": {
                         "xs": 1,
@@ -1519,7 +2264,666 @@
               ]
             }
           ]
-        }
+        },
+        "datasets": {
+          "vms": {
+            "script": "vms",
+            "cacheSec": 30,
+            "permission": "vm.view"
+          },
+          "inventory": {
+            "script": "inventory",
+            "cacheSec": 0,
+            "permission": "vm.view"
+          }
+        },
+        "screens": {
+          "create_iso": {
+            "kind": "dialog",
+            "size": "lg",
+            "title": "New VM from an ISO",
+            "description": "Creates a VM with a thin disk and boots the installer. The Console is ready as soon as the VM exists.",
+            "load": {
+              "inventory": {
+                "dataset": "inventory",
+                "args": {
+                  "access": "config.vm.access"
+                }
+              }
+            },
+            "blocks": [
+              {
+                "type": "notice",
+                "level": "warning",
+                "text": "{datasets.inventory.note}",
+                "when": {
+                  "field": "datasets.inventory.usable",
+                  "equals": false
+                }
+              },
+              {
+                "type": "notice",
+                "level": "info",
+                "text": "Windows 11 needs swtpm for its virtual TPM on libvirt. Install it here, then create the VM.",
+                "action": "install_swtpm",
+                "actionLabel": "Install swtpm",
+                "when": {
+                  "all": [
+                    {
+                      "field": "datasets.inventory.backend",
+                      "equals": "libvirt"
+                    },
+                    {
+                      "field": "datasets.inventory.swtpm",
+                      "equals": false
+                    }
+                  ]
+                }
+              },
+              {
+                "type": "jobProgress"
+              },
+              {
+                "type": "editor",
+                "fields": [
+                  {
+                    "name": "h_vm",
+                    "label": "The VM",
+                    "input": "heading",
+                    "tab": "vm"
+                  },
+                  {
+                    "name": "name",
+                    "label": "Name",
+                    "input": "text",
+                    "required": true,
+                    "placeholder": "win11-lab",
+                    "help": "Letters, digits, dots, dashes and underscores; up to 63 characters.",
+                    "tab": "vm"
+                  },
+                  {
+                    "name": "vcpus",
+                    "label": "vCPUs",
+                    "input": "number",
+                    "default": "2",
+                    "tab": "vm"
+                  },
+                  {
+                    "name": "memory",
+                    "label": "Memory (MiB)",
+                    "input": "number",
+                    "default": "4096",
+                    "tab": "vm"
+                  },
+                  {
+                    "name": "disk",
+                    "label": "Disk size (GB)",
+                    "input": "number",
+                    "default": "128",
+                    "help": "Thin: the file grows as the guest uses it.",
+                    "tab": "vm"
+                  },
+                  {
+                    "name": "h_installer",
+                    "label": "Installer",
+                    "input": "heading",
+                    "tab": "installer"
+                  },
+                  {
+                    "name": "iso",
+                    "label": "ISO",
+                    "input": "select",
+                    "required": true,
+                    "optionsFrom": {
+                      "path": "datasets.inventory.isos",
+                      "value": "path",
+                      "label": "name"
+                    },
+                    "custom": "Other ISO path...",
+                    "help": "A .iso found in the configured folders, or an absolute path on this host.",
+                    "tab": "installer"
+                  },
+                  {
+                    "name": "ostype",
+                    "label": "OS type",
+                    "input": "select",
+                    "default": "win11",
+                    "options": [
+                      {
+                        "value": "win11",
+                        "label": "Windows 11"
+                      },
+                      {
+                        "value": "windows",
+                        "label": "Windows (other)"
+                      },
+                      {
+                        "value": "linux",
+                        "label": "Linux"
+                      },
+                      {
+                        "value": "other",
+                        "label": "Other"
+                      }
+                    ],
+                    "tab": "installer"
+                  },
+                  {
+                    "name": "h_net",
+                    "label": "Network and start",
+                    "input": "heading",
+                    "tab": "network"
+                  },
+                  {
+                    "name": "network",
+                    "label": "Network",
+                    "input": "select",
+                    "default": "none",
+                    "optionsFrom": {
+                      "path": "datasets.inventory.networks",
+                      "value": "value",
+                      "label": "label"
+                    },
+                    "help": "No network unless you pick one; the libvirt default NAT network is not attached on its own.",
+                    "tab": "network"
+                  },
+                  {
+                    "name": "start",
+                    "label": "Start after create",
+                    "input": "checkbox",
+                    "default": "true",
+                    "tab": "network"
+                  }
+                ],
+                "submits": [
+                  {
+                    "action": "create_iso",
+                    "label": "Create VM",
+                    "params": {
+                      "name": "values.name",
+                      "vcpus": "values.vcpus",
+                      "memory": "values.memory",
+                      "disk": "values.disk",
+                      "iso": "values.iso",
+                      "ostype": "values.ostype",
+                      "network": "values.network",
+                      "start": "values.start",
+                      "access": "config.vm.access"
+                    }
+                  }
+                ],
+                "tabs": [
+                  {
+                    "id": "vm",
+                    "label": "VM"
+                  },
+                  {
+                    "id": "installer",
+                    "label": "Installer"
+                  },
+                  {
+                    "id": "network",
+                    "label": "Network"
+                  }
+                ]
+              }
+            ]
+          },
+          "create_cloud": {
+            "kind": "dialog",
+            "size": "lg",
+            "title": "New VM from a cloud image",
+            "description": "Creates a headless VM from an official Ubuntu 24.04 or Debian 12 cloud image. cloud-init sets the user, the SSH key and the password hash.",
+            "load": {
+              "inventory": {
+                "dataset": "inventory",
+                "args": {
+                  "access": "config.vm.access"
+                }
+              }
+            },
+            "blocks": [
+              {
+                "type": "notice",
+                "level": "warning",
+                "text": "Cloud images are not available on this host yet. Create the VM from an ISO instead.",
+                "when": {
+                  "field": "datasets.inventory.cloud_supported",
+                  "equals": false
+                }
+              },
+              {
+                "type": "notice",
+                "level": "info",
+                "text": "The image is cached once per host. Fetch it first if the table below shows it is missing.",
+                "action": "fetch_image_open",
+                "actionLabel": "Fetch a cloud image",
+                "when": {
+                  "field": "datasets.inventory.cloud_supported",
+                  "equals": true
+                }
+              },
+              {
+                "type": "view",
+                "path": "datasets.inventory.cloud_images",
+                "view": {
+                  "type": "table",
+                  "columns": [
+                    {
+                      "title": "Image",
+                      "value": "{id}"
+                    },
+                    {
+                      "title": "Cached",
+                      "value": "{cached}",
+                      "format": "badge",
+                      "tones": {
+                        "true": "success",
+                        "false": "warning"
+                      }
+                    }
+                  ],
+                  "empty": "No cloud images are cached"
+                },
+                "when": {
+                  "field": "datasets.inventory.cloud_supported",
+                  "equals": true
+                }
+              },
+              {
+                "type": "jobProgress"
+              },
+              {
+                "type": "editor",
+                "fields": [
+                  {
+                    "name": "h_vm",
+                    "label": "The VM",
+                    "input": "heading",
+                    "tab": "vm"
+                  },
+                  {
+                    "name": "name",
+                    "label": "Name",
+                    "input": "text",
+                    "required": true,
+                    "placeholder": "web-01",
+                    "help": "Letters, digits, dots, dashes and underscores; up to 63 characters.",
+                    "tab": "vm"
+                  },
+                  {
+                    "name": "vcpus",
+                    "label": "vCPUs",
+                    "input": "number",
+                    "default": "2",
+                    "tab": "vm"
+                  },
+                  {
+                    "name": "memory",
+                    "label": "Memory (MiB)",
+                    "input": "number",
+                    "default": "2048",
+                    "tab": "vm"
+                  },
+                  {
+                    "name": "disk",
+                    "label": "Disk size (GB)",
+                    "input": "number",
+                    "default": "32",
+                    "help": "Thin overlay on the cached cloud image.",
+                    "tab": "vm"
+                  },
+                  {
+                    "name": "h_image",
+                    "label": "Image",
+                    "input": "heading",
+                    "tab": "image"
+                  },
+                  {
+                    "name": "image",
+                    "label": "Cloud image",
+                    "input": "select",
+                    "default": "ubuntu-24.04",
+                    "options": [
+                      {
+                        "value": "ubuntu-24.04",
+                        "label": "Ubuntu 24.04"
+                      },
+                      {
+                        "value": "debian-12",
+                        "label": "Debian 12"
+                      }
+                    ],
+                    "tab": "image"
+                  },
+                  {
+                    "name": "h_login",
+                    "label": "First user",
+                    "input": "heading",
+                    "tab": "login"
+                  },
+                  {
+                    "name": "username",
+                    "label": "User name",
+                    "input": "text",
+                    "default": "ubuntu",
+                    "tab": "login"
+                  },
+                  {
+                    "name": "ssh_key",
+                    "label": "SSH public key",
+                    "input": "text",
+                    "placeholder": "ssh-ed25519 AAAA...",
+                    "transient": true,
+                    "help": "The key is placed in authorized_keys; it is never saved with the job.",
+                    "tab": "login"
+                  },
+                  {
+                    "name": "password",
+                    "label": "Password (optional)",
+                    "input": "text",
+                    "placeholder": "the login password",
+                    "transient": true,
+                    "help": "Hashed by Bosun before the host sees it; it is never saved with the job.",
+                    "tab": "login"
+                  },
+                  {
+                    "name": "h_net",
+                    "label": "Network",
+                    "input": "heading",
+                    "tab": "network"
+                  },
+                  {
+                    "name": "network",
+                    "label": "Network",
+                    "input": "select",
+                    "default": "none",
+                    "optionsFrom": {
+                      "path": "datasets.inventory.networks",
+                      "value": "value",
+                      "label": "label"
+                    },
+                    "help": "The guest needs a network to be reached over SSH.",
+                    "tab": "network"
+                  }
+                ],
+                "submits": [
+                  {
+                    "action": "create_cloud",
+                    "label": "Create VM",
+                    "params": {
+                      "name": "values.name",
+                      "vcpus": "values.vcpus",
+                      "memory": "values.memory",
+                      "disk": "values.disk",
+                      "image": "values.image",
+                      "username": "values.username",
+                      "ssh_key": "values.ssh_key",
+                      "password": "values.password",
+                      "network": "values.network",
+                      "access": "config.vm.access"
+                    }
+                  }
+                ],
+                "tabs": [
+                  {
+                    "id": "vm",
+                    "label": "VM"
+                  },
+                  {
+                    "id": "image",
+                    "label": "Image"
+                  },
+                  {
+                    "id": "login",
+                    "label": "First user"
+                  },
+                  {
+                    "id": "network",
+                    "label": "Network"
+                  }
+                ]
+              }
+            ]
+          },
+          "download_iso": {
+            "kind": "dialog",
+            "size": "md",
+            "title": "Download an ISO",
+            "description": "Downloads into the first ISO folder. The download runs in the background and is checked before it appears in the ISO list.",
+            "load": {},
+            "blocks": [
+              {
+                "type": "jobProgress"
+              },
+              {
+                "type": "editor",
+                "fields": [
+                  {
+                    "name": "url",
+                    "label": "ISO URL",
+                    "input": "text",
+                    "required": true,
+                    "placeholder": "https://example.com/ubuntu-24.04.iso",
+                    "help": "The download must be https.",
+                    "tab": "download"
+                  },
+                  {
+                    "name": "filename",
+                    "label": "Save as",
+                    "input": "text",
+                    "required": true,
+                    "placeholder": "ubuntu-24.04.iso",
+                    "help": "Letters, digits, dots, dashes and underscores, ending in .iso.",
+                    "tab": "download"
+                  },
+                  {
+                    "name": "sha256",
+                    "label": "SHA-256",
+                    "input": "text",
+                    "placeholder": "64 hex characters",
+                    "help": "Give this or the exact size; the file is checked before it is moved into place.",
+                    "tab": "check"
+                  },
+                  {
+                    "name": "size_bytes",
+                    "label": "Exact size (bytes)",
+                    "input": "text",
+                    "placeholder": "1234567890",
+                    "tab": "check"
+                  }
+                ],
+                "submits": [
+                  {
+                    "action": "download_iso",
+                    "label": "Download",
+                    "params": {
+                      "url": "values.url",
+                      "filename": "values.filename",
+                      "sha256": "values.sha256",
+                      "size_bytes": "values.size_bytes"
+                    }
+                  }
+                ],
+                "tabs": [
+                  {
+                    "id": "download",
+                    "label": "Download"
+                  },
+                  {
+                    "id": "check",
+                    "label": "Check"
+                  }
+                ]
+              }
+            ]
+          },
+          "fetch_image": {
+            "kind": "dialog",
+            "size": "md",
+            "title": "Fetch a cloud image",
+            "description": "Downloads the official image and checks the SHA-256 from the project SHA256SUMS. It is cached once per host.",
+            "load": {
+              "inventory": {
+                "dataset": "inventory",
+                "args": {
+                  "access": "config.vm.access"
+                }
+              }
+            },
+            "blocks": [
+              {
+                "type": "notice",
+                "level": "warning",
+                "text": "Cloud images are not available on this host yet.",
+                "when": {
+                  "field": "datasets.inventory.cloud_supported",
+                  "equals": false
+                }
+              },
+              {
+                "type": "jobProgress"
+              },
+              {
+                "type": "editor",
+                "fields": [
+                  {
+                    "name": "image",
+                    "label": "Cloud image",
+                    "input": "select",
+                    "default": "ubuntu-24.04",
+                    "options": [
+                      {
+                        "value": "ubuntu-24.04",
+                        "label": "Ubuntu 24.04"
+                      },
+                      {
+                        "value": "debian-12",
+                        "label": "Debian 12"
+                      }
+                    ]
+                  }
+                ],
+                "submits": [
+                  {
+                    "action": "fetch_image",
+                    "label": "Fetch image",
+                    "params": {
+                      "image": "values.image"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "delete_vm": {
+            "kind": "dialog",
+            "size": "md",
+            "title": "Delete {context.name}",
+            "description": "Removes the VM definition. This cannot be undone.",
+            "load": {},
+            "blocks": [
+              {
+                "type": "text",
+                "text": "This deletes {context.name} ({context.backend})."
+              },
+              {
+                "type": "notice",
+                "level": "warning",
+                "text": "The VM is {context.state}. Tick \"Force off first\" to turn it off before deleting it.",
+                "when": {
+                  "field": "context.state",
+                  "in": [
+                    "running",
+                    "paused",
+                    "saved"
+                  ]
+                }
+              },
+              {
+                "type": "editor",
+                "fields": [
+                  {
+                    "name": "confirm",
+                    "label": "Type the VM name to confirm",
+                    "input": "text",
+                    "required": true,
+                    "placeholder": "the VM name",
+                    "help": "It must match exactly; a mismatch changes nothing.",
+                    "tab": "delete"
+                  },
+                  {
+                    "name": "force",
+                    "label": "Force off first if it is running, paused or saved",
+                    "input": "checkbox",
+                    "default": "false",
+                    "tab": "delete"
+                  },
+                  {
+                    "name": "delete_disks",
+                    "label": "Also delete its disks",
+                    "input": "checkbox",
+                    "default": "false",
+                    "help": "Only disks inside the VM folder are removed; any other disk is kept and named.",
+                    "tab": "delete"
+                  }
+                ],
+                "submits": [
+                  {
+                    "action": "delete_vm",
+                    "label": "Delete VM",
+                    "params": {
+                      "backend": "context.backend",
+                      "id": "context.id",
+                      "name": "context.name",
+                      "confirm": "values.confirm",
+                      "force": "values.force",
+                      "delete_disks": "values.delete_disks",
+                      "access": "config.vm.access"
+                    },
+                    "style": "danger"
+                  }
+                ],
+                "tabs": [
+                  {
+                    "id": "delete",
+                    "label": "Delete"
+                  }
+                ]
+              }
+            ]
+          }
+        },
+        "menu": [
+          {
+            "id": "new_iso",
+            "label": "New VM from ISO",
+            "icon": "plus",
+            "screen": "create_iso",
+            "permission": "vm.manage"
+          },
+          {
+            "id": "new_cloud",
+            "label": "New VM from cloud image",
+            "icon": "plus",
+            "screen": "create_cloud",
+            "permission": "vm.manage"
+          },
+          {
+            "id": "download_iso",
+            "label": "Download an ISO",
+            "icon": "download",
+            "screen": "download_iso",
+            "permission": "vm.manage"
+          },
+          {
+            "id": "fetch_image",
+            "label": "Fetch a cloud image",
+            "icon": "download",
+            "screen": "fetch_image",
+            "permission": "vm.manage"
+          }
+        ]
       }
     }
   ]

@@ -66,7 +66,7 @@ function ScanHost {
   $plan = InstallPlan $Uids.Count ([bool]$hv.installed) ([bool]$hv.usable) $ed $hvCapable ([bool]$svc) $restart $cap
   [ordered]@{
     scanned_at = (Get-Date).ToUniversalTime().ToString('s') + 'Z'; backends = @($B); usable = @($Uids); usable_count = $Uids.Count
-    usable_csv = ($Uids -join ','); access = ''
+    usable_csv = ($Uids -join ','); creatable = ($Uids -contains 'hyperv'); access = ''
     host = @{ os = $cap; edition = $ed; hyperv_capable = $hvCapable; hyperv_enabled = [bool]$svc; virtualization_firmware_enabled = $fv; hypervisor_present = $hp }
     install = $plan; restart_required = $restart; install_result = $null
   }

@@ -129,6 +129,13 @@ export function validateParam(name: string, raw: unknown, where: string): Valida
   const description = raw.description === undefined ? undefined : text(raw.description, 200);
   if (description === null) return fail(`${where}: parameter "${name}": description is too long`);
   const common = { ...(from ? { from } : {}), ...(description ? { description } : {}) };
+  // `hash` transforms the validated value before a script receives it (a password becomes its $6$ hash in core).
+  let hash: 'sha512-crypt' | undefined;
+  if (raw.hash !== undefined) {
+    if (raw.hash !== 'sha512-crypt') return fail(`${where}: parameter "${name}": "hash" is only "sha512-crypt"`);
+    if (raw.type !== 'string' && raw.type !== 'text') return fail(`${where}: parameter "${name}": "hash" is for text parameters`);
+    hash = 'sha512-crypt';
+  }
   // A default is the value a caller may leave out; the runtime fills it in (validateParamValues).
   const dflt = raw.default;
   if (raw.type === 'boolean') {
@@ -164,7 +171,7 @@ export function validateParam(name: string, raw: unknown, where: string): Valida
     }
     if (!pattern && !values) return fail(`${where}: string parameter "${name}" needs an anchored "pattern" or a list of "values"`);
     if (dflt !== undefined && (typeof dflt !== 'string' || dflt.length === 0 || dflt.length > maxLength || (pattern && !new RegExp(pattern).test(dflt)) || (values && !values.includes(dflt)))) return fail(`${where}: default of "${name}" does not satisfy its own rules`);
-    return { ok: true, value: { type: 'string', maxLength, ...(pattern ? { pattern } : {}), ...(values ? { values } : {}), ...common, ...(dflt !== undefined ? { default: dflt as string } : {}) } };
+    return { ok: true, value: { type: 'string', maxLength, ...(pattern ? { pattern } : {}), ...(values ? { values } : {}), ...common, ...(hash ? { hash } : {}), ...(dflt !== undefined ? { default: dflt as string } : {}) } };
   }
   if (raw.type === 'text') {
     const maxLength = intIn(raw.maxLength, 1, 65536, 8000);
@@ -192,7 +199,7 @@ export function validateParam(name: string, raw: unknown, where: string): Valida
         if (lines.some(l => l !== '' && !re.test(l))) return fail(`${where}: default of "${name}" has a line with an invalid format`);
       }
     }
-    return { ok: true, value: { type: 'text', maxLength, maxLines, ...(linePattern ? { linePattern } : {}), ...common, ...(dflt !== undefined ? { default: dflt as string } : {}) } };
+    return { ok: true, value: { type: 'text', maxLength, maxLines, ...(linePattern ? { linePattern } : {}), ...common, ...(hash ? { hash } : {}), ...(dflt !== undefined ? { default: dflt as string } : {}) } };
   }
   return fail(`${where}: parameter "${name}" has an unknown type (use string, number, boolean or text)`);
 }

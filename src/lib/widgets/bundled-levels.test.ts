@@ -179,6 +179,7 @@ function widgetLevel(w: Obj): number {
     if (isObj(a.params)) for (const p of Object.values(a.params)) {
       if (isObj(p) && (p.type === 'text' || given(p, 'maxLines') || given(p, 'linePattern'))) bump(2);
       if (isObj(p) && p.format === 'rate') bump(10);
+      if (isObj(p) && given(p, 'hash')) bump(23);
     }
   }
   for (const ds of isObj(spec.datasets) ? Object.values(spec.datasets) : []) {
@@ -190,6 +191,7 @@ function widgetLevel(w: Obj): number {
     if (isObj(s) && isObj(s.params)) for (const p of Object.values(s.params)) {
       if (isObj(p) && (p.type === 'text' || given(p, 'maxLines') || given(p, 'linePattern'))) bump(2);
       if (isObj(p) && p.format === 'rate') bump(10);
+      if (isObj(p) && given(p, 'hash')) bump(23);
     }
   }
 
@@ -228,8 +230,8 @@ describe('every bundled package declares the API level it uses', () => {
       const raw = JSON.parse(fs.readFileSync(path.join(widgetsDir(), id, 'manifest.json'), 'utf8')) as Obj;
       const needed = manifestLevel(raw);
       const declared = requiredApiLevel(isObj(raw.requires) ? (raw.requires as never) : undefined);
-      // Derived from the README's history table; 22 is the newest level this build knows.
-      expect(needed).toBeLessThanOrEqual(22);
+      // Derived from the README's history table; 23 is the newest level this build knows.
+      expect(needed).toBeLessThanOrEqual(23);
       expect(declared).toBeGreaterThanOrEqual(needed);
     });
   }
@@ -299,6 +301,13 @@ describe('every bundled package declares the API level it uses', () => {
         display: { script: 'show', screenshot: 'shot', input: 'input' }, target: { kind: 'vm', param: 'id' } }],
     } }] };
     expect(manifestLevel(snapshot)).toBe(22);
+  });
+
+  it('asks for level 23 for a hashed parameter', () => {
+    const hashed = { widgets: [{ type: 'sample', spec: {
+      version: 2, scripts: { run: { as: 'service', linux: 'scripts/run.sh', params: { password: { type: 'text', maxLength: 100, maxLines: 1, hash: 'sha512-crypt' } } } },
+    } }] };
+    expect(manifestLevel(hashed)).toBe(23);
   });
 
   it('asks for level 19 for badge tones and an invalidating action', () => {
