@@ -56,6 +56,13 @@ export interface ResourceContext {
 /** A resource name or prefix pattern as stored: letters, digits, `_ . -`, optionally ending in `*`. */
 export const RESOURCE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\*?$|^\*$/;
 
+/** An access-request grant can only be limited to a stack or a container; other resource kinds are server-wide. */
+export function requestableGrantResource(resource?: ResourceContext | null): GrantResource | null {
+  return resource && (resource.kind === 'stack' || resource.kind === 'container')
+    ? { kind: resource.kind, name: resource.name }
+    : null;
+}
+
 export function nameMatches(pattern: string, name: string | null | undefined): boolean {
   if (!name) return false;
   if (pattern === '*') return true;
