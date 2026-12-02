@@ -3,7 +3,7 @@
   "id": "vm",
   "name": "Virtual Machines",
   "version": "0.6.0",
-  "description": "Find the VM software on a Linux or Windows host and list its virtual machines with their state and resources. libvirt/KVM and Hyper-V are supported; the other VM software a host runs is only detected, with the reason it is not usable. Start, shutdown, reboot, suspend, resume, force off and reset, plus the host's virtualisation capabilities. Open a graphical console (libvirt/VNC and Hyper-V snapshot). Scans on demand; nothing runs on a host where the scan found nothing.",
+  "description": "Find the VM software on a Linux or Windows host and list its VMs with their state and resources. libvirt/KVM and Hyper-V are supported; other VM software is only detected, with the reason. Start, shut down, reboot, suspend, resume, force off and reset; install libvirt/KVM (Debian/Ubuntu) or Hyper-V (Windows Pro/Server) when nothing usable is found; open a graphical console (libvirt/VNC, Hyper-V snapshot). Scans on demand.",
   "author": "Bosun",
   "requires": {
     "api": 22
@@ -46,6 +46,15 @@
       "scope": "server"
     },
     {
+      "id": "vm.install",
+      "label": "Install a VM solution",
+      "description": "Install libvirt/KVM on a Debian or Ubuntu host, or Hyper-V on Windows Pro, Enterprise, Education or Server.",
+      "group": "Virtual Machines",
+      "defaultLevel": "admin",
+      "risk": "high",
+      "scope": "server"
+    },
+    {
       "id": "vm.console",
       "label": "Open VM consoles",
       "description": "Open a graphical console to a virtual machine. It is as powerful as control of the VM: the console can type and click inside the guest.",
@@ -59,7 +68,7 @@
     {
       "type": "vm",
       "display_name": "Virtual Machines",
-      "description": "The virtual machines of this host, their state and resources, with power controls",
+      "description": "The virtual machines of this host, their state and resources, with power controls and an install offer when none is usable",
       "icon": "layers",
       "category": "system",
       "default_size": {
@@ -85,10 +94,13 @@
             "include": {
               "linux": [
                 "scripts/lib/common.sh",
-                "scripts/lib/libvirt.sh"
+                "scripts/lib/libvirt.sh",
+                "scripts/lib/apt_install.sh",
+                "scripts/lib/scan.sh"
               ],
               "windows": [
-                "scripts/lib/hyperv.ps1"
+                "scripts/lib/hyperv_detect.ps1",
+                "scripts/lib/scan.ps1"
               ]
             },
             "params": {}
@@ -175,6 +187,25 @@
                 "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo."
               }
             }
+          },
+          "install": {
+            "as": "service",
+            "timeoutSec": 1800,
+            "linux": "scripts/install.sh",
+            "windows": "scripts/install.ps1",
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh",
+                "scripts/lib/libvirt.sh",
+                "scripts/lib/apt_install.sh",
+                "scripts/lib/scan.sh"
+              ],
+              "windows": [
+                "scripts/lib/hyperv_detect.ps1",
+                "scripts/lib/scan.ps1"
+              ]
+            },
+            "params": {}
           },
           "display": {
             "as": "service",
@@ -412,7 +443,10 @@
               "vm.usable_count": "usable_count",
               "vm.usable_csv": "usable_csv",
               "vm.access": "access",
-              "vm.host": "host"
+              "vm.host": "host",
+              "vm.install": "install",
+              "vm.restart_required": "restart_required",
+              "vm.install_result": "install_result"
             },
             "after": "refresh"
           },
@@ -438,9 +472,87 @@
               "vm.usable_count": "usable_count",
               "vm.usable_csv": "usable_csv",
               "vm.access": "access",
-              "vm.host": "host"
+              "vm.host": "host",
+              "vm.install": "install",
+              "vm.restart_required": "restart_required",
+              "vm.install_result": "install_result"
             },
             "after": "refresh"
+          },
+          {
+            "id": "install",
+            "label": "Install a VM solution",
+            "description": "Install the VM solution the scan recommends for this host",
+            "icon": "download",
+            "permission": "vm.install",
+            "kind": "script",
+            "variants": [
+              {
+                "script": "install"
+              }
+            ],
+            "params": {},
+            "job": true,
+            "stores": "config",
+            "configMap": {
+              "vm.scanned_at": "scanned_at",
+              "vm.backends": "backends",
+              "vm.usable": "usable",
+              "vm.usable_count": "usable_count",
+              "vm.usable_csv": "usable_csv",
+              "vm.access": "access",
+              "vm.host": "host",
+              "vm.install": "install",
+              "vm.restart_required": "restart_required",
+              "vm.install_result": "install_result"
+            },
+            "confirm": {
+              "title": "Install a VM solution on this server?",
+              "text": "{config.vm.install.summary}\n\n{config.vm.install.warning} This runs as root (or SYSTEM) and cannot be undone by Bosun.",
+              "destructive": true
+            },
+            "after": "refresh",
+            "when": {
+              "all": [
+                {
+                  "field": "config.vm.scanned_at",
+                  "exists": true
+                },
+                {
+                  "field": "config.vm.usable_count",
+                  "equals": 0
+                },
+                {
+                  "field": "config.vm.install.offer",
+                  "equals": true
+                },
+                {
+                  "field": "config.vm.restart_required",
+                  "notEquals": true
+                },
+                {
+                  "field": "config.vm.install_result.ok",
+                  "notEquals": true
+                }
+              ]
+            }
+          },
+          {
+            "id": "restart_now",
+            "label": "Restart now",
+            "description": "Restart the server to finish installing Hyper-V",
+            "icon": "rotate-cw",
+            "kind": "power",
+            "power": "restart",
+            "confirm": {
+              "title": "Restart {server.name}?",
+              "text": "The server restarts to finish installing Hyper-V. Running services and sessions on it are interrupted and it is unreachable until it is back up. This action will be logged.",
+              "destructive": true
+            },
+            "when": {
+              "field": "config.vm.restart_required",
+              "equals": true
+            }
           },
           {
             "id": "start",
@@ -980,6 +1092,14 @@
                   {
                     "field": "config.vm.usable_count",
                     "equals": 0
+                  },
+                  {
+                    "field": "config.vm.restart_required",
+                    "notEquals": true
+                  },
+                  {
+                    "field": "config.vm.install_result.ok",
+                    "notEquals": true
                   }
                 ]
               }
@@ -995,6 +1115,129 @@
                   "path": "data.missing"
                 },
                 "gt": 0
+              }
+            },
+            {
+              "type": "notice",
+              "level": "info",
+              "text": "{config.vm.install_result.message}",
+              "when": {
+                "field": "config.vm.install_result.ok",
+                "equals": true
+              },
+              "dismissKey": "vm-install-result",
+              "dismissReset": "config.vm.scanned_at"
+            },
+            {
+              "type": "section",
+              "title": "Install a VM solution",
+              "defaultOpen": true,
+              "when": {
+                "all": [
+                  {
+                    "field": "config.vm.scanned_at",
+                    "exists": true
+                  },
+                  {
+                    "field": "config.vm.usable_count",
+                    "equals": 0
+                  },
+                  {
+                    "field": "config.vm.install",
+                    "exists": true
+                  },
+                  {
+                    "field": "config.vm.restart_required",
+                    "notEquals": true
+                  },
+                  {
+                    "field": "config.vm.install_result.ok",
+                    "notEquals": true
+                  }
+                ]
+              },
+              "blocks": [
+                {
+                  "type": "text",
+                  "text": "{config.vm.install.message}"
+                },
+                {
+                  "type": "text",
+                  "text": "{config.vm.install.summary}",
+                  "when": {
+                    "field": "config.vm.install.offer",
+                    "equals": true
+                  }
+                },
+                {
+                  "type": "notice",
+                  "level": "warning",
+                  "text": "{config.vm.install.warning}",
+                  "when": {
+                    "all": [
+                      {
+                        "field": "config.vm.install.offer",
+                        "equals": true
+                      },
+                      {
+                        "field": "config.vm.install.warning",
+                        "exists": true
+                      },
+                      {
+                        "field": "config.vm.install.bosun_host",
+                        "equals": false
+                      }
+                    ]
+                  }
+                },
+                {
+                  "type": "notice",
+                  "level": "error",
+                  "text": "{config.vm.install.warning}",
+                  "when": {
+                    "all": [
+                      {
+                        "field": "config.vm.install.offer",
+                        "equals": true
+                      },
+                      {
+                        "field": "config.vm.install.bosun_host",
+                        "equals": true
+                      }
+                    ]
+                  }
+                },
+                {
+                  "type": "buttons",
+                  "actions": [
+                    "install"
+                  ],
+                  "when": {
+                    "field": "config.vm.install.offer",
+                    "equals": true
+                  }
+                }
+              ]
+            },
+            {
+              "type": "notice",
+              "level": "warning",
+              "text": "A restart is required to finish installing Hyper-V. Restart now, then Rescan.",
+              "action": "restart_now",
+              "actionLabel": "Restart now",
+              "when": {
+                "field": "config.vm.restart_required",
+                "equals": true
+              }
+            },
+            {
+              "type": "buttons",
+              "actions": [
+                "rescan"
+              ],
+              "when": {
+                "field": "config.vm.restart_required",
+                "equals": true
               }
             },
             {
