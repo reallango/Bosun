@@ -110,9 +110,10 @@ export function reviewPackage(m: PackageManifest, files?: PackageFiles): Package
         continue;
       }
       if (a.kind === 'display') {
-        const script = a.display?.script;
-        if (script) use(script, `the action "${a.label}"`);
-        commands.push({ what: a.label, actionId: a.id, permission: a.permission, as: a.as, command: `script "${script ?? ''}" (opens a remote display in a new tab and for MCP)`, confirm: !!a.confirm });
+        const scripts = [a.display?.script, a.display?.screenshot, a.display?.input].filter((s): s is string => !!s);
+        for (const script of scripts) use(script, `the action "${a.label}"`);
+        const suffix = a.display?.type === 'snapshot' ? ' (polled screenshot + input)' : '';
+        commands.push({ what: a.label, actionId: a.id, permission: a.permission, as: a.as, command: `script ${scripts.map(s => `"${s}"`).join(', ')}${suffix} (opens a remote display in a new tab and for MCP)`, confirm: !!a.confirm });
         continue;
       }
       if (a.kind === 'script') {

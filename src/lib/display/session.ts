@@ -10,6 +10,7 @@ import crypto from 'crypto';
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { getMasterKey } from '@/lib/secrets';
 import { encrypt, decrypt } from '@/lib/crypto/keys';
+import type { DisplayEndpoint, DisplaySessionConfig } from './endpoint';
 
 export const DEFAULT_CONNECT_TTL_SEC = 120;
 export const MIN_CONNECT_TTL_SEC = 15;
@@ -34,6 +35,8 @@ export interface DisplaySession {
   closedAt: number | null;
   /** Set when the browser bridge claims the session; a second WebSocket for it is refused. */
   usedAt: number | null;
+  /** Snapshot provider details (screenshot/input scripts); null for a VNC session. */
+  config: DisplaySessionConfig | null;
 }
 
 export interface CreateDisplaySessionInput {
@@ -47,6 +50,7 @@ export interface CreateDisplaySessionInput {
   password?: string;
   warning?: string | null;
   permission: string;
+  config?: DisplaySessionConfig | null;
   now?: number;
 }
 
@@ -82,6 +86,7 @@ export function displaySessionInfo(session: DisplaySession) {
     vm_id: session.vmId,
     vm_name: session.vmName,
     protocol: session.protocol,
+    provider: session.config?.provider ?? null,
     warning: session.warning,
     ...(session.password ? { password: session.password } : {}),
     idle_timeout_sec: Math.round(idleTimeoutMs() / 1000),
@@ -131,20 +136,68 @@ function rowToSession(row: Record<string, unknown>): DisplaySession {
     expiresAt: toMillis(row.expires_at),
     closedAt: row.closed_at == null ? null : toMillis(row.closed_at),
     usedAt: row.used_at == null ? null : toMillis(row.used_at),
+    config: parseSessionConfig(row.config),
+  };
+}
+
+function parseSessionConfig(value: unknown): DisplaySessionConfig | null {
+  if (typeof value !== 'string' || !value) return null;
+  try {
+    const v = JSON.parse(value) as Partial<DisplaySessionConfig>;
+    if (!v || (v.type !== 'vnc' && v.type !== 'snapshot')) return null;
+    return {
+      type: v.type,
+      ...(typeof v.provider === 'string' ? { provider: v.provider } : {}),
+      ...(typeof v.screenshot === 'string' ? { screenshot: v.screenshot } : {}),
+      ...(typeof v.input === 'string' ? { input: v.input } : {}),
+      ...(typeof v.widgetType === 'string' ? { widgetType: v.widgetType } : {}),
+      ...(typeof v.actionId === 'string' ? { actionId: v.actionId } : {}),
+      ...(typeof v.targetParam === 'string' ? { targetParam: v.targetParam } : {}),
+    };
+  } catch { return null; }
+}
+
+/** The endpoint a session addresses; VNC keeps its host/port, snapshot keeps its provider scripts. */
+export function sessionEndpoint(session: DisplaySession): DisplayEndpoint {
+  if (session.config?.type === 'snapshot' || session.protocol === 'snapshot') {
+    const c = session.config;
+    return {
+      protocol: 'snapshot',
+      ...(c?.provider ? { provider: c.provider } : {}),
+      ...(c?.screenshot ? { screenshot: c.screenshot } : {}),
+      ...(c?.input ? { input: c.input } : {}),
+      ...(c?.widgetType ? { widgetType: c.widgetType } : {}),
+      ...(c?.actionId ? { actionId: c.actionId } : {}),
+      ...(c?.targetParam ? { targetParam: c.targetParam } : {}),
+      ...(session.vmName ? { name: session.vmName } : {}),
+      ...(session.warning ? { warning: session.warning } : {}),
+    };
+  }
+  return {
+    protocol: session.protocol,
+    host: session.host,
+    port: session.port,
+    ...(session.password ? { password: session.password } : {}),
+    ...(session.vmName ? { name: session.vmName } : {}),
+    ...(session.warning ? { warning: session.warning } : {}),
   };
 }
 
 export async function createDisplaySession(input: CreateDisplaySessionInput): Promise<DisplaySession> {
   const now = input.now ?? Date.now();
   const id = crypto.randomUUID();
-  const expiresAt = now + connectTtlSec() * 1000;
+  // A VNC session has a short window in which the browser must open its WebSocket. A snapshot page keeps polling, so its
+  // session lives for the idle timeout and `touchDisplaySession` extends it while frames are being fetched.
+  const expiresAt = now + (input.config?.type === 'snapshot' ? idleTimeoutMs() : connectTtlSec() * 1000);
   const passwordEnc = sealPassword(input.password);
+  const config = input.config ?? null;
   await rqlite.execute(
     `INSERT INTO display_sessions
-       (id, user_id, server_id, vm_id, vm_name, protocol, host, port, password_enc, warning, permission, created_at, expires_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+       (id, user_id, server_id, vm_id, vm_name, protocol, host, port, password_enc, warning, permission, config, created_at, expires_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     [id, input.userId, input.serverId, input.vmId, input.vmName ?? null, input.protocol, input.host, input.port,
-      passwordEnc, input.warning ?? null, input.permission, new Date(now).toISOString(), new Date(expiresAt).toISOString()],
+      passwordEnc, input.warning ?? null, input.permission, config ? JSON.stringify(config) : null,
+      new Date(now).toISOString(), new Date(expiresAt).toISOString()],
   );
   // Opportunistic cleanup: nothing needs a row once it is closed and old.
   await pruneDisplaySessions(now).catch(() => undefined);
@@ -152,12 +205,21 @@ export async function createDisplaySession(input: CreateDisplaySessionInput): Pr
     id, userId: input.userId, serverId: input.serverId, vmId: input.vmId, vmName: input.vmName ?? null,
     protocol: input.protocol, host: input.host, port: input.port, ...(input.password ? { password: input.password } : {}),
     warning: input.warning ?? null, permission: input.permission, createdAt: now, expiresAt, closedAt: null, usedAt: null,
+    config,
   };
 }
 
 export async function getDisplaySession(id: string): Promise<DisplaySession | null> {
   const rows = rowsToObjects(await rqlite.query('SELECT * FROM display_sessions WHERE id = ?', [id]));
   return rows.length ? rowToSession(rows[0]) : null;
+}
+
+/** Keep a polling snapshot session alive while the page is fetching frames. */
+export async function touchDisplaySession(id: string, now = Date.now()): Promise<void> {
+  await rqlite.execute(
+    'UPDATE display_sessions SET expires_at = ? WHERE id = ? AND closed_at IS NULL',
+    [new Date(now + idleTimeoutMs()).toISOString(), id],
+  );
 }
 
 export async function closeDisplaySession(id: string): Promise<void> {

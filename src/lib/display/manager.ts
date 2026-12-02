@@ -2,9 +2,8 @@
  * Display drivers and the per-(principal, server, VM) connection cache the MCP tools use.
  *
  * A driver is the protocol-specific half of the feature. `vnc` uses the RFB client over an SSH direct-tcpip channel to
- * the host's loopback. A later non-VNC provider (screenshot + input scripts, for Hyper-V) can implement the same
- * interface and be selected by `endpoint.protocol`; the MCP tools and the page then need no change beyond their
- * protocol-specific rendering.
+ * the host's loopback. A non-VNC provider (screenshot + input scripts, for Hyper-V) implements the same interface and
+ * is selected by `endpoint.protocol`; the MCP tools and the page need no change beyond their protocol-specific rendering.
  */
 import type { ClientChannel } from 'ssh2';
 import { sshPool, loadServerTarget } from '@/lib/ssh/connection-pool';
@@ -12,6 +11,7 @@ import { RfbClient, type Screenshot, type MouseButton } from './rfb';
 import { parseKeyCombo } from './keysym';
 import { idleTimeoutMs } from './session';
 import type { DisplayEndpoint } from './endpoint';
+import { SnapshotDriver } from './snapshot-driver';
 
 export interface DisplayDriver {
   readonly protocol: string;
@@ -22,6 +22,10 @@ export interface DisplayDriver {
   scroll(x: number, y: number, dy: number): Promise<void>;
   type(text: string): Promise<void>;
   key(keys: string): Promise<void>;
+  /** The browser console's toolbar; VNC sends the same combination. */
+  ctrlAltDel(): Promise<void>;
+  /** Raw keyboard capture from the browser; snapshot providers implement it. */
+  vk?(vk: number, down: boolean): Promise<void>;
   close(): void;
 }
 
@@ -63,6 +67,7 @@ export class VncDriver implements DisplayDriver {
   }
   type(text: string): Promise<void> { return this.rfb.typeText(text); }
   key(keys: string): Promise<void> { return this.rfb.pressCombo(parseKeyCombo(keys)); }
+  ctrlAltDel(): Promise<void> { return this.key('ctrl+alt+delete'); }
 
   close(): void {
     void this.rfb.close();
@@ -70,13 +75,22 @@ export class VncDriver implements DisplayDriver {
   }
 }
 
-export type DriverFactory = (endpoint: DisplayEndpoint, serverId: string) => Promise<DisplayDriver>;
+export type DriverFactory = (endpoint: DisplayEndpoint, serverId: string, vmId: string) => Promise<DisplayDriver>;
 
-async function defaultFactory(endpoint: DisplayEndpoint, serverId: string): Promise<DisplayDriver> {
+async function defaultFactory(endpoint: DisplayEndpoint, serverId: string, vmId: string): Promise<DisplayDriver> {
+  if (endpoint.protocol === 'snapshot') return SnapshotDriver.open({ serverId, vmId, endpoint });
   if (endpoint.protocol !== 'vnc') {
     throw new Error(`The "${endpoint.protocol}" display type is not supported by this Bosun yet.`);
   }
-  return VncDriver.open({ serverId, host: endpoint.host, port: endpoint.port, password: endpoint.password });
+  if (!endpoint.port) throw new Error('The VNC display did not report a port.');
+  return VncDriver.open({ serverId, host: endpoint.host ?? '127.0.0.1', port: endpoint.port, password: endpoint.password });
+}
+
+function endpointCacheKey(endpoint: DisplayEndpoint): string {
+  if (endpoint.protocol === 'snapshot') {
+    return `snapshot:${endpoint.widgetType ?? ''}:${endpoint.actionId ?? ''}:${endpoint.screenshot ?? ''}:${endpoint.input ?? ''}`;
+  }
+  return `${endpoint.protocol}://${endpoint.host}:${endpoint.port}`;
 }
 
 interface CacheEntry { driver: DisplayDriver; endpoint: string; timer: NodeJS.Timeout }
@@ -100,14 +114,14 @@ export class DisplayManager {
   /** The live driver for this target, reusing the connection when the endpoint has not changed. */
   async driver(req: DriverRequest): Promise<DisplayDriver> {
     const key = this.key(req);
-    const endpointKey = `${req.endpoint.protocol}://${req.endpoint.host}:${req.endpoint.port}`;
+    const endpointKey = endpointCacheKey(req.endpoint);
     const hit = this.cache.get(key);
     if (hit && hit.endpoint === endpointKey && !hit.driver.closed) {
       this.touch(key, hit);
       return hit.driver;
     }
     if (hit) this.drop(key);
-    const driver = await this.factory(req.endpoint, req.serverId);
+    const driver = await this.factory(req.endpoint, req.serverId, req.vmId);
     const entry: CacheEntry = { driver, endpoint: endpointKey, timer: this.timerFor(key) };
     this.cache.set(key, entry);
     return driver;

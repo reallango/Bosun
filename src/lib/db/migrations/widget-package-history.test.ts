@@ -8,8 +8,8 @@ describe('the widget_package_history migration', () => {
   it('is the newest migration', () => {
     expect(m).toBeDefined();
     expect(m.version).toBe(25);
-    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(35);
-    expect(SCHEMA_VERSION).toBe(35);
+    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(36);
+    expect(SCHEMA_VERSION).toBe(36);
     expect(MIGRATIONS.filter(x => x.version === 25)).toHaveLength(1);
     expect(new Set(MIGRATIONS.map(x => x.version)).size).toBe(MIGRATIONS.length);
   });

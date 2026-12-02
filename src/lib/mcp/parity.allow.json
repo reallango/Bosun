@@ -192,6 +192,16 @@
       "route": "POST display/[sessionId]/reconnect",
       "reason": "browser-only auth flow",
       "note": "The console page mints a fresh single-use session when its WebSocket drops; it is the browser half of the display_* tools, not an MCP tool."
+    },
+    {
+      "route": "GET display/[sessionId]/frame",
+      "reason": "covered by another tool",
+      "note": "The snapshot console page polls the frame; the MCP display_screenshot tool returns the same image."
+    },
+    {
+      "route": "POST display/[sessionId]/input",
+      "reason": "covered by another tool",
+      "note": "The console page forwards pointer and key input; display_click/move/scroll/type/key cover the same actions for MCP."
     }
   ]
 }

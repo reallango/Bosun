@@ -114,6 +114,8 @@ export interface CommandOutput {
 export interface RunExtras {
   onData?: (text: string, isErr: boolean) => void;
   signal?: AbortSignal;
+  /** A larger cap for a script whose output is a frame (a snapshot display), default MAX_OUTPUT. */
+  maxOutput?: number;
 }
 
 /**
@@ -204,7 +206,7 @@ export async function runScript(serverId: string, loaded: LoadedSpec, scriptId: 
   const scrub = (s: string) => secretValues.reduce((acc, v) => acc.split(v).join('***'), s);
   const onData = ext.onData && secretValues.length ? (t: string, isErr: boolean) => ext.onData!(scrub(t), isErr) : ext.onData;
   const out = await runAs(server, script.as, inv.command, script.timeoutSec, inv.stdin, { onData, signal: ext.signal });
-  const stdout = scrub(out.stdout).slice(0, MAX_OUTPUT);
+  const stdout = scrub(out.stdout).slice(0, ext.maxOutput ?? MAX_OUTPUT);
   return { ...out, stdout, stderr: scrub(out.stderr).slice(0, 64 * 1024), success: out.exitCode === 0 && !out.timedOut, protocol: parseScriptOutput(stdout) };
 }
 

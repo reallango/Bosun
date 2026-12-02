@@ -32,6 +32,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     password: old.password,
     warning: old.warning,
     permission: old.permission,
+    config: old.config,
   });
   await logAudit({
     userId: auth.userId, serverId: old.serverId, action: 'display.reconnect', status: 'success',

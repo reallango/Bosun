@@ -18,7 +18,7 @@ describe('GET /api/health', () => {
       version: { commit: 'abcdef0', short: 'abcdef0', channel: 'dev', version: '0.2.0' },
       widget_api_level: WIDGET_API_LEVEL,
     });
-    expect(body.widget_api_level).toBe(21);
+    expect(body.widget_api_level).toBe(22);
     expect(typeof body.timestamp).toBe('string');
   });
 });

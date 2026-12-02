@@ -67,7 +67,34 @@ export async function runDisplayProvider(serverId: string, provider: DisplayProv
       return { ok: false, error: r.protocol.error || r.stderr.trim().split('\n').pop() || 'The display script failed.' };
     }
     const parsed = parseDisplayEndpoint(r.stdout);
-    return parsed.ok ? { ok: true, endpoint: parsed.value } : { ok: false, error: parsed.error };
+    if (!parsed.ok) return { ok: false, error: parsed.error };
+    const display = provider.action.display;
+    const targetParam = target ?? 'id';
+    const snapshot = parsed.value.protocol === 'snapshot';
+    if (display?.type === 'snapshot' && !snapshot) {
+      return { ok: false, error: 'The display script must report protocol=snapshot for this action.' };
+    }
+    if (display?.type === 'vnc' && snapshot) {
+      return { ok: false, error: 'The display script reported a snapshot but the action declares VNC.' };
+    }
+    if (snapshot) {
+      if (!display?.screenshot || !display?.input) {
+        return { ok: false, error: 'The snapshot display action has no screenshot/input script.' };
+      }
+      return {
+        ok: true,
+        endpoint: {
+          ...parsed.value,
+          protocol: 'snapshot',
+          screenshot: display.screenshot,
+          input: display.input,
+          widgetType: provider.widgetType,
+          actionId: provider.actionId,
+          targetParam,
+        },
+      };
+    }
+    return { ok: true, endpoint: { ...parsed.value, widgetType: provider.widgetType, actionId: provider.actionId, targetParam } };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }

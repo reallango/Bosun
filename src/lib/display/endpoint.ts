@@ -9,18 +9,38 @@
  *   name=...       (optional, the VM or session name shown in the tab)
  *   warning=...    (optional, a note the console page shows)
  *
- * Nothing here knows what a VM is. A future non-VNC provider (for example Hyper-V screenshot + input scripts) reports
- * its own protocol and plugs into the same session, page and MCP tools (see display/manager.ts).
+ * Nothing here knows what a VM is. A snapshot provider (Hyper-V screenshot + input scripts) reports `protocol=snapshot`
+ * and plugs into the same session, page and MCP tools (see display/manager.ts).
  */
 
 export interface DisplayEndpoint {
-  /** `vnc` today; another provider may report another value. */
+  /** `vnc` or `snapshot` (a polled screenshot + input provider, e.g. Hyper-V). */
   protocol: string;
-  host: string;
-  port: number;
+  /** VNC only: the host loopback address and TCP port. */
+  host?: string;
+  port?: number;
   password?: string;
   name?: string;
   warning?: string;
+  /** Snapshot only: the provider id (for diagnostics) and the package scripts that take a frame and send input. */
+  provider?: string;
+  screenshot?: string;
+  input?: string;
+  /** Snapshot only: the widget/action that offered the display and the target parameter (usually `id`). */
+  widgetType?: string;
+  actionId?: string;
+  targetParam?: string;
+}
+
+/** What a snapshot session remembers so the core can run the provider's scripts later. */
+export interface DisplaySessionConfig {
+  type: 'vnc' | 'snapshot';
+  provider?: string;
+  screenshot?: string;
+  input?: string;
+  widgetType?: string;
+  actionId?: string;
+  targetParam?: string;
 }
 
 export type EndpointResult = { ok: true; value: DisplayEndpoint } | { ok: false; error: string };
@@ -47,6 +67,29 @@ export function parseDisplayEndpoint(stdout: string): EndpointResult {
 
   const protocol = (fields.protocol || '').toLowerCase();
   if (!protocol) return { ok: false, error: 'The display script did not report a protocol.' };
+  if (protocol === 'snapshot') {
+    // A snapshot provider has no host port; the package's display action supplies the screenshot/input script ids.
+    const script = (v: string | undefined) => {
+      if (!v) return undefined;
+      return /^[a-z][a-zA-Z0-9_]*$/.test(v) ? v : null;
+    };
+    const screenshot = script(fields.screenshot);
+    const input = script(fields.input);
+    if (screenshot === null || input === null) {
+      return { ok: false, error: 'The display script named an invalid screenshot/input script.' };
+    }
+    return {
+      ok: true,
+      value: {
+        protocol,
+        ...(fields.provider ? { provider: fields.provider } : {}),
+        ...(screenshot ? { screenshot } : {}),
+        ...(input ? { input } : {}),
+        ...(fields.name ? { name: fields.name } : {}),
+        ...(fields.warning ? { warning: fields.warning } : {}),
+      },
+    };
+  }
   const port = Number(fields.port);
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     return { ok: false, error: 'The display script did not report a valid port.' };
