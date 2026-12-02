@@ -26,6 +26,19 @@ function composed(name: string): string {
 }
 const hasPwsh = spawnSync('pwsh', ['-NoProfile', '-Command', 'exit 0']).status === 0;
 
+/** A fake host root for the scripts: Debian, /dev/kvm, a vmx flag and systemd. Tests set BOSUN_TEST_ROOT to it. */
+const TEST_ROOT = (() => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-root-'));
+  fs.mkdirSync(path.join(root, 'etc'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'etc/os-release'), 'ID=debian\nPRETTY_NAME="Debian GNU/Linux 13"\nID_LIKE=debian\n');
+  fs.mkdirSync(path.join(root, 'dev'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'dev/kvm'), '');
+  fs.mkdirSync(path.join(root, 'proc'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'proc/cpuinfo'), 'processor\t: 0\nflags\t\t: fpu vmx\n');
+  fs.mkdirSync(path.join(root, 'run/systemd/system'), { recursive: true });
+  return root;
+})();
+
 /** A PATH with the shell tools the scripts use and only the VM tools a test stubs, so the host's own tools never count. */
 const BASE_TOOLS = ['sh', 'sed', 'grep', 'cut', 'tr', 'date', 'head', 'wc', 'ps', 'cat', 'env', 'mktemp', 'rm', 'awk'];
 function fakePath(stubs: Record<string, string> = {}): string {
@@ -34,7 +47,13 @@ function fakePath(stubs: Record<string, string> = {}): string {
     const found = spawnSync('sh', ['-c', `command -v ${tool}`], { encoding: 'utf8' }).stdout.trim();
     if (found) fs.symlinkSync(found, path.join(dir, tool));
   }
-  for (const [name, body] of Object.entries(stubs)) {
+  for (const [name, body] of Object.entries({
+    ps: '#!/bin/sh\nexit 0\n',
+    'systemd-detect-virt': '#!/bin/sh\necho none\n',
+    docker: '#!/bin/sh\nexit 1\n',
+    podman: '#!/bin/sh\nexit 1\n',
+    ...stubs,
+  })) {
     const file = path.join(dir, name);
     // A stub may replace a base tool, which is a symlink to the real binary: remove the link first, or the write would
     // go through it and overwrite the host's own tool.
@@ -48,7 +67,7 @@ function runScript(name: string, params: Record<string, string> = {}, stubs: Rec
   const inv = buildScriptInvocation('linux', composed(name), params);
   return spawnSync('sh', ['-c', inv.command], {
     input: inv.stdin, encoding: 'utf8', timeout: 30_000,
-    env: { ...process.env, PATH: fakePath(stubs), HOME: os.tmpdir() },
+    env: { ...process.env, PATH: fakePath(stubs), HOME: os.tmpdir(), BOSUN_TEST_ROOT: TEST_ROOT },
   });
 }
 
@@ -63,7 +82,7 @@ function composedWith(name: string, extra: string[]): string {
 /** Run a small shell snippet with the same fake PATH as the package scripts (for a pure function of a fragment). */
 function runSh(snippet: string, stubs: Record<string, string> = {}, input = '') {
   return spawnSync('sh', ['-c', snippet], {
-    input, encoding: 'utf8', timeout: 30_000, env: { ...process.env, PATH: fakePath(stubs), HOME: os.tmpdir() },
+    input, encoding: 'utf8', timeout: 30_000, env: { ...process.env, PATH: fakePath(stubs), HOME: os.tmpdir(), BOSUN_TEST_ROOT: TEST_ROOT },
   });
 }
 
@@ -409,8 +428,9 @@ describe('vm detect.sh', () => {
     expect(doc.usable_count).toBe(0);
     expect(doc.usable_csv).toBe('');
     expect(doc.access).toBe('');
-    expect(doc.host).toHaveProperty('kvm');
-    expect(doc.host).toHaveProperty('cpu_virt');
+    expect(doc.host.os).toContain('Debian');
+    expect(doc.host.kvm).toBe(true);
+    expect(doc.host.cpu_virt).toBe(true);
     expect(doc.host).toHaveProperty('package_manager');
   });
 
@@ -842,7 +862,7 @@ describe('the vm install offer', () => {
     ]), {});
     const r = spawnSync('sh', ['-c', inv.command], {
       input: inv.stdin, encoding: 'utf8', timeout: 30_000,
-      env: { ...process.env, PATH: fakePath(stubs), HOME: os.tmpdir() },
+      env: { ...process.env, PATH: fakePath(stubs), HOME: os.tmpdir(), BOSUN_TEST_ROOT: TEST_ROOT },
     });
     expect(r.status, r.stderr).toBe(0);
     const doc = JSON.parse(r.stdout);
@@ -964,7 +984,7 @@ exit 0
     const inv = buildScriptInvocation('linux', composedWith('install.sh', extra), {});
     return spawnSync('sh', ['-c', inv.command], {
       input: inv.stdin, encoding: 'utf8', timeout: 30_000,
-      env: { ...process.env, PATH: fakePath(stubs), HOME: os.tmpdir() },
+      env: { ...process.env, PATH: fakePath(stubs), HOME: os.tmpdir(), BOSUN_TEST_ROOT: TEST_ROOT },
     });
   };
   const scanDoc = (stdout: string) => JSON.parse(stdout.split(/\r?\n/).reverse().find(l => l.startsWith('{"scanned_at"'))!);

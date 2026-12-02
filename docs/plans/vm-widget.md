@@ -497,5 +497,7 @@ Pro/Enterprise/Education/Server. Everything else explains why there is no offer.
   restart-required outcome, and the existing `power` restart action with its own confirm. `install.ps1` includes
   `hyperv.ps1` + `scan.ps1`; it uses the existing compressed bootstrap and does not add the stdin transport.
 - Tests: 78 in `src/lib/widgets/vm-package.test.ts` (apt parser and warning, offer decisions, command choice, restart,
-  idempotency, permissions, script size/parse). `npx tsc --noEmit` and the full vitest suite pass. No real host install was run in
+  idempotency, permissions, script size/parse). The shell tests set `BOSUN_TEST_ROOT` to a fake Debian root (with
+  `/dev/kvm`, a `vmx` CPU flag and systemd) and stub the host tools on `PATH`, so they pass on the Alpine image build as
+  well as on Debian. `npx tsc --noEmit` and the full vitest suite pass. No real host install was run in
   this stage.

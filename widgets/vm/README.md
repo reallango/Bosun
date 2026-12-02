@@ -187,6 +187,14 @@ is refreshed; the VM stays "running" until the guest has stopped.
 - `vm.install` (admin): install libvirt/KVM on Debian/Ubuntu or Hyper-V on Windows Pro/Server. It runs as root or
   SYSTEM and changes the host.
 
+## Tests
+
+The shell tests in `src/lib/widgets/vm-package.test.ts` set `BOSUN_TEST_ROOT` to a temporary root with a Debian
+`/etc/os-release`, `/dev/kvm`, a `vmx` flag in `/proc/cpuinfo` and `/run/systemd/system`, and stub the host tools on
+`PATH` (`apt-get`, `dpkg`, `virsh`, `systemctl`, `id`, `getent`, `usermod`, `sudo`, `ps`, `systemd-detect-virt`,
+`docker`, `podman`). The scripts never read the machine running the tests, so the same suite passes on the Alpine image
+build.
+
 ## Files
 
 The scripts share `scripts/lib/common.sh` (number and text helpers, state normalisation, the row builder), one fragment

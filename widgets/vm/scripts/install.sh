@@ -19,9 +19,9 @@ else
   have sudo && sudo -n true 2>/dev/null || fail 'installing libvirt needs passwordless sudo for this account (provision the server again with an administrator)'
   S='sudo -n'
 fi
-[ -r /etc/os-release ] || fail 'cannot tell which Linux this is (no /etc/os-release)'
+[ -r "${VM_ROOT}/etc/os-release" ] || fail 'cannot tell which Linux this is (no /etc/os-release)'
 # shellcheck disable=SC1091
-. /etc/os-release
+. "${VM_ROOT}/etc/os-release"
 case " ${ID:-} " in
   ' ubuntu '|' debian '|' raspbian ') ;;
   *) case " ${ID_LIKE:-} " in
@@ -106,7 +106,7 @@ if [ -n "$me" ] && [ "$me" != root ] && have usermod; then
   fi
 fi
 echo '[step] Starting libvirt'
-if [ -d /run/systemd/system ] && have systemctl; then
+if [ -d "${VM_ROOT}/run/systemd/system" ] && have systemctl; then
   if $S systemctl cat libvirtd.service >/dev/null 2>&1; then
     $S systemctl enable --now libvirtd >/dev/null 2>"$errf" || fail "starting libvirtd failed: $(lastline "$errf")"
   elif $S systemctl cat virtqemud.socket >/dev/null 2>&1; then

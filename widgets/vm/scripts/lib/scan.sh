@@ -54,9 +54,9 @@ scan_host() {
 
   # ---- host capabilities ---------------------------------------------------------------------------------------
   os=''; id_like=''; package_manager=''; distro_id=''
-  if [ -r /etc/os-release ]; then
+  if [ -r "${VM_ROOT}/etc/os-release" ]; then
     # shellcheck disable=SC1091
-    . /etc/os-release
+    . "${VM_ROOT}/etc/os-release"
     os=${PRETTY_NAME:-${NAME:-${ID:-}}}
     id_like=${ID_LIKE:-}
     distro_id=${ID:-}
@@ -77,7 +77,7 @@ scan_host() {
 
   # ---- precedence: a Proxmox or TrueNAS host owns its VMs ----------------------------------------------------
   proxmox_present=false
-  if have qm || [ -x /usr/sbin/qm ] || have pvesh || have pveversion || [ -e /etc/pve ]; then proxmox_present=true; fi
+  if have qm || [ -x "${VM_ROOT}/usr/sbin/qm" ] || have pvesh || have pveversion || [ -e "${VM_ROOT}/etc/pve" ]; then proxmox_present=true; fi
   truenas_present=false
   if have midclt; then truenas_present=true; fi
 
@@ -92,7 +92,7 @@ scan_host() {
     _path=$(command -v "$_cmd")
     if [ -f "$_path" ] && [ "$(head -c 2 "$_path" 2>/dev/null)" = '#!' ] \
        && grep -Eq 'lxd-installer|incus-installer|snap install|/snap/bin/' "$_path" 2>/dev/null \
-       && [ ! -x "/snap/bin/$_cmd" ]; then
+       && [ ! -x "${VM_ROOT}/snap/bin/$_cmd" ]; then
       add "$_id" "$_name" false false false '' 0 "$_name is not installed (only Ubuntu's installer stub $_path, which installs the snap when run)" absent
       return
     fi
@@ -105,15 +105,15 @@ scan_host() {
   fi
   parked incus 'Incus' incus
   parked lxd 'LXD' lxc
-  if have VBoxManage || [ -x /usr/bin/VBoxManage ]; then
+  if have VBoxManage || [ -x "${VM_ROOT}/usr/bin/VBoxManage" ]; then
     add virtualbox 'VirtualBox' true false false '' 0 'VirtualBox was detected, not supported yet' unsupported
   else
     add virtualbox 'VirtualBox' false false false '' 0 'VirtualBox (VBoxManage) is not installed' absent
   fi
 
   # ---- VMware Workstation / Player (vmrun), also detected only ------------------------------------------------
-  if have vmrun || [ -x /usr/bin/vmrun ]; then
-    vmrun=vmrun; have vmrun || vmrun=/usr/bin/vmrun
+  if have vmrun || [ -x "${VM_ROOT}/usr/bin/vmrun" ]; then
+    vmrun=vmrun; have vmrun || vmrun="${VM_ROOT}/usr/bin/vmrun"
     running_list=$(run $vmrun list)
     if [ $? -eq 0 ]; then
       vm_count=$(printf '%s\n' "$running_list" | sed '1d' | grep -c .)

@@ -11,9 +11,12 @@ num() { case "$1" in ''|*[!0-9]*) printf 0 ;; *) printf '%s' "$1" ;; esac; }
 jnum() { case "$1" in ''|null) printf null ;; *[!0-9.]*|*.*.*) printf 0 ;; *) printf '%s' "$1" ;; esac; }
 run_t() { if have timeout; then timeout "${VM_TIMEOUT:-10}" "$@"; else "$@"; fi; }
 run() { run_t "$@" 2>/dev/null; }
+# Tests point BOSUN_TEST_ROOT at a fake root so /etc/os-release, /dev/kvm and /proc/cpuinfo come from the test, not the
+# machine running it. Production leaves it unset, so every path is absolute.
+VM_ROOT=${BOSUN_TEST_ROOT:-}
 # The two host checks the Stage 2 install makes; named so a test can stand in for a host that has them.
-host_has_kvm() { [ -e /dev/kvm ]; }
-host_has_cpu_virt() { [ -r /proc/cpuinfo ] && grep -m1 '^flags' /proc/cpuinfo 2>/dev/null | grep -Eq ' (vmx|svm)( |$)'; }
+host_has_kvm() { [ -e "${VM_ROOT}/dev/kvm" ]; }
+host_has_cpu_virt() { [ -r "${VM_ROOT}/proc/cpuinfo" ] && grep -m1 '^flags' "${VM_ROOT}/proc/cpuinfo" 2>/dev/null | grep -Eq ' (vmx|svm)( |$)'; }
 now_iso() { date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null || date +%Y-%m-%dT%H:%M:%SZ; }
 
 backend_name() {
