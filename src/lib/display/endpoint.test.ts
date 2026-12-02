@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { displayBasePath, displayWsUrl, parseDisplayEndpoint } from './endpoint';
+import { displayBasePath, displayWsUrl, endpointForDisplay, parseDisplayEndpoint } from './endpoint';
 
 describe('parseDisplayEndpoint', () => {
   it('reads the key=value lines a package prints', () => {
@@ -62,6 +62,35 @@ describe('parseDisplayEndpoint', () => {
     expect(parseDisplayEndpoint('protocol=vnc\nport=0').ok).toBe(false);
     expect(parseDisplayEndpoint('protocol=vnc\nport=70000').ok).toBe(false);
     expect(parseDisplayEndpoint('protocol=vnc\nport=abc').ok).toBe(false);
+  });
+});
+
+describe('endpointForDisplay', () => {
+  const display = { script: 'console', screenshot: 'console_screenshot', input: 'console_input' };
+  const meta = { widgetType: 'vm', actionId: 'console', targetParam: 'id' };
+
+  it('lets the endpoint protocol choose when the action declares no type', () => {
+    const vnc = parseDisplayEndpoint('protocol=vnc\nhost=127.0.0.1\nport=5900');
+    expect(vnc.ok).toBe(true);
+    if (!vnc.ok) return;
+    expect(endpointForDisplay(vnc.value, display, meta)).toMatchObject({
+      ok: true, value: { protocol: 'vnc', host: '127.0.0.1', port: 5900, ...meta },
+    });
+
+    const snapshot = parseDisplayEndpoint('protocol=snapshot\nprovider=hyperv');
+    expect(snapshot.ok).toBe(true);
+    if (!snapshot.ok) return;
+    expect(endpointForDisplay(snapshot.value, display, meta)).toMatchObject({
+      ok: true, value: { protocol: 'snapshot', screenshot: 'console_screenshot', input: 'console_input', ...meta },
+    });
+  });
+
+  it('still enforces an explicitly declared type', () => {
+    const vnc = parseDisplayEndpoint('protocol=vnc\nport=5900');
+    const snapshot = parseDisplayEndpoint('protocol=snapshot');
+    if (!vnc.ok || !snapshot.ok) throw new Error('fixtures did not parse');
+    expect(endpointForDisplay(vnc.value, { ...display, type: 'snapshot' }, meta)).toMatchObject({ ok: false });
+    expect(endpointForDisplay(snapshot.value, { ...display, type: 'vnc' }, meta)).toMatchObject({ ok: false });
   });
 });
 

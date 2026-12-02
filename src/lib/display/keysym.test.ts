@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { KEYSYM, charToKeysym, parseKeyCombo, textToKeyEvents } from './keysym';
+import { KEYSYM, charToKeysym, isCtrlAltDelete, parseKeyCombo, textToKeyEvents } from './keysym';
 
 describe('charToKeysym', () => {
   it('maps letters, digits and the keys typed without Shift', () => {
@@ -47,6 +47,18 @@ describe('textToKeyEvents', () => {
 
   it('turns a newline into Return', () => {
     expect(textToKeyEvents('\n')).toEqual([{ keysym: KEYSYM.return, down: true }, { keysym: KEYSYM.return, down: false }]);
+  });
+});
+
+describe('isCtrlAltDelete', () => {
+  it('recognizes the Ctrl+Alt+Del aliases and ignores other combinations', () => {
+    expect(isCtrlAltDelete('ctrl+alt+delete')).toBe(true);
+    expect(isCtrlAltDelete('ctrl+alt+del')).toBe(true);
+    expect(isCtrlAltDelete('control+alt+delete')).toBe(true);
+    expect(isCtrlAltDelete('alt+ctrl+delete')).toBe(true);
+    expect(isCtrlAltDelete('ctrl+delete')).toBe(false);
+    expect(isCtrlAltDelete('ctrl+alt+shift+delete')).toBe(false);
+    expect(isCtrlAltDelete('ctrl+alt+backspace')).toBe(false);
   });
 });
 

@@ -9,6 +9,7 @@ import type { DisplayDriver } from './manager';
 import type { DisplayEndpoint } from './endpoint';
 import { isRetryableThumbnailError, parseSnapshotFrame, rgb565ToPng } from './snapshot';
 import { chunkVkEvents, textToVkEvents, vkEvents, type VkEvent } from './vk';
+import { isCtrlAltDelete } from './keysym';
 
 export const SNAPSHOT_MAX_OUTPUT = 4 * 1024 * 1024;
 const THUMBNAIL_RETRIES = 3;
@@ -122,6 +123,7 @@ export class SnapshotDriver implements DisplayDriver {
   }
 
   async key(keys: string): Promise<void> {
+    if (isCtrlAltDelete(keys)) { await this.ctrlAltDel(); return; }
     await this.keyseq(vkEvents(keys));
   }
 
