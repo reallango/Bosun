@@ -222,9 +222,9 @@ describe('the vm package manifest', () => {
       expect(includesFor(id, 'windows'), id).toEqual(['scripts/lib/hyperv.ps1']);
     }
     expect(includesFor('detect', 'linux')).toEqual(['scripts/lib/common.sh', 'scripts/lib/libvirt.sh', 'scripts/lib/apt_install.sh', 'scripts/lib/scan.sh']);
-    expect(includesFor('detect', 'windows')).toEqual(['scripts/lib/hyperv.ps1', 'scripts/lib/scan.ps1']);
+    expect(includesFor('detect', 'windows')).toEqual(['scripts/lib/hyperv_detect.ps1', 'scripts/lib/scan.ps1']);
     expect(includesFor('install', 'linux')).toEqual(['scripts/lib/common.sh', 'scripts/lib/libvirt.sh', 'scripts/lib/apt_install.sh', 'scripts/lib/scan.sh']);
-    expect(includesFor('install', 'windows')).toEqual(['scripts/lib/hyperv.ps1', 'scripts/lib/scan.ps1']);
+    expect(includesFor('install', 'windows')).toEqual(['scripts/lib/hyperv_detect.ps1', 'scripts/lib/scan.ps1']);
     for (const id of ['vms', 'detect', 'install']) {
       for (const file of includesFor(id, 'linux').concat(includesFor(id, 'windows'))) {
         expect(files, file).toContain(file);
@@ -337,24 +337,28 @@ describe('the vm package manifest', () => {
     expect(blocks).not.toContain('"value":"{autostart}","format":"badge"');
   });
 
-  it('keeps every PowerShell script small enough to reach a Windows host', () => {
+  it('keeps every PowerShell script small enough to reach a Windows host, as core really sends it', () => {
+    // Measure the command line core builds: the composed script with its BOSUN_PARAMS / job pid lines
+    // (buildScriptInvocation) and core's UTF-8 preamble and encoding (execScript). Measuring the bare script missed
+    // those additions, and install.ps1 failed live by 88 characters while this test passed.
+    // eslint-disable-next-line @typescript-eslint/no-require-imports
+    const windows = require('../collect/windows.js') as { execScript?: (s: string) => string };
     const windowsJs = fs.readFileSync(path.join(process.cwd(), 'src/lib/collect/windows.js'), 'utf8');
-    const max = /MAX_ENCODED_COMMAND_CHARS = (\d+)/.exec(windowsJs);
     const hard = /MAX_COMMAND_CHARS = (\d+)/.exec(windowsJs);
     // Once core sends Windows scripts on stdin (no command-line limit at all) there is nothing to keep.
-    if (!max || !hard) return;
-    const prefix = 'powershell.exe -NoLogo -NoProfile -NonInteractive';
-    const scripts = fs.readdirSync(path.join(vmDir, 'scripts')).filter(f => f.endsWith('.ps1'));
-    expect(scripts.length).toBeGreaterThanOrEqual(3);
-    for (const file of scripts) {
-      const text = composed(file);
-      const plain = `${prefix} -EncodedCommand ${Buffer.from(text, 'utf16le').toString('base64')}`;
-      if (plain.length <= Number(max[1])) continue;
-      // Over the plain limit, core sends gzip + base64 + iex, which Defender flags on hosts with old definitions: the
-      // command must still fit cmd.exe's line. See the plan's follow-up (core: send scripts on stdin).
-      const gz = zlib.gzipSync(Buffer.from(text, 'utf8')).toString('base64');
-      const boot = `${prefix} -Command "iex (New-Object IO.StreamReader((New-Object IO.Compression.GZipStream((New-Object IO.MemoryStream(,[Convert]::FromBase64String('${gz}'))),[IO.Compression.CompressionMode]::Decompress)),[Text.Encoding]::UTF8)).ReadToEnd()"`;
-      expect(boot.length, `${file} must still fit cmd.exe`).toBeLessThanOrEqual(Number(hard[1]));
+    if (!hard || !windows.execScript) return;
+    // Headroom for longer parameter values (a VM name, an id) than the ones used here.
+    const HEADROOM = 400;
+    const scripts = manifestJson().widgets[0].spec.scripts as Record<string, { windows?: string; params?: Record<string, unknown> }>;
+    const ids = Object.keys(scripts).filter(id => scripts[id].windows);
+    expect(ids.length).toBeGreaterThanOrEqual(3);
+    for (const id of ids) {
+      const file = path.basename(scripts[id].windows!);
+      const params = Object.fromEntries(Object.keys(scripts[id].params ?? {}).map(n => [n, 'x'.repeat(36)]));
+      const inv = buildScriptInvocation('windows', composed(file), params, { jobId: '00000000-0000-4000-8000-000000000000' });
+      let command = '';
+      expect(() => { command = windows.execScript!(inv.command); }, `${file} must reach a Windows host`).not.toThrow();
+      expect(command.length, `${file} needs ${HEADROOM} characters of headroom`).toBeLessThanOrEqual(Number(hard[1]) - HEADROOM);
     }
   });
 });

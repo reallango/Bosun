@@ -230,7 +230,7 @@ The scripts share `scripts/lib/common.sh` (number and text helpers, state normal
 per supported backend, and the scan/install fragments, inserted at the top of each script by the manifest's `include`:
 
 - `scripts/lib/libvirt.sh`
-- `scripts/lib/hyperv.ps1`
+- `scripts/lib/hyperv.ps1`, `scripts/lib/hyperv_detect.ps1`
 - `scripts/lib/scan.sh` / `scripts/lib/scan.ps1`: the scan itself and the install offer, shared by detect and install
 - `scripts/lib/apt_install.sh`: the apt simulation parser and warning, Bosun-host check, lock wait and non-interactive runner
 
@@ -251,8 +251,11 @@ fills), so a widget saved by 0.2.0 keeps working without a rescan.
 
 Bosun sends a short PowerShell script as a plain `-EncodedCommand`, but a longer one as gzip + base64 + `iex`, which
 Microsoft Defender on hosts with old definitions flags (`Behavior:Win32/PShellCobStager.A`). The four Windows scripts
-grew past the plain limit, so they use the compressed form; a test asserts that each still fits core's command-line
-limit. `install.ps1` includes both `hyperv.ps1` and `scan.ps1`, so it is the largest; it adds no new transport and does
+grew past the plain limit, so they use the compressed form. A test builds each command exactly as core sends it
+(parameters, job id and core's UTF-8 preamble included) and asserts that it fits core's command-line limit with 400
+characters to spare. The Hyper-V helpers are split so each script carries only what it calls: `hyperv_detect.ps1`
+(detection and install helpers, for `detect.ps1` and `install.ps1`) and `hyperv.ps1` (list and power, for `vms.ps1` and
+`control.ps1`). `install.ps1` is still the largest; it adds no new transport and does
 not use the stdin transport from `feature/windows-stdin-transport`. Sending Windows scripts on stdin (no command-line limit at all) is a core follow-up; it is not VM-specific.
 
 Core switches every Windows script to UTF-8 output before it runs (`[Console]::OutputEncoding` and `$OutputEncoding`), so

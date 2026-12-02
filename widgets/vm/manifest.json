@@ -99,7 +99,7 @@
                 "scripts/lib/scan.sh"
               ],
               "windows": [
-                "scripts/lib/hyperv.ps1",
+                "scripts/lib/hyperv_detect.ps1",
                 "scripts/lib/scan.ps1"
               ]
             },
@@ -201,7 +201,7 @@
                 "scripts/lib/scan.sh"
               ],
               "windows": [
-                "scripts/lib/hyperv.ps1",
+                "scripts/lib/hyperv_detect.ps1",
                 "scripts/lib/scan.ps1"
               ]
             },
