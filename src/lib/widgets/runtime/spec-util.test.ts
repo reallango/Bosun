@@ -11,6 +11,17 @@ const runsWithoutTheParam = (raw: Record<string, unknown>): boolean => {
   try { validateParamValues({ p: v.value }, {}); return true; } catch { return false; }
 };
 
+describe('parameter names', () => {
+  it('rejects names the MCP layer reserves or strips', () => {
+    for (const name of ['confirm', 'server_id', 'widget_id']) {
+      const v = validateParam(name, { type: 'string', maxLength: 10, pattern: '^x$' }, 'action');
+      expect(v.ok, name).toBe(false);
+      if (!v.ok) expect(v.error).toContain('reserved by the MCP layer');
+    }
+    expect(validateParam('typed_name', { type: 'string', maxLength: 10, pattern: '^x$' }, 'action').ok).toBe(true);
+  });
+});
+
 describe('a default the run itself would refuse', () => {
   // A caller may leave out a parameter that has a default (validateParamValues fills it), so a default the runtime
   // rejects turns every such call into "Missing parameter"-style errors even though the package installed cleanly.

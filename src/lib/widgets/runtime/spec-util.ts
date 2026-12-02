@@ -11,6 +11,9 @@ export const fail = (error: string): { ok: false; error: string } => ({ ok: fals
 export const ID_RE = /^[a-z][a-z0-9_]{0,39}$/;
 export const FIELD_RE = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 export const PARAM_RE = /^[a-z][a-zA-Z0-9_]{0,29}$/;
+/** Names the MCP action layer owns (server_id, widget_id) or strips (confirm): a package parameter with one of these
+ * names can never reach its script over MCP, so reject it when the package is validated instead. */
+export const RESERVED_PARAM_NAMES = new Set(['confirm', 'server_id', 'widget_id']);
 
 export type Obj = Record<string, unknown>;
 export const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -123,12 +126,20 @@ export function condScoped(raw: unknown, where: string, prefixes: readonly strin
 
 export function validateParam(name: string, raw: unknown, where: string): Validated<ParamSpec> {
   if (!PARAM_RE.test(name)) return fail(`${where}: parameter names are letters, digits and underscores, starting with a lowercase letter`);
+  if (RESERVED_PARAM_NAMES.has(name)) return fail(`${where}: parameter "${name}" is reserved by the MCP layer`);
   if (!isObj(raw)) return fail(`${where}: parameter "${name}" must be an object`);
   const from = raw.from === undefined ? undefined : (typeof raw.from === 'string' && FIELD_RE.test(raw.from) ? raw.from : null);
   if (from === null) return fail(`${where}: parameter "${name}": "from" must be a field name`);
   const description = raw.description === undefined ? undefined : text(raw.description, 200);
   if (description === null) return fail(`${where}: parameter "${name}": description is too long`);
   const common = { ...(from ? { from } : {}), ...(description ? { description } : {}) };
+  // `hash` transforms the validated value before a script receives it (a password becomes its $6$ hash in core).
+  let hash: 'sha512-crypt' | undefined;
+  if (raw.hash !== undefined) {
+    if (raw.hash !== 'sha512-crypt') return fail(`${where}: parameter "${name}": "hash" is only "sha512-crypt"`);
+    if (raw.type !== 'string' && raw.type !== 'text') return fail(`${where}: parameter "${name}": "hash" is for text parameters`);
+    hash = 'sha512-crypt';
+  }
   // A default is the value a caller may leave out; the runtime fills it in (validateParamValues).
   const dflt = raw.default;
   if (raw.type === 'boolean') {
@@ -164,7 +175,7 @@ export function validateParam(name: string, raw: unknown, where: string): Valida
     }
     if (!pattern && !values) return fail(`${where}: string parameter "${name}" needs an anchored "pattern" or a list of "values"`);
     if (dflt !== undefined && (typeof dflt !== 'string' || dflt.length === 0 || dflt.length > maxLength || (pattern && !new RegExp(pattern).test(dflt)) || (values && !values.includes(dflt)))) return fail(`${where}: default of "${name}" does not satisfy its own rules`);
-    return { ok: true, value: { type: 'string', maxLength, ...(pattern ? { pattern } : {}), ...(values ? { values } : {}), ...common, ...(dflt !== undefined ? { default: dflt as string } : {}) } };
+    return { ok: true, value: { type: 'string', maxLength, ...(pattern ? { pattern } : {}), ...(values ? { values } : {}), ...common, ...(hash ? { hash } : {}), ...(dflt !== undefined ? { default: dflt as string } : {}) } };
   }
   if (raw.type === 'text') {
     const maxLength = intIn(raw.maxLength, 1, 65536, 8000);
@@ -192,7 +203,7 @@ export function validateParam(name: string, raw: unknown, where: string): Valida
         if (lines.some(l => l !== '' && !re.test(l))) return fail(`${where}: default of "${name}" has a line with an invalid format`);
       }
     }
-    return { ok: true, value: { type: 'text', maxLength, maxLines, ...(linePattern ? { linePattern } : {}), ...common, ...(dflt !== undefined ? { default: dflt as string } : {}) } };
+    return { ok: true, value: { type: 'text', maxLength, maxLines, ...(linePattern ? { linePattern } : {}), ...common, ...(hash ? { hash } : {}), ...(dflt !== undefined ? { default: dflt as string } : {}) } };
   }
   return fail(`${where}: parameter "${name}" has an unknown type (use string, number, boolean or text)`);
 }
