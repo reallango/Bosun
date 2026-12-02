@@ -49,7 +49,9 @@ exists the button reads **Rescan**; the scan section stays reachable (collapsed)
 When the scan finds a usable backend, a periodic list asks only those backends (with the ids the scan found) and
 returns one row per VM. It is a `data` source with `when: { "field": "config.vm.usable_count", "gt": 0 }`, so on a host
 where the scan found nothing, the poller runs nothing at all. If a usable backend stops answering, the widget says so
-and points at **Rescan**; it never rescans on its own.
+and points at **Rescan**; it never rescans on its own. On Windows the periodic list first checks `vmms` and `Get-VM`:
+a missing or stopped service, or a failing `Get-VM`, reports Hyper-V as not answering, so the same notice replaces the
+last VM list instead of leaving it on screen as if it were live.
 
 The scan also records how the VM tools are reached (`vm.access`, empty or `sudo`) and passes it to every later script, so
 the list and the actions use the same elevation as the scan. A scan saved by an older version of the package has no
@@ -120,6 +122,10 @@ that detection work on a PC whose firmware flag reads false under a hypervisor.
 
 Running install again on a host that already has the solution is safe: both scripts report that it is already installed
 and change nothing.
+
+After a successful install, or while `vm.restart_required` is true, the install section and its button are hidden: the
+card shows the result note and, on Windows, the restart notice with **Restart now** and **Rescan**. The result note has
+a Dismiss button and is also cleared by the next Rescan, which stores a fresh scan with no install result.
 
 ### The list
 

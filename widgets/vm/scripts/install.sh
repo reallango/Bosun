@@ -88,7 +88,7 @@ else
   echo '[step] Could not simulate again after updating the lists; keeping the earlier warning'
 fi
 warning_note=''
-[ -n "$warning" ] && warning_note=' The apt simulation warned about core package changes; see the steps above.'
+[ -n "$warning" ] && warning_note=" The apt simulation warned that core packages would change; the package names are in the install job's steps."
 
 echo 'PROGRESS 5/8'
 echo "[step] Installing $packages"

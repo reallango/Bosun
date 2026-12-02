@@ -8,6 +8,7 @@ import { readBundledPackages } from './bundled';
 import { buildScriptInvocation, validateParamValues } from './runtime/script-run';
 import { composeScript } from './runtime/script-compose.js';
 import { withLookDefault } from './runtime/looks';
+import { evalCond } from './runtime/spec';
 import type { WidgetSpec } from './runtime/spec';
 
 const root = path.join(process.cwd(), 'widgets');
@@ -436,6 +437,7 @@ describe('vm detect.sh', () => {
     expect(doc.host.kvm).toBe(true);
     expect(doc.host.cpu_virt).toBe(true);
     expect(doc.host).toHaveProperty('package_manager');
+    expect(doc.install_result).toBeNull();
   });
 
   it('uses the backend it finds, and lets a Proxmox host own libvirt', () => {
@@ -735,6 +737,7 @@ function runPwsh(stubs: string, script: string, env: Record<string, string> = {}
 }
 
 const HYPERV_STUB = `
+function Get-Service { param($Name) [pscustomobject]@{ Status = 'Running' } }
 function Get-VM { param($ErrorAction, $Id)
   [pscustomobject]@{ Id = [guid]'${UUID_A}'; Name = 'test-nested-a'; State = 'Running'; ProcessorCount = 1
     MemoryAssigned = 134217728; MemoryStartup = 134217728; Uptime = [timespan]::FromSeconds(3600)
@@ -784,6 +787,8 @@ describe('the vm install offer', () => {
       { field: 'config.vm.scanned_at', exists: true },
       { field: 'config.vm.usable_count', equals: 0 },
       { field: 'config.vm.install.offer', equals: true },
+      { field: 'config.vm.restart_required', notEquals: true },
+      { field: 'config.vm.install_result.ok', notEquals: true },
     ] });
     expect(spec.scripts.install).toMatchObject({ as: 'service', timeoutSec: 1800, linux: 'scripts/install.sh', windows: 'scripts/install.ps1' });
     const restart = action('restart_now');
@@ -796,6 +801,33 @@ describe('the vm install offer', () => {
     expect(view).toContain('{config.vm.install.warning}');
     expect(view).toContain('"actions":["install"]');
     expect(view).toContain('"action":"restart_now"');
+  });
+
+  it('hides the install offer after a successful install or while a restart is pending', () => {
+    const blocks = spec.view.blocks as any[];
+    const section = blocks.find(b => b.type === 'section' && b.title === 'Install a VM solution');
+    const noUsable = blocks.find(b => b.type === 'notice' && String(b.text).startsWith('No usable VM software found'));
+    const result = blocks.find(b => b.type === 'notice' && b.text === '{config.vm.install_result.message}');
+    const restart = blocks.find(b => b.type === 'notice' && String(b.text).startsWith('A restart is required'));
+    const rescan = blocks.find(b => b.type === 'buttons' && JSON.stringify(b.actions) === '["rescan"]');
+    for (const block of [section, noUsable]) {
+      expect(block.when.all).toEqual(expect.arrayContaining([
+        { field: 'config.vm.restart_required', notEquals: true },
+        { field: 'config.vm.install_result.ok', notEquals: true },
+      ]));
+    }
+    expect(result).toMatchObject({ dismissKey: 'vm-install-result', dismissReset: 'config.vm.scanned_at' });
+    expect(restart).toMatchObject({ action: 'restart_now', actionLabel: 'Restart now' });
+    expect(rescan.when).toEqual({ field: 'config.vm.restart_required', equals: true });
+    // eslint-disable-next-line @typescript-eslint/no-explicit-any
+    const ctx: any = { config: { vm: { scanned_at: '2026-12-02T00:00:00Z', usable_count: 0, install: { offer: true }, restart_required: false, install_result: null } } };
+    expect(evalCond(section.when, ctx)).toBe(true);
+    ctx.config.vm.restart_required = true;
+    expect(evalCond(section.when, ctx)).toBe(false);
+    ctx.config.vm.restart_required = false;
+    ctx.config.vm.install_result = { ok: true };
+    expect(evalCond(section.when, ctx)).toBe(false);
+    expect(evalCond(noUsable.when, ctx)).toBe(false);
   });
 
   const planLinux = (...args: (string | number | boolean)[]) => {
@@ -1026,6 +1058,7 @@ exit 0
     expect(r.stdout).toContain('WARNING: the apt install would change core packages');
     expect(r.stdout).toContain('systemd 255.4-1ubuntu8.4 -> 255.4-1ubuntu8.6');
     expect(r.stdout).not.toContain('Pinning');
+    expect(scanDoc(r.stdout).install_result.message).toContain("The apt simulation warned that core packages would change; the package names are in the install job's steps.");
     expect(fs.existsSync(aptMarker)).toBe(true);
   });
 
@@ -1088,7 +1121,7 @@ function runPwshSnippet(files: string[], snippet: string) {
 
 describe('the Windows install offer', () => {
   const plan = (edition: string, capable: boolean, usable = 0, installed = false) => {
-    const r = runPwshSnippet(['scripts/lib/hyperv.ps1', 'scripts/lib/scan.ps1'], `
+    const r = runPwshSnippet(['scripts/lib/hyperv_detect.ps1', 'scripts/lib/scan.ps1'], `
       (InstallPlan ${usable} $${installed} $false '${edition}' $${capable} $false $false 'Microsoft Windows ${edition}') | ConvertTo-Json -Compress
     `);
     expect(r.status, r.stderr).toBe(0);
@@ -1100,7 +1133,7 @@ describe('the Windows install offer', () => {
     expect(plan('Server', true)).toMatchObject({ offer: true, target: 'hyperv' });
     expect(plan('Server', true).summary).toContain('Install-WindowsFeature Hyper-V -IncludeManagementTools');
     expect(plan('Pro', true).summary).toContain('Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All -All -NoRestart');
-    const cmds = runPwshSnippet(['scripts/lib/hyperv.ps1'], `HypervInstallCommand 'Server'; HypervInstallCommand 'Pro'`);
+    const cmds = runPwshSnippet(['scripts/lib/hyperv_detect.ps1'], `HypervInstallCommand 'Server'; HypervInstallCommand 'Pro'`);
     expect(cmds.stdout.trim().split(/\r?\n/)).toEqual([
       'Install-WindowsFeature Hyper-V -IncludeManagementTools',
       'Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All -All -NoRestart',
@@ -1126,7 +1159,7 @@ describe('the Windows install offer', () => {
 
   it('says a restart is needed until Hyper-V answers', () => {
     if (!hasPwsh) return;
-    const r = runPwshSnippet(['scripts/lib/hyperv.ps1'], `HypervOutcome $true $false; HypervOutcome $false $true`);
+    const r = runPwshSnippet(['scripts/lib/hyperv_detect.ps1'], `HypervOutcome $true $false; HypervOutcome $false $true`);
     expect(r.stdout).toContain('Restart required to finish');
     expect(r.stdout).toContain('installed and is running');
   });
@@ -1168,7 +1201,7 @@ $env:REGISTERED = ''
   const runInstallPs = (caption: string, extra = '') => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-pwsh-install-'));
     const file = path.join(dir, 'install-test.ps1');
-    const parts = ['scripts/lib/hyperv.ps1', 'scripts/lib/scan.ps1', 'scripts/install.ps1']
+    const parts = ['scripts/lib/hyperv_detect.ps1', 'scripts/lib/scan.ps1', 'scripts/install.ps1']
       .map(f => fs.readFileSync(path.join(vmDir, f), 'utf8'));
     fs.writeFileSync(file, `${BASE_STUB}\n$env:OS_CAPTION = '${caption}'\n${extra}\n${parts.join('\n')}`);
     return spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', file], {
@@ -1223,7 +1256,7 @@ function Get-Command { param($Name,$ErrorAction) if ($Name -eq 'Get-VM') { [pscu
 
 
 describe('vm PowerShell scripts', () => {
-  it.each(['detect.ps1', 'vms.ps1', 'control.ps1', 'install.ps1', 'lib/hyperv.ps1', 'lib/scan.ps1'])('%s parses', (file) => {
+  it.each(['detect.ps1', 'vms.ps1', 'control.ps1', 'install.ps1', 'lib/hyperv_detect.ps1', 'lib/hyperv.ps1', 'lib/scan.ps1'])('%s parses', (file) => {
     if (!hasPwsh) return;
     const target = path.join(vmDir, 'scripts', file).replace(/'/g, "''");
     const r = spawnSync('pwsh', ['-NoProfile', '-Command',
@@ -1262,6 +1295,7 @@ describe('vm PowerShell scripts', () => {
     if (!hasPwsh) return;
     // The Hyper-V enum is Nothing / StartIfRunning / Start: a VM set to start with the host reported "never" before.
     const stub = `
+function Get-Service { param($Name) [pscustomobject]@{ Status = 'Running' } }
 function Get-VM { param($ErrorAction, $Id)
   [pscustomobject]@{ Id = [guid]'${UUID_A}'; Name = 'test-nested-a'; State = 'Off'; ProcessorCount = 1
     MemoryAssigned = 0; MemoryStartup = 134217728; Uptime = $null
@@ -1286,6 +1320,7 @@ function Get-VMHardDiskDrive { param($VM) }
     expect(text).toContain('Hyper-V no longer answers for this account; Rescan to look again');
     if (!hasPwsh) return;
     const stubs = `function Get-Command { param($Name,$ErrorAction) if ($Name -eq 'Get-VM') { [pscustomobject]@{ Name = 'Get-VM' } } else { Microsoft.PowerShell.Core\\Get-Command $Name } }
+function Get-Service { param($Name) [pscustomobject]@{ Status = 'Running' } }
 function Get-VM { param($ErrorAction) throw 'Access denied' }
 `;
     const r = runPwsh(stubs, 'vms.ps1', { BOSUN_PARAM_backends: 'hyperv' });
@@ -1293,6 +1328,34 @@ function Get-VM { param($ErrorAction) throw 'Access denied' }
     expect(doc.missing).toEqual(['hyperv']);
     expect(doc.backends[0].note).toContain('Rescan');
     expect(doc.summary_text).toBe('Hyper-V not answering');
+  });
+
+  it('reports a missing or stopped Hyper-V as not answering, never as a stale list', () => {
+    const text = composed('vms.ps1');
+    expect(text).toContain('Hyper-V is no longer installed');
+    expect(text).toContain('Hyper-V is not running');
+    if (!hasPwsh) return;
+    const cases = [
+      ['Get-VM missing', `function Get-Command { param($Name,$ErrorAction) if ($Name -eq 'Get-VM') { return } else { Microsoft.PowerShell.Core\\Get-Command $Name } }
+function Get-Service { param($Name) [pscustomobject]@{ Status = 'Running' } }
+`, 'no longer installed'],
+      ['vmms missing', `function Get-Command { param($Name,$ErrorAction) [pscustomobject]@{ Name = 'Get-VM' } }
+function Get-Service { param($Name) $null }
+`, 'no longer installed'],
+      ['vmms stopped', `function Get-Command { param($Name,$ErrorAction) [pscustomobject]@{ Name = 'Get-VM' } }
+function Get-Service { param($Name) [pscustomobject]@{ Status = 'Stopped' } }
+`, 'not running'],
+    ] as const;
+    for (const [label, stubs, note] of cases) {
+      const r = runPwsh(stubs, 'vms.ps1', { BOSUN_PARAM_backends: 'hyperv' });
+      expect(r.status, label + ': ' + r.stderr).toBe(0);
+      const doc = JSON.parse(r.stdout);
+      expect(doc.vms, label).toEqual([]);
+      expect(doc.missing, label).toEqual(['hyperv']);
+      expect(doc.backends[0].ok, label).toBe(false);
+      expect(doc.backends[0].note, label).toContain(note);
+      expect(doc.summary_text, label).toBe('Hyper-V not answering');
+    }
   });
 
   it('scans Windows: Hyper-V usable with the vmms.exe version, WSL absent without a distribution', () => {
