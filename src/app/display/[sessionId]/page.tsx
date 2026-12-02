@@ -63,6 +63,13 @@ export default function DisplayPage() {
   // Connect noVNC to the Bosun WebSocket (same origin, base path kept). Re-runs on Reconnect.
   useEffect(() => {
     if (!info || !containerRef.current) return;
+    // A future non-VNC provider (for example Hyper-V screenshots + input scripts) renders its own view here; the
+    // session, the WebSocket and the MCP tools are protocol-agnostic.
+    if (info.protocol !== 'vnc') {
+      setStatus('error');
+      setError(`This console type (${info.protocol}) is not supported by the browser console yet.`);
+      return;
+    }
     let disposed = false;
     let rfb: import('@novnc/novnc').default | null = null;
     setStatus('connecting');
