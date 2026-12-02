@@ -4,6 +4,7 @@
 # ASCII only: PowerShell 5.1 reads a BOM-less .ps1 as ANSI.
 $ErrorActionPreference = 'SilentlyContinue'
 $ProgressPreference = 'SilentlyContinue'
+$access = $env:BOSUN_PARAM_access
 $usable = $false
 $note = ''
 $vmPath = ''; $vhdPath = ''; $switches = @()

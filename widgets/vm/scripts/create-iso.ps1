@@ -6,6 +6,15 @@
 # ASCII only: PowerShell 5.1 reads a BOM-less .ps1 as ANSI.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+$name = $env:BOSUN_PARAM_name
+$vcpus = $env:BOSUN_PARAM_vcpus
+$memory = $env:BOSUN_PARAM_memory
+$disk = $env:BOSUN_PARAM_disk
+$iso = $env:BOSUN_PARAM_iso
+$ostype = $env:BOSUN_PARAM_ostype
+$network = $env:BOSUN_PARAM_network
+$start = $env:BOSUN_PARAM_start
+$access = $env:BOSUN_PARAM_access
 try {
   if ($name -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$') { throw 'invalid VM name' }
   if ($vcpus -notmatch '^[0-9]{1,3}$') { throw 'vCPUs must be a whole number' }

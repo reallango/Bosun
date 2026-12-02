@@ -5,6 +5,10 @@
 # ASCII only: PowerShell 5.1 reads a BOM-less .ps1 as ANSI.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
+$url = $env:BOSUN_PARAM_url
+$filename = $env:BOSUN_PARAM_filename
+$sha256 = $env:BOSUN_PARAM_sha256
+$size_bytes = $env:BOSUN_PARAM_size_bytes
 try {
   if ($url -notmatch '^https://[^"'' ]+$') { throw 'the URL must start with https:// and contain no quotes or spaces' }
   if ($filename -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,99}\.(iso|ISO)$') { throw 'the file name must end in .iso and use letters, digits, dots, underscores and dashes' }

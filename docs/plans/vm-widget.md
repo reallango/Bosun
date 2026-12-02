@@ -258,6 +258,16 @@ The forms read what the host reports: libvirt pools and networks (`virsh pool-li
 Hyper-V switches (`Get-VMSwitch`) and the default VM/VHD paths (`Get-VMHost`). The dataset is read-only, short-timeout,
 and needs `vm.view`.
 
+### Limitations
+
+- **Hyper-V parameter channel.** A Windows package script has no stdin channel today, so all parameters travel in the
+  PowerShell command text, visible to local administrators in the process list and in process-creation audit logs when
+  enabled. This includes the cloud-init password hash and console key sequences. libvirt sends `text` parameters on
+  stdin. PR #132's Windows stdin transport is the fix.
+- **`create_cloud.password` is a plain tool argument.** An AI caller puts the password in its conversation. The
+  follow-up is a `secret:<name>` handle resolved by `resolveSecretRef` (PR #144) as an approved sink whose output is
+  only the hash.
+
 ### Graphical console (merged)
 
 Widget API levels 21 and 22 added the `display` action, the console page, the ws-server bridge and the `display_*` MCP

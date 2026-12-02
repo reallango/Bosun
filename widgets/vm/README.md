@@ -232,6 +232,16 @@ runs `Stop-VM -TurnOff` when forced, then `Remove-VM -Force`; it removes only VH
 host bridges, Hyper-V switches (`Get-VMSwitch`) and the default VM/VHD paths (`Get-VMHost`). The list is read-only and
 has a short timeout.
 
+### Limitations
+
+- **Hyper-V parameters are on the command line.** Windows has no stdin channel for a package script today, so every
+  parameter travels in the PowerShell command text, which a local administrator can see in the process list and in
+  process-creation audit logs when those are enabled. That includes the cloud-init password *hash* and console key
+  sequences. libvirt sends `text` parameters on stdin instead. A Windows stdin transport (PR #132) would close this gap.
+- **`create_cloud.password` is still a plain tool argument.** An AI that calls the action therefore puts the password
+  in its conversation. The follow-up is to accept a `secret:<name>` handle and resolve it with `resolveSecretRef`
+  (PR #144) as an approved sink whose output is only the SHA-512 crypt hash.
+
 ### Graphical console
 
 A running (or paused) VM shows **Console** when its backend offers a display. The button opens

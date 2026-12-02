@@ -4,6 +4,14 @@
 # they are differencing disks; every kept disk is named in the result.
 # ASCII only: PowerShell 5.1 reads a BOM-less .ps1 as ANSI.
 $ErrorActionPreference = 'Stop'
+$backend = $env:BOSUN_PARAM_backend
+$id = $env:BOSUN_PARAM_id
+$name = $env:BOSUN_PARAM_name
+$confirm = $env:BOSUN_PARAM_confirm
+$force = $env:BOSUN_PARAM_force
+$delete_disks = $env:BOSUN_PARAM_delete_disks
+$access = $env:BOSUN_PARAM_access
+if ($backend -ne 'hyperv') { Write-Output 'ERROR: unsupported backend'; exit 2 }
 try {
   $vm = Get-VM -Id $id -ErrorAction SilentlyContinue
   if (-not $vm) { throw 'this VM was not found; it may already be deleted' }
