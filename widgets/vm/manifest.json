@@ -1792,6 +1792,11 @@
             "script": "vms",
             "cacheSec": 30,
             "permission": "vm.view"
+          },
+          "inventory": {
+            "script": "inventory",
+            "cacheSec": 0,
+            "permission": "vm.view"
           }
         },
         "looks": {
@@ -2295,13 +2300,6 @@
               ]
             }
           ]
-        },
-        "datasets": {
-          "inventory": {
-            "script": "inventory",
-            "cacheSec": 0,
-            "permission": "vm.view"
-          }
         },
         "screens": {
           "create_iso": {
