@@ -38,7 +38,7 @@ try {
     $h = (Get-FileHash -Algorithm SHA256 -Path $part).Hash.ToLower()
     if ($h -ne '@@SHA@@'.ToLower()) { throw ('SHA-256 mismatch: expected @@SHA@@, got ' + $h) }
   }
-  if ([int64]'@@SIZE@@' -gt 0) {
+  if ('@@SIZE@@') {
     $n = (Get-Item -LiteralPath $part).Length
     if ($n -ne [int64]'@@SIZE@@') { throw ('size mismatch: expected @@SIZE@@ bytes, got ' + $n) }
   }
