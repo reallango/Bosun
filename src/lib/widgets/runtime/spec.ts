@@ -121,9 +121,12 @@ export interface ActionSpec {
   /**
    * `command` runs a command on the host; `terminal` opens an interactive terminal running a command of the package (see `terminal`);
    * `script` (version 2) runs the first of `variants` whose condition holds; `power` (level 19) runs Bosun's built-in
-   * server restart/shutdown; `screen` opens one of the widget's screens.
+   * server restart/shutdown; `screen` opens one of the widget's screens; `display` (level 21) runs a script that prints
+   * a remote display's endpoint, which core opens in a console page and exposes to MCP.
    */
-  kind: 'command' | 'terminal' | 'script' | 'screen' | 'power';
+  kind: 'command' | 'terminal' | 'script' | 'screen' | 'power' | 'display';
+  /** Display actions only: the package script that prints the endpoint (`protocol=vnc`, `host=`, `port=`, optional `password=`). */
+  display?: { script: string };
   /** A `screen` action opens this screen of the widget with the row it was clicked on as its context (it runs nothing). */
   screen?: string;
   /** A `power` action: which built-in server power operation the button runs. Its permission is fixed by Bosun. */
@@ -679,6 +682,35 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
         id, label, ...(description ? { description } : {}), ...(raw.icon ? { icon: raw.icon as ActionSpec['icon'] } : {}), permission: raw.permission,
         kind: 'script', runtime: 'registry', as: 'service', command: '', params: sparams.value, timeoutSec: 60, ...stail.value,
         ...(starget.value ? { target: starget.value } : {}),
+      },
+    };
+  }
+
+  if (raw.kind === 'display') {
+    // Level 21: a package script prints the endpoint of a remote display; core owns the session, the page, the bridge
+    // and the MCP tools (see src/lib/display). It runs as the script's account and has parameters like a script action.
+    if (!v2) return fail(`${where}: display actions need spec version 2`);
+    if (!isObj(raw.display) || typeof raw.display.script !== 'string' || !(raw.display.script in v2.scripts)) {
+      return fail(`${where}: "display" needs "script": one of the package scripts`);
+    }
+    if ((typeof raw.command === 'string' && raw.command !== '') || raw.windowsCommand !== undefined
+      || raw.variants !== undefined || raw.screen !== undefined || raw.job === true || raw.stores !== undefined || raw.configMap !== undefined) {
+      return fail(`${where}: a display action runs its one display script: it has no command, variants, screen, job or stored output`);
+    }
+    const script = v2.scripts[raw.display.script];
+    const sparams = actionParams(raw, where);
+    if (!sparams.ok) return sparams;
+    const stail = actionTail(raw, where);
+    if (!stail.ok) return stail;
+    const dtarget = validateTarget(raw.target, where, Object.keys(sparams.value));
+    if (!dtarget.ok) return fail(dtarget.error);
+    return {
+      ok: true,
+      value: {
+        id, label, ...(description ? { description } : {}), ...(raw.icon ? { icon: raw.icon as ActionSpec['icon'] } : {}), permission: raw.permission,
+        kind: 'display', display: { script: raw.display.script }, as: script.as, command: '', params: sparams.value, timeoutSec: script.timeoutSec,
+        ...stail.value, result: 'none', after: 'none',
+        ...(dtarget.value ? { target: dtarget.value } : {}),
       },
     };
   }

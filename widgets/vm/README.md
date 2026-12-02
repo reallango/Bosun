@@ -1,7 +1,8 @@
 # Virtual Machines
 
 Finds the VM software on a Linux or Windows host, says plainly whether Bosun can use it as the account it logs in
-with, lists the virtual machines of the backends it can use, and controls their power. **libvirt / KVM on Linux and
+with, lists the virtual machines of the backends it can use, controls their power, and opens a graphical console
+(libvirt/VNC now; Hyper-V later). **libvirt / KVM on Linux and
 Hyper-V on Windows are supported**; the other VM software a host runs is detected and reported with the reason, but not
 listed or controlled yet.
 
@@ -178,6 +179,32 @@ shows that line as a failure toast.
 A graceful shutdown takes as long as the guest needs, so the action returns as soon as the request is made and the list
 is refreshed; the VM stays "running" until the guest has stopped.
 
+### Graphical console
+
+A running VM shows **Console** when its backend reports a VNC display. The button opens
+`/display/<sessionId>` in a new tab: Bosun's own page, with bundled noVNC (MPL-2.0), a scale-to-fit screen, fullscreen,
+Ctrl+Alt+Del, "paste text", connection status and Reconnect. The page's WebSocket goes to Bosun's ws-server, which
+bridges it to `127.0.0.1:<vnc port>` on the VM host over the SSH connection Bosun already has: no new port, no CDN, and
+it works behind a reverse proxy (the URL keeps the base path and uses `wss` under https). Each session is single-use:
+the bridge claims it, so a second WebSocket for the same id is refused. Reconnect asks for a fresh session.
+
+Many libvirt domains have no VNC display. The row then shows **Enable console** (`vm.control`, with a confirmation):
+it adds `<graphics type='vnc' listen='127.0.0.1' autoport='yes'/>`, a video device if missing, and a USB tablet (an
+absolute pointer, so clicks land on the right spot) to the persistent definition. The change takes effect after the next
+full power off and start, **not** after a reboot. The VM package only prints the endpoint
+(`virsh domdisplay --type vnc <uuid>` gives the display number; the live `dumpxml` `port` is the TCP port, with 5900 +
+the display number as the fallback; `--security-info` supplies a VNC password when permitted);
+the display action kind, the session, the page, the bridge and the MCP tools are core (widget API level 21), so another
+package can offer a display the same way.
+
+If VNC listens on a non-local address, the console still connects through `127.0.0.1` and the page shows a warning:
+the console is reachable from the network.
+
+The same display is available to an AI through the core MCP tools `display_screenshot`, `display_click`, `display_move`,
+`display_scroll`, `display_type` and `display_key` (they take the display session id, or `server_id` + `vm_id`). Each
+tool says to take a screenshot first and another after the action. Input actions are audited with their coordinates;
+typed text is audited by its length only, never its content.
+
 ## Permissions
 
 - `vm.view` (viewer): see the widget, the backends a scan found and the VMs it lists.
@@ -194,6 +221,8 @@ The shell tests in `src/lib/widgets/vm-package.test.ts` set `BOSUN_TEST_ROOT` to
 `PATH` (`apt-get`, `dpkg`, `virsh`, `systemctl`, `id`, `getent`, `usermod`, `sudo`, `ps`, `systemd-detect-virt`,
 `docker`, `podman`). The scripts never read the machine running the tests, so the same suite passes on the Alpine image
 build.
+- `vm.console` (operator, high risk): open a VM's graphical console and, through MCP, click and type inside the guest. It is
+  as powerful as control of the VM. Sessions are bound to the user, expire, close with the tab, and are audited.
 
 ## Files
 
@@ -212,6 +241,10 @@ per supported backend, and the scan/install fragments, inserted at the top of ea
   `ERROR: …` and exits non-zero.
 - `scripts/install.sh` / `scripts/install.ps1`: the Stage 2 install job. Prints `[step]` lines, the new scan JSON and
   `DONE …`, or `ERROR: …` and exits non-zero.
+- `scripts/display.sh` / `scripts/display.ps1`: the console endpoint of one VM (`id`, `access`). Prints `protocol=…`
+  lines or `ERROR: …`. The PowerShell version is a stub until the Hyper-V provider lands.
+- `scripts/enable-console.sh` / `scripts/enable-console.ps1`: add a local VNC console to a domain that has none
+  (`id`, `access`). Prints `DONE …` or `ERROR: …`; the PowerShell version is a stub until the Hyper-V provider lands.
 
 The package has no settings of its own, and every script parameter has a default except `backends` (which a scan always
 fills), so a widget saved by 0.2.0 keeps working without a rescan.

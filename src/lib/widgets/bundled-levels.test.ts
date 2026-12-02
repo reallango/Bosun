@@ -168,6 +168,8 @@ function widgetLevel(w: Obj): number {
     if (!isObj(a)) continue;
     if (isObj(a.target) && given(a.target, 'byKind')) bump(9);
     if (given(a, 'invalidates')) bump(19);
+    // Level 21: a display action runs a package script that prints a remote display endpoint.
+    if (a.kind === 'display') bump(21);
     if (a.stores === 'config' || given(a, 'configMap')) bump(20);
     if (Array.isArray(a.variants)) for (const v of a.variants) if (isObj(v) && given(v, 'before')) bump(9);
     if (isObj(a.params)) for (const p of Object.values(a.params)) {
@@ -222,8 +224,8 @@ describe('every bundled package declares the API level it uses', () => {
       const raw = JSON.parse(fs.readFileSync(path.join(widgetsDir(), id, 'manifest.json'), 'utf8')) as Obj;
       const needed = manifestLevel(raw);
       const declared = requiredApiLevel(isObj(raw.requires) ? (raw.requires as never) : undefined);
-      // Derived from the README's history table; 20 is the newest level this build knows.
-      expect(needed).toBeLessThanOrEqual(20);
+      // Derived from the README's history table; 21 is the newest level this build knows.
+      expect(needed).toBeLessThanOrEqual(21);
       expect(declared).toBeGreaterThanOrEqual(needed);
     });
   }
@@ -274,6 +276,14 @@ describe('every bundled package declares the API level it uses', () => {
       version: 2, view: { blocks: [{ type: 'view', path: 'config.items', view: { type: 'table', columns: [{ title: 'Name', value: '{name}' }] } }] },
     } }] };
     expect(manifestLevel(settingPath)).toBe(20);
+  });
+
+  it('asks for level 21 for a display action', () => {
+    const display = { widgets: [{ type: 'sample', spec: {
+      version: 2, scripts: { show: { as: 'service', linux: 'scripts/show.sh' } },
+      actions: [{ id: 'console', label: 'Console', permission: 'sample.view', kind: 'display', display: { script: 'show' }, target: { kind: 'vm', param: 'id' } }],
+    } }] };
+    expect(manifestLevel(display)).toBe(21);
   });
 
   it('asks for level 19 for badge tones and an invalidating action', () => {

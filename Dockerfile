@@ -72,6 +72,8 @@ COPY --from=builder /app/src/lib/secrets.js ./src/lib/secrets.js
 COPY --from=builder /app/src/lib/net/client-ip.js ./src/lib/net/client-ip.js
 # API terminal (ws-server.js): session handler, pure helpers and the shell-account checks.
 COPY --from=builder /app/src/lib/terminal ./src/lib/terminal
+# Remote display (ws-server.js): the browser-to-SSH bridge for graphical consoles.
+COPY --from=builder /app/src/lib/display ./src/lib/display
 COPY --from=builder /app/src/lib/ssh/shell-account.js /app/src/lib/ssh/windows-shell-account.js ./src/lib/ssh/
 # Package widget data shaping and host script running, shared by the web app and the poller.
 COPY --from=builder /app/src/lib/widgets/runtime/data.js /app/src/lib/widgets/runtime/script-run.js /app/src/lib/widgets/runtime/script-compose.js /app/src/lib/widgets/runtime/cond.js ./src/lib/widgets/runtime/

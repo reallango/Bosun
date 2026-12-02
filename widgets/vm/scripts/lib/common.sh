@@ -68,6 +68,22 @@ summary_add() { summary="${summary}${summary:+; }$(backend_name "$1") $2"; }
 
 # add_row backend id name state vcpus memory_mb disk_gb uptime autostart os [kind]. vcpus, memory_mb, disk_gb and uptime
 # may be `null` when the backend does not know them; `detail_text` is the one-line summary the list shows.
+# Print a domain XML with a local VNC console added before </devices>, plus a video device and a USB tablet when the
+# definition has none. Absolute pointer input (the tablet) is what makes clicks land on the right spot over VNC.
+vm_enable_console_xml() {
+  awk "
+    /<\/devices>/ && !done {
+      print \"    <graphics type='vnc' listen='127.0.0.1' autoport='yes'/>\"
+      if (!video) print \"    <video><model type='virtio'/></video>\"
+      if (!tablet) print \"    <input type='tablet' bus='usb'/>\"
+      done=1
+    }
+    /<video/ { video=1 }
+    /<input[^>]*type='tablet'/ { tablet=1 }
+    { print }
+  "
+}
+
 add_row() {
   _vcpus=$(jnum "$5")
   _mem=$(jnum "$6")
@@ -83,7 +99,7 @@ add_row() {
   [ -n "${10}" ] && _detail="$_detail · ${10}"
   _auto=null
   [ "$9" != null ] && _auto="\"$(esc "$9")\""
-  row="{\"backend\":\"$(esc "$1")\",\"backend_name\":\"$(esc "$(backend_name "$1")")\",\"id\":\"$(esc "$2")\",\"name\":\"$(esc "$3")\",\"state\":\"$(esc "$4")\",\"vcpus\":$_vcpus,\"memory_mb\":$_mem,\"disk_gb\":$_disk,\"uptime\":$_up,\"uptime_text\":\"$(esc "$(fmt_uptime "$_up")")\",\"detail_text\":\"$(esc "$_detail")\",\"autostart\":$_auto,\"os\":\"$(esc "${10}")\",\"kind\":\"$(esc "${11:-vm}")\",\"access\":\"$(esc "$access")\"}"
+  row="{\"backend\":\"$(esc "$1")\",\"backend_name\":\"$(esc "$(backend_name "$1")")\",\"id\":\"$(esc "$2")\",\"name\":\"$(esc "$3")\",\"state\":\"$(esc "$4")\",\"vcpus\":$_vcpus,\"memory_mb\":$_mem,\"disk_gb\":$_disk,\"uptime\":$_up,\"uptime_text\":\"$(esc "$(fmt_uptime "$_up")")\",\"detail_text\":\"$(esc "$_detail")\",\"autostart\":$_auto,\"os\":\"$(esc "${10}")\",\"kind\":\"$(esc "${11:-vm}")\",\"access\":\"$(esc "$access")\",\"console\":\"$(esc "${console_kind:-}")\",\"console_available\":${console_available:-null},\"console_note\":\"$(esc "${console_note:-}")\"}"
   rows="${rows}${rows:+,}$row"
   total=$((total + 1))
   if [ "$4" = running ]; then

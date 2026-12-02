@@ -96,7 +96,8 @@ Both are useful beyond VMs (for example Docker or Ollama could stop polling a ho
 - Permissions: `vm.view`, `vm.scan`, `vm.control` (start, shutdown, reboot, suspend, resume), `vm.force` (force off,
   reset), `vm.snapshot`, `vm.console`, `vm.install` (Stage 2), `vm.manage` (create and delete, Stage 3).
   Destructive actions ask for confirmation.
-- Text console: the existing terminal action type (`virsh console` serial console) under `vm.console`.
+- Text console: the existing terminal action type (`virsh console` serial console) under `vm.console`. The graphical
+  console uses the same permission: it is as powerful as control of the VM (the console can type and click inside it).
 
 ### Stage 1 phases
 
@@ -199,12 +200,18 @@ production host.
 - **Delete:** confirmation that names the VM; option to keep or delete its disks; refuse while running unless forced.
 - **Storage and networks:** choose from what the backend reports (libvirt pools and networks, Hyper-V switches,
   Proxmox storages and bridges).
-- **Graphical console (core feature, generic):**
-  - libvirt and Proxmox expose VNC or SPICE; the browser side is noVNC, tunnelled through Bosun's ws-server over the
-    existing SSH connection (no new open ports).
-  - Hyper-V has no VNC; its console is RDP (VMConnect enhanced session). A browser console would need an RDP-to-web
-    gateway, which is much more work, so Hyper-V likely relies on cloud-init and RDP to the guest at first.
-  - The core part would be a generic "remote display" terminal-like action, so any package can offer one.
+- **Graphical console (core feature, generic) — in progress (libvirt/VNC now, Hyper-V later):**
+  - Widget API level 21 adds a `display` action: a package script prints `protocol=vnc`, `host=127.0.0.1`, `port=N`,
+    optional `password`/`name`/`warning`. Core owns the session, the console page (`/display/<sessionId>`), the
+    ws-server bridge, the bundled noVNC page and the `display_*` MCP tools (screenshot, click, move, scroll, type, key).
+  - libvirt: `virsh domdisplay --type vnc <uuid>` gives the VNC display number (0, 1, ...), not the TCP port. The
+    live `dumpxml` graphics `port` is the port (autoport is resolved there); 5900 + the display number is the fallback
+    when the XML has none or `-1`. `dumpxml --security-info` supplies a VNC password; if that is not permitted, the
+    console opens without one. Enabled with `virsh define` when missing (VNC, a video device and a USB tablet for
+    absolute clicks), effective after a full power off/start.
+  - Hyper-V has no VNC; its console is RDP (VMConnect enhanced session). A browser console needs an RDP-to-web gateway
+    or a screenshot+input provider over `Msvm_*` (findings below); it plugs into the same `display` action, page and
+    tools (the provider interface is protocol-based).
 - ISO installs (and Windows guests) wait for the graphical console.
 
 ## Testing
@@ -264,6 +271,14 @@ operator's session files and in test-bosun.
   Server 2025 — firewall rule, then delete the unattend file). First boot to SSH: about 3 minutes.
 - The Administrator password was generated on the host and returned only RSA-OAEP encrypted to the operator, so it never
   appeared in a command, an output or Bosun's audit log (which keeps the first 500 characters of each command).
+- **Hyper-V graphical console findings (live, Windows Server 2025, Gen1 VM, 2026-12-01):**
+  - `Msvm_Keyboard` has `TypeText`, `TypeKey`, `TypeScancodes`, `TypeCtrlAltDel`, and `PressKey`/`ReleaseKey`.
+  - `Msvm_SyntheticMouse` has `SetAbsolutePosition`, `ClickButton`, `SetButtonState`, `SetScrollPosition`;
+    `Msvm_PS2Mouse` only has relative movement.
+  - `Msvm_VirtualSystemManagementService.GetVirtualSystemThumbnailImage` (800x600) returned **32775 (invalid state)** on a
+    first try against the Realized settings data while the guest was booting at 640x400. Needs investigating: maybe pass
+    the VM's current resolution, or wait for video initialisation before asking. This is the screenshot source for a
+    script-based Hyper-V provider, so it blocks that provider until solved.
 - **Microsoft Defender in the eval image (definitions from 2023-12) flagged Bosun's long-script bootstrap**
   (gzip + base64 + `iex`) as `Behavior:Win32/PShellCobStager.A` and killed it: the poller saw "no output from collector
   (exit 0)" and Windows provisioning could not create the non-admin shell account. `Update-MpSignature` fixed the
@@ -437,6 +452,30 @@ Open follow-ups:
   large host (the 35 s budget for per-domain calls).
 - Confirm the UTF-8 output switch on a host whose SSH session has no console handle: the setter is guarded, so such a
   host falls back to the old code page instead of failing, and would need `chcp 65001` or the stdin transport.
+
+### Stage 3 graphical console, libvirt/VNC (`widgets/vm` 0.5.0, widget API level 21; branch `oh/vm-console`)
+- New generic remote-display subsystem in core (`src/lib/display/`): RFB 3.8 client (security None/VNC auth, Raw +
+  CopyRect + DesktopSize, PNG via `pngjs`), keysym mapping, encrypted display sessions (V34 `display_sessions`, V35
+  `used_at`), per-(principal, server, VM) connection cache, the `display_*` MCP tools, and the `/ws/display` byte bridge in
+  ws-server. noVNC (`@novnc/novnc`, MPL-2.0) is bundled and served by Bosun; the page derives its WebSocket from
+  `location` (wss under https, base path kept), so there is no new port and no CDN.
+- `display` action kind (level 21): a package script prints the endpoint; core creates a user-bound, short-lived session
+  and returns `/display/<sessionId>`. VM package: `display.sh` / `enable-console.sh` plus PowerShell stubs for Hyper-V,
+  and the `console` / `enable_console` row actions. `enable_console` adds
+  `<graphics type='vnc' listen='127.0.0.1' autoport='yes'/>`, a video device and a USB tablet; it is effective only
+  after a full power off/start. A non-local VNC listen is reported as a warning on the console page.
+- Audit: `display.open`/`display.close`/`display.reconnect`; MCP input actions log the action and coordinates; typed
+  text logs only its length. Each MCP call re-checks `vm.console` and the session owner/expiry.
+- Sessions are single-use: the bridge claims `used_at` atomically, so a second WebSocket for the same id is refused;
+  the page's Reconnect asks `POST /api/display/<id>/reconnect` for a fresh session (ownership and permission checked).
+- Live fix (2026-12-01, Ubuntu 24.04): `domdisplay` printed `vnc://127.0.0.1:0` (display 0, not port 5900). The script
+  now reads the live XML `port` and ignores `port='-1'`, with 5900 + display as the fallback; `--security-info` is used
+  for the password and the script continues without one when that is not permitted.
+- Tested: RFB against an in-process fake server (handshake, VNC auth, Raw/CopyRect/DesktopSize, pointer/key events),
+  keysym mapping, session expiry/ownership/single-use, URL building, endpoint parsing, the real
+  `display.sh`/`enable-console.sh` with a fake `virsh`, the XML edit on fixtures, and the MCP permission/audit rules.
+  Not tested live against a real VM (no KVM host in this environment), and the browser page was not opened in a real
+  browser here.
 
 ## Later backends (parked)
 

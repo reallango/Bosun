@@ -12,6 +12,7 @@ import { WidgetLoading } from '@/components/widgets/WidgetLoading';
 import { ConfirmActionDialog, apiAction } from '@/components/widgets/shared/ConfirmActionDialog';
 import { fillTemplate, getPath, type ParamSpec } from '@/lib/widgets/runtime/spec';
 import { shellSessionId } from '@/lib/widgets/runtime/shell-session';
+import { displayBasePath } from '@/lib/display/endpoint';
 import type { PublicActionLike } from '@/lib/widgets/runtime/layout';
 import { hasRole } from '@/lib/auth/levels';
 import { IconBtn, type Row } from './parts';
@@ -88,11 +89,27 @@ export function useActionRunner(o: Options) {
   /** Runs the action; throws when it fails (a confirmation dialog shows the message). Resolves with the job id for a background job. */
   const run = useCallback(async (action: PublicAction, row: Row | null, override?: Record<string, unknown>, extra?: SubmitExtra): Promise<{ jobId?: string }> => {
     setBusy(action.id);
+    // A display action opens its console in a new tab. Open the tab now, while the click's user gesture still counts (a
+    // tab opened after the request would be blocked), then point it at the console page once the session exists.
+    let displayTab: Window | null = null;
+    let displayTabUsed = false;
     try {
+      if (action.kind === 'display') {
+        displayTab = window.open('about:blank', '_blank');
+        if (displayTab) displayTab.opener = null;
+      }
       const d = await apiAction(fetchWithAuth, `/api/servers/${o.serverId}/widget-actions/${encodeURIComponent(o.widgetType)}/${encodeURIComponent(action.id)}`, 'POST', {
         params: override ?? paramsFor(action, row), ...(needsConfirm(action) ? { confirm: true } : {}), ...(o.version >= 2 ? { widgetId: o.widgetId } : {}),
         ...(extra?.origin ? { origin: extra.origin } : {}), ...(extra?.savedFrom ? { savedFrom: extra.savedFrom } : {}),
-      }) as { success?: boolean; output?: string; error?: string; exitCode?: number; timedOut?: boolean; message?: string; jobId?: string };
+      }) as { success?: boolean; output?: string; error?: string; exitCode?: number; timedOut?: boolean; message?: string; jobId?: string; display?: { url?: string; warning?: string } };
+      // The URL is relative and on this origin, so it keeps a reverse proxy's base path.
+      if (d.display?.url) {
+        const url = `${displayBasePath(window.location)}${d.display.url}`;
+        if (displayTab && !displayTab.closed) { displayTab.location.href = url; displayTabUsed = true; }
+        else window.open(url, '_blank', 'noopener,noreferrer');
+        setNotice(`${action.label}: opened in a new tab${d.display.warning ? ` — ${d.display.warning}` : ''}`);
+        return {};
+      }
       if (d.jobId) { setNotice(`${action.label} started. Follow it with the bell at the top (Tasks): its steps, its log, and the way back to this screen.`); await refreshJob(); return { jobId: d.jobId }; }   // started in the background
       const text = [d.output, d.error].filter(s => s && s.trim()).join('\n').trim();
       if (!d.success) throw new Error((d.message || text).slice(0, 300) || (d.timedOut ? 'The command timed out' : `The command failed (exit ${d.exitCode})`));
@@ -107,6 +124,7 @@ export function useActionRunner(o: Options) {
       else if (action.after === 'refresh') setTimeout(o.changed, 2500);
       return {};
     } finally {
+      if (!displayTabUsed && displayTab && !displayTab.closed) displayTab.close();
       setBusy(null);
     }
   }, [o.serverId, o.widgetType, o.widgetId, o.version, o.rowTitle, o.changed, o.templateContext, refreshJob, needsConfirm]);
