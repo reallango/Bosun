@@ -34,9 +34,10 @@ case "$display_num" in ''|*[!0-9]*) echo 'ERROR: The VM reports no VNC display; 
 xml=$(run $virsh_cmd dumpxml --security-info "$id")
 [ -n "$xml" ] || xml=$(run $virsh_cmd dumpxml "$id")
 gline=$(printf '%s' "$xml" | sed 's/></>\n</g' | grep '<graphics' | grep "type='vnc'" | head -n 1)
-password=$(printf '%s' "$gline" | sed -n "s/.*passwd='\([^']*\)'.*/\1/p" | head -n 1)
-listen=$(printf '%s' "$gline" | sed -n "s/.*listen='\([^']*\)'.*/\1/p" | head -n 1)
-port=$(printf '%s' "$gline" | sed -n "s/.*port='\([^']*\)'.*/\1/p" | head -n 1)
+# A leading space keeps `port` from matching inside `autoport` (and `passwd` from a hypothetical autopasswd).
+password=$(printf '%s' "$gline" | sed -n "s/.*[[:space:]]passwd='\([^']*\)'.*/\1/p" | head -n 1)
+listen=$(printf '%s' "$gline" | sed -n "s/.*[[:space:]]listen='\([^']*\)'.*/\1/p" | head -n 1)
+port=$(printf '%s' "$gline" | sed -n "s/.*[[:space:]]port='\([^']*\)'.*/\1/p" | head -n 1)
 case "$port" in
   ''|-1|*[!0-9]*) port=$((5900 + display_num)) ;;
 esac
