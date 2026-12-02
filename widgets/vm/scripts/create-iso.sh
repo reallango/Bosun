@@ -1,6 +1,6 @@
 #!/bin/sh
 # Virtual Machines (Linux): create a libvirt domain from an ISO. The disk is a thin qcow2 file in the default pool, under
-# a folder named after the VM. The domain is defined from `virt-install --print-xml` and started only when asked, so a
+# a folder named after the VM. The domain is defined from `virt-install --print-xml 1` and started only when asked, so a
 # create that should not start leaves a clean shut-off row. VNC on 127.0.0.1, a USB tablet and a video device are always
 # added, so the existing Console works as soon as the row appears. Windows 11 also gets a TPM (swtpm) and secure boot.
 # The fragments (common.sh, libvirt_manage.sh) are included above this comment by the package.
@@ -44,14 +44,18 @@ esac
 
 vmdir=$(lv_vm_dir "$name")
 disk="$vmdir/$name.qcow2"
+cleanup_failed() {
+  $S rm -f "$disk" 2>/dev/null || true
+  $S rmdir "$vmdir" 2>/dev/null || true
+}
 [ -e "$disk" ] && fail "a disk already exists at $disk"
 $S mkdir -p "$vmdir" || fail "cannot create the VM folder $vmdir"
-$S qemu-img create -f qcow2 "$disk" "${disk_gb}G" >/dev/null 2>&1 || fail 'cannot create the disk'
+$S qemu-img create -f qcow2 "$disk" "${disk_gb}G" >/dev/null 2>&1 || { cleanup_failed; fail 'cannot create the disk'; }
 
-set -- virt-install --name "$name" --memory "$memory" --vcpus "$vcpus" \
+set -- $S virt-install --connect qemu:///system --name "$name" --memory "$memory" --vcpus "$vcpus" \
   --disk "path=$disk,format=qcow2,bus=virtio" --cdrom "$iso" --osinfo "$osinfo" --boot "$boot" \
   --graphics 'vnc,listen=127.0.0.1' --video "$video" --input 'tablet,bus=usb' \
-  --noautoconsole --print-xml
+  --noautoconsole --print-xml 1
 [ "$ostype" = win11 ] && set -- "$@" --tpm 'backend.type=emulator,model=tpm-crb'
 case "$network" in
   none) set -- "$@" --network none ;;
@@ -59,22 +63,23 @@ case "$network" in
   bridge=*) set -- "$@" --network "bridge=${network#bridge=},model=virtio" ;;
   *) fail 'a Hyper-V switch is not a libvirt network; pick a libvirt network, a host bridge or none' ;;
 esac
-err=$(mktemp 2>/dev/null) || fail 'cannot create a temporary file'
+err=$(mktemp 2>/dev/null) || { cleanup_failed; fail 'cannot create a temporary file'; }
 xml=$( "$@" 2>"$err" )
 if [ -z "$xml" ]; then
   _why=$(sed -n '$p' "$err" | cut -c1-300)
-  rm -f "$err" "$disk"
+  rm -f "$err"; cleanup_failed
   fail "virt-install could not define the VM: ${_why:-no reason given}"
 fi
 rm -f "$err"
-xmlf=$(mktemp 2>/dev/null) || fail 'cannot create a temporary file'
+xmlf=$(mktemp 2>/dev/null) || { cleanup_failed; fail 'cannot create a temporary file'; }
 printf '%s\n' "$xml" > "$xmlf"
-if ! $S $virsh_cmd define "$xmlf" >/dev/null 2>&1; then
-  rm -f "$xmlf"
-  $S rm -f "$disk"
-  fail 'libvirt refused the domain definition'
+err=$(mktemp 2>/dev/null) || { rm -f "$xmlf"; cleanup_failed; fail 'cannot create a temporary file'; }
+if ! $S $virsh_cmd define "$xmlf" >/dev/null 2>"$err"; then
+  _why=$(sed -n '$p' "$err" | cut -c1-300)
+  rm -f "$xmlf" "$err"; cleanup_failed
+  fail "libvirt refused the domain definition: ${_why:-no reason given}"
 fi
-rm -f "$xmlf"
+rm -f "$xmlf" "$err"
 if [ "$start" = true ]; then
   $S $virsh_cmd start "$name" >/dev/null 2>&1 || fail 'the VM was defined but did not start; start it from its row'
   printf 'DONE %s was created and is starting. Its Console is ready.\n' "$name"

@@ -43,7 +43,7 @@ const TEST_ROOT = (() => {
 })();
 
 /** A PATH with the shell tools the scripts use and only the VM tools a test stubs, so the host's own tools never count. */
-const BASE_TOOLS = ['sh', 'sed', 'grep', 'cut', 'tr', 'date', 'head', 'tail', 'wc', 'ps', 'cat', 'env', 'mktemp', 'rm', 'awk', 'mkdir', 'rmdir', 'basename', 'dirname', 'find', 'sleep', 'chmod', 'nohup', 'id', 'sha256sum', 'cp', 'mv', 'sort'];
+const BASE_TOOLS = ['sh', 'sed', 'grep', 'cut', 'tr', 'date', 'head', 'tail', 'wc', 'ps', 'cat', 'env', 'mktemp', 'rm', 'awk', 'mkdir', 'rmdir', 'basename', 'dirname', 'find', 'sleep', 'chmod', 'nohup', 'id', 'sha256sum', 'sha512sum', 'install', 'cp', 'mv', 'sort'];
 function fakePath(stubs: Record<string, string> = {}): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-path-'));
   for (const tool of BASE_TOOLS) {
@@ -307,6 +307,13 @@ HVConsoleInput '${UUID_A}' 'scroll' '' '' 'left' 'false' '3' '' '' '' '' ''
     expect(JSON.parse(String(w.columns.config_schema))).toEqual([]);
   });
 
+  it('lets a create-cloud caller choose access instead of overriding it with the scan value', () => {
+    const a = action('create_cloud')!;
+    const variant = (a.variants as { script: string; args?: Record<string, string> }[])[0];
+    expect(variant.script).toBe('create_cloud');
+    expect(variant.args).toEqual({ password_hash: 'param.password' });
+  });
+
   it('gives each power action its permission, its state condition and, when destructive, a confirmation', () => {
     const running = { field: 'state', equals: 'running' };
     const expected: Record<string, { permission: string; when: unknown; confirm: boolean }> = {
@@ -475,11 +482,12 @@ exit 0
     const iso = path.join(TEST_ROOT, 'win11.iso');
     fs.writeFileSync(iso, 'iso');
     const r = runScript('create-iso.sh', {
-      name: 'lab', vcpus: '2', memory: '4096', disk: '128', iso, ostype: 'win11', network: 'none', start: 'true', access: 'direct',
+      name: 'lab', vcpus: '2', memory: '4096', disk: '128', iso, ostype: 'win11', network: 'none', start: 'true', boot_key: 'auto', access: 'direct',
     }, { virsh: virshStub('shut off'), 'virt-install': virtInstallStub, 'qemu-img': qemuImgStub, swtpm: swtpmStub });
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain('DONE');
     const args = readLog('virt-install.args');
+    expect(args).toContain('--connect qemu:///system');
     expect(args).toContain('--cdrom ' + iso);
     expect(args).toContain('--boot uefi,cdrom,hd,firmware.feature0.name=secure-boot,firmware.feature0.enabled=yes');
     expect(args).toContain('--tpm backend.type=emulator,model=tpm-crb');
@@ -487,7 +495,7 @@ exit 0
     expect(args).toContain('--input tablet,bus=usb');
     expect(args).toContain('--video vga');
     expect(args).toContain('--network none');
-    expect(args).toContain('--print-xml');
+    expect(args).toContain('--print-xml 1');
     expect(readLog('virsh.log')).toContain('define');
     expect(readLog('virsh.log')).toContain('start lab');
   });
@@ -497,7 +505,7 @@ exit 0
     const iso = path.join(TEST_ROOT, 'linux.iso');
     fs.writeFileSync(iso, 'iso');
     const r = runScript('create-iso.sh', {
-      name: 'lab', vcpus: '1', memory: '1024', disk: '10', iso, ostype: 'linux', network: 'none', start: 'false', access: 'direct',
+      name: 'lab', vcpus: '1', memory: '1024', disk: '10', iso, ostype: 'linux', network: 'none', start: 'false', boot_key: 'auto', access: 'direct',
     }, { virsh: virshStub('shut off'), 'virt-install': virtInstallStub, 'qemu-img': qemuImgStub });
     expect(r.status, r.stderr).toBe(0);
     const args = readLog('virt-install.args');
@@ -512,7 +520,7 @@ exit 0
     const iso = path.join(TEST_ROOT, 'win11b.iso');
     fs.writeFileSync(iso, 'iso');
     const r = runScript('create-iso.sh', {
-      name: 'lab', vcpus: '2', memory: '4096', disk: '128', iso, ostype: 'win11', network: 'none', start: 'true', access: 'direct',
+      name: 'lab', vcpus: '2', memory: '4096', disk: '128', iso, ostype: 'win11', network: 'none', start: 'true', boot_key: 'auto', access: 'direct',
     }, { virsh: virshStub('shut off'), 'virt-install': virtInstallStub, 'qemu-img': qemuImgStub });
     expect(r.status).not.toBe(0);
     expect(r.stdout).toContain('swtpm');
@@ -538,6 +546,7 @@ exit 0
     expect(readLog('qemu-img.args')).toContain('-b ' + base);
     expect(readLog('qemu-img.args')).toContain('-F qcow2');
     const userData = readLog('user-data.yaml');
+    expect(fs.statSync(log('user-data.yaml')).mode & 0o777).toBe(0o600);
     expect(userData).toContain('passwd: "' + hash + '"');
     expect(userData).toContain('ssh_authorized_keys');
     expect(userData).toContain('qemu-guest-agent');
@@ -547,7 +556,7 @@ exit 0
   it('refuses a relative ISO, a bad name and a missing cloud image before touching the host', () => {
     clear();
     const bad = runScript('create-iso.sh', {
-      name: 'bad name', vcpus: '2', memory: '4096', disk: '10', iso: '/tmp/x.iso', ostype: 'linux', network: 'none', start: 'true', access: 'direct',
+      name: 'bad name', vcpus: '2', memory: '4096', disk: '10', iso: '/tmp/x.iso', ostype: 'linux', network: 'none', start: 'true', boot_key: 'auto', access: 'direct',
     }, { virsh: virshStub('shut off'), 'virt-install': virtInstallStub, 'qemu-img': qemuImgStub });
     expect(bad.status).not.toBe(0);
     const missing = runScript('create-cloud.sh', {
@@ -567,7 +576,7 @@ exit 0
     fs.writeFileSync(disk, 'disk');
     fs.writeFileSync(log('dumpxml.xml'), `<domain><devices><disk type='file' device='disk'><source file='${disk}'/></disk></devices></domain>`);
     const r = runScript('delete-vm.sh', {
-      id: '11111111-1111-4111-8111-111111111111', confirm: 'lab', force: 'false', delete_disks: 'false', access: 'direct',
+      id: '11111111-1111-4111-8111-111111111111', typed_name: 'lab', force: 'false', delete_disks: 'false', access: 'direct',
     }, { virsh: virshStub('shut off') });
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain('disks were kept');
@@ -581,14 +590,14 @@ exit 0
     fs.mkdirSync(dir, { recursive: true });
     fs.writeFileSync(path.join(dir, 'lab.qcow2'), 'disk');
     const run = runScript('delete-vm.sh', {
-      id: '11111111-1111-4111-8111-111111111111', confirm: 'lab', force: 'false', delete_disks: 'false', access: 'direct',
+      id: '11111111-1111-4111-8111-111111111111', typed_name: 'lab', force: 'false', delete_disks: 'false', access: 'direct',
     }, { virsh: virshStub('running') });
     expect(run.status).not.toBe(0);
     expect(run.stdout).toContain('Force off');
     expect(readLog('virsh.log')).not.toContain('undefine');
     clear();
     const wrong = runScript('delete-vm.sh', {
-      id: '11111111-1111-4111-8111-111111111111', confirm: 'other', force: 'true', delete_disks: 'false', access: 'direct',
+      id: '11111111-1111-4111-8111-111111111111', typed_name: 'other', force: 'true', delete_disks: 'false', access: 'direct',
     }, { virsh: virshStub('running') });
     expect(wrong.status).not.toBe(0);
     expect(wrong.stdout).toContain('does not match');
@@ -605,14 +614,125 @@ exit 0
     fs.writeFileSync(outside, 'disk');
     fs.writeFileSync(log('dumpxml.xml'), `<domain><devices><disk type='file' device='disk'><source file='${inside}'/></disk><disk type='file' device='disk'><source file='${outside}'/></disk></devices></domain>`);
     const r = runScript('delete-vm.sh', {
-      id: '11111111-1111-4111-8111-111111111111', confirm: 'lab', force: 'true', delete_disks: 'true', access: 'direct',
+      id: '11111111-1111-4111-8111-111111111111', typed_name: 'lab', force: 'true', delete_disks: 'true', access: 'direct',
     }, { virsh: virshStub('running') });
     expect(r.status, r.stderr).toBe(0);
     expect(fs.existsSync(inside)).toBe(false);
     expect(fs.existsSync(outside)).toBe(true);
     expect(r.stdout).toContain(outside);
+    expect(r.stdout).toContain('outside the VM folder');
     expect(readLog('virsh.log')).toContain('destroy');
     expect(readLog('virsh.log')).toContain('undefine');
+  });
+
+  it('uses sudo for file work when the account is not root, even with direct virsh', () => {
+    clear();
+    const iso = path.join(TEST_ROOT, 'sudo.iso');
+    fs.writeFileSync(iso, 'iso');
+    const sudo = `#!/bin/sh
+[ "$1" = -n ] && shift
+echo "sudo $*" >> "$BOSUN_TEST_ROOT/sudo.log"
+[ "$1" = true ] && exit 0
+exec "$@"
+`;
+    const id = `#!/bin/sh
+if [ "$1" = -u ]; then echo 1000; exit 0; fi
+exec /usr/bin/id "$@"
+`;
+    const r = runScript('create-iso.sh', {
+      name: 'lab', vcpus: '2', memory: '2048', disk: '10', iso, ostype: 'linux', network: 'none', start: 'true', access: 'direct',
+    }, { virsh: virshStub('shut off'), 'virt-install': virtInstallStub, 'qemu-img': qemuImgStub, sudo, id });
+    expect(r.status, r.stderr).toBe(0);
+    const calls = readLog('sudo.log');
+    expect(calls).toContain('sudo mkdir');
+    expect(calls).toContain('sudo qemu-img');
+    expect(calls).toContain('sudo virt-install --connect qemu:///system');
+    expect(calls).toContain('sudo virsh -c qemu:///system define');
+  });
+
+  it('removes the disk and the VM folder when virt-install fails', () => {
+    clear();
+    const dir = path.join(imageDir, 'lab');
+    fs.rmSync(dir, { recursive: true, force: true });
+    const iso = path.join(TEST_ROOT, 'fail.iso');
+    fs.writeFileSync(iso, 'iso');
+    const fail = `#!/bin/sh
+echo 'virt-install: cannot start storage pool: Permission denied' >&2
+exit 1
+`;
+    const r = runScript('create-iso.sh', {
+      name: 'lab', vcpus: '2', memory: '2048', disk: '10', iso, ostype: 'linux', network: 'none', start: 'true', access: 'direct',
+    }, { virsh: virshStub('shut off'), 'virt-install': fail, 'qemu-img': qemuImgStub });
+    expect(r.status).not.toBe(0);
+    expect(r.stdout).toContain('cannot start storage pool');
+    expect(fs.existsSync(path.join(dir, 'lab.qcow2'))).toBe(false);
+    expect(fs.existsSync(dir)).toBe(false);
+  });
+
+  it('includes libvirt\'s error text when the domain definition is refused', () => {
+    clear();
+    const dir = path.join(imageDir, 'lab');
+    fs.rmSync(dir, { recursive: true, force: true });
+    const iso = path.join(TEST_ROOT, 'define-fail.iso');
+    fs.writeFileSync(iso, 'iso');
+    const virsh = `#!/bin/sh
+case "$*" in
+  *"list --all"*) exit 0 ;;
+  *dominfo*) exit 1 ;;
+  *pool-list*) echo default; exit 0 ;;
+  *pool-dumpxml*) echo "<pool><path>$BOSUN_TEST_ROOT/var/lib/libvirt/images</path></pool>"; exit 0 ;;
+  *define*) echo 'boom: invalid domain' >&2; exit 1 ;;
+esac
+exit 0
+`;
+    const r = runScript('create-iso.sh', {
+      name: 'lab', vcpus: '2', memory: '2048', disk: '10', iso, ostype: 'linux', network: 'none', start: 'true', access: 'direct',
+    }, { virsh, 'virt-install': virtInstallStub, 'qemu-img': qemuImgStub });
+    expect(r.status).not.toBe(0);
+    expect(r.stdout).toContain('libvirt refused the domain definition: boom: invalid domain');
+    expect(fs.existsSync(dir)).toBe(false);
+  });
+
+  it('verifies the Debian cloud image against its SHA-512 sums file', () => {
+    const cloud = path.join(imageDir, 'bosun-cloud');
+    fs.rmSync(cloud, { recursive: true, force: true });
+    fs.mkdirSync(cloud, { recursive: true });
+    const content = 'debian-cloud-image';
+    const sha = createHash('sha512').update(content).digest('hex');
+    const curl = `#!/bin/sh
+out=''
+url=''
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    -L|--fail|--silent|--show-error) shift ;;
+    *) url="$1"; shift ;;
+  esac
+done
+case "$url" in
+  *SHA512SUMS) printf '%s  %s\n' '${sha}' 'debian-12-genericcloud-amd64.qcow2' > "$out" ;;
+  *) printf '%s' '${content}' > "$out" ;;
+esac
+`;
+    const r = runScript('fetch-image.sh', { image: 'debian-12' }, { curl });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('was cached');
+    expect(fs.readFileSync(path.join(cloud, 'debian-12.qcow2'), 'utf8')).toBe(content);
+  });
+
+  it('says why a disk inside the VM folder was kept', () => {
+    clear();
+    const dir = path.join(imageDir, 'lab');
+    fs.rmSync(dir, { recursive: true, force: true });
+    fs.mkdirSync(dir, { recursive: true });
+    const notFile = path.join(dir, 'notfile.qcow2');
+    fs.mkdirSync(notFile);
+    fs.writeFileSync(log('dumpxml.xml'), `<domain><devices><disk type='file' device='disk'><source file='${notFile}'/></disk></devices></domain>`);
+    const r = runScript('delete-vm.sh', {
+      id: '11111111-1111-4111-8111-111111111111', typed_name: 'lab', force: 'false', delete_disks: 'true', access: 'direct',
+    }, { virsh: virshStub('shut off') });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('notfile.qcow2 (not a regular file)');
   });
 
   it('lists the ISO folders, networks, bridges, pools and swtpm for the forms', () => {
@@ -681,7 +801,7 @@ describe('vm create and delete (Hyper-V)', () => {
   it('writes the delete safety rules into delete-vm.ps1', () => {
     const t = read('delete-vm.ps1');
     expect(t).toContain('Get-VM -Id $id');
-    expect(t).toContain('$confirm -ne $vm.Name');
+    expect(t).toContain('$typed_name -ne $vm.Name');
     expect(t).toContain("$state -ne 'Off' -and $force -ne 'true'");
     expect(t).toContain('Stop-VM -VM $vm -TurnOff -Force');
     expect(t).toContain('Remove-VM -VM $vm -Force');
@@ -707,9 +827,13 @@ function Set-VMKeyProtector { param($VMName,[switch]$NewLocalKeyProtector) $scri
 function Enable-VMTPM { param($VMName) $script:log += 'Enable-VMTPM' }
 function Add-VMDvdDrive { param($VMName,$Path) $script:log += "Add-VMDvdDrive $Path" }
 function Get-VMDvdDrive { param($VMName) [pscustomobject]@{ Path = 'dvd' } }
+function Get-VMNetworkAdapter { param($VMName,$ErrorAction) [pscustomobject]@{ Name = 'Network Adapter' } }
+function Remove-VMNetworkAdapter { param($InputObject,$VMName,$ErrorAction) $script:log += 'Remove-VMNetworkAdapter' }
 function Start-VM { param($Name) $script:log += 'Start-VM' }
 function Test-Path { param($LiteralPath,$PathType) return $true }
 function New-Item { param($ItemType,[switch]$Force,$Path) }
+function Get-CimInstance { param($Namespace,$ClassName,$Filter,$ErrorAction) return $null }
+function Get-CimAssociatedInstance { param($InputObject,$ResultClassName,$ErrorAction) return $null }
 `;
   const runHyperv = (script: string, stub: string, params: Record<string, string>) => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-hyperv-'));
@@ -727,7 +851,7 @@ function New-Item { param($ItemType,[switch]$Force,$Path) }
     if (!hasPwsh) return;
     const r = runHyperv('create-iso.ps1', hypervCreateStub, {
       name: 'lab', vcpus: '2', memory: '4096', disk: '128', iso: 'C:\\ISOs\\win11.iso', ostype: 'win11',
-      network: 'none', start: 'true', access: 'direct',
+      network: 'none', start: 'true', boot_key: 'auto', access: 'direct',
     });
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain('New-VM gen=2');
@@ -735,6 +859,7 @@ function New-Item { param($ItemType,[switch]$Force,$Path) }
     expect(r.stdout).toContain('Set-VMKeyProtector');
     expect(r.stdout).toContain('Enable-VMTPM');
     expect(r.stdout).toContain('Add-VMDvdDrive C:\\ISOs\\win11.iso');
+    expect(r.stdout).toContain('Remove-VMNetworkAdapter');
     expect(r.stdout).toContain('Start-VM');
   });
 
@@ -742,12 +867,13 @@ function New-Item { param($ItemType,[switch]$Force,$Path) }
     if (!hasPwsh) return;
     const r = runHyperv('create-iso.ps1', hypervCreateStub, {
       name: 'lab', vcpus: '2', memory: '2048', disk: '20', iso: 'C:\\ISOs\\linux.iso', ostype: 'linux',
-      network: 'none', start: 'false', access: 'direct',
+      network: 'none', start: 'false', boot_key: 'auto', access: 'direct',
     });
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain('template=MicrosoftUEFICertificateAuthority');
     expect(r.stdout).not.toContain('Enable-VMTPM');
     expect(r.stdout).not.toContain('Start-VM');
+    expect(r.stdout).toContain('Remove-VMNetworkAdapter');
   });
 
   it('refuses a running Hyper-V VM without force off, and deletes only disks inside the VM folder', () => {
@@ -767,12 +893,12 @@ function Stop-VM { param($VM,[switch]$TurnOff,[switch]$Force) $script:log += 'St
 function Remove-VM { param($VM,[switch]$Force) $script:log += 'Remove-VM' }
 function Remove-Item { param($LiteralPath,[switch]$Force,$ErrorAction) $script:log += "Remove-Item $LiteralPath" }
 `;
-    const base = { backend: 'hyperv', id: '11111111-1111-4111-8111-111111111111', name: 'lab', confirm: 'lab', access: 'direct' };
+    const base = { backend: 'hyperv', id: '11111111-1111-4111-8111-111111111111', name: 'lab', typed_name: 'lab', access: 'direct' };
     const noForce = runHyperv('delete-vm.ps1', stub, { ...base, force: 'false', delete_disks: 'true' });
     expect(noForce.status).not.toBe(0);
     expect(noForce.stdout).toContain('Force off first');
     expect(noForce.stdout).not.toContain('Remove-VM');
-    const wrong = runHyperv('delete-vm.ps1', stub, { ...base, confirm: 'other', force: 'true', delete_disks: 'true' });
+    const wrong = runHyperv('delete-vm.ps1', stub, { ...base, typed_name: 'other', force: 'true', delete_disks: 'true' });
     expect(wrong.status).not.toBe(0);
     expect(wrong.stdout).toContain('does not match');
     const forced = runHyperv('delete-vm.ps1', stub, { ...base, force: 'true', delete_disks: 'true' });
@@ -780,7 +906,51 @@ function Remove-Item { param($LiteralPath,[switch]$Force,$ErrorAction) $script:l
     expect(forced.stdout).toContain('Stop-VM');
     expect(forced.stdout).toContain('Remove-VM');
     expect(forced.stdout).toContain('Remove-Item ' + path.join(os.tmpdir(), 'vm-hyperv-del', 'Hyper-V/lab/a.vhdx'));
+    expect(forced.stdout).toContain('Remove-Item ' + path.join(os.tmpdir(), 'vm-hyperv-del', 'Hyper-V/lab'));
     expect(forced.stdout).not.toContain('Remove-Item ' + path.join(os.tmpdir(), 'vm-hyperv-del', 'other.vhdx'));
+  });
+
+  it('keeps a VM that was created but could not start, and reports Hyper-V\'s reason', () => {
+    if (!hasPwsh) return;
+    const marker = path.join(os.tmpdir(), 'vm-hyperv-start-fail-' + process.pid);
+    fs.rmSync(marker, { force: true });
+    const stub = `${hypervCreateStub}
+function Start-VM { param($Name) throw 'Not enough memory in the system to start the virtual machine.' }
+function Remove-VM { param($VM,[switch]$Force) Set-Content -LiteralPath '${marker}' -Value 'called' }
+`;
+    const r = runHyperv('create-iso.ps1', stub, {
+      name: 'lab', vcpus: '2', memory: '2048', disk: '20', iso: 'C:\\ISOs\\win11.iso', ostype: 'win11',
+      network: 'none', start: 'true', boot_key: 'auto', access: 'direct',
+    });
+    expect(r.status).not.toBe(0);
+    expect(r.stdout).toContain('Created, but it could not start');
+    expect(r.stdout).toContain('Not enough memory');
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it('sends a boot key for Windows (auto), not for Linux, and keeps a switch adapter', () => {
+    if (!hasPwsh) return;
+    const stub = `${hypervCreateStub}
+function Get-CimInstance { param($Namespace,$ClassName,$Filter,$ErrorAction) [pscustomobject]@{ Name = 'lab' } }
+function Get-CimAssociatedInstance { param($InputObject,$ResultClassName,$ErrorAction) [pscustomobject]@{ Name = 'keyboard' } }
+function Invoke-CimMethod { param($InputObject,$MethodName,$Arguments,$ErrorAction) $script:log += $MethodName; [pscustomobject]@{} }
+function Start-Sleep { param($Milliseconds) }
+`;
+    const win = runHyperv('create-iso.ps1', stub, {
+      name: 'lab', vcpus: '2', memory: '2048', disk: '20', iso: 'C:\\ISOs\\win11.iso', ostype: 'win11',
+      network: 'none', start: 'true', boot_key: 'auto', access: 'direct',
+    });
+    expect(win.status, win.stderr).toBe(0);
+    expect(win.stdout).toContain('PressKey');
+    expect(win.stdout).toContain('ReleaseKey');
+    const linux = runHyperv('create-iso.ps1', stub, {
+      name: 'lab', vcpus: '2', memory: '2048', disk: '20', iso: 'C:\\ISOs\\linux.iso', ostype: 'linux',
+      network: 'switch=Lab', start: 'true', boot_key: 'auto', access: 'direct',
+    });
+    expect(linux.status, linux.stderr).toBe(0);
+    expect(linux.stdout).toContain('New-VM gen=2 switch=Lab');
+    expect(linux.stdout).not.toContain('Remove-VMNetworkAdapter');
+    expect(linux.stdout).not.toContain('PressKey');
   });
 
   it('reads every declared parameter from BOSUN_PARAM_* in the new Windows scripts', () => {

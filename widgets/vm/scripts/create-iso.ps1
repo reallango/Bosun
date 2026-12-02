@@ -14,6 +14,7 @@ $iso = $env:BOSUN_PARAM_iso
 $ostype = $env:BOSUN_PARAM_ostype
 $network = $env:BOSUN_PARAM_network
 $start = $env:BOSUN_PARAM_start
+$boot_key = $env:BOSUN_PARAM_boot_key
 $access = $env:BOSUN_PARAM_access
 try {
   if ($name -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$') { throw 'invalid VM name' }
@@ -39,6 +40,7 @@ try {
     $p = @{ Name = $name; Generation = 2; MemoryStartupBytes = ([int64]$memory * 1MB); NewVHDPath = $vhd; NewVHDSizeBytes = ([int64]$disk * 1GB) }
     if ($switch) { $p.SwitchName = $switch }
     $vm = New-VM @p
+    if ($network -eq 'none') { Get-VMNetworkAdapter -VMName $name -ErrorAction Stop | Remove-VMNetworkAdapter -ErrorAction Stop }
     Set-VM -VM $vm -ProcessorCount ([int]$vcpus) -StaticMemory -AutomaticCheckpointsEnabled $false
     $template = if ($ostype -eq 'linux') { 'MicrosoftUEFICertificateAuthority' } else { 'MicrosoftWindows' }
     Set-VMFirmware -VM $vm -EnableSecureBoot On -SecureBootTemplate $template
@@ -49,13 +51,25 @@ try {
     Add-VMDvdDrive -VMName $name -Path $iso
     $dvd = Get-VMDvdDrive -VMName $name
     Set-VMFirmware -VMName $name -FirstBootDevice $dvd
-    if ($start -eq 'true') { Start-VM -Name $name }
+    if ($start -eq 'true') {
+      try { Start-VM -Name $name }
+      catch {
+        $why = ([string]$_.Exception.Message) -replace "[\r\n]+", ' '
+        Write-Output ('ERROR: Created, but it could not start: ' + $why)
+        exit 1
+      }
+    }
   } catch {
     if ($vm) { try { Stop-VM -VM $vm -TurnOff -Force -ErrorAction SilentlyContinue } catch {}; try { Remove-VM -VM $vm -Force -ErrorAction SilentlyContinue } catch {} }
     if (Test-Path -LiteralPath $vhd) { Remove-Item -LiteralPath $vhd -Force -ErrorAction SilentlyContinue }
     throw
   }
   if ($start -eq 'true') {
+    $press = $boot_key
+    if (-not $press -or $press -eq 'auto') {
+      if ($ostype -eq 'win11' -or $ostype -eq 'windows') { $press = 'true' } else { $press = 'false' }
+    }
+    if ($press -eq 'true') { HVBootKey $name }
     Write-Output ('DONE ' + $name + ' was created and is starting. Its Console is ready.')
   } else {
     Write-Output ('DONE ' + $name + ' was created and is shut off. Start it from its row; its Console is ready.')

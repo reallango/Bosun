@@ -6,7 +6,7 @@
 # The fragments (common.sh, libvirt_manage.sh) are included above this comment by the package.
 fail() { printf 'ERROR: %s\n' "$*"; exit 1; }
 id=${BOSUN_PARAM_id:-}
-confirm=${BOSUN_PARAM_confirm:-}
+typed_name=${BOSUN_PARAM_typed_name:-}
 force=${BOSUN_PARAM_force:-false}
 delete_disks=${BOSUN_PARAM_delete_disks:-false}
 access=${BOSUN_PARAM_access:-}
@@ -17,7 +17,7 @@ actual=$(lv_name "$id")
 [ -n "$actual" ] || fail 'this VM was not found; it may already be deleted'
 case "$actual" in [A-Za-z0-9]|[A-Za-z0-9][A-Za-z0-9._-]*) ;; *) fail 'the VM name has characters this tool does not manage; delete it with virsh' ;; esac
 [ ${#actual} -le 63 ] || fail 'the VM name is longer than this tool manages; delete it with virsh'
-[ "$confirm" = "$actual" ] || fail "the typed name does not match this VM; type $actual exactly"
+[ "$typed_name" = "$actual" ] || fail "the typed name does not match this VM; type $actual exactly"
 state=$(lv_state "$id")
 case "$(norm_state "$state")" in
   running|paused|saved)
@@ -40,10 +40,11 @@ if [ "$delete_disks" = true ]; then
     [ -n "$p" ] || continue
     case "$p" in
       "$folder"/*) ;;
-      *) kept="$kept $p"; continue ;;
+      *) kept="$kept $p (outside the VM folder)"; continue ;;
     esac
-    [ -f "$p" ] || { kept="$kept $p"; continue; }
-    if $S rm -f "$p" 2>/dev/null; then removed=$((removed + 1)); else kept="$kept $p"; fi
+    if ! $S test -f "$p" 2>/dev/null; then kept="$kept $p (not a regular file)"; continue; fi
+    if ! $S test -r "$p" 2>/dev/null; then kept="$kept $p (not readable)"; continue; fi
+    if $S rm -f "$p" 2>/dev/null; then removed=$((removed + 1)); else kept="$kept $p (could not be removed)"; fi
   done
   IFS=$old_ifs
   $S rmdir "$folder" >/dev/null 2>&1 || true
@@ -51,7 +52,7 @@ fi
 if [ "$delete_disks" != true ]; then
   printf 'DONE Deleted %s. Its disks were kept.\n' "$actual"
 elif [ -n "$kept" ]; then
-  printf 'DONE Deleted %s and removed %s disk(s). These disks were kept because they are outside the VM folder or are not regular files:%s\n' "$actual" "$removed" "$kept"
+  printf 'DONE Deleted %s and removed %s disk(s). These disks were kept:%s\n' "$actual" "$removed" "$kept"
 else
   printf 'DONE Deleted %s and removed %s disk(s).\n' "$actual" "$removed"
 fi

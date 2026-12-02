@@ -193,22 +193,29 @@ usable libvirt or Hyper-V backend; Proxmox, Incus and VirtualBox stay detect-onl
 password or a key.
 
 **New VM from ISO.** The form asks for a name, vCPUs, static memory (MiB), a thin disk (GB, default 128), an ISO, the OS
-type (Windows 11, Windows other, Linux, other), a network (from what the host reports, or none) and whether to start it.
+type (Windows 11, Windows other, Linux, other), a network (from what the host reports, or none), whether to start it, and
+whether to press a key for a Gen2 boot DVD. The key-press option is on for Windows and off for Linux by default.
 The ISO list comes from the configured folders: `/var/lib/libvirt/images` and `/var/lib/libvirt/images/iso` on libvirt,
 `C:\ISOs` and the Hyper-V default VHD folder on Windows. Any absolute `.iso` path on the host can be typed instead.
 
 - **Hyper-V**: Generation 2, a dynamic VHDX in `<VirtualMachinePath>\<name>\`, static memory,
   `AutomaticCheckpointsEnabled $false`, Secure Boot with `MicrosoftWindows` for Windows and
   `MicrosoftUEFICertificateAuthority` for Linux, a vTPM and key protector for Windows 11, the DVD first in the boot order,
-  and an optional virtual switch. This exact recipe boots Windows 11 Setup.
-- **libvirt**: `virt-install` with `--cdrom`, a qcow2 disk in the default pool, `--osinfo` matching the OS type
-  (`detect=on,require=off`), UEFI (`--boot uefi`), VNC on `127.0.0.1`, a USB tablet and a video device, so the existing
-  Console works immediately. Windows 11 adds a TPM (`--tpm backend.type=emulator,model=tpm-crb`, swtpm) and secure boot
-  firmware. The libvirt `default` NAT network is attached only when the owner picks it.
+  and an optional virtual switch. With no network chosen, the adapter `New-VM` creates is removed. This exact recipe
+  boots Windows 11 Setup. If `Start-VM` fails (for example, not enough memory), the VM is kept and the error names
+  Hyper-V's reason instead of deleting it.
+- **libvirt**: `virt-install --connect qemu:///system` with `--cdrom`, `--print-xml 1`, a qcow2 disk in the default
+  pool, `--osinfo` matching the OS type (`detect=on,require=off`), UEFI (`--boot uefi`), VNC on `127.0.0.1`, a USB
+  tablet and a video device, so the existing Console works immediately. Windows 11 adds a TPM
+  (`--tpm backend.type=emulator,model=tpm-crb`, swtpm) and secure boot firmware. The libvirt `default` NAT network is
+  attached only when the owner picks it. File work in the root-owned pool (`mkdir`, `qemu-img`, the user-data file and
+  cleanup) uses `sudo -n` whenever the account is not root and passwordless sudo works, even when virsh is reached
+  directly through the libvirt group.
 - The row offers **Console** as soon as the VM exists, which is how a Windows install is driven.
 
 **New VM from a cloud image (libvirt).** Ubuntu 24.04 and Debian 12 are downloaded from their official URLs, checked
-against the SHA-256 in the project's `SHA256SUMS`, and cached per host in `<default pool>/bosun-cloud/`. The form adds a
+against the project's sums file (SHA-256 for Ubuntu, SHA-512 for Debian), and cached per host in
+`<default pool>/bosun-cloud/`. The form adds a
 user name, an SSH public key and/or a password. The password is hashed in core with SHA-512 crypt (widget API level 23's
 `hash` parameter) and only the `$6$...` hash reaches cloud-init's `passwd:`; the plain password never reaches the host, a
 command line or a job log. The script creates a qcow2 overlay (`qemu-img create -F qcow2 -b <base>`) and runs
@@ -226,7 +233,9 @@ VM unless *Force off first* is ticked. *Also delete its disks* is off by default
 forced, then `virsh undefine --nvram --managed-save [--tpm]`; disks are removed only when asked, only regular files
 inside the VM's own folder (<default pool>/<name>), and every other disk is kept and named in the result. Hyper-V
 runs `Stop-VM -TurnOff` when forced, then `Remove-VM -Force`; it removes only VHDX files inside
-`<VirtualMachinePath>\<name>\` that no other VM uses and that are not differencing disks.
+`<VirtualMachinePath>\<name>\` that no other VM uses and that are not differencing disks, then removes the folder when it
+is empty. libvirt reports each kept disk's reason: outside the VM folder, not a regular file, not readable, or not
+removable.
 
 **Storage and networks.** The forms read the host: libvirt pools and networks (`virsh pool-list`/`net-list --all`) plus
 host bridges, Hyper-V switches (`Get-VMSwitch`) and the default VM/VHD paths (`Get-VMHost`). The list is read-only and

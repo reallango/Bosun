@@ -11,6 +11,9 @@ export const fail = (error: string): { ok: false; error: string } => ({ ok: fals
 export const ID_RE = /^[a-z][a-z0-9_]{0,39}$/;
 export const FIELD_RE = /^[A-Za-z_][A-Za-z0-9_]*(\.[A-Za-z_][A-Za-z0-9_]*)*$/;
 export const PARAM_RE = /^[a-z][a-zA-Z0-9_]{0,29}$/;
+/** Names the MCP action layer owns (server_id, widget_id) or strips (confirm): a package parameter with one of these
+ * names can never reach its script over MCP, so reject it when the package is validated instead. */
+export const RESERVED_PARAM_NAMES = new Set(['confirm', 'server_id', 'widget_id']);
 
 export type Obj = Record<string, unknown>;
 export const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
@@ -123,6 +126,7 @@ export function condScoped(raw: unknown, where: string, prefixes: readonly strin
 
 export function validateParam(name: string, raw: unknown, where: string): Validated<ParamSpec> {
   if (!PARAM_RE.test(name)) return fail(`${where}: parameter names are letters, digits and underscores, starting with a lowercase letter`);
+  if (RESERVED_PARAM_NAMES.has(name)) return fail(`${where}: parameter "${name}" is reserved by the MCP layer`);
   if (!isObj(raw)) return fail(`${where}: parameter "${name}" must be an object`);
   const from = raw.from === undefined ? undefined : (typeof raw.from === 'string' && FIELD_RE.test(raw.from) ? raw.from : null);
   if (from === null) return fail(`${where}: parameter "${name}": "from" must be a field name`);

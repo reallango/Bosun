@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 $backend = $env:BOSUN_PARAM_backend
 $id = $env:BOSUN_PARAM_id
 $name = $env:BOSUN_PARAM_name
-$confirm = $env:BOSUN_PARAM_confirm
+$typed_name = $env:BOSUN_PARAM_typed_name
 $force = $env:BOSUN_PARAM_force
 $delete_disks = $env:BOSUN_PARAM_delete_disks
 $access = $env:BOSUN_PARAM_access
@@ -15,7 +15,7 @@ if ($backend -ne 'hyperv') { Write-Output 'ERROR: unsupported backend'; exit 2 }
 try {
   $vm = Get-VM -Id $id -ErrorAction SilentlyContinue
   if (-not $vm) { throw 'this VM was not found; it may already be deleted' }
-  if ($confirm -ne $vm.Name) { throw ('the typed name does not match this VM; type ' + $vm.Name + ' exactly') }
+  if ($typed_name -ne $vm.Name) { throw ('the typed name does not match this VM; type ' + $vm.Name + ' exactly') }
   if ($vm.Name -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$') { throw 'the VM name has characters this tool does not manage; delete it from Hyper-V Manager' }
   $state = [string]$vm.State
   if ($state -ne 'Off' -and $force -ne 'true') { throw ('the VM is ' + $state + '; tick "Force off first" to delete it anyway') }
@@ -44,7 +44,10 @@ try {
   }
   if ($force -eq 'true' -and $state -ne 'Off') { Stop-VM -VM $vm -TurnOff -Force }
   Remove-VM -VM $vm -Force
-  if ($delete_disks -eq 'true') { foreach ($p in $remove) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue } }
+  if ($delete_disks -eq 'true') {
+    foreach ($p in $remove) { Remove-Item -LiteralPath $p -Force -ErrorAction SilentlyContinue }
+    Remove-Item -LiteralPath $folder -Force -ErrorAction SilentlyContinue
+  }
   if ($delete_disks -ne 'true') {
     Write-Output ('DONE Deleted ' + $vm.Name + '. Its disks were kept.')
   } elseif ($keep.Count -gt 0) {

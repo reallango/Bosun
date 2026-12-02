@@ -9,14 +9,19 @@ lv_set_access() {
   # Sets virsh_cmd and S. A scan that recorded `direct` may still need sudo on a host where the account is not in the
   # libvirt group; fall back to passwordless sudo when the direct call does not answer.
   if [ "$access" = sudo ]; then
-    virsh_cmd='sudo -n virsh -c qemu:///system'; S='sudo -n'
-    return 0
+    virsh_cmd='sudo -n virsh -c qemu:///system'
+  else
+    virsh_cmd='virsh -c qemu:///system'
+    if ! run $virsh_cmd list --all >/dev/null 2>&1; then
+      if have sudo && run sudo -n $virsh_cmd list --all >/dev/null 2>&1; then
+        virsh_cmd='sudo -n virsh -c qemu:///system'; access=sudo
+      fi
+    fi
   fi
-  virsh_cmd='virsh -c qemu:///system'; S=''
-  if run $virsh_cmd list --all >/dev/null 2>&1; then return 0; fi
-  if have sudo && run sudo -n $virsh_cmd list --all >/dev/null 2>&1; then
-    virsh_cmd='sudo -n virsh -c qemu:///system'; S='sudo -n'; access=sudo
-  fi
+  # File work in the pool is root-owned. Use sudo -n whenever this account is not root and passwordless sudo works,
+  # even when virsh itself is reached directly through the libvirt group (S and virsh_cmd are independent).
+  S=''
+  if [ "$(id -u 2>/dev/null)" != 0 ] && have sudo && sudo -n true 2>/dev/null; then S='sudo -n'; fi
 }
 
 lv_ready() {

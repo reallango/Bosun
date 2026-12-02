@@ -1,5 +1,5 @@
 # Virtual Machines (Linux): a download that survives the SSH session. A small worker script downloads to a .part file,
-# verifies the SHA-256 and/or exact size, then moves it into place; the calling script follows its status file and
+# verifies the SHA-256/SHA-512 and/or exact size, then moves it into place; the calling script follows its status file and
 # prints PROGRESS lines. If the caller stops first (a long download), the worker keeps going and the file appears in the
 # ISO list when it is verified. `S` is '' or 'sudo -n' (see lv_sudo). Included by download-iso.sh and fetch-image.sh.
 
@@ -10,9 +10,10 @@ lv_sudo() {
   if have sudo && sudo -n true 2>/dev/null; then S='sudo -n'; fi
 }
 
-# start_download URL SHA256 SIZE_BYTES DEST. Sets DL_RC, DL_ERR, DL_LOG, DL_PART, DL_TMP and DL_PID.
+# start_download URL CHECKSUM SIZE_BYTES DEST [ALGO]. ALGO is sha256 (default) or sha512. Sets DL_RC, DL_ERR,
+# DL_LOG, DL_PART, DL_TMP and DL_PID.
 start_download() {
-  _url=$1; _sha=$2; _size=$3; _dest=$4
+  _url=$1; _sha=$2; _size=$3; _dest=$4; _algo=${5:-sha256}
   _dir=$(dirname "$_dest")
   if [ ! -d "$_dir" ]; then
     [ -n "$S" ] || { printf 'ERROR: %s does not exist and this account cannot create it (passwordless sudo is needed)\n' "$_dir"; return 1; }
@@ -30,7 +31,7 @@ start_download() {
   _worker="$DL_TMP/download.sh"
   cat > "$_worker" <<'EOF'
 #!/bin/sh
-part=$1; dest=$2; url=$3; sha=$4; size=$5; rcfile=$6; errfile=$7
+part=$1; dest=$2; url=$3; sha=$4; size=$5; rcfile=$6; errfile=$7; algo=$8
 rm -f "$part"
 if command -v curl >/dev/null 2>&1; then
   curl -L --fail --silent --show-error -o "$part" "$url" || { echo "curl could not download $url" > "$errfile"; echo 1 > "$rcfile"; exit 1; }
@@ -40,9 +41,17 @@ else
   echo "neither curl nor wget is installed on this host" > "$errfile"; echo 1 > "$rcfile"; exit 1
 fi
 if [ -n "$sha" ]; then
-  actual=$(sha256sum "$part" 2>/dev/null | cut -d' ' -f1)
-  [ -n "$actual" ] || actual=$(shasum -a 256 "$part" 2>/dev/null | cut -d' ' -f1)
-  [ "$actual" = "$sha" ] || { echo "SHA-256 mismatch: expected $sha, got ${actual:-nothing}" > "$errfile"; rm -f "$part"; echo 2 > "$rcfile"; exit 2; }
+  case "$algo" in
+    sha512)
+      actual=$(sha512sum "$part" 2>/dev/null | cut -d' ' -f1)
+      [ -n "$actual" ] || actual=$(shasum -a 512 "$part" 2>/dev/null | cut -d' ' -f1)
+      label='SHA-512' ;;
+    *)
+      actual=$(sha256sum "$part" 2>/dev/null | cut -d' ' -f1)
+      [ -n "$actual" ] || actual=$(shasum -a 256 "$part" 2>/dev/null | cut -d' ' -f1)
+      label='SHA-256' ;;
+  esac
+  [ "$actual" = "$sha" ] || { echo "$label mismatch: expected $sha, got ${actual:-nothing}" > "$errfile"; rm -f "$part"; echo 2 > "$rcfile"; exit 2; }
 fi
 if [ -n "$size" ]; then
   actual=$(wc -c < "$part" 2>/dev/null | tr -d ' ')
@@ -53,9 +62,9 @@ echo 0 > "$rcfile"
 EOF
   chmod 700 "$_worker"
   if [ -n "$S" ]; then
-    nohup $S sh "$_worker" "$DL_PART" "$_dest" "$_url" "$_sha" "$_size" "$DL_RC" "$DL_ERR" >"$DL_LOG" 2>&1 &
+    nohup $S sh "$_worker" "$DL_PART" "$_dest" "$_url" "$_sha" "$_size" "$DL_RC" "$DL_ERR" "$_algo" >"$DL_LOG" 2>&1 &
   else
-    nohup sh "$_worker" "$DL_PART" "$_dest" "$_url" "$_sha" "$_size" "$DL_RC" "$DL_ERR" >"$DL_LOG" 2>&1 &
+    nohup sh "$_worker" "$DL_PART" "$_dest" "$_url" "$_sha" "$_size" "$DL_RC" "$DL_ERR" "$_algo" >"$DL_LOG" 2>&1 &
   fi
   DL_PID=$!
   return 0

@@ -247,10 +247,10 @@ Per-VM row action, permission `vm.manage` (new, admin, risk high, scope server).
 
 - **libvirt**: `virsh destroy` when forced, then `virsh undefine --nvram --managed-save [--tpm]`. Disks are removed only
   when asked, only regular files inside the VM's own folder (<default pool>/<name>); every other disk is kept and
-  named in the result.
+  named in the result with the reason (outside the folder, not a regular file, not readable, or not removable).
 - **Hyper-V**: `Stop-VM -TurnOff` when forced, then `Remove-VM -Force`. VHDX files are removed only when asked, only
   inside `<VirtualMachinePath>\<name>\`, and never when another VM uses them or they are differencing disks; kept disks
-  are named in the result.
+  are named in the result, and an empty VM folder is removed.
 
 ### Networks and storage listing
 

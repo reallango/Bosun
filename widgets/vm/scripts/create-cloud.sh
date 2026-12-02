@@ -39,11 +39,17 @@ run $virsh_cmd dominfo "$name" >/dev/null 2>&1 && fail "a VM named $name already
 
 vmdir=$(lv_vm_dir "$name")
 disk="$vmdir/$name.qcow2"
+userdata="$vmdir/user-data.yaml"
+cleanup_failed() {
+  $S rm -f "$disk" 2>/dev/null || true
+  [ -n "$userdata" ] && $S rm -f "$userdata" 2>/dev/null || true
+  $S rmdir "$vmdir" 2>/dev/null || true
+}
 [ -e "$disk" ] && fail "a disk already exists at $disk"
 $S mkdir -p "$vmdir" || fail "cannot create the VM folder $vmdir"
-$S qemu-img create -f qcow2 -F qcow2 -b "$base" "$disk" "${disk_gb}G" >/dev/null 2>&1 || fail 'cannot create the overlay disk'
+$S qemu-img create -f qcow2 -F qcow2 -b "$base" "$disk" "${disk_gb}G" >/dev/null 2>&1 || { cleanup_failed; fail 'cannot create the overlay disk'; }
 
-userdata="$vmdir/user-data.yaml"
+tmp=$(mktemp 2>/dev/null) || { cleanup_failed; fail 'cannot create a temporary file'; }
 (umask 077; {
   printf '#cloud-config\n'
   printf 'users:\n'
@@ -62,9 +68,11 @@ userdata="$vmdir/user-data.yaml"
   if [ -n "$password_hash" ]; then printf 'ssh_pwauth: true\n'; fi
   printf 'packages:\n  - qemu-guest-agent\n'
   printf 'runcmd:\n  - [ systemctl, enable, --now, qemu-guest-agent ]\n'
-} > "$userdata") || { $S rm -f "$disk"; fail 'cannot write the cloud-init user-data'; }
+} > "$tmp") || { rm -f "$tmp"; cleanup_failed; fail 'cannot write the cloud-init user-data'; }
+$S install -m 600 "$tmp" "$userdata" || { rm -f "$tmp"; cleanup_failed; fail 'cannot write the cloud-init user-data'; }
+rm -f "$tmp"
 
-set -- virt-install --import --name "$name" --memory "$memory" --vcpus "$vcpus" \
+set -- $S virt-install --connect qemu:///system --import --name "$name" --memory "$memory" --vcpus "$vcpus" \
   --disk "path=$disk,format=qcow2,bus=virtio" --osinfo "$osinfo" --boot uefi --graphics none \
   --noautoconsole --cloud-init "user-data=$userdata"
 case "$network" in
@@ -73,11 +81,10 @@ case "$network" in
   bridge=*) set -- "$@" --network "bridge=${network#bridge=},model=virtio" ;;
   *) fail 'a Hyper-V switch is not a libvirt network; pick a libvirt network, a host bridge or none' ;;
 esac
-err=$(mktemp 2>/dev/null) || { $S rm -f "$disk" "$userdata"; fail 'cannot create a temporary file'; }
+err=$(mktemp 2>/dev/null) || { cleanup_failed; fail 'cannot create a temporary file'; }
 if ! "$@" >/dev/null 2>"$err"; then
   _why=$(sed -n '$p' "$err" | cut -c1-300)
-  rm -f "$err"
-  $S rm -f "$disk" "$userdata"
+  rm -f "$err"; cleanup_failed
   fail "virt-install could not create the VM: ${_why:-no reason given}"
 fi
 rm -f "$err"

@@ -440,6 +440,9 @@
               "linux": [
                 "scripts/lib/common.sh",
                 "scripts/lib/libvirt_manage.sh"
+              ],
+              "windows": [
+                "scripts/lib/hyperv_boot.ps1"
               ]
             },
             "params": {
@@ -486,6 +489,17 @@
                   "other"
                 ],
                 "description": "The guest OS, which picks the firmware and devices."
+              },
+              "boot_key": {
+                "type": "string",
+                "maxLength": 10,
+                "values": [
+                  "auto",
+                  "true",
+                  "false"
+                ],
+                "default": "auto",
+                "description": "Send a key press after start so a Gen2 VM boots from the ISO (auto: on for Windows)."
               },
               "network": {
                 "type": "string",
@@ -628,7 +642,7 @@
                 "pattern": "^.{1,128}$",
                 "description": "The VM name, for the audit and the typed-name check."
               },
-              "confirm": {
+              "typed_name": {
                 "type": "string",
                 "maxLength": 128,
                 "pattern": "^.{1,128}$",
@@ -1562,6 +1576,17 @@
                 ],
                 "description": "The guest OS, which picks the firmware and devices."
               },
+              "boot_key": {
+                "type": "string",
+                "maxLength": 10,
+                "values": [
+                  "auto",
+                  "true",
+                  "false"
+                ],
+                "default": "auto",
+                "description": "Send a key press after start so a Gen2 VM boots from the ISO (auto: on for Windows)."
+              },
               "network": {
                 "type": "string",
                 "maxLength": 100,
@@ -1598,8 +1623,7 @@
               {
                 "script": "create_cloud",
                 "args": {
-                  "password_hash": "param.password",
-                  "access": "config.vm.access"
+                  "password_hash": "param.password"
                 }
               }
             ],
@@ -1716,7 +1740,7 @@
                 "pattern": "^.{1,128}$",
                 "description": "The VM name, for the audit and the typed-name check."
               },
-              "confirm": {
+              "typed_name": {
                 "type": "string",
                 "maxLength": 128,
                 "pattern": "^.{1,128}$",
@@ -2404,6 +2428,28 @@
                     "tab": "installer"
                   },
                   {
+                    "name": "boot_key",
+                    "label": "Press a key to boot from the ISO",
+                    "input": "select",
+                    "default": "auto",
+                    "options": [
+                      {
+                        "value": "auto",
+                        "label": "Auto (on for Windows)"
+                      },
+                      {
+                        "value": "true",
+                        "label": "Yes"
+                      },
+                      {
+                        "value": "false",
+                        "label": "No"
+                      }
+                    ],
+                    "help": "Gen2 VMs show \"Press any key to boot from CD or DVD\" for a few seconds. This sends a space every 0.5 s for 10 s after start.",
+                    "tab": "installer"
+                  },
+                  {
                     "name": "h_net",
                     "label": "Network and start",
                     "input": "heading",
@@ -2441,6 +2487,7 @@
                       "disk": "values.disk",
                       "iso": "values.iso",
                       "ostype": "values.ostype",
+                      "boot_key": "values.boot_key",
                       "network": "values.network",
                       "start": "values.start",
                       "access": "config.vm.access"
@@ -2839,7 +2886,7 @@
                 "type": "editor",
                 "fields": [
                   {
-                    "name": "confirm",
+                    "name": "typed_name",
                     "label": "Type the VM name to confirm",
                     "input": "text",
                     "required": true,
@@ -2871,7 +2918,7 @@
                       "backend": "context.backend",
                       "id": "context.id",
                       "name": "context.name",
-                      "confirm": "values.confirm",
+                      "typed_name": "values.typed_name",
                       "force": "values.force",
                       "delete_disks": "values.delete_disks",
                       "access": "config.vm.access"
