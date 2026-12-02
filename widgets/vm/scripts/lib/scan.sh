@@ -40,7 +40,7 @@ install_plan_linux() {
 }
 
 scan_host() {
-  backends=''; usable=''; usable_csv=''; usable_count=0; access=''
+  backends=''; usable=''; usable_csv=''; usable_count=0; access=''; creatable=false
   add() {
     # id name installed running usable version vm_count note state
     backends="${backends}${backends:+,}{\"id\":\"$(esc "$1")\",\"name\":\"$(esc "$2")\",\"installed\":$(bool "$3"),\"running\":$(bool "$4"),\"usable\":$(bool "$5"),\"version\":\"$(esc "$6")\",\"vm_count\":$(num "$7"),\"note\":\"$(esc "$8")\",\"state\":\"$(esc "$9")\"}"
@@ -48,6 +48,7 @@ scan_host() {
       usable="${usable}${usable:+,}\"$(esc "$1")\""
       usable_csv="${usable_csv}${usable_csv:+,}$(printf '%s' "$1" | tr -cd 'a-z0-9_')"
       usable_count=$((usable_count + 1))
+      case "$1" in libvirt|hyperv) creatable=true ;; esac
     fi
   }
   count_lines() { sed '1d' | grep -v '^[[:space:]]*--' | grep -c . 2>/dev/null || true; }
@@ -197,8 +198,8 @@ scan_host() {
     esac
   fi
   install=$(install_plan_linux "$usable_count" "$libvirt_installed" "$package_manager" "$distro_id" "$id_like" "$kvm" "$cpu_virt" "$os" "$libvirt_note" "$install_warning" "$install_bosun")
-  printf '{"scanned_at":"%s","backends":[%s],"usable":[%s],"usable_count":%s,"usable_csv":"%s","access":"%s","host":{"os":"%s","id_like":"%s","kvm":%s,"cpu_virt":%s,"nested":%s,"is_vm":%s,"virt":"%s","package_manager":"%s"},"install":%s,"restart_required":false,"install_result":%s}\n' \
-    "$(esc "$(now_iso)")" "$backends" "$usable" "$usable_count" "$(esc "$usable_csv")" "$(esc "$access")" \
+  printf '{"scanned_at":"%s","backends":[%s],"usable":[%s],"usable_count":%s,"usable_csv":"%s","creatable":%s,"access":"%s","host":{"os":"%s","id_like":"%s","kvm":%s,"cpu_virt":%s,"nested":%s,"is_vm":%s,"virt":"%s","package_manager":"%s"},"install":%s,"restart_required":false,"install_result":%s}\n' \
+    "$(esc "$(now_iso)")" "$backends" "$usable" "$usable_count" "$(esc "$usable_csv")" "$(bool "$creatable")" "$(esc "$access")" \
     "$(esc "$os")" "$(esc "$id_like")" "$(bool "$kvm")" "$(bool "$cpu_virt")" "$(bool "$nested")" "$(bool "$is_vm")" "$(esc "$virt")" "$(esc "$package_manager")" \
     "$install" "${install_result_json:-null}"
 }

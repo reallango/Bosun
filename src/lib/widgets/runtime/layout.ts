@@ -178,7 +178,7 @@ export function selectCurrent(block: Extract<Block, { type: 'select' }>, ctx: Vi
 // ---- editor blocks (screens) ----------------------------------------------------------------------------------
 
 /** Names that look like they hold a secret (a password, a token ...). */
-export const SECRET_NAME_RE = /(pass(word|wd)?|secret|token|api[_-]?key|private[_-]?key|credential|auth|pwd|salt|signing)/i;
+export const SECRET_NAME_RE = /(pass(word|wd)?|secret|token|api[_-]?key|private[_-]?key|ssh[_-]?key|credential|auth|pwd|salt|signing)/i;
 export const isSecretName = (name: string): boolean => SECRET_NAME_RE.test(name);
 
 export type RowValue = Record<string, string>;
