@@ -9,7 +9,7 @@ const apiKey: TokenPayload = { userId: 'apikey:key-1', username: 'key', role: 'o
 const meta: SecretMeta = {
   name: 'vm/test/one', description: 'test', server_id: 'srv-1', created_by: { type: 'user', id: 'user-1', name: 'alice' },
   allowed_sinks: ['display.type'], use_by: 'creator', max_uses: null, use_count: 0, notify_on_use: false,
-  created_at: '2026-12-02', updated_at: '2026-12-02', last_used_at: null, length: 20,
+  expires_at: null, created_at: '2026-12-02', updated_at: '2026-12-02', last_used_at: null, length: 20,
 };
 
 let deps: SecretToolDeps;
@@ -39,6 +39,17 @@ describe('secret MCP tools', () => {
     expect(JSON.stringify(result)).not.toContain('Zq7');
     expect(result.structuredContent).not.toHaveProperty('value');
     expect(deps.create).toHaveBeenCalledWith(expect.objectContaining({ name: 'vm/test/one', serverId: 'srv-1' }));
+  });
+
+  it('passes expires_in_hours through without returning a value', async () => {
+    const result = await callSecretTool({ auth: user }, tool('secret_generate'), { name: 'vm/test/one', server_id: 'srv-1', expires_in_hours: 24 }, deps);
+    expect(result.isError).toBeUndefined();
+    expect(deps.create).toHaveBeenCalledWith(expect.objectContaining({ expiresInHours: 24 }));
+    expect(JSON.stringify(result)).not.toContain('Zq7');
+  });
+
+  it('describes creator and manager delete in the tool description', () => {
+    expect(tool('secret_delete').description).toContain('Delete a secret you created (needs Generate and use secrets), or any secret with Manage and reveal secrets');
   });
 
   it('requires a server for an API key', async () => {

@@ -8,6 +8,10 @@ function secretName(params: { name?: string[] }): string {
   return (params.name ?? []).join('/');
 }
 
+/**
+ * Delete a secret. The principal that created it may delete it with `secrets.use` for its scope; anyone else needs
+ * `secrets.manage`. A secret with slashes in its name is addressed through this catch-all.
+ */
 export async function DELETE(request: NextRequest, { params }: { params: Promise<{ name: string[] }> }) {
   const auth = await requireAuth(request);
   if (auth instanceof NextResponse) return auth;

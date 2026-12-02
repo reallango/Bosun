@@ -78,12 +78,12 @@ export function buildOpenApi(widgets: OpenApiWidget[], serverUrl = '/'): Json {
     '/api/secrets': {
       get: {
         operationId: 'listSecrets', summary: 'List secret handles', tags: ['Secrets'],
-        description: 'Names, descriptions, server scope, use policy and timestamps of the secrets the caller may see. Values are never returned. Needs the `secrets.use` or `secrets.manage` permission for the secret\'s scope.',
-        responses: { '200': { description: 'secrets: [{ name, description, server_id, created_by, allowed_sinks, use_by, max_uses, use_count, notify_on_use, created_at, updated_at, last_used_at, length }]' }, ...errorResponses },
+        description: 'Names, descriptions, server scope, use policy, expiry and timestamps of the secrets the caller may see. Values are never returned. Needs the `secrets.use` or `secrets.manage` permission for the secret\'s scope.',
+        responses: { '200': { description: 'secrets: [{ name, description, server_id, created_by, allowed_sinks, use_by, max_uses, use_count, notify_on_use, expires_at, created_at, updated_at, last_used_at, length }]' }, ...errorResponses },
       },
       post: {
         operationId: 'createSecret', summary: 'Create a secret and get a handle', tags: ['Secrets'],
-        description: 'Generates a value (no `value`) or stores one entered by a person, encrypted with the master key, and returns only `{ handle, name, length }`. A value is never returned by any API-key or MCP path. `use_by: "any_with_permission"` lets other principals (including API keys) use the secret and requires `server_id`; the default `creator` binds it to the caller. Only a signed-in user may set `any_with_permission`.',
+        description: 'Generates a value (no `value`) or stores one entered by a person, encrypted with the master key, and returns only `{ handle, name, length }`. A value is never returned by any API-key or MCP path. `use_by: "any_with_permission"` lets other principals (including API keys) use the secret and requires `server_id`; the default `creator` binds it to the caller. Only a signed-in user may set `any_with_permission`. `expires_in_hours` (1..8760) sets an expiry; an expired secret is refused and removed.',
         requestBody: { required: true, content: { 'application/json': { schema: {
           type: 'object', required: ['name'], additionalProperties: false, properties: {
             name: { type: 'string', pattern: '^[a-z0-9][a-z0-9._/-]{0,119}$' },
@@ -95,6 +95,7 @@ export function buildOpenApi(widgets: OpenApiWidget[], serverUrl = '/'): Json {
             use_by: { type: 'string', enum: ['creator', 'any_with_permission'], description: 'Who may use it (default creator).' },
             max_uses: { type: 'integer', minimum: 1, maximum: 100000 },
             notify_on_use: { type: 'boolean' },
+            expires_in_hours: { type: 'integer', minimum: 1, maximum: 8760, description: 'Delete after this many hours; omit for no expiry.' },
           },
         } } } },
         responses: { '201': { description: 'handle, name, length (never the value)' }, ...errorResponses },
@@ -104,7 +105,7 @@ export function buildOpenApi(widgets: OpenApiWidget[], serverUrl = '/'): Json {
     '/api/secrets/{name}': {
       delete: {
         operationId: 'deleteSecret', summary: 'Delete a secret', tags: ['Secrets'],
-        description: 'Needs the `secrets.manage` permission for the secret\'s scope. Send `{ "confirm": true }`.',
+        description: 'The principal that created the secret may delete it with `secrets.use` for its scope; anyone else needs `secrets.manage`. Send `{ "confirm": true }`.',
         parameters: [{ name: 'name', in: 'path', required: true, schema: { type: 'string' }, description: 'Secret name or handle. A name may contain slashes, URL-encoded per segment.' }],
         requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['confirm'], properties: { confirm: { type: 'boolean', enum: [true] } } } } } },
         responses: { '200': { description: 'deleted' }, ...errorResponses },

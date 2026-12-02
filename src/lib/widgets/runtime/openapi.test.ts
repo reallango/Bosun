@@ -35,10 +35,19 @@ describe('buildOpenApi', () => {
     const create = doc.paths['/api/secrets'].post;
     expect(create['x-bosun-permission']).toBe('secrets.use');
     expect(create.responses['201'].description).toMatch(/never the value/);
+    expect(create.requestBody.content['application/json'].schema.properties.expires_in_hours)
+      .toMatchObject({ type: 'integer', minimum: 1, maximum: 8760 });
     const reveal = doc.paths['/api/secrets/{name}/reveal'].post;
     expect(reveal['x-bosun-browser-only']).toBe(true);
     expect(reveal['x-bosun-permission']).toBe('secrets.manage');
     expect(reveal.description).toMatch(/API keys are refused/);
+  });
+
+  it('documents creator delete with secrets.use and manager delete with secrets.manage', () => {
+    const del = doc.paths['/api/secrets/{name}'].delete;
+    expect(del.description).toMatch(/created the secret may delete it with `secrets\.use`/);
+    expect(del.description).toMatch(/anyone else needs `secrets\.manage`/);
+    expect(doc.paths['/api/secrets'].get.responses['200'].description).toContain('expires_at');
   });
 
   it('documents parameters, confirmation, permission and account', () => {
