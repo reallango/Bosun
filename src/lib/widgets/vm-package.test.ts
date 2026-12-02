@@ -10,6 +10,7 @@ import { composeScript } from './runtime/script-compose.js';
 import { execScript } from '../collect/windows';
 import { chunkVkEvents, MAX_KEYSEQ_JSON_CHARS, textToVkEvents } from '../display/vk';
 import { withLookDefault } from './runtime/looks';
+import { buildWidgetTools } from '../mcp/tools';
 import { evalCond } from './runtime/spec';
 import type { WidgetSpec } from './runtime/spec';
 
@@ -263,6 +264,119 @@ HVConsoleInput '${UUID_A}' 'scroll' '' '' 'left' 'false' '3' '' '' '' '' ''
 `);
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain('SCROLL=-360');
+  });
+
+  it('maps firmware mouse failures and restarting keyboard failures to clear messages', () => {
+    const text = read('lib/hyperv_console.ps1');
+    expect(text).toContain('if ($mouse -and ($code -eq 32768 -or $code -eq 32775))');
+    expect(text).toContain('The mouse is not available yet');
+    expect(text).toContain('Use the keyboard (e.g. Enter, Tab) for now.');
+    expect(text).toContain("throw 'The VM is restarting; try again in a moment.'");
+    expect(text).toContain('Start-Sleep -Milliseconds 300');
+    expect(text).toContain('Ctrl+Alt+Del sent; the firmware may restart the VM.');
+    expect(text).toContain("HVConsoleKeyInvoke $kbd 'PressKey'");
+    expect(text).toContain("HVConsoleKeyInvoke $kbd 'ReleaseKey'");
+    expect(text).toContain("HVConsoleKeyInvoke $kbd 'TypeCtrlAltDel' @{} $false");
+    expect(text).toContain("$retryGeneric -and $message -match 'Generic failure'");
+    if (!hasPwsh) return;
+
+    const stubs = `
+function Get-VM { param($Id, $ErrorAction) [pscustomobject]@{ State = 'Running' } }
+function Get-CimInstance { param($Namespace, $ClassName, $Filter, $ErrorAction) [pscustomobject]@{ Kind = $ClassName } }
+`;
+    const mouse = runPwshSnippet(['scripts/lib/hyperv_console.ps1'], `${stubs}
+function Invoke-CimMethod { param($InputObject, $MethodName, $Arguments, $ErrorAction) [pscustomobject]@{ ReturnValue = 32768 } }
+try { HVConsoleInput '${UUID_A}' 'click' '10' '10' 'left' 'false' '0' '' '' '' '' '' }
+catch { [Console]::WriteLine("ERR=$($_.Exception.Message)") }
+`);
+    expect(mouse.status, mouse.stderr).toBe(0);
+    expect(mouse.stdout).toContain('ERR=The mouse is not available yet');
+
+    const retry = runPwshSnippet(['scripts/lib/hyperv_console.ps1'], `${stubs}
+$global:keyCalls = 0
+function Invoke-CimMethod {
+  param($InputObject, $MethodName, $Arguments, $ErrorAction)
+  if ($MethodName -eq 'PressKey') { $global:keyCalls++; if ($global:keyCalls -lt 3) { return [pscustomobject]@{ ReturnValue = 32775 } } }
+  [pscustomobject]@{ ReturnValue = 0 }
+}
+$done = HVConsoleInput '${UUID_A}' 'vk' '' '' 'left' 'false' '0' '' '' '13' 'true' ''
+[Console]::WriteLine("CALLS=$global:keyCalls")
+[Console]::WriteLine($done)
+`);
+    expect(retry.status, retry.stderr).toBe(0);
+    expect(retry.stdout).toContain('CALLS=3');
+    expect(retry.stdout).toContain('DONE Key event.');
+
+    const exhausted = runPwshSnippet(['scripts/lib/hyperv_console.ps1'], `${stubs}
+$global:keyCalls = 0
+function Invoke-CimMethod {
+  param($InputObject, $MethodName, $Arguments, $ErrorAction)
+  if ($MethodName -eq 'PressKey') { $global:keyCalls++; return [pscustomobject]@{ ReturnValue = 32775 } }
+  [pscustomobject]@{ ReturnValue = 0 }
+}
+try { HVConsoleInput '${UUID_A}' 'vk' '' '' 'left' 'false' '0' '' '' '13' 'true' '' }
+catch { [Console]::WriteLine("ERR=$($_.Exception.Message)") }
+[Console]::WriteLine("CALLS=$global:keyCalls")
+`);
+    expect(exhausted.status, exhausted.stderr).toBe(0);
+    expect(exhausted.stdout).toContain('ERR=The VM is restarting; try again in a moment.');
+    expect(exhausted.stdout).toContain('CALLS=4');
+
+    const genericRetry = runPwshSnippet(['scripts/lib/hyperv_console.ps1'], `${stubs}
+$global:keyCalls = 0
+function Invoke-CimMethod {
+  param($InputObject, $MethodName, $Arguments, $ErrorAction)
+  if ($MethodName -eq 'PressKey') { $global:keyCalls++; if ($global:keyCalls -lt 3) { throw 'Generic failure' } }
+  [pscustomobject]@{ ReturnValue = 0 }
+}
+$done = HVConsoleInput '${UUID_A}' 'vk' '' '' 'left' 'false' '0' '' '' '13' 'true' ''
+[Console]::WriteLine("CALLS=$global:keyCalls")
+[Console]::WriteLine($done)
+`);
+    expect(genericRetry.status, genericRetry.stderr).toBe(0);
+    expect(genericRetry.stdout).toContain('CALLS=3');
+    expect(genericRetry.stdout).toContain('DONE Key event.');
+
+    const genericExhausted = runPwshSnippet(['scripts/lib/hyperv_console.ps1'], `${stubs}
+$global:keyCalls = 0
+function Invoke-CimMethod {
+  param($InputObject, $MethodName, $Arguments, $ErrorAction)
+  if ($MethodName -eq 'PressKey') { $global:keyCalls++; throw 'Generic failure' }
+  [pscustomobject]@{ ReturnValue = 0 }
+}
+try { HVConsoleInput '${UUID_A}' 'vk' '' '' 'left' 'false' '0' '' '' '13' 'true' '' }
+catch { [Console]::WriteLine("ERR=$($_.Exception.Message)") }
+[Console]::WriteLine("CALLS=$global:keyCalls")
+`);
+    expect(genericExhausted.status, genericExhausted.stderr).toBe(0);
+    expect(genericExhausted.stdout).toContain('ERR=The VM is restarting; try again in a moment.');
+    expect(genericExhausted.stdout).toContain('CALLS=4');
+
+    const cad = runPwshSnippet(['scripts/lib/hyperv_console.ps1'], `${stubs}
+function Invoke-CimMethod {
+  param($InputObject, $MethodName, $Arguments, $ErrorAction)
+  if ($MethodName -eq 'TypeCtrlAltDel') { throw 'Generic failure' }
+  [pscustomobject]@{ ReturnValue = 0 }
+}
+[Console]::WriteLine((HVConsoleInput '${UUID_A}' 'ctrl-alt-del' '' '' 'left' 'false' '0' '' '' '' '' ''))
+`);
+    expect(cad.status, cad.stderr).toBe(0);
+    expect(cad.stdout).toContain('DONE Ctrl+Alt+Del sent; the firmware may restart the VM.');
+  });
+
+  it('exposes the VM list as a vm.view dataset and a vm__vms MCP tool', () => {
+    expect(spec?.datasets?.vms).toMatchObject({ script: 'vms', cacheSec: 30, permission: 'vm.view' });
+    expect(scriptSpec('vms').params.backends.description).toContain('scan');
+    if (!spec) throw new Error('the vm spec did not validate');
+    const manifest = packages[0].manifest;
+    const tools = buildWidgetTools([{
+      type: 'vm', displayName: 'Virtual Machines', packageId: 'vm', spec,
+      permissionLabels: Object.fromEntries(manifest.permissions.map(p => [p.id, p.label])),
+      permissionRisks: Object.fromEntries(manifest.permissions.map(p => [p.id, p.risk])),
+    }], () => true);
+    const tool = tools.find(t => t.name === 'vm__vms');
+    expect(tool).toMatchObject({ kind: 'dataset', datasetId: 'vms', permission: 'vm.view' });
+    expect(tool?.inputSchema.required).toEqual(['server_id', 'backends']);
   });
 
   it('includes the shared helpers and one fragment per supported backend, each a file of the package', () => {

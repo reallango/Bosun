@@ -61,6 +61,14 @@ export function charToKeysym(ch: string): { keysym: number; shift: boolean } | n
   return { keysym: code <= 0xff ? code : 0x01000000 | code, shift: false };
 }
 
+/** `ctrl+alt+delete` (or `ctrl+alt+del`, any modifier order): send it as the dedicated Ctrl+Alt+Del action. */
+export function isCtrlAltDelete(keys: string): boolean {
+  const tokens = String(keys).split('+').map(t => t.trim().toLowerCase()).filter(Boolean);
+  if (tokens.length !== 3) return false;
+  const count = (values: string[]) => tokens.filter(t => values.includes(t)).length;
+  return count(['ctrl', 'control']) === 1 && count(['alt']) === 1 && count(['delete', 'del']) === 1;
+}
+
 /** The KeyEvent messages that type `text`, with Shift held only where a character needs it. */
 export function textToKeyEvents(text: string): KeyEventSpec[] {
   const out: KeyEventSpec[] = [];

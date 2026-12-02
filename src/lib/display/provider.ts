@@ -6,7 +6,7 @@
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { loadWidgetSpec, runScript, type LoadedSpec } from '@/lib/widgets/runtime/execute';
 import type { ActionSpec } from '@/lib/widgets/runtime/spec';
-import { parseDisplayEndpoint, type DisplayEndpoint } from './endpoint';
+import { endpointForDisplay, parseDisplayEndpoint, type DisplayEndpoint } from './endpoint';
 
 export interface DisplayProvider {
   widgetType: string;
@@ -68,33 +68,10 @@ export async function runDisplayProvider(serverId: string, provider: DisplayProv
     }
     const parsed = parseDisplayEndpoint(r.stdout);
     if (!parsed.ok) return { ok: false, error: parsed.error };
-    const display = provider.action.display;
-    const targetParam = target ?? 'id';
-    const snapshot = parsed.value.protocol === 'snapshot';
-    if (display?.type === 'snapshot' && !snapshot) {
-      return { ok: false, error: 'The display script must report protocol=snapshot for this action.' };
-    }
-    if (display?.type === 'vnc' && snapshot) {
-      return { ok: false, error: 'The display script reported a snapshot but the action declares VNC.' };
-    }
-    if (snapshot) {
-      if (!display?.screenshot || !display?.input) {
-        return { ok: false, error: 'The snapshot display action has no screenshot/input script.' };
-      }
-      return {
-        ok: true,
-        endpoint: {
-          ...parsed.value,
-          protocol: 'snapshot',
-          screenshot: display.screenshot,
-          input: display.input,
-          widgetType: provider.widgetType,
-          actionId: provider.actionId,
-          targetParam,
-        },
-      };
-    }
-    return { ok: true, endpoint: { ...parsed.value, widgetType: provider.widgetType, actionId: provider.actionId, targetParam } };
+    const resolved = endpointForDisplay(parsed.value, provider.action.display, {
+      widgetType: provider.widgetType, actionId: provider.actionId, targetParam: target ?? 'id',
+    });
+    return resolved.ok ? { ok: true, endpoint: resolved.value } : { ok: false, error: resolved.error };
   } catch (err) {
     return { ok: false, error: err instanceof Error ? err.message : String(err) };
   }

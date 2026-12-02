@@ -1787,6 +1787,13 @@
             }
           }
         ],
+        "datasets": {
+          "vms": {
+            "script": "vms",
+            "cacheSec": 30,
+            "permission": "vm.view"
+          }
+        },
         "looks": {
           "default": "list",
           "options": [

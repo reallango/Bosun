@@ -13,6 +13,7 @@ import { resolveDisplayProvider, runDisplayProvider } from './provider';
 import { getDisplayManager, type DisplayDriver, type DriverRequest } from './manager';
 import type { DisplayEndpoint } from './endpoint';
 import { isSinglePrintableKey, keyAuditText } from './key-audit';
+import { isCtrlAltDelete } from './keysym';
 
 export interface DisplayContext { auth: TokenPayload; ip?: string }
 
@@ -241,8 +242,9 @@ export async function callDisplayToolWithDeps(ctx: DisplayContext, tool: Catalog
         const keys = requiredText(args, 'keys', 200);
         const { target, driver } = await driverFor(ctx, args, deps);
         // A single printable character is typed as one VK keyseq batch, not logged as a raw key; named combinations keep
-        // their current key-event path and audit text.
-        if (isSinglePrintableKey(keys)) await driver.type(keys);
+        // their current key-event path and audit text. Ctrl+Alt+Del uses the provider's dedicated action.
+        if (isCtrlAltDelete(keys)) await driver.ctrlAltDel();
+        else if (isSinglePrintableKey(keys)) await driver.type(keys);
         else await driver.key(keys);
         await auditInput(ctx, deps, target.serverId, 'display.input', `${target.vmId}: ${keyAuditText(keys)}`);
         return textResult(`Pressed ${keys}. Take another screenshot to confirm.`, { action: 'key', keys });

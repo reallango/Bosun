@@ -569,12 +569,30 @@ Open follow-ups:
   because Windows PowerShell 5.1 otherwise treats the array as one object. `capslock`, `numlock` and `scrolllock` are
   named keys. Scroll deltas are multiplied by `WHEEL_DELTA` (120) because `SetScrollPosition` takes wheel units, not
   notches; the API still accepts and caps `dy` in notches.
+- Live follow-ups (Windows 11 Pro host `Game-Bed`, Gen2 VM booting the Windows 11 Setup ISO): the UEFI Boot Summary
+  screen has no VMBus mouse yet, so `SetAbsolutePosition` returns 32768 (and a restarting VM returns 32775); both now
+  say the mouse is not available and to use the keyboard. Keyboard methods retry 32775 three times at 300 ms, then say
+  the VM is restarting. `TypeCtrlAltDel`'s CIM "Generic failure" on the firmware screen is reported as sent because the
+  reset still happens. `display_screenshot max_width=640` and scaled `display_click`, clicks, scroll and keys were
+  confirmed live.
+- Live follow-up 2: MCP `display_key` and `SnapshotDriver.key` route `ctrl+alt+delete`/`ctrl+alt+del` to
+  `driver.ctrlAltDel()` (`TypeCtrlAltDel`), and `PressKey`/`ReleaseKey` retry the firmware's CIM "Generic failure" like
+  32775 before reporting the restart message. `TypeCtrlAltDel` keeps its own Generic-failure success path.
+- Core regression fix from #138: `validateWidgetSpec` no longer stores an inferred `display.type = snapshot` when a
+  display action names screenshot/input scripts. Without an explicit `display.type`, `endpointForDisplay` lets the
+  script's `protocol` choose, so the VM package's one Console action accepts VNC on libvirt and snapshot on Hyper-V.
+  `run-action.ts` and `provider.ts` share that endpoint selection. Tested with a VNC endpoint and a snapshot endpoint
+  for an action with screenshot/input and no type.
+- The package now declares the `vms` MCP dataset (`vm.view`, same `vms` script and row shape as the widget list). Its
+  `backends` argument is the scan's `usable_csv`; dataset scripts cannot read stored widget settings, so MCP callers pass
+  it after `vm__scan`. A stored `scan` dataset does not fit the dataset runtime (parameters only) and would collide with
+  the `vm__scan` action, so it is not added.
 - The Hyper-V console helpers live in their own `scripts/lib/hyperv_console.ps1`, included only by `display.ps1`,
   `console-screenshot.ps1` and `console-input.ps1`; `hyperv.ps1` stays the scan/list/control fragment. This keeps the
   console code out of commands that do not use it and keeps a clean merge with the Stage 2 `hyperv_detect.ps1` split.
-  Measured as core sends them (job pid line + `execScript`, 8000-character limit): `detect` 4732, `console-input` 4624,
-  `console-screenshot` 4528, `display` 4492, `vms` 4152, `control` 3828, `enable-console` 1786; the smallest headroom is
-  3268 characters (test asserts >= 400, and a full keyseq chunk gets its own headroom check).
+  Measured as core sends them (job pid line + `execScript`, 8000-character limit): `install` 6356, `console-input` 5160,
+  `console-screenshot` 5072, `display` 5040, `detect` 4276, `vms` 3812, `control` 3488, `enable-console` 1786; the
+  smallest headroom is 1644 characters (test asserts >= 400, and a full keyseq chunk gets its own headroom check).
 - Tested: RGB565 parsing/PNG scaling (including the Server 2025 length header), the snapshot driver's script calls,
   keysym -> Windows VK mapping and text-to-VK sequences, snapshot session endpoint/config, MCP routing by session
   endpoint, raw-key audit aggregation (no codes or printable characters), per-session input ordering through a fake
