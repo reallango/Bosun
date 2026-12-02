@@ -67,7 +67,7 @@ esac
 err=$(mktemp 2>/dev/null) || { cleanup_failed; fail 'cannot create a temporary file'; }
 xml=$( "$@" 2>"$err" )
 if [ -z "$xml" ]; then
-  _why=$(sed -n '$p' "$err" | cut -c1-300)
+  _why=$(lv_error_reason "$err")
   rm -f "$err"; cleanup_failed
   fail "virt-install could not define the VM: ${_why:-no reason given}"
 fi
@@ -76,13 +76,19 @@ xmlf=$(mktemp 2>/dev/null) || { cleanup_failed; fail 'cannot create a temporary 
 printf '%s\n' "$xml" > "$xmlf"
 err=$(mktemp 2>/dev/null) || { rm -f "$xmlf"; cleanup_failed; fail 'cannot create a temporary file'; }
 if ! $S $virsh_cmd define "$xmlf" >/dev/null 2>"$err"; then
-  _why=$(sed -n '$p' "$err" | cut -c1-300)
+  _why=$(lv_error_reason "$err")
   rm -f "$xmlf" "$err"; cleanup_failed
   fail "libvirt refused the domain definition: ${_why:-no reason given}"
 fi
 rm -f "$xmlf" "$err"
 if [ "$start" = true ]; then
-  $S $virsh_cmd start "$name" >/dev/null 2>&1 || fail 'the VM was defined but did not start; start it from its row'
+  err=$(mktemp 2>/dev/null) || fail 'the VM was defined but did not start; start it from its row'
+  if ! $S $virsh_cmd start "$name" >/dev/null 2>"$err"; then
+    _why=$(lv_error_reason "$err")
+    rm -f "$err"
+    fail "the VM was defined but it could not start: ${_why:-no reason given}; start it from its row"
+  fi
+  rm -f "$err"
   printf 'DONE %s was created and is starting. Its Console is ready.\n' "$name"
 else
   printf 'DONE %s was created and is shut off. Start it from its row; its Console is ready.\n' "$name"

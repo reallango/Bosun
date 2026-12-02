@@ -84,7 +84,7 @@ case "$network" in
 esac
 err=$(mktemp 2>/dev/null) || { cleanup_failed; fail 'cannot create a temporary file'; }
 if ! "$@" >/dev/null 2>"$err"; then
-  _why=$(sed -n '$p' "$err" | cut -c1-300)
+  _why=$(lv_error_reason "$err")
   rm -f "$err"; cleanup_failed
   fail "virt-install could not create the VM: ${_why:-no reason given}"
 fi
