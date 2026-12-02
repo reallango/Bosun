@@ -1,7 +1,7 @@
 # Hyper-V graphical console (included by display.ps1, console-screenshot.ps1 and console-input.ps1). Hyper-V has no
 # VNC: core asks for a frame and sends input. These helpers use the WMI objects the Hyper-V role exposes. Keyboard input
 # works through the emulated keyboard device. The synthetic mouse needs the guest's integration services: when they are
-# absent (or the device refuses input with 32775) the caller gets a clear error instead of a silent no-op.
+# absent (or the VM is in firmware before the guest driver) the caller gets a clear error instead of a silent no-op.
 function HVConsoleVm($id) {
   if ($id -notmatch '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$') {
     throw 'invalid VM id'
@@ -50,8 +50,24 @@ function HVConsoleMouse($id) {
 function HVConsoleInvoke($obj, $method, $arguments, $mouse) {
   $result = Invoke-CimMethod -InputObject $obj -MethodName $method -Arguments $arguments -ErrorAction Stop
   $code = [int]$result.ReturnValue
-  if ($code -eq 32775 -and $mouse) { throw 'mouse input needs Hyper-V integration services in the guest' }
+  if ($mouse -and ($code -eq 32768 -or $code -eq 32775)) {
+    throw 'The mouse is not available yet (the VM is in firmware or its OS has not loaded Hyper-V''s mouse driver). Use the keyboard (e.g. Enter, Tab) for now.'
+  }
   if ($code -ne 0 -and $code -ne 4096) { throw "Hyper-V $method failed (code $code)" }
+}
+
+function HVConsoleKeyInvoke($kbd, $method, $arguments) {
+  # 32775 means the VM is still restarting. Three 300 ms retries cover a normal reboot.
+  for ($attempt = 0; $attempt -lt 4; $attempt++) {
+    try {
+      HVConsoleInvoke $kbd $method $arguments $false
+      return
+    } catch {
+      if ($_.Exception.Message -notmatch '32775') { throw }
+      if ($attempt -eq 3) { throw 'The VM is restarting; try again in a moment.' }
+      Start-Sleep -Milliseconds 300
+    }
+  }
 }
 
 function HVConsoleScreenshot($id, $width) {
@@ -127,8 +143,8 @@ function HVConsoleInput($id, $action, $x, $y, $button, $double, $dy, $text, $key
       foreach ($e in $list) {
         $code = [int]$e.vk
         if ($code -lt 1 -or $code -gt 255) { throw "invalid virtual-key code: $code" }
-        if ([bool]$e.down) { HVConsoleInvoke $kbd 'PressKey' @{ KeyCode = [uint32]$code } $false }
-        else { HVConsoleInvoke $kbd 'ReleaseKey' @{ KeyCode = [uint32]$code } $false }
+        if ([bool]$e.down) { HVConsoleKeyInvoke $kbd 'PressKey' @{ KeyCode = [uint32]$code } }
+        else { HVConsoleKeyInvoke $kbd 'ReleaseKey' @{ KeyCode = [uint32]$code } }
       }
       return 'DONE Pressed keys.'
     }
@@ -136,13 +152,19 @@ function HVConsoleInput($id, $action, $x, $y, $button, $double, $dy, $text, $key
       $code = [int]$vk
       if ($code -lt 1 -or $code -gt 255) { throw 'invalid virtual-key code' }
       $kbd = HVConsoleKeyboard $id
-      if ($down -eq 'true') { HVConsoleInvoke $kbd 'PressKey' @{ KeyCode = [uint32]$code } $false }
-      else { HVConsoleInvoke $kbd 'ReleaseKey' @{ KeyCode = [uint32]$code } $false }
+      if ($down -eq 'true') { HVConsoleKeyInvoke $kbd 'PressKey' @{ KeyCode = [uint32]$code } }
+      else { HVConsoleKeyInvoke $kbd 'ReleaseKey' @{ KeyCode = [uint32]$code } }
       return 'DONE Key event.'
     }
     'ctrl-alt-del' {
       $kbd = HVConsoleKeyboard $id
-      HVConsoleInvoke $kbd 'TypeCtrlAltDel' @{} $false
+      try {
+        HVConsoleKeyInvoke $kbd 'TypeCtrlAltDel' @{}
+      } catch {
+        # Hyper-V reports a CIM "Generic failure" on the firmware screen even though the reset is sent.
+        if ($_.Exception.Message -match 'Generic failure') { return 'DONE Ctrl+Alt+Del sent; the firmware may restart the VM.' }
+        throw
+      }
       return 'DONE Sent Ctrl+Alt+Del.'
     }
     { $_ -in @('click', 'move', 'scroll') } {
