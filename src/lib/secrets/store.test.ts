@@ -1,0 +1,328 @@
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { TokenPayload } from '@/lib/auth/jwt';
+import { rqlite } from '@/lib/db/rqlite-client';
+import { hasPermission } from '@/lib/permissions/authorize';
+import { logAudit, AuditActions } from '@/lib/audit/logger';
+import { notify } from '@/lib/notifications/store';
+import { decrypt } from '@/lib/crypto/keys';
+import {
+  SECRET_RATE_PER_HOUR, SECRET_RATE_PER_MINUTE, SECRET_SINKS, SecretError,
+  createSecret, deleteSecret, isSecretSink, listSecrets, resolveSecretRef, revealSecret,
+} from './store';
+
+vi.mock('@/lib/secrets', () => ({ getMasterKey: () => 'test-master-key-for-secret-store' }));
+vi.mock('@/lib/db/rqlite-client', () => ({
+  rqlite: { query: vi.fn(), execute: vi.fn() },
+  rowsToObjects: (result: { rows?: unknown[] }) => result.rows ?? [],
+}));
+vi.mock('@/lib/permissions/authorize', () => ({ hasPermission: vi.fn() }));
+vi.mock('@/lib/audit/logger', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/lib/audit/logger')>();
+  return { ...actual, logAudit: vi.fn() };
+});
+vi.mock('@/lib/notifications/store', () => ({ notify: vi.fn(async () => true) }));
+
+const query = vi.mocked(rqlite.query);
+const execute = vi.mocked(rqlite.execute);
+const permission = vi.mocked(hasPermission);
+const audit = vi.mocked(logAudit);
+const bell = vi.mocked(notify);
+
+interface Row {
+  id: string; name: string; value_enc: string; description: string | null; server_id: string | null;
+  created_by: string; allowed_sinks: string; use_by: string; max_uses: number | null; use_count: number;
+  notify_on_use: number; created_at: string; updated_at: string; last_used_at: string | null;
+}
+interface UseRow { id: string; secret_id: string; used_at: number; sink: string; server_id: string | null; target: string | null; principal: string; outcome: string; reason: string | null }
+
+const db = { secrets: [] as Row[], uses: [] as UseRow[], servers: new Set(['srv-1', 'srv-2']) };
+
+function token(role: string, userId: string, authType?: 'session' | 'api_key'): TokenPayload {
+  return { userId, username: userId, role, authType };
+}
+const user = token('admin', 'user-1', 'session');
+const otherUser = token('operator', 'user-2', 'session');
+const apiKey = token('operator', 'apikey:key-1', 'api_key');
+
+beforeEach(() => {
+  db.secrets.length = 0;
+  db.uses.length = 0;
+  vi.clearAllMocks();
+  permission.mockImplementation(async (p, perm) => p.role === 'admin' || (perm === 'secrets.use' || perm === 'secrets.manage'));
+  query.mockImplementation(async (sql: string, params?: unknown[]): Promise<any> => {
+    const p = params ?? [];
+    if (sql.includes('FROM servers WHERE id = ?')) {
+      return { values: db.servers.has(String(p[0])) ? [[p[0]]] : [] };
+    }
+    if (sql.includes('FROM secrets WHERE name = ?')) {
+      return { rows: db.secrets.filter(r => r.name === p[0]) };
+    }
+    if (sql.includes('FROM secrets ORDER BY name')) {
+      return { rows: [...db.secrets].sort((a, b) => a.name.localeCompare(b.name)) };
+    }
+    if (sql.includes('FROM secret_uses')) {
+      const success = sql.includes("outcome = 'success'");
+      const count = db.uses.filter(u => u.secret_id === p[0] && u.outcome === (success ? 'success' : 'denied') && u.used_at >= Number(p[1])).length;
+      return { values: [[count]] };
+    }
+    throw new Error(`Unexpected query: ${sql}`);
+  });
+  execute.mockImplementation(async (sql: string, params?: unknown[]): Promise<any> => {
+    const p = params ?? [];
+    if (sql.includes('INSERT INTO secrets')) {
+      if (db.secrets.some(r => r.name === p[1])) throw new Error('UNIQUE constraint failed: secrets.name');
+      db.secrets.push({
+        id: String(p[0]), name: String(p[1]), value_enc: String(p[2]), description: p[3] as string | null,
+        server_id: p[4] as string | null, created_by: String(p[5]), allowed_sinks: String(p[6]), use_by: String(p[7]),
+        max_uses: p[8] as number | null, use_count: 0, notify_on_use: Number(p[9]),
+        created_at: '2026-12-02 00:00:00', updated_at: '2026-12-02 00:00:00', last_used_at: null,
+      });
+      return { rows_affected: 1 };
+    }
+    if (sql.includes('UPDATE secrets SET use_count')) {
+      const row = db.secrets.find(r => r.id === p[0]);
+      if (!row) return { rows_affected: 0 };
+      if (row.max_uses !== null && row.use_count >= row.max_uses) return { rows_affected: 0 };
+      row.use_count += 1;
+      row.last_used_at = '2026-12-02 00:00:01';
+      return { rows_affected: 1 };
+    }
+    if (sql.includes('INSERT INTO secret_uses')) {
+      db.uses.push({
+        id: String(p[0]), secret_id: String(p[1]), used_at: Number(p[2]), sink: String(p[3]),
+        server_id: p[4] as string | null, target: p[5] as string | null, principal: String(p[6]),
+        outcome: String(p[7]), reason: p[8] as string | null,
+      });
+      return { rows_affected: 1 };
+    }
+    if (sql.includes('DELETE FROM secrets WHERE id = ?')) {
+      const i = db.secrets.findIndex(r => r.id === p[0]);
+      if (i >= 0) db.secrets.splice(i, 1);
+      return { rows_affected: i >= 0 ? 1 : 0 };
+    }
+    throw new Error(`Unexpected execute: ${sql}`);
+  });
+});
+
+async function make(name: string, value = 'Zq7!unique-value', extra: Partial<Parameters<typeof createSecret>[0]> = {}) {
+  return createSecret({ principal: user, name, value, ...extra });
+}
+
+function auditCalls(action: string) {
+  return audit.mock.calls.map(([entry]) => entry).filter(e => e.action === action);
+}
+
+describe('storage and encryption', () => {
+  it('never stores or returns the plaintext', async () => {
+    const value = 'Zq7!unique-value';
+    const meta = await make('vm/test/one', value);
+    const insert = execute.mock.calls.find(([sql]) => String(sql).includes('INSERT INTO secrets'))!;
+    const encrypted = String(insert[1]![2]);
+    expect(encrypted).not.toContain(value);
+    expect(decrypt(encrypted, 'test-master-key-for-secret-store')).toBe(value);
+    expect(JSON.stringify(meta)).not.toContain(value);
+    expect(meta.length).toBe(value.length);
+  });
+
+  it('generates a value when none is given and returns only its length', async () => {
+    const meta = await createSecret({ principal: user, name: 'generated/one', length: 24, charset: 'alnum_symbols' });
+    expect(meta.length).toBe(24);
+    expect(meta).not.toHaveProperty('value');
+    const stored = db.secrets.find(r => r.name === 'generated/one')!;
+    const value = decrypt(stored.value_enc, 'test-master-key-for-secret-store');
+    expect(value).toHaveLength(24);
+    expect(value).toMatch(/[A-Z]/);
+    expect(value).toMatch(/[a-z]/);
+    expect(value).toMatch(/[0-9]/);
+    expect(auditCalls(AuditActions.SECRET_GENERATE)).toHaveLength(1);
+  });
+
+  it('lists names and lengths but never values', async () => {
+    await make('one', 'first-unique-value');
+    await make('two', 'second-unique-value');
+    const list = await listSecrets(user);
+    expect(list.map(s => s.name)).toEqual(['one', 'two']);
+    expect(list.every(s => s.length !== null)).toBe(true);
+    const json = JSON.stringify(list);
+    expect(json).not.toContain('first-unique-value');
+    expect(json).not.toContain('second-unique-value');
+  });
+
+  it('refuses a duplicate name', async () => {
+    await make('same');
+    await expect(make('same')).rejects.toMatchObject({ status: 409 });
+  });
+});
+
+describe('creator binding and API-key use', () => {
+  it('only the creator may use a creator-bound secret', async () => {
+    await make('bound/one', 'Zq7!bound-value');
+    await expect(resolveSecretRef('bound/one', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: otherUser }))
+      .rejects.toMatchObject({ status: 403 });
+    expect(auditCalls(AuditActions.SECRET_USE_DENIED)).toHaveLength(1);
+    const resolved = await resolveSecretRef('bound/one', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: user });
+    expect(resolved.value).toBe('Zq7!bound-value');
+  });
+
+  it('a UI-created secret is refused to an API key until the creator allows API use on a server', async () => {
+    await make('ui/default', 'Zq7!default-value');
+    await expect(resolveSecretRef('ui/default', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: apiKey }))
+      .rejects.toMatchObject({ status: 403 });
+
+    await make('ui/allowed', 'Zq7!allowed-value', { useBy: 'any_with_permission', serverId: 'srv-1' });
+    const resolved = await resolveSecretRef('ui/allowed', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: apiKey });
+    expect(resolved.value).toBe('Zq7!allowed-value');
+  });
+
+  it('an API key cannot create a secret for other principals to use', async () => {
+    await expect(createSecret({ principal: apiKey, name: 'api/broad', serverId: 'srv-1', useBy: 'any_with_permission' }))
+      .rejects.toMatchObject({ status: 403 });
+  });
+
+  it('an API key cannot use a secret without a server, even when it created it', async () => {
+    await createSecret({ principal: apiKey, name: 'api/global' });
+    await expect(resolveSecretRef('api/global', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: apiKey }))
+      .rejects.toMatchObject({ status: 403 });
+  });
+
+  it('refuses a secret on another server', async () => {
+    await make('scoped/one', 'Zq7!scoped-value', { serverId: 'srv-1' });
+    await expect(resolveSecretRef('scoped/one', { sink: 'display.type', serverId: 'srv-2', target: 'vm-2', principal: user }))
+      .rejects.toMatchObject({ status: 403 });
+    const denial = auditCalls(AuditActions.SECRET_USE_DENIED)[0];
+    expect(denial.details).toContain('server');
+    expect(denial.details).not.toContain('Zq7!scoped-value');
+  });
+});
+
+describe('the sink allowlist', () => {
+  it('allows exactly display.type', () => {
+    expect(SECRET_SINKS).toEqual(['display.type']);
+    expect(isSecretSink('display.type')).toBe(true);
+    for (const sink of ['server.command', 'server.exec', 'terminal', 'widget.action', 'widget.script', 'dataset', 'stack.env', 'schedule', 'notification', 'webhook', 'http', 'file.write']) {
+      expect(isSecretSink(sink)).toBe(false);
+    }
+  });
+
+  it.each([
+    'server.command', 'server.exec', 'terminal', 'widget.action', 'widget.script', 'dataset', 'stack.env',
+    'schedule', 'notification', 'webhook', 'http', 'file.write',
+  ])('refuses the %s sink', async sink => {
+    await make('sink/one', 'Zq7!sink-value');
+    await expect(resolveSecretRef('sink/one', { sink, serverId: 'srv-1', target: 'vm-1', principal: user }))
+      .rejects.toMatchObject({ status: 403 });
+    expect(auditCalls(AuditActions.SECRET_USE_DENIED).at(-1)?.details).toContain('"reason":"sink"');
+  });
+
+  it('refuses a sink that is not on the row even if it is globally known', async () => {
+    await make('sink/row', 'Zq7!row-value');
+    db.secrets[0].allowed_sinks = '["display.type"]';
+    await expect(resolveSecretRef('sink/row', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: user }))
+      .resolves.toMatchObject({ name: 'sink/row' });
+    db.secrets[0].allowed_sinks = '[]';
+    await expect(resolveSecretRef('sink/row', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: user }))
+      .rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe('use caps, rate limits and audit', () => {
+  it('enforces max_uses', async () => {
+    await make('cap/one', 'Zq7!cap-value', { maxUses: 1 });
+    await expect(resolveSecretRef('cap/one', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: user })).resolves.toBeTruthy();
+    await expect(resolveSecretRef('cap/one', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: user }))
+      .rejects.toMatchObject({ status: 403 });
+  });
+
+  it('enforces the per-minute rate limit', async () => {
+    await make('rate/minute', 'Zq7!rate-value');
+    const id = db.secrets[0].id;
+    for (let i = 0; i < SECRET_RATE_PER_MINUTE; i++) {
+      db.uses.push({ id: `u${i}`, secret_id: id, used_at: Date.now(), sink: 'display.type', server_id: 'srv-1', target: 'vm-1', principal: '{}', outcome: 'success', reason: null });
+    }
+    await expect(resolveSecretRef('rate/minute', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: user }))
+      .rejects.toMatchObject({ status: 429 });
+  });
+
+  it('enforces the hourly rate limit', async () => {
+    await make('rate/hour', 'Zq7!hour-value');
+    const id = db.secrets[0].id;
+    for (let i = 0; i < SECRET_RATE_PER_HOUR; i++) {
+      db.uses.push({ id: `h${i}`, secret_id: id, used_at: Date.now() - 120_000, sink: 'display.type', server_id: 'srv-1', target: 'vm-1', principal: '{}', outcome: 'success', reason: null });
+    }
+    await expect(resolveSecretRef('rate/hour', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: user }))
+      .rejects.toMatchObject({ status: 429 });
+  });
+
+  it('audits a use with the sink, server, target and principal but not the value', async () => {
+    await make('audit/one', 'Zq7!audit-value');
+    await resolveSecretRef('audit/one', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: user });
+    const entry = auditCalls(AuditActions.SECRET_USE)[0];
+    expect(entry.serverId).toBe('srv-1');
+    expect(entry.details).toContain('display.type');
+    expect(entry.details).toContain('vm-1');
+    expect(entry.details).toContain('user-1');
+    expect(entry.details).not.toContain('Zq7!audit-value');
+  });
+
+  it('notifies the creator on use when asked', async () => {
+    await make('notify/one', 'Zq7!notify-value', { notifyOnUse: true });
+    await resolveSecretRef('notify/one', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: user });
+    expect(bell).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(bell.mock.calls[0][0])).not.toContain('Zq7!notify-value');
+  });
+
+  it('raises an admin notification after repeated denials', async () => {
+    await make('deny/one', 'Zq7!deny-value');
+    for (let i = 0; i < 3; i++) {
+      await expect(resolveSecretRef('deny/one', { sink: 'terminal', serverId: 'srv-1', target: 'vm-1', principal: user })).rejects.toBeTruthy();
+    }
+    expect(bell).toHaveBeenCalled();
+    expect(bell.mock.calls.at(-1)?.[0]).toMatchObject({ audience: 'admin' });
+  });
+});
+
+describe('permissions and reveal', () => {
+  it('refuses use without secrets.use', async () => {
+    permission.mockResolvedValue(false);
+    await expect(createSecret({ principal: otherUser, name: 'no/use' })).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('refuses delete without secrets.manage', async () => {
+    await make('manage/one');
+    permission.mockResolvedValue(false);
+    await expect(deleteSecret('manage/one', otherUser)).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('refuses reveal to an API key even with permission', async () => {
+    await make('reveal/api');
+    await expect(revealSecret('reveal/api', apiKey)).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('reveals to a signed-in user with secrets.manage and audits it', async () => {
+    await make('reveal/user', 'Zq7!reveal-value');
+    const out = await revealSecret('reveal/user', user);
+    expect(out.value).toBe('Zq7!reveal-value');
+    const entry = auditCalls(AuditActions.SECRET_REVEAL)[0];
+    expect(entry.action).toBe('secret.reveal');
+    expect(entry.details).not.toContain('Zq7!reveal-value');
+  });
+
+  it('deletes a secret and audits it', async () => {
+    await make('delete/one');
+    const meta = await deleteSecret('delete/one', user);
+    expect(meta.name).toBe('delete/one');
+    expect(db.secrets).toHaveLength(0);
+    expect(auditCalls(AuditActions.SECRET_DELETE)).toHaveLength(1);
+  });
+});
+
+describe('error messages', () => {
+  it('never contains the value when a use is refused', async () => {
+    const value = 'Zq7!never-echo-this';
+    await make('echo/one', value, { serverId: 'srv-1' });
+    const err = await resolveSecretRef('echo/one', { sink: 'display.type', serverId: 'srv-2', target: 'vm-2', principal: user }).catch(e => e);
+    expect(err).toBeInstanceOf(SecretError);
+    expect(err.message).not.toContain(value);
+    expect(JSON.stringify(err)).not.toContain(value);
+  });
+});

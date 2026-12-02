@@ -1050,6 +1050,41 @@ const V36_DISPLAY_SESSION_CONFIG: string[] = [
     `ALTER TABLE display_sessions ADD COLUMN config TEXT`,
 ];
 
+// V37: secret handles. A value is encrypted with the master key and never returned to an API key or an MCP client;
+// callers refer to it by name (`secret:<name>`). A row also carries its use policy: which sinks may resolve it, whether
+// only its creator or anyone with permission may use it, an optional use cap, and whether uses notify the owner.
+const V37_SECRETS: string[] = [
+    `CREATE TABLE IF NOT EXISTS secrets (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        value_enc TEXT NOT NULL,
+        description TEXT,
+        server_id TEXT REFERENCES servers(id) ON DELETE CASCADE,
+        created_by TEXT NOT NULL,
+        allowed_sinks TEXT NOT NULL DEFAULT '["display.type"]',
+        use_by TEXT NOT NULL DEFAULT 'creator' CHECK (use_by IN ('creator', 'any_with_permission')),
+        max_uses INTEGER,
+        use_count INTEGER NOT NULL DEFAULT 0,
+        notify_on_use INTEGER NOT NULL DEFAULT 0,
+        created_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP,
+        last_used_at DATETIME
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_secrets_server ON secrets(server_id)`,
+    `CREATE TABLE IF NOT EXISTS secret_uses (
+        id TEXT PRIMARY KEY,
+        secret_id TEXT NOT NULL REFERENCES secrets(id) ON DELETE CASCADE,
+        used_at INTEGER NOT NULL,
+        sink TEXT NOT NULL,
+        server_id TEXT,
+        target TEXT,
+        principal TEXT NOT NULL,
+        outcome TEXT NOT NULL CHECK (outcome IN ('success', 'denied')),
+        reason TEXT
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_secret_uses_secret_time ON secret_uses(secret_id, used_at)`,
+];
+
 export const MIGRATIONS: Migration[] = [
     {
         version: 1,
@@ -1095,6 +1130,7 @@ export const MIGRATIONS: Migration[] = [
     { version: 34, name: 'display_sessions', statements: V34_DISPLAY_SESSIONS },
     { version: 35, name: 'display_session_used', statements: V35_DISPLAY_SESSION_USED },
     { version: 36, name: 'display_session_config', statements: V36_DISPLAY_SESSION_CONFIG },
+    { version: 37, name: 'secrets', statements: V37_SECRETS },
 ];
 
 /** The schema version this build expects. */
@@ -1143,6 +1179,8 @@ export const CORE_TABLES: string[] = [
     'screen_dataset_cache',
     'registry_budget',
     'registry_digests',
+    'secrets',
+    'secret_uses',
 ];
 
 export class LegacySchemaError extends Error {

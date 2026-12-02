@@ -11,6 +11,7 @@ import { revealAllowed } from '@/lib/widgets/runtime/sealed-secrets';
 import type { CatalogTool, JsonSchema, ObjectJsonSchema } from './types';
 import { actionInputSchema, datasetInputSchema } from './schema';
 import { displayTools } from '@/lib/display/mcp';
+import { secretTools } from '@/lib/secrets/mcp';
 
 export interface WidgetToolSource {
   type: string;
@@ -406,6 +407,8 @@ export function coreTools(): CatalogTool[] {
   ];
   // The generic remote-display tools (a package declares the display; core owns the tools).
   tools.push(...displayTools());
+  // Secret handles: create/list/delete. Values never leave the server.
+  tools.push(...secretTools());
   // The REST route+method each core tool covers, for the parity test (composite tools cover none).
   const routes: Record<string, string[]> = {
     servers_list: ['GET servers'],

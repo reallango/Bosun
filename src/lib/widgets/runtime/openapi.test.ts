@@ -25,9 +25,20 @@ describe('buildOpenApi', () => {
     expect(doc.servers[0].url).toBe('https://b.example');
     expect(doc.components.securitySchemes.bearerAuth.scheme).toBe('bearer');
     for (const p of ['/api/servers', '/api/servers/{serverId}/shell/exec', '/api/servers/{serverId}/terminal', '/api/servers/{serverId}/widget-data/dk_w',
-      '/api/servers/{serverId}/widget-actions/dk_w/restart', '/api/servers/{serverId}/widget-actions/dk_w/prune']) {
+      '/api/servers/{serverId}/widget-actions/dk_w/restart', '/api/servers/{serverId}/widget-actions/dk_w/prune',
+      '/api/secrets', '/api/secrets/{name}', '/api/secrets/{name}/reveal']) {
       expect(doc.paths[p], p).toBeDefined();
     }
+  });
+
+  it('documents secrets as handles: no value in create, reveal browser-only', () => {
+    const create = doc.paths['/api/secrets'].post;
+    expect(create['x-bosun-permission']).toBe('secrets.use');
+    expect(create.responses['201'].description).toMatch(/never the value/);
+    const reveal = doc.paths['/api/secrets/{name}/reveal'].post;
+    expect(reveal['x-bosun-browser-only']).toBe(true);
+    expect(reveal['x-bosun-permission']).toBe('secrets.manage');
+    expect(reveal.description).toMatch(/API keys are refused/);
   });
 
   it('documents parameters, confirmation, permission and account', () => {
