@@ -239,6 +239,37 @@ export async function createRequest(auth: TokenPayload, input: RequestInput): Pr
   return toDto(row, defs, names);
 }
 
+export interface PendingRequestMatch {
+  kind: AccessRequestDto['kind'];
+  permission: string;
+  serverId?: string | null;
+  /** For command/terminal requests: the exact action, so a different command is never reused. */
+  action?: { command?: string; as?: string; container?: string | null };
+}
+
+function actionMatches(stored: StoredAction | null, wanted: PendingRequestMatch['action']): boolean {
+  if (!wanted) return true;
+  if (!stored) return false;
+  if (wanted.command !== undefined) return stored.command === wanted.command && stored.as === wanted.as;
+  return stored.as === wanted.as && (stored.container ?? null) === (wanted.container ?? null);
+}
+
+/**
+ * An existing pending request from this requester for the same permission, server and exact action. Callers that
+ * auto-create a request use it so repeated tool calls do not pile up duplicates.
+ */
+export async function findPendingRequest(auth: TokenPayload, match: PendingRequestMatch): Promise<AccessRequestDto | null> {
+  await expireStale();
+  const who = requesterOf(auth);
+  const rows = rowsToObjects(await rqlite.query(
+    "SELECT * FROM access_requests WHERE requester_type = ? AND requester_id = ? AND status = 'pending' AND kind = ? AND permission = ? AND COALESCE(server_id, '') = ? ORDER BY created_at DESC",
+    [who.type, who.id, match.kind, match.permission, match.serverId ?? ''],
+  ));
+  const found = rows.find(row => actionMatches(parse<StoredAction | null>(row.action, null), match.action));
+  if (!found) return null;
+  return toDto(found, await registeredPermissionDefs(), await serverNames());
+}
+
 /** Requests a viewer may see: their own, plus (for people who can decide) everyone's. */
 export async function listRequests(viewer: TokenPayload, opts: { mine?: boolean; status?: string; limit?: number } = {}): Promise<AccessRequestDto[]> {
   await expireStale();

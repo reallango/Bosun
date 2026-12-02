@@ -8,7 +8,7 @@
 import type { ActionContext } from './actions';
 import type { CatalogTool, ObjectJsonSchema, ToolResult } from './types';
 import { hasPermission, requirePermission } from '@/lib/permissions/authorize';
-import { createRequest } from '@/lib/access/requests';
+import { createRequest, findPendingRequest } from '@/lib/access/requests';
 import { accessRequestLimiter } from '@/lib/access/limiter';
 import { validateRequestInput } from '@/lib/access/validate';
 import { registeredPermissionDefs } from '@/lib/permissions/store';
@@ -16,7 +16,7 @@ import { runServerCommand, runContainerCommand, commandRateLimited, CommandError
 import { CONTAINER_SHELL_PERMISSION } from '@/lib/exec/container-permission';
 import { getMcpTerminalManager, principalKey, TerminalError, type TerminalOutput } from '@/lib/terminal/mcp-sessions';
 import { errorResult, textResult, truncate } from './format';
-import { toolErrorFromResponse } from './errors';
+import { permissionErrorFromResponse } from './errors';
 
 const SERVER_ID = { type: 'string', minLength: 1, maxLength: 128, description: 'Server id (call servers_list to find one).' };
 const SESSION_ID = { type: 'string', minLength: 1, maxLength: 128, description: 'Terminal session id from terminal_open.' };
@@ -181,14 +181,19 @@ async function serverCommand(ctx: ActionContext, args: Record<string, unknown>) 
   const permission = as === 'user' ? 'shell.user' : 'exec.service';
 
   if (!(await hasPermission(ctx.auth, permission, serverId))) {
+    const pending = await findPendingRequest(ctx.auth, { kind: 'command', permission, serverId, action: { command, as } });
+    if (pending) return errorResult(
+      `You do not hold "${permission}" on this server. Pending access request ${pending.id} already asks for exactly this command: ${pending.summary}. A person must approve it; then use access_request_wait with request_id "${pending.id}" to get the result.`,
+      { request_id: pending.id, status: pending.status, summary: pending.summary, permission, server_id: serverId },
+    );
     if (!accessRequestLimiter.consume(String(ctx.auth.userId)).allowed) return errorResult('Too many access requests; try again later (RATE_LIMITED).');
     const defs = await registeredPermissionDefs();
     const input = validateRequestInput({ kind: 'command', server_id: serverId, command, as, reason: args.reason }, defs);
     if (!input.ok) return errorResult(input.error);
     const request = await createRequest(ctx.auth, input.value);
-    return textResult(
+    return errorResult(
       `You do not hold "${permission}" on this server. Created one-time access request ${request.id}: ${request.summary}. A person must approve it; then use access_request_wait with request_id "${request.id}" to get the result.`,
-      { request_id: request.id, status: request.status, summary: request.summary },
+      { request_id: request.id, status: request.status, summary: request.summary, permission, server_id: serverId },
     );
   }
 
@@ -204,7 +209,9 @@ async function containerExec(ctx: ActionContext, args: Record<string, unknown>) 
   const container = requiredString(args.container, 'container');
   const command = requiredString(args.command, 'command');
   const denied = await requirePermission(ctx.auth, CONTAINER_SHELL_PERMISSION, serverId, { kind: 'container', name: container });
-  if (denied) return errorResult(await toolErrorFromResponse(denied, 'Not permitted: requires the container shell permission'));
+  if (denied) return permissionErrorFromResponse(denied, 'Not permitted: requires the container shell permission', {
+    permission: CONTAINER_SHELL_PERMISSION, serverId, resource: { kind: 'container', name: container },
+  });
   if (commandRateLimited(String(ctx.auth.userId))) return errorResult('Too many commands, slow down (RATE_LIMITED).');
   const r = await runContainerCommand({ serverId, container, command, timeoutMs: intArg(args.timeout, 60, 1, 300) * 1000, userId: String(ctx.auth.userId), ip: ctx.ip });
   return textResult(formatCommand(r), commandResult(r));
@@ -222,16 +229,23 @@ async function terminalOpen(ctx: ActionContext, args: Record<string, unknown>) {
 
   if (container) {
     const denied = await requirePermission(ctx.auth, permission, serverId, { kind: 'container', name: container });
-    if (denied) return errorResult(await toolErrorFromResponse(denied, 'Not permitted'));
+    if (denied) return permissionErrorFromResponse(denied, 'Not permitted', {
+      permission, serverId, resource: { kind: 'container', name: container },
+    });
   } else if (!(await hasPermission(ctx.auth, permission, serverId))) {
+    const pending = await findPendingRequest(ctx.auth, { kind: 'terminal', permission, serverId, action: { as: account, container: null } });
+    if (pending) return errorResult(
+      `You do not hold "${permission}" on this server. Pending access request ${pending.id} already asks for exactly this session: ${pending.summary}. A person must approve it; then use access_request_wait with request_id "${pending.id}" to receive the session id.`,
+      { request_id: pending.id, status: pending.status, summary: pending.summary, permission, server_id: serverId },
+    );
     if (!accessRequestLimiter.consume(String(ctx.auth.userId)).allowed) return errorResult('Too many access requests; try again later (RATE_LIMITED).');
     const defs = await registeredPermissionDefs();
     const input = validateRequestInput({ kind: 'terminal', server_id: serverId, as: account, container: null, reason: args.reason }, defs);
     if (!input.ok) return errorResult(input.error);
     const request = await createRequest(ctx.auth, input.value);
-    return textResult(
+    return errorResult(
       `You do not hold "${permission}" on this server. Created one-time access request ${request.id}: ${request.summary}. A person must approve it; then use access_request_wait with request_id "${request.id}" to receive the session id.`,
-      { request_id: request.id, status: request.status, summary: request.summary },
+      { request_id: request.id, status: request.status, summary: request.summary, permission, server_id: serverId },
     );
   }
 

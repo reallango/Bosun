@@ -25,6 +25,8 @@ export interface McpTool {
   description: string;
   inputSchema: ObjectJsonSchema;
   annotations?: ToolAnnotations;
+  /** Protocol metadata clients can read without parsing the description (e.g. Bosun permission state). */
+  _meta?: Record<string, unknown>;
 }
 
 export type ToolKind = 'core' | 'host' | 'rest' | 'dataset' | 'action' | 'blocked';
@@ -88,8 +90,12 @@ export interface CatalogTool extends McpTool {
   requiresConfirm?: boolean;
   job?: boolean;
   permission?: string;
+  /** The human label of `permission` (widget tools), used in the access-request hint. */
+  permissionLabel?: string;
   /** A `blocked` tool: why this node cannot use the widget (an installed package needs a newer Bosun here). */
   blockedReason?: string;
+  /** A REST tool whose route needs a Full access API key or a signed-in user: an access request cannot grant it. */
+  fullAccessOnly?: boolean;
 }
 
 /** MCP tool content: text, or an image (base64 data + mime type), as the protocol allows. */

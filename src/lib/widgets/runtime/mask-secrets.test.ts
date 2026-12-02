@@ -215,3 +215,45 @@ describe('values the first version got wrong', () => {
     ]);
   });
 });
+
+describe('short password names are whole segments', () => {
+  it('treats the short forms as secret when they are a segment of the name', () => {
+    for (const name of ['TADMIN_PW', 'PW', 'DB_PW', 'ROOT_PW_FILE', 'adminPw', 'dbPass', 'MYSQL_ROOT_PASS', 'SMTP_PASS', 'pw.admin', 'PASS_PHRASE'])
+      expect(isSecretKey(name), name).toBe(true);
+  });
+
+  it('does not treat a short form inside a longer word as secret', () => {
+    for (const name of ['PWM_CHANNEL', 'SPWAN', 'PINNED', 'POWER', 'TZ', 'PUID', 'PGID'])
+      expect(isSecretKey(name), name).toBe(false);
+  });
+
+  it('keeps the names that already matched (substring rule) secret', () => {
+    for (const name of ['DB_PASSWORD', 'API_TOKEN', 'MASTER_KEY', 'COMPASS_URL'])
+      expect(isSecretKey(name), name).toBe(true);
+  });
+
+  it('masks a TADMIN_PW value in env text, arguments and compose', () => {
+    expect(maskEnvText('TZ=UTC\nTADMIN_PW=example-value')).toBe('TZ=UTC\nTADMIN_PW=********');
+    expect(maskEnvList(['TADMIN_PW=example-value'])).toEqual(['TADMIN_PW=********']);
+    expect(maskArgs(['TADMIN_PW=example-value'])).toEqual(['TADMIN_PW=********']);
+    expect(maskArgs(['run', '--pw', 'example-value'])).toEqual(['run', '--pw', '********']);
+    expect(maskComposeText('    environment:\n      - TADMIN_PW=example-value')).toBe('    environment:\n      - TADMIN_PW=********');
+    expect(maskComposeText('    environment:\n      TADMIN_PW: example-value')).toBe('    environment:\n      TADMIN_PW: ********');
+  });
+
+  it('seals and opens a TADMIN_PW value again for the same scope', async () => {
+    const { sealDeep, unsealDeep } = await import('./sealed-secrets');
+    const scope = { serverId: 'server-1', target: 'web' };
+    // The shape stack_get returns: an .env text, a compose text, the environment as a list and a structured field.
+    const original = {
+      env: 'TZ=UTC\nTADMIN_PW=example-value',
+      yaml: 'services:\n  web:\n    environment:\n      - TADMIN_PW=example-value\n      TADMIN_PW: example-value',
+      list: ['TADMIN_PW=example-value'],
+      settings: { TADMIN_PW: 'example-value' },
+    };
+    const sealed = sealDeep(original, scope, 'test-master-key');
+    expect(JSON.stringify(sealed)).not.toContain('example-value');
+    expect(JSON.stringify(sealed)).toContain('bosun-sealed:');
+    expect(unsealDeep(sealed, scope, 'test-master-key')).toEqual(original);
+  });
+});

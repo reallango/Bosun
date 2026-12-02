@@ -13,6 +13,7 @@ import { resolveDisplayProvider, runDisplayProvider } from './provider';
 import { getDisplayManager, type DisplayDriver, type DriverRequest } from './manager';
 import type { DisplayEndpoint } from './endpoint';
 import { isSinglePrintableKey, keyAuditText } from './key-audit';
+import { resolveSecretRef, type ResolvedSecret } from '@/lib/secrets/store';
 import { isCtrlAltDelete } from './keysym';
 
 export interface DisplayContext { auth: TokenPayload; ip?: string }
@@ -26,6 +27,8 @@ export interface DisplayDeps {
   runProvider: typeof runDisplayProvider;
   getDriver: (req: DriverRequest) => Promise<DisplayDriver>;
   audit: typeof logAudit;
+  /** Resolve a `secret:<name>` handle for the display sink (never returns the value to the caller). */
+  resolveSecret: (ref: string, options: { sink: 'display.type'; serverId: string; target: string; principal: TokenPayload; ip?: string }) => Promise<ResolvedSecret>;
 }
 
 const defaultDeps: DisplayDeps = {
@@ -36,6 +39,7 @@ const defaultDeps: DisplayDeps = {
   runProvider: runDisplayProvider,
   getDriver: req => getDisplayManager().driver(req),
   audit: logAudit,
+  resolveSecret: (ref, options) => resolveSecretRef(ref, options),
 };
 
 const SESSION_ID: JsonSchema = {
@@ -118,8 +122,11 @@ export function displayTools(): CatalogTool[] {
     {
       kind: 'core', coreName: 'display_type', name: 'display_type',
       title: 'Display: type text',
-      description: `Type text into the focused field of the remote display (newline presses Return; upper case and symbols use Shift automatically). ${SCREENSHOT_FIRST}`,
-      inputSchema: common({ text: { type: 'string', minLength: 1, maxLength: 4000, description: 'The text to type.' } }),
+      description: `Type text into the focused field of the remote display (newline presses Return; upper case and symbols use Shift automatically). Pass exactly one of text or secret; a secret handle keeps the value out of this conversation. ${SCREENSHOT_FIRST}`,
+      inputSchema: common({
+        text: { type: 'string', minLength: 1, maxLength: 4000, description: 'The text to type.' },
+        secret: { type: 'string', minLength: 1, maxLength: 200, description: 'A secret handle (secret:<name>) or name created with secret_generate. The value is typed by the server and is never returned.' },
+      }),
       annotations: { readOnlyHint: false, openWorldHint: false },
     },
     {
@@ -146,6 +153,14 @@ function requiredInt(args: Record<string, unknown>, name: string, min: number, m
 function requiredText(args: Record<string, unknown>, name: string, max: number): string {
   const v = args[name];
   if (typeof v !== 'string' || !v.length) throw new Error(`${name} is required`);
+  if (v.length > max) throw new Error(`${name} may be at most ${max} characters`);
+  return v;
+}
+
+function optionalText(args: Record<string, unknown>, name: string, max: number): string | null {
+  const v = args[name];
+  if (v === undefined || v === null || v === '') return null;
+  if (typeof v !== 'string') throw new Error(`${name} must be text`);
   if (v.length > max) throw new Error(`${name} may be at most ${max} characters`);
   return v;
 }
@@ -231,12 +246,37 @@ export async function callDisplayToolWithDeps(ctx: DisplayContext, tool: Catalog
         return textResult(`Scrolled ${dy > 0 ? 'down' : 'up'} by ${Math.abs(dy)} at ${x},${y}.`, { action: 'scroll', x, y, dy });
       }
       case 'display_type': {
-        const text = requiredText(args, 'text', 4000);
-        const { target, driver } = await driverFor(ctx, args, deps);
-        await driver.type(text);
+        const text = optionalText(args, 'text', 4000);
+        const secretRef = optionalText(args, 'secret', 200);
+        if ((text === null) === (secretRef === null)) throw new Error('Pass exactly one of text or secret.');
+        const target = await resolveTarget(ctx, args, deps);
+        let typed = text as string;
+        let secretName: string | null = null;
+        if (secretRef !== null) {
+          const resolved = await deps.resolveSecret(secretRef, {
+            sink: 'display.type', serverId: target.serverId, target: target.vmId, principal: ctx.auth, ip: ctx.ip,
+          });
+          typed = resolved.value;
+          secretName = resolved.name;
+        }
+        const driver = await deps.getDriver({ principal: String(ctx.auth.userId), serverId: target.serverId, vmId: target.vmId, endpoint: target.endpoint });
+        try {
+          await driver.type(typed);
+        } catch (err) {
+          // Never let a driver's error carry the value (or a character of it) back to the caller.
+          if (secretName) throw new Error('The secret could not be typed. Take a screenshot to see the console state.');
+          throw err;
+        }
+        if (secretName) {
+          await auditInput(ctx, deps, target.serverId, 'display.input', `${target.vmId}: typed secret ${secretName} (${typed.length} characters)`);
+          return textResult(
+            `Typed secret ${secretName} (${typed.length} characters). The value is not included in this response. Take another screenshot to confirm.`,
+            { action: 'type', secret: secretName, length: typed.length },
+          );
+        }
         // The text itself may be a password or another secret: only its length is written to the audit log.
-        await auditInput(ctx, deps, target.serverId, 'display.input', `${target.vmId}: type ${text.length} characters`);
-        return textResult(`Typed ${text.length} characters. Take another screenshot to confirm.`, { action: 'type', length: text.length });
+        await auditInput(ctx, deps, target.serverId, 'display.input', `${target.vmId}: type ${typed.length} characters`);
+        return textResult(`Typed ${typed.length} characters. Take another screenshot to confirm.`, { action: 'type', length: typed.length });
       }
       case 'display_key': {
         const keys = requiredText(args, 'keys', 200);

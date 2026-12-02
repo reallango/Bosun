@@ -50,6 +50,7 @@ function deps(overrides: Partial<DisplayDeps> = {}): { deps: DisplayDeps; audits
     runProvider: async () => { throw new Error('provider path not expected'); },
     getDriver: async req => { drivers.push(req.endpoint); return driver(); },
     audit: async entry => { audits.push(entry as unknown as Record<string, unknown>); },
+    resolveSecret: async ref => ({ name: ref.replace(/^secret:/, ''), value: 'unused', length: 6 }),
     ...overrides,
   };
   return { deps: base, audits, drivers };
@@ -182,6 +183,57 @@ describe('callDisplayTool actions and audit', () => {
     const details = String(d.audits[0]?.details ?? '');
     expect(details).toContain('key 1 character');
     expect(details).not.toContain('q');
+  });
+
+  it('resolves a secret handle server-side and never returns the value', async () => {
+    resetCalls();
+    const seen: unknown[] = [];
+    const d = deps({
+      resolveSecret: async (ref, options) => { seen.push([ref, options]); return { name: 'vm/test/one', value: 'Zq7!secret', length: 10 }; },
+    });
+    const r = await callDisplayToolWithDeps(ctx, tool('display_type'), { session_id: session.id, secret: 'secret:vm/test/one' }, d.deps);
+    expect(r.isError).toBeFalsy();
+    expect(calls.type).toEqual(['Zq7!secret']);
+    expect(seen).toEqual([['secret:vm/test/one', expect.objectContaining({ sink: 'display.type', serverId: 'srv-1', target: 'vm-1' })]]);
+    expect(JSON.stringify(r)).not.toContain('Zq7!secret');
+    expect(r.structuredContent).toEqual({ action: 'type', secret: 'vm/test/one', length: 10 });
+    const details = String(d.audits[0]?.details ?? '');
+    expect(details).toContain('typed secret vm/test/one (10 characters)');
+    expect(details).not.toContain('Zq7!secret');
+  });
+
+  it('requires exactly one of text and secret', async () => {
+    resetCalls();
+    const d = deps();
+    const both = await callDisplayToolWithDeps(ctx, tool('display_type'), { session_id: session.id, text: 'a', secret: 'secret:x' }, d.deps);
+    expect(both.isError).toBe(true);
+    expect(both.content[0].text).toMatch(/exactly one/);
+    const neither = await callDisplayToolWithDeps(ctx, tool('display_type'), { session_id: session.id }, d.deps);
+    expect(neither.isError).toBe(true);
+    expect(neither.content[0].text).toMatch(/exactly one/);
+    expect(calls.type).toEqual([]);
+  });
+
+  it('does not type or echo a secret when the resolver refuses it', async () => {
+    resetCalls();
+    const d = deps({ resolveSecret: async () => { throw new Error('This secret can only be used on its own server.'); } });
+    const r = await callDisplayToolWithDeps(ctx, tool('display_type'), { session_id: session.id, secret: 'secret:vm/test/one' }, d.deps);
+    expect(r.isError).toBe(true);
+    expect(calls.type).toEqual([]);
+    expect(r.content[0].text).not.toContain('Zq7!secret');
+  });
+
+  it('never puts the secret value in a driver error', async () => {
+    resetCalls();
+    const bad = driver();
+    bad.type = async () => { throw new Error('failed while typing Zq7!secret at character 7'); };
+    const d = deps({ getDriver: async () => bad, resolveSecret: async () => ({ name: 'vm/test/one', value: 'Zq7!secret', length: 10 }) });
+    const r = await callDisplayToolWithDeps(ctx, tool('display_type'), { session_id: session.id, secret: 'secret:vm/test/one' }, d.deps);
+    expect(r.isError).toBe(true);
+    const text = r.content[0].text;
+    expect(text).not.toContain('Zq7!secret');
+    expect(text).not.toContain('character 7');
+    expect(text).toMatch(/could not be typed/);
   });
 
   it('routes every MCP tool through a snapshot session endpoint', async () => {

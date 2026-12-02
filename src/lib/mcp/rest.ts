@@ -10,7 +10,7 @@ import { NextRequest } from 'next/server';
 import type { ActionContext } from './actions';
 import type { CatalogTool, RestQueryParam, ToolResult } from './types';
 import { errorResult, fitJsonText, pageValue, textResult, truncate } from './format';
-import { toolErrorFromBody } from './errors';
+import { permissionErrorFromBody, toolErrorFromBody } from './errors';
 import { ROUTE_MODULES } from './rest-routes';
 
 const MAX_BINARY_BYTES = 8 * 1024 * 1024;
@@ -172,6 +172,10 @@ export async function callRestTool(
   if (!response.ok) {
     if (responseType.includes('application/json')) {
       const json = await response.json().catch(() => null);
+      const error = json && typeof json === 'object' ? (json as { error?: { permission?: unknown } }).error : undefined;
+      if (typeof error?.permission === 'string') {
+        return permissionErrorFromBody(json, `HTTP ${response.status}`, { permission: error.permission });
+      }
       return errorResult(toolErrorFromBody(json, `HTTP ${response.status}`));
     }
     const text = await response.text().catch(() => '');

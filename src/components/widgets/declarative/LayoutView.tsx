@@ -752,7 +752,7 @@ function Section({ block, ctx, ui }: { block: Extract<Block, { type: 'section' }
         className="flex w-full items-center gap-2 px-2 py-1.5 text-left hover:bg-muted">
         {open ? <ChevronDown className="size-3.5 shrink-0 text-muted-foreground" aria-hidden /> : <ChevronRight className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />}
         <span className="text-xs font-semibold">{block.title}</span>
-        {badges.map((b, i) => <span key={i} className={`rounded px-1.5 py-0.5 text-[10px] font-medium ${BADGE[b.color]}`}>{b.text}</span>)}
+        {badges.map((b, i) => <span key={i} className={`whitespace-nowrap rounded px-1.5 py-0.5 text-[10px] font-medium ${BADGE[b.color]}`}>{b.text}</span>)}
         {!open && summary && <span className="ml-auto min-w-0 truncate text-xs text-muted-foreground">{summary}</span>}
       </button>
       {open && <div className="border-t border-border p-2"><LayoutBlocks blocks={block.blocks} ctx={ctx} ui={ui} /></div>}

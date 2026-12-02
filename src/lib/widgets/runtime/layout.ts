@@ -177,9 +177,27 @@ export function selectCurrent(block: Extract<Block, { type: 'select' }>, ctx: Vi
 
 // ---- editor blocks (screens) ----------------------------------------------------------------------------------
 
-/** Names that look like they hold a secret (a password, a token ...). */
+/** Names that look like they hold a secret (a password, a token ...), wherever they appear in the name. */
 export const SECRET_NAME_RE = /(pass(word|wd)?|secret|token|api[_-]?key|private[_-]?key|ssh[_-]?key|credential|auth|pwd|salt|signing)/i;
-export const isSecretName = (name: string): boolean => SECRET_NAME_RE.test(name);
+
+/**
+ * Short forms that are a secret only as a whole segment of a name: `TADMIN_PW`, `DB_PW`, `adminPw` and `pw.admin` are,
+ * while `PWM_CHANNEL`, `SPWAN` and `POWER` are not. Names that already match `SECRET_NAME_RE` as a substring keep doing
+ * so (`COMPASS_URL` contains `pass`), so the new rule only adds names.
+ */
+const SECRET_SEGMENTS = new Set(['pw', 'pwd', 'pass', 'passwd', 'passphrase']);
+
+/** The segments of a name, split at `_`, `-`, `.` and camelCase boundaries (`dbPass` -> db, Pass). */
+export function nameSegments(name: string): string[] {
+  return name
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1_$2')
+    .split(/[^A-Za-z0-9]+/)
+    .filter(Boolean);
+}
+
+export const isSecretName = (name: string): boolean =>
+  SECRET_NAME_RE.test(name) || nameSegments(name).some(segment => SECRET_SEGMENTS.has(segment.toLowerCase()));
 
 export type RowValue = Record<string, string>;
 export type EditorValue = string | boolean | string[] | RowValue[];

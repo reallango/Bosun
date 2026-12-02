@@ -16,7 +16,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth, requireUserSession } from '@/lib/auth/middleware';
 import type { TokenPayload } from '@/lib/auth/jwt';
 import { fullCatalog, permissionDef, type PermissionDef } from './catalog';
-import { allowedResources, allowedServerIds, grantsAllow, type GrantResource, type ResourceContext, type ServerContext } from './evaluate';
+import { allowedResources, allowedServerIds, grantsAllow, requestableGrantResource, type GrantResource, type ResourceContext, type ServerContext } from './evaluate';
 import { allServerContexts, registeredPermissionDefs, serverContext } from './store';
 import { effectiveGrants, serverVisible } from './effective';
 
@@ -87,9 +87,10 @@ export async function permissionMap(payload: TokenPayload): Promise<Record<strin
  * Shared by the REST 403 body and the MCP tool error, so both give the same hint.
  */
 export function permissionRequestBody(permission: string, resource?: ResourceContext | null, serverId?: string | null) {
+  const limit = requestableGrantResource(resource);
   return {
     endpoint: 'POST /api/access-requests',
-    body: { kind: 'grant', permission, ...(serverId ? { server_id: serverId } : {}), ...(resource ? { resource: { kind: resource.kind, name: resource.name } } : {}), reason: '<why>' },
+    body: { kind: 'grant', permission, ...(serverId ? { server_id: serverId } : {}), ...(limit ? { resource: limit } : {}), reason: '<why>' },
   };
 }
 

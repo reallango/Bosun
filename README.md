@@ -607,13 +607,24 @@ at the endpoint with `Authorization: Bearer bosun_...`. A signed-in browser sess
 what you want for an agent.
 
 Discovery: `GET /api/mcp` (or `GET /api/mcp/info`) without MCP headers returns the endpoint URL, protocol versions
-and ready-to-copy client snippets. Every tool call is checked exactly like its REST counterpart. A refused call is an
-MCP tool error that includes the same `POST /api/access-requests` body the REST 403 returns.
+and ready-to-copy client snippets. Every tool call is checked exactly like its REST counterpart. A refused call is a
+structured MCP tool error (`isError: true`) naming the missing permission, the exact `access_request` arguments and
+the same `POST /api/access-requests` body the REST 403 returns.
 
 Tools:
 
 - `bosun_overview` orients in one call: Bosun version, cluster nodes and each visible server with CPU, memory, load
   and disk use. `servers_list` and `server_get` add detail.
+- **Discovery includes tools you cannot use yet.** Every widget dataset and action of an installed, enabled package
+  is listed even when the caller holds no grant for it. Its description then says
+  `You do not hold "<label>" (<permission>) yet` and gives the exact `access_request` call to make (a grant, or for
+  an action also a one-time run), followed by `access_request_wait`; the same permission state is in the tool's
+  `_meta.bosun`. Calling such a tool returns a structured tool error (`isError: true`) naming the permission and the
+  exact request, instead of a bare 403. A permission that a group explicitly denies on every visible server stays
+  hidden. Tools whose route needs a Full access API key or a signed-in user stay listed too, with a note that an
+  access request cannot grant them. The endpoint is stateless, so `tools/list` is rebuilt on every request: after
+  installing, upgrading or removing a package, or after a grant is approved or expires, ask the client to list tools
+  again (or reconnect). There is no server-pushed `tools/list_changed`.
 - **Every REST route an API key may call is also a tool.** The mapping is declared on each tool as a route + method,
   and `src/lib/mcp/parity.test.ts` walks `src/app/api` and fails when a route+method has neither a tool nor an entry
   with a reason in `src/lib/mcp/parity.allow.json` (browser-only auth flows, the WebSocket token, the MCP endpoint
@@ -629,6 +640,23 @@ Tools:
 - **Destructive or high-risk tools require `confirm: true`** with a short confirmation text, exactly like the
   existing widget action tools. A package secret can be set through `widget_package_secret_set`, but no tool ever
   returns a secret's value (the REST route does not either).
+- **Secret handles.** `secret_generate(name, server_id?, length?, charset?, max_uses?, notify_on_use?)` creates an
+  encrypted secret and returns only `{ handle: "secret:<name>", name, length }`; the value is never in a request,
+  response or log. `secret_list` returns names and policy, and `secret_delete` needs `confirm: true` plus
+  `secrets.manage`. Use the handle as `display_type`'s `secret` argument (pass exactly one of `text` and `secret`):
+  Bosun resolves it server-side and types it, auditing `display.input` as `typed secret <name> (<n> characters)`.
+  The tool result never contains the value or its characters, and a driver error is reduced to "the secret could not
+  be typed". By default only the creator may use a secret; an API key must pass `server_id`, and a secret a person
+  creates under **Settings → Secrets** is usable by an API key only after they tick *Allow AI/API-key use* and pick
+  that server. Every use is audited (`secret.use`), capped (5/minute, 30/hour, plus optional `max_uses`) and can
+  notify the creator; refused uses are audited as `secret.use_denied`, and repeated refusals raise an admin
+  notification. The only approved sink is typing into a VM console. Widget action parameters, dataset arguments
+  and `bosun-sealed:` unsealing refuse a handle explicitly; every other tool (commands, terminals, schedules,
+  notification channels, webhooks, file writes) sees only the literal handle text, never a value.
+- **Threat model.** A handle keeps a value out of the AI's conversation, the client's history and Bosun's logs. It
+  does not stop anyone who controls the console from reading back what was typed there (for example by typing it into
+  a text editor and taking a screenshot), so only use it for a secret that protects something the AI already
+  controls.
 - **Host commands.** `server_command(server_id, command, as, timeout)` runs one command and returns stdout, stderr
   and the exit code (truncated). `as: "user"` uses the non-admin shell account (`shell.user`); `as: "service"` uses
   the privileged service account (`exec.service`, PowerShell on Windows). `container_exec(server_id, container,
@@ -646,15 +674,17 @@ Tools:
   MCP clients cannot use; use `terminal_open` with `container` instead.
 - One tool per installed widget dataset (`<widget_type>__<dataset>`, read) and runnable action
   (`<widget_type>__<action>`). They are generated from the same package specs as `GET /api/openapi.json`, so they
-  appear and disappear with the widgets you install. `tools/list` only shows what the caller may use on at least one
-  server. Destructive actions are annotated and still require `confirm: true`.
+  appear and disappear with the widgets you install, and they are listed even when the caller has no grant yet (see
+  *Discovery includes tools you cannot use yet*). Destructive actions are annotated and still require
+  `confirm: true`.
 - `job_wait` long-polls a widget job (up to 120 s) and `job_log` returns its full output.
 - `access_whoami` shows what the caller holds; `access_request` asks for a grant, one action run, one command
   (`kind: "command"`) or one terminal session (`kind: "terminal"`). When a caller lacks `shell.user` or
   `exec.service`, `server_command` and a host-shell `terminal_open` create that one-time request themselves and
-  return its id rather than only failing. The approver sees the command verbatim, the account and the server, with a
-  warning for the service account. Approval runs the command or opens the session exactly once;
-  `access_request_wait` long-polls the decision (up to 50 s) and then carries the result.
+  return its id rather than only failing; a repeated call for the same command/session reuses the pending request.
+  The approver sees the command verbatim, the account and the server, with a warning for the service account.
+  Approval runs the command or opens the session exactly once; `access_request_wait` long-polls the decision (up to
+  50 s) and then carries the result.
 
 Claude Code:
 
