@@ -407,6 +407,9 @@ Open follow-ups:
 - Live fix (2026-12-01, Ubuntu 24.04): `domdisplay` printed `vnc://127.0.0.1:0` (display 0, not port 5900). The script
   now reads the live XML `port` and ignores `port='-1'`, with 5900 + display as the fallback; `--security-info` is used
   for the password and the script continues without one when that is not permitted.
+- Live fix: `display_type` dropped upper case. QEMU's VNC lock-key sync compares the keysym's case with Shift and
+  presses Caps Lock when a lower-case keysym arrives with Shift down. A-Z now send their upper-case keysym with Shift
+  held (and a Shift+letter combo does the same). Tests cover `Hello` and a mixed string through the fake RFB server.
 - Tested: RFB against an in-process fake server (handshake, VNC auth, Raw/CopyRect/DesktopSize, pointer/key events),
   keysym mapping, session expiry/ownership/single-use, URL building, endpoint parsing, the real
   `display.sh`/`enable-console.sh` with a fake `virsh`, the XML edit on fixtures, and the MCP permission/audit rules.

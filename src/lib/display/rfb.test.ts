@@ -248,7 +248,7 @@ describe('RfbClient', () => {
       m = await server.read(8);
       keys.push([m[0], m[1], m.readUInt32BE(4)]);
     }
-    expect(keys).toEqual([[4, 1, KEYSYM.shift], [4, 1, 0x61], [4, 0, 0x61], [4, 0, KEYSYM.shift]]);
+    expect(keys).toEqual([[4, 1, KEYSYM.shift], [4, 1, 0x41], [4, 0, 0x41], [4, 0, KEYSYM.shift]]);
 
     await client.pressCombo(parseKeyCombo('ctrl+alt+delete'));
     const combo: number[][] = [];
@@ -259,6 +259,33 @@ describe('RfbClient', () => {
     expect(combo).toEqual([
       [4, 1, KEYSYM.control], [4, 1, KEYSYM.alt], [4, 1, KEYSYM.delete],
       [4, 0, KEYSYM.delete], [4, 0, KEYSYM.alt], [4, 0, KEYSYM.control],
+    ]);
+    await client.close();
+  });
+
+  it('records the key events for a mixed string, with Shift around upper case', async () => {
+    const server = new FakeRfb();
+    const client = new RfbClient(server.clientStream);
+    const connected = client.connect();
+    await server.handshake({ width: 2, height: 2 });
+    await connected;
+
+    await client.typeText('HeLLo! 1\n');
+    const keys: number[][] = [];
+    for (let i = 0; i < 26; i++) {
+      const m = await server.read(8);
+      keys.push([m[0], m[1], m.readUInt32BE(4)]);
+    }
+    expect(keys).toEqual([
+      [4, 1, KEYSYM.shift], [4, 1, 0x48], [4, 0, 0x48], [4, 0, KEYSYM.shift],
+      [4, 1, 0x65], [4, 0, 0x65],
+      [4, 1, KEYSYM.shift], [4, 1, 0x4c], [4, 0, 0x4c], [4, 0, KEYSYM.shift],
+      [4, 1, KEYSYM.shift], [4, 1, 0x4c], [4, 0, 0x4c], [4, 0, KEYSYM.shift],
+      [4, 1, 0x6f], [4, 0, 0x6f],
+      [4, 1, KEYSYM.shift], [4, 1, 0x31], [4, 0, 0x31], [4, 0, KEYSYM.shift],
+      [4, 1, 0x20], [4, 0, 0x20],
+      [4, 1, 0x31], [4, 0, 0x31],
+      [4, 1, KEYSYM.return], [4, 0, KEYSYM.return],
     ]);
     await client.close();
   });
