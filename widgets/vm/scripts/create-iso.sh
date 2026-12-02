@@ -48,10 +48,10 @@ disk="$vmdir/$name.qcow2"
 $S mkdir -p "$vmdir" || fail "cannot create the VM folder $vmdir"
 $S qemu-img create -f qcow2 "$disk" "${disk_gb}G" >/dev/null 2>&1 || fail 'cannot create the disk'
 
-set -- virt-install --name "$name" --memory "$memory" --vcpus "$vcpus" \
+set -- $S virt-install --connect qemu:///system --name "$name" --memory "$memory" --vcpus "$vcpus" \
   --disk "path=$disk,format=qcow2,bus=virtio" --cdrom "$iso" --osinfo "$osinfo" --boot "$boot" \
   --graphics 'vnc,listen=127.0.0.1' --video "$video" --input 'tablet,bus=usb' \
-  --noautoconsole --print-xml
+  --noautoconsole --print-xml 1
 [ "$ostype" = win11 ] && set -- "$@" --tpm 'backend.type=emulator,model=tpm-crb'
 case "$network" in
   none) set -- "$@" --network none ;;
@@ -63,7 +63,7 @@ err=$(mktemp 2>/dev/null) || fail 'cannot create a temporary file'
 xml=$( "$@" 2>"$err" )
 if [ -z "$xml" ]; then
   _why=$(sed -n '$p' "$err" | cut -c1-300)
-  rm -f "$err" "$disk"
+  rm -f "$err"; $S rm -f "$disk"
   fail "virt-install could not define the VM: ${_why:-no reason given}"
 fi
 rm -f "$err"

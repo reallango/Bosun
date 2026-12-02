@@ -64,7 +64,7 @@ userdata="$vmdir/user-data.yaml"
   printf 'runcmd:\n  - [ systemctl, enable, --now, qemu-guest-agent ]\n'
 } > "$userdata") || { $S rm -f "$disk"; fail 'cannot write the cloud-init user-data'; }
 
-set -- virt-install --import --name "$name" --memory "$memory" --vcpus "$vcpus" \
+set -- $S virt-install --connect qemu:///system --import --name "$name" --memory "$memory" --vcpus "$vcpus" \
   --disk "path=$disk,format=qcow2,bus=virtio" --osinfo "$osinfo" --boot uefi --graphics none \
   --noautoconsole --cloud-init "user-data=$userdata"
 case "$network" in

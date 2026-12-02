@@ -735,7 +735,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
       value: {
         id, label, ...(description ? { description } : {}), ...(raw.icon ? { icon: raw.icon as ActionSpec['icon'] } : {}), permission: raw.permission,
         kind: 'display',
-        display: { script: raw.display.script, ...(dtype !== 'vnc' ? { type: dtype } : {}), ...(screenshot ? { screenshot } : {}), ...(input ? { input } : {}) },
+        display: { script: raw.display.script, ...(raw.display.type !== undefined && dtype !== 'vnc' ? { type: dtype } : {}), ...(screenshot ? { screenshot } : {}), ...(input ? { input } : {}) },
         as: script.as, command: '', params: sparams.value, timeoutSec: script.timeoutSec,
         ...stail.value, result: 'none', after: 'none',
         ...(dtarget.value ? { target: dtarget.value } : {}),
