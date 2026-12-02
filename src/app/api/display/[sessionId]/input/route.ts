@@ -28,7 +28,7 @@ function textField(body: Record<string, unknown>, name: string, max: number): st
 function eventsField(body: Record<string, unknown>): { vk: number; down: boolean }[] {
   const raw = body.events;
   if (!Array.isArray(raw) || !raw.length) throw new Error('events is required');
-  if (raw.length > 10000) throw new Error('events is too long');
+  if (raw.length > 20000) throw new Error('events is too long');
   return raw.map((item, index) => {
     if (!item || typeof item !== 'object') throw new Error(`events[${index}] is invalid`);
     const event = item as Record<string, unknown>;

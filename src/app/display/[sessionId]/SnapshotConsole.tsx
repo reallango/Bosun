@@ -320,6 +320,7 @@ export const SnapshotConsole = forwardRef<SnapshotConsoleHandle, Props>(function
         </button>
         <input
           value={text}
+          maxLength={4000}
           onChange={event => setText(event.target.value)}
           onKeyDown={event => {
             event.stopPropagation();
