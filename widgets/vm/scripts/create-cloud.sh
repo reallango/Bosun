@@ -44,6 +44,7 @@ cleanup_failed() {
   $S rm -f "$disk" 2>/dev/null || true
   [ -n "$userdata" ] && $S rm -f "$userdata" 2>/dev/null || true
   $S rmdir "$vmdir" 2>/dev/null || true
+  lv_remove_pool_path "$vmdir"
 }
 [ -e "$disk" ] && fail "a disk already exists at $disk"
 $S mkdir -p "$vmdir" || fail "cannot create the VM folder $vmdir"

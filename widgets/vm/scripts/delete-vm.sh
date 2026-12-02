@@ -37,6 +37,7 @@ if [ "$delete_disks" = true ]; then
   IFS='
 '
   for p in $disks; do
+    IFS=$old_ifs
     [ -n "$p" ] || continue
     case "$p" in
       "$folder"/*) ;;
@@ -48,6 +49,7 @@ if [ "$delete_disks" = true ]; then
   done
   IFS=$old_ifs
   $S rmdir "$folder" >/dev/null 2>&1 || true
+  lv_remove_pool_path "$folder"
 fi
 if [ "$delete_disks" != true ]; then
   printf 'DONE Deleted %s. Its disks were kept.\n' "$actual"

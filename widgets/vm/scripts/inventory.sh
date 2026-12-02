@@ -11,8 +11,8 @@ access=${BOSUN_PARAM_access:-}
 [ "$access" = sudo ] || access=''
 usable=false
 note=''
+lv_set_access
 if have virsh; then
-  lv_set_access
   if run $virsh_cmd list --all >/dev/null 2>&1; then
     usable=true
   else
