@@ -9,8 +9,8 @@ describe('charToKeysym', () => {
     expect(charToKeysym('-')).toEqual({ keysym: 0x2d, shift: false });
   });
 
-  it('asks for Shift on upper case and shifted symbols, using the unshifted keysym', () => {
-    expect(charToKeysym('A')).toEqual({ keysym: 0x61, shift: true });
+  it('asks for Shift on upper case and shifted symbols', () => {
+    expect(charToKeysym('A')).toEqual({ keysym: 0x41, shift: true });
     expect(charToKeysym('!')).toEqual({ keysym: 0x31, shift: true });
     expect(charToKeysym('+')).toEqual({ keysym: 0x3d, shift: true });
     expect(charToKeysym(':')).toEqual({ keysym: 0x3b, shift: true });
@@ -30,8 +30,18 @@ describe('textToKeyEvents', () => {
     const events = textToKeyEvents('aA!');
     expect(events).toEqual([
       { keysym: 0x61, down: true }, { keysym: 0x61, down: false },
-      { keysym: KEYSYM.shift, down: true }, { keysym: 0x61, down: true }, { keysym: 0x61, down: false }, { keysym: KEYSYM.shift, down: false },
+      { keysym: KEYSYM.shift, down: true }, { keysym: 0x41, down: true }, { keysym: 0x41, down: false }, { keysym: KEYSYM.shift, down: false },
       { keysym: KEYSYM.shift, down: true }, { keysym: 0x31, down: true }, { keysym: 0x31, down: false }, { keysym: KEYSYM.shift, down: false },
+    ]);
+  });
+
+  it('sends an upper-case letter as its upper-case keysym with Shift held', () => {
+    expect(textToKeyEvents('Hello')).toEqual([
+      { keysym: KEYSYM.shift, down: true }, { keysym: 0x48, down: true }, { keysym: 0x48, down: false }, { keysym: KEYSYM.shift, down: false },
+      { keysym: 0x65, down: true }, { keysym: 0x65, down: false },
+      { keysym: 0x6c, down: true }, { keysym: 0x6c, down: false },
+      { keysym: 0x6c, down: true }, { keysym: 0x6c, down: false },
+      { keysym: 0x6f, down: true }, { keysym: 0x6f, down: false },
     ]);
   });
 
@@ -57,7 +67,7 @@ describe('parseKeyCombo', () => {
     expect(parseKeyCombo('f2')).toEqual([{ keysym: 0xffbf, down: true }, { keysym: 0xffbf, down: false }]);
     expect(parseKeyCombo('shift+a')).toEqual([
       { keysym: KEYSYM.shift, down: true },
-      { keysym: 0x61, down: true }, { keysym: 0x61, down: false },
+      { keysym: 0x41, down: true }, { keysym: 0x41, down: false },
       { keysym: KEYSYM.shift, down: false },
     ]);
   });

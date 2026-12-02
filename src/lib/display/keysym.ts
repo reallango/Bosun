@@ -38,7 +38,11 @@ const SHIFTED: Record<string, string> = {
 /** Keys whose keysym is the character itself and that are typed without Shift. */
 const UNSHIFTED = new Set([' ', '-', '=', '[', ']', '\\', ';', "'", ',', '.', '/', '`']);
 
-/** A character and whether Shift must be held to type it. */
+/**
+ * A character and whether Shift must be held to type it. Upper-case letters send the upper-case keysym: QEMU's VNC
+ * server compares the keysym's case with the live Shift state and otherwise presses Caps Lock, which types the letter
+ * back in lower case. Shifted symbols use their unshifted key; QEMU does not case-sync those.
+ */
 export function charToKeysym(ch: string): { keysym: number; shift: boolean } | null {
   if (ch === '\n' || ch === '\r') return { keysym: KEYSYM.return, shift: false };
   if (ch === '\t') return { keysym: KEYSYM.tab, shift: false };
@@ -47,7 +51,7 @@ export function charToKeysym(ch: string): { keysym: number; shift: boolean } | n
   const code = ch.codePointAt(0);
   if (code === undefined) return null;
   if (/^[a-z0-9]$/.test(ch)) return { keysym: code, shift: false };
-  if (/^[A-Z]$/.test(ch)) return { keysym: ch.toLowerCase().charCodeAt(0), shift: true };
+  if (/^[A-Z]$/.test(ch)) return { keysym: code, shift: true };
   if (SHIFTED[ch]) return { keysym: SHIFTED[ch].charCodeAt(0), shift: true };
   if (UNSHIFTED.has(ch)) return { keysym: code, shift: false };
   // Latin-1 and other Unicode: the keysym is the code point (X11's Unicode keysyms use 0x01000000 | cp).
@@ -116,6 +120,10 @@ export function parseKeyCombo(keys: string): KeyEventSpec[] {
   if (!main) throw new Error(`keys needs a non-modifier key: ${keys}`);
   const down = [...mods];
   if (main.shift && !down.includes(KEYSYM.shift)) down.push(KEYSYM.shift);
+  // QEMU case-syncs A-Z with Shift, so a Shift-modified lower-case letter must go as its upper-case keysym.
+  if (down.includes(KEYSYM.shift) && main.keysym >= 0x61 && main.keysym <= 0x7a) {
+    main = { ...main, keysym: main.keysym - 0x20 };
+  }
   const out: KeyEventSpec[] = down.map(keysym => ({ keysym, down: true }));
   out.push({ keysym: main.keysym, down: true }, { keysym: main.keysym, down: false });
   for (const keysym of [...down].reverse()) out.push({ keysym, down: false });
