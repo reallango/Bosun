@@ -537,8 +537,8 @@ Open follow-ups:
 - The Hyper-V console helpers live in their own `scripts/lib/hyperv_console.ps1`, included only by `display.ps1`,
   `console-screenshot.ps1` and `console-input.ps1`; `hyperv.ps1` stays the scan/list/control fragment. This keeps the
   console code out of commands that do not use it and keeps a clean merge with the Stage 2 `hyperv_detect.ps1` split.
-  Measured as core sends them (job pid line + `execScript`, 8000-character limit): `install` 6356, `console-input` 5076,
-  `console-screenshot` 4988, `display` 4952, `detect` 4276, `vms` 3812, `control` 3488, `enable-console` 1786; the
+  Measured as core sends them (job pid line + `execScript`, 8000-character limit): `install` 6356, `console-input` 5160,
+  `console-screenshot` 5072, `display` 5040, `detect` 4276, `vms` 3812, `control` 3488, `enable-console` 1786; the
   smallest headroom is 1644 characters (test asserts >= 400, and a full keyseq chunk gets its own headroom check).
 - Tested: RGB565 parsing/PNG scaling (including the Server 2025 length header), the snapshot driver's script calls,
   keysym -> Windows VK mapping and text-to-VK sequences, snapshot session endpoint/config, MCP routing by session
