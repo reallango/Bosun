@@ -111,6 +111,42 @@ export function parseDisplayEndpoint(stdout: string): EndpointResult {
   };
 }
 
+/** The display half of a package action, as far as endpoint selection is concerned. */
+export interface DisplayScripts {
+  type?: 'vnc' | 'snapshot';
+  screenshot?: string;
+  input?: string;
+}
+
+export interface DisplayEndpointMeta {
+  widgetType: string;
+  actionId: string;
+  targetParam?: string;
+}
+
+/**
+ * Combine a parsed endpoint with the action that offered it. An explicit type is enforced; without one the endpoint's
+ * own protocol chooses, so the same action can be VNC on one platform and a snapshot provider on another.
+ */
+export function endpointForDisplay(parsed: DisplayEndpoint, display: DisplayScripts | undefined, meta: DisplayEndpointMeta): EndpointResult {
+  if (display?.type === 'snapshot' && parsed.protocol !== 'snapshot') {
+    return { ok: false, error: 'The display script must report protocol=snapshot for this action.' };
+  }
+  if (display?.type === 'vnc' && parsed.protocol === 'snapshot') {
+    return { ok: false, error: 'The display script reported a snapshot but the action declares VNC.' };
+  }
+  if (parsed.protocol === 'snapshot') {
+    if (!display?.screenshot || !display?.input) {
+      return { ok: false, error: 'The snapshot display action has no screenshot/input script.' };
+    }
+    return {
+      ok: true,
+      value: { ...parsed, protocol: 'snapshot', screenshot: display.screenshot, input: display.input, ...meta },
+    };
+  }
+  return { ok: true, value: { ...parsed, ...meta } };
+}
+
 export interface LocationLike { protocol: string; host: string; pathname?: string }
 
 /**

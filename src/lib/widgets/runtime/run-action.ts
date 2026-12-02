@@ -21,7 +21,7 @@ import { unsealParams } from '@/lib/widgets/runtime/dataset-secrets';
 import { targetName } from '@/lib/widgets/runtime/sealed-secrets';
 import { invalidateActionDatasets, invalidateServerPackageData } from '@/lib/widgets/runtime/invalidate';
 import { performServerPower } from '@/lib/servers/power';
-import { parseDisplayEndpoint } from '@/lib/display/endpoint';
+import { endpointForDisplay, parseDisplayEndpoint } from '@/lib/display/endpoint';
 import { connectTtlSec, createDisplaySession, idleTimeoutMs } from '@/lib/display/session';
 
 /**
@@ -127,21 +127,10 @@ export async function runWidgetAction(
         }
         const parsed = parseDisplayEndpoint(r.stdout);
         if (!parsed.ok) return fail(parsed.error, 409, 'DISPLAY_UNAVAILABLE');
-        const display = action.display;
-        const endpointProtocol = parsed.value.protocol;
-        if (display?.type === 'snapshot' && endpointProtocol !== 'snapshot') {
-          return fail('The display script must report protocol=snapshot for this action.', 409, 'DISPLAY_UNAVAILABLE');
-        }
-        if (display?.type === 'vnc' && endpointProtocol === 'snapshot') {
-          return fail('The display script reported a snapshot but the action declares VNC.', 409, 'DISPLAY_UNAVAILABLE');
-        }
-        const snapshot = endpointProtocol === 'snapshot';
-        if (snapshot && (!display?.screenshot || !display?.input)) {
-          return fail('The snapshot display action has no screenshot/input script.', 409, 'DISPLAY_UNAVAILABLE');
-        }
-        const endpoint = snapshot
-          ? { ...parsed.value, protocol: 'snapshot', screenshot: display!.screenshot!, input: display!.input!, widgetType, actionId, targetParam }
-          : { ...parsed.value, widgetType, actionId, targetParam };
+        const resolved = endpointForDisplay(parsed.value, action.display, { widgetType, actionId, targetParam });
+        if (!resolved.ok) return fail(resolved.error, 409, 'DISPLAY_UNAVAILABLE');
+        const endpoint = resolved.value;
+        const snapshot = endpoint.protocol === 'snapshot';
         const session = await createDisplaySession({
           userId: auth.userId, serverId, vmId: targetValue, vmName: endpoint.name ?? null,
           protocol: endpoint.protocol, host: endpoint.host ?? '127.0.0.1', port: endpoint.port ?? 0, password: endpoint.password,

@@ -85,15 +85,21 @@ describe('SnapshotDriver input', () => {
     expect(events).toEqual(textToVkEvents('abcdefghij'.repeat(20)));
   });
 
-  it('maps a key combination to VK press/release events', async () => {
+  it('maps other key combinations to VK press/release events', async () => {
     const calls: Record<string, unknown>[] = [];
     const d = driver(async (_script, args) => { calls.push(args); return result('DONE Pressed keys.'); });
-    await d.key('ctrl+alt+delete');
+    await d.key('ctrl+c');
     expect(calls[0]).toMatchObject({ id: 'vm-1', action: 'keyseq' });
     expect(JSON.parse(String(calls[0].events))).toEqual([
-      { vk: 0x11, down: true }, { vk: 0x12, down: true }, { vk: 0x2e, down: true },
-      { vk: 0x2e, down: false }, { vk: 0x12, down: false }, { vk: 0x11, down: false },
+      { vk: 0x11, down: true }, { vk: 0x43, down: true }, { vk: 0x43, down: false }, { vk: 0x11, down: false },
     ]);
+  });
+
+  it.each(['ctrl+alt+delete', 'ctrl+alt+del', 'control+alt+delete'])('routes %s to the dedicated Ctrl+Alt+Del action', async keys => {
+    const calls: Record<string, unknown>[] = [];
+    const d = driver(async (_script, args) => { calls.push(args); return result('DONE Sent Ctrl+Alt+Del.'); });
+    await d.key(keys);
+    expect(calls).toEqual([{ id: 'vm-1', action: 'ctrl-alt-del' }]);
   });
 
   it('scales a click from the downscaled screenshot back to the guest size', async () => {

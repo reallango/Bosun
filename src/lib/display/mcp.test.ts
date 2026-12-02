@@ -21,8 +21,8 @@ const snapshotSession: DisplaySession = {
 };
 
 const image = PNG.sync.write({ width: 2, height: 1, data: Buffer.from([255, 0, 0, 255, 0, 255, 0, 255]) });
-const calls: { screenshot: unknown[]; click: unknown[]; move: unknown[]; scroll: unknown[]; type: string[]; key: string[] } = {
-  screenshot: [], click: [], move: [], scroll: [], type: [], key: [],
+const calls: { screenshot: unknown[]; click: unknown[]; move: unknown[]; scroll: unknown[]; type: string[]; key: string[]; ctrlAltDel: number } = {
+  screenshot: [], click: [], move: [], scroll: [], type: [], key: [], ctrlAltDel: 0,
 };
 
 function driver(): DisplayDriver {
@@ -34,7 +34,7 @@ function driver(): DisplayDriver {
     scroll: async (x, y, dy) => { calls.scroll.push([x, y, dy]); },
     type: async text => { calls.type.push(text); },
     key: async keys => { calls.key.push(keys); },
-    ctrlAltDel: async () => undefined,
+    ctrlAltDel: async () => { calls.ctrlAltDel += 1; },
     close: () => undefined,
   };
 }
@@ -64,7 +64,7 @@ function tool(name: string): CatalogTool {
 
 function resetCalls(): void {
   calls.screenshot.length = 0; calls.click.length = 0; calls.move.length = 0;
-  calls.scroll.length = 0; calls.type.length = 0; calls.key.length = 0;
+  calls.scroll.length = 0; calls.type.length = 0; calls.key.length = 0; calls.ctrlAltDel = 0;
 }
 
 const ctx: DisplayContext = { auth: { userId: 'user-1' } as TokenPayload, ip: '203.0.113.9' };
@@ -255,7 +255,8 @@ describe('callDisplayTool actions and audit', () => {
     expect(calls.move).toEqual([[7, 8]]);
     expect(calls.scroll).toEqual([[9, 10, 2]]);
     expect(calls.type).toEqual(['Secret']);
-    expect(calls.key).toEqual(['ctrl+alt+delete']);
+    expect(calls.key).toEqual([]);
+    expect(calls.ctrlAltDel).toBe(1);
     const details = String(d.audits.find(a => String(a.details).includes('type 6 characters'))?.details ?? '');
     expect(details).toContain('type 6 characters');
     expect(details).not.toContain('Secret');
@@ -265,10 +266,11 @@ describe('callDisplayTool actions and audit', () => {
     resetCalls();
     const d = deps();
     await callDisplayToolWithDeps(ctx, tool('display_click'), { session_id: session.id, x: 5, y: 6 }, d.deps);
-    await callDisplayToolWithDeps(ctx, tool('display_key'), { session_id: session.id, keys: 'ctrl+alt+delete' }, d.deps);
+    await callDisplayToolWithDeps(ctx, tool('display_key'), { session_id: session.id, keys: 'ctrl+alt+del' }, d.deps);
     expect(String(d.audits[0]?.details)).toContain('click left at 5,6');
-    expect(String(d.audits[1]?.details)).toContain('keys ctrl+alt+delete');
-    expect(calls.key).toEqual(['ctrl+alt+delete']);
+    expect(String(d.audits[1]?.details)).toContain('keys ctrl+alt+del');
+    expect(calls.key).toEqual([]);
+    expect(calls.ctrlAltDel).toBe(1);
   });
 
   it('rejects a coordinate outside the schema range before touching the display', async () => {

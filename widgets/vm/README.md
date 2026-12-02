@@ -220,9 +220,15 @@ its frozen frame; input is refused until it is resumed.
 
 Keyboard input uses `Msvm_Keyboard` (`PressKey`/`ReleaseKey`/`TypeKey` for VK codes, `TypeCtrlAltDel`). Mouse input
 uses `Msvm_SyntheticMouse` (`SetAbsolutePosition`, `ClickButton`, `SetScrollPosition`; scroll deltas are Windows wheel
-units, 120 per notch) and needs the guest's Hyper-V integration services: without them the console says "mouse input
-needs Hyper-V integration services in the guest" instead of silently doing nothing. The first thumbnail request can return 32775 while the guest's
-video device is still starting; the script and core retry briefly before reporting that.
+units, 120 per notch). Before the guest OS loads Hyper-V's mouse driver (for example on the UEFI Boot Summary screen)
+the mouse methods return 32768/32775; the console then says the mouse is not available yet and to use the keyboard
+(Enter, Tab) for now. A key that returns 32775 (or the firmware's CIM "Generic failure") while the VM is restarting
+is retried three times 300 ms apart, then reported as "The VM is restarting; try again in a moment." The MCP
+`display_key` tool and the snapshot driver route `ctrl+alt+delete`/`ctrl+alt+del` to `TypeCtrlAltDel`; its CIM
+"Generic failure" on the firmware screen is reported as "Ctrl+Alt+Del sent; the firmware may restart the VM." because
+the reset is still sent.
+The first thumbnail request can return 32775 while the guest's video device is still starting; the script and core
+retry briefly before reporting that.
 
 The display action kind, the session, the page, the bridge, the RFB client, the snapshot frame decoder and the six MCP
 tools (`display_screenshot`, `display_click`, `display_move`, `display_scroll`, `display_type`, `display_key`) are core
@@ -237,6 +243,15 @@ tool says to take a screenshot first and another after the action. Input actions
 typed text is audited by its length only, never its content. Raw keyboard capture never writes key codes: key-downs are
 counted per session and one `display.input` row ("keyboard: N keys") is written on close/expiry or once a minute. A
 single printable `display_key` is logged as "key 1 character"; named combinations keep their names.
+
+### MCP datasets
+
+The package exposes one read-only MCP dataset, `vm__vms` (`vm.view`). It runs the same `vms` script and returns the same
+row shape as the widget list. Its `backends` argument is the scan's `usable_csv` (for example `hyperv` or `libvirt`);
+`access` is optional. Datasets cannot read stored widget settings, so the MCP caller passes the scan result explicitly
+after `vm__scan`; the tool is not a hidden second scanner. A stored `scan` dataset is not possible with the current
+dataset runtime: a dataset script only receives its declared parameters, so it would either rerun `detect` (a scan, not
+the stored result) or collide with the existing `vm__scan` action.
 
 ## Permissions
 
