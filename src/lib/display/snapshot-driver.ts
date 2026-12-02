@@ -8,7 +8,7 @@ import type { MouseButton, Screenshot } from './rfb';
 import type { DisplayDriver } from './manager';
 import type { DisplayEndpoint } from './endpoint';
 import { isRetryableThumbnailError, parseSnapshotFrame, rgb565ToPng } from './snapshot';
-import { vkEvents } from './vk';
+import { chunkVkEvents, textToVkEvents, vkEvents, type VkEvent } from './vk';
 
 export const SNAPSHOT_MAX_OUTPUT = 4 * 1024 * 1024;
 const THUMBNAIL_RETRIES = 3;
@@ -118,12 +118,18 @@ export class SnapshotDriver implements DisplayDriver {
   }
 
   async type(text: string): Promise<void> {
-    await this.input({ action: 'type', text });
+    await this.keyseq(textToVkEvents(text));
   }
 
   async key(keys: string): Promise<void> {
-    const events = vkEvents(keys);
-    await this.input({ action: 'keyseq', events: JSON.stringify(events) });
+    await this.keyseq(vkEvents(keys));
+  }
+
+  /** TypeText sends each character's code as a VK and corrupts lower-case text; send VK key events instead. */
+  async keyseq(events: VkEvent[]): Promise<void> {
+    for (const chunk of chunkVkEvents(events)) {
+      await this.input({ action: 'keyseq', events: JSON.stringify(chunk) });
+    }
   }
 
   async vk(vk: number, down: boolean): Promise<void> {

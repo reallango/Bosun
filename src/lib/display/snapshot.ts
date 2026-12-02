@@ -44,8 +44,10 @@ export function parseSnapshotFrame(stdout: string): SnapshotFrameResult {
   if (!/^[A-Za-z0-9+/]*={0,2}$/.test(data) || data.length % 4 !== 0) {
     return { ok: false, error: 'The screenshot data is not valid base64.' };
   }
-  const pixels = Buffer.from(data, 'base64');
+  let pixels = Buffer.from(data, 'base64');
   const expected = width * height * 2;
+  // Server 2025 prefixes GetVirtualSystemThumbnailImage pixels with a 4-byte big-endian total length.
+  if (pixels.length === expected + 4) pixels = pixels.subarray(4);
   if (pixels.length !== expected) {
     return { ok: false, error: `The screenshot data is ${pixels.length} bytes; ${width}x${height} RGB565 needs ${expected}.` };
   }

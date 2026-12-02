@@ -8,7 +8,7 @@ import { getDisplayManager } from '@/lib/display/manager';
 import { serializeDisplayInput } from '@/lib/display/input-queue';
 import { isSinglePrintableKey, keyAuditText, recordDisplayKeyDown } from '@/lib/display/key-audit';
 
-const ACTIONS = new Set(['click', 'move', 'scroll', 'type', 'key', 'vk', 'ctrl-alt-del']);
+const ACTIONS = new Set(['click', 'move', 'scroll', 'type', 'key', 'keyseq', 'vk', 'ctrl-alt-del']);
 
 function intField(body: Record<string, unknown>, name: string, min: number, max: number): number {
   const n = Number(body[name]);
@@ -23,6 +23,20 @@ function textField(body: Record<string, unknown>, name: string, max: number): st
   if (typeof v !== 'string' || !v.length) throw new Error(`${name} is required`);
   if (v.length > max) throw new Error(`${name} may be at most ${max} characters`);
   return v;
+}
+
+function eventsField(body: Record<string, unknown>): { vk: number; down: boolean }[] {
+  const raw = body.events;
+  if (!Array.isArray(raw) || !raw.length) throw new Error('events is required');
+  if (raw.length > 10000) throw new Error('events is too long');
+  return raw.map((item, index) => {
+    if (!item || typeof item !== 'object') throw new Error(`events[${index}] is invalid`);
+    const event = item as Record<string, unknown>;
+    const vk = Number(event.vk);
+    if (!Number.isInteger(vk) || vk < 1 || vk > 255) throw new Error(`events[${index}].vk must be 1..255`);
+    if (typeof event.down !== 'boolean') throw new Error(`events[${index}].down must be a boolean`);
+    return { vk, down: event.down };
+  });
 }
 
 /** Input from the snapshot console page. It uses the same session, permission and audit rules as the MCP tools. */
@@ -79,11 +93,17 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         }
         case 'key': {
           const keys = textField(body, 'keys', 200);
-          // A single printable character goes through TypeText (one exec instead of a key-down/key-up pair) and is
-          // written down by its length only.
+          // A single printable character is sent as one VK keyseq batch and written down by its length only.
           if (isSinglePrintableKey(keys)) await driver.type(keys);
           else await driver.key(keys);
           return keyAuditText(keys);
+        }
+        case 'keyseq': {
+          if (!driver.keyseq) throw new Error('This display does not support key sequences.');
+          const events = eventsField(body);
+          await driver.keyseq(events);
+          // One row per batch, never the codes or the characters they produce.
+          return `keyseq ${events.length} events`;
         }
         case 'vk': {
           if (!driver.vk) throw new Error('This display does not support raw key events.');

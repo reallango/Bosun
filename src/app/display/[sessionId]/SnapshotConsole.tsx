@@ -7,6 +7,7 @@ import {
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { readJson } from '@/lib/api/readJson';
 import { displayBasePath } from '@/lib/display/endpoint';
+import { textToVkEvents, type VkEvent } from '@/lib/display/vk';
 
 export interface SnapshotConsoleHandle {
   ctrlAltDel(): void;
@@ -40,7 +41,8 @@ export const SnapshotConsole = forwardRef<SnapshotConsoleHandle, Props>(function
   const frameUrlRef = useRef<string | null>(null);
   const clickTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastScroll = useRef(0);
-  const sendQueue = useRef<Promise<void>>(Promise.resolve());
+  const outbox = useRef<{ body: Record<string, unknown>; events?: VkEvent[] }[]>([]);
+  const sending = useRef(false);
   const printableText = useRef('');
   const printableTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const rawKeys = useRef(new Set<number>());
@@ -69,39 +71,82 @@ export const SnapshotConsole = forwardRef<SnapshotConsoleHandle, Props>(function
     }
   }, [api]);
 
-  // Requests leave the page in the order they were made, so a TypeText batch cannot overtake the key event after it.
-  const enqueue = useCallback((body: Record<string, unknown>) => {
-    const next = sendQueue.current.then(() => send(body));
-    sendQueue.current = next.catch(err => {
-      onStatusRef.current('error', err instanceof Error ? err.message : String(err));
-    });
-    return next;
-  }, [send]);
+  const reportError = useCallback((err: unknown) => {
+    onStatusRef.current('error', err instanceof Error ? err.message : String(err));
+  }, []);
 
-  const flushPrintable = useCallback(async () => {
+  // One in-order outbox for the page. Consecutive keyseq batches are merged while a request is in flight, so a fast
+  // typist produces one SSH exec per round trip instead of one per key.
+  const pump = useCallback(async () => {
+    if (sending.current) return;
+    sending.current = true;
+    try {
+      while (outbox.current.length) {
+        const item = outbox.current.shift()!;
+        try {
+          await send(item.body);
+        } catch (err) {
+          reportError(err);
+        }
+      }
+    } finally {
+      sending.current = false;
+    }
+  }, [send, reportError]);
+
+  const appendKeyseq = useCallback((events: VkEvent[]) => {
+    if (!events.length) return;
+    const last = outbox.current[outbox.current.length - 1];
+    if (last?.events) {
+      last.events.push(...events);
+      last.body = { action: 'keyseq', events: last.events };
+    } else {
+      outbox.current.push({ body: { action: 'keyseq', events }, events });
+    }
+    void pump();
+  }, [pump]);
+
+  const flushPrintable = useCallback(() => {
     if (printableTimer.current) {
       clearTimeout(printableTimer.current);
       printableTimer.current = null;
     }
     const text = printableText.current;
     printableText.current = '';
-    if (text) await enqueue({ action: 'type', text });
-  }, [enqueue]);
+    if (!text) return;
+    try {
+      appendKeyseq(textToVkEvents(text));
+    } catch (err) {
+      reportError(err);
+    }
+  }, [appendKeyseq, reportError]);
+
+  const sendText = useCallback((value: string) => {
+    if (!value) return;
+    flushPrintable();
+    try {
+      appendKeyseq(textToVkEvents(value));
+    } catch (err) {
+      reportError(err);
+    }
+  }, [appendKeyseq, flushPrintable, reportError]);
 
   const fire = useCallback((body: Record<string, unknown>) => {
-    void flushPrintable().then(() => enqueue(body)).catch(() => undefined);
-  }, [flushPrintable, enqueue]);
+    flushPrintable();
+    outbox.current.push({ body });
+    void pump();
+  }, [flushPrintable, pump]);
 
   const queuePrintable = useCallback((key: string) => {
     printableText.current += key;
     if (printableText.current.length >= 1000) {
-      void flushPrintable().catch(() => undefined);
+      flushPrintable();
       return;
     }
     if (!printableTimer.current) {
       printableTimer.current = setTimeout(() => {
         printableTimer.current = null;
-        void flushPrintable().catch(() => undefined);
+        flushPrintable();
       }, TYPE_BATCH_MS);
     }
   }, [flushPrintable]);
@@ -227,7 +272,7 @@ export const SnapshotConsole = forwardRef<SnapshotConsoleHandle, Props>(function
 
   useImperativeHandle(ref, () => ({
     ctrlAltDel: () => fire({ action: 'ctrl-alt-del' }),
-    typeText: (value: string) => { if (value) fire({ action: 'type', text: value }); },
+    typeText: (value: string) => sendText(value),
     fullscreen,
   }), [fire, fullscreen]);
 
@@ -264,7 +309,7 @@ export const SnapshotConsole = forwardRef<SnapshotConsoleHandle, Props>(function
             if (keyboard) {
               for (const code of Array.from(rawKeys.current)) fire({ action: 'vk', vk: code, down: false });
               rawKeys.current.clear();
-              void flushPrintable().catch(() => undefined);
+              flushPrintable();
             }
             setKeyboard(value => !value);
             containerRef.current?.focus();
@@ -278,7 +323,7 @@ export const SnapshotConsole = forwardRef<SnapshotConsoleHandle, Props>(function
           onChange={event => setText(event.target.value)}
           onKeyDown={event => {
             event.stopPropagation();
-            if (event.key === 'Enter') { event.preventDefault(); fire({ action: 'type', text }); }
+            if (event.key === 'Enter') { event.preventDefault(); sendText(text); }
           }}
           onKeyUp={event => event.stopPropagation()}
           placeholder="Text to type into the guest…"
@@ -286,7 +331,7 @@ export const SnapshotConsole = forwardRef<SnapshotConsoleHandle, Props>(function
         />
         <button
           type="button"
-          onClick={() => { fire({ action: 'type', text }); }}
+          onClick={() => sendText(text)}
           disabled={!text}
           className="rounded bg-emerald-700 px-2 py-1 hover:bg-emerald-600 disabled:opacity-40"
         >

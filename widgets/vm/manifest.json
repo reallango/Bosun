@@ -308,7 +308,7 @@
                 "maxLength": 4000,
                 "maxLines": 100,
                 "default": "",
-                "description": "Text for TypeText; it handles upper case itself."
+                "description": "Legacy text input; core now sends keyseq VK events."
               },
               "keys": {
                 "type": "string",

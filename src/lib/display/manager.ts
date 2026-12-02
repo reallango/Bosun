@@ -9,6 +9,7 @@ import type { ClientChannel } from 'ssh2';
 import { sshPool, loadServerTarget } from '@/lib/ssh/connection-pool';
 import { RfbClient, type Screenshot, type MouseButton } from './rfb';
 import { parseKeyCombo } from './keysym';
+import type { VkEvent } from './vk';
 import { idleTimeoutMs } from './session';
 import type { DisplayEndpoint } from './endpoint';
 import { SnapshotDriver } from './snapshot-driver';
@@ -22,6 +23,8 @@ export interface DisplayDriver {
   scroll(x: number, y: number, dy: number): Promise<void>;
   type(text: string): Promise<void>;
   key(keys: string): Promise<void>;
+  /** Snapshot consoles can send a prepared VK sequence from the page or a text batch. */
+  keyseq?(events: VkEvent[]): Promise<void>;
   /** The browser console's toolbar; VNC sends the same combination. */
   ctrlAltDel(): Promise<void>;
   /** Raw keyboard capture from the browser; snapshot providers implement it. */

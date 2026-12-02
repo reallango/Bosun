@@ -144,8 +144,9 @@ After an install the widget runs Scan again automatically.
     optional `password`/`name`/`warning`. Core owns the session, the console page (`/display/<sessionId>`), the
     ws-server bridge, the bundled noVNC page and the `display_*` MCP tools (screenshot, click, move, scroll, type, key).
   - Widget API level 22 adds `display.screenshot` and `display.input` script ids (or `display.type: "snapshot"`). The same page polls
-    the screenshot script (RGB565 -> PNG in core), maps clicks/scrolls to guest coordinates and batches printable keys
-    into `TypeText` (only non-printing keys/modifiers are raw VK events); the same six MCP tools route by endpoint type.
+    the screenshot script (RGB565 -> PNG in core), maps clicks/scrolls to guest coordinates and maps printable keys to
+    ordered VK `keyseq` events (only non-printing keys/modifiers are raw VK events; TypeText is not used); the same six
+    MCP tools route by endpoint type.
     A session stores the provider config (V36 `display_sessions.config`).
   - libvirt: `virsh domdisplay --type vnc <uuid>` gives the VNC display number (0, 1, ...), not the TCP port. The
     live `dumpxml` graphics `port` is the port (autoport is resolved there); 5900 + the display number is the fallback
@@ -429,8 +430,8 @@ Open follow-ups:
 - A second display provider for Hyper-V, which has no VNC: the package's `display.ps1` reports `protocol=snapshot`, and
   `console-screenshot.ps1` / `console-input.ps1` supply one RGB565 frame and one pointer/key event. Core decodes RGB565
   to PNG, polls the frame on the page, maps the browser's clicks/scrolls back to the guest's native resolution and
-  batches printable typing into `TypeText` (only non-printing keys/modifiers are raw Windows virtual-key events). The
-  same six `display_*` MCP tools route by endpoint type.
+  maps printable text to VK `keyseq` events (only non-printing keys/modifiers are raw VK events; TypeText is not used
+  because it corrupts lower-case text). The same six `display_*` MCP tools route by endpoint type.
 - The `display` action may name `screenshot` and `input` scripts (level 22) without a fixed `type`; the endpoint's own
   `protocol` selects VNC or snapshot, so the VM package's one Console action serves libvirt on Linux and Hyper-V on
   Windows. A snapshot session stores the script ids in V36 `display_sessions.config` and lives for the idle timeout
@@ -440,20 +441,29 @@ Open follow-ups:
 - Audit: raw VK events are counted per session and written as one `display.input` row ("keyboard: N keys") on close or
   once a minute, never with codes. A single printable `display_key` is logged as "key 1 character"; named combinations
   keep their names. `display_type` remains length-only. Browser input and MCP input share the same rule.
-- Input ordering: the page sends its requests sequentially and the snapshot input route serialises each session, so a
-  fast typist cannot get key-up before key-down. Printable moves are batched into `TypeText` at the page and for a
-  single-printable `display_key`.
+- Input ordering: the page has one outbox, merges consecutive printable batches while a request is in flight, and sends
+  the next `keyseq` only when the previous request finishes; the snapshot input route also serialises each session.
+  A fast typist cannot get key-up before key-down. `display_type` and single-printable `display_key` use the same VK
+  `keyseq` path, chunked to keep each script command under the 400-character headroom.
+- Live fixes (Server 2025, Gen1 Debian 12): `GetVirtualSystemThumbnailImage` returns a 4-byte big-endian total-length
+  header (strip with `[Array]::Copy`), the synthetic video head (`EnabledState=2`) is preferred over the legacy S3 head,
+  and the WMI parameter names are the exact `AsciiText`/`KeyCode`/`HorizontalPosition`/`VerticalPosition`/
+  `ScrollPositionDelta`/`ButtonIndex` cases. `keyseq` parses `@((ConvertFrom-Json $events) | ForEach-Object { $_ })`,
+  because Windows PowerShell 5.1 otherwise treats the array as one object. `capslock`, `numlock` and `scrolllock` are
+  named keys.
 - The Hyper-V console helpers live in their own `scripts/lib/hyperv_console.ps1`, included only by `display.ps1`,
   `console-screenshot.ps1` and `console-input.ps1`; `hyperv.ps1` stays the scan/list/control fragment. This keeps the
   console code out of commands that do not use it and keeps a clean merge with the Stage 2 `hyperv_detect.ps1` split.
-  Measured as core sends them (job pid line + `execScript`, 8000-character limit): `detect` 4732, `console-input` 4484,
-  `console-screenshot` 4396, `display` 4360, `vms` 4152, `control` 3828, `enable-console` 1786; the smallest headroom is
-  3268 characters (test asserts >= 400).
-- Tested: RGB565 parsing/PNG scaling, the snapshot driver's script calls, keysym -> Windows VK mapping, snapshot session
-  endpoint/config, MCP routing by session endpoint, raw-key audit aggregation (no codes or printable characters),
-  per-session input ordering, the VM manifest/scripts, type-check and the full vitest suite. Not tested against a live
-  Hyper-V host in this environment; PowerShell syntax was reviewed but not executed, and the browser batching was not
-  exercised in a real browser here.
+  Measured as core sends them (job pid line + `execScript`, 8000-character limit): `detect` 4732, `console-input` 4624,
+  `console-screenshot` 4528, `display` 4492, `vms` 4152, `control` 3828, `enable-console` 1786; the smallest headroom is
+  3268 characters (test asserts >= 400, and a full keyseq chunk gets its own headroom check).
+- Tested: RGB565 parsing/PNG scaling (including the Server 2025 length header), the snapshot driver's script calls,
+  keysym -> Windows VK mapping and text-to-VK sequences, snapshot session endpoint/config, MCP routing by session
+  endpoint, raw-key audit aggregation (no codes or printable characters), per-session input ordering through a fake
+  driver with random delays, keyseq command headroom, the VM manifest/scripts, type-check and the full vitest suite.
+  Live-tested on Server 2025 with a Gen1 Debian 12 guest: screenshot/MCP, the Console page, named key combos, clicks and
+  scrolls worked; lower-case typing and key order were broken and are fixed here. The fixed branch was not re-run against
+  that host in this environment, and browser batching was not exercised in a real browser here.
 
 ## Later backends (parked)
 

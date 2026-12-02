@@ -1,5 +1,5 @@
 # Virtual Machines (Windows): one input event for a Hyper-V console. Parameters are the action and its fields; the
-# Hyper-V fragment (hyperv.ps1) is included above this comment. Prints `DONE ...` or `ERROR: ...` (exit 1).
+# Hyper-V console fragment (hyperv_console.ps1) is included above this comment. Prints `DONE ...` or `ERROR: ...` (exit 1).
 $ErrorActionPreference = 'Stop'
 $id = $env:BOSUN_PARAM_id
 $action = $env:BOSUN_PARAM_action

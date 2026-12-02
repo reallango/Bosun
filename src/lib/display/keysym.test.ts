@@ -65,6 +65,7 @@ describe('parseKeyCombo', () => {
   it('accepts named keys, function keys, and Shift with a character', () => {
     expect(parseKeyCombo('enter')).toEqual([{ keysym: KEYSYM.return, down: true }, { keysym: KEYSYM.return, down: false }]);
     expect(parseKeyCombo('f2')).toEqual([{ keysym: 0xffbf, down: true }, { keysym: 0xffbf, down: false }]);
+    expect(parseKeyCombo('capslock')).toEqual([{ keysym: KEYSYM.capslock, down: true }, { keysym: KEYSYM.capslock, down: false }]);
     expect(parseKeyCombo('shift+a')).toEqual([
       { keysym: KEYSYM.shift, down: true },
       { keysym: 0x41, down: true }, { keysym: 0x41, down: false },

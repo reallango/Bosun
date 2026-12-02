@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { KEYSYM } from './keysym';
-import { keysymToVk, vkEvents } from './vk';
+import { chunkVkEvents, keysymToVk, textToVkEvents, vkEvents } from './vk';
 
 describe('keysymToVk', () => {
   it('maps letters, digits, named keys and function keys', () => {
@@ -56,7 +56,44 @@ describe('vkEvents', () => {
     ]);
   });
 
+  it('maps the lock keys that recover a stuck modifier state', () => {
+    expect(vkEvents('capslock')).toEqual([{ vk: 0x14, down: true }, { vk: 0x14, down: false }]);
+    expect(vkEvents('numlock')).toEqual([{ vk: 0x90, down: true }, { vk: 0x90, down: false }]);
+    expect(vkEvents('scrolllock')).toEqual([{ vk: 0x91, down: true }, { vk: 0x91, down: false }]);
+  });
+
   it('refuses a key that has no Windows virtual-key code', () => {
     expect(() => vkEvents('é')).toThrow(/cannot be sent/);
+  });
+});
+
+describe('textToVkEvents', () => {
+  it('types text as VK events with Shift around upper case and shifted symbols', () => {
+    expect(textToVkEvents('Hello World!')).toEqual([
+      { vk: 0x10, down: true }, { vk: 0x48, down: true }, { vk: 0x48, down: false }, { vk: 0x10, down: false },
+      { vk: 0x45, down: true }, { vk: 0x45, down: false },
+      { vk: 0x4c, down: true }, { vk: 0x4c, down: false },
+      { vk: 0x4c, down: true }, { vk: 0x4c, down: false },
+      { vk: 0x4f, down: true }, { vk: 0x4f, down: false },
+      { vk: 0x20, down: true }, { vk: 0x20, down: false },
+      { vk: 0x10, down: true }, { vk: 0x57, down: true }, { vk: 0x57, down: false }, { vk: 0x10, down: false },
+      { vk: 0x4f, down: true }, { vk: 0x4f, down: false },
+      { vk: 0x52, down: true }, { vk: 0x52, down: false },
+      { vk: 0x4c, down: true }, { vk: 0x4c, down: false },
+      { vk: 0x44, down: true }, { vk: 0x44, down: false },
+      { vk: 0x10, down: true }, { vk: 0x31, down: true }, { vk: 0x31, down: false }, { vk: 0x10, down: false },
+    ]);
+  });
+
+  it('chunks long event sequences so one keyseq argument stays small', () => {
+    const events = Array.from({ length: 40 }, (_, i) => ({ vk: (i % 26) + 0x41, down: i % 2 === 0 }));
+    const chunks = chunkVkEvents(events, 120);
+    expect(chunks.length).toBeGreaterThan(1);
+    expect(chunks.flat()).toEqual(events);
+    for (const chunk of chunks) expect(JSON.stringify(chunk).length).toBeLessThanOrEqual(120);
+  });
+
+  it('refuses a printable character Windows cannot type', () => {
+    expect(() => textToVkEvents('é')).toThrow(/cannot be typed/);
   });
 });

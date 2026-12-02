@@ -27,6 +27,9 @@ export const KEYSYM = {
   altgr: 0xffea,
   super: 0xffeb,
   space: 0x20,
+  capslock: 0xffe5,
+  numlock: 0xff7f,
+  scrolllock: 0xff14,
 } as const;
 
 /** The characters that need Shift on a US layout, mapped to the unshifted key they share. */
@@ -87,6 +90,7 @@ const NAMED: Record<string, number | string> = {
   delete: KEYSYM.delete, del: KEYSYM.delete, insert: KEYSYM.insert,
   home: KEYSYM.home, end: KEYSYM.end, pageup: KEYSYM.pageup, pagedown: KEYSYM.pagedown,
   left: KEYSYM.left, up: KEYSYM.up, right: KEYSYM.right, down: KEYSYM.down,
+  capslock: KEYSYM.capslock, numlock: KEYSYM.numlock, scrolllock: KEYSYM.scrolllock,
   plus: '+',
 };
 

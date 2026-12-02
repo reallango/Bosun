@@ -140,12 +140,14 @@ the console is reachable from the network.
 frame at the VM's native resolution, capped at 1280 wide and ~1.5 MP so it fits the script output limit) and sends input through `console-input.ps1`. The browser page
 shows the frame as an image (about 1-2 frames per second, adaptive and paused when the tab is hidden), maps clicks and
 scrolls to guest coordinates, has a text box + **Send text**, a **Keyboard capture** mode that batches printable
-characters into `TypeText` calls and sends only non-printing keys/modifiers as virtual-key down/up, and the same toolbar
-(Ctrl+Alt+Del, Paste text, Fullscreen, Reconnect). A paused VM shows
+characters into ordered VK `keyseq` calls (and sends non-printing keys/modifiers as VK down/up), and the same toolbar
+(Ctrl+Alt+Del, Paste text, Fullscreen, Reconnect). `display_type`, **Send text** and **Paste text** map US-layout
+characters to VK events with Shift around upper case and shifted symbols; TypeText is not used because it corrupts
+lower-case text. A paused VM shows
 its frozen frame; input is refused until it is resumed.
 
-Keyboard input uses `Msvm_Keyboard` (`TypeText` for text, `TypeKey`/`PressKey`/`ReleaseKey` for key codes,
-`TypeCtrlAltDel`). Mouse input uses `Msvm_SyntheticMouse` (`SetAbsolutePosition`, `ClickButton`, `SetScrollPosition`) and
+Keyboard input uses `Msvm_Keyboard` (`PressKey`/`ReleaseKey`/`TypeKey` for VK codes, `TypeCtrlAltDel`). Mouse input
+uses `Msvm_SyntheticMouse` (`SetAbsolutePosition`, `ClickButton`, `SetScrollPosition`) and
 needs the guest's Hyper-V integration services: without them the console says "mouse input needs Hyper-V integration
 services in the guest" instead of silently doing nothing. The first thumbnail request can return 32775 while the guest's
 video device is still starting; the script and core retry briefly before reporting that.
@@ -154,7 +156,8 @@ The display action kind, the session, the page, the bridge, the RFB client, the 
 tools (`display_screenshot`, `display_click`, `display_move`, `display_scroll`, `display_type`, `display_key`) are core
 (widget API level 22). Another package can offer a VNC display (level 21) or a snapshot provider (level 22) the same
 way. For MCP, the same tools work for either provider; `display_screenshot` returns a PNG, coordinates are in that
-image, and `display_type` sends text through the provider (Hyper-V's `TypeText` handles case itself).
+image, and `display_type` sends text through the provider (VNC sends keysyms; Hyper-V maps the text to ordered VK
+`keyseq` events).
 
 The same display is available to an AI through the core MCP tools `display_screenshot`, `display_click`, `display_move`,
 `display_scroll`, `display_type` and `display_key` (they take the display session id, or `server_id` + `vm_id`). Each
@@ -186,7 +189,7 @@ fragment per supported backend, inserted at the top of each script by the manife
 - `scripts/display.sh` / `scripts/display.ps1`: the console endpoint. Linux prints the libvirt VNC endpoint; Windows
   prints `protocol=snapshot` for the Hyper-V provider.
 - `scripts/console-screenshot.ps1`: one Hyper-V frame as RGB565 (base64) for the snapshot console.
-- `scripts/console-input.ps1`: one Hyper-V pointer/key input event for the snapshot console.
+- `scripts/console-input.ps1`: one Hyper-V pointer event or VK `keyseq` batch for the snapshot console.
 - `scripts/vms.sh` / `scripts/vms.ps1`: the list of the usable backend ids given as `backends=a,b` and `access`. One JSON
   object with `vms`, `running_vms`, the per-backend status and the missing ones.
 - `scripts/control.sh` / `scripts/control.ps1`: one power action (`backend`, `id`, `op`, `access`). Prints `DONE …` or

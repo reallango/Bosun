@@ -1,5 +1,5 @@
 # Virtual Machines (Windows): one Hyper-V console frame. Prints width/height, the native screen size, RGB565 pixels as
-# base64, and the byte order; core turns that into a PNG. The Hyper-V fragment (hyperv.ps1) is included above this comment.
+# base64, and the byte order; core turns that into a PNG. The Hyper-V console fragment (hyperv_console.ps1) is included above this comment.
 $ErrorActionPreference = 'Stop'
 $id = $env:BOSUN_PARAM_id
 $width = [int]$env:BOSUN_PARAM_width
