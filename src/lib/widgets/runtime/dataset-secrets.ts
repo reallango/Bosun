@@ -7,7 +7,7 @@
  */
 import { getMasterKey } from '@/lib/secrets';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
-import { sealDeep, unsealDeep, hasSealed, type SealScope } from './sealed-secrets';
+import { sealDeep, unsealDeep, hasSealed, hasSecretHandleValue, SECRET_HANDLE_REFUSED, type SealScope } from './sealed-secrets';
 
 export { REVEAL_ARG, targetName, takeReveal, revealAllowed } from './sealed-secrets';
 
@@ -35,6 +35,9 @@ export async function auditReveal(userId: string, serverId: string, widgetType: 
  * job log can hide them. Throws an Error with a message for the person when a placeholder cannot be used here.
  */
 export function unsealParams<T>(params: T, scope: SealScope): { params: T; opened: string[] } {
+  // A secret handle is resolved only by a core-approved sink. Passing one here (an action parameter, a dataset
+  // argument, a stack env value) is refused instead of being handed to a script as literal text.
+  if (hasSecretHandleValue(params)) throw new Error(SECRET_HANDLE_REFUSED);
   if (!hasSealed(params)) return { params, opened: [] };
   const opened: string[] = [];
   return { params: unsealDeep(params, scope, masterKey(), opened), opened };

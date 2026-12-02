@@ -75,6 +75,52 @@ export function buildOpenApi(widgets: OpenApiWidget[], serverUrl = '/'): Json {
         responses: { '200': { description: 'Token and WebSocket path' }, ...errorResponses },
       },
     },
+    '/api/secrets': {
+      get: {
+        operationId: 'listSecrets', summary: 'List secret handles', tags: ['Secrets'],
+        description: 'Names, descriptions, server scope, use policy and timestamps of the secrets the caller may see. Values are never returned. Needs the `secrets.use` or `secrets.manage` permission for the secret\'s scope.',
+        responses: { '200': { description: 'secrets: [{ name, description, server_id, created_by, allowed_sinks, use_by, max_uses, use_count, notify_on_use, created_at, updated_at, last_used_at, length }]' }, ...errorResponses },
+      },
+      post: {
+        operationId: 'createSecret', summary: 'Create a secret and get a handle', tags: ['Secrets'],
+        description: 'Generates a value (no `value`) or stores one entered by a person, encrypted with the master key, and returns only `{ handle, name, length }`. A value is never returned by any API-key or MCP path. `use_by: "any_with_permission"` lets other principals (including API keys) use the secret and requires `server_id`; the default `creator` binds it to the caller. Only a signed-in user may set `any_with_permission`.',
+        requestBody: { required: true, content: { 'application/json': { schema: {
+          type: 'object', required: ['name'], additionalProperties: false, properties: {
+            name: { type: 'string', pattern: '^[a-z0-9][a-z0-9._/-]{0,119}$' },
+            server_id: { type: 'string', description: 'Limit the secret to this server. Required when an API key may use it.' },
+            value: { type: 'string', maxLength: 2000, description: 'A value entered by a person. Omit it to generate one.' },
+            length: { type: 'integer', minimum: 12, maximum: 128, description: 'Generated value length (default 20).' },
+            charset: { type: 'string', enum: ['alnum', 'alnum_symbols'], description: 'Generated value charset (default alnum_symbols).' },
+            description: { type: 'string', maxLength: 500 },
+            use_by: { type: 'string', enum: ['creator', 'any_with_permission'], description: 'Who may use it (default creator).' },
+            max_uses: { type: 'integer', minimum: 1, maximum: 100000 },
+            notify_on_use: { type: 'boolean' },
+          },
+        } } } },
+        responses: { '201': { description: 'handle, name, length (never the value)' }, ...errorResponses },
+        'x-bosun-permission': 'secrets.use',
+      },
+    },
+    '/api/secrets/{name}': {
+      delete: {
+        operationId: 'deleteSecret', summary: 'Delete a secret', tags: ['Secrets'],
+        description: 'Needs the `secrets.manage` permission for the secret\'s scope. Send `{ "confirm": true }`.',
+        parameters: [{ name: 'name', in: 'path', required: true, schema: { type: 'string' }, description: 'Secret name or handle. A name may contain slashes, URL-encoded per segment.' }],
+        requestBody: { required: true, content: { 'application/json': { schema: { type: 'object', required: ['confirm'], properties: { confirm: { type: 'boolean', enum: [true] } } } } } },
+        responses: { '200': { description: 'deleted' }, ...errorResponses },
+        'x-bosun-permission': 'secrets.manage',
+      },
+    },
+    '/api/secrets/{name}/reveal': {
+      post: {
+        operationId: 'revealSecret', summary: 'Reveal a secret value (web UI only)', tags: ['Secrets'],
+        description: 'Signed-in users with `secrets.manage` only; API keys are refused. The reveal is audited as `secret.reveal`.',
+        parameters: [{ name: 'name', in: 'path', required: true, schema: { type: 'string' }, description: 'Secret name or handle. A name may contain slashes, URL-encoded per segment.' }],
+        responses: { '200': { description: 'name, value, length' }, ...errorResponses },
+        'x-bosun-permission': 'secrets.manage',
+        'x-bosun-browser-only': true,
+      },
+    },
   };
 
   Object.assign(paths, systemOperations());

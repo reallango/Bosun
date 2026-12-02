@@ -21,6 +21,7 @@ import type { CatalogTool, ToolResult } from './types';
 import { waitForJob, MAX_JOB_WAIT_SECONDS } from './jobs';
 import { errorResult, formatAccessRequest, formatJob, textResult, truncate } from './format';
 import { callDisplayTool } from '@/lib/display/mcp';
+import { callSecretTool } from '@/lib/secrets/mcp';
 
 export interface CoreContext {
   auth: TokenPayload;
@@ -277,6 +278,7 @@ async function notificationsList(ctx: CoreContext, args: Record<string, unknown>
 
 export async function callCoreTool(ctx: CoreContext, tool: CatalogTool, args: Record<string, unknown>): Promise<ToolResult> {
   if (tool.coreName?.startsWith('display_')) return callDisplayTool(ctx, tool, args);
+  if (tool.coreName?.startsWith('secret_')) return callSecretTool(ctx, tool, args);
   switch (tool.coreName) {
     case 'bosun_overview': return bosunOverview(ctx);
     case 'servers_list': return serversList(ctx, args);

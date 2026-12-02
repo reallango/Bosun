@@ -6,6 +6,7 @@
  */
 import crypto from 'crypto';
 import { isSecretKey, maskArgs, maskCommandLine, maskComposeText, maskEnvText, type Replacer } from './mask-secrets';
+import { SECRET_HANDLE_PREFIX } from '@/lib/secrets/generate';
 
 export interface SealScope { serverId: string; target: string }
 
@@ -71,15 +72,29 @@ export function sealDeep<T>(data: T, scope: SealScope, masterKey: string): T {
   return maskDeep(data, v => sealValue(v, scope, masterKey));
 }
 
+export const SECRET_HANDLE_REFUSED = 'A secret handle cannot be used here: only an approved sink (the remote console) can resolve it.';
+
 /** A copy with every sealed placeholder opened again; the opened values are added to `opened`. Throws when one cannot be opened for this scope. */
 export function unsealDeep<T>(data: T, scope: SealScope, masterKey: string, opened: string[] = []): T {
   const walk = (x: unknown): unknown => {
-    if (typeof x === 'string') return x.includes(PREFIX) ? x.replace(SEALED_RE, (_m, body: string) => { const v = openSealed(body, scope, masterKey); opened.push(v); return v; }) : x;
+    if (typeof x === 'string') {
+      // A secret handle belongs to an approved sink (display.type). Action parameters and dataset arguments are not one.
+      if (x.startsWith(SECRET_HANDLE_PREFIX)) throw new Error(SECRET_HANDLE_REFUSED);
+      return x.includes(PREFIX) ? x.replace(SEALED_RE, (_m, body: string) => { const v = openSealed(body, scope, masterKey); opened.push(v); return v; }) : x;
+    }
     if (Array.isArray(x)) return x.map(walk);
     if (x && typeof x === 'object') return Object.fromEntries(Object.entries(x as Record<string, unknown>).map(([k, v]) => [k, walk(v)]));
     return x;
   };
   return walk(data) as T;
+}
+
+/** True when a value somewhere is a `secret:<name>` handle (so a non-approved sink can refuse it explicitly). */
+export function hasSecretHandleValue(data: unknown): boolean {
+  if (typeof data === 'string') return data.startsWith(SECRET_HANDLE_PREFIX);
+  if (Array.isArray(data)) return data.some(hasSecretHandleValue);
+  if (data && typeof data === 'object') return Object.values(data as Record<string, unknown>).some(hasSecretHandleValue);
+  return false;
 }
 
 /** True when the value holds a sealed placeholder somewhere. */

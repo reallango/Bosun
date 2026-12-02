@@ -134,3 +134,15 @@ describe('fields that are about a secret are not one', () => {
     expect(maskDeep({ credential: 'cred-1', password: 'p' }, () => 'X')).toEqual({ credential: 'cred-1', password: 'X' });
   });
 });
+
+describe('secret handles are refused by unsealing', () => {
+  it('unsealDeep throws instead of passing a secret: handle through', () => {
+    expect(() => unsealDeep({ password: 'secret:vm/test/one' }, { serverId: 's1', target: 'vm-1' }, 'mk')).toThrow(/secret handle cannot be used here/);
+  });
+
+  it('hasSecretHandleValue finds a handle at any depth', async () => {
+    const { hasSecretHandleValue } = await import('./sealed-secrets');
+    expect(hasSecretHandleValue({ a: ['ok', { b: 'secret:one' }] })).toBe(true);
+    expect(hasSecretHandleValue({ a: ['ok', { b: 'not a handle' }] })).toBe(false);
+  });
+});

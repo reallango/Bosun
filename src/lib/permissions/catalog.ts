@@ -75,6 +75,12 @@ export const CATALOG: readonly PermissionDef[] = [
   // ---- Dashboards --------------------------------------------------------
   { id: 'dashboards.edit', label: 'Edit dashboards', group: 'Dashboards', source: 'core', defaultLevel: 'operator', risk: 'low', scope: 'global',
     description: 'Create, rename and delete dashboards; add, move, resize, configure and remove widgets.' },
+
+  // ---- Secrets -----------------------------------------------------------
+  { id: 'secrets.use', label: 'Generate and use secrets', group: 'Secrets', source: 'core', defaultLevel: 'operator', risk: 'medium', scope: 'server',
+    description: 'Create a secret and use it by handle in an approved sink (typing it into a remote console), without the value appearing in the request. A secret limited to a server needs this permission on that server; a secret without a server needs it for all servers.' },
+  { id: 'secrets.manage', label: 'Manage and reveal secrets', group: 'Secrets', source: 'core', defaultLevel: 'admin', risk: 'high', scope: 'server',
+    description: 'Delete secrets and reveal their values in the web UI. Revealing also needs a signed-in user; API keys can never read a value. A secret limited to a server needs this permission on that server; a secret without a server needs it for all servers.' },
 ];
 
 const BY_ID: ReadonlyMap<string, PermissionDef> = new Map(CATALOG.map(p => [p.id, p]));
