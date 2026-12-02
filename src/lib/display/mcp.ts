@@ -8,7 +8,7 @@ import { hasPermission } from '@/lib/permissions/authorize';
 import { logAudit } from '@/lib/audit/logger';
 import type { CatalogTool, JsonSchema, ObjectJsonSchema, ToolResult } from '@/lib/mcp/types';
 import { errorResult, textResult } from '@/lib/mcp/format';
-import { getDisplaySession, sessionUsable } from './session';
+import { getDisplaySession, sessionEndpoint, sessionUsable } from './session';
 import { resolveDisplayProvider, runDisplayProvider } from './provider';
 import { getDisplayManager, type DisplayDriver, type DriverRequest } from './manager';
 import type { DisplayEndpoint } from './endpoint';
@@ -158,7 +158,7 @@ async function resolveTarget(ctx: DisplayContext, args: Record<string, unknown>,
     if (!(await deps.hasPermission(ctx.auth, session.permission, session.serverId))) throw new Error('Not permitted: the console permission for this server is no longer held.');
     return {
       serverId: session.serverId, vmId: session.vmId, permission: session.permission,
-      endpoint: { protocol: session.protocol, host: session.host, port: session.port, ...(session.password ? { password: session.password } : {}), ...(session.vmName ? { name: session.vmName } : {}), ...(session.warning ? { warning: session.warning } : {}) },
+      endpoint: sessionEndpoint(session),
     };
   }
   const serverId = typeof args.server_id === 'string' ? args.server_id.trim() : '';

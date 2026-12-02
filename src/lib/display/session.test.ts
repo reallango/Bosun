@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { DEFAULT_CONNECT_TTL_SEC, MAX_CONNECT_TTL_SEC, MIN_CONNECT_TTL_SEC, connectTtlSec, idleTimeoutMs, sessionConnectable, sessionUsable } from './session';
+import { DEFAULT_CONNECT_TTL_SEC, MAX_CONNECT_TTL_SEC, MIN_CONNECT_TTL_SEC, connectTtlSec, idleTimeoutMs, sessionConnectable, sessionEndpoint, sessionUsable, type DisplaySession } from './session';
 
 describe('connectTtlSec', () => {
   it('defaults and clamps the connect window', () => {
@@ -46,5 +46,28 @@ describe('sessionConnectable', () => {
     expect(sessionConnectable({ ...base, usedAt: now - 1 }, 'user-1', now)).toBe(false);
     expect(sessionConnectable({ ...base, closedAt: now - 1 }, 'user-1', now)).toBe(false);
     expect(sessionConnectable({ ...base, expiresAt: now }, 'user-1', now)).toBe(false);
+  });
+});
+
+
+describe('sessionEndpoint', () => {
+  const base: DisplaySession = {
+    id: 's1', userId: 'u1', serverId: 'srv', vmId: 'vm', vmName: 'web', protocol: 'vnc', host: '127.0.0.1', port: 5900,
+    warning: null, permission: 'vm.console', createdAt: 1, expiresAt: 2, closedAt: null, usedAt: null, config: null,
+  };
+
+  it('keeps the VNC host and port', () => {
+    expect(sessionEndpoint(base)).toMatchObject({ protocol: 'vnc', host: '127.0.0.1', port: 5900 });
+  });
+
+  it('returns the snapshot provider scripts from the session config', () => {
+    const snapshot: DisplaySession = {
+      ...base, protocol: 'snapshot', port: 0,
+      config: { type: 'snapshot', provider: 'hyperv', screenshot: 'console_screenshot', input: 'console_input', widgetType: 'vm', actionId: 'console', targetParam: 'id' },
+    };
+    expect(sessionEndpoint(snapshot)).toEqual({
+      protocol: 'snapshot', provider: 'hyperv', screenshot: 'console_screenshot', input: 'console_input',
+      widgetType: 'vm', actionId: 'console', targetParam: 'id', name: 'web',
+    });
   });
 });

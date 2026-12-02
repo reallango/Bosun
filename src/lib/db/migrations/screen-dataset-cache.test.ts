@@ -7,7 +7,7 @@ describe('screen dataset cache migration', () => {
   it('is the latest migration and creates the cache table', () => {
     expect(migration).toBeDefined();
     expect(migration!.version).toBe(29);
-    expect(SCHEMA_VERSION).toBe(35);
+    expect(SCHEMA_VERSION).toBe(36);
     expect(migration!.statements.join('\n')).toContain('CREATE TABLE IF NOT EXISTS screen_dataset_cache');
     expect(migration!.statements.join('\n')).toContain('server_id TEXT NOT NULL REFERENCES servers(id) ON DELETE CASCADE');
     expect(CORE_TABLES).toContain('screen_dataset_cache');

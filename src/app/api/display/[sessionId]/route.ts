@@ -15,7 +15,12 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   if (auth instanceof NextResponse) return auth;
   const { sessionId } = await params;
   const session = await getDisplaySession(sessionId);
-  if (!session || !sessionConnectable(session, String(auth.userId))) {
+  // A VNC session is single-use (the WebSocket bridge claims it). A snapshot console keeps polling the same session
+  // until it is closed or expires, so it only needs the ownership/expiry check.
+  const allowed = session && (session.protocol === 'snapshot'
+    ? sessionUsable(session, String(auth.userId))
+    : sessionConnectable(session, String(auth.userId)));
+  if (!session || !allowed) {
     return fail('This console session has expired, was already used, or belongs to someone else. Open the console again.', 404, 'DISPLAY_SESSION_NOT_FOUND');
   }
   if (!(await hasPermission(auth, session.permission, session.serverId))) {

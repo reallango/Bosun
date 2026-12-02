@@ -1,6 +1,7 @@
 # Plan: VM widget package
 
-Status: planning (2026-12-01). No VMs are in use yet; test VMs will be added for development.
+Status: in progress (2026-12-01). Scan, list, power and the graphical console (libvirt/VNC + Hyper-V snapshot) are
+implemented; install, create/delete and the remaining backends are next.
 
 Goal: one widget package, `widgets/vm`, that finds the VM software on a Linux or Windows server, monitors its VMs,
 controls their power, installs a VM solution where none exists, and creates and deletes VMs. All VM knowledge lives in
@@ -137,18 +138,22 @@ After an install the widget runs Scan again automatically.
 - **Delete:** confirmation that names the VM; option to keep or delete its disks; refuse while running unless forced.
 - **Storage and networks:** choose from what the backend reports (libvirt pools and networks, Hyper-V switches,
   Proxmox storages and bridges).
-- **Graphical console (core feature, generic) — in progress (libvirt/VNC now, Hyper-V later):**
+- **Graphical console (core feature, generic) — in progress (libvirt/VNC and Hyper-V snapshot):**
   - Widget API level 21 adds a `display` action: a package script prints `protocol=vnc`, `host=127.0.0.1`, `port=N`,
     optional `password`/`name`/`warning`. Core owns the session, the console page (`/display/<sessionId>`), the
     ws-server bridge, the bundled noVNC page and the `display_*` MCP tools (screenshot, click, move, scroll, type, key).
+  - Widget API level 22 adds `display.screenshot` and `display.input` script ids (or `display.type: "snapshot"`). The same page polls
+    the screenshot script (RGB565 -> PNG in core), maps clicks/scrolls to guest coordinates and forwards key down/up;
+    the same six MCP tools route by endpoint type. A session stores the provider config (V36 `display_sessions.config`).
   - libvirt: `virsh domdisplay --type vnc <uuid>` gives the VNC display number (0, 1, ...), not the TCP port. The
     live `dumpxml` graphics `port` is the port (autoport is resolved there); 5900 + the display number is the fallback
     when the XML has none or `-1`. `dumpxml --security-info` supplies a VNC password; if that is not permitted, the
     console opens without one. Enabled with `virsh define` when missing (VNC, a video device and a USB tablet for
     absolute clicks), effective after a full power off/start.
-  - Hyper-V has no VNC; its console is RDP (VMConnect enhanced session). A browser console needs an RDP-to-web gateway
-    or a screenshot+input provider over `Msvm_*` (findings below); it plugs into the same `display` action, page and
-    tools (the provider interface is protocol-based).
+  - Hyper-V has no VNC; its console is a screenshot+input provider over `Msvm_*` (implemented in `display.ps1`,
+    `console-screenshot.ps1` and `console-input.ps1`; findings below). It plugs into the same `display` action, page
+    and tools (the provider interface is protocol-based). No Enable console step: the provider is always present for a
+    Running/Paused VM. The 32775 first-thumbnail answer is retried briefly in both the script and core.
 - ISO installs (and Windows guests) wait for the graphical console.
 
 ## Testing
@@ -207,14 +212,15 @@ operator's session files and in test-bosun.
   Server 2025 — firewall rule, then delete the unattend file). First boot to SSH: about 3 minutes.
 - The Administrator password was generated on the host and returned only RSA-OAEP encrypted to the operator, so it never
   appeared in a command, an output or Bosun's audit log (which keeps the first 500 characters of each command).
-- **Hyper-V graphical console findings (live, Windows Server 2025, Gen1 VM, 2026-12-01):**
+- **Hyper-V graphical console findings (live, Windows Server 2025, Gen1 VM, 2026-12-01; now used by the snapshot
+  provider):**
   - `Msvm_Keyboard` has `TypeText`, `TypeKey`, `TypeScancodes`, `TypeCtrlAltDel`, and `PressKey`/`ReleaseKey`.
   - `Msvm_SyntheticMouse` has `SetAbsolutePosition`, `ClickButton`, `SetButtonState`, `SetScrollPosition`;
     `Msvm_PS2Mouse` only has relative movement.
   - `Msvm_VirtualSystemManagementService.GetVirtualSystemThumbnailImage` (800x600) returned **32775 (invalid state)** on a
-    first try against the Realized settings data while the guest was booting at 640x400. Needs investigating: maybe pass
-    the VM's current resolution, or wait for video initialisation before asking. This is the screenshot source for a
-    script-based Hyper-V provider, so it blocks that provider until solved.
+    first try against the Realized settings data while the guest was booting at 640x400. The provider now asks for the
+    VM's `Msvm_VideoHead` resolution (1024x768 fallback), tries the Realized setting data first (the method's documented `TargetSystem`), then the VM/summary as fallbacks, and
+    retries 32775/4096 five times with 500 ms sleeps; core retries the script up to three times as well.
 - **Microsoft Defender in the eval image (definitions from 2023-12) flagged Bosun's long-script bootstrap**
   (gzip + base64 + `iex`) as `Behavior:Win32/PShellCobStager.A` and killed it: the poller saw "no output from collector
   (exit 0)" and Windows provisioning could not create the non-admin shell account. `Update-MpSignature` fixed the
@@ -415,6 +421,21 @@ Open follow-ups:
   `display.sh`/`enable-console.sh` with a fake `virsh`, the XML edit on fixtures, and the MCP permission/audit rules.
   Not tested live against a real VM (no KVM host in this environment), and the browser page was not opened in a real
   browser here.
+
+### Stage 3b graphical console, Hyper-V snapshot (`widgets/vm` 0.6.0, widget API level 22; branch `oh/vm-console-hyperv`)
+- A second display provider for Hyper-V, which has no VNC: the package's `display.ps1` reports `protocol=snapshot`, and
+  `console-screenshot.ps1` / `console-input.ps1` supply one RGB565 frame and one pointer/key event. Core decodes RGB565
+  to PNG, polls the frame on the page, maps the browser's clicks/scrolls back to the guest's native resolution and
+  forwards keyboard events as Windows virtual-key codes. The same six `display_*` MCP tools route by endpoint type.
+- The `display` action may name `screenshot` and `input` scripts (level 22) without a fixed `type`; the endpoint's own
+  `protocol` selects VNC or snapshot, so the VM package's one Console action serves libvirt on Linux and Hyper-V on
+  Windows. A snapshot session stores the script ids in V36 `display_sessions.config` and lives for the idle timeout
+  (extended by each frame) rather than the VNC connect window; the page closes it on `pagehide`.
+- `enable_console` on Windows says Hyper-V always has a snapshot console, so there is nothing to enable. Paused VMs show
+  the last frame but refuse input until resumed.
+- Tested: RGB565 parsing/PNG scaling, the snapshot driver's script calls, keysym -> Windows VK mapping, snapshot session
+  endpoint/config, MCP routing by session endpoint, the VM manifest/scripts, type-check and the full vitest suite.
+  Not tested against a live Hyper-V host in this environment; PowerShell syntax was reviewed but not executed.
 
 ## Later backends (parked)
 

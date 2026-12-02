@@ -30,6 +30,26 @@ describe('parseDisplayEndpoint', () => {
     expect(r.value.warning).toMatch(/10\.0\.0\.5/);
   });
 
+  it('reads a snapshot provider without a host port', () => {
+    const r = parseDisplayEndpoint([
+      'protocol=snapshot',
+      'provider=hyperv',
+      'screenshot=console_screenshot',
+      'input=console_input',
+      'name=web-01',
+    ].join('\n'));
+    expect(r).toEqual({
+      ok: true,
+      value: {
+        protocol: 'snapshot', provider: 'hyperv', screenshot: 'console_screenshot', input: 'console_input', name: 'web-01',
+      },
+    });
+  });
+
+  it('rejects a snapshot with an invalid script name', () => {
+    expect(parseDisplayEndpoint('protocol=snapshot\nscreenshot=bad name\ninput=ok').ok).toBe(false);
+  });
+
   it('lets an ERROR line win over the fields', () => {
     expect(parseDisplayEndpoint('protocol=vnc\nport=5900\nERROR: This VM has no graphical console.')).toEqual({
       ok: false, error: 'This VM has no graphical console.',

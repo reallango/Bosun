@@ -1044,6 +1044,12 @@ const V35_DISPLAY_SESSION_USED: string[] = [
     `ALTER TABLE display_sessions ADD COLUMN used_at DATETIME`,
 ];
 
+// V36: a snapshot display provider (widget API level 22) stores its screenshot/input script ids and the widget/action
+// that offered it. VNC sessions leave this null and keep using host/port.
+const V36_DISPLAY_SESSION_CONFIG: string[] = [
+    `ALTER TABLE display_sessions ADD COLUMN config TEXT`,
+];
+
 export const MIGRATIONS: Migration[] = [
     {
         version: 1,
@@ -1088,6 +1094,7 @@ export const MIGRATIONS: Migration[] = [
     { version: 33, name: 'registry_budget_limits', statements: V33_REGISTRY_BUDGET_LIMITS },
     { version: 34, name: 'display_sessions', statements: V34_DISPLAY_SESSIONS },
     { version: 35, name: 'display_session_used', statements: V35_DISPLAY_SESSION_USED },
+    { version: 36, name: 'display_session_config', statements: V36_DISPLAY_SESSION_CONFIG },
 ];
 
 /** The schema version this build expects. */

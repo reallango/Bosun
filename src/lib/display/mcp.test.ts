@@ -12,7 +12,12 @@ const now = Date.now();
 const session: DisplaySession = {
   id: 'sess-12345678', userId: 'user-1', serverId: 'srv-1', vmId: 'vm-1', vmName: 'web-01',
   protocol: 'vnc', host: '127.0.0.1', port: 5900, warning: null, permission: 'vm.console',
-  createdAt: now, expiresAt: now + 60_000, closedAt: null, usedAt: null,
+  createdAt: now, expiresAt: now + 60_000, closedAt: null, usedAt: null, config: null,
+};
+
+const snapshotSession: DisplaySession = {
+  ...session, id: 'sess-snap-12345678', protocol: 'snapshot', host: '127.0.0.1', port: 0,
+  config: { type: 'snapshot', provider: 'hyperv', screenshot: 'console_screenshot', input: 'console_input', widgetType: 'vm', actionId: 'console', targetParam: 'id' },
 };
 
 const image = PNG.sync.write({ width: 2, height: 1, data: Buffer.from([255, 0, 0, 255, 0, 255, 0, 255]) });
@@ -29,6 +34,7 @@ function driver(): DisplayDriver {
     scroll: async (x, y, dy) => { calls.scroll.push([x, y, dy]); },
     type: async text => { calls.type.push(text); },
     key: async keys => { calls.key.push(keys); },
+    ctrlAltDel: async () => undefined,
     close: () => undefined,
   };
 }
@@ -37,7 +43,7 @@ function deps(overrides: Partial<DisplayDeps> = {}): { deps: DisplayDeps; audits
   const audits: Record<string, unknown>[] = [];
   const drivers: DisplayEndpoint[] = [];
   const base: DisplayDeps = {
-    getSession: async id => (id === session.id ? session : null),
+    getSession: async id => (id === session.id ? session : id === snapshotSession.id ? snapshotSession : null),
     sessionUsable,
     hasPermission: async () => true,
     resolveProvider: async () => { throw new Error('provider path not expected'); },
@@ -164,6 +170,31 @@ describe('callDisplayTool actions and audit', () => {
     const details = String(d.audits[0]?.details ?? '');
     expect(details).toContain('type 7 characters');
     expect(details).not.toContain('hunter2');
+  });
+
+  it('routes every MCP tool through a snapshot session endpoint', async () => {
+    resetCalls();
+    const d = deps();
+    const id = snapshotSession.id;
+    const screenshot = await callDisplayToolWithDeps(ctx, tool('display_screenshot'), { session_id: id }, d.deps);
+    expect(screenshot.isError).toBeFalsy();
+    await callDisplayToolWithDeps(ctx, tool('display_click'), { session_id: id, x: 5, y: 6, button: 'middle', double: true }, d.deps);
+    await callDisplayToolWithDeps(ctx, tool('display_move'), { session_id: id, x: 7, y: 8 }, d.deps);
+    await callDisplayToolWithDeps(ctx, tool('display_scroll'), { session_id: id, x: 9, y: 10, dy: 2 }, d.deps);
+    await callDisplayToolWithDeps(ctx, tool('display_type'), { session_id: id, text: 'Secret' }, d.deps);
+    await callDisplayToolWithDeps(ctx, tool('display_key'), { session_id: id, keys: 'ctrl+alt+delete' }, d.deps);
+    expect(d.drivers[0]).toMatchObject({
+      protocol: 'snapshot', provider: 'hyperv', screenshot: 'console_screenshot', input: 'console_input',
+      widgetType: 'vm', actionId: 'console', targetParam: 'id',
+    });
+    expect(calls.click).toEqual([[5, 6, 'middle', true]]);
+    expect(calls.move).toEqual([[7, 8]]);
+    expect(calls.scroll).toEqual([[9, 10, 2]]);
+    expect(calls.type).toEqual(['Secret']);
+    expect(calls.key).toEqual(['ctrl+alt+delete']);
+    const details = String(d.audits.find(a => String(a.details).includes('type 6 characters'))?.details ?? '');
+    expect(details).toContain('type 6 characters');
+    expect(details).not.toContain('Secret');
   });
 
   it('logs input actions with their coordinates and key names', async () => {

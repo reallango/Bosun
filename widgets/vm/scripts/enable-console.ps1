@@ -1,3 +1,3 @@
-# Virtual Machines (Windows): enabling a graphical console is not available yet (Hyper-V support is planned).
-Write-Output 'ERROR: Enabling a graphical console is not available on Windows hosts yet (Hyper-V support is planned).'
+# Virtual Machines (Windows): Hyper-V provides the console directly (screenshot + input); there is nothing to enable.
+Write-Output 'ERROR: Hyper-V provides the console directly; there is nothing to enable.'
 exit 1

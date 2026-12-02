@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "vm",
   "name": "Virtual Machines",
-  "version": "0.5.0",
-  "description": "Find the VM software on a Linux or Windows host and list its virtual machines with their state and resources. libvirt/KVM and Hyper-V are supported; the other VM software a host runs is only detected, with the reason it is not usable. Start, shutdown, reboot, suspend, resume, force off and reset, plus the host's virtualisation capabilities. Open a graphical console (libvirt/VNC now; Hyper-V later). Scans on demand; nothing runs on a host where the scan found nothing.",
+  "version": "0.6.0",
+  "description": "Find the VM software on a Linux or Windows host and list its virtual machines with their state and resources. libvirt/KVM and Hyper-V are supported; the other VM software a host runs is only detected, with the reason it is not usable. Start, shutdown, reboot, suspend, resume, force off and reset, plus the host's virtualisation capabilities. Open a graphical console (libvirt/VNC and Hyper-V snapshot). Scans on demand; nothing runs on a host where the scan found nothing.",
   "author": "Bosun",
   "requires": {
-    "api": 21
+    "api": 22
   },
   "permissions": [
     {
@@ -185,6 +185,9 @@
               "linux": [
                 "scripts/lib/common.sh",
                 "scripts/lib/libvirt.sh"
+              ],
+              "windows": [
+                "scripts/lib/hyperv.ps1"
               ]
             },
             "params": {
@@ -200,6 +203,143 @@
                 "pattern": "^[a-z]*$",
                 "default": "direct",
                 "description": "empty, or sudo for passwordless sudo."
+              }
+            }
+          },
+          "console_screenshot": {
+            "as": "service",
+            "timeoutSec": 60,
+            "windows": "scripts/console-screenshot.ps1",
+            "include": {
+              "windows": [
+                "scripts/lib/hyperv.ps1"
+              ]
+            },
+            "params": {
+              "id": {
+                "type": "string",
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The VM's GUID."
+              },
+              "width": {
+                "type": "string",
+                "maxLength": 4,
+                "pattern": "^[0-9]{0,4}$",
+                "default": "0",
+                "description": "The requested width; 0 uses the VM's native resolution (capped at 1280)."
+              }
+            }
+          },
+          "console_input": {
+            "as": "service",
+            "timeoutSec": 60,
+            "windows": "scripts/console-input.ps1",
+            "include": {
+              "windows": [
+                "scripts/lib/hyperv.ps1"
+              ]
+            },
+            "params": {
+              "id": {
+                "type": "string",
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The VM's GUID."
+              },
+              "action": {
+                "type": "string",
+                "maxLength": 20,
+                "values": [
+                  "click",
+                  "move",
+                  "scroll",
+                  "type",
+                  "keyseq",
+                  "vk",
+                  "ctrl-alt-del"
+                ],
+                "description": "The input event."
+              },
+              "x": {
+                "type": "string",
+                "maxLength": 6,
+                "pattern": "^[0-9]{1,6}$",
+                "default": "0",
+                "description": "Pointer X in guest pixels."
+              },
+              "y": {
+                "type": "string",
+                "maxLength": 6,
+                "pattern": "^[0-9]{1,6}$",
+                "default": "0",
+                "description": "Pointer Y in guest pixels."
+              },
+              "button": {
+                "type": "string",
+                "maxLength": 10,
+                "values": [
+                  "left",
+                  "right",
+                  "middle"
+                ],
+                "default": "left",
+                "description": "Mouse button."
+              },
+              "double": {
+                "type": "string",
+                "maxLength": 5,
+                "values": [
+                  "true",
+                  "false"
+                ],
+                "default": "false",
+                "description": "Click twice."
+              },
+              "dy": {
+                "type": "string",
+                "maxLength": 4,
+                "pattern": "^-?[0-9]{1,3}$",
+                "default": "0",
+                "description": "Wheel steps; positive scrolls down."
+              },
+              "text": {
+                "type": "text",
+                "maxLength": 4000,
+                "maxLines": 100,
+                "default": "",
+                "description": "Text for TypeText; it handles upper case itself."
+              },
+              "keys": {
+                "type": "string",
+                "maxLength": 200,
+                "default": "enter",
+                "description": "A key combination for diagnostics.",
+                "pattern": "^[a-zA-Z0-9+_-]*$"
+              },
+              "vk": {
+                "type": "string",
+                "maxLength": 3,
+                "pattern": "^[0-9]{1,3}$",
+                "default": "0",
+                "description": "A Windows virtual-key code for raw key events."
+              },
+              "down": {
+                "type": "string",
+                "maxLength": 5,
+                "values": [
+                  "true",
+                  "false"
+                ],
+                "default": "false",
+                "description": "Key down (true) or up (false)."
+              },
+              "events": {
+                "type": "text",
+                "maxLength": 8000,
+                "maxLines": 1,
+                "default": "",
+                "description": "A JSON list of { vk, down } events for a key combination."
               }
             }
           },
@@ -459,7 +599,9 @@
             "description": "Open the graphical console of this VM in a new tab.",
             "kind": "display",
             "display": {
-              "script": "display"
+              "script": "display",
+              "screenshot": "console_screenshot",
+              "input": "console_input"
             },
             "target": {
               "kind": "vm",
@@ -486,7 +628,10 @@
               "all": [
                 {
                   "field": "state",
-                  "equals": "running"
+                  "in": [
+                    "running",
+                    "paused"
+                  ]
                 },
                 {
                   "field": "console_available",

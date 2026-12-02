@@ -6,6 +6,7 @@ import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { readJson } from '@/lib/api/readJson';
 import { displayBasePath, displayWsUrl } from '@/lib/display/endpoint';
 import { textToKeyEvents } from '@/lib/display/keysym';
+import { SnapshotConsole, type SnapshotConsoleHandle } from './SnapshotConsole';
 
 interface SessionInfo {
   id: string;
@@ -13,6 +14,7 @@ interface SessionInfo {
   vm_id: string;
   vm_name: string | null;
   protocol: string;
+  provider?: string | null;
   warning: string | null;
   password?: string;
   idle_timeout_sec: number;
@@ -34,6 +36,7 @@ export default function DisplayPage() {
   const sessionId = typeof params.sessionId === 'string' ? params.sessionId : '';
   const containerRef = useRef<HTMLDivElement | null>(null);
   const rfbRef = useRef<import('@novnc/novnc').default | null>(null);
+  const snapshotRef = useRef<SnapshotConsoleHandle | null>(null);
   const [info, setInfo] = useState<SessionInfo | null>(null);
   const [status, setStatus] = useState<Status>('loading');
   const [error, setError] = useState<string | null>(null);
@@ -64,13 +67,9 @@ export default function DisplayPage() {
   // Connect noVNC to the Bosun WebSocket (same origin, base path kept). Re-runs on Reconnect.
   useEffect(() => {
     if (!info || !containerRef.current) return;
-    // A future non-VNC provider (for example Hyper-V screenshots + input scripts) renders its own view here; the
-    // session, the WebSocket and the MCP tools are protocol-agnostic.
-    if (info.protocol !== 'vnc') {
-      setStatus('error');
-      setError(`This console type (${info.protocol}) is not supported by the browser console yet.`);
-      return;
-    }
+    // A snapshot provider (Hyper-V screenshots + input scripts) renders its own view; the session and the MCP tools are
+    // protocol-agnostic.
+    if (info.protocol !== 'vnc') return;
     let disposed = false;
     let rfb: import('@novnc/novnc').default | null = null;
     setStatus('connecting');
@@ -121,6 +120,23 @@ export default function DisplayPage() {
   }, [info, reconnectKey]);
 
   // A session is single-use, so Reconnect asks the server for a fresh one instead of reusing the old id.
+  // A VNC session closes when its WebSocket closes. A snapshot page has no WebSocket, so it closes its session when the
+  // tab is hidden or the page unmounts; the server also expires it after the idle timeout if the browser goes away.
+  const closeSession = useCallback(() => {
+    const id = info?.id;
+    if (!id) return;
+    void fetchWithAuth(`/api/display/${encodeURIComponent(id)}`, { method: 'DELETE', keepalive: true }).catch(() => undefined);
+  }, [info?.id]);
+  useEffect(() => {
+    if (!info?.id) return;
+    const onHide = () => closeSession();
+    window.addEventListener('pagehide', onHide);
+    return () => {
+      window.removeEventListener('pagehide', onHide);
+      closeSession();
+    };
+  }, [closeSession, info?.id]);
+
   const reconnect = useCallback(async () => {
     const current = info?.id || sessionId;
     if (!current || reconnecting) return;
@@ -143,17 +159,25 @@ export default function DisplayPage() {
   }, [info?.id, sessionId, reconnecting]);
 
   const fullscreen = useCallback(() => {
+    if (info?.protocol === 'snapshot') { snapshotRef.current?.fullscreen(); return; }
     const el = containerRef.current;
     if (!el) return;
     if (document.fullscreenElement) void document.exitFullscreen().catch(() => undefined);
     else void el.requestFullscreen().catch(() => undefined);
-  }, []);
+  }, [info?.protocol]);
 
   const sendCtrlAltDel = useCallback(() => {
+    if (info?.protocol === 'snapshot') { snapshotRef.current?.ctrlAltDel(); return; }
     try { rfbRef.current?.sendCtrlAltDel(); } catch { /* not connected */ }
-  }, []);
+  }, [info?.protocol]);
 
   const typePasted = useCallback(() => {
+    if (info?.protocol === 'snapshot') {
+      snapshotRef.current?.typeText(pasteText);
+      setPasteText('');
+      setPasteOpen(false);
+      return;
+    }
     const rfb = rfbRef.current;
     if (!rfb) return;
     try {
@@ -161,7 +185,12 @@ export default function DisplayPage() {
     } catch { /* not connected */ }
     setPasteText('');
     setPasteOpen(false);
-  }, [pasteText]);
+  }, [info?.protocol, pasteText]);
+
+  const snapshotStatus = useCallback((next: 'connecting' | 'connected' | 'error', message?: string | null) => {
+    setStatus(next);
+    setError(message ?? null);
+  }, []);
 
   const name = info?.vm_name || 'Console';
   const connected = status === 'connected';
@@ -193,6 +222,7 @@ export default function DisplayPage() {
             autoFocus
             value={pasteText}
             onChange={e => setPasteText(e.target.value)}
+            maxLength={4000}
             rows={3}
             placeholder="Text to type into the guest…"
             className="w-full rounded border border-gray-700 bg-gray-950 p-2 font-mono text-xs text-gray-100"
@@ -205,10 +235,16 @@ export default function DisplayPage() {
       ) : null}
 
       <div className="relative min-h-0 flex-1 bg-black">
-        <div ref={containerRef} className="h-full w-full" />
-        {status !== 'connected' && !error ? (
-          <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-gray-400">{STATUS_TEXT[status]}</div>
-        ) : null}
+        {info?.protocol === 'snapshot' ? (
+          <SnapshotConsole ref={snapshotRef} sessionId={info.id} onStatus={snapshotStatus} />
+        ) : (
+          <>
+            <div ref={containerRef} className="h-full w-full" />
+            {status !== 'connected' && !error ? (
+              <div className="pointer-events-none absolute inset-0 flex items-center justify-center text-sm text-gray-400">{STATUS_TEXT[status]}</div>
+            ) : null}
+          </>
+        )}
       </div>
     </main>
   );

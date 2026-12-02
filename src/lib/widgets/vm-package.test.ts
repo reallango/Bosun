@@ -149,13 +149,13 @@ describe('the vm package manifest', () => {
   const actions = spec?.actions ?? [];
   const action = (id: string) => actions.find(a => a.id === id);
 
-  it('validates, is version 0.5.0 for widget API level 21, and declares its permissions', () => {
+  it('validates, is version 0.6.0 for widget API level 22, and declares its permissions', () => {
     expect(errors).toEqual([]);
     expect(packages).toHaveLength(1);
     const m = packages[0].manifest;
     expect(m.id).toBe('vm');
-    expect(m.version).toBe('0.5.0');
-    expect(m.requires?.api).toBe(21);
+    expect(m.version).toBe('0.6.0');
+    expect(m.requires?.api).toBe(22);
     expect(m.permissions.map(p => [p.id, p.defaultLevel])).toEqual([
       ['vm.view', 'viewer'], ['vm.scan', 'operator'], ['vm.control', 'operator'], ['vm.force', 'admin'],
       ['vm.console', 'operator'],
@@ -180,10 +180,29 @@ describe('the vm package manifest', () => {
     expect(action('rescan')?.label).toBe('Rescan');
   });
 
+  it('declares the Hyper-V snapshot provider with its screenshot and input scripts', () => {
+    const consoleAction = action('console');
+    expect(consoleAction).toMatchObject({
+      kind: 'display',
+      display: { script: 'display', screenshot: 'console_screenshot', input: 'console_input' },
+    });
+    expect(consoleAction?.when).toEqual({
+      all: [{ field: 'state', in: ['running', 'paused'] }, { field: 'console_available', equals: true }],
+    });
+    expect(scriptSpec('console_screenshot')).toMatchObject({ windows: 'scripts/console-screenshot.ps1', timeoutSec: 60 });
+    expect(scriptSpec('console_input')).toMatchObject({ windows: 'scripts/console-input.ps1', timeoutSec: 60 });
+    expect(Object.keys(scriptSpec('console_input').params).sort()).toEqual([
+      'action', 'button', 'double', 'down', 'dy', 'events', 'id', 'keys', 'text', 'vk', 'x', 'y',
+    ]);
+  });
+
   it('includes the shared helpers and one fragment per supported backend, each a file of the package', () => {
     const files = Object.keys(packages[0].files);
-    for (const id of ['detect', 'vms', 'control']) {
+    for (const id of ['detect', 'vms', 'control', 'display']) {
       expect(includesFor(id, 'linux'), id).toEqual(['scripts/lib/common.sh', 'scripts/lib/libvirt.sh']);
+      expect(includesFor(id, 'windows'), id).toEqual(['scripts/lib/hyperv.ps1']);
+    }
+    for (const id of ['console_screenshot', 'console_input']) {
       expect(includesFor(id, 'windows'), id).toEqual(['scripts/lib/hyperv.ps1']);
     }
     for (const file of includesFor('vms', 'linux').concat(includesFor('vms', 'windows'))) {
@@ -721,7 +740,7 @@ function Get-ChildItem { param($Path) }
 `;
 
 describe('vm PowerShell scripts', () => {
-  it.each(['detect.ps1', 'vms.ps1', 'control.ps1', 'lib/hyperv.ps1'])('%s parses', (file) => {
+  it.each(['detect.ps1', 'vms.ps1', 'control.ps1', 'display.ps1', 'console-screenshot.ps1', 'console-input.ps1', 'lib/hyperv.ps1'])('%s parses', (file) => {
     if (!hasPwsh) return;
     const target = path.join(vmDir, 'scripts', file).replace(/'/g, "''");
     const r = spawnSync('pwsh', ['-NoProfile', '-Command',
@@ -746,6 +765,7 @@ describe('vm PowerShell scripts', () => {
     expect(doc.vms[0]).toMatchObject({
       backend: 'hyperv', backend_name: 'Hyper-V', id: UUID_A, name: 'test-nested-a', state: 'running',
       vcpus: 1, memory_mb: 128, disk_gb: 0, uptime: 3600, autostart: 'never', os: 'Ubuntu 24.04', kind: 'vm', access: '',
+      console: 'snapshot', console_available: true, console_note: '',
     });
     expect(doc.vms[1]).toMatchObject({ state: 'shut off', vcpus: 2, memory_mb: 512, uptime: null, autostart: 'if-running', os: '' });
     expect(doc.vms[2]).toMatchObject({ autostart: 'always' });

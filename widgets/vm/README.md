@@ -2,7 +2,7 @@
 
 Finds the VM software on a Linux or Windows host, says plainly whether Bosun can use it as the account it logs in
 with, lists the virtual machines of the backends it can use, controls their power, and opens a graphical console
-(libvirt/VNC now; Hyper-V later). **libvirt / KVM on Linux and
+(libvirt/VNC and Hyper-V snapshot). **libvirt / KVM on Linux and
 Hyper-V on Windows are supported**; the other VM software a host runs is detected and reported with the reason, but not
 listed or controlled yet.
 
@@ -115,24 +115,45 @@ is refreshed; the VM stays "running" until the guest has stopped.
 
 ### Graphical console
 
-A running VM shows **Console** when its backend reports a VNC display. The button opens
-`/display/<sessionId>` in a new tab: Bosun's own page, with bundled noVNC (MPL-2.0), a scale-to-fit screen, fullscreen,
-Ctrl+Alt+Del, "paste text", connection status and Reconnect. The page's WebSocket goes to Bosun's ws-server, which
-bridges it to `127.0.0.1:<vnc port>` on the VM host over the SSH connection Bosun already has: no new port, no CDN, and
-it works behind a reverse proxy (the URL keeps the base path and uses `wss` under https). Each session is single-use:
-the bridge claims it, so a second WebSocket for the same id is refused. Reconnect asks for a fresh session.
+A running (or paused) VM shows **Console** when its backend offers a display. The button opens
+`/display/<sessionId>` in a new tab. The page is served by Bosun and uses only Bosun's own API, so it works behind a
+reverse proxy (the URL keeps the base path; the VNC WebSocket uses `wss` under https). Each session is short-lived,
+bound to the person who opened it, and audit-logged; Reconnect asks for a fresh session.
+
+**libvirt / VNC.** The page bundles noVNC (MPL-2.0) with a scale-to-fit screen, fullscreen, Ctrl+Alt+Del, "paste text",
+connection status and Reconnect. Its WebSocket goes to Bosun's ws-server, which bridges it to
+`127.0.0.1:<vnc port>` on the VM host over the SSH connection Bosun already has: no new port and no CDN. A VNC session
+is single-use: the bridge claims it, so a second WebSocket for the same id is refused.
 
 Many libvirt domains have no VNC display. The row then shows **Enable console** (`vm.control`, with a confirmation):
 it adds `<graphics type='vnc' listen='127.0.0.1' autoport='yes'/>`, a video device if missing, and a USB tablet (an
 absolute pointer, so clicks land on the right spot) to the persistent definition. The change takes effect after the next
 full power off and start, **not** after a reboot. The VM package only prints the endpoint
 (`virsh domdisplay --type vnc <uuid>` gives the display number; the live `dumpxml` `port` is the TCP port, with 5900 +
-the display number as the fallback; `--security-info` supplies a VNC password when permitted);
-the display action kind, the session, the page, the bridge and the MCP tools are core (widget API level 21), so another
-package can offer a display the same way.
+the display number as the fallback; `--security-info` supplies a VNC password when permitted).
 
 If VNC listens on a non-local address, the console still connects through `127.0.0.1` and the page shows a warning:
 the console is reachable from the network.
+
+**Hyper-V (snapshot).** Hyper-V has no VNC, so there is no Enable console step. `display.ps1` prints
+`protocol=snapshot`, `provider=hyperv` and the VM name; core polls `console-screenshot.ps1` (a `GetVirtualSystemThumbnailImage`
+frame at the VM's native resolution, capped at 1280 wide and ~1.5 MP so it fits the script output limit) and sends input through `console-input.ps1`. The browser page
+shows the frame as an image (about 1-2 frames per second, adaptive and paused when the tab is hidden), maps clicks and
+scrolls to guest coordinates, has a text box + **Send text**, a **Keyboard capture** mode that forwards key down/up as
+Windows virtual-key codes, and the same toolbar (Ctrl+Alt+Del, Paste text, Fullscreen, Reconnect). A paused VM shows
+its frozen frame; input is refused until it is resumed.
+
+Keyboard input uses `Msvm_Keyboard` (`TypeText` for text, `TypeKey`/`PressKey`/`ReleaseKey` for key codes,
+`TypeCtrlAltDel`). Mouse input uses `Msvm_SyntheticMouse` (`SetAbsolutePosition`, `ClickButton`, `SetScrollPosition`) and
+needs the guest's Hyper-V integration services: without them the console says "mouse input needs Hyper-V integration
+services in the guest" instead of silently doing nothing. The first thumbnail request can return 32775 while the guest's
+video device is still starting; the script and core retry briefly before reporting that.
+
+The display action kind, the session, the page, the bridge, the RFB client, the snapshot frame decoder and the six MCP
+tools (`display_screenshot`, `display_click`, `display_move`, `display_scroll`, `display_type`, `display_key`) are core
+(widget API level 22). Another package can offer a VNC display (level 21) or a snapshot provider (level 22) the same
+way. For MCP, the same tools work for either provider; `display_screenshot` returns a PNG, coordinates are in that
+image, and `display_type` sends text through the provider (Hyper-V's `TypeText` handles case itself).
 
 The same display is available to an AI through the core MCP tools `display_screenshot`, `display_click`, `display_move`,
 `display_scroll`, `display_type` and `display_key` (they take the display session id, or `server_id` + `vm_id`). Each
@@ -157,6 +178,10 @@ fragment per supported backend, inserted at the top of each script by the manife
 - `scripts/lib/hyperv.ps1`
 
 - `scripts/detect.sh` / `scripts/detect.ps1`: the scan. One JSON object, printed once.
+- `scripts/display.sh` / `scripts/display.ps1`: the console endpoint. Linux prints the libvirt VNC endpoint; Windows
+  prints `protocol=snapshot` for the Hyper-V provider.
+- `scripts/console-screenshot.ps1`: one Hyper-V frame as RGB565 (base64) for the snapshot console.
+- `scripts/console-input.ps1`: one Hyper-V pointer/key input event for the snapshot console.
 - `scripts/vms.sh` / `scripts/vms.ps1`: the list of the usable backend ids given as `backends=a,b` and `access`. One JSON
   object with `vms`, `running_vms`, the per-backend status and the missing ones.
 - `scripts/control.sh` / `scripts/control.ps1`: one power action (`backend`, `id`, `op`, `access`). Prints `DONE …` or
