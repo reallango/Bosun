@@ -3,6 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
+import { createHash } from 'crypto';
 import { readBundledPackages } from './bundled';
 import { buildScriptInvocation, validateParamValues } from './runtime/script-run';
 import { composeScript } from './runtime/script-compose.js';
@@ -636,7 +637,7 @@ exit 0
     clear();
     fs.mkdirSync(imageDir, { recursive: true });
     const content = 'hello';
-    const sha = require('crypto').createHash('sha256').update(content).digest('hex');
+    const sha = createHash('sha256').update(content).digest('hex');
     const curlStub = `#!/bin/sh
 out=''
 head=0
