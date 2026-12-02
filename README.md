@@ -640,6 +640,23 @@ Tools:
 - **Destructive or high-risk tools require `confirm: true`** with a short confirmation text, exactly like the
   existing widget action tools. A package secret can be set through `widget_package_secret_set`, but no tool ever
   returns a secret's value (the REST route does not either).
+- **Secret handles.** `secret_generate(name, server_id?, length?, charset?, max_uses?, notify_on_use?)` creates an
+  encrypted secret and returns only `{ handle: "secret:<name>", name, length }`; the value is never in a request,
+  response or log. `secret_list` returns names and policy, and `secret_delete` needs `confirm: true` plus
+  `secrets.manage`. Use the handle as `display_type`'s `secret` argument (pass exactly one of `text` and `secret`):
+  Bosun resolves it server-side and types it, auditing `display.input` as `typed secret <name> (<n> characters)`.
+  The tool result never contains the value or its characters, and a driver error is reduced to "the secret could not
+  be typed". By default only the creator may use a secret; an API key must pass `server_id`, and a secret a person
+  creates under **Settings → Secrets** is usable by an API key only after they tick *Allow AI/API-key use* and pick
+  that server. Every use is audited (`secret.use`), capped (5/minute, 30/hour, plus optional `max_uses`) and can
+  notify the creator; refused uses are audited as `secret.use_denied`, and repeated refusals raise an admin
+  notification. The only approved sink is typing into a VM console. Widget action parameters, dataset arguments
+  and `bosun-sealed:` unsealing refuse a handle explicitly; every other tool (commands, terminals, schedules,
+  notification channels, webhooks, file writes) sees only the literal handle text, never a value.
+- **Threat model.** A handle keeps a value out of the AI's conversation, the client's history and Bosun's logs. It
+  does not stop anyone who controls the console from reading back what was typed there (for example by typing it into
+  a text editor and taking a screenshot), so only use it for a secret that protects something the AI already
+  controls.
 - **Host commands.** `server_command(server_id, command, as, timeout)` runs one command and returns stdout, stderr
   and the exit code (truncated). `as: "user"` uses the non-admin shell account (`shell.user`); `as: "service"` uses
   the privileged service account (`exec.service`, PowerShell on Windows). `container_exec(server_id, container,

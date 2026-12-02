@@ -202,6 +202,11 @@
       "route": "POST display/[sessionId]/input",
       "reason": "covered by another tool",
       "note": "The console page forwards pointer and key input; display_click/move/scroll/type/key cover the same actions for MCP."
+    },
+    {
+      "route": "POST secrets/[...name]",
+      "reason": "never for API keys",
+      "note": "The catch-all handles /api/secrets/<name>/reveal: revealing a value needs a signed-in user with secrets.manage; API keys are refused by requireUserSession and by the service. The MCP path only uses handles."
     }
   ]
 }

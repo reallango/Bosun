@@ -1,0 +1,404 @@
+'use client';
+
+import { useCallback, useEffect, useState } from 'react';
+import { Check, Copy, Eye, KeyRound, Plus, Trash2 } from 'lucide-react';
+import { PageHeader } from '@/components/settings/PageHeader';
+import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Label } from '@/components/ui/label';
+import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table';
+import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle } from '@/components/ui/dialog';
+import { useToast } from '@/components/ui/toast';
+import { DeleteConfirmDialog } from '@/components/dialogs/DeleteConfirmDialog';
+import { LoadingSpinner } from '@/components/shared/LoadingSpinner';
+import { useAuth } from '@/hooks/useAuth';
+import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
+import { apiAction } from '@/components/widgets/shared/ConfirmActionDialog';
+import { cn } from '@/lib/utils';
+
+interface Secret {
+  name: string;
+  description: string | null;
+  server_id: string | null;
+  created_by: { type: string; id: string; name: string } | null;
+  allowed_sinks: string[];
+  use_by: 'creator' | 'any_with_permission';
+  max_uses: number | null;
+  use_count: number;
+  notify_on_use: boolean;
+  created_at: string;
+  updated_at: string;
+  last_used_at: string | null;
+  length: number | null;
+}
+
+interface Server { id: string; name: string }
+
+const API_USE_WARNING = 'Typing into a console can be read back by whoever controls that console (e.g. by typing it into a text editor and taking a screenshot). Only allow this for secrets that protect something the AI already controls.';
+
+function when(value: string | null): string {
+  return value ? new Date(value).toLocaleString() : '—';
+}
+
+function CopyButton({ text }: { text: string }) {
+  const [copied, setCopied] = useState(false);
+  const { toast } = useToast();
+  const copy = async () => {
+    try {
+      await navigator.clipboard.writeText(text);
+      setCopied(true);
+      toast('Copied', { variant: 'success' });
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      toast('Copy failed', { variant: 'error', description: 'Select the text and copy it manually.' });
+    }
+  };
+  return (
+    <Button type="button" variant="outline" size="sm" onClick={copy}>
+      {copied ? <Check /> : <Copy />}
+      {copied ? 'Copied' : 'Copy'}
+    </Button>
+  );
+}
+
+function NewSecretDialog({ open, onOpenChange, servers, onCreated }: {
+  open: boolean;
+  onOpenChange: (open: boolean) => void;
+  servers: Server[];
+  onCreated: (handle: string) => void;
+}) {
+  const [name, setName] = useState('');
+  const [description, setDescription] = useState('');
+  const [serverId, setServerId] = useState('');
+  const [mode, setMode] = useState<'generate' | 'manual'>('generate');
+  const [value, setValue] = useState('');
+  const [length, setLength] = useState('20');
+  const [charset, setCharset] = useState<'alnum_symbols' | 'alnum'>('alnum_symbols');
+  const [allowApiUse, setAllowApiUse] = useState(false);
+  const [maxUses, setMaxUses] = useState('');
+  const [notifyOnUse, setNotifyOnUse] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    setName(''); setDescription(''); setServerId(''); setMode('generate'); setValue('');
+    setLength('20'); setCharset('alnum_symbols'); setAllowApiUse(false); setMaxUses(''); setNotifyOnUse(false); setError(null);
+  }, [open]);
+
+  const submit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    if (allowApiUse && !serverId) {
+      setError('Pick a server: a secret that API keys may use must be limited to one server.');
+      return;
+    }
+    setSaving(true);
+    try {
+      const body: Record<string, unknown> = {
+        name: name.trim(),
+        description: description.trim() || undefined,
+        server_id: serverId || undefined,
+        use_by: allowApiUse ? 'any_with_permission' : 'creator',
+        notify_on_use: notifyOnUse,
+        max_uses: maxUses ? Number(maxUses) : undefined,
+      };
+      if (mode === 'manual') body.value = value;
+      else { body.length = Number(length); body.charset = charset; }
+      const data = await apiAction(fetchWithAuth, '/api/secrets', 'POST', body) as { handle?: string; name?: string };
+      onCreated(data?.handle ?? `secret:${data?.name ?? name.trim()}`);
+      onOpenChange(false);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <Dialog open={open} onOpenChange={onOpenChange}>
+      <DialogContent size="lg">
+        <form onSubmit={submit}>
+          <DialogHeader>
+            <DialogTitle>New secret</DialogTitle>
+            <DialogDescription>Bosun stores the value encrypted. An AI gets a handle (secret:&lt;name&gt;) and never sees the value.</DialogDescription>
+          </DialogHeader>
+          <DialogBody className="space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="secret-name">Name</Label>
+              <Input id="secret-name" value={name} onChange={e => setName(e.target.value)} placeholder="vm/test-win11/bosun-test" required
+                pattern="[a-z0-9][a-z0-9._/-]*" title="Lower-case letters, digits, dot, underscore, slash or dash" autoComplete="off" />
+              <p className="text-xs text-muted-foreground">Lower-case letters, digits, dot, underscore, slash or dash; may carry a path.</p>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="secret-description">Description</Label>
+              <Input id="secret-description" value={description} onChange={e => setDescription(e.target.value)} placeholder="What it is for" autoComplete="off" />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="secret-server">Server</Label>
+              <select id="secret-server" className="form-select" value={serverId} onChange={e => setServerId(e.target.value)}>
+                <option value="">Any server</option>
+                {servers.map(s => <option key={s.id} value={s.id}>{s.name}</option>)}
+              </select>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              <Button type="button" size="sm" variant={mode === 'generate' ? 'default' : 'outline'} onClick={() => setMode('generate')}>Generate a value</Button>
+              <Button type="button" size="sm" variant={mode === 'manual' ? 'default' : 'outline'} onClick={() => setMode('manual')}>Enter a value</Button>
+            </div>
+            {mode === 'generate' ? (
+              <div className="grid gap-3 sm:grid-cols-2">
+                <div className="space-y-1.5">
+                  <Label htmlFor="secret-length">Length</Label>
+                  <Input id="secret-length" type="number" min={12} max={128} value={length} onChange={e => setLength(e.target.value)} />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="secret-charset">Characters</Label>
+                  <select id="secret-charset" className="form-select" value={charset} onChange={e => setCharset(e.target.value as 'alnum_symbols' | 'alnum')}>
+                    <option value="alnum_symbols">Letters, digits and symbols</option>
+                    <option value="alnum">Letters and digits</option>
+                  </select>
+                </div>
+              </div>
+            ) : (
+              <div className="space-y-1.5">
+                <Label htmlFor="secret-value">Value</Label>
+                <Input id="secret-value" type="password" value={value} onChange={e => setValue(e.target.value)} autoComplete="new-password" required />
+                <p className="text-xs text-muted-foreground">The value is encrypted and never shown again; it cannot be read by an API key.</p>
+              </div>
+            )}
+            <div className="space-y-2 rounded-md border p-3">
+              <label className="flex items-start gap-2 text-sm">
+                <input type="checkbox" className="mt-1" checked={allowApiUse} onChange={e => setAllowApiUse(e.target.checked)} />
+                <span>
+                  <span className="font-medium">Allow AI/API-key use</span>
+                  <span className="block text-xs text-muted-foreground">A secret made here is usable only by you. Tick this and pick a server to let an AI use it there.</span>
+                </span>
+              </label>
+              {allowApiUse && <p className="rounded bg-amber-500/10 p-2 text-xs text-amber-800 dark:text-amber-300">{API_USE_WARNING}</p>}
+            </div>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="secret-max-uses">Maximum uses (optional)</Label>
+                <Input id="secret-max-uses" type="number" min={1} max={100000} value={maxUses} onChange={e => setMaxUses(e.target.value)} placeholder="No limit" />
+              </div>
+              <label className="flex items-center gap-2 self-end text-sm">
+                <input type="checkbox" checked={notifyOnUse} onChange={e => setNotifyOnUse(e.target.checked)} />
+                Notify me when this secret is used
+              </label>
+            </div>
+            {error && <p className="text-sm text-destructive">{error}</p>}
+          </DialogBody>
+          <DialogFooter>
+            <Button type="button" variant="outline" onClick={() => onOpenChange(false)}>Cancel</Button>
+            <Button type="submit" disabled={saving || !name.trim() || (mode === 'manual' && !value)}>{saving ? 'Creating…' : 'Create secret'}</Button>
+          </DialogFooter>
+        </form>
+      </DialogContent>
+    </Dialog>
+  );
+}
+
+export default function SecretsPage() {
+  const [secrets, setSecrets] = useState<Secret[]>([]);
+  const [servers, setServers] = useState<Server[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [newOpen, setNewOpen] = useState(false);
+  const [createdHandle, setCreatedHandle] = useState<string | null>(null);
+  const [revealed, setRevealed] = useState<{ name: string; value: string; length: number; left: number } | null>(null);
+  const [toDelete, setToDelete] = useState<Secret | null>(null);
+  const [deleting, setDeleting] = useState(false);
+  const { toast } = useToast();
+  const { can, canAny } = useAuth();
+
+  const fetchSecrets = useCallback(async () => {
+    try {
+      const data = await apiAction(fetchWithAuth, '/api/secrets', 'GET') as { secrets?: Secret[] };
+      setSecrets(data?.secrets ?? []);
+    } catch (err) {
+      toast('Failed to load secrets', { variant: 'error', description: err instanceof Error ? err.message : undefined });
+    } finally {
+      setLoading(false);
+    }
+  }, [toast]);
+
+  useEffect(() => { fetchSecrets(); }, [fetchSecrets]);
+  useEffect(() => {
+    apiAction(fetchWithAuth, '/api/servers', 'GET')
+      .then(data => setServers((data as { servers?: Server[] })?.servers ?? []))
+      .catch(() => setServers([]));
+  }, []);
+
+  useEffect(() => {
+    if (!revealed) return;
+    if (revealed.left <= 0) { setRevealed(null); return; }
+    const t = setTimeout(() => setRevealed(r => r ? { ...r, left: r.left - 1 } : null), 1000);
+    return () => clearTimeout(t);
+  }, [revealed]);
+
+  const reveal = async (secret: Secret) => {
+    try {
+      const data = await apiAction(fetchWithAuth, `/api/secrets/${secret.name}/reveal`, 'POST') as { name: string; value: string; length: number };
+      setRevealed({ ...data, left: 30 });
+    } catch (err) {
+      toast('Failed to reveal secret', { variant: 'error', description: err instanceof Error ? err.message : undefined });
+    }
+  };
+
+  const remove = async () => {
+    if (!toDelete) return;
+    setDeleting(true);
+    try {
+      await apiAction(fetchWithAuth, `/api/secrets/${toDelete.name}`, 'DELETE', { confirm: true });
+      toast('Secret deleted', { variant: 'success' });
+      setToDelete(null);
+      fetchSecrets();
+    } catch (err) {
+      toast('Failed to delete secret', { variant: 'error', description: err instanceof Error ? err.message : undefined });
+    } finally {
+      setDeleting(false);
+    }
+  };
+
+  const mayUse = canAny('secrets.use');
+  const mayManage = canAny('secrets.manage');
+
+  return (
+    <>
+      <PageHeader
+        title="Secrets"
+        description="Values Bosun keeps encrypted and an AI uses by handle, so they never appear in a conversation or a log."
+        actions={mayUse ? <Button size="lg" onClick={() => setNewOpen(true)}><Plus />New secret</Button> : undefined}
+      />
+      <Card>
+        <CardHeader><CardTitle>Secrets</CardTitle></CardHeader>
+        <CardContent>
+          {loading ? <LoadingSpinner /> : secrets.length === 0 ? (
+            <p className="py-6 text-center text-sm text-muted-foreground">
+              {mayUse ? 'No secrets. Create one to give an AI a handle it can use without seeing the value.' : 'No secrets you may see.'}
+            </p>
+          ) : (
+            <>
+              <ul className="divide-y md:hidden">
+                {secrets.map(s => (
+                  <li key={s.name} className="flex items-start gap-3 py-3">
+                    <KeyRound className="mt-0.5 size-4 shrink-0 text-muted-foreground" aria-hidden />
+                    <div className="min-w-0 flex-1 space-y-0.5">
+                      <div className="truncate font-mono text-sm">{s.name}</div>
+                      {s.description && <div className="text-xs text-muted-foreground">{s.description}</div>}
+                      <div className="text-xs text-muted-foreground">
+                        {s.server_id ? servers.find(x => x.id === s.server_id)?.name ?? s.server_id : 'Any server'}
+                        {' · '}{s.use_by === 'creator' ? 'Creator only' : 'Any permitted principal'}
+                        {s.max_uses !== null ? ` · ${s.use_count}/${s.max_uses} uses` : ''}
+                      </div>
+                      <div className="text-xs text-muted-foreground">Created by {s.created_by?.name ?? '—'} · last used {when(s.last_used_at)}</div>
+                    </div>
+                    <div className="flex shrink-0 gap-1">
+                      {mayManage && can('secrets.manage', s.server_id) && (
+                        <Button variant="ghost" size="icon-lg" onClick={() => reveal(s)} aria-label={`Reveal ${s.name}`}><Eye /></Button>
+                      )}
+                      {mayManage && can('secrets.manage', s.server_id) && (
+                        <Button variant="ghost" size="icon-lg" onClick={() => setToDelete(s)} aria-label={`Delete ${s.name}`}><Trash2 className="text-destructive" /></Button>
+                      )}
+                    </div>
+                  </li>
+                ))}
+              </ul>
+              <div className="hidden md:block">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead>Name</TableHead>
+                      <TableHead>Server</TableHead>
+                      <TableHead>Use policy</TableHead>
+                      <TableHead>Created</TableHead>
+                      <TableHead>Last used</TableHead>
+                      <TableHead className="text-right"><span className="sr-only">Actions</span></TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {secrets.map(s => (
+                      <TableRow key={s.name}>
+                        <TableCell>
+                          <div className="font-mono text-xs">{s.name}</div>
+                          {s.description && <div className="text-xs text-muted-foreground">{s.description}</div>}
+                        </TableCell>
+                        <TableCell>{s.server_id ? servers.find(x => x.id === s.server_id)?.name ?? s.server_id : 'Any server'}</TableCell>
+                        <TableCell className="text-xs">
+                          <span className={cn('rounded px-1.5 py-0.5', s.use_by === 'creator' ? 'bg-muted text-muted-foreground' : 'bg-amber-500/15 text-amber-800 dark:text-amber-300')}>
+                            {s.use_by === 'creator' ? 'Creator only' : 'Any permitted principal'}
+                          </span>
+                          {s.max_uses !== null && <div className="mt-1 text-muted-foreground">{s.use_count}/{s.max_uses} uses</div>}
+                          {s.notify_on_use && <div className="mt-1 text-muted-foreground">Notifies on use</div>}
+                        </TableCell>
+                        <TableCell className="text-xs">
+                          <div>{s.created_by?.name ?? '—'}</div>
+                          <div className="text-muted-foreground">{when(s.created_at)}</div>
+                        </TableCell>
+                        <TableCell className="text-xs">{when(s.last_used_at)}</TableCell>
+                        <TableCell className="text-right">
+                          <div className="flex justify-end gap-1">
+                            {mayManage && can('secrets.manage', s.server_id) && (
+                              <Button variant="ghost" size="sm" onClick={() => reveal(s)}><Eye />Reveal</Button>
+                            )}
+                            {mayManage && can('secrets.manage', s.server_id) && (
+                              <Button variant="ghost" size="sm" onClick={() => setToDelete(s)}><Trash2 />Delete</Button>
+                            )}
+                          </div>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+            </>
+          )}
+        </CardContent>
+      </Card>
+
+      <NewSecretDialog open={newOpen} onOpenChange={setNewOpen} servers={servers} onCreated={handle => { setCreatedHandle(handle); fetchSecrets(); }} />
+
+      <Dialog open={!!createdHandle} onOpenChange={open => !open && setCreatedHandle(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Secret created</DialogTitle>
+            <DialogDescription>Give the AI this handle. The value itself is never shown.</DialogDescription>
+          </DialogHeader>
+          <DialogBody>
+            <pre className="overflow-auto rounded-md bg-muted p-3 font-mono text-sm">{createdHandle}</pre>
+          </DialogBody>
+          <DialogFooter>
+            {createdHandle && <CopyButton text={createdHandle} />}
+            <Button onClick={() => setCreatedHandle(null)}>Done</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!revealed} onOpenChange={open => !open && setRevealed(null)}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Secret {revealed?.name}</DialogTitle>
+            <DialogDescription>Hides in {revealed?.left ?? 0} s. Revealing is written to the audit log.</DialogDescription>
+          </DialogHeader>
+          <DialogBody>
+            <pre className="overflow-auto rounded-md bg-muted p-3 font-mono text-sm">{revealed?.value}</pre>
+          </DialogBody>
+          <DialogFooter>
+            {revealed && <CopyButton text={revealed.value} />}
+            <Button onClick={() => setRevealed(null)}>Hide now</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <DeleteConfirmDialog
+        title="Delete secret?"
+        confirmLabel="Delete"
+        widgetTitle={toDelete?.name ?? ''}
+        open={!!toDelete}
+        loading={deleting}
+        onOpenChange={open => !open && setToDelete(null)}
+        onConfirm={remove}
+      />
+    </>
+  );
+}
