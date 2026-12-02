@@ -1,8 +1,8 @@
 # Virtual Machines
 
 Finds the VM software on a Linux or Windows host, says plainly whether Bosun can use it as the account it logs in
-with, lists the virtual machines of the backends it can use, controls their power, and opens a graphical console
-(libvirt/VNC and Hyper-V snapshot). **libvirt / KVM on Linux and
+with, lists the virtual machines of the backends it can use, controls their power, creates VMs from an ISO or a cloud image,
+deletes them, and opens a graphical console (libvirt/VNC and Hyper-V snapshot). **libvirt / KVM on Linux and
 Hyper-V on Windows are supported**; the other VM software a host runs is detected and reported with the reason, but not
 listed or controlled yet.
 
@@ -64,7 +64,7 @@ When the saved scan found no usable backend, the widget offers to install one. T
 
 | Host | What Bosun installs | How |
 | --- | --- | --- |
-| Debian / Ubuntu with `/dev/kvm` and `vmx`/`svm` | libvirt / KVM | `apt-get install --no-install-recommends qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients virtinst ovmf` |
+| Debian / Ubuntu with `/dev/kvm` and `vmx`/`svm` | libvirt / KVM | `apt-get install --no-install-recommends qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients virtinst ovmf swtpm genisoimage` |
 | Windows Server | Hyper-V | `Install-WindowsFeature Hyper-V -IncludeManagementTools` |
 | Windows Pro / Enterprise / Education | Hyper-V | `Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All -All -NoRestart` |
 
@@ -185,6 +185,53 @@ shows that line as a failure toast.
 A graceful shutdown takes as long as the guest needs, so the action returns as soon as the request is made and the list
 is refreshed; the VM stays "running" until the guest has stopped.
 
+### Create and delete
+
+Both supported backends create from an ISO; libvirt also creates headless VMs from an official cloud image. Create and
+delete need `vm.manage` (admin, high risk). The create buttons and the row's Delete appear only when the scan found a
+usable libvirt or Hyper-V backend; Proxmox, Incus and VirtualBox stay detect-only. Every create and delete is audited with the VM name and backend, never with a
+password or a key.
+
+**New VM from ISO.** The form asks for a name, vCPUs, static memory (MiB), a thin disk (GB, default 128), an ISO, the OS
+type (Windows 11, Windows other, Linux, other), a network (from what the host reports, or none) and whether to start it.
+The ISO list comes from the configured folders: `/var/lib/libvirt/images` and `/var/lib/libvirt/images/iso` on libvirt,
+`C:\ISOs` and the Hyper-V default VHD folder on Windows. Any absolute `.iso` path on the host can be typed instead.
+
+- **Hyper-V**: Generation 2, a dynamic VHDX in `<VirtualMachinePath>\<name>\`, static memory,
+  `AutomaticCheckpointsEnabled $false`, Secure Boot with `MicrosoftWindows` for Windows and
+  `MicrosoftUEFICertificateAuthority` for Linux, a vTPM and key protector for Windows 11, the DVD first in the boot order,
+  and an optional virtual switch. This exact recipe boots Windows 11 Setup.
+- **libvirt**: `virt-install` with `--cdrom`, a qcow2 disk in the default pool, `--osinfo` matching the OS type
+  (`detect=on,require=off`), UEFI (`--boot uefi`), VNC on `127.0.0.1`, a USB tablet and a video device, so the existing
+  Console works immediately. Windows 11 adds a TPM (`--tpm backend.type=emulator,model=tpm-crb`, swtpm) and secure boot
+  firmware. The libvirt `default` NAT network is attached only when the owner picks it.
+- The row offers **Console** as soon as the VM exists, which is how a Windows install is driven.
+
+**New VM from a cloud image (libvirt).** Ubuntu 24.04 and Debian 12 are downloaded from their official URLs, checked
+against the SHA-256 in the project's `SHA256SUMS`, and cached per host in `<default pool>/bosun-cloud/`. The form adds a
+user name, an SSH public key and/or a password. The password is hashed in core with SHA-512 crypt (widget API level 23's
+`hash` parameter) and only the `$6$...` hash reaches cloud-init's `passwd:`; the plain password never reaches the host, a
+command line or a job log. The script creates a qcow2 overlay (`qemu-img create -F qcow2 -b <base>`) and runs
+`virt-install --import --cloud-init user-data=...`, with qemu-guest-agent for the guest IP. Hyper-V cloud images are the
+documented follow-up: they need a VHDX cloud image (or a qemu-img conversion) and a NoCloud seed ISO, so Windows creates
+from an ISO for now and the form says so.
+
+**Downloads.** *Download an ISO* takes an https URL, a file name and a required SHA-256 or exact size, and runs as a
+detached job (a SYSTEM scheduled task on Windows, `nohup` on Linux) that verifies the file before moving it into place.
+*Fetch a cloud image* caches Ubuntu 24.04 or Debian 12 the same way. Both survive the 60-second command limit and report
+progress; the ISO list shows the file when its check passes.
+
+**Delete.** The row's **Delete** opens a dialog that requires typing the VM name. It refuses a running, paused or saved
+VM unless *Force off first* is ticked. *Also delete its disks* is off by default. libvirt runs `virsh destroy` when
+forced, then `virsh undefine --nvram --managed-save [--tpm]`; disks are removed only when asked, only regular files
+inside the VM's own folder (<default pool>/<name>), and every other disk is kept and named in the result. Hyper-V
+runs `Stop-VM -TurnOff` when forced, then `Remove-VM -Force`; it removes only VHDX files inside
+`<VirtualMachinePath>\<name>\` that no other VM uses and that are not differencing disks.
+
+**Storage and networks.** The forms read the host: libvirt pools and networks (`virsh pool-list`/`net-list --all`) plus
+host bridges, Hyper-V switches (`Get-VMSwitch`) and the default VM/VHD paths (`Get-VMHost`). The list is read-only and
+has a short timeout.
+
 ### Graphical console
 
 A running (or paused) VM shows **Console** when its backend offers a display. The button opens
@@ -246,6 +293,7 @@ single printable `display_key` is logged as "key 1 character"; named combination
 - `vm.force` (admin): force a VM off and reset it, which can lose unsaved data inside the guest.
 - `vm.install` (admin): install libvirt/KVM on Debian/Ubuntu or Hyper-V on Windows Pro/Server. It runs as root or
   SYSTEM and changes the host.
+- `vm.manage` (admin, high risk): create a VM from an ISO or a cloud image, and delete a VM and (when asked) its disks.
 
 ## Tests
 
@@ -262,17 +310,24 @@ build.
 The scripts share `scripts/lib/common.sh` (number and text helpers, state normalisation, the row builder), one fragment
 per supported backend, and the scan/install fragments, inserted at the top of each script by the manifest's `include`:
 
-- `scripts/lib/libvirt.sh`
+- `scripts/lib/libvirt.sh`, `scripts/lib/libvirt_manage.sh` (create/delete/inventory helpers)
 - `scripts/lib/hyperv.ps1`, `scripts/lib/hyperv_detect.ps1`
 - `scripts/lib/scan.sh` / `scripts/lib/scan.ps1`: the scan itself and the install offer, shared by detect and install
 - `scripts/lib/apt_install.sh`: the apt simulation parser and warning, Bosun-host check, lock wait and non-interactive runner
 - `scripts/lib/hyperv_console.ps1` (only the Hyper-V console helpers; included by `display.ps1`,
   `console-screenshot.ps1` and `console-input.ps1`, not by the scan/list/control scripts)
+- `scripts/lib/download.sh`: the detached download worker and its progress follower, shared by `download-iso.sh` and
+  `fetch-image.sh`
 
 - `scripts/detect.sh` / `scripts/detect.ps1`: the scan. One JSON object, printed once.
 - `scripts/display.sh` / `scripts/display.ps1`: the console endpoint. Linux prints the libvirt VNC endpoint; Windows
   prints `protocol=snapshot` for the Hyper-V provider.
 - `scripts/console-screenshot.ps1`: one Hyper-V frame as RGB565 (base64) for the snapshot console.
+- `scripts/inventory.sh` / `inventory.ps1`: the ISO folders, networks, pools and switches the create forms read.
+- `scripts/create-iso.sh` / `create-iso.ps1`, `scripts/create-cloud.sh` / `create-cloud.ps1`: create.
+- `scripts/delete-vm.sh` / `delete-vm.ps1`: delete, with the typed-name and disk-safety rules.
+- `scripts/download-iso.sh` / `download-iso.ps1`, `scripts/fetch-image.sh` / `fetch-image.ps1`: checksum-checked
+  downloads; `scripts/install-swtpm.sh` installs the Windows 11 TPM on libvirt.
 - `scripts/console-input.ps1`: one Hyper-V pointer event or VK `keyseq` batch for the snapshot console.
 - `scripts/vms.sh` / `scripts/vms.ps1`: the list of the usable backend ids given as `backends=a,b` and `access`. One JSON
   object with `vms`, `running_vms`, the per-backend status and the missing ones.

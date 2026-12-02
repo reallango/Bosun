@@ -6,7 +6,7 @@
 # because installing can restart Bosun's containers mid-run.
 
 # The packages the install asks for. Shared by the scan (its warning) and install.sh.
-VM_INSTALL_PACKAGES='qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients virtinst ovmf'
+VM_INSTALL_PACKAGES='qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients virtinst ovmf swtpm genisoimage'
 
 # The lines of a simulation that matter: `UPGRADE <pkg> <old> <new>`, `NEW <pkg> <new>` and `REMOVE <pkg> <version>`.
 apt_sim_changes() {

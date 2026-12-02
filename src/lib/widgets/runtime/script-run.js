@@ -17,6 +17,8 @@
  * key=value lines (parseStateOutput). Nothing here knows what any widget is.
  */
 
+const { sha512Crypt, isSha512Crypt } = require('./password-hash');
+
 const MAX_STEPS = 200;
 const MAX_STATE_LINES = 500;
 const MAX_VALUE_LENGTH = 4000;
@@ -92,7 +94,12 @@ function validateParamValues(declared, input) {
     const missing = given[name] === undefined || given[name] === null || (given[name] === '' && spec.default !== undefined);
     const value = missing ? spec.default : given[name];
     if (value === undefined) throw new ParamError(`Missing parameter: ${name}`);
-    out[name] = validateOne(name, spec, value);
+    let validated = validateOne(name, spec, value);
+    // A password never reaches the host: core hashes it here, so the command line, the logs and the script see only
+    // the hash. An empty value stays empty (the script may accept an SSH key instead), and an already hashed value is
+    // left alone, so validating twice cannot hash a hash.
+    if (spec.hash === 'sha512-crypt' && validated !== '' && !isSha512Crypt(validated)) validated = sha512Crypt(validated);
+    out[name] = validated;
   }
   return out;
 }
