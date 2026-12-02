@@ -10,6 +10,7 @@ const h = vi.hoisted(() => ({
   runs: [] as Array<Record<string, unknown>>,
   containerRuns: [] as Array<Record<string, unknown>>,
   requests: [] as Array<Record<string, unknown>>,
+  pending: null as null | Record<string, unknown>,
   openCalls: [] as Array<Record<string, unknown>>,
   sent: [] as Array<Record<string, unknown>>,
   terminalOutput: { output: 'done\n', more: false, password_required: false },
@@ -29,6 +30,7 @@ vi.mock('@/lib/permissions/authorize', () => ({
 vi.mock('@/lib/permissions/store', () => ({ registeredPermissionDefs: async () => [] }));
 vi.mock('@/lib/access/limiter', () => ({ accessRequestLimiter: { consume: () => ({ allowed: h.requestAllowed }) } }));
 vi.mock('@/lib/access/requests', () => ({
+  findPendingRequest: async () => h.pending,
   createRequest: async (_auth: unknown, input: Record<string, unknown>) => {
     h.requests.push(input);
     return { id: 'req-1', status: 'pending', kind: input.kind, summary: `summary of ${String(input.command ?? input.as)}` };
@@ -71,7 +73,7 @@ function textOf(result: { content: Array<{ type: string; text?: string }> }): st
 }
 
 describe('server_command', () => {
-  beforeEach(() => { h.permissions = new Set(); h.runs.length = 0; h.requests.length = 0; h.requestAllowed = true; });
+  beforeEach(() => { h.permissions = new Set(); h.runs.length = 0; h.requests.length = 0; h.pending = null; h.requestAllowed = true; });
 
   it('runs as the non-admin account when the caller holds shell.user', async () => {
     h.permissions.add('shell.user');
@@ -96,6 +98,15 @@ describe('server_command', () => {
     expect(h.requests[0]).toMatchObject({ kind: 'command', serverId: 'srv-1', command: 'systemctl restart nginx', as: 'service', reason: 'restart' });
     expect(result.structuredContent).toMatchObject({ request_id: 'req-1', status: 'pending' });
     expect(textOf(result)).toContain('one-time access request req-1');
+  });
+
+  it('reuses an existing pending request instead of creating a duplicate', async () => {
+    h.pending = { id: 'req-old', status: 'pending', summary: 'run systemctl restart nginx' };
+    const result = await callHostTool(ctx, tool('server_command'), { server_id: 'srv-1', command: 'systemctl restart nginx', as: 'service' });
+    expect(h.requests).toHaveLength(0);
+    expect(result.isError).toBe(true);
+    expect(result.structuredContent).toMatchObject({ request_id: 'req-old', status: 'pending', permission: 'exec.service' });
+    expect(textOf(result)).toContain('access_request_wait');
   });
 
   it('applies the access-request rate limit the REST route applies', async () => {
@@ -143,7 +154,7 @@ describe('container_exec', () => {
 
 describe('terminal tools', () => {
   beforeEach(() => {
-    h.permissions = new Set(); h.requests.length = 0; h.openCalls.length = 0; h.sent.length = 0;
+    h.permissions = new Set(); h.requests.length = 0; h.openCalls.length = 0; h.sent.length = 0; h.pending = null;
     h.terminalOutput = { output: 'done\n', more: false, password_required: false }; h.closeFound = true; h.requestAllowed = true;
   });
 

@@ -56,6 +56,13 @@ export interface ResourceContext {
 /** A resource name or prefix pattern as stored: letters, digits, `_ . -`, optionally ending in `*`. */
 export const RESOURCE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\*?$|^\*$/;
 
+/** An access-request grant can only be limited to a stack or a container; other resource kinds are server-wide. */
+export function requestableGrantResource(resource?: ResourceContext | null): GrantResource | null {
+  return resource && (resource.kind === 'stack' || resource.kind === 'container')
+    ? { kind: resource.kind, name: resource.name }
+    : null;
+}
+
 export function nameMatches(pattern: string, name: string | null | undefined): boolean {
   if (!name) return false;
   if (pattern === '*') return true;
@@ -124,6 +131,21 @@ function denied(grants: readonly Grant[], permission: string, server: ServerCont
   return grants.some(g => g.effect === 'deny' && included.has(g.permission) && scopeCovers(g.scope, server)
     // A resource-limited deny only blocks that resource; when showing controls it never hides them for the whole server.
     && (g.resource ? !opts.anyResource && resourceCovers(g.resource, opts.resource) : true));
+}
+
+/**
+ * Is `permission` explicitly denied on `server` by an unlimited deny grant? A deny limited to one stack or container
+ * does not deny the permission for the whole server (it only hides that resource), so it does not count here.
+ */
+export function explicitlyDenied(
+  grants: readonly Grant[],
+  permission: string,
+  server: ServerContext | null | undefined,
+  extra: readonly PermissionDef[] = [],
+  now = Date.now(),
+): boolean {
+  if (!permissionDef(permission, extra)) return false;
+  return denied(grants.filter(g => grantActive(g, now)), permission, server, extra, {});
 }
 
 /** Is there any deny grant that could apply to `permission` on some server? */

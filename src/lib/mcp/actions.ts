@@ -11,7 +11,7 @@ import type { ActionBody } from '@/lib/widgets/runtime/run-action';
 import type { ResourceFields, ResourceTarget } from '@/lib/widgets/runtime/resources';
 import type { CatalogTool, ToolResult } from './types';
 import { errorResult, formatData, textResult, truncate } from './format';
-import { errorText, toolErrorFromBody, toolErrorFromResponse } from './errors';
+import { errorText, permissionErrorFromResponse, toolErrorFromBody } from './errors';
 import { revealAllowed, takeReveal, targetName } from '@/lib/widgets/runtime/dataset-secrets';
 
 export interface WidgetDeps {
@@ -96,14 +96,17 @@ export async function callWidgetDataset(
   if (ds.target) {
     const resource = await deps.resolveTarget(serverId, loaded, ds.target, rawArgs[ds.target.param], 'byKind' in ds.target ? (rawArgs[ds.target.byKind] ?? loaded.spec.scripts?.[ds.script]?.params[ds.target.byKind]?.default) : undefined);
     const denied = await deps.requirePermission(ctx.auth, ds.permission, serverId, resource);
-    if (denied) return errorResult(await toolErrorFromResponse(denied, 'Not permitted'));
+    if (denied) return permissionErrorFromResponse(denied, 'Not permitted', {
+      permission: ds.permission, permissionLabel: tool.permissionLabel, serverId,
+      resource: { kind: resource.kind, name: resource.name },
+    });
     result = await deps.loadDataset(serverId, loaded, datasetId, rawArgs);
   } else {
     const view = await deps.viewFilter(ctx.auth, ds.permission, serverId, ds.resources);
     if (!view) {
       const denied = await deps.requirePermission(ctx.auth, ds.permission, serverId);
       return denied
-        ? errorResult(await toolErrorFromResponse(denied, 'Not permitted'))
+        ? permissionErrorFromResponse(denied, 'Not permitted', { permission: ds.permission, permissionLabel: tool.permissionLabel, serverId })
         : errorResult('Not permitted');
     }
     result = await deps.loadDataset(serverId, loaded, datasetId, rawArgs);
@@ -142,15 +145,25 @@ export async function callWidgetAction(
   if (!(await deps.serverVisible(ctx.auth, serverId))) return errorResult(`Server not found: ${serverId}`);
 
   const body = actionBody(action, args);
+  const params = body.params as Record<string, unknown> | undefined;
+  const runnableOnce = action.kind === 'script' || action.kind === 'command';
+  const permissionContext = {
+    permission: action.permission,
+    permissionLabel: tool.permissionLabel,
+    serverId,
+    ...(runnableOnce ? { widgetType: tool.widgetType, actionId: action.id } : {}),
+    params,
+  };
   if (action.target) {
-    const params = body.params as Record<string, unknown> | undefined;
     const value = action.kind === 'terminal' ? body.ref : params?.[action.target.param];
     const resource = await deps.resolveTarget(serverId, loaded, action.target, value, 'byKind' in action.target ? (params?.[action.target.byKind] ?? action.params[action.target.byKind]?.default) : undefined);
     const denied = await deps.requirePermission(ctx.auth, action.permission, serverId, resource);
-    if (denied) return errorResult(await toolErrorFromResponse(denied, 'Not permitted'));
+    if (denied) return permissionErrorFromResponse(denied, 'Not permitted', {
+      ...permissionContext, resource: { kind: resource.kind, name: resource.name },
+    });
   } else {
     const denied = await deps.requirePermission(ctx.auth, action.permission, serverId);
-    if (denied) return errorResult(await toolErrorFromResponse(denied, 'Not permitted'));
+    if (denied) return permissionErrorFromResponse(denied, 'Not permitted', permissionContext);
   }
 
   if (action.kind === 'screen') return errorResult('This action only opens a screen in the web UI.');

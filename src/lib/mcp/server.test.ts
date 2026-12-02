@@ -17,6 +17,7 @@ const widgetTool: CatalogTool = {
   },
   widgetType: 'sample_widget',
   datasetId: 'rows',
+  _meta: { bosun: { permission: 'sample.view', held: false } },
 };
 
 describe('MCP server wiring', () => {
@@ -34,6 +35,8 @@ describe('MCP server wiring', () => {
       const list = await client.listTools();
       expect(list.tools.map(t => t.name)).toContain('bosun_overview');
       expect(list.tools.map(t => t.name)).toContain('sample_widget__rows');
+      expect(list.tools.find(t => t.name === 'sample_widget__rows')?._meta)
+        .toEqual({ bosun: { permission: 'sample.view', held: false } });
 
       const result = await client.callTool({ name: 'sample_widget__rows', arguments: { server_id: 's1' } });
       expect(result.content).toEqual([{ type: 'text', text: 'sample_widget__rows:s1' }]);

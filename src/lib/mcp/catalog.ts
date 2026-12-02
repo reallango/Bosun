@@ -1,13 +1,13 @@
-/** Build the MCP tool catalog for one caller: core tools plus the widget tools that caller may use somewhere. */
+/** Build the MCP tool catalog for one caller: core tools plus every installed widget tool, marking the ones not yet held. */
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
-import { CATALOG } from '@/lib/permissions/catalog';
+import { CATALOG, type PermissionDef } from '@/lib/permissions/catalog';
 import { effectiveGrants } from '@/lib/permissions/effective';
-import { grantsAllow } from '@/lib/permissions/evaluate';
+import { explicitlyDenied, grantsAllow, type Grant, type ServerContext } from '@/lib/permissions/evaluate';
 import { allServerContexts, registeredPermissionDefs } from '@/lib/permissions/store';
 import { loadWidgetSpec } from '@/lib/widgets/runtime/execute';
 import { widgetTypeApiProblem } from '@/lib/widgets/package-api-level';
 import type { TokenPayload } from '@/lib/auth/jwt';
-import { buildWidgetTools, coreTools, type BlockedWidgetSource, type CanUse, type WidgetToolSource } from './tools';
+import { buildWidgetTools, coreTools, type BlockedWidgetSource, type CanUse, type ToolAccess, type ToolUse, type WidgetToolSource } from './tools';
 import { restTools } from './rest-tools';
 import { hostTools } from './host-tools';
 import { buildCatalog, type McpToolCatalog } from './types';
@@ -43,23 +43,39 @@ async function loadWidgetSources(): Promise<{ sources: WidgetToolSource[]; block
 }
 
 /**
- * Whether the caller holds a permission on at least one visible server. A dataset or action that can be limited to
- * a stack/container also counts when the caller holds a limited grant; one that needs the whole server does not.
+ * What the caller may do with one widget permission: whether it is held on at least one visible server, and whether
+ * an explicit deny hides it on every visible server. A dataset or action that can be limited to a stack/container also
+ * counts as held when the caller holds a limited grant; one that needs the whole server does not.
  */
+export function widgetAccess(
+  grants: readonly Grant[],
+  servers: readonly ServerContext[],
+  extra: readonly PermissionDef[],
+  permission: string,
+  use: ToolUse,
+): ToolAccess {
+  let held = false;
+  let visible = 0;
+  let deniedEverywhere = true;
+  for (const server of servers) {
+    if (!grantsAllow(grants, 'servers.view', server, extra)) continue;
+    visible++;
+    if (!held) {
+      if (grantsAllow(grants, permission, server, extra)) held = true;
+      // A grant limited to one stack/container still makes the tool usable there; a whole-server deny still wins.
+      else if (!use.wholeServerOnly && grantsAllow(grants, permission, server, extra, { anyResource: true })) held = true;
+    }
+    if (deniedEverywhere && !explicitlyDenied(grants, permission, server, extra)) deniedEverywhere = false;
+  }
+  return { held, denied: visible > 0 && deniedEverywhere };
+}
+
 async function permissionChecker(auth: TokenPayload): Promise<CanUse> {
-  if (auth.role === 'admin') return () => true;
+  if (auth.role === 'admin') return () => ({ held: true, denied: false });
   const extra = await registeredPermissionDefs();
   const grants = await effectiveGrants(auth, extra, true);
   const servers = await allServerContexts();
-  return (permission, use) => {
-    for (const server of servers) {
-      if (!grantsAllow(grants, 'servers.view', server, extra)) continue;
-      if (grantsAllow(grants, permission, server, extra)) return true;
-      // A grant limited to one stack/container still makes the tool usable there; a whole-server deny still wins.
-      if (!use.wholeServerOnly && grantsAllow(grants, permission, server, extra, { anyResource: true })) return true;
-    }
-    return false;
-  };
+  return (permission, use) => widgetAccess(grants, servers, [...CATALOG, ...extra], permission, use);
 }
 
 export async function loadToolCatalog(auth: TokenPayload): Promise<McpToolCatalog> {

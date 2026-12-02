@@ -48,18 +48,49 @@ describe('MCP widget tools', () => {
     expect(byName.get('sample_widget__status')!.annotations?.destructiveHint).toBeUndefined();
   });
 
-  it('only lists what the caller may use, and says whether a whole-server grant is needed', () => {
+  it('lists every tool even when the caller holds none, with the access_request hint', () => {
     const seen: { permission: string; wholeServerOnly: boolean }[] = [];
-    const filtered = buildWidgetTools([sampleSource], (permission, use) => {
+    const tools = buildWidgetTools([sampleSource], (permission, use) => {
       seen.push({ permission, ...use });
-      return permission !== 'sample.manage';
+      return { held: false, denied: false };
     });
-    expect(filtered.some(t => t.actionId === 'restart')).toBe(false);
-    expect(filtered.some(t => t.datasetId === 'containers')).toBe(true);
+    expect(tools.map(t => t.name)).toEqual([
+      'sample_widget__containers',
+      'sample_widget__rows',
+      'sample_widget__restart',
+      'sample_widget__status',
+      'sample_widget__open',
+    ]);
+    const restart = tools.find(t => t.actionId === 'restart')!;
+    expect(restart.description).toContain('You do not hold "Manage the sample" (sample.manage) yet');
+    expect(restart.description).toContain('kind="grant", permission="sample.manage" and server_id');
+    expect(restart.description).toContain('kind="one_time" with widget_type="sample_widget" and action_id="restart"');
+    expect(restart._meta).toEqual({ bosun: { permission: 'sample.manage', held: false } });
+    const containers = tools.find(t => t.datasetId === 'containers')!;
+    expect(containers.description).toContain('You do not hold "See sample data" (sample.view) yet');
+    expect(containers.description).not.toContain('kind="one_time"');
     expect(seen).toContainEqual({ permission: 'sample.view', wholeServerOnly: false });
     expect(seen).toContainEqual({ permission: 'sample.view', wholeServerOnly: true });
     expect(seen).toContainEqual({ permission: 'sample.manage', wholeServerOnly: false });
     expect(seen).toContainEqual({ permission: 'sample.shell', wholeServerOnly: false });
+  });
+
+  it('keeps held tools without the access hint', () => {
+    const tools = buildWidgetTools([sampleSource], () => ({ held: true, denied: false }));
+    for (const tool of tools) {
+      expect(tool.description).not.toContain('You do not hold');
+      expect(tool._meta).toBeUndefined();
+    }
+  });
+
+  it('hides a tool whose permission is explicitly denied on every visible server', () => {
+    const tools = buildWidgetTools([sampleSource], permission => ({
+      held: false,
+      denied: permission === 'sample.manage',
+    }));
+    expect(tools.some(t => t.actionId === 'restart')).toBe(false);
+    expect(tools.some(t => t.actionId === 'status')).toBe(true);
+    expect(tools.some(t => t.actionId === 'open')).toBe(true);
   });
 
   it('keeps a tool for a widget whose package needs a newer Bosun here, instead of removing it silently', () => {

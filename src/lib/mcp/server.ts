@@ -23,6 +23,7 @@ export function createMcpServer(catalog: McpToolCatalog, call: ToolHandler, info
       description: t.description,
       inputSchema: t.inputSchema,
       ...(t.annotations ? { annotations: t.annotations } : {}),
+      ...(t._meta ? { _meta: t._meta } : {}),
     })),
   }));
 

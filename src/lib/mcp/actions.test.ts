@@ -68,7 +68,7 @@ describe('MCP widget actions', () => {
     expect(confirmProblem({ confirm: { title: 'Restart {name}?', destructive: false } }, true, { name: 'web' })).toBeNull();
   });
 
-  it('returns the REST access-request hint when permission is refused', async () => {
+  it('returns a structured access-request error when permission is refused', async () => {
     const denied = NextResponse.json(
       {
         data: null,
@@ -86,9 +86,77 @@ describe('MCP widget actions', () => {
     const result = await callWidgetAction(ctx, restart, { server_id: 's1', name: 'web', force: true, confirm: true }, d);
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('Not permitted');
+    expect(result.content[0].text).toContain('You do not hold "Manage the sample" (sample.manage).');
     expect(result.content[0].text).toContain('POST /api/access-requests');
     expect(result.content[0].text).toContain('"permission":"sample.manage"');
     expect(result.content[0].text).toContain('"server_id":"s1"');
+    expect(result.content[0].text).toContain('access_request_wait');
+    expect(result.structuredContent).toMatchObject({
+      permission: 'sample.manage',
+      permission_label: 'Manage the sample',
+      server_id: 's1',
+      access_request: { kind: 'grant', permission: 'sample.manage', server_id: 's1' },
+      one_time_request: { kind: 'one_time', server_id: 's1', widget_type: 'sample_widget', action_id: 'restart' },
+    });
+    expect(d.runWidgetAction).not.toHaveBeenCalled();
+  });
+
+  it('omits a resource limit that access_request cannot accept', () => {
+    expect(permissionRequestBody('vm.control', { kind: 'vm', name: '9f4c' }, 's1').body).toEqual({
+      kind: 'grant', permission: 'vm.control', server_id: 's1', reason: '<why>',
+    });
+    expect(permissionRequestBody('sample.manage', { kind: 'container', name: 'web' }, 's1').body).toMatchObject({
+      resource: { kind: 'container', name: 'web' },
+    });
+  });
+
+  it('suggests a server-wide grant for a vm target, which access_request cannot limit', async () => {
+    const spec = JSON.parse(JSON.stringify(sampleSource.spec)) as WidgetSpec;
+    const restartAction = spec.actions.find(a => a.id === 'restart')!;
+    restartAction.target = { kind: 'vm', param: 'name' };
+    const source = { ...sampleSource, spec };
+    const tool = buildWidgetTools([source], () => true).find(t => t.actionId === 'restart')!;
+    const denied = NextResponse.json(
+      {
+        data: null,
+        error: {
+          message: 'Not permitted: requires the "Manage the sample" permission for the vm "9f4c"',
+          code: 'FORBIDDEN',
+          permission: 'sample.manage',
+          resource: { kind: 'vm', name: '9f4c' },
+          request: {
+            endpoint: 'POST /api/access-requests',
+            body: { kind: 'grant', permission: 'sample.manage', server_id: 's1', resource: { kind: 'vm', name: '9f4c' }, reason: '<why>' },
+          },
+        },
+      },
+      { status: 403 },
+    );
+    const d = deps({
+      loadWidgetSpec: async () => ({ ...loaded, spec }),
+      resolveTarget: async () => ({ kind: 'vm', name: '9f4c' }),
+      requirePermission: async () => denied,
+    });
+    const result = await callWidgetAction(ctx, tool, { server_id: 's1', name: 'web', force: true, confirm: true }, d);
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('"permission":"sample.manage"');
+    expect(result.content[0].text).not.toContain('"kind":"vm"');
+    expect(result.structuredContent).toMatchObject({
+      access_request: { kind: 'grant', permission: 'sample.manage', server_id: 's1' },
+      one_time_request: { kind: 'one_time', server_id: 's1', widget_type: 'sample_widget', action_id: 'restart' },
+    });
+    expect((result.structuredContent?.access_request as Record<string, unknown>).resource).toBeUndefined();
+    expect(JSON.stringify(result.structuredContent)).not.toContain('"kind":"vm"');
+    expect(d.runWidgetAction).not.toHaveBeenCalled();
+  });
+
+  it('keeps a hidden server a 404 through a tool that is now always listed', async () => {
+    const listed = buildWidgetTools([sampleSource], () => ({ held: false, denied: false }))
+      .find(t => t.actionId === 'status')!;
+    const d = deps({ serverVisible: async () => false });
+    const result = await callWidgetAction(ctx, listed, { server_id: 'hidden' }, d);
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('Server not found: hidden');
     expect(d.runWidgetAction).not.toHaveBeenCalled();
   });
 });

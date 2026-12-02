@@ -2,7 +2,8 @@
  * MCP tool catalog: the fixed core tools plus one tool per installed widget dataset and runnable action.
  *
  * Widget tools are generated from the same specs `/api/openapi.json` uses, so Bosun's own code never names a widget.
- * `canUse` is evaluated per caller: `tools/list` only shows what the caller may use on at least one server.
+ * `canUse` is evaluated per caller: a tool the caller does not hold is still listed (with an access-request note),
+ * except when the permission is explicitly denied on every visible server.
  */
 import type { WidgetSpec } from '@/lib/widgets/runtime/spec';
 import { targetLabel } from '@/lib/widgets/runtime/resources';
@@ -26,7 +27,28 @@ export interface ToolUse {
   wholeServerOnly: boolean;
 }
 
-export type CanUse = (permission: string, use: ToolUse) => boolean;
+/** Whether the caller holds a widget permission somewhere, and whether an explicit deny hides it everywhere. */
+export interface ToolAccess {
+  /** Held on at least one visible server. */
+  held: boolean;
+  /** Explicitly denied on every visible server (a deny grant), so the tool stays hidden. */
+  denied: boolean;
+}
+
+/** A plain boolean is still accepted for the simple held case. */
+export type CanUse = (permission: string, use: ToolUse) => boolean | ToolAccess;
+
+function accessOf(result: boolean | ToolAccess): ToolAccess {
+  return typeof result === 'boolean' ? { held: result, denied: false } : result;
+}
+
+/** The sentence a tool carries when the caller does not hold its permission anywhere yet. */
+function accessNote(permission: string, label: string, oneTime?: { widgetType: string; actionId: string }): string {
+  const single = oneTime
+    ? ` (or kind="one_time" with widget_type="${oneTime.widgetType}" and action_id="${oneTime.actionId}" for a single run)`
+    : '';
+  return `You do not hold "${label}" (${permission}) yet: call access_request with kind="grant", permission="${permission}" and server_id${single}, then access_request_wait.`;
+}
 
 /** A widget type whose installed package needs a newer Bosun on this node: its tools cannot be built from the spec. */
 export interface BlockedWidgetSource {
@@ -69,7 +91,8 @@ export function buildWidgetTools(sources: WidgetToolSource[], canUse: CanUse, bl
   for (const w of sources) {
     for (const [datasetId, ds] of Object.entries(w.spec.datasets ?? {})) {
       const wholeServerOnly = !ds.target && !ds.resources;
-      if (!canUse(ds.permission, { wholeServerOnly })) continue;
+      const access = accessOf(canUse(ds.permission, { wholeServerOnly }));
+      if (access.denied) continue;
       const script = w.spec.scripts?.[ds.script];
       if (!script) continue;
       const name = takeName(used, `${w.type}__${datasetId}`, 'data');
@@ -86,20 +109,24 @@ export function buildWidgetTools(sources: WidgetToolSource[], canUse: CanUse, bl
           ds.resources ? 'Rows are filtered to the stacks/containers you may see.' : undefined,
           'Secret-looking values come back as bosun-sealed placeholders, which actions on the same target accept unchanged.',
           'Use servers_list to find server ids.',
+          access.held ? undefined : accessNote(ds.permission, label),
         ].filter(Boolean).join(' '),
         inputSchema: datasetInputSchema(script.params, { reveal: revealAllowed(ds.permission) }),
         annotations: { readOnlyHint: true, openWorldHint: false },
+        ...(access.held ? {} : { _meta: { bosun: { permission: ds.permission, held: false } } }),
         widgetType: w.type,
         widgetDisplayName: w.displayName,
         datasetId,
         permission: ds.permission,
+        permissionLabel: label,
       });
     }
 
     for (const a of w.spec.actions) {
       if (a.kind === 'screen') continue;
       const wholeServerOnly = !a.target;
-      if (!canUse(a.permission, { wholeServerOnly })) continue;
+      const access = accessOf(canUse(a.permission, { wholeServerOnly }));
+      if (access.denied) continue;
       const name = takeName(used, `${w.type}__${a.id}`, 'action');
       if (!name) continue;
       const label = w.permissionLabels[a.permission] ?? a.permission;
@@ -124,6 +151,8 @@ export function buildWidgetTools(sources: WidgetToolSource[], canUse: CanUse, bl
           a.job ? 'Starts a job: use job_wait with the returned job_id to follow it.' : undefined,
           a.target ? `Acts on ${targetLabel(a.target)}; pass "${a.target.param}".` : undefined,
           'Use servers_list to find server ids.',
+          access.held ? undefined : accessNote(a.permission, label,
+            a.kind === 'script' || a.kind === 'command' ? { widgetType: w.type, actionId: a.id } : undefined),
         ].filter(Boolean).join(' '),
         inputSchema: actionInputSchema(a),
         annotations: {
@@ -131,6 +160,7 @@ export function buildWidgetTools(sources: WidgetToolSource[], canUse: CanUse, bl
           openWorldHint: true,
           ...(destructive ? { destructiveHint: true } : {}),
         },
+        ...(access.held ? {} : { _meta: { bosun: { permission: a.permission, held: false } } }),
         widgetType: w.type,
         widgetDisplayName: w.displayName,
         actionId: a.id,
@@ -138,6 +168,7 @@ export function buildWidgetTools(sources: WidgetToolSource[], canUse: CanUse, bl
         requiresConfirm: !!a.confirm || a.kind === 'power',
         job: !!a.job,
         permission: a.permission,
+        permissionLabel: label,
       });
     }
   }
@@ -353,7 +384,7 @@ export function coreTools(): CatalogTool[] {
       coreName: 'update_status',
       name: 'update_status',
       title: 'Update status',
-      description: 'Settings → Updates status: versions per node, the newest image, problems and the current rollout. rollbackPackages lists the widget packages a rollback would find, including those that need a newer widget API level than the target build (Full access only).',
+      description: 'Settings → Updates status: versions per node, the newest image, problems and the current rollout. rollbackPackages lists the widget packages a rollback would find, including those that need a newer widget API level than the target build. Full access only. Needs a Full access API key or a signed-in user; an access request cannot grant this.',
       inputSchema: noArgs(),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },

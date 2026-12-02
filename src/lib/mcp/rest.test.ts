@@ -133,13 +133,18 @@ describe('REST adapter', () => {
     });
   });
 
-  it('keeps the REST 403 access-request hint in the tool error', async () => {
+  it('turns a REST 403 into a structured access-request error', async () => {
     const { modules, ctx } = harness();
     const t = tool({ rest: { route: 'fake/fail', method: 'POST' } });
     const result = await callRestTool(ctx, t, {}, modules);
     expect(result.isError).toBe(true);
     expect(textOf(result)).toContain('Not permitted');
-    expect(textOf(result)).toContain('To request access, POST /api/access-requests with:');
+    expect(textOf(result)).toContain('You do not hold "shell.user" (shell.user).');
+    expect(textOf(result)).toContain('POST /api/access-requests');
+    expect(result.structuredContent).toMatchObject({
+      permission: 'shell.user',
+      access_request: { kind: 'grant', permission: 'shell.user' },
+    });
   });
 
   it('pages a long list locally and keeps the text valid JSON', async () => {
