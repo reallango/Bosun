@@ -113,19 +113,82 @@ live findings are kept in "Later backends (parked)" so that phase starts from re
 
 ## Stage 2: install
 
-Offered only when the scan found nothing usable, using the capability fields the scan saved. The widget recommends one
-option and explains why.
+**Owner decision (2026-12-01): keep the list to two targets.** Bosun installs exactly:
 
-| Host | Recommended | How | Blockers the scan reports |
-|---|---|---|---|
-| Debian / Ubuntu with `/dev/kvm` | libvirt / KVM | `apt install qemu-kvm libvirt-daemon-system virtinst`, add the SSH account to `libvirt`, enable the service (same pattern as Docker's host install) | No `/dev/kvm` or no `vmx`/`svm` flag: virtualization is off in the BIOS or the host is itself a VM without nested virtualization |
-| Other Linux | libvirt / KVM where the package manager is supported; otherwise explain | dnf / zypper later | same |
-| Linux, alternative | Incus | official packages or Zabbly repository. On Ubuntu 24.04 the archive's `incus` also needs `ovmf` and `qemu-system-modules-spice` before a VM will start ("QEMU failed to run feature checks" / "There is no option group 'spice'"); install them with the same simulation step | same |
-| Windows Pro / Enterprise / Server | Hyper-V | `Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V -All` (Server: `Install-WindowsFeature Hyper-V`) | Needs a restart: the widget offers the `power` restart action (API level 19) |
-| Windows Home | VirtualBox | silent installer | Per-user VMs and the session caveat above |
+1. **libvirt / KVM on Debian or Ubuntu (apt).**
+2. **Hyper-V on Windows Pro, Enterprise, Education or Server.**
 
-Proxmox, TrueNAS and XCP-ng are operating systems, not installable on an existing server; they are only detected.
-After an install the widget runs Scan again automatically.
+Bosun does not offer to install Incus, Proxmox VE, TrueNAS, VirtualBox or any other hypervisor. Windows Home, a Linux
+that is not Debian/Ubuntu, and a Linux host without hardware virtualisation get **no install button**; the widget says
+plainly why: "Bosun can install libvirt on Debian/Ubuntu and Hyper-V on Windows Pro/Server; this host is X." The earlier
+ideas of installing Incus, adding dnf/zypper support or installing VirtualBox on Windows Home are dropped from this
+stage.
+
+The offer is computed by the scan from the capability fields it already saves (`kvm`, `cpu_virt`, `nested`, `is_vm`,
+the distribution, the Windows edition, `hyperv_capable`, `hyperv_enabled`, `HypervisorPresent`) and stored as
+`vm.install` (`offer`, `target`, `reason`, `blocker`, `summary`, `message`, `warning`, `bosun_host`). A blocker shows
+the reason and no button:
+
+- Linux: `/dev/kvm` missing, or the CPU has no `vmx`/`svm` flag → "virtualization is off in the BIOS, or this host is a
+  VM without nested virtualization".
+- Windows Home → Hyper-V is not in the edition and Bosun does not install another hypervisor on it.
+- Windows Pro/Server whose firmware/CPU cannot run Hyper-V → the same BIOS/nested-virtualization explanation.
+
+The install is a **widget job** (`job: true`, `timeoutSec: 1800`), not a 60-second command, and needs `vm.install`
+(admin). The confirm dialog is built from the scan's `summary`, so it lists exactly what will be installed or changed.
+Steps stream as `[step]` lines; a failure prints `ERROR: …` and ends the job failed with that line.
+
+### libvirt (Debian / Ubuntu apt)
+
+Packages: `qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients virtinst ovmf` with
+`--no-install-recommends`.
+
+1. Check `/dev/kvm` and the CPU flag; refuse before touching apt if either is missing.
+2. Simulate with `apt-get -s install …` and parse it. The scan runs the simulation so the confirm dialog can show what
+   will happen; the job runs it again, and once more after `apt-get update`, and shows the warning in its steps. When
+   it would upgrade or remove a core package (`systemd`, `udev`, `libc6`, `linux-image*`, `docker*`, `containerd*`, `iptables`/`nftables`/`firewalld`/
+   `ufw`), warn with the exact packages and versions, removals first, and what the change can mean: a Docker or
+   containerd change restarts running containers, a systemd change re-executes the service manager, a libc6 change can
+   require service restarts, a kernel change needs a reboot, a firewall change can interrupt network rules. The warning
+   is stronger when the host runs Bosun itself, because its own containers can restart mid-install. It is a warning,
+   not a refusal: the owner can still proceed, and the job installs what apt wants.
+3. Do not pin `systemd-container` and do not refuse on core changes; apt installs what it wants. If the simulation
+   cannot run, say so and continue.
+4. Never run `apt upgrade` / `full-upgrade`. Set `DEBIAN_FRONTEND=noninteractive`, run `apt-get update`, then install.
+   Wait for the dpkg lock (30 × 4 s) and fail with a clear message if it never clears.
+5. Add the SSH account to the `libvirt` and `kvm` groups (when the groups exist). Enable and start `libvirtd`, or start
+   the modular `virtqemud.socket` when that is the unit the host has.
+6. Leave libvirt's `default` NAT network inactive and not autostarted: it adds firewall rules next to Docker's. The
+   result says how to enable it later (`virsh net-start default`, `virsh net-autostart default`).
+7. Group membership applies only to a new SSH session. Verify with the same elevation as the scan (`sudo -n` when not
+   root), print the new scan, and say whether the account can use libvirt now or must reconnect and **Rescan**.
+
+### Hyper-V (Windows)
+
+Use `Install-WindowsFeature Hyper-V -IncludeManagementTools` on Server and
+`Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All -All -NoRestart` on the client editions.
+The edition comes from the scan's `Win32_OperatingSystem` caption.
+
+A feature install can outlive the SSH session because OpenSSH kills its children. Write a small PowerShell installer and
+run it as a SYSTEM scheduled task (`BosunVMInstall`), then poll its state and
+`%ProgramData%\Bosun\vm-install-result.json`. A later install follows the same task if it is still running. Do not
+introduce the stdin transport from `feature/windows-stdin-transport`; the existing compressed bootstrap stays.
+
+Hyper-V always needs a restart. The job ends with **Restart required**, sets `vm.restart_required`, and the widget offers
+the existing `power` restart action (API level 19) with its own confirm. Bosun never restarts automatically. After the
+reboot, **Rescan** must find `vmms` running and `Get-VM` answering. `HypervisorPresent` still wins over
+`VirtualizationFirmwareEnabled` in the scan, which is what makes that detection work under a hypervisor.
+
+### Idempotency and tests
+
+Running install on a host that already has the solution reports that and changes nothing (no apt call, no scheduled
+task). The tests are fixture-based in `src/lib/widgets/vm-package.test.ts`: the apt simulation parser (clean, systemd
+warning, kernel/Docker warning with removals first, Bosun-host detection), the offer/no-offer decisions for each
+capability combination, Server vs client Hyper-V command
+choice, the restart-required path, idempotency and permissions. Shell tests stub `apt-get`, `virsh`, `systemctl`,
+`id`, `sudo`, `usermod` and `getent`; PowerShell tests stub the Windows cmdlets. The real install was **not** run on
+AI-Laptop or Game-Bed in this stage: it must only be run on throwaway machines or nested-virtualization VMs, never on a
+production host.
 
 ## Stage 3: create and delete
 
@@ -168,8 +231,9 @@ operator's session files and in test-bosun.
 ### Linux (libvirt) lessons
 - Ubuntu 24.04: `apt-get install --no-install-recommends qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients virtinst cloud-image-utils ovmf`.
   It pulled a **systemd/udev upgrade** through `systemd-container` (newer point release in noble-updates). Pinning
-  `systemd-container=<installed systemd version>` avoided upgrading systemd. Stage 2 must simulate (`apt-get -s`) and
-  refuse or warn when core packages (systemd, kernel, docker, containerd, firewall tools) would change, and say why.
+  `systemd-container=<installed systemd version>` avoided upgrading systemd, but the owner later decided not to pin:
+  Stage 2 simulates (`apt-get -s`) and warns with the exact packages and versions when core packages (systemd, kernel,
+  docker, containerd, firewall tools) would change, says what that can mean, and lets the owner proceed.
 - libvirt's `default` NAT network is created by the package; it was not active here, and autostart was disabled
   (`virsh net-autostart default --disable`). It adds its own firewall rules next to Docker's; Stage 2 should leave it off
   unless the user wants NAT guests.
@@ -416,3 +480,35 @@ step must install them with the same simulation.
   `%ProgramFiles%\Oracle\VirtualBox`. A VM started from an SSH session may be killed when the session ends; a
   one-shot scheduled task (`Register-ScheduledTask` + `Start-ScheduledTask`, then unregister) is the way to start it
   detached, and must be tested on a real host. Linux `startvm --type headless` already detaches.
+
+### Stage 2 (install; `widgets/vm` 0.4.0, 2026-12-01)
+
+Only two targets, per the owner decision: libvirt/KVM on Debian/Ubuntu (apt) and Hyper-V on Windows
+Pro/Enterprise/Education/Server. Everything else explains why there is no offer.
+
+- The scan now computes and saves `vm.install` (`offer`, `target`, `reason`, `blocker`, `summary`, `message`, `warning`,
+  `bosun_host`); the install action is a job (`vm.install`, admin) and only appears when the scan found nothing usable
+  and the host fits.
+- Linux: capability gate, `apt-get -s` parser and warning before and after `apt-get update` (core changes named with
+  versions, removals first, what they can mean, stronger on Bosun's own host), no pin and no refusal, dpkg-lock wait, `--no-install-recommends`, group add,
+  `libvirtd`/`virtqemud` start, NAT left off, post-install scan and an honest "reconnect/Rescan" message when the group
+  is not in this SSH session yet.
+- Windows: Server vs client command, SYSTEM scheduled task + result log so the install survives the SSH session,
+  restart-required outcome, and the existing `power` restart action with its own confirm. `install.ps1` includes
+  `hyperv_detect.ps1` + `scan.ps1` (detection and install helpers); `hyperv.ps1` keeps list and power for `vms.ps1` and
+  `control.ps1`. It uses the existing compressed bootstrap and does not add the stdin transport.
+- Tests: 81 in `src/lib/widgets/vm-package.test.ts` (apt parser and warning, offer decisions, command choice, restart,
+  idempotency, permissions, view conditions, script size/parse). The shell tests set `BOSUN_TEST_ROOT` to a fake Debian
+  root (with `/dev/kvm`, a `vmx` CPU flag and systemd) and stub the host tools on `PATH`, so they pass on the Alpine
+  image build as well as on Debian. `npx tsc --noEmit` and the full vitest suite pass. No real host install was run in
+  this stage.
+
+Live Stage 2 test (2026-12-02, package 0.4.0): libvirt on Ubuntu 24.04 (the core-package warning was shown) and Hyper-V
+on Windows Server 2025 (install -> Restart now -> Rescan -> 1 usable backend). Follow-ups fixed here:
+- `install.ps1` was 8088 characters after compression and failed the live Windows command line. `hyperv.ps1` was split
+  into `hyperv_detect.ps1` (detection/install helpers) and `hyperv.ps1` (list/power), and the size test now measures
+  the command as core sends it with 400 characters of headroom.
+- The install section is hidden once the install succeeded or a restart is pending; the card keeps the result note
+  (dismissable, and a Rescan clears it) and the Windows restart notice with Restart now + Rescan.
+- The Windows periodic list checks `vmms` and `Get-VM`, so a host that lost Hyper-V reports the backend as not
+  answering instead of showing the last VM list.

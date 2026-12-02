@@ -1,6 +1,7 @@
 # libvirt / KVM (included by detect.sh, vms.sh and control.sh). Reached as this account directly, or through `sudo -n`
 # when the scan recorded `access=sudo`; a domain is always named by its UUID.
 libvirt_detect() {
+  libvirt_note=''
   if ! have virsh && ! have libvirtd && ! have virtqemud; then
     add libvirt 'libvirt / KVM' false false false '' 0 'libvirt (virsh) is not installed' absent
     return
@@ -25,9 +26,11 @@ libvirt_detect() {
     libvirt_note='libvirt is installed but this account is not in the libvirt group and has no passwordless sudo'
   fi
   if [ "$proxmox_present" = true ]; then
-    add libvirt 'libvirt / KVM' true "$libvirt_running" false "$version" 0 'Proxmox manages VMs here' managed
+    libvirt_note='Proxmox manages VMs here'
+    add libvirt 'libvirt / KVM' true "$libvirt_running" false "$version" 0 "$libvirt_note" managed
   elif [ "$truenas_present" = true ]; then
-    add libvirt 'libvirt / KVM' true "$libvirt_running" false "$version" 0 'TrueNAS manages VMs here' managed
+    libvirt_note='TrueNAS manages VMs here'
+    add libvirt 'libvirt / KVM' true "$libvirt_running" false "$version" 0 "$libvirt_note" managed
   else
     add libvirt 'libvirt / KVM' true "$libvirt_running" "$libvirt_usable" "$version" "$vm_count" "$libvirt_note" "$([ "$libvirt_usable" = true ] && echo usable || echo installed)"
   fi

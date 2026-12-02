@@ -49,11 +49,83 @@ exists the button reads **Rescan**; the scan section stays reachable (collapsed)
 When the scan finds a usable backend, a periodic list asks only those backends (with the ids the scan found) and
 returns one row per VM. It is a `data` source with `when: { "field": "config.vm.usable_count", "gt": 0 }`, so on a host
 where the scan found nothing, the poller runs nothing at all. If a usable backend stops answering, the widget says so
-and points at **Rescan**; it never rescans on its own.
+and points at **Rescan**; it never rescans on its own. On Windows the periodic list first checks `vmms` and `Get-VM`:
+a missing or stopped service, or a failing `Get-VM`, reports Hyper-V as not answering, so the same notice replaces the
+last VM list instead of leaving it on screen as if it were live.
 
 The scan also records how the VM tools are reached (`vm.access`, empty or `sudo`) and passes it to every later script, so
 the list and the actions use the same elevation as the scan. A scan saved by an older version of the package has no
 `access`; the list then falls back to `sudo -n` when plain `virsh` does not answer. Nothing ever prompts for a password.
+
+### Install a VM solution
+
+When the saved scan found no usable backend, the widget offers to install one. The list is deliberately short:
+
+| Host | What Bosun installs | How |
+| --- | --- | --- |
+| Debian / Ubuntu with `/dev/kvm` and `vmx`/`svm` | libvirt / KVM | `apt-get install --no-install-recommends qemu-system-x86 qemu-utils libvirt-daemon-system libvirt-clients virtinst ovmf` |
+| Windows Server | Hyper-V | `Install-WindowsFeature Hyper-V -IncludeManagementTools` |
+| Windows Pro / Enterprise / Education | Hyper-V | `Enable-WindowsOptionalFeature -Online -FeatureName Microsoft-Hyper-V-All -All -NoRestart` |
+
+Bosun does not offer to install Incus, Proxmox VE, TrueNAS, VirtualBox or any other hypervisor. Windows Home, a Linux
+that is not Debian/Ubuntu, and a Linux host without hardware virtualisation get no install button: the widget explains
+that Bosun can install libvirt on Debian/Ubuntu and Hyper-V on Windows Pro/Server, names the host it found, and stops.
+
+The offer is computed by the scan from the capability fields it already stores (`kvm`, `cpu_virt`, `nested`, `is_vm`,
+the distribution, the Windows edition, `hyperv_capable`, `hyperv_enabled` and `HypervisorPresent`) and saved as
+`vm.install` with `offer`, `target`, `reason`, `blocker`, `summary`, `message`, `warning` and `bosun_host`. A blocker
+shows the reason and no button, for example "virtualization is off in the BIOS, or this host is a VM without nested
+virtualization", Windows Home, or a PC whose firmware cannot run Hyper-V. The confirm dialog lists exactly what the
+summary says will be installed or changed, plus the apt warning when the simulation would touch a core package.
+
+The install is a **widget job** (not a 60-second command), needs `vm.install`, and streams a `[step]` line for each
+change. A failure ends the job as failed with its `ERROR:` line. The install script scans the host again at the end and
+prints the new scan, so the widget updates in the same job.
+
+**libvirt (Debian / Ubuntu apt).** The scan runs `apt-get -s install …` (a simulation, nothing is changed) and parses
+it, so the confirm dialog can show what will happen. The install job runs the same simulation again, and once more
+after `apt-get update` so the warning reflects the refreshed package lists, and shows the warning in its steps. When the simulation would upgrade or remove a core package (`systemd`, `udev`, `libc6`,
+`linux-image*`, `docker*`, `containerd*`, `iptables`/`nftables`/`firewalld`/`ufw`), the warning names each package and
+version, lists removals first, and says what the change can mean:
+
+- a Docker or containerd change restarts running containers, including any Bosun runs;
+- a systemd change re-executes the service manager and restarts its units;
+- a libc6 change can require services to restart;
+- a kernel change only takes effect after a reboot;
+- a firewall change can briefly interrupt network rules.
+
+The warning is stronger when the host runs Bosun itself, because the install can restart Bosun and the page can drop
+out until it is back. It is a warning, not a refusal: the owner can still proceed, and the job installs what apt wants.
+There is no automatic `systemd-container` pin and no refusal on core changes. The simulation is only to show what will
+happen; if it cannot run, the job says so and continues.
+
+It never runs `apt upgrade` or `apt full-upgrade`, sets `DEBIAN_FRONTEND=noninteractive`, runs `apt-get update` first,
+and waits for the dpkg lock (30 × 4 s) with a clear error if it never clears. After the packages it adds the SSH
+account to the `libvirt` and `kvm` groups (when the groups exist), enables and starts `libvirtd` (or starts the modular
+`virtqemud.socket` when that is the unit the host has), and leaves libvirt's `default` NAT network inactive and not
+autostarted: it adds firewall rules next to Docker's. The result says how to enable it later
+(`virsh net-start default` and `virsh net-autostart default`).
+
+Group membership only applies to a new SSH session. The install verifies the result with the same elevation as the scan
+(`sudo -n` when the account is not root) and says plainly whether the account can use libvirt now or must reconnect and
+press **Rescan**.
+
+**Hyper-V (Windows).** The script chooses the Server role command or the client optional-feature command from the
+edition the scan found. A feature install can outlive the SSH session (OpenSSH kills its children), so the script writes
+a small PowerShell installer and runs it as a SYSTEM scheduled task named `BosunVMInstall`, then polls its state and its
+`%ProgramData%\Bosun\vm-install-result.json` log. A later install follows the same task if it is still running.
+
+Hyper-V always needs a restart. The job ends with **Restart required**, sets `vm.restart_required`, and the widget offers
+the existing host `power` restart action with its own confirmation. Bosun never restarts automatically. After the
+reboot, **Rescan** must find `vmms` running and `Get-VM` answering; the scan's `HypervisorPresent` handling is what makes
+that detection work on a PC whose firmware flag reads false under a hypervisor.
+
+Running install again on a host that already has the solution is safe: both scripts report that it is already installed
+and change nothing.
+
+After a successful install, or while `vm.restart_required` is true, the install section and its button are hidden: the
+card shows the result note and, on Windows, the restart notice with **Restart now** and **Rescan**. The result note has
+a Dismiss button and is also cleared by the next Rescan, which stores a fresh scan with no install result.
 
 ### The list
 
@@ -118,28 +190,46 @@ is refreshed; the VM stays "running" until the guest has stopped.
 - `vm.scan` (operator): run the scan.
 - `vm.control` (operator): start, shut down, reboot, suspend and resume.
 - `vm.force` (admin): force a VM off and reset it, which can lose unsaved data inside the guest.
+- `vm.install` (admin): install libvirt/KVM on Debian/Ubuntu or Hyper-V on Windows Pro/Server. It runs as root or
+  SYSTEM and changes the host.
+
+## Tests
+
+The shell tests in `src/lib/widgets/vm-package.test.ts` set `BOSUN_TEST_ROOT` to a temporary root with a Debian
+`/etc/os-release`, `/dev/kvm`, a `vmx` flag in `/proc/cpuinfo` and `/run/systemd/system`, and stub the host tools on
+`PATH` (`apt-get`, `dpkg`, `virsh`, `systemctl`, `id`, `getent`, `usermod`, `sudo`, `ps`, `systemd-detect-virt`,
+`docker`, `podman`). The scripts never read the machine running the tests, so the same suite passes on the Alpine image
+build.
 
 ## Files
 
-The scripts share `scripts/lib/common.sh` (number and text helpers, state normalisation, the row builder) and one
-fragment per supported backend, inserted at the top of each script by the manifest's `include`:
+The scripts share `scripts/lib/common.sh` (number and text helpers, state normalisation, the row builder), one fragment
+per supported backend, and the scan/install fragments, inserted at the top of each script by the manifest's `include`:
 
 - `scripts/lib/libvirt.sh`
-- `scripts/lib/hyperv.ps1`
+- `scripts/lib/hyperv.ps1`, `scripts/lib/hyperv_detect.ps1`
+- `scripts/lib/scan.sh` / `scripts/lib/scan.ps1`: the scan itself and the install offer, shared by detect and install
+- `scripts/lib/apt_install.sh`: the apt simulation parser and warning, Bosun-host check, lock wait and non-interactive runner
 
 - `scripts/detect.sh` / `scripts/detect.ps1`: the scan. One JSON object, printed once.
 - `scripts/vms.sh` / `scripts/vms.ps1`: the list of the usable backend ids given as `backends=a,b` and `access`. One JSON
   object with `vms`, `running_vms`, the per-backend status and the missing ones.
 - `scripts/control.sh` / `scripts/control.ps1`: one power action (`backend`, `id`, `op`, `access`). Prints `DONE …` or
   `ERROR: …` and exits non-zero.
+- `scripts/install.sh` / `scripts/install.ps1`: the Stage 2 install job. Prints `[step]` lines, the new scan JSON and
+  `DONE …`, or `ERROR: …` and exits non-zero.
 
 The package has no settings of its own, and every script parameter has a default except `backends` (which a scan always
 fills), so a widget saved by 0.2.0 keeps working without a rescan.
 
 Bosun sends a short PowerShell script as a plain `-EncodedCommand`, but a longer one as gzip + base64 + `iex`, which
-Microsoft Defender on hosts with old definitions flags (`Behavior:Win32/PShellCobStager.A`). The three Windows scripts
-grew past the plain limit, so they use the compressed form; a test asserts that each still fits core's command-line
-limit. Sending Windows scripts on stdin (no command-line limit at all) is a core follow-up; it is not VM-specific.
+Microsoft Defender on hosts with old definitions flags (`Behavior:Win32/PShellCobStager.A`). The four Windows scripts
+grew past the plain limit, so they use the compressed form. A test builds each command exactly as core sends it
+(parameters, job id and core's UTF-8 preamble included) and asserts that it fits core's command-line limit with 400
+characters to spare. The Hyper-V helpers are split so each script carries only what it calls: `hyperv_detect.ps1`
+(detection and install helpers, for `detect.ps1` and `install.ps1`) and `hyperv.ps1` (list and power, for `vms.ps1` and
+`control.ps1`). `install.ps1` is still the largest; it adds no new transport and does
+not use the stdin transport from `feature/windows-stdin-transport`. Sending Windows scripts on stdin (no command-line limit at all) is a core follow-up; it is not VM-specific.
 
 Core switches every Windows script to UTF-8 output before it runs (`[Console]::OutputEncoding` and `$OutputEncoding`), so
 the ` · ` separator in a row and a VM name with an accent reach Bosun as they are instead of as `?`. That is generic,

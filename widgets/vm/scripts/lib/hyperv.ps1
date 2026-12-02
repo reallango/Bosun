@@ -1,18 +1,5 @@
-# Hyper-V (included by detect.ps1, vms.ps1 and control.ps1). The SSH account must be an Administrator or in the
+# Hyper-V (list and power; included by vms.ps1 and control.ps1). The SSH account must be an Administrator or in the
 # "Hyper-V Administrators" group. Only Get-VM takes -Id; the power cmdlets take the VM object (never a name).
-function HVDetect {
-  $gv = Get-Command Get-VM
-  $en = [bool](Get-Service vmms)
-  $u = $false; $c = 0; $note = ''
-  if ($gv) { try { $l = @(Get-VM -ErrorAction Stop); $u = $true; $c = $l.Count } catch { $note = 'Hyper-V is installed but not reachable' } }
-  elseif ($en) { $note = 'Hyper-V is enabled but Get-VM is missing' }
-  else { $note = 'Hyper-V is not installed' }
-  $ver = if ($en) { [string](Get-Item "$env:SystemRoot\System32\vmms.exe").VersionInfo.ProductVersion } else { '' }
-  Add 'hyperv' 'Hyper-V' ([bool]($en -or $gv)) $u $ver $c $note
-}
-
-# AutomaticStartAction is Nothing, StartIfRunning or Start (older documentation also writes Always): the row reports the
-# real value, not just "on". The words are the ones libvirt uses too: always, if-running, never.
 function HVStart($v) {
   switch -Regex ([string]$v.AutomaticStartAction) { '^(Start|Always)$' { 'always' } '^StartIfRunning$' { 'if-running' } default { 'never' } }
 }
@@ -37,7 +24,10 @@ function HVRow($v) {
 }
 
 function HVList($id) {
-  if (-not (Get-Command Get-VM -ErrorAction SilentlyContinue)) { Fail $id 'Hyper-V is no longer installed; Rescan to look again'; return }
+  $gv = Get-Command Get-VM -ErrorAction SilentlyContinue
+  $svc = Get-Service vmms -ErrorAction SilentlyContinue
+  if (-not $gv -or -not $svc) { Fail $id 'Hyper-V is no longer installed; Rescan to look again'; return }
+  if ([string]$svc.Status -ne 'Running') { Fail $id 'Hyper-V is not running; Rescan to look again'; return }
   try { $list = @(Get-VM -ErrorAction Stop) } catch { Fail $id 'Hyper-V no longer answers for this account; Rescan to look again'; return }
   $n = 0; $r = 0
   foreach ($v in $list) {
