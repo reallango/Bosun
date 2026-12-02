@@ -219,9 +219,9 @@ lower-case text. A paused VM shows
 its frozen frame; input is refused until it is resumed.
 
 Keyboard input uses `Msvm_Keyboard` (`PressKey`/`ReleaseKey`/`TypeKey` for VK codes, `TypeCtrlAltDel`). Mouse input
-uses `Msvm_SyntheticMouse` (`SetAbsolutePosition`, `ClickButton`, `SetScrollPosition`) and
-needs the guest's Hyper-V integration services: without them the console says "mouse input needs Hyper-V integration
-services in the guest" instead of silently doing nothing. The first thumbnail request can return 32775 while the guest's
+uses `Msvm_SyntheticMouse` (`SetAbsolutePosition`, `ClickButton`, `SetScrollPosition`; scroll deltas are Windows wheel
+units, 120 per notch) and needs the guest's Hyper-V integration services: without them the console says "mouse input
+needs Hyper-V integration services in the guest" instead of silently doing nothing. The first thumbnail request can return 32775 while the guest's
 video device is still starting; the script and core retry briefly before reporting that.
 
 The display action kind, the session, the page, the bridge, the RFB client, the snapshot frame decoder and the six MCP
