@@ -25,6 +25,26 @@ const paging = (): Record<string, Schema> => ({
   limit: int('Maximum rows to return.', { minimum: 1, maximum: 500 }),
 });
 
+/**
+ * Routes guarded by requireUserOrFullKey (directly or through requirePackageAdmin): only a Full access API key or a
+ * signed-in user may call them. They stay listed so a client can see the feature exists, but a grant cannot unlock them.
+ */
+const FULL_ACCESS_ONLY_ROUTES = new Set([
+  'cluster/actions', 'cluster/config', 'db/export', 'db/import',
+  'permission-groups', 'permission-groups/[groupId]', 'permissions',
+  'server-groups', 'server-groups/[groupId]',
+  'servers/[serverId]/bosun', 'servers/[serverId]/portainer',
+  'servers/[serverId]/portainer/detach', 'servers/[serverId]/portainer/import',
+  'servers/[serverId]/portainer/stacks', 'system/update',
+  'users', 'users/[userId]', 'users/[userId]/groups',
+  'widget-packages', 'widget-packages/[id]', 'widget-packages/[id]/export',
+  'widget-packages/[id]/secrets', 'widget-packages/available', 'widget-packages/import',
+  'widget-packages/install', 'widget-packages/settings',
+  'widget-repositories', 'widget-repositories/[id]', 'widget-repositories/import',
+]);
+
+const FULL_ACCESS_NOTE = 'Needs a Full access API key or a signed-in user; an access request cannot grant this.';
+
 interface Def {
   name: string;
   title: string;
@@ -62,11 +82,12 @@ function def(d: Def): CatalogTool {
     ...(required.length ? { required } : {}),
     additionalProperties: false,
   };
+  const fullAccessOnly = FULL_ACCESS_ONLY_ROUTES.has(d.route);
   return {
     kind: 'rest',
     name: d.name,
     title: d.title,
-    description: d.description,
+    description: fullAccessOnly ? `${d.description} ${FULL_ACCESS_NOTE}` : d.description,
     inputSchema,
     annotations: {
       readOnlyHint: d.readOnly === true,
@@ -86,6 +107,7 @@ function def(d: Def): CatalogTool {
     },
     routes: [`${d.method} ${d.route}`, ...(d.extraRoutes ?? [])],
     ...(d.confirmText ? { requiresConfirm: true, confirmText: d.confirmText } : {}),
+    ...(fullAccessOnly ? { fullAccessOnly: true } : {}),
   };
 }
 

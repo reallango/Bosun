@@ -68,7 +68,7 @@ describe('MCP widget actions', () => {
     expect(confirmProblem({ confirm: { title: 'Restart {name}?', destructive: false } }, true, { name: 'web' })).toBeNull();
   });
 
-  it('returns the REST access-request hint when permission is refused', async () => {
+  it('returns a structured access-request error when permission is refused', async () => {
     const denied = NextResponse.json(
       {
         data: null,
@@ -86,9 +86,28 @@ describe('MCP widget actions', () => {
     const result = await callWidgetAction(ctx, restart, { server_id: 's1', name: 'web', force: true, confirm: true }, d);
     expect(result.isError).toBe(true);
     expect(result.content[0].text).toContain('Not permitted');
+    expect(result.content[0].text).toContain('You do not hold "Manage the sample" (sample.manage).');
     expect(result.content[0].text).toContain('POST /api/access-requests');
     expect(result.content[0].text).toContain('"permission":"sample.manage"');
     expect(result.content[0].text).toContain('"server_id":"s1"');
+    expect(result.content[0].text).toContain('access_request_wait');
+    expect(result.structuredContent).toMatchObject({
+      permission: 'sample.manage',
+      permission_label: 'Manage the sample',
+      server_id: 's1',
+      access_request: { kind: 'grant', permission: 'sample.manage', server_id: 's1' },
+      one_time_request: { kind: 'one_time', server_id: 's1', widget_type: 'sample_widget', action_id: 'restart' },
+    });
+    expect(d.runWidgetAction).not.toHaveBeenCalled();
+  });
+
+  it('keeps a hidden server a 404 through a tool that is now always listed', async () => {
+    const listed = buildWidgetTools([sampleSource], () => ({ held: false, denied: false }))
+      .find(t => t.actionId === 'status')!;
+    const d = deps({ serverVisible: async () => false });
+    const result = await callWidgetAction(ctx, listed, { server_id: 'hidden' }, d);
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toContain('Server not found: hidden');
     expect(d.runWidgetAction).not.toHaveBeenCalled();
   });
 });

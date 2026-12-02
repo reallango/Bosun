@@ -126,6 +126,21 @@ function denied(grants: readonly Grant[], permission: string, server: ServerCont
     && (g.resource ? !opts.anyResource && resourceCovers(g.resource, opts.resource) : true));
 }
 
+/**
+ * Is `permission` explicitly denied on `server` by an unlimited deny grant? A deny limited to one stack or container
+ * does not deny the permission for the whole server (it only hides that resource), so it does not count here.
+ */
+export function explicitlyDenied(
+  grants: readonly Grant[],
+  permission: string,
+  server: ServerContext | null | undefined,
+  extra: readonly PermissionDef[] = [],
+  now = Date.now(),
+): boolean {
+  if (!permissionDef(permission, extra)) return false;
+  return denied(grants.filter(g => grantActive(g, now)), permission, server, extra, {});
+}
+
 /** Is there any deny grant that could apply to `permission` on some server? */
 function mayBeDenied(grants: readonly Grant[], permission: string, extra: readonly PermissionDef[]): boolean {
   if (!grants.some(g => g.effect === 'deny')) return false;

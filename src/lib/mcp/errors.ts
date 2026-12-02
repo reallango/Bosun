@@ -1,4 +1,6 @@
 /** Turn the REST API's error bodies into MCP tool errors, keeping the access-request hint. */
+import type { ToolResult } from './types';
+import { errorResult } from './format';
 
 export interface RestError {
   message?: string;
@@ -6,6 +8,79 @@ export interface RestError {
   permission?: string;
   resource?: unknown;
   request?: { endpoint?: string; body?: unknown };
+}
+
+export interface PermissionErrorContext {
+  permission?: string;
+  permissionLabel?: string;
+  serverId?: string;
+  resource?: { kind: string; name: string } | null;
+  /** Widget action tools can offer a one-time run as well as a grant. */
+  widgetType?: string;
+  actionId?: string;
+  params?: Record<string, unknown>;
+}
+
+function restError(body: unknown): RestError | undefined {
+  return body && typeof body === 'object' ? (body as { error?: RestError }).error : undefined;
+}
+
+/**
+ * A structured "you do not hold this permission" tool error: names the permission and gives the exact
+ * `access_request` call (a grant, or for an action also a one-time run) and the `access_request_wait` follow-up.
+ */
+export function permissionErrorFromBody(body: unknown, fallback: string, ctx: PermissionErrorContext = {}): ToolResult {
+  const error = restError(body);
+  const requestBody = error?.request?.body && typeof error.request.body === 'object'
+    && typeof (error.request.body as Record<string, unknown>).permission === 'string'
+    ? error.request.body as Record<string, unknown>
+    : undefined;
+  const permission = (typeof requestBody?.permission === 'string' ? requestBody.permission : undefined)
+    ?? error?.permission
+    ?? ctx.permission;
+  const label = ctx.permissionLabel ?? permission ?? 'this permission';
+  const serverId = ctx.serverId
+    ?? (typeof requestBody?.server_id === 'string' ? requestBody.server_id : undefined);
+  const resource = ctx.resource
+    ?? (error?.resource && typeof error.resource === 'object' ? error.resource as { kind: string; name: string } : null);
+  const grant = requestBody ?? {
+    kind: 'grant',
+    ...(permission ? { permission } : {}),
+    ...(serverId ? { server_id: serverId } : {}),
+    ...(resource ? { resource: { kind: resource.kind, name: resource.name } } : {}),
+    reason: '<why>',
+  };
+  const oneTime = ctx.widgetType && ctx.actionId
+    ? {
+      kind: 'one_time',
+      ...(serverId ? { server_id: serverId } : {}),
+      widget_type: ctx.widgetType,
+      action_id: ctx.actionId,
+      params: ctx.params ?? {},
+      reason: '<why>',
+    }
+    : null;
+  const text = [
+    error?.message || fallback,
+    permission ? `You do not hold "${label}" (${permission}).` : 'You do not hold the permission this needs.',
+    `Call access_request with ${JSON.stringify(grant)}${oneTime ? `, or for a single run ${JSON.stringify(oneTime)}` : ''}, then access_request_wait with the returned request id. The same body works with ${error?.request?.endpoint ?? 'POST /api/access-requests'}.`,
+  ].join('\n');
+  return errorResult(text, {
+    ...(error ? { error } : {}),
+    permission: permission ?? null,
+    permission_label: label,
+    server_id: serverId ?? null,
+    access_request: grant,
+    ...(oneTime ? { one_time_request: oneTime } : {}),
+  });
+}
+
+export async function permissionErrorFromResponse(response: Response, fallback: string, ctx: PermissionErrorContext = {}): Promise<ToolResult> {
+  try {
+    return permissionErrorFromBody(await response.json(), fallback, ctx);
+  } catch {
+    return permissionErrorFromBody(null, fallback, ctx);
+  }
 }
 
 export function toolErrorFromBody(body: unknown, fallback: string): string {
