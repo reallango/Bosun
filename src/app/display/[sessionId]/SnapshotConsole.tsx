@@ -21,6 +21,13 @@ interface Props {
 
 const MIN_INTERVAL_MS = 500;
 const MAX_INTERVAL_MS = 3000;
+const TYPE_BATCH_MS = 40;
+
+/** A key that produces one printable character (letters, digits, punctuation, space). */
+function isPrintableKey(event: KeyboardEvent<HTMLDivElement>): boolean {
+  const chars = Array.from(event.key);
+  return chars.length === 1 && chars[0] >= ' ' && chars[0] !== '\x7f';
+}
 
 /**
  * A polled console: the host returns a frame, the page shows it, and clicks/scrolls/keys go back through Bosun's own
@@ -33,6 +40,10 @@ export const SnapshotConsole = forwardRef<SnapshotConsoleHandle, Props>(function
   const frameUrlRef = useRef<string | null>(null);
   const clickTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastScroll = useRef(0);
+  const sendQueue = useRef<Promise<void>>(Promise.resolve());
+  const printableText = useRef('');
+  const printableTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rawKeys = useRef(new Set<number>());
   const [frameUrl, setFrameUrl] = useState<string | null>(null);
   const [keyboard, setKeyboard] = useState(false);
   const [text, setText] = useState('');
@@ -41,6 +52,7 @@ export const SnapshotConsole = forwardRef<SnapshotConsoleHandle, Props>(function
   useEffect(() => () => {
     if (frameUrlRef.current) URL.revokeObjectURL(frameUrlRef.current);
     if (clickTimer.current) clearTimeout(clickTimer.current);
+    if (printableTimer.current) clearTimeout(printableTimer.current);
   }, []);
 
   const api = useCallback((suffix: string) => `${displayBasePath(window.location)}/api/display/${encodeURIComponent(sessionId)}${suffix}`, [sessionId]);
@@ -57,9 +69,42 @@ export const SnapshotConsole = forwardRef<SnapshotConsoleHandle, Props>(function
     }
   }, [api]);
 
-  const fire = useCallback((body: Record<string, unknown>) => {
-    void send(body).catch(err => onStatusRef.current('error', err instanceof Error ? err.message : String(err)));
+  // Requests leave the page in the order they were made, so a TypeText batch cannot overtake the key event after it.
+  const enqueue = useCallback((body: Record<string, unknown>) => {
+    const next = sendQueue.current.then(() => send(body));
+    sendQueue.current = next.catch(err => {
+      onStatusRef.current('error', err instanceof Error ? err.message : String(err));
+    });
+    return next;
   }, [send]);
+
+  const flushPrintable = useCallback(async () => {
+    if (printableTimer.current) {
+      clearTimeout(printableTimer.current);
+      printableTimer.current = null;
+    }
+    const text = printableText.current;
+    printableText.current = '';
+    if (text) await enqueue({ action: 'type', text });
+  }, [enqueue]);
+
+  const fire = useCallback((body: Record<string, unknown>) => {
+    void flushPrintable().then(() => enqueue(body)).catch(() => undefined);
+  }, [flushPrintable, enqueue]);
+
+  const queuePrintable = useCallback((key: string) => {
+    printableText.current += key;
+    if (printableText.current.length >= 1000) {
+      void flushPrintable().catch(() => undefined);
+      return;
+    }
+    if (!printableTimer.current) {
+      printableTimer.current = setTimeout(() => {
+        printableTimer.current = null;
+        void flushPrintable().catch(() => undefined);
+      }, TYPE_BATCH_MS);
+    }
+  }, [flushPrintable]);
 
   useEffect(() => {
     let cancelled = false;
@@ -152,13 +197,25 @@ export const SnapshotConsole = forwardRef<SnapshotConsoleHandle, Props>(function
   const onKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
     if (!keyboard) return;
     event.preventDefault();
-    if (event.keyCode) fire({ action: 'vk', vk: event.keyCode, down: true });
-  }, [fire, keyboard]);
+    const printable = isPrintableKey(event) && !event.ctrlKey && !event.metaKey && !event.altKey;
+    if (printable) {
+      // Printable characters become one TypeText call per short batch: far fewer SSH execs, and no raw keystroke log.
+      queuePrintable(event.key);
+      return;
+    }
+    if (!event.keyCode) return;
+    rawKeys.current.add(event.keyCode);
+    // fire() flushes pending text first, so the guest sees the batch before this key event.
+    fire({ action: 'vk', vk: event.keyCode, down: true });
+  }, [fire, keyboard, queuePrintable]);
 
   const onKeyUp = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
     if (!keyboard) return;
     event.preventDefault();
-    if (event.keyCode) fire({ action: 'vk', vk: event.keyCode, down: false });
+    // Only release keys whose key-down was sent raw. A printable character is already in a TypeText batch.
+    if (!event.keyCode || !rawKeys.current.has(event.keyCode)) return;
+    rawKeys.current.delete(event.keyCode);
+    fire({ action: 'vk', vk: event.keyCode, down: false });
   }, [fire, keyboard]);
 
   const fullscreen = useCallback(() => {
@@ -203,7 +260,15 @@ export const SnapshotConsole = forwardRef<SnapshotConsoleHandle, Props>(function
       <div className="flex flex-wrap items-center gap-2 border-t border-gray-800 bg-gray-950 px-2 py-1.5 text-xs">
         <button
           type="button"
-          onClick={() => { setKeyboard(value => !value); containerRef.current?.focus(); }}
+          onClick={() => {
+            if (keyboard) {
+              for (const code of Array.from(rawKeys.current)) fire({ action: 'vk', vk: code, down: false });
+              rawKeys.current.clear();
+              void flushPrintable().catch(() => undefined);
+            }
+            setKeyboard(value => !value);
+            containerRef.current?.focus();
+          }}
           className={`rounded border px-2 py-1 ${keyboard ? 'border-emerald-600 bg-emerald-900/40 text-emerald-200' : 'border-gray-700 hover:bg-gray-800'}`}
         >
           Keyboard capture: {keyboard ? 'on' : 'off'}

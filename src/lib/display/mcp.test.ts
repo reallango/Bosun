@@ -172,6 +172,18 @@ describe('callDisplayTool actions and audit', () => {
     expect(details).not.toContain('hunter2');
   });
 
+  it('types a single printable display_key and logs only its length', async () => {
+    resetCalls();
+    const d = deps();
+    const r = await callDisplayToolWithDeps(ctx, tool('display_key'), { session_id: session.id, keys: 'q' }, d.deps);
+    expect(r.isError).toBeFalsy();
+    expect(calls.type).toEqual(['q']);
+    expect(calls.key).toEqual([]);
+    const details = String(d.audits[0]?.details ?? '');
+    expect(details).toContain('key 1 character');
+    expect(details).not.toContain('q');
+  });
+
   it('routes every MCP tool through a snapshot session endpoint', async () => {
     resetCalls();
     const d = deps();

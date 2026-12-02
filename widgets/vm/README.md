@@ -139,8 +139,9 @@ the console is reachable from the network.
 `protocol=snapshot`, `provider=hyperv` and the VM name; core polls `console-screenshot.ps1` (a `GetVirtualSystemThumbnailImage`
 frame at the VM's native resolution, capped at 1280 wide and ~1.5 MP so it fits the script output limit) and sends input through `console-input.ps1`. The browser page
 shows the frame as an image (about 1-2 frames per second, adaptive and paused when the tab is hidden), maps clicks and
-scrolls to guest coordinates, has a text box + **Send text**, a **Keyboard capture** mode that forwards key down/up as
-Windows virtual-key codes, and the same toolbar (Ctrl+Alt+Del, Paste text, Fullscreen, Reconnect). A paused VM shows
+scrolls to guest coordinates, has a text box + **Send text**, a **Keyboard capture** mode that batches printable
+characters into `TypeText` calls and sends only non-printing keys/modifiers as virtual-key down/up, and the same toolbar
+(Ctrl+Alt+Del, Paste text, Fullscreen, Reconnect). A paused VM shows
 its frozen frame; input is refused until it is resumed.
 
 Keyboard input uses `Msvm_Keyboard` (`TypeText` for text, `TypeKey`/`PressKey`/`ReleaseKey` for key codes,
@@ -158,7 +159,9 @@ image, and `display_type` sends text through the provider (Hyper-V's `TypeText` 
 The same display is available to an AI through the core MCP tools `display_screenshot`, `display_click`, `display_move`,
 `display_scroll`, `display_type` and `display_key` (they take the display session id, or `server_id` + `vm_id`). Each
 tool says to take a screenshot first and another after the action. Input actions are audited with their coordinates;
-typed text is audited by its length only, never its content.
+typed text is audited by its length only, never its content. Raw keyboard capture never writes key codes: key-downs are
+counted per session and one `display.input` row ("keyboard: N keys") is written on close/expiry or once a minute. A
+single printable `display_key` is logged as "key 1 character"; named combinations keep their names.
 
 ## Permissions
 

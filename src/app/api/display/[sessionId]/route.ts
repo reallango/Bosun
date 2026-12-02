@@ -4,6 +4,7 @@ import { hasPermission } from '@/lib/permissions/authorize';
 import { fail, ok } from '@/lib/api/response';
 import { logAudit } from '@/lib/audit/logger';
 import { closeDisplaySession, displaySessionInfo, getDisplaySession, sessionConnectable, sessionUsable } from '@/lib/display/session';
+import { flushDisplayKeyAudit } from '@/lib/display/key-audit';
 
 /**
  * The console page's own view of its display session: the name, protocol, warning and (for the owner only) the VNC
@@ -39,6 +40,7 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
     return fail('This console session has expired or belongs to someone else.', 404, 'DISPLAY_SESSION_NOT_FOUND');
   }
   await closeDisplaySession(session.id);
+  await flushDisplayKeyAudit(session.id);
   await logAudit({
     userId: auth.userId, serverId: session.serverId, action: 'display.close', status: 'success',
     details: `session ${session.id} closed from the console page`, ipAddress: clientIp(request) ?? undefined,

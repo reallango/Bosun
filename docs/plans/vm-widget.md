@@ -144,8 +144,9 @@ After an install the widget runs Scan again automatically.
     optional `password`/`name`/`warning`. Core owns the session, the console page (`/display/<sessionId>`), the
     ws-server bridge, the bundled noVNC page and the `display_*` MCP tools (screenshot, click, move, scroll, type, key).
   - Widget API level 22 adds `display.screenshot` and `display.input` script ids (or `display.type: "snapshot"`). The same page polls
-    the screenshot script (RGB565 -> PNG in core), maps clicks/scrolls to guest coordinates and forwards key down/up;
-    the same six MCP tools route by endpoint type. A session stores the provider config (V36 `display_sessions.config`).
+    the screenshot script (RGB565 -> PNG in core), maps clicks/scrolls to guest coordinates and batches printable keys
+    into `TypeText` (only non-printing keys/modifiers are raw VK events); the same six MCP tools route by endpoint type.
+    A session stores the provider config (V36 `display_sessions.config`).
   - libvirt: `virsh domdisplay --type vnc <uuid>` gives the VNC display number (0, 1, ...), not the TCP port. The
     live `dumpxml` graphics `port` is the port (autoport is resolved there); 5900 + the display number is the fallback
     when the XML has none or `-1`. `dumpxml --security-info` supplies a VNC password; if that is not permitted, the
@@ -435,6 +436,12 @@ Open follow-ups:
   (extended by each frame) rather than the VNC connect window; the page closes it on `pagehide`.
 - `enable_console` on Windows says Hyper-V always has a snapshot console, so there is nothing to enable. Paused VMs show
   the last frame but refuse input until resumed.
+- Audit: raw VK events are counted per session and written as one `display.input` row ("keyboard: N keys") on close or
+  once a minute, never with codes. A single printable `display_key` is logged as "key 1 character"; named combinations
+  keep their names. `display_type` remains length-only. Browser input and MCP input share the same rule.
+- Input ordering: the page sends its requests sequentially and the snapshot input route serialises each session, so a
+  fast typist cannot get key-up before key-down. Printable moves are batched into `TypeText` at the page and for a
+  single-printable `display_key`.
 - The Hyper-V console helpers live in their own `scripts/lib/hyperv_console.ps1`, included only by `display.ps1`,
   `console-screenshot.ps1` and `console-input.ps1`; `hyperv.ps1` stays the scan/list/control fragment. This keeps the
   console code out of commands that do not use it and keeps a clean merge with the Stage 2 `hyperv_detect.ps1` split.
@@ -442,8 +449,10 @@ Open follow-ups:
   `console-screenshot` 4396, `display` 4360, `vms` 4152, `control` 3828, `enable-console` 1786; the smallest headroom is
   3268 characters (test asserts >= 400).
 - Tested: RGB565 parsing/PNG scaling, the snapshot driver's script calls, keysym -> Windows VK mapping, snapshot session
-  endpoint/config, MCP routing by session endpoint, the VM manifest/scripts, type-check and the full vitest suite.
-  Not tested against a live Hyper-V host in this environment; PowerShell syntax was reviewed but not executed.
+  endpoint/config, MCP routing by session endpoint, raw-key audit aggregation (no codes or printable characters),
+  per-session input ordering, the VM manifest/scripts, type-check and the full vitest suite. Not tested against a live
+  Hyper-V host in this environment; PowerShell syntax was reviewed but not executed, and the browser batching was not
+  exercised in a real browser here.
 
 ## Later backends (parked)
 
