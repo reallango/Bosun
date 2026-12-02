@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'fs';
+import { createHash } from 'crypto';
 import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
@@ -719,7 +720,7 @@ exit 0
     clear();
     fs.mkdirSync(imageDir, { recursive: true });
     const content = 'hello';
-    const sha = require('crypto').createHash('sha256').update(content).digest('hex');
+    const sha = createHash('sha256').update(content).digest('hex');
     const curlStub = `#!/bin/sh
 out=''
 head=0
