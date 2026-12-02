@@ -56,7 +56,7 @@ libvirt_rows() {
   run $virsh_cmd list --all --uuid --name > "$uuids" 2>/dev/null || : > "$uuids"
   awk -v uuidfile="$uuids" '
     BEGIN {
-      while ((getline l < uuidfile) > 0) { sub(/^[ \t]+/, "", l); n = index(l, " "); if (n > 0) byname[substr(l, n + 1)] = substr(l, 1, n - 1) }
+      while ((getline l < uuidfile) > 0) { sub(/^[ \t]+/, "", l); sub(/[ \t]+$/, "", l); n = index(l, " "); if (n > 0) byname[substr(l, n + 1)] = substr(l, 1, n - 1) }
     }
     function flush() {
       if (name == "" && uuid == "") return

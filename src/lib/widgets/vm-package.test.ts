@@ -479,7 +479,7 @@ exit 0
   const poolVirshStub = (poolPath = path.join(imageDir, 'lab')) => `#!/bin/sh
 echo "$*" >> "$BOSUN_TEST_ROOT/virsh.log"
 case "$*" in
-  *"pool-list"*) printf 'default\\nlab\\n'; exit 0 ;;
+  *"pool-list"*) printf 'default   \\nlab         \\n'; exit 0 ;;
   *"pool-dumpxml default"*) echo "<pool><path>$BOSUN_TEST_ROOT/var/lib/libvirt/images</path></pool>"; exit 0 ;;
   *"pool-dumpxml lab"*) echo "<pool><path>${poolPath}</path></pool>"; exit 0 ;;
   *"pool-destroy lab"*) exit 0 ;;
@@ -544,6 +544,58 @@ exit 0
     expect(readLog('virt-install.args')).toBe('');
   });
 
+  it('reports virsh\'s reason when start fails after define and keeps the VM', () => {
+    clear();
+    const iso = path.join(TEST_ROOT, 'start-fail.iso');
+    fs.writeFileSync(iso, 'iso');
+    const virsh = `#!/bin/sh
+echo "$*" >> "$BOSUN_TEST_ROOT/virsh.log"
+case "$*" in
+  *"pool-list"*) echo default; exit 0 ;;
+  *"pool-dumpxml"*) echo "<pool><path>$BOSUN_TEST_ROOT/var/lib/libvirt/images</path></pool>"; exit 0 ;;
+  *"list --all"*) exit 0 ;;
+  *dominfo*) exit 1 ;;
+  *define*) exit 0 ;;
+  *start*) echo "error: Failed to start domain 'startfail'" >&2; exit 1 ;;
+esac
+exit 0
+`;
+    const r = runScript('create-iso.sh', {
+      name: 'startfail', vcpus: '2', memory: '2048', disk: '10', iso, ostype: 'linux', network: 'none', start: 'true', access: 'direct',
+    }, { virsh, 'virt-install': virtInstallStub, 'qemu-img': qemuImgStub });
+    expect(r.status).not.toBe(0);
+    expect(r.stdout).toContain("the VM was defined but it could not start: Failed to start domain 'startfail'");
+    const calls = readLog('virsh.log');
+    expect(calls).toContain('define');
+    expect(calls).toContain('start startfail');
+    expect(calls).not.toContain('undefine');
+    fs.rmSync(path.join(imageDir, 'startfail'), { recursive: true, force: true });
+  });
+
+  it('uses the first virt-install ERROR line instead of the generic last hint', () => {
+    clear();
+    const base = path.join(imageDir, 'bosun-cloud', 'ubuntu-24.04.qcow2');
+    fs.mkdirSync(path.dirname(base), { recursive: true });
+    fs.writeFileSync(base, 'base');
+    const fail = `#!/bin/sh
+cat >&2 <<'ERR'
+ERROR    Network not found: no network with matching name 'nosuchnet'
+Domain installation does not appear to have been successful.
+If it was, you can restart your domain by running:
+  virsh --connect qemu:///system start test
+otherwise, please restart your installation.
+ERR
+exit 1
+`;
+    const r = runScript('create-cloud.sh', {
+      name: 'lab', vcpus: '2', memory: '2048', disk: '20', image: 'ubuntu-24.04', username: 'ubuntu',
+      ssh_key: 'ssh-ed25519 AAAA test', password_hash: '', network: 'none', access: 'direct',
+    }, { virsh: virshStub('shut off'), 'virt-install': fail, 'qemu-img': qemuImgStub });
+    expect(r.status).not.toBe(0);
+    expect(r.stdout).toContain("Network not found: no network with matching name 'nosuchnet'");
+    expect(r.stdout).not.toContain('otherwise, please restart');
+  });
+
   it('creates a cloud VM from an overlay and passes only the password hash in cloud-init', () => {
     clear();
     const base = path.join(imageDir, 'bosun-cloud', 'ubuntu-24.04.qcow2');
@@ -586,7 +638,7 @@ exit 1
     }, { virsh: poolVirshStub(path.join(imageDir, 'lab')), 'virt-install': fail, 'qemu-img': qemuImgStub });
     expect(r.status).not.toBe(0);
     const calls = readLog('virsh.log');
-    expect(calls).toContain('pool-undefine lab');
+    expect(calls).toMatch(/pool-undefine lab\n/);
     expect(calls).not.toContain('pool-undefine default');
   });
 
@@ -826,7 +878,7 @@ exec /usr/bin/id "$@"
     expect(calls).toContain('sudo rm -f');
   });
 
-  it('removes only the storage pool whose target is the VM folder', () => {
+  it('removes only the storage pool whose target is the VM folder (padded pool names)', () => {
     clear();
     const dir = path.join(imageDir, 'lab');
     fs.rmSync(dir, { recursive: true, force: true });
@@ -839,8 +891,8 @@ exec /usr/bin/id "$@"
     }, { virsh: poolVirshStub(dir) });
     expect(r.status, r.stderr).toBe(0);
     const calls = readLog('virsh.log');
-    expect(calls).toContain('pool-destroy lab');
-    expect(calls).toContain('pool-undefine lab');
+    expect(calls).toMatch(/pool-destroy lab\n/);
+    expect(calls).toMatch(/pool-undefine lab\n/);
     expect(calls).not.toContain('pool-destroy default');
     expect(calls).not.toContain('pool-undefine default');
     expect(fs.existsSync(disk)).toBe(false);
@@ -861,7 +913,7 @@ exit 1
     }, { virsh: poolVirshStub(dir), 'virt-install': fail, 'qemu-img': qemuImgStub });
     expect(r.status).not.toBe(0);
     const calls = readLog('virsh.log');
-    expect(calls).toContain('pool-undefine lab');
+    expect(calls).toMatch(/pool-undefine lab\n/);
     expect(calls).not.toContain('pool-undefine default');
   });
 

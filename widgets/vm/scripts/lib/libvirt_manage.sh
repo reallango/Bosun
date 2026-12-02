@@ -37,7 +37,7 @@ lv_pool_path() {
   # The path of the named pool, or of the first pool that has one.
   _pool=${1:-}
   if [ -z "$_pool" ]; then
-    _pool=$($virsh_cmd pool-list --all --name 2>/dev/null | sed -n '1p')
+    _pool=$($virsh_cmd pool-list --all --name 2>/dev/null | sed -n '1p' | sed 's/[[:space:]]*$//')
   fi
   [ -n "$_pool" ] || return 1
   $virsh_cmd pool-dumpxml "$_pool" 2>/dev/null | sed -n 's|.*<path>\(.*\)</path>.*|\1|p' | sed -n '1p'
@@ -140,11 +140,23 @@ lv_json_isos() {
   rm -f "$_list" "$_list.u"
 }
 
+lv_error_reason() {
+  # Prefer the first stderr line with ERROR; virt-install's last line is often a generic "otherwise, please restart"
+  # hint. Strip a leading timestamp and the ERROR label, then cap the result.
+  _err=$1
+  _line=$(grep -i -m1 'ERROR' "$_err" 2>/dev/null | sed -n '1p')
+  [ -n "$_line" ] || _line=$(sed -n '$p' "$_err" 2>/dev/null)
+  printf '%s' "$_line" | sed -e 's/^[[:space:]]*//' -e 's/^\[[^]]*\][[:space:]]*//' \
+    -e 's/^[0-9][0-9T:._-]*[[:space:]]*//' -e 's/^[0-9][0-9:._-]*[[:space:]]*//' \
+    -e 's/^[Ee][Rr][Rr][Oo][Rr][[:space:]:]*//' | cut -c1-300
+}
+
 lv_remove_pool_path() {
   # Remove only the pool whose target path is exactly $1. virt-install registers one per VM folder; the default pool and
   # every other path are left alone.
   _want=$1
-  $virsh_cmd pool-list --all --name 2>/dev/null | while IFS= read -r _p; do
+  # Plain `read` trims the padding libvirt puts after every --name field; `IFS= read` would keep it and the lookup fails.
+  $virsh_cmd pool-list --all --name 2>/dev/null | while read -r _p; do
     [ -n "$_p" ] || continue
     [ "$_p" = default ] && continue
     _x=$($virsh_cmd pool-dumpxml "$_p" 2>/dev/null)
