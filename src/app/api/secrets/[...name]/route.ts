@@ -1,0 +1,39 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { clientIp, requireAuth, requireUserSession } from '@/lib/auth/middleware';
+import { fail, failFrom, ok } from '@/lib/api/response';
+import { deleteSecret, revealSecret } from '@/lib/secrets/store';
+
+/** A catch-all: a secret name may contain slashes (`vm/test-win11/bosun-test`). */
+function secretName(params: { name?: string[] }): string {
+  return (params.name ?? []).join('/');
+}
+
+export async function DELETE(request: NextRequest, { params }: { params: Promise<{ name: string[] }> }) {
+  const auth = await requireAuth(request);
+  if (auth instanceof NextResponse) return auth;
+  const body = await request.json().catch(() => ({})) as Record<string, unknown>;
+  if (body.confirm !== true) return fail('Confirmation required: send confirm: true', 400, 'CONFIRM_REQUIRED');
+  try {
+    const meta = await deleteSecret(secretName(await params), auth, clientIp(request) ?? undefined);
+    return ok({ deleted: meta.name });
+  } catch (error) {
+    return failFrom(error);
+  }
+}
+
+/**
+ * Reveal a value to a signed-in user. The route is `/api/secrets/<name>/reveal`; the catch-all must be the last
+ * Next.js segment, so the trailing `reveal` is recognised here. API keys are refused by `requireUserSession` (and
+ * again by the service), and the reveal is audited as `secret.reveal`.
+ */
+export async function POST(request: NextRequest, { params }: { params: Promise<{ name: string[] }> }) {
+  const parts = (await params).name;
+  if (parts[parts.length - 1] !== 'reveal') return fail('Not found', 404, 'NOT_FOUND');
+  const auth = await requireUserSession(request);
+  if (auth instanceof NextResponse) return auth;
+  try {
+    return ok(await revealSecret(parts.slice(0, -1).join('/'), auth, clientIp(request) ?? undefined));
+  } catch (error) {
+    return failFrom(error);
+  }
+}

@@ -39,6 +39,7 @@ export const SETTINGS_NAV: SettingsNavGroup[] = [
       { href: '/settings/users', label: 'Users' },
       { href: '/settings/permissions', label: 'Permissions' },
       { href: '/settings/api-access', label: 'API access' },
+      { href: '/settings/secrets', label: 'Secrets' },
       { href: '/settings/access-requests', label: 'Access requests' },
     ],
   },
