@@ -222,9 +222,11 @@ Keyboard input uses `Msvm_Keyboard` (`PressKey`/`ReleaseKey`/`TypeKey` for VK co
 uses `Msvm_SyntheticMouse` (`SetAbsolutePosition`, `ClickButton`, `SetScrollPosition`; scroll deltas are Windows wheel
 units, 120 per notch). Before the guest OS loads Hyper-V's mouse driver (for example on the UEFI Boot Summary screen)
 the mouse methods return 32768/32775; the console then says the mouse is not available yet and to use the keyboard
-(Enter, Tab) for now. A key that returns 32775 while the VM is restarting is retried three times 300 ms apart, then
-reported as "The VM is restarting; try again in a moment." `TypeCtrlAltDel` can throw a CIM "Generic failure" on the
-firmware screen even though the reset is sent; that is reported as "Ctrl+Alt+Del sent; the firmware may restart the VM."
+(Enter, Tab) for now. A key that returns 32775 (or the firmware's CIM "Generic failure") while the VM is restarting
+is retried three times 300 ms apart, then reported as "The VM is restarting; try again in a moment." The MCP
+`display_key` tool and the snapshot driver route `ctrl+alt+delete`/`ctrl+alt+del` to `TypeCtrlAltDel`; its CIM
+"Generic failure" on the firmware screen is reported as "Ctrl+Alt+Del sent; the firmware may restart the VM." because
+the reset is still sent.
 The first thumbnail request can return 32775 while the guest's video device is still starting; the script and core
 retry briefly before reporting that.
 

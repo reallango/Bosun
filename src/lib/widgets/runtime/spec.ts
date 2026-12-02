@@ -702,13 +702,16 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
       return fail(`${where}: a display action runs its one display script: it has no command, variants, screen, job or stored output`);
     }
     const script = v2.scripts[raw.display.script];
-    const dtype = raw.display.type ?? (raw.display.screenshot !== undefined || raw.display.input !== undefined ? 'snapshot' : 'vnc');
-    if (dtype !== 'vnc' && dtype !== 'snapshot') {
+    const declaredType = raw.display.type;
+    if (declaredType !== undefined && declaredType !== 'vnc' && declaredType !== 'snapshot') {
       return fail(`${where}: "display.type" must be "vnc" or "snapshot"`);
     }
+    // A provider that names screenshot/input can still serve VNC on another platform; without an explicit type the
+    // endpoint's protocol chooses. Keep the scripts, but do not store an inferred type (that used to force snapshot).
+    const hasSnapshotScripts = raw.display.screenshot !== undefined || raw.display.input !== undefined;
     let screenshot: string | undefined;
     let input: string | undefined;
-    if (dtype === 'snapshot') {
+    if (declaredType === 'snapshot' || (declaredType === undefined && hasSnapshotScripts)) {
       if (typeof raw.display.screenshot !== 'string' || !(raw.display.screenshot in v2.scripts)) {
         return fail(`${where}: a snapshot display needs "screenshot": one of the package scripts`);
       }
@@ -717,7 +720,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
       }
       screenshot = raw.display.screenshot;
       input = raw.display.input;
-    } else if (raw.display.screenshot !== undefined || raw.display.input !== undefined) {
+    } else if (hasSnapshotScripts) {
       return fail(`${where}: "display.screenshot" and "display.input" need "display.type": "snapshot"`);
     }
     const sparams = actionParams(raw, where);
@@ -731,7 +734,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
       value: {
         id, label, ...(description ? { description } : {}), ...(raw.icon ? { icon: raw.icon as ActionSpec['icon'] } : {}), permission: raw.permission,
         kind: 'display',
-        display: { script: raw.display.script, ...(dtype !== 'vnc' ? { type: dtype } : {}), ...(screenshot ? { screenshot } : {}), ...(input ? { input } : {}) },
+        display: { script: raw.display.script, ...(declaredType ? { type: declaredType } : {}), ...(screenshot ? { screenshot } : {}), ...(input ? { input } : {}) },
         as: script.as, command: '', params: sparams.value, timeoutSec: script.timeoutSec,
         ...stail.value, result: 'none', after: 'none',
         ...(dtarget.value ? { target: dtarget.value } : {}),

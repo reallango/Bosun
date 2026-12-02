@@ -56,14 +56,17 @@ function HVConsoleInvoke($obj, $method, $arguments, $mouse) {
   if ($code -ne 0 -and $code -ne 4096) { throw "Hyper-V $method failed (code $code)" }
 }
 
-function HVConsoleKeyInvoke($kbd, $method, $arguments) {
-  # 32775 means the VM is still restarting. Three 300 ms retries cover a normal reboot.
+function HVConsoleKeyInvoke($kbd, $method, $arguments, $retryGeneric = $true) {
+  # 32775 means the VM is still restarting. The firmware screen can also throw a CIM "Generic failure" for a key;
+  # retry that too, but let TypeCtrlAltDel handle its own Generic failure (the reset is still sent).
   for ($attempt = 0; $attempt -lt 4; $attempt++) {
     try {
       HVConsoleInvoke $kbd $method $arguments $false
       return
     } catch {
-      if ($_.Exception.Message -notmatch '32775') { throw }
+      $message = $_.Exception.Message
+      $retry = ($message -match '32775') -or ($retryGeneric -and $message -match 'Generic failure')
+      if (-not $retry) { throw }
       if ($attempt -eq 3) { throw 'The VM is restarting; try again in a moment.' }
       Start-Sleep -Milliseconds 300
     }
@@ -159,7 +162,7 @@ function HVConsoleInput($id, $action, $x, $y, $button, $double, $dy, $text, $key
     'ctrl-alt-del' {
       $kbd = HVConsoleKeyboard $id
       try {
-        HVConsoleKeyInvoke $kbd 'TypeCtrlAltDel' @{}
+        HVConsoleKeyInvoke $kbd 'TypeCtrlAltDel' @{} $false
       } catch {
         # Hyper-V reports a CIM "Generic failure" on the firmware screen even though the reset is sent.
         if ($_.Exception.Message -match 'Generic failure') { return 'DONE Ctrl+Alt+Del sent; the firmware may restart the VM.' }

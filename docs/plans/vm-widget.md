@@ -522,6 +522,14 @@ Open follow-ups:
   the VM is restarting. `TypeCtrlAltDel`'s CIM "Generic failure" on the firmware screen is reported as sent because the
   reset still happens. `display_screenshot max_width=640` and scaled `display_click`, clicks, scroll and keys were
   confirmed live.
+- Live follow-up 2: MCP `display_key` and `SnapshotDriver.key` route `ctrl+alt+delete`/`ctrl+alt+del` to
+  `driver.ctrlAltDel()` (`TypeCtrlAltDel`), and `PressKey`/`ReleaseKey` retry the firmware's CIM "Generic failure" like
+  32775 before reporting the restart message. `TypeCtrlAltDel` keeps its own Generic-failure success path.
+- Core regression fix from #138: `validateWidgetSpec` no longer stores an inferred `display.type = snapshot` when a
+  display action names screenshot/input scripts. Without an explicit `display.type`, `endpointForDisplay` lets the
+  script's `protocol` choose, so the VM package's one Console action accepts VNC on libvirt and snapshot on Hyper-V.
+  `run-action.ts` and `provider.ts` share that endpoint selection. Tested with a VNC endpoint and a snapshot endpoint
+  for an action with screenshot/input and no type.
 - The package now declares the `vms` MCP dataset (`vm.view`, same `vms` script and row shape as the widget list). Its
   `backends` argument is the scan's `usable_csv`; dataset scripts cannot read stored widget settings, so MCP callers pass
   it after `vm__scan`. A stored `scan` dataset does not fit the dataset runtime (parameters only) and would collide with

@@ -275,7 +275,8 @@ HVConsoleInput '${UUID_A}' 'scroll' '' '' 'left' 'false' '3' '' '' '' '' ''
     expect(text).toContain('Ctrl+Alt+Del sent; the firmware may restart the VM.');
     expect(text).toContain("HVConsoleKeyInvoke $kbd 'PressKey'");
     expect(text).toContain("HVConsoleKeyInvoke $kbd 'ReleaseKey'");
-    expect(text).toContain("HVConsoleKeyInvoke $kbd 'TypeCtrlAltDel'");
+    expect(text).toContain("HVConsoleKeyInvoke $kbd 'TypeCtrlAltDel' @{} $false");
+    expect(text).toContain("$retryGeneric -and $message -match 'Generic failure'");
     if (!hasPwsh) return;
 
     const stubs = `
@@ -319,6 +320,36 @@ catch { [Console]::WriteLine("ERR=$($_.Exception.Message)") }
     expect(exhausted.status, exhausted.stderr).toBe(0);
     expect(exhausted.stdout).toContain('ERR=The VM is restarting; try again in a moment.');
     expect(exhausted.stdout).toContain('CALLS=4');
+
+    const genericRetry = runPwshSnippet(['scripts/lib/hyperv_console.ps1'], `${stubs}
+$global:keyCalls = 0
+function Invoke-CimMethod {
+  param($InputObject, $MethodName, $Arguments, $ErrorAction)
+  if ($MethodName -eq 'PressKey') { $global:keyCalls++; if ($global:keyCalls -lt 3) { throw 'Generic failure' } }
+  [pscustomobject]@{ ReturnValue = 0 }
+}
+$done = HVConsoleInput '${UUID_A}' 'vk' '' '' 'left' 'false' '0' '' '' '13' 'true' ''
+[Console]::WriteLine("CALLS=$global:keyCalls")
+[Console]::WriteLine($done)
+`);
+    expect(genericRetry.status, genericRetry.stderr).toBe(0);
+    expect(genericRetry.stdout).toContain('CALLS=3');
+    expect(genericRetry.stdout).toContain('DONE Key event.');
+
+    const genericExhausted = runPwshSnippet(['scripts/lib/hyperv_console.ps1'], `${stubs}
+$global:keyCalls = 0
+function Invoke-CimMethod {
+  param($InputObject, $MethodName, $Arguments, $ErrorAction)
+  if ($MethodName -eq 'PressKey') { $global:keyCalls++; throw 'Generic failure' }
+  [pscustomobject]@{ ReturnValue = 0 }
+}
+try { HVConsoleInput '${UUID_A}' 'vk' '' '' 'left' 'false' '0' '' '' '13' 'true' '' }
+catch { [Console]::WriteLine("ERR=$($_.Exception.Message)") }
+[Console]::WriteLine("CALLS=$global:keyCalls")
+`);
+    expect(genericExhausted.status, genericExhausted.stderr).toBe(0);
+    expect(genericExhausted.stdout).toContain('ERR=The VM is restarting; try again in a moment.');
+    expect(genericExhausted.stdout).toContain('CALLS=4');
 
     const cad = runPwshSnippet(['scripts/lib/hyperv_console.ps1'], `${stubs}
 function Invoke-CimMethod {
