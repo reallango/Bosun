@@ -21,6 +21,8 @@ import { unsealParams } from '@/lib/widgets/runtime/dataset-secrets';
 import { targetName } from '@/lib/widgets/runtime/sealed-secrets';
 import { invalidateActionDatasets, invalidateServerPackageData } from '@/lib/widgets/runtime/invalidate';
 import { performServerPower } from '@/lib/servers/power';
+import { parseDisplayEndpoint } from '@/lib/display/endpoint';
+import { connectTtlSec, createDisplaySession, idleTimeoutMs } from '@/lib/display/session';
 
 /**
  * The one line a script action's result carries. A failure never reports the `DONE` text of a script that then failed:
@@ -101,6 +103,62 @@ export async function runWidgetAction(
         await rqlite.execute('UPDATE servers SET poll_requested_at = ? WHERE id = ?', [Date.now() + POWER_RESTART_SETTLE_MS, serverId]).catch(() => undefined);
       }
       return ok({ success: true, action: outcome.action });
+    }
+
+    // Level 21 display action: the package's display script prints the endpoint; core creates the short-lived session
+    // (bound to this principal) and returns the URL of the console page. Nothing VM-specific is known here.
+    if (action.kind === 'display') {
+      const scriptId = action.display?.script;
+      const targetParam = action.target && 'param' in action.target ? action.target.param : undefined;
+      const targetValue = targetParam && body.params && typeof body.params === 'object'
+        ? String((body.params as Record<string, unknown>)[targetParam] ?? '').trim() : '';
+      if (!scriptId) return fail('This display action has no script', 400, 'NOT_RUNNABLE');
+      if (!targetValue) return fail('The display action needs a target', 400, 'INVALID_PARAMS');
+      try {
+        const r = await runScript(serverId, loaded, scriptId, body.params);
+        if (!r.success) {
+          const message = r.protocol.error || r.stderr.trim().split('\n').pop() || 'The display script failed';
+          await logAudit({
+            userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: 'failure',
+            details: JSON.stringify({ widget: widgetType, action: actionId, params: auditParams, error: message.slice(0, 300) }).slice(0, 900),
+            ipAddress: ip,
+          });
+          return fail(message, 409, 'DISPLAY_UNAVAILABLE');
+        }
+        const parsed = parseDisplayEndpoint(r.stdout);
+        if (!parsed.ok) return fail(parsed.error, 409, 'DISPLAY_UNAVAILABLE');
+        const endpoint = parsed.value;
+        const session = await createDisplaySession({
+          userId: auth.userId, serverId, vmId: targetValue, vmName: endpoint.name ?? null,
+          protocol: endpoint.protocol, host: endpoint.host, port: endpoint.port, password: endpoint.password,
+          warning: endpoint.warning ?? null, permission: action.permission,
+        });
+        await logAudit({
+          userId: auth.userId, serverId, action: 'display.open', status: 'success',
+          details: `session ${session.id} (${endpoint.protocol}) for ${targetValue}${endpoint.name ? ` (${endpoint.name})` : ''}`,
+          ipAddress: ip,
+        });
+        return ok({
+          success: true,
+          display: {
+            sessionId: session.id,
+            url: `/display/${session.id}`,
+            protocol: endpoint.protocol,
+            name: endpoint.name ?? null,
+            warning: endpoint.warning ?? null,
+            expiresInSec: connectTtlSec(),
+            idleTimeoutSec: Math.round(idleTimeoutMs() / 1000),
+          },
+        });
+      } catch (error) {
+        await logAudit({
+          userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: 'failure',
+          details: JSON.stringify({ widget: widgetType, action: actionId, params: auditParams, error: String(error).slice(0, 300) }).slice(0, 900),
+          ipAddress: ip,
+        });
+        if (error instanceof ParamError) return fail(error.message, 400, 'INVALID_PARAMS');
+        throw error;
+      }
     }
 
     // Version 2 script action: the variant that applies to this host runs its package script. With `job: true` it runs

@@ -182,6 +182,15 @@ export async function callWidgetAction(
   const data: Record<string, unknown> = json && typeof json === 'object' && 'data' in json
     ? (json as { data?: Record<string, unknown> }).data ?? {}
     : {};
+  if (data.display && typeof data.display === 'object') {
+    const d = data.display as { sessionId?: unknown; url?: unknown; expiresInSec?: unknown; warning?: unknown };
+    const sessionId = typeof d.sessionId === 'string' ? d.sessionId : '';
+    const warning = typeof d.warning === 'string' && d.warning ? `\nWarning: ${d.warning}` : '';
+    return textResult(
+      `Display session created: ${sessionId}. Use display_screenshot with session_id="${sessionId}"${typeof d.expiresInSec === 'number' ? ` (it expires in ${d.expiresInSec}s to connect)` : ''}.${warning}`,
+      data,
+    );
+  }
   if (typeof data.jobId === 'string') {
     return textResult(
       `Job started: ${data.jobId} (${String(data.status ?? 'running')}).\nUse job_wait with job_id="${data.jobId}" to wait for it.`,

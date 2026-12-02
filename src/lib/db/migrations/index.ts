@@ -1015,6 +1015,29 @@ const V33_REGISTRY_BUDGET_LIMITS: string[] = [
     `ALTER TABLE registry_budget ADD COLUMN backoff_until INTEGER NOT NULL DEFAULT 0`,
 ];
 
+// V34: remote display sessions (widget API level 21). A package's `display` action creates one; the console page and
+// the display_* MCP tools read it. The VNC password is encrypted (password_enc, same scheme as ssh_keys).
+const V34_DISPLAY_SESSIONS: string[] = [
+    `CREATE TABLE IF NOT EXISTS display_sessions (
+        id TEXT PRIMARY KEY,
+        user_id TEXT NOT NULL,
+        server_id TEXT NOT NULL,
+        vm_id TEXT NOT NULL,
+        vm_name TEXT,
+        protocol TEXT NOT NULL DEFAULT 'vnc',
+        host TEXT NOT NULL,
+        port INTEGER NOT NULL,
+        password_enc TEXT,
+        warning TEXT,
+        permission TEXT NOT NULL,
+        created_at DATETIME NOT NULL,
+        expires_at DATETIME NOT NULL,
+        closed_at DATETIME
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_display_sessions_user ON display_sessions(user_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_display_sessions_expiry ON display_sessions(expires_at)`,
+];
+
 export const MIGRATIONS: Migration[] = [
     {
         version: 1,
@@ -1057,6 +1080,7 @@ export const MIGRATIONS: Migration[] = [
     V31_FINE_GRID,
     { version: 32, name: 'registry_budget', statements: V32_REGISTRY_BUDGET },
     { version: 33, name: 'registry_budget_limits', statements: V33_REGISTRY_BUDGET_LIMITS },
+    { version: 34, name: 'display_sessions', statements: V34_DISPLAY_SESSIONS },
 ];
 
 /** The schema version this build expects. */

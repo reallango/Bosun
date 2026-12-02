@@ -1,0 +1,91 @@
+/**
+ * The generic "remote display" capability. A package action of kind `display` runs one of its scripts, which prints
+ * the endpoint of the display it provides as `key=value` lines:
+ *
+ *   protocol=vnc
+ *   host=127.0.0.1
+ *   port=5900
+ *   password=...   (optional)
+ *   name=...       (optional, the VM or session name shown in the tab)
+ *   warning=...    (optional, a note the console page shows)
+ *
+ * Nothing here knows what a VM is. A future non-VNC provider (for example Hyper-V screenshot + input scripts) reports
+ * its own protocol and plugs into the same session, page and MCP tools (see display/manager.ts).
+ */
+
+export interface DisplayEndpoint {
+  /** `vnc` today; another provider may report another value. */
+  protocol: string;
+  host: string;
+  port: number;
+  password?: string;
+  name?: string;
+  warning?: string;
+}
+
+export type EndpointResult = { ok: true; value: DisplayEndpoint } | { ok: false; error: string };
+
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '::1', '0:0:0:0:0:0:0:1']);
+
+/**
+ * Parse the `key=value` output of a display script. An `ERROR:` line wins over any fields (the script failed).
+ * `host` defaults to 127.0.0.1 and is forced back to it when a provider names another address: the bridge only ever
+ * connects to the host's own loopback, so a display script can never turn it into a tunnel to somewhere else.
+ */
+export function parseDisplayEndpoint(stdout: string): EndpointResult {
+  const fields: Record<string, string> = {};
+  let scriptError: string | null = null;
+  for (const raw of String(stdout).split(/\r?\n/)) {
+    const line = raw.trim();
+    if (!line) continue;
+    const err = /^ERROR:\s*(.*)$/i.exec(line);
+    if (err) { scriptError = err[1] || 'the display script failed'; continue; }
+    const m = /^([a-zA-Z][a-zA-Z0-9_]*)=(.*)$/.exec(line);
+    if (m) fields[m[1].toLowerCase()] = m[2];
+  }
+  if (scriptError) return { ok: false, error: scriptError };
+
+  const protocol = (fields.protocol || '').toLowerCase();
+  if (!protocol) return { ok: false, error: 'The display script did not report a protocol.' };
+  const port = Number(fields.port);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    return { ok: false, error: 'The display script did not report a valid port.' };
+  }
+  const reportedHost = (fields.host || '127.0.0.1').trim();
+  const loopback = LOOPBACK.has(reportedHost.toLowerCase());
+  const warning = fields.warning
+    || (loopback ? undefined : `The display listens on ${reportedHost}; the console connects through 127.0.0.1, but it is reachable from the network.`);
+  return {
+    ok: true,
+    value: {
+      protocol,
+      host: '127.0.0.1',
+      port,
+      ...(fields.password ? { password: fields.password } : {}),
+      ...(fields.name ? { name: fields.name } : {}),
+      ...(warning ? { warning } : {}),
+    },
+  };
+}
+
+export interface LocationLike { protocol: string; host: string; pathname?: string }
+
+/**
+ * The base path the app is served under (`''` when it is at the root). `NEXT_PUBLIC_BASE_PATH` wins; otherwise it is
+ * the part of the current path before `/display/` or `/ws/`, so a reverse proxy that prefixes the whole app keeps
+ * working. The terminal uses the same origin and no base path; a console opened under a prefix needs this.
+ */
+export function displayBasePath(location: LocationLike, env: Record<string, string | undefined> = {}): string {
+  const configured = env.NEXT_PUBLIC_BASE_PATH || '';
+  if (configured) return `/${configured.replace(/^\/+|\/+$/g, '')}`.replace(/\/$/, '');
+  const path = location.pathname || '';
+  const m = /^(.*?)\/(?:display|ws)\//.exec(path);
+  return m && m[1] ? m[1].replace(/\/$/, '') : '';
+}
+
+/** The WebSocket URL of a display session, derived from the page's own location (ws -> wss on https, base path kept). */
+export function displayWsUrl(location: LocationLike, sessionId: string): string {
+  const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+  const base = displayBasePath(location);
+  return `${proto}://${location.host}${base}/ws/display?sessionId=${encodeURIComponent(sessionId)}`;
+}

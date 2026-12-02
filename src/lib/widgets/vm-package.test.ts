@@ -19,7 +19,7 @@ const scriptSpec = (id: string) => manifestJson().widgets[0].spec.scripts[id];
 const includesFor = (id: string, platform: 'linux' | 'windows'): string[] => scriptSpec(id).include?.[platform] ?? [];
 /** The script as the host receives it: the file with its fragments inserted after the shebang (as core does). */
 function composed(name: string): string {
-  const id = name.replace(/\.(sh|ps1)$/, '');
+  const id = name.replace(/\.(sh|ps1)$/, '').replace(/-/g, '_');
   const platform = name.endsWith('.ps1') ? 'windows' : 'linux';
   const fragments = includesFor(id, platform).map(f => fs.readFileSync(path.join(vmDir, f), 'utf8'));
   return composeScript(read(name), fragments);
@@ -149,15 +149,16 @@ describe('the vm package manifest', () => {
   const actions = spec?.actions ?? [];
   const action = (id: string) => actions.find(a => a.id === id);
 
-  it('validates, is version 0.3.0 for widget API level 20, and declares its permissions', () => {
+  it('validates, is version 0.5.0 for widget API level 21, and declares its permissions', () => {
     expect(errors).toEqual([]);
     expect(packages).toHaveLength(1);
     const m = packages[0].manifest;
     expect(m.id).toBe('vm');
-    expect(m.version).toBe('0.3.0');
-    expect(m.requires?.api).toBe(20);
+    expect(m.version).toBe('0.5.0');
+    expect(m.requires?.api).toBe(21);
     expect(m.permissions.map(p => [p.id, p.defaultLevel])).toEqual([
       ['vm.view', 'viewer'], ['vm.scan', 'operator'], ['vm.control', 'operator'], ['vm.force', 'admin'],
+      ['vm.console', 'operator'],
     ]);
   });
 
@@ -282,7 +283,7 @@ describe('the vm package manifest', () => {
       { view: { row: { actions: string[]; inline: Record<string, number> } } } | undefined;
     expect(list).toBeTruthy();
     // Every power action stays reachable from the row; the runtime shows `inline[size]` buttons and a "more" menu.
-    expect(list!.view.row.actions).toEqual(['start', 'resume', 'shutdown', 'reboot', 'suspend', 'reset', 'destroy']);
+    expect(list!.view.row.actions).toEqual(['start', 'resume', 'shutdown', 'reboot', 'suspend', 'reset', 'destroy', 'console', 'enable_console']);
     expect(list!.view.row.inline.md).toBeLessThanOrEqual(2);
     expect(list!.view.row.inline.lg).toBeGreaterThanOrEqual(2);
     // The old per-action columns are gone: no table that lists all seven row actions.

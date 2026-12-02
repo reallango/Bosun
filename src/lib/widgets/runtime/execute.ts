@@ -151,6 +151,9 @@ export async function runAction(serverId: string, action: ActionSpec, params: un
   if (action.kind === 'power') {
     throw new RuntimeError('This action restarts the server through Bosun; call it through the widget-actions endpoint.', 400, 'NOT_RUNNABLE');
   }
+  if (action.kind === 'display') {
+    throw new RuntimeError('This action opens a remote display; call it through the widget-actions endpoint.', 400, 'NOT_RUNNABLE');
+  }
   const server = await loadServer(serverId);
   const template = commandFor(action, server.platform);
   if (template === null) throw new RuntimeError(`"${action.label}" is not available on Windows hosts`, 409, 'PLATFORM_UNSUPPORTED');

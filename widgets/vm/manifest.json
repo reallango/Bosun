@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "vm",
   "name": "Virtual Machines",
-  "version": "0.3.0",
-  "description": "Find the VM software on a Linux or Windows host and list its virtual machines with their state and resources. libvirt/KVM and Hyper-V are supported; the other VM software a host runs is only detected, with the reason it is not usable. Start, shutdown, reboot, suspend, resume, force off and reset, plus the host's virtualisation capabilities. Scans on demand; nothing runs on a host where the scan found nothing.",
+  "version": "0.5.0",
+  "description": "Find the VM software on a Linux or Windows host and list its virtual machines with their state and resources. libvirt/KVM and Hyper-V are supported; the other VM software a host runs is only detected, with the reason it is not usable. Start, shutdown, reboot, suspend, resume, force off and reset, plus the host's virtualisation capabilities. Open a graphical console (libvirt/VNC now; Hyper-V later). Scans on demand; nothing runs on a host where the scan found nothing.",
   "author": "Bosun",
   "requires": {
-    "api": 20
+    "api": 21
   },
   "permissions": [
     {
@@ -42,6 +42,15 @@
       "description": "Force a virtual machine off and reset it, which can lose unsaved data inside the guest.",
       "group": "Virtual Machines",
       "defaultLevel": "admin",
+      "risk": "high",
+      "scope": "server"
+    },
+    {
+      "id": "vm.console",
+      "label": "Open VM consoles",
+      "description": "Open a graphical console to a virtual machine. It is as powerful as control of the VM: the console can type and click inside the guest.",
+      "group": "Virtual Machines",
+      "defaultLevel": "operator",
       "risk": "high",
       "scope": "server"
     }
@@ -164,6 +173,60 @@
                 "pattern": "^[a-z]*$",
                 "default": "direct",
                 "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo."
+              }
+            }
+          },
+          "display": {
+            "as": "service",
+            "timeoutSec": 30,
+            "linux": "scripts/display.sh",
+            "windows": "scripts/display.ps1",
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh",
+                "scripts/lib/libvirt.sh"
+              ]
+            },
+            "params": {
+              "id": {
+                "type": "string",
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The VM's UUID."
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[a-z]*$",
+                "default": "direct",
+                "description": "empty, or sudo for passwordless sudo."
+              }
+            }
+          },
+          "enable_console": {
+            "as": "service",
+            "timeoutSec": 60,
+            "linux": "scripts/enable-console.sh",
+            "windows": "scripts/enable-console.ps1",
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh",
+                "scripts/lib/libvirt.sh"
+              ]
+            },
+            "params": {
+              "id": {
+                "type": "string",
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The VM's UUID."
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[a-z]*$",
+                "default": "direct",
+                "description": "empty, or sudo for passwordless sudo."
               }
             }
           }
@@ -344,6 +407,93 @@
                 }
               }
             ]
+          },
+          {
+            "id": "enable_console",
+            "label": "Enable console",
+            "icon": "plus",
+            "permission": "vm.control",
+            "description": "Add a local VNC console to this VM. It takes effect after a full power off and start.",
+            "kind": "script",
+            "target": {
+              "kind": "vm",
+              "param": "id"
+            },
+            "params": {
+              "id": {
+                "type": "string",
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The VM's id: the domain's UUID on libvirt, the VM's GUID on Hyper-V.",
+                "from": "id"
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[a-z]*$",
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo.",
+                "from": "access"
+              }
+            },
+            "variants": [
+              {
+                "script": "enable_console"
+              }
+            ],
+            "when": {
+              "field": "console_available",
+              "equals": false
+            },
+            "confirm": {
+              "title": "Enable a graphical console for {name}?",
+              "text": "This adds a local VNC console, a video device if missing, and a USB tablet for accurate clicks to the VM definition. It takes effect after the next full power off and start, not a reboot."
+            },
+            "after": "refresh"
+          },
+          {
+            "id": "console",
+            "label": "Console",
+            "icon": "external-link",
+            "permission": "vm.console",
+            "description": "Open the graphical console of this VM in a new tab.",
+            "kind": "display",
+            "display": {
+              "script": "display"
+            },
+            "target": {
+              "kind": "vm",
+              "param": "id"
+            },
+            "params": {
+              "id": {
+                "type": "string",
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The VM's id: the domain's UUID on libvirt, the VM's GUID on Hyper-V.",
+                "from": "id"
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[a-z]*$",
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo.",
+                "from": "access"
+              }
+            },
+            "when": {
+              "all": [
+                {
+                  "field": "state",
+                  "equals": "running"
+                },
+                {
+                  "field": "console_available",
+                  "equals": true
+                }
+              ]
+            }
           },
           {
             "id": "shutdown",
@@ -658,7 +808,7 @@
             },
             {
               "type": "text",
-              "text": "Checking the usable backends…",
+              "text": "Checking the usable backends\u2026",
               "when": {
                 "all": [
                   {
@@ -749,7 +899,9 @@
                         "reboot",
                         "suspend",
                         "reset",
-                        "destroy"
+                        "destroy",
+                        "console",
+                        "enable_console"
                       ],
                       "inline": {
                         "xs": 1,
@@ -840,6 +992,7 @@
                   }
                 ],
                 "rowActions": [
+                  "console",
                   "shutdown",
                   "destroy"
                 ],

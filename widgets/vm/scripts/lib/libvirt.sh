@@ -97,6 +97,9 @@ libvirt_rows() {
     [ -n "$dname" ] || dname=$uuid
     nstate=$(norm_state "$state")
     autostart=null; os=''
+    # A graphical console is a row fact: whether a VNC display exists (the Console action) or not (Enable console), and
+    # whether it listens on a non-local address. null means the XML could not be read in this run (no button offered).
+    console_kind=''; console_available=null; console_note=''
     # The per-domain calls stay inside the 60 s command limit: after 35 s the rest of the list is reported without
     # autostart and OS instead of letting the whole command be killed.
     if [ "$budget" -eq 0 ] || [ $(( $(date +%s 2>/dev/null || printf 0) - budget )) -lt 35 ]; then
@@ -108,6 +111,20 @@ libvirt_rows() {
       case "$xml" in
         *libosinfo*) os=$(printf '%s' "$xml" | sed -n 's/.*libosinfo:os id="\([^"]*\)".*/\1/p' | head -n 1 | sed 's|^[a-z]*://[^/]*/[^/]*/||; s|/| |') ;;
       esac
+      if [ -n "$xml" ]; then
+        console_available=false
+        if printf '%s' "$xml" | sed 's/></>\n</g' | grep '<graphics' | grep -q "type='vnc'"; then
+          console_kind=vnc; console_available=true
+          gline=$(printf '%s' "$xml" | sed 's/></>\n</g' | grep '<graphics' | grep "type='vnc'" | head -n 1)
+          listen=$(printf '%s' "$gline" | sed -n "s/.*listen='\([^']*\)'.*/\1/p" | head -n 1)
+          case "$listen" in
+            ''|127.0.0.1|localhost|::1) ;;
+            *) console_note="Console listens on $listen (reachable from the network)" ;;
+          esac
+        elif printf '%s' "$xml" | sed 's/></>\n</g' | grep '<graphics' | grep -q "type='spice'"; then
+          console_kind=spice; console_note='SPICE console; Enable console adds a local VNC console'
+        fi
+      fi
     fi
     uptime=null
     if [ "$nstate" = running ]; then

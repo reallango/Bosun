@@ -11,8 +11,8 @@ describe('the reachability_gates migration', () => {
   it('stays in history with later migrations after it', () => {
     expect(m).toBeDefined();
     expect(m.version).toBe(26);
-    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(33);
-    expect(SCHEMA_VERSION).toBe(33);
+    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(34);
+    expect(SCHEMA_VERSION).toBe(34);
     expect(MIGRATIONS.filter(x => x.version === 26)).toHaveLength(1);
     expect(new Set(MIGRATIONS.map(x => x.version)).size).toBe(MIGRATIONS.length);
   });

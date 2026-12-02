@@ -81,6 +81,7 @@ describe('MCP core tools', () => {
       'access_whoami', 'access_request', 'access_request_wait',
       'schedules_list', 'schedule_create', 'schedule_run_now',
       'update_status', 'notifications_list',
+      'display_screenshot', 'display_click', 'display_move', 'display_scroll', 'display_type', 'display_key',
     ]);
   });
 

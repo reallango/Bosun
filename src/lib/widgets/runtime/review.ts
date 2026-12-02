@@ -109,6 +109,12 @@ export function reviewPackage(m: PackageManifest, files?: PackageFiles): Package
         commands.push({ what: a.label, actionId: a.id, permission: a.permission, as: a.as, command: `Bosun's built-in server ${a.power ?? 'power'} (no package command)`, confirm: true });
         continue;
       }
+      if (a.kind === 'display') {
+        const script = a.display?.script;
+        if (script) use(script, `the action "${a.label}"`);
+        commands.push({ what: a.label, actionId: a.id, permission: a.permission, as: a.as, command: `script "${script ?? ''}" (opens a remote display in a new tab and for MCP)`, confirm: !!a.confirm });
+        continue;
+      }
       if (a.kind === 'script') {
         const names = (a.variants ?? []).map(v => v.script);
         for (const n of names) use(n, `the action "${a.label}"`);

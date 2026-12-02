@@ -84,7 +84,7 @@ export interface CatalogTool extends McpTool {
   widgetDisplayName?: string;
   datasetId?: string;
   actionId?: string;
-  actionKind?: 'command' | 'terminal' | 'script' | 'screen' | 'power';
+  actionKind?: 'command' | 'terminal' | 'script' | 'screen' | 'power' | 'display';
   requiresConfirm?: boolean;
   job?: boolean;
   permission?: string;
@@ -92,8 +92,16 @@ export interface CatalogTool extends McpTool {
   blockedReason?: string;
 }
 
+/** MCP tool content: text, or an image (base64 data + mime type), as the protocol allows. */
+export interface ToolContent {
+  type: 'text' | 'image';
+  text?: string;
+  data?: string;
+  mimeType?: string;
+}
+
 export interface ToolResult {
-  content: { type: 'text'; text: string }[];
+  content: ToolContent[];
   structuredContent?: Record<string, unknown>;
   isError?: boolean;
 }
