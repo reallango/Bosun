@@ -539,6 +539,7 @@ exit 0
     }, { virsh: virshStub('shut off'), 'virt-install': virtInstallStub, 'qemu-img': qemuImgStub });
     expect(r.status, r.stderr).toBe(0);
     const args = readLog('virt-install.args');
+    expect(args).toContain('--connect qemu:///system');
     expect(args).toContain('--import');
     expect(args).toContain('--graphics none');
     expect(args).toContain('--cloud-init user-data=');
