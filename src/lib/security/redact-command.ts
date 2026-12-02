@@ -28,7 +28,7 @@ export function redactCommandText(text: string): string {
   // https://user:password@host
   s = s.replace(/\b([a-z][a-z0-9+.-]*:\/\/[^\s/:@'"]+:)([^\s/@'"]+)(@)/gi, (_m, pre: string, _p: string, at: string) => pre + MASK + at);
   // ?token=X&password=Y in URLs and query strings.
-  s = s.replace(/([?&](?:password|passwd|pwd|token|access_token|secret|api_key|apikey|key)=)([^&\s'"#]+)/gi, (_m, pre: string) => pre + MASK);
+  s = s.replace(/([?&](?:password|passwd|passphrase|pass|pwd|pw|token|access_token|secret|api_key|apikey|key)=)([^&\s'"#]+)/gi, (_m, pre: string) => pre + MASK);
   for (const re of TOKEN_SHAPES) s = s.replace(re, MASK);
   return s;
 }

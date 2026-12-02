@@ -190,7 +190,7 @@ code for any particular widget. The Docker package (`widgets/docker`) uses every
   `"collapsed": true` to hide the fields below it until the person opens it.
 - **Text areas** take `"height"` (lines) and `"upload": true` (a file is read into the box). A `code` block shows text from the context with Copy and Download.
 - **Secrets in a list**: `"mask": "secret-names"` on a `pairs` or text area of `KEY=value` lines hides the values of names such as PASSWORD or TOKEN, and keeps them
-  out of logs.
+  out of logs. Short forms count as a whole part of a name (`TADMIN_PW`, `DB_PW`, `adminPw`), not inside a word (`PWM_CHANNEL`).
 - **Easier forms** (level 14): `tabs` on an `editor` block (up to 8 `{ "id", "label" }`) groups the fields whose `tab` names one; each tab
   shows a badge with how many of its fields are set, the first tab is the one that opens, and a submit that finds a missing or invalid field
   switches to its tab. On a phone the tabs become a picker. `validate` checks a box before the form is sent: `memory` (`512m`, `2g`), `cpus`
