@@ -8,8 +8,8 @@ describe('the registry_budget migrations', () => {
   it('create the shared budget and digest cache, then add the opt-in limit and backoff', () => {
     expect(m.version).toBe(32);
     expect(limits.version).toBe(33);
-    expect(SCHEMA_VERSION).toBe(33);
-    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(33);
+    expect(SCHEMA_VERSION).toBe(36);
+    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(36);
     const sql = m.statements.join('\n');
     expect(sql).toContain('CREATE TABLE IF NOT EXISTS registry_budget');
     expect(sql).toContain('PRIMARY KEY (registry, login)');

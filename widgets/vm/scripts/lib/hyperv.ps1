@@ -18,9 +18,11 @@ function HVRow($v) {
   if ($null -ne $up) { $d += "up $(FmtUp $up)" }
   $d += "autostart $a"
   if ($os) { $d += $os }
+  $consoleNote = if ($s -in @('running', 'paused')) { '' } else { 'Start the VM to open its console' }
   [ordered]@{ backend = 'hyperv'; backend_name = 'Hyper-V'; id = [string]$v.Id; name = [string]$v.Name; state = $s
     vcpus = [int]$v.ProcessorCount; memory_mb = [int]($m / 1MB); disk_gb = $gb; uptime = $up; uptime_text = (FmtUp $up)
-    detail_text = ($d -join ' · '); autostart = $a; os = $os; kind = 'vm'; access = '' }
+    detail_text = ($d -join ' · '); autostart = $a; os = $os; kind = 'vm'; access = ''
+    console = 'snapshot'; console_available = $true; console_note = $consoleNote }
 }
 
 function HVList($id) {

@@ -2,11 +2,12 @@ import { describe, expect, it } from 'vitest';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import zlib from 'zlib';
 import { spawnSync } from 'child_process';
 import { readBundledPackages } from './bundled';
 import { buildScriptInvocation, validateParamValues } from './runtime/script-run';
 import { composeScript } from './runtime/script-compose.js';
+import { execScript } from '../collect/windows';
+import { chunkVkEvents, MAX_KEYSEQ_JSON_CHARS, textToVkEvents } from '../display/vk';
 import { withLookDefault } from './runtime/looks';
 import { evalCond } from './runtime/spec';
 import type { WidgetSpec } from './runtime/spec';
@@ -20,7 +21,7 @@ const scriptSpec = (id: string) => manifestJson().widgets[0].spec.scripts[id];
 const includesFor = (id: string, platform: 'linux' | 'windows'): string[] => scriptSpec(id).include?.[platform] ?? [];
 /** The script as the host receives it: the file with its fragments inserted after the shebang (as core does). */
 function composed(name: string): string {
-  const id = name.replace(/\.(sh|ps1)$/, '');
+  const id = name.replace(/\.(sh|ps1)$/, '').replace(/-/g, '_');
   const platform = name.endsWith('.ps1') ? 'windows' : 'linux';
   const fragments = includesFor(id, platform).map(f => fs.readFileSync(path.join(vmDir, f), 'utf8'));
   return composeScript(read(name), fragments);
@@ -184,15 +185,16 @@ describe('the vm package manifest', () => {
   const actions = spec?.actions ?? [];
   const action = (id: string) => actions.find(a => a.id === id);
 
-  it('validates, is version 0.4.0 for widget API level 20, and declares its permissions', () => {
+  it('validates, is version 0.6.0 for widget API level 22, and declares its permissions', () => {
     expect(errors).toEqual([]);
     expect(packages).toHaveLength(1);
     const m = packages[0].manifest;
     expect(m.id).toBe('vm');
-    expect(m.version).toBe('0.4.0');
-    expect(m.requires?.api).toBe(20);
+    expect(m.version).toBe('0.6.0');
+    expect(m.requires?.api).toBe(22);
     expect(m.permissions.map(p => [p.id, p.defaultLevel])).toEqual([
       ['vm.view', 'viewer'], ['vm.scan', 'operator'], ['vm.control', 'operator'], ['vm.force', 'admin'], ['vm.install', 'admin'],
+      ['vm.console', 'operator'],
     ]);
   });
 
@@ -215,6 +217,34 @@ describe('the vm package manifest', () => {
     expect(action('rescan')?.label).toBe('Rescan');
   });
 
+  it('carries the live Hyper-V console fixes in the helper', () => {
+    const text = read('lib/hyperv_console.ps1');
+    expect(text).toContain('Sort-Object { $_.EnabledState -ne 2 }');
+    expect(text).toContain('[Array]::Copy($image, 4, $pixels, 0, $pixels.Length)');
+    expect(text).toContain('$list = @((ConvertFrom-Json $events) | ForEach-Object { $_ })');
+    expect(text).toContain('@{ KeyCode = [uint32]$code }');
+    expect(text).toContain('@{ HorizontalPosition = [int]$x; VerticalPosition = [int]$y }');
+    expect(text).toContain('@{ ScrollPositionDelta = [int](-$delta) }');
+    expect(text).toContain('@{ ButtonIndex = [uint32]$index }');
+    expect(text).not.toContain('TypeText');
+  });
+
+  it('declares the Hyper-V snapshot provider with its screenshot and input scripts', () => {
+    const consoleAction = action('console');
+    expect(consoleAction).toMatchObject({
+      kind: 'display',
+      display: { script: 'display', screenshot: 'console_screenshot', input: 'console_input' },
+    });
+    expect(consoleAction?.when).toEqual({
+      all: [{ field: 'state', in: ['running', 'paused'] }, { field: 'console_available', equals: true }],
+    });
+    expect(scriptSpec('console_screenshot')).toMatchObject({ windows: 'scripts/console-screenshot.ps1', timeoutSec: 60 });
+    expect(scriptSpec('console_input')).toMatchObject({ windows: 'scripts/console-input.ps1', timeoutSec: 60 });
+    expect(Object.keys(scriptSpec('console_input').params).sort()).toEqual([
+      'action', 'button', 'double', 'down', 'dy', 'events', 'id', 'keys', 'text', 'vk', 'x', 'y',
+    ]);
+  });
+
   it('includes the shared helpers and one fragment per supported backend, each a file of the package', () => {
     const files = Object.keys(packages[0].files);
     for (const id of ['vms', 'control']) {
@@ -229,6 +259,15 @@ describe('the vm package manifest', () => {
       for (const file of includesFor(id, 'linux').concat(includesFor(id, 'windows'))) {
         expect(files, file).toContain(file);
       }
+    }
+    for (const id of ['display', 'console_screenshot', 'console_input']) {
+      expect(includesFor(id, 'windows'), id).toEqual(['scripts/lib/hyperv_console.ps1']);
+    }
+    for (const file of [
+      ...includesFor('vms', 'linux'), ...includesFor('vms', 'windows'),
+      ...includesFor('display', 'windows'),
+    ]) {
+      expect(files, file).toContain(file);
     }
     // The backends of a later phase have no fragment, so nothing can list or control them.
     for (const file of ['scripts/lib/proxmox.sh', 'scripts/lib/incus.sh', 'scripts/lib/vbox.sh', 'scripts/lib/vbox.ps1']) {
@@ -324,7 +363,7 @@ describe('the vm package manifest', () => {
       { view: { row: { actions: string[]; inline: Record<string, number> } } } | undefined;
     expect(list).toBeTruthy();
     // Every power action stays reachable from the row; the runtime shows `inline[size]` buttons and a "more" menu.
-    expect(list!.view.row.actions).toEqual(['start', 'resume', 'shutdown', 'reboot', 'suspend', 'reset', 'destroy']);
+    expect(list!.view.row.actions).toEqual(['start', 'resume', 'shutdown', 'reboot', 'suspend', 'reset', 'destroy', 'console', 'enable_console']);
     expect(list!.view.row.inline.md).toBeLessThanOrEqual(2);
     expect(list!.view.row.inline.lg).toBeGreaterThanOrEqual(2);
     // The old per-action columns are gone: no table that lists all seven row actions.
@@ -337,28 +376,40 @@ describe('the vm package manifest', () => {
     expect(blocks).not.toContain('"value":"{autostart}","format":"badge"');
   });
 
-  it('keeps every PowerShell script small enough to reach a Windows host, as core really sends it', () => {
-    // Measure the command line core builds: the composed script with its BOSUN_PARAMS / job pid lines
-    // (buildScriptInvocation) and core's UTF-8 preamble and encoding (execScript). Measuring the bare script missed
-    // those additions, and install.ps1 failed live by 88 characters while this test passed.
-    // eslint-disable-next-line @typescript-eslint/no-require-imports
-    const windows = require('../collect/windows.js') as { execScript?: (s: string) => string };
+  it('keeps a full keyseq chunk under the Windows command limit', () => {
     const windowsJs = fs.readFileSync(path.join(process.cwd(), 'src/lib/collect/windows.js'), 'utf8');
-    const hard = /MAX_COMMAND_CHARS = (\d+)/.exec(windowsJs);
-    // Once core sends Windows scripts on stdin (no command-line limit at all) there is nothing to keep.
-    if (!hard || !windows.execScript) return;
-    // Headroom for longer parameter values (a VM name, an id) than the ones used here.
-    const HEADROOM = 400;
-    const scripts = manifestJson().widgets[0].spec.scripts as Record<string, { windows?: string; params?: Record<string, unknown> }>;
-    const ids = Object.keys(scripts).filter(id => scripts[id].windows);
-    expect(ids.length).toBeGreaterThanOrEqual(3);
-    for (const id of ids) {
-      const file = path.basename(scripts[id].windows!);
-      const params = Object.fromEntries(Object.keys(scripts[id].params ?? {}).map(n => [n, 'x'.repeat(36)]));
-      const inv = buildScriptInvocation('windows', composed(file), params, { jobId: '00000000-0000-4000-8000-000000000000' });
-      let command = '';
-      expect(() => { command = windows.execScript!(inv.command); }, `${file} must reach a Windows host`).not.toThrow();
-      expect(command.length, `${file} needs ${HEADROOM} characters of headroom`).toBeLessThanOrEqual(Number(hard[1]) - HEADROOM);
+    const hard = Number(/MAX_COMMAND_CHARS = (\d+)/.exec(windowsJs)?.[1]);
+    const jobId = '00000000-0000-4000-8000-000000000000';
+    const chunks = chunkVkEvents(textToVkEvents('A'.repeat(100)));
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) {
+      const events = JSON.stringify(chunk);
+      expect(events.length).toBeLessThanOrEqual(MAX_KEYSEQ_JSON_CHARS);
+      const inv = buildScriptInvocation('windows', composed('console-input.ps1'), {
+        id: UUID_A, action: 'keyseq', events,
+      }, { jobId });
+      expect(execScript(inv.command).length).toBeLessThanOrEqual(hard - 400);
+    }
+  });
+
+  it('leaves at least 400 characters under the Windows command limit for every PowerShell script', () => {
+    const windowsJs = fs.readFileSync(path.join(process.cwd(), 'src/lib/collect/windows.js'), 'utf8');
+    const hard = Number(/MAX_COMMAND_CHARS = (\d+)/.exec(windowsJs)?.[1]);
+    expect(hard).toBeGreaterThan(0);
+    const jobId = '00000000-0000-4000-8000-000000000000';
+    const scripts = fs.readdirSync(path.join(vmDir, 'scripts')).filter(f => f.endsWith('.ps1'));
+    expect(scripts.length).toBeGreaterThanOrEqual(3);
+    for (const file of scripts) {
+      const id = file.replace(/\.(sh|ps1)$/, '').replace(/-/g, '_');
+      const params: Record<string, string> = {};
+      for (const [name, raw] of Object.entries(scriptSpec(id).params ?? {})) {
+        const p = raw as { type?: string; maxLength?: number; default?: string };
+        params[name] = p.default !== undefined ? String(p.default) : 'x'.repeat(p.maxLength ?? 1);
+      }
+      // This is exactly what core builds for a job: Windows env vars, the job pid line, then the composed script.
+      const inv = buildScriptInvocation('windows', composed(file), params, { jobId });
+      const command = execScript(inv.command);
+      expect(command.length, `${file} must leave at least 400 characters for cmd.exe`).toBeLessThanOrEqual(hard - 400);
     }
   });
 });
@@ -1256,7 +1307,7 @@ function Get-Command { param($Name,$ErrorAction) if ($Name -eq 'Get-VM') { [pscu
 
 
 describe('vm PowerShell scripts', () => {
-  it.each(['detect.ps1', 'vms.ps1', 'control.ps1', 'install.ps1', 'lib/hyperv_detect.ps1', 'lib/hyperv.ps1', 'lib/scan.ps1'])('%s parses', (file) => {
+  it.each(['detect.ps1', 'vms.ps1', 'control.ps1', 'install.ps1', 'display.ps1', 'console-screenshot.ps1', 'console-input.ps1', 'lib/hyperv.ps1', 'lib/hyperv_detect.ps1', 'lib/hyperv_console.ps1', 'lib/scan.ps1'])('%s parses', (file) => {
     if (!hasPwsh) return;
     const target = path.join(vmDir, 'scripts', file).replace(/'/g, "''");
     const r = spawnSync('pwsh', ['-NoProfile', '-Command',
@@ -1281,6 +1332,7 @@ describe('vm PowerShell scripts', () => {
     expect(doc.vms[0]).toMatchObject({
       backend: 'hyperv', backend_name: 'Hyper-V', id: UUID_A, name: 'test-nested-a', state: 'running',
       vcpus: 1, memory_mb: 128, disk_gb: 0, uptime: 3600, autostart: 'never', os: 'Ubuntu 24.04', kind: 'vm', access: '',
+      console: 'snapshot', console_available: true, console_note: '',
     });
     expect(doc.vms[1]).toMatchObject({ state: 'shut off', vcpus: 2, memory_mb: 512, uptime: null, autostart: 'if-running', os: '' });
     expect(doc.vms[2]).toMatchObject({ autostart: 'always' });

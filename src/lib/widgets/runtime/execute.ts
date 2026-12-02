@@ -114,6 +114,8 @@ export interface CommandOutput {
 export interface RunExtras {
   onData?: (text: string, isErr: boolean) => void;
   signal?: AbortSignal;
+  /** A larger cap for a script whose output is a frame (a snapshot display), default MAX_OUTPUT. */
+  maxOutput?: number;
 }
 
 /**
@@ -150,6 +152,9 @@ export async function runAction(serverId: string, action: ActionSpec, params: un
   }
   if (action.kind === 'power') {
     throw new RuntimeError('This action restarts the server through Bosun; call it through the widget-actions endpoint.', 400, 'NOT_RUNNABLE');
+  }
+  if (action.kind === 'display') {
+    throw new RuntimeError('This action opens a remote display; call it through the widget-actions endpoint.', 400, 'NOT_RUNNABLE');
   }
   const server = await loadServer(serverId);
   const template = commandFor(action, server.platform);
@@ -201,7 +206,7 @@ export async function runScript(serverId: string, loaded: LoadedSpec, scriptId: 
   const scrub = (s: string) => secretValues.reduce((acc, v) => acc.split(v).join('***'), s);
   const onData = ext.onData && secretValues.length ? (t: string, isErr: boolean) => ext.onData!(scrub(t), isErr) : ext.onData;
   const out = await runAs(server, script.as, inv.command, script.timeoutSec, inv.stdin, { onData, signal: ext.signal });
-  const stdout = scrub(out.stdout).slice(0, MAX_OUTPUT);
+  const stdout = scrub(out.stdout).slice(0, ext.maxOutput ?? MAX_OUTPUT);
   return { ...out, stdout, stderr: scrub(out.stderr).slice(0, 64 * 1024), success: out.exitCode === 0 && !out.timedOut, protocol: parseScriptOutput(stdout) };
 }
 

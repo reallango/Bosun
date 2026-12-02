@@ -75,6 +75,14 @@ describe('building a script invocation', () => {
     expect(lines[2]).toBe('Write-Output $env:BOSUN_PARAM_name');
   });
 
+  it('keeps spaces, quotes and unicode in a Windows display text parameter', () => {
+    const text = 'VM "Café" — l’écran 你好';
+    const inv = buildScriptInvocation('windows', 'Write-Output $env:BOSUN_PARAM_text', { text });
+    const lines = inv.command.split('\n');
+    expect(lines[1]).toBe(`$env:BOSUN_PARAM_text = 'VM "Café" — l’’écran 你好'`);
+    expect(lines[2]).toBe('Write-Output $env:BOSUN_PARAM_text');
+  });
+
   it('refuses an unsafe parameter name', () => {
     expect(() => buildScriptInvocation('linux', 'x', { 'a b': '1' })).toThrow(/invalid parameter name/);
     expect(() => buildScriptInvocation('windows', 'x', { 'A;calc': '1' })).toThrow();

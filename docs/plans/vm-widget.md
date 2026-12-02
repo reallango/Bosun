@@ -1,6 +1,7 @@
 # Plan: VM widget package
 
-Status: planning (2026-12-01). No VMs are in use yet; test VMs will be added for development.
+Status: in progress (2026-12-01). Scan, list, power and the graphical console (libvirt/VNC + Hyper-V snapshot) are
+implemented; install, create/delete and the remaining backends are next.
 
 Goal: one widget package, `widgets/vm`, that finds the VM software on a Linux or Windows server, monitors its VMs,
 controls their power, installs a VM solution where none exists, and creates and deletes VMs. All VM knowledge lives in
@@ -86,8 +87,9 @@ Both are useful beyond VMs (for example Docker or Ollama could stop polling a ho
 ### Package layout
 
 - One script per job, with a dispatcher on the `backend` parameter, and one fragment per backend through script
-  `include`s: `scripts/lib/libvirt.sh` and `scripts/lib/hyperv.ps1`, next to `scripts/lib/common.sh` for the helpers
-  every script shares. A backend that comes later adds its own fragment (`lib/proxmox.sh`, `lib/incus.sh`, `lib/vbox.sh`,
+  `include`s: `scripts/lib/libvirt.sh`, `scripts/lib/hyperv.ps1` and `scripts/lib/hyperv_console.ps1`, next to
+  `scripts/lib/common.sh` for the helpers every script shares. The console fragment is included only by the display,
+  screenshot and input scripts, so a console change does not grow the scan/list/control commands. A backend that comes later adds its own fragment (`lib/proxmox.sh`, `lib/incus.sh`, `lib/vbox.sh`,
   `lib/vbox.ps1`), and the three entry scripts stay dispatchers.
 - Every VM row has `backend`, `id` (a UUID/GUID), `name`, `state`, `vcpus`, `memory`, `disk`, `uptime`, and
   `autostart` (`always`, `if-running`, `never` or `null`).
@@ -96,7 +98,8 @@ Both are useful beyond VMs (for example Docker or Ollama could stop polling a ho
 - Permissions: `vm.view`, `vm.scan`, `vm.control` (start, shutdown, reboot, suspend, resume), `vm.force` (force off,
   reset), `vm.snapshot`, `vm.console`, `vm.install` (Stage 2), `vm.manage` (create and delete, Stage 3).
   Destructive actions ask for confirmation.
-- Text console: the existing terminal action type (`virsh console` serial console) under `vm.console`.
+- Text console: the existing terminal action type (`virsh console` serial console) under `vm.console`. The graphical
+  console uses the same permission: it is as powerful as control of the VM (the console can type and click inside it).
 
 ### Stage 1 phases
 
@@ -199,12 +202,24 @@ production host.
 - **Delete:** confirmation that names the VM; option to keep or delete its disks; refuse while running unless forced.
 - **Storage and networks:** choose from what the backend reports (libvirt pools and networks, Hyper-V switches,
   Proxmox storages and bridges).
-- **Graphical console (core feature, generic):**
-  - libvirt and Proxmox expose VNC or SPICE; the browser side is noVNC, tunnelled through Bosun's ws-server over the
-    existing SSH connection (no new open ports).
-  - Hyper-V has no VNC; its console is RDP (VMConnect enhanced session). A browser console would need an RDP-to-web
-    gateway, which is much more work, so Hyper-V likely relies on cloud-init and RDP to the guest at first.
-  - The core part would be a generic "remote display" terminal-like action, so any package can offer one.
+- **Graphical console (core feature, generic) — in progress (libvirt/VNC and Hyper-V snapshot):**
+  - Widget API level 21 adds a `display` action: a package script prints `protocol=vnc`, `host=127.0.0.1`, `port=N`,
+    optional `password`/`name`/`warning`. Core owns the session, the console page (`/display/<sessionId>`), the
+    ws-server bridge, the bundled noVNC page and the `display_*` MCP tools (screenshot, click, move, scroll, type, key).
+  - Widget API level 22 adds `display.screenshot` and `display.input` script ids (or `display.type: "snapshot"`). The same page polls
+    the screenshot script (RGB565 -> PNG in core), maps clicks/scrolls to guest coordinates and maps printable keys to
+    ordered VK `keyseq` events (only non-printing keys/modifiers are raw VK events; TypeText is not used); the same six
+    MCP tools route by endpoint type.
+    A session stores the provider config (V36 `display_sessions.config`).
+  - libvirt: `virsh domdisplay --type vnc <uuid>` gives the VNC display number (0, 1, ...), not the TCP port. The
+    live `dumpxml` graphics `port` is the port (autoport is resolved there); 5900 + the display number is the fallback
+    when the XML has none or `-1`. `dumpxml --security-info` supplies a VNC password; if that is not permitted, the
+    console opens without one. Enabled with `virsh define` when missing (VNC, a video device and a USB tablet for
+    absolute clicks), effective after a full power off/start.
+  - Hyper-V has no VNC; its console is a screenshot+input provider over `Msvm_*` (implemented in `display.ps1`,
+    `console-screenshot.ps1` and `console-input.ps1`; findings below). It plugs into the same `display` action, page
+    and tools (the provider interface is protocol-based). No Enable console step: the provider is always present for a
+    Running/Paused VM. The 32775 first-thumbnail answer is retried briefly in both the script and core.
 - ISO installs (and Windows guests) wait for the graphical console.
 
 ## Testing
@@ -264,6 +279,15 @@ operator's session files and in test-bosun.
   Server 2025 — firewall rule, then delete the unattend file). First boot to SSH: about 3 minutes.
 - The Administrator password was generated on the host and returned only RSA-OAEP encrypted to the operator, so it never
   appeared in a command, an output or Bosun's audit log (which keeps the first 500 characters of each command).
+- **Hyper-V graphical console findings (live, Windows Server 2025, Gen1 VM, 2026-12-01; now used by the snapshot
+  provider):**
+  - `Msvm_Keyboard` has `TypeText`, `TypeKey`, `TypeScancodes`, `TypeCtrlAltDel`, and `PressKey`/`ReleaseKey`.
+  - `Msvm_SyntheticMouse` has `SetAbsolutePosition`, `ClickButton`, `SetButtonState`, `SetScrollPosition`;
+    `Msvm_PS2Mouse` only has relative movement.
+  - `Msvm_VirtualSystemManagementService.GetVirtualSystemThumbnailImage` (800x600) returned **32775 (invalid state)** on a
+    first try against the Realized settings data while the guest was booting at 640x400. The provider now asks for the
+    VM's `Msvm_VideoHead` resolution (1024x768 fallback), tries the Realized setting data first (the method's documented `TargetSystem`), then the VM/summary as fallbacks, and
+    retries 32775/4096 five times with 500 ms sleeps; core retries the script up to three times as well.
 - **Microsoft Defender in the eval image (definitions from 2023-12) flagged Bosun's long-script bootstrap**
   (gzip + base64 + `iex`) as `Behavior:Win32/PShellCobStager.A` and killed it: the poller saw "no output from collector
   (exit 0)" and Windows provisioning could not create the non-admin shell account. `Update-MpSignature` fixed the
@@ -430,13 +454,80 @@ The live Incus 6.0.0 and VirtualBox 7.2.22 captures from 2026-12-01 stay as fixt
 
 Open follow-ups:
 - Core: send Windows scripts on stdin. The fragments push every `.ps1` over the plain `-EncodedCommand` limit, so they
-  travel in the gzip + `iex` bootstrap that old Defender definitions flag; the test now asserts the `cmd.exe` line
-  limit instead of the plain one.
+  travel in the gzip + `iex` bootstrap that old Defender definitions flag; the test now builds the exact core command
+  (`buildScriptInvocation('windows', composed, params, { jobId })` then `execScript`) and asserts at least 400 characters
+  of headroom under `MAX_COMMAND_CHARS` (8000), not a bare-script estimate.
 - libvirt/Hyper-V hardening that still needs real hosts: a graceful Hyper-V shutdown without the guest's shutdown
   integration service (refused today), libvirt `sudo -n` on a host whose account is outside the `libvirt` group, and a
   large host (the 35 s budget for per-domain calls).
 - Confirm the UTF-8 output switch on a host whose SSH session has no console handle: the setter is guarded, so such a
   host falls back to the old code page instead of failing, and would need `chcp 65001` or the stdin transport.
+
+### Stage 3 graphical console, libvirt/VNC (`widgets/vm` 0.5.0, widget API level 21; branch `oh/vm-console`)
+- New generic remote-display subsystem in core (`src/lib/display/`): RFB 3.8 client (security None/VNC auth, Raw +
+  CopyRect + DesktopSize, PNG via `pngjs`), keysym mapping, encrypted display sessions (V34 `display_sessions`, V35
+  `used_at`), per-(principal, server, VM) connection cache, the `display_*` MCP tools, and the `/ws/display` byte bridge in
+  ws-server. noVNC (`@novnc/novnc`, MPL-2.0) is bundled and served by Bosun; the page derives its WebSocket from
+  `location` (wss under https, base path kept), so there is no new port and no CDN.
+- `display` action kind (level 21): a package script prints the endpoint; core creates a user-bound, short-lived session
+  and returns `/display/<sessionId>`. VM package: `display.sh` / `enable-console.sh` plus PowerShell stubs for Hyper-V,
+  and the `console` / `enable_console` row actions. `enable_console` adds
+  `<graphics type='vnc' listen='127.0.0.1' autoport='yes'/>`, a video device and a USB tablet; it is effective only
+  after a full power off/start. A non-local VNC listen is reported as a warning on the console page.
+- Audit: `display.open`/`display.close`/`display.reconnect`; MCP input actions log the action and coordinates; typed
+  text logs only its length. Each MCP call re-checks `vm.console` and the session owner/expiry.
+- Sessions are single-use: the bridge claims `used_at` atomically, so a second WebSocket for the same id is refused;
+  the page's Reconnect asks `POST /api/display/<id>/reconnect` for a fresh session (ownership and permission checked).
+- Live fix (2026-12-01, Ubuntu 24.04): `domdisplay` printed `vnc://127.0.0.1:0` (display 0, not port 5900). The script
+  now reads the live XML `port` and ignores `port='-1'`, with 5900 + display as the fallback; `--security-info` is used
+  for the password and the script continues without one when that is not permitted.
+- Live fix: `display_type` dropped upper case. QEMU's VNC lock-key sync compares the keysym's case with Shift and
+  presses Caps Lock when a lower-case keysym arrives with Shift down. A-Z now send their upper-case keysym with Shift
+  held (and a Shift+letter combo does the same). Tests cover `Hello` and a mixed string through the fake RFB server.
+- Tested: RFB against an in-process fake server (handshake, VNC auth, Raw/CopyRect/DesktopSize, pointer/key events),
+  keysym mapping, session expiry/ownership/single-use, URL building, endpoint parsing, the real
+  `display.sh`/`enable-console.sh` with a fake `virsh`, the XML edit on fixtures, and the MCP permission/audit rules.
+  Not tested live against a real VM (no KVM host in this environment), and the browser page was not opened in a real
+  browser here.
+
+### Stage 3b graphical console, Hyper-V snapshot (`widgets/vm` 0.6.0, widget API level 22; branch `oh/vm-console-hyperv`)
+- A second display provider for Hyper-V, which has no VNC: the package's `display.ps1` reports `protocol=snapshot`, and
+  `console-screenshot.ps1` / `console-input.ps1` supply one RGB565 frame and one pointer/key event. Core decodes RGB565
+  to PNG, polls the frame on the page, maps the browser's clicks/scrolls back to the guest's native resolution and
+  maps printable text to VK `keyseq` events (only non-printing keys/modifiers are raw VK events; TypeText is not used
+  because it corrupts lower-case text). The same six `display_*` MCP tools route by endpoint type.
+- The `display` action may name `screenshot` and `input` scripts (level 22) without a fixed `type`; the endpoint's own
+  `protocol` selects VNC or snapshot, so the VM package's one Console action serves libvirt on Linux and Hyper-V on
+  Windows. A snapshot session stores the script ids in V36 `display_sessions.config` and lives for the idle timeout
+  (extended by each frame) rather than the VNC connect window; the page closes it on `pagehide`.
+- `enable_console` on Windows says Hyper-V always has a snapshot console, so there is nothing to enable. Paused VMs show
+  the last frame but refuse input until resumed.
+- Audit: raw VK events are counted per session and written as one `display.input` row ("keyboard: N keys") on close or
+  once a minute, never with codes. A single printable `display_key` is logged as "key 1 character"; named combinations
+  keep their names. `display_type` remains length-only. Browser input and MCP input share the same rule.
+- Input ordering: the page has one outbox, merges consecutive printable batches while a request is in flight, and sends
+  the next `keyseq` only when the previous request finishes; the snapshot input route also serialises each session.
+  A fast typist cannot get key-up before key-down. `display_type` and single-printable `display_key` use the same VK
+  `keyseq` path, chunked to keep each script command under the 400-character headroom.
+- Live fixes (Server 2025, Gen1 Debian 12): `GetVirtualSystemThumbnailImage` returns a 4-byte big-endian total-length
+  header (strip with `[Array]::Copy`), the synthetic video head (`EnabledState=2`) is preferred over the legacy S3 head,
+  and the WMI parameter names are the exact `AsciiText`/`KeyCode`/`HorizontalPosition`/`VerticalPosition`/
+  `ScrollPositionDelta`/`ButtonIndex` cases. `keyseq` parses `@((ConvertFrom-Json $events) | ForEach-Object { $_ })`,
+  because Windows PowerShell 5.1 otherwise treats the array as one object. `capslock`, `numlock` and `scrolllock` are
+  named keys.
+- The Hyper-V console helpers live in their own `scripts/lib/hyperv_console.ps1`, included only by `display.ps1`,
+  `console-screenshot.ps1` and `console-input.ps1`; `hyperv.ps1` stays the scan/list/control fragment. This keeps the
+  console code out of commands that do not use it and keeps a clean merge with the Stage 2 `hyperv_detect.ps1` split.
+  Measured as core sends them (job pid line + `execScript`, 8000-character limit): `detect` 4732, `console-input` 4624,
+  `console-screenshot` 4528, `display` 4492, `vms` 4152, `control` 3828, `enable-console` 1786; the smallest headroom is
+  3268 characters (test asserts >= 400, and a full keyseq chunk gets its own headroom check).
+- Tested: RGB565 parsing/PNG scaling (including the Server 2025 length header), the snapshot driver's script calls,
+  keysym -> Windows VK mapping and text-to-VK sequences, snapshot session endpoint/config, MCP routing by session
+  endpoint, raw-key audit aggregation (no codes or printable characters), per-session input ordering through a fake
+  driver with random delays, keyseq command headroom, the VM manifest/scripts, type-check and the full vitest suite.
+  Live-tested on Server 2025 with a Gen1 Debian 12 guest: screenshot/MCP, the Console page, named key combos, clicks and
+  scrolls worked; lower-case typing and key order were broken and are fixed here. The fixed branch was not re-run against
+  that host in this environment, and browser batching was not exercised in a real browser here.
 
 ## Later backends (parked)
 
