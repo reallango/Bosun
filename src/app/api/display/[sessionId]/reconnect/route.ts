@@ -4,6 +4,7 @@ import { hasPermission } from '@/lib/permissions/authorize';
 import { fail, ok } from '@/lib/api/response';
 import { logAudit } from '@/lib/audit/logger';
 import { createDisplaySession, displaySessionInfo, getDisplaySession } from '@/lib/display/session';
+import { flushDisplayKeyAudit } from '@/lib/display/key-audit';
 
 /**
  * A display session is single-use: the WebSocket bridge claims it, so a second connection for the same id is refused.
@@ -21,6 +22,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   if (!(await hasPermission(auth, old.permission, old.serverId))) {
     return fail('Not permitted: the console permission for this server is no longer held.', 403, 'FORBIDDEN');
   }
+  await flushDisplayKeyAudit(old.id);
   const session = await createDisplaySession({
     userId: old.userId,
     serverId: old.serverId,

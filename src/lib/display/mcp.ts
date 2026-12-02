@@ -12,6 +12,7 @@ import { getDisplaySession, sessionEndpoint, sessionUsable } from './session';
 import { resolveDisplayProvider, runDisplayProvider } from './provider';
 import { getDisplayManager, type DisplayDriver, type DriverRequest } from './manager';
 import type { DisplayEndpoint } from './endpoint';
+import { isSinglePrintableKey, keyAuditText } from './key-audit';
 
 export interface DisplayContext { auth: TokenPayload; ip?: string }
 
@@ -123,7 +124,7 @@ export function displayTools(): CatalogTool[] {
     {
       kind: 'core', coreName: 'display_key', name: 'display_key',
       title: 'Display: press keys',
-      description: `Press a key combination such as "ctrl+alt+delete", "enter" or "f2". ${SCREENSHOT_FIRST}`,
+      description: `Press a key combination such as "ctrl+alt+delete", "enter", "f2" or "capslock". ${SCREENSHOT_FIRST}`,
       inputSchema: common({ keys: { type: 'string', minLength: 1, maxLength: 200, description: 'The combination, e.g. ctrl+alt+delete.' } }),
       annotations: { readOnlyHint: false, openWorldHint: false },
     },
@@ -239,8 +240,11 @@ export async function callDisplayToolWithDeps(ctx: DisplayContext, tool: Catalog
       case 'display_key': {
         const keys = requiredText(args, 'keys', 200);
         const { target, driver } = await driverFor(ctx, args, deps);
-        await driver.key(keys);
-        await auditInput(ctx, deps, target.serverId, 'display.input', `${target.vmId}: keys ${keys}`);
+        // A single printable character is typed as one VK keyseq batch, not logged as a raw key; named combinations keep
+        // their current key-event path and audit text.
+        if (isSinglePrintableKey(keys)) await driver.type(keys);
+        else await driver.key(keys);
+        await auditInput(ctx, deps, target.serverId, 'display.input', `${target.vmId}: ${keyAuditText(keys)}`);
         return textResult(`Pressed ${keys}. Take another screenshot to confirm.`, { action: 'key', keys });
       }
       default:

@@ -7,6 +7,7 @@ import { readBundledPackages } from './bundled';
 import { buildScriptInvocation, validateParamValues } from './runtime/script-run';
 import { composeScript } from './runtime/script-compose.js';
 import { execScript } from '../collect/windows';
+import { chunkVkEvents, MAX_KEYSEQ_JSON_CHARS, textToVkEvents } from '../display/vk';
 import { withLookDefault } from './runtime/looks';
 import { evalCond } from './runtime/spec';
 import type { WidgetSpec } from './runtime/spec';
@@ -216,6 +217,18 @@ describe('the vm package manifest', () => {
     expect(action('rescan')?.label).toBe('Rescan');
   });
 
+  it('carries the live Hyper-V console fixes in the helper', () => {
+    const text = read('lib/hyperv_console.ps1');
+    expect(text).toContain('Sort-Object { $_.EnabledState -ne 2 }');
+    expect(text).toContain('[Array]::Copy($image, 4, $pixels, 0, $pixels.Length)');
+    expect(text).toContain('$list = @((ConvertFrom-Json $events) | ForEach-Object { $_ })');
+    expect(text).toContain('@{ KeyCode = [uint32]$code }');
+    expect(text).toContain('@{ HorizontalPosition = [int]$x; VerticalPosition = [int]$y }');
+    expect(text).toContain('@{ ScrollPositionDelta = [int](-$delta) }');
+    expect(text).toContain('@{ ButtonIndex = [uint32]$index }');
+    expect(text).not.toContain('TypeText');
+  });
+
   it('declares the Hyper-V snapshot provider with its screenshot and input scripts', () => {
     const consoleAction = action('console');
     expect(consoleAction).toMatchObject({
@@ -361,6 +374,22 @@ describe('the vm package manifest', () => {
     const blocks = JSON.stringify(spec?.view);
     expect(blocks).toContain('"title":"Autostart","value":"{autostart}"');
     expect(blocks).not.toContain('"value":"{autostart}","format":"badge"');
+  });
+
+  it('keeps a full keyseq chunk under the Windows command limit', () => {
+    const windowsJs = fs.readFileSync(path.join(process.cwd(), 'src/lib/collect/windows.js'), 'utf8');
+    const hard = Number(/MAX_COMMAND_CHARS = (\d+)/.exec(windowsJs)?.[1]);
+    const jobId = '00000000-0000-4000-8000-000000000000';
+    const chunks = chunkVkEvents(textToVkEvents('A'.repeat(100)));
+    expect(chunks.length).toBeGreaterThan(1);
+    for (const chunk of chunks) {
+      const events = JSON.stringify(chunk);
+      expect(events.length).toBeLessThanOrEqual(MAX_KEYSEQ_JSON_CHARS);
+      const inv = buildScriptInvocation('windows', composed('console-input.ps1'), {
+        id: UUID_A, action: 'keyseq', events,
+      }, { jobId });
+      expect(execScript(inv.command).length).toBeLessThanOrEqual(hard - 400);
+    }
   });
 
   it('leaves at least 400 characters under the Windows command limit for every PowerShell script', () => {

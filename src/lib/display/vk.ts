@@ -2,7 +2,7 @@
  * Windows virtual-key codes for the snapshot provider. The MCP tools keep speaking X11 keysyms (the same names the VNC
  * provider uses); this maps those keysyms to the VK codes Msvm_Keyboard.PressKey/ReleaseKey expects.
  */
-import { KEYSYM, parseKeyCombo } from './keysym';
+import { charToKeysym, KEYSYM, parseKeyCombo } from './keysym';
 
 export interface VkEvent { vk: number; down: boolean }
 
@@ -28,6 +28,9 @@ const NAMED: Record<number, number> = {
   [KEYSYM.altgr]: 0x12,
   [KEYSYM.super]: 0x5b,
   [KEYSYM.space]: 0x20,
+  [KEYSYM.capslock]: 0x14,
+  [KEYSYM.numlock]: 0x90,
+  [KEYSYM.scrolllock]: 0x91,
 };
 
 /** US-layout punctuation: the keysym of the unshifted key -> VK_OEM_* code. */
@@ -64,4 +67,40 @@ export function vkEvents(keys: string): VkEvent[] {
     events.push({ vk, down: e.down });
   }
   return events;
+}
+
+/** The VK sequence that types `text` on a US keyboard, with Shift around upper case and shifted symbols. */
+export function textToVkEvents(text: string): VkEvent[] {
+  const out: VkEvent[] = [];
+  for (const ch of String(text)) {
+    const key = charToKeysym(ch);
+    if (!key) continue;
+    const vk = keysymToVk(key.keysym);
+    if (vk === null) throw new Error(`The character "${ch}" cannot be typed into a Windows guest.`);
+    if (key.shift) out.push({ vk: NAMED[KEYSYM.shift], down: true });
+    out.push({ vk, down: true }, { vk, down: false });
+    if (key.shift) out.push({ vk: NAMED[KEYSYM.shift], down: false });
+  }
+  return out;
+}
+
+/** Keep one keyseq call's events JSON small enough for the Windows command line, with 400 characters to spare. */
+export const MAX_KEYSEQ_JSON_CHARS = 2000;
+
+export function chunkVkEvents(events: VkEvent[], maxChars = MAX_KEYSEQ_JSON_CHARS): VkEvent[][] {
+  const chunks: VkEvent[][] = [];
+  let chunk: VkEvent[] = [];
+  let length = 2; // []
+  for (const event of events) {
+    const size = JSON.stringify(event).length + (chunk.length ? 1 : 0);
+    if (chunk.length && length + size > maxChars) {
+      chunks.push(chunk);
+      chunk = [];
+      length = 2;
+    }
+    chunk.push(event);
+    length += size;
+  }
+  if (chunk.length) chunks.push(chunk);
+  return chunks;
 }

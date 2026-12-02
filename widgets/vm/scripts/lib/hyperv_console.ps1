@@ -14,11 +14,11 @@ function HVConsoleVm($id) {
 }
 
 function HVConsoleVideoHead($vm, $id) {
-  $head = Get-CimInstance -Namespace 'root\virtualization\v2' -ClassName Msvm_VideoHead -Filter "SystemName='$id'" -ErrorAction SilentlyContinue | Select-Object -First 1
+  $head = Get-CimInstance -Namespace 'root\virtualization\v2' -ClassName Msvm_VideoHead -Filter "SystemName='$id'" -ErrorAction SilentlyContinue | Sort-Object { $_.EnabledState -ne 2 } | Select-Object -First 1
   if ($head) { return $head }
   $controller = Get-CimAssociatedInstance -InputObject $vm -ResultClassName Msvm_VideoController -ErrorAction SilentlyContinue | Select-Object -First 1
   if ($controller) {
-    $head = Get-CimAssociatedInstance -InputObject $controller -ResultClassName Msvm_VideoHead -ErrorAction SilentlyContinue | Select-Object -First 1
+    $head = Get-CimAssociatedInstance -InputObject $controller -ResultClassName Msvm_VideoHead -ErrorAction SilentlyContinue | Sort-Object { $_.EnabledState -ne 2 } | Select-Object -First 1
   }
   return $head
 }
@@ -104,6 +104,12 @@ function HVConsoleScreenshot($id, $width) {
   if (-not $image) {
     throw "Hyper-V did not return a thumbnail (code $code); the VM may still be starting. Try again in a moment."
   }
+  # GetVirtualSystemThumbnailImage prefixes the pixels with a 4-byte big-endian total length on Server 2025.
+  if ($image.Length -eq ($w * $h * 2 + 4)) {
+    $pixels = New-Object byte[] ($w * $h * 2)
+    [Array]::Copy($image, 4, $pixels, 0, $pixels.Length)
+    $image = $pixels
+  }
   if ($image.Length -ne ($w * $h * 2)) {
     throw "Hyper-V returned $($image.Length) bytes for ${w}x${h} RGB565; expected $($w * $h * 2)."
   }
@@ -114,21 +120,15 @@ function HVConsoleInput($id, $action, $x, $y, $button, $double, $dy, $text, $key
   $v = HVConsoleVm $id
   if ($v.State -eq 'Paused') { throw 'The VM is paused; resume it before sending input.' }
   switch ($action) {
-    'type' {
-      if (-not $text) { throw 'text is required' }
-      $kbd = HVConsoleKeyboard $id
-      HVConsoleInvoke $kbd 'TypeText' @{ text = $text } $false
-      return 'DONE Typed text.'
-    }
     'keyseq' {
-      $list = @($events | ConvertFrom-Json)
+      $list = @((ConvertFrom-Json $events) | ForEach-Object { $_ })
       if (-not $list.Count) { throw 'events is empty' }
       $kbd = HVConsoleKeyboard $id
       foreach ($e in $list) {
         $code = [int]$e.vk
         if ($code -lt 1 -or $code -gt 255) { throw "invalid virtual-key code: $code" }
-        if ([bool]$e.down) { HVConsoleInvoke $kbd 'PressKey' @{ keyCode = [uint32]$code } $false }
-        else { HVConsoleInvoke $kbd 'ReleaseKey' @{ keyCode = [uint32]$code } $false }
+        if ([bool]$e.down) { HVConsoleInvoke $kbd 'PressKey' @{ KeyCode = [uint32]$code } $false }
+        else { HVConsoleInvoke $kbd 'ReleaseKey' @{ KeyCode = [uint32]$code } $false }
       }
       return 'DONE Pressed keys.'
     }
@@ -136,8 +136,8 @@ function HVConsoleInput($id, $action, $x, $y, $button, $double, $dy, $text, $key
       $code = [int]$vk
       if ($code -lt 1 -or $code -gt 255) { throw 'invalid virtual-key code' }
       $kbd = HVConsoleKeyboard $id
-      if ($down -eq 'true') { HVConsoleInvoke $kbd 'PressKey' @{ keyCode = [uint32]$code } $false }
-      else { HVConsoleInvoke $kbd 'ReleaseKey' @{ keyCode = [uint32]$code } $false }
+      if ($down -eq 'true') { HVConsoleInvoke $kbd 'PressKey' @{ KeyCode = [uint32]$code } $false }
+      else { HVConsoleInvoke $kbd 'ReleaseKey' @{ KeyCode = [uint32]$code } $false }
       return 'DONE Key event.'
     }
     'ctrl-alt-del' {
@@ -147,18 +147,18 @@ function HVConsoleInput($id, $action, $x, $y, $button, $double, $dy, $text, $key
     }
     { $_ -in @('click', 'move', 'scroll') } {
       $mouse = HVConsoleMouse $id
-      HVConsoleInvoke $mouse 'SetAbsolutePosition' @{ horizontalPosition = [int]$x; verticalPosition = [int]$y } $true
+      HVConsoleInvoke $mouse 'SetAbsolutePosition' @{ HorizontalPosition = [int]$x; VerticalPosition = [int]$y } $true
       if ($action -eq 'move') { return 'DONE Moved the pointer.' }
       if ($action -eq 'scroll') {
         $delta = [int]$dy
-        if ($delta -ne 0) { HVConsoleInvoke $mouse 'SetScrollPosition' @{ scrollPositionDelta = [int](-$delta) } $true }
+        if ($delta -ne 0) { HVConsoleInvoke $mouse 'SetScrollPosition' @{ ScrollPositionDelta = [int](-$delta) } $true }
         return 'DONE Scrolled.'
       }
       $index = switch ($button) { 'right' { 2 } 'middle' { 4 } default { 1 } }
-      HVConsoleInvoke $mouse 'ClickButton' @{ buttonIndex = [uint32]$index } $true
+      HVConsoleInvoke $mouse 'ClickButton' @{ ButtonIndex = [uint32]$index } $true
       if ($double -eq 'true') {
         Start-Sleep -Milliseconds 60
-        HVConsoleInvoke $mouse 'ClickButton' @{ buttonIndex = [uint32]$index } $true
+        HVConsoleInvoke $mouse 'ClickButton' @{ ButtonIndex = [uint32]$index } $true
       }
       return 'DONE Clicked.'
     }

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import type { LoadedSpec, ScriptResult } from '@/lib/widgets/runtime/execute';
 import { SnapshotDriver, type SnapshotRunner } from './snapshot-driver';
+import { textToVkEvents } from './vk';
 import type { DisplayEndpoint } from './endpoint';
 
 const loaded = {} as LoadedSpec;
@@ -66,11 +67,22 @@ describe('SnapshotDriver screenshot', () => {
 });
 
 describe('SnapshotDriver input', () => {
-  it('sends text through TypeText unchanged, so case is handled by Windows', async () => {
+  it('types text as VK events, never TypeText', async () => {
     const calls: Record<string, unknown>[] = [];
-    const d = driver(async (_script, args) => { calls.push(args); return result('DONE Typed text.'); });
+    const d = driver(async (_script, args) => { calls.push(args); return result('DONE Pressed keys.'); });
     await d.type('Hello');
-    expect(calls).toEqual([{ id: 'vm-1', action: 'type', text: 'Hello' }]);
+    expect(calls).toHaveLength(1);
+    expect(calls[0]).toMatchObject({ id: 'vm-1', action: 'keyseq' });
+    expect(JSON.parse(String(calls[0].events))).toEqual(textToVkEvents('Hello'));
+  });
+
+  it('chunks a long text into several keyseq calls', async () => {
+    const calls: Record<string, unknown>[] = [];
+    const d = driver(async (_script, args) => { calls.push(args); return result('DONE Pressed keys.'); });
+    await d.type('abcdefghij'.repeat(20));
+    expect(calls.length).toBeGreaterThan(1);
+    const events = calls.flatMap(call => JSON.parse(String(call.events)) as unknown[]);
+    expect(events).toEqual(textToVkEvents('abcdefghij'.repeat(20)));
   });
 
   it('maps a key combination to VK press/release events', async () => {

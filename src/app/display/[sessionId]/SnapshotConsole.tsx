@@ -7,6 +7,7 @@ import {
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { readJson } from '@/lib/api/readJson';
 import { displayBasePath } from '@/lib/display/endpoint';
+import { textToVkEvents, type VkEvent } from '@/lib/display/vk';
 
 export interface SnapshotConsoleHandle {
   ctrlAltDel(): void;
@@ -21,6 +22,13 @@ interface Props {
 
 const MIN_INTERVAL_MS = 500;
 const MAX_INTERVAL_MS = 3000;
+const TYPE_BATCH_MS = 40;
+
+/** A key that produces one printable character (letters, digits, punctuation, space). */
+function isPrintableKey(event: KeyboardEvent<HTMLDivElement>): boolean {
+  const chars = Array.from(event.key);
+  return chars.length === 1 && chars[0] >= ' ' && chars[0] !== '\x7f';
+}
 
 /**
  * A polled console: the host returns a frame, the page shows it, and clicks/scrolls/keys go back through Bosun's own
@@ -33,6 +41,11 @@ export const SnapshotConsole = forwardRef<SnapshotConsoleHandle, Props>(function
   const frameUrlRef = useRef<string | null>(null);
   const clickTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastScroll = useRef(0);
+  const outbox = useRef<{ body: Record<string, unknown>; events?: VkEvent[] }[]>([]);
+  const sending = useRef(false);
+  const printableText = useRef('');
+  const printableTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const rawKeys = useRef(new Set<number>());
   const [frameUrl, setFrameUrl] = useState<string | null>(null);
   const [keyboard, setKeyboard] = useState(false);
   const [text, setText] = useState('');
@@ -41,6 +54,7 @@ export const SnapshotConsole = forwardRef<SnapshotConsoleHandle, Props>(function
   useEffect(() => () => {
     if (frameUrlRef.current) URL.revokeObjectURL(frameUrlRef.current);
     if (clickTimer.current) clearTimeout(clickTimer.current);
+    if (printableTimer.current) clearTimeout(printableTimer.current);
   }, []);
 
   const api = useCallback((suffix: string) => `${displayBasePath(window.location)}/api/display/${encodeURIComponent(sessionId)}${suffix}`, [sessionId]);
@@ -57,9 +71,85 @@ export const SnapshotConsole = forwardRef<SnapshotConsoleHandle, Props>(function
     }
   }, [api]);
 
+  const reportError = useCallback((err: unknown) => {
+    onStatusRef.current('error', err instanceof Error ? err.message : String(err));
+  }, []);
+
+  // One in-order outbox for the page. Consecutive keyseq batches are merged while a request is in flight, so a fast
+  // typist produces one SSH exec per round trip instead of one per key.
+  const pump = useCallback(async () => {
+    if (sending.current) return;
+    sending.current = true;
+    try {
+      while (outbox.current.length) {
+        const item = outbox.current.shift()!;
+        try {
+          await send(item.body);
+        } catch (err) {
+          reportError(err);
+        }
+      }
+    } finally {
+      sending.current = false;
+    }
+  }, [send, reportError]);
+
+  const appendKeyseq = useCallback((events: VkEvent[]) => {
+    if (!events.length) return;
+    const last = outbox.current[outbox.current.length - 1];
+    if (last?.events) {
+      last.events.push(...events);
+      last.body = { action: 'keyseq', events: last.events };
+    } else {
+      outbox.current.push({ body: { action: 'keyseq', events }, events });
+    }
+    void pump();
+  }, [pump]);
+
+  const flushPrintable = useCallback(() => {
+    if (printableTimer.current) {
+      clearTimeout(printableTimer.current);
+      printableTimer.current = null;
+    }
+    const text = printableText.current;
+    printableText.current = '';
+    if (!text) return;
+    try {
+      appendKeyseq(textToVkEvents(text));
+    } catch (err) {
+      reportError(err);
+    }
+  }, [appendKeyseq, reportError]);
+
+  const sendText = useCallback((value: string) => {
+    if (!value) return;
+    flushPrintable();
+    try {
+      appendKeyseq(textToVkEvents(value));
+    } catch (err) {
+      reportError(err);
+    }
+  }, [appendKeyseq, flushPrintable, reportError]);
+
   const fire = useCallback((body: Record<string, unknown>) => {
-    void send(body).catch(err => onStatusRef.current('error', err instanceof Error ? err.message : String(err)));
-  }, [send]);
+    flushPrintable();
+    outbox.current.push({ body });
+    void pump();
+  }, [flushPrintable, pump]);
+
+  const queuePrintable = useCallback((key: string) => {
+    printableText.current += key;
+    if (printableText.current.length >= 1000) {
+      flushPrintable();
+      return;
+    }
+    if (!printableTimer.current) {
+      printableTimer.current = setTimeout(() => {
+        printableTimer.current = null;
+        flushPrintable();
+      }, TYPE_BATCH_MS);
+    }
+  }, [flushPrintable]);
 
   useEffect(() => {
     let cancelled = false;
@@ -152,13 +242,25 @@ export const SnapshotConsole = forwardRef<SnapshotConsoleHandle, Props>(function
   const onKeyDown = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
     if (!keyboard) return;
     event.preventDefault();
-    if (event.keyCode) fire({ action: 'vk', vk: event.keyCode, down: true });
-  }, [fire, keyboard]);
+    const printable = isPrintableKey(event) && !event.ctrlKey && !event.metaKey && !event.altKey;
+    if (printable) {
+      // Printable characters become one TypeText call per short batch: far fewer SSH execs, and no raw keystroke log.
+      queuePrintable(event.key);
+      return;
+    }
+    if (!event.keyCode) return;
+    rawKeys.current.add(event.keyCode);
+    // fire() flushes pending text first, so the guest sees the batch before this key event.
+    fire({ action: 'vk', vk: event.keyCode, down: true });
+  }, [fire, keyboard, queuePrintable]);
 
   const onKeyUp = useCallback((event: KeyboardEvent<HTMLDivElement>) => {
     if (!keyboard) return;
     event.preventDefault();
-    if (event.keyCode) fire({ action: 'vk', vk: event.keyCode, down: false });
+    // Only release keys whose key-down was sent raw. A printable character is already in a TypeText batch.
+    if (!event.keyCode || !rawKeys.current.has(event.keyCode)) return;
+    rawKeys.current.delete(event.keyCode);
+    fire({ action: 'vk', vk: event.keyCode, down: false });
   }, [fire, keyboard]);
 
   const fullscreen = useCallback(() => {
@@ -170,7 +272,7 @@ export const SnapshotConsole = forwardRef<SnapshotConsoleHandle, Props>(function
 
   useImperativeHandle(ref, () => ({
     ctrlAltDel: () => fire({ action: 'ctrl-alt-del' }),
-    typeText: (value: string) => { if (value) fire({ action: 'type', text: value }); },
+    typeText: (value: string) => sendText(value),
     fullscreen,
   }), [fire, fullscreen]);
 
@@ -203,17 +305,26 @@ export const SnapshotConsole = forwardRef<SnapshotConsoleHandle, Props>(function
       <div className="flex flex-wrap items-center gap-2 border-t border-gray-800 bg-gray-950 px-2 py-1.5 text-xs">
         <button
           type="button"
-          onClick={() => { setKeyboard(value => !value); containerRef.current?.focus(); }}
+          onClick={() => {
+            if (keyboard) {
+              for (const code of Array.from(rawKeys.current)) fire({ action: 'vk', vk: code, down: false });
+              rawKeys.current.clear();
+              flushPrintable();
+            }
+            setKeyboard(value => !value);
+            containerRef.current?.focus();
+          }}
           className={`rounded border px-2 py-1 ${keyboard ? 'border-emerald-600 bg-emerald-900/40 text-emerald-200' : 'border-gray-700 hover:bg-gray-800'}`}
         >
           Keyboard capture: {keyboard ? 'on' : 'off'}
         </button>
         <input
           value={text}
+          maxLength={4000}
           onChange={event => setText(event.target.value)}
           onKeyDown={event => {
             event.stopPropagation();
-            if (event.key === 'Enter') { event.preventDefault(); fire({ action: 'type', text }); }
+            if (event.key === 'Enter') { event.preventDefault(); sendText(text); }
           }}
           onKeyUp={event => event.stopPropagation()}
           placeholder="Text to type into the guest…"
@@ -221,7 +332,7 @@ export const SnapshotConsole = forwardRef<SnapshotConsoleHandle, Props>(function
         />
         <button
           type="button"
-          onClick={() => { fire({ action: 'type', text }); }}
+          onClick={() => sendText(text)}
           disabled={!text}
           className="rounded bg-emerald-700 px-2 py-1 hover:bg-emerald-600 disabled:opacity-40"
         >

@@ -34,6 +34,16 @@ describe('parseSnapshotFrame', () => {
     expect(r.value.endian).toBe('le');
   });
 
+  it('strips the 4-byte big-endian ImageData length header', () => {
+    const pixels = Buffer.from([0x00, 0xf8, 0xe0, 0x07, 0x1f, 0x00, 0xff, 0xff]);
+    const header = Buffer.alloc(4);
+    header.writeUInt32BE(pixels.length + 4);
+    const r = parseSnapshotFrame(frame(2, 2, Buffer.concat([header, pixels])));
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.value.pixels).toEqual(pixels);
+  });
+
   it('rejects a bad size, format, byte order and truncated data', () => {
     const pixels = Buffer.alloc(8);
     expect(parseSnapshotFrame('width=2\nheight=2\nformat=rgb565\ndata=AAAA').ok).toBe(false);
