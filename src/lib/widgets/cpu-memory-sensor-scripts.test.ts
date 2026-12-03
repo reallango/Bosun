@@ -31,6 +31,12 @@ describe('the CPU/Memory sensor helper script', () => {
     expect(script).toContain('Core (Tctl/Tdie)');
   });
 
+  it('uses LibreHardwareMonitor\'s real AMD Zen sensor names for the package and the per-CCD list', () => {
+    expect(script).toContain("'Core (Tdie)', 'Core (Tctl)', 'CCDs Max (Tdie)', 'CCD1 (Tdie)'");
+    expect(script).not.toContain("'Tctl', 'Tdie'");
+    expect(script).toContain("'^CCD\\d+ \\(Tdie\\)$'");
+  });
+
   it('leaves a PawnIO installed by another tool alone and records ownership', () => {
     expect(script).toContain('pawnio-preexisting');
     expect(script).toContain('pawnio-installed-by-bosun');

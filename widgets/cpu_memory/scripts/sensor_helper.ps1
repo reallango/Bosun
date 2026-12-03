@@ -51,12 +51,15 @@ while ($true) {
     }
     $package = $null
     $packageSensor = $null
-    foreach ($n in @('CPU Package', 'Core (Tctl/Tdie)', 'Tctl', 'Tdie', 'CCD1 (Tdie)')) {
+    # Intel: "CPU Package". AMD Zen (LibreHardwareMonitor Amd17Cpu): "Core (Tctl/Tdie)" when there is no offset, else
+    # "Core (Tdie)" (true die temperature) and "Core (Tctl)" (control value, offset upwards); then the CCD sensors.
+    foreach ($n in @('CPU Package', 'Core (Tctl/Tdie)', 'Core (Tdie)', 'Core (Tctl)', 'CCDs Max (Tdie)', 'CCD1 (Tdie)')) {
       if ($map.ContainsKey($n)) { $package = $map[$n]; $packageSensor = $n; break }
     }
+    # Per-core list: Intel reports "CPU Core #N"; AMD Zen has no per-core temperatures, only one per chiplet ("CCDN (Tdie)").
     $cores = @()
     foreach ($k in @($map.Keys | Sort-Object)) {
-      if ($k -match 'Core\s*#?\s*\d+') { $cores += [pscustomobject]@{ name = $k; c = $map[$k] } }
+      if ($k -match 'Core\s*#\s*\d+' -or $k -match '^CCD\d+ \(Tdie\)$') { $cores += [pscustomobject]@{ name = $k; c = $map[$k] } }
     }
     if ($null -eq $package -and $cores.Count -gt 0) {
       $package = ($cores | Measure-Object -Property c -Maximum).Maximum
