@@ -40,20 +40,37 @@ foreach ($p in $Probes) {
            pageTotalKB = [double]$os.SizeStoredInPagingFiles; pageFreeKB = [double]$os.FreeSpaceInPagingFiles } }
     'temp' { M 'temp'
       # The thermal-zone classes return Access denied to the non-admin shell account; the poller runs as the service account.
-      $rows = @()
+      $helper = 'absent'
+      $package = $null
+      $packageSensor = $null
+      $hp = 'C:\ProgramData\Bosun\sensors\sensors.json'
+      if (Test-Path -LiteralPath $hp) {
+        try {
+          $h = Get-Content -LiteralPath $hp -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
+          $age = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [double]$h.ts
+          if ($h.version -eq 1 -and $age -ge 0 -and $age -le 60) {
+            $helper = 'running'
+            if ($null -ne $h.cpu -and $null -ne $h.cpu.package) {
+              $package = [double]$h.cpu.package
+              $packageSensor = [string]$h.cpu.packageSensor
+            }
+          } else { $helper = 'stale' }
+        } catch { $helper = 'stale' }
+      }
+      $zones = @()
       foreach ($z in @(Get-CimInstance Win32_PerfFormattedData_Counters_ThermalZoneInformation -ErrorAction SilentlyContinue)) {
         $dk = $z.HighPrecisionTemperature
         if ($null -eq $dk -and $null -ne $z.Temperature) { $dk = [double]$z.Temperature * 10 }
-        if ($null -ne $dk) { $rows += @{ name = [string]$z.Name; dk = [double]$dk } }
+        if ($null -ne $dk) { $zones += @{ name = [string]$z.Name; dk = [double]$dk } }
       }
-      if ($rows.Count -eq 0) {
+      if ($zones.Count -eq 0) {
         try {
           foreach ($z in @(Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue)) {
-            if ($null -ne $z.CurrentTemperature) { $rows += @{ name = [string]$z.InstanceName; dk = [double]$z.CurrentTemperature } }
+            if ($null -ne $z.CurrentTemperature) { $zones += @{ name = [string]$z.InstanceName; dk = [double]$z.CurrentTemperature } }
           }
         } catch {}
       }
-      J @($rows) }
+      J @{ helper = $helper; package = $package; packageSensor = $packageSensor; zones = @($zones) } }
     'netdev' { M 'netdev'
       J @(Get-CimInstance Win32_PerfRawData_Tcpip_NetworkInterface | ForEach-Object { @{ name = $_.Name; rx = [double]$_.BytesReceivedPersec; tx = [double]$_.BytesSentPersec } }) }
     'gpu' { M 'gpu'
@@ -175,13 +192,39 @@ function buildSnapshot(raw, prev, now = Date.now()) {
     const cpu = { model: sys.cpuModel || 'Unknown', coreCount: sys.cpuCores || 1, cores: [], threads: st.threads || sys.cpuThreads || 1,
       usagePercent: null, loadAvg1: 0, loadAvg5: 0, loadAvg15: 0, temperature: null };
     // The temp probe is a fast-tier probe, but a forced partial poll may leave it out: keep the last reading then.
-    const temp = raw.temp !== undefined ? parseWinTemp(arr(jsonOf(raw.temp))) : ((prev && prev.temperature) || null);
+    const rawTemp = raw.temp !== undefined ? jsonOf(raw.temp) : null;
+    let helper = null;
+    let temp = null;
+    if (raw.temp !== undefined) {
+      if (Array.isArray(rawTemp)) {
+        // Snapshots from before the sensor helper printed a bare list of thermal zones.
+        helper = 'absent';
+        temp = parseWinTemp(rawTemp);
+      } else if (rawTemp && typeof rawTemp === 'object') {
+        helper = ['absent', 'running', 'stale'].includes(rawTemp.helper) ? rawTemp.helper : 'stale';
+        const pkg = Number(rawTemp.package);
+        if (helper === 'running' && Number.isFinite(pkg) && pkg > 1 && pkg < 125) {
+          temp = { celsius: pkg, source: rawTemp.packageSensor ? `LibreHardwareMonitor: ${rawTemp.packageSensor}` : 'LibreHardwareMonitor' };
+        }
+        if (!temp) temp = parseWinTemp(arr(rawTemp.zones));
+      } else {
+        helper = String(raw.temp || '').trim() ? 'stale' : 'absent';
+        temp = parseWinTemp([]);
+      }
+    } else {
+      helper = (prev && prev.temperatureHelper) || null;
+      temp = (prev && prev.temperature) || null;
+    }
     if (temp) {
       cpu.temperature = temp.celsius === null ? null : round1(temp.celsius);
       cpu.temperatureSource = temp.source;
       cpu.temperatureStatus = temp.celsius === null ? 'no_sensor' : 'ok';
       if (temp.celsius !== null) metrics['cpu.temp'] = round1(temp.celsius);
       state.temperature = temp;
+    }
+    if (helper) {
+      cpu.temperatureHelper = helper;
+      state.temperatureHelper = helper;
     }
     if (st.ts100ns) {
       if (prev && prev.stat && st.ts100ns > prev.stat.ts) {
