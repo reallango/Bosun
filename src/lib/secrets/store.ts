@@ -347,10 +347,29 @@ function isExpired(record: SecretRecord): boolean {
 
 async function removeExpiredSecrets(): Promise<void> {
   try {
-    await rqlite.execute(
-      'DELETE FROM secrets WHERE expires_at IS NOT NULL AND expires_at <= ?',
-      [sqlTimestamp(Date.now())],
-    );
+    const cutoff = sqlTimestamp(Date.now());
+    const rows = rowsToObjects(await rqlite.query(
+      'SELECT id, name, server_id, created_by, value_enc, expires_at FROM secrets WHERE expires_at IS NOT NULL AND expires_at <= ?',
+      [cutoff],
+    ));
+    for (const row of rows) {
+      const result = await rqlite.execute(
+        'DELETE FROM secrets WHERE id = ? AND expires_at IS NOT NULL AND expires_at <= ?',
+        [row.id, cutoff],
+      );
+      if (!result.rows_affected) continue;
+      await logAudit({
+        serverId: row.server_id ? String(row.server_id) : undefined,
+        action: AuditActions.SECRET_EXPIRE,
+        status: 'success',
+        details: auditDetails({
+          name: String(row.name),
+          length: lengthOf(String(row.value_enc)),
+          expires_at: String(row.expires_at),
+          created_by: parseCreatedBy(row.created_by),
+        }),
+      });
+    }
   } catch {
     // Cleanup is best effort: listing must still work if it fails.
   }

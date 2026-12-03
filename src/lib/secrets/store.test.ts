@@ -60,6 +60,9 @@ beforeEach(() => {
     if (sql.includes('FROM secrets ORDER BY name')) {
       return { rows: [...db.secrets].sort((a, b) => a.name.localeCompare(b.name)) };
     }
+    if (sql.includes('FROM secrets WHERE expires_at IS NOT NULL AND expires_at <= ?')) {
+      return { rows: db.secrets.filter(r => r.expires_at !== null && r.expires_at <= String(p[0])) };
+    }
     if (sql.includes('FROM secret_uses')) {
       const success = sql.includes("outcome = 'success'");
       const count = db.uses.filter(u => u.secret_id === p[0] && u.outcome === (success ? 'success' : 'denied') && u.used_at >= Number(p[1])).length;
@@ -95,16 +98,11 @@ beforeEach(() => {
       });
       return { rows_affected: 1 };
     }
-    if (sql.includes('DELETE FROM secrets WHERE expires_at')) {
-      const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
-      let removed = 0;
-      for (let i = db.secrets.length - 1; i >= 0; i--) {
-        if (db.secrets[i].expires_at && db.secrets[i].expires_at! <= now) {
-          db.secrets.splice(i, 1);
-          removed++;
-        }
-      }
-      return { rows_affected: removed };
+    if (sql.includes('DELETE FROM secrets WHERE id = ? AND expires_at IS NOT NULL AND expires_at <= ?')) {
+      const i = db.secrets.findIndex(r => r.id === p[0] && r.expires_at !== null && r.expires_at <= String(p[1]));
+      if (i < 0) return { rows_affected: 0 };
+      db.secrets.splice(i, 1);
+      return { rows_affected: 1 };
     }
     if (sql.includes('DELETE FROM secrets WHERE id = ?')) {
       const i = db.secrets.findIndex(r => r.id === p[0]);
@@ -401,14 +399,37 @@ describe('expiry', () => {
     expect(db.uses.at(-1)?.reason).toBe('expired');
   });
 
-  it('removes expired secrets when listing', async () => {
+  it('removes expired secrets when listing and audits each once', async () => {
     await make('exp/live', 'Zq7!live-value', { expiresInHours: 2 });
-    await make('exp/dead', 'Zq7!dead-value', { expiresInHours: 1 });
+    await make('exp/dead', 'Zq7!dead-value', { expiresInHours: 1, serverId: 'srv-1' });
     db.secrets.find(r => r.name === 'exp/dead')!.expires_at = '2000-01-01 00:00:00';
+
     const list = await listSecrets(user);
     expect(list.map(s => s.name)).toEqual(['exp/live']);
     expect(db.secrets.some(r => r.name === 'exp/dead')).toBe(false);
-    expect(execute.mock.calls.some(([sql]) => String(sql).includes('DELETE FROM secrets WHERE expires_at'))).toBe(true);
+    expect(db.secrets.find(r => r.name === 'exp/live')).toBeDefined();
+
+    const entries = auditCalls(AuditActions.SECRET_EXPIRE);
+    expect(entries).toHaveLength(1);
+    expect(entries[0]).toMatchObject({ action: 'secret.expire', serverId: 'srv-1', status: 'success' });
+    expect(entries[0].userId).toBeUndefined();
+    expect(entries[0].details).toContain('"name":"exp/dead"');
+    expect(entries[0].details).toContain(`"length":${'Zq7!dead-value'.length}`);
+    expect(entries[0].details).toContain('"expires_at":"2000-01-01 00:00:00"');
+    expect(entries[0].details).toContain('"created_by":{"type":"user","id":"user-1","name":"user-1"}');
+    expect(entries[0].details).not.toContain('Zq7!dead-value');
+
+    await listSecrets(user);
+    expect(auditCalls(AuditActions.SECRET_EXPIRE)).toHaveLength(1);
+  });
+
+  it('does not double-audit an expired secret when two listings race', async () => {
+    await make('exp/race', 'Zq7!race-value', { expiresInHours: 1 });
+    db.secrets[0].expires_at = '2000-01-01 00:00:00';
+
+    await Promise.all([listSecrets(user), listSecrets(user)]);
+    expect(db.secrets).toHaveLength(0);
+    expect(auditCalls(AuditActions.SECRET_EXPIRE)).toHaveLength(1);
   });
 
   it.each([0, -1, 8761, 1.5, 'abc'])('rejects expires_in_hours=%s', async value => {

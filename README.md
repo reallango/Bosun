@@ -652,9 +652,9 @@ Tools:
   creates an encrypted secret and returns only `{ handle: "secret:<name>", name, length }`; the value is never in a
   request, response or log. `secret_list` returns names and policy. `secret_delete` needs `confirm: true`. The
   principal that created a secret can delete it with `secrets.use` for its scope, and `secrets.manage` can delete
-  anyone's. `expires_in_hours` (1..8760) sets an expiry; an expired secret is refused with reason `expired` and
-  removed the next time secrets are listed. Use the handle as `display_type`'s `secret` argument (pass exactly one of
-  `text` and `secret`): Bosun resolves it server-side and types it, auditing `display.input` as
+  anyone's. `expires_in_hours` (1..8760) sets an expiry; an expired secret is refused with reason `expired`, and the
+  next listing removes it and audits `secret.expire`. Use the handle as `display_type`'s `secret` argument (pass
+  exactly one of `text` and `secret`): Bosun resolves it server-side and types it, auditing `display.input` as
   `typed secret <name> (<n> characters)`. The tool result never contains the value or its characters, and a driver
   error is reduced to "the secret could not be typed". By default only the creator may use a secret; an API key must
   pass `server_id`, and a secret a person creates under **Settings → Secrets** is usable by an API key only after
