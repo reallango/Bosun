@@ -35,11 +35,22 @@ describe('the CPU/Memory sensor helper script', () => {
     expect(script).toContain('pawnio-preexisting');
     expect(script).toContain('pawnio-installed-by-bosun');
     expect(script).toContain('function Test-PawnIoService');
-    expect(script).toContain('Win32_SystemDriver');
-    expect(script).toContain("Name='PawnIO'");
+    expect(script).toContain('HKLM:\\SYSTEM\\CurrentControlSet\\Services\\PawnIO');
     expect(script).toContain('PawnIO is already installed; leaving it');
     expect(script).toContain('PawnIO was installed by something else; leaving it');
     expect(script).toContain("(Get-PawnIoMarker) -ne 'installed'");
+    expect(script).toContain('Remove-Item -LiteralPath $PreexistingMarker -Force');
+  });
+
+  it('treats a PawnIO pending delete as absent until Windows restarts', () => {
+    expect(script).toContain('function Test-PawnIoPendingDelete');
+    expect(script).toContain('DeleteFlag');
+    expect(script).toContain('[int]$svc.Start');
+    expect(script).toContain('ImagePath');
+    expect(script).toContain('\\SystemRoot\\');
+    expect(script).toContain('\\??\\');
+    expect(script).toContain('pending removal until Windows restarts');
+    expect(script).toContain('Restart Windows, then run Install again');
   });
 
   it('sets the folder ACL by well-known SID, not localized names', () => {

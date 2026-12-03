@@ -112,10 +112,36 @@ function Find-PawnIoDrivers {
   return $found
 }
 
+function Get-PawnIoServiceKey {
+  if (-not (Get-Service -Name 'PawnIO' -ErrorAction SilentlyContinue)) { return $null }
+  $key = 'HKLM:\SYSTEM\CurrentControlSet\Services\PawnIO'
+  if (-not (Test-Path -LiteralPath $key)) { return $null }
+  return (Get-ItemProperty -LiteralPath $key -ErrorAction SilentlyContinue)
+}
+
 function Test-PawnIoService {
-  if (Get-CimInstance Win32_SystemDriver -Filter "Name='PawnIO'" -ErrorAction SilentlyContinue) { return $true }
-  if (Get-Service -Name 'PawnIO' -ErrorAction SilentlyContinue) { return $true }
-  return $false
+  $svc = Get-PawnIoServiceKey
+  if ($null -eq $svc) { return $false }
+  # After pnputil /delete-driver, Windows keeps the service key until reboot with DeleteFlag=1 and
+  # Start=4, while the driver file is already gone. Treat that as absent so Install can repair it.
+  if ([int]$svc.DeleteFlag -eq 1) { return $false }
+  if ([int]$svc.Start -eq 4) { return $false }
+  $image = [string]$svc.ImagePath
+  if (-not $image) { return $false }
+  $image = $image.Trim()
+  $image = $image.Trim('"')
+  if ($image.StartsWith('\??\')) { $image = $image.Substring(4) }
+  if ($image.StartsWith('\SystemRoot\', [System.StringComparison]::OrdinalIgnoreCase)) {
+    $image = Join-Path $env:SystemRoot $image.Substring(12)
+  }
+  $image = [Environment]::ExpandEnvironmentVariables($image)
+  return (Test-Path -LiteralPath $image)
+}
+
+function Test-PawnIoPendingDelete {
+  $svc = Get-PawnIoServiceKey
+  if ($null -eq $svc) { return $false }
+  return ([int]$svc.DeleteFlag -eq 1)
 }
 
 function Get-PawnIoMarker {
@@ -140,6 +166,7 @@ function Install-Helper {
 
   $marker = Get-PawnIoMarker
   $hasPawnIo = Test-PawnIoService
+  $pendingDelete = Test-PawnIoPendingDelete
   # Keep a copy of the setup exe for removal only when Bosun owns the install; a pre-existing one is left alone.
   $needPawnSetup = (-not $hasPawnIo) -or ($marker -eq 'installed')
   if ($needPawnSetup) { Get-Checked $PawnIoUrl $PawnIoSha256 $pawn }
@@ -151,11 +178,16 @@ function Install-Helper {
     }
   } else {
     Step 'installing the PawnIO driver'
+    [IO.File]::WriteAllText($InstalledMarker, '', (New-Object System.Text.UTF8Encoding($false)))
+    if (Test-Path -LiteralPath $PreexistingMarker) { Remove-Item -LiteralPath $PreexistingMarker -Force }
     $p = Start-Process -FilePath $pawn -ArgumentList '-install', '-silent' -Wait -PassThru
     if ($p.ExitCode -eq 3010) { $restart = $true; Step 'PawnIO asks for a restart to finish the driver install' }
-    elseif ($p.ExitCode -ne 0) { throw ('PawnIO setup failed (exit ' + $p.ExitCode + ')') }
-    if ($marker -eq 'none') {
-      [IO.File]::WriteAllText($InstalledMarker, '', (New-Object System.Text.UTF8Encoding($false)))
+    elseif ($p.ExitCode -ne 0) {
+      if ($pendingDelete) { throw 'PawnIO is pending removal until Windows restarts. Restart Windows, then run Install again.' }
+      throw ('PawnIO setup failed (exit ' + $p.ExitCode + ')')
+    }
+    elseif ($pendingDelete -and -not (Test-PawnIoService)) {
+      throw 'PawnIO is pending removal until Windows restarts. Restart Windows, then run Install again.'
     }
   }
 
@@ -220,7 +252,7 @@ function Install-Helper {
   if ($restart) { $note = ' (restart needed to finish PawnIO)' }
   if ($fresh -and $null -ne $reading) { Write-Output ('DONE Sensor helper installed; ' + $name + ' reads ' + [math]::Round($reading, 1) + ' C' + $note) }
   elseif ($fresh) { Write-Output ('DONE Sensor helper running, but this CPU reports no temperature sensors (common in virtual machines)' + $note) }
-  elseif ($restart) { Write-Output 'DONE Sensor helper installed; restart Windows to finish the PawnIO driver install' }
+  elseif ($restart) { Write-Output 'DONE Sensor helper installed; restart Windows, then run Install again to finish the PawnIO driver install' }
   else { throw 'The sensor helper started but wrote no fresh sensors.json within 30 seconds' }
 }
 
