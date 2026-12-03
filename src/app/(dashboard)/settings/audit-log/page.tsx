@@ -87,6 +87,7 @@ export default function AuditLogPage() {
               <option value="create">Create</option>
               <option value="update">Update</option>
               <option value="delete">Delete</option>
+              <option value="secret.expire">Secret expired</option>
               <option value="execute">Execute</option>
             </select>
           </label>
