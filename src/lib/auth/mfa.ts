@@ -83,6 +83,23 @@ export async function registerAttempt(c: Challenge): Promise<boolean> {
   return r.rows_affected === 1;
 }
 
+/**
+ * Claim a TOTP step for `userId` so the same 30-second code cannot be used twice, including across a sign-in and a
+ * phone approval. The row is a normal used `mfa_challenges` row, so the login flow's replay check sees it too.
+ * Returns false when the step was already claimed.
+ */
+export async function claimTotpStep(userId: string, step: number): Promise<boolean> {
+  const now = Date.now();
+  const marker = `totp:${step}`;
+  const r = await rqlite.execute(
+    `INSERT INTO mfa_challenges (id, user_id, method, code_hash, attempts, expires_at, used_at)
+     SELECT ?, ?, 'totp', ?, 0, ?, ?
+     WHERE NOT EXISTS (SELECT 1 FROM mfa_challenges WHERE user_id = ? AND code_hash = ? AND used_at IS NOT NULL)`,
+    [crypto.randomUUID(), userId, marker, new Date(now + CHALLENGE_TTL_MS).toISOString(), new Date(now).toISOString(), userId, marker],
+  );
+  return r.rows_affected === 1;
+}
+
 /** Mark used exactly once (false if someone else already did). */
 export async function markChallengeUsed(c: Challenge, codeHash?: string): Promise<boolean> {
   // One statement, so the TOTP replay check and the claim cannot interleave: two sign-ins racing with the same

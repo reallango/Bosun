@@ -13,6 +13,7 @@ export function middleware(request: NextRequest) {
     if (
         pathname.startsWith('/login') ||
         pathname.startsWith('/setup') ||
+        (pathname.startsWith('/decide/') && pathname.length > '/decide/'.length) ||
         pathname === '/forgot-password' ||
         pathname === '/reset-password' ||
         pathname.startsWith('/api/') ||

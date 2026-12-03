@@ -133,7 +133,7 @@ async function pause(row: ScheduleRow, reason: string, opts: { userId?: string; 
 
 async function notifyFailure(row: ScheduleRow, runId: string, message: string): Promise<void> {
   await notify({
-    kind: 'alert', severity: 'warning', audience: 'admin', link: LINK,
+    kind: 'task_failed', severity: 'warning', audience: 'admin', link: LINK,
     title: `Scheduled run failed: ${row.name}`.slice(0, 200),
     message: message.slice(0, 2000), serverId: row.server_id,
     dedupeKey: `schedule-failed:${runId}`, data: { scheduleId: row.id, runId },
