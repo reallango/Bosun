@@ -133,7 +133,9 @@ a Dismiss button and is also cleared by the next Rescan, which stores a fresh sc
 One row per VM: `backend`, `id` (a UUID/GUID, see below), `name`, `state` (running, paused, shut off, saved or other),
 `vcpus`, `memory_mb`, `disk_gb` (best effort, `null` when the backend does not say), `uptime` (seconds, only while
 running), `uptime_text`, `detail_text` (the one line the row shows), `autostart` (`always`, `if-running`, `never` or
-`null`), `os` (best effort), `kind` and `access`.
+`null`), `os` (best effort), `kind`, `access`, `dynamic_memory` (Hyper-V's flag, `null` on libvirt) and `nics` (the
+adapters: `id`, `name`, `mac`, `network` and a display `label`). The NIC list is read with `virsh domiflist` on libvirt
+and `Get-VMNetworkAdapter` on Hyper-V.
 
 The row is a list entry with a compact action menu, not one column per action: `row.inline` shows one button at the
 smallest widget size, two at the default and medium sizes and four when the widget is large, and the remaining actions
@@ -141,7 +143,7 @@ sit in the "more" menu. The package's default size (8×7) never cuts an action o
 
 | Backend | How it is listed |
 | --- | --- |
-| libvirt / KVM | one `virsh domstats --raw --state --vcpu --balloon --block` for all domains, then one `dominfo` per domain for autostart and one `dumpxml` for the OS; uptime from the `qemu-system-*` process start time |
+| libvirt / KVM | one `virsh domstats --raw --state --vcpu --balloon --block` for all domains, then one `dominfo` per domain for autostart, one `dumpxml` for the OS and one `domiflist` for the adapters; uptime from the `qemu-system-*` process start time |
 | Hyper-V | one `Get-VM`, `Get-VMHardDiskDrive` and `Get-VHD` for the disks, and `Uptime.TotalSeconds` for the uptime |
 
 Per-backend notes:
@@ -187,10 +189,11 @@ is refreshed; the VM stays "running" until the guest has stopped.
 
 ### Create and delete
 
-Both supported backends create from an ISO; libvirt also creates headless VMs from an official cloud image. Create and
-delete need `vm.manage` (admin, high risk). The create buttons and the row's Delete appear only when the scan found a
-usable libvirt or Hyper-V backend; Proxmox, Incus and VirtualBox stay detect-only. Every create and delete is audited with the VM name and backend, never with a
-password or a key.
+Both supported backends create from an ISO; libvirt also creates headless VMs from an official cloud image. Create,
+delete and the hardware/network dialog need `vm.manage` (admin, high risk). The create buttons and the row's Delete and
+Hardware & network actions appear only when the scan found a usable libvirt or Hyper-V backend; Proxmox, Incus and
+VirtualBox stay detect-only. Every create, delete and hardware/network change is audited with the VM name and backend,
+never with a password or a key.
 
 **New VM from ISO.** The form asks for a name, vCPUs, static memory (MiB), a thin disk (GB, default 128), an ISO, the OS
 type (Windows 11, Windows other, Linux, other), a network (from what the host reports, or none), whether to start it, and
@@ -240,6 +243,31 @@ removable.
 **Storage and networks.** The forms read the host: libvirt pools and networks (`virsh pool-list`/`net-list --all`) plus
 host bridges, Hyper-V switches (`Get-VMSwitch`) and the default VM/VHD paths (`Get-VMHost`). The list is read-only and
 has a short timeout.
+
+### Hardware and network of an existing VM
+
+The row's **Hardware & network…** action opens a dialog with the current vCPUs, memory and adapters prefilled. It needs
+`vm.manage` (admin, high risk). On Hyper-V, CPU, memory and dynamic-memory changes need the VM powered off; on libvirt
+they are written to the configuration and take effect at the next boot. Network changes can be made while it runs,
+except that Hyper-V generation 1 VMs can only connect or disconnect an existing adapter while running. Every value is
+validated before anything changes, and the action prints one short summary line. The same operation is available to MCP
+callers as `vm__settings`.
+
+- **libvirt**: `virsh setvcpus --config --maximum` then `--config`, and `setmaxmem`/`setmem --config`; these apply at
+  the next boot, and the result says so when the domain is running. **Add** uses `attach-interface --type network` or
+  `--type bridge` with `--model virtio`; **remove** uses `detach-interface`; both add `--live` when the domain is
+  running. **Connect** changes the adapter's source with `update-device` when the chosen network differs from its
+  current one, preserving its MAC and model; otherwise it sets the link up. **Disconnect** sets the link down. On a
+  running domain `domif-setlink` is called once live and once with `--config` (it has no `--live` option); on a shut-off
+  domain only `--config` is used.
+- **Hyper-V**: `Set-VMProcessor` and `Set-VMMemory` change CPUs and startup memory; dynamic memory is changed with
+  `Set-VMMemory -DynamicMemory`. CPU, memory and dynamic memory are refused unless the VM is `Off`. **Add**, **connect**,
+  **disconnect** and **remove** use `Add-VMNetworkAdapter`, `Connect-VMNetworkAdapter`,
+  `Disconnect-VMNetworkAdapter` and `Remove-VMNetworkAdapter`; add/remove need an `Off` generation 1 VM, while connect
+  and disconnect may run. A missing switch is reported with the switches the host does offer.
+
+Adapters are identified by their Hyper-V name or their libvirt MAC address. The network choice comes from the same
+inventory the create forms use, so a Hyper-V switch and a libvirt network or bridge are never mixed up.
 
 ### Limitations
 

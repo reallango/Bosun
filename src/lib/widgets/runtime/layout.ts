@@ -48,6 +48,11 @@ export type PublicActionLike = Omit<ActionSpec, 'command' | 'windowsCommand' | '
 
 export const visible = (b: { when?: Cond }, ctx: ViewContext): boolean => !b.when || evalCond(b.when, ctx);
 
+/** What a confirmation template reads: the row that started an action, the screen row for a form submit, else the widget. */
+export function confirmTemplateContext(row: unknown, screenContext: unknown, templateContext: unknown): unknown {
+  return row ?? screenContext ?? templateContext;
+}
+
 /** The number a tab shows after its label: the length of the list at `countPath`, or null when there is none. */
 export function tabCount(countPath: string | undefined, ctx: ViewContext): number | null {
   if (!countPath) return null;

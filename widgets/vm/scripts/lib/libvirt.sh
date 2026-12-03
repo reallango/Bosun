@@ -36,6 +36,37 @@ libvirt_detect() {
   fi
 }
 
+lv_nic_info() {
+  # id mac -> type|source|mac for one adapter, or nothing. `domiflist` prints Interface Type Source Model MAC.
+  $virsh_cmd domiflist "$1" 2>/dev/null | awk -v m="$2" 'tolower($NF) == tolower(m) { print $2 "|" $3 "|" $NF; exit }'
+}
+
+lv_json_nics() {
+  # The domain's adapters as JSON: id is the MAC (what attach/detach take), name the host-side interface, and network
+  # the same `network=`/`bridge=` value the inventory lists.
+  _list=$($virsh_cmd domiflist "$1" 2>/dev/null | awk 'NR > 2 && NF >= 5 { print $1 "|" $2 "|" $3 "|" $5 }')
+  _first=1
+  printf '['
+  while IFS='|' read -r _if _type _src _mac; do
+    [ -n "$_mac" ] || continue
+    _net=''
+    case "$_type" in
+      network) _net="network=$_src" ;;
+      bridge) _net="bridge=$_src" ;;
+    esac
+    _label=$_if
+    [ -n "$_net" ] && _label="$_label ($_net)"
+    _label="$_label $_mac"
+    [ "$_first" = 1 ] || printf ','
+    _first=0
+    printf '{"id":"%s","name":"%s","mac":"%s","network":"%s","label":"%s"}' \
+      "$(esc "$_mac")" "$(esc "$_if")" "$(esc "$_mac")" "$(esc "$_net")" "$(esc "$_label")"
+  done <<EOF
+$_list
+EOF
+  printf ']'
+}
+
 libvirt_rows() {
   if ! have virsh; then
     add_status libvirt false 0 'libvirt (virsh) is no longer installed; Rescan to look again'
@@ -137,7 +168,8 @@ libvirt_rows() {
     mb=$(awk -v k="$mem" 'BEGIN { if (k == "") k = 0; printf "%d", k / 1024 }')
     gb=$(awk -v b="$disk" 'BEGIN { if (b == "") b = 0; if (b == 0) print "0"; else printf "%.1f", b / 1073741824 }')
     case "$gb" in ''|*[!0-9.]*) gb=0 ;; esac
-    add_row libvirt "$uuid" "$dname" "$nstate" "$vcpu" "$mb" "$gb" "$uptime" "$autostart" "$os"
+    nics=$(lv_json_nics "$uuid")
+    add_row libvirt "$uuid" "$dname" "$nstate" "$vcpu" "$mb" "$gb" "$uptime" "$autostart" "$os" vm null "$nics"
     count=$((count + 1))
   done < "$parsed"
   rm -f "$parsed" "$psfile"

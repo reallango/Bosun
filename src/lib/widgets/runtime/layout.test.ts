@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
-import { visible, visibleBadges, coerceParam, actionApplies, formInitial, formParams, selectParams, selectCurrent, text, jobHeadline, JOB_ACTIVE, tabCount, activeTabId, layoutRows, primaryToolbarEntry, type PublicActionLike } from './layout';
+import { visible, visibleBadges, coerceParam, actionApplies, formInitial, formParams, selectParams, selectCurrent, text, jobHeadline, JOB_ACTIVE, tabCount, activeTabId, layoutRows, primaryToolbarEntry, confirmTemplateContext, type PublicActionLike } from './layout';
+import { fillTemplate } from './spec';
 import type { Block, FormField } from './spec-v2';
 
 const ctx = {
@@ -26,6 +27,15 @@ describe('visibility', () => {
       { text: 'Docker', color: 'blue' as const },
     ];
     expect(visibleBadges(badges, ctx).map(b => b.text)).toEqual(['Update available', 'Docker']);
+  });
+});
+
+describe('confirmTemplateContext', () => {
+  it('uses the screen row for a form submit, and the row action first', () => {
+    const screenRow = { name: 'lab', backend: 'hyperv' };
+    expect(fillTemplate('Change the hardware of {name}?', confirmTemplateContext(null, screenRow, { server: { name: 'host' } }))).toBe('Change the hardware of lab?');
+    expect(fillTemplate('Change the hardware of {name}?', confirmTemplateContext({ name: 'row' }, screenRow, {}))).toBe('Change the hardware of row?');
+    expect(fillTemplate('Change the hardware of {name}?', confirmTemplateContext(null, null, { name: 'fallback' }))).toBe('Change the hardware of fallback?');
   });
 });
 
