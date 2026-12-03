@@ -3135,6 +3135,32 @@ exit 1
     expect(r.stdout).not.toContain('br-ignored');
   });
 
+  it('refuses to delete a VLAN whose bridge carries the SSH session', () => {
+    fs.mkdirSync(path.join(TEST_ROOT, 'etc/netplan'), { recursive: true });
+    const addr = JSON.parse(fs.readFileSync(path.join(fixtures, 'ip-addr.json'), 'utf8'));
+    for (const row of addr) {
+      if (row.ifname === 'eth0' || row.ifname === 'br0') row.addr_info = row.addr_info.filter((a: { local?: string }) => a.local !== '192.168.1.10');
+      if (row.ifname === 'br-vlan100') row.addr_info.push({ family: 'inet', local: '192.168.1.10', prefixlen: 24 });
+    }
+    const addrFile = path.join(TEST_ROOT, 'ip-addr-br-vlan.json');
+    fs.writeFileSync(addrFile, JSON.stringify(addr));
+    const stubs = {
+      ip: `#!/bin/sh
+case "$*" in
+  "-j addr") cat ${JSON.stringify(addrFile)} ;;
+  "-j route") cat ${JSON.stringify(path.join(fixtures, 'ip-route.json'))} ;;
+esac
+exit 1
+`,
+      netplan: '#!/bin/sh\nexit 0\n',
+      'systemd-run': '#!/bin/sh\nexit 0\n',
+    };
+    const r = runWith('net-host.sh', { op: 'vlan_delete', parent: 'eth0', vlan_id: '100', bridge: 'br-vlan100', i_understand: 'false' }, stubs,
+      { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22' });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('br-vlan100 carries the default route or Bosun');
+  });
+
   it('copies every static uplink address into the netplan bridge file', () => {
     const dir = path.join(TEST_ROOT, 'etc/netplan');
     fs.mkdirSync(dir, { recursive: true });

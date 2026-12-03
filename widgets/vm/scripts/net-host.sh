@@ -433,7 +433,7 @@ case "$op" in
     _vif="$parent.$vlan_id"
     _br=${bridge:-br-vlan$vlan_id}
     if touches_protected "$_vif" || { [ -n "$_br" ] && touches_protected "$_br"; }; then
-      [ "$i_understand" = true ] || fail "$_vif or its bridge carries the default route or Bosun's SSH session; tick i_understand to delete it, and the change is rolled back in ${confirm_sec}s unless confirmed"
+      [ "$i_understand" = true ] || fail "$_vif or its bridge $_br carries the default route or Bosun's SSH session; tick i_understand to delete it, and the change is rolled back in ${confirm_sec}s unless confirmed"
       risky=true
     fi
     if [ "$risky" = true ]; then
