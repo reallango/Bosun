@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { clientIp, requireAuth, requireUserSession } from '@/lib/auth/middleware';
 import { fail, failFrom, ok } from '@/lib/api/response';
-import { deleteSecret, revealSecret } from '@/lib/secrets/store';
+import { deleteSecret, revealSecret, updateSecretExpiry } from '@/lib/secrets/store';
 
 /** A catch-all: a secret name may contain slashes (`vm/test-win11/bosun-test`). */
 function secretName(params: { name?: string[] }): string {
@@ -20,6 +20,25 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
   try {
     const meta = await deleteSecret(secretName(await params), auth, clientIp(request) ?? undefined);
     return ok({ deleted: meta.name });
+  } catch (error) {
+    return failFrom(error);
+  }
+}
+
+/**
+ * Change or remove a secret's expiry. The creator may do it with `secrets.use` for the secret's scope; anyone else
+ * needs `secrets.manage`. `expires_in_hours` is 1..8760, or null to remove the expiry. Works before expiry and during
+ * the grace period (restore). Audited as `secret.update`.
+ */
+export async function PATCH(request: NextRequest, { params }: { params: Promise<{ name: string[] }> }) {
+  const auth = await requireAuth(request);
+  if (auth instanceof NextResponse) return auth;
+  const body = await request.json().catch(() => null) as Record<string, unknown> | null;
+  if (!body || !Object.prototype.hasOwnProperty.call(body, 'expires_in_hours')) {
+    return fail('expires_in_hours is required: a whole number from 1 to 8760, or null to remove the expiry', 400, 'INVALID_PARAMS');
+  }
+  try {
+    return ok(await updateSecretExpiry(secretName(await params), body.expires_in_hours, auth, clientIp(request) ?? undefined));
   } catch (error) {
     return failFrom(error);
   }

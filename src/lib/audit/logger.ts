@@ -86,6 +86,7 @@ export const AuditActions = {
   SECRET_GENERATE: 'secret.generate',
   SECRET_DELETE: 'secret.delete',
   SECRET_EXPIRE: 'secret.expire',
+  SECRET_UPDATE: 'secret.update',
   SECRET_REVEAL: 'secret.reveal',
   SECRET_USE: 'secret.use',
   SECRET_USE_DENIED: 'secret.use_denied',

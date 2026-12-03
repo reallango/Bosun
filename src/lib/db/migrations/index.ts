@@ -1085,8 +1085,8 @@ const V37_SECRETS: string[] = [
     `CREATE INDEX IF NOT EXISTS idx_secret_uses_secret_time ON secret_uses(secret_id, used_at)`,
 ];
 
-// V38: optional expiry. An expired secret is refused at use (`secret.use_denied`, reason `expired`) and removed the
-// next time secrets are listed, so stale handles do not pile up.
+// V38: optional expiry. An expired secret is refused at use (`secret.use_denied`, reason `expired`) and kept for a
+// 7-day grace period; after that a listing purges it and audits `secret.expire`.
 const V38_SECRET_EXPIRY: string[] = [
     `ALTER TABLE secrets ADD COLUMN expires_at DATETIME`,
 ];

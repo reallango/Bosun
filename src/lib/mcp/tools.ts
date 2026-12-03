@@ -407,7 +407,7 @@ export function coreTools(): CatalogTool[] {
   ];
   // The generic remote-display tools (a package declares the display; core owns the tools).
   tools.push(...displayTools());
-  // Secret handles: create/list/delete. Values never leave the server.
+  // Secret handles: create/list/update expiry/delete. Values never leave the server.
   tools.push(...secretTools());
   // The REST route+method each core tool covers, for the parity test (composite tools cover none).
   const routes: Record<string, string[]> = {

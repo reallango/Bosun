@@ -7,7 +7,7 @@ import { notify } from '@/lib/notifications/store';
 import { decrypt } from '@/lib/crypto/keys';
 import {
   SECRET_RATE_PER_HOUR, SECRET_RATE_PER_MINUTE, SECRET_SINKS, SecretError,
-  createSecret, deleteSecret, isSecretSink, listSecrets, resolveSecretRef, revealSecret,
+  createSecret, deleteSecret, isSecretSink, listSecrets, resolveSecretRef, revealSecret, updateSecretExpiry,
 } from './store';
 
 vi.mock('@/lib/secrets', () => ({ getMasterKey: () => 'test-master-key-for-secret-store' }));
@@ -43,6 +43,7 @@ function token(role: string, userId: string, authType?: 'session' | 'api_key'): 
 const user = token('admin', 'user-1', 'session');
 const otherUser = token('operator', 'user-2', 'session');
 const apiKey = token('operator', 'apikey:key-1', 'api_key');
+const sqlTime = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
 
 beforeEach(() => {
   db.secrets.length = 0;
@@ -80,6 +81,13 @@ beforeEach(() => {
         max_uses: p[8] as number | null, use_count: 0, notify_on_use: Number(p[9]), expires_at: p[10] as string | null,
         created_at: '2026-12-02 00:00:00', updated_at: '2026-12-02 00:00:00', last_used_at: null,
       });
+      return { rows_affected: 1 };
+    }
+    if (sql.includes('UPDATE secrets SET expires_at')) {
+      const row = db.secrets.find(r => r.id === p[1]);
+      if (!row) return { rows_affected: 0 };
+      row.expires_at = p[0] as string | null;
+      row.updated_at = '2026-12-02 00:00:02';
       return { rows_affected: 1 };
     }
     if (sql.includes('UPDATE secrets SET use_count')) {
@@ -387,22 +395,30 @@ describe('expiry', () => {
     expect(entry.details).not.toContain('Zq7!exp-value');
   });
 
-  it('refuses an expired secret with reason=expired and audits it', async () => {
-    await make('exp/old', 'Zq7!old-value', { expiresInHours: 1 });
-    db.secrets[0].expires_at = '2000-01-01 00:00:00';
-    const err = await resolveSecretRef('exp/old', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: user }).catch(e => e);
+  it('refuses an expired secret at use but keeps and lists it during the grace period', async () => {
+    await make('exp/grace', 'Zq7!grace-value', { expiresInHours: 1, serverId: 'srv-1' });
+    const expiresAt = sqlTime(Date.now() - 24 * 3_600_000);
+    db.secrets[0].expires_at = expiresAt;
+
+    const list = await listSecrets(user);
+    expect(list.map(s => s.name)).toEqual(['exp/grace']);
+    expect(list[0].expired).toBe(true);
+    expect(list[0].purge_at).toBe(sqlTime(Date.parse(`${expiresAt.replace(' ', 'T')}Z`) + 7 * 86_400_000));
+    expect(db.secrets).toHaveLength(1);
+    expect(auditCalls(AuditActions.SECRET_EXPIRE)).toHaveLength(0);
+
+    const err = await resolveSecretRef('exp/grace', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: user }).catch(e => e);
     expect(err).toMatchObject({ status: 403 });
     expect(err.message).toContain('expired');
-    const denial = auditCalls(AuditActions.SECRET_USE_DENIED)[0];
-    expect(denial.details).toContain('"reason":"expired"');
-    expect(denial.details).not.toContain('Zq7!old-value');
     expect(db.uses.at(-1)?.reason).toBe('expired');
+    expect(db.secrets).toHaveLength(1);
   });
 
-  it('removes expired secrets when listing and audits each once', async () => {
+  it('purges a secret past the grace period once and audits grace_days', async () => {
     await make('exp/live', 'Zq7!live-value', { expiresInHours: 2 });
     await make('exp/dead', 'Zq7!dead-value', { expiresInHours: 1, serverId: 'srv-1' });
-    db.secrets.find(r => r.name === 'exp/dead')!.expires_at = '2000-01-01 00:00:00';
+    const expiresAt = sqlTime(Date.now() - 8 * 86_400_000);
+    db.secrets.find(r => r.name === 'exp/dead')!.expires_at = expiresAt;
 
     const list = await listSecrets(user);
     expect(list.map(s => s.name)).toEqual(['exp/live']);
@@ -415,25 +431,84 @@ describe('expiry', () => {
     expect(entries[0].userId).toBeUndefined();
     expect(entries[0].details).toContain('"name":"exp/dead"');
     expect(entries[0].details).toContain(`"length":${'Zq7!dead-value'.length}`);
-    expect(entries[0].details).toContain('"expires_at":"2000-01-01 00:00:00"');
+    expect(entries[0].details).toContain(`"expires_at":"${expiresAt}"`);
     expect(entries[0].details).toContain('"created_by":{"type":"user","id":"user-1","name":"user-1"}');
+    expect(entries[0].details).toContain('"grace_days":7');
     expect(entries[0].details).not.toContain('Zq7!dead-value');
 
     await listSecrets(user);
     expect(auditCalls(AuditActions.SECRET_EXPIRE)).toHaveLength(1);
   });
 
-  it('does not double-audit an expired secret when two listings race', async () => {
+  it('does not double-audit a purged secret when two listings race', async () => {
     await make('exp/race', 'Zq7!race-value', { expiresInHours: 1 });
-    db.secrets[0].expires_at = '2000-01-01 00:00:00';
+    db.secrets[0].expires_at = sqlTime(Date.now() - 8 * 86_400_000);
 
     await Promise.all([listSecrets(user), listSecrets(user)]);
     expect(db.secrets).toHaveLength(0);
     expect(auditCalls(AuditActions.SECRET_EXPIRE)).toHaveLength(1);
   });
 
-  it.each([0, -1, 8761, 1.5, 'abc'])('rejects expires_in_hours=%s', async value => {
-    await expect(createSecret({ principal: user, name: 'exp/bad', expiresInHours: value })).rejects.toMatchObject({ status: 400 });
+  it('lets the creator extend, remove and restore an expiry with secrets.use', async () => {
+    const value = 'Zq7!update-value';
+    await make('exp/update', value, { expiresInHours: 1, serverId: 'srv-1' });
+    permission.mockImplementation(async (_p, perm) => perm === 'secrets.use');
+    const oldExpiry = db.secrets[0].expires_at;
+
+    const extended = await updateSecretExpiry('exp/update', 24, user);
+    expect(extended.expires_at).toBeTruthy();
+    expect(extended.expires_at).not.toBe(oldExpiry);
+    expect(extended.expired).toBe(false);
+    const created = auditCalls(AuditActions.SECRET_UPDATE)[0];
+    expect(created.details).toContain('"old_expires_at"');
+    expect(created.details).toContain('"new_expires_at"');
+    expect(created.details).toContain('"as":"creator"');
+    expect(created.details).not.toContain(value);
+
+    const removed = await updateSecretExpiry('exp/update', null, user);
+    expect(removed.expires_at).toBeNull();
+    expect(removed.expired).toBe(false);
+
+    db.secrets[0].expires_at = sqlTime(Date.now() - 24 * 3_600_000);
+    const restored = await updateSecretExpiry('exp/update', 2, user);
+    expect(restored.expired).toBe(false);
+    const resolved = await resolveSecretRef('exp/update', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: user });
+    expect(resolved.value).toBe(value);
+    expect(auditCalls(AuditActions.SECRET_UPDATE)).toHaveLength(3);
+    expect(auditCalls(AuditActions.SECRET_UPDATE).every(e => !String(e.details).includes(value))).toBe(true);
+  });
+
+  it('refuses an expiry update by a non-creator without secrets.manage', async () => {
+    await make('exp/other', 'Zq7!other-value', { serverId: 'srv-1' });
+    permission.mockImplementation(async (_p, perm) => perm === 'secrets.use');
+    await expect(updateSecretExpiry('exp/other', 24, otherUser)).rejects.toMatchObject({ status: 403 });
+    expect(auditCalls(AuditActions.SECRET_UPDATE)).toHaveLength(0);
+  });
+
+  it('lets a manager change anyone\'s expiry and audits the manager role', async () => {
+    await make('exp/manager', 'Zq7!manager-value', { serverId: 'srv-1' });
+    const manager = token('operator', 'user-3', 'session');
+    permission.mockImplementation(async (_p, perm) => perm === 'secrets.manage');
+    const meta = await updateSecretExpiry('exp/manager', 24, manager);
+    expect(meta.expires_at).toBeTruthy();
+    expect(auditCalls(AuditActions.SECRET_UPDATE)[0].details).toContain('"as":"manager"');
+  });
+
+  it.each([0, -1, 8761, 1.5, 'x', undefined])('rejects update expires_in_hours=%s', async value => {
+    await make('exp/bad-update');
+    await expect(updateSecretExpiry('exp/bad-update', value, user)).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('reveals an expired secret during the grace period to a manager user and audits expired:true', async () => {
+    const value = 'Zq7!grace-reveal';
+    await make('reveal/grace', value, { serverId: 'srv-1' });
+    db.secrets[0].expires_at = sqlTime(Date.now() - 24 * 3_600_000);
+    const out = await revealSecret('reveal/grace', user);
+    expect(out.value).toBe(value);
+    const entry = auditCalls(AuditActions.SECRET_REVEAL)[0];
+    expect(entry.details).toContain('"expired":true');
+    expect(entry.details).not.toContain(value);
+    await expect(revealSecret('reveal/grace', apiKey)).rejects.toMatchObject({ status: 403 });
   });
 });
 

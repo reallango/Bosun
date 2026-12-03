@@ -1,11 +1,11 @@
 /**
- * The secret MCP tools: generate/store, list and delete. They never return a value; an AI gets a handle
- * (`secret:<name>`) and passes it to an approved sink such as `display_type`'s `secret` argument.
+ * The secret MCP tools: generate/store, list, change expiry and delete. They never return a value; an AI gets a
+ * handle (`secret:<name>`) and passes it to an approved sink such as `display_type`'s `secret` argument.
  */
 import type { TokenPayload } from '@/lib/auth/jwt';
 import type { CatalogTool, ToolResult } from '@/lib/mcp/types';
 import { errorResult, textResult } from '@/lib/mcp/format';
-import { principalInfo, createSecret, listSecrets, deleteSecret, SECRET_DEFAULT_CHARSET } from './store';
+import { principalInfo, createSecret, listSecrets, deleteSecret, updateSecretExpiry, SECRET_DEFAULT_CHARSET } from './store';
 import { SECRET_DEFAULT_LENGTH, SECRET_MAX_LENGTH, SECRET_MIN_LENGTH, SecretError, secretHandle } from './generate';
 
 export interface SecretToolContext { auth: TokenPayload; ip?: string }
@@ -14,10 +14,11 @@ export interface SecretToolContext { auth: TokenPayload; ip?: string }
 export interface SecretToolDeps {
   create: typeof createSecret;
   list: typeof listSecrets;
+  update: typeof updateSecretExpiry;
   remove: typeof deleteSecret;
 }
 
-const defaultDeps: SecretToolDeps = { create: createSecret, list: listSecrets, remove: deleteSecret };
+const defaultDeps: SecretToolDeps = { create: createSecret, list: listSecrets, update: updateSecretExpiry, remove: deleteSecret };
 
 export function secretTools(): CatalogTool[] {
   return [
@@ -38,7 +39,7 @@ export function secretTools(): CatalogTool[] {
           description: { type: 'string', maxLength: 500, description: 'What the secret is for.' },
           max_uses: { type: 'integer', minimum: 1, maximum: 100000, description: 'Refuse the secret after this many successful uses.' },
           notify_on_use: { type: 'boolean', description: 'Send a bell notification to the creator on every use.' },
-          expires_in_hours: { type: 'integer', minimum: 1, maximum: 8760, description: 'Delete the secret automatically after this many hours (1..8760). Omit for no expiry.' },
+          expires_in_hours: { type: 'integer', minimum: 1, maximum: 8760, description: 'Expire the secret after this many hours (1..8760). It is refused at use at once, then kept for a 7-day grace period before deletion. Omit for no expiry.' },
         },
         required: ['name'],
         additionalProperties: false,
@@ -49,10 +50,30 @@ export function secretTools(): CatalogTool[] {
     {
       kind: 'core', coreName: 'secret_list', name: 'secret_list',
       title: 'Secrets: list',
-      description: 'Names, descriptions, server scope, use policy and timestamps of the secrets you may see. Values are never returned.',
+      description: 'Names, descriptions, server scope, use policy, expiry state and timestamps of the secrets you may see. Values are never returned.',
       inputSchema: { type: 'object', properties: {}, additionalProperties: false },
       annotations: { readOnlyHint: true, openWorldHint: false },
       routes: ['GET secrets'],
+    },
+    {
+      kind: 'core', coreName: 'secret_update', name: 'secret_update',
+      title: 'Secrets: change expiry',
+      description: 'Change when a secret expires. You may change a secret you created (needs Generate and use secrets), or any secret with Manage and reveal secrets. '
+        + 'Send expires_in_hours from 1 to 8760, or null to remove the expiry. Extending or removing it during the 7-day grace period restores the secret.',
+      inputSchema: {
+        type: 'object',
+        properties: {
+          name: { type: 'string', minLength: 1, maxLength: 127, description: 'The secret name or handle (secret:<name>).' },
+          expires_in_hours: {
+            type: ['integer', 'null'], minimum: 1, maximum: 8760,
+            description: 'Hours from now (1..8760), or null to remove the expiry.',
+          },
+        },
+        required: ['name', 'expires_in_hours'],
+        additionalProperties: false,
+      },
+      annotations: { readOnlyHint: false, destructiveHint: false, openWorldHint: false },
+      routes: ['PATCH secrets/[...name]'],
     },
     {
       kind: 'core', coreName: 'secret_delete', name: 'secret_delete',
@@ -117,10 +138,31 @@ export async function callSecretTool(ctx: SecretToolContext, tool: CatalogTool, 
           const where = s.server_id ? `server ${s.server_id}` : 'any server';
           const policy = s.use_by === 'creator' ? 'creator only' : 'any principal with permission';
           const cap = s.max_uses === null ? '' : `, ${s.use_count}/${s.max_uses} uses`;
-          const expires = s.expires_at ? `, expires ${s.expires_at}` : '';
+          const expires = !s.expires_at ? '' : s.expired
+            ? `, expired ${s.expires_at}, deleted after ${s.purge_at}`
+            : `, expires ${s.expires_at}`;
           return `  ${s.name}  ${where}  ${policy}${cap}${expires}  ${s.length ?? '?'} chars${s.description ? `  ${s.description}` : ''}`;
         });
         return textResult(lines.length ? lines.join('\n') : 'No secrets you may see.', { secrets });
+      }
+      case 'secret_update': {
+        const name = requiredString(args, 'name');
+        if (!Object.prototype.hasOwnProperty.call(args, 'expires_in_hours')) {
+          return errorResult('expires_in_hours is required: a whole number from 1 to 8760, or null to remove the expiry.');
+        }
+        let expiresInHours: number | null;
+        if (args.expires_in_hours === null) {
+          expiresInHours = null;
+        } else {
+          const parsed = intArg(args, 'expires_in_hours', 1, 8760);
+          if (parsed === undefined) return errorResult('expires_in_hours must be a whole number from 1 to 8760, or null to remove the expiry.');
+          expiresInHours = parsed;
+        }
+        const meta = await deps.update(name, expiresInHours, ctx.auth, ctx.ip);
+        const state = meta.expires_at ? `expires ${meta.expires_at}` : 'no expiry';
+        return textResult(`Updated expiry for secret ${meta.name}: ${state}.`, {
+          name: meta.name, expires_at: meta.expires_at, expired: meta.expired, purge_at: meta.purge_at,
+        });
       }
       case 'secret_delete': {
         if (args.confirm !== true) return errorResult('Confirmation required: send confirm: true to delete the secret.');
