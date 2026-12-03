@@ -156,7 +156,8 @@ nc_valid_ifname() { printf '%s' "$1" | grep -Eq '^[A-Za-z0-9][A-Za-z0-9._-]{0,14
 nc_valid_vlan() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; [ "$1" -ge 1 ] && [ "$1" -le 4094 ]; }
 
 nc_ip_to_int() {
-  printf '%s' "$1" | awk -F. 'NF == 4 { for (i = 1; i <= 4; i++) if ($i !~ /^[0-9]+$/ || $i + 0 > 255) { print -1; exit } printf "%d", (($1 * 256 + $2) * 256 + $3) * 256 + $4; next } { print -1 }'
+  # %.0f, not %d: busybox awk's %d truncates to a signed 32-bit int, and a /8 address does not fit.
+  printf '%s' "$1" | awk -F. 'NF == 4 { for (i = 1; i <= 4; i++) if ($i !~ /^[0-9]+$/ || $i + 0 > 255) { print -1; exit } printf "%.0f", (($1 * 256 + $2) * 256 + $3) * 256 + $4; next } { print -1 }'
 }
 nc_valid_ipv4() { [ "$(nc_ip_to_int "$1")" -ge 0 ]; }
 
@@ -175,7 +176,7 @@ nc_cidr_bounds() {
       for (i = 0; i < 32 - len; i++) block = block * 2
       base = int(ip / block) * block
       bcast = base + block - 1
-      printf "%d %d %d", base, bcast, len
+      printf "%.0f %.0f %d", base, bcast, len
     }'
 }
 nc_valid_cidr4() { [ -n "$(nc_cidr_bounds "$1")" ]; }
