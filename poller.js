@@ -61,7 +61,7 @@ const TIERS = {
     { name: 'slow', probes: ['services', 'system'], periodMs: 5 * 60 * 1000 },
   ],
   windows: [
-    { name: 'fast', probes: ['stat', 'mem', 'netdev', 'diskstats', 'gpu'], periodMs: 0 },
+    { name: 'fast', probes: ['stat', 'mem', 'temp', 'netdev', 'diskstats', 'gpu'], periodMs: 0 },
     { name: 'medium', probes: ['df'], periodMs: 2 * 60 * 1000 },
     { name: 'slow', probes: ['ip', 'services', 'system'], periodMs: 15 * 60 * 1000 },
   ],

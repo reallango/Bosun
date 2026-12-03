@@ -149,11 +149,16 @@ function parseLoad(text) {
 }
 
 /** Prefer a CPU package sensor; fall back to the first plausible zone. */
-function parseTemp(text) {
+function parseTempInfo(text) {
   const rows = text.split('\n').map(l => l.trim().split(/\s+/)).filter(r => r.length >= 2)
     .map(([type, v]) => ({ type, c: num(v) / 1000 })).filter(r => r.c > 0 && r.c < 150);
   const pref = rows.find(r => /x86_pkg_temp|coretemp|k10temp|zenpower|cpu/i.test(r.type));
-  return (pref || rows[0] || { c: null }).c;
+  const row = pref || rows[0];
+  return row ? { celsius: row.c, source: row.type || null } : { celsius: null, source: null };
+}
+
+function parseTemp(text) {
+  return parseTempInfo(text).celsius;
 }
 
 const VIRTUAL_IF = /^(lo|veth|docker|br-|virbr|cni|flannel|cali|tun|tap|kube|vnet)/;
@@ -342,8 +347,11 @@ function buildSnapshot(raw, prev, now = Date.now()) {
       metrics['cpu.load1'] = l.loadAvg1;
     }
     if (raw.temp !== undefined) {
-      cpu.temperature = parseTemp(raw.temp);
-      if (cpu.temperature !== null) metrics['cpu.temp'] = round1(cpu.temperature);
+      const temp = parseTempInfo(raw.temp);
+      cpu.temperature = temp.celsius;
+      cpu.temperatureSource = temp.source;
+      cpu.temperatureStatus = temp.celsius === null ? 'no_sensor' : 'ok';
+      if (temp.celsius !== null) metrics['cpu.temp'] = round1(temp.celsius);
     }
     const memory = raw.mem !== undefined ? parseMeminfo(raw.mem) : null;
     if (memory) {
@@ -469,5 +477,5 @@ module.exports = {
   buildCommand,
   splitSections,
   buildSnapshot,
-  _parsers: { parseStat, parseMeminfo, parseLoad, parseTemp, parseNetdev, parseDiskstats, deviceForMount, parseGpu, parseDf, parseIp, parseIpProbe, parseServices, parseSystem },
+  _parsers: { parseStat, parseMeminfo, parseLoad, parseTemp, parseTempInfo, parseNetdev, parseDiskstats, deviceForMount, parseGpu, parseDf, parseIp, parseIpProbe, parseServices, parseSystem },
 };

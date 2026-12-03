@@ -17,7 +17,7 @@ const macs = require('./macs');
 const { metricsSection, withSlowMetrics } = require('./metrics-section');
 const { splitSections } = linux;
 
-const PROBES = ['stat', 'mem', 'netdev', 'diskstats', 'gpu', 'df', 'ip', 'services', 'system'];
+const PROBES = ['stat', 'mem', 'temp', 'netdev', 'diskstats', 'gpu', 'df', 'ip', 'services', 'system'];
 
 const SCRIPT = String.raw`
 $ErrorActionPreference = 'SilentlyContinue'
@@ -38,6 +38,21 @@ foreach ($p in $Probes) {
       $os = Get-CimInstance Win32_OperatingSystem
       J @{ totalKB = [double]$os.TotalVisibleMemorySize; freeKB = [double]$os.FreePhysicalMemory;
            pageTotalKB = [double]$os.SizeStoredInPagingFiles; pageFreeKB = [double]$os.FreeSpaceInPagingFiles } }
+    'temp' { M 'temp'
+      $rows = @()
+      foreach ($z in @(Get-CimInstance Win32_PerfFormattedData_Counters_ThermalZoneInformation -ErrorAction SilentlyContinue)) {
+        $dk = $z.HighPrecisionTemperature
+        if ($null -eq $dk -and $null -ne $z.Temperature) { $dk = [double]$z.Temperature * 10 }
+        if ($null -ne $dk) { $rows += @{ name = [string]$z.Name; dk = [double]$dk } }
+      }
+      if ($rows.Count -eq 0) {
+        try {
+          foreach ($z in @(Get-CimInstance -Namespace root/wmi -ClassName MSAcpi_ThermalZoneTemperature -ErrorAction SilentlyContinue)) {
+            if ($null -ne $z.CurrentTemperature) { $rows += @{ name = [string]$z.InstanceName; dk = [double]$z.CurrentTemperature } }
+          }
+        } catch {}
+      }
+      J @($rows) }
     'netdev' { M 'netdev'
       J @(Get-CimInstance Win32_PerfRawData_Tcpip_NetworkInterface | ForEach-Object { @{ name = $_.Name; rx = [double]$_.BytesReceivedPersec; tx = [double]$_.BytesSentPersec } }) }
     'gpu' { M 'gpu'
@@ -129,6 +144,21 @@ const round1 = v => Math.round(v * 10) / 10;
 const num = (v, d = 0) => { const n = Number(v); return Number.isFinite(n) ? n : d; };
 const coreId = v => /^\d+$/.test(String(v)) ? Number(v) : v;
 
+/**
+ * Pick the CPU temperature from ACPI thermal zones. `dk` is tenths of a kelvin; readings near 0 °C (a PCH zone
+ * that is not populated) and at/above 125 °C are dropped. A zone named like a CPU wins, else the hottest one.
+ */
+function parseWinTemp(rows) {
+  const list = arr(rows).map(r => {
+    const dk = Number(r && r.dk);
+    return { name: String((r && r.name) || ''), celsius: Number.isFinite(dk) ? dk / 10 - 273.15 : NaN };
+  }).filter(r => Number.isFinite(r.celsius) && r.celsius > 1 && r.celsius < 125);
+  if (!list.length) return { celsius: null, source: null };
+  const pref = list.find(r => /CPU|PROC|TCPU|CPUZ/i.test(r.name));
+  const pick = pref || list.reduce((a, b) => (b.celsius > a.celsius ? b : a));
+  return { celsius: pick.celsius, source: pick.name || null };
+}
+
 /** Convert raw Windows probe output into the Linux-style raw sections. */
 function buildSnapshot(raw, prev, now = Date.now()) {
   /** @type {Record<string, any>} */
@@ -143,6 +173,15 @@ function buildSnapshot(raw, prev, now = Date.now()) {
     const st = jsonOf(raw.stat || '') || {};
     const cpu = { model: sys.cpuModel || 'Unknown', coreCount: sys.cpuCores || 1, cores: [], threads: st.threads || sys.cpuThreads || 1,
       usagePercent: null, loadAvg1: 0, loadAvg5: 0, loadAvg15: 0, temperature: null };
+    // The temp probe is a fast-tier probe, but a forced partial poll may leave it out: keep the last reading then.
+    const temp = raw.temp !== undefined ? parseWinTemp(arr(jsonOf(raw.temp))) : ((prev && prev.temperature) || null);
+    if (temp) {
+      cpu.temperature = temp.celsius === null ? null : round1(temp.celsius);
+      cpu.temperatureSource = temp.source;
+      cpu.temperatureStatus = temp.celsius === null ? 'no_sensor' : 'ok';
+      if (temp.celsius !== null) metrics['cpu.temp'] = round1(temp.celsius);
+      state.temperature = temp;
+    }
     if (st.ts100ns) {
       if (prev && prev.stat && st.ts100ns > prev.stat.ts) {
         // PercentProcessorTime (raw) counts idle time in 100ns units.
@@ -322,4 +361,4 @@ function cleanPowerShellOutput(text) {
   return [rest, lines.join('').trim()].filter(Boolean).join('\n');
 }
 
-module.exports = { PROBES, SCRIPT, UTF8_OUTPUT, buildCommand, powershellCommand, execScript, cleanPowerShellOutput, splitSections, buildSnapshot };
+module.exports = { PROBES, SCRIPT, UTF8_OUTPUT, buildCommand, powershellCommand, execScript, cleanPowerShellOutput, splitSections, buildSnapshot, _parsers: { parseWinTemp } };
