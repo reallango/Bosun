@@ -3064,7 +3064,7 @@
             "kind": "dialog",
             "size": "lg",
             "title": "Hardware & network — {context.name}",
-            "description": "Change CPUs, memory, dynamic memory or network adapters. On Hyper-V, CPU, memory and dynamic memory changes need the VM powered off; on libvirt they apply at the next boot. Network connect/disconnect works while running (Hyper-V generation 1 VMs: add/remove needs Off).",
+            "description": "Change CPUs, memory, dynamic memory or network adapters of {context.name}.",
             "load": {
               "inventory": {
                 "dataset": "inventory",
@@ -3175,7 +3175,7 @@
                         "label": "Remove an adapter"
                       }
                     ],
-                    "help": "Hyper-V needs the VM Off for CPU, memory and dynamic memory; libvirt applies CPU/memory at the next boot. Network connect/disconnect works while running (Gen 1 add/remove needs Off).",
+                    "help": "Network changes can be made while it runs; Hyper-V Gen 1 add/remove needs Off.",
                     "tab": "network"
                   },
                   {

@@ -399,14 +399,19 @@ function Invoke-CimMethod {
     expect(editorFieldVisible(dyn!, libvirt)).toBe(false);
   });
 
-  it('describes the power-off rules consistently in the settings screen', () => {
-    const screen = JSON.stringify(spec?.screens?.settings ?? {});
-    expect(screen).toContain('CPU, memory and dynamic memory changes need the VM powered off');
-    expect(screen).toContain('on libvirt they take effect at the next boot');
-    expect(screen).toContain('generation 1 VMs: only connect/disconnect');
-    expect(screen).toContain('Hyper-V needs the VM Off for CPU, memory and dynamic memory');
-    expect(screen).not.toContain('CPU and memory changes take effect at the next boot');
-    expect(screen).not.toContain('CPU and memory changes need the VM powered off');
+  it('keeps the settings description short and the power-off rules in the notice', () => {
+    const screen = spec?.screens?.settings as { description?: string; blocks: { type: string; text?: string; fields?: { name: string; help?: string }[] }[] } | undefined;
+    expect(screen?.description).toBe('Change CPUs, memory, dynamic memory or network adapters of {context.name}.');
+    expect(screen?.description).not.toContain('powered off');
+    const notice = screen?.blocks.find(b => b.type === 'notice');
+    expect(notice?.text).toContain('CPU, memory and dynamic memory changes need the VM powered off');
+    expect(notice?.text).toContain('on libvirt they take effect at the next boot');
+    expect(notice?.text).toContain('generation 1 VMs: only connect/disconnect');
+    const editor = screen?.blocks.find(b => b.type === 'editor');
+    const nicAction = editor?.fields?.find(f => f.name === 'nic_action');
+    expect(nicAction?.help).toBe('Network changes can be made while it runs; Hyper-V Gen 1 add/remove needs Off.');
+    expect(JSON.stringify(screen)).not.toContain('CPU and memory changes take effect at the next boot');
+    expect(JSON.stringify(screen)).not.toContain('CPU and memory changes need the VM powered off');
   });
 
   it('exposes the hardware settings action, screen and vm__settings MCP tool under vm.manage', () => {
@@ -415,6 +420,7 @@ function Invoke-CimMethod {
       kind: 'script', permission: 'vm.manage', after: 'refresh', target: { kind: 'vm', param: 'id' },
       variants: [{ script: 'settings' }],
     });
+    expect(a?.confirm?.title).toBe('Change the hardware of {name}?');
     expect(a?.confirm?.text).toContain('On Hyper-V');
     expect(a?.confirm?.text).toContain('on libvirt they take effect at the next boot');
     expect(a?.confirm?.text).toContain('generation 1 VMs: only connect/disconnect');
@@ -440,6 +446,7 @@ function Invoke-CimMethod {
     const tool = tools.find(t => t.name === 'vm__settings');
     expect(tool).toMatchObject({ kind: 'action', actionId: 'settings', permission: 'vm.manage', requiresConfirm: true });
     expect(tool?.description).toContain('powered off');
+    expect(tool?.description).toContain('{name}');
   });
 
   it('includes the shared helpers and one fragment per supported backend, each a file of the package', () => {

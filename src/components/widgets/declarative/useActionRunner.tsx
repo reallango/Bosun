@@ -13,7 +13,7 @@ import { ConfirmActionDialog, apiAction } from '@/components/widgets/shared/Conf
 import { fillTemplate, getPath, type ParamSpec } from '@/lib/widgets/runtime/spec';
 import { shellSessionId } from '@/lib/widgets/runtime/shell-session';
 import { displayBasePath } from '@/lib/display/endpoint';
-import type { PublicActionLike } from '@/lib/widgets/runtime/layout';
+import { confirmTemplateContext, type PublicActionLike } from '@/lib/widgets/runtime/layout';
 import { hasRole } from '@/lib/auth/levels';
 import { IconBtn, type Row } from './parts';
 
@@ -37,7 +37,7 @@ export function paramsFor(action: PublicAction, row: Row | null): Record<string,
 
 export type SubmitResult = { ok: boolean; error?: string };
 /** Where an editor submit came from (so the job can be reopened), and the task whose saved secrets it uses. */
-export type SubmitExtra = { origin?: unknown; savedFrom?: string };
+export type SubmitExtra = { origin?: unknown; savedFrom?: string; /** The screen row, for confirmation placeholders when there is no row action. */ confirmContext?: unknown };
 interface Pending { action: PublicAction; row: Row | null; params?: Record<string, unknown>; extra?: SubmitExtra; resolve?: (r: SubmitResult) => void }
 
 interface Options {
@@ -171,7 +171,7 @@ export function useActionRunner(o: Options) {
     return run(action, null, params, extra).then(() => ({ ok: true }), err => ({ ok: false, error: err instanceof Error ? err.message : String(err) }));
   }, [run, needsConfirm]);
 
-  const confirmCtx = (pending?.row ?? o.templateContext) as unknown;
+  const confirmCtx = confirmTemplateContext(pending?.row, pending?.extra?.confirmContext, o.templateContext);
   const powerConfirm = pending?.action.kind === 'power' ? pending.action.power : undefined;
   const powerServer = (o.templateContext as { server?: { name?: string } } | null)?.server?.name || 'the server';
   const fallbackTitle = powerConfirm ? `${powerConfirm === 'shutdown' ? 'Shut down' : 'Restart'} ${powerServer}?` : '';

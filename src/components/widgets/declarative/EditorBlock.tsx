@@ -413,7 +413,7 @@ export function EditorBlock({ block, ctx, ui, dialog }: { block: EditorBlockSpec
     setSending(s.action + s.label);
     try {
       const sendable = Object.fromEntries(block.fields.filter(x => x.input !== 'heading' && x.input !== 'button' && !x.transient).map(x => [x.name, values[x.name]]));
-      const extra = ctx.screenId ? { origin: { screenId: ctx.screenId, context: ctx.context ?? null, values: sendable }, ...(ctx.restore ? { savedFrom: ctx.restore.savedFrom } : {}) } : undefined;
+      const extra = ctx.screenId ? { origin: { screenId: ctx.screenId, context: ctx.context ?? null, values: sendable }, confirmContext: ctx.context ?? null, ...(ctx.restore ? { savedFrom: ctx.restore.savedFrom } : {}) } : undefined;
       const r = await ui.submit(action, params, extra);
       if (!r.ok) { setFailure(r.error ?? null); setTimeout(() => errorRef.current?.scrollIntoView({ block: 'nearest' }), 50); }
       ui.onSubmitted?.(r.ok);
