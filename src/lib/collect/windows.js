@@ -39,6 +39,7 @@ foreach ($p in $Probes) {
       J @{ totalKB = [double]$os.TotalVisibleMemorySize; freeKB = [double]$os.FreePhysicalMemory;
            pageTotalKB = [double]$os.SizeStoredInPagingFiles; pageFreeKB = [double]$os.FreeSpaceInPagingFiles } }
     'temp' { M 'temp'
+      # The thermal-zone classes return Access denied to the non-admin shell account; the poller runs as the service account.
       $rows = @()
       foreach ($z in @(Get-CimInstance Win32_PerfFormattedData_Counters_ThermalZoneInformation -ErrorAction SilentlyContinue)) {
         $dk = $z.HighPrecisionTemperature
