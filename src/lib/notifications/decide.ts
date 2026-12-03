@@ -7,7 +7,7 @@
  */
 import type { TokenPayload } from '@/lib/auth/jwt';
 import { findUserById } from '@/lib/auth/session';
-import { decryptTotpSecret } from '@/lib/auth/mfa';
+import { claimTotpStep, decryptTotpSecret } from '@/lib/auth/mfa';
 import { verifyTotp } from '@/lib/auth/totp';
 import { logAudit } from '@/lib/audit/logger';
 import { rqlite } from '@/lib/db/rqlite-client';
@@ -24,6 +24,12 @@ type NtfySettings = ReturnType<typeof parseNtfySettings>;
 export const MAX_TOTP_ATTEMPTS = 5;
 /** 20 loads/attempts per address per 10 minutes, then a 10-minute lockout. */
 export const decideLimiter = new RateLimiter({ maxAttempts: 20, windowMs: 10 * 60 * 1000, lockoutMs: 10 * 60 * 1000 });
+/** Requests without a client address share one bucket, so a missing header cannot skip the limit. */
+export const UNKNOWN_IP_KEY = 'unknown';
+
+export function decideRateLimited(ip: string | null): boolean {
+  return !decideLimiter.consume((ip || '').trim() || UNKNOWN_IP_KEY).allowed;
+}
 
 export interface DecideMeta {
   ip: string | null;
@@ -151,7 +157,12 @@ export async function handleDecidePost(rawToken: string, meta: DecideMeta, body:
     const code = typeof body.code === 'string' ? body.code.trim() : '';
     let ok = false;
     if (code && user.totp_secret) {
-      try { ok = typeof verifyTotp(decryptTotpSecret(user.totp_secret), code) === 'number'; } catch { ok = false; }
+      try {
+        const step = verifyTotp(decryptTotpSecret(user.totp_secret), code);
+        if (typeof step === 'number') ok = await claimTotpStep(user.id, step);
+      } catch {
+        ok = false;
+      }
     }
     if (!ok) {
       const attempts = await recordPhoneLinkAttempt(link.token_hash);

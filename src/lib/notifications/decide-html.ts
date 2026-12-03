@@ -2,8 +2,12 @@
  * Self-contained HTML for /decide/<token>. No script, no stylesheet or font from anywhere else, no /_next asset:
  * Cloudflare Access only has to bypass this one path, and nothing on the page can load a resource outside it.
  */
+import { redactCommandText } from '@/lib/security/redact-command';
 
 export const INVALID_MESSAGE = 'This link is no longer valid. Open Bosun to see the request.';
+
+const COMMAND_MAX = 2000;
+const COMMAND_TRUNCATED = '… (open Bosun for the full command)';
 
 const STYLE = `
 :root { color-scheme: light dark; }
@@ -47,6 +51,12 @@ function esc(value: unknown): string {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+
+/** The phone page is outside Cloudflare Access, so it gets the same redaction as the bell, plus a length cap. */
+function phoneCommand(text: string | null): string {
+  const redacted = redactCommandText(String(text ?? ''));
+  return redacted.length <= COMMAND_MAX ? redacted : `${redacted.slice(0, COMMAND_MAX)}${COMMAND_TRUNCATED}`;
 }
 
 function page(title: string, body: string): string {
@@ -112,7 +122,7 @@ export function renderDecisionPage(opts: DecidePageOptions): string {
     `<dt>Expires</dt><dd>${minutes > 0 ? `in ${minutes} minute${minutes === 1 ? '' : 's'}` : 'soon'}</dd>`,
   ].filter(Boolean).join('\n');
   const command = request.command && request.command.command
-    ? `<pre>${esc(request.command.command)}</pre>`
+    ? `<pre>${esc(phoneCommand(request.command.command))}</pre>`
     : '';
   const warning = request.command && request.command.as === 'service'
     ? '<p class="warn">This runs as the privileged service account.</p>'

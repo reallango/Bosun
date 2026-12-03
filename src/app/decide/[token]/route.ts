@@ -6,7 +6,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { clientIp } from '@/lib/auth/middleware';
 import { logAudit } from '@/lib/audit/logger';
-import { decideLimiter, handleDecideGet, handleDecidePost } from '@/lib/notifications/decide';
+import { decideRateLimited, handleDecideGet, handleDecidePost } from '@/lib/notifications/decide';
 import { renderErrorPage } from '@/lib/notifications/decide-html';
 
 export const dynamic = 'force-dynamic';
@@ -27,10 +27,6 @@ function html(body: string, status: number): NextResponse {
   return new NextResponse(body, { status, headers: HEADERS });
 }
 
-function rateLimited(ip: string | null): boolean {
-  return !!ip && !decideLimiter.consume(ip).allowed;
-}
-
 async function auditRateLimited(request: NextRequest, ip: string | null): Promise<void> {
   await logAudit({
     action: 'notifications.decide_invalid', category: 'notifications', status: 'failure', ipAddress: ip ?? undefined,
@@ -41,7 +37,7 @@ async function auditRateLimited(request: NextRequest, ip: string | null): Promis
 export async function GET(request: NextRequest, { params }: Ctx) {
   const { token } = await params;
   const ip = clientIp(request);
-  if (rateLimited(ip)) {
+  if (decideRateLimited(ip)) {
     await auditRateLimited(request, ip);
     return html(renderErrorPage('Too many attempts. Try again later.'), 429);
   }
@@ -52,7 +48,7 @@ export async function GET(request: NextRequest, { params }: Ctx) {
 export async function POST(request: NextRequest, { params }: Ctx) {
   const { token } = await params;
   const ip = clientIp(request);
-  if (rateLimited(ip)) {
+  if (decideRateLimited(ip)) {
     await auditRateLimited(request, ip);
     return html(renderErrorPage('Too many attempts. Try again later.'), 429);
   }

@@ -13,6 +13,7 @@ const m = vi.hoisted(() => {
     getRequest: vi.fn(),
     findUserById: vi.fn(),
     verifyTotp: vi.fn(),
+    claimTotpStep: vi.fn(),
     logAudit: vi.fn(),
     rqliteQuery: vi.fn(),
     getPhoneLink: vi.fn(),
@@ -22,7 +23,7 @@ const m = vi.hoisted(() => {
   };
 });
 const {
-  decideRequest, getRequest, findUserById, verifyTotp, logAudit, rqliteQuery,
+  decideRequest, getRequest, findUserById, verifyTotp, claimTotpStep, logAudit, rqliteQuery,
   getPhoneLink, markPhoneLinksUsed, recordPhoneLinkAttempt, revokePhoneLink,
 } = m;
 
@@ -30,7 +31,7 @@ vi.mock('@/lib/access/requests', () => ({
   decideRequest: m.decideRequest, getRequest: m.getRequest, RequestError: m.RequestError,
 }));
 vi.mock('@/lib/auth/session', () => ({ findUserById: m.findUserById }));
-vi.mock('@/lib/auth/mfa', () => ({ decryptTotpSecret: (v: string) => v }));
+vi.mock('@/lib/auth/mfa', () => ({ decryptTotpSecret: (v: string) => v, claimTotpStep: m.claimTotpStep }));
 vi.mock('@/lib/auth/totp', () => ({ verifyTotp: m.verifyTotp }));
 vi.mock('@/lib/audit/logger', () => ({ logAudit: m.logAudit }));
 vi.mock('@/lib/db/rqlite-client', () => ({ rqlite: { query: m.rqliteQuery } }));
@@ -40,7 +41,7 @@ vi.mock('./phone-links', () => ({
   hashPhoneToken: (raw: string) => `hash-${raw}`,
 }));
 
-import { handleDecideGet, handleDecidePost } from './decide';
+import { decideLimiter, decideRateLimited, handleDecideGet, handleDecidePost, UNKNOWN_IP_KEY } from './decide';
 
 const TOKEN = 'A'.repeat(43);
 const NOW = Date.now();
@@ -114,6 +115,7 @@ beforeEach(() => {
   markPhoneLinksUsed.mockResolvedValue(undefined);
   recordPhoneLinkAttempt.mockResolvedValue(1);
   revokePhoneLink.mockResolvedValue(undefined);
+  claimTotpStep.mockResolvedValue(true);
   logAudit.mockResolvedValue(undefined);
 });
 
@@ -127,6 +129,26 @@ describe('/decide GET', () => {
     expect(out.html).not.toContain('SECRET');
     expect(decideRequest).not.toHaveBeenCalled();
     expect(markPhoneLinksUsed).not.toHaveBeenCalled();
+  });
+
+  it('redacts secret-looking values in the command before rendering it', async () => {
+    getRequest.mockResolvedValue(dto({
+      command: { command: 'API_KEY=secret_value mysql -u root -psecret', as: 'service', container: null },
+    }));
+    const out = await handleDecideGet(TOKEN, meta);
+    expect(out.status).toBe(200);
+    expect(out.html).toContain('API_KEY=******** mysql -u root -p********');
+    expect(out.html).not.toContain('secret_value');
+    expect(out.html).not.toContain('-psecret');
+  });
+
+  it('caps a very long command and points at Bosun for the full text', async () => {
+    getRequest.mockResolvedValue(dto({
+      command: { command: `echo ${'x'.repeat(2500)}`, as: 'user', container: null },
+    }));
+    const out = await handleDecideGet(TOKEN, meta);
+    expect(out.html).toContain('… (open Bosun for the full command)');
+    expect(out.html).not.toContain('x'.repeat(2001));
   });
 
   it('answers one identical generic page for every unusable token', async () => {
@@ -231,7 +253,28 @@ describe('/decide TOTP', () => {
     const out = await handleDecidePost(TOKEN, meta, { confirm: '1', code: '123456' });
     expect(out.status).toBe(200);
     expect(verifyTotp).toHaveBeenCalledWith('enc-secret', '123456');
+    expect(claimTotpStep).toHaveBeenCalledWith('u-admin', 1);
     expect(decideRequest).toHaveBeenCalled();
+  });
+
+  it('rejects a code whose 30-second step was already claimed', async () => {
+    verifyTotp.mockReturnValue(1);
+    claimTotpStep.mockResolvedValue(false);
+    const out = await handleDecidePost(TOKEN, meta, { confirm: '1', code: '123456' });
+    expect(out.status).toBe(401);
+    expect(out.html).toContain('That code is not correct');
+    expect(claimTotpStep).toHaveBeenCalledWith('u-admin', 1);
+    expect(decideRequest).not.toHaveBeenCalled();
+  });
+
+  it('redacts the command again when it re-renders after a wrong code', async () => {
+    getRequest.mockResolvedValue(dto({
+      command: { command: 'curl -H "Authorization: Bearer abc123" https://x', as: 'user', container: null },
+    }));
+    const out = await handleDecidePost(TOKEN, meta, { confirm: '1', code: '000000' });
+    expect(out.status).toBe(401);
+    expect(out.html).toContain('Authorization: Bearer ********');
+    expect(out.html).not.toContain('abc123');
   });
 
   it('never asks for a code to Deny', async () => {
@@ -257,5 +300,19 @@ describe('/decide TOTP', () => {
     expect(out.status).toBe(200);
     expect(verifyTotp).not.toHaveBeenCalled();
     expect(decideRequest).toHaveBeenCalled();
+  });
+});
+
+describe('/decide rate limit', () => {
+  it('limits requests with no client address in one shared bucket', () => {
+    decideLimiter.reset(UNKNOWN_IP_KEY);
+    try {
+      for (let i = 0; i < 20; i++) expect(decideRateLimited(null)).toBe(false);
+      expect(decideRateLimited(null)).toBe(true);
+      expect(decideRateLimited('')).toBe(true);
+      expect(decideRateLimited('   ')).toBe(true);
+    } finally {
+      decideLimiter.reset(UNKNOWN_IP_KEY);
+    }
   });
 });
