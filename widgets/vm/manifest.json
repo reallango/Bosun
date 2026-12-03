@@ -2921,7 +2921,7 @@
                 "min": 15,
                 "max": 600,
                 "integer": true,
-                "default": 90,
+                "default": 180,
                 "description": "Seconds before an unconfirmed change is rolled back."
               },
               "access": {
@@ -2994,7 +2994,7 @@
                 "min": 15,
                 "max": 600,
                 "integer": true,
-                "default": 90,
+                "default": 180,
                 "description": "Seconds before an unconfirmed change is rolled back."
               },
               "access": {
@@ -3066,7 +3066,7 @@
                 "min": 15,
                 "max": 600,
                 "integer": true,
-                "default": 90,
+                "default": 180,
                 "description": "Seconds before an unconfirmed change is rolled back."
               },
               "access": {
@@ -3167,7 +3167,7 @@
                 "min": 15,
                 "max": 600,
                 "integer": true,
-                "default": 90,
+                "default": 180,
                 "description": "Seconds before an unconfirmed change is rolled back."
               },
               "access": {
@@ -3238,7 +3238,7 @@
                 "min": 15,
                 "max": 600,
                 "integer": true,
-                "default": 90,
+                "default": 180,
                 "description": "Seconds before an unconfirmed deletion is rolled back."
               }
             },
@@ -3317,7 +3317,7 @@
               },
               "confirm_sec": {
                 "type": "number",
-                "default": 90,
+                "default": 180,
                 "min": 15,
                 "max": 600,
                 "label": "Rollback after (seconds)"

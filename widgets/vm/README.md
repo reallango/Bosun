@@ -361,8 +361,8 @@ libvirt-owned interfaces are refused outright.
    `confirmed-<token>`, removing `pending` and stopping the transient `.timer` and `.service` units. A crash-safety
    timer is armed before the change for `confirm_sec + 360 s`; when the action returns, `leave_pending` stops it and
    starts the real `confirm_sec` window (unit suffix `-keep`), so a slow action cannot consume the confirmation time.
-3. If the follow-up cannot run (the session died), the timer runs the restore script after `confirm_sec` (default 90 s,
-   15–600; `bridge_create` defaults to 180 s so DHCP can settle). The script first checks `confirmed-<token>` and
+3. If the follow-up cannot run (the session died), the timer runs the restore script after `confirm_sec` (default 180 s,
+   15–600; raise `bridge_create` if DHCP needs longer to settle). The script first checks `confirmed-<token>` and
    `rolledback-<token>` and exits without changing anything when either exists, so a timer that fires during a slow
    action or after a previous timer already rolled back cannot undo or repeat a change. Otherwise it restores the previous configuration, writes `rolledback-<token>`, and removes `pending` and
    its own script. A late `net_confirm` sees `rolledback-<token>` and reports "already rolled back" instead of keeping
