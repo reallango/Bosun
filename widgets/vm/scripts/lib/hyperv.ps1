@@ -27,10 +27,15 @@ function HVRow($v) {
     if ($mac) { $label += ' ' + $mac }
     [ordered]@{ id = [string]$_.Name; name = [string]$_.Name; mac = $mac; network = $net; label = $label }
   })
+  $nicsText = if ($nics.Count -eq 1) { '1 adapter' } elseif ($nics.Count -gt 1) { "$($nics.Count) adapters" } else { '' }
+  $snaps = @(Get-VMSnapshot -VM $v -ErrorAction SilentlyContinue)
+  $curSnap = ''
+  try { if ($v.ParentSnapshot) { $curSnap = [string]$v.ParentSnapshot.Name } } catch {}
   [ordered]@{ backend = 'hyperv'; backend_name = 'Hyper-V'; id = [string]$v.Id; name = [string]$v.Name; state = $s
     vcpus = [int]$v.ProcessorCount; memory_mb = [int]($m / 1MB); disk_gb = $gb; uptime = $up; uptime_text = (FmtUp $up)
     detail_text = ($d -join ' · '); autostart = $a; os = $os; kind = 'vm'; access = ''
-    dynamic_memory = [bool]$v.DynamicMemoryEnabled; nics = @($nics)
+    dynamic_memory = [bool]$v.DynamicMemoryEnabled; nics = @($nics); nics_text = $nicsText
+    snapshot_count = $snaps.Count; current_snapshot = $curSnap
     console = 'snapshot'; console_available = $true; console_note = $consoleNote }
 }
 

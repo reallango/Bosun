@@ -66,9 +66,11 @@ add_status() {
 
 summary_add() { summary="${summary}${summary:+; }$(backend_name "$1") $2"; }
 
-# add_row backend id name state vcpus memory_mb disk_gb uptime autostart os [kind] [dynamic_memory] [nics_json].
+# add_row backend id name state vcpus memory_mb disk_gb uptime autostart os [kind] [dynamic_memory] [nics_json]
+#         [snapshot_count] [current_snapshot].
 # vcpus, memory_mb, disk_gb and uptime may be `null` when the backend does not know them; `detail_text` is the one-line
-# summary the list shows. `nics_json` is a JSON array built by the backend, not escaped again.
+# summary the list shows. `nics_json` is a JSON array built by the backend, not escaped again. `snapshot_count` is a
+# number or null, `current_snapshot` a name or empty.
 # Print a domain XML with a local VNC console added before </devices>, plus a video device and a USB tablet when the
 # definition has none. Absolute pointer input (the tablet) is what makes clicks land on the right spot over VNC.
 vm_enable_console_xml() {
@@ -104,7 +106,18 @@ add_row() {
   case "$_dyn" in true|false) ;; *) _dyn=null ;; esac
   _nics=${13:-[]}
   case "$_nics" in \[*\]) ;; *) _nics='[]' ;; esac
-  row="{\"backend\":\"$(esc "$1")\",\"backend_name\":\"$(esc "$(backend_name "$1")")\",\"id\":\"$(esc "$2")\",\"name\":\"$(esc "$3")\",\"state\":\"$(esc "$4")\",\"vcpus\":$_vcpus,\"memory_mb\":$_mem,\"disk_gb\":$_disk,\"uptime\":$_up,\"uptime_text\":\"$(esc "$(fmt_uptime "$_up")")\",\"detail_text\":\"$(esc "$_detail")\",\"autostart\":$_auto,\"os\":\"$(esc "${10}")\",\"kind\":\"$(esc "${11:-vm}")\",\"access\":\"$(esc "$access")\",\"console\":\"$(esc "${console_kind:-}")\",\"console_available\":${console_available:-null},\"console_note\":\"$(esc "${console_note:-}")\",\"dynamic_memory\":$_dyn,\"nics\":$_nics}"
+  _nic_count=$(printf '%s' "$_nics" | grep -o '"id":' | wc -l | tr -d ' ')
+  _nics_text=''
+  case "$_nic_count" in
+    ''|0) ;;
+    1) _nics_text='1 adapter' ;;
+    *) _nics_text="$_nic_count adapters" ;;
+  esac
+  _snaps=$(jnum "${14:-}")
+  _cur=${15:-}
+  _cur_json=null
+  [ -n "$_cur" ] && _cur_json="\"$(esc "$_cur")\""
+  row="{\"backend\":\"$(esc "$1")\",\"backend_name\":\"$(esc "$(backend_name "$1")")\",\"id\":\"$(esc "$2")\",\"name\":\"$(esc "$3")\",\"state\":\"$(esc "$4")\",\"vcpus\":$_vcpus,\"memory_mb\":$_mem,\"disk_gb\":$_disk,\"uptime\":$_up,\"uptime_text\":\"$(esc "$(fmt_uptime "$_up")")\",\"detail_text\":\"$(esc "$_detail")\",\"autostart\":$_auto,\"os\":\"$(esc "${10}")\",\"kind\":\"$(esc "${11:-vm}")\",\"access\":\"$(esc "$access")\",\"console\":\"$(esc "${console_kind:-}")\",\"console_available\":${console_available:-null},\"console_note\":\"$(esc "${console_note:-}")\",\"dynamic_memory\":$_dyn,\"nics\":$_nics,\"nics_text\":\"$_nics_text\",\"snapshot_count\":$_snaps,\"current_snapshot\":$_cur_json}"
   rows="${rows}${rows:+,}$row"
   total=$((total + 1))
   if [ "$4" = running ]; then

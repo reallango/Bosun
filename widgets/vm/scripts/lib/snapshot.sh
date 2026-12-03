@@ -1,0 +1,398 @@
+# Virtual Machines (Linux): the libvirt snapshot helpers. Included by snapshots.sh and the snapshot-*.sh scripts after
+# common.sh and libvirt_manage.sh. A snapshot is named by its libvirt name (its "id"); a VM by its UUID. Nothing here
+# prompts: libvirt is reached with the same `access` (direct or `sudo -n`) as the rest of the package.
+#
+# Bosun marks the snapshots it creates with a `bosun: ` description prefix. Only those are ever removed by retention;
+# a snapshot without the marker is never deleted automatically. The description shown to people has the prefix removed.
+
+SNAP_BOSUN_PREFIX='bosun: '
+
+# Mutating snapshot calls can merge or write gigabytes, so they get the script's 300 s budget rather than the 10 s
+# read timeout used by `run_t`.
+snap_run_t() { if have timeout; then timeout "${VM_SNAPSHOT_TIMEOUT:-300}" "$@"; else "$@"; fi; }
+
+# a >= b for dotted versions (1 if not). awk keeps it readable and handles a missing component.
+snap_version_ge() {
+  awk -v a="$1" -v b="$2" 'BEGIN {
+    sub(/^v/, "", a); sub(/^v/, "", b)
+    n = split(a, x, "."); m = split(b, y, ".")
+    for (i = 1; i <= 3; i++) {
+      xv = (i <= n && x[i] ~ /^[0-9]+$/) ? x[i] + 0 : 0
+      yv = (i <= m && y[i] ~ /^[0-9]+$/) ? y[i] + 0 : 0
+      if (xv > yv) exit 0
+      if (xv < yv) exit 1
+    }
+    exit 0
+  }'
+}
+
+snap_libvirt_version() {
+  _v=$(run $virsh_cmd --version 2>/dev/null | sed -n '1p' | tr -d '\r')
+  [ -n "$_v" ] || _v=$(run libvirtd --version 2>/dev/null | sed -n 's/.*libvirtd[^0-9]*\([0-9][0-9.]*\).*/\1/p' | sed -n '1p')
+  printf '%s' "$_v"
+}
+
+# 0 when this host can do the named external-snapshot operation, otherwise an ERROR line.
+snap_require_external() {
+  _want=$1
+  _what=$2
+  _ver=$(snap_libvirt_version)
+  if ! snap_version_ge "$_ver" "$_want"; then
+    printf 'ERROR: libvirt %s cannot %s external snapshots; it needs libvirt %s or later. Upgrade libvirt on this host.\n' "${_ver:-unknown}" "$_what" "$_want"
+    return 1
+  fi
+  return 0
+}
+
+snap_xml() { run $virsh_cmd dumpxml --inactive "$1"; }
+
+# One line per disk: target|source|format. CD-ROMs and other devices are left out.
+snap_disks() {
+  snap_xml "$1" | sed 's/></>\n</g' | awk '
+    /<disk[ >]/ {
+      indisk = 1; device = ""; target = ""; file = ""; fmt = ""
+      if ($0 ~ /device=/) { s = $0; sub(/.*device=./, "", s); sub(/[\047"> ].*/, "", s); device = s }
+      next
+    }
+    indisk && /<\/disk>/ {
+      if (device == "disk" && target != "" && file != "") print target "|" file "|" fmt
+      indisk = 0
+      next
+    }
+    indisk && /<driver/ { if ($0 ~ /type=/) { s = $0; sub(/.*type=./, "", s); sub(/[\047"> ].*/, "", s); fmt = s } }
+    indisk && /<source/ { if ($0 ~ /file=/) { s = $0; sub(/.*file=./, "", s); sub(/[\047"].*/, "", s); file = s } }
+    indisk && /<target/ { if ($0 ~ /dev=/) { s = $0; sub(/.*dev=./, "", s); sub(/[\047"].*/, "", s); target = s } }
+  '
+}
+
+# Internal snapshots need a qcow2 disk; a raw disk cannot hold one. Empty when no disk is found.
+snap_internal_ok() {
+  _disks=$(snap_disks "$1")
+  [ -n "$_disks" ] || return 1
+  _bad=$(printf '%s\n' "$_disks" | awk -F'|' '$3 != "qcow2" { print; exit }')
+  [ -z "$_bad" ]
+}
+
+# Snapshot names in tree order as name|parent (parent empty for a root). --name --tree indents by depth; the stack
+# makes the parent the nearest line with a smaller indent, so names with spaces stay intact.
+snap_tree() {
+  run $virsh_cmd snapshot-list --name --tree "$1" | awk '
+    {
+      line = $0
+      match(line, /^ */); d = RLENGTH
+      name = substr(line, d + 1)
+      sub(/[ \t]+$/, "", name)
+      if (name == "") next
+      while (top > 0 && ind[top] >= d) top--
+      parent = (top > 0) ? nm[top] : ""
+      print name "|" parent
+      top++; ind[top] = d; nm[top] = name
+    }'
+}
+
+# Every descendant of a snapshot, parents before children.
+snap_descendants() {
+  awk -F'|' -v root="$2" '
+    { parent[$1] = $2; names[++n] = $1 }
+    END {
+      head = 1; tail = 1; q[1] = root
+      while (head <= tail) {
+        cur = q[head++]
+        for (i = 1; i <= n; i++) if (parent[names[i]] == cur) { print names[i]; q[++tail] = names[i] }
+      }
+    }' "$1"
+}
+
+snap_reverse_lines() { awk '{ a[NR] = $0 } END { for (i = NR; i >= 1; i--) print a[i] }'; }
+
+snap_info_field() {
+  run $virsh_cmd snapshot-info "$1" "$2" 2>/dev/null | sed -n "s/^$3:[[:space:]]*//p" | sed -n '1p' | tr -d '\r'
+}
+
+snap_dumpxml() { run $virsh_cmd snapshot-dumpxml "$1" "$2" 2>/dev/null; }
+
+snap_dump_field() {
+  snap_dumpxml "$1" "$2" | sed -n "s:.*<$3>\(.*\)</$3>.*:\1:p" | sed -n '1p'
+}
+
+snap_parent() {
+  _p=$(snap_dumpxml "$1" "$2" | sed -n 's:.*<parent><name>\(.*\)</name></parent>.*:\1:p' | sed -n '1p')
+  [ -n "$_p" ] || _p=$(snap_info_field "$1" "$2" Parent)
+  case "$_p" in ''|--) _p='' ;; esac
+  printf '%s' "$_p"
+}
+
+snap_created_epoch() { snap_dump_field "$1" "$2" creationTime; }
+
+snap_iso_from_epoch() {
+  _e=$1
+  case "$_e" in ''|*[!0-9]*) printf ''; return ;; esac
+  _d=$(date -u -d "@$_e" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) \
+    || _d=$(date -u -r "$_e" +%Y-%m-%dT%H:%M:%SZ 2>/dev/null) \
+    || _d=''
+  printf '%s' "$_d"
+}
+
+snap_is_current() {
+  case "$(snap_info_field "$1" "$2" Current)" in yes|Yes|true) return 0 ;; esac
+  return 1
+}
+
+snap_location() {
+  _l=$(snap_info_field "$1" "$2" Location)
+  case "$_l" in internal|external) printf '%s' "$_l" ;; *) printf 'unknown' ;; esac
+}
+
+snap_has_memory() {
+  _x=$(snap_dumpxml "$1" "$2")
+  case "$_x" in
+    *"<memory snapshot='no'"*|*'<memory snapshot="no"'*) return 1 ;;
+    *'<memory '*) return 0 ;;
+  esac
+  return 1
+}
+
+snap_state_at() {
+  case "$(snap_info_field "$1" "$2" State)" in
+    running) printf 'running' ;;
+    paused|pmsuspended) printf 'paused' ;;
+    shutoff|"shut off") printf 'off' ;;
+    *) printf 'unknown' ;;
+  esac
+}
+
+snap_description() { snap_dump_field "$1" "$2" description; }
+
+snap_is_bosun() {
+  case "$(snap_description "$1" "$2")" in "$SNAP_BOSUN_PREFIX"*) return 0 ;; esac
+  return 1
+}
+
+snap_user_description() {
+  _d=$(snap_description "$1" "$2")
+  case "$_d" in
+    "$SNAP_BOSUN_PREFIX"*) _d=${_d#"$SNAP_BOSUN_PREFIX"} ;;
+    'bosun:') _d='' ;;
+  esac
+  printf '%s' "$_d"
+}
+
+# The description to store, with the marker that makes a snapshot Bosun's own.
+snap_marker_description() {
+  case "$1" in
+    '') printf '%s' 'bosun:' ;;
+    "$SNAP_BOSUN_PREFIX"*) printf '%s' "$1" ;;
+    'bosun:'*) printf 'bosun: %s' "${1#bosun:}" ;;
+    *) printf 'bosun: %s' "$1" ;;
+  esac
+}
+
+# XML text escaping for a description or name put back into snapshot-dumpxml.
+snap_xml_escape() {
+  printf '%s' "$1" | sed 's/&/\&amp;/g; s/</\&lt;/g; s/>/\&gt;/g; s/"/\&quot;/g'
+}
+
+# The size of an external snapshot's disk, in GB, when the file is readable; null otherwise.
+snap_size_gb() {
+  [ "$(snap_location "$1" "$2")" = external ] || { printf 'null'; return; }
+  _f=$(snap_dumpxml "$1" "$2" | sed 's/></>\n</g' | sed -n "s/.*<source file='\([^']*\)'.*/\1/p" | sed -n '1p')
+  [ -n "$_f" ] || { printf 'null'; return; }
+  _sz=$($S stat -c %s "$_f" 2>/dev/null | tr -d ' ')
+  case "$_sz" in ''|*[!0-9]*) printf 'null' ;; *) awk -v b="$_sz" 'BEGIN { printf "%.1f", b / 1073741824 }' ;; esac
+}
+
+# "count|current" for one domain, one snapshot-list call plus snapshot-current only when there is a snapshot.
+snap_count_current() {
+  _names=$(run $virsh_cmd snapshot-list --name "$1" 2>/dev/null | sed '/^[[:space:]]*$/d')
+  _n=0
+  [ -n "$_names" ] && _n=$(printf '%s\n' "$_names" | wc -l | tr -d ' ')
+  _cur=''
+  if [ "$_n" -gt 0 ]; then
+    _cur=$(run $virsh_cmd snapshot-current --name "$1" 2>/dev/null | sed -n '1p' | tr -d '\r')
+  fi
+  printf '%s|%s' "$_n" "$_cur"
+}
+
+# One snapshot row. Uses the caller's `rows` accumulator.
+snap_row() {
+  _b=$1; _vid=$2; _vname=$3; _vstate=$4; _sname=$5
+  _desc=$(snap_user_description "$_vid" "$_sname")
+  _epoch=$(snap_created_epoch "$_vid" "$_sname")
+  _created=$(snap_iso_from_epoch "$_epoch")
+  _parent=$(snap_parent "$_vid" "$_sname")
+  _is_current=false; snap_is_current "$_vid" "$_sname" && _is_current=true
+  _mem=false; snap_has_memory "$_vid" "$_sname" && _mem=true
+  _state=$(snap_state_at "$_vid" "$_sname")
+  _kind=$(snap_location "$_vid" "$_sname")
+  _size=$(snap_size_gb "$_vid" "$_sname")
+  _bosun=false; snap_is_bosun "$_vid" "$_sname" && _bosun=true
+  _cur_text=''; [ "$_is_current" = true ] && _cur_text=current
+  _mem_text=''; [ "$_mem" = true ] && _mem_text=memory
+  _bosun_text=''; [ "$_bosun" = true ] && _bosun_text=Bosun
+  _created_json=null
+  [ -n "$_created" ] && _created_json="\"$(esc "$_created")\""
+  row="{\"backend\":\"$_b\",\"access\":\"$(esc "$access")\",\"vm_id\":\"$(esc "$_vid")\",\"vm_name\":\"$(esc "$_vname")\",\"vm_state\":\"$(esc "$_vstate")\",\"name\":\"$(esc "$_sname")\",\"id\":\"$(esc "$_sname")\",\"description\":\"$(esc "$_desc")\",\"created_at\":$_created_json,\"parent\":\"$(esc "$_parent")\",\"is_current\":$_is_current,\"has_memory\":$_mem,\"state\":\"$_state\",\"kind\":\"$_kind\",\"size_gb\":$_size,\"created_by_bosun\":$_bosun,\"current_text\":\"$_cur_text\",\"memory_text\":\"$_mem_text\",\"created_by_text\":\"$_bosun_text\",\"checkpoint_type\":null,\"auto_checkpoints\":null}"
+  rows="${rows}${rows:+,}$row"
+}
+
+# The metadata of one VM and its rows. Uses the caller's `rows` and `vms` accumulators and sets `vm_meta`.
+snap_list_vm() {
+  _b=$1; _vid=$2; _vname=$3; _vstate=$4
+  _count=0; _current=''
+  _tree=$(mktemp 2>/dev/null) || _tree=/tmp/bosun-snaptree.$$
+  snap_tree "$_vid" > "$_tree"
+  while IFS='|' read -r _sname _sparent; do
+    [ -n "$_sname" ] || continue
+    _count=$((_count + 1))
+    snap_is_current "$_vid" "$_sname" && _current=$_sname
+    snap_row "$_b" "$_vid" "$_vname" "$_vstate" "$_sname"
+  done < "$_tree"
+  rm -f "$_tree"
+  _cur_json=null
+  [ -n "$_current" ] && _cur_json="\"$(esc "$_current")\""
+  vm_meta="{\"backend\":\"$_b\",\"id\":\"$(esc "$_vid")\",\"name\":\"$(esc "$_vname")\",\"state\":\"$(esc "$_vstate")\",\"snapshot_count\":$_count,\"current_snapshot\":$_cur_json,\"checkpoint_type\":null,\"auto_checkpoints\":null}"
+  vms="${vms}${vms:+,}$vm_meta"
+}
+
+snap_overlay_path() {
+  _dir=$(dirname "$1")
+  _base=$(basename "$1")
+  _safe=$(printf '%s' "$2" | tr -c 'A-Za-z0-9._-' '_')
+  printf '%s/%s.%s.qcow2' "$_dir" "$_base" "$_safe"
+}
+
+snap_error_reason() { lv_error_reason "$1"; }
+
+# Internal snapshot: memory included unless the caller asked for disk-only. Sets SNAP_ERROR and returns non-zero on
+# failure so the caller can decide whether an external snapshot is the right fallback.
+snap_create_internal() {
+  _id=$1; _name=$2; _desc=$3; _mem=$4
+  set -- snapshot-create-as "$_id" "$_name" "$_desc"
+  if [ "$_mem" != true ]; then
+    set -- "$@" --disk-only
+    _disks=$(snap_disks "$_id")
+    while IFS='|' read -r _target _file _fmt; do
+      [ -n "$_target" ] || continue
+      set -- "$@" --diskspec "$_target,snapshot=internal"
+    done <<EOF
+$_disks
+EOF
+  fi
+  _err=$(mktemp 2>/dev/null) || _err=/tmp/bosun-snapcreate.$$
+  if ! snap_run_t $virsh_cmd "$@" >/dev/null 2>"$_err"; then
+    SNAP_ERROR=$(snap_error_reason "$_err")
+    rm -f "$_err"
+    return 1
+  fi
+  rm -f "$_err"
+  return 0
+}
+
+# External snapshot: one overlay next to every disk, and a memory file when requested. Sets SNAP_ERROR on failure.
+snap_create_external() {
+  _id=$1; _name=$2; _desc=$3; _mem=$4
+  _disks=$(snap_disks "$_id")
+  [ -n "$_disks" ] || { SNAP_ERROR='the VM has no disk to snapshot'; return 1; }
+  set -- snapshot-create-as "$_id" "$_name" "$_desc" --disk-only --atomic
+  _first=''
+  _n=0
+  while IFS='|' read -r _target _file _fmt; do
+    [ -n "$_target" ] || continue
+    [ -n "$_file" ] || continue
+    case "$_file" in
+      /dev/*) SNAP_ERROR="external snapshots need a file-backed disk; $_target is $_file"; return 1 ;;
+    esac
+    _overlay=$(snap_overlay_path "$_file" "$_name")
+    [ -n "$_first" ] || _first="$(dirname "$_file")/$(basename "$_file").$_name.mem"
+    set -- "$@" --diskspec "$_target,file=$_overlay,snapshot=external"
+    _n=$((_n + 1))
+  done <<EOF
+$_disks
+EOF
+  [ "$_n" -gt 0 ] || { SNAP_ERROR='the VM has no file-backed disk to snapshot'; return 1; }
+  if [ "$_mem" = true ]; then
+    set -- "$@" --memspec "file=$_first,snapshot=external"
+  fi
+  _err=$(mktemp 2>/dev/null) || _err=/tmp/bosun-snapcreate.$$
+  if ! snap_run_t $virsh_cmd "$@" >/dev/null 2>"$_err"; then
+    SNAP_ERROR=$(snap_error_reason "$_err")
+    rm -f "$_err"
+    return 1
+  fi
+  rm -f "$_err"
+  return 0
+}
+
+snap_delete_one() {
+  _sid=$1; _sname=$2
+  _err=$(mktemp 2>/dev/null) || _err=/tmp/bosun-snapdel.$$
+  if ! snap_run_t $virsh_cmd snapshot-delete "$_sid" "$_sname" >/dev/null 2>"$_err"; then
+    _why=$(snap_error_reason "$_err")
+    rm -f "$_err"
+    printf 'ERROR: libvirt could not delete the snapshot %s: %s\n' "$_sname" "${_why:-no reason given}"
+    return 1
+  fi
+  rm -f "$_err"
+  return 0
+}
+
+# Delete a snapshot and every descendant, deepest first. This works for internal and external snapshots, and never
+# asks libvirt for --children (which external snapshots reject). The caller checks the external version first.
+snap_delete_with_children() {
+  _id=$1; _name=$2; _tree=$3
+  _target=$_name
+  _loc=$(snap_location "$_id" "$_target")
+  if [ "$_loc" = external ]; then
+    _verr=$(snap_require_external 9.0 delete) || { printf '%s\n' "$_verr"; return 1; }
+  fi
+  _desc=$(snap_descendants "$_tree" "$_target")
+  if [ -n "$_desc" ]; then
+    for _d in $(printf '%s\n' "$_desc" | snap_reverse_lines); do
+      snap_delete_one "$_id" "$_d" || return 1
+    done
+  fi
+  snap_delete_one "$_id" "$_target"
+}
+
+# Retention: after a create, remove the oldest Bosun-created snapshots until at most `keep` remain. A snapshot is
+# skipped when any descendant was not created by Bosun, so a snapshot Bosun did not make is never touched. Prints a
+# note on stdout when it could not get down to `keep`.
+snap_prune() {
+  _id=$1; _keep=$2
+  [ -n "$_keep" ] || return 0
+  while :; do
+    _tree=$(mktemp 2>/dev/null) || return 0
+    snap_tree "$_id" > "$_tree"
+    _list=$(mktemp 2>/dev/null) || { rm -f "$_tree"; return 0; }
+    while IFS='|' read -r _n _p; do
+      [ -n "$_n" ] || continue
+      snap_is_bosun "$_id" "$_n" || continue
+      _c=$(snap_created_epoch "$_id" "$_n")
+      printf '%s|%s\n' "$_c" "$_n" >> "$_list"
+    done < "$_tree"
+    _count=$(wc -l < "$_list" | tr -d ' ')
+    if [ "$_count" -le "$_keep" ]; then rm -f "$_tree" "$_list"; printf '%s' "$_note"; return 0; fi
+    _sorted=$(mktemp 2>/dev/null) || { rm -f "$_tree" "$_list"; return 0; }
+    sort -t'|' -k1,1n "$_list" > "$_sorted"
+    _victim=''
+    while IFS='|' read -r _c _n; do
+      _bad=false
+      for _d in $(snap_descendants "$_tree" "$_n"); do
+        snap_is_bosun "$_id" "$_d" || { _bad=true; break; }
+      done
+      [ "$_bad" = false ] && { _victim=$_n; break; }
+    done < "$_sorted"
+    rm -f "$_sorted" "$_list"
+    if [ -z "$_victim" ]; then
+      rm -f "$_tree"
+      printf ' Could not prune older snapshots: one has a descendant Bosun did not create.'
+      return 0
+    fi
+    if ! snap_delete_with_children "$_id" "$_victim" "$_tree" >/dev/null 2>&1; then
+      rm -f "$_tree"
+      printf ' Could not prune older snapshots; the new snapshot is still there.'
+      return 0
+    fi
+    rm -f "$_tree"
+  done
+}
