@@ -47,14 +47,14 @@ foreach ($s in @(Get-VMSwitch -ErrorAction SilentlyContinue)) {
 $out.switches = @($switches)
 $mgmt = @()
 foreach ($m in @(Get-VMNetworkAdapter -ManagementOS -ErrorAction SilentlyContinue)) {
-  $mode = ''; $vid = $null
+  $mode = ''; $vid = $null; $note = ''
   try {
     $v = Get-VMNetworkAdapterVlan -VMNetworkAdapter $m -ErrorAction Stop
     $mode = [string]$v.OperationMode
     if ($mode -eq 'Access') { $vid = $v.AccessVlanId }
     elseif ($mode -eq 'Trunk') { $vid = $v.NativeVlanId }
-  } catch { }
-  $mgmt += [ordered]@{ name = [string]$m.Name; switch = [string]$m.SwitchName; vlan_mode = $mode; vlan_id = $vid }
+  } catch { $note = 'VLAN: ' + [string]$_.Exception.Message }
+  $mgmt += [ordered]@{ name = [string]$m.Name; switch = [string]$m.SwitchName; vlan_mode = $mode; vlan_id = $vid; note = $note }
 }
 $out.management_nics = @($mgmt)
 $nat = @()
@@ -66,14 +66,15 @@ $vmAd = @()
 foreach ($vm in @(Get-VM -ErrorAction SilentlyContinue | Select-Object -First 200)) {
   foreach ($a in @(Get-VMNetworkAdapter -VMName $vm.Name -ErrorAction SilentlyContinue)) {
     if ($a.IsManagementOs) { continue }
-    $mode = ''; $vid = $null; $trunk = ''; $native = $null
+    $mode = ''; $vid = $null; $trunk = ''; $native = $null; $note = ''
     try {
-      $v = Get-VMNetworkAdapterVlan -VMName $vm.Name -VMNetworkAdapter $a -ErrorAction Stop
+      # VMNetworkAdapter already carries the VM; adding -VMName selects a different parameter set and throws.
+      $v = Get-VMNetworkAdapterVlan -VMNetworkAdapter $a -ErrorAction Stop
       $mode = [string]$v.OperationMode
       if ($mode -eq 'Access') { $vid = $v.AccessVlanId }
       elseif ($mode -eq 'Trunk') { $trunk = [string]$v.AllowedVlanIdListString; $native = $v.NativeVlanId }
-    } catch { }
-    $vmAd += [ordered]@{ vm = [string]$vm.Name; name = [string]$a.Name; switch = [string]$a.SwitchName; vlan_mode = $mode; vlan_id = $vid; trunk = $trunk; native = $native }
+    } catch { $note = 'VLAN: ' + [string]$_.Exception.Message }
+    $vmAd += [ordered]@{ vm = [string]$vm.Name; name = [string]$a.Name; switch = [string]$a.SwitchName; vlan_mode = $mode; vlan_id = $vid; trunk = $trunk; native = $native; note = $note }
   }
 }
 $out.vm_adapters = @($vmAd)

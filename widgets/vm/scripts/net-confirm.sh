@@ -11,7 +11,23 @@ S=''
 state_dir=${NC_STATE_DIR}
 # The state directory is root-owned (it is created with sudo), so a non-root SSH user must read the pending file
 # through sudo as well; a plain test/cat would always report "nothing pending" while the timer keeps running.
-if ! $S test -f "$state_dir/pending" 2>/dev/null && [ ! -f "$state_dir/pending" ]; then
+state_exists() { $S test -e "$1" 2>/dev/null || [ -e "$1" ]; }
+state_glob_exists() { $S sh -c "ls '$state_dir'/$1 >/dev/null 2>&1" 2>/dev/null || ls "$state_dir"/$1 >/dev/null 2>&1; }
+token=${BOSUN_PARAM_token:-}
+case "$token" in *[!A-Za-z0-9._-]*) printf 'ERROR: the token is not valid.\n'; exit 1 ;; esac
+if ! state_exists "$state_dir/pending"; then
+  # The rollback removes pending when it fires. Its marker tells the late follow-up what happened instead of claiming
+  # the change was kept. A marker is consumed once reported so it cannot confuse a later action.
+  if [ -n "$token" ] && state_exists "$state_dir/rolledback-$token"; then
+    $S rm -f "$state_dir/rolledback-$token" 2>/dev/null || rm -f "$state_dir/rolledback-$token" 2>/dev/null || true
+    printf 'ERROR: the network change was already rolled back; nothing was kept.\n'
+    exit 1
+  fi
+  if [ -z "$token" ] && state_glob_exists 'rolledback-*'; then
+    $S rm -f "$state_dir"/rolledback-* 2>/dev/null || rm -f "$state_dir"/rolledback-* 2>/dev/null || true
+    printf 'ERROR: a network change was already rolled back; nothing was kept.\n'
+    exit 1
+  fi
   printf 'DONE No network change is waiting for confirmation; nothing changed.\n'
   exit 0
 fi
@@ -31,17 +47,32 @@ if ! probe_ok; then
 fi
 line=$($S cat "$state_dir/pending" 2>/dev/null || cat "$state_dir/pending" 2>/dev/null)
 pending_token=${line%%|*}
-token=${BOSUN_PARAM_token:-}
 if [ -n "$token" ]; then
-  case "$token" in *[!A-Za-z0-9._-]*) printf 'ERROR: the token is not valid.\n'; exit 1 ;; esac
   [ "$token" = "$pending_token" ] || { printf 'ERROR: the pending change is %s, not %s; not confirming.\n' "$pending_token" "$token"; exit 1; }
 else
   token=$pending_token
 fi
 case "$token" in ''|*[!A-Za-z0-9._-]*) rm -f "$state_dir/pending" 2>/dev/null || $S rm -f "$state_dir/pending" 2>/dev/null || true; printf 'DONE No usable pending change was found; nothing changed.\n'; exit 0 ;; esac
+if state_exists "$state_dir/rolledback-$token"; then
+  rm -f "$state_dir/pending" 2>/dev/null || $S rm -f "$state_dir/pending" 2>/dev/null || true
+  $S rm -f "$state_dir/rolledback-$token" 2>/dev/null || rm -f "$state_dir/rolledback-$token" 2>/dev/null || true
+  printf 'ERROR: the network change was already rolled back; nothing was kept.\n'
+  exit 1
+fi
 rest=${line#*|}; desc=${rest%%|*}
 ( umask 077; : > "$state_dir/confirmed-$token" ) 2>/dev/null || $S sh -c ": > '$state_dir/confirmed-$token'" 2>/dev/null || true
+# The timer may have fired between the check above and the marker write. Prefer the rollback result in that race.
+if state_exists "$state_dir/rolledback-$token"; then
+  rm -f "$state_dir/confirmed-$token" 2>/dev/null || $S rm -f "$state_dir/confirmed-$token" 2>/dev/null || true
+  rm -f "$state_dir/pending" 2>/dev/null || $S rm -f "$state_dir/pending" 2>/dev/null || true
+  $S rm -f "$state_dir/rolledback-$token" 2>/dev/null || rm -f "$state_dir/rolledback-$token" 2>/dev/null || true
+  printf 'ERROR: the network change was already rolled back; nothing was kept.\n'
+  exit 1
+fi
 rm -f "$state_dir/pending" 2>/dev/null || $S rm -f "$state_dir/pending" 2>/dev/null || true
-if have systemctl; then $S systemctl stop "bosun-net-$token" >/dev/null 2>&1 || systemctl stop "bosun-net-$token" >/dev/null 2>&1 || true; fi
+if have systemctl; then
+  $S systemctl stop "bosun-net-$token.timer" "bosun-net-$token.service" >/dev/null 2>&1 \
+    || systemctl stop "bosun-net-$token.timer" "bosun-net-$token.service" >/dev/null 2>&1 || true
+fi
 printf 'DONE Kept the pending network change (%s).\n' "$(printf '%s' "$desc" | cut -c1-120)"
 exit 0

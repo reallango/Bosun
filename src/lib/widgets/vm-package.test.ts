@@ -2916,6 +2916,35 @@ exit 1
     expect(delBridge).toBeGreaterThan(-1);
     expect(delVlan).toBeGreaterThan(delBridge);
     expect(apply).toBeGreaterThan(delVlan);
+    // The timer can fire after the confirm marker was written; the rollback must be a no-op then.
+    const before = fs.readFileSync(file, 'utf8');
+    const rollback = spawnSync('sh', [path.join(state, `rollback-${token}.sh`)], { encoding: 'utf8' });
+    expect(rollback.status, rollback.stderr).toBe(0);
+    expect(fs.readFileSync(file, 'utf8')).toBe(before);
+    expect(fs.existsSync(path.join(state, `rollback-${token}.sh`))).toBe(false);
+  });
+
+  it('reports a late confirmation as already rolled back', () => {
+    const state = path.join(TEST_ROOT, 'run/bosun-net');
+    fs.mkdirSync(state, { recursive: true });
+    fs.rmSync(path.join(state, 'pending'), { force: true });
+    fs.writeFileSync(path.join(state, 'rolledback-late-token'), 'rolled back\n');
+    const stubs = {
+      ip: `#!/bin/sh
+case "$*" in
+  "-j addr") cat ${JSON.stringify(path.join(fixtures, 'ip-addr.json'))} ;;
+  "-j route") cat ${JSON.stringify(path.join(fixtures, 'ip-route.json'))} ;;
+esac
+exit 1
+`,
+      systemctl: '#!/bin/sh\nexit 0\n',
+    };
+    const r = runWith('net-confirm.sh', { token: 'late-token', access: 'direct' }, stubs,
+      { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22' });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('already rolled back');
+    expect(fs.existsSync(path.join(state, 'confirmed-late-token'))).toBe(false);
+    expect(fs.existsSync(path.join(state, 'rolledback-late-token'))).toBe(false);
   });
 
   it('reads a pending network change through sudo when the state directory is not readable by the SSH user', () => {
@@ -2929,7 +2958,8 @@ exit 1
       sudo: `#!/bin/sh
 shift
 case "$*" in
-  "test -f "*) exit 0 ;;
+  "test -e "*"/pending"|"test -f "*"/pending") exit 0 ;;
+  "test -e "*|"test -f "*) exit 1 ;;
   "cat "*) printf 'tok|vlan_create eth0.321|9999999999\\n' ;;
   "systemctl stop "*) echo "$*" >> ${JSON.stringify(sudoLog)} ;;
 esac
@@ -2949,7 +2979,7 @@ exit 1
       { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22' });
     expect(r.status, r.stdout).toBe(0);
     expect(r.stdout).toContain('Kept the pending network change');
-    expect(fs.readFileSync(sudoLog, 'utf8')).toContain('systemctl stop bosun-net-tok');
+    expect(fs.readFileSync(sudoLog, 'utf8')).toContain('systemctl stop bosun-net-tok.timer bosun-net-tok.service');
   });
 
   it('creates a libvirt network once and treats an identical create as a no-op', () => {
@@ -3116,6 +3146,7 @@ function Get-VMNetworkAdapter { param($VMName, [switch]$ManagementOS, $ErrorActi
   }
 }
 function Get-VMNetworkAdapterVlan { param($VMName, $VMNetworkAdapter, $ErrorAction)
+  if ($VMName) { throw 'Parameter set cannot be resolved using the specified named parameters' }
   if ($VMNetworkAdapter.Name -eq 'vEthernet (bosun-int)') { [pscustomobject]@{ OperationMode = 'Access'; AccessVlanId = 10; AllowedVlanIdListString = ''; NativeVlanId = 0 } }
   elseif ($VMNetworkAdapter.Name -eq 'Network Adapter') { [pscustomobject]@{ OperationMode = 'Access'; AccessVlanId = 100; AllowedVlanIdListString = ''; NativeVlanId = 0 } }
   elseif ($VMNetworkAdapter.Name -eq 'Network Adapter 2') { [pscustomobject]@{ OperationMode = 'Trunk'; AccessVlanId = 0; AllowedVlanIdListString = '100,200'; NativeVlanId = 100 } }
@@ -3130,7 +3161,8 @@ function Get-VM { param($ErrorAction) [pscustomobject]@{ Name = 'test-hv-c'; Sta
     expect(doc.switches.find((s: { name: string }) => s.name === 'External')).toMatchObject({ bound_nic: 'Ethernet', allow_management_os_text: 'Yes' });
     expect(doc.management_nics[0]).toMatchObject({ name: 'vEthernet (bosun-int)', vlan_mode: 'Access', vlan_id: 10 });
     expect(doc.vm_adapters.map((a: { name: string }) => a.name)).toEqual(['Network Adapter', 'Network Adapter 2']);
-    expect(doc.vm_adapters.find((a: { name: string }) => a.name === 'Network Adapter 2')).toMatchObject({ vlan_mode: 'Trunk', trunk: '100,200', native: 100 });
+    expect(doc.vm_adapters.find((a: { name: string }) => a.name === 'Network Adapter')).toMatchObject({ vlan_mode: 'Access', vlan_id: 100, note: '' });
+    expect(doc.vm_adapters.find((a: { name: string }) => a.name === 'Network Adapter 2')).toMatchObject({ vlan_mode: 'Trunk', trunk: '100,200', native: 100, note: '' });
   });
 
   it('recreates a deleted External switch unless a new connection confirms it', () => {
@@ -3327,22 +3359,58 @@ exit 1
     const file = path.join(dir, '90-bosun-eth0.321.yaml');
     fs.writeFileSync(file, 'network:\n  version: 2\n  vlans:\n    eth0.321:\n      id: 321\n      link: eth0\n');
     const log = path.join(TEST_ROOT, 'ip-link-delete.log');
+    const gone = path.join(TEST_ROOT, 'ip-link-delete.done');
     fs.rmSync(log, { force: true });
+    fs.rmSync(gone, { force: true });
+    const addr = JSON.parse(fs.readFileSync(path.join(fixtures, 'ip-addr.json'), 'utf8'));
+    const vlanRow = JSON.parse(JSON.stringify(addr.find((r: { ifname: string }) => r.ifname === 'eth0')));
+    vlanRow.ifname = 'eth0.321'; vlanRow.ifindex = 9;
+    vlanRow.addr_info = vlanRow.addr_info.map((a: { family: string; local: string }) => a.family === 'inet' ? { ...a, local: '192.168.1.11' } : a);
+    addr.push(vlanRow);
+    const addrFile = path.join(TEST_ROOT, 'ip-addr-vlan-delete.json');
+    fs.writeFileSync(addrFile, JSON.stringify(addr));
     const ip = `#!/bin/sh
 case "$*" in
-  "link show eth0.321") exit 0 ;;
-  "link delete eth0.321") echo "$*" >> ${JSON.stringify(log)}; exit 0 ;;
-  "-j addr") cat ${JSON.stringify(path.join(fixtures, 'ip-addr.json'))} ;;
+  "link show eth0.321") [ -f ${JSON.stringify(gone)} ] && exit 1; exit 0 ;;
+  "link delete eth0.321") echo "$*" >> ${JSON.stringify(log)}; : > ${JSON.stringify(gone)}; exit 0 ;;
+  "-j addr") cat ${JSON.stringify(addrFile)} ;;
   "-j route") cat ${JSON.stringify(path.join(fixtures, 'ip-route.json'))} ;;
 esac
 exit 1
 `;
     const r = runWith('net-host.sh', { op: 'vlan_delete', parent: 'eth0', vlan_id: '321', i_understand: 'true', confirm_sec: '30' },
-      { ip, netplan: '#!/bin/sh\nexit 0\n' }, { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22' });
+      { ip, netplan: '#!/bin/sh\nexit 0\n' }, { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.11 22' });
     expect(r.status, r.stdout).toBe(0);
     expect(r.stdout).toContain('The VLAN interface eth0.321 was deleted');
     expect(fs.existsSync(file)).toBe(false);
     expect(fs.readFileSync(log, 'utf8')).toContain('link delete eth0.321');
+    const state = path.join(TEST_ROOT, 'run/bosun-net');
+    const token = fs.readFileSync(path.join(state, 'pending'), 'utf8').split('|')[0];
+    const rollback = fs.readFileSync(path.join(state, `rollback-${token}.sh`), 'utf8');
+    expect(rollback).toContain("cp '");
+    expect(rollback).toContain("name 'eth0.321' type vlan id 321");
+    const restored = spawnSync('sh', [path.join(state, `rollback-${token}.sh`)], { encoding: 'utf8' });
+    expect(restored.status, restored.stderr).toBe(0);
+    expect(fs.existsSync(file)).toBe(true);
+  });
+
+  it('fails a VLAN delete when the live link is still present', () => {
+    const dir = path.join(TEST_ROOT, 'etc/netplan');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, '90-bosun-eth0.399.yaml'), 'network:\n  version: 2\n  vlans:\n    eth0.399:\n      id: 399\n      link: eth0\n');
+    const ip = `#!/bin/sh
+case "$*" in
+  "link show eth0.399") exit 0 ;;
+  "link delete eth0.399") exit 0 ;;
+  "-j addr") cat ${JSON.stringify(path.join(fixtures, 'ip-addr.json'))} ;;
+  "-j route") cat ${JSON.stringify(path.join(fixtures, 'ip-route.json'))} ;;
+esac
+exit 1
+`;
+    const r = runWith('net-host.sh', { op: 'vlan_delete', parent: 'eth0', vlan_id: '399', i_understand: 'true', confirm_sec: '30' },
+      { ip, netplan: '#!/bin/sh\nexit 0\n' }, { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22' });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('could not delete the interface eth0.399');
   });
 
   it('creates a VLAN without a bridge when make_bridge is false', () => {
@@ -3391,6 +3459,66 @@ exit 1
       { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22' });
     expect(r.status).toBe(1);
     expect(r.stdout).toContain('br-vlan100 carries the default route or Bosun');
+  });
+
+  it('keeps the DHCP identity and disables the uplink DHCP when a bridge takes over', () => {
+    const dir = path.join(TEST_ROOT, 'etc/netplan');
+    fs.mkdirSync(dir, { recursive: true });
+    const uplinkFile = path.join(dir, '40-dhcp-fixture.yaml');
+    fs.writeFileSync(uplinkFile, [
+      'network:', '  version: 2', '  ethernets:', '    eth0:', '      dhcp4: true', '      dhcp6: true', '',
+    ].join('\n'));
+    const ip = `#!/bin/sh
+case "$*" in
+  "-j addr") cat ${JSON.stringify(path.join(fixtures, 'ip-addr.json'))} ;;
+  "-j route") cat ${JSON.stringify(path.join(fixtures, 'ip-route.json'))} ;;
+  "route show default") echo 'default via 192.168.1.1 dev eth0' ;;
+  "link show br-dhcp") exit 1 ;;
+  "link show eth0") exit 0 ;;
+  "-o link show type bridge") exit 0 ;;
+esac
+exit 1
+`;
+    try {
+      const r = runWith('net-host.sh', { op: 'bridge_create', name: 'br-dhcp', uplink: 'eth0', stp: 'false', vlan_filtering: 'false', i_understand: 'true', confirm_sec: '30' },
+        { ip, netplan: '#!/bin/sh\nexit 0\n' }, { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22' });
+      expect(r.status, r.stdout).toBe(0);
+      const yaml = fs.readFileSync(path.join(dir, '90-bosun-br-dhcp.yaml'), 'utf8');
+      expect(yaml).toContain('dhcp4: true');
+      expect(yaml).toContain('dhcp-identifier: mac');
+      expect(yaml).toContain('dhcp6: true');
+      expect(yaml).toContain('ethernets:\n    eth0:\n      dhcp4: false\n      dhcp6: false');
+    } finally {
+      fs.rmSync(uplinkFile, { force: true });
+    }
+  });
+
+  it('sets the NetworkManager bridge DHCP client id to the MAC when the uplink has none', () => {
+    fs.mkdirSync(path.join(TEST_ROOT, 'run/NetworkManager'), { recursive: true });
+    const log = path.join(TEST_ROOT, 'nm-bridge.log');
+    fs.rmSync(log, { force: true });
+    const nmcli = `#!/bin/sh
+echo "$*" >> ${JSON.stringify(log)}
+case "$*" in
+  "-t -f NAME,DEVICE connection show --active") echo 'Wired connection 1:eth0' ;;
+esac
+exit 0
+`;
+    const ip = `#!/bin/sh
+case "$*" in
+  "-j addr") cat ${JSON.stringify(path.join(fixtures, 'ip-addr.json'))} ;;
+  "-j route") cat ${JSON.stringify(path.join(fixtures, 'ip-route.json'))} ;;
+  "route show default") echo 'default via 192.168.1.1 dev eth0' ;;
+  "link show br-nm") exit 1 ;;
+  "link show eth0") exit 0 ;;
+  "-o link show type bridge") exit 0 ;;
+esac
+exit 1
+`;
+    const r = runWith('net-host.sh', { op: 'bridge_create', name: 'br-nm', uplink: 'eth0', stp: 'false', vlan_filtering: 'false', i_understand: 'true', confirm_sec: '30' },
+      { ip, nmcli }, { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22' });
+    expect(r.status, r.stdout).toBe(0);
+    expect(fs.readFileSync(log, 'utf8')).toContain('ipv4.dhcp-client-id mac');
   });
 
   it('copies every static uplink address into the netplan bridge file', () => {

@@ -358,10 +358,13 @@ libvirt-owned interfaces are refused outright.
    that made the change may be the one that dies. The action's `followUp` is `net_confirm`, which core runs as a
    separate action over a new command/connection (the SSH pool reconnects when the old connection is gone). That is the
    proof the host is still reachable; it checks that a default route and the SSH address still exist before writing
-   `confirmed-<token>`, removing `pending` and stopping the timer.
+   `confirmed-<token>`, removing `pending` and stopping both the transient `.timer` and its `.service` unit.
 3. If the follow-up cannot run (the session died), the timer runs the restore script after `confirm_sec` (default 90 s,
-   15–600). The script does nothing when `confirmed-<token>` exists; otherwise it restores the previous configuration
-   and removes `pending`. NetworkManager: delete the `bosun-*` connections it created and re-activate the original
+   15–600; `bridge_create` defaults to 180 s so DHCP can settle). The script first checks `confirmed-<token>` and
+   exits without changing anything when it exists, so a timer that fires during a slow action cannot undo a confirmed
+   change. Otherwise it restores the previous configuration, writes `rolledback-<token>`, and removes `pending` and
+   its own script. A late `net_confirm` sees `rolledback-<token>` and reports "already rolled back" instead of keeping
+   a change that is gone. NetworkManager: delete the `bosun-*` connections it created and re-activate the original
    uplink connection. netplan: remove the `90-bosun-*.yaml` file and **delete the virtual bridge/VLAN link before**
    `netplan apply`, because `netplan apply` never removes a virtual link and cannot give an uplink its address back
    while the uplink is still enslaved. A rollback of `vlan_delete`/`bridge_delete` recreates the deleted link and its
@@ -369,6 +372,11 @@ libvirt-owned interfaces are refused outright.
    `net_confirm` reads `pending` and writes the marker through `sudo -n` when the SSH user cannot read it directly.
 4. The Networks page shows a banner with a **Keep the change** button while a change is pending; it calls `net_confirm`
    by hand when the automatic follow-up could not run. The MCP caller can also call `vm__net_confirm`.
+5. When a bridge takes over a DHCP uplink, the bridge repeats the uplink's DHCP identity instead of letting
+   systemd-networkd/NetworkManager send a new DUID: netplan writes `dhcp-identifier: mac` for DHCPv4 and keeps
+   `dhcp6: true` when the uplink had DHCPv6; NetworkManager copies the uplink's `ipv4.dhcp-client-id` or sets `mac`.
+   Netplan has no DHCPv6 MAC client-id setting, so DHCPv6 keeps the host's DUID; the same file turns `dhcp4`/`dhcp6`
+   off on the uplink so it does not keep competing for its old lease.
 
 On Windows the same design uses a `schtasks.exe` SYSTEM task that runs a generated rollback `.ps1` after `confirm_sec`.
 `switch_create` removes the new switch unless the confirm marker exists; `switch_delete` recreates an External switch

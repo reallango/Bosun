@@ -2863,8 +2863,8 @@
                 "min": 15,
                 "max": 600,
                 "integer": true,
-                "default": 90,
-                "description": "Seconds before an unconfirmed change is rolled back."
+                "default": 180,
+                "description": "Seconds before an unconfirmed change is rolled back. 180 s gives DHCP time to settle after a bridge takes over the uplink."
               },
               "access": {
                 "type": "text",

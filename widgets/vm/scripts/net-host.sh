@@ -53,6 +53,18 @@ $S chmod 700 "$state_dir" 2>/dev/null || true
 ip_link_exists() { run ip link show "$1" >/dev/null 2>&1; }
 ip_is_bridge() { run ip -o link show type bridge 2>/dev/null | sed -n 's/^[0-9]*: \([^:@]*\).*/\1/p' | grep -qx "$1"; }
 ip_is_vlan() { run ip -o link show "$1" 2>/dev/null | grep -q 'vlan'; }
+# Delete a live link with sudo; a silent failure here made a deleted VLAN stay up on the host.
+ip_delete_link() {
+  _link=$1; _type=${2:-}
+  ip_link_exists "$_link" || return 0
+  if [ -n "$_type" ]; then
+    run $S ip link delete "$_link" type "$_type" >/dev/null 2>&1 || true
+  else
+    run $S ip link delete "$_link" >/dev/null 2>&1 || true
+  fi
+  ip_link_exists "$_link" && fail "could not delete the interface $_link (it is still present)"
+  return 0
+}
 addr_rows_now() { run_t ip -j addr 2>/dev/null | nc_ip_addr_rows 2>/dev/null; }
 mac_of() { printf '%s\n' "$(addr_rows_now)" | awk -F'|' -v n="$1" '$1 == n { print $2; exit }'; }
 v4_of() { printf '%s\n' "$(addr_rows_now)" | awk -F'|' -v n="$1" '$1 == n { print $4; exit }'; }
@@ -100,6 +112,24 @@ guard_bridge_owned() {
 }
 
 np_file() { printf '%s/etc/netplan/90-bosun-%s.yaml' "${VM_ROOT}" "$1"; }
+# Whether the uplink has DHCPv6 enabled in a netplan file. The bridge has to repeat it, with a MAC identifier.
+np_uplink_dhcp6() {
+  # Keep this loop variable separate from np_bridge_create's _f: the function runs in the caller's shell.
+  for _nf in "${VM_ROOT}"/etc/netplan/*.yaml; do
+    [ -f "$_nf" ] || continue
+    awk -v n="$1" '
+      function ind(s,  i) { i = 0; while (substr(s, i + 1, 1) == " ") i++; return i }
+      { raw = $0; sub(/#.*/, "", raw); if (raw ~ /^[[:space:]]*$/) next
+        i = ind(raw); t = raw; sub(/^[[:space:]]*/, "", t)
+        if (!inblk) { if (t == n ":") { inblk = 1; base = i } next }
+        if (i <= base) { inblk = 0; next }
+        if (t ~ /^dhcp6:[[:space:]]*true/) found = 1
+      }
+      END { exit(found ? 0 : 1) }
+    ' "$_nf" && return 0
+  done
+  return 1
+}
 # The uplink's static addresses from the netplan files, or nothing when it uses DHCP (or no file names it).
 np_uplink_static_addrs() {
   for _f in "${VM_ROOT}"/etc/netplan/*.yaml; do
@@ -133,8 +163,14 @@ restore="$state_dir/rollback-$token.sh"
 deadline=$(( $(date +%s 2>/dev/null || printf 0) + confirm_sec ))
 write_restore() {
   _body=$(cat)
-  ( umask 077; { printf '#!/bin/sh\n# Bosun network rollback (detached).\n'; printf '%s\n' "$_body"; } > "$restore" ) 2>/dev/null \
-    || printf '#!/bin/sh\n%s\n' "$_body" | $S sh -c "umask 077; cat > '$restore'" 2>/dev/null || true
+  # The timer can fire while a slow action is still returning. A confirmed marker makes the rollback a no-op, and the
+  # script removes its own files in both cases. The rollback marker lets net_confirm report that it was too late.
+  _head=$(printf '#!/bin/sh\n# Bosun network rollback (detached).\nif [ -f %s ]; then rm -f %s %s/pending; exit 0; fi\n' \
+    "'$state_dir/confirmed-$token'" "'$restore'" "'$state_dir'")
+  _tail=$(printf 'printf %s > %s 2>/dev/null || true\nrm -f %s %s/pending\n' \
+    "'rolled back\\n'" "'$state_dir/rolledback-$token'" "'$restore'" "'$state_dir'")
+  ( umask 077; { printf '%s\n' "$_head"; printf '%s\n' "$_body"; printf '%s\n' "$_tail"; } > "$restore" ) 2>/dev/null \
+    || printf '%s\n%s\n%s\n' "$_head" "$_body" "$_tail" | $S sh -c "umask 077; cat > '$restore'" 2>/dev/null || true
   chmod 700 "$restore" 2>/dev/null || $S chmod 700 "$restore" 2>/dev/null || true
 }
 start_watchdog() {
@@ -148,7 +184,13 @@ start_watchdog() {
   fi
   return 0
 }
-stop_watchdog() { if have systemctl; then systemctl stop "bosun-net-$token" >/dev/null 2>&1 || true; fi; }
+stop_watchdog() {
+  if have systemctl; then
+    # systemd-run --on-active creates a transient timer, not only the service unit.
+    $S systemctl stop "bosun-net-$token.timer" "bosun-net-$token.service" >/dev/null 2>&1 \
+      || systemctl stop "bosun-net-$token.timer" "bosun-net-$token.service" >/dev/null 2>&1 || true
+  fi
+}
 confirm_now() {
   ( umask 077; : > "$state_dir/confirmed-$token" ) 2>/dev/null || $S sh -c ": > '$state_dir/confirmed-$token'" 2>/dev/null || true
   rm -f "$state_dir/pending" 2>/dev/null || $S rm -f "$state_dir/pending" 2>/dev/null || true
@@ -267,11 +309,15 @@ nm_bridge_create() {
   _orig=''
   [ -n "$uplink" ] && _orig=$(nm_uplink_conn "$uplink")
   _orig_mac=''; [ -n "$uplink" ] && _orig_mac=$(mac_of "$uplink")
+  _orig_client=''; [ -n "$_orig" ] && _orig_client=$(nm_field "$_orig" ipv4.dhcp-client-id)
   step "creating the NetworkManager bridge bosun-$name"
   run nmcli connection add type bridge ifname "$name" con-name "bosun-$name" stp "$([ "$stp" = true ] && printf yes || printf no)" >/dev/null 2>&1 \
     || fail 'NetworkManager refused to create the bridge connection'
   if [ "$vlan_filtering" = true ]; then run nmcli connection modify "bosun-$name" bridge.vlan-filtering yes >/dev/null 2>&1 || true; fi
   [ -n "$_orig_mac" ] && { run nmcli connection modify "bosun-$name" bridge.mac-address "$_orig_mac" >/dev/null 2>&1 || true; }
+  # Keep the uplink's DHCP identity, or make one from the MAC; NetworkManager otherwise sends a DUID and the router
+  # gives the bridge a different lease than the NIC had.
+  [ -n "$uplink" ] && { run nmcli connection modify "bosun-$name" ipv4.dhcp-client-id "${_orig_client:-mac}" >/dev/null 2>&1 || true; }
   if [ -n "$uplink" ]; then
     _orig_addr=$(nm_field "$_orig" ipv4.addresses); _orig_gw=$(nm_field "$_orig" ipv4.gateway)
     _orig_dns=$(nm_field "$_orig" ipv4.dns); _orig_method=$(nm_field "$_orig" ipv4.method)
@@ -300,7 +346,7 @@ nm_bridge_delete() {
   step "deleting the NetworkManager bridge $name"
   run nmcli connection delete "bosun-$name-port" >/dev/null 2>&1 || true
   run nmcli connection delete "bosun-$name" >/dev/null 2>&1 || true
-  ip_link_exists "$name" && { run ip link delete "$name" type bridge >/dev/null 2>&1 || true; }
+  ip_delete_link "$name" bridge
   if [ -n "${ORIG_CONN:-}" ]; then run nmcli connection up "$ORIG_CONN" >/dev/null 2>&1 || true; fi
   rm -f "$_state" 2>/dev/null || $S rm -f "$_state" 2>/dev/null || true
   changed=true
@@ -335,7 +381,7 @@ nm_vlan_delete() {
   step "deleting the NetworkManager VLAN $_vif"
   run nmcli connection delete "bosun-$_vif" >/dev/null 2>&1 || true
   [ -n "$bridge" ] && { run nmcli connection delete "bosun-$bridge" >/dev/null 2>&1 || true; }
-  ip_link_exists "$_vif" && { run ip link delete "$_vif" >/dev/null 2>&1 || true; }
+  ip_delete_link "$_vif"
   changed=true
   printf 'DONE The VLAN interface %s was deleted.\n' "$_vif"
 }
@@ -354,9 +400,10 @@ np_bridge_create() {
     fail "$name already exists and is not a bridge"
   fi
   _f=$(np_file "$name")
-  _mac=''; _v4=''; _gw=''
+  _mac=''; _v4=''; _gw=''; _dhcp6=false
   if [ -n "$uplink" ]; then
     _mac=$(mac_of "$uplink"); _v4=$(np_uplink_static_addrs "$uplink"); _gw=$(default_gateway_now)
+    np_uplink_dhcp6 "$uplink" && _dhcp6=true
   fi
   step "writing the netplan bridge file for $name"
   {
@@ -369,8 +416,19 @@ np_bridge_create() {
       [ -n "$_gw" ] && printf '      routes:\n        - to: default\n          via: %s\n' "$_gw"
     else
       printf '      dhcp4: %s\n' "$([ -n "$uplink" ] && printf true || printf false)"
+      if [ -n "$uplink" ]; then
+        # systemd-networkd otherwise uses a DUID-based client identifier and the router hands out a new lease.
+        printf '      dhcp-identifier: mac\n'
+        if [ "$_dhcp6" = true ]; then
+          printf '      dhcp6: true\n'
+        fi
+      fi
     fi
     printf '      parameters:\n        stp: %s\n' "$stp"
+    if [ -n "$uplink" ]; then
+      # The uplink is a bridge port now; its own DHCP client must stop competing for the old address.
+      printf '  ethernets:\n    %s:\n      dhcp4: false\n      dhcp6: false\n' "$uplink"
+    fi
   } | np_write "$_f" || fail "cannot write $_f"
   np_apply || fail "netplan could not apply the bridge $name"
   changed=true
@@ -383,7 +441,7 @@ np_bridge_delete() {
   rm -f "$_f" 2>/dev/null || $S rm -f "$_f"
   # netplan apply does not delete a virtual link whose definition is gone, and it cannot give the uplink its address
   # back while the uplink is still enslaved. Delete the bridge first, then apply the restored uplink config.
-  ip_link_exists "$name" && { run ip link delete "$name" type bridge >/dev/null 2>&1 || true; }
+  ip_delete_link "$name" bridge
   np_apply || fail "netplan could not apply the removal of $name"
   changed=true
   printf 'DONE The bridge %s was deleted.\n' "$name"
@@ -412,8 +470,8 @@ np_vlan_delete() {
   rm -f "$_f" 2>/dev/null || $S rm -f "$_f"
   # Delete the bridge first so the VLAN is no longer a bridge port, then the VLAN link; netplan apply cannot remove
   # virtual links whose definition is gone.
-  [ -n "$bridge" ] && { ip_link_exists "$bridge" && { run ip link delete "$bridge" type bridge >/dev/null 2>&1 || true; }; }
-  ip_link_exists "$_vif" && { run ip link delete "$_vif" >/dev/null 2>&1 || true; }
+  [ -n "$bridge" ] && ip_delete_link "$bridge" bridge
+  ip_delete_link "$_vif"
   np_apply || fail "netplan could not apply the removal of $_vif"
   changed=true
   printf 'DONE The VLAN interface %s was deleted.\n' "$_vif"
