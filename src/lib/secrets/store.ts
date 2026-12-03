@@ -190,9 +190,9 @@ function metaOf(record: SecretRecord, length: number | null): SecretMeta {
     max_uses: record.maxUses,
     use_count: record.useCount,
     notify_on_use: record.notifyOnUse,
-    expires_at: record.expiresAt,
+    expires_at: isoTimestamp(record.expiresAt),
     expired: isExpired(record),
-    purge_at: purgeAtOf(record),
+    purge_at: isoTimestamp(purgeAtOf(record)),
     created_at: record.createdAt,
     updated_at: record.updatedAt,
     last_used_at: record.lastUsedAt,
@@ -366,6 +366,13 @@ function timestampMs(value: string): number | null {
   return Number.isFinite(at) ? at : null;
 }
 
+/** Normalise an rqlite RFC 3339 or SQLite timestamp for audit details and API output. */
+export function isoTimestamp(value: string | null): string | null {
+  if (value === null) return null;
+  const at = timestampMs(value);
+  return at === null ? value : `${new Date(at).toISOString().slice(0, 19)}Z`;
+}
+
 function isExpired(record: SecretRecord): boolean {
   if (!record.expiresAt) return false;
   const at = timestampMs(record.expiresAt);
@@ -403,7 +410,7 @@ async function purgeExpiredSecrets(): Promise<void> {
         details: auditDetails({
           name: String(row.name),
           length: lengthOf(String(row.value_enc)),
-          expires_at: String(row.expires_at),
+          expires_at: isoTimestamp(String(row.expires_at)),
           created_by: parseCreatedBy(row.created_by),
           grace_days: SECRET_EXPIRY_GRACE_DAYS,
         }),
@@ -456,7 +463,7 @@ export async function createSecret(options: CreateSecretOptions): Promise<Secret
   await logAudit({
     userId: principal.id, serverId: serverId ?? undefined,
     action: generated ? AuditActions.SECRET_GENERATE : AuditActions.SECRET_CREATE, status: 'success',
-    details: auditDetails({ name, server_id: serverId, use_by: useBy, length: value.length, expires_at: expiresAt }),
+    details: auditDetails({ name, server_id: serverId, use_by: useBy, length: value.length, expires_at: isoTimestamp(expiresAt) }),
     ...(options.ip ? { ipAddress: options.ip } : {}),
   });
   const record = await fetchSecret(name);
@@ -527,7 +534,7 @@ export async function updateSecretExpiry(name: unknown, expiresInHours: unknown,
   await logAudit({
     userId: principal.userId, serverId: record.serverId ?? undefined, action: AuditActions.SECRET_UPDATE, status: 'success',
     details: auditDetails({
-      name: record.name, old_expires_at: record.expiresAt, new_expires_at: newExpiresAt, principal: caller, as: updatedAs,
+      name: record.name, old_expires_at: isoTimestamp(record.expiresAt), new_expires_at: isoTimestamp(newExpiresAt), principal: caller, as: updatedAs,
     }),
     ...(ip ? { ipAddress: ip } : {}),
   });

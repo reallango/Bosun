@@ -107,11 +107,11 @@ describe('secret MCP tools', () => {
 
   it('shows expired secrets with their purge date in the list text', async () => {
     const expired: SecretMeta = {
-      ...meta, expires_at: '2026-12-01 00:00:00', expired: true, purge_at: '2026-12-08 00:00:00',
+      ...meta, expires_at: '2026-12-01T00:00:00Z', expired: true, purge_at: '2026-12-08T00:00:00Z',
     };
     vi.mocked(deps.list).mockResolvedValue([expired]);
     const result = await callSecretTool({ auth: user }, tool('secret_list'), {}, deps);
-    expect(result.content[0].text).toContain('expired 2026-12-01 00:00:00, deleted after 2026-12-08 00:00:00');
+    expect(result.content[0].text).toContain('expired 2026-12-01T00:00:00Z, deleted after 2026-12-08T00:00:00Z');
   });
 
   it('requires confirmation before deleting', async () => {
