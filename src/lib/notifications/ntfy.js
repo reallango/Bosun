@@ -12,6 +12,7 @@
  * additionally claims each row so it is pushed at most once.
  */
 
+// eslint-disable-next-line @typescript-eslint/no-require-imports -- CommonJS is shared with poller.js.
 const crypto = require('crypto');
 
 const CURSOR_KEY = 'notifications.ntfy.cursor';
