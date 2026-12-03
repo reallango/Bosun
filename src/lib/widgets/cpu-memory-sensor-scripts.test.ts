@@ -39,6 +39,7 @@ describe('the CPU/Memory sensor helper script', () => {
     expect(script).toContain('PawnIO is already installed; leaving it');
     expect(script).toContain('PawnIO was installed by something else; leaving it');
     expect(script).toContain("(Get-PawnIoMarker) -ne 'installed'");
+    expect(script).toContain('[IO.File]::WriteAllText($InstalledMarker');
     expect(script).toContain('Remove-Item -LiteralPath $PreexistingMarker -Force');
   });
 
