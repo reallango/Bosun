@@ -32,6 +32,8 @@ describe('MCP server wiring', () => {
     const client = new Client({ name: 'test', version: '1.0.0' });
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
     try {
+      expect(client.getServerCapabilities()?.tools).toEqual({ listChanged: true });
+
       const list = await client.listTools();
       expect(list.tools.map(t => t.name)).toContain('bosun_overview');
       expect(list.tools.map(t => t.name)).toContain('sample_widget__rows');

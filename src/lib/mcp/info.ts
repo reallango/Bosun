@@ -22,6 +22,9 @@ export function mcpInfo(origin: string) {
     endpoint,
     transport: 'streamable-http',
     protocolVersions: SUPPORTED_PROTOCOL_VERSIONS,
+    notifications: {
+      tools_list_changed: 'Keep the standalone GET stream open (GET with Accept: text/event-stream) and this endpoint sends notifications/tools/list_changed when the tool catalog changes: after a Bosun update, or when a widget package is installed, upgraded, removed, enabled or disabled. Nothing else is sent on it. A client without the stream must reconnect after such a change (Claude Code: /mcp reconnect bosun).',
+    },
     authentication: {
       type: 'bearer',
       header: 'Authorization',
