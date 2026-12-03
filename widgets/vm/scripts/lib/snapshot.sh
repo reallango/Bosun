@@ -65,8 +65,39 @@ snap_disks() {
   '
 }
 
-# Internal snapshots need a qcow2 disk; a raw disk cannot hold one. Empty when no disk is found.
+# Internal snapshots need a qcow2 disk; a raw disk cannot hold one. UEFI/pflash firmware and an existing external
+# snapshot also force the external form: mixing internal and external snapshots on one VM is not supported by libvirt.
+snap_is_uefi() {
+  snap_xml "$1" | grep -Eq "<loader[^>]*type=['\"]pflash|<nvram[ >]"
+}
+
+snap_has_external() {
+  _names=$(mktemp 2>/dev/null) || return 1
+  if ! snap_names "$1" > "$_names"; then rm -f "$_names"; return 1; fi
+  _found=1
+  while IFS= read -r _n; do
+    [ -n "$_n" ] || continue
+    if [ "$(snap_location "$1" "$_n")" = external ]; then _found=0; break; fi
+  done < "$_names"
+  rm -f "$_names"
+  return "$_found"
+}
+
+snap_has_internal() {
+  _names=$(mktemp 2>/dev/null) || return 1
+  if ! snap_names "$1" > "$_names"; then rm -f "$_names"; return 1; fi
+  _found=1
+  while IFS= read -r _n; do
+    [ -n "$_n" ] || continue
+    if [ "$(snap_location "$1" "$_n")" = internal ]; then _found=0; break; fi
+  done < "$_names"
+  rm -f "$_names"
+  return "$_found"
+}
+
 snap_internal_ok() {
+  snap_is_uefi "$1" && return 1
+  snap_has_external "$1" && return 1
   _disks=$(snap_disks "$1")
   [ -n "$_disks" ] || return 1
   _bad=$(printf '%s\n' "$_disks" | awk -F'|' '$3 != "qcow2" { print; exit }')
@@ -107,7 +138,31 @@ snap_descendants() {
     }' "$1"
 }
 
+snap_direct_children() {
+  awk -F'|' -v p="$2" '$2 == p { print $1 }' "$1"
+}
+
 snap_reverse_lines() { awk '{ a[NR] = $0 } END { for (i = NR; i >= 1; i--) print a[i] }'; }
+
+# Can libvirt delete this snapshot alone, keeping its children? Internal snapshots reparent their children. External
+# snapshots need libvirt >= 9.0 and at most one child; a mixed internal/external chain is not supported.
+snap_can_delete_one() {
+  _id=$1; _name=$2; _tree=$3
+  _loc=$(snap_location "$_id" "$_name")
+  _children=$(snap_direct_children "$_tree" "$_name")
+  [ -n "$_children" ] || return 0
+  if [ "$_loc" = external ]; then
+    snap_version_ge "$(snap_libvirt_version)" 9.0 || return 1
+    [ "$(printf '%s\n' "$_children" | sed '/^$/d' | wc -l | tr -d ' ')" -le 1 ] || return 1
+  fi
+  while IFS= read -r _c; do
+    [ -n "$_c" ] || continue
+    [ "$(snap_location "$_id" "$_c")" = "$_loc" ] || return 1
+  done <<EOF
+$_children
+EOF
+  return 0
+}
 
 snap_info_field() {
   run $virsh_cmd snapshot-info "$1" "$2" 2>/dev/null | sed -n "s/^$3:[[:space:]]*//p" | sed -n '1p' | tr -d '\r'
@@ -161,14 +216,23 @@ snap_state_at() {
     running) printf 'running' ;;
     paused|pmsuspended) printf 'paused' ;;
     shutoff|"shut off") printf 'off' ;;
+    disk-snapshot) printf 'disk only (running)' ;;
     *) printf 'unknown' ;;
   esac
+}
+
+# libvirt refuses to revert a disk-snapshot state, whether the VM is running or off. Mark those rows so the UI can hide
+# Revert and snapshot-revert.sh can explain why instead of passing libvirt's raw error through.
+snap_revertible() {
+  [ "$(snap_info_field "$1" "$2" State)" != disk-snapshot ]
 }
 
 snap_description() { snap_dump_field "$1" "$2" description; }
 
 snap_is_bosun() {
-  case "$(snap_description "$1" "$2")" in "$SNAP_BOSUN_PREFIX"*) return 0 ;; esac
+  case "$(snap_description "$1" "$2")" in
+    "$SNAP_BOSUN_PREFIX"*|'bosun:') return 0 ;;
+  esac
   return 1
 }
 
@@ -184,7 +248,7 @@ snap_user_description() {
 # The description to store, with the marker that makes a snapshot Bosun's own.
 snap_marker_description() {
   case "$1" in
-    '') printf '%s' 'bosun:' ;;
+    '') printf '%s' 'bosun: ' ;;
     "$SNAP_BOSUN_PREFIX"*) printf '%s' "$1" ;;
     'bosun:'*) printf 'bosun: %s' "${1#bosun:}" ;;
     *) printf 'bosun: %s' "$1" ;;
@@ -230,12 +294,15 @@ snap_row() {
   _kind=$(snap_location "$_vid" "$_sname")
   _size=$(snap_size_gb "$_vid" "$_sname")
   _bosun=false; snap_is_bosun "$_vid" "$_sname" && _bosun=true
+  _revertible=false; snap_revertible "$_vid" "$_sname" && _revertible=true
   _cur_text=''; [ "$_is_current" = true ] && _cur_text=current
   _mem_text=''; [ "$_mem" = true ] && _mem_text=memory
   _bosun_text=''; [ "$_bosun" = true ] && _bosun_text=Bosun
+  _revert_text='Yes'
+  [ "$_revertible" = true ] || _revert_text='No: disk-only snapshot of a running VM'
   _created_json=null
   [ -n "$_created" ] && _created_json="\"$(esc "$_created")\""
-  row="{\"backend\":\"$_b\",\"access\":\"$(esc "$access")\",\"vm_id\":\"$(esc "$_vid")\",\"vm_name\":\"$(esc "$_vname")\",\"vm_state\":\"$(esc "$_vstate")\",\"name\":\"$(esc "$_sname")\",\"id\":\"$(esc "$_sname")\",\"description\":\"$(esc "$_desc")\",\"created_at\":$_created_json,\"parent\":\"$(esc "$_parent")\",\"is_current\":$_is_current,\"has_memory\":$_mem,\"state\":\"$_state\",\"kind\":\"$_kind\",\"size_gb\":$_size,\"created_by_bosun\":$_bosun,\"current_text\":\"$_cur_text\",\"memory_text\":\"$_mem_text\",\"created_by_text\":\"$_bosun_text\",\"checkpoint_type\":null,\"auto_checkpoints\":null}"
+  row="{\"backend\":\"$_b\",\"access\":\"$(esc "$access")\",\"vm_id\":\"$(esc "$_vid")\",\"vm_name\":\"$(esc "$_vname")\",\"vm_state\":\"$(esc "$_vstate")\",\"name\":\"$(esc "$_sname")\",\"id\":\"$(esc "$_sname")\",\"description\":\"$(esc "$_desc")\",\"created_at\":$_created_json,\"parent\":\"$(esc "$_parent")\",\"is_current\":$_is_current,\"has_memory\":$_mem,\"state\":\"$_state\",\"kind\":\"$_kind\",\"size_gb\":$_size,\"created_by_bosun\":$_bosun,\"revertible\":$_revertible,\"revert_text\":\"$_revert_text\",\"current_text\":\"$_cur_text\",\"memory_text\":\"$_mem_text\",\"created_by_text\":\"$_bosun_text\",\"checkpoint_type\":null,\"auto_checkpoints\":null}"
   rows="${rows}${rows:+,}$row"
 }
 
@@ -437,19 +504,18 @@ snap_prune() {
     sort -t'|' -k1,1n "$_list" > "$_sorted"
     _victim=''
     while IFS='|' read -r _c _n; do
-      _bad=false
-      for _d in $(snap_descendants "$_tree" "$_n"); do
-        snap_is_bosun "$_id" "$_d" || { _bad=true; break; }
-      done
-      [ "$_bad" = false ] && { _victim=$_n; break; }
+      [ -n "$_n" ] || continue
+      snap_is_current "$_id" "$_n" && continue
+      snap_can_delete_one "$_id" "$_n" "$_tree" || continue
+      _victim=$_n; break
     done < "$_sorted"
     rm -f "$_sorted" "$_list"
     if [ -z "$_victim" ]; then
       rm -f "$_tree"
-      printf ' Could not prune older snapshots: one has a descendant Bosun did not create.'
+      printf ' Could not prune older snapshots: the remaining one is current, or libvirt cannot delete it alone (more than one child, or a mixed internal/external chain).'
       return 0
     fi
-    if ! snap_delete_with_children "$_id" "$_victim" "$_tree" >/dev/null 2>&1; then
+    if ! snap_delete_one "$_id" "$_victim" >/dev/null 2>&1; then
       rm -f "$_tree"
       printf ' Could not prune older snapshots; the new snapshot is still there.'
       return 0

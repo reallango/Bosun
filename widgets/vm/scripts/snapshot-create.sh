@@ -1,9 +1,11 @@
 #!/bin/sh
 # Virtual Machines (Linux): take a snapshot of one libvirt VM. Internal snapshots are used when every disk is qcow2 and
-# libvirt accepts one for this domain; a UEFI (pflash) domain that refuses it, or a raw disk, gets an external snapshot
-# with an overlay next to the disk instead. The memory flag is honoured only for a running or paused VM.
+# libvirt accepts one for this domain. A UEFI (pflash) domain, a VM that already has an external snapshot, or a raw
+# disk always gets an external snapshot with an overlay next to the disk; internal and external snapshots are never
+# mixed. The memory flag is honoured only for a running or paused VM. A running VM that needs an external snapshot is
+# refused when memory is off, because libvirt stores that as `disk-snapshot` and cannot revert it.
 # `keep_last` deletes the oldest snapshots Bosun created for this VM (marked with a `bosun: ` description), never one
-# Bosun did not create. Prints `DONE ...` or `ERROR: ...` and exits non-zero.
+# Bosun did not create, and keeps a parent's children. Prints `DONE ...` or `ERROR: ...` and exits non-zero.
 # The fragments (common.sh, libvirt_manage.sh, snapshot.sh) are included above this comment by the package.
 fail() { printf 'ERROR: %s\n' "$*"; exit 1; }
 id=${BOSUN_PARAM_id:-}
@@ -41,7 +43,15 @@ fi
 marker=$(snap_marker_description "$description")
 mode=''
 reason=''
-if snap_internal_ok "$id"; then
+internal_ok=false
+snap_internal_ok "$id" && internal_ok=true
+if [ "$internal_ok" != true ] && snap_has_internal "$id"; then
+  fail 'This VM already has internal snapshots; libvirt cannot mix internal and external snapshots. Delete the internal snapshots first.'
+fi
+if [ "$running" = true ] && [ "$memory" != true ] && [ "$internal_ok" != true ]; then
+  fail 'This VM needs external snapshots; a disk-only snapshot of a running VM cannot be reverted. Include memory, or shut the VM down first.'
+fi
+if [ "$internal_ok" = true ]; then
   if snap_create_internal "$id" "$name" "$marker" "$memory"; then
     mode=internal
   else
@@ -53,7 +63,15 @@ if snap_internal_ok "$id"; then
     esac
   fi
 else
-  reason=' The disk is not qcow2, so an external snapshot was used.'
+  if snap_is_uefi "$id"; then
+    reason=' The VM uses UEFI/pflash firmware, so an external snapshot was used.'
+  elif snap_has_external "$id"; then
+    reason=' The VM already has an external snapshot, so an external snapshot was used.'
+  elif [ -n "$(snap_disks "$id")" ]; then
+    reason=' The disk is not qcow2, so an external snapshot was used.'
+  else
+    reason=' The VM has no qcow2 disk that can hold an internal snapshot, so an external snapshot was used.'
+  fi
 fi
 if [ -z "$mode" ]; then
   snap_create_external "$id" "$name" "$marker" "$memory" || fail "libvirt refused the external snapshot: ${SNAP_ERROR:-no reason given}"

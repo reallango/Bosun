@@ -45,7 +45,7 @@ export function formatValueText(raw: string, unit: string | undefined, decimals:
 }
 
 /** The formats a stat tile or a ring gauge may apply to its value (the same names the list and table views use). */
-export const VALUE_FORMATS = ['text', 'percent', 'bytes', 'rate', 'mb', 'temp', 'duration', 'ago', 'until'] as const;
+export const VALUE_FORMATS = ['text', 'percent', 'bytes', 'rate', 'mb', 'temp', 'duration', 'ago', 'until', 'yesno'] as const;
 export type ValueFormat = (typeof VALUE_FORMATS)[number];
 
 const BYTE_UNITS = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -64,6 +64,11 @@ export function formatBytes(n: number): string {
  */
 export function formatValue(v: unknown, format: string): string {
   if (v === undefined || v === null || v === '') return '';
+  if (format === 'yesno') {
+    if (v === true || v === 1 || v === 'true') return 'Yes';
+    if (v === false || v === 0 || v === 'false') return 'No';
+    return String(v);
+  }
   const n = Number(v);
   if (format === 'bytes' && Number.isFinite(n)) return formatBytes(n);
   if (format === 'rate' && Number.isFinite(n)) return `${formatBytes(n)}/s`;

@@ -286,27 +286,38 @@ MCP tools (`vm__snapshot_create`, `vm__snapshot_revert`, `vm__snapshot_delete`, 
 Memory defaults to on for a running or paused VM and is ignored for a stopped one. `keep_last` (1-50, empty keeps all)
 removes the oldest snapshots **Bosun created for this VM** after the new one exists. Bosun marks its own snapshots with
 a `bosun: ` description prefix on libvirt and a per-VM id list under `%ProgramData%\Bosun\vm-snapshots\` on Hyper-V; a
-snapshot without the mark is never deleted automatically. Retention also skips a Bosun snapshot that has a descendant
-Bosun did not create, so a manual snapshot in the middle of a chain is safe.
+snapshot without the mark is never deleted automatically. The marker is written even when the description is empty.
+Retention never removes the new or current snapshot. It may remove a parent and keep its children: libvirt reparents
+the children of an internal snapshot (and of an external snapshot with one child), and Hyper-V merges a parent into
+its child when `Remove-VMSnapshot` is called without `-IncludeAllChildSnapshots`.
 
-**libvirt.** Every VM this package creates is UEFI with pflash firmware and qcow2 disks. Many libvirt versions refuse an
-internal snapshot of a pflash domain, especially while it is running, so Bosun first tries an internal snapshot
+**libvirt.** Every VM this package creates is UEFI with pflash firmware and qcow2 disks. A UEFI/pflash VM, or a VM
+that already has an external snapshot, **always** uses the external form, including while it is off: libvirt does not
+support mixing internal and external snapshots on one VM, and a VM that already has internal snapshots gets a clear
+refusal instead of an external snapshot that would mix the two. Otherwise Bosun first tries an internal snapshot
 (`virsh snapshot-create-as`, with `--disk-only` and `--diskspec …snapshot=internal` when memory is not wanted) and
 falls back to an **external** one when libvirt refuses it: one overlay next to each disk
 (`<disk>.<name>.qcow2`), with `--disk-only --atomic` when memory is not wanted or
 `--memspec file=<disk>.<name>.mem,snapshot=external` when it is. A raw disk cannot hold an internal snapshot, so it
 always gets the external form and the result says so.
 The result line names the form that was used. External snapshots need libvirt 9.9 to revert and 9.0 to delete; Bosun
-reads `virsh --version` first and refuses with the version it found instead of failing obscurely. Deleting an external
-snapshot lets libvirt merge the overlay back into its parent, so the VM's current state is kept; deleting a snapshot
-with children removes the descendants deepest first (never `--children`, which external snapshots reject), so a chain
-is never left half-merged. Renaming uses `snapshot-dumpxml` plus `snapshot-create --redefine` (what
-`snapshot-edit --rename` does) and keeps the `bosun: ` marker. Revert passes `--force`, optionally `--running` or
+reads `virsh --version` first and refuses with the version it found instead of failing obscurely. A disk-only external
+snapshot of a running VM is stored by libvirt as `disk-snapshot`, which libvirt cannot revert; Bosun refuses that
+combination before creating it, marks existing rows as not revertible with the reason, and `snapshot_revert` refuses
+them with the same explanation. Deleting an external snapshot lets libvirt merge the overlay back into its parent, so
+the VM's current state is kept. Without `children`, a middle snapshot is deleted and its later snapshots are kept:
+libvirt reparents an internal snapshot, and an external snapshot with one child; an external snapshot with more than
+one child, or a chain that mixes internal and external snapshots, is refused with that reason. With `children` every
+descendant is removed deepest first (never `--children`, which external snapshots reject), so a chain is never left
+half-merged. Renaming uses `snapshot-dumpxml` plus `snapshot-create --redefine` (what `snapshot-edit --rename` does),
+then removes the old metadata with `snapshot-delete --metadata` and redefines each direct child with its parent name,
+keeping the `bosun: ` marker and whichever snapshot was current. Revert passes `--force`, optionally `--running` or
 `--paused`, and for `off` destroys the domain after the revert; if libvirt reports an NVRAM mismatch the revert is
 retried once with `--reset-nvram`. A failed command prints libvirt's own error text.
 
 **Hyper-V.** Checkpoints use `Checkpoint-VM`, `Get-VMSnapshot`, `Restore-VMSnapshot`, `Remove-VMSnapshot`
-(`-IncludeAllChildSnapshots` when children are chosen) and `Rename-VMSnapshot`. A **Standard** checkpoint includes
+(`-IncludeAllChildSnapshots` when children are chosen) and `Rename-VMSnapshot`. Deleting a checkpoint without
+`children` keeps the later checkpoints: Hyper-V merges the checkpoint into its child. A **Standard** checkpoint includes
 memory; **Production** and **ProductionOnly** do not, and the row's `has_memory` reflects that. The description is
 written to the checkpoint's Notes where the host allows it (the CIM `Msvm_VirtualSystemSettingData`), with the same
 `bosun: ` marker, and read back with the marker removed. A Standard checkpoint of a VM that was Off has no memory
@@ -319,9 +330,10 @@ the checkpoint type.
 **Dataset.** `snapshots` is on demand, not polled: the per-VM dialog and the Manage page load it. Its arguments are
 `backend`, `id` (one VM; empty lists every VM of the usable backends), `backends` and `access`. Rows carry `backend`,
 `access`, `vm_id`, `vm_name`, `vm_state`, `name`, `id`, `description`, `created_at` (RFC 3339), `parent`,
-`is_current`, `has_memory`, `state` (running/paused/off/unknown at snapshot time), `kind` (internal/external or the
-Hyper-V checkpoint type), `size_gb` when the external file is readable, `created_by_bosun`, and the display helpers
-`current_text`, `memory_text`, `created_by_text`. The list is read with one `snapshot-list --name` per VM plus one
+`is_current`, `has_memory`, `state` (running/paused/off/disk only (running)/unknown at snapshot time), `kind`
+(internal/external or the Hyper-V checkpoint type), `size_gb` when the external file is readable, `created_by_bosun`,
+`revertible`/`revert_text` (false for a libvirt `disk-snapshot` row), and the display helpers `current_text`,
+`memory_text`, `created_by_text`. The list is read with one `snapshot-list --name` per VM plus one
 `snapshot-info`/`snapshot-dumpxml` per snapshot (the parent comes from `snapshot-dumpxml`, because real virsh rejects
 `--name` together with `--tree`); it is not part of the periodic `vms` poll.
 
@@ -347,12 +359,13 @@ progress line, and has six tabs:
 
 ### Limitations
 
-- **Snapshots were tested without a live hypervisor.** The scripts are syntax-checked and unit-tested with stubbed
-  `virsh` and PowerShell sources, but this change could not be run on a real libvirt or Hyper-V host. The manual checks
-  in the pull request cover a UEFI libvirt VM (running and off, with and without memory) and Hyper-V Standard and
-  Production checkpoints.
 - **External libvirt snapshots need recent libvirt.** Revert needs 9.9 and delete needs 9.0; older hosts get a clear
   message and can still take internal snapshots where libvirt allows them. Raw disks always need the external form.
+- **A disk-only external snapshot of a running VM cannot be reverted.** libvirt stores it as `disk-snapshot` and
+  refuses to revert that state; Bosun refuses to create it and marks existing rows as not revertible. Take the
+  snapshot with memory, or shut the VM down first.
+- **Snapshot retention leaves a parent's children in place.** An external snapshot with more than one child, or a
+  mixed internal/external chain, cannot be pruned alone; Bosun reports that instead of deleting the children.
 - **Hyper-V descriptions are best effort.** Hyper-V has no `Set-VMSnapshot`; the Notes update uses the CIM setting
   object and is ignored when the host refuses it. The marker list still identifies Bosun's checkpoints for retention.
 - **Hyper-V parameters are on the command line.** Windows has no stdin channel for a package script today, so every

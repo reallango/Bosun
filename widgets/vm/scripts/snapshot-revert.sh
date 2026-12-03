@@ -1,7 +1,8 @@
 #!/bin/sh
 # Virtual Machines (Linux): revert one libvirt VM to a snapshot. External snapshots need libvirt 9.9 or later; the host
-# is checked before anything changes. `start_after` is running, paused, off or as-taken (the default). The VM's current
-# state is discarded, which is what the confirmation says. Prints `DONE ...` or `ERROR: ...` and exits non-zero.
+# is checked before anything changes. A libvirt `disk-snapshot` state (a disk-only snapshot of a running VM) cannot be
+# reverted and is refused with that reason. `start_after` is running, paused, off or as-taken (the default). The VM's
+# current state is discarded, which is what the confirmation says. Prints `DONE ...` or `ERROR: ...` and exits non-zero.
 # The fragments (common.sh, libvirt_manage.sh, snapshot.sh) are included above this comment by the package.
 fail() { printf 'ERROR: %s\n' "$*"; exit 1; }
 id=${BOSUN_PARAM_id:-}
@@ -28,6 +29,9 @@ if ! awk -F'|' -v n="$snapshot" '$1 == n { found = 1 } END { exit !found }' "$_t
   fail "the snapshot $snapshot was not found; refresh the list"
 fi
 rm -f "$_tree"
+if ! snap_revertible "$id" "$snapshot"; then
+  fail 'This is a disk-only snapshot of a running VM; libvirt cannot revert it. Take a snapshot with memory, or shut the VM down first.'
+fi
 if [ "$(snap_location "$id" "$snapshot")" = external ]; then
   _verr=$(snap_require_external 9.9 revert) || fail "${_verr#ERROR: }"
 fi

@@ -164,7 +164,7 @@ function HVSnapRows($v) {
       name = [string]$s.Name; id = [string]$s.Id; description = (HVSnapNotesText $s)
       created_at = (HVSnapFormatTime $s.CreationTime); parent = (HVSnapParentName $s $v)
       is_current = $cur; has_memory = $mem; state = (HVSnapState $s); kind = [string]$s.SnapshotType
-      size_gb = $null; created_by_bosun = $bosun
+      size_gb = $null; created_by_bosun = $bosun; revertible = $true; revert_text = 'Yes'
       current_text = $(if ($cur) { 'current' } else { '' }); memory_text = $(if ($mem) { 'memory' } else { '' })
       created_by_text = $(if ($bosun) { 'Bosun' } else { '' })
       checkpoint_type = (HVCheckpointType $v); auto_checkpoints = [bool]$v.AutomaticCheckpointsEnabled

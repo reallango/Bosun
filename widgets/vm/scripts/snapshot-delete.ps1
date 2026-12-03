@@ -1,6 +1,7 @@
 # Virtual Machines (Windows): delete one Hyper-V checkpoint. With children the checkpoint and all its descendants are
-# removed (Remove-VMSnapshot -IncludeAllChildSnapshots); without it a checkpoint that has children is refused. The
-# merge is Hyper-V's own, so the VM's current state is kept. Prints DONE ... or ERROR: ... and exits non-zero.
+# removed (Remove-VMSnapshot -IncludeAllChildSnapshots); without it Hyper-V merges the checkpoint into its child and
+# keeps the later checkpoints. The merge is Hyper-V's own, so the VM's current state is kept. Prints DONE ... or ERROR: ...
+# and exits non-zero.
 # The Hyper-V fragment (hyperv_snapshots.ps1) is included above this comment by the package.
 # ASCII only: PowerShell 5.1 reads a BOM-less .ps1 as ANSI.
 $ErrorActionPreference = 'Stop'
@@ -17,9 +18,6 @@ try {
   $v = Get-VM -Id ([guid]$id) -ErrorAction Stop
   $snap = HVSnapFind $v $name
   if (-not $snap) { throw ('the snapshot ' + $name + ' was not found; refresh the list') }
-  if ($children -ne 'true' -and @(Get-VMSnapshot -ChildOf $snap -ErrorAction SilentlyContinue).Count) {
-    throw 'this snapshot has children; choose to delete its children too'
-  }
   $sid = [string]$snap.Id
   if ($children -eq 'true') { Remove-VMSnapshot -VMSnapshot $snap -IncludeAllChildSnapshots -Confirm:$false -ErrorAction Stop }
   else { Remove-VMSnapshot -VMSnapshot $snap -Confirm:$false -ErrorAction Stop }

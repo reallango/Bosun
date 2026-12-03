@@ -464,6 +464,10 @@ function Invoke-CimMethod {
       expect(action(id), id).toMatchObject({ kind: 'script', permission: 'vm.snapshot', target: { kind: 'vm', param: 'id' } });
     }
     expect(action('snapshot_revert')?.confirm).toMatchObject({ title: 'Revert {vm_name} to {name}?', destructive: true });
+    expect(action('snapshot_revert')?.when).toEqual({ all: [
+      { field: 'backend', in: ['libvirt', 'hyperv'] },
+      { field: 'revertible', equals: true },
+    ] });
     expect(action('snapshot_delete')?.confirm?.destructive).toBe(true);
     expect(action('snapshot_delete_tree')?.confirm?.destructive).toBe(true);
     expect((action('snapshot_delete_tree')?.variants as Array<{ args?: Record<string, string> }>)[0].args)
@@ -2239,7 +2243,21 @@ case "$cmd" in
     mem=false; [ "$memspec" = true ] && mem=true
     printf '%s|%s|%s||%s|${snapState}|no|%s\\n' "$name" "$desc" "$(date +%s)" "$loc" "$mem" >> "$STATE"
     exit 0 ;;
-  snapshot-create) cat "$2" >> "$LOG" 2>/dev/null; exit 0 ;;
+  snapshot-create)
+    xml=$2
+    name=$(awk -F'<name>' '{ if (NF > 1) { split($2, a, "</name>"); print a[1]; exit } }' "$xml")
+    desc=$(sed -n 's:.*<description>\\([^<]*\\)</description>.*:\\1:p' "$xml" | head -n 1)
+    parent=$(sed -n 's:.*<parent><name>\\([^<]*\\)</name></parent>.*:\\1:p' "$xml" | head -n 1)
+    cur=no; for a in "$@"; do [ "$a" = "--current" ] && cur=yes; done
+    now=$(date +%s)
+    awk -F'|' -v n="$name" -v d="$desc" -v p="$parent" -v c="$cur" -v now="$now" '
+      BEGIN { OFS="|"; found=0 }
+      $1 == n { $2=d; $4=p; $7=c; print; found=1; next }
+      { print }
+      END { if (!found) print n,d,now,p,"internal","shutoff",c,"true" }
+    ' "$STATE" > "$STATE.tmp"; mv "$STATE.tmp" "$STATE"
+    cat "$xml" >> "$LOG"
+    exit 0 ;;
   snapshot-revert) exit 0 ;;
   domname) echo web; exit 0 ;;
   domstate) echo "${domState}"; exit 0 ;;
@@ -2289,6 +2307,25 @@ describe('vm snapshots (libvirt)', () => {
     expect(doc.rows).toHaveLength(1);
   });
 
+  it('marks a disk-snapshot row as not revertible and explains why', () => {
+    const { stub } = snapshotVirsh({ state: [
+      { name: 'disk', desc: 'bosun: running', created: 100, location: 'external', state: 'disk-snapshot' },
+    ] });
+    const r = runScript('snapshots.sh', { backend: 'libvirt', id: UUID_A, access: '' }, { virsh: stub });
+    expect(r.status, r.stderr).toBe(0);
+    const doc = JSON.parse(r.stdout);
+    expect(doc.rows[0]).toMatchObject({
+      state: 'disk only (running)', revertible: false,
+      revert_text: 'No: disk-only snapshot of a running VM',
+    });
+    const revert = runScript('snapshot-revert.sh', {
+      backend: 'libvirt', id: UUID_A, snapshot: 'disk', start_after: 'as-taken', access: '',
+    }, { virsh: stub });
+    expect(revert.status).toBe(1);
+    expect(revert.stdout).toContain('disk-only snapshot of a running VM');
+    expect(revert.stdout).not.toContain('snapshot-revert');
+  });
+
   it('creates an internal snapshot for a qcow2 disk, with memory for a running VM', () => {
     const { stub, log } = snapshotVirsh();
     const r = runScript('snapshot-create.sh', {
@@ -2301,19 +2338,20 @@ describe('vm snapshots (libvirt)', () => {
     expect(text).not.toContain('--disk-only');
   });
 
-  it('falls back to an external snapshot when a pflash domain refuses the internal one', () => {
-    const { stub, log } = snapshotVirsh({ failInternal: true, domXml: PFLASH_XML });
+  it('uses an external snapshot for a pflash domain without trying an internal one', () => {
+    const { stub, log } = snapshotVirsh({ domXml: PFLASH_XML });
     const r = runScript('snapshot-create.sh', {
       backend: 'libvirt', id: UUID_A, name: 'test2', description: 'before', memory: 'true', keep_last: '', access: '',
     }, { virsh: stub });
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain('external');
+    expect(r.stdout).toContain('UEFI/pflash');
     const creates = fs.readFileSync(log, 'utf8').split('\n').filter(l => l.includes('snapshot-create-as'));
-    expect(creates).toHaveLength(2);
-    expect(creates[1]).not.toContain('--disk-only');
-    expect(creates[1]).not.toContain('--atomic');
-    expect(creates[1]).toContain('--diskspec vda,file=/var/lib/libvirt/images/web.qcow2.test2.qcow2,snapshot=external');
-    expect(creates[1]).toContain('--memspec file=/var/lib/libvirt/images/web.qcow2.test2.mem,snapshot=external');
+    expect(creates).toHaveLength(1);
+    expect(creates[0]).not.toContain('--disk-only');
+    expect(creates[0]).not.toContain('--atomic');
+    expect(creates[0]).toContain('--diskspec vda,file=/var/lib/libvirt/images/web.qcow2.test2.qcow2,snapshot=external');
+    expect(creates[0]).toContain('--memspec file=/var/lib/libvirt/images/web.qcow2.test2.mem,snapshot=external');
   });
 
   it('uses an external snapshot for a raw disk and says why', () => {
@@ -2326,6 +2364,56 @@ describe('vm snapshots (libvirt)', () => {
     const creates = fs.readFileSync(log, 'utf8').split('\n').filter(l => l.includes('snapshot-create-as'));
     expect(creates[0]).not.toContain('--disk-only');
     expect(creates[0]).toContain('--memspec');
+  });
+
+  it('uses an external snapshot for an off UEFI VM, so it never mixes internal and external snapshots', () => {
+    const { stub, log } = snapshotVirsh({ domXml: PFLASH_XML, domState: 'shut off' });
+    const r = runScript('snapshot-create.sh', {
+      backend: 'libvirt', id: UUID_A, name: 'test-uefi-off', description: '', memory: 'true', keep_last: '', access: '',
+    }, { virsh: stub });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('UEFI/pflash');
+    const creates = fs.readFileSync(log, 'utf8').split('\n').filter(l => l.includes('snapshot-create-as'));
+    expect(creates).toHaveLength(1);
+    expect(creates[0]).toContain('--disk-only');
+    expect(creates[0]).not.toContain('--memspec');
+  });
+
+  it('refuses to mix an external snapshot into a VM that already has an internal one', () => {
+    const { stub, log } = snapshotVirsh({ domXml: PFLASH_XML, state: [
+      { name: 'old', desc: 'bosun: old', created: 100, location: 'internal' },
+    ] });
+    const r = runScript('snapshot-create.sh', {
+      backend: 'libvirt', id: UUID_A, name: 'new', description: '', memory: 'true', keep_last: '', access: '',
+    }, { virsh: stub });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('cannot mix internal and external snapshots');
+    expect(fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '').not.toContain('snapshot-create-as');
+  });
+
+  it('keeps using external snapshots when an external chain already exists and the VM is off', () => {
+    const { stub, log } = snapshotVirsh({ domState: 'shut off', state: [
+      { name: 'old', desc: 'bosun: old', created: 100, location: 'external', state: 'shutoff' },
+    ] });
+    const r = runScript('snapshot-create.sh', {
+      backend: 'libvirt', id: UUID_A, name: 'new', description: '', memory: 'true', keep_last: '', access: '',
+    }, { virsh: stub });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('already has an external snapshot');
+    const creates = fs.readFileSync(log, 'utf8').split('\n').filter(l => l.includes('snapshot-create-as'));
+    expect(creates).toHaveLength(1);
+    expect(creates[0]).toContain('snapshot=external');
+    expect(creates[0]).toContain('--disk-only');
+  });
+
+  it('refuses a disk-only snapshot of a running VM that needs external snapshots', () => {
+    const { stub, log } = snapshotVirsh({ domXml: PFLASH_XML });
+    const r = runScript('snapshot-create.sh', {
+      backend: 'libvirt', id: UUID_A, name: 'test4', description: '', memory: 'false', keep_last: '', access: '',
+    }, { virsh: stub });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('disk-only snapshot of a running VM cannot be reverted');
+    expect(fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '').not.toContain('snapshot-create-as');
   });
 
   it('uses a disk-only external snapshot when the VM is off and memory was requested', () => {
@@ -2385,6 +2473,33 @@ describe('vm snapshots (libvirt)', () => {
     expect(text).not.toContain(`snapshot-delete ${UUID_A} manual`);
   });
 
+  it('writes the Bosun marker even when the description is empty, so retention prunes it', () => {
+    const { stub, log } = snapshotVirsh({ state: [
+      { name: 'old', desc: 'bosun: old', created: 100, location: 'internal' },
+    ] });
+    const r = runScript('snapshot-create.sh', {
+      backend: 'libvirt', id: UUID_A, name: 'new', description: '', memory: 'true', keep_last: '1', access: '',
+    }, { virsh: stub });
+    expect(r.status, r.stderr).toBe(0);
+    const text = fs.readFileSync(log, 'utf8');
+    expect(text).toContain(`snapshot-create-as ${UUID_A} new bosun: `);
+    expect(text).toContain(`snapshot-delete ${UUID_A} old`);
+  });
+
+  it('prunes an internal snapshot with a child without deleting the child', () => {
+    const { stub, log } = snapshotVirsh({ state: [
+      { name: 'old', desc: 'bosun: old', created: 100, location: 'internal' },
+      { name: 'child', desc: 'bosun: child', created: 110, parent: 'old', location: 'internal' },
+    ] });
+    const r = runScript('snapshot-create.sh', {
+      backend: 'libvirt', id: UUID_A, name: 'new', description: 'now', memory: 'true', keep_last: '2', access: '',
+    }, { virsh: stub });
+    expect(r.status, r.stderr).toBe(0);
+    const text = fs.readFileSync(log, 'utf8');
+    expect(text).toContain(`snapshot-delete ${UUID_A} old`);
+    expect(text).not.toContain(`snapshot-delete ${UUID_A} child`);
+  });
+
   it('refuses to revert an external snapshot on libvirt older than 9.9, with a clear message', () => {
     const { stub } = snapshotVirsh({ version: '9.8.0', state: [
       { name: 'snap1', desc: 'x', created: 100, location: 'external', state: 'running' },
@@ -2424,9 +2539,51 @@ describe('vm snapshots (libvirt)', () => {
     expect(deletes).toEqual(['c', 'b', 'a']);
   });
 
-  it('renames a snapshot and keeps the Bosun marker on its description', () => {
+  it('deletes an internal middle snapshot alone and keeps its child', () => {
     const { stub, log } = snapshotVirsh({ state: [
-      { name: 'snap1', desc: 'bosun: old', created: 100, location: 'internal' },
+      { name: 'a', desc: 'x', created: 100, location: 'internal' },
+      { name: 'b', desc: 'x', created: 110, parent: 'a', location: 'internal' },
+      { name: 'c', desc: 'x', created: 120, parent: 'b', location: 'internal' },
+    ] });
+    const r = runScript('snapshot-delete.sh', {
+      backend: 'libvirt', id: UUID_A, snapshot: 'b', children: 'false', access: '',
+    }, { virsh: stub });
+    expect(r.status, r.stderr).toBe(0);
+    const deletes = fs.readFileSync(log, 'utf8').split('\n').filter(l => l.includes('snapshot-delete'))
+      .map(l => l.trim().split(' ').pop());
+    expect(deletes).toEqual(['b']);
+  });
+
+  it('allows deleting an external middle snapshot with one child on libvirt 9.0 or later', () => {
+    const { stub, log } = snapshotVirsh({ state: [
+      { name: 'a', desc: 'x', created: 100, location: 'external', state: 'shutoff' },
+      { name: 'b', desc: 'x', created: 110, parent: 'a', location: 'external', state: 'shutoff' },
+    ] });
+    const r = runScript('snapshot-delete.sh', {
+      backend: 'libvirt', id: UUID_A, snapshot: 'a', children: 'false', access: '',
+    }, { virsh: stub });
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.readFileSync(log, 'utf8')).toContain(`snapshot-delete ${UUID_A} a`);
+  });
+
+  it('refuses to delete an external snapshot with more than one child alone', () => {
+    const { stub, log } = snapshotVirsh({ state: [
+      { name: 'a', desc: 'x', created: 100, location: 'external', state: 'shutoff' },
+      { name: 'b', desc: 'x', created: 110, parent: 'a', location: 'external', state: 'shutoff' },
+      { name: 'c', desc: 'x', created: 120, parent: 'a', location: 'external', state: 'shutoff' },
+    ] });
+    const r = runScript('snapshot-delete.sh', {
+      backend: 'libvirt', id: UUID_A, snapshot: 'a', children: 'false', access: '',
+    }, { virsh: stub });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('more than one child');
+    expect(fs.readFileSync(log, 'utf8')).not.toContain(`snapshot-delete ${UUID_A} a`);
+  });
+
+  it('renames a snapshot, removes the old metadata and reparents its child', () => {
+    const { stub, log, stateFile } = snapshotVirsh({ state: [
+      { name: 'snap1', desc: 'bosun: old', created: 100, location: 'internal', current: true },
+      { name: 'child', desc: 'bosun: child', created: 110, parent: 'snap1', location: 'internal' },
     ] });
     const r = runScript('snapshot-rename.sh', {
       backend: 'libvirt', id: UUID_A, snapshot: 'snap1', new_name: 'snap2', description: 'new', access: '',
@@ -2436,6 +2593,13 @@ describe('vm snapshots (libvirt)', () => {
     expect(text).toContain(`snapshot-create ${UUID_A}`);
     expect(text).toContain('<name>snap2</name>');
     expect(text).toContain('<description>bosun: new</description>');
+    expect(text).toContain('<parent><name>snap2</name></parent>');
+    expect(text).toContain(`snapshot-delete ${UUID_A} snap1 --metadata`);
+    const state = fs.readFileSync(stateFile, 'utf8');
+    expect(state).not.toMatch(/^snap1\|/m);
+    expect(state).toMatch(/^snap2\|/m);
+    expect(state).toMatch(/^child\|.*\|snap2\|/m);
+    expect(state).toMatch(/^snap2\|.*\|yes\|/m);
   });
 
   it('writes the Hyper-V checkpoint rules into the Windows scripts', () => {
@@ -2446,7 +2610,9 @@ describe('vm snapshots (libvirt)', () => {
     expect(create).toContain('$before = @(Get-VMSnapshot');
     expect(create).toContain('Start-Sleep -Milliseconds 300');
     expect(create).toContain('HVSnapMarkerAdd');
-    expect(create).toContain('Get-VMSnapshot -ChildOf');
+    expect(create).toContain('Remove-VMSnapshot -VMSnapshot $victim');
+    expect(create).toContain('Sort-Object CreationTime');
+    expect(create).not.toContain('Get-VMSnapshot -ChildOf');
     expect(helper).toContain('function HVSnapSetNotes');
     expect(helper).toContain('Msvm_SnapshotOfVirtualSystem');
     expect(helper).toContain('HVSnapIsBosun');
@@ -2455,6 +2621,7 @@ describe('vm snapshots (libvirt)', () => {
     expect(helper).toContain('auto_checkpoints_text');
     expect(read('snapshot-revert.ps1')).toContain('Restore-VMSnapshot -VMSnapshot $snap');
     expect(read('snapshot-delete.ps1')).toContain('-IncludeAllChildSnapshots');
+    expect(read('snapshot-delete.ps1')).not.toContain('choose to delete its children too');
     expect(read('snapshot-rename.ps1')).toContain('Rename-VMSnapshot');
     expect(read('checkpoint-settings.ps1')).toContain('Set-VM -VM $v -CheckpointType $type');
     expect(read('checkpoint-settings.ps1')).toContain('AutomaticCheckpointsEnabled');

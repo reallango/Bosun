@@ -1,8 +1,9 @@
 #!/bin/sh
 # Virtual Machines (Linux): delete one libvirt snapshot. External snapshots need libvirt 9.0 or later (deletion merges
 # the overlay back into its parent); the host is checked first. With `children` every descendant is removed too, deepest
-# first, so the VM's current state is kept and no disk is left in a half-merged chain. Without it a snapshot that has
-# children is refused. Prints `DONE ...` or `ERROR: ...` and exits non-zero.
+# first, so the VM's current state is kept and no disk is left in a half-merged chain. Without it libvirt reparents the
+# children of an internal snapshot, and of an external snapshot with one child; only a chain it cannot handle is refused.
+# Prints `DONE ...` or `ERROR: ...` and exits non-zero.
 # The fragments (common.sh, libvirt_manage.sh, snapshot.sh) are included above this comment by the package.
 fail() { printf 'ERROR: %s\n' "$*"; exit 1; }
 id=${BOSUN_PARAM_id:-}
@@ -35,9 +36,9 @@ _desc=$(snap_descendants "$_tree" "$snapshot")
 if [ "$children" = true ]; then
   snap_delete_with_children "$id" "$snapshot" "$_tree" || { rm -f "$_tree"; exit 1; }
 else
-  if [ -n "$_desc" ]; then
+  if [ -n "$_desc" ] && ! snap_can_delete_one "$id" "$snapshot" "$_tree"; then
     rm -f "$_tree"
-    fail 'this snapshot has children; choose to delete its children too'
+    fail 'libvirt cannot delete this snapshot alone because it has more than one child, or its chain mixes internal and external snapshots; choose to delete its children too'
   fi
   snap_delete_one "$id" "$snapshot" || { rm -f "$_tree"; exit 1; }
 fi

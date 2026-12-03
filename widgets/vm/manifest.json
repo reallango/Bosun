@@ -2447,10 +2447,18 @@
               "destructive": true
             },
             "when": {
-              "field": "backend",
-              "in": [
-                "libvirt",
-                "hyperv"
+              "all": [
+                {
+                  "field": "backend",
+                  "in": [
+                    "libvirt",
+                    "hyperv"
+                  ]
+                },
+                {
+                  "field": "revertible",
+                  "equals": true
+                }
               ]
             }
           },
@@ -3200,7 +3208,8 @@
                   "items": [
                     {
                       "label": "Scanned",
-                      "value": "{config.vm.scanned_at}"
+                      "value": "{config.vm.scanned_at}",
+                      "format": "ago"
                     },
                     {
                       "label": "Usable backends",
@@ -4182,7 +4191,7 @@
                     {
                       "title": "Created",
                       "value": "{created_at}",
-                      "format": "text",
+                      "format": "ago",
                       "sort": "created_at"
                     },
                     {
@@ -4193,6 +4202,12 @@
                         "running": "success",
                         "paused": "warning"
                       }
+                    },
+                    {
+                      "title": "Revert",
+                      "value": "{revert_text}",
+                      "format": "text",
+                      "hideBelow": "md"
                     },
                     {
                       "title": "Memory",
@@ -4558,6 +4573,15 @@
                         }
                       },
                       {
+                        "type": "buttons",
+                        "actions": [
+                          "new_iso",
+                          "new_cloud",
+                          "download_iso_open",
+                          "fetch_image_open"
+                        ]
+                      },
+                      {
                         "type": "stat",
                         "items": [
                           {
@@ -4600,7 +4624,7 @@
                           {
                             "label": "Scanned",
                             "value": "{config.vm.scanned_at}",
-                            "format": "text"
+                            "format": "ago"
                           },
                           {
                             "label": "Access",
@@ -4628,7 +4652,7 @@
                           {
                             "label": "Hyper-V enabled",
                             "value": "{config.vm.host.hyperv_enabled}",
-                            "format": "text",
+                            "format": "yesno",
                             "when": {
                               "field": "config.vm.host.hyperv_enabled",
                               "exists": true
@@ -4637,7 +4661,7 @@
                           {
                             "label": "Hyper-V capable",
                             "value": "{config.vm.host.hyperv_capable}",
-                            "format": "text",
+                            "format": "yesno",
                             "when": {
                               "field": "config.vm.host.hyperv_capable",
                               "exists": true
@@ -4646,7 +4670,7 @@
                           {
                             "label": "Firmware virtualization",
                             "value": "{config.vm.host.virtualization_firmware_enabled}",
-                            "format": "text",
+                            "format": "yesno",
                             "when": {
                               "field": "config.vm.host.virtualization_firmware_enabled",
                               "exists": true
@@ -4655,7 +4679,7 @@
                           {
                             "label": "Hypervisor present",
                             "value": "{config.vm.host.hypervisor_present}",
-                            "format": "text",
+                            "format": "yesno",
                             "when": {
                               "field": "config.vm.host.hypervisor_present",
                               "exists": true
@@ -4664,7 +4688,7 @@
                           {
                             "label": "KVM",
                             "value": "{config.vm.host.kvm}",
-                            "format": "text",
+                            "format": "yesno",
                             "when": {
                               "field": "config.vm.host.kvm",
                               "exists": true
@@ -4673,7 +4697,7 @@
                           {
                             "label": "CPU virtualization",
                             "value": "{config.vm.host.cpu_virt}",
-                            "format": "text",
+                            "format": "yesno",
                             "when": {
                               "field": "config.vm.host.cpu_virt",
                               "exists": true
@@ -4682,7 +4706,7 @@
                           {
                             "label": "Nested virtualization",
                             "value": "{config.vm.host.nested}",
-                            "format": "text",
+                            "format": "yesno",
                             "when": {
                               "field": "config.vm.host.nested",
                               "exists": true
@@ -4691,7 +4715,7 @@
                           {
                             "label": "Is a VM",
                             "value": "{config.vm.host.is_vm}",
-                            "format": "text",
+                            "format": "yesno",
                             "when": {
                               "field": "config.vm.host.is_vm",
                               "exists": true
@@ -4772,15 +4796,6 @@
                             }
                           ]
                         }
-                      },
-                      {
-                        "type": "buttons",
-                        "actions": [
-                          "new_iso",
-                          "new_cloud",
-                          "download_iso_open",
-                          "fetch_image_open"
-                        ]
                       },
                       {
                         "type": "buttons",
@@ -5011,7 +5026,7 @@
                             {
                               "title": "Created",
                               "value": "{created_at}",
-                              "format": "text",
+                              "format": "ago",
                               "sort": "created_at"
                             },
                             {
@@ -5208,7 +5223,7 @@
                           {
                             "label": "Scanned",
                             "value": "{config.vm.scanned_at}",
-                            "format": "text"
+                            "format": "ago"
                           },
                           {
                             "label": "Usable backends",
@@ -5241,7 +5256,7 @@
                           {
                             "label": "Hyper-V enabled",
                             "value": "{config.vm.host.hyperv_enabled}",
-                            "format": "text",
+                            "format": "yesno",
                             "when": {
                               "field": "config.vm.host.hyperv_enabled",
                               "exists": true
@@ -5250,7 +5265,7 @@
                           {
                             "label": "Hyper-V capable",
                             "value": "{config.vm.host.hyperv_capable}",
-                            "format": "text",
+                            "format": "yesno",
                             "when": {
                               "field": "config.vm.host.hyperv_capable",
                               "exists": true
@@ -5259,7 +5274,7 @@
                           {
                             "label": "Firmware virtualization",
                             "value": "{config.vm.host.virtualization_firmware_enabled}",
-                            "format": "text",
+                            "format": "yesno",
                             "when": {
                               "field": "config.vm.host.virtualization_firmware_enabled",
                               "exists": true
@@ -5268,7 +5283,7 @@
                           {
                             "label": "Hypervisor present",
                             "value": "{config.vm.host.hypervisor_present}",
-                            "format": "text",
+                            "format": "yesno",
                             "when": {
                               "field": "config.vm.host.hypervisor_present",
                               "exists": true
@@ -5277,7 +5292,7 @@
                           {
                             "label": "KVM",
                             "value": "{config.vm.host.kvm}",
-                            "format": "text",
+                            "format": "yesno",
                             "when": {
                               "field": "config.vm.host.kvm",
                               "exists": true
@@ -5286,7 +5301,7 @@
                           {
                             "label": "CPU virtualization",
                             "value": "{config.vm.host.cpu_virt}",
-                            "format": "text",
+                            "format": "yesno",
                             "when": {
                               "field": "config.vm.host.cpu_virt",
                               "exists": true
@@ -5295,7 +5310,7 @@
                           {
                             "label": "Nested virtualization",
                             "value": "{config.vm.host.nested}",
-                            "format": "text",
+                            "format": "yesno",
                             "when": {
                               "field": "config.vm.host.nested",
                               "exists": true
@@ -5304,7 +5319,7 @@
                           {
                             "label": "Is a VM",
                             "value": "{config.vm.host.is_vm}",
-                            "format": "text",
+                            "format": "yesno",
                             "when": {
                               "field": "config.vm.host.is_vm",
                               "exists": true

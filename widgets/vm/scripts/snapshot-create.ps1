@@ -51,21 +51,25 @@ try {
   if ($memory -eq 'true' -and -not (HVSnapHasMemory $snap $v.State)) { $note = ' This checkpoint does not include memory state.' }
   elseif ($memory -eq 'true' -and (HVSnapHasMemory $snap $v.State)) { $note = ' The checkpoint includes memory state.' }
   if ($keep) {
-    $ids = @(HVSnapMarkerRead ([string]$v.Id))
-    while ($ids.Count -gt [int]$keep) {
+    # Hyper-V merges a parent checkpoint into its child when it is removed without -IncludeAllChildSnapshots, so a
+    # linear chain does not need leaves: remove the oldest Bosun checkpoints, but never the new one or the current one.
+    $keepN = [int]$keep
+    $snaps = @(Get-VMSnapshot -VM $v -ErrorAction SilentlyContinue | Sort-Object CreationTime)
+    $bosun = @($snaps | Where-Object { HVSnapIsBosun $_ ([string]$v.Id) })
+    while ($bosun.Count -gt $keepN) {
       $victim = $null
-      foreach ($sid in $ids) {
-        $s = @(Get-VMSnapshot -VM $v -ErrorAction SilentlyContinue | Where-Object { [string]$_.Id -eq [string]$sid } | Select-Object -First 1)
-        if (-not $s.Count) { continue }
-        if (@(Get-VMSnapshot -ChildOf $s[0] -ErrorAction SilentlyContinue).Count) { continue }
-        $victim = $s[0]
+      foreach ($s in $bosun) {
+        if ([string]$s.Id -eq [string]$snap.Id) { continue }
+        if (HVSnapIsCurrent $s $v) { continue }
+        $victim = $s
         break
       }
-      if (-not $victim) { $note += ' Could not prune older checkpoints: one has a child checkpoint Bosun did not create.'; break }
+      if (-not $victim) { $note += ' Could not prune older checkpoints: only the new or current checkpoint is left.'; break }
       try { Remove-VMSnapshot -VMSnapshot $victim -Confirm:$false -ErrorAction Stop } catch { $note += ' Could not prune an older checkpoint.'; break }
-      $ids = @($ids | Where-Object { [string]$_ -ne [string]$victim.Id })
-      HVSnapMarkerWrite ([string]$v.Id) $ids
+      $bosun = @($bosun | Where-Object { [string]$_.Id -ne [string]$victim.Id })
     }
+    $remaining = @(Get-VMSnapshot -VM $v -ErrorAction SilentlyContinue | Where-Object { HVSnapIsBosun $_ ([string]$v.Id) })
+    HVSnapMarkerWrite ([string]$v.Id) @($remaining | ForEach-Object { [string]$_.Id })
   }
   Write-Output ('DONE Snapshot ' + $name + ' created (' + $type + ').' + $note)
 } catch {
