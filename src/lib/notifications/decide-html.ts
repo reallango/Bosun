@@ -93,7 +93,7 @@ export interface DecideRequestView {
   server_name: string | null;
   reason: string | null;
   command: { command: string; as: 'user' | 'service'; container: string | null } | null;
-  expires_at: string;
+  link_expires_at: string;
 }
 
 export interface DecidePageOptions {
@@ -108,7 +108,7 @@ export interface DecidePageOptions {
 export function renderDecisionPage(opts: DecidePageOptions): string {
   const { action, request, requireTotp } = opts;
   const now = opts.now ?? Date.now();
-  const minutes = Math.max(0, Math.round((Date.parse(request.expires_at) - now) / 60_000));
+  const minutes = Math.max(0, Math.round((Date.parse(request.link_expires_at) - now) / 60_000));
   const approve = action === 'approve';
   const who = request.requester;
   const riskClass = request.risk === 'high' ? 'risk warn' : 'risk';
@@ -119,7 +119,7 @@ export function renderDecisionPage(opts: DecidePageOptions): string {
     request.server_name ? `<dt>Server</dt><dd>${esc(request.server_name)}</dd>` : '',
     request.command ? `<dt>Account</dt><dd>${request.command.as === 'service' ? 'Privileged service account' : 'Non-admin account'}${request.command.container ? ` in ${esc(request.command.container)}` : ''}</dd>` : '',
     request.reason ? `<dt>Reason</dt><dd>${esc(request.reason)}</dd>` : '',
-    `<dt>Expires</dt><dd>${minutes > 0 ? `in ${minutes} minute${minutes === 1 ? '' : 's'}` : 'soon'}</dd>`,
+    `<dt>This link</dt><dd>${minutes > 0 ? `expires in ${minutes} minute${minutes === 1 ? '' : 's'}` : 'expires soon'}</dd>`,
   ].filter(Boolean).join('\n');
   const command = request.command && request.command.command
     ? `<pre>${esc(phoneCommand(request.command.command))}</pre>`
@@ -145,7 +145,7 @@ ${error}
 ${codeField}
 <button class="${approve ? 'approve' : 'deny'}" type="submit">${label}</button>
 </form>
-<p class="muted">This page never signs you in. The link works once and expires in an hour.</p>`);
+<p class="muted">This page never signs you in. The link works once and expires within the hour.</p>`);
 }
 
 /** What the phone shows after a decision. */

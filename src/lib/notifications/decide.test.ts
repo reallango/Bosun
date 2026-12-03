@@ -104,6 +104,7 @@ function admin(over: Record<string, unknown> = {}) {
 }
 
 const meta = { ip: '203.0.113.9', userAgent: 'ntfy-app' };
+const SECRET = `ghp_${'a'.repeat(30)}`;
 
 beforeEach(() => {
   vi.resetAllMocks();
@@ -131,15 +132,27 @@ describe('/decide GET', () => {
     expect(markPhoneLinksUsed).not.toHaveBeenCalled();
   });
 
-  it('redacts secret-looking values in the command before rendering it', async () => {
+  it('redacts the summary, reason and command so the raw secret appears nowhere', async () => {
+    const text = `echo x; GITHUB_TOKEN=${SECRET} true`;
     getRequest.mockResolvedValue(dto({
-      command: { command: 'API_KEY=secret_value mysql -u root -psecret', as: 'service', container: null },
+      summary: text,
+      reason: `needs ${SECRET}`,
+      command: { command: text, as: 'service', container: null },
     }));
     const out = await handleDecideGet(TOKEN, meta);
     expect(out.status).toBe(200);
-    expect(out.html).toContain('API_KEY=******** mysql -u root -p********');
-    expect(out.html).not.toContain('secret_value');
-    expect(out.html).not.toContain('-psecret');
+    expect(out.html).not.toContain(SECRET);
+    expect(out.html).toContain('GITHUB_TOKEN=********');
+    expect(out.html).toContain('needs ********');
+  });
+
+  it('shows the link expiry, not the request expiry', async () => {
+    const linkExpiry = new Date(Date.now() + 57 * 60 * 1000 + 5000).toISOString();
+    getPhoneLink.mockResolvedValue(link({ expires_at: linkExpiry }));
+    getRequest.mockResolvedValue(dto({ expires_at: new Date(Date.now() + 24 * 60 * 60 * 1000).toISOString() }));
+    const out = await handleDecideGet(TOKEN, meta);
+    expect(out.html).toContain('This link</dt><dd>expires in 57 minutes');
+    expect(out.html).not.toContain('1440');
   });
 
   it('caps a very long command and points at Bosun for the full text', async () => {
@@ -267,14 +280,18 @@ describe('/decide TOTP', () => {
     expect(decideRequest).not.toHaveBeenCalled();
   });
 
-  it('redacts the command again when it re-renders after a wrong code', async () => {
+  it('redacts the summary, reason and command again when it re-renders after a wrong code', async () => {
+    const text = `echo x; GITHUB_TOKEN=${SECRET} true`;
     getRequest.mockResolvedValue(dto({
-      command: { command: 'curl -H "Authorization: Bearer abc123" https://x', as: 'user', container: null },
+      summary: text,
+      reason: `needs ${SECRET}`,
+      command: { command: text, as: 'user', container: null },
     }));
     const out = await handleDecidePost(TOKEN, meta, { confirm: '1', code: '000000' });
     expect(out.status).toBe(401);
-    expect(out.html).toContain('Authorization: Bearer ********');
-    expect(out.html).not.toContain('abc123');
+    expect(out.html).not.toContain(SECRET);
+    expect(out.html).toContain('GITHUB_TOKEN=********');
+    expect(out.html).toContain('needs ********');
   });
 
   it('never asks for a code to Deny', async () => {

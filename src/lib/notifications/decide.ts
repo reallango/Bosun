@@ -12,6 +12,7 @@ import { verifyTotp } from '@/lib/auth/totp';
 import { logAudit } from '@/lib/audit/logger';
 import { rqlite } from '@/lib/db/rqlite-client';
 import { getRequest, decideRequest, RequestError, type AccessRequestDto } from '@/lib/access/requests';
+import { redactCommandText } from '@/lib/security/redact-command';
 import { RateLimiter } from '@/lib/utils/rate-limiter';
 import { parseNtfySettings } from './ntfy';
 import { getPhoneLink, hashPhoneToken, markPhoneLinksUsed, recordPhoneLinkAttempt, revokePhoneLink, type PhoneLinkRow } from './phone-links';
@@ -73,16 +74,16 @@ async function viewOf(link: PhoneLinkRow): Promise<AccessRequestDto | null> {
   return dto && dto.status === 'pending' ? dto : null;
 }
 
-function viewFromDto(dto: AccessRequestDto): DecideRequestView {
+function viewFromDto(dto: AccessRequestDto, link: PhoneLinkRow): DecideRequestView {
   return {
     requester: `${dto.requester.name}${dto.requester.type === 'api_key' ? ' (API key)' : ''}`,
-    summary: dto.summary,
+    summary: redactCommandText(dto.summary),
     permission_label: dto.permission_label,
     risk: dto.risk,
     server_name: dto.server_name,
-    reason: dto.reason,
+    reason: dto.reason ? redactCommandText(dto.reason) : null,
     command: dto.command,
-    expires_at: dto.expires_at,
+    link_expires_at: link.expires_at,
   };
 }
 
@@ -115,7 +116,7 @@ export async function handleDecideGet(rawToken: string, meta: DecideMeta): Promi
   await audit('notifications.decide_view', 'success', meta, { token: tokenHint(rawToken), request: link.request_id, action: link.action });
   return {
     status: 200,
-    html: renderDecisionPage({ action: link.action, request: viewFromDto(dto), requireTotp }),
+    html: renderDecisionPage({ action: link.action, request: viewFromDto(dto, link), requireTotp }),
   };
 }
 
@@ -174,7 +175,7 @@ export async function handleDecidePost(rawToken: string, meta: DecideMeta, body:
       return {
         status: 401,
         html: renderDecisionPage({
-          action: link.action, request: viewFromDto(dto), requireTotp,
+          action: link.action, request: viewFromDto(dto, link), requireTotp,
           error: `That code is not correct. ${MAX_TOTP_ATTEMPTS - attempts} attempt${MAX_TOTP_ATTEMPTS - attempts === 1 ? '' : 's'} left.`,
         }),
       };
