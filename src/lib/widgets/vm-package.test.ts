@@ -13,6 +13,8 @@ import { withLookDefault } from './runtime/looks';
 import { buildWidgetTools } from '../mcp/tools';
 import { evalCond } from './runtime/spec';
 import type { WidgetSpec } from './runtime/spec';
+import { editorFieldVisible, editorInitial } from './runtime/layout';
+import type { EditorField } from './runtime/spec-v2';
 
 const root = path.join(process.cwd(), 'widgets');
 const vmDir = path.join(root, 'vm');
@@ -379,6 +381,32 @@ function Invoke-CimMethod {
     const tool = tools.find(t => t.name === 'vm__vms');
     expect(tool).toMatchObject({ kind: 'dataset', datasetId: 'vms', permission: 'vm.view' });
     expect(tool?.inputSchema.required).toEqual(['server_id', 'backends']);
+  });
+
+  it('carries the backend into editor values so the Hyper-V dynamic memory field resolves', () => {
+    const screen = spec?.screens?.settings as { blocks: { type: string; fields?: unknown[] }[] } | undefined;
+    const editor = screen?.blocks.find(b => b.type === 'editor');
+    const fields = editor?.fields as EditorField[] | undefined;
+    expect(fields).toBeTruthy();
+    const backend = fields!.find(f => f.name === 'backend');
+    expect(backend).toMatchObject({ value: 'context.backend', transient: true });
+    expect(backend?.when).toEqual({ field: 'values.backend', equals: '__never__' });
+    const dyn = fields!.find(f => f.name === 'dynamic_memory');
+    expect(dyn?.when).toEqual({ field: 'values.backend', equals: 'hyperv' });
+    const hyperv = editorInitial(fields!, { context: { backend: 'hyperv' } });
+    expect(editorFieldVisible(dyn!, hyperv)).toBe(true);
+    const libvirt = editorInitial(fields!, { context: { backend: 'libvirt' } });
+    expect(editorFieldVisible(dyn!, libvirt)).toBe(false);
+  });
+
+  it('describes the power-off rules consistently in the settings screen', () => {
+    const screen = JSON.stringify(spec?.screens?.settings ?? {});
+    expect(screen).toContain('CPU, memory and dynamic memory changes need the VM powered off');
+    expect(screen).toContain('on libvirt they take effect at the next boot');
+    expect(screen).toContain('generation 1 VMs: only connect/disconnect');
+    expect(screen).toContain('Hyper-V needs the VM Off for CPU, memory and dynamic memory');
+    expect(screen).not.toContain('CPU and memory changes take effect at the next boot');
+    expect(screen).not.toContain('CPU and memory changes need the VM powered off');
   });
 
   it('exposes the hardware settings action, screen and vm__settings MCP tool under vm.manage', () => {
