@@ -7,7 +7,7 @@ import { notify } from '@/lib/notifications/store';
 import { decrypt } from '@/lib/crypto/keys';
 import {
   SECRET_RATE_PER_HOUR, SECRET_RATE_PER_MINUTE, SECRET_SINKS, SecretError,
-  createSecret, deleteSecret, isSecretSink, listSecrets, resolveSecretRef, revealSecret, updateSecretExpiry,
+  createSecret, deleteSecret, isSecretSink, isoTimestamp, listSecrets, resolveSecretRef, revealSecret, updateSecretExpiry,
 } from './store';
 
 vi.mock('@/lib/secrets', () => ({ getMasterKey: () => 'test-master-key-for-secret-store' }));
@@ -44,6 +44,7 @@ const user = token('admin', 'user-1', 'session');
 const otherUser = token('operator', 'user-2', 'session');
 const apiKey = token('operator', 'apikey:key-1', 'api_key');
 const sqlTime = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+const isoTime = (ms: number) => `${new Date(ms).toISOString().slice(0, 19)}Z`;
 
 beforeEach(() => {
   db.secrets.length = 0;
@@ -381,17 +382,29 @@ describe('permissions and reveal', () => {
   });
 });
 
+describe('timestamp normalisation', () => {
+  it('normalises SQLite and RFC 3339 forms to second-precision UTC, keeping null and unparseable values', () => {
+    expect(isoTimestamp('2026-12-04 01:34:06')).toBe('2026-12-04T01:34:06Z');
+    expect(isoTimestamp('2026-12-04T01:34:06Z')).toBe('2026-12-04T01:34:06Z');
+    expect(isoTimestamp('2026-12-04T01:34:06.789Z')).toBe('2026-12-04T01:34:06Z');
+    expect(isoTimestamp(null)).toBeNull();
+    expect(isoTimestamp('not a date')).toBe('not a date');
+  });
+});
+
 describe('expiry', () => {
   it('stores expires_at and audits it without the value', async () => {
     const before = Date.now();
     const meta = await createSecret({ principal: user, name: 'exp/one', value: 'Zq7!exp-value', expiresInHours: 2 });
-    expect(meta.expires_at).toBeTruthy();
-    const at = Date.parse(`${meta.expires_at!.replace(' ', 'T')}Z`);
+    expect(meta.expires_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+    const at = Date.parse(meta.expires_at!);
     expect(at).toBeGreaterThanOrEqual(before + 2 * 3_600_000 - 2_000);
     expect(at).toBeLessThanOrEqual(Date.now() + 2 * 3_600_000 + 2_000);
-    expect(db.secrets[0].expires_at).toBe(meta.expires_at);
+    expect(db.secrets[0].expires_at).toBe(sqlTime(at));
     const entry = auditCalls(AuditActions.SECRET_CREATE)[0];
-    expect(entry.details).toContain('"expires_at"');
+    const details = JSON.parse(entry.details ?? '{}');
+    expect(details.expires_at).toBe(meta.expires_at);
+    expect(details.expires_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
     expect(entry.details).not.toContain('Zq7!exp-value');
   });
 
@@ -403,7 +416,9 @@ describe('expiry', () => {
     const list = await listSecrets(user);
     expect(list.map(s => s.name)).toEqual(['exp/grace']);
     expect(list[0].expired).toBe(true);
-    expect(list[0].purge_at).toBe(sqlTime(Date.parse(`${expiresAt.replace(' ', 'T')}Z`) + 7 * 86_400_000));
+    const expiryMs = Date.parse(`${expiresAt.replace(' ', 'T')}Z`);
+    expect(list[0].expires_at).toBe(isoTime(expiryMs));
+    expect(list[0].purge_at).toBe(isoTime(expiryMs + 7 * 86_400_000));
     expect(db.secrets).toHaveLength(1);
     expect(auditCalls(AuditActions.SECRET_EXPIRE)).toHaveLength(0);
 
@@ -417,7 +432,8 @@ describe('expiry', () => {
   it('purges a secret past the grace period once and audits grace_days', async () => {
     await make('exp/live', 'Zq7!live-value', { expiresInHours: 2 });
     await make('exp/dead', 'Zq7!dead-value', { expiresInHours: 1, serverId: 'srv-1' });
-    const expiresAt = sqlTime(Date.now() - 8 * 86_400_000);
+    const expiresMs = Date.now() - 8 * 86_400_000;
+    const expiresAt = sqlTime(expiresMs);
     db.secrets.find(r => r.name === 'exp/dead')!.expires_at = expiresAt;
 
     const list = await listSecrets(user);
@@ -431,7 +447,7 @@ describe('expiry', () => {
     expect(entries[0].userId).toBeUndefined();
     expect(entries[0].details).toContain('"name":"exp/dead"');
     expect(entries[0].details).toContain(`"length":${'Zq7!dead-value'.length}`);
-    expect(entries[0].details).toContain(`"expires_at":"${expiresAt}"`);
+    expect(entries[0].details).toContain(`"expires_at":"${isoTime(expiresMs)}"`);
     expect(entries[0].details).toContain('"created_by":{"type":"user","id":"user-1","name":"user-1"}');
     expect(entries[0].details).toContain('"grace_days":7');
     expect(entries[0].details).not.toContain('Zq7!dead-value');
@@ -453,16 +469,17 @@ describe('expiry', () => {
     const value = 'Zq7!update-value';
     await make('exp/update', value, { expiresInHours: 1, serverId: 'srv-1' });
     permission.mockImplementation(async (_p, perm) => perm === 'secrets.use');
-    const oldExpiry = db.secrets[0].expires_at;
+    db.secrets[0].expires_at = '2026-12-04 01:34:06';
 
     const extended = await updateSecretExpiry('exp/update', 24, user);
-    expect(extended.expires_at).toBeTruthy();
-    expect(extended.expires_at).not.toBe(oldExpiry);
+    expect(extended.expires_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
     expect(extended.expired).toBe(false);
     const created = auditCalls(AuditActions.SECRET_UPDATE)[0];
-    expect(created.details).toContain('"old_expires_at"');
-    expect(created.details).toContain('"new_expires_at"');
-    expect(created.details).toContain('"as":"creator"');
+    const details = JSON.parse(created.details ?? '{}');
+    expect(details.old_expires_at).toBe('2026-12-04T01:34:06Z');
+    expect(details.new_expires_at).toBe(extended.expires_at);
+    expect(details.new_expires_at).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/);
+    expect(details.as).toBe('creator');
     expect(created.details).not.toContain(value);
 
     const removed = await updateSecretExpiry('exp/update', null, user);
@@ -476,6 +493,15 @@ describe('expiry', () => {
     expect(resolved.value).toBe(value);
     expect(auditCalls(AuditActions.SECRET_UPDATE)).toHaveLength(3);
     expect(auditCalls(AuditActions.SECRET_UPDATE).every(e => !String(e.details).includes(value))).toBe(true);
+  });
+
+  it('keeps null old and new expiry values null in secret.update audit', async () => {
+    await make('exp/null', 'Zq7!null-value');
+    const updated = await updateSecretExpiry('exp/null', null, user);
+    expect(updated.expires_at).toBeNull();
+    const details = JSON.parse(auditCalls(AuditActions.SECRET_UPDATE)[0].details ?? '{}');
+    expect(details.old_expires_at).toBeNull();
+    expect(details.new_expires_at).toBeNull();
   });
 
   it('refuses an expiry update by a non-creator without secrets.manage', async () => {
