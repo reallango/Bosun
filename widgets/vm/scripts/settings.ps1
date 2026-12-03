@@ -1,5 +1,6 @@
-# Virtual Machines (Windows): change an existing Hyper-V VM's CPUs, memory or network adapters. CPUs and startup
-# memory need the VM Off; NIC changes are allowed while it runs. Every input is checked before anything changes.
+# Virtual Machines (Windows): change an existing Hyper-V VM's CPUs, memory or network adapters. CPU, memory and
+# dynamic memory changes need the VM Off; NIC changes are allowed while it runs (generation 1 add/remove needs Off).
+# Every input is checked before anything changes.
 # ASCII only: PowerShell 5.1 reads a BOM-less .ps1 as ANSI.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
@@ -33,7 +34,10 @@ try {
   }
   $vm = Get-VM -Id ([guid]$id) -ErrorAction Stop
   $state = [string]$vm.State
-  if (($cpus -or $memory) -and $state -ne 'Off') { throw 'Power the VM off first to change CPUs or memory' }
+  if (($cpus -or $memory -or $dyn) -and $state -ne 'Off') { throw 'Power the VM off first to change CPUs, memory or dynamic memory' }
+  if (($act -eq 'add' -or $act -eq 'remove') -and $state -ne 'Off' -and $vm.Generation -eq 1) {
+    throw 'Power the VM off first: generation 1 VMs cannot add or remove network adapters while running'
+  }
   $sw = $null
   if ($act -eq 'add' -or $act -eq 'connect') {
     if ($network -notmatch '^switch=(.+)$') { throw 'choose a Hyper-V virtual switch' }

@@ -247,20 +247,24 @@ has a short timeout.
 ### Hardware and network of an existing VM
 
 The row's **Hardware & network…** action opens a dialog with the current vCPUs, memory and adapters prefilled. It needs
-`vm.manage` (admin, high risk). CPU and startup memory changes need the VM powered off; network changes can be made
-while it runs. Every value is validated before anything changes, and the action prints one short summary line. The
-same operation is available to MCP callers as `vm__settings`.
+`vm.manage` (admin, high risk). On Hyper-V, CPU, memory and dynamic-memory changes need the VM powered off; on libvirt
+they are written to the configuration and take effect at the next boot. Network changes can be made while it runs,
+except that Hyper-V generation 1 VMs can only connect or disconnect an existing adapter while running. Every value is
+validated before anything changes, and the action prints one short summary line. The same operation is available to MCP
+callers as `vm__settings`.
 
 - **libvirt**: `virsh setvcpus --config --maximum` then `--config`, and `setmaxmem`/`setmem --config`; these apply at
   the next boot, and the result says so when the domain is running. **Add** uses `attach-interface --type network` or
   `--type bridge` with `--model virtio`; **remove** uses `detach-interface`; both add `--live` when the domain is
-  running. **Connect** and **disconnect** set the adapter link with `domif-setlink up|down` (also `--config --live`),
-  which keeps the adapter while changing whether it is connected.
+  running. **Connect** changes the adapter's source with `update-device` when the chosen network differs from its
+  current one, preserving its MAC and model; otherwise it sets the link up. **Disconnect** sets the link down. On a
+  running domain `domif-setlink` is called once live and once with `--config` (it has no `--live` option); on a shut-off
+  domain only `--config` is used.
 - **Hyper-V**: `Set-VMProcessor` and `Set-VMMemory` change CPUs and startup memory; dynamic memory is changed with
-  `Set-VMMemory -DynamicMemory`. CPU and startup memory are refused unless the VM is `Off`. **Add**, **connect**,
+  `Set-VMMemory -DynamicMemory`. CPU, memory and dynamic memory are refused unless the VM is `Off`. **Add**, **connect**,
   **disconnect** and **remove** use `Add-VMNetworkAdapter`, `Connect-VMNetworkAdapter`,
-  `Disconnect-VMNetworkAdapter` and `Remove-VMNetworkAdapter`, and may run while the VM is on. A missing switch is
-  reported with the switches the host does offer.
+  `Disconnect-VMNetworkAdapter` and `Remove-VMNetworkAdapter`; add/remove need an `Off` generation 1 VM, while connect
+  and disconnect may run. A missing switch is reported with the switches the host does offer.
 
 Adapters are identified by their Hyper-V name or their libvirt MAC address. The network choice comes from the same
 inventory the create forms use, so a Hyper-V switch and a libvirt network or bridge are never mixed up.

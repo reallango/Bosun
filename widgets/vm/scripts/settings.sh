@@ -72,6 +72,44 @@ change() {
   rm -f "$_err"
 }
 
+lv_nic_xml() {
+  # id mac -> the domain's current <interface> block for that MAC, one element per line.
+  $virsh_cmd dumpxml "$1" 2>/dev/null | sed 's/></>\n</g' | awk -v m="$2" '
+    /<interface[ >]/ { block=$0; inif=1; next }
+    inif { block=block "\n" $0 }
+    inif && /<\/interface>/ { if (index(tolower(block), tolower(m)) > 0) { print block; exit } inif=0 }
+  '
+}
+
+update_nic() {
+  # new_type new_source: rewrite the current adapter XML with only type/source/link changed, then update-device.
+  _newtype=$1
+  _newsrc=$2
+  _xml=$(mktemp 2>/dev/null) || fail 'cannot create a temporary file'
+  _block=$(lv_nic_xml "$id" "$nic")
+  if [ -z "$_block" ]; then
+    rm -f "$_xml"
+    fail "the adapter $nic was not found on this VM"
+  fi
+  printf '%s\n' "$_block" | awk -v t="$_newtype" -v s="$_newsrc" '
+    /<interface[ >]/ { sub(/type=[^ >]+/, "type=\047" t "\047"); print; next }
+    /<source[ >]/ { next }
+    /<link[ >]/ { next }
+    /<\/interface>/ { print "  <source " (t == "network" ? "network" : "bridge") "=\047" s "\047/>"; print "  <link state=\047up\047/>"; print; next }
+    { print }
+  ' > "$_xml" || { rm -f "$_xml"; fail 'cannot build the adapter XML'; }
+  _err=$(mktemp 2>/dev/null) || { rm -f "$_xml"; fail 'cannot create a temporary file'; }
+  if ! $virsh_cmd update-device "$id" "$_xml" --config $_live >/dev/null 2>"$_err"; then
+    _why=$(lv_error_reason "$_err")
+    rm -f "$_err" "$_xml"
+    if [ "$running" = true ] && [ "$_newtype" != "$_nic_type" ]; then
+      fail 'Power the VM off to move this adapter between a network and a bridge'
+    fi
+    fail "libvirt refused the change: ${_why:-no reason given}"
+  fi
+  rm -f "$_err" "$_xml"
+}
+
 _live=''
 [ "$running" = true ] && _live='--live'
 changes=''
@@ -98,10 +136,17 @@ case "$nic_action" in
     change attach-interface "$id" --type "${network%%=*}" --source "$_net" --model virtio --config $_live
     changes="$changes; added an adapter on $network" ;;
   connect)
-    change domif-setlink "$id" "$nic" up --config $_live
+    _newtype=${network%%=*}
+    if [ "$_nic_type" = "$_newtype" ] && [ "$_nic_source" = "$_net" ]; then
+      [ "$running" = true ] && change domif-setlink "$id" "$nic" up
+      change domif-setlink "$id" "$nic" up --config
+    else
+      update_nic "$_newtype" "$_net"
+    fi
     changes="$changes; connected $nic to $network" ;;
   disconnect)
-    change domif-setlink "$id" "$nic" down --config $_live
+    [ "$running" = true ] && change domif-setlink "$id" "$nic" down
+    change domif-setlink "$id" "$nic" down --config
     changes="$changes; disconnected $nic" ;;
   remove)
     change detach-interface "$id" --type "$_nic_type" --mac "$nic" --config $_live
@@ -111,4 +156,4 @@ suffix=''
 if [ "$running" = true ] && { [ -n "$cpus" ] || [ -n "$memory_mb" ]; }; then
   suffix=' CPU and memory changes take effect at the next boot.'
 fi
-printf 'DONE %s%s\n' "${changes#; }" "$suffix"
+printf 'DONE %s.%s\n' "${changes#; }" "$suffix"

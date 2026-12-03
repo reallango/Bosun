@@ -1948,7 +1948,7 @@
             "after": "refresh",
             "confirm": {
               "title": "Change the hardware of {name}?",
-              "text": "CPU and memory changes need the VM powered off. Network changes can be made while it runs.",
+              "text": "On Hyper-V, CPU, memory and dynamic memory changes need the VM powered off; on libvirt they take effect at the next boot. Network changes can be made while it runs (Hyper-V generation 1 VMs: only connect/disconnect).",
               "destructive": false
             }
           },

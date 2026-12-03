@@ -387,7 +387,9 @@ function Invoke-CimMethod {
       kind: 'script', permission: 'vm.manage', after: 'refresh', target: { kind: 'vm', param: 'id' },
       variants: [{ script: 'settings' }],
     });
-    expect(a?.confirm?.text).toContain('powered off');
+    expect(a?.confirm?.text).toContain('On Hyper-V');
+    expect(a?.confirm?.text).toContain('on libvirt they take effect at the next boot');
+    expect(a?.confirm?.text).toContain('generation 1 VMs: only connect/disconnect');
     expect(a?.params?.cpus).toMatchObject({ type: 'text', default: '', linePattern: '^[0-9]{1,3}$' });
     expect(a?.params?.memory_mb).toMatchObject({ type: 'text', default: '', linePattern: '^[0-9]{1,7}$' });
     expect(a?.params?.nic_action).toMatchObject({ type: 'text', default: '', linePattern: '^(add|connect|disconnect|remove)$' });
@@ -1192,14 +1194,16 @@ exit 0
 describe('vm hardware settings (libvirt)', () => {
   const log = (name: string) => path.join(TEST_ROOT, name);
   const readLog = (name: string) => { try { return fs.readFileSync(log(name), 'utf8'); } catch { return ''; } };
-  const clear = () => { fs.rmSync(log('virsh.log'), { force: true }); };
-  const settingsVirsh = (state = 'shut off') => `#!/bin/sh
+  const clear = () => { for (const f of ['virsh.log', 'update-device.xml']) fs.rmSync(log(f), { force: true }); };
+  const settingsVirsh = (state = 'shut off', source = 'default', updateFail = false) => `#!/bin/sh
 echo "$*" >> "$BOSUN_TEST_ROOT/virsh.log"
 case "$*" in
   *"net-list"*) echo default; exit 0 ;;
   *"list --all"*) exit 0 ;;
   *domstate*) echo "${state}"; exit 0 ;;
-  *domiflist*) printf ' Interface   Type      Source    Model    MAC\n-------------------------------------------------------\n vnet0       network   default   virtio   52:54:00:AA:BB:CC\n'; exit 0 ;;
+  *domiflist*) printf ' Interface   Type      Source    Model    MAC\n-------------------------------------------------------\n vnet0       network   ${source}   virtio   52:54:00:AA:BB:CC\n'; exit 0 ;;
+  *dumpxml*) printf '%s\n' "<domain><devices><interface type='network'><mac address='52:54:00:AA:BB:CC'/><source network='bosun-iso'/><model type='virtio'/><link state='down'/></interface></devices></domain>"; exit 0 ;;
+  *update-device*) for a in "$@"; do [ -f "$a" ] && cp "$a" "$BOSUN_TEST_ROOT/update-device.xml"; done; exit ${updateFail ? 1 : 0} ;;
   *setvcpus*|*setmaxmem*|*setmem*|*attach-interface*|*detach-interface*|*domif-setlink*) exit 0 ;;
 esac
 exit 0
@@ -1233,14 +1237,62 @@ exit 0
       backend: 'libvirt', id: UUID_A, cpus: '4', memory_mb: '2048', dynamic_memory: '', nic_action: '', network: 'none', nic: '', access: 'direct',
     }, { virsh: settingsVirsh('running') });
     expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout).toContain('CPUs 4; memory 2048 MiB');
-    expect(r.stdout).toContain('take effect at the next boot');
+    expect(r.stdout).toContain('DONE CPUs 4; memory 2048 MiB. CPU and memory changes take effect at the next boot.');
     const calls = readLog('virsh.log');
     expect(calls).toContain('setvcpus ' + UUID_A + ' 4 --config --maximum');
     expect(calls).toContain('setvcpus ' + UUID_A + ' 4 --config');
     expect(calls).toContain('setmaxmem ' + UUID_A + ' 2097152 --config');
     expect(calls).toContain('setmem ' + UUID_A + ' 2097152 --config');
     expect(calls).not.toContain('setvcpus ' + UUID_A + ' 4 --live');
+  });
+
+  it('calls domif-setlink live then --config when running, and never passes --live', () => {
+    clear();
+    const base = { backend: 'libvirt', id: UUID_A, cpus: '', memory_mb: '', dynamic_memory: '', network: 'network=default', nic: '52:54:00:AA:BB:CC', access: 'direct' };
+    const connect = runScript('settings.sh', { ...base, nic_action: 'connect' }, { virsh: settingsVirsh('running') });
+    expect(connect.status, connect.stderr).toBe(0);
+    let calls = readLog('virsh.log');
+    expect(calls).toContain('domif-setlink ' + UUID_A + ' 52:54:00:AA:BB:CC up\n');
+    expect(calls).toContain('domif-setlink ' + UUID_A + ' 52:54:00:AA:BB:CC up --config');
+    expect(calls).not.toContain('--live');
+
+    clear();
+    const disconnect = runScript('settings.sh', { ...base, nic_action: 'disconnect' }, { virsh: settingsVirsh('running') });
+    expect(disconnect.status, disconnect.stderr).toBe(0);
+    calls = readLog('virsh.log');
+    expect(calls).toContain('domif-setlink ' + UUID_A + ' 52:54:00:AA:BB:CC down\n');
+    expect(calls).toContain('domif-setlink ' + UUID_A + ' 52:54:00:AA:BB:CC down --config');
+    expect(calls).not.toContain('--live');
+  });
+
+  it('moves an adapter to a different network with update-device, keeping its MAC and model', () => {
+    clear();
+    const r = runScript('settings.sh', {
+      backend: 'libvirt', id: UUID_A, cpus: '', memory_mb: '', dynamic_memory: '', nic_action: 'connect', network: 'network=default', nic: '52:54:00:AA:BB:CC', access: 'direct',
+    }, { virsh: settingsVirsh('running', 'bosun-iso') });
+    expect(r.status, r.stderr).toBe(0);
+    const calls = readLog('virsh.log');
+    expect(calls).toContain('update-device ' + UUID_A);
+    expect(calls).toContain('--config --live');
+    const xml = readLog('update-device.xml');
+    expect(xml).toContain("<interface type='network'>");
+    expect(xml).toContain("<source network='default'/>");
+    expect(xml).toContain("<link state='up'/>");
+    expect(xml).toContain("address='52:54:00:AA:BB:CC'");
+    expect(xml).toContain("model type='virtio'");
+    expect(xml).not.toContain('bosun-iso');
+    expect(r.stdout).toContain('connected 52:54:00:AA:BB:CC to network=default');
+  });
+
+  it('asks for a power-off when a live network-to-bridge move is refused', () => {
+    clear();
+    const ip = '#!/bin/sh\nprintf \'2: br0: <BROADCAST,MULTICAST,UP> mtu 1500\\n\'\n';
+    const r = runScript('settings.sh', {
+      backend: 'libvirt', id: UUID_A, cpus: '', memory_mb: '', dynamic_memory: '', nic_action: 'connect', network: 'bridge=br0', nic: '52:54:00:AA:BB:CC', access: 'direct',
+    }, { virsh: settingsVirsh('running', 'default', true), ip });
+    expect(r.status).not.toBe(0);
+    expect(r.stdout).toContain('Power the VM off to move this adapter between a network and a bridge');
+    expect(readLog('virsh.log')).toContain('update-device');
   });
 
   it('adds, connects and removes adapters with config and live flags as the state allows', () => {
@@ -1439,6 +1491,13 @@ function Start-Sleep { param($Milliseconds) }
     expect(linux.stdout).not.toContain('PressKey');
   });
 
+  it('writes the Hyper-V Off-only and generation 1 guards', () => {
+    const t = read('settings.ps1');
+    expect(t).toContain('($cpus -or $memory -or $dyn)');
+    expect(t).toContain('$vm.Generation -eq 1');
+    expect(t).toContain('generation 1 VMs cannot add or remove network adapters while running');
+  });
+
   it('validates settings and reports the available Hyper-V switches', () => {
     if (!hasPwsh) return;
     const stub = `
@@ -1485,11 +1544,31 @@ function Set-VMMemory { param($VM,$StartupBytes,$DynamicMemory) $script:log += "
     expect(r.stdout).toContain('MEM  True');
   });
 
+  it('refuses Hyper-V generation 1 add/remove and dynamic memory while running', () => {
+    if (!hasPwsh) return;
+    const stub = `
+$script:log = @()
+function Get-VM { param($Id,$ErrorAction) [pscustomobject]@{ Name='lab'; State='Running'; Generation=1; ProcessorCount=2; DynamicMemoryEnabled=$false } }
+function Get-VMSwitch { param($Name,$ErrorAction) if ($Name -eq 'Lab') { [pscustomobject]@{ Name='Lab' } } }
+function Set-VMMemory { param($VM,$StartupBytes,$DynamicMemory) $script:log += "MEM $StartupBytes $DynamicMemory" }
+function Add-VMNetworkAdapter { param($VM,$SwitchName,$Name) $script:log += "ADD $SwitchName $Name" }
+`;
+    const base = { backend: 'hyperv', id: UUID_A, cpus: '', memory_mb: '', dynamic_memory: '', nic_action: 'add', network: 'switch=Lab', nic: '', access: 'direct' };
+    const gen1 = runHyperv('settings.ps1', stub, base);
+    expect(gen1.status).not.toBe(0);
+    expect(gen1.stdout).toContain('generation 1 VMs cannot add or remove network adapters while running');
+    expect(gen1.stdout).not.toContain('ADD');
+    const dyn = runHyperv('settings.ps1', stub, { ...base, nic_action: '', network: 'none', dynamic_memory: 'true' });
+    expect(dyn.status).not.toBe(0);
+    expect(dyn.stdout).toContain('Power the VM off first to change CPUs, memory or dynamic memory');
+    expect(dyn.stdout).not.toContain('MEM');
+  });
+
   it('adds, connects, disconnects and removes Hyper-V adapters while running', () => {
     if (!hasPwsh) return;
     const stub = `
 $script:log = @()
-function Get-VM { param($Id,$ErrorAction) [pscustomobject]@{ Name='lab'; State='Running'; ProcessorCount=2; DynamicMemoryEnabled=$false } }
+function Get-VM { param($Id,$ErrorAction) [pscustomobject]@{ Name='lab'; State='Running'; Generation=2; ProcessorCount=2; DynamicMemoryEnabled=$false } }
 function Get-VMSwitch { param($Name,$ErrorAction) if ($Name -eq 'Lab') { [pscustomobject]@{ Name='Lab' } } }
 function Get-VMNetworkAdapter { param($VM,$Name,$ErrorAction) if ($Name -eq 'Network Adapter') { [pscustomobject]@{Name='Network Adapter'} } }
 function Add-VMNetworkAdapter { param($VM,$SwitchName,$Name) $script:log += "ADD $SwitchName $Name" }
