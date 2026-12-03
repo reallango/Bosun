@@ -31,7 +31,7 @@ const bell = vi.mocked(notify);
 interface Row {
   id: string; name: string; value_enc: string; description: string | null; server_id: string | null;
   created_by: string; allowed_sinks: string; use_by: string; max_uses: number | null; use_count: number;
-  notify_on_use: number; created_at: string; updated_at: string; last_used_at: string | null;
+  notify_on_use: number; expires_at: string | null; created_at: string; updated_at: string; last_used_at: string | null;
 }
 interface UseRow { id: string; secret_id: string; used_at: number; sink: string; server_id: string | null; target: string | null; principal: string; outcome: string; reason: string | null }
 
@@ -74,7 +74,7 @@ beforeEach(() => {
       db.secrets.push({
         id: String(p[0]), name: String(p[1]), value_enc: String(p[2]), description: p[3] as string | null,
         server_id: p[4] as string | null, created_by: String(p[5]), allowed_sinks: String(p[6]), use_by: String(p[7]),
-        max_uses: p[8] as number | null, use_count: 0, notify_on_use: Number(p[9]),
+        max_uses: p[8] as number | null, use_count: 0, notify_on_use: Number(p[9]), expires_at: p[10] as string | null,
         created_at: '2026-12-02 00:00:00', updated_at: '2026-12-02 00:00:00', last_used_at: null,
       });
       return { rows_affected: 1 };
@@ -94,6 +94,17 @@ beforeEach(() => {
         outcome: String(p[7]), reason: p[8] as string | null,
       });
       return { rows_affected: 1 };
+    }
+    if (sql.includes('DELETE FROM secrets WHERE expires_at')) {
+      const now = new Date().toISOString().slice(0, 19).replace('T', ' ');
+      let removed = 0;
+      for (let i = db.secrets.length - 1; i >= 0; i--) {
+        if (db.secrets[i].expires_at && db.secrets[i].expires_at! <= now) {
+          db.secrets.splice(i, 1);
+          removed++;
+        }
+      }
+      return { rows_affected: removed };
     }
     if (sql.includes('DELETE FROM secrets WHERE id = ?')) {
       const i = db.secrets.findIndex(r => r.id === p[0]);
@@ -313,6 +324,95 @@ describe('permissions and reveal', () => {
     expect(meta.name).toBe('delete/one');
     expect(db.secrets).toHaveLength(0);
     expect(auditCalls(AuditActions.SECRET_DELETE)).toHaveLength(1);
+  });
+
+  it('lets the creating API key delete its own secret with only secrets.use', async () => {
+    await createSecret({ principal: apiKey, name: 'api/own', value: 'Zq7!own-value', serverId: 'srv-1' });
+    permission.mockImplementation(async (_p, perm) => perm === 'secrets.use');
+    const meta = await deleteSecret('api/own', apiKey);
+    expect(meta.name).toBe('api/own');
+    expect(db.secrets).toHaveLength(0);
+    const entry = auditCalls(AuditActions.SECRET_DELETE)[0];
+    expect(entry.details).toContain('"deleted_as":"creator"');
+    expect(entry.details).toContain('"length":13');
+    expect(entry.details).toContain('"type":"api_key"');
+    expect(entry.details).not.toContain('Zq7!own-value');
+  });
+
+  it('refuses another API key deleting someone else\'s secret without secrets.manage', async () => {
+    const otherApiKey = token('operator', 'apikey:key-2', 'api_key');
+    await createSecret({ principal: apiKey, name: 'api/other', serverId: 'srv-1' });
+    permission.mockImplementation(async (_p, perm) => perm === 'secrets.use');
+    await expect(deleteSecret('api/other', otherApiKey)).rejects.toMatchObject({ status: 403 });
+    expect(db.secrets).toHaveLength(1);
+  });
+
+  it('refuses a user deleting someone else\'s secret without secrets.manage', async () => {
+    await createSecret({ principal: apiKey, name: 'api/user-try', serverId: 'srv-1' });
+    permission.mockImplementation(async (_p, perm) => perm === 'secrets.use');
+    await expect(deleteSecret('api/user-try', otherUser)).rejects.toMatchObject({ status: 403 });
+    expect(db.secrets).toHaveLength(1);
+  });
+
+  it('lets a manager delete anyone\'s secret', async () => {
+    await createSecret({ principal: otherUser, name: 'managed/one', serverId: 'srv-1' });
+    const manager = token('operator', 'user-3', 'session');
+    permission.mockImplementation(async (_p, perm) => perm === 'secrets.manage');
+    const meta = await deleteSecret('managed/one', manager);
+    expect(meta.name).toBe('managed/one');
+    expect(db.secrets).toHaveLength(0);
+    const entry = auditCalls(AuditActions.SECRET_DELETE)[0];
+    expect(entry.details).toContain('"deleted_as":"manager"');
+    expect(entry.details).toContain('"principal"');
+    expect(entry.details).not.toContain('"deleted_as":"creator"');
+  });
+
+  it('a creator with only secrets.manage deletes as a manager', async () => {
+    await createSecret({ principal: otherUser, name: 'managed/own', serverId: 'srv-1' });
+    permission.mockImplementation(async (_p, perm) => perm === 'secrets.manage');
+    await deleteSecret('managed/own', otherUser);
+    expect(auditCalls(AuditActions.SECRET_DELETE)[0].details).toContain('"deleted_as":"manager"');
+  });
+});
+
+describe('expiry', () => {
+  it('stores expires_at and audits it without the value', async () => {
+    const before = Date.now();
+    const meta = await createSecret({ principal: user, name: 'exp/one', value: 'Zq7!exp-value', expiresInHours: 2 });
+    expect(meta.expires_at).toBeTruthy();
+    const at = Date.parse(`${meta.expires_at!.replace(' ', 'T')}Z`);
+    expect(at).toBeGreaterThanOrEqual(before + 2 * 3_600_000 - 2_000);
+    expect(at).toBeLessThanOrEqual(Date.now() + 2 * 3_600_000 + 2_000);
+    expect(db.secrets[0].expires_at).toBe(meta.expires_at);
+    const entry = auditCalls(AuditActions.SECRET_CREATE)[0];
+    expect(entry.details).toContain('"expires_at"');
+    expect(entry.details).not.toContain('Zq7!exp-value');
+  });
+
+  it('refuses an expired secret with reason=expired and audits it', async () => {
+    await make('exp/old', 'Zq7!old-value', { expiresInHours: 1 });
+    db.secrets[0].expires_at = '2000-01-01 00:00:00';
+    const err = await resolveSecretRef('exp/old', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: user }).catch(e => e);
+    expect(err).toMatchObject({ status: 403 });
+    expect(err.message).toContain('expired');
+    const denial = auditCalls(AuditActions.SECRET_USE_DENIED)[0];
+    expect(denial.details).toContain('"reason":"expired"');
+    expect(denial.details).not.toContain('Zq7!old-value');
+    expect(db.uses.at(-1)?.reason).toBe('expired');
+  });
+
+  it('removes expired secrets when listing', async () => {
+    await make('exp/live', 'Zq7!live-value', { expiresInHours: 2 });
+    await make('exp/dead', 'Zq7!dead-value', { expiresInHours: 1 });
+    db.secrets.find(r => r.name === 'exp/dead')!.expires_at = '2000-01-01 00:00:00';
+    const list = await listSecrets(user);
+    expect(list.map(s => s.name)).toEqual(['exp/live']);
+    expect(db.secrets.some(r => r.name === 'exp/dead')).toBe(false);
+    expect(execute.mock.calls.some(([sql]) => String(sql).includes('DELETE FROM secrets WHERE expires_at'))).toBe(true);
+  });
+
+  it.each([0, -1, 8761, 1.5, 'abc'])('rejects expires_in_hours=%s', async value => {
+    await expect(createSecret({ principal: user, name: 'exp/bad', expiresInHours: value })).rejects.toMatchObject({ status: 400 });
   });
 });
 

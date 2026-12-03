@@ -1085,6 +1085,12 @@ const V37_SECRETS: string[] = [
     `CREATE INDEX IF NOT EXISTS idx_secret_uses_secret_time ON secret_uses(secret_id, used_at)`,
 ];
 
+// V38: optional expiry. An expired secret is refused at use (`secret.use_denied`, reason `expired`) and removed the
+// next time secrets are listed, so stale handles do not pile up.
+const V38_SECRET_EXPIRY: string[] = [
+    `ALTER TABLE secrets ADD COLUMN expires_at DATETIME`,
+];
+
 export const MIGRATIONS: Migration[] = [
     {
         version: 1,
@@ -1131,6 +1137,7 @@ export const MIGRATIONS: Migration[] = [
     { version: 35, name: 'display_session_used', statements: V35_DISPLAY_SESSION_USED },
     { version: 36, name: 'display_session_config', statements: V36_DISPLAY_SESSION_CONFIG },
     { version: 37, name: 'secrets', statements: V37_SECRETS },
+    { version: 38, name: 'secret_expiry', statements: V38_SECRET_EXPIRY },
 ];
 
 /** The schema version this build expects. */

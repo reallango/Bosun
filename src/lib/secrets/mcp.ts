@@ -38,6 +38,7 @@ export function secretTools(): CatalogTool[] {
           description: { type: 'string', maxLength: 500, description: 'What the secret is for.' },
           max_uses: { type: 'integer', minimum: 1, maximum: 100000, description: 'Refuse the secret after this many successful uses.' },
           notify_on_use: { type: 'boolean', description: 'Send a bell notification to the creator on every use.' },
+          expires_in_hours: { type: 'integer', minimum: 1, maximum: 8760, description: 'Delete the secret automatically after this many hours (1..8760). Omit for no expiry.' },
         },
         required: ['name'],
         additionalProperties: false,
@@ -56,7 +57,7 @@ export function secretTools(): CatalogTool[] {
     {
       kind: 'core', coreName: 'secret_delete', name: 'secret_delete',
       title: 'Secrets: delete',
-      description: 'Delete a secret by name or handle. Needs the "Manage and reveal secrets" permission. Send confirm: true.',
+      description: 'Delete a secret you created (needs Generate and use secrets), or any secret with Manage and reveal secrets. Send confirm: true.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -102,6 +103,7 @@ export async function callSecretTool(ctx: SecretToolContext, tool: CatalogTool, 
           description: args.description,
           maxUses: intArg(args, 'max_uses', 1, 100000),
           notifyOnUse: args.notify_on_use === true,
+          expiresInHours: intArg(args, 'expires_in_hours', 1, 8760),
         });
         const handle = secretHandle(meta.name);
         return textResult(
@@ -115,7 +117,8 @@ export async function callSecretTool(ctx: SecretToolContext, tool: CatalogTool, 
           const where = s.server_id ? `server ${s.server_id}` : 'any server';
           const policy = s.use_by === 'creator' ? 'creator only' : 'any principal with permission';
           const cap = s.max_uses === null ? '' : `, ${s.use_count}/${s.max_uses} uses`;
-          return `  ${s.name}  ${where}  ${policy}${cap}  ${s.length ?? '?'} chars${s.description ? `  ${s.description}` : ''}`;
+          const expires = s.expires_at ? `, expires ${s.expires_at}` : '';
+          return `  ${s.name}  ${where}  ${policy}${cap}${expires}  ${s.length ?? '?'} chars${s.description ? `  ${s.description}` : ''}`;
         });
         return textResult(lines.length ? lines.join('\n') : 'No secrets you may see.', { secrets });
       }
