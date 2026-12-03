@@ -80,6 +80,8 @@ describe('linux collector', () => {
     const cm = b.sections.cpu_memory;
     expect(cm.cpu.usagePercent).toBe(50); // 100 busy of 200 total
     expect(cm.cpu.temperature).toBe(55); // prefers the package sensor
+    expect(cm.cpu.temperatureStatus).toBe('ok');
+    expect(cm.cpu.temperatureSource).toBe('x86_pkg_temp');
     expect(cm.cpu.threads).toBe(8);
     expect(cm.cpu.cores).toHaveLength(8);
     expect(cm.cpu.cores[0]).toEqual({ id: 0, usagePercent: 50 });
@@ -140,6 +142,20 @@ describe('linux collector', () => {
     const b = linux.buildSnapshot({ netdev: NETDEV(10, 10) }, a.state, 10_000);
     expect(b.metrics['net.rx_bps']).toBe(0);
   });
+
+  it('marks a host with no usable CPU sensor instead of reporting a temperature', () => {
+    const none = linux.buildSnapshot({ mem: MEMINFO, temp: '' }, null, 0);
+    expect(none.sections.cpu_memory.cpu.temperature).toBeNull();
+    expect(none.sections.cpu_memory.cpu.temperatureStatus).toBe('no_sensor');
+    expect(none.sections.cpu_memory.cpu.temperatureSource).toBeNull();
+    expect(none.metrics['cpu.temp']).toBeUndefined();
+
+    const ok = linux.buildSnapshot({ mem: MEMINFO, temp: 'acpitz 30000\nx86_pkg_temp 55000' }, null, 0);
+    expect(ok.sections.cpu_memory.cpu.temperature).toBe(55);
+    expect(ok.sections.cpu_memory.cpu.temperatureStatus).toBe('ok');
+    expect(ok.sections.cpu_memory.cpu.temperatureSource).toBe('x86_pkg_temp');
+    expect(ok.metrics['cpu.temp']).toBe(55);
+  });
 });
 
 /** The script a powershell.exe command line will run, whichever encoding was used. */
@@ -170,6 +186,10 @@ describe('windows collector', () => {
     const script = bodyOf(cmd);
     expect(script.startsWith("$Probes = @('stat')")).toBe(true);
     expect(script).toContain(windows.SCRIPT);
+    expect(windows.PROBES).toContain('temp');
+    expect(windows.SCRIPT).toContain("'temp' { M 'temp'");
+    expect(windows.SCRIPT).toContain('Win32_PerfFormattedData_Counters_ThermalZoneInformation');
+    expect(windows.SCRIPT).toContain('MSAcpi_ThermalZoneTemperature');
   });
 
   it('keeps every poll command under the cmd.exe command-line limit', () => {
@@ -255,6 +275,53 @@ describe('windows collector', () => {
     ].join('\n');
     const c = windows.buildSnapshot({ ip }, null, 0);
     expect(c.sections.network_headline).toEqual({ name: 'Ethernet', ipv4: '192.168.1.50', state: 'UP', macAddress: 'aa-bb-cc-dd-ee-ff' });
+  });
+
+  it('picks the CPU thermal zone and ignores an unpopulated one', () => {
+    const { parseWinTemp } = windows._parsers;
+    const laptop = [
+      { name: '\\_TZ.CPUZ', dk: 3682 },
+      { name: '\\_TZ.TZ00', dk: 3000 },
+      { name: '\\_TZ.PCHZ', dk: 2732 },   // 0 °C: not a real reading
+      { name: '\\_TZ.TZ01', dk: 3341 },
+    ];
+    const cpu = parseWinTemp(laptop);
+    expect(cpu.source).toBe('\\_TZ.CPUZ');
+    expect(cpu.celsius).toBeCloseTo(95.05, 3);
+    const hottest = parseWinTemp([{ name: '\\_TZ.TZ00', dk: 3000 }, { name: '\\_TZ.TZ01', dk: 3341 }]);
+    expect(hottest.source).toBe('\\_TZ.TZ01');
+    expect(hottest.celsius).toBeCloseTo(60.95, 3);
+    expect(parseWinTemp([{ name: '\\_TZ.PCHZ', dk: 2732 }, { name: '\\_TZ.HOT', dk: 4000 }])).toEqual({ celsius: null, source: null });
+    expect(parseWinTemp([])).toEqual({ celsius: null, source: null });
+    // The root/wmi fallback returns InstanceName + CurrentTemperature (also tenths of a kelvin).
+    const msacpi = parseWinTemp([{ name: 'ACPI\\ThermalZone\\TZ00', dk: 3000 }]);
+    expect(msacpi.source).toBe('ACPI\\ThermalZone\\TZ00');
+    expect(msacpi.celsius).toBeCloseTo(26.85, 3);
+  });
+
+  it('reports CPU temperature status and keeps the last reading between temp probes', () => {
+    const raw = (temp?: unknown) => ({
+      stat: JSON.stringify({ busy100ns: 1, ts100ns: 2, threads: 4, uptimeSeconds: 10 }),
+      ...(temp === undefined ? {} : { temp: JSON.stringify(temp) }),
+    });
+    const zones = [{ name: '\\_TZ.CPUZ', dk: 3682 }, { name: '\\_TZ.PCHZ', dk: 2732 }];
+    const a = windows.buildSnapshot(raw(zones), null, 0);
+    expect(a.sections.cpu_memory.cpu.temperature).toBe(95.1);
+    expect(a.sections.cpu_memory.cpu.temperatureStatus).toBe('ok');
+    expect(a.sections.cpu_memory.cpu.temperatureSource).toBe('\\_TZ.CPUZ');
+    expect(a.metrics['cpu.temp']).toBe(95.1);
+
+    const none = windows.buildSnapshot(raw([]), null, 0);
+    expect(none.sections.cpu_memory.cpu.temperature).toBeNull();
+    expect(none.sections.cpu_memory.cpu.temperatureStatus).toBe('no_sensor');
+    expect(none.sections.cpu_memory.cpu.temperatureSource).toBeNull();
+    expect(none.metrics['cpu.temp']).toBeUndefined();
+
+    const carried = windows.buildSnapshot(raw(undefined), a.state, 1000);
+    expect(carried.sections.cpu_memory.cpu.temperature).toBe(95.1);
+    expect(carried.sections.cpu_memory.cpu.temperatureStatus).toBe('ok');
+    expect(carried.sections.cpu_memory.cpu.temperatureSource).toBe('\\_TZ.CPUZ');
+    expect(carried.metrics['cpu.temp']).toBe(95.1);
   });
 });
 

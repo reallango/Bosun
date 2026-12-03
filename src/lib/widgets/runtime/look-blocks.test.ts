@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'fs';
 import path from 'path';
-import { validateWidgetSpec, type WidgetSpec } from './spec';
+import { evalCond, validateWidgetSpec, type WidgetSpec } from './spec';
 import type { Block } from './spec-v2';
 import { validateManifest } from '@/lib/widgets/package-manifest';
 
@@ -180,7 +180,7 @@ describe('the CPU/Memory reference adoption', () => {
 
   it('needs the new API level and a version past the one it ever had', () => {
     expect(manifest.value.requires).toEqual({ api: 17 });
-    expect(manifest.value.version).toBe('1.5.0');
+    expect(manifest.value.version).toBe('1.5.1');
   });
 
   it('offers Tiles, Gauges and Cores with Tiles as the default', () => {
@@ -221,11 +221,23 @@ describe('the CPU/Memory reference adoption', () => {
     }
   });
 
-  it('keeps load, temperature and swap in one quiet text line', () => {
-    const line = spec.view.blocks?.find(b => b.type === 'text') as Extract<Block, { type: 'text' }> | undefined;
-    expect(line?.text).toContain('{data.cpu.loadAvg1}');
-    expect(line?.text).toContain('{data.cpu.temperature}');
-    expect(line?.text).toContain('{data.memory.swapUsedMB}');
+  it('keeps load, temperature and swap in one quiet text line, and says when there is no sensor', () => {
+    const lines = (spec.view.blocks ?? []).filter(b => b.type === 'text') as Extract<Block, { type: 'text' }>[];
+    const ok = lines.find(l => l.when?.equals === 'ok');
+    expect(ok?.text).toContain('{data.cpu.loadAvg1}');
+    expect(ok?.text).toContain('{data.cpu.temperature}');
+    expect(ok?.text).toContain('{data.memory.swapUsedMB}');
+    const none = lines.find(l => l.when?.equals === 'no_sensor');
+    expect(none?.text).toContain('no CPU sensor');
+    expect(none?.text).not.toContain('{data.cpu.temperature}');
+    const legacy = lines.find(l => l.when?.exists === false);
+    expect(legacy?.when).toEqual({ field: 'data.cpu.temperatureStatus', exists: false });
+    expect(legacy?.text).not.toContain('{data.cpu.temperature}');
+
+    const shown = (status?: string) => lines.filter(l => !l.when || evalCond(l.when, { data: { cpu: { temperatureStatus: status } } }));
+    expect(shown('ok')).toEqual([ok]);
+    expect(shown('no_sensor')).toEqual([none]);
+    expect(shown(undefined)).toEqual([legacy]);
   });
 });
 
