@@ -165,8 +165,8 @@ write_restore() {
   _body=$(cat)
   # The timer can fire while a slow action is still returning. A confirmed marker makes the rollback a no-op, and the
   # script removes its own files in both cases. The rollback marker lets net_confirm report that it was too late.
-  _head=$(printf '#!/bin/sh\n# Bosun network rollback (detached).\nif [ -f %s ]; then rm -f %s %s/pending; exit 0; fi\n' \
-    "'$state_dir/confirmed-$token'" "'$restore'" "'$state_dir'")
+  _head=$(printf '#!/bin/sh\n# Bosun network rollback (detached).\nif [ -f %s ] || [ -f %s ]; then rm -f %s %s/pending; exit 0; fi\n' \
+    "'$state_dir/confirmed-$token'" "'$state_dir/rolledback-$token'" "'$restore'" "'$state_dir'")
   _tail=$(printf 'printf %s > %s 2>/dev/null || true\nrm -f %s %s/pending\n' \
     "'rolled back\\n'" "'$state_dir/rolledback-$token'" "'$restore'" "'$state_dir'")
   ( umask 077; { printf '%s\n' "$_head"; printf '%s\n' "$_body"; printf '%s\n' "$_tail"; } > "$restore" ) 2>/dev/null \
@@ -174,21 +174,22 @@ write_restore() {
   chmod 700 "$restore" 2>/dev/null || $S chmod 700 "$restore" 2>/dev/null || true
 }
 start_watchdog() {
+  _delay=${1:-$confirm_sec}; _suffix=${2:-}
   if have systemd-run; then
-    run $S systemd-run --unit="bosun-net-$token" --on-active="$confirm_sec" --timer-property=AccuracySec=1s /bin/sh "$restore" >/dev/null 2>&1 && return 0
+    run $S systemd-run --unit="bosun-net-$token$_suffix" --on-active="${_delay}s" --timer-property=AccuracySec=1s /bin/sh "$restore" >/dev/null 2>&1 && return 0
   fi
   if have setsid; then
-    setsid sh -c "sleep $confirm_sec; $S /bin/sh '$restore'" </dev/null >/dev/null 2>&1 &
+    setsid sh -c "sleep $_delay; $S /bin/sh '$restore'" </dev/null >/dev/null 2>&1 &
   else
-    nohup sh -c "sleep $confirm_sec; $S /bin/sh '$restore'" </dev/null >/dev/null 2>&1 &
+    nohup sh -c "sleep $_delay; $S /bin/sh '$restore'" </dev/null >/dev/null 2>&1 &
   fi
   return 0
 }
 stop_watchdog() {
   if have systemctl; then
-    # systemd-run --on-active creates a transient timer, not only the service unit.
-    $S systemctl stop "bosun-net-$token.timer" "bosun-net-$token.service" >/dev/null 2>&1 \
-      || systemctl stop "bosun-net-$token.timer" "bosun-net-$token.service" >/dev/null 2>&1 || true
+    # systemd-run --on-active creates a transient timer, not only the service unit. -keep is the post-action timer.
+    $S systemctl stop "bosun-net-$token.timer" "bosun-net-$token.service" "bosun-net-$token-keep.timer" "bosun-net-$token-keep.service" >/dev/null 2>&1 \
+      || systemctl stop "bosun-net-$token.timer" "bosun-net-$token.service" "bosun-net-$token-keep.timer" "bosun-net-$token-keep.service" >/dev/null 2>&1 || true
   fi
 }
 confirm_now() {
@@ -211,11 +212,16 @@ arm_start() {
   write_restore
   ( umask 077; printf '%s|%s|%s\n' "$token" "$1" "$deadline" > "$state_dir/pending" ) 2>/dev/null \
     || $S sh -c "printf '%s|%s|%s\n' '$token' '$1' '$deadline' > '$state_dir/pending'" 2>/dev/null || true
-  start_watchdog
+  # The action itself may take up to the script timeout. The timer must not fire before it returns, so start a long
+  # crash-safety timer now and replace it with the real confirm window in leave_pending.
+  start_watchdog "$((confirm_sec + 360))"
 }
 leave_pending() {
   # Do not confirm here: the session that made the change may be the one that died. A new connection (the action's
   # follow-up net_confirm, or the page button) writes the marker; otherwise the detached timer restores the old config.
+  # Reset the timer now, so the confirm window starts when the change has actually been applied.
+  stop_watchdog
+  start_watchdog "$confirm_sec" "-keep"
   printf 'DONE The change was applied; it is kept only after a new SSH connection confirms it (net_confirm) within %ss.\n' "$confirm_sec"
 }
 restore_for() {

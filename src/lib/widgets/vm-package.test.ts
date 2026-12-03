@@ -3521,6 +3521,34 @@ exit 1
     expect(fs.readFileSync(log, 'utf8')).toContain('ipv4.dhcp-client-id mac');
   });
 
+  it('starts the real confirm window after the action, not before it', () => {
+    fs.mkdirSync(path.join(TEST_ROOT, 'etc/netplan'), { recursive: true });
+    const log = path.join(TEST_ROOT, 'systemd-run-rearm.log');
+    fs.rmSync(log, { force: true });
+    const systemdRun = `#!/bin/sh
+echo "$*" >> ${JSON.stringify(log)}
+exit 0
+`;
+    const ip = `#!/bin/sh
+case "$*" in
+  "-j addr") cat ${JSON.stringify(path.join(fixtures, 'ip-addr.json'))} ;;
+  "-j route") cat ${JSON.stringify(path.join(fixtures, 'ip-route.json'))} ;;
+  "route show default") echo 'default via 192.168.1.1 dev eth0' ;;
+  "link show br-rearm") exit 1 ;;
+  "link show eth0") exit 0 ;;
+  "-o link show type bridge") exit 0 ;;
+esac
+exit 1
+`;
+    const r = runWith('net-host.sh', { op: 'bridge_create', name: 'br-rearm', uplink: 'eth0', stp: 'false', vlan_filtering: 'false', i_understand: 'true', confirm_sec: '30' },
+      { ip, netplan: '#!/bin/sh\nexit 0\n', 'systemd-run': systemdRun, systemctl: '#!/bin/sh\nexit 0\n' },
+      { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22' });
+    expect(r.status, r.stdout).toBe(0);
+    const calls = fs.readFileSync(log, 'utf8').trim().split('\n');
+    expect(calls.some(c => c.includes('--on-active=390s'))).toBe(true);
+    expect(calls.some(c => c.includes('--on-active=30s') && c.includes('-keep'))).toBe(true);
+  });
+
   it('copies every static uplink address into the netplan bridge file', () => {
     const dir = path.join(TEST_ROOT, 'etc/netplan');
     fs.mkdirSync(dir, { recursive: true });

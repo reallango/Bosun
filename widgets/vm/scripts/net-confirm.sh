@@ -71,8 +71,8 @@ if state_exists "$state_dir/rolledback-$token"; then
 fi
 rm -f "$state_dir/pending" 2>/dev/null || $S rm -f "$state_dir/pending" 2>/dev/null || true
 if have systemctl; then
-  $S systemctl stop "bosun-net-$token.timer" "bosun-net-$token.service" >/dev/null 2>&1 \
-    || systemctl stop "bosun-net-$token.timer" "bosun-net-$token.service" >/dev/null 2>&1 || true
+  $S systemctl stop "bosun-net-$token.timer" "bosun-net-$token.service" "bosun-net-$token-keep.timer" "bosun-net-$token-keep.service" >/dev/null 2>&1 \
+    || systemctl stop "bosun-net-$token.timer" "bosun-net-$token.service" "bosun-net-$token-keep.timer" "bosun-net-$token-keep.service" >/dev/null 2>&1 || true
 fi
 printf 'DONE Kept the pending network change (%s).\n' "$(printf '%s' "$desc" | cut -c1-120)"
 exit 0

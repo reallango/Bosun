@@ -352,17 +352,19 @@ automatic rollback. The same rule protects a bridge whose uplink is that interfa
 libvirt-owned interfaces are refused outright.
 
 1. Before applying, the action writes a restore script under `${VM_ROOT}/run/bosun-net/` (mode 700) and arms a detached
-   timer with `systemd-run --on-active=<confirm_sec>` (fallback: `setsid`/`nohup`). It records the token in
+   timer with `systemd-run --on-active` (fallback: `setsid`/`nohup`). It records the token in
    `pending`. The timer survives the SSH session dropping; a child of the shell would not.
 2. It applies the change and returns at once, leaving `pending` in place. It does **not** confirm itself: the session
    that made the change may be the one that dies. The action's `followUp` is `net_confirm`, which core runs as a
    separate action over a new command/connection (the SSH pool reconnects when the old connection is gone). That is the
    proof the host is still reachable; it checks that a default route and the SSH address still exist before writing
-   `confirmed-<token>`, removing `pending` and stopping both the transient `.timer` and its `.service` unit.
+   `confirmed-<token>`, removing `pending` and stopping the transient `.timer` and `.service` units. A crash-safety
+   timer is armed before the change for `confirm_sec + 360 s`; when the action returns, `leave_pending` stops it and
+   starts the real `confirm_sec` window (unit suffix `-keep`), so a slow action cannot consume the confirmation time.
 3. If the follow-up cannot run (the session died), the timer runs the restore script after `confirm_sec` (default 90 s,
    15–600; `bridge_create` defaults to 180 s so DHCP can settle). The script first checks `confirmed-<token>` and
-   exits without changing anything when it exists, so a timer that fires during a slow action cannot undo a confirmed
-   change. Otherwise it restores the previous configuration, writes `rolledback-<token>`, and removes `pending` and
+   `rolledback-<token>` and exits without changing anything when either exists, so a timer that fires during a slow
+   action or after a previous timer already rolled back cannot undo or repeat a change. Otherwise it restores the previous configuration, writes `rolledback-<token>`, and removes `pending` and
    its own script. A late `net_confirm` sees `rolledback-<token>` and reports "already rolled back" instead of keeping
    a change that is gone. NetworkManager: delete the `bosun-*` connections it created and re-activate the original
    uplink connection. netplan: remove the `90-bosun-*.yaml` file and **delete the virtual bridge/VLAN link before**
