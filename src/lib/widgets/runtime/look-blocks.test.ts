@@ -197,17 +197,7 @@ describe('the CPU/Memory reference adoption', () => {
     expect(install?.when).toEqual({
       all: [
         { field: 'server.platform', equals: 'windows' },
-        {
-          any: [
-            { field: 'data.cpu.temperatureHelper', in: ['absent', 'stale'] },
-            {
-              all: [
-                { field: 'data.cpu.temperatureHelper', equals: 'running' },
-                { field: 'data.cpu.temperatureStatus', equals: 'no_sensor' },
-              ],
-            },
-          ],
-        },
+        { field: 'data.cpu.temperatureHelper', in: ['absent', 'stale'] },
       ],
     });
 
@@ -225,7 +215,8 @@ describe('the CPU/Memory reference adoption', () => {
     expect(actionApplies(install!, ctx('windows', 'absent', 'no_sensor'))).toBe(true);
     expect(actionApplies(install!, ctx('linux', 'absent', 'no_sensor'))).toBe(false);
     expect(actionApplies(install!, ctx('windows', 'running', 'ok'))).toBe(false);
-    expect(actionApplies(install!, ctx('windows', 'running', 'no_sensor'))).toBe(true);
+    expect(actionApplies(install!, ctx('windows', 'running', 'no_sensor'))).toBe(false);
+    expect(actionApplies(install!, ctx('windows', 'stale', 'no_sensor'))).toBe(true);
     expect(actionApplies(remove!, ctx('windows', 'stale', 'ok'))).toBe(true);
     expect(actionApplies(remove!, ctx('linux', 'stale', 'ok'))).toBe(false);
   });

@@ -11,7 +11,7 @@ describe('the CPU/Memory sensor helper script', () => {
     expect(script).toContain('1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032');
     expect(script).toContain('LibreHardwareMonitor.zip');
     expect(script).toContain('PawnIO_setup.exe');
-    expect(script).toContain("[step]");
+    expect(script).toContain('[step]');
     expect(script).toContain('DONE ');
     expect(script).toContain('ERROR: ');
     expect(script).toContain('$env:BOSUN_PARAM_mode');
@@ -29,6 +29,32 @@ describe('the CPU/Memory sensor helper script', () => {
     expect(script).toContain('sensors.json');
     expect(script).toContain('CPU Package');
     expect(script).toContain('Core (Tctl/Tdie)');
+  });
+
+  it('leaves a PawnIO installed by another tool alone and records ownership', () => {
+    expect(script).toContain('pawnio-preexisting');
+    expect(script).toContain('pawnio-installed-by-bosun');
+    expect(script).toContain('function Test-PawnIoService');
+    expect(script).toContain('Win32_SystemDriver');
+    expect(script).toContain("Name='PawnIO'");
+    expect(script).toContain('PawnIO is already installed; leaving it');
+    expect(script).toContain('PawnIO was installed by something else; leaving it');
+    expect(script).toContain("(Get-PawnIoMarker) -ne 'installed'");
+  });
+
+  it('sets the folder ACL by well-known SID, not localized names', () => {
+    expect(script).toContain('System.Security.Principal.SecurityIdentifier');
+    expect(script).toContain("'S-1-5-18'");
+    expect(script).toContain("'S-1-5-32-544'");
+    expect(script).toContain("'S-1-5-32-545'");
+    expect(script).not.toContain('BUILTIN\\Users');
+    expect(script).not.toContain('BUILTIN\\Administrators');
+  });
+
+  it('treats a fresh helper file with no sensor as success', () => {
+    expect(script).toContain('DONE Sensor helper running, but this CPU reports no temperature sensors (common in virtual machines)');
+    expect(script).toContain('-and -not $fresh');
+    expect(script).not.toContain('wrote no reading within 30 seconds');
   });
 
   it('does not use encoded or dynamically evaluated payloads', () => {

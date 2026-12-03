@@ -1,9 +1,11 @@
 # CPU sensor helper (Windows): installs or removes LibreHardwareMonitorLib and the PawnIO driver, writes
 # C:\ProgramData\Bosun\sensors\sensors.ps1 and registers the "Bosun Sensor Helper" scheduled task.
-# mode=install downloads both pinned files, verifies their SHA-256, installs PawnIO, unpacks the DLLs, writes
-# sensors.ps1, restricts the folder to SYSTEM/Administrators and starts the task. mode=remove reverses it.
-# Steps print [step] lines; the last line is DONE <text> on success or ERROR: <text> on failure.
-# ASCII only: PowerShell 5.1 reads a BOM-less .ps1 as ANSI.
+# mode=install downloads the pinned files it needs (PawnIO only when necessary), verifies their SHA-256,
+# installs PawnIO only when it is not already present, unpacks the DLLs, writes sensors.ps1, restricts writes
+# to SYSTEM/Administrators and starts the task. A marker records whether Bosun installed PawnIO or found it
+# already there; mode=remove only uninstalls PawnIO when Bosun installed it. Steps print [step] lines; the last
+# line is DONE <text> on success or ERROR: <text> on failure. ASCII only: PowerShell 5.1 reads a BOM-less .ps1
+# as ANSI.
 $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
@@ -17,6 +19,8 @@ $PawnIoUrl = 'https://github.com/namazso/PawnIO.Setup/releases/download/' + $Paw
 $PawnIoSha256 = '1f519a22e47187f70a1379a48ca604981c4fcf694f4e65b734aaa74a9fba3032'
 $Root = 'C:\ProgramData\Bosun\sensors'
 $TaskName = 'Bosun Sensor Helper'
+$PreexistingMarker = Join-Path $Root 'pawnio-preexisting'
+$InstalledMarker = Join-Path $Root 'pawnio-installed-by-bosun'
 
 # sensors.ps1 runs as SYSTEM. It opens a CPU-only Computer once, then writes sensors.json every 10 seconds.
 $SensorHelperBody = @'
@@ -108,6 +112,18 @@ function Find-PawnIoDrivers {
   return $found
 }
 
+function Test-PawnIoService {
+  if (Get-CimInstance Win32_SystemDriver -Filter "Name='PawnIO'" -ErrorAction SilentlyContinue) { return $true }
+  if (Get-Service -Name 'PawnIO' -ErrorAction SilentlyContinue) { return $true }
+  return $false
+}
+
+function Get-PawnIoMarker {
+  if (Test-Path -LiteralPath $PreexistingMarker) { return 'preexisting' }
+  if (Test-Path -LiteralPath $InstalledMarker) { return 'installed' }
+  return 'none'
+}
+
 function Install-Helper {
   $restart = $false
   $dl = Join-Path $env:TEMP 'bosun-sensors'
@@ -121,12 +137,27 @@ function Install-Helper {
   New-Item -ItemType Directory -Force $Root | Out-Null
 
   Get-Checked $LhmUrl $LhmSha256 $zip
-  Get-Checked $PawnIoUrl $PawnIoSha256 $pawn
 
-  Step 'installing the PawnIO driver'
-  $p = Start-Process -FilePath $pawn -ArgumentList '-install', '-silent' -Wait -PassThru
-  if ($p.ExitCode -eq 3010) { $restart = $true; Step 'PawnIO asks for a restart to finish the driver install' }
-  elseif ($p.ExitCode -ne 0) { throw ('PawnIO setup failed (exit ' + $p.ExitCode + ')') }
+  $marker = Get-PawnIoMarker
+  $hasPawnIo = Test-PawnIoService
+  # Keep a copy of the setup exe for removal only when Bosun owns the install; a pre-existing one is left alone.
+  $needPawnSetup = (-not $hasPawnIo) -or ($marker -eq 'installed')
+  if ($needPawnSetup) { Get-Checked $PawnIoUrl $PawnIoSha256 $pawn }
+
+  if ($hasPawnIo) {
+    Step 'PawnIO is already installed; leaving it'
+    if ($marker -eq 'none') {
+      [IO.File]::WriteAllText($PreexistingMarker, '', (New-Object System.Text.UTF8Encoding($false)))
+    }
+  } else {
+    Step 'installing the PawnIO driver'
+    $p = Start-Process -FilePath $pawn -ArgumentList '-install', '-silent' -Wait -PassThru
+    if ($p.ExitCode -eq 3010) { $restart = $true; Step 'PawnIO asks for a restart to finish the driver install' }
+    elseif ($p.ExitCode -ne 0) { throw ('PawnIO setup failed (exit ' + $p.ExitCode + ')') }
+    if ($marker -eq 'none') {
+      [IO.File]::WriteAllText($InstalledMarker, '', (New-Object System.Text.UTF8Encoding($false)))
+    }
+  }
 
   Step 'unpacking LibreHardwareMonitor'
   $tmp = Join-Path $dl 'lhm'
@@ -134,20 +165,23 @@ function Install-Helper {
   Expand-Archive -LiteralPath $zip -DestinationPath $tmp -Force
   Get-ChildItem -LiteralPath $tmp -Filter *.dll -File | Copy-Item -Destination $Root -Force
   Get-ChildItem -LiteralPath $Root -Filter *.dll -File | Unblock-File -ErrorAction SilentlyContinue
-  Copy-Item -LiteralPath $pawn -Destination (Join-Path $Root 'PawnIO_setup.exe') -Force
+  if ($needPawnSetup) { Copy-Item -LiteralPath $pawn -Destination (Join-Path $Root 'PawnIO_setup.exe') -Force }
 
   Step 'writing sensors.ps1'
   [IO.File]::WriteAllText((Join-Path $Root 'sensors.ps1'), $SensorHelperBody, (New-Object System.Text.UTF8Encoding($false)))
 
-  Step 'restricting the folder to SYSTEM and Administrators'
+  Step 'restricting write access to SYSTEM and Administrators'
   $inherit = [System.Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [System.Security.AccessControl.InheritanceFlags]::ObjectInherit
   $prop = [System.Security.AccessControl.PropagationFlags]::None
   $allow = [System.Security.AccessControl.AccessControlType]::Allow
   $acl = New-Object System.Security.AccessControl.DirectorySecurity
   $acl.SetAccessRuleProtection($true, $false)
-  $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule('SYSTEM', [System.Security.AccessControl.FileSystemRights]::FullControl, $inherit, $prop, $allow)))
-  $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule('BUILTIN\Administrators', [System.Security.AccessControl.FileSystemRights]::FullControl, $inherit, $prop, $allow)))
-  $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule('BUILTIN\Users', [System.Security.AccessControl.FileSystemRights]::Read, $inherit, $prop, $allow)))
+  $systemSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-18')
+  $adminsSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-544')
+  $usersSid = New-Object System.Security.Principal.SecurityIdentifier('S-1-5-32-545')
+  $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($systemSid, [System.Security.AccessControl.FileSystemRights]::FullControl, $inherit, $prop, $allow)))
+  $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($adminsSid, [System.Security.AccessControl.FileSystemRights]::FullControl, $inherit, $prop, $allow)))
+  $acl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($usersSid, [System.Security.AccessControl.FileSystemRights]::Read, $inherit, $prop, $allow)))
   Set-Acl -LiteralPath $Root -AclObject $acl
 
   Step 'registering the scheduled task'
@@ -160,24 +194,34 @@ function Install-Helper {
 
   Step 'waiting for a reading'
   $file = Join-Path $Root 'sensors.json'
+  $fresh = $false
   $reading = $null
   $name = $null
-  for ($i = 0; $i -lt 30 -and $null -eq $reading; $i++) {
+  for ($i = 0; $i -lt 30 -and -not $fresh; $i++) {
     Start-Sleep -Seconds 1
     try {
       $j = Get-Content -LiteralPath $file -Raw -Encoding UTF8 -ErrorAction Stop | ConvertFrom-Json
       $age = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() - [double]$j.ts
-      if ($age -ge 0 -and $age -le 60 -and $null -ne $j.cpu.package -and [double]$j.cpu.package -gt 1 -and [double]$j.cpu.package -lt 125) {
-        $reading = [double]$j.cpu.package
-        $name = [string]$j.cpu.name
+      if ($age -ge 0 -and $age -le 60) {
+        $fresh = $true
+        if ($null -ne $j.cpu.package) {
+          try {
+            $v = [double]$j.cpu.package
+            if ($v -gt 1 -and $v -lt 125) {
+              $reading = $v
+              $name = [string]$j.cpu.name
+            }
+          } catch {}
+        }
       }
     } catch {}
   }
   $note = ''
   if ($restart) { $note = ' (restart needed to finish PawnIO)' }
-  if ($null -ne $reading) { Write-Output ('DONE Sensor helper installed; ' + $name + ' reads ' + [math]::Round($reading, 1) + ' C' + $note) }
+  if ($fresh -and $null -ne $reading) { Write-Output ('DONE Sensor helper installed; ' + $name + ' reads ' + [math]::Round($reading, 1) + ' C' + $note) }
+  elseif ($fresh) { Write-Output ('DONE Sensor helper running, but this CPU reports no temperature sensors (common in virtual machines)' + $note) }
   elseif ($restart) { Write-Output 'DONE Sensor helper installed; restart Windows to finish the PawnIO driver install' }
-  else { throw 'The sensor helper started but wrote no reading within 30 seconds' }
+  else { throw 'The sensor helper started but wrote no fresh sensors.json within 30 seconds' }
 }
 
 function Remove-Helper {
@@ -185,31 +229,35 @@ function Remove-Helper {
   Stop-Helper
   Start-Sleep -Seconds 2
 
-  $drivers = @(Find-PawnIoDrivers)
-  $pawn = Join-Path $Root 'PawnIO_setup.exe'
-  $hasPawn = Test-Path -LiteralPath $pawn
-  if ($hasPawn -and (Get-FileHash -LiteralPath $pawn -Algorithm SHA256).Hash.ToLower() -ne $PawnIoSha256) {
-    $hasPawn = $false
-  }
-  if ($drivers.Count -gt 0 -or $hasPawn) {
-    if (-not $hasPawn) {
-      $pawn = Join-Path $env:TEMP 'PawnIO_setup.exe'
-      Get-Checked $PawnIoUrl $PawnIoSha256 $pawn
-    }
-    Step 'uninstalling the PawnIO driver'
-    $p = Start-Process -FilePath $pawn -ArgumentList '-uninstall', '-silent' -Wait -PassThru
-    if ($p.ExitCode -eq 3010) { Step 'PawnIO asks for a restart to finish the uninstall' }
-    elseif ($p.ExitCode -ne 0) { Step ('PawnIO uninstall returned exit ' + $p.ExitCode) }
+  if ((Get-PawnIoMarker) -ne 'installed') {
+    Step 'PawnIO was installed by something else; leaving it'
   } else {
-    Step 'PawnIO is not installed'
-  }
+    $drivers = @(Find-PawnIoDrivers)
+    $pawn = Join-Path $Root 'PawnIO_setup.exe'
+    $hasPawn = Test-Path -LiteralPath $pawn
+    if ($hasPawn -and (Get-FileHash -LiteralPath $pawn -Algorithm SHA256).Hash.ToLower() -ne $PawnIoSha256) {
+      $hasPawn = $false
+    }
+    if ($drivers.Count -gt 0 -or $hasPawn) {
+      if (-not $hasPawn) {
+        $pawn = Join-Path $env:TEMP 'PawnIO_setup.exe'
+        Get-Checked $PawnIoUrl $PawnIoSha256 $pawn
+      }
+      Step 'uninstalling the PawnIO driver'
+      $p = Start-Process -FilePath $pawn -ArgumentList '-uninstall', '-silent' -Wait -PassThru
+      if ($p.ExitCode -eq 3010) { Step 'PawnIO asks for a restart to finish the uninstall' }
+      elseif ($p.ExitCode -ne 0) { Step ('PawnIO uninstall returned exit ' + $p.ExitCode) }
+    } else {
+      Step 'PawnIO is not installed'
+    }
 
-  if ($drivers.Count -gt 0) {
-    Step 'removing the PawnIO driver package'
-    foreach ($d in $drivers) {
-      & pnputil.exe /delete-driver $d.Driver /uninstall /force 2>&1 | Out-Null
-      if ($LASTEXITCODE -eq 0 -or $LASTEXITCODE -eq 3010) { Step ('removed ' + $d.Driver) }
-      else { throw ('Could not remove ' + $d.Driver + ' (exit ' + $LASTEXITCODE + ')') }
+    if ($drivers.Count -gt 0) {
+      Step 'removing the PawnIO driver package'
+      foreach ($d in $drivers) {
+        & pnputil.exe /delete-driver $d.Driver /uninstall /force 2>&1 | Out-Null
+        if ($LASTEXITCODE -eq 0 -or $LASTEXITCODE -eq 3010) { Step ('removed ' + $d.Driver) }
+        else { throw ('Could not remove ' + $d.Driver + ' (exit ' + $LASTEXITCODE + ')') }
+      }
     }
   }
 
