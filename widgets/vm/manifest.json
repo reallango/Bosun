@@ -1064,6 +1064,11 @@
                 "pattern": "^[a-z]*$",
                 "default": "direct",
                 "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo."
+              },
+              "make_bridge": {
+                "type": "boolean",
+                "default": true,
+                "description": "Create a bridge for VMs on the VLAN (br-vlan<id> when no name is given)."
               }
             }
           },
