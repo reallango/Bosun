@@ -160,6 +160,8 @@ ${DOMSTATS}STATS
   *"list --all --uuid --name"*) printf '${UUID_NAMES}'; exit 0 ;;
   *"list --all"*) printf ' Id   Name             State\n----------------------------------\n 1    test-nested-a    running\n -    test-nested-b    shut off\n 2    test-nested-c    paused\n'
     exit 0 ;;
+  *domiflist*) printf ' Interface   Type      Source    Model    MAC\n-------------------------------------------------------\n vnet0       network   default   virtio   52:54:00:AA:BB:CC\n'
+    exit 0 ;;
   *dominfo*) case "$*" in
       *${UUID_A}*) printf 'Id:             1\\nName:           test-nested-a\\nState:          running\\nMax memory:     131072 KiB\\nPersistent:     yes\\nAutostart:      disable\\nManaged save:   no\\n' ;;
       *${UUID_B}*) printf 'Id:             -\\nName:           test-nested-b\\nState:          shut off\\nMax memory:     1048576 KiB\\nPersistent:     yes\\nAutostart:      enable\\nManaged save:   no\\n' ;;
@@ -187,12 +189,12 @@ describe('the vm package manifest', () => {
   const actions = spec?.actions ?? [];
   const action = (id: string) => actions.find(a => a.id === id);
 
-  it('validates, is version 0.7.0 for widget API level 23, and declares its permissions', () => {
+  it('validates, is version 0.8.0 for widget API level 23, and declares its permissions', () => {
     expect(errors).toEqual([]);
     expect(packages).toHaveLength(1);
     const m = packages[0].manifest;
     expect(m.id).toBe('vm');
-    expect(m.version).toBe('0.7.0');
+    expect(m.version).toBe('0.8.0');
     expect(m.requires?.api).toBe(23);
     expect(m.permissions.map(p => [p.id, p.defaultLevel])).toEqual([
       ['vm.view', 'viewer'], ['vm.scan', 'operator'], ['vm.control', 'operator'], ['vm.force', 'admin'], ['vm.install', 'admin'],
@@ -379,6 +381,37 @@ function Invoke-CimMethod {
     expect(tool?.inputSchema.required).toEqual(['server_id', 'backends']);
   });
 
+  it('exposes the hardware settings action, screen and vm__settings MCP tool under vm.manage', () => {
+    const a = action('settings');
+    expect(a).toMatchObject({
+      kind: 'script', permission: 'vm.manage', after: 'refresh', target: { kind: 'vm', param: 'id' },
+      variants: [{ script: 'settings' }],
+    });
+    expect(a?.confirm?.text).toContain('powered off');
+    expect(a?.params?.cpus).toMatchObject({ type: 'text', default: '', linePattern: '^[0-9]{1,3}$' });
+    expect(a?.params?.memory_mb).toMatchObject({ type: 'text', default: '', linePattern: '^[0-9]{1,7}$' });
+    expect(a?.params?.nic_action).toMatchObject({ type: 'text', default: '', linePattern: '^(add|connect|disconnect|remove)$' });
+    expect(a?.params?.nic).toMatchObject({ type: 'text', default: '' });
+    const open = action('settings_open');
+    expect(open).toMatchObject({ kind: 'screen', screen: 'settings', permission: 'vm.manage' });
+    expect(open?.when).toEqual({ field: 'backend', in: ['libvirt', 'hyperv'] });
+    expect(JSON.stringify(spec?.view)).toContain('"settings_open"');
+    const screen = spec?.screens?.settings as { blocks: unknown[] } | undefined;
+    expect(screen).toBeTruthy();
+    expect(JSON.stringify(screen)).toContain('datasets.inventory.networks');
+    expect(JSON.stringify(screen)).toContain('context.nics');
+    if (!spec) throw new Error('the vm spec did not validate');
+    const manifest = packages[0].manifest;
+    const tools = buildWidgetTools([{
+      type: 'vm', displayName: 'Virtual Machines', packageId: 'vm', spec,
+      permissionLabels: Object.fromEntries(manifest.permissions.map(p => [p.id, p.label])),
+      permissionRisks: Object.fromEntries(manifest.permissions.map(p => [p.id, p.risk])),
+    }], () => true);
+    const tool = tools.find(t => t.name === 'vm__settings');
+    expect(tool).toMatchObject({ kind: 'action', actionId: 'settings', permission: 'vm.manage', requiresConfirm: true });
+    expect(tool?.description).toContain('powered off');
+  });
+
   it('includes the shared helpers and one fragment per supported backend, each a file of the package', () => {
     const files = Object.keys(packages[0].files);
     for (const id of ['vms', 'control']) {
@@ -386,6 +419,8 @@ function Invoke-CimMethod {
       expect(includesFor(id, 'windows'), id).toEqual(['scripts/lib/hyperv.ps1']);
     }
     expect(includesFor('detect', 'linux')).toEqual(['scripts/lib/common.sh', 'scripts/lib/libvirt.sh', 'scripts/lib/apt_install.sh', 'scripts/lib/scan.sh']);
+    expect(includesFor('settings', 'linux')).toEqual(['scripts/lib/common.sh', 'scripts/lib/libvirt.sh', 'scripts/lib/libvirt_manage.sh']);
+    expect(includesFor('settings', 'windows')).toEqual(['scripts/lib/hyperv.ps1']);
     expect(includesFor('detect', 'windows')).toEqual(['scripts/lib/hyperv_detect.ps1', 'scripts/lib/scan.ps1']);
     expect(includesFor('install', 'linux')).toEqual(['scripts/lib/common.sh', 'scripts/lib/libvirt.sh', 'scripts/lib/apt_install.sh', 'scripts/lib/scan.sh']);
     expect(includesFor('install', 'windows')).toEqual(['scripts/lib/hyperv_detect.ps1', 'scripts/lib/scan.ps1']);
@@ -504,7 +539,7 @@ function Invoke-CimMethod {
       { view: { row: { actions: string[]; inline: Record<string, number> } } } | undefined;
     expect(list).toBeTruthy();
     // Every power action stays reachable from the row; the runtime shows `inline[size]` buttons and a "more" menu.
-    expect(list!.view.row.actions).toEqual(['start', 'resume', 'shutdown', 'reboot', 'suspend', 'reset', 'destroy', 'console', 'enable_console', 'delete']);
+    expect(list!.view.row.actions).toEqual(['start', 'resume', 'shutdown', 'reboot', 'suspend', 'reset', 'destroy', 'console', 'enable_console', 'settings_open', 'delete']);
     expect(list!.view.row.inline.md).toBeLessThanOrEqual(2);
     expect(list!.view.row.inline.lg).toBeGreaterThanOrEqual(2);
     // The old per-action columns are gone: no table that lists all seven row actions.
@@ -1154,6 +1189,85 @@ exit 0
 });
 
 
+describe('vm hardware settings (libvirt)', () => {
+  const log = (name: string) => path.join(TEST_ROOT, name);
+  const readLog = (name: string) => { try { return fs.readFileSync(log(name), 'utf8'); } catch { return ''; } };
+  const clear = () => { fs.rmSync(log('virsh.log'), { force: true }); };
+  const settingsVirsh = (state = 'shut off') => `#!/bin/sh
+echo "$*" >> "$BOSUN_TEST_ROOT/virsh.log"
+case "$*" in
+  *"net-list"*) echo default; exit 0 ;;
+  *"list --all"*) exit 0 ;;
+  *domstate*) echo "${state}"; exit 0 ;;
+  *domiflist*) printf ' Interface   Type      Source    Model    MAC\n-------------------------------------------------------\n vnet0       network   default   virtio   52:54:00:AA:BB:CC\n'; exit 0 ;;
+  *setvcpus*|*setmaxmem*|*setmem*|*attach-interface*|*detach-interface*|*domif-setlink*) exit 0 ;;
+esac
+exit 0
+`;
+
+  it('validates CPUs, memory, dynamic memory and adapters before changing anything', () => {
+    clear();
+    const base = { backend: 'libvirt', id: UUID_A, access: 'direct' };
+    for (const [params, message] of [
+      [{ ...base, cpus: '0' }, 'CPUs must be between'],
+      [{ ...base, cpus: '999' }, 'CPUs must be between'],
+      [{ ...base, memory_mb: '513' }, '256 MiB steps'],
+      [{ ...base, memory_mb: '256' }, '256 MiB steps'],
+      [{ ...base, dynamic_memory: 'true' }, 'Hyper-V setting'],
+      [{ ...base, nic_action: 'remove', nic: 'not-a-mac' }, 'MAC address'],
+    ] as const) {
+      const r = runScript('settings.sh', params, { virsh: settingsVirsh() });
+      expect(r.status, JSON.stringify(params)).not.toBe(0);
+      expect(r.stdout, JSON.stringify(params)).toContain(message);
+      expect(readLog('virsh.log'), JSON.stringify(params)).toBe('');
+    }
+    const badAdapter = runScript('settings.sh', { ...base, nic_action: 'remove', nic: '52:54:00:AA:BB:CD' }, { virsh: settingsVirsh() });
+    expect(badAdapter.status).not.toBe(0);
+    expect(badAdapter.stdout).toContain('was not found');
+    expect(readLog('virsh.log')).not.toContain('detach-interface');
+  });
+
+  it('sets vCPUs and memory with --config, and says they apply at the next boot', () => {
+    clear();
+    const r = runScript('settings.sh', {
+      backend: 'libvirt', id: UUID_A, cpus: '4', memory_mb: '2048', dynamic_memory: '', nic_action: '', network: 'none', nic: '', access: 'direct',
+    }, { virsh: settingsVirsh('running') });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('CPUs 4; memory 2048 MiB');
+    expect(r.stdout).toContain('take effect at the next boot');
+    const calls = readLog('virsh.log');
+    expect(calls).toContain('setvcpus ' + UUID_A + ' 4 --config --maximum');
+    expect(calls).toContain('setvcpus ' + UUID_A + ' 4 --config');
+    expect(calls).toContain('setmaxmem ' + UUID_A + ' 2097152 --config');
+    expect(calls).toContain('setmem ' + UUID_A + ' 2097152 --config');
+    expect(calls).not.toContain('setvcpus ' + UUID_A + ' 4 --live');
+  });
+
+  it('adds, connects and removes adapters with config and live flags as the state allows', () => {
+    clear();
+    const add = runScript('settings.sh', {
+      backend: 'libvirt', id: UUID_A, cpus: '', memory_mb: '', dynamic_memory: '', nic_action: 'add', network: 'network=default', nic: '', access: 'direct',
+    }, { virsh: settingsVirsh('running') });
+    expect(add.status, add.stderr).toBe(0);
+    expect(readLog('virsh.log')).toContain('attach-interface ' + UUID_A + ' --type network --source default --model virtio --config --live');
+
+    clear();
+    const connect = runScript('settings.sh', {
+      backend: 'libvirt', id: UUID_A, cpus: '', memory_mb: '', dynamic_memory: '', nic_action: 'connect', network: 'network=default', nic: '52:54:00:AA:BB:CC', access: 'direct',
+    }, { virsh: settingsVirsh('shut off') });
+    expect(connect.status, connect.stderr).toBe(0);
+    expect(readLog('virsh.log')).toContain('domif-setlink ' + UUID_A + ' 52:54:00:AA:BB:CC up --config');
+    expect(readLog('virsh.log')).not.toContain('--live');
+
+    clear();
+    const remove = runScript('settings.sh', {
+      backend: 'libvirt', id: UUID_A, cpus: '', memory_mb: '', dynamic_memory: '', nic_action: 'remove', network: 'none', nic: '52:54:00:AA:BB:CC', access: 'direct',
+    }, { virsh: settingsVirsh('running') });
+    expect(remove.status, remove.stderr).toBe(0);
+    expect(readLog('virsh.log')).toContain('detach-interface ' + UUID_A + ' --type network --mac 52:54:00:AA:BB:CC --config --live');
+  });
+});
+
 describe('vm create and delete (Hyper-V)', () => {
   it('writes the live-verified Generation 2 recipe into create-iso.ps1', () => {
     const t = read('create-iso.ps1');
@@ -1325,8 +1439,81 @@ function Start-Sleep { param($Milliseconds) }
     expect(linux.stdout).not.toContain('PressKey');
   });
 
+  it('validates settings and reports the available Hyper-V switches', () => {
+    if (!hasPwsh) return;
+    const stub = `
+$script:log = @()
+$script:state = 'Off'
+function Get-VM { param($Id,$ErrorAction) [pscustomobject]@{ Name='lab'; State=$script:state; ProcessorCount=2; DynamicMemoryEnabled=$false } }
+function Get-VMSwitch { param($Name,$ErrorAction)
+  if ($Name -eq 'Lab') { [pscustomobject]@{ Name='Lab' } }
+  elseif ($Name) { return }
+  else { @([pscustomobject]@{Name='Lab'},[pscustomobject]@{Name='Other'}) }
+}
+function Get-VMNetworkAdapter { param($VM,$Name,$ErrorAction) if ($Name -eq 'Network Adapter') { [pscustomobject]@{Name='Network Adapter'} } }
+function Set-VMProcessor { param($VM,$Count) $script:log += "CPU $Count" }
+function Set-VMMemory { param($VM,$StartupBytes,$DynamicMemory) $script:log += "MEM $StartupBytes $DynamicMemory" }
+function Add-VMNetworkAdapter { param($VM,$SwitchName,$Name) $script:log += "ADD $SwitchName $Name" }
+function Connect-VMNetworkAdapter { param($VMNetworkAdapter,$SwitchName) $script:log += "CONNECT $SwitchName" }
+function Disconnect-VMNetworkAdapter { param($VMNetworkAdapter) $script:log += 'DISCONNECT' }
+function Remove-VMNetworkAdapter { param($VMNetworkAdapter) $script:log += 'REMOVE' }
+`;
+    const base = { backend: 'hyperv', id: UUID_A, cpus: '', memory_mb: '', dynamic_memory: '', nic_action: '', network: 'none', nic: '', access: 'direct' };
+    const running = runHyperv('settings.ps1', stub.replace("$script:state = 'Off'", "$script:state = 'Running'"), { ...base, cpus: '4' });
+    expect(running.status).not.toBe(0);
+    expect(running.stdout).toContain('Power the VM off first');
+    expect(running.stdout).not.toContain('CPU 4');
+    const badSwitch = runHyperv('settings.ps1', stub, { ...base, nic_action: 'add', network: 'switch=Nope' });
+    expect(badSwitch.status).not.toBe(0);
+    expect(badSwitch.stdout).toContain('available: Lab, Other');
+    expect(badSwitch.stdout).not.toContain('ADD');
+  });
+
+  it('changes CPUs, memory and dynamic memory on a stopped Hyper-V VM', () => {
+    if (!hasPwsh) return;
+    const stub = `
+$script:log = @()
+function Get-VM { param($Id,$ErrorAction) [pscustomobject]@{ Name='lab'; State='Off'; ProcessorCount=2; DynamicMemoryEnabled=$false } }
+function Set-VMProcessor { param($VM,$Count) $script:log += "CPU $Count" }
+function Set-VMMemory { param($VM,$StartupBytes,$DynamicMemory) $script:log += "MEM $StartupBytes $DynamicMemory" }
+`;
+    const r = runHyperv('settings.ps1', stub, { backend: 'hyperv', id: UUID_A, cpus: '2', memory_mb: '4096', dynamic_memory: 'true', nic_action: '', network: 'none', nic: '', access: 'direct' });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('DONE CPUs 2; memory 4096 MiB; dynamic memory true.');
+    expect(r.stdout).toContain('CPU 2');
+    expect(r.stdout).toContain('MEM 4294967296');
+    expect(r.stdout).toContain('MEM  True');
+  });
+
+  it('adds, connects, disconnects and removes Hyper-V adapters while running', () => {
+    if (!hasPwsh) return;
+    const stub = `
+$script:log = @()
+function Get-VM { param($Id,$ErrorAction) [pscustomobject]@{ Name='lab'; State='Running'; ProcessorCount=2; DynamicMemoryEnabled=$false } }
+function Get-VMSwitch { param($Name,$ErrorAction) if ($Name -eq 'Lab') { [pscustomobject]@{ Name='Lab' } } }
+function Get-VMNetworkAdapter { param($VM,$Name,$ErrorAction) if ($Name -eq 'Network Adapter') { [pscustomobject]@{Name='Network Adapter'} } }
+function Add-VMNetworkAdapter { param($VM,$SwitchName,$Name) $script:log += "ADD $SwitchName $Name" }
+function Connect-VMNetworkAdapter { param($VMNetworkAdapter,$SwitchName) $script:log += "CONNECT $SwitchName" }
+function Disconnect-VMNetworkAdapter { param($VMNetworkAdapter) $script:log += 'DISCONNECT' }
+function Remove-VMNetworkAdapter { param($VMNetworkAdapter) $script:log += 'REMOVE' }
+`;
+    const base = { backend: 'hyperv', id: UUID_A, cpus: '', memory_mb: '', dynamic_memory: '', network: 'switch=Lab', nic: 'Network Adapter', access: 'direct' };
+    const add = runHyperv('settings.ps1', stub, { ...base, nic_action: 'add', nic: '' });
+    expect(add.status, add.stderr).toBe(0);
+    expect(add.stdout).toContain('ADD Lab');
+    const connect = runHyperv('settings.ps1', stub, { ...base, nic_action: 'connect' });
+    expect(connect.status, connect.stderr).toBe(0);
+    expect(connect.stdout).toContain('CONNECT Lab');
+    const disconnect = runHyperv('settings.ps1', stub, { ...base, nic_action: 'disconnect' });
+    expect(disconnect.status, disconnect.stderr).toBe(0);
+    expect(disconnect.stdout).toContain('DISCONNECT');
+    const remove = runHyperv('settings.ps1', stub, { ...base, nic_action: 'remove' });
+    expect(remove.status, remove.stderr).toBe(0);
+    expect(remove.stdout).toContain('REMOVE');
+  });
+
   it('reads every declared parameter from BOSUN_PARAM_* in the new Windows scripts', () => {
-    for (const file of ['create-iso.ps1', 'delete-vm.ps1', 'download-iso.ps1', 'inventory.ps1', 'create-cloud.ps1', 'fetch-image.ps1', 'install-swtpm.ps1']) {
+    for (const file of ['create-iso.ps1', 'delete-vm.ps1', 'settings.ps1', 'download-iso.ps1', 'inventory.ps1', 'create-cloud.ps1', 'fetch-image.ps1', 'install-swtpm.ps1']) {
       const id = file.replace(/\.ps1$/, '').replace(/-/g, '_');
       const declared = Object.keys(scriptSpec(id).params ?? {});
       const text = read(file);
@@ -1561,7 +1748,8 @@ describe('vm vms.sh', () => {
     expect(byName['test-nested-a']).toMatchObject({
       backend: 'libvirt', backend_name: 'libvirt / KVM', id: UUID_A, name: 'test-nested-a', state: 'running',
       vcpus: 1, memory_mb: 128, disk_gb: 0, uptime: 4321, uptime_text: '1 h 12 min', autostart: 'never',
-      os: 'org.ubuntu.ubuntu 24.04', kind: 'vm', access: '',
+      os: 'org.ubuntu.ubuntu 24.04', kind: 'vm', access: '', dynamic_memory: null,
+      nics: [{ id: '52:54:00:AA:BB:CC', name: 'vnet0', mac: '52:54:00:AA:BB:CC', network: 'network=default', label: 'vnet0 (network=default) 52:54:00:AA:BB:CC' }],
     });
     expect(byName['test-nested-a'].detail_text).toBe(
       'libvirt / KVM · 1 vCPU · 128 MiB · 0 GB · up 1 h 12 min · autostart never · org.ubuntu.ubuntu 24.04');
@@ -1720,13 +1908,21 @@ function Get-Service { param($Name) [pscustomobject]@{ Status = 'Running' } }
 function Get-VM { param($ErrorAction, $Id)
   [pscustomobject]@{ Id = [guid]'${UUID_A}'; Name = 'test-nested-a'; State = 'Running'; ProcessorCount = 1
     MemoryAssigned = 134217728; MemoryStartup = 134217728; Uptime = [timespan]::FromSeconds(3600)
+    DynamicMemoryEnabled = $false
     AutomaticStartAction = 'Nothing'; KVPItems = @([pscustomobject]@{ Name = 'OSName'; Data = 'Ubuntu 24.04' }) },
   [pscustomobject]@{ Id = [guid]'${UUID_B}'; Name = 'test-nested-b'; State = 'Off'; ProcessorCount = 2
     MemoryAssigned = 0; MemoryStartup = 536870912; Uptime = $null
+    DynamicMemoryEnabled = $true
     AutomaticStartAction = 'StartIfRunning'; KVPItems = @() },
   [pscustomobject]@{ Id = [guid]'${UUID_C}'; Name = 'test-nested-c'; State = 'Off'; ProcessorCount = 1
     MemoryAssigned = 0; MemoryStartup = 268435456; Uptime = $null
+    DynamicMemoryEnabled = $false
     AutomaticStartAction = 'Always'; KVPItems = @() }
+}
+function Get-VMNetworkAdapter { param($VM, $Name, $ErrorAction)
+  if ($VM.Name -eq 'test-nested-a' -and (-not $Name -or $Name -eq 'Network Adapter')) {
+    [pscustomobject]@{ Name = 'Network Adapter'; SwitchName = 'Lab'; MacAddress = '00-15-5D-00-00-01' }
+  }
 }
 function Get-VMHardDiskDrive { param($VM) }
 function Get-VHD { param($Path) [pscustomobject]@{ Size = 10737418240 } }
@@ -2235,7 +2431,7 @@ function Get-Command { param($Name,$ErrorAction) if ($Name -eq 'Get-VM') { [pscu
 
 
 describe('vm PowerShell scripts', () => {
-  it.each(['detect.ps1', 'vms.ps1', 'control.ps1', 'install.ps1', 'display.ps1', 'console-screenshot.ps1', 'console-input.ps1', 'lib/hyperv.ps1', 'lib/hyperv_detect.ps1', 'lib/hyperv_console.ps1', 'lib/scan.ps1'])('%s parses', (file) => {
+  it.each(['detect.ps1', 'vms.ps1', 'control.ps1', 'settings.ps1', 'install.ps1', 'display.ps1', 'console-screenshot.ps1', 'console-input.ps1', 'lib/hyperv.ps1', 'lib/hyperv_detect.ps1', 'lib/hyperv_console.ps1', 'lib/scan.ps1'])('%s parses', (file) => {
     if (!hasPwsh) return;
     const target = path.join(vmDir, 'scripts', file).replace(/'/g, "''");
     const r = spawnSync('pwsh', ['-NoProfile', '-Command',
@@ -2260,7 +2456,8 @@ describe('vm PowerShell scripts', () => {
     expect(doc.vms[0]).toMatchObject({
       backend: 'hyperv', backend_name: 'Hyper-V', id: UUID_A, name: 'test-nested-a', state: 'running',
       vcpus: 1, memory_mb: 128, disk_gb: 0, uptime: 3600, autostart: 'never', os: 'Ubuntu 24.04', kind: 'vm', access: '',
-      console: 'snapshot', console_available: true, console_note: '',
+      console: 'snapshot', console_available: true, console_note: '', dynamic_memory: false,
+      nics: [{ id: 'Network Adapter', name: 'Network Adapter', mac: '00-15-5D-00-00-01', network: 'switch=Lab', label: 'Network Adapter (switch=Lab) 00-15-5D-00-00-01' }],
     });
     expect(doc.vms[1]).toMatchObject({ state: 'shut off', vcpus: 2, memory_mb: 512, uptime: null, autostart: 'if-running', os: '' });
     expect(doc.vms[2]).toMatchObject({ autostart: 'always' });

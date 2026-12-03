@@ -19,9 +19,18 @@ function HVRow($v) {
   $d += "autostart $a"
   if ($os) { $d += $os }
   $consoleNote = if ($s -in @('running', 'paused')) { '' } else { 'Start the VM to open its console' }
+  $nics = @(Get-VMNetworkAdapter -VM $v -ErrorAction SilentlyContinue | ForEach-Object {
+    $net = if ($_.SwitchName) { 'switch=' + $_.SwitchName } else { '' }
+    $mac = [string]$_.MacAddress
+    $label = [string]$_.Name
+    if ($net) { $label += ' (' + $net + ')' }
+    if ($mac) { $label += ' ' + $mac }
+    [ordered]@{ id = [string]$_.Name; name = [string]$_.Name; mac = $mac; network = $net; label = $label }
+  })
   [ordered]@{ backend = 'hyperv'; backend_name = 'Hyper-V'; id = [string]$v.Id; name = [string]$v.Name; state = $s
     vcpus = [int]$v.ProcessorCount; memory_mb = [int]($m / 1MB); disk_gb = $gb; uptime = $up; uptime_text = (FmtUp $up)
     detail_text = ($d -join ' · '); autostart = $a; os = $os; kind = 'vm'; access = ''
+    dynamic_memory = [bool]$v.DynamicMemoryEnabled; nics = @($nics)
     console = 'snapshot'; console_available = $true; console_note = $consoleNote }
 }
 
