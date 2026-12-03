@@ -249,7 +249,7 @@ function Install-Helper {
     } catch {}
   }
   $note = ''
-  if ($restart) { $note = ' (restart needed to finish PawnIO)' }
+  if ($restart) { $note = ' (restart Windows, then run Install again to finish PawnIO)' }
   if ($fresh -and $null -ne $reading) { Write-Output ('DONE Sensor helper installed; ' + $name + ' reads ' + [math]::Round($reading, 1) + ' C' + $note) }
   elseif ($fresh) { Write-Output ('DONE Sensor helper running, but this CPU reports no temperature sensors (common in virtual machines)' + $note) }
   elseif ($restart) { Write-Output 'DONE Sensor helper installed; restart Windows, then run Install again to finish the PawnIO driver install' }
