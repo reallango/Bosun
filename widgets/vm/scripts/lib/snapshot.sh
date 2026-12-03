@@ -73,21 +73,25 @@ snap_internal_ok() {
   [ -z "$_bad" ]
 }
 
-# Snapshot names in tree order as name|parent (parent empty for a root). --name --tree indents by depth; the stack
-# makes the parent the nearest line with a smaller indent, so names with spaces stay intact.
+# Snapshot names, one per line. Real virsh refuses `--tree` together with `--name` (they are mutually exclusive), so
+# names and parents are read separately: this list, then snapshot-dumpxml (or snapshot-info) for each parent.
+snap_names() {
+  _raw=$(mktemp 2>/dev/null) || return 1
+  if ! run $virsh_cmd snapshot-list --name "$1" > "$_raw" 2>/dev/null; then rm -f "$_raw"; return 1; fi
+  tr -d '\r' < "$_raw" | sed '/^[[:space:]]*$/d'
+  rm -f "$_raw"
+}
+
+# Snapshot names as name|parent (parent empty for a root). The order is the backend's; callers that need tree order
+# (deletion, retention) build the parent map themselves, so parsing virsh's indented tree is not needed.
 snap_tree() {
-  run $virsh_cmd snapshot-list --name --tree "$1" | awk '
-    {
-      line = $0
-      match(line, /^ */); d = RLENGTH
-      name = substr(line, d + 1)
-      sub(/[ \t]+$/, "", name)
-      if (name == "") next
-      while (top > 0 && ind[top] >= d) top--
-      parent = (top > 0) ? nm[top] : ""
-      print name "|" parent
-      top++; ind[top] = d; nm[top] = name
-    }'
+  _names=$(mktemp 2>/dev/null) || _names=/tmp/bosun-snapnames.$$
+  if ! snap_names "$1" > "$_names"; then rm -f "$_names"; return 1; fi
+  while IFS= read -r _name; do
+    [ -n "$_name" ] || continue
+    printf '%s|%s\n' "$_name" "$(snap_parent "$1" "$_name")"
+  done < "$_names"
+  rm -f "$_names"
 }
 
 # Every descendant of a snapshot, parents before children.
@@ -293,7 +297,15 @@ snap_create_external() {
   _id=$1; _name=$2; _desc=$3; _mem=$4
   _disks=$(snap_disks "$_id")
   [ -n "$_disks" ] || { SNAP_ERROR='the VM has no disk to snapshot'; return 1; }
-  set -- snapshot-create-as "$_id" "$_name" "$_desc" --disk-only --atomic
+  # `--disk-only` and `--memspec` are mutually exclusive in real virsh ("memory state cannot be saved with offline or
+  # disk-only snapshot"). A memory snapshot is an external snapshot without --disk-only; disk-only is used otherwise.
+  # `--atomic` is a disk-only option, so it is not passed with --memspec.
+  set -- snapshot-create-as "$_id" "$_name" "$_desc"
+  if [ "$_mem" = true ]; then
+    :
+  else
+    set -- "$@" --disk-only --atomic
+  fi
   _first=''
   _n=0
   while IFS='|' read -r _target _file _fmt; do
@@ -323,16 +335,65 @@ EOF
   return 0
 }
 
+# Overlay files Bosun created for one external snapshot. Only our `<disk>.<snapshot>.qcow2` and `<disk>.<snapshot>.mem`
+# names are listed, and only for a snapshot carrying the Bosun marker, so an external snapshot made by someone else is
+# never touched.
+snap_overlay_files() {
+  [ "$(snap_location "$1" "$2")" = external ] || return 0
+  snap_is_bosun "$1" "$2" || return 0
+  _safe=$(printf '%s' "$2" | tr -c 'A-Za-z0-9._-' '_')
+  snap_dumpxml "$1" "$2" | sed 's/></>\n</g' |
+    sed -n -e "s/.*<source file='\([^']*\)'.*/\1/p" -e "s/.*<memory [^>]*file='\([^']*\)'.*/\1/p" |
+    while IFS= read -r _f; do
+      case "$_f" in
+        *."$_safe".qcow2|*."$2".mem) printf '%s\n' "$_f" ;;
+      esac
+    done
+}
+
+# Remove the overlay files libvirt left behind after a successful delete, but never a file still named by the domain or
+# by another snapshot. If the remaining XML cannot be read, leave every file in place: a wrong rm loses data.
+snap_remove_overlays() {
+  _id=$1; _files=$2
+  [ -s "$_files" ] || return 0
+  _refs=$(mktemp 2>/dev/null) || return 0
+  _names=$(mktemp 2>/dev/null) || { rm -f "$_refs"; return 0; }
+  _ok=true
+  snap_xml "$_id" >> "$_refs" || _ok=false
+  run $virsh_cmd dumpxml "$_id" >> "$_refs" 2>/dev/null || _ok=false
+  snap_names "$_id" > "$_names" || _ok=false
+  while IFS= read -r _n; do
+    [ -n "$_n" ] || continue
+    snap_dumpxml "$_id" "$_n" >> "$_refs" || _ok=false
+  done < "$_names"
+  if [ "$_ok" = true ]; then
+    while IFS= read -r _f; do
+      [ -n "$_f" ] || continue
+      if grep -Fq "file='$_f'" "$_refs" || grep -Fq "file=\"$_f\"" "$_refs"; then continue; fi
+      $S rm -f "$_f" 2>/dev/null || true
+    done < "$_files"
+  fi
+  rm -f "$_refs" "$_names"
+}
+
 snap_delete_one() {
   _sid=$1; _sname=$2
+  _loc=$(snap_location "$_sid" "$_sname")
+  if [ "$_loc" = external ]; then
+    _verr=$(snap_require_external 9.0 delete) || { printf '%s\n' "$_verr"; return 1; }
+  fi
+  _files=$(mktemp 2>/dev/null) || _files=/tmp/bosun-snapfiles.$$
+  snap_overlay_files "$_sid" "$_sname" > "$_files"
   _err=$(mktemp 2>/dev/null) || _err=/tmp/bosun-snapdel.$$
   if ! snap_run_t $virsh_cmd snapshot-delete "$_sid" "$_sname" >/dev/null 2>"$_err"; then
     _why=$(snap_error_reason "$_err")
-    rm -f "$_err"
+    rm -f "$_err" "$_files"
     printf 'ERROR: libvirt could not delete the snapshot %s: %s\n' "$_sname" "${_why:-no reason given}"
     return 1
   fi
   rm -f "$_err"
+  snap_remove_overlays "$_sid" "$_files"
+  rm -f "$_files"
   return 0
 }
 

@@ -142,7 +142,8 @@
                 "type": "string",
                 "maxLength": 200,
                 "pattern": "^[a-z_,]*$",
-                "description": "The usable backend ids the scan found, comma separated."
+                "description": "The usable backend ids the scan found, comma separated; none before a scan.",
+                "default": "none"
               },
               "access": {
                 "type": "string",
@@ -4149,156 +4150,6 @@
                 "type": "jobProgress"
               },
               {
-                "type": "editor",
-                "fields": [
-                  {
-                    "name": "name",
-                    "label": "Name",
-                    "input": "text",
-                    "placeholder": "bosun-YYYYMMDD-HHMMSS"
-                  },
-                  {
-                    "name": "description",
-                    "label": "Description",
-                    "input": "text"
-                  },
-                  {
-                    "name": "memory",
-                    "label": "Include memory (a running VM)",
-                    "input": "checkbox",
-                    "default": "true"
-                  },
-                  {
-                    "name": "keep_last",
-                    "label": "Keep only the last",
-                    "input": "number",
-                    "placeholder": "keep all",
-                    "help": "1-50; empty keeps every snapshot. Only snapshots Bosun created are removed."
-                  }
-                ],
-                "submits": [
-                  {
-                    "action": "snapshot_create",
-                    "label": "Take snapshot",
-                    "style": "primary",
-                    "params": {
-                      "backend": "context.backend",
-                      "id": "context.id",
-                      "name": "values.name",
-                      "description": "values.description",
-                      "memory": "values.memory",
-                      "keep_last": "values.keep_last",
-                      "access": "config.vm.access"
-                    }
-                  }
-                ],
-                "tabs": [
-                  {
-                    "id": "create",
-                    "label": "Take snapshot"
-                  }
-                ]
-              },
-              {
-                "type": "kv",
-                "items": [
-                  {
-                    "label": "Checkpoint type",
-                    "value": "{datasets.snapshots.vm.checkpoint_type}",
-                    "format": "text"
-                  },
-                  {
-                    "label": "Automatic checkpoints",
-                    "value": "{datasets.snapshots.vm.auto_checkpoints}",
-                    "format": "text"
-                  }
-                ],
-                "when": {
-                  "field": "context.backend",
-                  "equals": "hyperv"
-                }
-              },
-              {
-                "type": "editor",
-                "when": {
-                  "field": "context.backend",
-                  "equals": "hyperv"
-                },
-                "fields": [
-                  {
-                    "name": "backend",
-                    "label": "Backend",
-                    "input": "text",
-                    "value": "context.backend",
-                    "transient": true,
-                    "when": {
-                      "field": "values.backend",
-                      "equals": "__never__"
-                    }
-                  },
-                  {
-                    "name": "checkpoint_type",
-                    "label": "Checkpoint type",
-                    "input": "select",
-                    "value": "datasets.snapshots.vm.checkpoint_type",
-                    "options": [
-                      {
-                        "value": "Standard",
-                        "label": "Standard (includes memory)"
-                      },
-                      {
-                        "value": "Production",
-                        "label": "Production (no memory)"
-                      },
-                      {
-                        "value": "ProductionOnly",
-                        "label": "Production only (no memory)"
-                      }
-                    ]
-                  },
-                  {
-                    "name": "auto_checkpoints",
-                    "label": "Automatic checkpoints",
-                    "input": "select",
-                    "default": "",
-                    "options": [
-                      {
-                        "value": "",
-                        "label": "Leave unchanged"
-                      },
-                      {
-                        "value": "true",
-                        "label": "On"
-                      },
-                      {
-                        "value": "false",
-                        "label": "Off"
-                      }
-                    ]
-                  }
-                ],
-                "submits": [
-                  {
-                    "action": "checkpoint_settings",
-                    "label": "Save checkpoint settings",
-                    "style": "primary",
-                    "params": {
-                      "backend": "context.backend",
-                      "id": "context.id",
-                      "checkpoint_type": "values.checkpoint_type",
-                      "auto_checkpoints": "values.auto_checkpoints",
-                      "access": "config.vm.access"
-                    }
-                  }
-                ],
-                "tabs": [
-                  {
-                    "id": "checkpoint",
-                    "label": "Checkpoint settings"
-                  }
-                ]
-              },
-              {
                 "type": "view",
                 "path": "datasets.snapshots.rows",
                 "view": {
@@ -4373,11 +4224,160 @@
                   ],
                   "rowActions": [
                     "snapshot_revert",
+                    "snapshot_rename_open",
                     "snapshot_delete",
-                    "snapshot_delete_tree",
-                    "snapshot_rename_open"
+                    "snapshot_delete_tree"
                   ]
                 }
+              },
+              {
+                "type": "editor",
+                "fields": [
+                  {
+                    "name": "name",
+                    "label": "Name",
+                    "input": "text",
+                    "placeholder": "bosun-YYYYMMDD-HHMMSS"
+                  },
+                  {
+                    "name": "description",
+                    "label": "Description",
+                    "input": "text"
+                  },
+                  {
+                    "name": "memory",
+                    "label": "Include memory (a running VM)",
+                    "input": "checkbox",
+                    "default": "true"
+                  },
+                  {
+                    "name": "keep_last",
+                    "label": "Keep only the last",
+                    "input": "number",
+                    "placeholder": "keep all",
+                    "help": "1-50; empty keeps every snapshot. Only snapshots Bosun created are removed."
+                  }
+                ],
+                "submits": [
+                  {
+                    "action": "snapshot_create",
+                    "label": "Take snapshot",
+                    "style": "primary",
+                    "params": {
+                      "backend": "context.backend",
+                      "id": "context.id",
+                      "name": "values.name",
+                      "description": "values.description",
+                      "memory": "values.memory",
+                      "keep_last": "values.keep_last",
+                      "access": "config.vm.access"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "section",
+                "title": "Checkpoint settings",
+                "defaultOpen": false,
+                "when": {
+                  "field": "context.backend",
+                  "equals": "hyperv"
+                },
+                "blocks": [
+                  {
+                    "type": "kv",
+                    "items": [
+                      {
+                        "label": "Checkpoint type",
+                        "value": "{datasets.snapshots.vm.checkpoint_type}",
+                        "format": "text"
+                      },
+                      {
+                        "label": "Automatic checkpoints",
+                        "value": "{datasets.snapshots.vm.auto_checkpoints_text}",
+                        "format": "text"
+                      }
+                    ],
+                    "when": {
+                      "field": "context.backend",
+                      "equals": "hyperv"
+                    }
+                  },
+                  {
+                    "type": "editor",
+                    "when": {
+                      "field": "context.backend",
+                      "equals": "hyperv"
+                    },
+                    "fields": [
+                      {
+                        "name": "backend",
+                        "label": "Backend",
+                        "input": "text",
+                        "value": "context.backend",
+                        "transient": true,
+                        "when": {
+                          "field": "values.backend",
+                          "equals": "__never__"
+                        }
+                      },
+                      {
+                        "name": "checkpoint_type",
+                        "label": "Checkpoint type",
+                        "input": "select",
+                        "value": "datasets.snapshots.vm.checkpoint_type",
+                        "options": [
+                          {
+                            "value": "Standard",
+                            "label": "Standard (includes memory)"
+                          },
+                          {
+                            "value": "Production",
+                            "label": "Production (no memory)"
+                          },
+                          {
+                            "value": "ProductionOnly",
+                            "label": "Production only (no memory)"
+                          }
+                        ]
+                      },
+                      {
+                        "name": "auto_checkpoints",
+                        "label": "Automatic checkpoints",
+                        "input": "select",
+                        "default": "",
+                        "options": [
+                          {
+                            "value": "",
+                            "label": "Leave unchanged"
+                          },
+                          {
+                            "value": "true",
+                            "label": "On"
+                          },
+                          {
+                            "value": "false",
+                            "label": "Off"
+                          }
+                        ]
+                      }
+                    ],
+                    "submits": [
+                      {
+                        "action": "checkpoint_settings",
+                        "label": "Save checkpoint settings",
+                        "style": "primary",
+                        "params": {
+                          "backend": "context.backend",
+                          "id": "context.id",
+                          "checkpoint_type": "values.checkpoint_type",
+                          "auto_checkpoints": "values.auto_checkpoints",
+                          "access": "config.vm.access"
+                        }
+                      }
+                    ]
+                  }
+                ]
               }
             ]
           },
@@ -4608,9 +4608,121 @@
                             "format": "text"
                           },
                           {
-                            "label": "Host",
-                            "value": "{config.vm.host}",
-                            "format": "text"
+                            "label": "OS",
+                            "value": "{config.vm.host.os}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.os",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Edition",
+                            "value": "{config.vm.host.edition}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.edition",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Hyper-V enabled",
+                            "value": "{config.vm.host.hyperv_enabled}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.hyperv_enabled",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Hyper-V capable",
+                            "value": "{config.vm.host.hyperv_capable}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.hyperv_capable",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Firmware virtualization",
+                            "value": "{config.vm.host.virtualization_firmware_enabled}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.virtualization_firmware_enabled",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Hypervisor present",
+                            "value": "{config.vm.host.hypervisor_present}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.hypervisor_present",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "KVM",
+                            "value": "{config.vm.host.kvm}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.kvm",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "CPU virtualization",
+                            "value": "{config.vm.host.cpu_virt}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.cpu_virt",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Nested virtualization",
+                            "value": "{config.vm.host.nested}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.nested",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Is a VM",
+                            "value": "{config.vm.host.is_vm}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.is_vm",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Virtualization",
+                            "value": "{config.vm.host.virt}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.virt",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Distribution family",
+                            "value": "{config.vm.host.id_like}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.id_like",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Package manager",
+                            "value": "{config.vm.host.package_manager}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.package_manager",
+                              "exists": true
+                            }
                           }
                         ]
                       },
@@ -4668,11 +4780,7 @@
                           "new_cloud",
                           "download_iso_open",
                           "fetch_image_open"
-                        ],
-                        "when": {
-                          "field": "config.vm.creatable",
-                          "equals": true
-                        }
+                        ]
                       },
                       {
                         "type": "buttons",
@@ -4797,12 +4905,12 @@
                             },
                             {
                               "title": "Memory",
-                              "value": "{memory_mb}",
+                              "value": "{memory_text}",
                               "format": "text"
                             },
                             {
                               "title": "Disk",
-                              "value": "{disk_gb}",
+                              "value": "{disk_text}",
                               "format": "text"
                             },
                             {
@@ -5049,7 +5157,7 @@
                   {
                     "id": "networks",
                     "label": "Networks",
-                    "count": "datasets.inventory.networks",
+                    "count": "datasets.inventory.network_rows",
                     "blocks": [
                       {
                         "type": "text",
@@ -5057,26 +5165,32 @@
                       },
                       {
                         "type": "view",
-                        "path": "datasets.inventory.networks",
+                        "path": "datasets.inventory.network_rows",
                         "view": {
                           "type": "table",
                           "empty": "No networks or bridges found",
                           "columns": [
                             {
-                              "title": "Value",
-                              "value": "{value}",
+                              "title": "Name",
+                              "value": "{name}",
                               "format": "text"
                             },
                             {
-                              "title": "Label",
-                              "value": "{label}",
+                              "title": "Type",
+                              "value": "{type}",
+                              "format": "text"
+                            },
+                            {
+                              "title": "Details",
+                              "value": "{details}",
                               "format": "text"
                             }
                           ],
                           "filter": {
                             "fields": [
-                              "value",
-                              "label"
+                              "name",
+                              "type",
+                              "details"
                             ],
                             "placeholder": "Filter"
                           }
@@ -5107,9 +5221,121 @@
                             "format": "text"
                           },
                           {
-                            "label": "Host",
-                            "value": "{config.vm.host}",
-                            "format": "text"
+                            "label": "OS",
+                            "value": "{config.vm.host.os}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.os",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Edition",
+                            "value": "{config.vm.host.edition}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.edition",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Hyper-V enabled",
+                            "value": "{config.vm.host.hyperv_enabled}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.hyperv_enabled",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Hyper-V capable",
+                            "value": "{config.vm.host.hyperv_capable}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.hyperv_capable",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Firmware virtualization",
+                            "value": "{config.vm.host.virtualization_firmware_enabled}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.virtualization_firmware_enabled",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Hypervisor present",
+                            "value": "{config.vm.host.hypervisor_present}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.hypervisor_present",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "KVM",
+                            "value": "{config.vm.host.kvm}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.kvm",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "CPU virtualization",
+                            "value": "{config.vm.host.cpu_virt}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.cpu_virt",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Nested virtualization",
+                            "value": "{config.vm.host.nested}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.nested",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Is a VM",
+                            "value": "{config.vm.host.is_vm}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.is_vm",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Virtualization",
+                            "value": "{config.vm.host.virt}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.virt",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Distribution family",
+                            "value": "{config.vm.host.id_like}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.id_like",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Package manager",
+                            "value": "{config.vm.host.package_manager}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.package_manager",
+                              "exists": true
+                            }
                           }
                         ]
                       },
@@ -5144,7 +5370,7 @@
                             },
                             {
                               "title": "VMs",
-                              "value": "{vm_count}",
+                              "value": "{live.vm_count}",
                               "format": "text",
                               "sort": "vm_count"
                             },
@@ -5153,7 +5379,14 @@
                               "value": "{note}",
                               "format": "text"
                             }
-                          ]
+                          ],
+                          "join": {
+                            "path": "datasets.vms.backends",
+                            "on": {
+                              "id": "id"
+                            },
+                            "as": "live"
+                          }
                         },
                         "when": {
                           "field": "config.vm.scanned_at",

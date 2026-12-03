@@ -21,16 +21,35 @@ try {
   $v = Get-VM -Id ([guid]$id) -ErrorAction Stop
   $type = HVCheckpointType $v
   if ($type -eq 'Disabled') { throw 'Checkpoints are disabled for this VM; enable them in Checkpoint settings first.' }
-  if ($name -and @(Get-VMSnapshot -VM $v -Name $name -ErrorAction SilentlyContinue).Count) { throw ('a checkpoint named ' + $name + ' already exists on this VM') }
-  Checkpoint-VM -VM $v -SnapshotName $name -ErrorAction Stop
-  $snap = HVSnapFind $v $name
+  if ($name -and @(Get-VMSnapshot -VM $v -ErrorAction SilentlyContinue | Where-Object { [string]$_.Name -eq [string]$name }).Count) { throw ('a checkpoint named ' + $name + ' already exists on this VM') }
+  $before = @(Get-VMSnapshot -VM $v -ErrorAction SilentlyContinue | ForEach-Object { [string]$_.Id })
+  $snap = @(Checkpoint-VM -VM $v -SnapshotName $name -Passthru -ErrorAction Stop) | Select-Object -Last 1
+  # A stale VM object (or the -Name filter) has returned no snapshot right after a successful Checkpoint-VM. Re-read
+  # the VM and its checkpoint list, and fall back to the id that appeared since the call.
+  if (-not $snap) {
+    $v = Get-VM -Id ([guid]$id) -ErrorAction Stop
+    $snap = HVSnapFind $v $name
+  }
+  if (-not $snap) {
+    # Hyper-V's WMI view can lag a moment behind Checkpoint-VM; give it a few short reads before giving up.
+    for ($i = 0; ($i -lt 4) -and (-not $snap); $i++) {
+      if ($i -gt 0) { Start-Sleep -Milliseconds 300 }
+      $v = Get-VM -Id ([guid]$id) -ErrorAction Stop
+      $snap = HVSnapFind $v $name
+      if (-not $snap) {
+        $new = @(Get-VMSnapshot -VM $v -ErrorAction SilentlyContinue | Where-Object { $before -notcontains [string]$_.Id } | Sort-Object CreationTime)
+        if ($new.Count) { $snap = $new[$new.Count - 1] }
+      }
+    }
+  }
   if (-not $snap) { throw 'Hyper-V created no checkpoint with that name' }
+  $v = Get-VM -Id ([guid]$id) -ErrorAction Stop
   HVSnapMarkerAdd ([string]$v.Id) ([string]$snap.Id) | Out-Null
   $marker = 'bosun: ' + ([string]$description)
   HVSnapSetNotes $v $snap $marker | Out-Null
   $note = ''
-  if ($memory -eq 'true' -and $type -ne 'Standard') { $note = ' Production checkpoints do not include memory state.' }
-  if ($memory -eq 'true' -and $type -eq 'Standard') { $note = ' The checkpoint includes memory state.' }
+  if ($memory -eq 'true' -and -not (HVSnapHasMemory $snap $v.State)) { $note = ' This checkpoint does not include memory state.' }
+  elseif ($memory -eq 'true' -and (HVSnapHasMemory $snap $v.State)) { $note = ' The checkpoint includes memory state.' }
   if ($keep) {
     $ids = @(HVSnapMarkerRead ([string]$v.Id))
     while ($ids.Count -gt [int]$keep) {

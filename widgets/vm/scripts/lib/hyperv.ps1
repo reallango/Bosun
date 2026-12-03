@@ -14,7 +14,11 @@ function HVRow($v) {
   $m = if ($v.MemoryAssigned -gt 0) { $v.MemoryAssigned } else { $v.MemoryStartup }
   $up = if ($s -eq 'running') { [int]$v.Uptime.TotalSeconds } else { $null }
   $gb = if ($b -gt 0) { [math]::Round($b / 1GB, 1) } else { 0 }
-  $d = @('Hyper-V', "$([int]$v.ProcessorCount) vCPU", "$([int]($m / 1MB)) MiB", "$gb GB")
+  $memMb = [int]($m / 1MB)
+  $dash = [string][char]0x2014
+  $memText = if ($memMb -gt 0) { "$memMb MiB" } else { $dash }
+  $diskText = if ($gb -gt 0) { '{0:0.0} GB' -f $gb } else { $dash }
+  $d = @('Hyper-V', "$([int]$v.ProcessorCount) vCPU", $memText, $diskText)
   if ($null -ne $up) { $d += "up $(FmtUp $up)" }
   $d += "autostart $a"
   if ($os) { $d += $os }
@@ -30,9 +34,16 @@ function HVRow($v) {
   $nicsText = if ($nics.Count -eq 1) { '1 adapter' } elseif ($nics.Count -gt 1) { "$($nics.Count) adapters" } else { '' }
   $snaps = @(Get-VMSnapshot -VM $v -ErrorAction SilentlyContinue)
   $curSnap = ''
-  try { if ($v.ParentSnapshot) { $curSnap = [string]$v.ParentSnapshot.Name } } catch {}
+  foreach ($snap in $snaps) {
+    $isCurrent = $false
+    if ($snap.PSObject.Properties.Name -contains 'IsCurrentSnapshot') { $isCurrent = [bool]$snap.IsCurrentSnapshot }
+    elseif ($v.ParentSnapshotId) { $isCurrent = ([string]$v.ParentSnapshotId -eq [string]$snap.Id) }
+    if ($isCurrent) { $curSnap = [string]$snap.Name; break }
+  }
+  if (-not $curSnap) { try { if ($v.ParentSnapshot) { $curSnap = [string]$v.ParentSnapshot.Name } } catch {} }
   [ordered]@{ backend = 'hyperv'; backend_name = 'Hyper-V'; id = [string]$v.Id; name = [string]$v.Name; state = $s
-    vcpus = [int]$v.ProcessorCount; memory_mb = [int]($m / 1MB); disk_gb = $gb; uptime = $up; uptime_text = (FmtUp $up)
+    vcpus = [int]$v.ProcessorCount; memory_mb = [int]($m / 1MB); memory_text = $memText
+    disk_gb = $gb; disk_text = $diskText; uptime = $up; uptime_text = (FmtUp $up)
     detail_text = ($d -join ' · '); autostart = $a; os = $os; kind = 'vm'; access = ''
     dynamic_memory = [bool]$v.DynamicMemoryEnabled; nics = @($nics); nics_text = $nicsText
     snapshot_count = $snaps.Count; current_snapshot = $curSnap

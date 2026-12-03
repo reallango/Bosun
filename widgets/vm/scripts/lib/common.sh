@@ -117,7 +117,11 @@ add_row() {
   _cur=${15:-}
   _cur_json=null
   [ -n "$_cur" ] && _cur_json="\"$(esc "$_cur")\""
-  row="{\"backend\":\"$(esc "$1")\",\"backend_name\":\"$(esc "$(backend_name "$1")")\",\"id\":\"$(esc "$2")\",\"name\":\"$(esc "$3")\",\"state\":\"$(esc "$4")\",\"vcpus\":$_vcpus,\"memory_mb\":$_mem,\"disk_gb\":$_disk,\"uptime\":$_up,\"uptime_text\":\"$(esc "$(fmt_uptime "$_up")")\",\"detail_text\":\"$(esc "$_detail")\",\"autostart\":$_auto,\"os\":\"$(esc "${10}")\",\"kind\":\"$(esc "${11:-vm}")\",\"access\":\"$(esc "$access")\",\"console\":\"$(esc "${console_kind:-}")\",\"console_available\":${console_available:-null},\"console_note\":\"$(esc "${console_note:-}")\",\"dynamic_memory\":$_dyn,\"nics\":$_nics,\"nics_text\":\"$_nics_text\",\"snapshot_count\":$_snaps,\"current_snapshot\":$_cur_json}"
+  _mem_text='—'
+  [ "$_mem" != null ] && _mem_text="${_mem} MiB"
+  _disk_text='—'
+  case "$_disk" in null|0|0.0|'') ;; *) _disk_text="${_disk} GB" ;; esac
+  row="{\"backend\":\"$(esc "$1")\",\"backend_name\":\"$(esc "$(backend_name "$1")")\",\"id\":\"$(esc "$2")\",\"name\":\"$(esc "$3")\",\"state\":\"$(esc "$4")\",\"vcpus\":$_vcpus,\"memory_mb\":$_mem,\"memory_text\":\"$_mem_text\",\"disk_gb\":$_disk,\"disk_text\":\"$_disk_text\",\"uptime\":$_up,\"uptime_text\":\"$(esc "$(fmt_uptime "$_up")")\",\"detail_text\":\"$(esc "$_detail")\",\"autostart\":$_auto,\"os\":\"$(esc "${10}")\",\"kind\":\"$(esc "${11:-vm}")\",\"access\":\"$(esc "$access")\",\"console\":\"$(esc "${console_kind:-}")\",\"console_available\":${console_available:-null},\"console_note\":\"$(esc "${console_note:-}")\",\"dynamic_memory\":$_dyn,\"nics\":$_nics,\"nics_text\":\"$_nics_text\",\"snapshot_count\":$_snaps,\"current_snapshot\":$_cur_json}"
   rows="${rows}${rows:+,}$row"
   total=$((total + 1))
   if [ "$4" = running ]; then

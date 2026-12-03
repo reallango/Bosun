@@ -106,12 +106,31 @@ lv_json_networks() {
   printf '{"value":"none","label":"None (no network)"}'
   for _n in $($virsh_cmd net-list --all --name 2>/dev/null); do
     case "$_n" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
-    printf ',{"value":"network=%s","label":"%s (libvirt network)"}' "$(esc "$_n")" "$(esc "$_n")"
+    printf ',{"value":"network=%s","label":"%s (libvirt network)","name":"%s","type":"libvirt network","details":"managed by libvirt"}' "$(esc "$_n")" "$(esc "$_n")" "$(esc "$_n")"
   done
   if have ip; then
     for _n in $(ip -o link show type bridge 2>/dev/null | sed -n 's/^[0-9]*: \([^:@]*\).*/\1/p'); do
       case "$_n" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
-      printf ',{"value":"bridge=%s","label":"%s (host bridge)"}' "$(esc "$_n")" "$(esc "$_n")"
+      printf ',{"value":"bridge=%s","label":"%s (host bridge)","name":"%s","type":"host bridge","details":"Linux host bridge"}' "$(esc "$_n")" "$(esc "$_n")" "$(esc "$_n")"
+    done
+  fi
+}
+
+# The read-only Networks tab's rows: the same networks and bridges without the form's "none" entry.
+lv_json_network_rows() {
+  _first=1
+  for _n in $($virsh_cmd net-list --all --name 2>/dev/null); do
+    case "$_n" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
+    [ "$_first" = 1 ] || printf ','
+    _first=0
+    printf '{"name":"%s","type":"libvirt network","details":"managed by libvirt"}' "$(esc "$_n")"
+  done
+  if have ip; then
+    for _n in $(ip -o link show type bridge 2>/dev/null | sed -n 's/^[0-9]*: \([^:@]*\).*/\1/p'); do
+      case "$_n" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
+      [ "$_first" = 1 ] || printf ','
+      _first=0
+      printf '{"name":"%s","type":"host bridge","details":"Linux host bridge"}' "$(esc "$_n")"
     done
   fi
 }

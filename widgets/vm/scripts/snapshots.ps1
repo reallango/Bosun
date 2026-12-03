@@ -1,5 +1,5 @@
 # Virtual Machines (Windows): the checkpoints of one Hyper-V VM, or of every VM, as one JSON object. Read-only; the
-# same row shape as the Linux snapshots.sh. `state` is empty because Hyper-V does not keep the VM state of a checkpoint.
+# same row shape as the Linux snapshots.sh. `state` is the checkpoint's VM state when the host reports it.
 # The Hyper-V fragment (hyperv_snapshots.ps1) is included above this comment by the package.
 # ASCII only: PowerShell 5.1 reads a BOM-less .ps1 as ANSI.
 $ErrorActionPreference = 'SilentlyContinue'

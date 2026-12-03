@@ -7,15 +7,16 @@ $ProgressPreference = 'SilentlyContinue'
 $access = $env:BOSUN_PARAM_access
 $usable = $false
 $note = ''
-$vmPath = ''; $vhdPath = ''; $switches = @()
+$vmPath = ''; $vhdPath = ''; $switches = @(); $networkRows = @()
 try {
   $h = Get-VMHost -ErrorAction Stop
   $usable = $true
   $vmPath = [string]$h.VirtualMachinePath
   $vhdPath = [string]$h.VirtualHardDiskPath
   $switches = @(Get-VMSwitch -ErrorAction SilentlyContinue | Sort-Object Name | ForEach-Object {
-    [ordered]@{ value = 'switch=' + $_.Name; label = $_.Name + ' (' + $_.SwitchType + ')' }
+    [ordered]@{ value = 'switch=' + $_.Name; label = $_.Name + ' (' + $_.SwitchType + ')'; name = [string]$_.Name; type = 'Hyper-V switch'; details = [string]$_.SwitchType }
   })
+  $networkRows = @($switches | ForEach-Object { [ordered]@{ name = $_.name; type = $_.type; details = $_.details } })
 } catch {
   $note = 'Hyper-V is not installed or this account cannot manage it'
 }
@@ -28,7 +29,7 @@ foreach ($d in @('C:\ISOs', $vhdPath)) {
   }
 }
 $out = [ordered]@{
-  backend = 'hyperv'; usable = $usable; note = $note; isos = @($isos); networks = @($nets); pools = @()
+  backend = 'hyperv'; usable = $usable; note = $note; isos = @($isos); networks = @($nets); network_rows = @($networkRows); pools = @()
   vm_path = $vmPath; cloud_folder = 'C:\ISOs'; swtpm = $false; cloud_supported = $false; cloud_images = @()
 }
 $out | ConvertTo-Json -Depth 6 -Compress

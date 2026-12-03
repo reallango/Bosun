@@ -19,6 +19,7 @@ else{"$s s"}}
 foreach($id in ($ids -split ',')){
 $id=$id -replace '[^a-z0-9_]',''
 if(-not $id){continue}
+if($id -eq 'none'){continue}
 switch($id){
 'hyperv'{HVList $id}
 default{Fail $id "$id is not managed by this widget yet" $true}

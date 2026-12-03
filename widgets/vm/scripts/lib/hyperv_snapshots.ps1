@@ -70,8 +70,25 @@ function HVSnapIsBosun($s, $vmId) {
   return $false
 }
 
-function HVSnapHasMemory($s) {
-  return ([string]$s.SnapshotType -eq 'Standard')
+function HVSnapState($s) {
+  switch -Regex ([string]$s.State) {
+    '^Running$' { 'running' }
+    '^Off$' { 'off' }
+    '^Paused$' { 'paused' }
+    '^Saved' { 'saved' }
+    default { '' }
+  }
+}
+
+function HVSnapHasMemory($s, $vmState) {
+  # Standard checkpoints of a running or paused VM carry memory. A Standard checkpoint taken while the VM was Off has
+  # no memory state, even though the type is Standard; use the snapshot's own state when the host reports it, and the
+  # VM state right after a create when the snapshot object does not carry one.
+  if ([string]$s.SnapshotType -ne 'Standard') { return $false }
+  $state = [string]$s.State
+  if (-not $state) { $state = [string]$vmState }
+  if ($state -and $state -match '^Off$') { return $false }
+  return $true
 }
 
 function HVSnapIsCurrent($s, $v) {
@@ -110,7 +127,9 @@ function HVSnapSetNotes($v, $s, $notes) {
 }
 
 function HVSnapFind($v, $name) {
-  $all = @(Get-VMSnapshot -VM $v -Name $name -ErrorAction SilentlyContinue | Sort-Object CreationTime)
+  # Do not use Get-VMSnapshot -Name here: the name filter and a stale VM object have both been seen to return nothing
+  # right after Checkpoint-VM. Read the VM's checkpoints and match the name exactly instead.
+  $all = @(Get-VMSnapshot -VM $v -ErrorAction SilentlyContinue | Where-Object { [string]$_.Name -eq [string]$name } | Sort-Object CreationTime)
   if ($all.Count) { return $all[$all.Count - 1] }
   return $null
 }
@@ -118,11 +137,19 @@ function HVSnapFind($v, $name) {
 function HVSnapVmMeta($v) {
   $snaps = @(Get-VMSnapshot -VM $v -ErrorAction SilentlyContinue)
   $cur = ''
-  try { if ($v.ParentSnapshot) { $cur = [string]$v.ParentSnapshot.Name } } catch {}
+  $current = @($snaps | Where-Object { HVSnapIsCurrent $_ $v } | Select-Object -First 1)
+  if ($current.Count) { $cur = [string]$current[0].Name }
+  elseif ($v.ParentSnapshotId) {
+    $parent = @($snaps | Where-Object { [string]$_.Id -eq [string]$v.ParentSnapshotId } | Select-Object -First 1)
+    if ($parent.Count) { $cur = [string]$parent[0].Name }
+  } elseif ($v.ParentSnapshot) { $cur = [string]$v.ParentSnapshot.Name }
+  $auto = $null
+  try { $auto = [bool]$v.AutomaticCheckpointsEnabled } catch {}
+  $autoText = if ($null -eq $auto) { '' } elseif ($auto) { 'On' } else { 'Off' }
   return [ordered]@{
     backend = 'hyperv'; id = [string]$v.Id; name = [string]$v.Name; state = (HVState $v)
     snapshot_count = $snaps.Count; current_snapshot = $cur
-    checkpoint_type = (HVCheckpointType $v); auto_checkpoints = [bool]$v.AutomaticCheckpointsEnabled
+    checkpoint_type = (HVCheckpointType $v); auto_checkpoints = $auto; auto_checkpoints_text = $autoText
   }
 }
 
@@ -136,7 +163,7 @@ function HVSnapRows($v) {
       backend = 'hyperv'; access = ''; vm_id = [string]$v.Id; vm_name = [string]$v.Name; vm_state = (HVState $v)
       name = [string]$s.Name; id = [string]$s.Id; description = (HVSnapNotesText $s)
       created_at = (HVSnapFormatTime $s.CreationTime); parent = (HVSnapParentName $s $v)
-      is_current = $cur; has_memory = $mem; state = ''; kind = [string]$s.SnapshotType
+      is_current = $cur; has_memory = $mem; state = (HVSnapState $s); kind = [string]$s.SnapshotType
       size_gb = $null; created_by_bosun = $bosun
       current_text = $(if ($cur) { 'current' } else { '' }); memory_text = $(if ($mem) { 'memory' } else { '' })
       created_by_text = $(if ($bosun) { 'Bosun' } else { '' })
