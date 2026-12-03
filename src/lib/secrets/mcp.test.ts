@@ -9,7 +9,7 @@ const apiKey: TokenPayload = { userId: 'apikey:key-1', username: 'key', role: 'o
 const meta: SecretMeta = {
   name: 'vm/test/one', description: 'test', server_id: 'srv-1', created_by: { type: 'user', id: 'user-1', name: 'alice' },
   allowed_sinks: ['display.type'], use_by: 'creator', max_uses: null, use_count: 0, notify_on_use: false,
-  expires_at: null, created_at: '2026-12-02', updated_at: '2026-12-02', last_used_at: null, length: 20,
+  expires_at: null, expired: false, purge_at: null, created_at: '2026-12-02', updated_at: '2026-12-02', last_used_at: null, length: 20,
 };
 
 let deps: SecretToolDeps;
@@ -17,6 +17,7 @@ beforeEach(() => {
   deps = {
     create: vi.fn(async () => meta),
     list: vi.fn(async () => [meta]),
+    update: vi.fn(async () => meta),
     remove: vi.fn(async () => meta),
   };
 });
@@ -28,8 +29,8 @@ function tool(name: string) {
 }
 
 describe('secret MCP tools', () => {
-  it('exposes generate, list and delete', () => {
-    expect(secretTools().map(t => t.name)).toEqual(['secret_generate', 'secret_list', 'secret_delete']);
+  it('exposes generate, list, change expiry and delete', () => {
+    expect(secretTools().map(t => t.name)).toEqual(['secret_generate', 'secret_list', 'secret_update', 'secret_delete']);
   });
 
   it('generates a handle and never returns a value', async () => {
@@ -71,6 +72,46 @@ describe('secret MCP tools', () => {
     expect(json).toContain('vm/test/one');
     expect(json).not.toContain('"value"');
     expect(json).not.toContain('Zq7');
+  });
+
+  it('documents who may change expiry and accepts hours or null', async () => {
+    const update = tool('secret_update');
+    expect(update.title).toBe('Secrets: change expiry');
+    expect(update.description).toContain('secret you created');
+    expect(update.description).toContain('Manage and reveal secrets');
+    expect(update.inputSchema.required).toEqual(['name', 'expires_in_hours']);
+
+    const set = await callSecretTool({ auth: user }, update, { name: 'vm/test/one', expires_in_hours: 24 }, deps);
+    expect(set.isError).toBeUndefined();
+    expect(deps.update).toHaveBeenCalledWith('vm/test/one', 24, user, undefined);
+    expect(JSON.stringify(set)).not.toContain('Zq7');
+
+    const remove = await callSecretTool({ auth: user }, update, { name: 'vm/test/one', expires_in_hours: null }, deps);
+    expect(remove.isError).toBeUndefined();
+    expect(deps.update).toHaveBeenLastCalledWith('vm/test/one', null, user, undefined);
+  });
+
+  it('rejects a missing or invalid expiry update before calling the store', async () => {
+    for (const args of [
+      { name: 'vm/test/one' },
+      { name: 'vm/test/one', expires_in_hours: 0 },
+      { name: 'vm/test/one', expires_in_hours: 8761 },
+      { name: 'vm/test/one', expires_in_hours: 1.5 },
+      { name: 'vm/test/one', expires_in_hours: 'x' },
+    ]) {
+      const result = await callSecretTool({ auth: user }, tool('secret_update'), args, deps);
+      expect(result.isError).toBe(true);
+    }
+    expect(deps.update).not.toHaveBeenCalled();
+  });
+
+  it('shows expired secrets with their purge date in the list text', async () => {
+    const expired: SecretMeta = {
+      ...meta, expires_at: '2026-12-01 00:00:00', expired: true, purge_at: '2026-12-08 00:00:00',
+    };
+    vi.mocked(deps.list).mockResolvedValue([expired]);
+    const result = await callSecretTool({ auth: user }, tool('secret_list'), {}, deps);
+    expect(result.content[0].text).toContain('expired 2026-12-01 00:00:00, deleted after 2026-12-08 00:00:00');
   });
 
   it('requires confirmation before deleting', async () => {

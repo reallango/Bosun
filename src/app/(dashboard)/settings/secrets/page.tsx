@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { Check, Copy, Eye, KeyRound, Plus, Trash2 } from 'lucide-react';
+import { CalendarClock, Check, Copy, Eye, KeyRound, Plus, Trash2 } from 'lucide-react';
 import { PageHeader } from '@/components/settings/PageHeader';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -28,6 +28,8 @@ interface Secret {
   use_count: number;
   notify_on_use: boolean;
   expires_at: string | null;
+  expired: boolean;
+  purge_at: string | null;
   created_at: string;
   updated_at: string;
   last_used_at: string | null;
@@ -41,11 +43,6 @@ const API_USE_WARNING = 'Typing into a console can be read back by whoever contr
 function when(value: string | null): string {
   if (!value) return '—';
   return new Date(value.includes('T') ? value : `${value.replace(' ', 'T')}Z`).toLocaleString();
-}
-
-function isPast(value: string | null): boolean {
-  if (!value) return false;
-  return new Date(value.includes('T') ? value : `${value.replace(' ', 'T')}Z`) <= new Date();
 }
 
 function CopyButton({ text }: { text: string }) {
@@ -227,6 +224,10 @@ export default function SecretsPage() {
   const [revealed, setRevealed] = useState<{ name: string; value: string; length: number; left: number } | null>(null);
   const [toDelete, setToDelete] = useState<Secret | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [expiryFor, setExpiryFor] = useState<Secret | null>(null);
+  const [expiryHours, setExpiryHours] = useState('');
+  const [expiryError, setExpiryError] = useState<string | null>(null);
+  const [savingExpiry, setSavingExpiry] = useState(false);
   const { toast } = useToast();
   const { user, can, canAny } = useAuth();
 
@@ -279,10 +280,40 @@ export default function SecretsPage() {
     }
   };
 
+  const openExpiry = (secret: Secret) => {
+    setExpiryFor(secret);
+    setExpiryHours('');
+    setExpiryError(null);
+  };
+
+  const saveExpiry = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!expiryFor) return;
+    const raw = expiryHours.trim();
+    const hours = raw ? Number(raw) : null;
+    if (hours !== null && (!Number.isInteger(hours) || hours < 1 || hours > 8760)) {
+      setExpiryError('Expiry must be a whole number from 1 to 8760 hours.');
+      return;
+    }
+    setSavingExpiry(true);
+    setExpiryError(null);
+    try {
+      await apiAction(fetchWithAuth, `/api/secrets/${expiryFor.name}`, 'PATCH', { expires_in_hours: hours });
+      toast(expiryFor.expired ? 'Secret restored' : 'Expiry updated', { variant: 'success' });
+      setExpiryFor(null);
+      setExpiryHours('');
+      fetchSecrets();
+    } catch (err) {
+      setExpiryError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setSavingExpiry(false);
+    }
+  };
+
   const mayUse = canAny('secrets.use');
   const mayManage = canAny('secrets.manage');
   const isMine = (s: Secret) => !!user && s.created_by?.type === 'user' && s.created_by.id === user.id;
-  const canDeleteSecret = (s: Secret) => can('secrets.manage', s.server_id) || (isMine(s) && can('secrets.use', s.server_id));
+  const canChangeSecret = (s: Secret) => can('secrets.manage', s.server_id) || (isMine(s) && can('secrets.use', s.server_id));
 
   return (
     <>
@@ -311,7 +342,9 @@ export default function SecretsPage() {
                         {s.server_id ? servers.find(x => x.id === s.server_id)?.name ?? s.server_id : 'Any server'}
                         {' · '}{s.use_by === 'creator' ? 'Creator only' : 'Any permitted principal'}
                         {s.max_uses !== null ? ` · ${s.use_count}/${s.max_uses} uses` : ''}
-                        {' · '}{s.expires_at ? `expires ${when(s.expires_at)}` : 'no expiry'}
+                        {' · '}{s.expired ? (
+                          <span className="text-destructive">expired, deleted after {when(s.purge_at)}</span>
+                        ) : s.expires_at ? `expires ${when(s.expires_at)}` : 'no expiry'}
                       </div>
                       <div className="text-xs text-muted-foreground">Created by {s.created_by?.name ?? '—'} · last used {when(s.last_used_at)}</div>
                     </div>
@@ -319,7 +352,10 @@ export default function SecretsPage() {
                       {mayManage && can('secrets.manage', s.server_id) && (
                         <Button variant="ghost" size="icon-lg" onClick={() => reveal(s)} aria-label={`Reveal ${s.name}`}><Eye /></Button>
                       )}
-                      {canDeleteSecret(s) && (
+                      {canChangeSecret(s) && (
+                        <Button variant="ghost" size="icon-lg" onClick={() => openExpiry(s)} aria-label={`${s.expired ? 'Restore' : 'Change expiry'} ${s.name}`} title={s.expired ? 'Restore' : 'Change expiry'}><CalendarClock /></Button>
+                      )}
+                      {canChangeSecret(s) && (
                         <Button variant="ghost" size="icon-lg" onClick={() => setToDelete(s)} aria-label={`Delete ${s.name}`}><Trash2 className="text-destructive" /></Button>
                       )}
                     </div>
@@ -329,11 +365,11 @@ export default function SecretsPage() {
               <div className="hidden md:block">
                 <Table className="table-fixed">
                   <colgroup>
-                    <col className="w-[38%]" />
+                    <col className="w-[35%]" />
+                    <col className="w-[14%]" />
+                    <col className="w-[14%]" />
+                    <col className="w-[22%]" />
                     <col className="w-[15%]" />
-                    <col className="w-[15%]" />
-                    <col className="w-[20%]" />
-                    <col className="w-[12%]" />
                   </colgroup>
                   <TableHeader>
                     <TableRow>
@@ -364,16 +400,24 @@ export default function SecretsPage() {
                         </TableCell>
                         <TableCell className="whitespace-normal text-xs">
                           <div>{when(s.last_used_at)}</div>
-                          <div className={cn('text-muted-foreground', isPast(s.expires_at) && 'text-destructive')}>
-                            {s.expires_at ? `expires ${when(s.expires_at)}` : 'no expiry'}
-                          </div>
+                          {s.expired ? (
+                            <div className="mt-1 flex flex-wrap items-center gap-1 text-destructive">
+                              <span className="rounded bg-destructive/15 px-1.5 py-0.5 font-medium">Expired</span>
+                              <span>deleted after {when(s.purge_at)}</span>
+                            </div>
+                          ) : (
+                            <div className="text-muted-foreground">{s.expires_at ? `expires ${when(s.expires_at)}` : 'no expiry'}</div>
+                          )}
                         </TableCell>
                         <TableCell className="text-right">
                           <div className="flex justify-end gap-1">
                             {mayManage && can('secrets.manage', s.server_id) && (
                               <Button variant="ghost" size="icon-sm" onClick={() => reveal(s)} aria-label={`Reveal ${s.name}`} title="Reveal"><Eye /></Button>
                             )}
-                            {canDeleteSecret(s) && (
+                            {canChangeSecret(s) && (
+                              <Button variant="ghost" size="icon-sm" onClick={() => openExpiry(s)} aria-label={`${s.expired ? 'Restore' : 'Change expiry'} ${s.name}`} title={s.expired ? 'Restore' : 'Change expiry'}><CalendarClock /></Button>
+                            )}
+                            {canChangeSecret(s) && (
                               <Button variant="ghost" size="icon-sm" onClick={() => setToDelete(s)} aria-label={`Delete ${s.name}`} title="Delete"><Trash2 className="text-destructive" /></Button>
                             )}
                           </div>
@@ -419,6 +463,35 @@ export default function SecretsPage() {
             {revealed && <CopyButton text={revealed.value} />}
             <Button onClick={() => setRevealed(null)}>Hide now</Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!expiryFor} onOpenChange={open => { if (!open) { setExpiryFor(null); setExpiryError(null); } }}>
+        <DialogContent>
+          <form onSubmit={saveExpiry}>
+            <DialogHeader>
+              <DialogTitle>{expiryFor?.expired ? 'Restore secret' : 'Change expiry'}</DialogTitle>
+              <DialogDescription>
+                {expiryFor?.expired
+                  ? 'This secret is expired. Set a new expiry to make it usable again, or leave the field empty to remove the expiry.'
+                  : 'Set a new expiry counted from now, or leave the field empty to remove the expiry.'}
+              </DialogDescription>
+            </DialogHeader>
+            <DialogBody className="space-y-3">
+              <div className="truncate font-mono text-sm">{expiryFor?.name}</div>
+              <div className="space-y-1.5">
+                <Label htmlFor="secret-expiry-hours">Expires in hours (optional)</Label>
+                <Input id="secret-expiry-hours" type="number" min={1} max={8760} value={expiryHours}
+                  onChange={e => setExpiryHours(e.target.value)} placeholder="No expiry" />
+                <p className="text-xs text-muted-foreground">Leave empty for no expiry.</p>
+              </div>
+              {expiryError && <p className="text-sm text-destructive">{expiryError}</p>}
+            </DialogBody>
+            <DialogFooter>
+              <Button type="button" variant="outline" onClick={() => setExpiryFor(null)}>Cancel</Button>
+              <Button type="submit" disabled={savingExpiry}>{savingExpiry ? 'Saving…' : 'Save'}</Button>
+            </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 

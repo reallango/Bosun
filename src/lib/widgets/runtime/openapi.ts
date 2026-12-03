@@ -78,12 +78,12 @@ export function buildOpenApi(widgets: OpenApiWidget[], serverUrl = '/'): Json {
     '/api/secrets': {
       get: {
         operationId: 'listSecrets', summary: 'List secret handles', tags: ['Secrets'],
-        description: 'Names, descriptions, server scope, use policy, expiry and timestamps of the secrets the caller may see. Values are never returned. Needs the `secrets.use` or `secrets.manage` permission for the secret\'s scope.',
-        responses: { '200': { description: 'secrets: [{ name, description, server_id, created_by, allowed_sinks, use_by, max_uses, use_count, notify_on_use, expires_at, created_at, updated_at, last_used_at, length }]' }, ...errorResponses },
+        description: 'Names, descriptions, server scope, use policy, expiry state and timestamps of the secrets the caller may see. Expired secrets are kept for a 7-day grace period and carry `expired: true` and `purge_at`. Values are never returned. Needs the `secrets.use` or `secrets.manage` permission for the secret\'s scope.',
+        responses: { '200': { description: 'secrets: [{ name, description, server_id, created_by, allowed_sinks, use_by, max_uses, use_count, notify_on_use, expires_at, expired, purge_at, created_at, updated_at, last_used_at, length }]' }, ...errorResponses },
       },
       post: {
         operationId: 'createSecret', summary: 'Create a secret and get a handle', tags: ['Secrets'],
-        description: 'Generates a value (no `value`) or stores one entered by a person, encrypted with the master key, and returns only `{ handle, name, length }`. A value is never returned by any API-key or MCP path. `use_by: "any_with_permission"` lets other principals (including API keys) use the secret and requires `server_id`; the default `creator` binds it to the caller. Only a signed-in user may set `any_with_permission`. `expires_in_hours` (1..8760) sets an expiry; an expired secret is refused and removed.',
+        description: 'Generates a value (no `value`) or stores one entered by a person, encrypted with the master key, and returns only `{ handle, name, length }`. A value is never returned by any API-key or MCP path. `use_by: "any_with_permission"` lets other principals (including API keys) use the secret and requires `server_id`; the default `creator` binds it to the caller. Only a signed-in user may set `any_with_permission`. `expires_in_hours` (1..8760) sets an expiry; an expired secret is refused at once and kept for a 7-day grace period before it is purged.',
         requestBody: { required: true, content: { 'application/json': { schema: {
           type: 'object', required: ['name'], additionalProperties: false, properties: {
             name: { type: 'string', pattern: '^[a-z0-9][a-z0-9._/-]{0,119}$' },
@@ -95,7 +95,7 @@ export function buildOpenApi(widgets: OpenApiWidget[], serverUrl = '/'): Json {
             use_by: { type: 'string', enum: ['creator', 'any_with_permission'], description: 'Who may use it (default creator).' },
             max_uses: { type: 'integer', minimum: 1, maximum: 100000 },
             notify_on_use: { type: 'boolean' },
-            expires_in_hours: { type: 'integer', minimum: 1, maximum: 8760, description: 'Delete after this many hours; omit for no expiry.' },
+            expires_in_hours: { type: 'integer', minimum: 1, maximum: 8760, description: 'Expire after this many hours; omit for no expiry. Expired secrets are kept for a 7-day grace period.' },
           },
         } } } },
         responses: { '201': { description: 'handle, name, length (never the value)' }, ...errorResponses },
@@ -103,6 +103,18 @@ export function buildOpenApi(widgets: OpenApiWidget[], serverUrl = '/'): Json {
       },
     },
     '/api/secrets/{name}': {
+      patch: {
+        operationId: 'updateSecretExpiry', summary: 'Change or remove a secret expiry', tags: ['Secrets'],
+        description: 'The principal that created the secret may change it with `secrets.use` for its scope; anyone else needs `secrets.manage`. Send `expires_in_hours` from 1 to 8760 to set a new expiry counted from now, or `null` to remove it. Works before expiry and during the 7-day grace period (restore). Audited as `secret.update`.',
+        parameters: [{ name: 'name', in: 'path', required: true, schema: { type: 'string' }, description: 'Secret name or handle. A name may contain slashes, URL-encoded per segment.' }],
+        requestBody: { required: true, content: { 'application/json': { schema: {
+          type: 'object', required: ['expires_in_hours'], additionalProperties: false, properties: {
+            expires_in_hours: { anyOf: [{ type: 'integer', minimum: 1, maximum: 8760 }, { type: 'null' }], description: 'Hours from now, or null to remove the expiry.' },
+          },
+        } } } },
+        responses: { '200': { description: 'secret metadata including expires_at, expired and purge_at (never the value)' }, ...errorResponses },
+        'x-bosun-permission': 'secrets.manage',
+      },
       delete: {
         operationId: 'deleteSecret', summary: 'Delete a secret', tags: ['Secrets'],
         description: 'The principal that created the secret may delete it with `secrets.use` for its scope; anyone else needs `secrets.manage`. Send `{ "confirm": true }`.',
@@ -115,7 +127,7 @@ export function buildOpenApi(widgets: OpenApiWidget[], serverUrl = '/'): Json {
     '/api/secrets/{name}/reveal': {
       post: {
         operationId: 'revealSecret', summary: 'Reveal a secret value (web UI only)', tags: ['Secrets'],
-        description: 'Signed-in users with `secrets.manage` only; API keys are refused. The reveal is audited as `secret.reveal`.',
+        description: 'Signed-in users with `secrets.manage` only; API keys are refused. An expired secret may still be revealed during its 7-day grace period. The reveal is audited as `secret.reveal`.',
         parameters: [{ name: 'name', in: 'path', required: true, schema: { type: 'string' }, description: 'Secret name or handle. A name may contain slashes, URL-encoded per segment.' }],
         responses: { '200': { description: 'name, value, length' }, ...errorResponses },
         'x-bosun-permission': 'secrets.manage',

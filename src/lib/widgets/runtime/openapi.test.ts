@@ -47,7 +47,20 @@ describe('buildOpenApi', () => {
     const del = doc.paths['/api/secrets/{name}'].delete;
     expect(del.description).toMatch(/created the secret may delete it with `secrets\.use`/);
     expect(del.description).toMatch(/anyone else needs `secrets\.manage`/);
-    expect(doc.paths['/api/secrets'].get.responses['200'].description).toContain('expires_at');
+    const list = doc.paths['/api/secrets'].get.responses['200'].description;
+    expect(list).toContain('expires_at');
+    expect(list).toContain('expired');
+    expect(list).toContain('purge_at');
+  });
+
+  it('documents changing or removing an expiry and the grace period', () => {
+    const patch = doc.paths['/api/secrets/{name}'].patch;
+    expect(patch.operationId).toBe('updateSecretExpiry');
+    expect(patch.description).toMatch(/7-day grace period/);
+    const schema = patch.requestBody.content['application/json'].schema;
+    expect(schema.required).toEqual(['expires_in_hours']);
+    expect(schema.properties.expires_in_hours.anyOf).toContainEqual({ type: 'null' });
+    expect(schema.properties.expires_in_hours.anyOf).toContainEqual({ type: 'integer', minimum: 1, maximum: 8760 });
   });
 
   it('documents parameters, confirmation, permission and account', () => {
