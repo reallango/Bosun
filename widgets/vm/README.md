@@ -279,6 +279,10 @@ The **Networks** menu entry opens a page with four tabs: **Networks**, **Bridges
 (admin, high risk). The page is a `kind: "page"` screen, so a later Manage page can move the same tab blocks into one of
 its tabs without changing them. The dataset is read on demand, not polled in the background.
 
+The **New network**, **New bridge**, **New VLAN** and **New switch** buttons open a dialog with the fields. **Edit** and
+**Delete** are row actions that open the same dialog on their tab. The dialog is the first confirmation; the action's own
+confirm dialog repeats the warning that matters (firewall rules, a host that can drop off, VMs that lose their network).
+
 ### What the page reads
 
 **Linux (libvirt).** Physical NICs and bonds (name, MAC, link state, speed, IPv4/IPv6, whether the interface carries the
@@ -309,7 +313,8 @@ Docker interfaces exist, that a new subnet can overlap a Docker network.
 
 **Linux host interfaces (risky).** `bridge_create` (name, optional uplink, STP, VLAN filtering) moves the uplink's IP
 configuration to the bridge; `bridge_delete` gives it back. `vlan_create` makes `<parent>.<id>` on a NIC or bond, with an
-optional bridge on top (`br-vlan<id>` by convention) so VMs can join the VLAN; `vlan_delete` removes it. Persistence
+optional bridge on top (`make_bridge` is on by default and uses `br-vlan<id>` when the name is empty) so VMs can join
+the VLAN; `vlan_delete` removes the VLAN and that bridge. Persistence
 goes through the manager that owns the host: NetworkManager (`nmcli` connections named `bosun-*`) or netplan (one file
 per object, `/etc/netplan/90-bosun-<name>.yaml`, mode 600). Other managers are reported as unsupported and the host
 actions refuse them. Bosun never edits a connection or netplan file it did not create, and it never touches a Docker- or
@@ -317,9 +322,11 @@ libvirt-owned interface.
 
 **Hyper-V.** `switch_create` makes an External (choose a NIC, AllowManagementOS defaults to true), Internal or Private
 switch, with an optional management-OS VLAN; `switch_delete` and `switch_edit` (rename, AllowManagementOS, management
-VLAN) manage it. `nat_create` makes the Windows equivalent of a libvirt NAT network: an Internal switch, an IP on its
-`vEthernet` and `New-NetNat` for a prefix; `nat_delete` removes the NAT (the Internal switch is left in place). A switch
-with connected VMs is refused for deletion unless `force` is set.
+VLAN) manage it. `switch_delete` needs `i_understand` for an External switch with AllowManagementOS and recreates it
+unless confirmed; `switch_edit` refuses to disable AllowManagementOS on an External switch because that can cut the host
+off. `nat_create` makes the Windows equivalent of a libvirt NAT network: an Internal switch, an IP on its `vEthernet`
+and `New-NetNat` for a prefix; `nat_delete` removes the NAT (the Internal switch is left in place). A switch with
+connected VMs is refused for deletion unless `force` is set.
 
 **VM adapter VLANs.** The per-VM **Hardware & network** action (and the settings screen) now takes `vlan`:
 
@@ -342,20 +349,24 @@ libvirt-owned interfaces are refused outright.
 1. Before applying, the action writes a restore script under `${VM_ROOT}/run/bosun-net/` (mode 700) and arms a detached
    timer with `systemd-run --on-active=<confirm_sec>` (fallback: `setsid`/`nohup`). It records the token in
    `pending`. The timer survives the SSH session dropping; a child of the shell would not.
-2. It applies the change, then checks that a default route still exists and that the SSH server's address is still
-   assigned. If both hold, it writes `confirmed-<token>`, removes `pending`, stops the timer and prints that the change
-   was kept. If not, it runs the restore immediately and fails.
-3. If nobody confirms (for example because the session died), the timer runs the restore script after `confirm_sec`
-   (default 90 s, 15–600). The script does nothing when `confirmed-<token>` exists; otherwise it restores the previous
-   configuration and removes `pending`. NetworkManager: delete the `bosun-*` connections it created and re-activate the
-   original uplink connection. netplan: remove the `90-bosun-*.yaml` file and run `netplan apply`.
-4. `net_confirm` keeps a pending change explicitly: it writes the marker, removes `pending` and stops the timer. The
-   Networks page shows a banner with a **Keep the change** button while a change is pending.
+2. It applies the change and returns at once, leaving `pending` in place. It does **not** confirm itself: the session
+   that made the change may be the one that dies. The action's `followUp` is `net_confirm`, which core runs as a
+   separate action over a new command/connection (the SSH pool reconnects when the old connection is gone). That is the
+   proof the host is still reachable; it checks that a default route and the SSH address still exist before writing
+   `confirmed-<token>`, removing `pending` and stopping the timer.
+3. If the follow-up cannot run (the session died), the timer runs the restore script after `confirm_sec` (default 90 s,
+   15–600). The script does nothing when `confirmed-<token>` exists; otherwise it restores the previous configuration
+   and removes `pending`. NetworkManager: delete the `bosun-*` connections it created and re-activate the original
+   uplink connection. netplan: remove the `90-bosun-*.yaml` file, run `netplan apply` and delete the virtual link
+   (`ip link delete`) that netplan leaves behind.
+4. The Networks page shows a banner with a **Keep the change** button while a change is pending; it calls `net_confirm`
+   by hand when the automatic follow-up could not run. The MCP caller can also call `vm__net_confirm`.
 
-On Windows the same design uses a `schtasks.exe` SYSTEM task that runs a generated rollback `.ps1` after `confirm_sec`;
-the rollback removes the new switch unless the confirm marker exists. `net_confirm` writes the marker and deletes the
-task. If the Task Scheduler is unavailable, the fallback is a detached process, which does not survive the session; the
-action says so in its output.
+On Windows the same design uses a `schtasks.exe` SYSTEM task that runs a generated rollback `.ps1` after `confirm_sec`.
+`switch_create` removes the new switch unless the confirm marker exists; `switch_delete` recreates an External switch
+with AllowManagementOS on its old NIC. `net_confirm` runs as the action's follow-up (or from the page banner), writes the
+marker and deletes the task. If the Task Scheduler is unavailable, the fallback is a detached process, which does not
+survive the session; the action says so in its output.
 
 Only `sudo -n` is used. Names are validated (`^[A-Za-z0-9][A-Za-z0-9._-]{0,14}$` for Linux interfaces, 15 characters
 max), VLAN ids 1–4094, and CIDRs/DHCP ranges are checked before anything runs.
@@ -369,13 +380,14 @@ max), VLAN ids 1–4094, and CIDRs/DHCP ranges are checked before anything runs.
 | libvirt + macvtap | `direct=<nic>` in create/settings | The VM sits on the LAN; the host cannot reach the guest. |
 | Hyper-V | `settings` `vlan=untagged`, `access:<id>` or `trunk:<list>[:<native>]` | Uses `Set-VMNetworkAdapterVlan`; no power-off needed. |
 
-### Limitations
+### Network limitations
 
 - **No real hosts were available while writing this.** The scripts are syntax-checked (`bash -n`/`sh -n`) and exercised
   against captured `ip -j addr`/`ip -j link`/`ip -j route` and PowerShell JSON fixtures, but a live libvirt host with
   NetworkManager and one with netplan, and a live Hyper-V host, are untested. Test them before production.
-- netplan bridges are written with `dhcp4: true`; a static IPv4 configuration on the uplink is not copied. Adjust the
-  generated `90-bosun-*.yaml` if the bridge needs a fixed address.
+- A netplan bridge copies the uplink's MAC and, when a netplan file gives it a static address, that address and the
+  current default gateway. DHCP is used when the uplink is DHCP or when no netplan file names it; adjust the generated
+  `90-bosun-*.yaml` if the host uses a non-netplan static configuration.
 - The NetworkManager bridge path moves the uplink's IPv4 address, gateway and DNS best-effort; IPv6 and policy routing
   may need manual changes.
 - On netplan, a bridge over an uplink that already has its own netplan file (for example a cloud-init file) can
@@ -388,7 +400,7 @@ max), VLAN ids 1–4094, and CIDRs/DHCP ranges are checked before anything runs.
 - The rollback timer is only armed for a change to the default-route/SSH interface. A change to another interface is
   applied directly; the action still prints what it changed.
 
-### Limitations
+### Hyper-V parameter limitations
 
 - **Hyper-V parameters are on the command line.** Windows has no stdin channel for a package script today, so every
   parameter travels in the PowerShell command text, which a local administrator can see in the process list and in
@@ -481,6 +493,8 @@ the stored result) or collide with the existing `vm__scan` action.
 - `vm.network` (admin, high risk): create, change and delete the host's libvirt networks, bridges, VLANs, Hyper-V
   switches and NAT networks. It can change the host's own network and cut Bosun's SSH session off; a change to the
   default-route/SSH interface needs `i_understand` and is rolled back unless confirmed.
+- `vm.console` (operator, high risk): open a VM's graphical console and, through MCP, click and type inside the guest. It is
+  as powerful as control of the VM. Sessions are bound to the user, expire, close with the tab, and are audited.
 
 ## Tests
 
@@ -488,9 +502,8 @@ The shell tests in `src/lib/widgets/vm-package.test.ts` set `BOSUN_TEST_ROOT` to
 `/etc/os-release`, `/dev/kvm`, a `vmx` flag in `/proc/cpuinfo` and `/run/systemd/system`, and stub the host tools on
 `PATH` (`apt-get`, `dpkg`, `virsh`, `systemctl`, `id`, `getent`, `usermod`, `sudo`, `ps`, `systemd-detect-virt`,
 `docker`, `podman`). The scripts never read the machine running the tests, so the same suite passes on the Alpine image
-build.
-- `vm.console` (operator, high risk): open a VM's graphical console and, through MCP, click and type inside the guest. It is
-  as powerful as control of the VM. Sessions are bound to the user, expire, close with the tab, and are audited.
+build. The network tests add captured `ip -j addr`/`ip -j link`/`ip -j route` and PowerShell JSON fixtures, and parse
+every `.ps1` (including the three network scripts) with the PowerShell parser when `pwsh` is available.
 
 ## Files
 

@@ -34,7 +34,7 @@ try {
   if ($network -and $network -ne 'none' -and $network -notmatch '^switch=[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$') { throw 'invalid network choice' }
   if ($nic -and $nic -notmatch '^[A-Za-z0-9][A-Za-z0-9 ._-]{0,62}$') { throw 'invalid adapter name' }
   if (-not (HvValidVlan $vlan)) { throw 'invalid VLAN setting (untagged, access:<id> or trunk:<list>[:<native>])' }
-  if (-not $cpus -and -not $memory -and -not $dyn -and -not $act) { throw 'choose a change to make' }
+  if (-not $cpus -and -not $memory -and -not $dyn -and -not $act -and -not $vlan) { throw 'choose a change to make' }
   if ($cpus) {
     $max = [Math]::Min(64, [Environment]::ProcessorCount)
     $n = [int]$cpus

@@ -131,7 +131,6 @@ nc_classify() {
     bosun-*|br-vlan*) printf bosun ;;
     docker0|veth*) printf docker ;;
     br-[0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F][0-9a-fA-F]) printf docker ;;
-    br-*) printf docker ;;
     virbr*|vnet*|macvtap*) printf libvirt ;;
     *) printf system ;;
   esac

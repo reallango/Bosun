@@ -22,6 +22,14 @@ virsh_cmd='virsh -c qemu:///system'
 [ "$access" = sudo ] && virsh_cmd='sudo -n virsh -c qemu:///system'
 
 nl_err() { printf '%s\n' "$1" | tr -d '\000-\037' | sed -n '$p' | cut -c1-300; }
+NL_ERR=''
+# Run one virsh command, keep its last stderr line in NL_ERR, and return its status.
+nl_run() {
+  _e=$(mktemp 2>/dev/null) || { NL_ERR=''; return 1; }
+  if run_t $virsh_cmd "$@" >/dev/null 2>"$_e"; then rm -f "$_e"; NL_ERR=''; return 0; fi
+  NL_ERR=$(nl_err "$(cat "$_e" 2>/dev/null)"); rm -f "$_e"; return 1
+}
+nl_dnsmasq_hint() { case "$1" in *dnsmasq*) printf ' Install dnsmasq-base (the DHCP/DNS helper libvirt needs) and start the network again.' ;; esac; }
 case "$autostart" in true|false|'') ;; *) fail 'autostart must be true or false' ;; esac
 case "$start" in true|false) ;; *) fail 'start must be true or false' ;; esac
 case "$force" in true|false) ;; *) fail 'force must be true or false' ;; esac
@@ -38,8 +46,9 @@ if ! run $virsh_cmd list --all >/dev/null 2>&1; then
 fi
 
 nl_exists() { run $virsh_cmd net-info "$1" >/dev/null 2>&1; }
-nl_active() { case "$(run $virsh_cmd net-info "$1" 2>/dev/null)" in *"Active:"*yes*) return 0 ;; esac; return 1; }
-nl_autostart_on() { case "$(run $virsh_cmd net-info "$1" 2>/dev/null)" in *"Autostart:"*yes*) return 0 ;; esac; return 1; }
+# net-info prints one key per line; match the key's own line, not a later "Autostart: yes".
+nl_active() { run $virsh_cmd net-info "$1" 2>/dev/null | grep -Eq '^[[:space:]]*Active:[[:space:]]*yes'; }
+nl_autostart_on() { run $virsh_cmd net-info "$1" 2>/dev/null | grep -Eq '^[[:space:]]*Autostart:[[:space:]]*yes'; }
 nl_vms() {
   # How many running/defined domains use the network. One domiflist per domain, capped so a large host is not killed.
   _c=0
@@ -58,7 +67,8 @@ nl_xml() {
     nat) printf "  <forward mode='nat'><nat><port start='1024' end='65535'/></nat></forward>\n" ;;
     routed) printf "  <forward mode='route'/>\n" ;;
     bridge) printf "  <forward mode='bridge'/>\n  <bridge name='%s'/>\n" "$bridge" ;;
-    direct) printf "  <forward mode='bridge'/>\n  <interface dev='%s'/>\n" "$nic" ;;
+    # A macvtap network: the interface belongs inside <forward>, not beside it.
+    direct) printf "  <forward mode='bridge'><interface dev='%s'/></forward>\n" "$nic" ;;
     isolated) ;;
   esac
   case "$mode" in
@@ -95,10 +105,15 @@ case "$op" in
         nc_valid_cidr4 "$ipv4" || fail 'the IPv4 prefix is not valid (use address/prefix, for example 192.168.100.1/24)' ;;
       bridge)
         [ -n "$bridge" ] || fail 'give the existing host bridge to forward to'
-        nc_valid_ifname "$bridge" || fail 'invalid host bridge name' ;;
+        nc_valid_ifname "$bridge" || fail 'invalid host bridge name'
+        _own=$(nc_classify "$bridge")
+        case "$_own" in docker|libvirt) fail "the bridge $bridge is owned by $_own; forward to a host bridge instead" ;; esac ;;
       direct)
         [ -n "$nic" ] || fail 'give the physical NIC to attach the network to'
-        nc_valid_ifname "$nic" || fail 'invalid physical NIC name' ;;
+        nc_valid_ifname "$nic" || fail 'invalid physical NIC name'
+        _own=$(nc_classify "$nic")
+        case "$_own" in docker|libvirt) fail "the NIC $nic is owned by $_own; choose a physical NIC" ;; esac
+        [ -e "${VM_ROOT}/sys/class/net/$nic/device" ] || fail "$nic is not a physical NIC (no /sys/class/net/$nic/device); choose a physical NIC" ;;
     esac
     if [ -n "$dhcp_start" ] || [ -n "$dhcp_end" ]; then
       [ -n "$dhcp_start" ] && [ -n "$dhcp_end" ] || fail 'give both the first and the last address of the DHCP range'
@@ -106,34 +121,47 @@ case "$op" in
       nc_dhcp_ok "$dhcp_start" "$dhcp_end" "$ipv4" || fail 'the DHCP range must be inside the prefix, start before it ends, and avoid the network and broadcast addresses'
     fi
     _auto=true; [ "$autostart" = false ] && _auto=false
+    _start_now=false; [ "$start" = true ] && _start_now=true
     if nl_exists "$name"; then
       want=$(nl_desired_signature)
       got=$(nl_defined_signature "$name")
       if [ "$want" = "$got" ]; then
-        nl_active "$name" || { [ "$start" = true ] && run $virsh_cmd net-start "$name" >/dev/null 2>&1; }
-        [ "$_auto" = true ] && { nl_autostart_on "$name" || run $virsh_cmd net-autostart "$name" >/dev/null 2>&1; }
-        printf 'DONE The network %s already exists with the same configuration; nothing changed.\n' "$name"
+        _did=''
+        if [ "$_start_now" = true ] && ! nl_active "$name"; then
+          if ! nl_run net-start "$name"; then
+            fail "the network $name already exists but could not be started: ${NL_ERR:-no reason given}$(nl_dnsmasq_hint "$NL_ERR")"
+          fi
+          nl_active "$name" || fail "libvirt reported that $name started but it is not active; check 'virsh net-info $name'"
+          _did=' started it'
+        fi
+        if [ "$_auto" = true ] && ! nl_autostart_on "$name"; then
+          if nl_run net-autostart "$name"; then _did="$_did enabled autostart"; else printf 'NOTE: autostart could not be enabled for %s: %s\n' "$name" "${NL_ERR:-no reason given}"; fi
+        fi
+        printf 'DONE The network %s already exists with the same configuration;%s.\n' "$name" "${_did:- nothing changed}"
         exit 0
       fi
       fail "a network named $name already exists with a different configuration; delete it first or choose another name"
     fi
     _tmp=$(mktemp 2>/dev/null) || fail 'cannot create a temporary file'
     nl_xml > "$_tmp"
-    _err=$(mktemp 2>/dev/null) || { rm -f "$_tmp"; fail 'cannot create a temporary file'; }
-    if ! run_t $virsh_cmd net-define "$_tmp" >/dev/null 2>"$_err"; then
-      _why=$(nl_err "$(cat "$_err" 2>/dev/null)"); rm -f "$_tmp" "$_err"
-      fail "libvirt refused the network definition: ${_why:-no reason given}"
+    if ! nl_run net-define "$_tmp"; then rm -f "$_tmp"; fail "libvirt refused the network definition: ${NL_ERR:-no reason given}"; fi
+    rm -f "$_tmp"
+    _auto_set=false
+    if [ "$_auto" = true ]; then
+      if nl_run net-autostart "$name"; then _auto_set=true; else printf 'NOTE: autostart could not be enabled for %s: %s\n' "$name" "${NL_ERR:-no reason given}"; fi
     fi
-    rm -f "$_tmp" "$_err"
-    [ "$_auto" = true ] && run $virsh_cmd net-autostart "$name" >/dev/null 2>&1
-    if [ "$start" = true ]; then
-      if ! run_t $virsh_cmd net-start "$name" >/dev/null 2>&1; then
-        fail "the network $name was defined but it could not start; start it from the Networks page"
+    _started=false
+    if [ "$_start_now" = true ]; then
+      if ! nl_run net-start "$name"; then
+        fail "the network $name was defined but it could not start: ${NL_ERR:-no reason given}$(nl_dnsmasq_hint "$NL_ERR")"
       fi
+      nl_active "$name" || fail "libvirt reported that $name started but it is not active; check 'virsh net-info $name'"
+      _started=true
     fi
-    printf 'DONE The %s network %s was defined%s%s.\n' "$mode" "$name" \
-      "$([ "$_auto" = true ] && printf ' and set to autostart' || printf '')" \
-      "$([ "$start" = true ] && printf ' and started' || printf '')"
+    _what=' defined'
+    [ "$_auto_set" = true ] && _what="$_what, set to autostart"
+    [ "$_started" = true ] && _what="$_what, started"
+    printf 'DONE The %s network %s was%s.\n' "$mode" "$name" "$_what"
     case "$mode" in
       nat|routed) printf 'NAT and routed networks add firewall rules; on a host running Docker, check that the subnet does not overlap a Docker network.\n' ;;
     esac
@@ -141,7 +169,8 @@ case "$op" in
   net_start)
     nl_exists "$name" || fail "no network named $name was found"
     if nl_active "$name"; then printf 'DONE The network %s is already running; nothing changed.\n' "$name"; exit 0; fi
-    if ! run_t $virsh_cmd net-start "$name" >/dev/null 2>&1; then fail "libvirt could not start the network $name"; fi
+    if ! nl_run net-start "$name"; then fail "libvirt could not start the network $name: ${NL_ERR:-no reason given}$(nl_dnsmasq_hint "$NL_ERR")"; fi
+    nl_active "$name" || fail "libvirt reported that $name started but it is not active; check 'virsh net-info $name'"
     printf 'DONE The network %s was started.\n' "$name"
     ;;
   net_stop)
@@ -149,7 +178,7 @@ case "$op" in
     if ! nl_active "$name"; then printf 'DONE The network %s is already stopped; nothing changed.\n' "$name"; exit 0; fi
     _v=$(nl_vms "$name")
     [ "$_v" -gt 0 ] && [ "$force" != true ] && fail "$_v VM(s) use the network $name; stop them first, or pass force"
-    if ! run_t $virsh_cmd net-destroy "$name" >/dev/null 2>&1; then fail "libvirt could not stop the network $name"; fi
+    if ! nl_run net-destroy "$name"; then fail "libvirt could not stop the network $name: ${NL_ERR:-no reason given}"; fi
     printf 'DONE The network %s was stopped.\n' "$name"
     ;;
   net_autostart)
@@ -157,11 +186,11 @@ case "$op" in
     [ "$autostart" = true ] || [ "$autostart" = false ] || fail 'choose true or false for autostart'
     if [ "$autostart" = true ]; then
       nl_autostart_on "$name" && { printf 'DONE The network %s already starts at boot; nothing changed.\n' "$name"; exit 0; }
-      run_t $virsh_cmd net-autostart "$name" >/dev/null 2>&1 || fail "libvirt could not enable autostart for $name"
+      nl_run net-autostart "$name" || fail "libvirt could not enable autostart for $name: ${NL_ERR:-no reason given}"
       printf 'DONE The network %s will start at boot.\n' "$name"
     else
       nl_autostart_on "$name" || { printf 'DONE The network %s already does not start at boot; nothing changed.\n' "$name"; exit 0; }
-      run_t $virsh_cmd net-autostart "$name" --disable >/dev/null 2>&1 || fail "libvirt could not disable autostart for $name"
+      nl_run net-autostart "$name" --disable || fail "libvirt could not disable autostart for $name: ${NL_ERR:-no reason given}"
       printf 'DONE The network %s will not start at boot.\n' "$name"
     fi
     ;;
@@ -169,16 +198,22 @@ case "$op" in
     nl_exists "$name" || { printf 'DONE No network named %s exists; nothing changed.\n' "$name"; exit 0; }
     _v=$(nl_vms "$name")
     [ "$_v" -gt 0 ] && [ "$force" != true ] && fail "$_v VM(s) use the network $name; delete them or move their adapters first, or pass force"
-    nl_active "$name" && run $virsh_cmd net-destroy "$name" >/dev/null 2>&1
-    if ! run_t $virsh_cmd net-undefine "$name" >/dev/null 2>&1; then fail "libvirt could not delete the network $name"; fi
+    nl_active "$name" && nl_run net-destroy "$name"
+    if ! nl_run net-undefine "$name"; then fail "libvirt could not delete the network $name: ${NL_ERR:-no reason given}"; fi
     printf 'DONE The network %s was deleted.\n' "$name"
     ;;
   net_edit)
     nl_exists "$name" || fail "no network named $name was found"
     _changes=''
     if [ "$autostart" != "" ]; then
-      if [ "$autostart" = true ] && ! nl_autostart_on "$name"; then run $virsh_cmd net-autostart "$name" >/dev/null 2>&1 && _changes="$_changes autostart on;"; fi
-      if [ "$autostart" = false ] && nl_autostart_on "$name"; then run $virsh_cmd net-autostart "$name" --disable >/dev/null 2>&1 && _changes="$_changes autostart off;"; fi
+      if [ "$autostart" = true ] && ! nl_autostart_on "$name"; then
+        nl_run net-autostart "$name" || fail "libvirt could not enable autostart for $name: ${NL_ERR:-no reason given}"
+        _changes="$_changes autostart on;"
+      fi
+      if [ "$autostart" = false ] && nl_autostart_on "$name"; then
+        nl_run net-autostart "$name" --disable || fail "libvirt could not disable autostart for $name: ${NL_ERR:-no reason given}"
+        _changes="$_changes autostart off;"
+      fi
     fi
     if [ -n "$dhcp_start" ] || [ -n "$dhcp_end" ]; then
       [ -n "$dhcp_start" ] && [ -n "$dhcp_end" ] || fail 'give both the first and the last address of the DHCP range'
@@ -188,10 +223,11 @@ case "$op" in
       _mask=$(run $virsh_cmd net-dumpxml "$name" 2>/dev/null | sed -n "s/.*<ip [^>]*netmask='\([^']*\)'.*/\1/p" | head -n 1)
       _len=$(nc_mask_to_len "$_mask"); case "$_len" in ''|*[!0-9]*) _len=24 ;; esac
       nc_dhcp_ok "$dhcp_start" "$dhcp_end" "$_i/$_len" || fail 'the DHCP range must be inside the network prefix, start before it ends, and avoid the network and broadcast addresses'
+      # net-update --live needs a running network; --config alone edits an inactive one.
       _flags='--config'; nl_active "$name" && _flags='--live --config'
-      if [ -n "$_s" ]; then run_t $virsh_cmd net-update "$name" delete ip-dhcp-range "<range start='$_s' end='$_e'/>" $_flags >/dev/null 2>&1 || true; fi
-      if ! run_t $virsh_cmd net-update "$name" add ip-dhcp-range "<range start='$dhcp_start' end='$dhcp_end'/>" $_flags >/dev/null 2>&1; then
-        fail 'libvirt refused the new DHCP range'
+      if [ -n "$_s" ]; then nl_run net-update "$name" delete ip-dhcp-range "<range start='$_s' end='$_e'/>" $_flags || true; fi
+      if ! nl_run net-update "$name" add ip-dhcp-range "<range start='$dhcp_start' end='$dhcp_end'/>" $_flags; then
+        fail "libvirt refused the new DHCP range: ${NL_ERR:-no reason given}"
       fi
       _changes="$_changes DHCP $dhcp_start-$dhcp_end;"
     fi

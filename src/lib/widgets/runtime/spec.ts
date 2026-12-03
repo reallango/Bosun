@@ -177,6 +177,8 @@ export interface ActionSpec {
   after: 'refresh' | 'none';
   /** Datasets of this package whose cached results this action makes stale; dropped after it succeeds (level 19). */
   invalidates?: string[];
+  /** A synchronous script action to run after this one succeeds, over a new connection (level 23). */
+  followUp?: string;
   /** The parameter that names the stack or container this action acts on (grants limited to one are checked against it). */
   target?: ResourceTarget;
 }
@@ -542,7 +544,7 @@ function actionParams(raw: Obj, where: string): Validated<Record<string, ParamSp
 }
 
 /** The parts every kind of action shares: when it is offered, its confirmation, what it shows afterwards. */
-function actionTail(raw: Obj, where: string): Validated<Pick<ActionSpec, 'when' | 'confirm' | 'result' | 'after' | 'invalidates'>> {
+function actionTail(raw: Obj, where: string): Validated<Pick<ActionSpec, 'when' | 'confirm' | 'result' | 'after' | 'invalidates' | 'followUp'>> {
   let when: Cond | undefined;
   if (raw.when !== undefined) {
     const c = cond(raw.when, `${where} "when"`);
@@ -572,7 +574,13 @@ function actionTail(raw: Obj, where: string): Validated<Pick<ActionSpec, 'when' 
     if (new Set(raw.invalidates).size !== raw.invalidates.length) return fail(`${where}: "invalidates" lists a dataset twice`);
     invalidates = raw.invalidates as string[];
   }
-  return { ok: true, value: { ...(when ? { when } : {}), ...(confirm ? { confirm } : {}), result, after, ...(invalidates ? { invalidates } : {}) } };
+  let followUp: string | undefined;
+  if (raw.followUp !== undefined) {
+    if (typeof raw.followUp !== 'string' || !ID_RE.test(raw.followUp)) return fail(`${where}: "followUp" must name an action of this widget`);
+    if (raw.job === true) return fail(`${where}: "followUp" needs a synchronous action (no "job": true)`);
+    followUp = raw.followUp;
+  }
+  return { ok: true, value: { ...(when ? { when } : {}), ...(confirm ? { confirm } : {}), result, after, ...(invalidates ? { invalidates } : {}), ...(followUp ? { followUp } : {}) } };
 }
 
 function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scripts: Record<string, ScriptSpec> }, credentialKinds: ReadonlySet<string> = new Set()): Validated<ActionSpec> {
@@ -580,6 +588,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
   const id = typeof raw.id === 'string' ? raw.id : '';
   if (!ID_RE.test(id)) return fail(`action id "${id}" must be lowercase letters, digits and underscores`);
   const where = `action "${id}"`;
+  if (raw.followUp !== undefined && raw.kind !== 'script') return fail(`${where}: "followUp" is only for a script action`);
   const label = text(raw.label, 60);
   if (!label) return fail(`${where}: a label is required (max 60 characters)`);
   const description = raw.description === undefined ? undefined : text(raw.description, 300);
@@ -1141,6 +1150,17 @@ export function validateWidgetSpec(raw: unknown, ownPermissions: readonly string
     for (const id of a.invalidates ?? []) {
       if (!(id in datasets.value)) return fail(`action "${a.id}": "invalidates" names the dataset "${id}", which is not declared`);
     }
+  }
+  const actionsById = new Map(actions.map(a => [a.id, a]));
+  for (const a of actions) {
+    if (!a.followUp) continue;
+    const f = actionsById.get(a.followUp);
+    if (!f) return fail(`action "${a.id}": "followUp" names "${a.followUp}", which is not an action`);
+    if (f.id === a.id) return fail(`action "${a.id}": "followUp" cannot name itself`);
+    if (f.kind !== 'script') return fail(`action "${a.id}": "followUp" must name a script action`);
+    if (f.job) return fail(`action "${a.id}": "followUp" must name a synchronous action (no "job": true)`);
+    if (f.permission !== a.permission) return fail(`action "${a.id}": "followUp" must name an action with the same permission`);
+    if (f.followUp) return fail(`action "${a.id}": "followUp" cannot chain (the target has its own followUp)`);
   }
   const screens = v2on
     ? validateScreens(raw.screens, actions, datasets.value, scripts.value, inner => validateView(inner, ids, true, rowTargetIds, kinds, allowGates), validateFields, kinds, allowGates)

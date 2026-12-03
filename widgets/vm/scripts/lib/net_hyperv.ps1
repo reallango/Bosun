@@ -1,7 +1,7 @@
 # Hyper-V host networks (included by networks.ps1, net-switch.ps1 and net-confirm.ps1). Only the host-network helpers
 # live here: classifying an interface, validating a name or VLAN id, and the detached rollback used when a new External
 # switch with AllowManagementOS could cut the host off. ASCII only: PowerShell 5.1 reads a BOM-less .ps1 as ANSI.
-$script:NwStateDir = 'C:\ProgramData\Bosun'
+$script:NwStateDir = if ($env:ProgramData) { Join-Path $env:ProgramData 'Bosun' } else { 'C:\ProgramData\Bosun' }
 
 function NwValidName([string]$n) { return ($n -match '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$') }
 function NwValidIfname([string]$n) { return ($n -match '^[A-Za-z0-9][A-Za-z0-9._-]{0,14}$') }
@@ -57,7 +57,8 @@ function NwArmRollback([string]$desc, [string[]]$restore, [int]$secs) {
     ("Remove-Item '" + $marker + "' -Force -ErrorAction SilentlyContinue"),
     ("Remove-Item '" + $pending + "' -Force -ErrorAction SilentlyContinue"))
   $lines | Set-Content -LiteralPath $rollback -Encoding ASCII
-  Set-Content -LiteralPath $pending -Value ($token + '|' + $desc + '|' + $marker) -Encoding ASCII
+  $deadline = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds() + $secs
+  Set-Content -LiteralPath $pending -Value ($token + '|' + $desc + '|' + $marker + '|' + $deadline) -Encoding ASCII
   $time = (Get-Date).AddSeconds($secs).ToString('HH:mm:ss')
   $cmd = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + $rollback + '"'
   & schtasks.exe /create /tn ("BosunNetRollback-" + $token) /tr $cmd /sc once /st $time /ru SYSTEM /f 2>$null | Out-Null
@@ -74,6 +75,15 @@ function NwConfirm([string]$token) {
   $pending = Join-Path $script:NwStateDir 'net-pending'
   Remove-Item -LiteralPath $pending -Force -ErrorAction SilentlyContinue
   & schtasks.exe /delete /tn ("BosunNetRollback-" + $token) /f 2>$null | Out-Null
+}
+
+function NwIsSshNic([string]$nicName) {
+  $sshIp = NwSshServerIp
+  if (-not $sshIp) { return $false }
+  $a = Get-NetAdapter -Name $nicName -ErrorAction SilentlyContinue
+  if (-not $a) { return $false }
+  $ips = @(Get-NetIPAddress -InterfaceIndex $a.ifIndex -ErrorAction SilentlyContinue)
+  return [bool](@($ips | Where-Object { $_.IPAddress -eq $sshIp }).Count)
 }
 
 function NwMgmtAdapter([string]$switch) {

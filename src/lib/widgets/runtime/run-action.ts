@@ -44,7 +44,7 @@ const POWER_RESTART_SETTLE_MS = 15_000;
 
 export async function runWidgetAction(
   auth: TokenPayload, serverId: string, loaded: LoadedSpec, action: ActionSpec, body: ActionBody,
-  opts: { ip?: string; approvedBy?: string; requestId?: string; secrets?: Record<string, string> } = {},
+  opts: { ip?: string; approvedBy?: string; requestId?: string; secrets?: Record<string, string>; followUp?: boolean } = {},
 ): Promise<NextResponse> {
   const widgetType = loaded.type;
   const actionId = action.id;
@@ -237,8 +237,28 @@ export async function runWidgetAction(
         });
         if (saved && !saved.ok) return fail(saved.error, 500, 'CONFIG_NOT_STORED');
         const explained = r.protocol.error ? await explainElevatedFor(r.protocol.error, action, loaded.spec.actions) : null;
-        const message = actionResultMessage({ success: ran, protocol: r.protocol }, explained);
-        return ok({ success: ran, output: r.stdout, error: r.stderr, exitCode: r.exitCode, timedOut: r.timedOut, message });
+        let message = actionResultMessage({ success: ran, protocol: r.protocol }, explained);
+        // A follow-up runs as a separate action, so it is a new command on the host (the pool reconnects when the
+        // connection the first action used is gone). This is how a risky network change is confirmed from outside the
+        // session that made it; when it fails, the detached rollback timer restores the old configuration.
+        let followUp: { action: string; success: boolean; message: string | null } | undefined;
+        if (ran && action.followUp && !opts.followUp) {
+          const target = loaded.spec.actions.find(a => a.id === action.followUp);
+          if (target) {
+            const params: Record<string, unknown> = {};
+            for (const [name, p] of Object.entries(target.params)) {
+              const given = body.params && typeof body.params === 'object' ? (body.params as Record<string, unknown>)[name] : undefined;
+              params[name] = given === undefined ? p.default : given;
+            }
+            const res = await runWidgetAction(auth, serverId, loaded, target, { params, widgetId: body.widgetId }, { ...opts, followUp: true });
+            const json = await res.clone().json().catch(() => null) as { success?: boolean; message?: string | null; error?: string } | null;
+            const okFollow = !!json?.success;
+            followUp = { action: target.id, success: okFollow, message: json?.message ?? json?.error ?? null };
+            if (okFollow) message = `${message ? `${message} ` : ''}Confirmed by a new connection.`.trim();
+            else message = `${message ? `${message} ` : ''}The confirmation (${target.id}) failed${followUp.message ? `: ${followUp.message}` : ''}; the change will be rolled back unless you confirm from the Networks page.`.trim();
+          }
+        }
+        return ok({ success: ran, output: r.stdout, error: r.stderr, exitCode: r.exitCode, timedOut: r.timedOut, message, ...(followUp ? { followUp } : {}) });
       } catch (error) {
         await logAudit({
           userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: 'failure',

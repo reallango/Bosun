@@ -2394,7 +2394,7 @@
                 "maxLines": 1,
                 "linePattern": "^([A-Za-z0-9][A-Za-z0-9._-]{0,14})?$",
                 "default": "",
-                "description": "For mode direct: the physical NIC (macvtap). The host itself cannot reach a macvtap guest."
+                "description": "For mode direct: a physical NIC (macvtap). VMs sit on the LAN, but the host cannot reach a macvtap guest."
               },
               "ipv4": {
                 "type": "text",
@@ -2715,7 +2715,6 @@
             "icon": "plus",
             "permission": "vm.network",
             "kind": "script",
-            "job": true,
             "after": "refresh",
             "invalidates": [
               "networks"
@@ -2777,6 +2776,7 @@
                 }
               }
             ],
+            "followUp": "net_confirm",
             "confirm": {
               "title": "Create the bridge {name}?",
               "text": "If you give an uplink, its IP configuration moves to the bridge. If that NIC carries the default route or Bosun's SSH session, the host can drop off; the change is rolled back in 90 s unless confirmed.",
@@ -2790,7 +2790,6 @@
             "icon": "trash-2",
             "permission": "vm.network",
             "kind": "script",
-            "job": true,
             "after": "refresh",
             "invalidates": [
               "networks"
@@ -2835,6 +2834,7 @@
                 }
               }
             ],
+            "followUp": "net_confirm",
             "confirm": {
               "title": "Delete the bridge {name}?",
               "text": "Its IP configuration is given back to the NIC. The host can drop off; the change is rolled back unless confirmed.",
@@ -2848,7 +2848,6 @@
             "icon": "plus",
             "permission": "vm.network",
             "kind": "script",
-            "job": true,
             "after": "refresh",
             "invalidates": [
               "networks"
@@ -2898,6 +2897,11 @@
                 "linePattern": "^[a-z]*$",
                 "default": "direct",
                 "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo."
+              },
+              "make_bridge": {
+                "type": "boolean",
+                "default": true,
+                "description": "Create a bridge for VMs, named br-vlan<id> when the name is empty."
               }
             },
             "variants": [
@@ -2908,6 +2912,7 @@
                 }
               }
             ],
+            "followUp": "net_confirm",
             "confirm": {
               "title": "Create VLAN {parent}.{vlan_id}?",
               "text": "A VLAN on the interface that carries the default route or Bosun's SSH session can cut the host off; it is rolled back unless confirmed.",
@@ -2921,7 +2926,6 @@
             "icon": "trash-2",
             "permission": "vm.network",
             "kind": "script",
-            "job": true,
             "after": "refresh",
             "invalidates": [
               "networks"
@@ -2965,6 +2969,15 @@
                 "linePattern": "^[a-z]*$",
                 "default": "direct",
                 "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo."
+              },
+              "bridge": {
+                "type": "text",
+                "maxLength": 15,
+                "maxLines": 1,
+                "linePattern": "^([A-Za-z0-9][A-Za-z0-9._-]{0,14})?$",
+                "default": "",
+                "description": "The bridge on top of the VLAN, if any.",
+                "from": "master"
               }
             },
             "variants": [
@@ -2975,6 +2988,7 @@
                 }
               }
             ],
+            "followUp": "net_confirm",
             "confirm": {
               "title": "Delete VLAN {parent}.{vlan_id}?",
               "text": "The VLAN interface and its Bosun netplan/NetworkManager profile are removed.",
@@ -2988,7 +3002,6 @@
             "icon": "plus",
             "permission": "vm.network",
             "kind": "script",
-            "job": true,
             "after": "refresh",
             "invalidates": [
               "networks"
@@ -3067,6 +3080,7 @@
                 }
               }
             ],
+            "followUp": "net_confirm",
             "confirm": {
               "title": "Create the switch {name}?",
               "text": "An External switch with AllowManagementOS takes over the host NIC and can cut Bosun's SSH session; it is removed again unless confirmed.",
@@ -3106,6 +3120,19 @@
                 "linePattern": "^[a-z]*$",
                 "default": "direct",
                 "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo."
+              },
+              "i_understand": {
+                "type": "boolean",
+                "default": false,
+                "description": "Required for an External switch with AllowManagementOS; the switch is recreated unless confirmed."
+              },
+              "confirm_sec": {
+                "type": "number",
+                "min": 15,
+                "max": 600,
+                "integer": true,
+                "default": 90,
+                "description": "Seconds before an unconfirmed deletion is rolled back."
               }
             },
             "variants": [
@@ -3116,6 +3143,7 @@
                 }
               }
             ],
+            "followUp": "net_confirm",
             "confirm": {
               "title": "Delete the switch {name}?",
               "text": "Every VM connected to it loses its network. A switch with connected VMs is refused unless force is set.",
@@ -3304,6 +3332,14 @@
                 "linePattern": "^[a-z]*$",
                 "default": "direct",
                 "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo."
+              },
+              "token": {
+                "type": "text",
+                "maxLength": 64,
+                "maxLines": 1,
+                "linePattern": "^[A-Za-z0-9._-]*$",
+                "default": "",
+                "description": "The token of the pending change; leave empty to keep whichever change is waiting."
               }
             },
             "variants": [
@@ -3311,6 +3347,96 @@
                 "script": "net_confirm"
               }
             ]
+          },
+          {
+            "id": "net_create_open",
+            "label": "New network",
+            "icon": "plus",
+            "permission": "vm.network",
+            "kind": "screen",
+            "screen": "net_form",
+            "after": "none"
+          },
+          {
+            "id": "net_edit_open",
+            "label": "Edit",
+            "icon": "pencil",
+            "permission": "vm.network",
+            "kind": "screen",
+            "screen": "net_form",
+            "after": "none"
+          },
+          {
+            "id": "bridge_create_open",
+            "label": "New bridge",
+            "icon": "plus",
+            "permission": "vm.network",
+            "kind": "screen",
+            "screen": "bridge_form",
+            "after": "none"
+          },
+          {
+            "id": "bridge_delete_open",
+            "label": "Delete",
+            "icon": "trash-2",
+            "permission": "vm.network",
+            "kind": "screen",
+            "screen": "bridge_form",
+            "after": "none"
+          },
+          {
+            "id": "vlan_create_open",
+            "label": "New VLAN",
+            "icon": "plus",
+            "permission": "vm.network",
+            "kind": "screen",
+            "screen": "vlan_form",
+            "after": "none"
+          },
+          {
+            "id": "vlan_delete_open",
+            "label": "Delete",
+            "icon": "trash-2",
+            "permission": "vm.network",
+            "kind": "screen",
+            "screen": "vlan_form",
+            "after": "none"
+          },
+          {
+            "id": "switch_create_open",
+            "label": "New switch",
+            "icon": "plus",
+            "permission": "vm.network",
+            "kind": "screen",
+            "screen": "switch_form",
+            "after": "none"
+          },
+          {
+            "id": "switch_edit_open",
+            "label": "Edit",
+            "icon": "pencil",
+            "permission": "vm.network",
+            "kind": "screen",
+            "screen": "switch_form",
+            "after": "none"
+          },
+          {
+            "id": "switch_delete_open",
+            "label": "Delete",
+            "icon": "trash-2",
+            "permission": "vm.network",
+            "kind": "screen",
+            "screen": "switch_form",
+            "after": "none"
+          },
+          {
+            "id": "nat_create_open",
+            "label": "New NAT network",
+            "icon": "plus",
+            "permission": "vm.network",
+            "kind": "screen",
+            "screen": "nat_create",
+            "after": "none"
           }
         ],
         "datasets": {
@@ -4660,7 +4786,7 @@
           "networks": {
             "kind": "page",
             "title": "Host networks — {server.name}",
-            "description": "Physical NICs, bridges, VLANs, libvirt networks and Hyper-V switches of this host.",
+            "description": "Physical NICs, bridges and VLANs, plus {datasets.networks.platform_label} networks of this host.",
             "size": "xl",
             "load": {
               "networks": {
@@ -4710,6 +4836,16 @@
                         }
                       },
                       {
+                        "type": "buttons",
+                        "actions": [
+                          "net_create_open"
+                        ],
+                        "when": {
+                          "field": "datasets.networks.platform",
+                          "equals": "linux"
+                        }
+                      },
+                      {
                         "type": "view",
                         "path": "datasets.networks.libvirt_networks",
                         "view": {
@@ -4717,7 +4853,8 @@
                           "columns": [
                             {
                               "title": "Name",
-                              "value": "{name}"
+                              "value": "{name}",
+                              "sort": "name"
                             },
                             {
                               "title": "Mode",
@@ -4745,20 +4882,20 @@
                             },
                             {
                               "title": "Active",
-                              "value": "{active}",
+                              "value": "{active_text}",
                               "format": "badge",
                               "tones": {
-                                "true": "success",
-                                "false": "warning"
+                                "Active": "success",
+                                "Inactive": "warning"
                               }
                             },
                             {
                               "title": "Autostart",
-                              "value": "{autostart}",
+                              "value": "{autostart_text}",
                               "format": "badge",
                               "tones": {
-                                "true": "success",
-                                "false": "warning"
+                                "Yes": "success",
+                                "No": "warning"
                               }
                             },
                             {
@@ -4768,6 +4905,7 @@
                             }
                           ],
                           "rowActions": [
+                            "net_edit_open",
                             "net_start",
                             "net_stop",
                             "net_delete"
@@ -4780,248 +4918,18 @@
                         }
                       },
                       {
-                        "type": "editor",
-                        "fields": [
-                          {
-                            "name": "h_net",
-                            "label": "New libvirt network",
-                            "input": "heading",
-                            "tab": "create"
-                          },
-                          {
-                            "name": "name",
-                            "label": "Name",
-                            "input": "text",
-                            "placeholder": "lan100",
-                            "help": "Letters, digits, dots, dashes and underscores; up to 63 characters.",
-                            "required": true,
-                            "tab": "create"
-                          },
-                          {
-                            "name": "mode",
-                            "label": "Mode",
-                            "input": "select",
-                            "default": "nat",
-                            "options": [
-                              {
-                                "value": "nat",
-                                "label": "NAT (libvirt runs DHCP and NAT)"
-                              },
-                              {
-                                "value": "routed",
-                                "label": "Routed (the host routes to it)"
-                              },
-                              {
-                                "value": "isolated",
-                                "label": "Isolated (host only)"
-                              },
-                              {
-                                "value": "bridge",
-                                "label": "Forward to an existing host bridge"
-                              },
-                              {
-                                "value": "direct",
-                                "label": "Direct (macvtap on a physical NIC)"
-                              }
-                            ],
-                            "tab": "create"
-                          },
-                          {
-                            "name": "bridge",
-                            "label": "Host bridge (mode bridge)",
-                            "input": "text",
-                            "placeholder": "br0",
-                            "tab": "create"
-                          },
-                          {
-                            "name": "nic",
-                            "label": "Physical NIC (mode direct)",
-                            "input": "text",
-                            "placeholder": "eth0",
-                            "help": "macvtap: VMs sit straight on the LAN, but the host itself cannot reach a macvtap guest.",
-                            "tab": "create"
-                          },
-                          {
-                            "name": "ipv4",
-                            "label": "IPv4 address/prefix",
-                            "input": "text",
-                            "placeholder": "192.168.100.1/24",
-                            "help": "For nat, routed and isolated.",
-                            "tab": "create"
-                          },
-                          {
-                            "name": "dhcp_start",
-                            "label": "DHCP first address",
-                            "input": "text",
-                            "placeholder": "192.168.100.10",
-                            "tab": "create"
-                          },
-                          {
-                            "name": "dhcp_end",
-                            "label": "DHCP last address",
-                            "input": "text",
-                            "placeholder": "192.168.100.250",
-                            "tab": "create"
-                          },
-                          {
-                            "name": "autostart",
-                            "label": "Start at boot",
-                            "input": "checkbox",
-                            "default": "true",
-                            "tab": "create"
-                          },
-                          {
-                            "name": "start",
-                            "label": "Start now",
-                            "input": "checkbox",
-                            "default": "true",
-                            "tab": "create"
-                          }
-                        ],
-                        "submits": [
-                          {
-                            "action": "net_create",
-                            "label": "Create network",
-                            "params": {
-                              "name": "values.name",
-                              "mode": "values.mode",
-                              "bridge": "values.bridge",
-                              "nic": "values.nic",
-                              "ipv4": "values.ipv4",
-                              "dhcp_start": "values.dhcp_start",
-                              "dhcp_end": "values.dhcp_end",
-                              "autostart": "values.autostart",
-                              "start": "values.start",
-                              "access": "config.vm.access"
-                            }
-                          }
-                        ],
-                        "tabs": [
-                          {
-                            "id": "create",
-                            "label": "Create"
-                          }
-                        ],
-                        "when": {
-                          "field": "datasets.networks.platform",
-                          "equals": "linux"
-                        }
-                      },
-                      {
-                        "type": "editor",
-                        "fields": [
-                          {
-                            "name": "h_edit",
-                            "label": "Edit a network",
-                            "input": "heading",
-                            "tab": "edit"
-                          },
-                          {
-                            "name": "name",
-                            "label": "Network",
-                            "input": "text",
-                            "placeholder": "lan100",
-                            "required": true,
-                            "tab": "edit"
-                          },
-                          {
-                            "name": "dhcp_start",
-                            "label": "DHCP first address",
-                            "input": "text",
-                            "placeholder": "192.168.100.10",
-                            "tab": "edit"
-                          },
-                          {
-                            "name": "dhcp_end",
-                            "label": "DHCP last address",
-                            "input": "text",
-                            "placeholder": "192.168.100.250",
-                            "tab": "edit"
-                          },
-                          {
-                            "name": "autostart",
-                            "label": "Start at boot",
-                            "input": "select",
-                            "default": "",
-                            "options": [
-                              {
-                                "value": "",
-                                "label": "Leave unchanged"
-                              },
-                              {
-                                "value": "true",
-                                "label": "On"
-                              },
-                              {
-                                "value": "false",
-                                "label": "Off"
-                              }
-                            ],
-                            "tab": "edit"
-                          }
-                        ],
-                        "submits": [
-                          {
-                            "action": "net_edit",
-                            "label": "Apply",
-                            "params": {
-                              "name": "values.name",
-                              "dhcp_start": "values.dhcp_start",
-                              "dhcp_end": "values.dhcp_end",
-                              "autostart": "values.autostart",
-                              "access": "config.vm.access"
-                            }
-                          }
-                        ],
-                        "tabs": [
-                          {
-                            "id": "edit",
-                            "label": "Edit"
-                          }
-                        ],
-                        "when": {
-                          "field": "datasets.networks.platform",
-                          "equals": "linux"
-                        }
-                      },
-                      {
                         "type": "text",
-                        "text": "Hyper-V switches and NAT networks",
+                        "text": "Hyper-V NAT networks",
                         "when": {
                           "field": "datasets.networks.platform",
                           "equals": "windows"
                         }
                       },
                       {
-                        "type": "view",
-                        "path": "datasets.networks.switches",
-                        "view": {
-                          "type": "table",
-                          "columns": [
-                            {
-                              "title": "Name",
-                              "value": "{name}"
-                            },
-                            {
-                              "title": "Type",
-                              "value": "{type}"
-                            },
-                            {
-                              "title": "Bound NIC",
-                              "value": "{bound_nic}"
-                            },
-                            {
-                              "title": "AllowManagementOS",
-                              "value": "{allow_management_os}",
-                              "format": "badge",
-                              "tones": {
-                                "true": "success",
-                                "false": "warning"
-                              }
-                            }
-                          ],
-                          "empty": "No virtual switches"
-                        },
+                        "type": "buttons",
+                        "actions": [
+                          "nat_create_open"
+                        ],
                         "when": {
                           "field": "datasets.networks.platform",
                           "equals": "windows"
@@ -5051,157 +4959,6 @@
                           "field": "datasets.networks.platform",
                           "equals": "windows"
                         }
-                      },
-                      {
-                        "type": "editor",
-                        "fields": [
-                          {
-                            "name": "h_sw",
-                            "label": "New Hyper-V switch",
-                            "input": "heading",
-                            "tab": "switch"
-                          },
-                          {
-                            "name": "name",
-                            "label": "Switch name",
-                            "input": "text",
-                            "placeholder": "LabSwitch",
-                            "required": true,
-                            "tab": "switch"
-                          },
-                          {
-                            "name": "type",
-                            "label": "Type",
-                            "input": "select",
-                            "default": "External",
-                            "options": [
-                              {
-                                "value": "External",
-                                "label": "External (bound to a NIC)"
-                              },
-                              {
-                                "value": "Internal",
-                                "label": "Internal"
-                              },
-                              {
-                                "value": "Private",
-                                "label": "Private"
-                              }
-                            ],
-                            "tab": "switch"
-                          },
-                          {
-                            "name": "nic",
-                            "label": "Network adapter (External)",
-                            "input": "text",
-                            "placeholder": "Ethernet",
-                            "tab": "switch"
-                          },
-                          {
-                            "name": "allow_mgmt",
-                            "label": "Allow the management OS to use it",
-                            "input": "checkbox",
-                            "default": "true",
-                            "tab": "switch"
-                          },
-                          {
-                            "name": "mgmt_vlan",
-                            "label": "Management VLAN (optional)",
-                            "input": "text",
-                            "placeholder": "100",
-                            "tab": "switch"
-                          },
-                          {
-                            "name": "i_understand",
-                            "label": "I understand the host can drop off",
-                            "input": "checkbox",
-                            "default": "false",
-                            "help": "Required for an External switch with AllowManagementOS.",
-                            "tab": "switch"
-                          },
-                          {
-                            "name": "confirm_sec",
-                            "label": "Rollback after (seconds)",
-                            "input": "number",
-                            "default": "90",
-                            "tab": "switch"
-                          }
-                        ],
-                        "submits": [
-                          {
-                            "action": "switch_create",
-                            "label": "Create switch",
-                            "params": {
-                              "name": "values.name",
-                              "type": "values.type",
-                              "nic": "values.nic",
-                              "allow_mgmt": "values.allow_mgmt",
-                              "mgmt_vlan": "values.mgmt_vlan",
-                              "i_understand": "values.i_understand",
-                              "confirm_sec": "values.confirm_sec",
-                              "access": "config.vm.access"
-                            }
-                          }
-                        ],
-                        "tabs": [
-                          {
-                            "id": "switch",
-                            "label": "Create"
-                          }
-                        ],
-                        "when": {
-                          "field": "datasets.networks.platform",
-                          "equals": "windows"
-                        }
-                      },
-                      {
-                        "type": "editor",
-                        "fields": [
-                          {
-                            "name": "h_nat",
-                            "label": "New NAT network",
-                            "input": "heading",
-                            "tab": "nat"
-                          },
-                          {
-                            "name": "name",
-                            "label": "NAT name",
-                            "input": "text",
-                            "placeholder": "LabNat",
-                            "help": "An Internal switch with this name is created too.",
-                            "required": true,
-                            "tab": "nat"
-                          },
-                          {
-                            "name": "prefix",
-                            "label": "IPv4 prefix",
-                            "input": "text",
-                            "placeholder": "192.168.100.0/24",
-                            "required": true,
-                            "tab": "nat"
-                          }
-                        ],
-                        "submits": [
-                          {
-                            "action": "nat_create",
-                            "label": "Create NAT",
-                            "params": {
-                              "name": "values.name",
-                              "prefix": "values.prefix",
-                              "access": "config.vm.access"
-                            }
-                          }
-                        ],
-                        "tabs": [
-                          {
-                            "id": "nat",
-                            "label": "Create"
-                          }
-                        ],
-                        "when": {
-                          "field": "datasets.networks.platform",
-                          "equals": "windows"
-                        }
                       }
                     ]
                   },
@@ -5212,6 +4969,16 @@
                       {
                         "type": "text",
                         "text": "Linux bridges",
+                        "when": {
+                          "field": "datasets.networks.platform",
+                          "equals": "linux"
+                        }
+                      },
+                      {
+                        "type": "buttons",
+                        "actions": [
+                          "bridge_create_open"
+                        ],
                         "when": {
                           "field": "datasets.networks.platform",
                           "equals": "linux"
@@ -5237,20 +5004,20 @@
                             },
                             {
                               "title": "STP",
-                              "value": "{stp}",
+                              "value": "{stp_text}",
                               "format": "badge",
                               "tones": {
-                                "true": "success",
-                                "false": "warning"
+                                "Yes": "success",
+                                "No": "warning"
                               }
                             },
                             {
                               "title": "VLAN filtering",
-                              "value": "{vlan_filtering}",
+                              "value": "{vlan_filtering_text}",
                               "format": "badge",
                               "tones": {
-                                "true": "success",
-                                "false": "warning"
+                                "Yes": "success",
+                                "No": "warning"
                               }
                             },
                             {
@@ -5259,11 +5026,11 @@
                             },
                             {
                               "title": "Protected",
-                              "value": "{protected}",
+                              "value": "{protected_text}",
                               "format": "badge",
                               "tones": {
-                                "true": "danger",
-                                "false": "warning"
+                                "Yes": "danger",
+                                "No": "success"
                               }
                             },
                             {
@@ -5272,7 +5039,7 @@
                             }
                           ],
                           "rowActions": [
-                            "bridge_delete"
+                            "bridge_delete_open"
                           ],
                           "empty": "No Linux bridges"
                         },
@@ -5300,144 +5067,9 @@
                               "value": "{name}"
                             }
                           ],
+                          "rowActions": [],
                           "empty": "No Open vSwitch bridges"
                         },
-                        "when": {
-                          "field": "datasets.networks.platform",
-                          "equals": "linux"
-                        }
-                      },
-                      {
-                        "type": "editor",
-                        "fields": [
-                          {
-                            "name": "h_br",
-                            "label": "New host bridge",
-                            "input": "heading",
-                            "tab": "bridge"
-                          },
-                          {
-                            "name": "name",
-                            "label": "Bridge name",
-                            "input": "text",
-                            "placeholder": "br-lab",
-                            "required": true,
-                            "tab": "bridge"
-                          },
-                          {
-                            "name": "uplink",
-                            "label": "Uplink NIC",
-                            "input": "text",
-                            "placeholder": "eth1",
-                            "help": "Moves this NIC's IP configuration to the bridge. Leave empty for a bridge with no uplink.",
-                            "tab": "bridge"
-                          },
-                          {
-                            "name": "stp",
-                            "label": "Spanning Tree Protocol",
-                            "input": "checkbox",
-                            "default": "false",
-                            "tab": "bridge"
-                          },
-                          {
-                            "name": "vlan_filtering",
-                            "label": "VLAN filtering",
-                            "input": "checkbox",
-                            "default": "false",
-                            "tab": "bridge"
-                          },
-                          {
-                            "name": "i_understand",
-                            "label": "I understand the host can drop off",
-                            "input": "checkbox",
-                            "default": "false",
-                            "help": "Required when the uplink carries the default route or Bosun's SSH session.",
-                            "tab": "bridge"
-                          },
-                          {
-                            "name": "confirm_sec",
-                            "label": "Rollback after (seconds)",
-                            "input": "number",
-                            "default": "90",
-                            "tab": "bridge"
-                          }
-                        ],
-                        "submits": [
-                          {
-                            "action": "bridge_create",
-                            "label": "Create bridge",
-                            "params": {
-                              "name": "values.name",
-                              "uplink": "values.uplink",
-                              "stp": "values.stp",
-                              "vlan_filtering": "values.vlan_filtering",
-                              "i_understand": "values.i_understand",
-                              "confirm_sec": "values.confirm_sec",
-                              "access": "config.vm.access"
-                            }
-                          }
-                        ],
-                        "tabs": [
-                          {
-                            "id": "bridge",
-                            "label": "Create"
-                          }
-                        ],
-                        "when": {
-                          "field": "datasets.networks.platform",
-                          "equals": "linux"
-                        }
-                      },
-                      {
-                        "type": "editor",
-                        "fields": [
-                          {
-                            "name": "h_brd",
-                            "label": "Delete a bridge",
-                            "input": "heading",
-                            "tab": "delete"
-                          },
-                          {
-                            "name": "name",
-                            "label": "Bridge name",
-                            "input": "text",
-                            "placeholder": "br-lab",
-                            "required": true,
-                            "tab": "delete"
-                          },
-                          {
-                            "name": "i_understand",
-                            "label": "I understand the host can drop off",
-                            "input": "checkbox",
-                            "default": "false",
-                            "tab": "delete"
-                          },
-                          {
-                            "name": "confirm_sec",
-                            "label": "Rollback after (seconds)",
-                            "input": "number",
-                            "default": "90",
-                            "tab": "delete"
-                          }
-                        ],
-                        "submits": [
-                          {
-                            "action": "bridge_delete",
-                            "label": "Delete bridge",
-                            "params": {
-                              "name": "values.name",
-                              "i_understand": "values.i_understand",
-                              "confirm_sec": "values.confirm_sec",
-                              "access": "config.vm.access"
-                            }
-                          }
-                        ],
-                        "tabs": [
-                          {
-                            "id": "delete",
-                            "label": "Delete"
-                          }
-                        ],
                         "when": {
                           "field": "datasets.networks.platform",
                           "equals": "linux"
@@ -5452,6 +5084,16 @@
                         }
                       },
                       {
+                        "type": "buttons",
+                        "actions": [
+                          "switch_create_open"
+                        ],
+                        "when": {
+                          "field": "datasets.networks.platform",
+                          "equals": "windows"
+                        }
+                      },
+                      {
                         "type": "view",
                         "path": "datasets.networks.switches",
                         "view": {
@@ -5459,7 +5101,8 @@
                           "columns": [
                             {
                               "title": "Name",
-                              "value": "{name}"
+                              "value": "{name}",
+                              "sort": "name"
                             },
                             {
                               "title": "Type",
@@ -5471,18 +5114,19 @@
                             },
                             {
                               "title": "AllowManagementOS",
-                              "value": "{allow_management_os}",
+                              "value": "{allow_management_os_text}",
                               "format": "badge",
                               "tones": {
-                                "true": "success",
-                                "false": "warning"
+                                "Yes": "success",
+                                "No": "warning"
                               }
                             }
                           ],
                           "rowActions": [
-                            "switch_delete"
+                            "switch_edit_open",
+                            "switch_delete_open"
                           ],
-                          "empty": "No virtual switches"
+                          "empty": "No Hyper-V switches"
                         },
                         "when": {
                           "field": "datasets.networks.platform",
@@ -5490,179 +5134,39 @@
                         }
                       },
                       {
-                        "type": "editor",
-                        "fields": [
-                          {
-                            "name": "h_sw",
-                            "label": "New Hyper-V switch",
-                            "input": "heading",
-                            "tab": "switch"
-                          },
-                          {
-                            "name": "name",
-                            "label": "Switch name",
-                            "input": "text",
-                            "placeholder": "LabSwitch",
-                            "required": true,
-                            "tab": "switch"
-                          },
-                          {
-                            "name": "type",
-                            "label": "Type",
-                            "input": "select",
-                            "default": "External",
-                            "options": [
-                              {
-                                "value": "External",
-                                "label": "External (bound to a NIC)"
-                              },
-                              {
-                                "value": "Internal",
-                                "label": "Internal"
-                              },
-                              {
-                                "value": "Private",
-                                "label": "Private"
-                              }
-                            ],
-                            "tab": "switch"
-                          },
-                          {
-                            "name": "nic",
-                            "label": "Network adapter (External)",
-                            "input": "text",
-                            "placeholder": "Ethernet",
-                            "tab": "switch"
-                          },
-                          {
-                            "name": "allow_mgmt",
-                            "label": "Allow the management OS to use it",
-                            "input": "checkbox",
-                            "default": "true",
-                            "tab": "switch"
-                          },
-                          {
-                            "name": "mgmt_vlan",
-                            "label": "Management VLAN (optional)",
-                            "input": "text",
-                            "placeholder": "100",
-                            "tab": "switch"
-                          },
-                          {
-                            "name": "i_understand",
-                            "label": "I understand the host can drop off",
-                            "input": "checkbox",
-                            "default": "false",
-                            "help": "Required for an External switch with AllowManagementOS.",
-                            "tab": "switch"
-                          },
-                          {
-                            "name": "confirm_sec",
-                            "label": "Rollback after (seconds)",
-                            "input": "number",
-                            "default": "90",
-                            "tab": "switch"
-                          }
-                        ],
-                        "submits": [
-                          {
-                            "action": "switch_create",
-                            "label": "Create switch",
-                            "params": {
-                              "name": "values.name",
-                              "type": "values.type",
-                              "nic": "values.nic",
-                              "allow_mgmt": "values.allow_mgmt",
-                              "mgmt_vlan": "values.mgmt_vlan",
-                              "i_understand": "values.i_understand",
-                              "confirm_sec": "values.confirm_sec",
-                              "access": "config.vm.access"
-                            }
-                          }
-                        ],
-                        "tabs": [
-                          {
-                            "id": "switch",
-                            "label": "Create"
-                          }
-                        ],
+                        "type": "text",
+                        "text": "Management-OS vNICs",
                         "when": {
                           "field": "datasets.networks.platform",
                           "equals": "windows"
                         }
                       },
                       {
-                        "type": "editor",
-                        "fields": [
-                          {
-                            "name": "h_swe",
-                            "label": "Edit a switch",
-                            "input": "heading",
-                            "tab": "edit"
-                          },
-                          {
-                            "name": "name",
-                            "label": "Switch name",
-                            "input": "text",
-                            "placeholder": "LabSwitch",
-                            "required": true,
-                            "tab": "edit"
-                          },
-                          {
-                            "name": "new_name",
-                            "label": "New name",
-                            "input": "text",
-                            "placeholder": "LabSwitch2",
-                            "tab": "edit"
-                          },
-                          {
-                            "name": "allow_mgmt",
-                            "label": "AllowManagementOS",
-                            "input": "select",
-                            "default": "",
-                            "options": [
-                              {
-                                "value": "",
-                                "label": "Leave unchanged"
-                              },
-                              {
-                                "value": "true",
-                                "label": "On"
-                              },
-                              {
-                                "value": "false",
-                                "label": "Off"
-                              }
-                            ],
-                            "tab": "edit"
-                          },
-                          {
-                            "name": "mgmt_vlan",
-                            "label": "Management VLAN",
-                            "input": "text",
-                            "placeholder": "100",
-                            "tab": "edit"
-                          }
-                        ],
-                        "submits": [
-                          {
-                            "action": "switch_edit",
-                            "label": "Apply",
-                            "params": {
-                              "name": "values.name",
-                              "new_name": "values.new_name",
-                              "allow_mgmt": "values.allow_mgmt",
-                              "mgmt_vlan": "values.mgmt_vlan",
-                              "access": "config.vm.access"
+                        "type": "view",
+                        "path": "datasets.networks.management_nics",
+                        "view": {
+                          "type": "table",
+                          "columns": [
+                            {
+                              "title": "Name",
+                              "value": "{name}"
+                            },
+                            {
+                              "title": "Switch",
+                              "value": "{switch}"
+                            },
+                            {
+                              "title": "VLAN mode",
+                              "value": "{vlan_mode}"
+                            },
+                            {
+                              "title": "VLAN id",
+                              "value": "{vlan_id}"
                             }
-                          }
-                        ],
-                        "tabs": [
-                          {
-                            "id": "edit",
-                            "label": "Edit"
-                          }
-                        ],
+                          ],
+                          "rowActions": [],
+                          "empty": "No management-OS vNICs"
+                        },
                         "when": {
                           "field": "datasets.networks.platform",
                           "equals": "windows"
@@ -5677,6 +5181,16 @@
                       {
                         "type": "text",
                         "text": "Linux VLAN interfaces",
+                        "when": {
+                          "field": "datasets.networks.platform",
+                          "equals": "linux"
+                        }
+                      },
+                      {
+                        "type": "buttons",
+                        "actions": [
+                          "vlan_create_open"
+                        ],
                         "when": {
                           "field": "datasets.networks.platform",
                           "equals": "linux"
@@ -5714,146 +5228,10 @@
                             }
                           ],
                           "rowActions": [
-                            "vlan_delete"
+                            "vlan_delete_open"
                           ],
                           "empty": "No VLAN interfaces"
                         },
-                        "when": {
-                          "field": "datasets.networks.platform",
-                          "equals": "linux"
-                        }
-                      },
-                      {
-                        "type": "editor",
-                        "fields": [
-                          {
-                            "name": "h_vl",
-                            "label": "New VLAN interface",
-                            "input": "heading",
-                            "tab": "vlan"
-                          },
-                          {
-                            "name": "parent",
-                            "label": "Parent NIC or bond",
-                            "input": "text",
-                            "placeholder": "eth1",
-                            "required": true,
-                            "tab": "vlan"
-                          },
-                          {
-                            "name": "vlan_id",
-                            "label": "VLAN id",
-                            "input": "number",
-                            "default": "100",
-                            "tab": "vlan"
-                          },
-                          {
-                            "name": "bridge",
-                            "label": "Bridge on top (optional)",
-                            "input": "text",
-                            "placeholder": "br-vlan100",
-                            "help": "A bridge on the VLAN so VMs can join it. The convention is br-vlan<id>.",
-                            "tab": "vlan"
-                          },
-                          {
-                            "name": "i_understand",
-                            "label": "I understand the host can drop off",
-                            "input": "checkbox",
-                            "default": "false",
-                            "help": "Required when the parent carries the default route or Bosun's SSH session.",
-                            "tab": "vlan"
-                          },
-                          {
-                            "name": "confirm_sec",
-                            "label": "Rollback after (seconds)",
-                            "input": "number",
-                            "default": "90",
-                            "tab": "vlan"
-                          }
-                        ],
-                        "submits": [
-                          {
-                            "action": "vlan_create",
-                            "label": "Create VLAN",
-                            "params": {
-                              "parent": "values.parent",
-                              "vlan_id": "values.vlan_id",
-                              "bridge": "values.bridge",
-                              "i_understand": "values.i_understand",
-                              "confirm_sec": "values.confirm_sec",
-                              "access": "config.vm.access"
-                            }
-                          }
-                        ],
-                        "tabs": [
-                          {
-                            "id": "vlan",
-                            "label": "Create"
-                          }
-                        ],
-                        "when": {
-                          "field": "datasets.networks.platform",
-                          "equals": "linux"
-                        }
-                      },
-                      {
-                        "type": "editor",
-                        "fields": [
-                          {
-                            "name": "h_vld",
-                            "label": "Delete a VLAN interface",
-                            "input": "heading",
-                            "tab": "delete"
-                          },
-                          {
-                            "name": "parent",
-                            "label": "Parent NIC or bond",
-                            "input": "text",
-                            "placeholder": "eth1",
-                            "required": true,
-                            "tab": "delete"
-                          },
-                          {
-                            "name": "vlan_id",
-                            "label": "VLAN id",
-                            "input": "number",
-                            "default": "100",
-                            "tab": "delete"
-                          },
-                          {
-                            "name": "i_understand",
-                            "label": "I understand the host can drop off",
-                            "input": "checkbox",
-                            "default": "false",
-                            "tab": "delete"
-                          },
-                          {
-                            "name": "confirm_sec",
-                            "label": "Rollback after (seconds)",
-                            "input": "number",
-                            "default": "90",
-                            "tab": "delete"
-                          }
-                        ],
-                        "submits": [
-                          {
-                            "action": "vlan_delete",
-                            "label": "Delete VLAN",
-                            "params": {
-                              "parent": "values.parent",
-                              "vlan_id": "values.vlan_id",
-                              "i_understand": "values.i_understand",
-                              "confirm_sec": "values.confirm_sec",
-                              "access": "config.vm.access"
-                            }
-                          }
-                        ],
-                        "tabs": [
-                          {
-                            "id": "delete",
-                            "label": "Delete"
-                          }
-                        ],
                         "when": {
                           "field": "datasets.networks.platform",
                           "equals": "linux"
@@ -5911,6 +5289,7 @@
                               "value": "{native}"
                             }
                           ],
+                          "rowActions": [],
                           "empty": "No VM adapters"
                         },
                         "when": {
@@ -5961,20 +5340,20 @@
                             },
                             {
                               "title": "Default route",
-                              "value": "{default_route}",
+                              "value": "{default_route_text}",
                               "format": "badge",
                               "tones": {
-                                "true": "warning",
-                                "false": "warning"
+                                "Yes": "warning",
+                                "No": "success"
                               }
                             },
                             {
                               "title": "SSH",
-                              "value": "{ssh}",
+                              "value": "{ssh_text}",
                               "format": "badge",
                               "tones": {
-                                "true": "warning",
-                                "false": "warning"
+                                "Yes": "warning",
+                                "No": "success"
                               }
                             },
                             {
@@ -5983,11 +5362,11 @@
                             },
                             {
                               "title": "Protected",
-                              "value": "{protected}",
+                              "value": "{protected_text}",
                               "format": "badge",
                               "tones": {
-                                "true": "danger",
-                                "false": "warning"
+                                "Yes": "danger",
+                                "No": "success"
                               }
                             },
                             {
@@ -5995,7 +5374,86 @@
                               "value": "{reason}"
                             }
                           ],
+                          "rowActions": [],
                           "empty": "No physical interfaces"
+                        }
+                      },
+                      {
+                        "type": "text",
+                        "text": "Virtual interfaces (taps, veth, macvtap)",
+                        "when": {
+                          "field": "datasets.networks.platform",
+                          "equals": "linux"
+                        }
+                      },
+                      {
+                        "type": "view",
+                        "path": "datasets.networks.virtual",
+                        "view": {
+                          "type": "table",
+                          "columns": [
+                            {
+                              "title": "Name",
+                              "value": "{name}"
+                            },
+                            {
+                              "title": "Kind",
+                              "value": "{kind}"
+                            },
+                            {
+                              "title": "MAC",
+                              "value": "{mac}"
+                            },
+                            {
+                              "title": "State",
+                              "value": "{state}"
+                            },
+                            {
+                              "title": "IPv4",
+                              "value": "{ipv4_text}"
+                            },
+                            {
+                              "title": "Default route",
+                              "value": "{default_route_text}",
+                              "format": "badge",
+                              "tones": {
+                                "Yes": "warning",
+                                "No": "success"
+                              }
+                            },
+                            {
+                              "title": "SSH",
+                              "value": "{ssh_text}",
+                              "format": "badge",
+                              "tones": {
+                                "Yes": "warning",
+                                "No": "success"
+                              }
+                            },
+                            {
+                              "title": "Owned by",
+                              "value": "{owned_by}"
+                            },
+                            {
+                              "title": "Protected",
+                              "value": "{protected_text}",
+                              "format": "badge",
+                              "tones": {
+                                "Yes": "danger",
+                                "No": "success"
+                              }
+                            },
+                            {
+                              "title": "Reason",
+                              "value": "{reason}"
+                            }
+                          ],
+                          "rowActions": [],
+                          "empty": "No virtual interfaces"
+                        },
+                        "when": {
+                          "field": "datasets.networks.platform",
+                          "equals": "linux"
                         }
                       },
                       {
@@ -6016,7 +5474,869 @@
                       {
                         "type": "notice",
                         "level": "warning",
-                        "text": "Host actions never touch Docker- or libvirt-owned interfaces. A change to the interface that carries the default route or Bosun's SSH session needs i_understand and is rolled back unless confirmed."
+                        "text": "Host actions never touch Docker- or libvirt-owned interfaces. A change to the interface that carries the default route or Bosun's SSH session needs i_understand and is rolled back unless a new connection confirms it."
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "nat_create": {
+            "kind": "dialog",
+            "size": "md",
+            "title": "New NAT network",
+            "description": "Create an Internal switch, an IP on its vEthernet and a New-NetNat for the prefix.",
+            "blocks": [
+              {
+                "type": "editor",
+                "fields": [
+                  {
+                    "name": "h",
+                    "label": "NAT",
+                    "input": "heading"
+                  },
+                  {
+                    "name": "name",
+                    "label": "Name",
+                    "input": "text",
+                    "placeholder": "lab-nat",
+                    "required": true
+                  },
+                  {
+                    "name": "prefix",
+                    "label": "IPv4 prefix",
+                    "input": "text",
+                    "placeholder": "192.168.100.0/24",
+                    "required": true
+                  }
+                ],
+                "submits": [
+                  {
+                    "action": "nat_create",
+                    "label": "Create NAT network",
+                    "style": "primary",
+                    "params": {
+                      "name": "values.name",
+                      "prefix": "values.prefix",
+                      "access": "config.vm.access"
+                    }
+                  }
+                ]
+              }
+            ]
+          },
+          "net_form": {
+            "kind": "dialog",
+            "size": "lg",
+            "title": "Libvirt network",
+            "description": "Create a libvirt network, or change the DHCP range and autostart of one. NAT, routed and isolated networks get a subnet; bridge forwards to a host bridge; direct is a macvtap on a physical NIC.",
+            "load": {
+              "networks": {
+                "dataset": "networks",
+                "args": {
+                  "access": "config.vm.access"
+                }
+              }
+            },
+            "blocks": [
+              {
+                "type": "tabs",
+                "tabs": [
+                  {
+                    "id": "create",
+                    "label": "Create",
+                    "blocks": [
+                      {
+                        "type": "notice",
+                        "level": "warning",
+                        "text": "NAT and routed networks add firewall rules. On a host running Docker, check that the subnet does not overlap a Docker network.",
+                        "when": {
+                          "field": "datasets.networks.has_docker",
+                          "equals": true
+                        }
+                      },
+                      {
+                        "type": "editor",
+                        "fields": [
+                          {
+                            "name": "h",
+                            "label": "Network",
+                            "input": "heading"
+                          },
+                          {
+                            "name": "name",
+                            "label": "Name",
+                            "input": "text",
+                            "placeholder": "lan100",
+                            "required": true,
+                            "help": "Letters, digits, dots, dashes and underscores; up to 63 characters."
+                          },
+                          {
+                            "name": "mode",
+                            "label": "Mode",
+                            "input": "select",
+                            "options": [
+                              {
+                                "value": "nat",
+                                "label": "NAT (libvirt runs DHCP and NAT)"
+                              },
+                              {
+                                "value": "routed",
+                                "label": "Routed (the host routes to it)"
+                              },
+                              {
+                                "value": "isolated",
+                                "label": "Isolated (host only)"
+                              },
+                              {
+                                "value": "bridge",
+                                "label": "Forward to a host bridge"
+                              },
+                              {
+                                "value": "direct",
+                                "label": "Direct (macvtap on a physical NIC)"
+                              }
+                            ],
+                            "default": "nat"
+                          },
+                          {
+                            "name": "bridge",
+                            "label": "Host bridge",
+                            "input": "select",
+                            "optionsFrom": {
+                              "path": "datasets.networks.host_bridges",
+                              "value": "name",
+                              "label": "label"
+                            },
+                            "when": {
+                              "field": "values.mode",
+                              "equals": "bridge"
+                            },
+                            "help": "Bridges owned by Docker or libvirt are not offered."
+                          },
+                          {
+                            "name": "nic",
+                            "label": "Physical NIC",
+                            "input": "select",
+                            "optionsFrom": {
+                              "path": "datasets.networks.direct_nics",
+                              "value": "name",
+                              "label": "label"
+                            },
+                            "when": {
+                              "field": "values.mode",
+                              "equals": "direct"
+                            },
+                            "help": "macvtap: VMs sit straight on the LAN, but the host itself cannot reach a macvtap guest."
+                          },
+                          {
+                            "name": "ipv4",
+                            "label": "IPv4 address/prefix",
+                            "input": "text",
+                            "placeholder": "192.168.100.1/24",
+                            "when": {
+                              "field": "values.mode",
+                              "in": [
+                                "nat",
+                                "routed",
+                                "isolated"
+                              ]
+                            },
+                            "help": "For nat, routed and isolated."
+                          },
+                          {
+                            "name": "dhcp_start",
+                            "label": "DHCP first address",
+                            "input": "text",
+                            "placeholder": "192.168.100.10",
+                            "when": {
+                              "field": "values.mode",
+                              "in": [
+                                "nat",
+                                "routed",
+                                "isolated"
+                              ]
+                            }
+                          },
+                          {
+                            "name": "dhcp_end",
+                            "label": "DHCP last address",
+                            "input": "text",
+                            "placeholder": "192.168.100.250",
+                            "when": {
+                              "field": "values.mode",
+                              "in": [
+                                "nat",
+                                "routed",
+                                "isolated"
+                              ]
+                            }
+                          },
+                          {
+                            "name": "autostart",
+                            "label": "Start at boot",
+                            "input": "checkbox",
+                            "default": "true"
+                          },
+                          {
+                            "name": "start",
+                            "label": "Start now",
+                            "input": "checkbox",
+                            "default": "true"
+                          }
+                        ],
+                        "submits": [
+                          {
+                            "action": "net_create",
+                            "label": "Create network",
+                            "style": "primary",
+                            "params": {
+                              "name": "values.name",
+                              "mode": "values.mode",
+                              "bridge": "values.bridge",
+                              "nic": "values.nic",
+                              "ipv4": "values.ipv4",
+                              "dhcp_start": "values.dhcp_start",
+                              "dhcp_end": "values.dhcp_end",
+                              "autostart": "values.autostart",
+                              "start": "values.start",
+                              "access": "config.vm.access"
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "id": "edit",
+                    "label": "Edit",
+                    "blocks": [
+                      {
+                        "type": "notice",
+                        "level": "info",
+                        "text": "Open this tab from a network row's Edit action.",
+                        "when": {
+                          "field": "context.name",
+                          "exists": false
+                        }
+                      },
+                      {
+                        "type": "editor",
+                        "fields": [
+                          {
+                            "name": "h",
+                            "label": "Network",
+                            "input": "heading"
+                          },
+                          {
+                            "name": "dhcp_start",
+                            "label": "DHCP first address",
+                            "input": "text",
+                            "value": "context.dhcp_start",
+                            "placeholder": "192.168.100.10"
+                          },
+                          {
+                            "name": "dhcp_end",
+                            "label": "DHCP last address",
+                            "input": "text",
+                            "value": "context.dhcp_end",
+                            "placeholder": "192.168.100.250"
+                          },
+                          {
+                            "name": "autostart",
+                            "label": "Start at boot",
+                            "input": "select",
+                            "options": [
+                              {
+                                "value": "",
+                                "label": "Leave unchanged"
+                              },
+                              {
+                                "value": "true",
+                                "label": "Yes"
+                              },
+                              {
+                                "value": "false",
+                                "label": "No"
+                              }
+                            ],
+                            "default": ""
+                          }
+                        ],
+                        "submits": [
+                          {
+                            "action": "net_edit",
+                            "label": "Save",
+                            "style": "primary",
+                            "params": {
+                              "name": "context.name",
+                              "dhcp_start": "values.dhcp_start",
+                              "dhcp_end": "values.dhcp_end",
+                              "autostart": "values.autostart",
+                              "access": "config.vm.access"
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "bridge_form": {
+            "kind": "dialog",
+            "size": "lg",
+            "title": "Host bridge",
+            "description": "Create a Linux bridge and optionally move a physical NIC into it, or delete a bridge Bosun created. The bridge takes the uplink's MAC, and its static address when it has one, so a DHCP lease is handed back to the bridge.",
+            "load": {
+              "networks": {
+                "dataset": "networks",
+                "args": {
+                  "access": "config.vm.access"
+                }
+              }
+            },
+            "blocks": [
+              {
+                "type": "tabs",
+                "tabs": [
+                  {
+                    "id": "create",
+                    "label": "Create",
+                    "blocks": [
+                      {
+                        "type": "notice",
+                        "level": "warning",
+                        "text": "A change to the NIC that carries the default route or Bosun's SSH session needs the confirmation below and is rolled back unless a new connection confirms it."
+                      },
+                      {
+                        "type": "editor",
+                        "fields": [
+                          {
+                            "name": "h",
+                            "label": "Bridge",
+                            "input": "heading"
+                          },
+                          {
+                            "name": "name",
+                            "label": "Bridge name",
+                            "input": "text",
+                            "placeholder": "br-lab",
+                            "required": true
+                          },
+                          {
+                            "name": "uplink",
+                            "label": "Uplink NIC",
+                            "input": "select",
+                            "optionsFrom": {
+                              "path": "datasets.networks.direct_nics",
+                              "value": "name",
+                              "label": "label"
+                            },
+                            "help": "Optional. Its IP configuration moves to the bridge."
+                          },
+                          {
+                            "name": "stp",
+                            "label": "Spanning Tree Protocol",
+                            "input": "checkbox",
+                            "default": "false"
+                          },
+                          {
+                            "name": "vlan_filtering",
+                            "label": "VLAN filtering",
+                            "input": "checkbox",
+                            "default": "false"
+                          },
+                          {
+                            "name": "i_understand",
+                            "label": "I understand the host can drop off",
+                            "input": "checkbox",
+                            "default": "false",
+                            "help": "Required when the uplink carries the default route or Bosun's SSH session."
+                          },
+                          {
+                            "name": "confirm_sec",
+                            "label": "Rollback after (seconds)",
+                            "input": "number",
+                            "default": "90"
+                          }
+                        ],
+                        "submits": [
+                          {
+                            "action": "bridge_create",
+                            "label": "Create bridge",
+                            "style": "primary",
+                            "params": {
+                              "name": "values.name",
+                              "uplink": "values.uplink",
+                              "stp": "values.stp",
+                              "vlan_filtering": "values.vlan_filtering",
+                              "i_understand": "values.i_understand",
+                              "confirm_sec": "values.confirm_sec",
+                              "access": "config.vm.access"
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "id": "delete",
+                    "label": "Delete",
+                    "blocks": [
+                      {
+                        "type": "notice",
+                        "level": "info",
+                        "text": "Open this tab from a bridge row's Delete action.",
+                        "when": {
+                          "field": "context.name",
+                          "exists": false
+                        }
+                      },
+                      {
+                        "type": "notice",
+                        "level": "warning",
+                        "text": "If this bridge carries the default route or Bosun's SSH session, the host can drop off. It is rolled back unless a new connection confirms it."
+                      },
+                      {
+                        "type": "editor",
+                        "fields": [
+                          {
+                            "name": "i_understand",
+                            "label": "I understand the host can drop off",
+                            "input": "checkbox",
+                            "default": "false"
+                          },
+                          {
+                            "name": "confirm_sec",
+                            "label": "Rollback after (seconds)",
+                            "input": "number",
+                            "default": "90"
+                          }
+                        ],
+                        "submits": [
+                          {
+                            "action": "bridge_delete",
+                            "label": "Delete bridge",
+                            "style": "danger",
+                            "params": {
+                              "name": "context.name",
+                              "i_understand": "values.i_understand",
+                              "confirm_sec": "values.confirm_sec",
+                              "access": "config.vm.access"
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "vlan_form": {
+            "kind": "dialog",
+            "size": "lg",
+            "title": "VLAN interface",
+            "description": "Create a VLAN on a physical NIC or bond, with an optional bridge on top so VMs can join it, or delete a VLAN Bosun created.",
+            "load": {
+              "networks": {
+                "dataset": "networks",
+                "args": {
+                  "access": "config.vm.access"
+                }
+              }
+            },
+            "blocks": [
+              {
+                "type": "tabs",
+                "tabs": [
+                  {
+                    "id": "create",
+                    "label": "Create",
+                    "blocks": [
+                      {
+                        "type": "notice",
+                        "level": "warning",
+                        "text": "A change to the parent that carries the default route or Bosun's SSH session needs the confirmation below and is rolled back unless a new connection confirms it."
+                      },
+                      {
+                        "type": "editor",
+                        "fields": [
+                          {
+                            "name": "h",
+                            "label": "VLAN",
+                            "input": "heading"
+                          },
+                          {
+                            "name": "parent",
+                            "label": "Parent NIC or bond",
+                            "input": "select",
+                            "optionsFrom": {
+                              "path": "datasets.networks.vlan_parents",
+                              "value": "name",
+                              "label": "label"
+                            },
+                            "required": true
+                          },
+                          {
+                            "name": "vlan_id",
+                            "label": "VLAN id",
+                            "input": "number",
+                            "default": "100"
+                          },
+                          {
+                            "name": "make_bridge",
+                            "label": "Create a bridge for VMs",
+                            "input": "checkbox",
+                            "default": "true"
+                          },
+                          {
+                            "name": "bridge",
+                            "label": "Bridge name (optional)",
+                            "input": "text",
+                            "placeholder": "br-vlan100",
+                            "help": "Leave empty to use br-vlan<id> when the bridge is on."
+                          },
+                          {
+                            "name": "i_understand",
+                            "label": "I understand the host can drop off",
+                            "input": "checkbox",
+                            "default": "false",
+                            "help": "Required when the parent carries the default route or Bosun's SSH session."
+                          },
+                          {
+                            "name": "confirm_sec",
+                            "label": "Rollback after (seconds)",
+                            "input": "number",
+                            "default": "90"
+                          }
+                        ],
+                        "submits": [
+                          {
+                            "action": "vlan_create",
+                            "label": "Create VLAN",
+                            "style": "primary",
+                            "params": {
+                              "parent": "values.parent",
+                              "vlan_id": "values.vlan_id",
+                              "bridge": "values.bridge",
+                              "make_bridge": "values.make_bridge",
+                              "i_understand": "values.i_understand",
+                              "confirm_sec": "values.confirm_sec",
+                              "access": "config.vm.access"
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "id": "delete",
+                    "label": "Delete",
+                    "blocks": [
+                      {
+                        "type": "notice",
+                        "level": "info",
+                        "text": "Open this tab from a VLAN row's Delete action.",
+                        "when": {
+                          "field": "context.name",
+                          "exists": false
+                        }
+                      },
+                      {
+                        "type": "notice",
+                        "level": "warning",
+                        "text": "If this VLAN carries the default route or Bosun's SSH session, the host can drop off. It is rolled back unless a new connection confirms it."
+                      },
+                      {
+                        "type": "editor",
+                        "fields": [
+                          {
+                            "name": "i_understand",
+                            "label": "I understand the host can drop off",
+                            "input": "checkbox",
+                            "default": "false"
+                          },
+                          {
+                            "name": "confirm_sec",
+                            "label": "Rollback after (seconds)",
+                            "input": "number",
+                            "default": "90"
+                          }
+                        ],
+                        "submits": [
+                          {
+                            "action": "vlan_delete",
+                            "label": "Delete VLAN",
+                            "style": "danger",
+                            "params": {
+                              "parent": "context.parent",
+                              "vlan_id": "context.vlan_id",
+                              "bridge": "context.master",
+                              "i_understand": "values.i_understand",
+                              "confirm_sec": "values.confirm_sec",
+                              "access": "config.vm.access"
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "switch_form": {
+            "kind": "dialog",
+            "size": "lg",
+            "title": "Hyper-V switch",
+            "description": "Create an External, Internal or Private virtual switch, rename one or change its management settings, or delete one.",
+            "load": {
+              "networks": {
+                "dataset": "networks",
+                "args": {
+                  "access": "config.vm.access"
+                }
+              }
+            },
+            "blocks": [
+              {
+                "type": "tabs",
+                "tabs": [
+                  {
+                    "id": "create",
+                    "label": "Create",
+                    "blocks": [
+                      {
+                        "type": "notice",
+                        "level": "warning",
+                        "text": "An External switch on the NIC that carries Bosun's SSH session needs the confirmation below and is rolled back unless a new connection confirms it."
+                      },
+                      {
+                        "type": "editor",
+                        "fields": [
+                          {
+                            "name": "h",
+                            "label": "Switch",
+                            "input": "heading"
+                          },
+                          {
+                            "name": "name",
+                            "label": "Switch name",
+                            "input": "text",
+                            "placeholder": "lab-switch",
+                            "required": true
+                          },
+                          {
+                            "name": "type",
+                            "label": "Type",
+                            "input": "select",
+                            "options": [
+                              {
+                                "value": "External",
+                                "label": "External (bound to a NIC)"
+                              },
+                              {
+                                "value": "Internal",
+                                "label": "Internal"
+                              },
+                              {
+                                "value": "Private",
+                                "label": "Private"
+                              }
+                            ],
+                            "default": "External"
+                          },
+                          {
+                            "name": "nic",
+                            "label": "Network adapter",
+                            "input": "select",
+                            "optionsFrom": {
+                              "path": "datasets.networks.nics",
+                              "value": "name",
+                              "label": "name"
+                            },
+                            "when": {
+                              "field": "values.type",
+                              "equals": "External"
+                            }
+                          },
+                          {
+                            "name": "allow_mgmt",
+                            "label": "AllowManagementOS",
+                            "input": "checkbox",
+                            "default": "true",
+                            "when": {
+                              "field": "values.type",
+                              "equals": "External"
+                            }
+                          },
+                          {
+                            "name": "mgmt_vlan",
+                            "label": "Management VLAN (optional)",
+                            "input": "number"
+                          },
+                          {
+                            "name": "i_understand",
+                            "label": "I understand the host can drop off",
+                            "input": "checkbox",
+                            "default": "false",
+                            "help": "Required for an External switch on the SSH NIC or with AllowManagementOS."
+                          },
+                          {
+                            "name": "confirm_sec",
+                            "label": "Rollback after (seconds)",
+                            "input": "number",
+                            "default": "90"
+                          }
+                        ],
+                        "submits": [
+                          {
+                            "action": "switch_create",
+                            "label": "Create switch",
+                            "style": "primary",
+                            "params": {
+                              "name": "values.name",
+                              "type": "values.type",
+                              "nic": "values.nic",
+                              "allow_mgmt": "values.allow_mgmt",
+                              "mgmt_vlan": "values.mgmt_vlan",
+                              "i_understand": "values.i_understand",
+                              "confirm_sec": "values.confirm_sec",
+                              "access": "config.vm.access"
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "id": "edit",
+                    "label": "Edit",
+                    "blocks": [
+                      {
+                        "type": "notice",
+                        "level": "info",
+                        "text": "Open this tab from a switch row's Edit action.",
+                        "when": {
+                          "field": "context.name",
+                          "exists": false
+                        }
+                      },
+                      {
+                        "type": "editor",
+                        "fields": [
+                          {
+                            "name": "h",
+                            "label": "Switch",
+                            "input": "heading"
+                          },
+                          {
+                            "name": "new_name",
+                            "label": "New name (optional)",
+                            "input": "text",
+                            "placeholder": "new-switch"
+                          },
+                          {
+                            "name": "allow_mgmt",
+                            "label": "AllowManagementOS",
+                            "input": "select",
+                            "options": [
+                              {
+                                "value": "",
+                                "label": "Leave unchanged"
+                              },
+                              {
+                                "value": "true",
+                                "label": "Yes"
+                              },
+                              {
+                                "value": "false",
+                                "label": "No"
+                              }
+                            ],
+                            "default": ""
+                          },
+                          {
+                            "name": "mgmt_vlan",
+                            "label": "Management VLAN (optional)",
+                            "input": "number"
+                          }
+                        ],
+                        "submits": [
+                          {
+                            "action": "switch_edit",
+                            "label": "Save",
+                            "style": "primary",
+                            "params": {
+                              "name": "context.name",
+                              "new_name": "values.new_name",
+                              "allow_mgmt": "values.allow_mgmt",
+                              "mgmt_vlan": "values.mgmt_vlan",
+                              "access": "config.vm.access"
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "id": "delete",
+                    "label": "Delete",
+                    "blocks": [
+                      {
+                        "type": "notice",
+                        "level": "info",
+                        "text": "Open this tab from a switch row's Delete action.",
+                        "when": {
+                          "field": "context.name",
+                          "exists": false
+                        }
+                      },
+                      {
+                        "type": "notice",
+                        "level": "warning",
+                        "text": "Deleting an External switch with AllowManagementOS removes the host management adapter. It is recreated unless a new connection confirms it."
+                      },
+                      {
+                        "type": "editor",
+                        "fields": [
+                          {
+                            "name": "force",
+                            "label": "Delete even when VMs use it",
+                            "input": "checkbox",
+                            "default": "false"
+                          },
+                          {
+                            "name": "i_understand",
+                            "label": "I understand the host can drop off",
+                            "input": "checkbox",
+                            "default": "false"
+                          },
+                          {
+                            "name": "confirm_sec",
+                            "label": "Rollback after (seconds)",
+                            "input": "number",
+                            "default": "90"
+                          }
+                        ],
+                        "submits": [
+                          {
+                            "action": "switch_delete",
+                            "label": "Delete switch",
+                            "style": "danger",
+                            "params": {
+                              "name": "context.name",
+                              "force": "values.force",
+                              "i_understand": "values.i_understand",
+                              "confirm_sec": "values.confirm_sec",
+                              "access": "config.vm.access"
+                            }
+                          }
+                        ]
                       }
                     ]
                   }

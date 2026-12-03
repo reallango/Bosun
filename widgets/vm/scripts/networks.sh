@@ -17,7 +17,7 @@ have_ip=false; have ip && have_ip=true
 addr_rows=''; link_rows=''; default_if=''; ssh_if=''
 if [ "$have_ip" = true ]; then
   addr_rows=$(run_t ip -j addr 2>/dev/null | nc_ip_addr_rows 2>/dev/null)
-  link_rows=$(run_t ip -j link 2>/dev/null | nc_ip_link_rows 2>/dev/null)
+  link_rows=$(run_t ip -j -d link 2>/dev/null | nc_ip_link_rows 2>/dev/null)
   default_if=$(run_t ip -j route 2>/dev/null | nc_default_route_iface 2>/dev/null)
   ssh_server=$(printf '%s' "${SSH_CONNECTION:-}" | awk '{ print $3 }')
   [ -n "$ssh_server" ] && ssh_if=$(nc_ssh_iface "$ssh_server" "$addr_rows")
@@ -60,34 +60,46 @@ iface_json() {
   _ssh=false; [ "$_n" = "$ssh_if" ] && _ssh=true
   _reason=$(nc_protected_reason "$_n" "$_owned" "$_def" "$_ssh")
   _prot=false; [ -n "$_reason" ] && _prot=true
+  _def_text=$([ "$_def" = true ] && printf Yes || printf No)
+  _ssh_text=$([ "$_ssh" = true ] && printf Yes || printf No)
+  _prot_text=$([ "$_prot" = true ] && printf Yes || printf No)
   _extra=''
   case "$_kind" in
-    bridge) _members=$(members_of "$_n"); _extra=",\"members\":[$(printf '%s' "$_members" | awk -F, '{ for (i = 1; i <= NF; i++) if ($i != "") printf "%s\"%s\"", (i > 1 ? "," : ""), $i }')],\"stp\":false,\"vlan_filtering\":false" ;;
+    bridge) _members=$(members_of "$_n"); _extra=",\"members\":[$(printf '%s' "$_members" | awk -F, '{ for (i = 1; i <= NF; i++) if ($i != "") printf "%s\"%s\"", (i > 1 ? "," : ""), $i }')],\"stp\":false,\"stp_text\":\"No\",\"vlan_filtering\":false,\"vlan_filtering_text\":\"No\"" ;;
     vlan) _parent=$(link_vlan_parent "$_n"); _vid=$(link_vlan_id "$_n"); _extra=",\"parent\":\"$(esc "$_parent")\",\"vlan_id\":$(num "$_vid"),\"master\":\"$(esc "$(link_master "$_n")")\" " ;;
     bond) _members=$(members_of "$_n"); _extra=",\"members\":[$(printf '%s' "$_members" | awk -F, '{ for (i = 1; i <= NF; i++) if ($i != "") printf "%s\"%s\"", (i > 1 ? "," : ""), $i }')]" ;;
   esac
   _speed=$(speed_of "$_n")
   _v4=$(addr_v4 "$_n"); _v6=$(addr_v6 "$_n")
-  printf '{"name":"%s","kind":"%s","mac":"%s","state":"%s","speed":%s,"ipv4":[%s],"ipv6":[%s],"ipv4_text":"%s","ipv6_text":"%s","default_route":%s,"ssh":%s,"owned_by":"%s","protected":%s,"reason":"%s","manager":"%s"%s}' \
+  printf '{"name":"%s","kind":"%s","mac":"%s","state":"%s","speed":%s,"ipv4":[%s],"ipv6":[%s],"ipv4_text":"%s","ipv6_text":"%s","default_route":%s,"default_route_text":"%s","ssh":%s,"ssh_text":"%s","owned_by":"%s","protected":%s,"protected_text":"%s","reason":"%s","manager":"%s"%s}' \
     "$(esc "$_n")" "$_kind" "$(esc "$(addr_mac "$_n")")" "$(esc "$(addr_state "$_n")")" "$(jnum "$_speed")" \
     "$(csv_json "$_v4")" "$(csv_json "$_v6")" "$(esc "$(printf '%s' "$_v4" | tr ',' ' ')")" "$(esc "$(printf '%s' "$_v6" | tr ',' ' ')")" \
-    "$(bool "$_def")" "$(bool "$_ssh")" "$_owned" "$(bool "$_prot")" "$(esc "$_reason")" \
+    "$(bool "$_def")" "$_def_text" "$(bool "$_ssh")" "$_ssh_text" "$_owned" "$(bool "$_prot")" "$_prot_text" "$(esc "$_reason")" \
     "$([ "$_owned" = system ] || [ "$_owned" = bosun ] && printf '%s' "$manager" || printf 'unmanaged')" "$_extra"
 }
 csv_json() {
   printf '%s' "$1" | awk -F, '{ for (i = 1; i <= NF; i++) if ($i != "") printf "%s\"%s\"", (i > 1 ? "," : ""), $i }'
 }
 
-nics=''; bridges=''; vlans=''; bonds=''
+nics=''; virtual=''; bridges=''; vlans=''; bonds=''; direct_nics=''; host_bridges=''; vlan_parents=''
 if [ -n "$addr_rows" ]; then
   while IFS='|' read -r _n _mac _state _v4 _v6; do
     [ -n "$_n" ] || continue
     [ "$_n" = lo ] && continue
+    case "$_n" in
+      vnet*|macvtap*|veth*|tap*|tun*) virtual="${virtual}${virtual:+,}$(iface_json "$_n" virtual)"; continue ;;
+    esac
     _kind=$(link_kind "$_n")
     case "$_kind" in
       bridge) continue ;;
       vlan) vlans="${vlans}${vlans:+,}$(iface_json "$_n" vlan)"; continue ;;
-      bond) bonds="${bonds}${bonds:+,}$(iface_json "$_n" bond)"; nics="${nics}${nics:+,}$(iface_json "$_n" bond)"; continue ;;
+      bond) bonds="${bonds}${bonds:+,}$(iface_json "$_n" bond)"; nics="${nics}${nics:+,}$(iface_json "$_n" bond)"; vlan_parents="${vlan_parents}${vlan_parents:+,}{\"name\":\"$(esc "$_n")\",\"label\":\"$(esc "$_n")\"}"; continue ;;
+      tun|tap|veth|macvtap|ipvlan) virtual="${virtual}${virtual:+,}$(iface_json "$_n" virtual)"; continue ;;
+      ''|ether|device)
+        _label="$_n"; [ "$_n" = "$default_if" ] && _label="$_n (default route)"; [ "$_n" = "$ssh_if" ] && _label="$_n (Bosun SSH)"
+        direct_nics="${direct_nics}${direct_nics:+,}{\"name\":\"$(esc "$_n")\",\"label\":\"$(esc "$_label")\"}"
+        vlan_parents="${vlan_parents}${vlan_parents:+,}{\"name\":\"$(esc "$_n")\",\"label\":\"$(esc "$_label")\"}"
+        ;;
     esac
     _owned=$(nc_classify "$_n")
     case "$_owned" in
@@ -102,6 +114,7 @@ EOF
     [ "$_kind" = bridge ] || continue
     [ "$_n" = lo ] && continue
     bridges="${bridges}${bridges:+,}$(iface_json "$_n" bridge)"
+    case "$(nc_classify "$_n")" in docker|libvirt) ;; *) host_bridges="${host_bridges}${host_bridges:+,}{\"name\":\"$(esc "$_n")\",\"label\":\"$(esc "$_n")\"}" ;; esac
   done <<EOF
 $link_rows
 EOF
@@ -142,11 +155,11 @@ if [ "$lv_usable" = true ]; then
     _de=$(printf '%s\n' "$_xml" | sed -n "s/.*<range [^>]*end='\([^']*\)'.*/\1/p" | head -n 1)
     _mode=${_fwd:-isolated}
     [ -n "$_dev" ] && _mode=direct
-    _active=false; case "$_info" in *"Active:"*yes*) _active=true ;; esac
-    _auto=false; case "$_info" in *"Autostart:"*yes*) _auto=true ;; esac
-    _persist=false; case "$_info" in *"Persistent:"*yes*) _persist=true ;; esac
+    _active=false; printf '%s\n' "$_info" | grep -Eq '^[[:space:]]*Active:[[:space:]]*yes' && _active=true
+    _auto=false; printf '%s\n' "$_info" | grep -Eq '^[[:space:]]*Autostart:[[:space:]]*yes' && _auto=true
+    _persist=false; printf '%s\n' "$_info" | grep -Eq '^[[:space:]]*Persistent:[[:space:]]*yes' && _persist=true
     _vms=0; [ -n "$attached" ] && _vms=$(printf '%s' ",$attached," | grep -o ",$_n," | wc -l | tr -d ' ')
-    libvirt_networks="${libvirt_networks}${libvirt_networks:+,}{\"name\":\"$(esc "$_n")\",\"forward\":\"$(esc "$_mode")\",\"bridge\":\"$(esc "$_br")\",\"interface\":\"$(esc "$_dev")\",\"ip\":\"$(esc "$_ip")\",\"netmask\":\"$(esc "$_mask")\",\"dhcp_start\":\"$(esc "$_ds")\",\"dhcp_end\":\"$(esc "$_de")\",\"active\":$(bool "$_active"),\"autostart\":$(bool "$_auto"),\"persistent\":$(bool "$_persist"),\"vms\":$(num "$_vms")}"
+    libvirt_networks="${libvirt_networks}${libvirt_networks:+,}{\"name\":\"$(esc "$_n")\",\"forward\":\"$(esc "$_mode")\",\"bridge\":\"$(esc "$_br")\",\"interface\":\"$(esc "$_dev")\",\"ip\":\"$(esc "$_ip")\",\"netmask\":\"$(esc "$_mask")\",\"dhcp_start\":\"$(esc "$_ds")\",\"dhcp_end\":\"$(esc "$_de")\",\"active\":$(bool "$_active"),\"active_text\":\"$([ "$_active" = true ] && printf Active || printf Inactive)\",\"autostart\":$(bool "$_auto"),\"autostart_text\":\"$([ "$_auto" = true ] && printf Yes || printf No)\",\"persistent\":$(bool "$_persist"),\"vms\":$(num "$_vms")}"
   done
 fi
 
@@ -173,8 +186,8 @@ note=''
 [ "$have_ip" = false ] && note='ip (iproute2) is not installed, so host interfaces cannot be listed'
 [ "$manager" = unmanaged ] && [ -z "$note" ] && note='No supported network manager was found (NetworkManager or netplan); host interface changes are unavailable'
 
-printf '{"platform":"linux","backend":"libvirt","usable":%s,"note":"%s","manager":"%s","manager_source":"%s","has_docker":%s,"docker_interfaces":[%s],"nics":[%s],"bridges":[%s],"vlans":[%s],"bonds":[%s],"libvirt_networks":[%s],"ovs_bridges":[%s],"pending":%s,"checked_at":"%s"}\n' \
+printf '{"platform":"linux","platform_label":"libvirt","backend":"libvirt","usable":%s,"note":"%s","manager":"%s","manager_source":"%s","has_docker":%s,"docker_interfaces":[%s],"nics":[%s],"virtual":[%s],"bridges":[%s],"vlans":[%s],"bonds":[%s],"direct_nics":[%s],"host_bridges":[%s],"vlan_parents":[%s],"libvirt_networks":[%s],"ovs_bridges":[%s],"pending":%s,"checked_at":"%s"}\n' \
   "$(bool "$lv_usable")" "$(esc "$note")" "$manager" "$(esc "$manager_source")" "$(bool "$has_docker")" \
   "$(printf '%s' "$docker_interfaces" | awk -F, '{ for (i = 1; i <= NF; i++) if ($i != "") printf "%s\"%s\"", (i > 1 ? "," : ""), $i }')" \
-  "$nics" "$bridges" "$vlans" "$bonds" "$libvirt_networks" "$ovs" "$pending" "$(now_iso)"
+  "$nics" "$virtual" "$bridges" "$vlans" "$bonds" "$direct_nics" "$host_bridges" "$vlan_parents" "$libvirt_networks" "$ovs" "$pending" "$(now_iso)"
 exit 0

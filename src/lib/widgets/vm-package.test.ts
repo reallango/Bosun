@@ -1579,6 +1579,23 @@ function Set-VMMemory { param($VM,$StartupBytes,$DynamicMemory) $script:log += "
     expect(r.stdout).toContain('MEM  True');
   });
 
+  it('changes only a VLAN on a running Hyper-V VM', () => {
+    if (!hasPwsh) return;
+    const stub = `
+$script:log = @()
+function Get-VM { param($Id,$ErrorAction) [pscustomobject]@{ Name='lab'; State='Running'; Generation=2; ProcessorCount=2; DynamicMemoryEnabled=$false } }
+function Get-VMNetworkAdapter { param($VM,$Name,$ErrorAction) if ($Name -eq 'Network Adapter') { [pscustomobject]@{Name='Network Adapter'} } }
+function Set-VMNetworkAdapterVlan { param($VMNetworkAdapter,[switch]$Access,[switch]$Trunk,[switch]$Untagged,$VlanId,$AllowedVlanIdList,$NativeVlanId) $script:log += "VLAN $VlanId" }
+`;
+    const r = runHyperv('settings.ps1', stub, {
+      backend: 'hyperv', id: UUID_A, cpus: '', memory_mb: '', dynamic_memory: '', nic_action: '', network: 'none',
+      nic: 'Network Adapter', vlan: 'access:100', access: 'direct',
+    });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toContain('VLAN 100');
+    expect(r.stdout).toContain('DONE');
+  });
+
   it('refuses Hyper-V generation 1 add/remove and dynamic memory while running', () => {
     if (!hasPwsh) return;
     const stub = `
@@ -2545,7 +2562,7 @@ function Get-Command { param($Name,$ErrorAction) if ($Name -eq 'Get-VM') { [pscu
 
 
 describe('vm PowerShell scripts', () => {
-  it.each(['detect.ps1', 'vms.ps1', 'control.ps1', 'settings.ps1', 'install.ps1', 'display.ps1', 'console-screenshot.ps1', 'console-input.ps1', 'lib/hyperv.ps1', 'lib/hyperv_detect.ps1', 'lib/hyperv_console.ps1', 'lib/scan.ps1'])('%s parses', (file) => {
+  it.each(['detect.ps1', 'vms.ps1', 'control.ps1', 'settings.ps1', 'install.ps1', 'display.ps1', 'console-screenshot.ps1', 'console-input.ps1', 'networks.ps1', 'net-switch.ps1', 'net-confirm.ps1', 'lib/hyperv.ps1', 'lib/hyperv_detect.ps1', 'lib/hyperv_console.ps1', 'lib/scan.ps1', 'lib/net_hyperv.ps1'])('%s parses', (file) => {
     if (!hasPwsh) return;
     const target = path.join(vmDir, 'scripts', file).replace(/'/g, "''");
     const r = spawnSync('pwsh', ['-NoProfile', '-Command',
@@ -2777,7 +2794,7 @@ addr=$(nc_ip_addr_rows < ${JSON.stringify(path.join(fixtures, 'ip-addr.json'))})
 printf 'eth0:%s\\n' "$(printf '%s\\n' "$addr" | grep '^eth0|')"
 printf 'def:%s\\n' "$(nc_default_route_iface < ${JSON.stringify(path.join(fixtures, 'ip-route.json'))})"
 printf 'ssh:%s\\n' "$(nc_ssh_iface 192.168.1.10 "$addr")"
-printf 'cls:%s|%s|%s|%s\\n' "$(nc_classify docker0)" "$(nc_classify virbr0)" "$(nc_classify br-vlan100)" "$(nc_classify eth0)"
+printf 'cls:%s|%s|%s|%s|%s|%s\\n' "$(nc_classify docker0)" "$(nc_classify virbr0)" "$(nc_classify br-vlan100)" "$(nc_classify eth0)" "$(nc_classify br-0123456789ab)" "$(nc_classify br-lab)"
 printf 'links:%s\\n' "$(nc_ip_link_rows < ${JSON.stringify(path.join(fixtures, 'ip-link.json'))} | grep '^eth0.100|')"
 `;
     const r = runSh(snippet);
@@ -2785,7 +2802,7 @@ printf 'links:%s\\n' "$(nc_ip_link_rows < ${JSON.stringify(path.join(fixtures, '
     expect(r.stdout).toContain('eth0:eth0|52:54:00:12:34:56|UP|192.168.1.10/24');
     expect(r.stdout).toContain('def:eth0');
     expect(r.stdout).toContain('ssh:eth0');
-    expect(r.stdout).toContain('cls:docker|libvirt|bosun|system');
+    expect(r.stdout).toContain('cls:docker|libvirt|bosun|system|docker|system');
     expect(r.stdout).toContain('links:eth0.100|vlan|br-vlan100|100|eth0');
   });
 
@@ -2794,7 +2811,7 @@ printf 'links:%s\\n' "$(nc_ip_link_rows < ${JSON.stringify(path.join(fixtures, '
     const ip = `#!/bin/sh
 case "$*" in
   "-j addr") cat ${JSON.stringify(path.join(fixtures, 'ip-addr.json'))} ;;
-  "-j link") cat ${JSON.stringify(path.join(fixtures, 'ip-link.json'))} ;;
+  "-j link"|"-j -d link") cat ${JSON.stringify(path.join(fixtures, 'ip-link.json'))} ;;
   "-j route") cat ${JSON.stringify(path.join(fixtures, 'ip-route.json'))} ;;
 esac
 exit 1
@@ -2807,7 +2824,9 @@ exit 1
     expect(doc.has_docker).toBe(true);
     expect(doc.docker_interfaces).toContain('docker0');
     expect(doc.nics.find((n: { name: string }) => n.name === 'eth0')).toMatchObject({ default_route: true, ssh: true, protected: true, owned_by: 'system' });
-    expect(doc.nics.find((n: { name: string }) => n.name === 'vnet0')).toMatchObject({ owned_by: 'libvirt', protected: true });
+    // vnet0 is a libvirt tap: it belongs with the virtual interfaces, not with the physical NICs.
+    expect(doc.nics.some((n: { name: string }) => n.name === 'vnet0')).toBe(false);
+    expect(doc.virtual.find((n: { name: string }) => n.name === 'vnet0')).toMatchObject({ owned_by: 'libvirt', protected: true });
     expect(doc.bridges.find((b: { name: string }) => b.name === 'docker0')).toMatchObject({ owned_by: 'docker', protected: true });
     expect(doc.vlans.find((v: { name: string }) => v.name === 'eth0.100')).toMatchObject({ parent: 'eth0', vlan_id: 100, master: 'br-vlan100' });
   });
@@ -2862,12 +2881,26 @@ exit 1
     expect(yaml).toContain('link: eth0');
     expect(yaml).toContain('br-vlan321:');
     const state = path.join(TEST_ROOT, 'run/bosun-net');
+    expect(fs.existsSync(path.join(state, 'pending'))).toBe(true);
+    expect(fs.readFileSync(path.join(state, 'pending'), 'utf8')).toContain('vlan_create');
+    // The change is not confirmed by the session that made it: a separate action (over a new connection) does that.
+    const wrong = runWith('net-confirm.sh', { token: 'nope', access: 'direct' }, stubs,
+      { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22' });
+    expect(wrong.status).toBe(1);
+    expect(wrong.stdout).toContain('not confirming');
+    expect(fs.existsSync(path.join(state, 'pending'))).toBe(true);
+    const confirm = runWith('net-confirm.sh', { access: 'direct' }, stubs,
+      { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22' });
+    expect(confirm.status, confirm.stdout).toBe(0);
+    expect(confirm.stdout).toContain('Kept the pending network change');
     expect(fs.existsSync(path.join(state, 'pending'))).toBe(false);
     expect(fs.readdirSync(state).some(n => n.startsWith('confirmed-'))).toBe(true);
     expect(fs.readdirSync(state).some(n => n.startsWith('rollback-'))).toBe(true);
   });
 
   it('creates a libvirt network once and treats an identical create as a no-op', () => {
+    // direct= only accepts a physical NIC: the script checks for the device link under the host root.
+    fs.mkdirSync(path.join(TEST_ROOT, 'sys/class/net/eth0/device'), { recursive: true });
     const state = fs.mkdtempSync(path.join(os.tmpdir(), 'virsh-net-'));
     const virsh = `#!/bin/sh
 S=${JSON.stringify(state)}
@@ -2885,7 +2918,7 @@ exit 1
     expect(first.status, first.stdout).toBe(0);
     expect(first.stdout).toContain('The direct network lan100 was defined');
     const xml = fs.readFileSync(path.join(state, 'lan100.xml'), 'utf8');
-    expect(xml).toContain("<forward mode='bridge'/>");
+    expect(xml).toContain("<forward mode='bridge'>");
     expect(xml).toContain("<interface dev='eth0'/>");
     const again = runWith('net-libvirt.sh', params, { virsh }, {});
     expect(again.status, again.stdout).toBe(0);
@@ -2925,6 +2958,208 @@ exit 1
     expect(sw).toContain('Set-VMNetworkAdapterVlan');
     expect(sw).toContain('schtasks.exe');
     expect(composed('net-confirm.ps1')).toContain('NwConfirm');
+  });
+
+  it('lists both adapters of a VM and their VLAN modes, and the NIC a switch is bound to', () => {
+    if (!hasPwsh) return;
+    const stubs = `
+$env:SSH_CONNECTION = '10.0.0.5 5555 192.168.1.10 22'
+function Get-Service { param($Name) [pscustomobject]@{ Status = 'Running' } }
+function Get-NetRoute { param($DestinationPrefix, $ErrorAction)
+  if ($DestinationPrefix -eq '0.0.0.0/0') { [pscustomobject]@{ InterfaceIndex = 5; RouteMetric = 0; InterfaceMetric = 10 } }
+}
+function Get-NetAdapter { param([switch]$Physical, $Name, $InterfaceGuid, $ErrorAction)
+  if ($Physical) {
+    [pscustomobject]@{ Name = 'Ethernet'; ifIndex = 5; MacAddress = '00-15-5D-00-00-01'; Status = 'Up'; LinkSpeed = '1 Gbps'; InterfaceGuid = [guid]'11111111-1111-1111-1111-111111111111' }
+  } elseif ($InterfaceGuid) {
+    [pscustomobject]@{ Name = 'Ethernet' }
+  }
+}
+function Get-NetIPAddress { param($InterfaceIndex, $AddressFamily, $ErrorAction)
+  if ($InterfaceIndex -eq 5) {
+    [pscustomobject]@{ AddressFamily = 2; IPAddress = '192.168.1.10'; PrefixLength = 24 },
+    [pscustomobject]@{ AddressFamily = 23; IPAddress = 'fe80::1'; PrefixLength = 64 }
+  }
+}
+function Get-VMSwitch { param($ErrorAction)
+  [pscustomobject]@{ Name = 'bosun-int'; SwitchType = 'Internal'; AllowManagementOS = $false; NetAdapterInterfaceGuid = $null; NetAdapterInterfaceDescription = '' },
+  [pscustomobject]@{ Name = 'External'; SwitchType = 'External'; AllowManagementOS = $true; NetAdapterInterfaceGuid = [guid]'11111111-1111-1111-1111-111111111111'; NetAdapterInterfaceDescription = 'Intel(R) Ethernet' }
+}
+function Get-NetNat { param($ErrorAction)
+  [pscustomobject]@{ Name = 'bosun-nat'; InternalIPInterfaceAddressPrefix = '192.168.100.0/24' }
+}
+function Get-VMNetworkAdapter { param($VMName, [switch]$ManagementOS, $ErrorAction)
+  if ($ManagementOS) {
+    [pscustomobject]@{ Name = 'vEthernet (bosun-int)'; SwitchName = 'bosun-int'; IsManagementOs = $true }
+  } elseif ($VMName -eq 'test-hv-c') {
+    [pscustomobject]@{ Name = 'Network Adapter'; SwitchName = 'bosun-int'; IsManagementOs = $false },
+    [pscustomobject]@{ Name = 'Network Adapter 2'; SwitchName = 'bosun-int'; IsManagementOs = $false }
+  }
+}
+function Get-VMNetworkAdapterVlan { param($VMName, $VMNetworkAdapter, $ErrorAction)
+  if ($VMNetworkAdapter.Name -eq 'vEthernet (bosun-int)') { [pscustomobject]@{ OperationMode = 'Access'; VlanId = 10; AllowedVlanIdList = ''; NativeVlanId = 0 } }
+  elseif ($VMNetworkAdapter.Name -eq 'Network Adapter') { [pscustomobject]@{ OperationMode = 'Access'; VlanId = 100; AllowedVlanIdList = ''; NativeVlanId = 0 } }
+  elseif ($VMNetworkAdapter.Name -eq 'Network Adapter 2') { [pscustomobject]@{ OperationMode = 'Trunk'; VlanId = 0; AllowedVlanIdList = '100,200'; NativeVlanId = 100 } }
+}
+function Get-VM { param($ErrorAction) [pscustomobject]@{ Name = 'test-hv-c'; State = 'Off' } }
+`;
+    const r = runPwsh(stubs, 'networks.ps1', {});
+    expect(r.status, r.stderr).toBe(0);
+    const doc = JSON.parse(r.stdout);
+    expect(doc.platform_label).toBe('Hyper-V');
+    expect(doc.nics[0]).toMatchObject({ name: 'Ethernet', default_route_text: 'Yes', ssh_text: 'Yes' });
+    expect(doc.switches.find((s: { name: string }) => s.name === 'External')).toMatchObject({ bound_nic: 'Ethernet', allow_management_os_text: 'Yes' });
+    expect(doc.management_nics[0]).toMatchObject({ name: 'vEthernet (bosun-int)', vlan_mode: 'Access', vlan_id: 10 });
+    expect(doc.vm_adapters.map((a: { name: string }) => a.name)).toEqual(['Network Adapter', 'Network Adapter 2']);
+    expect(doc.vm_adapters.find((a: { name: string }) => a.name === 'Network Adapter 2')).toMatchObject({ vlan_mode: 'Trunk', trunk: '100,200', native: 100 });
+  });
+
+  it('recreates a deleted External switch unless a new connection confirms it', () => {
+    if (!hasPwsh) return;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-netswitch-'));
+    const log = path.join(dir, 'schtasks.log');
+    fs.writeFileSync(path.join(dir, 'schtasks.exe'), `#!/bin/sh\necho "$*" >> ${JSON.stringify(log)}\nexit 0\n`, { mode: 0o755 });
+    const stubs = `
+$env:ProgramData = ${JSON.stringify(dir)}
+$env:PATH = ${JSON.stringify(dir)} + [IO.Path]::PathSeparator + $env:PATH
+$script:log = @()
+function Get-VMSwitch { param($Name, $ErrorAction)
+  if ($Name -eq 'Ext') { [pscustomobject]@{ Name='Ext'; SwitchType='External'; AllowManagementOS=$true; NetAdapterInterfaceGuid=[guid]'22222222-2222-2222-2222-222222222222'; NetAdapterInterfaceDescription='Intel' } }
+}
+function Get-NetAdapter { param($InterfaceGuid, $ErrorAction) if ($InterfaceGuid) { [pscustomobject]@{ Name='Ethernet' } } }
+function Get-VMNetworkAdapter { param($SwitchName, $ErrorAction) }
+function Remove-VMSwitch { param($Name, $SwitchType, [switch]$Force) $script:log += 'Remove-VMSwitch' }
+function New-VMSwitch { param($Name, $NetAdapterName, $AllowManagementOS) $script:log += 'New-VMSwitch' }
+`;
+    const r = runPwsh(stubs, 'net-switch.ps1', { op: 'switch_delete', name: 'Ext', force: 'false', i_understand: 'true', confirm_sec: '30', access: 'direct' });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toContain('recreated unless');
+    expect(fs.readFileSync(log, 'utf8')).toContain('/create');
+    const pending = path.join(dir, 'Bosun', 'net-pending');
+    expect(fs.existsSync(pending)).toBe(true);
+    expect(fs.readFileSync(pending, 'utf8')).toContain('switch_delete Ext');
+  });
+
+  it('refuses an External switch on the SSH NIC without i_understand', () => {
+    if (!hasPwsh) return;
+    const stubs = `
+$env:SSH_CONNECTION = '10.0.0.5 5555 192.168.1.10 22'
+$script:log = @()
+function Get-VMSwitch { param($Name, $ErrorAction) }
+function Get-NetAdapter { param($Name, $InterfaceGuid, $ErrorAction) if ($Name -eq 'Ethernet') { [pscustomobject]@{ Name='Ethernet'; ifIndex=5 } } }
+function Get-NetIPAddress { param($InterfaceIndex, $ErrorAction) [pscustomobject]@{ IPAddress='192.168.1.10' } }
+function New-VMSwitch { param($Name, $NetAdapterName, $AllowManagementOS, $SwitchType) $script:log += 'New-VMSwitch' }
+`;
+    const r = runPwsh(stubs, 'net-switch.ps1', {
+      op: 'switch_create', name: 'Ext', type: 'External', nic: 'Ethernet', allow_mgmt: 'false', mgmt_vlan: '',
+      i_understand: 'false', confirm_sec: '30', access: 'direct',
+    });
+    expect(r.status).not.toBe(0);
+    expect(r.stdout).toContain('i_understand');
+    expect(r.stdout).not.toContain('New-VMSwitch');
+  });
+
+  it('reads a stopped network that autostarts from net-info, not from a yes in another line', () => {
+    fs.mkdirSync(path.join(TEST_ROOT, 'etc/netplan'), { recursive: true });
+    const ip = `#!/bin/sh
+case "$*" in
+  "-j addr") echo '[]' ;;
+  "-j -d link") echo '[]' ;;
+  "-j route") echo '[]' ;;
+esac
+exit 1
+`;
+    const virsh = `#!/bin/sh
+case "$*" in
+  *--version*) echo 10.0.0; exit 0 ;;
+  *"net-list --all --name"*) echo default; exit 0 ;;
+  *"list --all"*) exit 0 ;;
+  *"net-dumpxml default"*) printf "<network><name>default</name><forward mode='nat'/><bridge name='virbr0' stp='on' delay='0'/><ip address='192.168.122.1' netmask='255.255.255.0'><dhcp><range start='192.168.122.2' end='192.168.122.254'/></dhcp></ip></network>\\n"; exit 0 ;;
+  *"net-info default"*) printf 'Name: default\\nActive: no\\nPersistent: yes\\nAutostart: yes\\n'; exit 0 ;;
+esac
+exit 1
+`;
+    const r = runWith('networks.sh', { access: 'direct' }, { ip, virsh, netplan: '#!/bin/sh\nexit 0\n' },
+      { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22' });
+    expect(r.status, r.stderr).toBe(0);
+    const doc = JSON.parse(r.stdout);
+    expect(doc.libvirt_networks.find((n: { name: string }) => n.name === 'default')).toMatchObject({
+      active: false, active_text: 'Inactive', autostart: true, autostart_text: 'Yes', persistent: true,
+      forward: 'nat', bridge: 'virbr0', dhcp_start: '192.168.122.2', dhcp_end: '192.168.122.254',
+    });
+  });
+
+  it('removes the VLAN link after netplan apply, which does not delete a virtual interface on its own', () => {
+    const dir = path.join(TEST_ROOT, 'etc/netplan');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, '90-bosun-eth0.321.yaml');
+    fs.writeFileSync(file, 'network:\n  version: 2\n  vlans:\n    eth0.321:\n      id: 321\n      link: eth0\n');
+    const log = path.join(TEST_ROOT, 'ip-link-delete.log');
+    fs.rmSync(log, { force: true });
+    const ip = `#!/bin/sh
+case "$*" in
+  "link show eth0.321") exit 0 ;;
+  "link delete eth0.321") echo "$*" >> ${JSON.stringify(log)}; exit 0 ;;
+  "-j addr") cat ${JSON.stringify(path.join(fixtures, 'ip-addr.json'))} ;;
+  "-j route") cat ${JSON.stringify(path.join(fixtures, 'ip-route.json'))} ;;
+esac
+exit 1
+`;
+    const r = runWith('net-host.sh', { op: 'vlan_delete', parent: 'eth0', vlan_id: '321', i_understand: 'true', confirm_sec: '30' },
+      { ip, netplan: '#!/bin/sh\nexit 0\n' }, { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22' });
+    expect(r.status, r.stdout).toBe(0);
+    expect(r.stdout).toContain('The VLAN interface eth0.321 was deleted');
+    expect(fs.existsSync(file)).toBe(false);
+    expect(fs.readFileSync(log, 'utf8')).toContain('link delete eth0.321');
+  });
+
+  it('creates a VLAN without a bridge when make_bridge is false', () => {
+    fs.mkdirSync(path.join(TEST_ROOT, 'etc/netplan'), { recursive: true });
+    const stubs = {
+      ip: `#!/bin/sh
+case "$*" in
+  "-j addr") cat ${JSON.stringify(path.join(fixtures, 'ip-addr.json'))} ;;
+  "-j route") cat ${JSON.stringify(path.join(fixtures, 'ip-route.json'))} ;;
+esac
+exit 1
+`,
+      netplan: '#!/bin/sh\nexit 0\n',
+      'systemd-run': '#!/bin/sh\nexit 0\n',
+    };
+    const r = runWith('net-host.sh', { op: 'vlan_create', parent: 'eth0', vlan_id: '322', make_bridge: 'false', bridge: 'br-ignored', i_understand: 'true', confirm_sec: '30' }, stubs,
+      { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22' });
+    expect(r.status, r.stdout).toBe(0);
+    const yaml = fs.readFileSync(path.join(TEST_ROOT, 'etc/netplan/90-bosun-eth0.322.yaml'), 'utf8');
+    expect(yaml).toContain('eth0.322:');
+    expect(yaml).not.toContain('bridges:');
+    expect(r.stdout).not.toContain('br-ignored');
+  });
+
+  it('copies every static uplink address into the netplan bridge file', () => {
+    const dir = path.join(TEST_ROOT, 'etc/netplan');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, '50-cloud-init.yaml'), [
+      'network:', '  version: 2', '  ethernets:', '    eth0:', '      dhcp4: false', '      addresses:',
+      '        - 192.168.1.10/24', '        - 10.0.0.5/24', '',
+    ].join('\n'));
+    const ip = `#!/bin/sh
+case "$*" in
+  "-j addr") cat ${JSON.stringify(path.join(fixtures, 'ip-addr.json'))} ;;
+  "-j route") cat ${JSON.stringify(path.join(fixtures, 'ip-route.json'))} ;;
+  "route show default") echo 'default via 192.168.1.1 dev eth0' ;;
+  "link show br-lab") exit 1 ;;
+  "link show eth0") exit 0 ;;
+  "-o link show type bridge") exit 0 ;;
+esac
+exit 1
+`;
+    const r = runWith('net-host.sh', { op: 'bridge_create', name: 'br-lab', uplink: 'eth0', stp: 'false', vlan_filtering: 'false', i_understand: 'true', confirm_sec: '30' },
+      { ip, netplan: '#!/bin/sh\nexit 0\n' }, { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22' });
+    expect(r.status, r.stdout).toBe(0);
+    const yaml = fs.readFileSync(path.join(dir, '90-bosun-br-lab.yaml'), 'utf8');
+    expect(yaml).toContain('addresses: [192.168.1.10/24, 10.0.0.5/24]');
+    expect(yaml).toContain('macaddress: 52:54:00:12:34:56');
+    expect(yaml).toContain('via: 192.168.1.1');
   });
 
   it('validates CIDRs and DHCP ranges before a network action runs', () => {
