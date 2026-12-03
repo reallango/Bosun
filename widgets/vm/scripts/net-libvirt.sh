@@ -73,9 +73,12 @@ nl_xml() {
   esac
   case "$mode" in
     nat|routed|isolated)
-      printf "  <ip address='%s' netmask='%s'>\n" "$_addr" "$_mask"
-      [ -n "$dhcp_start" ] && [ -n "$dhcp_end" ] && printf "    <dhcp><range start='%s' end='%s'/></dhcp>\n" "$dhcp_start" "$dhcp_end"
-      printf '  </ip>\n' ;;
+      # An isolated network without an IPv4 address is a pure layer-2 switch and needs no dnsmasq.
+      if [ -n "$ipv4" ]; then
+        printf "  <ip address='%s' netmask='%s'>\n" "$_addr" "$_mask"
+        [ -n "$dhcp_start" ] && [ -n "$dhcp_end" ] && printf "    <dhcp><range start='%s' end='%s'/></dhcp>\n" "$dhcp_start" "$dhcp_end"
+        printf '  </ip>\n'
+      fi ;;
   esac
   printf '</network>\n'
 }
@@ -100,9 +103,11 @@ case "$op" in
   net_create)
     case "$mode" in nat|routed|isolated|bridge|direct) ;; *) fail 'mode must be nat, routed, isolated, bridge or direct' ;; esac
     case "$mode" in
-      nat|routed|isolated)
+      nat|routed)
         [ -n "$ipv4" ] || fail 'give the IPv4 address and prefix for this network (for example 192.168.100.1/24)'
         nc_valid_cidr4 "$ipv4" || fail 'the IPv4 prefix is not valid (use address/prefix, for example 192.168.100.1/24)' ;;
+      isolated)
+        [ -z "$ipv4" ] || nc_valid_cidr4 "$ipv4" || fail 'the IPv4 prefix is not valid (use address/prefix, for example 192.168.100.1/24)' ;;
       bridge)
         [ -n "$bridge" ] || fail 'give the existing host bridge to forward to'
         nc_valid_ifname "$bridge" || fail 'invalid host bridge name'
@@ -118,6 +123,7 @@ case "$op" in
     if [ -n "$dhcp_start" ] || [ -n "$dhcp_end" ]; then
       [ -n "$dhcp_start" ] && [ -n "$dhcp_end" ] || fail 'give both the first and the last address of the DHCP range'
       case "$mode" in nat|routed|isolated) ;; *) fail 'a DHCP range is only for nat, routed and isolated networks' ;; esac
+      [ -n "$ipv4" ] || fail 'give an IPv4 address and prefix before a DHCP range; a network without an address is a pure layer-2 switch'
       nc_dhcp_ok "$dhcp_start" "$dhcp_end" "$ipv4" || fail 'the DHCP range must be inside the prefix, start before it ends, and avoid the network and broadcast addresses'
     fi
     _auto=true; [ "$autostart" = false ] && _auto=false
@@ -218,14 +224,25 @@ case "$op" in
     if [ -n "$dhcp_start" ] || [ -n "$dhcp_end" ]; then
       [ -n "$dhcp_start" ] && [ -n "$dhcp_end" ] || fail 'give both the first and the last address of the DHCP range'
       _cur=$(nl_defined_signature "$name")
-      _i=$(printf '%s' "$_cur" | cut -d'|' -f4); _s=$(printf '%s' "$_cur" | cut -d'|' -f5); _e=$(printf '%s' "$_cur" | cut -d'|' -f6)
+      _i=$(printf '%s' "$_cur" | cut -d'|' -f4)
       [ -n "$_i" ] || fail 'this network has no IPv4 subnet to change the DHCP range of'
-      _mask=$(run $virsh_cmd net-dumpxml "$name" 2>/dev/null | sed -n "s/.*<ip [^>]*netmask='\([^']*\)'.*/\1/p" | head -n 1)
+      _xml=$(run $virsh_cmd net-dumpxml "$name" 2>/dev/null)
+      _mask=$(printf '%s\n' "$_xml" | sed -n "s/.*<ip [^>]*netmask='\([^']*\)'.*/\1/p" | head -n 1)
       _len=$(nc_mask_to_len "$_mask"); case "$_len" in ''|*[!0-9]*) _len=24 ;; esac
       nc_dhcp_ok "$dhcp_start" "$dhcp_end" "$_i/$_len" || fail 'the DHCP range must be inside the network prefix, start before it ends, and avoid the network and broadcast addresses'
       # net-update --live needs a running network; --config alone edits an inactive one.
       _flags='--config'; nl_active "$name" && _flags='--live --config'
-      if [ -n "$_s" ]; then nl_run net-update "$name" delete ip-dhcp-range "<range start='$_s' end='$_e'/>" $_flags || true; fi
+      # Remove every existing range, not only the first one, so an edited network never ends up with two ranges.
+      _ranges=$(printf '%s\n' "$_xml" | tr '<' '\n' | sed -n "s/^range start='\([^']*\)' end='\([^']*\)'.*/\1 \2/p")
+      if [ -n "$_ranges" ]; then
+        printf '%s\n' "$_ranges" | while read -r _rs _re; do
+          [ -n "$_rs" ] || continue
+          nl_run net-update "$name" delete ip-dhcp-range "<range start='$_rs' end='$_re'/>" $_flags \
+            || nl_run net-update "$name" delete ip-dhcp-range "<range start='$_rs' end='$_re'/>" --config \
+            || nl_run net-update "$name" delete ip-dhcp-range "<range start='$_rs' end='$_re'/>" --live \
+            || true
+        done
+      fi
       if ! nl_run net-update "$name" add ip-dhcp-range "<range start='$dhcp_start' end='$dhcp_end'/>" $_flags; then
         fail "libvirt refused the new DHCP range: ${NL_ERR:-no reason given}"
       fi

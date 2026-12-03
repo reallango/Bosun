@@ -84,6 +84,20 @@ guard_risky() {
   fi
   return 0
 }
+bridge_is_bosun() {
+  case "$manager" in
+    networkmanager) run nmcli connection show "bosun-$1" >/dev/null 2>&1 ;;
+    netplan) [ -f "$(np_file "$1")" ] ;;
+    *) return 1 ;;
+  esac
+}
+guard_bridge_owned() {
+  [ -n "$1" ] || return 0
+  if ip_link_exists "$1" && ! bridge_is_bosun "$1"; then
+    fail "the bridge $1 already exists and Bosun did not create it; refusing to change it"
+  fi
+  return 0
+}
 
 np_file() { printf '%s/etc/netplan/90-bosun-%s.yaml' "${VM_ROOT}" "$1"; }
 # The uplink's static addresses from the netplan files, or nothing when it uses DHCP (or no file names it).
@@ -176,8 +190,10 @@ restore_for() {
           ;;
         netplan)
           printf 'rm -f %s\n' "'$(np_file "$name")'"
-          printf 'netplan apply >/dev/null 2>&1 || true\n'
+          # netplan apply never deletes a virtual link; delete the bridge first so the uplink is released, then let
+          # netplan apply give the uplink its old address back.
           printf 'ip link delete %s type bridge >/dev/null 2>&1 || true\n' "'$name'"
+          printf 'netplan apply >/dev/null 2>&1 || true\n'
           ;;
       esac ;;
     bridge_delete)
@@ -188,6 +204,8 @@ restore_for() {
           ;;
         netplan)
           printf 'cp %s %s\n' "'$state_dir/backup-bridge-$name.yaml'" "'$(np_file "$name")'"
+          printf 'ip link show %s >/dev/null 2>&1 || ip link add name %s type bridge >/dev/null 2>&1 || true\n' "'$name'" "'$name'"
+          printf 'ip link set %s up >/dev/null 2>&1 || true\n' "'$name'"
           printf 'netplan apply >/dev/null 2>&1 || true\n'
           ;;
       esac ;;
@@ -201,6 +219,9 @@ restore_for() {
           ;;
         netplan)
           printf 'rm -f %s\n' "'$(np_file "$_vif")'"
+          # netplan apply does not delete virtual links; release and remove the bridge first, then the VLAN.
+          [ -n "$bridge" ] && printf 'ip link delete %s type bridge >/dev/null 2>&1 || true\n' "'$bridge'"
+          printf 'ip link delete %s >/dev/null 2>&1 || true\n' "'$_vif'"
           printf 'netplan apply >/dev/null 2>&1 || true\n'
           ;;
       esac ;;
@@ -221,6 +242,14 @@ restore_for() {
           ;;
         netplan)
           printf 'cp %s %s\n' "'$state_dir/backup-vlan-$_vif.yaml'" "'$(np_file "$_vif")'"
+          # Deleting a VLAN removes its live link too; recreate it (and its bridge) before netplan apply restores the file.
+          printf 'ip link show %s >/dev/null 2>&1 || ip link add link %s name %s type vlan id %s >/dev/null 2>&1 || true\n' "'$_vif'" "'$parent'" "'$_vif'" "$vlan_id"
+          if [ -n "$bridge" ]; then
+            printf 'ip link show %s >/dev/null 2>&1 || ip link add name %s type bridge >/dev/null 2>&1 || true\n' "'$bridge'" "'$bridge'"
+            printf 'ip link set %s master %s >/dev/null 2>&1 || true\n' "'$_vif'" "'$bridge'"
+            printf 'ip link set %s up >/dev/null 2>&1 || true\n' "'$bridge'"
+          fi
+          printf 'ip link set %s up >/dev/null 2>&1 || true\n' "'$_vif'"
           printf 'netplan apply >/dev/null 2>&1 || true\n'
           ;;
       esac ;;
@@ -352,9 +381,10 @@ np_bridge_delete() {
   [ -f "$_f" ] || fail "Bosun did not create the bridge $name; it will not delete it"
   step "removing the netplan bridge file for $name"
   rm -f "$_f" 2>/dev/null || $S rm -f "$_f"
-  np_apply || fail "netplan could not apply the removal of $name"
-  # netplan apply does not delete a virtual link whose definition is gone.
+  # netplan apply does not delete a virtual link whose definition is gone, and it cannot give the uplink its address
+  # back while the uplink is still enslaved. Delete the bridge first, then apply the restored uplink config.
   ip_link_exists "$name" && { run ip link delete "$name" type bridge >/dev/null 2>&1 || true; }
+  np_apply || fail "netplan could not apply the removal of $name"
   changed=true
   printf 'DONE The bridge %s was deleted.\n' "$name"
 }
@@ -380,9 +410,11 @@ np_vlan_delete() {
   [ -f "$_f" ] || fail "Bosun did not create the VLAN interface $_vif; it will not delete it"
   step "removing the netplan VLAN file for $_vif"
   rm -f "$_f" 2>/dev/null || $S rm -f "$_f"
-  np_apply || fail "netplan could not apply the removal of $_vif"
-  ip_link_exists "$_vif" && { run ip link delete "$_vif" >/dev/null 2>&1 || true; }
+  # Delete the bridge first so the VLAN is no longer a bridge port, then the VLAN link; netplan apply cannot remove
+  # virtual links whose definition is gone.
   [ -n "$bridge" ] && { ip_link_exists "$bridge" && { run ip link delete "$bridge" type bridge >/dev/null 2>&1 || true; }; }
+  ip_link_exists "$_vif" && { run ip link delete "$_vif" >/dev/null 2>&1 || true; }
+  np_apply || fail "netplan could not apply the removal of $_vif"
   changed=true
   printf 'DONE The VLAN interface %s was deleted.\n' "$_vif"
 }
@@ -421,6 +453,7 @@ case "$op" in
     nc_valid_ifname "$parent" || fail 'invalid parent interface name'
     nc_valid_vlan "$vlan_id" || fail 'the VLAN id must be 1-4094'
     [ -z "$bridge" ] || nc_valid_ifname "$bridge" || fail 'invalid bridge name'
+    guard_bridge_owned "$bridge"
     guard_owned "$parent"; guard_risky "$parent"; touches_protected "$parent" && risky=true
     [ "$risky" = true ] && restore_for | arm_start "vlan_create $parent.$vlan_id"
     step "creating VLAN $parent.$vlan_id"
@@ -432,6 +465,7 @@ case "$op" in
     nc_valid_vlan "$vlan_id" || fail 'the VLAN id must be 1-4094'
     _vif="$parent.$vlan_id"
     _br=${bridge:-br-vlan$vlan_id}
+    guard_bridge_owned "$_br"
     if touches_protected "$_vif" || { [ -n "$_br" ] && touches_protected "$_br"; }; then
       [ "$i_understand" = true ] || fail "$_vif or its bridge $_br carries the default route or Bosun's SSH session; tick i_understand to delete it, and the change is rolled back in ${confirm_sec}s unless confirmed"
       risky=true

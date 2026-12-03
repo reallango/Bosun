@@ -177,7 +177,7 @@ export interface ActionSpec {
   after: 'refresh' | 'none';
   /** Datasets of this package whose cached results this action makes stale; dropped after it succeeds (level 19). */
   invalidates?: string[];
-  /** A synchronous script action to run after this one succeeds, over a new connection (level 23). */
+  /** A synchronous script action to run after this one succeeds, over a new connection (level 24). */
   followUp?: string;
   /** The parameter that names the stack or container this action acts on (grants limited to one are checked against it). */
   target?: ResourceTarget;

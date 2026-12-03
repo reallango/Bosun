@@ -20,7 +20,7 @@ vi.mock('@/lib/widgets/runtime/invalidate', () => ({
   invalidateServerPackageData: async (...args: unknown[]) => { state.invalidated.push(args); },
 }));
 
-import { runWidgetAction } from './run-action';
+import { followUpOutcome, runWidgetAction } from './run-action';
 
 const auth = { userId: 'u1', role: 'operator', authType: 'session' } as never;
 const action = {
@@ -69,5 +69,15 @@ describe('a widget power action', () => {
     expect(await res.json()).toMatchObject({ error: { code: 'SUDO_REQUIRED' } });
     expect(state.invalidated).toEqual([]);
     expect(state.executed).toEqual([]);
+  });
+});
+
+describe('followUpOutcome', () => {
+  it('reads the route result envelope, not the old flat shape', () => {
+    expect(followUpOutcome({ data: { success: true, message: 'kept' } })).toEqual({ success: true, message: 'kept' });
+    expect(followUpOutcome({ data: { success: false, message: 'still pending' } })).toEqual({ success: false, message: 'still pending' });
+    expect(followUpOutcome({ error: { message: 'not allowed' } })).toEqual({ success: false, message: 'not allowed' });
+    expect(followUpOutcome({ success: true, message: 'flat is not the envelope' })).toEqual({ success: false, message: null });
+    expect(followUpOutcome(null)).toEqual({ success: false, message: null });
   });
 });

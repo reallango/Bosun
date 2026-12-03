@@ -1,4 +1,4 @@
-# Virtual Machines (Windows): create, delete and edit a Hyper-V virtual switch, and create or delete a NAT network
+# Virtual Machines (Windows): create and delete a Hyper-V virtual switch, and create or delete a NAT network
 # (an Internal switch + an IP on its vEthernet + New-NetNat). A new External switch with AllowManagementOS takes over the
 # host's NIC, so it needs i_understand=true and is guarded by a detached scheduled task that removes it unless the change
 # is confirmed (the job confirms once it sees the host still answers; net_confirm can confirm explicitly).
@@ -61,7 +61,7 @@ try {
       if (-not (NwValidName $name)) { throw 'invalid switch name' }
       $sw = Get-VMSwitch -Name $name -ErrorAction SilentlyContinue
       if (-not $sw) { Write-Output ('DONE The switch ' + $name + ' does not exist; nothing changed.'); exit 0 }
-      $used = @(Get-VMNetworkAdapter -SwitchName $name -ErrorAction SilentlyContinue | Where-Object { -not $_.IsManagementOs }).Count
+      $used = @(Get-VMNetworkAdapter -All -ErrorAction SilentlyContinue | Where-Object { $_.SwitchName -eq $name -and -not $_.IsManagementOs }).Count
       if ($used -gt 0 -and $force -ne 'true') { throw ([string]$used + ' VM adapter(s) use the switch ' + $name + '; disconnect them first, or pass force') }
       $risky = ([string]$sw.SwitchType -eq 'External' -and [bool]$sw.AllowManagementOS)
       $token = ''
@@ -83,38 +83,33 @@ try {
         Write-Output ('DONE The switch ' + $name + ' was deleted.')
       }
     }
-    'switch_edit' {
-      if (-not (NwValidName $name)) { throw 'invalid switch name' }
-      $sw = Get-VMSwitch -Name $name -ErrorAction SilentlyContinue
-      if (-not $sw) { throw ('the switch ' + $name + ' was not found') }
-      if ([string]$sw.SwitchType -eq 'External' -and [bool]$sw.AllowManagementOS -and $allow_mgmt -eq 'false') {
-        throw 'disabling AllowManagementOS on an External switch can cut the host off; do it from Hyper-V Manager'
-      }
-      if ($allow_mgmt -eq 'true' -or $allow_mgmt -eq 'false') { Set-VMSwitch -Name $name -AllowManagementOS ($allow_mgmt -eq 'true') | Out-Null }
-      if ($mgmt_vlan -and (NwValidVlan $mgmt_vlan)) { $mgmt = NwMgmtAdapter $name; if ($mgmt) { Set-VMNetworkAdapterVlan -VMNetworkAdapter $mgmt -Access -VlanId ([int]$mgmt_vlan) | Out-Null } }
-      if ($new_name) {
-        if (-not (NwValidName $new_name)) { throw 'invalid new switch name' }
-        if (Get-VMSwitch -Name $new_name -ErrorAction SilentlyContinue) { throw ('a switch named ' + $new_name + ' already exists') }
-        Rename-VMSwitch -Name $name -NewName $new_name | Out-Null
-      }
-      Write-Output ('DONE The switch ' + $name + ' was updated.')
-    }
     'nat_create' {
       if (-not (NwValidName $name)) { throw 'invalid NAT name' }
       if (-not (NwValidPrefix $prefix)) { throw 'give an IPv4 prefix such as 192.168.100.0/24' }
       if (Get-NetNat -Name $name -ErrorAction SilentlyContinue) { Write-Output ('DONE The NAT network ' + $name + ' already exists; nothing changed.'); exit 0 }
-      if (-not (Get-VMSwitch -Name $name -ErrorAction SilentlyContinue)) { New-VMSwitch -Name $name -SwitchType Internal | Out-Null }
-      $parts = $prefix.Split('/'); $len = [int]$parts[1]; $o = $parts[0].Split('.')
-      $ip = ([int64]$o[0] * 16777216) + ([int64]$o[1] * 65536) + ([int64]$o[2] * 256) + [int64]$o[3]
-      $block = [math]::Pow(2, 32 - $len); $base = [int64]([math]::Floor($ip / $block) * $block); $gw = $base + 1
-      $g = ('{0}.{1}.{2}.{3}' -f [int]([math]::Floor($gw / 16777216) % 256), [int]([math]::Floor($gw / 65536) % 256), [int]([math]::Floor($gw / 256) % 256), [int]($gw % 256))
-      $alias = 'vEthernet (' + $name + ')'
-      for ($i = 0; $i -lt 20; $i++) { if (Get-NetAdapter -Name $alias -ErrorAction SilentlyContinue) { break }; Start-Sleep -Milliseconds 500 }
-      if (-not (Get-NetAdapter -Name $alias -ErrorAction SilentlyContinue)) { throw ('the Internal switch ' + $name + ' did not create ' + $alias) }
-      if (-not (Get-NetIPAddress -IPAddress $g -InterfaceAlias $alias -ErrorAction SilentlyContinue)) {
-        New-NetIPAddress -IPAddress $g -PrefixLength $len -InterfaceAlias $alias | Out-Null
+      $conflict = NwNatConflict $prefix
+      if ($conflict) { throw ('the prefix ' + $prefix + ' cannot be used: ' + $conflict) }
+      $createdSwitch = $false
+      $createdIp = $false
+      try {
+        if (-not (Get-VMSwitch -Name $name -ErrorAction SilentlyContinue)) { New-VMSwitch -Name $name -SwitchType Internal | Out-Null; $createdSwitch = $true }
+        $parts = $prefix.Split('/'); $len = [int]$parts[1]; $o = $parts[0].Split('.')
+        $ip = ([int64]$o[0] * 16777216) + ([int64]$o[1] * 65536) + ([int64]$o[2] * 256) + [int64]$o[3]
+        $block = [math]::Pow(2, 32 - $len); $base = [int64]([math]::Floor($ip / $block) * $block); $gw = $base + 1
+        $g = ('{0}.{1}.{2}.{3}' -f [int]([math]::Floor($gw / 16777216) % 256), [int]([math]::Floor($gw / 65536) % 256), [int]([math]::Floor($gw / 256) % 256), [int]($gw % 256))
+        $alias = 'vEthernet (' + $name + ')'
+        for ($i = 0; $i -lt 20; $i++) { if (Get-NetAdapter -Name $alias -ErrorAction SilentlyContinue) { break }; Start-Sleep -Milliseconds 500 }
+        if (-not (Get-NetAdapter -Name $alias -ErrorAction SilentlyContinue)) { throw ('the Internal switch ' + $name + ' did not create ' + $alias) }
+        if (-not (Get-NetIPAddress -IPAddress $g -InterfaceAlias $alias -ErrorAction SilentlyContinue)) {
+          New-NetIPAddress -IPAddress $g -PrefixLength $len -InterfaceAlias $alias | Out-Null
+          $createdIp = $true
+        }
+        New-NetNat -Name $name -InternalIPInterfaceAddressPrefix $prefix | Out-Null
+      } catch {
+        if ($createdIp) { Remove-NetIPAddress -IPAddress $g -InterfaceAlias $alias -Confirm:$false -ErrorAction SilentlyContinue | Out-Null }
+        if ($createdSwitch) { Remove-VMSwitch -Name $name -Force -ErrorAction SilentlyContinue | Out-Null }
+        throw
       }
-      New-NetNat -Name $name -InternalIPInterfaceAddressPrefix $prefix | Out-Null
       Write-Output ('DONE The NAT network ' + $name + ' was created on ' + $prefix + ' (gateway ' + $g + ').')
     }
     'nat_delete' {

@@ -48,7 +48,12 @@ $out.switches = @($switches)
 $mgmt = @()
 foreach ($m in @(Get-VMNetworkAdapter -ManagementOS -ErrorAction SilentlyContinue)) {
   $mode = ''; $vid = $null
-  try { $v = Get-VMNetworkAdapterVlan -VMNetworkAdapter $m -ErrorAction Stop; $mode = [string]$v.OperationMode; $vid = $v.VlanId } catch { }
+  try {
+    $v = Get-VMNetworkAdapterVlan -VMNetworkAdapter $m -ErrorAction Stop
+    $mode = [string]$v.OperationMode
+    if ($mode -eq 'Access') { $vid = $v.AccessVlanId }
+    elseif ($mode -eq 'Trunk') { $vid = $v.NativeVlanId }
+  } catch { }
   $mgmt += [ordered]@{ name = [string]$m.Name; switch = [string]$m.SwitchName; vlan_mode = $mode; vlan_id = $vid }
 }
 $out.management_nics = @($mgmt)
@@ -64,7 +69,9 @@ foreach ($vm in @(Get-VM -ErrorAction SilentlyContinue | Select-Object -First 20
     $mode = ''; $vid = $null; $trunk = ''; $native = $null
     try {
       $v = Get-VMNetworkAdapterVlan -VMName $vm.Name -VMNetworkAdapter $a -ErrorAction Stop
-      $mode = [string]$v.OperationMode; $vid = $v.VlanId; $trunk = [string]$v.AllowedVlanIdList; $native = $v.NativeVlanId
+      $mode = [string]$v.OperationMode
+      if ($mode -eq 'Access') { $vid = $v.AccessVlanId }
+      elseif ($mode -eq 'Trunk') { $trunk = [string]$v.AllowedVlanIdListString; $native = $v.NativeVlanId }
     } catch { }
     $vmAd += [ordered]@{ vm = [string]$vm.Name; name = [string]$a.Name; switch = [string]$a.SwitchName; vlan_mode = $mode; vlan_id = $vid; trunk = $trunk; native = $native }
   }

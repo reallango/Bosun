@@ -219,8 +219,8 @@ The ISO list comes from the configured folders: `/var/lib/libvirt/images` and `/
 **New VM from a cloud image (libvirt).** Ubuntu 24.04 and Debian 12 are downloaded from their official URLs, checked
 against the project's sums file (SHA-256 for Ubuntu, SHA-512 for Debian), and cached per host in
 `<default pool>/bosun-cloud/`. The form adds a
-user name, an SSH public key and/or a password. The password is hashed in core with SHA-512 crypt (widget API level 23's
-`hash` parameter) and only the `$6$...` hash reaches cloud-init's `passwd:`; the plain password never reaches the host, a
+user name, an SSH public key and/or a password. The password is hashed in core with SHA-512 crypt (the `hash` parameter, added at
+widget API level 23) and only the `$6$...` hash reaches cloud-init's `passwd:`; the plain password never reaches the host, a
 command line or a job log. The script creates a qcow2 overlay (`qemu-img create -F qcow2 -b <base>`) and runs
 `virt-install --import --cloud-init user-data=...`, with qemu-guest-agent for the guest IP. Hyper-V cloud images are the
 documented follow-up: they need a VHDX cloud image (or a qemu-img conversion) and a NoCloud seed ISO, so Windows creates
@@ -306,7 +306,8 @@ Re-running a create for an identical object is a no-op success.
 
 **libvirt networks (no host-network risk).** `net_create` makes a `nat`, `routed`, `isolated`, `bridge` (forward to an
 existing host bridge) or `direct` network (macvtap `forward mode='bridge'` on a physical NIC, the "attach VMs straight
-to the LAN" case). `nat`, `routed` and `isolated` take an IPv4 address/prefix and an optional DHCP range. `net_start`,
+to the LAN" case). `nat` and `routed` take an IPv4 address/prefix; `isolated` takes one when it needs DHCP or a subnet,
+and without one it is a pure layer-2 switch with no dnsmasq. A DHCP range is optional. `net_start`,
 `net_stop`, `net_autostart`, `net_delete` and `net_edit` (DHCP range/autostart) manage it. A stop or delete is refused
 while VMs use the network unless `force` is set. The dialog warns that NAT/routed networks add firewall rules and, when
 Docker interfaces exist, that a new subnet can overlap a Docker network.
@@ -322,11 +323,15 @@ libvirt-owned interface.
 
 **Hyper-V.** `switch_create` makes an External (choose a NIC, AllowManagementOS defaults to true), Internal or Private
 switch, with an optional management-OS VLAN; `switch_delete` and `switch_edit` (rename, AllowManagementOS, management
-VLAN) manage it. `switch_delete` needs `i_understand` for an External switch with AllowManagementOS and recreates it
-unless confirmed; `switch_edit` refuses to disable AllowManagementOS on an External switch because that can cut the host
-off. `nat_create` makes the Windows equivalent of a libvirt NAT network: an Internal switch, an IP on its `vEthernet`
-and `New-NetNat` for a prefix; `nat_delete` removes the NAT (the Internal switch is left in place). A switch with
-connected VMs is refused for deletion unless `force` is set.
+VLAN) manage it. `switch_edit` finds the management vNIC by its switch, renames it to `vEthernet (<new switch>)` when
+the switch is renamed, and applies the management VLAN after that rename. An edit of an External switch that carries
+AllowManagementOS or the SSH NIC needs `i_understand` and arms a rollback of the name, AllowManagementOS and management
+VLAN; `switch_delete` needs `i_understand` for an External switch with AllowManagementOS and recreates it unless
+confirmed; `switch_edit` refuses to disable AllowManagementOS on an External switch because that can cut the host off. `nat_create` makes the Windows equivalent of
+a libvirt NAT network: an Internal switch, an IP on its `vEthernet` and `New-NetNat` for a prefix. It rejects a prefix
+that overlaps an existing NAT network or an address already on the host, before it creates anything, and removes the
+switch and address it created if a later step fails; `nat_delete` removes the NAT (the Internal switch is left in
+place). A switch with connected VMs is refused for deletion unless `force` is set.
 
 **VM adapter VLANs.** The per-VM **Hardware & network** action (and the settings screen) now takes `vlan`:
 
@@ -357,8 +362,11 @@ libvirt-owned interfaces are refused outright.
 3. If the follow-up cannot run (the session died), the timer runs the restore script after `confirm_sec` (default 90 s,
    15–600). The script does nothing when `confirmed-<token>` exists; otherwise it restores the previous configuration
    and removes `pending`. NetworkManager: delete the `bosun-*` connections it created and re-activate the original
-   uplink connection. netplan: remove the `90-bosun-*.yaml` file, run `netplan apply` and delete the virtual link
-   (`ip link delete`) that netplan leaves behind.
+   uplink connection. netplan: remove the `90-bosun-*.yaml` file and **delete the virtual bridge/VLAN link before**
+   `netplan apply`, because `netplan apply` never removes a virtual link and cannot give an uplink its address back
+   while the uplink is still enslaved. A rollback of `vlan_delete`/`bridge_delete` recreates the deleted link and its
+   bridge before applying the restored file. The state directory is root-owned (Bosun creates it with sudo), so
+   `net_confirm` reads `pending` and writes the marker through `sudo -n` when the SSH user cannot read it directly.
 4. The Networks page shows a banner with a **Keep the change** button while a change is pending; it calls `net_confirm`
    by hand when the automatic follow-up could not run. The MCP caller can also call `vm__net_confirm`.
 
@@ -369,7 +377,9 @@ marker and deletes the task. If the Task Scheduler is unavailable, the fallback 
 survive the session; the action says so in its output.
 
 Only `sudo -n` is used. Names are validated (`^[A-Za-z0-9][A-Za-z0-9._-]{0,14}$` for Linux interfaces, 15 characters
-max), VLAN ids 1–4094, and CIDRs/DHCP ranges are checked before anything runs.
+max), VLAN ids 1–4094, and CIDRs/DHCP ranges are checked before anything runs. The package requires widget API level 24:
+that is the level that runs `followUp` after a successful action. An older Bosun refuses the package instead of
+silently dropping `followUp` and leaving a risky change unconfirmed.
 
 ### VLAN approaches per platform
 
@@ -533,7 +543,8 @@ per supported backend, and the scan/install fragments, inserted at the top of ea
 - `scripts/net-libvirt.sh`: libvirt network create/start/stop/autostart/delete/edit.
 - `scripts/net-host.sh`: Linux bridge and VLAN create/delete through NetworkManager or netplan, with the detached
   rollback timer. `scripts/net-confirm.sh` keeps a pending change.
-- `scripts/net-switch.ps1`: Hyper-V switch and NAT create/delete/edit, with the scheduled-task rollback.
+- `scripts/net-switch.ps1`: Hyper-V switch and NAT create/delete, with the scheduled-task rollback.
+  `scripts/net-switch-edit.ps1`: switch rename, AllowManagementOS and management VLAN (with rollback).
   `scripts/net-confirm.ps1` keeps a pending change.
 - `scripts/lib/net_common.sh` and `scripts/lib/net_hyperv.ps1`: the shared network helpers (classification, protection,
   CIDR/DHCP/VLAN validation, JSON row building, rollback).

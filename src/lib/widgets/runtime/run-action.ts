@@ -37,6 +37,13 @@ export function actionResultMessage(
   return result.success ? result.protocol.done : null;
 }
 
+/** The route wraps a result as `{ data: { success, message } }` and an error as `{ error: { message } }`. */
+export function followUpOutcome(json: unknown): { success: boolean; message: string | null } {
+  const body = json as { data?: { success?: unknown; message?: unknown }; error?: { message?: unknown } } | null;
+  const message = body?.data?.message ?? body?.error?.message;
+  return { success: body?.data?.success === true, message: typeof message === 'string' ? message : null };
+}
+
 export interface ActionBody { params?: unknown; confirm?: unknown; ref?: unknown; widgetId?: unknown; origin?: unknown; savedFrom?: unknown }
 
 /** A restart command returns before the host goes down; give it time to come back before the forced poll. */
@@ -251,9 +258,9 @@ export async function runWidgetAction(
               params[name] = given === undefined ? p.default : given;
             }
             const res = await runWidgetAction(auth, serverId, loaded, target, { params, widgetId: body.widgetId }, { ...opts, followUp: true });
-            const json = await res.clone().json().catch(() => null) as { success?: boolean; message?: string | null; error?: string } | null;
-            const okFollow = !!json?.success;
-            followUp = { action: target.id, success: okFollow, message: json?.message ?? json?.error ?? null };
+            const outcome = followUpOutcome(await res.clone().json().catch(() => null));
+            const okFollow = outcome.success;
+            followUp = { action: target.id, success: okFollow, message: outcome.message };
             if (okFollow) message = `${message ? `${message} ` : ''}Confirmed by a new connection.`.trim();
             else message = `${message ? `${message} ` : ''}The confirmation (${target.id}) failed${followUp.message ? `: ${followUp.message}` : ''}; the change will be rolled back unless you confirm from the Networks page.`.trim();
           }

@@ -6,7 +6,7 @@
   "description": "Find the VM software on a Linux or Windows host and list its VMs with their state and resources. libvirt/KVM and Hyper-V are supported. Create a VM from an ISO or a cloud image, download an ISO, delete or control a VM, install the VM software, open a console, and manage the host's networks: libvirt networks, bridges, VLANs, Hyper-V switches and NAT networks.",
   "author": "Bosun",
   "requires": {
-    "api": 23
+    "api": 24
   },
   "permissions": [
     {
@@ -1095,6 +1095,108 @@
             "as": "service",
             "timeoutSec": 180,
             "windows": "scripts/net-switch.ps1",
+            "include": {
+              "windows": [
+                "scripts/lib/net_hyperv.ps1"
+              ]
+            },
+            "params": {
+              "op": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[a-z_]*$",
+                "description": "The switch operation."
+              },
+              "name": {
+                "type": "text",
+                "maxLength": 63,
+                "maxLines": 1,
+                "linePattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$",
+                "default": "",
+                "description": "The switch or NAT name."
+              },
+              "type": {
+                "type": "string",
+                "maxLength": 10,
+                "values": [
+                  "External",
+                  "Internal",
+                  "Private"
+                ],
+                "default": "External",
+                "description": "The switch type."
+              },
+              "nic": {
+                "type": "text",
+                "maxLength": 63,
+                "maxLines": 1,
+                "linePattern": "^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$",
+                "default": "",
+                "description": "The NIC to bind an External switch to."
+              },
+              "allow_mgmt": {
+                "type": "text",
+                "maxLength": 5,
+                "maxLines": 1,
+                "linePattern": "^(true|false)?$",
+                "default": "",
+                "description": "AllowManagementOS (empty leaves it unchanged)."
+              },
+              "mgmt_vlan": {
+                "type": "text",
+                "maxLength": 4,
+                "maxLines": 1,
+                "linePattern": "^([0-9]{1,4})?$",
+                "default": "",
+                "description": "A VLAN on the management-OS vNIC."
+              },
+              "new_name": {
+                "type": "text",
+                "maxLength": 63,
+                "maxLines": 1,
+                "linePattern": "^([A-Za-z0-9][A-Za-z0-9._-]{0,62})?$",
+                "default": "",
+                "description": "A new name for switch edit."
+              },
+              "prefix": {
+                "type": "text",
+                "maxLength": 18,
+                "maxLines": 1,
+                "linePattern": "^([0-9]{1,3}\\.){3}[0-9]{1,3}/[0-9]{1,2}$",
+                "default": "",
+                "description": "The IPv4 prefix for a NAT network."
+              },
+              "force": {
+                "type": "boolean",
+                "default": false,
+                "description": "Delete a switch that VMs still use."
+              },
+              "i_understand": {
+                "type": "boolean",
+                "default": false,
+                "description": "Required for an External switch with AllowManagementOS."
+              },
+              "confirm_sec": {
+                "type": "number",
+                "min": 15,
+                "max": 600,
+                "integer": true,
+                "default": 90,
+                "description": "Seconds before an unconfirmed change is rolled back."
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[a-z]*$",
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo."
+              }
+            }
+          },
+          "net_switch_edit": {
+            "as": "service",
+            "timeoutSec": 180,
+            "windows": "scripts/net-switch-edit.ps1",
             "include": {
               "windows": [
                 "scripts/lib/net_hyperv.ps1"
@@ -2321,7 +2423,7 @@
           },
           {
             "id": "settings_open",
-            "label": "Hardware & network…",
+            "label": "Hardware & network\u2026",
             "permission": "vm.manage",
             "kind": "screen",
             "icon": "settings",
@@ -2875,7 +2977,7 @@
                 "maxLines": 1,
                 "linePattern": "^([A-Za-z0-9][A-Za-z0-9._-]{0,14})?$",
                 "default": "",
-                "description": "An optional bridge on top (for example br-vlan100) so VMs can join the VLAN."
+                "description": "An optional bridge on top (for example br-vlan100) so VMs can join the VLAN; empty means br-vlan<id> unless make_bridge is off."
               },
               "i_understand": {
                 "type": "boolean",
@@ -2915,7 +3017,7 @@
             "followUp": "net_confirm",
             "confirm": {
               "title": "Create VLAN {parent}.{vlan_id}?",
-              "text": "A VLAN on the interface that carries the default route or Bosun's SSH session can cut the host off; it is rolled back unless confirmed.",
+              "text": "Creates {parent}.{vlan_id} and, unless make_bridge is off, a bridge br-vlan<id> (or the bridge name you give) for VMs. A VLAN on the interface that carries the default route or Bosun's SSH session can cut the host off; it is rolled back unless confirmed.",
               "destructive": true
             }
           },
@@ -2991,7 +3093,7 @@
             "followUp": "net_confirm",
             "confirm": {
               "title": "Delete VLAN {parent}.{vlan_id}?",
-              "text": "The VLAN interface and its Bosun netplan/NetworkManager profile are removed.",
+              "text": "The VLAN interface and the bridge Bosun put on it (br-vlan<id> unless you named one) are removed, along with their netplan or NetworkManager profile.",
               "destructive": true
             }
           },
@@ -3202,11 +3304,23 @@
                 "linePattern": "^[a-z]*$",
                 "default": "direct",
                 "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo."
+              },
+              "i_understand": {
+                "type": "boolean",
+                "default": false,
+                "label": "I understand the host can drop off"
+              },
+              "confirm_sec": {
+                "type": "number",
+                "default": 90,
+                "min": 15,
+                "max": 600,
+                "label": "Rollback after (seconds)"
               }
             },
             "variants": [
               {
-                "script": "net_switch",
+                "script": "net_switch_edit",
                 "args": {
                   "op": "literal:switch_edit"
                 }
@@ -3214,9 +3328,10 @@
             ],
             "confirm": {
               "title": "Change the switch {name}?",
-              "text": "Renaming or moving AllowManagementOS can interrupt the host's network.",
-              "destructive": false
-            }
+              "text": "Renaming an External switch, or changing AllowManagementOS or its management VLAN, can interrupt the host's network. On an External switch that carries the host network it is rolled back unless a new connection confirms it.",
+              "destructive": true
+            },
+            "followUp": "net_confirm"
           },
           {
             "id": "nat_create",
@@ -3488,7 +3603,7 @@
             },
             {
               "type": "text",
-              "text": "Checking the usable backends…",
+              "text": "Checking the usable backends\u2026",
               "when": {
                 "all": [
                   {
@@ -4524,7 +4639,7 @@
           "settings": {
             "kind": "dialog",
             "size": "lg",
-            "title": "Hardware & network — {context.name}",
+            "title": "Hardware & network \u2014 {context.name}",
             "description": "Change CPUs, memory, dynamic memory or network adapters of {context.name}.",
             "load": {
               "inventory": {
@@ -4785,7 +4900,7 @@
           },
           "networks": {
             "kind": "page",
-            "title": "Host networks — {server.name}",
+            "title": "Host networks \u2014 {server.name}",
             "description": "Physical NICs, bridges and VLANs, plus {datasets.networks.platform_label} networks of this host.",
             "size": "xl",
             "load": {
@@ -6264,6 +6379,19 @@
                             "name": "mgmt_vlan",
                             "label": "Management VLAN (optional)",
                             "input": "number"
+                          },
+                          {
+                            "name": "i_understand",
+                            "label": "I understand the host can drop off",
+                            "input": "checkbox",
+                            "default": "false",
+                            "help": "Required for an External switch that carries the host network or Bosun SSH."
+                          },
+                          {
+                            "name": "confirm_sec",
+                            "label": "Rollback after (seconds)",
+                            "input": "number",
+                            "default": "90"
                           }
                         ],
                         "submits": [
@@ -6276,7 +6404,9 @@
                               "new_name": "values.new_name",
                               "allow_mgmt": "values.allow_mgmt",
                               "mgmt_vlan": "values.mgmt_vlan",
-                              "access": "config.vm.access"
+                              "access": "config.vm.access",
+                              "i_understand": "values.i_understand",
+                              "confirm_sec": "values.confirm_sec"
                             }
                           }
                         ]

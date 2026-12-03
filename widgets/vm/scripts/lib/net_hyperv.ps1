@@ -63,7 +63,8 @@ function NwArmRollback([string]$desc, [string[]]$restore, [int]$secs) {
   $cmd = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + $rollback + '"'
   & schtasks.exe /create /tn ("BosunNetRollback-" + $token) /tr $cmd /sc once /st $time /ru SYSTEM /f 2>$null | Out-Null
   if ($LASTEXITCODE -ne 0) {
-    Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $rollback) -WindowStyle Hidden
+    $fallback = "Start-Sleep -Seconds $secs; & '" + ($rollback -replace "'", "''") + "'"
+    Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-Command', $fallback) -WindowStyle Hidden
   }
   return $token
 }
@@ -87,7 +88,53 @@ function NwIsSshNic([string]$nicName) {
 }
 
 function NwMgmtAdapter([string]$switch) {
-  return Get-VMNetworkAdapter -ManagementOS -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq ('vEthernet (' + $switch + ')') } | Select-Object -First 1
+  # After a switch rename the management vNIC keeps its old name, so look it up by SwitchName first.
+  $all = @(Get-VMNetworkAdapter -ManagementOS -ErrorAction SilentlyContinue)
+  $bySwitch = $all | Where-Object { $_.SwitchName -eq $switch } | Select-Object -First 1
+  if ($bySwitch) { return $bySwitch }
+  return $all | Where-Object { $_.Name -eq ('vEthernet (' + $switch + ')') } | Select-Object -First 1
+}
+
+function NwIpToInt([string]$ip) {
+  try {
+    $b = [System.Net.IPAddress]::Parse($ip).GetAddressBytes()
+    return ([int64]$b[0] * 16777216) + ([int64]$b[1] * 65536) + ([int64]$b[2] * 256) + [int64]$b[3]
+  } catch { return -1 }
+}
+
+function NwPrefixBounds([string]$p) {
+  if (-not (NwValidPrefix $p)) { return $null }
+  $parts = $p.Split('/'); $len = [int]$parts[1]
+  $ip = NwIpToInt $parts[0]
+  if ($ip -lt 0) { return $null }
+  $block = [math]::Pow(2, 32 - $len)
+  $start = [int64]([math]::Floor($ip / $block) * $block)
+  return [pscustomobject]@{ Start = $start; End = $start + [int64]$block - 1 }
+}
+
+function NwPrefixOverlap([string]$a, [string]$b) {
+  $x = NwPrefixBounds $a; $y = NwPrefixBounds $b
+  if ((-not $x) -or (-not $y)) { return $false }
+  return ($x.Start -le $y.End -and $y.Start -le $x.End)
+}
+
+function NwNatConflict([string]$prefix) {
+  $b = NwPrefixBounds $prefix
+  if (-not $b) { return 'the prefix is not valid' }
+  foreach ($n in @(Get-NetNat -ErrorAction SilentlyContinue)) {
+    foreach ($p in @($n.InternalIPInterfaceAddressPrefix)) {
+      if ($p -and (NwPrefixOverlap $prefix ([string]$p))) {
+        return ('it overlaps the NAT network ' + $n.Name + ' (' + $p + ')')
+      }
+    }
+  }
+  foreach ($a in @(Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue)) {
+    $ip = NwIpToInt ([string]$a.IPAddress)
+    if ($ip -ge $b.Start -and $ip -le $b.End) {
+      return ('it overlaps the existing address ' + $a.IPAddress + ' on ' + $a.InterfaceAlias)
+    }
+  }
+  return ''
 }
 
 function NwProbe() {

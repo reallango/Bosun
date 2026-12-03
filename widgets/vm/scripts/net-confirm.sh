@@ -9,7 +9,9 @@ access=${BOSUN_PARAM_access:-}
 S=''
 [ "$(id -u 2>/dev/null)" != 0 ] && have sudo && sudo -n true 2>/dev/null && S='sudo -n'
 state_dir=${NC_STATE_DIR}
-if [ ! -f "$state_dir/pending" ]; then
+# The state directory is root-owned (it is created with sudo), so a non-root SSH user must read the pending file
+# through sudo as well; a plain test/cat would always report "nothing pending" while the timer keeps running.
+if ! $S test -f "$state_dir/pending" 2>/dev/null && [ ! -f "$state_dir/pending" ]; then
   printf 'DONE No network change is waiting for confirmation; nothing changed.\n'
   exit 0
 fi
@@ -27,7 +29,7 @@ if ! probe_ok; then
   printf 'ERROR: the host has no default route or no SSH address; not confirming, so the timer will roll the change back.\n'
   exit 1
 fi
-line=$(cat "$state_dir/pending" 2>/dev/null)
+line=$($S cat "$state_dir/pending" 2>/dev/null || cat "$state_dir/pending" 2>/dev/null)
 pending_token=${line%%|*}
 token=${BOSUN_PARAM_token:-}
 if [ -n "$token" ]; then
@@ -40,6 +42,6 @@ case "$token" in ''|*[!A-Za-z0-9._-]*) rm -f "$state_dir/pending" 2>/dev/null ||
 rest=${line#*|}; desc=${rest%%|*}
 ( umask 077; : > "$state_dir/confirmed-$token" ) 2>/dev/null || $S sh -c ": > '$state_dir/confirmed-$token'" 2>/dev/null || true
 rm -f "$state_dir/pending" 2>/dev/null || $S rm -f "$state_dir/pending" 2>/dev/null || true
-if have systemctl; then systemctl stop "bosun-net-$token" >/dev/null 2>&1 || true; fi
+if have systemctl; then $S systemctl stop "bosun-net-$token" >/dev/null 2>&1 || systemctl stop "bosun-net-$token" >/dev/null 2>&1 || true; fi
 printf 'DONE Kept the pending network change (%s).\n' "$(printf '%s' "$desc" | cut -c1-120)"
 exit 0
