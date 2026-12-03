@@ -1,0 +1,5 @@
+[
+  { "Name": "Ethernet", "InterfaceDescription": "Intel(R) Ethernet Connection", "MacAddress": "52-54-00-12-34-56", "Status": "Up", "ifIndex": 12, "LinkSpeed": "1 Gbps" },
+  { "Name": "Ethernet 2", "InterfaceDescription": "Realtek PCIe GbE Family Controller", "MacAddress": "52-54-00-99-88-77", "Status": "Disconnected", "ifIndex": 13, "LinkSpeed": "1 Gbps" },
+  { "Name": "vEthernet (Default Switch)", "InterfaceDescription": "Hyper-V Virtual Ethernet Adapter", "MacAddress": "00-15-5D-00-00-01", "Status": "Up", "ifIndex": 20, "LinkSpeed": "10 Gbps" }
+]

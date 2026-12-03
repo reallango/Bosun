@@ -1,0 +1,5 @@
+[
+  { "InterfaceIndex": 12, "AddressFamily": 2, "IPAddress": "192.168.1.10", "PrefixLength": 24 },
+  { "InterfaceIndex": 12, "AddressFamily": 23, "IPAddress": "fe80::5054:ff:fe12:3456", "PrefixLength": 64 },
+  { "InterfaceIndex": 20, "AddressFamily": 2, "IPAddress": "172.24.0.1", "PrefixLength": 20 }
+]

@@ -1,0 +1,91 @@
+# Hyper-V host networks (included by networks.ps1, net-switch.ps1 and net-confirm.ps1). Only the host-network helpers
+# live here: classifying an interface, validating a name or VLAN id, and the detached rollback used when a new External
+# switch with AllowManagementOS could cut the host off. ASCII only: PowerShell 5.1 reads a BOM-less .ps1 as ANSI.
+$script:NwStateDir = 'C:\ProgramData\Bosun'
+
+function NwValidName([string]$n) { return ($n -match '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$') }
+function NwValidIfname([string]$n) { return ($n -match '^[A-Za-z0-9][A-Za-z0-9._-]{0,14}$') }
+function NwValidVlan([string]$v) { if ($v -notmatch '^[0-9]{1,4}$') { return $false }; $n = [int]$v; return ($n -ge 1 -and $n -le 4094) }
+function NwValidPrefix([string]$p) {
+  if ($p -notmatch '^([0-9]{1,3}\.){3}[0-9]{1,3}/[0-9]{1,2}$') { return $false }
+  $parts = $p.Split('/'); $len = [int]$parts[1]
+  if ($len -lt 8 -or $len -gt 30) { return $false }
+  foreach ($o in $parts[0].Split('.')) { if ([int]$o -lt 0 -or [int]$o -gt 255) { return $false } }
+  return $true
+}
+
+# Docker and libvirt (here: a vEthernet of a switch) own their adapters; the rest belong to the system.
+function NwClassify([string]$n) {
+  if ($n -match '(?i)docker') { return 'docker' }
+  if ($n -match '(?i)^vEthernet') { return 'hyperv' }
+  return 'system'
+}
+
+function NwProtectedReason([string]$owned, [bool]$def, [bool]$ssh) {
+  if ($owned -eq 'docker') { return 'Docker owns this interface' }
+  if ($owned -eq 'hyperv') { return 'Hyper-V owns this interface' }
+  if ($def -and $ssh) { return 'This interface carries the default route and Bosun SSH session' }
+  if ($def) { return 'This interface carries the default route' }
+  if ($ssh) { return 'This interface carries Bosun SSH session' }
+  return ''
+}
+
+function NwDefaultRouteIndex() {
+  $r = Get-NetRoute -DestinationPrefix '0.0.0.0/0' -ErrorAction SilentlyContinue | Sort-Object { [int]$_.RouteMetric + [int]$_.InterfaceMetric } | Select-Object -First 1
+  if ($r) { return [int]$r.InterfaceIndex }
+  return -1
+}
+
+function NwSshServerIp() {
+  $c = [string]$env:SSH_CONNECTION
+  if (-not $c) { return '' }
+  $p = $c -split '\s+'
+  if ($p.Length -ge 3) { return $p[2] }
+  return ''
+}
+
+# Writes a rollback script, registers a SYSTEM scheduled task that runs it after $secs, and records the pending token.
+# The rollback script removes the switch unless the confirm marker exists; a detached scheduled task survives the SSH
+# session dropping (a child process of the shell would not).
+function NwArmRollback([string]$desc, [string[]]$restore, [int]$secs) {
+  New-Item -ItemType Directory -Force -Path $script:NwStateDir | Out-Null
+  $token = (Get-Date -Format 'yyyyMMddHHmmss') + '-' + $PID
+  $rollback = Join-Path $script:NwStateDir ("net-rollback-" + $token + ".ps1")
+  $marker = Join-Path $script:NwStateDir ("net-confirm-" + $token + ".flag")
+  $pending = Join-Path $script:NwStateDir 'net-pending'
+  $lines = @('$ErrorActionPreference = ''SilentlyContinue''', ("if (Test-Path '" + $marker + "') { exit 0 }")) + $restore + @(
+    ("Remove-Item '" + $marker + "' -Force -ErrorAction SilentlyContinue"),
+    ("Remove-Item '" + $pending + "' -Force -ErrorAction SilentlyContinue"))
+  $lines | Set-Content -LiteralPath $rollback -Encoding ASCII
+  Set-Content -LiteralPath $pending -Value ($token + '|' + $desc + '|' + $marker) -Encoding ASCII
+  $time = (Get-Date).AddSeconds($secs).ToString('HH:mm:ss')
+  $cmd = 'powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' + $rollback + '"'
+  & schtasks.exe /create /tn ("BosunNetRollback-" + $token) /tr $cmd /sc once /st $time /ru SYSTEM /f 2>$null | Out-Null
+  if ($LASTEXITCODE -ne 0) {
+    Start-Process powershell.exe -ArgumentList @('-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', $rollback) -WindowStyle Hidden
+  }
+  return $token
+}
+
+function NwConfirm([string]$token) {
+  $marker = Join-Path $script:NwStateDir ("net-confirm-" + $token + ".flag")
+  New-Item -ItemType Directory -Force -Path $script:NwStateDir | Out-Null
+  Set-Content -LiteralPath $marker -Value 'kept' -Encoding ASCII
+  $pending = Join-Path $script:NwStateDir 'net-pending'
+  Remove-Item -LiteralPath $pending -Force -ErrorAction SilentlyContinue
+  & schtasks.exe /delete /tn ("BosunNetRollback-" + $token) /f 2>$null | Out-Null
+}
+
+function NwMgmtAdapter([string]$switch) {
+  return Get-VMNetworkAdapter -ManagementOS -ErrorAction SilentlyContinue | Where-Object { $_.Name -eq ('vEthernet (' + $switch + ')') } | Select-Object -First 1
+}
+
+function NwProbe() {
+  if ((NwDefaultRouteIndex) -lt 0) { return $false }
+  $ip = NwSshServerIp
+  if ($ip) {
+    $found = Get-NetIPAddress -IPAddress $ip -ErrorAction SilentlyContinue
+    if (-not $found) { return $false }
+  }
+  return $true
+}

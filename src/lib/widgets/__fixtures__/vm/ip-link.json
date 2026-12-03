@@ -1,0 +1,9 @@
+[{"ifindex":1,"ifname":"lo","flags":["LOOPBACK","UP","LOWER_UP"],"mtu":65536,"operstate":"UNKNOWN","link_type":"loopback","address":"00:00:00:00:00:00"},
+{"ifindex":2,"ifname":"eth0","flags":["BROADCAST","MULTICAST","UP","LOWER_UP"],"mtu":1500,"operstate":"UP","link_type":"ether","address":"52:54:00:12:34:56"},
+{"ifindex":3,"ifname":"br0","flags":["BROADCAST","MULTICAST","UP","LOWER_UP"],"mtu":1500,"operstate":"UP","link_type":"ether","address":"52:54:00:12:34:56","linkinfo":{"info_kind":"bridge","info_data":{}}},
+{"ifindex":4,"ifname":"docker0","flags":["BROADCAST","MULTICAST","UP","LOWER_UP"],"mtu":1500,"operstate":"UP","link_type":"ether","address":"02:42:ac:11:00:01","linkinfo":{"info_kind":"bridge","info_data":{}}},
+{"ifindex":5,"ifname":"virbr0","flags":["BROADCAST","MULTICAST","UP","LOWER_UP"],"mtu":1500,"operstate":"UP","link_type":"ether","address":"52:54:00:aa:bb:cc","linkinfo":{"info_kind":"bridge","info_data":{}}},
+{"ifindex":6,"ifname":"eth0.100","flags":["BROADCAST","MULTICAST","UP","LOWER_UP"],"mtu":1500,"operstate":"UP","link_type":"ether","address":"52:54:00:12:34:56","master":"br-vlan100","linkinfo":{"info_kind":"vlan","info_data":{"id":100,"protocol":"802.1Q","link":"eth0"}}},
+{"ifindex":7,"ifname":"br-vlan100","flags":["BROADCAST","MULTICAST","UP","LOWER_UP"],"mtu":1500,"operstate":"UP","link_type":"ether","address":"52:54:00:12:34:56","linkinfo":{"info_kind":"bridge","info_data":{}}},
+{"ifindex":8,"ifname":"vnet0","flags":["BROADCAST","MULTICAST","UP","LOWER_UP"],"mtu":1500,"operstate":"UP","link_type":"ether","address":"fe:54:00:11:22:33"},
+{"ifindex":9,"ifname":"bond0","flags":["BROADCAST","MULTICAST","UP","LOWER_UP"],"mtu":1500,"operstate":"UP","link_type":"ether","address":"52:54:00:99:88:77","linkinfo":{"info_kind":"bond","info_data":{"mode":"active-backup"}}}]

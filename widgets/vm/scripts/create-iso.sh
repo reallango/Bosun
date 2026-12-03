@@ -22,7 +22,7 @@ case "$vcpus" in ''|*[!0-9]*) fail 'vCPUs must be a whole number' ;; esac
 case "$memory" in ''|*[!0-9]*) fail 'memory must be a whole number of MiB' ;; esac
 case "$disk_gb" in ''|*[!0-9]*) fail 'disk size must be a whole number of GB' ;; esac
 case "$ostype" in win11|windows|linux|other) ;; *) fail 'unknown OS type' ;; esac
-case "$network" in none|network=?*|bridge=?*) ;; *) fail 'invalid network choice' ;; esac
+case "$network" in none|network=?*|bridge=?*|direct=?*) ;; *) fail 'invalid network choice' ;; esac
 [ -f "$iso" ] || fail "the ISO was not found on this host: $iso"
 [ -r "$iso" ] || fail "the ISO is not readable by this account: $iso"
 lv_ready || exit 1
@@ -62,7 +62,8 @@ case "$network" in
   none) set -- "$@" --network none ;;
   network=*) set -- "$@" --network "network=${network#network=},model=virtio" ;;
   bridge=*) set -- "$@" --network "bridge=${network#bridge=},model=virtio" ;;
-  *) fail 'a Hyper-V switch is not a libvirt network; pick a libvirt network, a host bridge or none' ;;
+  direct=*) set -- "$@" --network "type=direct,source=${network#direct=},source_mode=bridge,model=virtio" ;;
+  *) fail 'a Hyper-V switch is not a libvirt network; pick a libvirt network, a host bridge, a direct NIC or none' ;;
 esac
 err=$(mktemp 2>/dev/null) || { cleanup_failed; fail 'cannot create a temporary file'; }
 xml=$( "$@" 2>"$err" )

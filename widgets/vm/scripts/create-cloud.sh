@@ -22,7 +22,7 @@ case "$memory" in ''|*[!0-9]*) fail 'memory must be a whole number of MiB' ;; es
 case "$disk_gb" in ''|*[!0-9]*) fail 'disk size must be a whole number of GB' ;; esac
 case "$username" in [a-z_]|[a-z_][a-z0-9_-]*) ;; *) fail 'invalid user name for cloud-init' ;; esac
 case "$image" in ubuntu-24.04) osinfo='name=ubuntu24.04,detect=on,require=off' ;; debian-12) osinfo='name=debian12,detect=on,require=off' ;; *) fail 'unknown cloud image' ;; esac
-case "$network" in none|network=?*|bridge=?*) ;; *) fail 'invalid network choice' ;; esac
+case "$network" in none|network=?*|bridge=?*|direct=?*) ;; *) fail 'invalid network choice' ;; esac
 case "$ssh_key" in ''|ssh-*|ecdsa-*) ;; *) fail 'the SSH key must be a public key (ssh-... or ecdsa-...)' ;; esac
 case "$ssh_key" in *[\"\']*) fail 'the SSH key contains a quote' ;; esac
 if [ -n "$password_hash" ]; then
@@ -80,7 +80,8 @@ case "$network" in
   none) set -- "$@" --network none ;;
   network=*) set -- "$@" --network "network=${network#network=},model=virtio" ;;
   bridge=*) set -- "$@" --network "bridge=${network#bridge=},model=virtio" ;;
-  *) fail 'a Hyper-V switch is not a libvirt network; pick a libvirt network, a host bridge or none' ;;
+  direct=*) set -- "$@" --network "type=direct,source=${network#direct=},source_mode=bridge,model=virtio" ;;
+  *) fail 'a Hyper-V switch is not a libvirt network; pick a libvirt network, a host bridge, a direct NIC or none' ;;
 esac
 err=$(mktemp 2>/dev/null) || { cleanup_failed; fail 'cannot create a temporary file'; }
 if ! "$@" >/dev/null 2>"$err"; then

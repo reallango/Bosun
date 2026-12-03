@@ -113,6 +113,13 @@ lv_json_networks() {
       case "$_n" in ''|*[!A-Za-z0-9._-]*) continue ;; esac
       printf ',{"value":"bridge=%s","label":"%s (host bridge)"}' "$(esc "$_n")" "$(esc "$_n")"
     done
+    # A physical NIC as a macvtap (direct) source: the only way to put a libvirt VM on the LAN without a host bridge.
+    # The /sys/class/net/<name>/device link exists only for a real device, so bridges, VLANs and bonds are left out.
+    for _n in $(ip -o link show 2>/dev/null | sed -n 's/^[0-9]*: \([^:@]*\).*/\1/p'); do
+      case "$_n" in ''|lo|*[!A-Za-z0-9._-]*) continue ;; esac
+      [ -e "${VM_ROOT}/sys/class/net/$_n/device" ] || continue
+      printf ',{"value":"direct=%s","label":"LAN (direct) via %s"}' "$(esc "$_n")" "$(esc "$_n")"
+    done
   fi
 }
 
