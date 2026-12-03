@@ -3547,6 +3547,8 @@ exit 1
     const calls = fs.readFileSync(log, 'utf8').trim().split('\n');
     expect(calls.some(c => c.includes('--on-active=390s'))).toBe(true);
     expect(calls.some(c => c.includes('--on-active=30s') && c.includes('-keep'))).toBe(true);
+    const pending = fs.readFileSync(path.join(TEST_ROOT, 'run/bosun-net/pending'), 'utf8').trim().split('|');
+    expect(Number(pending[2])).toBeGreaterThan(Math.floor(Date.now() / 1000) + 20);
   });
 
   it('copies every static uplink address into the netplan bridge file', () => {

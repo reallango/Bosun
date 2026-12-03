@@ -220,6 +220,11 @@ leave_pending() {
   # Do not confirm here: the session that made the change may be the one that died. A new connection (the action's
   # follow-up net_confirm, or the page button) writes the marker; otherwise the detached timer restores the old config.
   # Reset the timer now, so the confirm window starts when the change has actually been applied.
+  _pending=$(cat "$state_dir/pending" 2>/dev/null || $S cat "$state_dir/pending" 2>/dev/null || true)
+  _desc=$(printf '%s' "$_pending" | awk -F'|' '{ print $2 }')
+  deadline=$(( $(date +%s 2>/dev/null || printf 0) + confirm_sec ))
+  ( umask 077; printf '%s|%s|%s\n' "$token" "$_desc" "$deadline" > "$state_dir/pending" ) 2>/dev/null \
+    || $S sh -c "printf '%s|%s|%s\n' '$token' '$_desc' '$deadline' > '$state_dir/pending'" 2>/dev/null || true
   stop_watchdog
   start_watchdog "$confirm_sec" "-keep"
   printf 'DONE The change was applied; it is kept only after a new SSH connection confirms it (net_confirm) within %ss.\n' "$confirm_sec"
