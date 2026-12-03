@@ -309,19 +309,59 @@ describe('windows collector', () => {
     expect(a.sections.cpu_memory.cpu.temperature).toBe(95.1);
     expect(a.sections.cpu_memory.cpu.temperatureStatus).toBe('ok');
     expect(a.sections.cpu_memory.cpu.temperatureSource).toBe('\\_TZ.CPUZ');
+    expect(a.sections.cpu_memory.cpu.temperatureHelper).toBe('absent');
     expect(a.metrics['cpu.temp']).toBe(95.1);
 
     const none = windows.buildSnapshot(raw([]), null, 0);
     expect(none.sections.cpu_memory.cpu.temperature).toBeNull();
     expect(none.sections.cpu_memory.cpu.temperatureStatus).toBe('no_sensor');
     expect(none.sections.cpu_memory.cpu.temperatureSource).toBeNull();
+    expect(none.sections.cpu_memory.cpu.temperatureHelper).toBe('absent');
     expect(none.metrics['cpu.temp']).toBeUndefined();
 
     const carried = windows.buildSnapshot(raw(undefined), a.state, 1000);
     expect(carried.sections.cpu_memory.cpu.temperature).toBe(95.1);
     expect(carried.sections.cpu_memory.cpu.temperatureStatus).toBe('ok');
     expect(carried.sections.cpu_memory.cpu.temperatureSource).toBe('\\_TZ.CPUZ');
+    expect(carried.sections.cpu_memory.cpu.temperatureHelper).toBe('absent');
     expect(carried.metrics['cpu.temp']).toBe(95.1);
+  });
+
+  it('prefers a fresh sensor helper reading and falls back to ACPI zones when it is stale', () => {
+    const raw = (temp: unknown) => ({
+      stat: JSON.stringify({ busy100ns: 1, ts100ns: 2, threads: 4, uptimeSeconds: 10 }),
+      temp: JSON.stringify(temp),
+    });
+    const zones = [{ name: '\\_TZ.CPUZ', dk: 3682 }];
+
+    const fresh = windows.buildSnapshot(raw({ helper: 'running', package: 42.5, packageSensor: 'CPU Package', zones }), null, 0);
+    expect(fresh.sections.cpu_memory.cpu.temperature).toBe(42.5);
+    expect(fresh.sections.cpu_memory.cpu.temperatureSource).toBe('LibreHardwareMonitor: CPU Package');
+    expect(fresh.sections.cpu_memory.cpu.temperatureStatus).toBe('ok');
+    expect(fresh.sections.cpu_memory.cpu.temperatureHelper).toBe('running');
+    expect(fresh.metrics['cpu.temp']).toBe(42.5);
+
+    const stale = windows.buildSnapshot(raw({ helper: 'stale', package: 42.5, packageSensor: 'CPU Package', zones }), null, 0);
+    expect(stale.sections.cpu_memory.cpu.temperature).toBe(95.1);
+    expect(stale.sections.cpu_memory.cpu.temperatureSource).toBe('\\_TZ.CPUZ');
+    expect(stale.sections.cpu_memory.cpu.temperatureHelper).toBe('stale');
+
+    // An unreadable helper file makes the probe print a stale object with the zones it did read.
+    const corrupt = windows.buildSnapshot(raw({ zones }), null, 0);
+    expect(corrupt.sections.cpu_memory.cpu.temperature).toBe(95.1);
+    expect(corrupt.sections.cpu_memory.cpu.temperatureHelper).toBe('stale');
+
+    const unreadable = windows.buildSnapshot({ ...raw('not json'), temp: 'not json' }, null, 0);
+    expect(unreadable.sections.cpu_memory.cpu.temperatureStatus).toBe('no_sensor');
+    expect(unreadable.sections.cpu_memory.cpu.temperatureHelper).toBe('stale');
+
+    const absent = windows.buildSnapshot(raw({ helper: 'absent', zones }), null, 0);
+    expect(absent.sections.cpu_memory.cpu.temperature).toBe(95.1);
+    expect(absent.sections.cpu_memory.cpu.temperatureHelper).toBe('absent');
+
+    const carried = windows.buildSnapshot(raw(undefined), fresh.state, 1000);
+    expect(carried.sections.cpu_memory.cpu.temperature).toBe(42.5);
+    expect(carried.sections.cpu_memory.cpu.temperatureHelper).toBe('running');
   });
 });
 
