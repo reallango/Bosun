@@ -33,7 +33,7 @@ try {
     if (-not $p) { continue }
     $full = [IO.Path]::GetFullPath($p)
     $why = ''
-    if (-not $full.StartsWith($folder + '\', [StringComparison]::OrdinalIgnoreCase)) { $why = 'outside the VM folder' }
+    if (-not $full.StartsWith($folder + [IO.Path]::DirectorySeparatorChar, [StringComparison]::OrdinalIgnoreCase)) { $why = 'outside the VM folder' }
     elseif ([int]$counts[$p] -gt 1) { $why = 'shared with another VM' }
     else {
       $v = Get-VHD -Path $p -ErrorAction SilentlyContinue

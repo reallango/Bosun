@@ -1428,7 +1428,8 @@ function Get-CimAssociatedInstance { param($InputObject,$ResultClassName,$ErrorA
     });
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain('New-VM gen=2');
-    expect(r.stdout).toContain('Set-VMFirmware secure=On template=MicrosoftWindows first=True');
+    expect(r.stdout).toContain('Set-VMFirmware secure=On template=MicrosoftWindows first=False');
+    expect(r.stdout).toContain('Set-VMFirmware secure= template= first=True');
     expect(r.stdout).toContain('Set-VMKeyProtector');
     expect(r.stdout).toContain('Enable-VMTPM');
     expect(r.stdout).toContain('Add-VMDvdDrive C:\\ISOs\\win11.iso');
