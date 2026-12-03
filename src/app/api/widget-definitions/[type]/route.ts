@@ -4,6 +4,7 @@ import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { ok, fail, failFrom } from '@/lib/api/response';
 import { sanitizeCustomWidget, withoutSpec } from '@/lib/widgets/custom-widget-input';
 import { minSizesProblem, readMinSize, readMinSizes } from '@/lib/widgets/min-sizes';
+import { markCatalogChanged } from '@/lib/mcp/list-changed';
 
 /**
  * Admin management of one database-defined widget type: rename, resize
@@ -57,6 +58,8 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
     await rqlite.execute(
       `UPDATE custom_widgets SET ${cols.map(c => `${c} = ?`).join(', ')}, updated_at = CURRENT_TIMESTAMP WHERE type = ?`,
       [...cols.map(c => v.values[c]), type]);
+    // A package widget's enabled state and display name decide its MCP tools; tell open MCP streams.
+    markCatalogChanged();
     const updated = await rqlite.query('SELECT * FROM custom_widgets WHERE type = ?', [type]);
     return ok({ widget: withoutSpec(rowsToObjects(updated)[0]) });
   } catch (error) {

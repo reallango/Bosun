@@ -29,7 +29,7 @@ export async function POST(request: NextRequest) {
       principal: auth, ip: clientIp(request) ?? undefined,
       name: body.name, value: body.value, length: body.length, charset: body.charset,
       serverId: body.server_id, description: body.description,
-      useBy: body.use_by, maxUses: body.max_uses, notifyOnUse: body.notify_on_use,
+      useBy: body.use_by, maxUses: body.max_uses, notifyOnUse: body.notify_on_use, expiresInHours: body.expires_in_hours,
     });
     return ok({ handle: secretHandle(meta.name), name: meta.name, length: meta.length }, { status: 201 });
   } catch (error) {

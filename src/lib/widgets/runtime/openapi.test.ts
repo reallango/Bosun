@@ -35,10 +35,32 @@ describe('buildOpenApi', () => {
     const create = doc.paths['/api/secrets'].post;
     expect(create['x-bosun-permission']).toBe('secrets.use');
     expect(create.responses['201'].description).toMatch(/never the value/);
+    expect(create.requestBody.content['application/json'].schema.properties.expires_in_hours)
+      .toMatchObject({ type: 'integer', minimum: 1, maximum: 8760 });
     const reveal = doc.paths['/api/secrets/{name}/reveal'].post;
     expect(reveal['x-bosun-browser-only']).toBe(true);
     expect(reveal['x-bosun-permission']).toBe('secrets.manage');
     expect(reveal.description).toMatch(/API keys are refused/);
+  });
+
+  it('documents creator delete with secrets.use and manager delete with secrets.manage', () => {
+    const del = doc.paths['/api/secrets/{name}'].delete;
+    expect(del.description).toMatch(/created the secret may delete it with `secrets\.use`/);
+    expect(del.description).toMatch(/anyone else needs `secrets\.manage`/);
+    const list = doc.paths['/api/secrets'].get.responses['200'].description;
+    expect(list).toContain('expires_at');
+    expect(list).toContain('expired');
+    expect(list).toContain('purge_at');
+  });
+
+  it('documents changing or removing an expiry and the grace period', () => {
+    const patch = doc.paths['/api/secrets/{name}'].patch;
+    expect(patch.operationId).toBe('updateSecretExpiry');
+    expect(patch.description).toMatch(/7-day grace period/);
+    const schema = patch.requestBody.content['application/json'].schema;
+    expect(schema.required).toEqual(['expires_in_hours']);
+    expect(schema.properties.expires_in_hours.anyOf).toContainEqual({ type: 'null' });
+    expect(schema.properties.expires_in_hours.anyOf).toContainEqual({ type: 'integer', minimum: 1, maximum: 8760 });
   });
 
   it('documents parameters, confirmation, permission and account', () => {

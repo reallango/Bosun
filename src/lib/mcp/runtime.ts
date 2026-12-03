@@ -3,7 +3,7 @@ import type { TokenPayload } from '@/lib/auth/jwt';
 import { bosunVersion } from '@/lib/update/version';
 import { loadToolCatalog } from './catalog';
 import { callBosunTool } from './dispatch';
-import { createMcpServer } from './server';
+import { createMcpServer, type ServerInfo } from './server';
 
 export interface McpServerOptions {
   ip?: string;
@@ -13,12 +13,16 @@ export interface McpServerOptions {
   origin?: string;
 }
 
+export function bosunServerInfo(): ServerInfo {
+  const version = bosunVersion();
+  return { name: 'bosun', version: version.commit === 'unknown' ? '0.1.0' : version.short };
+}
+
 export async function createBosunMcpServer(auth: TokenPayload, opts: McpServerOptions = {}) {
   const catalog = await loadToolCatalog(auth);
-  const version = bosunVersion();
   return createMcpServer(
     catalog,
     (tool, args) => callBosunTool({ auth, ...opts }, tool, args),
-    { name: 'bosun', version: version.commit === 'unknown' ? '0.1.0' : version.short },
+    bosunServerInfo(),
   );
 }

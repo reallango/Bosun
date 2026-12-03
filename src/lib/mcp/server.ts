@@ -13,8 +13,21 @@ export interface ServerInfo {
   version: string;
 }
 
+/** Advertised to every client on initialize: the tool list can change while the connection stays open. */
+export function serverCapabilities() {
+  return { tools: { listChanged: true } };
+}
+
+/**
+ * The server behind a standalone GET stream. It serves no requests (POSTs use their own stateless server), only the
+ * `notifications/tools/list_changed` this node pushes, so it needs no catalog and no caller permissions.
+ */
+export function createMcpStreamServer(info: ServerInfo): Server {
+  return new Server(info, { capabilities: serverCapabilities() });
+}
+
 export function createMcpServer(catalog: McpToolCatalog, call: ToolHandler, info: ServerInfo): Server {
-  const server = new Server(info, { capabilities: { tools: {} } });
+  const server = new Server(info, { capabilities: serverCapabilities() });
 
   server.setRequestHandler(ListToolsRequestSchema, async () => ({
     tools: catalog.tools.map(t => ({
