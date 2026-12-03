@@ -80,6 +80,7 @@ function Get-Checked($url, $sha, $dest) {
     Remove-Item -LiteralPath $dest -Force
     throw ('The download failed its SHA-256 check: ' + $dest)
   }
+  Unblock-File -LiteralPath $dest -ErrorAction SilentlyContinue
 }
 
 function Stop-Helper {
