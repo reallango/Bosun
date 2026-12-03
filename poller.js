@@ -28,11 +28,14 @@
  */
 
 const http = require('http');
+const crypto = require('crypto');
 const linux = require('./src/lib/collect/linux');
 const windows = require('./src/lib/collect/windows');
 const ssh = require('./src/lib/collect/ssh');
 const store = require('./src/lib/collect/store');
 const alerts = require('./src/lib/collect/alerts');
+const serverStatus = require('./src/lib/collect/server-status');
+const ntfy = require('./src/lib/notifications/ntfy');
 const mailer = require('./src/lib/collect/mailer');
 const packages = require('./src/lib/collect/packages');
 const packageState = require('./src/lib/collect/package-state');
@@ -92,10 +95,23 @@ async function query(sql, params = []) {
 }
 
 async function executeBatch(statements) {
-  if (!statements.length) return;
+  if (!statements.length) return [];
   const json = await rq('/db/execute?transaction', statements.map(s => [s.sql, ...(s.params || [])]), 30000);
   const bad = (json.results || []).find(r => r && r.error);
   if (json.error || bad) throw new Error(`execute failed: ${json.error || bad.error}`);
+  return json.results || [];
+}
+
+/** One notification row written straight to the table (the poller cannot import the TypeScript notify helper). */
+function notificationStatement(n) {
+  return {
+    sql: `INSERT OR IGNORE INTO notifications (id, server_id, severity, title, message, delivered_via, kind, link, dedupe_key, audience, data)
+          VALUES (?, ?, ?, ?, ?, '["in_app"]', ?, ?, ?, ?, ?)`,
+    params: [
+      crypto.randomUUID(), n.serverId || null, n.severity, String(n.title || '').slice(0, 200), String(n.message || '').slice(0, 2000),
+      n.kind, n.link || null, n.dedupeKey || null, n.audience || null, n.data ? JSON.stringify(n.data) : null,
+    ],
+  };
 }
 
 /** rqlite wrappers for the shared registry budget (registry-run.js expects {values} and rows_affected). */
@@ -179,6 +195,10 @@ class HostAgent {
     this.started = Date.now();
     this.nextDue = Date.now();
     this.failures = 0;
+    // Offline bookkeeping: when the 2-failure rule last tripped, and whether the 2-minute notice has gone out.
+    // A never-polled server (is_online 0, no last_seen) is not an outage yet.
+    this.offlineSince = Number(row.is_online) === 0 && row.last_seen ? Date.now() : null;
+    this.offlineNotified = false;
     this.busy = false;
     this.lastPollAt = null;
     this.lastDurationMs = null;
@@ -507,6 +527,16 @@ class HostAgent {
       const fired = alerts.evaluateRules(alertRules, { id: this.id, name: this.row.name }, snap.metrics, Date.now(), alertLastFired);
       const alertMailer = fired.length ? await getAlertMailer() : null;
       stmts.push(...alerts.alertStatements(fired, { id: this.id }, Date.now(), { email: !!alertMailer }));
+      // Back online after an outage that was announced: one notice, then the next outage is a new one. After a poller
+      // restart this node forgot the flag, so ask the notification log whether the last word was "offline".
+      let wasOfflineNotified = this.offlineNotified;
+      if (!wasOfflineNotified && this.offlineSince) {
+        wasOfflineNotified = await offlineAlreadyNoticed(this.id).catch(() => false);
+      }
+      if (wasOfflineNotified) {
+        const notice = serverStatus.onlineNotice({ serverId: this.id, serverName: this.row.name, offlineSince: this.offlineSince, notified: true, now: Date.now() });
+        if (notice) stmts.push(notificationStatement(notice));
+      }
       try {
         await executeBatch(stmts);
       } catch (err) {
@@ -514,6 +544,8 @@ class HostAgent {
         for (const f of fired) alertLastFired.delete(`${f.rule.id}|${this.id}`);
         throw err;
       }
+      this.offlineSince = null;
+      this.offlineNotified = false;
       if (fired.length) {
         log(`${this.row.name}: ${fired.length} alert(s) fired`);
         alerts.deliverWebhooks(fired, alertChannels).catch(err => warn('alert delivery failed:', err.message));
@@ -539,6 +571,7 @@ class HostAgent {
       this.tierLast = {};
       this.polls = 0;
       const offline = this.failures >= 2 || err.code === 'HOST_KEY_MISMATCH' ? 0 : 1;
+      if (offline === 0 && !this.offlineSince) this.offlineSince = Date.now();
       if (!leader) return; // only the leader records host status
       executeBatch([{
         sql: 'UPDATE servers SET is_online = CASE WHEN ? = 0 THEN 0 ELSE is_online END, last_error = ? WHERE id = ?',
@@ -569,6 +602,9 @@ let lastHeartbeat = 0;
 let lastServerSync = 0;
 let lastRetention = 0;
 let lastAlertSync = 0;
+let lastOfflineCheck = 0;
+let lastNtfyDispatch = 0;
+let ntfyDispatchBusy = false;
 let alertRules = [];
 let alertChannels = new Map();
 const alertLastFired = new Map();
@@ -597,10 +633,65 @@ async function syncAlerts() {
 let lastTickAt = null;
 let ticking = false;
 
+/** Whether the most recent server status notice for this host was "offline" (a new leader must not repeat it). */
+async function offlineAlreadyNoticed(serverId) {
+  const rows = await query(
+    "SELECT kind FROM notifications WHERE server_id = ? AND kind IN ('server_offline', 'server_online') ORDER BY created_at DESC, id DESC LIMIT 1",
+    [serverId],
+  );
+  return !!rows[0] && rows[0].kind === 'server_offline';
+}
+
+/** Raise the offline notice for hosts that have stayed down for the grace period. Leader only. */
+async function checkOfflineNotices(now) {
+  const stmts = [];
+  const mark = [];
+  for (const a of agents.values()) {
+    if (!a.offlineSince || a.offlineNotified) continue;
+    if (now - a.offlineSince < serverStatus.OFFLINE_GRACE_MS) continue;
+    if (await offlineAlreadyNoticed(a.id)) {
+      a.offlineNotified = true;
+      continue;
+    }
+    const notice = serverStatus.offlineNotice({ serverId: a.id, serverName: a.row.name, offlineSince: a.offlineSince, notified: false, now });
+    if (!notice) continue;
+    stmts.push(notificationStatement(notice));
+    mark.push(a);
+  }
+  if (!stmts.length) return;
+  try {
+    await executeBatch(stmts);
+    for (const a of mark) a.offlineNotified = true;
+    for (const a of mark) log(`${a.row.name}: offline for ${Math.round(serverStatus.OFFLINE_GRACE_MS / 60_000)} minutes; notice raised`);
+  } catch (err) {
+    warn('offline notice failed:', err.message);
+  }
+}
+
+/** One ntfy delivery pass. Only the leader reaches this (tick returns early otherwise). */
+async function dispatchNtfy(now) {
+  const rows = await query("SELECT key, value FROM app_config WHERE key LIKE 'notifications.ntfy.%'");
+  const values = Object.fromEntries(rows.map(r => [r.key, r.value]));
+  return ntfy.dispatchOnce({
+    values,
+    nowMs: now,
+    isLeader: leader,
+    query,
+    execute: async (sql, params = []) => {
+      const results = await executeBatch([{ sql, params }]);
+      const r = results && results[0];
+      return { rows_affected: r && r.rows_affected != null ? r.rows_affected : 0 };
+    },
+    decrypt: enc => ssh.decryptSecret(enc, getMasterKey()),
+    fetchImpl: fetch,
+    warn: (...a) => warn(...a),
+  });
+}
+
 async function syncServers() {
   const rows = await query(
     'SELECT id, name, hostname, ssh_port, ssh_user, ssh_key_id, shell_user, shell_key_id, platform, poll_enabled, poll_interval_sec, ' +
-    'host_key_fingerprint, poll_requested_at, capabilities FROM servers');
+    'is_online, last_seen, host_key_fingerprint, poll_requested_at, capabilities FROM servers');
   const seen = new Set();
   for (const row of rows) {
     if (Number(row.poll_enabled) !== 1) continue;
@@ -699,6 +790,22 @@ async function tick() {
     if (now - lastAlertSync > 30000) {
       lastAlertSync = now;
       await syncAlerts();
+    }
+
+    // Server offline notices: the host must have been down for the grace period, and the notice is raised once.
+    if (now - lastOfflineCheck > 5000) {
+      lastOfflineCheck = now;
+      await checkOfflineNotices(now).catch(err => warn('offline notice check failed:', err.message));
+    }
+
+    // Phone pushes: the leader reads new notification rows and publishes them to ntfy. One pass at a time, so a
+    // slow ntfy server cannot make two passes race on the cursor.
+    if (!ntfyDispatchBusy && now - lastNtfyDispatch > 5000) {
+      ntfyDispatchBusy = true;
+      lastNtfyDispatch = now;
+      dispatchNtfy(now)
+        .catch(err => warn('phone notification dispatch failed:', err.message))
+        .finally(() => { ntfyDispatchBusy = false; });
     }
 
     if (now - lastRetention > 10 * 60 * 1000) {

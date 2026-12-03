@@ -28,6 +28,22 @@ describe('the sign-in redirect', () => {
   });
 });
 
+describe('the phone decision links', () => {
+  it('are public under /decide/ only', () => {
+    for (const path of ['/decide/abc', '/decide/abc?x=1']) {
+      expect(middleware(internal(path)).headers.get('location')).toBeNull();
+    }
+  });
+
+  it('do not open up /decide without a token or look-alike prefixes', () => {
+    for (const path of ['/decide', '/decide/', '/decidex/abc', '/settings/access-requests']) {
+      const res = middleware(internal(path));
+      expect(res.status).toBe(307);
+      expect(res.headers.get('location')).toBe('http://localhost:3000/login');
+    }
+  });
+});
+
 describe('the MCP OAuth discovery probes', () => {
   it('reach their JSON handlers without a session or any custom header', () => {
     for (const path of [

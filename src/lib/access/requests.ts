@@ -21,6 +21,7 @@ import type { GrantResource, ResourceContext } from '@/lib/permissions/evaluate'
 import { serverVisible } from '@/lib/permissions/effective';
 import { invalidatePermissionCache, registeredPermissionDefs } from '@/lib/permissions/store';
 import { notify, resolveByKeyPrefix } from '@/lib/notifications/store';
+import { revokePhoneLinksForRequest } from '@/lib/notifications/phone-links';
 import { redactParams } from '@/lib/widgets/jobs/store';
 import { audienceFor, describeRequest, MAX_PENDING_PER_REQUESTER, REQUEST_TTL_HOURS, type RequestInput } from './validate';
 import { requesterPayload } from './requester';
@@ -127,7 +128,10 @@ export async function expireStale(): Promise<void> {
   const stale = await rqlite.query("SELECT id FROM access_requests WHERE status = 'pending' AND expires_at < ?", [nowIso()]);
   for (const [id] of stale.values || []) {
     const r = await rqlite.execute("UPDATE access_requests SET status = 'expired' WHERE id = ? AND status = 'pending'", [String(id)]);
-    if (r.rows_affected === 1) await resolveByKeyPrefix(`access-request:${id}`);
+    if (r.rows_affected === 1) {
+      await resolveByKeyPrefix(`access-request:${id}`);
+      await revokePhoneLinksForRequest(String(id));
+    }
   }
 }
 
@@ -232,7 +236,7 @@ export async function createRequest(auth: TokenPayload, input: RequestInput): Pr
     title: `${who.name}${who.type === 'api_key' ? ' (API key)' : ''} asks for access`,
     message: `${who.name} asks to ${input.kind === 'grant' ? `get ${safeSummary}` : safeSummary}.${commandAs === 'service' ? ' This runs as the privileged service account.' : ''}${input.reason ? ` Reason: ${input.reason}` : ''}`,
     link: `/settings/access-requests?id=${id}`, dedupeKey: `access-request:${id}`, audience: audienceFor(def),
-    serverId: input.serverId, data: { requestId: id },
+    serverId: input.serverId, data: { requestId: id, risk: def.risk, requestKind: input.kind },
   });
   await logAudit({ userId: auth.userId, action: 'access.request', category: 'access', status: 'success', details: JSON.stringify({ id, kind: input.kind, summary: safeSummary }).slice(0, 900) }).catch(() => undefined);
   const row = rowsToObjects(await rqlite.query('SELECT * FROM access_requests WHERE id = ?', [id]))[0];
@@ -311,6 +315,7 @@ export async function cancelRequest(viewer: TokenPayload, id: string): Promise<b
     [nowIso(), id, who.type, who.id]);
   if (r.rows_affected !== 1) return false;
   await resolveByKeyPrefix(`access-request:${id}`);
+  await revokePhoneLinksForRequest(id);
   return true;
 }
 
@@ -430,6 +435,7 @@ export async function decideRequest(approver: TokenPayload, id: string, decision
     [decision === 'approve' ? 'approved' : 'denied', String(approver.userId), approver.username, decidedAt, note, id]);
   if (claim.rows_affected !== 1) throw new RequestError('This request was decided a moment ago', 409, 'NOT_PENDING');
   await resolveByKeyPrefix(`access-request:${id}`);
+  await revokePhoneLinksForRequest(id);
 
   let result: unknown = null;
   let finalStatus = decision === 'approve' ? 'approved' : 'denied';

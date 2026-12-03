@@ -6,6 +6,7 @@
 import crypto from 'crypto';
 import os from 'os';
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
+import { notify } from '@/lib/notifications/store';
 import { isSecretName } from '@/lib/widgets/runtime/layout';
 
 export type JobStatus = 'running' | 'success' | 'error' | 'cancelled' | 'lost';
@@ -163,9 +164,20 @@ export async function reportProgress(id: string, p: { steps: string[]; percent: 
 
 /** Finish a running job. A job that is no longer running (cancelled or lost meanwhile) keeps its status. */
 export async function finishJob(id: string, status: Exclude<JobStatus, 'running'>, p: { steps: string[]; percent: number | null; message: string; log?: string }, now = Date.now()): Promise<void> {
-  await rqlite.execute(
+  const r = await rqlite.execute(
     `UPDATE package_jobs SET status = ?, steps = ?, percent = ?, message = ?, log = COALESCE(?, log), finished_at = ?, updated_at = ? WHERE id = ? AND status = 'running'`,
     [status, JSON.stringify(p.steps.slice(-50)), p.percent, p.message.slice(0, 500), p.log === undefined ? null : p.log.slice(-LOG_KEEP), now, now, id]);
+  if (status === 'error' && Number(r.rows_affected) === 1) {
+    const job = await getJob(id).catch(() => null);
+    if (job) {
+      await notify({
+        kind: 'task_failed', severity: 'warning', audience: 'admin', link: `/servers/${job.serverId}`,
+        title: `Widget job failed: ${job.widgetType} ${job.actionId}`.slice(0, 200),
+        message: p.message.slice(0, 2000), serverId: job.serverId,
+        dedupeKey: `task-failed:job:${id}`, data: { jobId: id, widgetType: job.widgetType, actionId: job.actionId },
+      }).catch(() => undefined);
+    }
+  }
 }
 
 /** Ask for a cancel; the node running the job notices at its next heartbeat. False when the job is not running. */
