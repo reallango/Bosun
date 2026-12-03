@@ -5,11 +5,18 @@ describe('secrets migration', () => {
   const migration = MIGRATIONS.find(m => m.name === 'secrets');
   const sql = migration?.statements.join('\n') ?? '';
 
-  it('is the latest migration', () => {
+  it('is the secrets migration', () => {
     expect(migration).toBeDefined();
     expect(migration!.version).toBe(37);
-    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(37);
-    expect(SCHEMA_VERSION).toBe(37);
+    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(38);
+    expect(SCHEMA_VERSION).toBe(38);
+  });
+
+  it('adds an optional expiry in V38', () => {
+    const expiry = MIGRATIONS.find(m => m.name === 'secret_expiry');
+    expect(expiry).toBeDefined();
+    expect(expiry!.version).toBe(38);
+    expect(expiry!.statements.join('\n')).toContain('ALTER TABLE secrets ADD COLUMN expires_at DATETIME');
   });
 
   it('creates the secrets table with encrypted values and a unique name', () => {

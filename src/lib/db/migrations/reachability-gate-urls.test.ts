@@ -7,7 +7,7 @@ describe('the reachability_gate_urls migration', () => {
   it('adds a URL list and a mode', () => {
     expect(migration).toBeDefined();
     expect(migration!.version).toBe(30);
-    expect(SCHEMA_VERSION).toBe(37);
+    expect(SCHEMA_VERSION).toBe(38);
     expect(migration!.statements.join('\n')).toContain('ADD COLUMN urls TEXT NOT NULL DEFAULT');
     expect(migration!.statements.join('\n')).toContain('ADD COLUMN mode TEXT NOT NULL DEFAULT');
   });

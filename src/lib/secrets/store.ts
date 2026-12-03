@@ -60,6 +60,7 @@ export interface SecretRecord {
   maxUses: number | null;
   useCount: number;
   notifyOnUse: boolean;
+  expiresAt: string | null;
   createdAt: string;
   updatedAt: string;
   lastUsedAt: string | null;
@@ -75,6 +76,11 @@ export interface SecretMeta {
   max_uses: number | null;
   use_count: number;
   notify_on_use: boolean;
+  expires_at: string | null;
+  /** True once `expires_at` has passed; the secret is refused at use but kept for the grace period. */
+  expired: boolean;
+  /** When cleanup may delete an expired secret (`expires_at` + grace), or null when it never expires. */
+  purge_at: string | null;
   created_at: string;
   updated_at: string;
   last_used_at: string | null;
@@ -108,10 +114,12 @@ export interface CreateSecretOptions {
   useBy?: unknown;
   maxUses?: unknown;
   notifyOnUse?: unknown;
+  /** Optional lifetime in hours (1..8760). Omit for a secret that does not expire. */
+  expiresInHours?: unknown;
 }
 
 const SELECT_COLUMNS = `id, name, value_enc, description, server_id, created_by, allowed_sinks, use_by,
-  max_uses, use_count, notify_on_use, created_at, updated_at, last_used_at`;
+  max_uses, use_count, notify_on_use, expires_at, created_at, updated_at, last_used_at`;
 
 function masterKey(): string {
   const key = getMasterKey() as string | null | undefined;
@@ -160,6 +168,7 @@ function rowToRecord(row: Record<string, unknown>): SecretRecord {
     maxUses: row.max_uses === null || row.max_uses === undefined ? null : Number(row.max_uses),
     useCount: Number(row.use_count ?? 0),
     notifyOnUse: Number(row.notify_on_use ?? 0) === 1,
+    expiresAt: row.expires_at === null || row.expires_at === undefined ? null : String(row.expires_at),
     createdAt: String(row.created_at ?? ''),
     updatedAt: String(row.updated_at ?? ''),
     lastUsedAt: row.last_used_at === null || row.last_used_at === undefined ? null : String(row.last_used_at),
@@ -181,6 +190,9 @@ function metaOf(record: SecretRecord, length: number | null): SecretMeta {
     max_uses: record.maxUses,
     use_count: record.useCount,
     notify_on_use: record.notifyOnUse,
+    expires_at: isoTimestamp(record.expiresAt),
+    expired: isExpired(record),
+    purge_at: isoTimestamp(purgeAtOf(record)),
     created_at: record.createdAt,
     updated_at: record.updatedAt,
     last_used_at: record.lastUsedAt,
@@ -316,6 +328,99 @@ function maxUsesOf(value: unknown): number | null {
   return n;
 }
 
+export const SECRET_MAX_EXPIRY_HOURS = 8760;
+/** How long an expired secret is kept before cleanup deletes it. It is refused at use for the whole period. */
+export const SECRET_EXPIRY_GRACE_DAYS = 7;
+const SECRET_EXPIRY_GRACE_MS = SECRET_EXPIRY_GRACE_DAYS * 86_400_000;
+
+function expiresInHoursOf(value: unknown): number | null {
+  if (value === undefined || value === null || value === '') return null;
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 1 || n > SECRET_MAX_EXPIRY_HOURS) {
+    throw new SecretError(`expires_in_hours must be a whole number from 1 to ${SECRET_MAX_EXPIRY_HOURS}`);
+  }
+  return n;
+}
+
+/** PATCH validation: an explicit number of hours, or null to remove the expiry. Omitted is an error. */
+function expiryUpdateOf(value: unknown): number | null {
+  if (value === null) return null;
+  if (value === undefined || value === '') {
+    throw new SecretError(`expires_in_hours is required: a whole number from 1 to ${SECRET_MAX_EXPIRY_HOURS}, or null to remove the expiry`);
+  }
+  const n = Number(value);
+  if (!Number.isInteger(n) || n < 1 || n > SECRET_MAX_EXPIRY_HOURS) {
+    throw new SecretError(`expires_in_hours must be a whole number from 1 to ${SECRET_MAX_EXPIRY_HOURS}, or null to remove the expiry`);
+  }
+  return n;
+}
+
+/** The format SQLite's `CURRENT_TIMESTAMP` uses (UTC, second precision), so comparisons are lexicographic. */
+function sqlTimestamp(ms: number): string {
+  return new Date(ms).toISOString().slice(0, 19).replace('T', ' ');
+}
+
+function timestampMs(value: string): number | null {
+  const raw = value.includes('T') ? value : `${value.replace(' ', 'T')}Z`;
+  const at = Date.parse(raw);
+  return Number.isFinite(at) ? at : null;
+}
+
+/** Normalise an rqlite RFC 3339 or SQLite timestamp for audit details and API output. */
+export function isoTimestamp(value: string | null): string | null {
+  if (value === null) return null;
+  const at = timestampMs(value);
+  return at === null ? value : `${new Date(at).toISOString().slice(0, 19)}Z`;
+}
+
+function isExpired(record: SecretRecord): boolean {
+  if (!record.expiresAt) return false;
+  const at = timestampMs(record.expiresAt);
+  return at !== null && at <= Date.now();
+}
+
+function purgeAtOf(record: SecretRecord): string | null {
+  if (!record.expiresAt) return null;
+  const at = timestampMs(record.expiresAt);
+  return at === null ? null : sqlTimestamp(at + SECRET_EXPIRY_GRACE_MS);
+}
+
+/**
+ * Delete only secrets whose grace period has passed. An expired secret is refused at use immediately, but stays
+ * listed for SECRET_EXPIRY_GRACE_DAYS so a person can restore it. Each row is deleted with a compare-and-delete so
+ * concurrent listings audit only the winner.
+ */
+async function purgeExpiredSecrets(): Promise<void> {
+  try {
+    const cutoff = sqlTimestamp(Date.now() - SECRET_EXPIRY_GRACE_MS);
+    const rows = rowsToObjects(await rqlite.query(
+      'SELECT id, name, server_id, created_by, value_enc, expires_at FROM secrets WHERE expires_at IS NOT NULL AND expires_at <= ?',
+      [cutoff],
+    ));
+    for (const row of rows) {
+      const result = await rqlite.execute(
+        'DELETE FROM secrets WHERE id = ? AND expires_at IS NOT NULL AND expires_at <= ?',
+        [row.id, cutoff],
+      );
+      if (!result.rows_affected) continue;
+      await logAudit({
+        serverId: row.server_id ? String(row.server_id) : undefined,
+        action: AuditActions.SECRET_EXPIRE,
+        status: 'success',
+        details: auditDetails({
+          name: String(row.name),
+          length: lengthOf(String(row.value_enc)),
+          expires_at: isoTimestamp(String(row.expires_at)),
+          created_by: parseCreatedBy(row.created_by),
+          grace_days: SECRET_EXPIRY_GRACE_DAYS,
+        }),
+      });
+    }
+  } catch {
+    // Cleanup is best effort: listing must still work if it fails.
+  }
+}
+
 /** Create a secret (generate or manual). Returns its metadata and length, never its value. */
 export async function createSecret(options: CreateSecretOptions): Promise<SecretMeta> {
   const principal = principalInfo(options.principal);
@@ -325,6 +430,8 @@ export async function createSecret(options: CreateSecretOptions): Promise<Secret
   const useBy = parseUsePolicy(options.useBy, principal);
   const maxUses = maxUsesOf(options.maxUses);
   const notifyOnUse = options.notifyOnUse === true;
+  const expiresInHours = expiresInHoursOf(options.expiresInHours);
+  const expiresAt = expiresInHours === null ? null : sqlTimestamp(Date.now() + expiresInHours * 3_600_000);
   if (useBy === 'any_with_permission' && !serverId) {
     throw new SecretError('A secret that other principals may use must be limited to a server');
   }
@@ -342,10 +449,10 @@ export async function createSecret(options: CreateSecretOptions): Promise<Secret
   const id = crypto.randomUUID();
   try {
     await rqlite.execute(
-      `INSERT INTO secrets (id, name, value_enc, description, server_id, created_by, allowed_sinks, use_by, max_uses, use_count, notify_on_use)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?)`,
+      `INSERT INTO secrets (id, name, value_enc, description, server_id, created_by, allowed_sinks, use_by, max_uses, use_count, notify_on_use, expires_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
       [id, name, encrypt(value, masterKey()), description, serverId, JSON.stringify(principal),
-        JSON.stringify([...SECRET_SINKS]), useBy, maxUses, notifyOnUse ? 1 : 0],
+        JSON.stringify([...SECRET_SINKS]), useBy, maxUses, notifyOnUse ? 1 : 0, expiresAt],
     );
   } catch (err) {
     if (/unique|constraint/i.test(err instanceof Error ? err.message : String(err))) {
@@ -356,18 +463,19 @@ export async function createSecret(options: CreateSecretOptions): Promise<Secret
   await logAudit({
     userId: principal.id, serverId: serverId ?? undefined,
     action: generated ? AuditActions.SECRET_GENERATE : AuditActions.SECRET_CREATE, status: 'success',
-    details: auditDetails({ name, server_id: serverId, use_by: useBy, length: value.length }),
+    details: auditDetails({ name, server_id: serverId, use_by: useBy, length: value.length, expires_at: isoTimestamp(expiresAt) }),
     ...(options.ip ? { ipAddress: options.ip } : {}),
   });
   const record = await fetchSecret(name);
   return metaOf(record ?? {
     id, name, valueEnc: '', description, serverId, createdBy: principal, allowedSinks: [...SECRET_SINKS],
-    useBy, maxUses, useCount: 0, notifyOnUse, createdAt: '', updatedAt: '', lastUsedAt: null,
+    useBy, maxUses, useCount: 0, notifyOnUse, expiresAt, createdAt: '', updatedAt: '', lastUsedAt: null,
   }, value.length);
 }
 
 /** Names and policy of the secrets this principal may see. Never the values. */
 export async function listSecrets(principal: TokenPayload): Promise<SecretMeta[]> {
+  await purgeExpiredSecrets();
   const rows = rowsToObjects(await rqlite.query(`SELECT ${SELECT_COLUMNS} FROM secrets ORDER BY name COLLATE NOCASE`));
   const out: SecretMeta[] = [];
   for (const row of rows) {
@@ -385,13 +493,53 @@ export async function deleteSecret(name: unknown, principal: TokenPayload, ip?: 
   const parsed = parseSecretRef(name);
   const record = await fetchSecret(parsed);
   if (!record) throw new SecretError('Secret not found', 404, 'NOT_FOUND');
-  await requireSecretPermission(principal, 'secrets.manage', record.serverId);
+  const caller = principalInfo(principal);
+  let deletedAs: 'creator' | 'manager';
+  if (samePrincipal(record.createdBy, caller) && await hasPermission(principal, 'secrets.use', record.serverId ?? undefined)) {
+    deletedAs = 'creator';
+  } else {
+    await requireSecretPermission(principal, 'secrets.manage', record.serverId);
+    deletedAs = 'manager';
+  }
+  const length = lengthOf(record.valueEnc);
   await rqlite.execute('DELETE FROM secrets WHERE id = ?', [record.id]);
   await logAudit({
     userId: principal.userId, serverId: record.serverId ?? undefined, action: AuditActions.SECRET_DELETE, status: 'success',
-    details: auditDetails({ name: record.name }), ...(ip ? { ipAddress: ip } : {}),
+    details: auditDetails({ name: record.name, length, principal: caller, deleted_as: deletedAs }),
+    ...(ip ? { ipAddress: ip } : {}),
   });
-  return metaOf(record, lengthOf(record.valueEnc));
+  return metaOf(record, length);
+}
+
+/**
+ * Change a secret's expiry. The creator may do it with `secrets.use` for the secret's scope; anyone else needs
+ * `secrets.manage`. A null value removes the expiry. Works before expiry and during the grace period (restore).
+ */
+export async function updateSecretExpiry(name: unknown, expiresInHours: unknown, principal: TokenPayload, ip?: string): Promise<SecretMeta> {
+  const parsed = parseSecretRef(name);
+  const record = await fetchSecret(parsed);
+  if (!record) throw new SecretError('Secret not found', 404, 'NOT_FOUND');
+  const hours = expiryUpdateOf(expiresInHours);
+  const caller = principalInfo(principal);
+  let updatedAs: 'creator' | 'manager';
+  if (samePrincipal(record.createdBy, caller) && await hasPermission(principal, 'secrets.use', record.serverId ?? undefined)) {
+    updatedAs = 'creator';
+  } else {
+    await requireSecretPermission(principal, 'secrets.manage', record.serverId);
+    updatedAs = 'manager';
+  }
+  const newExpiresAt = hours === null ? null : sqlTimestamp(Date.now() + hours * 3_600_000);
+  await rqlite.execute('UPDATE secrets SET expires_at = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?', [newExpiresAt, record.id]);
+  const length = lengthOf(record.valueEnc);
+  await logAudit({
+    userId: principal.userId, serverId: record.serverId ?? undefined, action: AuditActions.SECRET_UPDATE, status: 'success',
+    details: auditDetails({
+      name: record.name, old_expires_at: isoTimestamp(record.expiresAt), new_expires_at: isoTimestamp(newExpiresAt), principal: caller, as: updatedAs,
+    }),
+    ...(ip ? { ipAddress: ip } : {}),
+  });
+  const updated = await fetchSecret(record.name);
+  return metaOf(updated ?? { ...record, expiresAt: newExpiresAt }, length);
 }
 
 /** Reveal a value to a signed-in user with `secrets.manage`. API keys are always refused. */
@@ -406,7 +554,7 @@ export async function revealSecret(name: unknown, principal: TokenPayload, ip?: 
   const value = decrypt(record.valueEnc, masterKey());
   await logAudit({
     userId: principal.userId, serverId: record.serverId ?? undefined, action: AuditActions.SECRET_REVEAL, status: 'success',
-    details: auditDetails({ name: record.name, length: value.length }), ...(ip ? { ipAddress: ip } : {}),
+    details: auditDetails({ name: record.name, length: value.length, expired: isExpired(record) }), ...(ip ? { ipAddress: ip } : {}),
   });
   return { name: record.name, value, length: value.length };
 }
@@ -425,6 +573,9 @@ export async function resolveSecretRef(ref: unknown, options: SecretUseOptions):
   }
   if (!isSecretSink(options.sink) || !record.allowedSinks.includes(options.sink)) {
     return deny(record, options, principal, 'sink', 'This secret cannot be used here (sink not allowed).');
+  }
+  if (isExpired(record)) {
+    return deny(record, options, principal, 'expired', 'This secret has expired. Create a new one.');
   }
   if (record.useBy === 'creator' && !samePrincipal(record.createdBy, principal)) {
     return deny(record, options, principal, 'principal', 'Only the principal that created this secret may use it.');
