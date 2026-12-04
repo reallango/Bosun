@@ -2,9 +2,9 @@
 
 Finds the VM software on a Linux or Windows host, says plainly whether Bosun can use it as the account it logs in
 with, lists the virtual machines of the backends it can use, controls their power, creates VMs from an ISO or a cloud image,
-deletes them, and opens a graphical console (libvirt/VNC and Hyper-V snapshot). **libvirt / KVM on Linux and
-Hyper-V on Windows are supported**; the other VM software a host runs is detected and reported with the reason, but not
-listed or controlled yet.
+takes and restores snapshots, deletes them, opens a graphical console (libvirt/VNC and Hyper-V snapshot), and gathers
+all of it on a Manage page. **libvirt / KVM on Linux and Hyper-V on Windows are supported**; the other VM software a
+host runs is detected and reported with the reason, but not listed or controlled yet.
 
 ## What it looks for
 
@@ -133,9 +133,12 @@ a Dismiss button and is also cleared by the next Rescan, which stores a fresh sc
 One row per VM: `backend`, `id` (a UUID/GUID, see below), `name`, `state` (running, paused, shut off, saved or other),
 `vcpus`, `memory_mb`, `disk_gb` (best effort, `null` when the backend does not say), `uptime` (seconds, only while
 running), `uptime_text`, `detail_text` (the one line the row shows), `autostart` (`always`, `if-running`, `never` or
-`null`), `os` (best effort), `kind`, `access`, `dynamic_memory` (Hyper-V's flag, `null` on libvirt) and `nics` (the
-adapters: `id`, `name`, `mac`, `network` and a display `label`). The NIC list is read with `virsh domiflist` on libvirt
-and `Get-VMNetworkAdapter` on Hyper-V.
+`null`), `os` (best effort), `kind`, `access`, `dynamic_memory` (Hyper-V's flag, `null` on libvirt), `nics` (the
+adapters: `id`, `name`, `mac`, `network` and a display `label`), `nics_text` (one line for the table),
+`snapshot_count` and `current_snapshot`. The NIC list is read with `virsh domiflist` on libvirt and
+`Get-VMNetworkAdapter` on Hyper-V. The snapshot fields cost one `virsh snapshot-list --name` per libvirt VM (and one
+`virsh snapshot-current --name` only when there is a snapshot) or one `Get-VMSnapshot` per Hyper-V VM; they are inside
+the same 35-second budget as the other per-domain calls, and stay `null`/empty when that budget is spent.
 
 The row is a list entry with a compact action menu, not one column per action: `row.inline` shows one button at the
 smallest widget size, two at the default and medium sizes and four when the widget is large, and the remaining actions
@@ -269,8 +272,120 @@ callers as `vm__settings`.
 Adapters are identified by their Hyper-V name or their libvirt MAC address. The network choice comes from the same
 inventory the create forms use, so a Hyper-V switch and a libvirt network or bridge are never mixed up.
 
+### Snapshots
+
+Listing snapshots needs `vm.view`. Taking, reverting, renaming and deleting one needs `vm.snapshot` (operator, high
+risk, server scope): a revert throws away the VM's current state, which is what the confirmation says. The row's
+**Snapshots** action opens a per-VM dialog; the Manage page has a Snapshots tab with every snapshot on the host. The
+list is newest first and marks the current snapshot. **Take snapshot**, **Revert to this**, **Delete**, **Delete with
+children** and **Rename…** are row actions, so a revert is one click plus its confirmation. The same operations are
+MCP tools (`vm__snapshot_create`, `vm__snapshot_revert`, `vm__snapshot_delete`, `vm__snapshot_rename` and
+`vm__checkpoint_settings`) and the read-only dataset is `vm__snapshots`.
+
+**Creating.** The name defaults to `bosun-YYYYMMDD-HHMMSS`; the optional description and the memory flag are stored.
+Memory defaults to on for a running or paused VM and is ignored for a stopped one. `keep_last` (1-50, empty keeps all)
+removes the oldest snapshots **Bosun created for this VM** after the new one exists. Bosun marks its own snapshots with
+a `bosun: ` description prefix on libvirt and a per-VM id list under `%ProgramData%\Bosun\vm-snapshots\` on Hyper-V; a
+snapshot without the mark is never deleted automatically. The marker is written even when the description is empty.
+Retention never removes the new or current snapshot, and `keep_last=N` counts the new snapshot: Hyper-V removes
+older checkpoints until N Bosun checkpoints remain in total, and libvirt stops at N Bosun snapshots. It may remove a
+parent and keep its children: libvirt reparents the children of an internal snapshot (and of an external snapshot with
+one child), and Hyper-V merges a parent into its child when `Remove-VMSnapshot` is called without
+`-IncludeAllChildSnapshots`.
+
+**libvirt.** Every VM this package creates is UEFI with pflash firmware and qcow2 disks. A UEFI/pflash VM, or a VM
+that already has an external snapshot, **always** uses the external form, including while it is off: libvirt does not
+support mixing internal and external snapshots on one VM, and a VM that already has internal snapshots gets a clear
+refusal instead of an external snapshot that would mix the two. Otherwise Bosun first tries an internal snapshot
+(`virsh snapshot-create-as`, with `--disk-only` and `--diskspec …snapshot=internal` when memory is not wanted) and
+falls back to an **external** one when libvirt refuses it: one overlay next to each disk
+(`<disk>.<name>.qcow2`), with `--disk-only --atomic` when memory is not wanted or
+`--memspec file=<disk>.<name>.mem,snapshot=external` when it is. A raw disk cannot hold an internal snapshot, so it
+always gets the external form and the result says so.
+The result line names the form that was used. External snapshots need libvirt 9.9 to revert and 9.0 to delete; Bosun
+reads `virsh --version` first and refuses with the version it found instead of failing obscurely. A disk-only external
+snapshot of a running VM is stored by libvirt as `disk-snapshot`, which libvirt cannot revert; Bosun refuses that
+combination before creating it, marks existing rows as not revertible with the reason, and `snapshot_revert` refuses
+them with the same explanation.
+
+Deleting an external snapshot is the part libvirt 10.0 does not make safe by itself: `snapshot-delete` blockcommits
+the snapshot into its parent, and a snapshot that is current, or is a parent of the current snapshot, can take a file
+the active disk or a later snapshot still needs. Bosun therefore refuses an external delete unless it is a
+**non-current leaf**, or a **non-current parent with exactly one child that is not an ancestor of the current
+snapshot**. It refuses the current external snapshot outright, even when it is a leaf, and refuses any snapshot whose
+overlay is the active disk or a backing file of a remaining snapshot. The `<disks>` overlay a snapshot records is
+the changes made *after* it, and libvirt may discard that file when the VM is reverted away, so a missing overlay is
+not a failure. Before deleting, Bosun computes the expected files, deletes, and then verifies the active disk and each
+remaining snapshot's saved `<domain>` disk source with `qemu-img info --backing-chain -U`; if the chain cannot be
+resolved it refuses and reports why. Paths are compared whole, not by prefix, because overlay names nest. `qemu-img`
+is therefore required for external deletion, and the check is repeated for `children`/tree deletion before the first
+delete.
+Without `children`, an internal snapshot is deleted and its later snapshots are kept: libvirt reparents them, and an
+external snapshot with more than one child is refused with that reason. With `children` every descendant is removed
+deepest first (never `--children`, which external snapshots reject), so a chain is never left half-merged. Retention
+uses the same safety check and skips a snapshot it cannot delete safely, with a note in the create result.
+
+Renaming uses `snapshot-dumpxml` plus `snapshot-create --redefine` (what `snapshot-edit --rename` does), then removes
+the old metadata with `snapshot-delete --metadata` and redefines each direct child with its parent name. The parent
+parser accepts the multi-line `<parent><name>…</name></parent>` form real virsh writes, not only the compact one, so a
+child is not left pointing at the old name. Revert passes `--force`, optionally `--running` or `--paused`, and for
+`off` destroys the domain after the revert; if libvirt reports an NVRAM mismatch the revert is retried once with
+`--reset-nvram`. A failed command prints libvirt's own error text.
+
+**Hyper-V.** Checkpoints use `Checkpoint-VM`, `Get-VMSnapshot`, `Restore-VMSnapshot`, `Remove-VMSnapshot`
+(`-IncludeAllChildSnapshots` when children are chosen) and `Rename-VMSnapshot`. Deleting a checkpoint without
+`children` keeps the later checkpoints: Hyper-V merges the checkpoint into its child. A **Standard** checkpoint includes
+memory; **Production** and **ProductionOnly** do not, and the row's `has_memory` reflects that. The description is
+written to the checkpoint's Notes where the host allows it (the CIM `Msvm_VirtualSystemSettingData`), with the same
+`bosun: ` marker, and read back with the marker removed. A Standard checkpoint of a VM that was Off has no memory
+state, so `has_memory` also checks the checkpoint's state. A VM whose checkpoint type is `Disabled` is reported in the
+list and the create action refuses with that reason. **Checkpoint settings** (shown only for Hyper-V rows, using the
+hidden `backend` field) changes the checkpoint type and automatic checkpoints with `Set-VM`; the page also notices a
+`Disabled` VM. `state` comes from the checkpoint's `State` when the host provides it, otherwise it is empty; `kind` is
+the checkpoint type.
+
+**Dataset.** `snapshots` is on demand, not polled: the per-VM dialog and the Manage page load it. Its arguments are
+`backend`, `id` (one VM; empty lists every VM of the usable backends), `backends` and `access`. Rows carry `backend`,
+`access`, `vm_id`, `vm_name`, `vm_state`, `name`, `id`, `description`, `created_at` (RFC 3339), `parent`,
+`is_current`, `has_memory`, `state` (running/paused/off/disk only (running)/unknown at snapshot time), `kind`
+(internal/external or the Hyper-V checkpoint type), `size_gb` when the external file is readable, `created_by_bosun`,
+`revertible`/`revert_text` (false for a libvirt `disk-snapshot` row), and the display helpers `current_text`,
+`memory_text`, `created_by_text`. The list is read with one `snapshot-list --name` per VM plus one
+`snapshot-info`/`snapshot-dumpxml` per snapshot (the parent comes from `snapshot-dumpxml`, because real virsh rejects
+`--name` together with `--tree`); it is not part of the periodic `vms` poll.
+
+### Manage page
+
+The package's menu has **Manage**, a `page` screen titled "Virtual machines on {server.name}". It is additive: the
+existing list, dashboard look and dialogs keep working. It loads `vms`, `inventory` and `snapshots` once, shows a job
+progress line, and has six tabs:
+
+- **Overview**: running/total VMs, usable backends, snapshots and ISOs; the scan time, access and host; notices for a
+  host that was never scanned, a scan that found no usable backend, a pending Hyper-V restart, a snapshot-list note,
+  VMs without a console, Hyper-V VMs with checkpoints disabled, and a host scanned by an older package that cannot
+  say whether creating VMs is possible; buttons for **New VM from ISO**, **New VM from cloud image**, **Download an
+  ISO**, **Fetch a cloud image**, **Scan** and **Rescan**, plus the install offer.
+- **Virtual machines**: the full table (state, CPUs, memory, disk, uptime, NICs, snapshot count, current snapshot)
+  with every per-VM action: power, force, console, Hardware & network, Snapshots and Delete.
+- **Snapshots**: every snapshot of the usable backends, grouped by VM in one table, with the same Revert, Delete,
+  Delete with children and Rename actions. Taking a snapshot stays in the per-VM dialog, which has the create form.
+- **Images**: the ISOs and cached cloud images from `inventory`, with the download/fetch buttons. Deleting an ISO file
+  is deliberately not offered; remove it on the host.
+- **Networks** (tab id `networks`): read-only, exactly what `inventory` already reports (libvirt networks, host bridges,
+  Hyper-V switches). Full host network management is a separate task and will extend this tab.
+- **Backend**: the scan result table, install offer, restart notice, Scan/Rescan and access mode.
+
 ### Limitations
 
+- **External libvirt snapshots need recent libvirt.** Revert needs 9.9 and delete needs 9.0; older hosts get a clear
+  message and can still take internal snapshots where libvirt allows them. Raw disks always need the external form.
+- **A disk-only external snapshot of a running VM cannot be reverted.** libvirt stores it as `disk-snapshot` and
+  refuses to revert that state; Bosun refuses to create it and marks existing rows as not revertible. Take the
+  snapshot with memory, or shut the VM down first.
+- **Snapshot retention leaves a parent's children in place.** An external snapshot with more than one child, or a
+  mixed internal/external chain, cannot be pruned alone; Bosun reports that instead of deleting the children.
+- **Hyper-V descriptions are best effort.** Hyper-V has no `Set-VMSnapshot`; the Notes update uses the CIM setting
+  object and is ignored when the host refuses it. The marker list still identifies Bosun's checkpoints for retention.
 - **Hyper-V parameters are on the command line.** Windows has no stdin channel for a package script today, so every
   parameter travels in the PowerShell command text, which a local administrator can see in the process list and in
   process-creation audit logs when those are enabled. That includes the cloud-init password *hash* and console key
@@ -340,12 +455,18 @@ single printable `display_key` is logged as "key 1 character"; named combination
 
 ### MCP datasets
 
-The package exposes one read-only MCP dataset, `vm__vms` (`vm.view`). It runs the same `vms` script and returns the same
-row shape as the widget list. Its `backends` argument is the scan's `usable_csv` (for example `hyperv` or `libvirt`);
-`access` is optional. Datasets cannot read stored widget settings, so the MCP caller passes the scan result explicitly
-after `vm__scan`; the tool is not a hidden second scanner. A stored `scan` dataset is not possible with the current
-dataset runtime: a dataset script only receives its declared parameters, so it would either rerun `detect` (a scan, not
-the stored result) or collide with the existing `vm__scan` action.
+The package exposes two read-only MCP datasets. `vm__vms` (`vm.view`) runs the same `vms` script and returns the same
+row shape as the widget list; its `backends` argument is the scan's `usable_csv` (for example `hyperv` or `libvirt`) and
+`access` is optional. `vm__snapshots` (`vm.view`) runs the `snapshots` script for one VM (`backend`, `id`) or for the
+usable backends (`backends`); it is on demand, never polled. Datasets cannot read stored widget settings, so the MCP
+caller passes the scan result explicitly after `vm__scan`; the tool is not a hidden second scanner. A stored `scan`
+dataset is not possible with the current dataset runtime: a dataset script only receives its declared parameters, so it
+would either rerun `detect` (a scan, not the stored result) or collide with the existing `vm__scan` action.
+
+Every action is also a tool named `vm__<action>`. The snapshot tools are `vm__snapshot_create`, `vm__snapshot_revert`,
+`vm__snapshot_delete`, `vm__snapshot_rename` and `vm__checkpoint_settings`; each takes `backend` and `id` (the VM), and
+the script parameters documented above. A tool call is audited like the button, and a revert or delete still needs its
+confirmation flag when the MCP caller asks for one.
 
 ## Permissions
 
@@ -353,8 +474,12 @@ the stored result) or collide with the existing `vm__scan` action.
 - `vm.scan` (operator): run the scan.
 - `vm.control` (operator): start, shut down, reboot, suspend and resume.
 - `vm.force` (admin): force a VM off and reset it, which can lose unsaved data inside the guest.
+- `vm.snapshot` (operator, high risk): take, revert, rename and delete VM snapshots. A revert discards the VM's current
+  state. Listing snapshots only needs `vm.view`.
 - `vm.install` (admin): install libvirt/KVM on Debian/Ubuntu or Hyper-V on Windows Pro/Server. It runs as root or
   SYSTEM and changes the host.
+- `vm.console` (operator, high risk): open a VM's graphical console and, through MCP, click and type inside the guest. It is
+  as powerful as control of the VM. Sessions are bound to the user, expire, close with the tab, and are audited.
 - `vm.manage` (admin, high risk): create a VM from an ISO or a cloud image, and delete a VM and (when asked) its disks.
 
 ## Tests
@@ -363,9 +488,9 @@ The shell tests in `src/lib/widgets/vm-package.test.ts` set `BOSUN_TEST_ROOT` to
 `/etc/os-release`, `/dev/kvm`, a `vmx` flag in `/proc/cpuinfo` and `/run/systemd/system`, and stub the host tools on
 `PATH` (`apt-get`, `dpkg`, `virsh`, `systemctl`, `id`, `getent`, `usermod`, `sudo`, `ps`, `systemd-detect-virt`,
 `docker`, `podman`). The scripts never read the machine running the tests, so the same suite passes on the Alpine image
-build.
-- `vm.console` (operator, high risk): open a VM's graphical console and, through MCP, click and type inside the guest. It is
-  as powerful as control of the VM. Sessions are bound to the user, expire, close with the tab, and are audited.
+build. The snapshot tests use a stateful `virsh` stub whose snapshot list, info and dumpxml reflect deletes, so the
+retention, deepest-first delete and rename tests exercise the real control flow; the Hyper-V checkpoint scripts are
+checked for the cmdlets and rules they must contain (no PowerShell host is needed).
 
 ## Files
 
@@ -373,7 +498,10 @@ The scripts share `scripts/lib/common.sh` (number and text helpers, state normal
 per supported backend, and the scan/install fragments, inserted at the top of each script by the manifest's `include`:
 
 - `scripts/lib/libvirt.sh`, `scripts/lib/libvirt_manage.sh` (create/delete/inventory helpers)
-- `scripts/lib/hyperv.ps1`, `scripts/lib/hyperv_detect.ps1`
+- `scripts/lib/snapshot.sh`: the libvirt snapshot helpers (tree, internal/external create, version checks, delete,
+  rename/redefine, retention), included by `snapshots.sh` and the `snapshot-*.sh` scripts
+- `scripts/lib/hyperv.ps1`, `scripts/lib/hyperv_detect.ps1`, `scripts/lib/hyperv_snapshots.ps1` (the Hyper-V checkpoint
+  helpers and the Bosun marker list)
 - `scripts/lib/scan.sh` / `scripts/lib/scan.ps1`: the scan itself and the install offer, shared by detect and install
 - `scripts/lib/apt_install.sh`: the apt simulation parser and warning, Bosun-host check, lock wait and non-interactive runner
 - `scripts/lib/hyperv_console.ps1` (only the Hyper-V console helpers; included by `display.ps1`,
@@ -393,6 +521,13 @@ per supported backend, and the scan/install fragments, inserted at the top of ea
 - `scripts/console-input.ps1`: one Hyper-V pointer event or VK `keyseq` batch for the snapshot console.
 - `scripts/vms.sh` / `scripts/vms.ps1`: the list of the usable backend ids given as `backends=a,b` and `access`. One JSON
   object with `vms`, `running_vms`, the per-backend status and the missing ones.
+- `scripts/snapshots.sh` / `scripts/snapshots.ps1`: the snapshot list for one VM (`backend`, `id`) or the usable
+  backends. One JSON object with `vm`, `vms`, `rows` and `note`.
+- `scripts/snapshot-create.sh` / `snapshot-create.ps1`, `snapshot-revert.sh` / `snapshot-revert.ps1`,
+  `snapshot-delete.sh` / `snapshot-delete.ps1`, `snapshot-rename.sh` / `snapshot-rename.ps1` and
+  `checkpoint-settings.sh` / `checkpoint-settings.ps1`: one snapshot operation, with the same `DONE …` / `ERROR: …`
+  convention as the power actions. `checkpoint-settings.sh` is only the "Hyper-V only" message; the action is hidden for
+  libvirt.
 - `scripts/control.sh` / `scripts/control.ps1`: one power action (`backend`, `id`, `op`, `access`). Prints `DONE …` or
   `ERROR: …` and exits non-zero.
 - `scripts/install.sh` / `scripts/install.ps1`: the Stage 2 install job. Prints `[step]` lines, the new scan JSON and
@@ -402,8 +537,8 @@ per supported backend, and the scan/install fragments, inserted at the top of ea
 - `scripts/enable-console.sh` / `scripts/enable-console.ps1`: add a local VNC console to a domain that has none
   (`id`, `access`). Prints `DONE …` or `ERROR: …`; the PowerShell version is a stub until the Hyper-V provider lands.
 
-The package has no settings of its own, and every script parameter has a default except `backends` (which a scan always
-fills), so a widget saved by 0.2.0 keeps working without a rescan.
+The package has no settings of its own, and every script parameter has a default, so a widget saved by 0.2.0 keeps
+working without a rescan.
 
 Bosun sends a short PowerShell script as a plain `-EncodedCommand`, but a longer one as gzip + base64 + `iex`, which
 Microsoft Defender on hosts with old definitions flags (`Behavior:Win32/PShellCobStager.A`). The four Windows scripts

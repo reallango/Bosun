@@ -41,7 +41,7 @@ export const SPEC_VERSIONS = [1, 2] as const;
 export const SNAPSHOT_SECTIONS = ['cpu_memory', 'disks', 'disk_io', 'gpus', 'system', 'net_rates', 'network', 'network_headline', 'services', 'metrics'] as const;
 export const ICONS = ['play', 'square', 'rotate-cw', 'scroll-text', 'trash-2', 'download', 'upload', 'power', 'refresh-cw', 'terminal-square', 'pause', 'info', 'pencil', 'plus', 'copy', 'settings', 'external-link', 'layers'] as const;
 export const DOT_COLORS = ['green', 'amber', 'red', 'gray', 'blue'] as const;
-export const FORMATS = ['text', 'bytes', 'rate', 'percent', 'badge', 'bar', 'duration', 'mb', 'temp', 'ago', 'until'] as const;
+export const FORMATS = ['text', 'bytes', 'rate', 'percent', 'badge', 'bar', 'duration', 'mb', 'temp', 'ago', 'until', 'yesno'] as const;
 export const PARSERS = ['json', 'jsonlines', 'lines', 'text'] as const;
 
 export type RunAs = 'service' | 'shell';

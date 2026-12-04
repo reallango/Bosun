@@ -105,6 +105,9 @@ case "$*" in
 esac
 exit 1
 `;
+const QEMU_IMG_OK = `#!/bin/sh
+exit 0
+`;
 // ---- the nested test VMs of the live bed (AI-Laptop), as libvirt 10.0 really prints them -------------------------
 // `domstats --raw` has no UUID and no domain.* keys: the name is only in the header, the state is `state.state`
 // (1 running, 3 paused, 5 shut off) and memory comes from `balloon.*` in KiB. UUIDs come from `list --all --uuid --name`.
@@ -160,6 +163,8 @@ case "$*" in
 ${DOMSTATS}STATS
     exit 0 ;;
   *"list --all --uuid --name"*) printf '${UUID_NAMES}'; exit 0 ;;
+  *"snapshot-list --name"*) printf 'snap1\\nsnap2\\n'; exit 0 ;;
+  *"snapshot-current --name"*) echo snap2; exit 0 ;;
   *"list --all"*) printf ' Id   Name             State\n----------------------------------\n 1    test-nested-a    running\n -    test-nested-b    shut off\n 2    test-nested-c    paused\n'
     exit 0 ;;
   *domiflist*) printf ' Interface   Type      Source    Model    MAC\n-------------------------------------------------------\n vnet0       network   default   virtio   52:54:00:AA:BB:CC\n'
@@ -191,17 +196,21 @@ describe('the vm package manifest', () => {
   const actions = spec?.actions ?? [];
   const action = (id: string) => actions.find(a => a.id === id);
 
-  it('validates, is version 0.8.0 for widget API level 23, and declares its permissions', () => {
+  it('validates, is version 0.9.0 for widget API level 23, and declares its permissions', () => {
     expect(errors).toEqual([]);
     expect(packages).toHaveLength(1);
     const m = packages[0].manifest;
     expect(m.id).toBe('vm');
-    expect(m.version).toBe('0.8.0');
+    expect(m.version).toBe('0.9.0');
     expect(m.requires?.api).toBe(23);
     expect(m.permissions.map(p => [p.id, p.defaultLevel])).toEqual([
-      ['vm.view', 'viewer'], ['vm.scan', 'operator'], ['vm.control', 'operator'], ['vm.force', 'admin'], ['vm.install', 'admin'],
-      ['vm.console', 'operator'], ['vm.manage', 'admin'],
+      ['vm.view', 'viewer'], ['vm.scan', 'operator'], ['vm.control', 'operator'], ['vm.force', 'admin'], ['vm.snapshot', 'operator'],
+      ['vm.install', 'admin'], ['vm.console', 'operator'], ['vm.manage', 'admin'],
     ]);
+    expect(m.permissions.find(p => p.id === 'vm.snapshot')).toMatchObject({
+      label: 'Take and restore VM snapshots', group: 'Virtual Machines', risk: 'high', scope: 'server',
+    });
+    expect(m.permissions.find(p => p.id === 'vm.snapshot')?.description).toContain('discards');
   });
 
   it('scans with a job that saves the result, including how the VM tools are reached, into the settings', () => {
@@ -380,7 +389,9 @@ function Invoke-CimMethod {
     }], () => true);
     const tool = tools.find(t => t.name === 'vm__vms');
     expect(tool).toMatchObject({ kind: 'dataset', datasetId: 'vms', permission: 'vm.view' });
-    expect(tool?.inputSchema.required).toEqual(['server_id', 'backends']);
+    // The default is the harmless empty list the page uses before its config has arrived; a caller still passes backends.
+    expect(scriptSpec('vms').params.backends.default).toBe('none');
+    expect(tool?.inputSchema.required).toEqual(['server_id']);
   });
 
   it('carries the backend into editor values so the Hyper-V dynamic memory field resolves', () => {
@@ -447,6 +458,122 @@ function Invoke-CimMethod {
     expect(tool).toMatchObject({ kind: 'action', actionId: 'settings', permission: 'vm.manage', requiresConfirm: true });
     expect(tool?.description).toContain('powered off');
     expect(tool?.description).toContain('{name}');
+  });
+
+  it('adds snapshots under vm.snapshot, a per-VM screen and the Manage page', () => {
+    expect(spec?.datasets?.snapshots).toMatchObject({ script: 'snapshots', cacheSec: 0, permission: 'vm.view' });
+    const ids = ['snapshot_create', 'snapshot_revert', 'snapshot_delete', 'snapshot_rename', 'checkpoint_settings'];
+    for (const id of ids) {
+      expect(action(id), id).toMatchObject({ kind: 'script', permission: 'vm.snapshot', target: { kind: 'vm', param: 'id' } });
+    }
+    expect(action('snapshot_revert')?.confirm).toMatchObject({ title: 'Revert {vm_name} to {name}?', destructive: true });
+    expect(action('snapshot_revert')?.when).toEqual({ all: [
+      { field: 'backend', in: ['libvirt', 'hyperv'] },
+      { field: 'revertible', equals: true },
+    ] });
+    expect(action('snapshot_delete')?.confirm?.destructive).toBe(true);
+    expect(action('snapshot_delete_tree')?.confirm?.destructive).toBe(true);
+    expect((action('snapshot_delete_tree')?.variants as Array<{ args?: Record<string, string> }>)[0].args)
+      .toEqual({ children: 'literal:true' });
+    expect(action('checkpoint_settings')?.when).toBeUndefined();
+    expect(JSON.stringify(spec?.view)).toContain('"snapshots_open"');
+
+    const screen = spec?.screens?.snapshots as {
+      load?: Record<string, { args?: Record<string, string> }>;
+      blocks?: Array<{ type: string; when?: unknown; defaultOpen?: boolean; title?: string; tabs?: unknown[]; fields?: Array<{ name: string; value?: string; transient?: boolean; when?: unknown }>; blocks?: unknown[] }>;
+    } | undefined;
+    expect(screen?.load?.snapshots?.args).toEqual({
+      backend: 'context.backend', id: 'context.id', access: 'config.vm.access',
+    });
+    const flatten = (blocks: unknown[] | undefined): Array<Record<string, unknown>> => (blocks ?? []).flatMap(b => {
+      const x = b as Record<string, unknown>;
+      return [x, ...flatten(x.blocks as unknown[] | undefined)];
+    });
+    const all = flatten(screen?.blocks);
+    const checkpoint = all.find(b => b.type === 'editor' && (b.fields as Array<{ name: string }> | undefined)?.some(f => f.name === 'checkpoint_type'));
+    expect(checkpoint?.when).toEqual({ field: 'context.backend', equals: 'hyperv' });
+    const backendField = (checkpoint?.fields as Array<{ name: string; value?: string; transient?: boolean; when?: unknown }> | undefined)?.find(f => f.name === 'backend');
+    expect(backendField).toMatchObject({ value: 'context.backend', transient: true });
+    expect(backendField?.when).toEqual({ field: 'values.backend', equals: '__never__' });
+    // The list comes first, the create form is compact (no tab counter), and checkpoint settings are a collapsed section.
+    expect(screen?.blocks?.map(b => b.type)).toEqual(['notice', 'jobProgress', 'view', 'editor', 'section']);
+    expect(screen?.blocks?.filter(b => b.type === 'editor').every(b => b.tabs === undefined)).toBe(true);
+    const section = screen?.blocks?.find(b => b.type === 'section');
+    expect(section).toMatchObject({ title: 'Checkpoint settings', defaultOpen: false, when: { field: 'context.backend', equals: 'hyperv' } });
+    expect(JSON.stringify(screen)).toContain('auto_checkpoints_text');
+    const list = screen?.blocks?.find(b => b.type === 'view') as { view?: { rowActions?: string[] } } | undefined;
+    expect(list?.view?.rowActions).toEqual(['snapshot_revert', 'snapshot_rename_open', 'snapshot_delete', 'snapshot_delete_tree']);
+
+    const manage = spec?.screens?.manage as { kind?: string; load?: Record<string, { args?: Record<string, string> }>; blocks?: Array<{ type: string; tabs?: Array<{ id: string }> }> } | undefined;
+    expect(manage?.kind).toBe('page');
+    expect(manage?.blocks?.find(b => b.type === 'tabs')?.tabs?.map(t => t.id))
+      .toEqual(['overview', 'vms', 'snapshots', 'images', 'networks', 'backend']);
+    expect(manage?.load?.vms?.args).toEqual((spec?.data as { args?: Record<string, string> } | undefined)?.args);
+    expect(spec?.menu).toContainEqual(expect.objectContaining({ id: 'manage', label: 'Manage', screen: 'manage' }));
+
+    if (!spec) throw new Error('the vm spec did not validate');
+    const manifest = packages[0].manifest;
+    const tools = buildWidgetTools([{
+      type: 'vm', displayName: 'Virtual Machines', packageId: 'vm', spec,
+      permissionLabels: Object.fromEntries(manifest.permissions.map(p => [p.id, p.label])),
+      permissionRisks: Object.fromEntries(manifest.permissions.map(p => [p.id, p.risk])),
+    }], () => true);
+    expect(tools.find(t => t.name === 'vm__snapshots')).toMatchObject({
+      kind: 'dataset', datasetId: 'snapshots', permission: 'vm.view',
+    });
+    for (const id of ids) {
+      expect(tools.find(t => t.name === `vm__${id}`), id).toMatchObject({ kind: 'action', actionId: id, permission: 'vm.snapshot' });
+    }
+  });
+
+  it('shows the Manage page overview, VM units, live backend count and read-only networks', () => {
+    if (!spec) throw new Error('the vm spec did not validate');
+    const manage = spec.screens?.manage as {
+      blocks?: Array<{ type: string; tabs?: Array<{ id: string; count?: string; blocks: Array<Record<string, unknown>> }> }>;
+    } | undefined;
+    const tabs = manage?.blocks?.find(b => b.type === 'tabs')?.tabs ?? [];
+    const tab = (id: string) => tabs.find(t => t.id === id)!;
+
+    const overview = tab('overview').blocks;
+    const buttons = overview.find(b => b.type === 'buttons' && (b.actions as string[] | undefined)?.includes('new_iso')) as { actions?: string[]; when?: unknown } | undefined;
+    expect(buttons?.when).toBeUndefined();
+    expect(buttons?.actions).toEqual(expect.arrayContaining(['new_iso', 'new_cloud', 'download_iso_open', 'fetch_image_open']));
+    expect(overview.some(b => b.type === 'buttons' && (b.actions as string[] | undefined)?.includes('scan'))).toBe(true);
+    expect(overview.some(b => b.type === 'buttons' && (b.actions as string[] | undefined)?.includes('rescan'))).toBe(true);
+    const olderScan = overview.find(b => b.type === 'notice' && typeof b.text === 'string' && b.text.includes('older package')) as { when?: unknown } | undefined;
+    expect(olderScan?.when).toEqual({ all: [
+      { field: 'config.vm.scanned_at', exists: true },
+      { field: 'config.vm.creatable', exists: false },
+    ] });
+    const hostKv = overview.find(b => b.type === 'kv') as { items?: Array<{ label: string; value: string }> } | undefined;
+    expect(hostKv?.items?.find(i => i.label === 'OS')?.value).toBe('{config.vm.host.os}');
+    expect(hostKv?.items?.some(i => i.value === '{config.vm.host}')).toBe(false);
+
+    const vms = tab('vms').blocks.find(b => b.type === 'view' && b.path === 'datasets.vms.vms') as {
+      view: { columns: Array<{ title: string; value: string }>; rowActions?: string[] };
+    } | undefined;
+    expect(vms?.view.columns.find(c => c.title === 'Memory')?.value).toBe('{memory_text}');
+    expect(vms?.view.columns.find(c => c.title === 'Disk')?.value).toBe('{disk_text}');
+    const actions = vms?.view.rowActions ?? [];
+    expect(actions).toEqual(expect.arrayContaining(['console', 'settings_open', 'snapshots_open', 'delete']));
+    expect(actions.indexOf('snapshots_open')).toBe(actions.indexOf('settings_open') + 1);
+
+    const backend = tab('backend').blocks.find(b => b.type === 'view' && b.path === 'config.vm.backends') as {
+      view: { join?: unknown; columns: Array<{ title: string; value: string }> };
+    } | undefined;
+    expect(backend?.view.join).toEqual({ path: 'datasets.vms.backends', on: { id: 'id' }, as: 'live' });
+    expect(backend?.view.columns.find(c => c.title === 'VMs')?.value).toBe('{live.vm_count}');
+    const backendKv = tab('backend').blocks.find(b => b.type === 'kv') as { items?: Array<{ value: string }> } | undefined;
+    expect(backendKv?.items?.some(i => i.value === '{config.vm.host.os}')).toBe(true);
+
+    const networks = tab('networks');
+    expect(networks.count).toBe('datasets.inventory.network_rows');
+    const table = networks.blocks.find(b => b.type === 'view') as {
+      path?: string; view: { columns: Array<{ title: string; value: string }>; filter?: { fields: string[] } };
+    } | undefined;
+    expect(table?.path).toBe('datasets.inventory.network_rows');
+    expect(table?.view.columns.map(c => [c.title, c.value])).toEqual([['Name', '{name}'], ['Type', '{type}'], ['Details', '{details}']]);
+    expect(table?.view.filter?.fields).toEqual(['name', 'type', 'details']);
   });
 
   it('includes the shared helpers and one fragment per supported backend, each a file of the package', () => {
@@ -576,7 +703,7 @@ function Invoke-CimMethod {
       { view: { row: { actions: string[]; inline: Record<string, number> } } } | undefined;
     expect(list).toBeTruthy();
     // Every power action stays reachable from the row; the runtime shows `inline[size]` buttons and a "more" menu.
-    expect(list!.view.row.actions).toEqual(['start', 'resume', 'shutdown', 'reboot', 'suspend', 'reset', 'destroy', 'console', 'enable_console', 'settings_open', 'delete']);
+    expect(list!.view.row.actions).toEqual(['start', 'resume', 'shutdown', 'reboot', 'suspend', 'reset', 'destroy', 'console', 'enable_console', 'settings_open', 'snapshots_open', 'delete']);
     expect(list!.view.row.inline.md).toBeLessThanOrEqual(2);
     expect(list!.view.row.inline.lg).toBeGreaterThanOrEqual(2);
     // The old per-action columns are gone: no table that lists all seven row actions.
@@ -1192,6 +1319,11 @@ exit 1
     expect(doc.isos.map((x: { name: string }) => x.name).sort()).toEqual(['a.iso', 'b.ISO']);
     expect(JSON.stringify(doc.networks)).toContain('network=default');
     expect(JSON.stringify(doc.networks)).toContain('bridge=br0');
+    expect(doc.network_rows).toEqual([
+      { name: 'default', type: 'libvirt network', details: 'managed by libvirt' },
+      { name: 'br0', type: 'host bridge', details: 'Linux host bridge' },
+    ]);
+    expect(JSON.stringify(doc.network_rows)).not.toContain('none');
     expect(doc.pools[0]).toMatchObject({ name: 'default' });
     expect(doc.cloud_images).toHaveLength(2);
   });
@@ -1851,6 +1983,14 @@ esac
 });
 
 describe('vm vms.sh', () => {
+  it('starts empty for the page default of no usable backends, without calling virsh', () => {
+    const marker = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'vm-none-')), 'ran');
+    const r = runScript('vms.sh', { backends: 'none', access: '' }, { virsh: `#!/bin/sh\necho ran > ${marker}\nexit 1\n` });
+    expect(r.status, r.stderr).toBe(0);
+    expect(JSON.parse(r.stdout)).toMatchObject({ vms: [], running: 0, total: 0, backends: [], missing: [] });
+    expect(fs.existsSync(marker)).toBe(false);
+  });
+
   it('lists the running, shut off and paused VMs with their resources, and a VM without a disk', () => {
     const r = runScript('vms.sh', { backends: 'libvirt', access: '' }, LIBVIRT_FULL);
     expect(r.status, r.stderr).toBe(0);
@@ -1863,6 +2003,7 @@ describe('vm vms.sh', () => {
       vcpus: 1, memory_mb: 128, disk_gb: 0, uptime: 4321, uptime_text: '1 h 12 min', autostart: 'never',
       os: 'org.ubuntu.ubuntu 24.04', kind: 'vm', access: '', dynamic_memory: null,
       nics: [{ id: '52:54:00:AA:BB:CC', name: 'vnet0', mac: '52:54:00:AA:BB:CC', network: 'network=default', label: 'vnet0 (network=default) 52:54:00:AA:BB:CC' }],
+      nics_text: '1 adapter', snapshot_count: 2, current_snapshot: 'snap2',
     });
     expect(byName['test-nested-a'].detail_text).toBe(
       'libvirt / KVM · 1 vCPU · 128 MiB · 0 GB · up 1 h 12 min · autostart never · org.ubuntu.ubuntu 24.04');
@@ -1999,6 +2140,778 @@ exec "$@"
       { virsh: '#!/bin/sh\necho "error: failed to get domain" >&2\nexit 1\n' });
     expect(libvirt.status).toBe(1);
     expect(libvirt.stdout.trim()).toBe('ERROR: error: failed to get domain');
+  });
+});
+
+// ---- snapshots ------------------------------------------------------------------------------------------------
+const QCOW2_XML = `<domain><devices><disk type='file' device='disk'><driver name='qemu' type='qcow2'/><source file='/var/lib/libvirt/images/web.qcow2'/><target dev='vda' bus='virtio'/></disk></devices></domain>`;
+const PFLASH_XML = `<domain><os><loader type='pflash'>/usr/share/OVMF/OVMF_CODE.fd</loader></os><devices><disk type='file' device='disk'><driver name='qemu' type='qcow2'/><source file='/var/lib/libvirt/images/web.qcow2'/><target dev='vda' bus='virtio'/></disk></devices></domain>`;
+
+interface StubSnapshot {
+  name: string; desc: string; created: number; parent?: string;
+  location?: 'internal' | 'external'; state?: string; current?: boolean; memory?: boolean;
+}
+
+/** A stateful virsh stub that follows real virsh's argument rules for the snapshot commands. */
+function snapshotVirsh(opts: { version?: string; state?: StubSnapshot[]; domXml?: string; domState?: string; failInternal?: boolean; diskPath?: string } = {}) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-snap-'));
+  const stateFile = path.join(dir, 'snaps');
+  const log = path.join(dir, 'calls');
+  const disk = opts.diskPath ?? '/var/lib/libvirt/images/web.qcow2';
+  const lines = (opts.state ?? []).map(s => [s.name, s.desc, String(s.created), s.parent ?? '', s.location ?? 'internal',
+    s.state ?? 'shutoff', s.current ? 'yes' : 'no', s.memory === false ? 'false' : 'true'].join('|'));
+  fs.writeFileSync(stateFile, lines.length ? `${lines.join('\n')}\n` : '');
+  const domXml = opts.domXml ?? QCOW2_XML;
+  const domState = opts.domState ?? 'running';
+  const snapState = /shut|off/i.test(domState) ? 'shutoff' : (/paused/i.test(domState) ? 'paused' : 'running');
+  const body = `#!/bin/sh
+STATE='${stateFile}'
+LOG='${log}'
+DISK='${disk}'
+echo "virsh $*" >> "$LOG"
+if [ "$1" = "-c" ]; then shift 2; fi
+cmd=$1
+shift
+case "$cmd" in
+  --version) echo "${opts.version ?? '10.0.0'}"; exit 0 ;;
+  list)
+    case "$*" in
+      *--uuid*) printf '${UUID_A} web\\n'; exit 0 ;;
+      *) printf ' Id Name\\n---\\n 1 web\\n'; exit 0 ;;
+    esac ;;
+  snapshot-list)
+    tree=false; name=false
+    for a in "$@"; do
+      case "$a" in --tree) tree=true ;; --name) name=true ;; esac
+    done
+    if [ "$tree" = true ] && [ "$name" = true ]; then
+      echo "error: Options --tree and --name are mutually exclusive" >&2
+      exit 1
+    fi
+    if [ "$name" = true ]; then awk -F'|' '{ print $1 }' "$STATE"; exit 0; fi
+    if [ "$tree" = true ]; then
+      awk -F'|' '
+        { parent[$1] = $4; names[++n] = $1 }
+        END { for (i = 1; i <= n; i++) if (parent[names[i]] == "") { print names[i]; walk(names[i], "") } }
+        function walk(p, indent,    i, first) {
+          first = 1
+          for (i = 1; i <= n; i++) if (parent[names[i]] == p) {
+            if (first) { print indent "  |"; print indent "  +- " names[i]; first = 0 }
+            else print indent "  +- " names[i]
+            walk(names[i], indent "  ")
+          }
+        }' "$STATE"
+      exit 0
+    fi
+    printf ' Name                 Parent\\n'
+    awk -F'|' '{ printf " %s %s\\n", $1, ($4 == "" ? "-" : $4) }' "$STATE"
+    exit 0 ;;
+  snapshot-current)
+    id=''
+    for a in "$@"; do [ "$a" = "--name" ] || id=$a; done
+    awk -F'|' -v i="$id" '$7 == "yes" { print $1; exit }' "$STATE"
+    exit 0 ;;
+  snapshot-info)
+    id=$1; name=$2
+    awk -F'|' -v n="$name" '$1 == n { printf "Name: %s\\nCurrent: %s\\nState: %s\\nLocation: %s\\nParent: %s\\nChildren: 0\\n", $1, $7, $6, $5, ($4 == "" ? "--" : $4); exit }' "$STATE"
+    exit 0 ;;
+  snapshot-dumpxml)
+    id=$1; name=$2
+    awk -F'|' -v n="$name" -v disk="$DISK" '$1 == n {
+      printf "<domainsnapshot>\\n<name>%s</name>\\n<description>%s</description>\\n<creationTime>%s</creationTime>\\n", $1, $2, $3
+      if ($4 != "") printf "<parent>\\n<name>%s</name>\\n</parent>\\n", $4
+      if ($8 == "true" && $5 == "external") printf "<memory snapshot=\\047external\\047 file=\\047%s.%s.mem\\047/>\\n", disk, $1
+      else if ($8 == "true") printf "<memory snapshot=\\047internal\\047/>\\n"
+      else printf "<memory snapshot=\\047no\\047/>\\n"
+      if ($5 == "external") printf "<disks>\\n<disk type=\\047file\\047 device=\\047disk\\047><source file=\\047%s.%s.qcow2\\047/></disk>\\n</disks>\\n", disk, $1
+      else printf "<disks>\\n<disk type=\\047file\\047 device=\\047disk\\047><source file=\\047%s\\047/></disk>\\n</disks>\\n", disk
+      printf "</domainsnapshot>\\n"; exit
+    }' "$STATE"
+    exit 0 ;;
+  snapshot-delete)
+    id=$1; name=$2
+    awk -F'|' -v n="$name" '$1 != n' "$STATE" > "$STATE.tmp"; mv "$STATE.tmp" "$STATE"
+    exit 0 ;;
+  snapshot-create-as)
+    id=$1; name=$2; desc=$3
+    disk_only=false; memspec=false; external=false
+    for a in "$@"; do
+      case "$a" in --disk-only) disk_only=true ;; --memspec*) memspec=true ;; *snapshot=external*) external=true ;; esac
+    done
+    if [ "$disk_only" = true ] && [ "$memspec" = true ]; then
+      echo "XML error: memory state cannot be saved with offline or disk-only snapshot" >&2
+      exit 1
+    fi
+    loc=internal; [ "$external" = true ] && loc=external
+    if [ "$loc" = internal ] && [ "${opts.failInternal ? 'true' : 'false'}" = true ]; then
+      echo "unsupported configuration: internal snapshot for domain with pflash firmware is not supported" >&2
+      exit 1
+    fi
+    mem=false; [ "$memspec" = true ] && mem=true
+    printf '%s|%s|%s||%s|${snapState}|no|%s\\n' "$name" "$desc" "$(date +%s)" "$loc" "$mem" >> "$STATE"
+    exit 0 ;;
+  snapshot-create)
+    xml=$2
+    cat "$xml" >> "$LOG"
+    name=$(awk -F'<name>' '{ if (NF > 1) { split($2, a, "</name>"); print a[1]; exit } }' "$xml")
+    desc=$(sed -n 's:.*<description>\\([^<]*\\)</description>.*:\\1:p' "$xml" | head -n 1)
+    parent=$(sed -n '/<parent>/,/<\\/parent>/s:.*<name>\\([^<]*\\)</name>.*:\\1:p' "$xml" | head -n 1)
+    cur=no; for a in "$@"; do [ "$a" = "--current" ] && cur=yes; done
+    now=$(date +%s)
+    awk -F'|' -v n="$name" -v d="$desc" -v p="$parent" -v c="$cur" -v now="$now" '
+      BEGIN { OFS="|"; found=0 }
+      $1 == n { $2=d; $4=p; $7=c; print; found=1; next }
+      { print }
+      END { if (!found) print n,d,now,p,"internal","shutoff",c,"true" }
+    ' "$STATE" > "$STATE.tmp"; mv "$STATE.tmp" "$STATE"
+    exit 0 ;;
+  snapshot-revert) exit 0 ;;
+  domname) echo web; exit 0 ;;
+  domstate) echo "${domState}"; exit 0 ;;
+  dumpxml) cat <<'XML'
+${domXml}
+XML
+    exit 0 ;;
+  destroy) exit 0 ;;
+esac
+exit 1
+`;
+  return { stub: body, log, stateFile };
+}
+
+/** A stateful external-snapshot chain: each create adds an overlay whose file names its backing, as qemu-img sees it. */
+function chainVirsh(disk: string, initial: string[] = []) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-chain-'));
+  const stateFile = path.join(dir, 'state');
+  const domainFile = path.join(dir, 'domain');
+  const domStateFile = path.join(dir, 'domstate');
+  const log = path.join(dir, 'calls');
+  fs.writeFileSync(disk, '');
+  fs.writeFileSync(domainFile, disk);
+  fs.writeFileSync(domStateFile, 'shut off');
+  fs.writeFileSync(stateFile, initial.length ? initial.join('\n') + '\n' : '');
+  const qemu = `#!/bin/sh
+file=''
+for a in "$@"; do file=$a; done
+if [ ! -f "$file" ]; then echo "Could not open '$file': No such file or directory" >&2; exit 1; fi
+while [ -n "$file" ]; do
+  printf 'image: %s\n' "$file"
+  [ -f "$file" ] || { echo "Could not open backing file '$file'" >&2; exit 1; }
+  file=$(cat "$file" 2>/dev/null)
+done
+exit 0
+`;
+  const body = `#!/bin/sh
+STATE='${stateFile}'
+DOMAIN='${domainFile}'
+DOMSTATE='${domStateFile}'
+LOG='${log}'
+echo "virsh $*" >> "$LOG"
+if [ "$1" = "-c" ]; then shift 2; fi
+cmd=$1
+shift
+case "$cmd" in
+  --version) echo '10.0.0'; exit 0 ;;
+  list) printf ' Id   Name\\n----\\n 1    pr149-lv\\n'; exit 0 ;;
+  domname) echo pr149-lv; exit 0 ;;
+  domstate) cat "$DOMSTATE"; exit 0 ;;
+  dumpxml)
+    active=$(cat "$DOMAIN")
+    cat <<XML
+<domain type='kvm'>
+  <os><loader type='pflash'>/usr/share/OVMF/OVMF_CODE.fd</loader></os>
+  <devices>
+    <disk type='file' device='disk'><driver name='qemu' type='qcow2'/><source file='$active'/><target dev='vda'/></disk>
+  </devices>
+</domain>
+XML
+    exit 0 ;;
+  snapshot-list)
+    awk -F'|' '{ print $1 }' "$STATE"; exit 0 ;;
+  snapshot-current)
+    id=''
+    for a in "$@"; do [ "$a" = "--name" ] || id=$a; done
+    awk -F'|' '$7 == "yes" { print $1; exit }' "$STATE"; exit 0 ;;
+  snapshot-info)
+    id=$1; name=$2
+    awk -F'|' -v n="$name" '$1 == n { printf "Name: %s\\nCurrent: %s\\nState: %s\\nLocation: %s\\nParent: %s\\nChildren: 0\\n", $1, $7, $6, $5, ($4 == "" ? "--" : $4); exit }' "$STATE"
+    exit 0 ;;
+  snapshot-dumpxml)
+    id=$1; name=$2
+    awk -F'|' -v n="$name" '$1 == n {
+      printf "<domainsnapshot>\\n<name>%s</name>\\n<description>%s</description>\\n<creationTime>%s</creationTime>\\n", $1, $2, $3
+      if ($4 != "") printf "<parent>\\n<name>%s</name>\\n</parent>\\n", $4
+      if ($8 == "true") printf "<memory snapshot=\\047external\\047 file=\\047%s\\047/>\\n", $10
+      else printf "<memory snapshot=\\047no\\047/>\\n"
+      saved = $11; if (saved == "") saved = $9
+      printf "<domain type=\\047kvm\\047>\\n<devices>\\n<disk type=\\047file\\047 device=\\047disk\\047><source file=\\047%s\\047/></disk>\\n</devices>\\n</domain>\\n", saved
+      printf "<disks>\\n<disk type=\\047file\\047 device=\\047disk\\047><source file=\\047%s\\047/></disk>\\n</disks>\\n</domainsnapshot>\\n", $9
+      exit
+    }' "$STATE"
+    exit 0 ;;
+  snapshot-create-as)
+    id=$1; name=$2; desc=$3; shift 3
+    _overlay=''; _mem=''
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --diskspec) shift; _spec=$1; case "$_spec" in *file=*) _overlay=$(printf '%s' "$_spec" | sed 's/.*file=//; s/,snapshot=.*//') ;; esac ;;
+        --memspec) shift; _spec=$1; case "$_spec" in *file=*) _mem=$(printf '%s' "$_spec" | sed 's/.*file=//; s/,snapshot=.*//') ;; esac ;;
+      esac
+      shift
+    done
+    active=$(cat "$DOMAIN")
+    parent=$(awk -F'|' '$7 == "yes" { print $1; exit }' "$STATE")
+    [ -n "$_overlay" ] || _overlay="$active.$name.qcow2"
+    printf '%s\\n' "$active" > "$_overlay"
+    [ -n "$_mem" ] && : > "$_mem"
+    printf '%s\\n' "$_overlay" > "$DOMAIN"
+    awk -F'|' 'BEGIN { OFS="|" } { $7="no"; print }' "$STATE" > "$STATE.tmp"; mv "$STATE.tmp" "$STATE"
+    _state=shutoff
+    case "$(cat "$DOMSTATE")" in *running*) _state=running ;; *paused*) _state=paused ;; esac
+    _memory=false; [ -n "$_mem" ] && _memory=true
+    printf '%s|%s|%s|%s|external|%s|yes|%s|%s|%s|%s\\n' "$name" "$desc" "$(date +%s)" "$parent" "$_state" "$_memory" "$_overlay" "$_mem" "$active" >> "$STATE"
+    exit 0 ;;
+  snapshot-revert)
+    id=$1; name=$2
+    source=$(awk -F'|' -v n="$name" '$1 == n { print ($11 != "" ? $11 : $9); exit }' "$STATE")
+    [ -n "$source" ] && printf '%s\\n' "$source" > "$DOMAIN"
+    awk -F'|' -v n="$name" 'BEGIN { OFS="|" } { $7=($1 == n ? "yes" : "no"); print }' "$STATE" > "$STATE.tmp"; mv "$STATE.tmp" "$STATE"
+    exit 0 ;;
+  snapshot-create)
+    xml=$2; name=$(sed -n 's:.*<name>\\(.*\\)</name>.*:\\1:p' "$xml" | head -n 1)
+    desc=$(sed -n 's:.*<description>\\(.*\\)</description>.*:\\1:p' "$xml" | head -n 1)
+    parent=$(sed -n '/<parent>/,/<\\/parent>/s:.*<name>\\(.*\\)</name>.*:\\1:p' "$xml" | head -n 1)
+    source=$(sed -n '/<disks>/,/<\\/disks>/s/.*<source file='\\([^']*\\)'.*/\\1/p' "$xml" | head -n 1)
+    saved=$(sed -n '/<domain[ >]/,/<\\/domain>/s/.*<source file='\\([^']*\\)'.*/\\1/p' "$xml" | head -n 1)
+    [ -n "$source" ] || source=$(sed -n "s/.*<source file='\\([^']*\\)'.*/\\1/p" "$xml" | head -n 1)
+    [ -n "$saved" ] || saved=$source
+    cur=no; for a in "$@"; do [ "$a" = "--current" ] && cur=yes; done
+    awk -F'|' 'BEGIN { OFS="|" } { $7="no"; print }' "$STATE" > "$STATE.tmp"; mv "$STATE.tmp" "$STATE"
+    awk -F'|' -v n="$name" -v d="$desc" -v p="$parent" -v c="$cur" -v src="$source" -v saved="$saved" -v now=$(date +%s) '
+      BEGIN { OFS="|"; found=0 }
+      $1 == n { $2=d; $4=p; $7=c; if (src != "") $9=src; if (saved != "") $11=saved; print; found=1; next }
+      { print }
+      END { if (!found) print n,d,now,p,"external","shutoff",c,"false",src,"",saved }
+    ' "$STATE" > "$STATE.tmp"; mv "$STATE.tmp" "$STATE"
+    exit 0 ;;
+  snapshot-delete)
+    id=$1; name=$2; metadata=false
+    for a in "$@"; do [ "$a" = "--metadata" ] && metadata=true; done
+    if [ "$metadata" = false ]; then
+      src=$(awk -F'|' -v n="$name" '$1 == n { print $9; exit }' "$STATE")
+      mem=$(awk -F'|' -v n="$name" '$1 == n { print $10; exit }' "$STATE")
+      [ -n "$src" ] && rm -f "$src"
+      [ -n "$mem" ] && rm -f "$mem"
+    fi
+    awk -F'|' -v n="$name" '$1 != n' "$STATE" > "$STATE.tmp"; mv "$STATE.tmp" "$STATE"
+    exit 0 ;;
+  destroy) exit 0 ;;
+esac
+exit 1
+`;
+  return { stub: body, log, stateFile, domainFile, domStateFile, qemu, dir };
+}
+
+describe('vm snapshots (libvirt)', () => {
+  it('lists snapshots with their description, creation time, parent, current marker and memory', () => {
+    const { stub } = snapshotVirsh({ state: [
+      { name: 'snap1', desc: 'bosun: before upgrade', created: 1700000000, location: 'internal', state: 'running', memory: true },
+      { name: 'snap2', desc: 'manual', created: 1700000100, parent: 'snap1', location: 'external', state: 'shutoff', current: true, memory: false },
+    ] });
+    const r = runScript('snapshots.sh', { backend: 'libvirt', id: UUID_A, access: '' }, { virsh: stub });
+    expect(r.status, r.stderr).toBe(0);
+    const doc = JSON.parse(r.stdout);
+    expect(doc.rows).toHaveLength(2);
+    expect(doc.rows[0]).toMatchObject({
+      name: 'snap1', description: 'before upgrade', parent: '', is_current: false, has_memory: true,
+      state: 'running', kind: 'internal', created_by_bosun: true, current_text: '', memory_text: 'memory',
+    });
+    expect(doc.rows[0].created_at).toMatch(/^2023-11-14T/);
+    expect(doc.rows[1]).toMatchObject({
+      name: 'snap2', description: 'manual', parent: 'snap1', is_current: true, has_memory: false,
+      state: 'off', kind: 'external', created_by_bosun: false, current_text: 'current',
+    });
+    expect(doc.vm).toMatchObject({ id: UUID_A, name: 'web', state: 'running', snapshot_count: 2, current_snapshot: 'snap2' });
+  });
+
+  it('lists every VM of the usable backends without pretending to be one VM', () => {
+    const { stub } = snapshotVirsh({ state: [
+      { name: 'snap1', desc: 'bosun: before', created: 100, location: 'internal' },
+    ] });
+    const r = runScript('snapshots.sh', { backends: 'libvirt', access: '' }, { virsh: stub });
+    expect(r.status, r.stderr).toBe(0);
+    const doc = JSON.parse(r.stdout);
+    expect(doc.vm).toBeNull();
+    expect(doc.vms).toHaveLength(1);
+    expect(doc.vms[0]).toMatchObject({ id: UUID_A, name: 'web', snapshot_count: 1 });
+    expect(doc.rows).toHaveLength(1);
+  });
+
+  it('marks a disk-snapshot row as not revertible and explains why', () => {
+    const { stub } = snapshotVirsh({ state: [
+      { name: 'disk', desc: 'bosun: running', created: 100, location: 'external', state: 'disk-snapshot' },
+    ] });
+    const r = runScript('snapshots.sh', { backend: 'libvirt', id: UUID_A, access: '' }, { virsh: stub });
+    expect(r.status, r.stderr).toBe(0);
+    const doc = JSON.parse(r.stdout);
+    expect(doc.rows[0]).toMatchObject({
+      state: 'disk only (running)', revertible: false,
+      revert_text: 'No: disk-only snapshot of a running VM',
+    });
+    const revert = runScript('snapshot-revert.sh', {
+      backend: 'libvirt', id: UUID_A, snapshot: 'disk', start_after: 'as-taken', access: '',
+    }, { virsh: stub });
+    expect(revert.status).toBe(1);
+    expect(revert.stdout).toContain('disk-only snapshot of a running VM');
+    expect(revert.stdout).not.toContain('snapshot-revert');
+  });
+
+  it('creates an internal snapshot for a qcow2 disk, with memory for a running VM', () => {
+    const { stub, log } = snapshotVirsh();
+    const r = runScript('snapshot-create.sh', {
+      backend: 'libvirt', id: UUID_A, name: 'test1', description: 'before', memory: 'true', keep_last: '', access: '',
+    }, { virsh: stub });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('internal, with memory');
+    const text = fs.readFileSync(log, 'utf8');
+    expect(text).toContain(`snapshot-create-as ${UUID_A} test1 bosun: before`);
+    expect(text).not.toContain('--disk-only');
+  });
+
+  it('uses an external snapshot for a pflash domain without trying an internal one', () => {
+    const { stub, log } = snapshotVirsh({ domXml: PFLASH_XML });
+    const r = runScript('snapshot-create.sh', {
+      backend: 'libvirt', id: UUID_A, name: 'test2', description: 'before', memory: 'true', keep_last: '', access: '',
+    }, { virsh: stub });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('external');
+    expect(r.stdout).toContain('UEFI/pflash');
+    const creates = fs.readFileSync(log, 'utf8').split('\n').filter(l => l.includes('snapshot-create-as'));
+    expect(creates).toHaveLength(1);
+    expect(creates[0]).not.toContain('--disk-only');
+    expect(creates[0]).not.toContain('--atomic');
+    expect(creates[0]).toContain('--diskspec vda,file=/var/lib/libvirt/images/web.qcow2.test2.qcow2,snapshot=external');
+    expect(creates[0]).toContain('--memspec file=/var/lib/libvirt/images/web.qcow2.test2.mem,snapshot=external');
+  });
+
+  it('uses an external snapshot for a raw disk and says why', () => {
+    const { stub, log } = snapshotVirsh({ domXml: QCOW2_XML.replace("type='qcow2'", "type='raw'") });
+    const r = runScript('snapshot-create.sh', {
+      backend: 'libvirt', id: UUID_A, name: 'test3', description: '', memory: 'true', keep_last: '', access: '',
+    }, { virsh: stub });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('not qcow2');
+    const creates = fs.readFileSync(log, 'utf8').split('\n').filter(l => l.includes('snapshot-create-as'));
+    expect(creates[0]).not.toContain('--disk-only');
+    expect(creates[0]).toContain('--memspec');
+  });
+
+  it('uses an external snapshot for an off UEFI VM, so it never mixes internal and external snapshots', () => {
+    const { stub, log } = snapshotVirsh({ domXml: PFLASH_XML, domState: 'shut off' });
+    const r = runScript('snapshot-create.sh', {
+      backend: 'libvirt', id: UUID_A, name: 'test-uefi-off', description: '', memory: 'true', keep_last: '', access: '',
+    }, { virsh: stub });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('UEFI/pflash');
+    const creates = fs.readFileSync(log, 'utf8').split('\n').filter(l => l.includes('snapshot-create-as'));
+    expect(creates).toHaveLength(1);
+    expect(creates[0]).toContain('--disk-only');
+    expect(creates[0]).not.toContain('--memspec');
+  });
+
+  it('refuses to mix an external snapshot into a VM that already has an internal one', () => {
+    const { stub, log } = snapshotVirsh({ domXml: PFLASH_XML, state: [
+      { name: 'old', desc: 'bosun: old', created: 100, location: 'internal' },
+    ] });
+    const r = runScript('snapshot-create.sh', {
+      backend: 'libvirt', id: UUID_A, name: 'new', description: '', memory: 'true', keep_last: '', access: '',
+    }, { virsh: stub });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('cannot mix internal and external snapshots');
+    expect(fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '').not.toContain('snapshot-create-as');
+  });
+
+  it('keeps using external snapshots when an external chain already exists and the VM is off', () => {
+    const { stub, log } = snapshotVirsh({ domState: 'shut off', state: [
+      { name: 'old', desc: 'bosun: old', created: 100, location: 'external', state: 'shutoff' },
+    ] });
+    const r = runScript('snapshot-create.sh', {
+      backend: 'libvirt', id: UUID_A, name: 'new', description: '', memory: 'true', keep_last: '', access: '',
+    }, { virsh: stub });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('already has an external snapshot');
+    const creates = fs.readFileSync(log, 'utf8').split('\n').filter(l => l.includes('snapshot-create-as'));
+    expect(creates).toHaveLength(1);
+    expect(creates[0]).toContain('snapshot=external');
+    expect(creates[0]).toContain('--disk-only');
+  });
+
+  it('refuses a disk-only snapshot of a running VM that needs external snapshots', () => {
+    const { stub, log } = snapshotVirsh({ domXml: PFLASH_XML });
+    const r = runScript('snapshot-create.sh', {
+      backend: 'libvirt', id: UUID_A, name: 'test4', description: '', memory: 'false', keep_last: '', access: '',
+    }, { virsh: stub });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('disk-only snapshot of a running VM cannot be reverted');
+    expect(fs.existsSync(log) ? fs.readFileSync(log, 'utf8') : '').not.toContain('snapshot-create-as');
+  });
+
+  it('uses a disk-only external snapshot when the VM is off and memory was requested', () => {
+    const { stub, log } = snapshotVirsh({ domState: 'shut off' });
+    const r = runScript('snapshot-create.sh', {
+      backend: 'libvirt', id: UUID_A, name: 'test4', description: '', memory: 'true', keep_last: '', access: '',
+    }, { virsh: stub });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('no memory state');
+    const creates = fs.readFileSync(log, 'utf8').split('\n').filter(l => l.includes('snapshot-create-as'));
+    expect(creates[0]).toContain('--disk-only');
+    expect(creates[0]).not.toContain('--memspec');
+  });
+
+  it('never asks virsh for --tree and --name together, which real virsh rejects', () => {
+    const { stub, log } = snapshotVirsh({ state: [
+      { name: 'a', desc: 'x', created: 100, location: 'internal' },
+      { name: 'b', desc: 'x', created: 110, parent: 'a', location: 'internal' },
+    ] });
+    const r = runScript('snapshots.sh', { backend: 'libvirt', id: UUID_A, access: '' }, { virsh: stub });
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.readFileSync(log, 'utf8')).not.toContain('--name --tree');
+  });
+
+  it('removes the overlay files of a Bosun external snapshot after deleting it', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-overlay-'));
+    const disk = path.join(dir, 'web.qcow2');
+    const overlay = `${disk}.snap1.qcow2`;
+    const memory = `${disk}.snap1.mem`;
+    fs.writeFileSync(overlay, 'overlay');
+    fs.writeFileSync(memory, 'memory');
+    const { stub } = snapshotVirsh({
+      diskPath: disk,
+      state: [{ name: 'snap1', desc: 'bosun: old', created: 100, location: 'external', memory: true }],
+    });
+    const r = runScript('snapshot-delete.sh', {
+      backend: 'libvirt', id: UUID_A, snapshot: 'snap1', children: 'false', access: '',
+    }, { virsh: stub, 'qemu-img': QEMU_IMG_OK });
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.existsSync(overlay)).toBe(false);
+    expect(fs.existsSync(memory)).toBe(false);
+  });
+
+  it('prunes only snapshots Bosun created, oldest first', () => {
+    const { stub, log } = snapshotVirsh({ state: [
+      { name: 'old', desc: 'bosun: old', created: 100, location: 'internal' },
+      { name: 'manual', desc: 'manual', created: 50, location: 'internal' },
+      { name: 'newer', desc: 'bosun: newer', created: 200, location: 'internal' },
+    ] });
+    const r = runScript('snapshot-create.sh', {
+      backend: 'libvirt', id: UUID_A, name: 'newone', description: 'now', memory: 'true', keep_last: '1', access: '',
+    }, { virsh: stub });
+    expect(r.status, r.stderr).toBe(0);
+    const text = fs.readFileSync(log, 'utf8');
+    expect(text).toContain(`snapshot-delete ${UUID_A} old`);
+    expect(text).toContain(`snapshot-delete ${UUID_A} newer`);
+    expect(text).not.toContain(`snapshot-delete ${UUID_A} manual`);
+  });
+
+  it('writes the Bosun marker even when the description is empty, so retention prunes it', () => {
+    const { stub, log } = snapshotVirsh({ state: [
+      { name: 'old', desc: 'bosun: old', created: 100, location: 'internal' },
+    ] });
+    const r = runScript('snapshot-create.sh', {
+      backend: 'libvirt', id: UUID_A, name: 'new', description: '', memory: 'true', keep_last: '1', access: '',
+    }, { virsh: stub });
+    expect(r.status, r.stderr).toBe(0);
+    const text = fs.readFileSync(log, 'utf8');
+    expect(text).toContain(`snapshot-create-as ${UUID_A} new bosun: `);
+    expect(text).toContain(`snapshot-delete ${UUID_A} old`);
+  });
+
+  it('prunes an internal snapshot with a child without deleting the child', () => {
+    const { stub, log } = snapshotVirsh({ state: [
+      { name: 'old', desc: 'bosun: old', created: 100, location: 'internal' },
+      { name: 'child', desc: 'bosun: child', created: 110, parent: 'old', location: 'internal' },
+    ] });
+    const r = runScript('snapshot-create.sh', {
+      backend: 'libvirt', id: UUID_A, name: 'new', description: 'now', memory: 'true', keep_last: '2', access: '',
+    }, { virsh: stub });
+    expect(r.status, r.stderr).toBe(0);
+    const text = fs.readFileSync(log, 'utf8');
+    expect(text).toContain(`snapshot-delete ${UUID_A} old`);
+    expect(text).not.toContain(`snapshot-delete ${UUID_A} child`);
+  });
+
+  it('refuses to revert an external snapshot on libvirt older than 9.9, with a clear message', () => {
+    const { stub } = snapshotVirsh({ version: '9.8.0', state: [
+      { name: 'snap1', desc: 'x', created: 100, location: 'external', state: 'running' },
+    ] });
+    const r = runScript('snapshot-revert.sh', {
+      backend: 'libvirt', id: UUID_A, snapshot: 'snap1', start_after: 'as-taken', access: '',
+    }, { virsh: stub });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('9.9');
+    expect(r.stdout).toContain('external snapshots');
+  });
+
+  it('refuses to delete an external snapshot on libvirt older than 9.0, with a clear message', () => {
+    const { stub } = snapshotVirsh({ version: '8.10.0', state: [
+      { name: 'snap1', desc: 'x', created: 100, location: 'external', state: 'running' },
+    ] });
+    const r = runScript('snapshot-delete.sh', {
+      backend: 'libvirt', id: UUID_A, snapshot: 'snap1', children: 'false', access: '',
+    }, { virsh: stub });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('9.0');
+    expect(r.stdout).toContain('external snapshots');
+  });
+
+  it('deletes descendants deepest first, so a chain is never left half-merged', () => {
+    const { stub, log } = snapshotVirsh({ state: [
+      { name: 'a', desc: 'x', created: 100, location: 'internal' },
+      { name: 'b', desc: 'x', created: 110, parent: 'a', location: 'internal' },
+      { name: 'c', desc: 'x', created: 120, parent: 'b', location: 'internal' },
+    ] });
+    const r = runScript('snapshot-delete.sh', {
+      backend: 'libvirt', id: UUID_A, snapshot: 'a', children: 'true', access: '',
+    }, { virsh: stub });
+    expect(r.status, r.stderr).toBe(0);
+    const deletes = fs.readFileSync(log, 'utf8').split('\n').filter(l => l.includes('snapshot-delete'))
+      .map(l => l.trim().split(' ').pop());
+    expect(deletes).toEqual(['c', 'b', 'a']);
+  });
+
+  it('deletes an internal middle snapshot alone and keeps its child', () => {
+    const { stub, log } = snapshotVirsh({ state: [
+      { name: 'a', desc: 'x', created: 100, location: 'internal' },
+      { name: 'b', desc: 'x', created: 110, parent: 'a', location: 'internal' },
+      { name: 'c', desc: 'x', created: 120, parent: 'b', location: 'internal' },
+    ] });
+    const r = runScript('snapshot-delete.sh', {
+      backend: 'libvirt', id: UUID_A, snapshot: 'b', children: 'false', access: '',
+    }, { virsh: stub });
+    expect(r.status, r.stderr).toBe(0);
+    const deletes = fs.readFileSync(log, 'utf8').split('\n').filter(l => l.includes('snapshot-delete'))
+      .map(l => l.trim().split(' ').pop());
+    expect(deletes).toEqual(['b']);
+  });
+
+  it('allows deleting an external middle snapshot with one child on libvirt 9.0 or later', () => {
+    const { stub, log } = snapshotVirsh({ state: [
+      { name: 'a', desc: 'x', created: 100, location: 'external', state: 'shutoff' },
+      { name: 'b', desc: 'x', created: 110, parent: 'a', location: 'external', state: 'shutoff' },
+    ] });
+    const r = runScript('snapshot-delete.sh', {
+      backend: 'libvirt', id: UUID_A, snapshot: 'a', children: 'false', access: '',
+    }, { virsh: stub, 'qemu-img': QEMU_IMG_OK });
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.readFileSync(log, 'utf8')).toContain(`snapshot-delete ${UUID_A} a`);
+  });
+
+  it('refuses to delete an external snapshot with more than one child alone', () => {
+    const { stub, log } = snapshotVirsh({ state: [
+      { name: 'a', desc: 'x', created: 100, location: 'external', state: 'shutoff' },
+      { name: 'b', desc: 'x', created: 110, parent: 'a', location: 'external', state: 'shutoff' },
+      { name: 'c', desc: 'x', created: 120, parent: 'a', location: 'external', state: 'shutoff' },
+    ] });
+    const r = runScript('snapshot-delete.sh', {
+      backend: 'libvirt', id: UUID_A, snapshot: 'a', children: 'false', access: '',
+    }, { virsh: stub, 'qemu-img': QEMU_IMG_OK });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('more than one child');
+    expect(fs.readFileSync(log, 'utf8')).not.toContain(`snapshot-delete ${UUID_A} a`);
+  });
+
+  it('refuses to delete the current external snapshot even when it is a leaf', () => {
+    const { stub, log } = snapshotVirsh({ state: [
+      { name: 'snap1', desc: 'x', created: 100, location: 'external', state: 'shutoff', current: true },
+    ] });
+    const r = runScript('snapshot-delete.sh', {
+      backend: 'libvirt', id: UUID_A, snapshot: 'snap1', children: 'false', access: '',
+    }, { virsh: stub, 'qemu-img': QEMU_IMG_OK });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('current external snapshot');
+    expect(r.stdout).toContain('Revert to another snapshot first');
+    expect(fs.readFileSync(log, 'utf8')).not.toContain(`snapshot-delete ${UUID_A} snap1`);
+  });
+
+  it('renames a snapshot, removes the old metadata and reparents its child', () => {
+    const { stub, log, stateFile } = snapshotVirsh({ state: [
+      { name: 'snap1', desc: 'bosun: old', created: 100, location: 'internal', current: true },
+      { name: 'child', desc: 'bosun: child', created: 110, parent: 'snap1', location: 'internal' },
+    ] });
+    const r = runScript('snapshot-rename.sh', {
+      backend: 'libvirt', id: UUID_A, snapshot: 'snap1', new_name: 'snap2', description: 'new', access: '',
+    }, { virsh: stub });
+    expect(r.status, r.stderr).toBe(0);
+    const text = fs.readFileSync(log, 'utf8');
+    expect(text).toContain(`snapshot-create ${UUID_A}`);
+    expect(text).toContain('<name>snap2</name>');
+    expect(text).toContain('<description>bosun: new</description>');
+    expect(text).toContain('<parent>\n<name>snap2</name>');
+    expect(text).toContain(`snapshot-delete ${UUID_A} snap1 --metadata`);
+    const state = fs.readFileSync(stateFile, 'utf8');
+    expect(state).not.toMatch(/^snap1\|/m);
+    expect(state).toMatch(/^snap2\|/m);
+    expect(state).toMatch(/^child\|.*\|snap2\|/m);
+    expect(state).toMatch(/^snap2\|.*\|yes\|/m);
+  });
+
+  it('replays the external chain that lost a backing file and refuses the unsafe delete', () => {
+    const disk = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'vm-replay-')), 'pr149-lv.qcow2');
+    const chain = chainVirsh(disk);
+    const opts = { virsh: chain.stub, 'qemu-img': chain.qemu };
+    const run = (name: string, params: Record<string, string>) =>
+      runScript(name, { backend: 'libvirt', id: UUID_A, access: '', ...params }, opts);
+
+    expect(run('snapshot-create.sh', { name: 's1', description: '', memory: 'true', keep_last: '' }).status).toBe(0);
+    fs.writeFileSync(chain.domStateFile, 'running');
+    expect(run('snapshot-create.sh', { name: 's2', description: '', memory: 'true', keep_last: '' }).status).toBe(0);
+    expect(run('snapshot-create.sh', { name: 's3', description: '', memory: 'true', keep_last: '' }).status).toBe(0);
+    expect(run('snapshot-rename.sh', { snapshot: 's2', new_name: 's2r', description: '' }).status).toBe(0);
+    expect(run('snapshot-revert.sh', { snapshot: 's1', start_after: 'running' }).status).toBe(0);
+    expect(run('snapshot-revert.sh', { snapshot: 's2r', start_after: 'as-taken' }).status).toBe(0);
+
+    const referenced = fs.readdirSync(chain.dir).filter(f => /\.(qcow2|mem)$/.test(f));
+    const r = run('snapshot-delete.sh', { snapshot: 's2r', children: 'false' });
+    expect(r.status, r.stderr).toBe(1);
+    expect(r.stdout).toContain('current external snapshot');
+    expect(fs.readFileSync(chain.log, 'utf8')).not.toContain(`snapshot-delete ${UUID_A} s2r`);
+    for (const file of referenced) expect(fs.existsSync(path.join(chain.dir, file)), file).toBe(true);
+
+    const s4 = run('snapshot-create.sh', { name: 's4', description: '', memory: 'true', keep_last: '2' });
+    expect(s4.status, s4.stderr).toBe(0);
+    expect(s4.stdout).toContain('Could not prune older snapshot');
+    const active = fs.readFileSync(chain.domainFile, 'utf8').trim();
+    const qemu = path.join(chain.dir, 'qemu-img');
+    fs.writeFileSync(qemu, chain.qemu, { mode: 0o755 });
+    expect(spawnSync(qemu, ['info', '--backing-chain', '-U', active]).status).toBe(0);
+    for (const line of fs.readFileSync(chain.stateFile, 'utf8').trim().split('\n').filter(Boolean)) {
+      const source = line.split('|')[8];
+      expect(fs.existsSync(source), source).toBe(true);
+      expect(spawnSync(qemu, ['info', '--backing-chain', '-U', source]).status).toBe(0);
+    }
+  });
+
+  it('deletes a non-current external leaf after a revert even when its overlay is gone', () => {
+    const disk = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'vm-reverted-')), 'pr149-lv.qcow2');
+    const s1 = `${disk}.s1.qcow2`;
+    const s2 = `${disk}.s1.s2.qcow2`;
+    const s3mem = `${s2}.s3.mem`;
+    const chain = chainVirsh(disk, [
+      `s1|bosun: |100||external|shutoff|no|false|${s1}||${disk}`,
+      `s2r|bosun: |110|s1|external|shutoff|yes|false|${s2}||${s1}`,
+      `s3|bosun: |120|s2r|external|shutoff|no|true|${s2}.s3.qcow2|${s3mem}|${s2}`,
+    ]);
+    fs.writeFileSync(s1, disk);
+    fs.writeFileSync(s2, s1);
+    fs.writeFileSync(s3mem, '');
+    fs.writeFileSync(chain.domainFile, s2);
+    const r = runScript('snapshot-delete.sh', {
+      backend: 'libvirt', id: UUID_A, snapshot: 's3', children: 'false', access: '',
+    }, { virsh: chain.stub, 'qemu-img': chain.qemu });
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.existsSync(s3mem)).toBe(false);
+    for (const file of [disk, s1, s2]) expect(fs.existsSync(file), file).toBe(true);
+    expect(fs.readFileSync(chain.stateFile, 'utf8')).not.toContain('s3|');
+  });
+
+  it('prunes a reverted non-current leaf with a missing overlay and keeps the note', () => {
+    const disk = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'vm-prune-reverted-')), 'pr149-lv.qcow2');
+    const s1 = `${disk}.s1.qcow2`;
+    const s2 = `${disk}.s1.s2.qcow2`;
+    const s3mem = `${s2}.s3.mem`;
+    const chain = chainVirsh(disk, [
+      `s1|bosun: |100||external|shutoff|no|false|${s1}||${disk}`,
+      `s2r|bosun: |110|s1|external|shutoff|yes|false|${s2}||${s1}`,
+      `s3|bosun: |120|s2r|external|shutoff|no|true|${s2}.s3.qcow2|${s3mem}|${s2}`,
+    ]);
+    fs.writeFileSync(s1, disk);
+    fs.writeFileSync(s2, s1);
+    fs.writeFileSync(s3mem, '');
+    fs.writeFileSync(chain.domainFile, s2);
+    const r = runScript('snapshot-create.sh', {
+      backend: 'libvirt', id: UUID_A, name: 's4', description: '', memory: 'true', keep_last: '2', access: '',
+    }, { virsh: chain.stub, 'qemu-img': chain.qemu });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('Could not prune older snapshot');
+    expect(fs.existsSync(s3mem)).toBe(false);
+    expect(fs.readFileSync(chain.stateFile, 'utf8')).not.toContain('s3|');
+    expect(fs.existsSync(fs.readFileSync(chain.domainFile, 'utf8').trim())).toBe(true);
+  });
+
+  it('matches backing-chain paths exactly, not by prefix', () => {
+    const disk = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'vm-prefix-')), 'pr149-lv.qcow2');
+    const target = `${disk}.s1`;
+    const active = `${disk}.s1.qcow2`;
+    const saved = `${disk}.s1.saved`;
+    const chain = chainVirsh(disk, [
+      `s1|bosun: |100||external|shutoff|no|false|${target}||${saved}`,
+      `s2|bosun: |110||external|shutoff|yes|false|${active}||${active}`,
+    ]);
+    for (const file of [target, saved, active]) fs.writeFileSync(file, '');
+    fs.writeFileSync(chain.domainFile, active);
+    const qemu = `#!/bin/sh
+printf 'image: %s\\n' "${active}"
+printf 'backing file: %s\\n' "${target}.other"
+exit 0
+`;
+    const r = runScript('snapshot-delete.sh', {
+      backend: 'libvirt', id: UUID_A, snapshot: 's1', children: 'false', access: '',
+    }, { virsh: chain.stub, 'qemu-img': qemu });
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.existsSync(target)).toBe(false);
+    for (const file of [saved, active]) expect(fs.existsSync(file), file).toBe(true);
+  });
+
+  it('writes the Hyper-V checkpoint rules into the Windows scripts', () => {
+    const create = read('snapshot-create.ps1');
+    const helper = read('lib/hyperv_snapshots.ps1');
+    expect(create).toContain('Checkpoint-VM -VM $v -SnapshotName $name -Passthru');
+    expect(create).toContain('This checkpoint does not include memory state.');
+    expect(create).toContain('$before = @(Get-VMSnapshot');
+    expect(create).toContain('Start-Sleep -Milliseconds 300');
+    expect(create).toContain('HVSnapMarkerAdd');
+    expect(create).toContain('Remove-VMSnapshot -VMSnapshot $victim');
+    expect(create).toContain('Sort-Object CreationTime');
+    expect(create).toContain('$bosunCount = $bosun.Count');
+    expect(create).toContain('$bosunCount++');
+    expect(create).toContain('$bosunCount--');
+    expect(create).not.toContain('Get-VMSnapshot -ChildOf');
+    expect(helper).toContain('function HVSnapSetNotes');
+    expect(helper).toContain('Msvm_SnapshotOfVirtualSystem');
+    expect(helper).toContain('HVSnapIsBosun');
+    expect(helper).toContain('function HVSnapHasMemory');
+    expect(helper).toContain("$state -match '^Off$'");
+    expect(helper).toContain('auto_checkpoints_text');
+    expect(read('snapshot-revert.ps1')).toContain('Restore-VMSnapshot -VMSnapshot $snap');
+    expect(read('snapshot-delete.ps1')).toContain('-IncludeAllChildSnapshots');
+    expect(read('snapshot-delete.ps1')).not.toContain('choose to delete its children too');
+    expect(read('snapshot-rename.ps1')).toContain('Rename-VMSnapshot');
+    expect(read('checkpoint-settings.ps1')).toContain('Set-VM -VM $v -CheckpointType $type');
+    expect(read('checkpoint-settings.ps1')).toContain('AutomaticCheckpointsEnabled');
+  });
+
+  it('reports no memory for a Standard checkpoint of an Off VM, and finds the current snapshot from its flag', () => {
+    if (!hasPwsh) return;
+    const memory = runPwshSnippet(['scripts/lib/hyperv_snapshots.ps1'], `
+      $off = [pscustomobject]@{ SnapshotType = 'Standard'; State = 'Off' }
+      $run = [pscustomobject]@{ SnapshotType = 'Standard'; State = 'Running' }
+      $prod = [pscustomobject]@{ SnapshotType = 'Production'; State = 'Running' }
+      $nostate = [pscustomobject]@{ SnapshotType = 'Standard' }
+      @{ off = (HVSnapHasMemory $off); running = (HVSnapHasMemory $run); production = (HVSnapHasMemory $prod); fallback = (HVSnapHasMemory $nostate 'Off'); state = (HVSnapState $off) } | ConvertTo-Json -Compress
+    `);
+    expect(memory.status, memory.stderr).toBe(0);
+    expect(JSON.parse(memory.stdout)).toEqual({ off: false, running: true, production: false, fallback: false, state: 'off' });
+
+    const meta = runPwshSnippet(['scripts/lib/hyperv_snapshots.ps1'], `
+      function Get-VMSnapshot { param($VM, $ErrorAction) @(
+        [pscustomobject]@{ Name = 's1'; Id = 'id1'; IsCurrentSnapshot = $false; SnapshotType = 'Standard'; State = 'Running'; CreationTime = [datetime]'2026-01-01T00:00:00Z'; Notes = ''; ParentSnapshotId = $null },
+        [pscustomobject]@{ Name = 's2'; Id = 'id2'; IsCurrentSnapshot = $true; SnapshotType = 'Production'; State = 'Running'; CreationTime = [datetime]'2026-01-02T00:00:00Z'; Notes = ''; ParentSnapshotId = 'id1' }
+      ) }
+      $v = [pscustomobject]@{ Id = 'vm1'; Name = 'web'; State = 'Running'; AutomaticCheckpointsEnabled = $false; ParentSnapshot = $null; ParentSnapshotId = $null }
+      HVSnapVmMeta $v | ConvertTo-Json -Compress
+    `);
+    expect(meta.status, meta.stderr).toBe(0);
+    expect(JSON.parse(meta.stdout)).toMatchObject({ snapshot_count: 2, current_snapshot: 's2', auto_checkpoints_text: 'Off' });
   });
 });
 
@@ -2544,7 +3457,7 @@ function Get-Command { param($Name,$ErrorAction) if ($Name -eq 'Get-VM') { [pscu
 
 
 describe('vm PowerShell scripts', () => {
-  it.each(['detect.ps1', 'vms.ps1', 'control.ps1', 'settings.ps1', 'install.ps1', 'display.ps1', 'console-screenshot.ps1', 'console-input.ps1', 'lib/hyperv.ps1', 'lib/hyperv_detect.ps1', 'lib/hyperv_console.ps1', 'lib/scan.ps1'])('%s parses', (file) => {
+  it.each(['detect.ps1', 'vms.ps1', 'control.ps1', 'settings.ps1', 'install.ps1', 'display.ps1', 'console-screenshot.ps1', 'console-input.ps1', 'snapshot-create.ps1', 'snapshot-revert.ps1', 'snapshot-delete.ps1', 'snapshot-rename.ps1', 'checkpoint-settings.ps1', 'lib/hyperv.ps1', 'lib/hyperv_detect.ps1', 'lib/hyperv_console.ps1', 'lib/hyperv_snapshots.ps1', 'lib/scan.ps1'])('%s parses', (file) => {
     if (!hasPwsh) return;
     const target = path.join(vmDir, 'scripts', file).replace(/'/g, "''");
     const r = spawnSync('pwsh', ['-NoProfile', '-Command',
@@ -2568,7 +3481,7 @@ describe('vm PowerShell scripts', () => {
     expect(doc.summary_text).toBe('Hyper-V 1/3 running');
     expect(doc.vms[0]).toMatchObject({
       backend: 'hyperv', backend_name: 'Hyper-V', id: UUID_A, name: 'test-nested-a', state: 'running',
-      vcpus: 1, memory_mb: 128, disk_gb: 0, uptime: 3600, autostart: 'never', os: 'Ubuntu 24.04', kind: 'vm', access: '',
+      vcpus: 1, memory_mb: 128, memory_text: '128 MiB', disk_gb: 0, disk_text: '—', uptime: 3600, autostart: 'never', os: 'Ubuntu 24.04', kind: 'vm', access: '',
       console: 'snapshot', console_available: true, console_note: '', dynamic_memory: false,
       nics: [{ id: 'Network Adapter', name: 'Network Adapter', mac: '00-15-5D-00-00-01', network: 'switch=Lab', label: 'Network Adapter (switch=Lab) 00-15-5D-00-00-01' }],
     });

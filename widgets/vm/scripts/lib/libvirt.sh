@@ -41,6 +41,18 @@ lv_nic_info() {
   $virsh_cmd domiflist "$1" 2>/dev/null | awk -v m="$2" 'tolower($NF) == tolower(m) { print $2 "|" $3 "|" $NF; exit }'
 }
 
+lv_snapshot_counts() {
+  # id -> count|current. One snapshot-list call per VM; snapshot-current only when there is at least one snapshot.
+  _names=$(run $virsh_cmd snapshot-list --name "$1" 2>/dev/null | sed '/^[[:space:]]*$/d')
+  _n=0
+  [ -n "$_names" ] && _n=$(printf '%s\n' "$_names" | wc -l | tr -d ' ')
+  _cur=''
+  if [ "$_n" -gt 0 ]; then
+    _cur=$(run $virsh_cmd snapshot-current --name "$1" 2>/dev/null | sed -n '1p' | tr -d '\r')
+  fi
+  printf '%s|%s' "$_n" "$_cur"
+}
+
 lv_json_nics() {
   # The domain's adapters as JSON: id is the MAC (what attach/detach take), name the host-side interface, and network
   # the same `network=`/`bridge=` value the inventory lists.
@@ -134,8 +146,9 @@ libvirt_rows() {
     # A graphical console is a row fact: whether a VNC display exists (the Console action) or not (Enable console), and
     # whether it listens on a non-local address. null means the XML could not be read in this run (no button offered).
     console_kind=''; console_available=null; console_note=''
+    snap_count=null; current_snap=''
     # The per-domain calls stay inside the 60 s command limit: after 35 s the rest of the list is reported without
-    # autostart and OS instead of letting the whole command be killed.
+    # autostart, OS and snapshot counts instead of letting the whole command be killed.
     if [ "$budget" -eq 0 ] || [ $(( $(date +%s 2>/dev/null || printf 0) - budget )) -lt 35 ]; then
       info=$(run $virsh_cmd dominfo "$uuid")
       case "$info" in *"Autostart:"*enable*) autostart=always ;; *"Autostart:"*disable*) autostart=never ;; esac
@@ -145,6 +158,10 @@ libvirt_rows() {
       case "$xml" in
         *libosinfo*) os=$(printf '%s' "$xml" | sed -n 's/.*libosinfo:os id="\([^"]*\)".*/\1/p' | head -n 1 | sed 's|^[a-z]*://[^/]*/[^/]*/||; s|/| |') ;;
       esac
+      _sc=$(lv_snapshot_counts "$uuid")
+      snap_count=${_sc%%|*}
+      current_snap=${_sc#*|}
+      case "$snap_count" in ''|*[!0-9]*) snap_count=null ;; esac
       if [ -n "$xml" ]; then
         console_available=false
         if printf '%s' "$xml" | sed 's/></>\n</g' | grep '<graphics' | grep -q "type='vnc'"; then
@@ -169,7 +186,7 @@ libvirt_rows() {
     gb=$(awk -v b="$disk" 'BEGIN { if (b == "") b = 0; if (b == 0) print "0"; else printf "%.1f", b / 1073741824 }')
     case "$gb" in ''|*[!0-9.]*) gb=0 ;; esac
     nics=$(lv_json_nics "$uuid")
-    add_row libvirt "$uuid" "$dname" "$nstate" "$vcpu" "$mb" "$gb" "$uptime" "$autostart" "$os" vm null "$nics"
+    add_row libvirt "$uuid" "$dname" "$nstate" "$vcpu" "$mb" "$gb" "$uptime" "$autostart" "$os" vm null "$nics" "$snap_count" "$current_snap"
     count=$((count + 1))
   done < "$parsed"
   rm -f "$parsed" "$psfile"
