@@ -1,0 +1,4 @@
+[{"dst":"default","gateway":"192.168.1.1","dev":"eth0","protocol":"dhcp","metric":100},
+{"dst":"192.168.1.0/24","dev":"eth0","protocol":"kernel","scope":"link","metric":100},
+{"dst":"172.17.0.0/16","dev":"docker0","protocol":"kernel","scope":"link","metric":0},
+{"dst":"10.100.0.0/24","dev":"br-vlan100","protocol":"kernel","scope":"link","metric":0}]

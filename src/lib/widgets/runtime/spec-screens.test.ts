@@ -44,6 +44,33 @@ const base = (): any => ({
 
 const bad = (mut: (s: any) => void) => { const s = base(); mut(s); return validateWidgetSpec(s, PERMS, 'pk'); };
 
+describe('an action that names a followUp', () => {
+  const save = (s: any) => s.actions.find((a: any) => a.id === 'save');
+  const script = (id: string, extra: Record<string, unknown> = {}) => ({ id, label: id, permission: 'pk.manage', kind: 'script', variants: [{ script: 'list' }], ...extra });
+  it('accepts a script action that names another synchronous script action with the same permission', () => {
+    const s = base();
+    s.actions.push(script('confirm'));
+    save(s).followUp = 'confirm';
+    const r = validateWidgetSpec(s, PERMS, 'pk');
+    expect(r.ok, r.ok ? '' : r.error).toBe(true);
+  });
+  it('rejects itself, a missing action, another permission and a chain', () => {
+    expect(bad(s => { save(s).followUp = 'save'; }).ok).toBe(false);
+    expect(bad(s => { save(s).followUp = 'missing'; }).ok).toBe(false);
+    const p = base(); p.actions.push(script('other', { permission: 'pk.view' })); save(p).followUp = 'other';
+    expect(validateWidgetSpec(p, PERMS, 'pk').ok).toBe(false);
+    const c = base(); c.actions.push(script('one', { followUp: 'save' })); save(c).followUp = 'one';
+    expect(validateWidgetSpec(c, PERMS, 'pk').ok).toBe(false);
+  });
+  it('rejects a job target and a job source', () => {
+    const j = base(); j.actions.push(script('job', { job: true })); save(j).followUp = 'job';
+    expect(validateWidgetSpec(j, PERMS, 'pk').ok).toBe(false);
+    const src = base(); src.actions.push(script('confirm'));
+    const s = save(src); s.followUp = 'confirm'; s.job = true;
+    expect(validateWidgetSpec(src, PERMS, 'pk').ok).toBe(false);
+  });
+});
+
 describe('an action that invalidates datasets', () => {
   const save = (s: any) => s.actions.find((a: any) => a.id === 'save');
   it('accepts datasets of the package, and rejects one it does not declare', () => {

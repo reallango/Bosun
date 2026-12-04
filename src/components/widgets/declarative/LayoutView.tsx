@@ -8,7 +8,7 @@ import type { Block, FormField, InfoItem } from '@/lib/widgets/runtime/spec-v2';
 import { fillTemplate, type ViewJoin, type ViewSpec } from '@/lib/widgets/runtime/spec';
 import type { JoinInput } from '@/lib/widgets/runtime/join';
 import {
-  actionApplies, activeTabId, formInitial, formParams, jobHeadline, layoutRows, opensInDialog, primaryToolbarEntry, selectCurrent, selectParams, tabCount, text, visible, visibleBadges,
+  actionApplies, activeTabId, formInitial, formParams, jobHeadline, layoutRows, opensInDialog, primaryToolbarEntry, selectCurrent, selectParams, setActiveTabParam, tabCount, tabQueryKey, text, visible, visibleBadges,
   type JobState, type PublicActionLike, type ViewContext,
 } from '@/lib/widgets/runtime/layout';
 import { Bar, Fields, Sparkline, type StatToneName } from './parts';
@@ -53,6 +53,8 @@ const FINISHED_JOB_SHOWN_MS = 10 * 60 * 1000;
 
 /** A stat tile's `tab` switches the tabs around it; null outside a tab group (the tile then stays static). */
 const TabSelectContext = createContext<((id: string) => void) | null>(null);
+/** How many tabs blocks enclose this one. The outer page tabs own `?tab=`; nested ones use `?tab2=`, `?tab3=` … */
+const TabDepthContext = createContext(0);
 
 /** What the layout needs from the widget around it. */
 export interface LayoutUi {
@@ -224,33 +226,33 @@ function joinInputFor(join: ViewJoin | undefined, ctx: ViewContext): JoinInput |
 }
 
 function Tabs({ block, ctx, ui }: { block: Extract<Block, { type: 'tabs' }>; ctx: ViewContext; ui: LayoutUi }) {
+  const depth = useContext(TabDepthContext);
   return ui.page
-    ? <PageTabs block={block} ctx={ctx} ui={ui} />
-    : <MemoryTabs block={block} ctx={ctx} ui={ui} />;
+    ? <PageTabs block={block} ctx={ctx} ui={ui} depth={depth} />
+    : <MemoryTabs block={block} ctx={ctx} ui={ui} depth={depth} />;
 }
 
-/** A page screen keeps its tab in `?tab=<id>` (replace, so Back leaves the page rather than walking the tabs). */
-function PageTabs({ block, ctx, ui }: { block: Extract<Block, { type: 'tabs' }>; ctx: ViewContext; ui: LayoutUi }) {
+/** A page screen keeps its tab in `?tab=<id>`; a nested tabs block uses `?tab2=`, `?tab3=` … (replace, so Back leaves the page). */
+function PageTabs({ block, ctx, ui, depth }: { block: Extract<Block, { type: 'tabs' }>; ctx: ViewContext; ui: LayoutUi; depth: number }) {
   const router = useRouter();
   const pathname = usePathname();
   const search = useSearchParams();
-  const active = activeTabId(block.tabs, search.get('tab'));
+  const active = activeTabId(block.tabs, search.get(tabQueryKey(depth)));
   const select = (id: string) => {
-    const params = new URLSearchParams(search.toString());
-    params.set('tab', id);
+    const params = setActiveTabParam(new URLSearchParams(search.toString()), depth, id);
     router.replace(`${pathname}?${params.toString()}`, { scroll: false });
   };
-  return <TabsView block={block} ctx={ctx} ui={ui} active={active} onSelect={select} />;
+  return <TabsView block={block} ctx={ctx} ui={ui} active={active} onSelect={select} depth={depth} />;
 }
 
 /** A dialog screen or a widget on a dashboard keeps the open tab in memory, as it always has. */
-function MemoryTabs({ block, ctx, ui }: { block: Extract<Block, { type: 'tabs' }>; ctx: ViewContext; ui: LayoutUi }) {
+function MemoryTabs({ block, ctx, ui, depth }: { block: Extract<Block, { type: 'tabs' }>; ctx: ViewContext; ui: LayoutUi; depth: number }) {
   const [active, setActive] = useState(block.tabs[0]?.id);
-  return <TabsView block={block} ctx={ctx} ui={ui} active={active} onSelect={setActive} />;
+  return <TabsView block={block} ctx={ctx} ui={ui} active={active} onSelect={setActive} depth={depth} />;
 }
 
-function TabsView({ block, ctx, ui, active, onSelect }: {
-  block: Extract<Block, { type: 'tabs' }>; ctx: ViewContext; ui: LayoutUi; active: string | undefined; onSelect: (id: string) => void;
+function TabsView({ block, ctx, ui, active, onSelect, depth }: {
+  block: Extract<Block, { type: 'tabs' }>; ctx: ViewContext; ui: LayoutUi; active: string | undefined; onSelect: (id: string) => void; depth: number;
 }) {
   const base = useId().replace(/:/g, '');
   const refs = useRef<(HTMLButtonElement | null)[]>([]);
@@ -287,7 +289,9 @@ function TabsView({ block, ctx, ui, active, onSelect }: {
       {/* keyed by tab: the editors of two tabs must not share their state */}
       <div role="tabpanel" id={`${base}-panel-${tab.id}`} aria-labelledby={`${base}-tab-${tab.id}`} tabIndex={0} key={tab.id}>
         <TabSelectContext.Provider value={onSelect}>
-          <LayoutBlocks blocks={tab.blocks} ctx={ctx} ui={ui} groupToolbar />
+          <TabDepthContext.Provider value={depth + 1}>
+            <LayoutBlocks blocks={tab.blocks} ctx={ctx} ui={ui} groupToolbar />
+          </TabDepthContext.Provider>
         </TabSelectContext.Provider>
       </div>
     </div>

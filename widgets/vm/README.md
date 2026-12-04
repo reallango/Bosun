@@ -2,9 +2,9 @@
 
 Finds the VM software on a Linux or Windows host, says plainly whether Bosun can use it as the account it logs in
 with, lists the virtual machines of the backends it can use, controls their power, creates VMs from an ISO or a cloud image,
-takes and restores snapshots, deletes them, opens a graphical console (libvirt/VNC and Hyper-V snapshot), and gathers
-all of it on a Manage page. **libvirt / KVM on Linux and Hyper-V on Windows are supported**; the other VM software a
-host runs is detected and reported with the reason, but not listed or controlled yet.
+deletes them, and opens a graphical console (libvirt/VNC and Hyper-V snapshot). **libvirt / KVM on Linux and
+Hyper-V on Windows are supported**; the other VM software a host runs is detected and reported with the reason, but not
+listed or controlled yet.
 
 ## What it looks for
 
@@ -133,12 +133,9 @@ a Dismiss button and is also cleared by the next Rescan, which stores a fresh sc
 One row per VM: `backend`, `id` (a UUID/GUID, see below), `name`, `state` (running, paused, shut off, saved or other),
 `vcpus`, `memory_mb`, `disk_gb` (best effort, `null` when the backend does not say), `uptime` (seconds, only while
 running), `uptime_text`, `detail_text` (the one line the row shows), `autostart` (`always`, `if-running`, `never` or
-`null`), `os` (best effort), `kind`, `access`, `dynamic_memory` (Hyper-V's flag, `null` on libvirt), `nics` (the
-adapters: `id`, `name`, `mac`, `network` and a display `label`), `nics_text` (one line for the table),
-`snapshot_count` and `current_snapshot`. The NIC list is read with `virsh domiflist` on libvirt and
-`Get-VMNetworkAdapter` on Hyper-V. The snapshot fields cost one `virsh snapshot-list --name` per libvirt VM (and one
-`virsh snapshot-current --name` only when there is a snapshot) or one `Get-VMSnapshot` per Hyper-V VM; they are inside
-the same 35-second budget as the other per-domain calls, and stay `null`/empty when that budget is spent.
+`null`), `os` (best effort), `kind`, `access`, `dynamic_memory` (Hyper-V's flag, `null` on libvirt) and `nics` (the
+adapters: `id`, `name`, `mac`, `network` and a display `label`). The NIC list is read with `virsh domiflist` on libvirt
+and `Get-VMNetworkAdapter` on Hyper-V.
 
 The row is a list entry with a compact action menu, not one column per action: `row.inline` shows one button at the
 smallest widget size, two at the default and medium sizes and four when the widget is large, and the remaining actions
@@ -222,8 +219,8 @@ The ISO list comes from the configured folders: `/var/lib/libvirt/images` and `/
 **New VM from a cloud image (libvirt).** Ubuntu 24.04 and Debian 12 are downloaded from their official URLs, checked
 against the project's sums file (SHA-256 for Ubuntu, SHA-512 for Debian), and cached per host in
 `<default pool>/bosun-cloud/`. The form adds a
-user name, an SSH public key and/or a password. The password is hashed in core with SHA-512 crypt (widget API level 23's
-`hash` parameter) and only the `$6$...` hash reaches cloud-init's `passwd:`; the plain password never reaches the host, a
+user name, an SSH public key and/or a password. The password is hashed in core with SHA-512 crypt (the `hash` parameter, added at
+widget API level 23) and only the `$6$...` hash reaches cloud-init's `passwd:`; the plain password never reaches the host, a
 command line or a job log. The script creates a qcow2 overlay (`qemu-img create -F qcow2 -b <base>`) and runs
 `virt-install --import --cloud-init user-data=...`, with qemu-guest-agent for the guest IP. Hyper-V cloud images are the
 documented follow-up: they need a VHDX cloud image (or a qemu-img conversion) and a NoCloud seed ISO, so Windows creates
@@ -270,7 +267,10 @@ callers as `vm__settings`.
   and disconnect may run. A missing switch is reported with the switches the host does offer.
 
 Adapters are identified by their Hyper-V name or their libvirt MAC address. The network choice comes from the same
-inventory the create forms use, so a Hyper-V switch and a libvirt network or bridge are never mixed up.
+inventory the create forms use, so a Hyper-V switch and a libvirt network or bridge are never mixed up. On libvirt the
+picker also offers `direct=<nic>` (macvtap, so the VM sits on the LAN without a host bridge; the host cannot reach the
+guest), and the dialog takes a `vlan` tag for an Open vSwitch bridge. See **Host networks** below for the VLAN routes
+on each platform.
 
 ### Snapshots
 
@@ -357,7 +357,7 @@ the checkpoint type.
 ### Manage page
 
 The package's menu has **Manage**, a `page` screen titled "Virtual machines on {server.name}". It is additive: the
-existing list, dashboard look and dialogs keep working. It loads `vms`, `inventory` and `snapshots` once, shows a job
+existing list, dashboard look and dialogs keep working. It loads `vms`, `inventory`, `snapshots` and `networks` once, shows a job
 progress line, and has six tabs:
 
 - **Overview**: running/total VMs, usable backends, snapshots and ISOs; the scan time, access and host; notices for a
@@ -371,9 +371,188 @@ progress line, and has six tabs:
   Delete with children and Rename actions. Taking a snapshot stays in the per-VM dialog, which has the create form.
 - **Images**: the ISOs and cached cloud images from `inventory`, with the download/fetch buttons. Deleting an ISO file
   is deliberately not offered; remove it on the host.
-- **Networks** (tab id `networks`): read-only, exactly what `inventory` already reports (libvirt networks, host bridges,
-  Hyper-V switches). Full host network management is a separate task and will extend this tab.
+- **Networks** (tab id `networks`): full host network management: libvirt networks, Linux bridges/VLANs, Hyper-V
+  switches/NAT, per-VM adapter VLANs, their create/edit/delete actions, and the pending-change **Keep the change**
+  banner. The separate **Networks** page keeps the read-only Interfaces and Open vSwitch details.
 - **Backend**: the scan result table, install offer, restart notice, Scan/Rescan and access mode.
+
+## Host networks
+
+The **Networks** menu entry opens a page with four tabs: **Networks**, **Bridges & switches**, **VLANs** and
+**Interfaces**. It reads the `networks` dataset (cached 15 s, `vm.view`) and every change needs `vm.network`
+(admin, high risk). The page is a `kind: "page"` screen, so a later Manage page can move the same tab blocks into one of
+its tabs without changing them. The dataset is read on demand, not polled in the background.
+
+The **New network**, **New bridge**, **New VLAN** and **New switch** buttons open a dialog with the fields. **Edit** and
+**Delete** are row actions that open the same dialog on their tab. The dialog is the first confirmation; the action's own
+confirm dialog repeats the warning that matters (firewall rules, a host that can drop off, VMs that lose their network).
+
+### What the page reads
+
+**Linux (libvirt).** Physical NICs and bonds (name, MAC, link state, speed, IPv4/IPv6, whether the interface carries the
+default route, and whether it carries Bosun's own SSH session, derived from `$SSH_CONNECTION`), Linux bridges (members,
+addresses, STP and `vlan_filtering`), VLAN interfaces (parent and id), bonds (read-only), libvirt networks (`nat`,
+`route`, `bridge`, `isolated`, or a macvtap `forward mode='bridge'` with `<interface dev>`), the bridge, the IP and DHCP
+range, active/autostart/persistent and the number of VMs attached, Open vSwitch bridges when `ovs-vsctl` exists
+(read-only), the manager that owns each interface (NetworkManager, netplan + systemd-networkd, ifupdown or unmanaged),
+and Docker (`docker0`, `br-<12 hex>`, `veth*`) and libvirt (`virbr*`, `vnet*`, `macvtap*`) interfaces.
+
+**Windows (Hyper-V).** Hyper-V switches (name, External/Internal/Private, bound NIC, AllowManagementOS), the
+management-OS vNICs and their VLAN, NAT networks (`Get-NetNat`), physical adapters (and which one carries the default
+route or `$env:SSH_CONNECTION`) and every VM adapter's VLAN setting. Each row carries `owned_by` (bosun / libvirt /
+docker / hyperv / system) and `protected` with a reason.
+
+### Actions
+
+All actions are `vm.network`, appear as `vm__<action>` MCP tools, and have a confirmation that says what can drop. Every
+action prints what it changed and ends with `DONE …`, or prints the tool's error text as `ERROR: …` and exits non-zero.
+Re-running a create for an identical object is a no-op success.
+
+**libvirt networks (no host-network risk).** `net_create` makes a `nat`, `routed`, `isolated`, `bridge` (forward to an
+existing host bridge) or `direct` network (macvtap `forward mode='bridge'` on a physical NIC, the "attach VMs straight
+to the LAN" case). `nat` and `routed` take an IPv4 address/prefix; `isolated` takes one when it needs DHCP or a subnet,
+and without one it is a pure layer-2 switch with no dnsmasq. A DHCP range is optional. `net_start`,
+`net_stop`, `net_autostart`, `net_delete` and `net_edit` (DHCP range/autostart) manage it. A stop or delete is refused
+while VMs use the network unless `force` is set. The dialog warns that NAT/routed networks add firewall rules and, when
+Docker interfaces exist, that a new subnet can overlap a Docker network.
+
+**Linux host interfaces (risky).** `bridge_create` (name, optional uplink, STP, VLAN filtering) moves the uplink's IP
+configuration to the bridge; `bridge_delete` gives it back. `vlan_create` makes `<parent>.<id>` on a NIC or bond, with an
+optional bridge on top (`make_bridge` is on by default and uses `br-vlan<id>` when the name is empty) so VMs can join
+the VLAN; `vlan_delete` removes the VLAN and that bridge. Persistence
+goes through the manager that owns the host: NetworkManager (`nmcli` connections named `bosun-*`) or netplan (one file
+per object, `/etc/netplan/90-bosun-<name>.yaml`, mode 600). Other managers are reported as unsupported and the host
+actions refuse them. Bosun never edits a connection or netplan file it did not create, and it never touches a Docker- or
+libvirt-owned interface.
+
+**Hyper-V.** `switch_create` makes an External (choose a NIC, AllowManagementOS defaults to true), Internal or Private
+switch, with an optional management-OS VLAN; `switch_delete` and `switch_edit` (rename, AllowManagementOS, management
+VLAN) manage it. `switch_edit` finds the management vNIC by its switch, renames it to `vEthernet (<new switch>)` when
+the switch is renamed, and applies the management VLAN after that rename. An edit of an External switch that carries
+AllowManagementOS or the SSH NIC needs `i_understand` and arms a rollback of the name, AllowManagementOS and management
+VLAN; `switch_delete` needs `i_understand` for an External switch with AllowManagementOS and recreates it unless
+confirmed; `switch_edit` refuses to disable AllowManagementOS on an External switch because that can cut the host off. `nat_create` makes the Windows equivalent of
+a libvirt NAT network: an Internal switch, an IP on its `vEthernet` and `New-NetNat` for a prefix. It rejects a prefix
+that overlaps an existing NAT network or an address already on the host, before it creates anything, and removes the
+switch and address it created if a later step fails; `nat_delete` removes the NAT (the Internal switch is left in
+place). A switch with connected VMs is refused for deletion unless `force` is set.
+
+**VM adapter VLANs.** The per-VM **Hardware & network** action (and the settings screen) now takes `vlan`:
+
+- **Hyper-V**: `untagged`, `access <id>`, or `trunk <allowed list>[:<native id>]`, applied with
+  `Set-VMNetworkAdapterVlan`.
+- **libvirt**: `<vlan><tag>` only works on an Open vSwitch bridge (and SR-IOV). The action refuses a plain Linux bridge
+  and explains the alternative: create a VLAN bridge (`vlan_create` with `bridge=br-vlan<id>`) and connect the VM to
+  `bridge=br-vlan<id>`. On OVS it writes `<vlan><tag>` (access) or `<vlan trunk='yes'>` with the native id first.
+
+**Direct NICs.** `direct=<nic>` is now accepted by `create_iso`, `create_cloud` and `settings`; the network picker lists
+physical NICs as "LAN (direct) via <nic>". The host itself cannot reach a macvtap guest, because the traffic is between
+the NIC and the VM only.
+
+### Safety and rollback
+
+A change to the interface that carries the default route or Bosun's SSH session needs `i_understand` and runs with an
+automatic rollback. The same rule protects a bridge whose uplink is that interface and a VLAN on it. Docker- and
+libvirt-owned interfaces are refused outright.
+
+1. Before applying, the action writes a restore script under `${VM_ROOT}/run/bosun-net/` (mode 700) and arms a detached
+   timer with `systemd-run --on-active` (fallback: `setsid`/`nohup`). It records the token in
+   `pending`. The timer survives the SSH session dropping; a child of the shell would not.
+2. It applies the change and returns at once, leaving `pending` in place. It does **not** confirm itself: the session
+   that made the change may be the one that dies. A script that arms a rollback prints a machine-readable
+   `PENDING <token> <confirm_sec>` line before the change; only then does core run the action's `followUp`
+   (`net_confirm`) as a separate action over a new command/connection (the SSH pool reconnects when the old connection
+   is gone). A create or delete that needs no rollback prints no `PENDING` line, so core runs no follow-up and reports a
+   plain success. That new connection is the proof the host is still reachable; `net_confirm` checks that a default
+   route and the SSH address still exist before writing `confirmed-<token>`, removing `pending`, deleting the restore
+   script and stopping the transient `.timer` and `.service` units. A crash-safety timer is armed before the change for
+   `confirm_sec + 360 s`; when the action returns, `leave_pending` stops it and starts the real `confirm_sec` window
+   (unit suffix `-keep`), so a slow action cannot consume the confirmation time.
+3. If the action loses its SSH session after applying the change and before it prints `DONE`, core does not report a
+   plain failure: when the output contains the `PENDING` line, it retries `net_confirm` with that exact token over a new
+   connection for most of `confirm_sec` and reports "applied, waiting for confirmation (rolls back in N s if Bosun
+   cannot reconnect)". Without `PENDING` there was nothing staged, so no follow-up runs and no false warning appears.
+   An explicit token makes `net_confirm` look only at that token's state, never at an unrelated old `rolledback-*`
+   marker.
+4. If the follow-up cannot run (the host stays unreachable), the timer runs the restore script after `confirm_sec`
+   (default 180 s, 15–600; raise `bridge_create` if DHCP needs longer to settle). The script first checks
+   `confirmed-<token>` and `rolledback-<token>` and exits without changing anything when either exists, so a timer that
+   fires during a slow action or after a previous timer already rolled back cannot undo or repeat a change. Otherwise
+   it restores the previous configuration, writes `rolledback-<token>`, and removes `pending` and its own script. A late
+   `net_confirm` sees `rolledback-<token>` and reports "already rolled back" instead of keeping a change that is gone.
+   When the 30 s address safety net rolls back immediately, the action also stops the token's timer and service units
+   and runs `systemctl reset-failed` on them; the unit command ignores a restore script that has already been removed.
+   NetworkManager: delete the `bosun-*` connections it created and re-activate the original uplink connection. netplan:
+   remove the `90-bosun-*.yaml` file, the generated networkd drop-in, and **delete the virtual bridge/VLAN link before**
+   `netplan apply`, because `netplan apply` never removes a virtual link and cannot give an uplink its address back
+   while the uplink is still enslaved. A rollback of `vlan_delete`/`bridge_delete` recreates the deleted link and its
+   bridge before applying the restored file. The state directory is root-owned (Bosun creates it with sudo), so
+   `net_confirm` reads `pending` and writes the marker through `sudo -n` when the SSH user cannot read it directly.
+5. The Networks page shows a banner with a **Keep the change** button while a change is pending; it calls `net_confirm`
+   by hand when the automatic follow-up could not run. The MCP caller can also call `vm__net_confirm`. A confirmed
+   `bridge_delete`/`vlan_delete` removes the `backup-*.yaml` and `dropin-*` copy it made for a possible rollback.
+   Every host-network action prunes markers, restore scripts, backups and drop-in copies older than a day at its start,
+   and `net_confirm` does the same, so `/run/bosun-net` does not grow without bound.
+6. When a bridge takes over a DHCP uplink, it reuses the **exact** DHCPv4 client identity, not just the MAC.
+   systemd-networkd: the lease at `/run/systemd/netif/leases/<ifindex>` is read (through `sudo -n` when needed). If its
+   `CLIENTID` starts with `01`, netplan's `dhcp-identifier: mac` is enough. If it starts with `ff` (DUID + IAID), Bosun
+   writes `/etc/systemd/network/10-netplan-<bridge>.network.d/50-bosun-dhcp.conf` with
+   `[DHCPv4] ClientIdentifier=duid` and `IAID=<the 4 bytes after ff>`; the machine's DUID stays the same. The directory
+   is mode 0755 and the file 0644: systemd-networkd reads it as the unprivileged `systemd-network` user, and a 0600
+   drop-in makes networkd ignore the whole `.network` (the bridge stays `unmanaged` and gets no address). The drop-in
+   contains no secret and is removed on delete and by the rollback. NetworkManager copies the active connection's
+   `ipv4.dhcp-client-id` and `ipv4.dhcp-iaid`. After applying, the action waits up to 30 s for the bridge's IPv4; if the
+   uplink's old address is not there, it rolls back immediately and fails with "the bridge got <new> instead of <old>;
+   rolled back". When there is no address at all it includes the `networkctl` state, for example "br-t5 is unmanaged by
+   systemd-networkd and has no IPv4 address (expected <old>); rolled back", rather than leaving the host unreachable for
+   the whole confirmation window. Netplan has no DHCPv6 MAC client-id setting, so
+   DHCPv6 keeps the host's DUID; the same file turns `dhcp4`/`dhcp6` off on the uplink so it does not keep competing
+   for its old lease.
+7. Netplan files are read through the same elevation as the writes. Ubuntu 24.04 writes `/etc/netplan/*.yaml` as
+   root:root 0600; a file Bosun cannot read is a hard failure before anything is written, never "this interface has no
+   address" (which would put `dhcp4: true` on a bridge for a static host).
+
+On Windows the same design uses a `schtasks.exe` SYSTEM task that runs a generated rollback `.ps1` after `confirm_sec`.
+`switch_create` removes the new switch unless the confirm marker exists; `switch_delete` recreates an External switch
+with AllowManagementOS on its old NIC. A risky switch action prints the same `PENDING <token> <secs>` line; an Internal
+or Private switch create does not, so core does not run `net_confirm` for it. When it does run, `net_confirm` writes the
+marker and deletes the task. If the Task Scheduler is unavailable, the fallback is a detached process, which does not
+survive the session; the action says so in its output.
+
+Only `sudo -n` is used. Names are validated (`^[A-Za-z0-9][A-Za-z0-9._-]{0,14}$` for Linux interfaces, 15 characters
+max), VLAN ids 1–4094, and CIDRs/DHCP ranges are checked before anything runs. The package requires widget API level 24:
+that is the level that runs `followUp` after a successful action. An older Bosun refuses the package instead of
+silently dropping `followUp` and leaving a risky change unconfirmed.
+
+### VLAN approaches per platform
+
+| Platform | How a VM joins a VLAN | Notes |
+| --- | --- | --- |
+| libvirt + plain Linux bridge | `vlan_create` the VLAN and its bridge (`br-vlan<id>`), then `settings` with `bridge=br-vlan<id>` | libvirt cannot tag a VM on a plain bridge. |
+| libvirt + Open vSwitch | `settings` with `network=bridge=<ovs>` and `vlan=access:<id>` or `trunk:<list>[:<native>]` | libvirt writes `<vlan><tag>`; OVS must already exist (read-only here). |
+| libvirt + macvtap | `direct=<nic>` in create/settings | The VM sits on the LAN; the host cannot reach the guest. |
+| Hyper-V | `settings` `vlan=untagged`, `access:<id>` or `trunk:<list>[:<native>]` | Uses `Set-VMNetworkAdapterVlan`; no power-off needed. |
+
+### Network limitations
+
+- **Live-tested on Ubuntu 24.04 (netplan + systemd-networkd, cloud-init DHCP) and Windows Server 2025 (Hyper-V).** The
+  automated tests use captured `ip -j addr`/`ip -j link`/`ip -j route` and PowerShell JSON fixtures; NetworkManager,
+  libvirt-bridge and macvtap paths remain fixture-tested and should be tried on a non-production host first.
+- A netplan bridge copies the uplink's MAC and, when a netplan file gives it a static address, that address and the
+  current default gateway. For DHCP it reuses the lease's exact client identity (MAC or DUID+IAID) and checks the old
+  address after applying; a mismatch is rolled back immediately. Adjust the generated `90-bosun-*.yaml` if the host uses
+  a non-netplan static configuration.
+- The NetworkManager bridge path moves the uplink's IPv4 address, gateway and DNS best-effort; IPv6 and policy routing
+  may need manual changes.
+- On netplan, a bridge over an uplink that already has its own netplan file (for example a cloud-init file) can
+  conflict; Bosun will not edit that file, so remove or merge it first. NetworkManager does not have this problem because
+  Bosun creates its own slave connection.
+- ifupdown is detected but host changes are refused (no safe writer for `/etc/network/interfaces`).
+- Open vSwitch bridges are read-only: the page lists them, but creating or deleting one is not implemented.
+- `net_edit` changes the DHCP range with `virsh net-update`; very old libvirt versions may not offer it.
+- `nat_delete` on Windows removes the NAT but leaves the Internal switch.
+- The rollback timer is only armed for a change to the default-route/SSH interface. A change to another interface is
+  applied directly; the action still prints what it changed.
 
 ### Limitations
 
@@ -455,18 +634,22 @@ single printable `display_key` is logged as "key 1 character"; named combination
 
 ### MCP datasets
 
-The package exposes two read-only MCP datasets. `vm__vms` (`vm.view`) runs the same `vms` script and returns the same
-row shape as the widget list; its `backends` argument is the scan's `usable_csv` (for example `hyperv` or `libvirt`) and
-`access` is optional. `vm__snapshots` (`vm.view`) runs the `snapshots` script for one VM (`backend`, `id`) or for the
-usable backends (`backends`); it is on demand, never polled. Datasets cannot read stored widget settings, so the MCP
-caller passes the scan result explicitly after `vm__scan`; the tool is not a hidden second scanner. A stored `scan`
-dataset is not possible with the current dataset runtime: a dataset script only receives its declared parameters, so it
-would either rerun `detect` (a scan, not the stored result) or collide with the existing `vm__scan` action.
+The package exposes three read-only MCP datasets. `vm__vms` (`vm.view`) runs the same `vms` script and returns the same
+row shape as the widget list; `vm__networks` (`vm.view`) runs `networks` and returns the host networks, bridges, VLANs,
+libvirt networks, Hyper-V switches, NAT networks and per-VM adapter VLANs described under **Host networks**; and
+`vm__snapshots` (`vm.view`) runs the `snapshots` script for one VM (`backend`, `id`) or for the usable backends
+(`backends`). All three are on demand, never polled. Their `backends` argument is the scan's `usable_csv` (for example
+`hyperv` or `libvirt`); `access` is optional. Datasets cannot read stored widget settings, so the MCP caller passes the
+scan result explicitly after `vm__scan`; the tool is not a hidden second scanner. A stored `scan` dataset is not possible
+with the current dataset runtime: a dataset script only receives its declared parameters, so it would either rerun
+`detect` (a scan, not the stored result) or collide with the existing `vm__scan` action.
 
 Every action is also a tool named `vm__<action>`. The snapshot tools are `vm__snapshot_create`, `vm__snapshot_revert`,
 `vm__snapshot_delete`, `vm__snapshot_rename` and `vm__checkpoint_settings`; each takes `backend` and `id` (the VM), and
 the script parameters documented above. A tool call is audited like the button, and a revert or delete still needs its
-confirmation flag when the MCP caller asks for one.
+confirmation flag when the MCP caller asks for one. The network actions are exposed as `vm__net_create`,
+`vm__bridge_create`, `vm__vlan_create`, `vm__switch_create`, `vm__nat_create`, `vm__net_confirm` and their
+start/stop/delete/edit siblings.
 
 ## Permissions
 
@@ -481,6 +664,9 @@ confirmation flag when the MCP caller asks for one.
 - `vm.console` (operator, high risk): open a VM's graphical console and, through MCP, click and type inside the guest. It is
   as powerful as control of the VM. Sessions are bound to the user, expire, close with the tab, and are audited.
 - `vm.manage` (admin, high risk): create a VM from an ISO or a cloud image, and delete a VM and (when asked) its disks.
+- `vm.network` (admin, high risk): create, change and delete the host's libvirt networks, bridges, VLANs, Hyper-V
+  switches and NAT networks. It can change the host's own network and cut Bosun's SSH session off; a change to the
+  default-route/SSH interface needs `i_understand` and is rolled back unless confirmed.
 
 ## Tests
 
@@ -490,7 +676,9 @@ The shell tests in `src/lib/widgets/vm-package.test.ts` set `BOSUN_TEST_ROOT` to
 `docker`, `podman`). The scripts never read the machine running the tests, so the same suite passes on the Alpine image
 build. The snapshot tests use a stateful `virsh` stub whose snapshot list, info and dumpxml reflect deletes, so the
 retention, deepest-first delete and rename tests exercise the real control flow; the Hyper-V checkpoint scripts are
-checked for the cmdlets and rules they must contain (no PowerShell host is needed).
+checked for the cmdlets and rules they must contain (no PowerShell host is needed). The network tests add captured
+`ip -j addr`/`ip -j link`/`ip -j route` and PowerShell JSON fixtures, and parse every `.ps1` (including the network
+scripts) with the PowerShell parser when `pwsh` is available.
 
 ## Files
 
@@ -518,6 +706,16 @@ per supported backend, and the scan/install fragments, inserted at the top of ea
 - `scripts/delete-vm.sh` / `delete-vm.ps1`: delete, with the typed-name and disk-safety rules.
 - `scripts/download-iso.sh` / `download-iso.ps1`, `scripts/fetch-image.sh` / `fetch-image.ps1`: checksum-checked
   downloads; `scripts/install-swtpm.sh` installs the Windows 11 TPM on libvirt.
+- `scripts/networks.sh` / `networks.ps1`: the host networks dataset (physical NICs, bridges, VLANs, bonds, libvirt
+  networks, OVS, Hyper-V switches, NAT networks and per-VM adapter VLANs). One JSON object.
+- `scripts/net-libvirt.sh`: libvirt network create/start/stop/autostart/delete/edit.
+- `scripts/net-host.sh`: Linux bridge and VLAN create/delete through NetworkManager or netplan, with the detached
+  rollback timer. `scripts/net-confirm.sh` keeps a pending change.
+- `scripts/net-switch.ps1`: Hyper-V switch and NAT create/delete, with the scheduled-task rollback.
+  `scripts/net-switch-edit.ps1`: switch rename, AllowManagementOS and management VLAN (with rollback).
+  `scripts/net-confirm.ps1` keeps a pending change.
+- `scripts/lib/net_common.sh` and `scripts/lib/net_hyperv.ps1`: the shared network helpers (classification, protection,
+  CIDR/DHCP/VLAN validation, JSON row building, rollback).
 - `scripts/console-input.ps1`: one Hyper-V pointer event or VK `keyseq` batch for the snapshot console.
 - `scripts/vms.sh` / `scripts/vms.ps1`: the list of the usable backend ids given as `backends=a,b` and `access`. One JSON
   object with `vms`, `running_vms`, the per-backend status and the missing ones.

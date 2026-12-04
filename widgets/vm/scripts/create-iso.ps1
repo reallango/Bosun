@@ -23,7 +23,10 @@ try {
   if ($disk -notmatch '^[0-9]{1,5}$') { throw 'disk size must be a whole number of GB' }
   if ($ostype -notin @('win11', 'windows', 'linux', 'other')) { throw 'unknown OS type' }
   if (-not (Test-Path -LiteralPath $iso -PathType Leaf)) { throw ('the ISO was not found on this host: ' + $iso) }
-  if ($network -ne 'none' -and $network -notmatch '^switch=.+$') { throw 'invalid network choice' }
+  if ($network -ne 'none' -and $network -notmatch '^switch=.+$') {
+    if ($network -match '^direct=') { throw 'a direct NIC (macvtap) is a libvirt feature; on Hyper-V pick a virtual switch' }
+    throw 'invalid network choice'
+  }
   if (Get-VM -Name $name -ErrorAction SilentlyContinue) { throw ('a VM named ' + $name + ' already exists') }
   $switch = $null
   if ($network -ne 'none') {

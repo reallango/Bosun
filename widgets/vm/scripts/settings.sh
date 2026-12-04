@@ -11,6 +11,7 @@ dynamic_memory=${BOSUN_PARAM_dynamic_memory:-}
 nic_action=${BOSUN_PARAM_nic_action:-}
 network=${BOSUN_PARAM_network:-none}
 nic=${BOSUN_PARAM_nic:-}
+vlan=${BOSUN_PARAM_vlan:-}
 access=${BOSUN_PARAM_access:-}
 [ "$access" = sudo ] || access=''
 
@@ -20,7 +21,24 @@ case "$cpus" in ''|*[!0-9]*) [ -z "$cpus" ] || fail 'CPUs must be a whole number
 case "$memory_mb" in ''|*[!0-9]*) [ -z "$memory_mb" ] || fail 'memory must be a whole number of MiB' ;; esac
 case "$dynamic_memory" in '') ;; *) fail 'dynamic memory is a Hyper-V setting' ;; esac
 case "$nic_action" in ''|add|connect|disconnect|remove) ;; *) fail 'unknown network action' ;; esac
-case "$network" in none|network=?*|bridge=?*) ;; *) fail 'invalid network choice' ;; esac
+case "$network" in none|network=?*|bridge=?*|direct=?*) ;; *) fail 'invalid network choice' ;; esac
+lv_vlan_valid() {
+  case "$1" in
+    ''|untagged) return 0 ;;
+    access:*) _v=${1#access:}; case "$_v" in ''|*[!0-9]*) return 1 ;; esac; [ "$_v" -ge 1 ] && [ "$_v" -le 4094 ] ;;
+    trunk:*)
+      _rest=${1#trunk:}; _list=${_rest%%:*}; _native=''
+      case "$_rest" in *:*) _native=${_rest##*:} ;; esac
+      [ -n "$_list" ] || return 1
+      case "$_list" in *[!0-9,]*) return 1 ;; esac
+      for _x in $(printf '%s' "$_list" | tr ',' ' '); do { [ "$_x" -ge 1 ] && [ "$_x" -le 4094 ]; } || return 1; done
+      if [ -n "$_native" ]; then case "$_native" in *[!0-9]*) return 1 ;; esac; { [ "$_native" -ge 1 ] && [ "$_native" -le 4094 ]; } || return 1; fi
+      ;;
+    *) return 1 ;;
+  esac
+}
+lv_vlan_valid "$vlan" || fail 'invalid VLAN setting (untagged, access:<id> or trunk:<list>[:<native>])'
+[ -z "$vlan" ] || [ "$vlan" = untagged ] || [ -n "$nic_action" ] || fail 'a VLAN tag needs a network adapter action (add or connect)' 
 case "$nic" in
   '') ;;
   [0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]:[0-9A-Fa-f][0-9A-Fa-f]) ;;
@@ -51,6 +69,7 @@ if [ "$nic_action" = add ] || [ "$nic_action" = connect ]; then
   case "$network" in
     network=*) for _n in $($virsh_cmd net-list --all --name 2>/dev/null); do [ "$_n" = "$_net" ] && _found=true; done ;;
     bridge=*) if have ip; then for _n in $(ip -o link show type bridge 2>/dev/null | sed -n 's/^[0-9]*: \([^:@]*\).*/\1/p'); do [ "$_n" = "$_net" ] && _found=true; done; fi ;;
+    direct=*) if have ip && ip link show "$_net" >/dev/null 2>&1; then _found=true; fi ;;
   esac
   [ "$_found" = true ] || fail "the network or bridge $_net was not found on this host"
 fi
@@ -95,7 +114,11 @@ update_nic() {
     /<interface[ >]/ { sub(/type=[^ >]+/, "type=\047" t "\047"); print; next }
     /<source[ >]/ { next }
     /<link[ >]/ { next }
-    /<\/interface>/ { print "  <source " (t == "network" ? "network" : "bridge") "=\047" s "\047/>"; print "  <link state=\047up\047/>"; print; next }
+    /<\/interface>/ {
+      if (t == "direct") print "  <source dev=\047" s "\047 mode=\047bridge\047/>";
+      else print "  <source " (t == "network" ? "network" : "bridge") "=\047" s "\047/>";
+      print "  <link state=\047up\047/>"; print; next
+    }
     { print }
   ' > "$_xml" || { rm -f "$_xml"; fail 'cannot build the adapter XML'; }
   _err=$(mktemp 2>/dev/null) || { rm -f "$_xml"; fail 'cannot create a temporary file'; }
@@ -110,6 +133,54 @@ update_nic() {
   rm -f "$_err" "$_xml"
 }
 
+vlan_element() {
+  # Print the <vlan> element for the chosen tag, indented for an <interface> block.
+  case "$vlan" in
+    access:*) printf "  <vlan>\n    <tag id='%s'/>\n  </vlan>\n" "${vlan#access:}" ;;
+    trunk:*)
+      _rest=${vlan#trunk:}; _list=${_rest%%:*}; _native=''
+      case "$_rest" in *:*) _native=${_rest##*:} ;; esac
+      printf "  <vlan trunk='yes'>\n"
+      [ -n "$_native" ] && printf "    <tag id='%s'/>\n" "$_native"
+      for _x in $(printf '%s' "$_list" | tr ',' ' '); do [ "$_x" = "$_native" ] && continue; printf "    <tag id='%s'/>\n" "$_x"; done
+      printf "  </vlan>\n" ;;
+  esac
+}
+vlan_requires_ovs() {
+  # libvirt only supports <vlan><tag> on an Open vSwitch bridge (or SR-IOV). A plain Linux bridge cannot carry a tag.
+  case "$network" in
+    bridge=*) ;;
+    *) fail 'VLAN tagging on libvirt needs an Open vSwitch bridge (network=bridge=<ovs>); for a plain Linux bridge attach the VM to that VLAN bridge instead (bridge=br-vlan<id>)' ;;
+  esac
+  if ! have ovs-vsctl || ! ovs-vsctl br-exists "$_net" 2>/dev/null; then
+    fail "the bridge $_net is not Open vSwitch; libvirt cannot tag a VM on a plain Linux bridge. Create a VLAN bridge (for example br-vlan100) on the Networks page and connect the VM to bridge=br-vlan100 instead"
+  fi
+}
+attach_vlan() {
+  _xml=$(mktemp 2>/dev/null) || fail 'cannot create a temporary file'
+  { printf "<interface type='bridge'>\n"; printf "  <source bridge='%s'/>\n" "$_net"; vlan_element; printf "  <model type='virtio'/>\n</interface>\n"; } > "$_xml" || { rm -f "$_xml"; fail 'cannot build the adapter XML'; }
+  _err=$(mktemp 2>/dev/null) || { rm -f "$_xml"; fail 'cannot create a temporary file'; }
+  if ! $virsh_cmd attach-device "$id" "$_xml" --config $_live >/dev/null 2>"$_err"; then
+    _why=$(lv_error_reason "$_err"); rm -f "$_err" "$_xml"
+    fail "libvirt refused the VLAN adapter: ${_why:-no reason given}"
+  fi
+  rm -f "$_err" "$_xml"
+}
+update_vlan() {
+  _blockf=$(mktemp 2>/dev/null) || fail 'cannot create a temporary file'
+  _vlanf=$(mktemp 2>/dev/null) || { rm -f "$_blockf"; fail 'cannot create a temporary file'; }
+  _xml=$(mktemp 2>/dev/null) || { rm -f "$_blockf" "$_vlanf"; fail 'cannot create a temporary file'; }
+  lv_nic_xml "$id" "$nic" > "$_blockf"
+  [ -s "$_blockf" ] || { rm -f "$_blockf" "$_vlanf" "$_xml"; fail "the adapter $nic was not found on this VM"; }
+  vlan_element > "$_vlanf"
+  awk -v vf="$_vlanf" 'BEGIN { while ((getline l < vf) > 0) v = v l "\n" } /<vlan/ { inv=1; next } inv { if (/<\/vlan>/) inv=0; next } /<\/interface>/ { printf "%s", v; print; next } { print }' "$_blockf" > "$_xml"
+  _err=$(mktemp 2>/dev/null) || { rm -f "$_blockf" "$_vlanf" "$_xml"; fail 'cannot create a temporary file'; }
+  if ! $virsh_cmd update-device "$id" "$_xml" --config $_live >/dev/null 2>"$_err"; then
+    _why=$(lv_error_reason "$_err"); rm -f "$_blockf" "$_vlanf" "$_xml" "$_err"
+    fail "libvirt refused the VLAN tag: ${_why:-no reason given}"
+  fi
+  rm -f "$_blockf" "$_vlanf" "$_xml" "$_err"
+}
 _live=''
 [ "$running" = true ] && _live='--live'
 changes=''
@@ -133,17 +204,31 @@ if [ -n "$memory_mb" ]; then
 fi
 case "$nic_action" in
   add)
-    change attach-interface "$id" --type "${network%%=*}" --source "$_net" --model virtio --config $_live
-    changes="$changes; added an adapter on $network" ;;
+    if [ -n "$vlan" ] && [ "$vlan" != untagged ]; then
+      vlan_requires_ovs
+      attach_vlan
+      changes="$changes; added an adapter on $network with VLAN $vlan"
+    elif [ "${network%%=*}" = direct ]; then
+      change attach-interface "$id" --type direct --source "$_net" --mode bridge --model virtio --config $_live
+      changes="$changes; added an adapter on $network"
+    else
+      change attach-interface "$id" --type "${network%%=*}" --source "$_net" --model virtio --config $_live
+      changes="$changes; added an adapter on $network"
+    fi ;;
   connect)
     _newtype=${network%%=*}
-    if [ "$_nic_type" = "$_newtype" ] && [ "$_nic_source" = "$_net" ]; then
+    if [ -n "$vlan" ] && [ "$vlan" != untagged ]; then
+      vlan_requires_ovs
+      update_vlan
+      changes="$changes; connected $nic to $network with VLAN $vlan"
+    elif [ "$_nic_type" = "$_newtype" ] && [ "$_nic_source" = "$_net" ]; then
       [ "$running" = true ] && change domif-setlink "$id" "$nic" up
       change domif-setlink "$id" "$nic" up --config
+      changes="$changes; connected $nic to $network"
     else
       update_nic "$_newtype" "$_net"
-    fi
-    changes="$changes; connected $nic to $network" ;;
+      changes="$changes; connected $nic to $network"
+    fi ;;
   disconnect)
     [ "$running" = true ] && change domif-setlink "$id" "$nic" down
     change domif-setlink "$id" "$nic" down --config

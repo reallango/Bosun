@@ -37,6 +37,31 @@ export function actionResultMessage(
   return result.success ? result.protocol.done : null;
 }
 
+/**
+ * The machine-readable line a host-network script prints when it has staged a rollback. `PENDING <token> <seconds>`
+ * means core should run the follow-up confirmation with that token; `CONFIRMED <token>` cancels it when the action
+ * finished without leaving a pending change (idempotent no-op). Without a PENDING line there is nothing to confirm.
+ */
+export function pendingChange(stdout: string): { token: string; confirmSec: number } | null {
+  let pending: { token: string; confirmSec: number } | null = null;
+  const confirmed = new Set<string>();
+  for (const raw of stdout.split(/\r?\n/)) {
+    const line = raw.trim();
+    const p = /^PENDING[ \t]+([A-Za-z0-9._-]+)[ \t]+(\d+)$/.exec(line);
+    if (p) { pending = { token: p[1], confirmSec: Number(p[2]) }; continue; }
+    const c = /^CONFIRMED[ \t]+([A-Za-z0-9._-]+)$/.exec(line);
+    if (c) confirmed.add(c[1]);
+  }
+  return pending && !confirmed.has(pending.token) ? pending : null;
+}
+
+/** The route wraps a result as `{ data: { success, message } }` and an error as `{ error: { message } }`. */
+export function followUpOutcome(json: unknown): { success: boolean; message: string | null } {
+  const body = json as { data?: { success?: unknown; message?: unknown }; error?: { message?: unknown } } | null;
+  const message = body?.data?.message ?? body?.error?.message;
+  return { success: body?.data?.success === true, message: typeof message === 'string' ? message : null };
+}
+
 export interface ActionBody { params?: unknown; confirm?: unknown; ref?: unknown; widgetId?: unknown; origin?: unknown; savedFrom?: unknown }
 
 /** A restart command returns before the host goes down; give it time to come back before the forced poll. */
@@ -44,7 +69,7 @@ const POWER_RESTART_SETTLE_MS = 15_000;
 
 export async function runWidgetAction(
   auth: TokenPayload, serverId: string, loaded: LoadedSpec, action: ActionSpec, body: ActionBody,
-  opts: { ip?: string; approvedBy?: string; requestId?: string; secrets?: Record<string, string> } = {},
+  opts: { ip?: string; approvedBy?: string; requestId?: string; secrets?: Record<string, string>; followUp?: boolean } = {},
 ): Promise<NextResponse> {
   const widgetType = loaded.type;
   const actionId = action.id;
@@ -214,7 +239,7 @@ export async function runWidgetAction(
           }
         }
         const r = await runScript(serverId, loaded, prepared.scriptId, prepared.args, { credentials: prepared.credentials, secrets: opts.secrets });
-        const ran = r.success && !r.protocol.error;
+        let ran = r.success && !r.protocol.error;
         if (ran && action.stores === 'data') await storeActionData(serverId, loaded.type, loaded.spec.data, instance?.id, r.stdout);
         let saved: { ok: true; keys: string[] } | { ok: false; error: string } | null = null;
         if (ran && action.stores === 'config') {
@@ -225,6 +250,53 @@ export async function runWidgetAction(
         }
         // The action changed something on the host: have the poller look again now (state and data), not at its next period.
         if (ran && action.after === 'refresh') await rqlite.execute('UPDATE servers SET poll_requested_at = ? WHERE id = ?', [Date.now(), serverId]).catch(() => undefined);
+        const explained = r.protocol.error ? await explainElevatedFor(r.protocol.error, action, loaded.spec.actions) : null;
+        let message = actionResultMessage({ success: ran, protocol: r.protocol }, explained);
+        // A follow-up runs as a separate action, so it is a new command on the host (the pool reconnects when the
+        // connection the first action used is gone). This is how a risky network change is confirmed from outside the
+        // session that made it; when it fails, the detached rollback timer restores the old configuration.
+        let followUp: { action: string; success: boolean; message: string | null } | undefined;
+        // A network action that changes the host can lose the SSH session after it applied the change and before it
+        // printed DONE. The script leaves `pending` and a detached rollback; a new connection must confirm it. Retry
+        // the follow-up for most of the rollback window so the change is kept when the host is reachable again.
+        const droppedAfterApply = !ran && !r.protocol.done && !r.protocol.error;
+        // Only a script that actually armed a rollback prints PENDING; a plain create/delete has nothing to confirm.
+        const pending = pendingChange(r.stdout);
+        if (action.followUp && !opts.followUp && pending && (ran || droppedAfterApply)) {
+          const target = loaded.spec.actions.find(a => a.id === action.followUp);
+          if (target) {
+            const params: Record<string, unknown> = {};
+            for (const [name, p] of Object.entries(target.params)) {
+              const given = body.params && typeof body.params === 'object' ? (body.params as Record<string, unknown>)[name] : undefined;
+              params[name] = given === undefined ? p.default : given;
+            }
+            if ('token' in target.params) params.token = pending.token;
+            const confirmSec = Math.min(600, Math.max(15, pending.confirmSec || 180));
+            const retryUntil = Date.now() + Math.max(2, confirmSec - 15) * 1000;
+            let outcome = { success: false, message: null as string | null };
+            for (;;) {
+              const res = await runWidgetAction(auth, serverId, loaded, target, { params, widgetId: body.widgetId }, { ...opts, followUp: true });
+              outcome = followUpOutcome(await res.clone().json().catch(() => null));
+              const text = outcome.message ?? '';
+              // These two are answers, not transient connection failures: retrying cannot change them.
+              if (text.startsWith('No network change is waiting') || text.includes('already rolled back')) break;
+              if (outcome.success || Date.now() >= retryUntil) break;
+              await new Promise(resolve => setTimeout(resolve, 2000));
+            }
+            followUp = { action: target.id, success: outcome.success, message: outcome.message };
+            if (outcome.success) {
+              if (!ran) { ran = true; message = 'The change was applied before the connection dropped; confirmed by a new connection.'; }
+              else message = `${message ? `${message} ` : ''}Confirmed by a new connection.`.trim();
+            } else if (!ran && !(outcome.message ?? '').startsWith('No network change is waiting')) {
+              // The action did apply (there was a pending change) but the host has not answered the follow-up yet.
+              // Keep the success result: the detached timer rolls it back if Bosun never reconnects.
+              ran = true;
+              message = `The change was applied, waiting for confirmation (rolls back in ${confirmSec} s if Bosun cannot reconnect).`;
+            } else {
+              message = `${message ? `${message} ` : ''}The confirmation (${target.id}) failed${followUp.message ? `: ${followUp.message}` : ''}; the change will be rolled back unless you confirm from the Networks page.`.trim();
+            }
+          }
+        }
         if (ran) await invalidateActionDatasets(serverId, widgetType, action);
         await logAudit({
           userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: ran && (!saved || saved.ok) ? 'success' : 'failure',
@@ -236,9 +308,7 @@ export async function runWidgetAction(
           durationMs: Date.now() - started, ipAddress: ip,
         });
         if (saved && !saved.ok) return fail(saved.error, 500, 'CONFIG_NOT_STORED');
-        const explained = r.protocol.error ? await explainElevatedFor(r.protocol.error, action, loaded.spec.actions) : null;
-        const message = actionResultMessage({ success: ran, protocol: r.protocol }, explained);
-        return ok({ success: ran, output: r.stdout, error: r.stderr, exitCode: r.exitCode, timedOut: r.timedOut, message });
+        return ok({ success: ran, output: r.stdout, error: r.stderr, exitCode: r.exitCode, timedOut: r.timedOut, message, ...(followUp ? { followUp } : {}) });
       } catch (error) {
         await logAudit({
           userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: 'failure',

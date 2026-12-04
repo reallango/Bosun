@@ -1,0 +1,5 @@
+[
+  { "Name": "Default Switch", "SwitchType": "Internal", "NetAdapterInterfaceDescription": "", "AllowManagementOS": true },
+  { "Name": "External", "SwitchType": "External", "NetAdapterInterfaceDescription": "Intel(R) Ethernet Connection", "AllowManagementOS": true },
+  { "Name": "Private", "SwitchType": "Private", "NetAdapterInterfaceDescription": "", "AllowManagementOS": false }
+]

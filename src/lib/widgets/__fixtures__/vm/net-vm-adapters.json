@@ -1,0 +1,24 @@
+[
+  {
+    "VMName": "web",
+    "Name": "Network Adapter",
+    "SwitchName": "External",
+    "OperationMode": "Access",
+    "VlanId": 100,
+    "AllowedVlanIdList": "",
+    "NativeVlanId": 0,
+    "AccessVlanId": 100,
+    "AllowedVlanIdListString": ""
+  },
+  {
+    "VMName": "db",
+    "Name": "Network Adapter",
+    "SwitchName": "External",
+    "OperationMode": "Trunk",
+    "VlanId": 0,
+    "AllowedVlanIdList": "100,200",
+    "NativeVlanId": 100,
+    "AccessVlanId": 0,
+    "AllowedVlanIdListString": "100,200"
+  }
+]
