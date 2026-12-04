@@ -34,10 +34,8 @@ $out.nics = @($nics)
 $switches = @()
 foreach ($s in @(Get-VMSwitch -ErrorAction SilentlyContinue)) {
   $bound = ''
-  if ($s.NetAdapterInterfaceGuid) {
-    $a = Get-NetAdapter -InterfaceGuid $s.NetAdapterInterfaceGuid -ErrorAction SilentlyContinue
-    if ($a) { $bound = [string]$a.Name }
-  }
+  $a = NwSwitchAdapter $s
+  if ($a) { $bound = [string]$a.Name }
   if (-not $bound) { $bound = [string]$s.NetAdapterInterfaceDescription }
   $switches += [ordered]@{
     name = [string]$s.Name; type = [string]$s.SwitchType; bound_nic = $bound

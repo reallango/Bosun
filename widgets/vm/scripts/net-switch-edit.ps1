@@ -38,7 +38,8 @@ try {
       if ($mgmt_vlan -or ($new_name -and $new_name -ne $name)) { $mgmt = NwMgmtAdapter $name }
       $boundNic = ''
       if ([string]$sw.SwitchType -eq 'External') {
-        if ($sw.NetAdapterInterfaceGuid) { $ba = Get-NetAdapter -InterfaceGuid $sw.NetAdapterInterfaceGuid -ErrorAction SilentlyContinue; if ($ba) { $boundNic = [string]$ba.Name } }
+        $ba = NwSwitchAdapter $sw
+        if ($ba) { $boundNic = [string]$ba.Name }
         if (-not $boundNic) { $boundNic = [string]$sw.NetAdapterInterfaceDescription }
       }
       $risky = ([string]$sw.SwitchType -eq 'External' -and ([bool]$sw.AllowManagementOS -or (NwIsSshNic $boundNic)))

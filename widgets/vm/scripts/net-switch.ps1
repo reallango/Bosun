@@ -69,10 +69,8 @@ try {
       if ($risky) {
         if ($i_understand -ne 'true') { throw 'deleting this External switch removes the host management adapter; tick i_understand, and it is recreated in ' + $secs + 's unless confirmed' }
         $nicName = ''
-        if ($sw.NetAdapterInterfaceGuid) {
-          $a = Get-NetAdapter -InterfaceGuid $sw.NetAdapterInterfaceGuid -ErrorAction SilentlyContinue
-          if ($a) { $nicName = [string]$a.Name }
-        }
+        $a = NwSwitchAdapter $sw
+        if ($a) { $nicName = [string]$a.Name }
         if (-not $nicName) { $nicName = [string]$sw.NetAdapterInterfaceDescription }
         if (-not $nicName) { throw 'cannot find the NIC this External switch is bound to; delete it from Hyper-V Manager' }
         $token = NwArmRollback ('switch_delete ' + $name) @(("New-VMSwitch -Name '" + $name + "' -NetAdapterName '" + $nicName + "' -AllowManagementOS `$true")) $secs

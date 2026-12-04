@@ -2982,11 +2982,15 @@ exit 1
     fs.rmSync(path.join(state, 'pending'), { force: true });
     const marker = path.join(state, 'confirmed-old-token');
     const script = path.join(state, 'rollback-old-token.sh');
+    const backup = path.join(state, 'backup-bridge-old.yaml');
+    const dropin = path.join(state, 'dropin-bridge-old');
     fs.writeFileSync(marker, '');
     fs.writeFileSync(script, '#!/bin/sh\nexit 0\n');
+    fs.writeFileSync(backup, 'network: {}\n');
+    fs.mkdirSync(dropin, { recursive: true });
+    fs.writeFileSync(path.join(dropin, '50-bosun-dhcp.conf'), '');
     const old = new Date(Date.now() - 2 * 86400_000);
-    fs.utimesSync(marker, old, old);
-    fs.utimesSync(script, old, old);
+    for (const p of [marker, script, backup, dropin]) fs.utimesSync(p, old, old);
     const stubs = {
       ip: `#!/bin/sh
 case "$*" in
@@ -3003,6 +3007,36 @@ exit 1
     expect(r.stdout).toContain('No network change is waiting');
     expect(fs.existsSync(marker)).toBe(false);
     expect(fs.existsSync(script)).toBe(false);
+    expect(fs.existsSync(backup)).toBe(false);
+    expect(fs.existsSync(dropin)).toBe(false);
+  });
+
+  it('removes a bridge_delete backup when the delete is confirmed', () => {
+    const state = path.join(TEST_ROOT, 'run/bosun-net');
+    fs.mkdirSync(state, { recursive: true });
+    fs.rmSync(path.join(state, 'pending'), { force: true });
+    fs.writeFileSync(path.join(state, 'pending'), 'tok-bdel|bridge_delete br-old|9999999999\n');
+    const backup = path.join(state, 'backup-bridge-br-old.yaml');
+    const dropin = path.join(state, 'dropin-bridge-br-old');
+    fs.writeFileSync(backup, 'network: {}\n');
+    fs.mkdirSync(dropin, { recursive: true });
+    fs.writeFileSync(path.join(dropin, '50-bosun-dhcp.conf'), '');
+    const stubs = {
+      ip: `#!/bin/sh
+case "$*" in
+  "-j addr") cat ${JSON.stringify(path.join(fixtures, 'ip-addr.json'))} ;;
+  "-j route") cat ${JSON.stringify(path.join(fixtures, 'ip-route.json'))} ;;
+esac
+exit 1
+`,
+      systemctl: '#!/bin/sh\nexit 0\n',
+    };
+    const r = runWith('net-confirm.sh', { token: 'tok-bdel', access: 'direct' }, stubs,
+      { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22' });
+    expect(r.status, r.stdout).toBe(0);
+    expect(r.stdout).toContain('Kept the pending network change');
+    expect(fs.existsSync(backup)).toBe(false);
+    expect(fs.existsSync(dropin)).toBe(false);
   });
 
   it('with an explicit token ignores an unrelated old rolledback marker', () => {
@@ -3200,9 +3234,11 @@ function Get-NetRoute { param($DestinationPrefix, $ErrorAction)
 }
 function Get-NetAdapter { param([switch]$Physical, $Name, $InterfaceGuid, $ErrorAction)
   if ($Physical) {
-    [pscustomobject]@{ Name = 'Ethernet'; ifIndex = 5; MacAddress = '00-15-5D-00-00-01'; Status = 'Up'; LinkSpeed = '1 Gbps'; InterfaceGuid = [guid]'11111111-1111-1111-1111-111111111111' }
+    [pscustomobject]@{ Name = 'Ethernet'; ifIndex = 5; MacAddress = '00-15-5D-00-00-01'; Status = 'Up'; LinkSpeed = '1 Gbps'; InterfaceGuid = [guid]'11111111-1111-1111-1111-111111111111'; InterfaceDescription = 'Intel(R) Ethernet' }
   } elseif ($InterfaceGuid) {
-    [pscustomobject]@{ Name = 'Ethernet' }
+    [pscustomobject]@{ Name = 'Ethernet'; InterfaceGuid = [guid]'11111111-1111-1111-1111-111111111111'; InterfaceDescription = 'Intel(R) Ethernet' }
+  } else {
+    [pscustomobject]@{ Name = 'Ethernet'; ifIndex = 5; MacAddress = '00-15-5D-00-00-01'; Status = 'Up'; LinkSpeed = '1 Gbps'; InterfaceGuid = [guid]'11111111-1111-1111-1111-111111111111'; InterfaceDescription = 'Intel(R) Ethernet' }
   }
 }
 function Get-NetIPAddress { param($InterfaceIndex, $AddressFamily, $ErrorAction)
@@ -3246,6 +3282,32 @@ function Get-VM { param($ErrorAction) [pscustomobject]@{ Name = 'test-hv-c'; Sta
     expect(doc.vm_adapters.find((a: { name: string }) => a.name === 'Network Adapter 2')).toMatchObject({ vlan_mode: 'Trunk', trunk: '100,200', native: 100, note: '' });
   });
 
+  it('finds an External switch adapter without Get-NetAdapter -InterfaceGuid', () => {
+    if (!hasPwsh) return;
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-netswitch-adapter-'));
+    const log = path.join(dir, 'schtasks.log');
+    fs.writeFileSync(path.join(dir, 'schtasks.exe'), `#!/bin/sh\necho "$*" >> ${JSON.stringify(log)}\nexit 0\n`, { mode: 0o755 });
+    // This fake accepts only the parameters Get-NetAdapter really has on Server 2025. A call with -InterfaceGuid fails.
+    const stubs = `
+$env:ProgramData = ${JSON.stringify(dir)}
+$env:PATH = ${JSON.stringify(dir)} + [IO.Path]::PathSeparator + $env:PATH
+function Get-VMSwitch { param($Name, $ErrorAction)
+  [pscustomobject]@{ Name='Ext'; SwitchType='External'; AllowManagementOS=$true; NetAdapterInterfaceGuid=[guid]'22222222-2222-2222-2222-222222222222'; NetAdapterInterfaceDescription='Intel' }
+}
+function Get-NetAdapter { param($Name, $ErrorAction)
+  [pscustomobject]@{ Name='Ethernet'; InterfaceGuid=[guid]'22222222-2222-2222-2222-222222222222'; InterfaceDescription='Intel' }
+}
+function Get-VMNetworkAdapter { param([switch]$All, $ErrorAction) }
+function Remove-VMSwitch { param($Name, [switch]$Force) }
+`;
+    const r = runPwsh(stubs, 'net-switch.ps1', { op: 'switch_delete', name: 'Ext', force: 'false', i_understand: 'true', confirm_sec: '30', access: 'direct' });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toContain('PENDING');
+    const rollback = fs.readdirSync(path.join(dir, 'Bosun')).find(n => n.startsWith('net-rollback-'));
+    expect(rollback).toBeTruthy();
+    expect(fs.readFileSync(path.join(dir, 'Bosun', rollback!), 'utf8')).toContain("New-VMSwitch -Name 'Ext' -NetAdapterName 'Ethernet'");
+  });
+
   it('recreates a deleted External switch unless a new connection confirms it', () => {
     if (!hasPwsh) return;
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-netswitch-'));
@@ -3258,7 +3320,7 @@ $script:log = @()
 function Get-VMSwitch { param($Name, $ErrorAction)
   if ($Name -eq 'Ext') { [pscustomobject]@{ Name='Ext'; SwitchType='External'; AllowManagementOS=$true; NetAdapterInterfaceGuid=[guid]'22222222-2222-2222-2222-222222222222'; NetAdapterInterfaceDescription='Intel' } }
 }
-function Get-NetAdapter { param($InterfaceGuid, $ErrorAction) if ($InterfaceGuid) { [pscustomobject]@{ Name='Ethernet' } } }
+function Get-NetAdapter { param($Name, $ErrorAction) [pscustomobject]@{ Name='Ethernet'; InterfaceGuid=[guid]'22222222-2222-2222-2222-222222222222'; InterfaceDescription='Intel' } }
 function Get-VMNetworkAdapter { param($SwitchName, $ErrorAction) }
 function Remove-VMSwitch { param($Name, $SwitchType, [switch]$Force) $script:log += 'Remove-VMSwitch' }
 function New-VMSwitch { param($Name, $NetAdapterName, $AllowManagementOS) $script:log += 'New-VMSwitch' }

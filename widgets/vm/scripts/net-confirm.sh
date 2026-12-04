@@ -77,6 +77,18 @@ fi
 rm -f "$state_dir/pending" 2>/dev/null || $S rm -f "$state_dir/pending" 2>/dev/null || true
 # The timer is stopped below; the restore script is no longer needed and would otherwise accumulate for every change.
 $S rm -f "$state_dir/rollback-$token.sh" 2>/dev/null || rm -f "$state_dir/rollback-$token.sh" 2>/dev/null || true
+# A confirmed delete no longer needs the copy it made for a possible rollback.
+case "$desc" in
+  bridge_delete\ *)
+    _obj=${desc#bridge_delete }
+    $S rm -f "$state_dir/backup-bridge-$_obj.yaml" 2>/dev/null || rm -f "$state_dir/backup-bridge-$_obj.yaml" 2>/dev/null || true
+    $S rm -rf "$state_dir/dropin-bridge-$_obj" 2>/dev/null || rm -rf "$state_dir/dropin-bridge-$_obj" 2>/dev/null || true
+    ;;
+  vlan_delete\ *)
+    _obj=${desc#vlan_delete }
+    $S rm -f "$state_dir/backup-vlan-$_obj.yaml" 2>/dev/null || rm -f "$state_dir/backup-vlan-$_obj.yaml" 2>/dev/null || true
+    ;;
+esac
 if have systemctl; then
   $S systemctl stop "bosun-net-$token.timer" "bosun-net-$token.service" "bosun-net-$token-keep.timer" "bosun-net-$token-keep.service" >/dev/null 2>&1 \
     || systemctl stop "bosun-net-$token.timer" "bosun-net-$token.service" "bosun-net-$token-keep.timer" "bosun-net-$token-keep.service" >/dev/null 2>&1 || true

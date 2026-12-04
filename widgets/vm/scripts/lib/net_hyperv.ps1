@@ -44,6 +44,22 @@ function NwSshServerIp() {
   return ''
 }
 
+# The physical adapter a switch is bound to. Get-NetAdapter has no -InterfaceGuid parameter on Server 2025 / PS 5.1, so
+# match the switch's GUID (with or without braces) against the adapter list, then fall back to its description.
+function NwSwitchAdapter($sw) {
+  $want = (([string]$sw.NetAdapterInterfaceGuid) -replace '^\{|\}$', '').ToLowerInvariant()
+  if ($want) {
+    $a = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { ((([string]$_.InterfaceGuid) -replace '^\{|\}$', '').ToLowerInvariant()) -eq $want }) | Select-Object -First 1
+    if ($a) { return $a }
+  }
+  $desc = [string]$sw.NetAdapterInterfaceDescription
+  if ($desc) {
+    $a = @(Get-NetAdapter -ErrorAction SilentlyContinue | Where-Object { [string]$_.InterfaceDescription -eq $desc }) | Select-Object -First 1
+    if ($a) { return $a }
+  }
+  return $null
+}
+
 # Writes a rollback script, registers a SYSTEM scheduled task that runs it after $secs, and records the pending token.
 # The rollback script removes the switch unless the confirm marker exists; a detached scheduled task survives the SSH
 # session dropping (a child process of the shell would not).

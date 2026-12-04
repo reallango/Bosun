@@ -385,9 +385,10 @@ libvirt-owned interfaces are refused outright.
    bridge before applying the restored file. The state directory is root-owned (Bosun creates it with sudo), so
    `net_confirm` reads `pending` and writes the marker through `sudo -n` when the SSH user cannot read it directly.
 5. The Networks page shows a banner with a **Keep the change** button while a change is pending; it calls `net_confirm`
-   by hand when the automatic follow-up could not run. The MCP caller can also call `vm__net_confirm`. Every
-   host-network action prunes markers/restore scripts older than a day at its start, and `net_confirm` does the same, so
-   a run that never reaches confirmation does not leave `/run/bosun-net` growing without bound.
+   by hand when the automatic follow-up could not run. The MCP caller can also call `vm__net_confirm`. A confirmed
+   `bridge_delete`/`vlan_delete` removes the `backup-*.yaml` and `dropin-*` copy it made for a possible rollback.
+   Every host-network action prunes markers, restore scripts, backups and drop-in copies older than a day at its start,
+   and `net_confirm` does the same, so `/run/bosun-net` does not grow without bound.
 6. When a bridge takes over a DHCP uplink, it reuses the **exact** DHCPv4 client identity, not just the MAC.
    systemd-networkd: the lease at `/run/systemd/netif/leases/<ifindex>` is read (through `sudo -n` when needed). If its
    `CLIENTID` starts with `01`, netplan's `dhcp-identifier: mac` is enough. If it starts with `ff` (DUID + IAID), Bosun

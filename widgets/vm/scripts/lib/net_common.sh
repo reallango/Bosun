@@ -106,12 +106,15 @@ nc_ip_addr_rows() { awk -v MODE=addr "$NC_JSON_AWK"; }
 nc_ip_link_rows() { awk -v MODE=link "$NC_JSON_AWK"; }
 nc_default_route_iface() { awk -v MODE=route "$NC_JSON_AWK"; }
 
-# Remove markers and restore scripts that are old enough that no timer can still race with them. Called at the start of
-# every host-network action (not only net_confirm), so a run that never reaches confirmation does not leave state behind.
+# Remove markers, restore scripts, delete backups and drop-in copies that are old enough that no timer can still race
+# with them. Called at the start of every host-network action (not only net_confirm), so a run that never reaches
+# confirmation does not leave state behind.
 nc_prune_state() {
   _dir=$1
-  $S find "$_dir" -maxdepth 1 -type f \( -name 'confirmed-*' -o -name 'rolledback-*' -o -name 'rollback-*.sh' \) -mmin +1440 -delete 2>/dev/null \
-    || find "$_dir" -maxdepth 1 -type f \( -name 'confirmed-*' -o -name 'rolledback-*' -o -name 'rollback-*.sh' \) -mmin +1440 -delete 2>/dev/null || true
+  $S find "$_dir" -maxdepth 1 -type f \( -name 'confirmed-*' -o -name 'rolledback-*' -o -name 'rollback-*.sh' -o -name 'backup-*' \) -mmin +1440 -delete 2>/dev/null \
+    || find "$_dir" -maxdepth 1 -type f \( -name 'confirmed-*' -o -name 'rolledback-*' -o -name 'rollback-*.sh' -o -name 'backup-*' \) -mmin +1440 -delete 2>/dev/null || true
+  $S find "$_dir" -maxdepth 1 -type d -name 'dropin-*' -mmin +1440 -exec rm -rf {} + 2>/dev/null \
+    || find "$_dir" -maxdepth 1 -type d -name 'dropin-*' -mmin +1440 -exec rm -rf {} + 2>/dev/null || true
 }
 
 # The interface that carries Bosun's own SSH session: the local address the SSH server accepted the connection on.
