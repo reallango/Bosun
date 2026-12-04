@@ -202,7 +202,7 @@ describe('withRemoteTimeout', () => {
     expect(wrapped).toContain('taskkill.exe /PID $bp.Id /T /F');
     expect(wrapped).toContain('exit $bx');
     // The child shares the console and writes in its output encoding (UTF-8 after the transport preamble): the files are
-    // read back with that encoding, not as ANSI ("café" came back as "cafÃ©", live on Windows Server 2025).
+    // read back with that encoding, not as ANSI ("café" came back double-encoded, live on Windows Server 2025).
     expect(wrapped).toContain('$benc = [Console]::OutputEncoding');
     expect(wrapped).toContain('[IO.File]::ReadAllText($bo, $benc)');
     expect(wrapped).toContain('[IO.File]::ReadAllText($be, $benc)');
