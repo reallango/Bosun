@@ -5,6 +5,9 @@
   "version": "1.0.0",
   "description": "A tiny example package: shows the host name and uptime with a greeting you choose. It is the worked example in docs/create-your-own-widget.md and is not installed by default.",
   "author": "Bosun",
+  "requires": {
+    "api": 2
+  },
   "permissions": [
     {
       "id": "hello_host.view",
