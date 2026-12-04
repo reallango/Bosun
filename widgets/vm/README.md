@@ -379,18 +379,22 @@ libvirt-owned interfaces are refused outright.
    bridge before applying the restored file. The state directory is root-owned (Bosun creates it with sudo), so
    `net_confirm` reads `pending` and writes the marker through `sudo -n` when the SSH user cannot read it directly.
 5. The Networks page shows a banner with a **Keep the change** button while a change is pending; it calls `net_confirm`
-   by hand when the automatic follow-up could not run. The MCP caller can also call `vm__net_confirm`. `net_confirm`
-   keeps `confirmed-<token>` for a day (a late timer can still see it) and removes markers/restore scripts older than
-   that, so `/run/bosun-net` does not grow without bound.
+   by hand when the automatic follow-up could not run. The MCP caller can also call `vm__net_confirm`. Every
+   host-network action prunes markers/restore scripts older than a day at its start, and `net_confirm` does the same, so
+   a run that never reaches confirmation does not leave `/run/bosun-net` growing without bound.
 6. When a bridge takes over a DHCP uplink, it reuses the **exact** DHCPv4 client identity, not just the MAC.
    systemd-networkd: the lease at `/run/systemd/netif/leases/<ifindex>` is read (through `sudo -n` when needed). If its
    `CLIENTID` starts with `01`, netplan's `dhcp-identifier: mac` is enough. If it starts with `ff` (DUID + IAID), Bosun
    writes `/etc/systemd/network/10-netplan-<bridge>.network.d/50-bosun-dhcp.conf` with
-   `[DHCPv4] ClientIdentifier=duid` and `IAID=<the 4 bytes after ff>`; the machine's DUID stays the same. The drop-in is
-   removed on delete and by the rollback. NetworkManager copies the active connection's `ipv4.dhcp-client-id` and
-   `ipv4.dhcp-iaid`. After applying, the action waits up to 30 s for the bridge's IPv4; if the uplink's old address is
-   not there, it rolls back immediately and fails with "the bridge got <new> instead of <old>; rolled back" rather than
-   leaving the host unreachable for the whole confirmation window. Netplan has no DHCPv6 MAC client-id setting, so
+   `[DHCPv4] ClientIdentifier=duid` and `IAID=<the 4 bytes after ff>`; the machine's DUID stays the same. The directory
+   is mode 0755 and the file 0644: systemd-networkd reads it as the unprivileged `systemd-network` user, and a 0600
+   drop-in makes networkd ignore the whole `.network` (the bridge stays `unmanaged` and gets no address). The drop-in
+   contains no secret and is removed on delete and by the rollback. NetworkManager copies the active connection's
+   `ipv4.dhcp-client-id` and `ipv4.dhcp-iaid`. After applying, the action waits up to 30 s for the bridge's IPv4; if the
+   uplink's old address is not there, it rolls back immediately and fails with "the bridge got <new> instead of <old>;
+   rolled back". When there is no address at all it includes the `networkctl` state, for example "br-t5 is unmanaged by
+   systemd-networkd and has no IPv4 address (expected <old>); rolled back", rather than leaving the host unreachable for
+   the whole confirmation window. Netplan has no DHCPv6 MAC client-id setting, so
    DHCPv6 keeps the host's DUID; the same file turns `dhcp4`/`dhcp6` off on the uplink so it does not keep competing
    for its old lease.
 7. Netplan files are read through the same elevation as the writes. Ubuntu 24.04 writes `/etc/netplan/*.yaml` as

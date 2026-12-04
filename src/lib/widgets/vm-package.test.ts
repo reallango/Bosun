@@ -2870,6 +2870,15 @@ exit 1
 
   it('creates a VLAN with netplan, arms a rollback and keeps it when the host still answers', () => {
     fs.mkdirSync(path.join(TEST_ROOT, 'etc/netplan'), { recursive: true });
+    const stateDir = path.join(TEST_ROOT, 'run/bosun-net');
+    fs.mkdirSync(stateDir, { recursive: true });
+    const staleMarker = path.join(stateDir, 'confirmed-stale');
+    const staleScript = path.join(stateDir, 'rollback-stale.sh');
+    fs.writeFileSync(staleMarker, '');
+    fs.writeFileSync(staleScript, '#!/bin/sh\nexit 0\n');
+    const old = new Date(Date.now() - 2 * 86400_000);
+    fs.utimesSync(staleMarker, old, old);
+    fs.utimesSync(staleScript, old, old);
     const stubs = {
       ip: `#!/bin/sh
 case "$*" in
@@ -2884,6 +2893,9 @@ exit 1
     const r = runWith('net-host.sh', { op: 'vlan_create', parent: 'eth0', vlan_id: '321', bridge: 'br-vlan321', i_understand: 'true', confirm_sec: '30' }, stubs,
       { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22' });
     expect(r.status, r.stdout).toBe(0);
+    // Every host-network action prunes old state, not only net_confirm.
+    expect(fs.existsSync(staleMarker)).toBe(false);
+    expect(fs.existsSync(staleScript)).toBe(false);
     expect(r.stdout).toContain('DONE The VLAN interface eth0.321 was created');
     expect(r.stdout).toContain('kept');
     const file = path.join(TEST_ROOT, 'etc/netplan/90-bosun-eth0.321.yaml');
@@ -3617,6 +3629,7 @@ exit 1
     const leases = path.join(TEST_ROOT, 'run/systemd/netif/leases');
     fs.mkdirSync(leases, { recursive: true });
     fs.writeFileSync(path.join(leases, '9'), 'CLIENTID=ff12345678aabbccdd\n');
+    const drop = path.join(TEST_ROOT, 'etc/systemd/network/10-netplan-br-duid.network.d/50-bosun-dhcp.conf');
     const ip = `#!/bin/sh
 case "$*" in
   "-j addr") cat ${JSON.stringify(path.join(fixtures, 'ip-addr.json'))} ;;
@@ -3630,10 +3643,11 @@ exit 1
 `;
     try {
       const r = runWith('net-host.sh', { op: 'bridge_create', name: 'br-duid', uplink: 'eth9', stp: 'false', vlan_filtering: 'false', i_understand: 'false', confirm_sec: '30' },
-        { ip, netplan: '#!/bin/sh\nexit 0\n' }, { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22' });
+        { ip, netplan: `#!/bin/sh\n[ -f ${JSON.stringify(drop)} ] || exit 1\nexit 0\n` }, { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22' });
       expect(r.status, r.stdout).toBe(0);
-      const drop = path.join(TEST_ROOT, 'etc/systemd/network/10-netplan-br-duid.network.d/50-bosun-dhcp.conf');
       expect(fs.readFileSync(drop, 'utf8')).toBe('[DHCPv4]\nClientIdentifier=duid\nIAID=305419896\n');
+      expect(fs.statSync(drop).mode & 0o777).toBe(0o644);
+      expect(fs.statSync(path.dirname(drop)).mode & 0o777).toBe(0o755);
       expect(fs.readFileSync(path.join(dir, '90-bosun-br-duid.yaml'), 'utf8')).toContain('dhcp-identifier: mac');
     } finally {
       fs.rmSync(path.join(dir, '90-bosun-br-duid.yaml'), { force: true });
@@ -3742,6 +3756,43 @@ exit 1
     } finally {
       fs.rmSync(marker, { force: true });
       fs.rmSync(applied, { force: true });
+    }
+  });
+
+  it('reports networkctl state when the bridge has no address', () => {
+    const dir = path.join(TEST_ROOT, 'etc/netplan');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, '50-cloud-init.yaml'), [
+      'network:', '  version: 2', '  ethernets:', '    eth0:', '      dhcp4: true', '',
+    ].join('\n'));
+    const marker = path.join(TEST_ROOT, 'br-unmanaged.applied');
+    const ip = `#!/bin/sh
+case "$*" in
+  "-j addr") cat ${JSON.stringify(path.join(fixtures, 'ip-addr.json'))} ;;
+  "-j route") cat ${JSON.stringify(path.join(fixtures, 'ip-route.json'))} ;;
+  "route show default") echo 'default via 192.168.1.1 dev eth0' ;;
+  "link show br-unmanaged") exit 1 ;;
+  "link show eth0") exit 0 ;;
+  "-o link show type bridge") exit 0 ;;
+  "link delete br-unmanaged type bridge") exit 0 ;;
+esac
+exit 1
+`;
+    const networkctl = `#!/bin/sh
+case "$*" in
+  *"list br-unmanaged"*) echo '3 br-unmanaged bridge off unmanaged' ;;
+esac
+exit 0
+`;
+    try {
+      const r = runWith('net-host.sh', { op: 'bridge_create', name: 'br-unmanaged', uplink: 'eth0', stp: 'false', vlan_filtering: 'false', i_understand: 'true', confirm_sec: '30' },
+        { ip, netplan: `#!/bin/sh\n: > ${JSON.stringify(marker)}\nexit 0\n`, networkctl },
+        { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22', BOSUN_NET_WAIT_SEC: '1' });
+      expect(r.status).toBe(1);
+      expect(r.stdout).toContain('br-unmanaged is unmanaged by systemd-networkd and has no IPv4 address (expected 192.168.1.10/24); rolled back');
+      expect(fs.existsSync(path.join(dir, '90-bosun-br-unmanaged.yaml'))).toBe(false);
+    } finally {
+      fs.rmSync(marker, { force: true });
     }
   });
 

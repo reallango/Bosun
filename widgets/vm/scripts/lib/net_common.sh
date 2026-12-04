@@ -1,6 +1,6 @@
-# Virtual Machines (Linux): the pure helpers the host-network scripts share. Nothing here changes the host: these
-# functions only parse what `ip` prints, classify an interface by its name, and validate names, VLAN ids and IPv4
-# prefixes. They are included by networks.sh, net-libvirt.sh, net-host.sh and net-confirm.sh after common.sh.
+# Virtual Machines (Linux): the helpers the host-network scripts share. They parse what `ip` prints, classify an
+# interface by its name, validate names/VLAN ids/IPv4 prefixes and prune old rollback state. They are included by
+# networks.sh, net-libvirt.sh, net-host.sh and net-confirm.sh after common.sh.
 #
 # The interface facts come from `ip -j addr`, `ip -j link` and `ip -j route` (JSON). Bosun has no jq dependency, so the
 # small parser below flattens the JSON into awk arrays once and the three readers print one plain line per interface.
@@ -105,6 +105,14 @@ END {
 nc_ip_addr_rows() { awk -v MODE=addr "$NC_JSON_AWK"; }
 nc_ip_link_rows() { awk -v MODE=link "$NC_JSON_AWK"; }
 nc_default_route_iface() { awk -v MODE=route "$NC_JSON_AWK"; }
+
+# Remove markers and restore scripts that are old enough that no timer can still race with them. Called at the start of
+# every host-network action (not only net_confirm), so a run that never reaches confirmation does not leave state behind.
+nc_prune_state() {
+  _dir=$1
+  $S find "$_dir" -maxdepth 1 -type f \( -name 'confirmed-*' -o -name 'rolledback-*' -o -name 'rollback-*.sh' \) -mmin +1440 -delete 2>/dev/null \
+    || find "$_dir" -maxdepth 1 -type f \( -name 'confirmed-*' -o -name 'rolledback-*' -o -name 'rollback-*.sh' \) -mmin +1440 -delete 2>/dev/null || true
+}
 
 # The interface that carries Bosun's own SSH session: the local address the SSH server accepted the connection on.
 # `$SSH_CONNECTION` is "client_ip client_port server_ip server_port"; the server ip is matched against every IPv4

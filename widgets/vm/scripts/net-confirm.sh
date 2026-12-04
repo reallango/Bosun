@@ -16,11 +16,7 @@ state_exists() { $S test -e "$1" 2>/dev/null || [ -e "$1" ]; }
 state_glob_exists() { $S sh -c "ls '$state_dir'/$1 >/dev/null 2>&1" 2>/dev/null || ls "$state_dir"/$1 >/dev/null 2>&1; }
 # Confirmed/rolled-back markers and old restore scripts are useful only while a timer may still race with them. Keep a
 # day, then remove them; the current token's script is removed as soon as it is confirmed.
-prune_state() {
-  $S find "$state_dir" -maxdepth 1 -type f \( -name 'confirmed-*' -o -name 'rolledback-*' -o -name 'rollback-*.sh' \) -mmin +1440 -delete 2>/dev/null \
-    || find "$state_dir" -maxdepth 1 -type f \( -name 'confirmed-*' -o -name 'rolledback-*' -o -name 'rollback-*.sh' \) -mmin +1440 -delete 2>/dev/null || true
-}
-prune_state
+nc_prune_state "$state_dir"
 token=${BOSUN_PARAM_token:-}
 case "$token" in *[!A-Za-z0-9._-]*) printf 'ERROR: the token is not valid.\n'; exit 1 ;; esac
 if ! state_exists "$state_dir/pending"; then
@@ -85,6 +81,6 @@ if have systemctl; then
   $S systemctl stop "bosun-net-$token.timer" "bosun-net-$token.service" "bosun-net-$token-keep.timer" "bosun-net-$token-keep.service" >/dev/null 2>&1 \
     || systemctl stop "bosun-net-$token.timer" "bosun-net-$token.service" "bosun-net-$token-keep.timer" "bosun-net-$token-keep.service" >/dev/null 2>&1 || true
 fi
-prune_state
+nc_prune_state "$state_dir"
 printf 'DONE Kept the pending network change (%s).\n' "$(printf '%s' "$desc" | cut -c1-120)"
 exit 0

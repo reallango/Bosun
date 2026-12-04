@@ -51,6 +51,7 @@ state_dir=${NC_STATE_DIR}
 mkdir -p "$state_dir" 2>/dev/null || true
 $S mkdir -p "$state_dir" 2>/dev/null || true
 $S chmod 700 "$state_dir" 2>/dev/null || true
+nc_prune_state "$state_dir"
 
 ip_link_exists() { run ip link show "$1" >/dev/null 2>&1; }
 ip_is_bridge() { run ip -o link show type bridge 2>/dev/null | sed -n 's/^[0-9]*: \([^:@]*\).*/\1/p' | grep -qx "$1"; }
@@ -188,17 +189,31 @@ np_dhcp_identity() {
 }
 np_dropin_dir() { printf '%s/etc/systemd/network/10-netplan-%s.network.d' "${VM_ROOT}" "$1"; }
 np_write_dropin() {
-  _dir=$(np_dropin_dir "$1"); _iaid=$2
+  _dir=$(np_dropin_dir "$1"); _iaid=$2; _file="$_dir/50-bosun-dhcp.conf"
+  # systemd-networkd reads these as the unprivileged systemd-network user. The drop-in has no secret, so it must be
+  # world-readable; a 0600 file makes networkd ignore the whole .network and the bridge stays unmanaged.
   $S mkdir -p "$_dir" 2>/dev/null || mkdir -p "$_dir" 2>/dev/null || return 1
+  $S chmod 0755 "$_dir" 2>/dev/null || chmod 0755 "$_dir" 2>/dev/null || return 1
   printf '[DHCPv4]\nClientIdentifier=duid\nIAID=%s\n' "$_iaid" \
-    | $S sh -c "umask 077; cat > '$_dir/50-bosun-dhcp.conf'" 2>/dev/null
+    | $S sh -c "umask 022; cat > '$_file'" 2>/dev/null \
+    || { printf '[DHCPv4]\nClientIdentifier=duid\nIAID=%s\n' "$_iaid" > "$_file"; } 2>/dev/null || return 1
+  $S chmod 0644 "$_file" 2>/dev/null || chmod 0644 "$_file" 2>/dev/null || return 1
 }
 np_remove_dropin() {
   _dir=$(np_dropin_dir "$1")
   rm -rf "$_dir" 2>/dev/null || $S rm -rf "$_dir" 2>/dev/null || true
 }
+# systemd-networkd's setup state for a link (`unmanaged`, `configured`, ...), so a failed bridge can say why.
+networkd_state() {
+  _out=$(run networkctl --no-pager list "$1" 2>/dev/null)
+  if [ -n "$_out" ]; then
+    _line=$(printf '%s\n' "$_out" | awk -v n="$1" '$2 == n { print $NF; exit }')
+    [ -n "$_line" ] && { printf '%s' "$_line"; return 0; }
+  fi
+  run networkctl --no-pager status "$1" 2>/dev/null | sed -n 's/^[[:space:]]*State:[[:space:]]*//p' | head -n 1
+}
 # The bridge must have the uplink's old address; otherwise the lease identity was not preserved and the host may be
-# unreachable. Wait for DHCP, then let the caller run the rollback immediately.
+# unreachable. Wait for DHCP, then let the caller run the rollback immediately. The output is the full reason.
 wait_bridge_address() {
   _br=$1; _old=$2
   [ -n "$_old" ] && [ "$wait_sec" -gt 0 ] || return 0
@@ -206,7 +221,19 @@ wait_bridge_address() {
   while :; do
     _new=$(v4_of "$_br")
     case ",$_new," in *",$_old,"*) return 0 ;; esac
-    [ "$(date +%s 2>/dev/null || printf 0)" -ge "$_until" ] && { printf '%s' "${_new:-no IPv4 address}"; return 1; }
+    if [ "$(date +%s 2>/dev/null || printf 0)" -ge "$_until" ]; then
+      if [ -n "$_new" ]; then
+        printf 'the bridge got %s instead of %s' "$_new" "$_old"
+      else
+        _state=$(networkd_state "$_br")
+        if [ -n "$_state" ]; then
+          printf '%s is %s by systemd-networkd and has no IPv4 address (expected %s)' "$_br" "$_state" "$_old"
+        else
+          printf '%s has no IPv4 address (expected %s)' "$_br" "$_old"
+        fi
+      fi
+      return 1
+    fi
     sleep 1
   done
 }
@@ -403,7 +430,7 @@ nm_bridge_create() {
   run nmcli connection up "bosun-$name" >/dev/null 2>&1 || fail "NetworkManager could not bring up the bridge $name"
   if [ -n "$_old_v4" ] && ! _got=$(wait_bridge_address "$name" "${_old_v4%%,*}"); then
     $S /bin/sh "$restore" >/dev/null 2>&1 || /bin/sh "$restore" >/dev/null 2>&1 || true
-    fail "the bridge got ${_got:-no IPv4 address} instead of ${_old_v4%%,*}; rolled back"
+    fail "${_got:-the bridge has no IPv4 address}; rolled back"
   fi
   changed=true
   ( umask 077; printf 'ORIG_CONN=%s\n' "'$_orig'" > "$state_dir/bridge-$name.env" ) 2>/dev/null || true
@@ -519,7 +546,7 @@ np_bridge_create() {
   np_apply || fail "netplan could not apply the bridge $name"
   if [ -n "$_old_v4" ] && ! _got=$(wait_bridge_address "$name" "${_old_v4%%,*}"); then
     $S /bin/sh "$restore" >/dev/null 2>&1 || /bin/sh "$restore" >/dev/null 2>&1 || true
-    fail "the bridge got ${_got:-no IPv4 address} instead of ${_old_v4%%,*}; rolled back"
+    fail "${_got:-the bridge has no IPv4 address}; rolled back"
   fi
   changed=true
   printf 'DONE The bridge %s was created%s.\n' "$name" "$([ -n "$uplink" ] && printf " with $uplink in it" || printf '')"
