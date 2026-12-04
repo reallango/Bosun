@@ -313,10 +313,13 @@ the snapshot into its parent, and a snapshot that is current, or is a parent of 
 the active disk or a later snapshot still needs. Bosun therefore refuses an external delete unless it is a
 **non-current leaf**, or a **non-current parent with exactly one child that is not an ancestor of the current
 snapshot**. It refuses the current external snapshot outright, even when it is a leaf, and refuses any snapshot whose
-overlay is the active disk or a backing file of a remaining snapshot. Before deleting it computes the expected disk
-files, deletes, and then verifies every remaining snapshot source and the active disk with
-`qemu-img info --backing-chain -U`; if the chain cannot be resolved it refuses and reports why. `qemu-img` is therefore
-required for external deletion, and the check is repeated for `children`/tree deletion before the first delete.
+overlay is the active disk or a backing file of a remaining snapshot. The `<disks>` overlay a snapshot records is
+the changes made *after* it, and libvirt may discard that file when the VM is reverted away, so a missing overlay is
+not a failure. Before deleting, Bosun computes the expected files, deletes, and then verifies the active disk and each
+remaining snapshot's saved `<domain>` disk source with `qemu-img info --backing-chain -U`; if the chain cannot be
+resolved it refuses and reports why. Paths are compared whole, not by prefix, because overlay names nest. `qemu-img`
+is therefore required for external deletion, and the check is repeated for `children`/tree deletion before the first
+delete.
 Without `children`, an internal snapshot is deleted and its later snapshots are kept: libvirt reparents them, and an
 external snapshot with more than one child is refused with that reason. With `children` every descendant is removed
 deepest first (never `--children`, which external snapshots reject), so a chain is never left half-merged. Retention

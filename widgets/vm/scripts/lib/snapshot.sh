@@ -364,6 +364,16 @@ snap_snapshot_disk_files() {
   ' | sed -n -e "s/.*<source[^>]*file='\([^']*\)'.*/\1/p" -e 's/.*<source[^>]*file="\([^"]*\)".*/\1/p'
 }
 
+# The state a snapshot reverts to is the saved <domain> in its XML, not the <disks> overlay created at snapshot time.
+# That overlay holds changes made after the snapshot and libvirt may discard it when the VM is reverted away.
+snap_saved_domain_disk_files() {
+  snap_dumpxml "$1" "$2" | sed 's/></>\n</g' | awk '
+    /<domain[ >]/ { in_domain = 1 }
+    in_domain { print }
+    in_domain && /<\/domain>/ { exit }
+  ' | sed -n -e "s/.*<source[^>]*file='\([^']*\)'.*/\1/p" -e 's/.*<source[^>]*file="\([^"]*\)".*/\1/p'
+}
+
 snap_domain_disk_files() { snap_disks "$1" | awk -F'|' '$2 != "" { print $2 }'; }
 
 snap_current_name() {
@@ -395,7 +405,23 @@ snap_file_in_chain() {
   [ -n "$_needle" ] && [ -n "$_top" ] || return 1
   [ "$_needle" = "$_top" ] && return 0
   have qemu-img || return 1
-  $S qemu-img info --backing-chain -U "$_top" 2>/dev/null | grep -F -- "$_needle" >/dev/null 2>&1
+  $S qemu-img info --backing-chain -U "$_top" 2>/dev/null | awk -v want="$_needle" '
+    /^image: / {
+      p = $0; sub(/^image: /, "", p); sub(/\r$/, "", p)
+      if (p == want) found = 1
+    }
+    /^backing file: / {
+      p = $0; sub(/^backing file: /, "", p); sub(/\r$/, "", p)
+      if (p == want) found = 1
+      sub(/ \(actual path: .*$/, "", p)
+      if (p == want) found = 1
+      if (match($0, /\(actual path: [^)]*\)/)) {
+        p = substr($0, RSTART + 14, RLENGTH - 15)
+        if (p == want) found = 1
+      }
+    }
+    END { exit !found }
+  '
 }
 
 snap_verify_file_chain() {
@@ -422,7 +448,7 @@ snap_verify_current_chains() {
   fi
   while IFS= read -r _n; do
     [ -n "$_n" ] || continue
-    snap_snapshot_disk_files "$_id" "$_n" >> "$_files"
+    snap_saved_domain_disk_files "$_id" "$_n" >> "$_files"
   done < "$_names"
   rm -f "$_names"
   while IFS= read -r _f; do
@@ -445,7 +471,7 @@ snap_external_delete_check() {
   [ "$(snap_location "$_id" "$_target")" = external ] || return 0
   _cur=$(snap_current_name "$_id")
   if [ "$_cur" = "$_target" ]; then
-    printf 'refusing to delete the current external snapshot %s: its overlay is the active disk' "$_target"
+    printf "refusing to delete %s: it is the VM's current external snapshot; libvirt 10.0 cannot delete it without breaking the disk chain. Revert to another snapshot first.\n" "$_target"
     return 1
   fi
   _children=$(snap_direct_children "$_tree" "$_target")
@@ -630,7 +656,7 @@ snap_remove_overlays() {
   while IFS= read -r _n; do
     [ -n "$_n" ] || continue
     snap_dumpxml "$_id" "$_n" >> "$_refs" || _ok=false
-    snap_snapshot_disk_files "$_id" "$_n" >> "$_tops" || _ok=false
+    snap_saved_domain_disk_files "$_id" "$_n" >> "$_tops" || _ok=false
   done < "$_names"
   if [ "$_ok" = true ]; then
     while IFS= read -r _f; do
