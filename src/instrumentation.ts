@@ -14,8 +14,9 @@ export async function register() {
     const { installConsoleErrorBuffer } = await import('@/lib/diagnostics/console-buffer');
     installConsoleErrorBuffer();
     const { ensureDatabase } = await import('@/lib/db/initialize');
-    void ensureDatabase()
-      .then(async () => {
+    const { startWhenDatabaseReady } = await import('@/lib/db/start-when-ready');
+    // Retries the initialisation until it works, then starts the engines once (a failed first attempt used to leave them off).
+    void startWhenDatabaseReady(ensureDatabase, async () => {
         // Every node keeps the packages' files on its own disk, written from the database (see lib/widgets/materialize.ts).
         const { startPackageFileSync } = await import('@/lib/widgets/materialize-db');
         startPackageFileSync();
@@ -35,6 +36,6 @@ export async function register() {
         const { startReachabilityEngine } = await import('@/lib/reachability/engine');
         startReachabilityEngine();
       })
-      .catch(err => console.error('[db] initialisation failed:', err));
+      .catch(err => console.error('[boot] starting the engines failed:', err));
   }
 }
