@@ -2,12 +2,17 @@
   "schema": 1,
   "id": "cpu_memory",
   "name": "CPU/Memory",
-  "version": "1.5.0",
-  "description": "CPU and memory usage with load averages, swap and temperature. Tracks CPU, load, temperature, memory and swap as history.",
+  "version": "1.6.0",
+  "description": "CPU and memory usage with load averages, swap and temperature. Tracks CPU, load, temperature, memory and swap as history; installs an optional sensor helper on Windows hosts without an ACPI CPU zone.",
   "author": "Bosun",
   "requires": {
     "api": 17
   },
+  "network": [
+    "github.com",
+    "objects.githubusercontent.com",
+    "release-assets.githubusercontent.com"
+  ],
   "permissions": [
     {
       "id": "cpu_memory.view",
@@ -16,6 +21,15 @@
       "group": "CPU and memory",
       "defaultLevel": "viewer",
       "risk": "low",
+      "scope": "server"
+    },
+    {
+      "id": "cpu_memory.sensor_helper",
+      "label": "Manage the CPU sensor helper",
+      "description": "Install or remove the LibreHardwareMonitor sensor helper and its PawnIO kernel driver on a Windows server.",
+      "group": "CPU and memory",
+      "defaultLevel": "admin",
+      "risk": "high",
       "scope": "server"
     }
   ],
@@ -39,6 +53,23 @@
       "supports_windows": true,
       "spec": {
         "version": 2,
+        "scripts": {
+          "sensor_helper": {
+            "as": "service",
+            "timeoutSec": 900,
+            "windows": "scripts/sensor_helper.ps1",
+            "params": {
+              "mode": {
+                "type": "string",
+                "values": [
+                  "install",
+                  "remove"
+                ],
+                "maxLength": 20
+              }
+            }
+          }
+        },
         "looks": {
           "default": "tiles",
           "options": [
@@ -134,7 +165,85 @@
             "unit": "MB"
           }
         ],
-        "actions": [],
+        "actions": [
+          {
+            "id": "sensor_helper_install",
+            "label": "Install sensor helper",
+            "description": "Install LibreHardwareMonitor and the PawnIO driver, and start a SYSTEM task that writes CPU temperatures for this widget.",
+            "icon": "download",
+            "permission": "cpu_memory.sensor_helper",
+            "kind": "script",
+            "job": true,
+            "after": "refresh",
+            "params": {},
+            "when": {
+              "all": [
+                {
+                  "field": "server.platform",
+                  "equals": "windows"
+                },
+                {
+                  "field": "data.cpu.temperatureHelper",
+                  "in": [
+                    "absent",
+                    "stale"
+                  ]
+                }
+              ]
+            },
+            "confirm": {
+              "title": "Install the CPU sensor helper?",
+              "text": "Installs LibreHardwareMonitor and a SYSTEM scheduled task, and adds the Microsoft-signed PawnIO kernel driver only when it is not already present. This needs internet access to GitHub."
+            },
+            "variants": [
+              {
+                "script": "sensor_helper",
+                "args": {
+                  "mode": "literal:install"
+                }
+              }
+            ]
+          },
+          {
+            "id": "sensor_helper_remove",
+            "label": "Remove sensor helper",
+            "description": "Stop and delete the sensor helper task, uninstall the PawnIO driver, and delete the helper folder.",
+            "icon": "trash-2",
+            "permission": "cpu_memory.sensor_helper",
+            "kind": "script",
+            "job": true,
+            "after": "refresh",
+            "params": {},
+            "when": {
+              "all": [
+                {
+                  "field": "server.platform",
+                  "equals": "windows"
+                },
+                {
+                  "field": "data.cpu.temperatureHelper",
+                  "in": [
+                    "running",
+                    "stale"
+                  ]
+                }
+              ]
+            },
+            "confirm": {
+              "title": "Remove the CPU sensor helper?",
+              "text": "Stops and deletes the SYSTEM scheduled task and the helper folder. The PawnIO driver is uninstalled only when Bosun installed it; otherwise it is left for the other tool that uses it. CPU temperature falls back to the ACPI zones.",
+              "destructive": true
+            },
+            "variants": [
+              {
+                "script": "sensor_helper",
+                "args": {
+                  "mode": "literal:remove"
+                }
+              }
+            ]
+          }
+        ],
         "view": {
           "type": "layout",
           "blocks": [
@@ -251,7 +360,46 @@
             },
             {
               "type": "text",
+              "when": {
+                "field": "data.cpu.temperatureStatus",
+                "equals": "ok"
+              },
               "text": "Load {data.cpu.loadAvg1} / {data.cpu.loadAvg5} / {data.cpu.loadAvg15}  ·  {data.cpu.temperature}°C  ·  swap {data.memory.swapUsedMB} MB"
+            },
+            {
+              "type": "text",
+              "when": {
+                "field": "data.cpu.temperatureStatus",
+                "equals": "no_sensor"
+              },
+              "text": "Load {data.cpu.loadAvg1} / {data.cpu.loadAvg5} / {data.cpu.loadAvg15}  ·  no CPU sensor  ·  swap {data.memory.swapUsedMB} MB"
+            },
+            {
+              "type": "text",
+              "when": {
+                "field": "data.cpu.temperatureStatus",
+                "exists": false
+              },
+              "text": "Load {data.cpu.loadAvg1} / {data.cpu.loadAvg5} / {data.cpu.loadAvg15}  ·  swap {data.memory.swapUsedMB} MB"
+            },
+            {
+              "type": "text",
+              "when": {
+                "field": "data.cpu.temperatureHelper",
+                "equals": "stale"
+              },
+              "text": "sensor helper not running"
+            },
+            {
+              "type": "buttons",
+              "when": {
+                "field": "server.platform",
+                "equals": "windows"
+              },
+              "actions": [
+                "sensor_helper_install",
+                "sensor_helper_remove"
+              ]
             }
           ]
         }

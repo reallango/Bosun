@@ -717,8 +717,6 @@ function Invoke-CimMethod {
   });
 
   it('keeps a full keyseq chunk under the Windows command limit', () => {
-    const windowsJs = fs.readFileSync(path.join(process.cwd(), 'src/lib/collect/windows.js'), 'utf8');
-    const hard = Number(/MAX_COMMAND_CHARS = (\d+)/.exec(windowsJs)?.[1]);
     const jobId = '00000000-0000-4000-8000-000000000000';
     const chunks = chunkVkEvents(textToVkEvents('A'.repeat(100)));
     expect(chunks.length).toBeGreaterThan(1);
@@ -728,14 +726,14 @@ function Invoke-CimMethod {
       const inv = buildScriptInvocation('windows', composed('console-input.ps1'), {
         id: UUID_A, action: 'keyseq', events,
       }, { jobId });
-      expect(execScript(inv.command).length).toBeLessThanOrEqual(hard - 400);
+      // The script travels on stdin; the command line cmd.exe sees is the fixed launcher.
+      const run = execScript(inv.command);
+      expect(run.command.length).toBeLessThan(1000);
+      expect(run.stdin).toContain(events);
     }
   });
 
-  it('leaves at least 400 characters under the Windows command limit for every PowerShell script', () => {
-    const windowsJs = fs.readFileSync(path.join(process.cwd(), 'src/lib/collect/windows.js'), 'utf8');
-    const hard = Number(/MAX_COMMAND_CHARS = (\d+)/.exec(windowsJs)?.[1]);
-    expect(hard).toBeGreaterThan(0);
+  it('sends every PowerShell script on stdin behind a short fixed command line', () => {
     const jobId = '00000000-0000-4000-8000-000000000000';
     const scripts = fs.readdirSync(path.join(vmDir, 'scripts')).filter(f => f.endsWith('.ps1'));
     expect(scripts.length).toBeGreaterThanOrEqual(3);
@@ -748,8 +746,9 @@ function Invoke-CimMethod {
       }
       // This is exactly what core builds for a job: Windows env vars, the job pid line, then the composed script.
       const inv = buildScriptInvocation('windows', composed(file), params, { jobId });
-      const command = execScript(inv.command);
-      expect(command.length, `${file} must leave at least 400 characters for cmd.exe`).toBeLessThanOrEqual(hard - 400);
+      const run = execScript(inv.command);
+      expect(run.command.length, `${file}: the cmd.exe command line stays the fixed launcher`).toBeLessThan(1000);
+      expect(run.stdin.endsWith(inv.command), `${file}: the whole script is on stdin`).toBe(true);
     }
   });
 });

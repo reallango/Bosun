@@ -28,11 +28,14 @@
  */
 
 const http = require('http');
+const crypto = require('crypto');
 const linux = require('./src/lib/collect/linux');
 const windows = require('./src/lib/collect/windows');
 const ssh = require('./src/lib/collect/ssh');
 const store = require('./src/lib/collect/store');
 const alerts = require('./src/lib/collect/alerts');
+const serverStatus = require('./src/lib/collect/server-status');
+const ntfy = require('./src/lib/notifications/ntfy');
 const mailer = require('./src/lib/collect/mailer');
 const packages = require('./src/lib/collect/packages');
 const packageState = require('./src/lib/collect/package-state');
@@ -61,7 +64,7 @@ const TIERS = {
     { name: 'slow', probes: ['services', 'system'], periodMs: 5 * 60 * 1000 },
   ],
   windows: [
-    { name: 'fast', probes: ['stat', 'mem', 'netdev', 'diskstats', 'gpu'], periodMs: 0 },
+    { name: 'fast', probes: ['stat', 'mem', 'temp', 'netdev', 'diskstats', 'gpu'], periodMs: 0 },
     { name: 'medium', probes: ['df'], periodMs: 2 * 60 * 1000 },
     { name: 'slow', probes: ['ip', 'services', 'system'], periodMs: 15 * 60 * 1000 },
   ],
@@ -92,10 +95,23 @@ async function query(sql, params = []) {
 }
 
 async function executeBatch(statements) {
-  if (!statements.length) return;
+  if (!statements.length) return [];
   const json = await rq('/db/execute?transaction', statements.map(s => [s.sql, ...(s.params || [])]), 30000);
   const bad = (json.results || []).find(r => r && r.error);
   if (json.error || bad) throw new Error(`execute failed: ${json.error || bad.error}`);
+  return json.results || [];
+}
+
+/** One notification row written straight to the table (the poller cannot import the TypeScript notify helper). */
+function notificationStatement(n) {
+  return {
+    sql: `INSERT OR IGNORE INTO notifications (id, server_id, severity, title, message, delivered_via, kind, link, dedupe_key, audience, data)
+          VALUES (?, ?, ?, ?, ?, '["in_app"]', ?, ?, ?, ?, ?)`,
+    params: [
+      crypto.randomUUID(), n.serverId || null, n.severity, String(n.title || '').slice(0, 200), String(n.message || '').slice(0, 2000),
+      n.kind, n.link || null, n.dedupeKey || null, n.audience || null, n.data ? JSON.stringify(n.data) : null,
+    ],
+  };
 }
 
 /** rqlite wrappers for the shared registry budget (registry-run.js expects {values} and rows_affected). */
@@ -179,6 +195,10 @@ class HostAgent {
     this.started = Date.now();
     this.nextDue = Date.now();
     this.failures = 0;
+    // Offline bookkeeping: when the 2-failure rule last tripped, and whether the 2-minute notice has gone out.
+    // A never-polled server (is_online 0, no last_seen) is not an outage yet.
+    this.offlineSince = Number(row.is_online) === 0 && row.last_seen ? Date.now() : null;
+    this.offlineNotified = false;
     this.busy = false;
     this.lastPollAt = null;
     this.lastDurationMs = null;
@@ -288,6 +308,20 @@ class HostAgent {
    * unprivileged by logging in as it (not an administrator, no sudo or Docker, ...) when it is opened and
    * again every 5 minutes; anything that fails that check is refused, never run as an administrator.
    */
+  /**
+   * exec() with the no-reply retry: when the server never answered the exec request and the stdin the
+   * command needs was never sent, the command provably did not run, so it is re-run once on a NEW
+   * connection (the stall is per connection: sshd suspends that channel, and ending it makes sshd tear
+   * the waiting child down). Anything else is returned or thrown as is.
+   */
+  async execOn(client, command, opts) {
+    const wasShell = client === this.shellClient;
+    return ssh.execRetrying(client, command, opts, async () => {
+      this.close();
+      return wasShell ? this.ensureShellClient() : this.ensureConnected();
+    });
+  }
+
   async ensureShellClient() {
     if (!this.row.shell_user || !this.row.shell_key_id) throw new Error('this server has no non-admin account (re-provision it)');
     if (!this.shellClient) {
@@ -315,7 +349,9 @@ class HostAgent {
     }
     if (Date.now() - (this.shellVerifiedAt || 0) > 5 * 60 * 1000) {
       const windowsHost = this.platform === 'windows';
-      const r = await ssh.exec(this.shellClient, windowsHost ? windows.powershellCommand(WINDOWS_SHELL_VERIFY_COMMAND) : SHELL_VERIFY_COMMAND, { timeoutMs: 30000 });
+      // A Windows script travels on stdin, never on the command line (see collect/windows execScript).
+      const verify = windowsHost ? windows.execScript(WINDOWS_SHELL_VERIFY_COMMAND) : { command: SHELL_VERIFY_COMMAND, stdin: undefined };
+      const r = await this.execOn(this.shellClient, verify.command, { stdin: verify.stdin, timeoutMs: 30000 });
       const v = windowsHost ? parseWindowsShellVerification(r.stdout, this.row.shell_user) : parseShellVerification(r.stdout, this.row.shell_user);
       if (!v.ok) {
         try { this.shellClient.end(); } catch { /* ignore */ }
@@ -361,7 +397,7 @@ class HostAgent {
         }
         const exec = async (command, opts) => {
           const conn = c.as === 'shell' ? await this.ensureShellClient() : client;
-          return ssh.exec(conn, command, { timeoutMs: opts.timeoutMs, stdin: opts.stdin });
+          return this.execOn(conn, command, { timeoutMs: opts.timeoutMs, stdin: opts.stdin });
         };
         const result = await packages.runCollector(c, this.platform, exec);
         const json = JSON.stringify(result);
@@ -393,7 +429,7 @@ class HostAgent {
         }
         const exec = async (command, opts) => {
           const conn = p.script.as === 'shell' ? await this.ensureShellClient() : client;
-          return ssh.exec(conn, command, { timeoutMs: opts.timeoutMs, stdin: opts.stdin });
+          return this.execOn(conn, command, { timeoutMs: opts.timeoutMs, stdin: opts.stdin });
         };
         let result;
         if (p.runtime === 'registry') {
@@ -481,11 +517,9 @@ class HostAgent {
       const client = await this.ensureConnected();
       // First poll after (re)connecting collects everything so widgets fill in.
       const probes = this.dueProbes(started, forceAll || this.polls === 0);
-      const cmd = lib.buildCommand(probes);
-      const r = await ssh.exec(client, cmd, {
-        stdin: this.platform === 'windows' ? undefined : linux.SCRIPT,
-        timeoutMs: 45000,
-      });
+      // Linux sends the script on stdin as well; only the command line differs.
+      const inv = this.platform === 'windows' ? windows.buildCommand(probes) : { command: linux.buildCommand(probes), stdin: linux.SCRIPT };
+      const r = await this.execOn(client, inv.command, { stdin: inv.stdin, timeoutMs: 45000 });
       if (r.timedOut) throw new Error(`collection timed out after ${r.durationMs} ms`);
       const raw = lib.splitSections(r.stdout);
       if (!Object.keys(raw).length) {
@@ -507,6 +541,16 @@ class HostAgent {
       const fired = alerts.evaluateRules(alertRules, { id: this.id, name: this.row.name }, snap.metrics, Date.now(), alertLastFired);
       const alertMailer = fired.length ? await getAlertMailer() : null;
       stmts.push(...alerts.alertStatements(fired, { id: this.id }, Date.now(), { email: !!alertMailer }));
+      // Back online after an outage that was announced: one notice, then the next outage is a new one. After a poller
+      // restart this node forgot the flag, so ask the notification log whether the last word was "offline".
+      let wasOfflineNotified = this.offlineNotified;
+      if (!wasOfflineNotified && this.offlineSince) {
+        wasOfflineNotified = await offlineAlreadyNoticed(this.id).catch(() => false);
+      }
+      if (wasOfflineNotified) {
+        const notice = serverStatus.onlineNotice({ serverId: this.id, serverName: this.row.name, offlineSince: this.offlineSince, notified: true, now: Date.now() });
+        if (notice) stmts.push(notificationStatement(notice));
+      }
       try {
         await executeBatch(stmts);
       } catch (err) {
@@ -514,6 +558,8 @@ class HostAgent {
         for (const f of fired) alertLastFired.delete(`${f.rule.id}|${this.id}`);
         throw err;
       }
+      this.offlineSince = null;
+      this.offlineNotified = false;
       if (fired.length) {
         log(`${this.row.name}: ${fired.length} alert(s) fired`);
         alerts.deliverWebhooks(fired, alertChannels).catch(err => warn('alert delivery failed:', err.message));
@@ -539,6 +585,7 @@ class HostAgent {
       this.tierLast = {};
       this.polls = 0;
       const offline = this.failures >= 2 || err.code === 'HOST_KEY_MISMATCH' ? 0 : 1;
+      if (offline === 0 && !this.offlineSince) this.offlineSince = Date.now();
       if (!leader) return; // only the leader records host status
       executeBatch([{
         sql: 'UPDATE servers SET is_online = CASE WHEN ? = 0 THEN 0 ELSE is_online END, last_error = ? WHERE id = ?',
@@ -569,6 +616,9 @@ let lastHeartbeat = 0;
 let lastServerSync = 0;
 let lastRetention = 0;
 let lastAlertSync = 0;
+let lastOfflineCheck = 0;
+let lastNtfyDispatch = 0;
+let ntfyDispatchBusy = false;
 let alertRules = [];
 let alertChannels = new Map();
 const alertLastFired = new Map();
@@ -597,10 +647,65 @@ async function syncAlerts() {
 let lastTickAt = null;
 let ticking = false;
 
+/** Whether the most recent server status notice for this host was "offline" (a new leader must not repeat it). */
+async function offlineAlreadyNoticed(serverId) {
+  const rows = await query(
+    "SELECT kind FROM notifications WHERE server_id = ? AND kind IN ('server_offline', 'server_online') ORDER BY created_at DESC, id DESC LIMIT 1",
+    [serverId],
+  );
+  return !!rows[0] && rows[0].kind === 'server_offline';
+}
+
+/** Raise the offline notice for hosts that have stayed down for the grace period. Leader only. */
+async function checkOfflineNotices(now) {
+  const stmts = [];
+  const mark = [];
+  for (const a of agents.values()) {
+    if (!a.offlineSince || a.offlineNotified) continue;
+    if (now - a.offlineSince < serverStatus.OFFLINE_GRACE_MS) continue;
+    if (await offlineAlreadyNoticed(a.id)) {
+      a.offlineNotified = true;
+      continue;
+    }
+    const notice = serverStatus.offlineNotice({ serverId: a.id, serverName: a.row.name, offlineSince: a.offlineSince, notified: false, now });
+    if (!notice) continue;
+    stmts.push(notificationStatement(notice));
+    mark.push(a);
+  }
+  if (!stmts.length) return;
+  try {
+    await executeBatch(stmts);
+    for (const a of mark) a.offlineNotified = true;
+    for (const a of mark) log(`${a.row.name}: offline for ${Math.round(serverStatus.OFFLINE_GRACE_MS / 60_000)} minutes; notice raised`);
+  } catch (err) {
+    warn('offline notice failed:', err.message);
+  }
+}
+
+/** One ntfy delivery pass. Only the leader reaches this (tick returns early otherwise). */
+async function dispatchNtfy(now) {
+  const rows = await query("SELECT key, value FROM app_config WHERE key LIKE 'notifications.ntfy.%'");
+  const values = Object.fromEntries(rows.map(r => [r.key, r.value]));
+  return ntfy.dispatchOnce({
+    values,
+    nowMs: now,
+    isLeader: leader,
+    query,
+    execute: async (sql, params = []) => {
+      const results = await executeBatch([{ sql, params }]);
+      const r = results && results[0];
+      return { rows_affected: r && r.rows_affected != null ? r.rows_affected : 0 };
+    },
+    decrypt: enc => ssh.decryptSecret(enc, getMasterKey()),
+    fetchImpl: fetch,
+    warn: (...a) => warn(...a),
+  });
+}
+
 async function syncServers() {
   const rows = await query(
     'SELECT id, name, hostname, ssh_port, ssh_user, ssh_key_id, shell_user, shell_key_id, platform, poll_enabled, poll_interval_sec, ' +
-    'host_key_fingerprint, poll_requested_at, capabilities FROM servers');
+    'is_online, last_seen, host_key_fingerprint, poll_requested_at, capabilities FROM servers');
   const seen = new Set();
   for (const row of rows) {
     if (Number(row.poll_enabled) !== 1) continue;
@@ -699,6 +804,22 @@ async function tick() {
     if (now - lastAlertSync > 30000) {
       lastAlertSync = now;
       await syncAlerts();
+    }
+
+    // Server offline notices: the host must have been down for the grace period, and the notice is raised once.
+    if (now - lastOfflineCheck > 5000) {
+      lastOfflineCheck = now;
+      await checkOfflineNotices(now).catch(err => warn('offline notice check failed:', err.message));
+    }
+
+    // Phone pushes: the leader reads new notification rows and publishes them to ntfy. One pass at a time, so a
+    // slow ntfy server cannot make two passes race on the cursor.
+    if (!ntfyDispatchBusy && now - lastNtfyDispatch > 5000) {
+      ntfyDispatchBusy = true;
+      lastNtfyDispatch = now;
+      dispatchNtfy(now)
+        .catch(err => warn('phone notification dispatch failed:', err.message))
+        .finally(() => { ntfyDispatchBusy = false; });
     }
 
     if (now - lastRetention > 10 * 60 * 1000) {

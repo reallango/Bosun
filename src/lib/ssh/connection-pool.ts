@@ -4,7 +4,7 @@ import { rqlite } from '@/lib/db/rqlite-client';
 import { decrypt } from '@/lib/crypto/keys';
 // Shared CommonJS helpers (also used by poller.js / ws-server.js).
 import * as sshHelpers from '@/lib/collect/ssh';
-import { powershellCommand, cleanPowerShellOutput } from '@/lib/collect/windows';
+import { execScript, cleanPowerShellOutput } from '@/lib/collect/windows';
 
 export interface SSHConnectionConfig {
   host: string;
@@ -22,7 +22,12 @@ export interface CommandResult {
   timedOut?: boolean;
   /** The command was stopped because the caller's signal aborted. */
   aborted?: boolean;
+  /** The output was capped at maxBytes; the command kept running. */
+  truncated?: boolean;
+  /** The connection died mid-command. The command DID run (callers must not retry it); output is partial. */
+  connectionLost?: boolean;
 }
+
 
 export interface ExecOptions {
   timeoutMs?: number;
@@ -121,15 +126,16 @@ export class SSHConnectionPool {
 
   async executeCommand(serverId: string, cfg: SSHConnectionConfig, command: string, opts: ExecOptions = {}): Promise<CommandResult> {
     const client = await this.getConnection(serverId, cfg);
-    try {
-      return await sshHelpers.exec(client, command, { timeoutMs: opts.timeoutMs ?? 30000, stdin: opts.stdin, onData: opts.onData, signal: opts.signal });
-    } catch (err) {
-      // Channel could not be opened: the connection is dead. Retry once fresh.
+    const execOpts = { timeoutMs: opts.timeoutMs ?? 30000, stdin: opts.stdin, onData: opts.onData, signal: opts.signal };
+    // Retry once, on a fresh connection, only when the command provably never started: no channel was
+    // opened, or the server never answered the exec request and the stdin it needs was never sent
+    // (a Windows script fed on stdin). A connection lost mid-command resolves (connectionLost) in
+    // exec(), so a reboot, an OS update or a VM power action is never executed twice.
+    return sshHelpers.execRetrying(client, command, execOpts, async () => {
       const e = this.entries.get(this.keyOf(serverId, cfg));
       if (e) this.drop(e);
-      const fresh = await this.getConnection(serverId, cfg);
-      return sshHelpers.exec(fresh, command, { timeoutMs: opts.timeoutMs ?? 30000, stdin: opts.stdin, onData: opts.onData, signal: opts.signal });
-    }
+      return this.getConnection(serverId, cfg);
+    });
   }
 
   /** Kept for API compatibility; channels need no release. */
@@ -188,12 +194,13 @@ export async function loadServerTarget(serverId: string): Promise<ServerTarget> 
 
 /**
  * Run a command on a server by id. On Windows `command` is a PowerShell
- * script; on Linux a POSIX shell command.
+ * script, which travels to the host on stdin (see collect/windows execScript);
+ * on Linux a POSIX shell command.
  */
 export async function runOnServerId(serverId: string, command: string, opts: ExecOptions = {}): Promise<CommandResult & { platform: 'linux' | 'windows' }> {
   const t = await loadServerTarget(serverId);
-  const cmd = t.platform === 'windows' ? powershellCommand(command) : command;
-  const r = await sshPool.executeCommand(t.id, t.config, cmd, opts);
+  const inv = t.platform === 'windows' ? execScript(command) : { command, stdin: opts.stdin };
+  const r = await sshPool.executeCommand(t.id, t.config, inv.command, { ...opts, stdin: inv.stdin });
   // PowerShell wraps its error and progress streams in CLIXML; show the plain text instead.
   return t.platform === 'windows'
     ? { ...r, stdout: cleanPowerShellOutput(r.stdout), stderr: cleanPowerShellOutput(r.stderr), platform: t.platform }

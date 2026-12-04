@@ -1,6 +1,4 @@
 import { describe, it, expect } from 'vitest';
-import { gunzipSync } from 'zlib';
-import { randomBytes } from 'crypto';
 import { spawnSync } from 'child_process';
 import fs from 'fs';
 import os from 'os';
@@ -80,6 +78,8 @@ describe('linux collector', () => {
     const cm = b.sections.cpu_memory;
     expect(cm.cpu.usagePercent).toBe(50); // 100 busy of 200 total
     expect(cm.cpu.temperature).toBe(55); // prefers the package sensor
+    expect(cm.cpu.temperatureStatus).toBe('ok');
+    expect(cm.cpu.temperatureSource).toBe('x86_pkg_temp');
     expect(cm.cpu.threads).toBe(8);
     expect(cm.cpu.cores).toHaveLength(8);
     expect(cm.cpu.cores[0]).toEqual({ id: 0, usagePercent: 50 });
@@ -140,22 +140,21 @@ describe('linux collector', () => {
     const b = linux.buildSnapshot({ netdev: NETDEV(10, 10) }, a.state, 10_000);
     expect(b.metrics['net.rx_bps']).toBe(0);
   });
+
+  it('marks a host with no usable CPU sensor instead of reporting a temperature', () => {
+    const none = linux.buildSnapshot({ mem: MEMINFO, temp: '' }, null, 0);
+    expect(none.sections.cpu_memory.cpu.temperature).toBeNull();
+    expect(none.sections.cpu_memory.cpu.temperatureStatus).toBe('no_sensor');
+    expect(none.sections.cpu_memory.cpu.temperatureSource).toBeNull();
+    expect(none.metrics['cpu.temp']).toBeUndefined();
+
+    const ok = linux.buildSnapshot({ mem: MEMINFO, temp: 'acpitz 30000\nx86_pkg_temp 55000' }, null, 0);
+    expect(ok.sections.cpu_memory.cpu.temperature).toBe(55);
+    expect(ok.sections.cpu_memory.cpu.temperatureStatus).toBe('ok');
+    expect(ok.sections.cpu_memory.cpu.temperatureSource).toBe('x86_pkg_temp');
+    expect(ok.metrics['cpu.temp']).toBe(55);
+  });
 });
-
-/** The script a powershell.exe command line will run, whichever encoding was used. */
-function scriptOf(cmd: string): string {
-  const encoded = cmd.match(/ -EncodedCommand ([A-Za-z0-9+/=]+)$/);
-  if (encoded) return Buffer.from(encoded[1], 'base64').toString('utf16le');
-  const gz = cmd.match(/FromBase64String\('([A-Za-z0-9+/=]+)'\)/);
-  return gunzipSync(Buffer.from((gz as RegExpMatchArray)[1], 'base64')).toString('utf8');
-}
-
-/** The script the caller asked for, without the UTF-8 preamble every Windows command starts with. */
-function bodyOf(cmd: string): string {
-  const text = scriptOf(cmd);
-  expect(text.startsWith(windows.UTF8_OUTPUT)).toBe(true);
-  return text.slice(windows.UTF8_OUTPUT.length);
-}
 
 const hasPwsh = spawnSync('pwsh', ['-NoProfile', '-Command', 'exit 0']).status === 0;
 
@@ -163,59 +162,40 @@ const hasPwsh = spawnSync('pwsh', ['-NoProfile', '-Command', 'exit 0']).status =
 const CMD_EXE_LIMIT = 8191;
 
 describe('windows collector', () => {
-  it('encodes the script and validates probe names', () => {
-    const cmd = windows.buildCommand(['stat', "x'; Remove-Item C:\\"]);
-    expect(cmd).toMatch(/^powershell\.exe /);
-    expect(scriptOf(cmd).startsWith(windows.UTF8_OUTPUT)).toBe(true);
-    const script = bodyOf(cmd);
-    expect(script.startsWith("$Probes = @('stat')")).toBe(true);
-    expect(script).toContain(windows.SCRIPT);
+  it('sends the script on stdin and validates probe names', () => {
+    const inv = windows.buildCommand(['stat', "x'; Remove-Item C:\\"]);
+    expect(inv.command).toMatch(/^@powershell\.exe /);
+    expect(inv.stdin.startsWith(windows.UTF8_OUTPUT)).toBe(true);
+    expect(inv.stdin.slice(windows.UTF8_OUTPUT.length).startsWith("$Probes = @('stat')")).toBe(true);
+    expect(inv.stdin).toContain(windows.SCRIPT);
+    expect(windows.PROBES).toContain('temp');
+    expect(windows.SCRIPT).toContain("'temp' { M 'temp'");
+    expect(windows.SCRIPT).toContain('Win32_PerfFormattedData_Counters_ThermalZoneInformation');
+    expect(windows.SCRIPT).toContain('MSAcpi_ThermalZoneTemperature');
   });
 
-  it('keeps every poll command under the cmd.exe command-line limit', () => {
+  it('keeps every poll command under the cmd.exe command-line limit whatever the script size', () => {
     for (const probes of [windows.PROBES, ['stat', 'mem', 'netdev'], ['stat']]) {
-      const cmd = windows.buildCommand(probes);
-      expect(cmd.length).toBeLessThan(CMD_EXE_LIMIT);
-      // the bootstrap must not contain anything cmd.exe would interpret
-      const withoutQuotedPayload = cmd.replace(/'[A-Za-z0-9+/=]+'/, "''");
-      expect(withoutQuotedPayload).not.toMatch(/[&|<>^%!]/);
+      const { command } = windows.buildCommand(probes);
+      expect(command.length).toBeLessThan(CMD_EXE_LIMIT);
+      // the command line carries no payload, so nothing cmd.exe could interpret
+      expect(command).not.toMatch(/[&|<>^%!](?=[^"]*$)/);
     }
   });
 
-  it('keeps short scripts on plain -EncodedCommand and long ones under the limit', () => {
-    const short = windows.powershellCommand('Write-Output connected');
-    expect(short).toMatch(/ -EncodedCommand [A-Za-z0-9+/=]+$/);
-    expect(bodyOf(short)).toBe('Write-Output connected');
-
-    const longScript = `Write-Output '${'x'.repeat(4000)}'`;   // the exec route allows 4000 characters of command
-    const long = windows.powershellCommand(longScript);
-    expect(long.length).toBeLessThan(CMD_EXE_LIMIT);
-    expect(bodyOf(long)).toBe(longScript);
-
-    const unicode = `Write-Output 'caf\u00e9 \u2713 ${'y'.repeat(4000)}'`;
-    expect(bodyOf(windows.powershellCommand(unicode))).toBe(unicode);
-  });
-
   it('switches the console output to UTF-8 first, so "·" and "é" reach Bosun unchanged', () => {
-    const text = scriptOf(windows.powershellCommand("Write-Output 'Hyper-V · café'"));
+    const text = windows.execScript("Write-Output 'Hyper-V · café'").stdin;
     expect(text).toContain('[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)');
     expect(text).toContain('$OutputEncoding = [System.Text.UTF8Encoding]::new($false)');
     // A host whose stdout has no console handle must not fail: the switch is guarded.
     expect(text).toContain('try { [Console]::OutputEncoding');
     if (!hasPwsh) return;
-    // PowerShell is what writes the bytes on the host, so the wrapper's own text is run by it here. Raw bytes, because
-    // the point is the encoding: UTF-8 without a BOM, not the console code page.
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bosun-utf8-'));
     const file = path.join(dir, 'script.ps1');
     fs.writeFileSync(file, text);
     const r = spawnSync('pwsh', ['-NoProfile', '-NonInteractive', '-File', file], { encoding: 'buffer' });
     expect(r.status, String(r.stderr)).toBe(0);
     expect(r.stdout).toEqual(Buffer.from('Hyper-V · café\n', 'utf8'));
-  });
-
-  it('refuses a script that cannot fit rather than sending a command that will fail', () => {
-    const incompressible = randomBytes(9000).toString('base64');   // random data does not compress
-    expect(() => windows.powershellCommand(`Write-Output '${incompressible}'`)).toThrow(/too large/);
   });
 
   it('normalises Windows probes to the Linux shapes', () => {
@@ -255,6 +235,93 @@ describe('windows collector', () => {
     ].join('\n');
     const c = windows.buildSnapshot({ ip }, null, 0);
     expect(c.sections.network_headline).toEqual({ name: 'Ethernet', ipv4: '192.168.1.50', state: 'UP', macAddress: 'aa-bb-cc-dd-ee-ff' });
+  });
+
+  it('picks the CPU thermal zone and ignores an unpopulated one', () => {
+    const { parseWinTemp } = windows._parsers;
+    const laptop = [
+      { name: '\\_TZ.CPUZ', dk: 3682 },
+      { name: '\\_TZ.TZ00', dk: 3000 },
+      { name: '\\_TZ.PCHZ', dk: 2732 },   // 0 °C: not a real reading
+      { name: '\\_TZ.TZ01', dk: 3341 },
+    ];
+    const cpu = parseWinTemp(laptop);
+    expect(cpu.source).toBe('\\_TZ.CPUZ');
+    expect(cpu.celsius).toBeCloseTo(95.05, 3);
+    const hottest = parseWinTemp([{ name: '\\_TZ.TZ00', dk: 3000 }, { name: '\\_TZ.TZ01', dk: 3341 }]);
+    expect(hottest.source).toBe('\\_TZ.TZ01');
+    expect(hottest.celsius).toBeCloseTo(60.95, 3);
+    expect(parseWinTemp([{ name: '\\_TZ.PCHZ', dk: 2732 }, { name: '\\_TZ.HOT', dk: 4000 }])).toEqual({ celsius: null, source: null });
+    expect(parseWinTemp([])).toEqual({ celsius: null, source: null });
+    // The root/wmi fallback returns InstanceName + CurrentTemperature (also tenths of a kelvin).
+    const msacpi = parseWinTemp([{ name: 'ACPI\\ThermalZone\\TZ00', dk: 3000 }]);
+    expect(msacpi.source).toBe('ACPI\\ThermalZone\\TZ00');
+    expect(msacpi.celsius).toBeCloseTo(26.85, 3);
+  });
+
+  it('reports CPU temperature status and keeps the last reading between temp probes', () => {
+    const raw = (temp?: unknown) => ({
+      stat: JSON.stringify({ busy100ns: 1, ts100ns: 2, threads: 4, uptimeSeconds: 10 }),
+      ...(temp === undefined ? {} : { temp: JSON.stringify(temp) }),
+    });
+    const zones = [{ name: '\\_TZ.CPUZ', dk: 3682 }, { name: '\\_TZ.PCHZ', dk: 2732 }];
+    const a = windows.buildSnapshot(raw(zones), null, 0);
+    expect(a.sections.cpu_memory.cpu.temperature).toBe(95.1);
+    expect(a.sections.cpu_memory.cpu.temperatureStatus).toBe('ok');
+    expect(a.sections.cpu_memory.cpu.temperatureSource).toBe('\\_TZ.CPUZ');
+    expect(a.sections.cpu_memory.cpu.temperatureHelper).toBe('absent');
+    expect(a.metrics['cpu.temp']).toBe(95.1);
+
+    const none = windows.buildSnapshot(raw([]), null, 0);
+    expect(none.sections.cpu_memory.cpu.temperature).toBeNull();
+    expect(none.sections.cpu_memory.cpu.temperatureStatus).toBe('no_sensor');
+    expect(none.sections.cpu_memory.cpu.temperatureSource).toBeNull();
+    expect(none.sections.cpu_memory.cpu.temperatureHelper).toBe('absent');
+    expect(none.metrics['cpu.temp']).toBeUndefined();
+
+    const carried = windows.buildSnapshot(raw(undefined), a.state, 1000);
+    expect(carried.sections.cpu_memory.cpu.temperature).toBe(95.1);
+    expect(carried.sections.cpu_memory.cpu.temperatureStatus).toBe('ok');
+    expect(carried.sections.cpu_memory.cpu.temperatureSource).toBe('\\_TZ.CPUZ');
+    expect(carried.sections.cpu_memory.cpu.temperatureHelper).toBe('absent');
+    expect(carried.metrics['cpu.temp']).toBe(95.1);
+  });
+
+  it('prefers a fresh sensor helper reading and falls back to ACPI zones when it is stale', () => {
+    const raw = (temp: unknown) => ({
+      stat: JSON.stringify({ busy100ns: 1, ts100ns: 2, threads: 4, uptimeSeconds: 10 }),
+      temp: JSON.stringify(temp),
+    });
+    const zones = [{ name: '\\_TZ.CPUZ', dk: 3682 }];
+
+    const fresh = windows.buildSnapshot(raw({ helper: 'running', package: 42.5, packageSensor: 'CPU Package', zones }), null, 0);
+    expect(fresh.sections.cpu_memory.cpu.temperature).toBe(42.5);
+    expect(fresh.sections.cpu_memory.cpu.temperatureSource).toBe('LibreHardwareMonitor: CPU Package');
+    expect(fresh.sections.cpu_memory.cpu.temperatureStatus).toBe('ok');
+    expect(fresh.sections.cpu_memory.cpu.temperatureHelper).toBe('running');
+    expect(fresh.metrics['cpu.temp']).toBe(42.5);
+
+    const stale = windows.buildSnapshot(raw({ helper: 'stale', package: 42.5, packageSensor: 'CPU Package', zones }), null, 0);
+    expect(stale.sections.cpu_memory.cpu.temperature).toBe(95.1);
+    expect(stale.sections.cpu_memory.cpu.temperatureSource).toBe('\\_TZ.CPUZ');
+    expect(stale.sections.cpu_memory.cpu.temperatureHelper).toBe('stale');
+
+    // An unreadable helper file makes the probe print a stale object with the zones it did read.
+    const corrupt = windows.buildSnapshot(raw({ zones }), null, 0);
+    expect(corrupt.sections.cpu_memory.cpu.temperature).toBe(95.1);
+    expect(corrupt.sections.cpu_memory.cpu.temperatureHelper).toBe('stale');
+
+    const unreadable = windows.buildSnapshot({ ...raw('not json'), temp: 'not json' }, null, 0);
+    expect(unreadable.sections.cpu_memory.cpu.temperatureStatus).toBe('no_sensor');
+    expect(unreadable.sections.cpu_memory.cpu.temperatureHelper).toBe('stale');
+
+    const absent = windows.buildSnapshot(raw({ helper: 'absent', zones }), null, 0);
+    expect(absent.sections.cpu_memory.cpu.temperature).toBe(95.1);
+    expect(absent.sections.cpu_memory.cpu.temperatureHelper).toBe('absent');
+
+    const carried = windows.buildSnapshot(raw(undefined), fresh.state, 1000);
+    expect(carried.sections.cpu_memory.cpu.temperature).toBe(42.5);
+    expect(carried.sections.cpu_memory.cpu.temperatureHelper).toBe('running');
   });
 });
 

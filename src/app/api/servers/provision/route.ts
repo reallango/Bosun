@@ -5,7 +5,7 @@ import { requireAuth, requireRole } from '@/lib/auth/middleware';
 import { rqlite } from '@/lib/db/rqlite-client';
 import { encrypt } from '@/lib/crypto/keys';
 import { generateSSHKeyPair } from '@/lib/ssh/keygen';
-import { powershellCommand } from '@/lib/collect/windows';
+import { execScript } from '@/lib/collect/windows';
 import { pruneWindowsKeysScript } from '@/lib/ssh/windows-keys';
 import { linuxPruneScript, linuxRemoveScript, windowsRemoveScript, keyBody, parseCandidates, type KeyCandidate } from '@/lib/ssh/key-cleanup';
 import { windowsShellAccountScript, WINDOWS_SHELL_VERIFY_COMMAND, parseWindowsShellVerification } from '@/lib/ssh/windows-shell-account';
@@ -19,6 +19,15 @@ import { sudoersScript, unlockScript } from '@/lib/ssh/provision-scripts';
 
 /** Setup steps that start with this are shown as warnings, not successes. */
 const WARNING = 'Warning: ';
+
+/**
+ * Every remote step ends, whatever the host does: exec() closes the channel at the timeout and
+ * settles even when the server never confirms the close (see collect/ssh.js), so the request
+ * always answers instead of hanging mid-provisioning.
+ */
+const SETUP_STEP_TIMEOUT_MS = 120000;
+const KEY_TEST_TIMEOUT_MS = 30000;
+const CLEANUP_STEP_TIMEOUT_MS = 60000;
 
 interface SetupResult {
     steps?: string[];
@@ -62,16 +71,16 @@ async function setupLinux(
 
     // The admin group is `sudo` on Debian/Ubuntu and `wheel` on RHEL-family hosts.
     // If neither exists the sudoers rule below still grants access.
-    const groupCheck = await sshExec(sshConfig, 'getent group sudo >/dev/null 2>&1 && echo sudo || { getent group wheel >/dev/null 2>&1 && echo wheel; }');
+    const groupCheck = await sshExec(sshConfig, 'getent group sudo >/dev/null 2>&1 && echo sudo || { getent group wheel >/dev/null 2>&1 && echo wheel; }', { timeoutMs: SETUP_STEP_TIMEOUT_MS });
     const adminGroup = /^(sudo|wheel)$/.test(groupCheck.stdout.trim()) ? groupCheck.stdout.trim() : '';
     const groupFlag = adminGroup ? `-G ${adminGroup} ` : '';
 
-    const userCheck = await sshExec(sshConfig, `id ${serviceAccount} 2>/dev/null && echo EXISTS || echo MISSING`);
+    const userCheck = await sshExec(sshConfig, `id ${serviceAccount} 2>/dev/null && echo EXISTS || echo MISSING`, { timeoutMs: SETUP_STEP_TIMEOUT_MS });
     if (!userCheck.stdout.includes('EXISTS')) {
         const createCmd = isRoot
             ? `useradd -m -s /bin/bash ${groupFlag}${serviceAccount}`
             : `echo '${escapedPassword}' | sudo -S useradd -m -s /bin/bash ${groupFlag}${serviceAccount}`;
-        const createResult = await sshExec(sshConfig, createCmd);
+        const createResult = await sshExec(sshConfig, createCmd, { timeoutMs: SETUP_STEP_TIMEOUT_MS });
         if (createResult.exitCode !== 0 && !createResult.stderr.includes('already exists')) {
             return { error: { message: `Failed to create account: ${stripSudo(createResult.stderr)}`, code: 'ACCOUNT_CREATE_FAILED' } };
         }
@@ -80,12 +89,12 @@ async function setupLinux(
         steps.push(`Service account exists: ${serviceAccount}`);
     }
     // A new (or earlier, locked) account without a password: key login must work on hosts without PAM too.
-    const unlock = await sshExec(sshConfig, asRoot(unlockScript(serviceAccount)));
+    const unlock = await sshExec(sshConfig, asRoot(unlockScript(serviceAccount)), { timeoutMs: SETUP_STEP_TIMEOUT_MS });
     if (unlock.exitCode !== 0) steps.push(`${WARNING}Could not unlock the service account for key login (${stripSudo(unlock.stderr) || `exit ${unlock.exitCode}`})`);
 
     // Only join the docker group if Docker is installed (the group exists). Without
     // it this is a warning, not an error: run Provision again once Docker is installed.
-    const dockerResult = await sshExec(sshConfig, asRoot(dockerGroupScript(serviceAccount)));
+    const dockerResult = await sshExec(sshConfig, asRoot(dockerGroupScript(serviceAccount)), { timeoutMs: SETUP_STEP_TIMEOUT_MS });
     if (dockerResult.exitCode === 0) {
         steps.push('Added service account to docker group');
     } else if (dockerResult.exitCode === 3) {
@@ -96,14 +105,14 @@ async function setupLinux(
 
     // Not fatal: an unusual host (no visudo, no /etc/sudoers.d) can still be used,
     // but actions that need root will ask for sudo to be configured by hand.
-    const sudoersResult = await sshExec(sshConfig, asRoot(sudoersScript(serviceAccount)));
+    const sudoersResult = await sshExec(sshConfig, asRoot(sudoersScript(serviceAccount)), { timeoutMs: SETUP_STEP_TIMEOUT_MS });
     steps.push(sudoersResult.exitCode === 0
         ? 'Enabled passwordless sudo for the service account (checked with sudo -n)'
         : sudoersResult.exitCode === 4
             ? `${WARNING}Installed the sudo rule, but sudo -n still asks the service account for a password (another rule in /etc/sudoers or /etc/sudoers.d wins); restart, shut down and OS updates need it`
             : `${WARNING}Could not enable passwordless sudo (${stripSudo(sudoersResult.stderr) || `exit ${sudoersResult.exitCode}`}); restart, shut down and OS updates need it`);
 
-    const installResult = await sshExec(sshConfig, asRoot(installKeyScript(serviceAccount, publicKey)));
+    const installResult = await sshExec(sshConfig, asRoot(installKeyScript(serviceAccount, publicKey)), { timeoutMs: SETUP_STEP_TIMEOUT_MS });
     if (installResult.exitCode !== 0) {
         return { error: { message: `Failed to install key: ${stripSudo(installResult.stderr)}`, code: 'KEY_INSTALL_FAILED' } };
     }
@@ -150,7 +159,7 @@ New-ItemProperty -Path $winlogon -Name $acct -Value 0 -PropertyType DWord -Force
 Write-Output 'READY'
 `.trim();
 
-    const accountResult = await sshExec(sshConfig, powershellCommand(accountScript));
+    const accountResult = await sshExec(sshConfig, execScript(accountScript), { timeoutMs: SETUP_STEP_TIMEOUT_MS });
     if (accountResult.exitCode !== 0 || !accountResult.stdout.includes('READY')) {
         return { error: { message: `Failed to create account: ${accountResult.stderr.trim() || accountResult.stdout.trim()}`, code: 'ACCOUNT_CREATE_FAILED' } };
     }
@@ -180,7 +189,7 @@ Set-Acl -Path $ak -AclObject $acl
 Write-Output 'OK'
 `.trim();
 
-    const keyResult = await sshExec(sshConfig, powershellCommand(keyScript));
+    const keyResult = await sshExec(sshConfig, execScript(keyScript), { timeoutMs: SETUP_STEP_TIMEOUT_MS });
     if (keyResult.exitCode !== 0 || !keyResult.stdout.includes('OK')) {
         return { error: { message: `Failed to install key: ${keyResult.stderr.trim() || keyResult.stdout.trim()}`, code: 'KEY_INSTALL_FAILED' } };
     }
@@ -203,7 +212,7 @@ Set-Content -Path $cfg -Value $out
 Write-Output 'OK'
 Restart-Service sshd -ErrorAction SilentlyContinue
 `.trim();
-    const passwordAuthResult = await sshExec(sshConfig, powershellCommand(passwordAuthScript));
+    const passwordAuthResult = await sshExec(sshConfig, execScript(passwordAuthScript), { timeoutMs: SETUP_STEP_TIMEOUT_MS });
     if (passwordAuthResult.stdout.includes('OK')) {
         steps.push('Enabled password authentication for sshd');
     } else {
@@ -231,20 +240,39 @@ async function setupShellAccount(args: {
         // The script restarts sshd as its last line, which can cut this connection: the marker it
         // printed before that is what counts, and the login check below is the real proof.
         try {
-            run = await sshExec(sshConfig, powershellCommand(windowsShellAccountScript({ account: shellAccount, publicKey: pair.publicKey, replaceKeys })));
+            run = await sshExec(sshConfig, execScript(windowsShellAccountScript({ account: shellAccount, publicKey: pair.publicKey, replaceKeys })), { timeoutMs: SETUP_STEP_TIMEOUT_MS });
         } catch (err) {
             run = { stdout: '', stderr: String(err), exitCode: -1 };
         }
     } else {
         run = await sshExec(sshConfig, asRootCommand(sshConfig, adminPassword, shellAccountScript({
             account: shellAccount, privilegedAccount, publicKey: pair.publicKey, replaceKeys,
-        })));
+        })), { timeoutMs: SETUP_STEP_TIMEOUT_MS });
     }
     const created = windows ? run.stdout.includes('BOSUN_SHELL_OK') : run.exitCode === 0 && run.stdout.includes('BOSUN_SHELL_OK');
     if (!created) {
         const why = (windows ? run.stderr.trim() || run.stdout.trim() : stripSudo(run.stderr)) || `exit ${run.exitCode}`;
         steps.push(`${WARNING}Could not create the non-admin shell account ${shellAccount} (${why.slice(0, 240)}); API terminals and shell commands are not enabled for this host.`);
         return null;
+    }
+
+    // What the host reported about the account: where the key went, and whether sshd will even consider a
+    // login. Windows Server 2025 ships "AllowGroups administrators \"openssh users\"", so a standard user
+    // has to be in the built-in OpenSSH Users group or sshd refuses it before it reads any key.
+    if (windows) {
+        const keyFile = run.stdout.match(/BOSUN_KEYFILE (.+)/)?.[1]?.trim();
+        const fallback = run.stdout.match(/BOSUN_PROFILE_FALLBACK (.+)/)?.[1]?.trim();
+        const allowExcludes = run.stdout.match(/BOSUN_ALLOW_EXCLUDES (.+)/)?.[1]?.trim();
+        if (keyFile) steps.push(`Shell account key installed in ${keyFile}`);
+        if (/BOSUN_SSH_GROUP added/.test(run.stdout)) {
+            steps.push(`Added ${shellAccount} to the OpenSSH Users group (Windows Server 2025 only lets members of administrators and OpenSSH Users log in over SSH)`);
+        }
+        if (fallback) {
+            steps.push(`${WARNING}Windows had no registered profile for ${shellAccount}, so its key was written to ${fallback}; if the login below fails, run Provision again after the account has logged on once.`);
+        }
+        if (allowExcludes) {
+            steps.push(`${WARNING}sshd only lets certain groups or users log in (${allowExcludes.slice(0, 160)}) and ${shellAccount} is not covered by it, so logins as it will be refused until an administrator adds it there. Bosun does not edit that line.`);
+        }
     }
 
     // Log in as the new account with its new key, and prove it is not an administrator.
@@ -257,8 +285,9 @@ async function setupShellAccount(args: {
         try {
             const check = await sshExecWithKey(
                 { host: hostname, port, username: shellAccount, privateKey: pair.privateKey },
-                windows ? powershellCommand(WINDOWS_SHELL_VERIFY_COMMAND) : SHELL_VERIFY_COMMAND,
+                windows ? execScript(WINDOWS_SHELL_VERIFY_COMMAND) : SHELL_VERIFY_COMMAND,
                 sshConfig,
+                { timeoutMs: KEY_TEST_TIMEOUT_MS },
             );
             verification = windows ? parseWindowsShellVerification(check.stdout, shellAccount) : parseShellVerification(check.stdout, shellAccount);
         } catch (err) {
@@ -357,7 +386,7 @@ export async function POST(request: NextRequest) {
 
         // Step 1: Test admin connection
         try {
-            await sshExec(sshConfig, isWindowsHost ? powershellCommand('Write-Output connected') : 'echo "connected"');
+            await sshExec(sshConfig, isWindowsHost ? execScript('Write-Output connected') : 'echo "connected"');
         } catch (err) {
             return NextResponse.json({
                 error: { message: `Cannot connect: ${String(err)}`, code: 'SSH_CONNECT_FAILED' },
@@ -391,22 +420,75 @@ export async function POST(request: NextRequest) {
             ? await setupWindows(sshConfig, service_account, admin_password, publicKey)
             : await setupLinux(sshConfig, service_account, admin_password, publicKey);
         if (setup.error) {
+            // The host keeps the old key (nothing was removed) and the record is untouched; the key row
+            // this run added is unused, so drop it.
+            await rqlite.execute(
+                'DELETE FROM ssh_keys WHERE id = ? AND NOT EXISTS (SELECT 1 FROM servers WHERE ssh_key_id = ? OR shell_key_id = ?)',
+                [keyId, keyId, keyId]
+            ).catch(() => undefined);
             return NextResponse.json({ error: setup.error }, { status: 400 });
         }
         const steps: string[] = ['Admin SSH connection OK', 'Generated ED25519 SSH key', ...(setup.steps || [])];
 
-        // Step 4: Test connection with the new key
+        // Step 4: Prove a fresh login with the new key works. Nothing is removed from the host and the
+        // server record is not touched until this succeeds: a failure here must leave the old key
+        // authorized and the record as it was, or the host is locked out of Bosun.
         let testSuccess = false;
         try {
-            await sshExecWithKey({ host: hostname, port, username: service_account, privateKey }, isWindowsHost ? powershellCommand('Write-Output connected') : 'true', sshConfig);
-            testSuccess = true;
+            const check = await sshExecWithKey(
+                { host: hostname, port, username: service_account, privateKey },
+                isWindowsHost ? execScript('Write-Output connected') : 'true',
+                sshConfig,
+                { timeoutMs: KEY_TEST_TIMEOUT_MS },
+            );
+            // A connection that dropped after the channel opened proves nothing about the key.
+            if (check.connectionLost) throw new Error('the connection dropped before the login could be verified');
+            testSuccess = check.exitCode === 0;
+            if (!testSuccess) throw new Error(`the login returned exit ${check.exitCode}`);
             steps.push('Key-based connection OK');
         } catch (err) {
             steps.push(`Key test failed: ${String(err)}`);
         }
 
-        // Step 5: Replace earlier Bosun keys. Only after the new key is proven to
-        // log in, so a host is never left without a working key.
+        // Drop the key row this run added when nothing points at it, so a failed run leaves no unused key.
+        const discardUnusedNewKey = async () => {
+            await rqlite.execute(
+                'DELETE FROM ssh_keys WHERE id = ? AND NOT EXISTS (SELECT 1 FROM servers WHERE ssh_key_id = ? OR shell_key_id = ?)',
+                [keyId, keyId, keyId]
+            );
+        };
+
+        if (!testSuccess) {
+            steps.push(`${WARNING}The server record was left unchanged and the earlier Bosun keys were kept, so Bosun still has a working key for this host.`);
+            await discardUnusedNewKey();
+        }
+
+        // Step 5: Point an existing record at the new key BEFORE any old key is removed. Doing it the
+        // other way round is what locked a host out: the new key (or, on Windows, only the new key)
+        // was trusted by the host while Bosun still had the old one.
+        let existingServer: { id: string; name: string } | null = null;
+        let existingRecord: { id: string; oldKeyId: string | null; oldShellKeyId: string | null } | null = null;
+        if (testSuccess) {
+            const found = await rqlite.query(
+                'SELECT id, name, ssh_key_id, shell_key_id FROM servers WHERE '
+                + (targetServerId ? 'id = ?' : 'LOWER(hostname) = LOWER(?) AND COALESCE(ssh_port, 22) = ?') + ' LIMIT 1',
+                targetServerId ? [targetServerId] : [hostname, Number(port) || 22]
+            );
+            const row = found.values?.[0] as (string | null)[] | undefined;
+            if (row) {
+                const [existingId, existingName, oldKeyId, oldShellKeyId] = row as string[];
+                await rqlite.execute('UPDATE servers SET ssh_key_id = ?, ssh_user = ?, updated_at = ? WHERE id = ?', [keyId, service_account, now, existingId]);
+                if (sshConfig.hostKey) {
+                    await rqlite.execute('UPDATE servers SET host_key_fingerprint = ? WHERE id = ? AND host_key_fingerprint IS NULL', [sshConfig.hostKey, existingId]);
+                }
+                existingRecord = { id: existingId, oldKeyId: oldKeyId ?? null, oldShellKeyId: oldShellKeyId ?? null };
+                existingServer = { id: existingId, name: existingName };
+                steps.push(`This host is already added as "${existingName}"; it now uses the new key`);
+            }
+        }
+
+        // Step 6: Replace earlier Bosun keys. Only after the new key is proven to log in AND the record
+        // points at it, so a host is never left without a working key.
         let keysRemoved: number | null = null;
         // Other keys on the host that look like an earlier Bosun's but are not labeled for this host: never removed
         // automatically; the person is asked which (if any) to remove.
@@ -420,7 +502,7 @@ export async function POST(request: NextRequest) {
                 try {
                     const plural = (n: number) => `${n} earlier Bosun key${n === 1 ? '' : 's'}`;
                     if (isWindowsHost) {
-                        const pruned = await sshExec(sshConfig, powershellCommand(pruneWindowsKeysScript({ account: service_account, label: keyName, publicKey })));
+                        const pruned = await sshExec(sshConfig, execScript(pruneWindowsKeysScript({ account: service_account, label: keyName, publicKey })), { timeoutMs: CLEANUP_STEP_TIMEOUT_MS });
                         const removed = pruned.stdout.match(/BOSUN_REMOVED=(\d+)/);
                         const lookalike = Number(pruned.stdout.match(/BOSUN_LOOKALIKE=(\d+)/)?.[1] ?? 0);
                         if (removed) {
@@ -441,7 +523,7 @@ export async function POST(request: NextRequest) {
                             steps.push(`${WARNING}Could not remove earlier Bosun keys (${why}); they are still authorized.`);
                         }
                     } else {
-                        const pruned = await sshExec(sshConfig, asRootCommand(sshConfig, admin_password, linuxPruneScript({ account: service_account, label: keyName, publicKey })));
+                        const pruned = await sshExec(sshConfig, asRootCommand(sshConfig, admin_password, linuxPruneScript({ account: service_account, label: keyName, publicKey })), { timeoutMs: CLEANUP_STEP_TIMEOUT_MS });
                         const removed = pruned.stdout.match(/BOSUN_REMOVED=(\d+)/);
                         if (pruned.exitCode === 0 && removed) {
                             keysRemoved = Number(removed[1]);
@@ -462,7 +544,7 @@ export async function POST(request: NextRequest) {
             }
         }
 
-        // Step 5b: The non-admin shell account (Linux and Windows). API terminals and API shell commands log
+        // Step 7: The non-admin shell account (Linux and Windows). API terminals and API shell commands log
         // in as this account with its own key; the privileged account above is never used for them.
         // Nothing here can fail provisioning, and the account is only enabled after Bosun has logged
         // in as it and proven it has no sudo, no admin-like group and no Docker socket access.
@@ -479,7 +561,12 @@ export async function POST(request: NextRequest) {
             }
         }
 
-        // Step 5c: Retire the key this server used before (exact key, after the new one is proven to work).
+        // The shell key belongs to the record too, once the account has been proven usable.
+        if (shell && existingRecord) {
+            await rqlite.execute('UPDATE servers SET shell_user = ?, shell_key_id = ? WHERE id = ?', [shell.user, shell.keyId, existingRecord.id]);
+        }
+
+        // Step 8: Retire the key this server used before (exact key, after the new one is proven to work).
         let previousKeysRemoved = 0;
         if (testSuccess && replace_keys !== false) {
             const newBody = keyBody(publicKey);
@@ -489,8 +576,8 @@ export async function POST(request: NextRequest) {
             if (bodies.length) {
                 try {
                     const gone = isWindowsHost
-                        ? await sshExec(sshConfig, powershellCommand(windowsRemoveScript({ publicKey, bodies })))
-                        : await sshExec(sshConfig, asRootCommand(sshConfig, admin_password, linuxRemoveScript({ account: oldFileAccount, publicKey, bodies, requireKeep: oldFileAccount === service_account })));
+                        ? await sshExec(sshConfig, execScript(windowsRemoveScript({ publicKey, bodies })), { timeoutMs: CLEANUP_STEP_TIMEOUT_MS })
+                        : await sshExec(sshConfig, asRootCommand(sshConfig, admin_password, linuxRemoveScript({ account: oldFileAccount, publicKey, bodies, requireKeep: oldFileAccount === service_account })), { timeoutMs: CLEANUP_STEP_TIMEOUT_MS });
                     const n = gone.stdout.match(/BOSUN_REMOVED=(\d+)/);
                     if (n) {
                         previousKeysRemoved = Number(n[1]);
@@ -512,33 +599,14 @@ export async function POST(request: NextRequest) {
             steps.push(`${WARNING}The old service account "${previousAccount}" still exists on this host (its Bosun key was ${replace_keys !== false ? 'retired' : 'not removed'}). It is not deleted automatically: ${how} if nothing else uses it.`);
         }
 
-        // Step 6: A host already added to this Bosun keeps its record; point it at the new key
-        // (and drop the old key row if nothing else uses it) instead of creating a duplicate.
-        let existingServer: { id: string; name: string } | null = null;
-        if (testSuccess) {
-            const found = await rqlite.query(
-                'SELECT id, name, ssh_key_id, shell_key_id FROM servers WHERE '
-                + (targetServerId ? 'id = ?' : 'LOWER(hostname) = LOWER(?) AND COALESCE(ssh_port, 22) = ?') + ' LIMIT 1',
-                targetServerId ? [targetServerId] : [hostname, Number(port) || 22]
-            );
-            const row = found.values?.[0] as (string | null)[] | undefined;
-            if (row) {
-                const [existingId, existingName, oldKeyId, oldShellKeyId] = row as string[];
-                await rqlite.execute('UPDATE servers SET ssh_key_id = ?, ssh_user = ?, updated_at = ? WHERE id = ?', [keyId, service_account, now, existingId]);
-                if (sshConfig.hostKey) {
-                    await rqlite.execute('UPDATE servers SET host_key_fingerprint = ? WHERE id = ? AND host_key_fingerprint IS NULL', [sshConfig.hostKey, existingId]);
-                }
-                if (shell) {
-                    await rqlite.execute('UPDATE servers SET shell_user = ?, shell_key_id = ? WHERE id = ?', [shell.user, shell.keyId, existingId]);
-                    if (oldShellKeyId && oldShellKeyId !== shell.keyId) {
-                        await rqlite.execute('DELETE FROM ssh_keys WHERE id = ? AND NOT EXISTS (SELECT 1 FROM servers WHERE ssh_key_id = ? OR shell_key_id = ?)', [oldShellKeyId, oldShellKeyId, oldShellKeyId]);
-                    }
-                }
-                if (oldKeyId && oldKeyId !== keyId) {
-                    await rqlite.execute('DELETE FROM ssh_keys WHERE id = ? AND NOT EXISTS (SELECT 1 FROM servers WHERE ssh_key_id = ? OR shell_key_id = ?)', [oldKeyId, oldKeyId, oldKeyId]);
-                }
-                existingServer = { id: existingId, name: existingName };
-                steps.push(`This host is already added as "${existingName}"; it now uses the new key`);
+        // Step 9: Drop key rows nothing uses any more. Kept until the host no longer trusts those keys,
+        // so a failed removal can still be retried with the key material Bosun has.
+        if (existingRecord) {
+            if (shell && existingRecord.oldShellKeyId && existingRecord.oldShellKeyId !== shell.keyId) {
+                await rqlite.execute('DELETE FROM ssh_keys WHERE id = ? AND NOT EXISTS (SELECT 1 FROM servers WHERE ssh_key_id = ? OR shell_key_id = ?)', [existingRecord.oldShellKeyId, existingRecord.oldShellKeyId, existingRecord.oldShellKeyId]);
+            }
+            if (existingRecord.oldKeyId && existingRecord.oldKeyId !== keyId) {
+                await rqlite.execute('DELETE FROM ssh_keys WHERE id = ? AND NOT EXISTS (SELECT 1 FROM servers WHERE ssh_key_id = ? OR shell_key_id = ?)', [existingRecord.oldKeyId, existingRecord.oldKeyId, existingRecord.oldKeyId]);
             }
         }
 

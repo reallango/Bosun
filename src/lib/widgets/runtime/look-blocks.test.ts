@@ -1,7 +1,8 @@
 import { describe, it, expect } from 'vitest';
 import fs from 'fs';
 import path from 'path';
-import { validateWidgetSpec, type WidgetSpec } from './spec';
+import { evalCond, validateWidgetSpec, type WidgetSpec } from './spec';
+import { actionApplies } from './layout';
 import type { Block } from './spec-v2';
 import { validateManifest } from '@/lib/widgets/package-manifest';
 
@@ -180,7 +181,44 @@ describe('the CPU/Memory reference adoption', () => {
 
   it('needs the new API level and a version past the one it ever had', () => {
     expect(manifest.value.requires).toEqual({ api: 17 });
-    expect(manifest.value.version).toBe('1.5.0');
+    expect(manifest.value.version).toBe('1.6.0');
+  });
+
+  it('offers a Windows-only sensor helper install/remove action', () => {
+    const perm = manifest.value.permissions.find(p => p.id === 'cpu_memory.sensor_helper');
+    expect(perm).toMatchObject({ defaultLevel: 'admin', risk: 'high', scope: 'server' });
+    expect(manifest.value.network).toEqual(expect.arrayContaining(['github.com', 'objects.githubusercontent.com']));
+    expect(spec.scripts?.sensor_helper?.windows).toBe('scripts/sensor_helper.ps1');
+    expect(spec.scripts?.sensor_helper?.linux).toBeUndefined();
+
+    const install = spec.actions.find(a => a.id === 'sensor_helper_install');
+    expect(install).toMatchObject({ kind: 'script', permission: 'cpu_memory.sensor_helper', job: true });
+    expect(install?.variants?.[0]).toMatchObject({ script: 'sensor_helper', args: { mode: 'literal:install' } });
+    expect(install?.when).toEqual({
+      all: [
+        { field: 'server.platform', equals: 'windows' },
+        { field: 'data.cpu.temperatureHelper', in: ['absent', 'stale'] },
+      ],
+    });
+
+    const remove = spec.actions.find(a => a.id === 'sensor_helper_remove');
+    expect(remove).toMatchObject({ kind: 'script', permission: 'cpu_memory.sensor_helper', job: true });
+    expect(remove?.variants?.[0]).toMatchObject({ script: 'sensor_helper', args: { mode: 'literal:remove' } });
+    expect(remove?.when).toEqual({
+      all: [
+        { field: 'server.platform', equals: 'windows' },
+        { field: 'data.cpu.temperatureHelper', in: ['running', 'stale'] },
+      ],
+    });
+
+    const ctx = (platform: string, helper: string, status: string) => ({ server: { platform }, data: { cpu: { temperatureHelper: helper, temperatureStatus: status } } });
+    expect(actionApplies(install!, ctx('windows', 'absent', 'no_sensor'))).toBe(true);
+    expect(actionApplies(install!, ctx('linux', 'absent', 'no_sensor'))).toBe(false);
+    expect(actionApplies(install!, ctx('windows', 'running', 'ok'))).toBe(false);
+    expect(actionApplies(install!, ctx('windows', 'running', 'no_sensor'))).toBe(false);
+    expect(actionApplies(install!, ctx('windows', 'stale', 'no_sensor'))).toBe(true);
+    expect(actionApplies(remove!, ctx('windows', 'stale', 'ok'))).toBe(true);
+    expect(actionApplies(remove!, ctx('linux', 'stale', 'ok'))).toBe(false);
   });
 
   it('offers Tiles, Gauges and Cores with Tiles as the default', () => {
@@ -221,11 +259,23 @@ describe('the CPU/Memory reference adoption', () => {
     }
   });
 
-  it('keeps load, temperature and swap in one quiet text line', () => {
-    const line = spec.view.blocks?.find(b => b.type === 'text') as Extract<Block, { type: 'text' }> | undefined;
-    expect(line?.text).toContain('{data.cpu.loadAvg1}');
-    expect(line?.text).toContain('{data.cpu.temperature}');
-    expect(line?.text).toContain('{data.memory.swapUsedMB}');
+  it('keeps load, temperature and swap in one quiet text line, and says when there is no sensor', () => {
+    const lines = (spec.view.blocks ?? []).filter(b => b.type === 'text') as Extract<Block, { type: 'text' }>[];
+    const ok = lines.find(l => l.when?.equals === 'ok');
+    expect(ok?.text).toContain('{data.cpu.loadAvg1}');
+    expect(ok?.text).toContain('{data.cpu.temperature}');
+    expect(ok?.text).toContain('{data.memory.swapUsedMB}');
+    const none = lines.find(l => l.when?.equals === 'no_sensor');
+    expect(none?.text).toContain('no CPU sensor');
+    expect(none?.text).not.toContain('{data.cpu.temperature}');
+    const legacy = lines.find(l => l.when?.exists === false);
+    expect(legacy?.when).toEqual({ field: 'data.cpu.temperatureStatus', exists: false });
+    expect(legacy?.text).not.toContain('{data.cpu.temperature}');
+
+    const shown = (status?: string) => lines.filter(l => !l.when || evalCond(l.when, { data: { cpu: { temperatureStatus: status } } }));
+    expect(shown('ok')).toEqual([ok]);
+    expect(shown('no_sensor')).toEqual([none]);
+    expect(shown(undefined)).toEqual([legacy]);
   });
 });
 

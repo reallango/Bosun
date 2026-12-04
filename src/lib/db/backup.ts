@@ -64,6 +64,8 @@ export const BACKUP_TABLES: string[] = [
   'task_dismissals',
   'schedules',
   'schedule_runs',
+  'notification_deliveries',
+  'phone_links',
 ];
 
 // Tables excluded by default because they can grow very large.
