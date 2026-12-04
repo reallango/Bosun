@@ -41,6 +41,28 @@ describe('windowsShellAccountScript', () => {
     expect(s.trim().split('\n').slice(-1)[0]).toContain('Restart-Service sshd');   // restart last: it drops the connection
   });
 
+  it('writes each sshd Match line as one string (a bare + inside @(...) splits it: the comma binds tighter)', () => {
+    const line = s.split('\n').find(l => l.includes('$block = @('));
+    expect(line).toBeDefined();
+    const inner = (line as string).slice((line as string).indexOf('@(') + 2, (line as string).lastIndexOf(')'));
+    // Split the array on top-level commas and check that no element is an unparenthesised concatenation.
+    const elements: string[] = []; let depth = 0, quote = '', cur = '';
+    for (const ch of inner) {
+      if (quote) { if (ch === quote) quote = ''; cur += ch; continue; }
+      if (ch === "'" || ch === '"') { quote = ch; cur += ch; continue; }
+      if (ch === '(') depth++; if (ch === ')') depth--;
+      if (ch === ',' && depth === 0) { elements.push(cur.trim()); cur = ''; continue; }
+      cur += ch;
+    }
+    elements.push(cur.trim());
+    expect(elements.length).toBe(8);
+    for (const e of elements) {
+      if (/\s\+\s/.test(e)) expect(e.startsWith('(') && e.endsWith(')'), e).toBe(true);
+    }
+    expect(line).toContain("('Match User ' + $acct)");
+    expect(line).toContain("('    AuthorizedKeysFile ' + $ak.Replace(");
+  });
+
   it('never lets the optional sshd tightening abort account creation (a native command that writes to stderr is fatal under Stop in PowerShell 5.1)', () => {
     expect(s).not.toMatch(/sshd -T/);                  // the effective-config query cannot resolve a local user and threw
     expect(s).not.toContain('-C (');

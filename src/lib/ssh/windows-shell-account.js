@@ -219,7 +219,9 @@ try {
     }
     # AuthorizedKeysFile is pinned to the file written above: an account that is not in Administrators is
     # not covered by the shipped "Match Group administrators" block, and this leaves nothing to resolve.
-    $block = @($marker, 'Match User ' + $acct, '    AuthorizedKeysFile ' + $ak.Replace('\\', '/'), '    AllowTcpForwarding no', '    AllowAgentForwarding no', '    X11Forwarding no', '    PermitTunnel no', '    GatewayPorts no')
+    # Each concatenation is in parentheses: in PowerShell the comma binds tighter than +, so a bare
+    # "'Match User ' + $acct, ..." appends $acct as its own element and splits the line in two.
+    $block = @($marker, ('Match User ' + $acct), ('    AuthorizedKeysFile ' + $ak.Replace('\\', '/')), '    AllowTcpForwarding no', '    AllowAgentForwarding no', '    X11Forwarding no', '    PermitTunnel no', '    GatewayPorts no')
     foreach ($l in $block) { $kept.Add($l) }
     [System.IO.File]::WriteAllText($cfg, (($kept -join [Environment]::NewLine) + [Environment]::NewLine), (New-Object System.Text.UTF8Encoding $false))
     if (Test-SshdConfig) { $restricted = $true }
