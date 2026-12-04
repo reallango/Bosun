@@ -221,7 +221,7 @@ export async function runWidgetAction(
           }
         }
         const r = await runScript(serverId, loaded, prepared.scriptId, prepared.args, { credentials: prepared.credentials, secrets: opts.secrets });
-        const ran = r.success && !r.protocol.error;
+        let ran = r.success && !r.protocol.error;
         if (ran && action.stores === 'data') await storeActionData(serverId, loaded.type, loaded.spec.data, instance?.id, r.stdout);
         let saved: { ok: true; keys: string[] } | { ok: false; error: string } | null = null;
         if (ran && action.stores === 'config') {
@@ -232,6 +232,51 @@ export async function runWidgetAction(
         }
         // The action changed something on the host: have the poller look again now (state and data), not at its next period.
         if (ran && action.after === 'refresh') await rqlite.execute('UPDATE servers SET poll_requested_at = ? WHERE id = ?', [Date.now(), serverId]).catch(() => undefined);
+        const explained = r.protocol.error ? await explainElevatedFor(r.protocol.error, action, loaded.spec.actions) : null;
+        let message = actionResultMessage({ success: ran, protocol: r.protocol }, explained);
+        // A follow-up runs as a separate action, so it is a new command on the host (the pool reconnects when the
+        // connection the first action used is gone). This is how a risky network change is confirmed from outside the
+        // session that made it; when it fails, the detached rollback timer restores the old configuration.
+        let followUp: { action: string; success: boolean; message: string | null } | undefined;
+        // A network action that changes the host can lose the SSH session after it applied the change and before it
+        // printed DONE. The script leaves `pending` and a detached rollback; a new connection must confirm it. Retry
+        // the follow-up for most of the rollback window so the change is kept when the host is reachable again.
+        const droppedAfterApply = !ran && !r.protocol.done && !r.protocol.error;
+        if (action.followUp && !opts.followUp && (ran || droppedAfterApply)) {
+          const target = loaded.spec.actions.find(a => a.id === action.followUp);
+          if (target) {
+            const params: Record<string, unknown> = {};
+            for (const [name, p] of Object.entries(target.params)) {
+              const given = body.params && typeof body.params === 'object' ? (body.params as Record<string, unknown>)[name] : undefined;
+              params[name] = given === undefined ? p.default : given;
+            }
+            const rawSec = body.params && typeof body.params === 'object' ? (body.params as Record<string, unknown>).confirm_sec : undefined;
+            const confirmSec = Math.min(600, Math.max(15, Number(rawSec) || 180));
+            const retryUntil = Date.now() + Math.max(2, confirmSec - 15) * 1000;
+            let outcome = { success: false, message: null as string | null };
+            for (;;) {
+              const res = await runWidgetAction(auth, serverId, loaded, target, { params, widgetId: body.widgetId }, { ...opts, followUp: true });
+              outcome = followUpOutcome(await res.clone().json().catch(() => null));
+              const text = outcome.message ?? '';
+              // These two are answers, not transient connection failures: retrying cannot change them.
+              if (text.startsWith('No network change is waiting') || text.includes('already rolled back')) break;
+              if (outcome.success || Date.now() >= retryUntil) break;
+              await new Promise(resolve => setTimeout(resolve, 2000));
+            }
+            followUp = { action: target.id, success: outcome.success, message: outcome.message };
+            if (outcome.success) {
+              if (!ran) { ran = true; message = 'The change was applied before the connection dropped; confirmed by a new connection.'; }
+              else message = `${message ? `${message} ` : ''}Confirmed by a new connection.`.trim();
+            } else if (!ran && !(outcome.message ?? '').startsWith('No network change is waiting')) {
+              // The action did apply (there was a pending change) but the host has not answered the follow-up yet.
+              // Keep the success result: the detached timer rolls it back if Bosun never reconnects.
+              ran = true;
+              message = `The change was applied, waiting for confirmation (rolls back in ${confirmSec} s if Bosun cannot reconnect).`;
+            } else {
+              message = `${message ? `${message} ` : ''}The confirmation (${target.id}) failed${followUp.message ? `: ${followUp.message}` : ''}; the change will be rolled back unless you confirm from the Networks page.`.trim();
+            }
+          }
+        }
         if (ran) await invalidateActionDatasets(serverId, widgetType, action);
         await logAudit({
           userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: ran && (!saved || saved.ok) ? 'success' : 'failure',
@@ -243,28 +288,6 @@ export async function runWidgetAction(
           durationMs: Date.now() - started, ipAddress: ip,
         });
         if (saved && !saved.ok) return fail(saved.error, 500, 'CONFIG_NOT_STORED');
-        const explained = r.protocol.error ? await explainElevatedFor(r.protocol.error, action, loaded.spec.actions) : null;
-        let message = actionResultMessage({ success: ran, protocol: r.protocol }, explained);
-        // A follow-up runs as a separate action, so it is a new command on the host (the pool reconnects when the
-        // connection the first action used is gone). This is how a risky network change is confirmed from outside the
-        // session that made it; when it fails, the detached rollback timer restores the old configuration.
-        let followUp: { action: string; success: boolean; message: string | null } | undefined;
-        if (ran && action.followUp && !opts.followUp) {
-          const target = loaded.spec.actions.find(a => a.id === action.followUp);
-          if (target) {
-            const params: Record<string, unknown> = {};
-            for (const [name, p] of Object.entries(target.params)) {
-              const given = body.params && typeof body.params === 'object' ? (body.params as Record<string, unknown>)[name] : undefined;
-              params[name] = given === undefined ? p.default : given;
-            }
-            const res = await runWidgetAction(auth, serverId, loaded, target, { params, widgetId: body.widgetId }, { ...opts, followUp: true });
-            const outcome = followUpOutcome(await res.clone().json().catch(() => null));
-            const okFollow = outcome.success;
-            followUp = { action: target.id, success: okFollow, message: outcome.message };
-            if (okFollow) message = `${message ? `${message} ` : ''}Confirmed by a new connection.`.trim();
-            else message = `${message ? `${message} ` : ''}The confirmation (${target.id}) failed${followUp.message ? `: ${followUp.message}` : ''}; the change will be rolled back unless you confirm from the Networks page.`.trim();
-          }
-        }
         return ok({ success: ran, output: r.stdout, error: r.stderr, exitCode: r.exitCode, timedOut: r.timedOut, message, ...(followUp ? { followUp } : {}) });
       } catch (error) {
         await logAudit({

@@ -6,6 +6,8 @@ const state = vi.hoisted(() => ({
   invalidated: [] as unknown[][],
   outcome: { ok: true, action: 'restart' } as { ok: boolean; action?: string; response?: NextResponse },
   executed: [] as unknown[][],
+  scriptResults: [] as unknown[],
+  scriptsRun: [] as string[],
 }));
 
 vi.mock('@/lib/servers/power', () => ({
@@ -18,6 +20,16 @@ vi.mock('@/lib/audit/logger', () => ({ logAudit: async () => undefined, AuditAct
 vi.mock('@/lib/widgets/runtime/invalidate', () => ({
   invalidateActionDatasets: async () => undefined,
   invalidateServerPackageData: async (...args: unknown[]) => { state.invalidated.push(args); },
+}));
+vi.mock('@/lib/widgets/runtime/execute', () => ({
+  loadInstance: async () => null,
+  prepareScriptAction: async (_serverId: string, _loaded: unknown, action: { id: string; script?: string }) => ({ scriptId: action.script ?? action.id, args: {}, credentials: {} }),
+  runScript: async (_serverId: string, _loaded: unknown, scriptId: string) => {
+    state.scriptsRun.push(scriptId);
+    return state.scriptResults.shift();
+  },
+  runAction: async () => ({ stdout: '', stderr: '', exitCode: 0, timedOut: false, success: true }),
+  runRegistryAction: async () => ({ stdout: '', stderr: '', exitCode: 0, timedOut: false, success: true }),
 }));
 
 import { followUpOutcome, runWidgetAction } from './run-action';
@@ -35,6 +47,8 @@ beforeEach(() => {
   state.invalidated = [];
   state.outcome = { ok: true, action: 'restart' };
   state.executed = [];
+  state.scriptResults = [];
+  state.scriptsRun = [];
 });
 
 describe('a widget power action', () => {
@@ -69,6 +83,60 @@ describe('a widget power action', () => {
     expect(await res.json()).toMatchObject({ error: { code: 'SUDO_REQUIRED' } });
     expect(state.invalidated).toEqual([]);
     expect(state.executed).toEqual([]);
+  });
+});
+
+describe('a network action that lost its SSH session after applying', () => {
+  const hostAction = {
+    id: 'bridge_create', label: 'Create bridge', permission: 'vm.network', kind: 'script', as: 'service',
+    script: 'net_host', command: '', params: { confirm_sec: { type: 'number', default: 180 } }, timeoutSec: 60,
+    confirm: { title: 'Create {name}?', destructive: true }, result: 'toast', after: 'none', followUp: 'net_confirm',
+  } as never;
+  const confirmAction = {
+    id: 'net_confirm', label: 'Keep network change', permission: 'vm.network', kind: 'script', as: 'service',
+    script: 'net_confirm', command: '', params: { access: { type: 'string', default: 'direct' } }, timeoutSec: 30,
+    result: 'toast', after: 'none',
+  } as never;
+  const spec = { actions: [hostAction, confirmAction] } as never;
+
+  it('reports the applied change as kept when a new connection confirms it', async () => {
+    state.scriptResults = [
+      { stdout: '[step] creating bridge br0\n', stderr: '', exitCode: -1, timedOut: false, success: false, protocol: { steps: ['creating bridge br0'], progress: null, done: null, error: null, lines: [] } },
+      { stdout: 'DONE Kept the pending network change.\n', stderr: '', exitCode: 0, timedOut: false, success: true, protocol: { steps: [], progress: null, done: 'Kept the pending network change.', error: null, lines: [] } },
+    ];
+    const res = await runWidgetAction(auth, 's1', { type: 'vm', packageId: 'vm', spec, network: [], credentials: [] } as never, hostAction, { params: { name: 'br0', confirm_sec: 15 } });
+    const body = await res.json();
+    expect(res.status).toBe(200);
+    expect(body.data.success).toBe(true);
+    expect(body.data.message).toContain('applied before the connection dropped');
+    expect(body.data.followUp).toMatchObject({ action: 'net_confirm', success: true });
+    expect(state.scriptsRun).toEqual(['net_host', 'net_confirm']);
+  });
+
+  it('retries the confirmation after a transient connection failure', async () => {
+    state.scriptResults = [
+      { stdout: '', stderr: '', exitCode: -1, timedOut: false, success: false, protocol: { steps: [], progress: null, done: null, error: null, lines: [] } },
+      { stdout: '', stderr: '', exitCode: -1, timedOut: false, success: false, protocol: { steps: [], progress: null, done: null, error: null, lines: [] } },
+      { stdout: 'DONE Kept the pending network change.\n', stderr: '', exitCode: 0, timedOut: false, success: true, protocol: { steps: [], progress: null, done: 'Kept the pending network change.', error: null, lines: [] } },
+    ];
+    const res = await runWidgetAction(auth, 's1', { type: 'vm', packageId: 'vm', spec, network: [], credentials: [] } as never, hostAction, { params: { name: 'br0', confirm_sec: 15 } });
+    const body = await res.json();
+    expect(body.data.success).toBe(true);
+    expect(body.data.followUp).toMatchObject({ action: 'net_confirm', success: true });
+    expect(state.scriptsRun).toEqual(['net_host', 'net_confirm', 'net_confirm']);
+  });
+
+  it('does not claim a confirmation when nothing is pending', async () => {
+    state.scriptResults = [
+      { stdout: '', stderr: '', exitCode: -1, timedOut: false, success: false, protocol: { steps: [], progress: null, done: null, error: null, lines: [] } },
+      { stdout: 'ERROR: No network change is waiting for confirmation; nothing changed.\n', stderr: '', exitCode: 1, timedOut: false, success: false, protocol: { steps: [], progress: null, done: null, error: 'No network change is waiting for confirmation; nothing changed.', lines: [] } },
+    ];
+    const res = await runWidgetAction(auth, 's1', { type: 'vm', packageId: 'vm', spec, network: [], credentials: [] } as never, hostAction, { params: { name: 'br0', confirm_sec: 15 } });
+    const body = await res.json();
+    expect(res.status).toBe(200);
+    expect(body.data.success).toBe(false);
+    expect(body.data.followUp).toMatchObject({ action: 'net_confirm', success: false });
+    expect(state.scriptsRun).toEqual(['net_host', 'net_confirm']);
   });
 });
 
