@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import { spawnSync } from 'child_process';
 import { readdirSync, readFileSync, statSync } from 'fs';
 import { join } from 'path';
-import { buildCommand, execScript, SCRIPT as COLLECTOR_SCRIPT } from './windows';
+import { buildCommand, execScript, UTF8_OUTPUT, SCRIPT as COLLECTOR_SCRIPT } from './windows';
 
 const CMD_EXE_LIMIT = 8191;
 
@@ -36,8 +36,8 @@ describe('Windows script transport', () => {
       // nothing that looks like an encoded payload
       expect(inv.command).not.toMatch(/[A-Za-z0-9+/]{100,}/);
     }
-    expect(small.stdin).toBe('Write-Output connected');
-    expect(large.stdin).toBe(big);
+    expect(small.stdin).toBe(UTF8_OUTPUT + 'Write-Output connected');
+    expect(large.stdin).toBe(UTF8_OUTPUT + big);
     expect(large.stdin).not.toContain('\u0000');
   });
 
@@ -68,7 +68,7 @@ describe('Windows script transport', () => {
   it('still carries the whole collector script', () => {
     const inv = buildCommand(['stat']);
     expect(inv.stdin).toContain(COLLECTOR_SCRIPT);
-    expect(inv.stdin.startsWith("$Probes = @('stat')")).toBe(true);
+    expect(inv.stdin.startsWith(UTF8_OUTPUT + "$Probes = @('stat')")).toBe(true);
   });
 
   it('has no stager shape left anywhere in src (non-test files)', () => {
