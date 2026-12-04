@@ -23,4 +23,8 @@ describe('cleanPowerShellOutput', () => {
   it('keeps text that was printed next to the XML', () => {
     expect(cleanPowerShellOutput('hello\n' + clixml)).toMatch(/^hello\n/);
   });
+  it('drops a bare CLIXML header with no objects after it (a command stopped at its deadline)', () => {
+    expect(cleanPowerShellOutput('#< CLIXML\r\nStopped after 4 s (timeout)\r\n')).toBe('Stopped after 4 s (timeout)\r\n');
+    expect(cleanPowerShellOutput('plain #< CLIXML text')).toBe('plain #< CLIXML text');
+  });
 });

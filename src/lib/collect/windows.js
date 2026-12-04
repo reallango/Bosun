@@ -3,15 +3,14 @@
 /**
  * Batched Windows collection over OpenSSH + PowerShell.
  *
- * One `powershell -EncodedCommand` exec per poll (no quoting issues). Every
- * probe prints compact JSON under the same `@@BOSUN <name>` markers as the
+ * One exec per poll; the script travels on the channel's stdin (see execScript).
+ * Every probe prints compact JSON under the same `@@BOSUN <name>` markers as the
  * Linux script, and the sections are normalised to the Linux shapes so the
  * widgets do not care about the platform. CPU and network use raw perf
  * counters and are turned into rates by diffing against the previous poll, so
  * nothing sleeps on the host. The process runs at BelowNormal priority.
  */
 
-const zlib = require('zlib');
 const linux = require('./linux');
 const macs = require('./macs');
 const { metricsSection, withSlowMetrics } = require('./metrics-section');
@@ -100,13 +99,83 @@ foreach ($p in $Probes) {
 M 'end'
 `;
 
-// Windows OpenSSH runs an exec request through cmd.exe by default, and cmd.exe refuses
-// command lines over 8191 characters ("The command line is too long."): the command
-// never runs, there is no output, and the poller sees a failed poll every time. A
-// UTF-16 + base64 -EncodedCommand is about 2.7x the script, so scripts over ~2.5 KB
-// (the collector is 3.6 KB) need a more compact encoding.
-const MAX_ENCODED_COMMAND_CHARS = 7000;
-const MAX_COMMAND_CHARS = 8000;
+// Windows OpenSSH runs an exec request through cmd.exe by default, and cmd.exe refuses command
+// lines over 8191 characters ("The command line is too long."): the command never runs, there is
+// no output, and the caller sees a silent failure. So a script is never put on the command line:
+// it travels on the exec channel's stdin and the command line is the same short one every time.
+//
+// It is also never compressed or encoded: `-EncodedCommand` of a gzipped script, decompressed and
+// run with `iex`, is the exact shape of a malware stager, and endpoint protection may kill the
+// process (Defender reported Behavior:Win32/PShellCobStager.A and PowerShell died with no output).
+// `-Command -` would read stdin line by line, so a function or a here-string spanning several
+// lines would fail to parse: the whole text is read first and run as one script block.
+//
+// The script is read only through PowerShell's own pipeline reader, `$input`. Windows PowerShell 5.1 hangs in a
+// direct read of its stdin ([Console]::In, OpenStandardInput) whenever the data arrives after the read started
+// (even 1 KB sent a moment late never returns; ssh2 writes stdin only after the exec reply), and the host also
+// reads a redirected stdin itself, so a second reader (even a child process such as findstr) loses part of the
+// script to it. `$input` is that host reader: live on Windows Server 2025 and Windows 11 it returned the whole
+// script whether it arrived at once, 2 s late or in 512-byte pieces.
+//
+// `$input` has already decoded the bytes with the console input code page (437/850) before the command runs, so
+// setting [Console]::InputEncoding is too late ("café" arrived as "caf├⌐"). The text is turned back into the
+// original bytes with that same code page and decoded as UTF-8: the OEM code pages map every byte, so this is
+// lossless (checked live with · é ✓ — ü ß € 日本). `$input` also drops the line breaks, put back with LF.
+//
+// The block is dot-sourced (`.`, not `&`): it then runs in the top-level scope, as the script did with
+// -EncodedCommand, so `$script:` variables that a package script's functions write (e.g. widgets/vm detect.ps1)
+// are the same ones the script reads. The command contains `$input`; cmd.exe (Windows OpenSSH's default shell)
+// leaves `$` alone. A host whose DefaultShell is PowerShell gets only the inner part (see SHELL_PROBE below).
+const PS_STDIN_INNER = 'try { [Console]::OutputEncoding=[Text.Encoding]::UTF8 } catch {}; '
+  + '. ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString('
+  + '[Console]::InputEncoding.GetBytes((@($input) -join [char]10)))))';
+const PS_STDIN_COMMAND = `@powershell.exe -NoLogo -NoProfile -NonInteractive -Command "${PS_STDIN_INNER}"`;
+
+/**
+ * OpenSSH on Windows runs a command through its DefaultShell: cmd.exe unless the host's registry
+ * (HKLM\SOFTWARE\OpenSSH DefaultShell) names PowerShell, which many setups do. PowerShell as the outer shell
+ * expands `$input` inside the quoted -Command argument before the launcher ever runs, and no single command line
+ * reads the script correctly under both shells (tried live on Windows Server 2025: Get-Variable, -join, --% and
+ * cmd /c each fail on one side). PowerShell as the outer shell is however already a PowerShell reading stdin, so it
+ * is given just the inner part. The shell is asked once per connection (see collect/ssh exec):
+ * cmd.exe expands %COMSPEC% to its own path; PowerShell prints the text unchanged.
+ *
+ * A connection lives long and the host's DefaultShell can change under it, so a wrong form must fail before
+ * anything runs, recognisably, whatever the host's language:
+ * - The full launcher starts with `@` (cmd.exe: do not echo the line). For PowerShell `@powershell.exe` is a
+ *   parse error, so nothing runs; without it, PowerShell expanded `$input` itself, swallowing the script and
+ *   running parts of it in the wrong place (exit 0). The error repeats the source line, `@powershell.exe`.
+ * - The inner part starts with `try`, which cmd.exe cannot run; its error names the command, `try`.
+ * Either way stdout is empty and the exit code is not 0 (see isWrongShellResult).
+ */
+const SHELL_PROBE = 'echo %COMSPEC%';
+
+/** @returns {'cmd' | 'powershell' | null} null when the answer says neither (the caller keeps the cmd.exe form). */
+function parseShellProbe(stdout) {
+  const out = String(stdout || '').trim();
+  if (/^%COMSPEC%$/im.test(out)) return 'powershell';
+  if (/[\\/]cmd\.exe$/im.test(out) || /^[A-Za-z]:\\/m.test(out)) return 'cmd';
+  return null;
+}
+
+/**
+ * Did the launcher fail because the host's DefaultShell is not the one it was written for? Only the two failures
+ * above count, so a retry never runs a script twice.
+ * @param {'cmd' | 'powershell' | null} shell the shell the command was written for (null: the cmd.exe form)
+ * @param {{ stdout?: string, stderr?: string, exitCode?: number, timedOut?: boolean, aborted?: boolean }} r
+ */
+function isWrongShellResult(shell, r) {
+  if (!r || r.exitCode === 0 || r.timedOut || r.aborted || String(r.stdout || '').trim() !== '') return false;
+  const err = String(r.stderr || '');
+  return shell === 'powershell'
+    ? /\btry\b/.test(err) && !/ParserError/.test(err)
+    : err.includes('@powershell.exe') && /ParserError/.test(err);
+}
+
+/** The launcher as the host's DefaultShell must receive it; any other command is returned unchanged. */
+function commandForShell(command, shell) {
+  return command === PS_STDIN_COMMAND && shell === 'powershell' ? PS_STDIN_INNER : command;
+}
 
 /**
  * PowerShell writes its stdout in the console code page (437 or 850 on a Windows host), while Bosun decodes the bytes as
@@ -122,35 +191,20 @@ const UTF8_OUTPUT = [
 ].join('\n');
 
 /**
- * Build the `powershell.exe` command line that runs `script`.
- * Short scripts use -EncodedCommand (UTF-16, base64). Longer ones are gzipped
- * and base64-encoded inside a small bootstrap that decompresses and runs them;
- * base64 contains only characters that are safe for cmd.exe.
+ * The command and the stdin that run `script` on a Windows host. The script's own `exit N` is the
+ * process exit code; stdout and stderr come back as they did before, CLIXML included. Every script starts with
+ * UTF8_OUTPUT so non-ASCII text survives the console code page.
+ * @param {string} script PowerShell text (UTF-8)
+ * @returns {{ command: string, stdin: string }}
  */
-function execScript(script, flags = '') {
-  const text = UTF8_OUTPUT + String(script);
-  const prefix = `powershell.exe -NoLogo -NoProfile -NonInteractive${flags ? ` ${flags}` : ''}`;
-  const plain = `${prefix} -EncodedCommand ${Buffer.from(text, 'utf16le').toString('base64')}`;
-  if (plain.length <= MAX_ENCODED_COMMAND_CHARS) return plain;
-  const gz = zlib.gzipSync(Buffer.from(text, 'utf8')).toString('base64');
-  const boot = "iex (New-Object IO.StreamReader((New-Object IO.Compression.GZipStream((New-Object IO.MemoryStream(,[Convert]::FromBase64String('"
-    + gz + "'))),[IO.Compression.CompressionMode]::Decompress)),[Text.Encoding]::UTF8)).ReadToEnd()";
-  const command = `${prefix} -Command "${boot}"`;
-  if (command.length > MAX_COMMAND_CHARS) {
-    throw new Error(`PowerShell script is too large to send to a Windows host (${command.length} characters after compression)`);
-  }
-  return command;
+function execScript(script) {
+  return { command: PS_STDIN_COMMAND, stdin: UTF8_OUTPUT + String(script) };
 }
 
-/** Build the remote command for the given probes (names are validated). */
+/** The command (and stdin) for the given probes (names are validated). */
 function buildCommand(probes) {
   const list = probes.filter(p => PROBES.includes(p)).map(p => `'${p}'`).join(',');
-  return execScript(`$Probes = @(${list})\n${SCRIPT}`, '-ExecutionPolicy Bypass');
-}
-
-/** Wrap an arbitrary PowerShell script for exec (custom commands, actions). */
-function powershellCommand(script) {
-  return execScript(script);
+  return execScript(`$Probes = @(${list})\n${SCRIPT}`);
 }
 
 const jsonOf = t => {
@@ -390,11 +444,13 @@ function buildSnapshot(raw, prev, now = Date.now()) {
 }
 
 /**
- * PowerShell run through -EncodedCommand reports its error and progress streams as CLIXML on
- * stderr ("#< CLIXML <Objs ...>"). Turn that into the plain text it represents, dropping progress records.
+ * PowerShell reports its error and progress streams as CLIXML on stderr ("#< CLIXML <Objs ...>")
+ * when stderr is not a console. Turn that into the plain text it represents, dropping progress records.
  */
 function cleanPowerShellOutput(text) {
-  const s = String(text || '');
+  // PowerShell writes the "#< CLIXML" header as soon as it starts its error stream, so it can come with no objects
+  // after it (a command stopped at its deadline): it is never part of the output.
+  const s = String(text || '').replace(/^#< CLIXML\r?\n?/, '');
   if (!s.includes('<Objs')) return s;
   const lines = [];
   for (const m of s.matchAll(/<S S="(?:Error|Output|Warning)">([\s\S]*?)<\/S>/g)) {
@@ -405,4 +461,4 @@ function cleanPowerShellOutput(text) {
   return [rest, lines.join('').trim()].filter(Boolean).join('\n');
 }
 
-module.exports = { PROBES, SCRIPT, UTF8_OUTPUT, buildCommand, powershellCommand, execScript, cleanPowerShellOutput, splitSections, buildSnapshot, _parsers: { parseWinTemp } };
+module.exports = { PROBES, SCRIPT, UTF8_OUTPUT, PS_STDIN_COMMAND, PS_STDIN_INNER, SHELL_PROBE, parseShellProbe, commandForShell, isWrongShellResult, buildCommand, execScript, cleanPowerShellOutput, splitSections, buildSnapshot, _parsers: { parseWinTemp } };

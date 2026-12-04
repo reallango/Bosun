@@ -31,7 +31,8 @@ The poller is built to be unnoticeable on the hosts it watches:
   poll. Commands are multiplexed as channels over it; there are no per-poll logins.
 - **One exec per poll.** A read-only POSIX `sh` script is sent on stdin and prints
   every probe under a marker. It runs at `nice 19` and `ionice` idle.
-  Windows hosts get a single `powershell -EncodedCommand` run at BelowNormal priority.
+  Windows hosts get a single PowerShell run at BelowNormal priority, its script sent on
+  stdin the same way.
 - **Tiered probes.** `/proc` counters, load, temperature and `nvidia-smi` every poll
   (default 15 s, 30 s on Windows). Disks, IPs, `docker ps` and the local Ollama API
   every minute. systemd services and OS facts every 5 minutes. Package updates

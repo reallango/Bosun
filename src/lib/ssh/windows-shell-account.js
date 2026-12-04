@@ -25,6 +25,13 @@ const WINDOWS_ADMIN_LIKE_NAMES = ['administrators', 'server operators', 'account
 const psq = (s) => `'${String(s).replace(/'/g, "''")}'`;
 
 /**
+ * How sshd_config splits an AllowUsers/AllowGroups value: a double-quoted token may contain spaces
+ * (`AllowGroups administrators "openssh users"`, the Windows Server 2025 default), so a plain
+ * whitespace split would read that as `"openssh` and `users"` and warn on every host.
+ */
+const ALLOW_TOKEN_PATTERN = '"([^"]*)"|(\\S+)';
+
+/**
  * Script (run by the Windows administrator) that creates or repairs the shell account:
  *  - a local account with a long random password that is never stored or shown (Windows will
  *    not allow a key logon for an account without one, and nobody needs to know it);
@@ -40,6 +47,39 @@ const psq = (s) => `'${String(s).replace(/'/g, "''")}'`;
  * @param {{ account: string, publicKey: string, replaceKeys: boolean }} opts
  * @returns {string}
  */
+function allowExclusionCheckScript() {
+  return `
+# AllowGroups/AllowUsers: report an exclusion, never edit it. Who may log in is the administrator's
+# decision and Bosun is only guessing at an old or hand-edited config. Reads $cfg, $acct, $myGroups.
+$excluded = $null
+if (Test-Path $cfg) {
+  foreach ($l in ([System.IO.File]::ReadAllLines($cfg))) {
+    # Only the global section: after the first Match line everything belongs to that block.
+    if ($l -match '^\\s*Match\\s+') { break }
+    $t = $l.Trim()
+    if ($t -match '^AllowUsers\\s+(.+)$') {
+      $value = $matches[1]
+      $ok = $false
+      foreach ($m in [regex]::Matches($value, '${ALLOW_TOKEN_PATTERN}')) {
+        $v = $(if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value })
+        if (($v -split '@')[0] -ieq $acct) { $ok = $true }
+      }
+      if (-not $ok) { $excluded = $t }
+    } elseif ($t -match '^AllowGroups\\s+(.+)$') {
+      $value = $matches[1]
+      $ok = $false
+      foreach ($m in [regex]::Matches($value, '${ALLOW_TOKEN_PATTERN}')) {
+        $v = $(if ($m.Groups[1].Success) { $m.Groups[1].Value } else { $m.Groups[2].Value })
+        if ($myGroups -contains $v) { $ok = $true }
+      }
+      if (-not $ok) { $excluded = $t }
+    }
+  }
+}
+if ($excluded) { Write-Output ('BOSUN_ALLOW_EXCLUDES ' + $excluded) }
+`;
+}
+
 function windowsShellAccountScript(opts) {
   const sids = WINDOWS_ADMIN_LIKE_SIDS.map(psq).join(',');
   return `
@@ -70,6 +110,20 @@ foreach ($sid in @(${sids})) {
 }
 $users = Get-LocalGroup -SID 'S-1-5-32-545'
 if (-not (Get-LocalGroupMember -Group $users -ErrorAction SilentlyContinue | Where-Object { $_.Name -like ('*\\' + $acct) })) { Add-LocalGroupMember -Group $users -Member $acct }
+# Windows Server 2025's sshd_config ships "AllowGroups administrators \"openssh users\"" and a built-in
+# "OpenSSH Users" group: a standard user is in neither, so sshd refuses the login with "none of user's
+# groups are listed in AllowGroups" BEFORE it looks at any key. The group is found and joined by SID:
+# its name is localised, and a name-based lookup silently fails on a non-English host.
+$sshUsers = Get-LocalGroup -SID 'S-1-5-32-585' -ErrorAction SilentlyContinue
+$sshInGroup = $false
+if ($sshUsers) {
+  try {
+    if (-not (Get-LocalGroupMember -Group $sshUsers -ErrorAction SilentlyContinue | Where-Object { $_.Name -like ('*\\' + $acct) })) {
+      Add-LocalGroupMember -SID 'S-1-5-32-585' -Member $acct -ErrorAction SilentlyContinue
+    }
+    $sshInGroup = [bool](Get-LocalGroupMember -Group $sshUsers -ErrorAction SilentlyContinue | Where-Object { $_.Name -like ('*\\' + $acct) })
+  } catch { }
+}
 $winlogon = 'HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\Winlogon\\SpecialAccounts\\UserList'
 New-Item -Path $winlogon -Force | Out-Null
 New-ItemProperty -Path $winlogon -Name $acct -Value 0 -PropertyType DWord -Force | Out-Null
@@ -80,16 +134,42 @@ Add-Type -Namespace Bosun -Name Profile -MemberDefinition @'
 [System.Runtime.InteropServices.DllImport("userenv.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
 public static extern int CreateProfile([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPWStr)] string sid, [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPWStr)] string name, [System.Runtime.InteropServices.Out] [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPWStr)] System.Text.StringBuilder path, uint size);
 '@ -ErrorAction SilentlyContinue
-$sb = New-Object System.Text.StringBuilder 260
-$hr = [Bosun.Profile]::CreateProfile($sid, $acct, $sb, 260)
-if ($hr -ne 0 -and $hr -ne -2147024713) { throw ('CreateProfile failed: 0x' + $hr.ToString('X')) }
-$home1 = (Get-ItemProperty ('HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\' + $sid)).ProfileImagePath
-if (-not $home1 -or -not (Test-Path $home1)) { throw 'The profile folder was not created' }
+# sshd resolves a non-admin user's key through the profile Windows has registered for its SID, so the
+# profile has to be a real one (a hand-made folder makes Windows create "name.HOST" later and sshd then
+# looks somewhere else). Both views are tried: the profile service and the ProfileList registry entry.
+function Get-ProfilePath {
+  $p = Get-CimInstance Win32_UserProfile -Filter ("SID='" + $sid + "'") -ErrorAction SilentlyContinue | Select-Object -First 1
+  if ($p -and $p.LocalPath -and (Test-Path $p.LocalPath)) { return $p.LocalPath }
+  $reg = Get-ItemProperty ('HKLM:\\SOFTWARE\\Microsoft\\Windows NT\\CurrentVersion\\ProfileList\\' + $sid) -ErrorAction SilentlyContinue
+  if ($reg -and $reg.ProfileImagePath -and (Test-Path $reg.ProfileImagePath)) { return $reg.ProfileImagePath }
+  return $null
+}
+$home1 = Get-ProfilePath
+if (-not $home1) {
+  $sb = New-Object System.Text.StringBuilder 260
+  $hr = [Bosun.Profile]::CreateProfile($sid, $acct, $sb, 260)
+  # 0x800700B7: the profile is already registered; the registry entry is what sshd reads, so keep it.
+  if ($hr -ne 0 -and $hr -ne -2147024713) { throw ('CreateProfile failed: 0x' + $hr.ToString('X')) }
+  $home1 = Get-ProfilePath
+}
+if (-not $home1) {
+  # Last resort, and only when Windows has no entry at all: the folder sshd would fall back to.
+  $home1 = Join-Path (Join-Path $env:SystemDrive 'Users') $acct
+  New-Item -ItemType Directory -Force -Path $home1 | Out-Null
+  Write-Output ('BOSUN_PROFILE_FALLBACK ' + $home1)
+}
 $dir = Join-Path $home1 '.ssh'
 New-Item -ItemType Directory -Force -Path $dir | Out-Null
 $ak = Join-Path $dir 'authorized_keys'
-if ($replace -or -not (Test-Path $ak)) { [System.IO.File]::WriteAllText($ak, $key + [Environment]::NewLine) }
-elseif (-not ((Get-Content $ak -Raw).Contains($key))) { Add-Content -Path $ak -Value $key }
+# Compare by key body, not by line: the comment carries the host label and changes across runs.
+$body = ($key.Trim() -split '\\s+')[1]
+$lines = @()
+if (-not $replace -and (Test-Path $ak)) {
+  $lines = @([System.IO.File]::ReadAllLines($ak, (New-Object System.Text.UTF8Encoding $false)) | Where-Object { $_.Trim() -ne '' -and -not $_.Contains($body) })
+}
+$lines += $key
+# UTF-8 WITHOUT a BOM. What ">" and Out-File write is UTF-16, and sshd silently finds no key in such a file.
+[System.IO.File]::WriteAllText($ak, (($lines -join [Environment]::NewLine) + [Environment]::NewLine), (New-Object System.Text.UTF8Encoding $false))
 $acl = New-Object System.Security.AccessControl.FileSecurity
 $acl.SetAccessRuleProtection($true, $false)
 $userSid = New-Object System.Security.Principal.SecurityIdentifier($sid)
@@ -103,6 +183,14 @@ $dacl.SetAccessRuleProtection($true, $false)
 $dacl.SetOwner($userSid)
 foreach ($s in @($userSid, $adminsSid, $systemSid)) { $dacl.AddAccessRule((New-Object System.Security.AccessControl.FileSystemAccessRule($s, 'FullControl', 'ContainerInherit,ObjectInherit', 'None', 'Allow'))) }
 Set-Acl -Path $dir -AclObject $dacl
+# icacls as well: it is what sshd's check effectively looks at, and it drops inherited ACEs the managed
+# objects can miss. Granting the same three principals again is idempotent.
+try {
+  $null = icacls $dir /inheritance:r /grant:r ($acct + ':F') /grant:r 'SYSTEM:F' /grant:r 'Administrators:F' 2>&1
+  $null = icacls $ak /inheritance:r /grant:r ($acct + ':F') /grant:r 'SYSTEM:F' /grant:r 'Administrators:F' 2>&1
+} catch { }
+$adminsOf = Get-LocalGroupMember -Group (Get-LocalGroup -SID 'S-1-5-32-544') -ErrorAction SilentlyContinue | Where-Object { $_.Name -like ('*\\' + $acct) }
+if ($adminsOf) { throw ($acct + ' is still in Administrators, so sshd reads administrators_authorized_keys and ignores this account''s own key file') }
 
 # sshd: no forwarding for this account.
 $cfg = Join-Path $env:ProgramData 'ssh\\sshd_config'
@@ -119,18 +207,49 @@ function Test-SshdConfig {
 }
 try {
   if ((Test-Path $cfg) -and (Test-Path $sshd)) {
-    $text = Get-Content $cfg -Raw
-    $appended = $false
-    if (-not $text.Contains($marker)) {
-      Copy-Item -Path $cfg -Destination ($cfg + '.bosun-bak') -Force
-      $block = [Environment]::NewLine + $marker + [Environment]::NewLine + 'Match User ' + $acct + [Environment]::NewLine + '    AllowTcpForwarding no' + [Environment]::NewLine + '    AllowAgentForwarding no' + [Environment]::NewLine + '    X11Forwarding no' + [Environment]::NewLine + '    PermitTunnel no' + [Environment]::NewLine + '    GatewayPorts no' + [Environment]::NewLine
-      Add-Content -Path $cfg -Value $block
-      $appended = $true
+    Copy-Item -Path $cfg -Destination ($cfg + '.bosun-bak') -Force
+    # Our earlier block is dropped first: it may point at a profile path from an older run. It is the marker,
+    # the "Match User <acct>" line right after it and that line's settings, up to the next Match line (a Match
+    # block runs to the next Match or the end). An unmarked "Match User <acct>" block holding only settings this
+    # script writes is ours as well (left by an earlier version) and goes too; any other block is kept as it is.
+    $ours = '^\\s*(AuthorizedKeysFile|AllowTcpForwarding|AllowAgentForwarding|X11Forwarding|PermitTunnel|GatewayPorts)\\s'
+    $matchUs = '^\\s*Match\\s+User\\s+' + [regex]::Escape($acct) + '\\s*$'
+    $lines = [System.IO.File]::ReadAllLines($cfg)
+    $kept = New-Object System.Collections.Generic.List[string]
+    $i = 0
+    while ($i -lt $lines.Length) {
+      $l = $lines[$i]
+      $start = $i
+      if ($l.Trim() -eq $marker) { $i++; if ($i -lt $lines.Length -and $lines[$i] -match $matchUs) { $i++ } }
+      elseif ($l -match $matchUs) { $i++ }
+      else { $kept.Add($l); $i++; continue }
+      $body = New-Object System.Collections.Generic.List[string]
+      while ($i -lt $lines.Length -and $lines[$i] -notmatch '^\\s*Match\\s+' -and $lines[$i].Trim() -ne $marker) { $body.Add($lines[$i]); $i++ }
+      $foreign = @($body | Where-Object { $_.Trim() -ne '' -and $_ -notmatch $ours })
+      if ($lines[$start].Trim() -ne $marker -and $foreign.Count -gt 0) { for ($j = $start; $j -lt $i; $j++) { $kept.Add($lines[$j]) } }
     }
+    # AuthorizedKeysFile is pinned to the file written above: an account that is not in Administrators is
+    # not covered by the shipped "Match Group administrators" block, and this leaves nothing to resolve.
+    # Each concatenation is in parentheses: in PowerShell the comma binds tighter than +, so a bare
+    # "'Match User ' + $acct, ..." appends $acct as its own element and splits the line in two.
+    $block = @($marker, ('Match User ' + $acct), ('    AuthorizedKeysFile ' + $ak.Replace('\\', '/')), '    AllowTcpForwarding no', '    AllowAgentForwarding no', '    X11Forwarding no', '    PermitTunnel no', '    GatewayPorts no')
+    foreach ($l in $block) { $kept.Add($l) }
+    [System.IO.File]::WriteAllText($cfg, (($kept -join [Environment]::NewLine) + [Environment]::NewLine), (New-Object System.Text.UTF8Encoding $false))
     if (Test-SshdConfig) { $restricted = $true }
-    elseif ($appended) { Copy-Item -Path ($cfg + '.bosun-bak') -Destination $cfg -Force }
+    else { Copy-Item -Path ($cfg + '.bosun-bak') -Destination $cfg -Force }
   }
 } catch { $restricted = $false }
+
+# Diagnostics, all printed together immediately before the result markers (nothing here may abort the
+# script: a live run lost these lines when they sat earlier in the output).
+Write-Output ('BOSUN_KEYFILE ' + $ak)
+try { Write-Output ('BOSUN_KEYOWNER ' + (Get-Acl -LiteralPath $ak).Owner) } catch { }
+Write-Output ('BOSUN_ADMINS ' + [bool]$adminsOf)
+Write-Output ('BOSUN_SSH_GROUP ' + $(if ($sshInGroup) { 'added' } else { 'absent' }))
+$myGroups = @('Users', 'Everyone', 'Authenticated Users')
+if ($sshInGroup) { $myGroups += @($sshUsers.Name) }
+try { $myGroups += @(([ADSI]('WinNT://' + $env:COMPUTERNAME + '/' + $acct + ',user')).Groups() | ForEach-Object { $_.Name }) } catch { }
+${allowExclusionCheckScript()}
 Write-Output 'BOSUN_SHELL_OK'
 if ($restricted) { Write-Output 'BOSUN_SSHD_RESTRICTED' } else { Write-Output 'BOSUN_SSHD_UNCHANGED' }
 Restart-Service sshd -ErrorAction SilentlyContinue
@@ -190,5 +309,6 @@ function parseWindowsShellVerification(stdout, expectedAccount) {
 }
 
 module.exports = {
-  WINDOWS_ADMIN_LIKE_SIDS, WINDOWS_ADMIN_LIKE_NAMES, windowsShellAccountScript, WINDOWS_SHELL_VERIFY_COMMAND, parseWindowsShellVerification,
+  WINDOWS_ADMIN_LIKE_SIDS, WINDOWS_ADMIN_LIKE_NAMES, ALLOW_TOKEN_PATTERN, allowExclusionCheckScript,
+  windowsShellAccountScript, WINDOWS_SHELL_VERIFY_COMMAND, parseWindowsShellVerification,
 };
