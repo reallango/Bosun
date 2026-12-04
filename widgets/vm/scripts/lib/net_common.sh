@@ -6,7 +6,7 @@
 # small parser below flattens the JSON into awk arrays once and the three readers print one plain line per interface.
 
 NC_STATE_DIR=${VM_ROOT}/run/bosun-net
-NC_CONFIRM_SEC_DEFAULT=90
+NC_CONFIRM_SEC_DEFAULT=180
 
 # Generic JSON flatten (the same shape the Docker compose reader uses): JS is the text, jval fills JT/JV/JN/JK keyed by
 # a path joined with SUBSEP. Arrays use 1..N and `JK[path,n]` is the key of an object entry.
@@ -159,6 +159,15 @@ nc_ip_to_int() {
   printf '%s' "$1" | awk -F. 'NF == 4 { for (i = 1; i <= 4; i++) if ($i !~ /^[0-9]+$/ || $i + 0 > 255) { print -1; exit } printf "%.0f", (($1 * 256 + $2) * 256 + $3) * 256 + $4; next } { print -1 }'
 }
 nc_valid_ipv4() { [ "$(nc_ip_to_int "$1")" -ge 0 ]; }
+
+# An unsigned hexadecimal integer (up to 32 bits) as decimal. Used for the DHCP IAID in a lease's CLIENTID.
+nc_hex_uint() {
+  printf '%s' "$1" | awk '
+    { h = tolower($0); n = 0; if (h == "") exit 1
+      for (i = 1; i <= length(h); i++) { c = index("0123456789abcdef", substr(h, i, 1)); if (c == 0) exit 1; n = n * 16 + c - 1 }
+      printf "%.0f", n
+    }'
+}
 
 # "address/prefix" -> "network_int broadcast_int prefix" on one line, or nothing when it is not an IPv4 prefix.
 nc_cidr_bounds() {

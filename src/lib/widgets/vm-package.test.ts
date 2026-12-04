@@ -2735,7 +2735,7 @@ describe('vm host networks', () => {
     const inv = buildScriptInvocation('linux', composed(name), params);
     return spawnSync('sh', ['-c', inv.command], {
       input: inv.stdin, encoding: 'utf8', timeout: 30_000,
-      env: { ...process.env, PATH: fakePath(stubs), HOME: os.tmpdir(), BOSUN_TEST_ROOT: TEST_ROOT, ...extraEnv },
+      env: { ...process.env, PATH: fakePath(stubs), HOME: os.tmpdir(), BOSUN_TEST_ROOT: TEST_ROOT, BOSUN_NET_WAIT_SEC: '0', ...extraEnv },
     });
   }
 
@@ -2897,6 +2897,7 @@ exit 1
     const pendingText = fs.readFileSync(path.join(state, 'pending'), 'utf8');
     expect(pendingText).toContain('vlan_create');
     const token = pendingText.split('|')[0];
+    const body = fs.readFileSync(path.join(state, `rollback-${token}.sh`), 'utf8');
     // The change is not confirmed by the session that made it: a separate action (over a new connection) does that.
     const wrong = runWith('net-confirm.sh', { token: 'nope', access: 'direct' }, stubs,
       { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22' });
@@ -2909,18 +2910,14 @@ exit 1
     expect(confirm.stdout).toContain('Kept the pending network change');
     expect(fs.existsSync(path.join(state, 'pending'))).toBe(false);
     expect(fs.readdirSync(state).some(n => n.startsWith('confirmed-'))).toBe(true);
-    const body = fs.readFileSync(path.join(state, `rollback-${token}.sh`), 'utf8');
+    // A confirmed change no longer needs its restore script.
+    expect(fs.existsSync(path.join(state, `rollback-${token}.sh`))).toBe(false);
     const delBridge = body.indexOf("ip link delete 'br-vlan321' type bridge");
     const delVlan = body.indexOf("ip link delete 'eth0.321'");
     const apply = body.indexOf('netplan apply');
     expect(delBridge).toBeGreaterThan(-1);
     expect(delVlan).toBeGreaterThan(delBridge);
     expect(apply).toBeGreaterThan(delVlan);
-    // The timer can fire after the confirm marker was written; the rollback must be a no-op then.
-    const before = fs.readFileSync(file, 'utf8');
-    const rollback = spawnSync('sh', [path.join(state, `rollback-${token}.sh`)], { encoding: 'utf8' });
-    expect(rollback.status, rollback.stderr).toBe(0);
-    expect(fs.readFileSync(file, 'utf8')).toBe(before);
     expect(fs.existsSync(path.join(state, `rollback-${token}.sh`))).toBe(false);
   });
 
@@ -2945,6 +2942,35 @@ exit 1
     expect(r.stdout).toContain('already rolled back');
     expect(fs.existsSync(path.join(state, 'confirmed-late-token'))).toBe(false);
     expect(fs.existsSync(path.join(state, 'rolledback-late-token'))).toBe(false);
+  });
+
+  it('prunes confirmed markers and restore scripts older than a day', () => {
+    const state = path.join(TEST_ROOT, 'run/bosun-net');
+    fs.mkdirSync(state, { recursive: true });
+    fs.rmSync(path.join(state, 'pending'), { force: true });
+    const marker = path.join(state, 'confirmed-old-token');
+    const script = path.join(state, 'rollback-old-token.sh');
+    fs.writeFileSync(marker, '');
+    fs.writeFileSync(script, '#!/bin/sh\nexit 0\n');
+    const old = new Date(Date.now() - 2 * 86400_000);
+    fs.utimesSync(marker, old, old);
+    fs.utimesSync(script, old, old);
+    const stubs = {
+      ip: `#!/bin/sh
+case "$*" in
+  "-j addr") cat ${JSON.stringify(path.join(fixtures, 'ip-addr.json'))} ;;
+  "-j route") cat ${JSON.stringify(path.join(fixtures, 'ip-route.json'))} ;;
+esac
+exit 1
+`,
+      systemctl: '#!/bin/sh\nexit 0\n',
+    };
+    const r = runWith('net-confirm.sh', { access: 'direct' }, stubs,
+      { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22' });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('No network change is waiting');
+    expect(fs.existsSync(marker)).toBe(false);
+    expect(fs.existsSync(script)).toBe(false);
   });
 
   it('reads a pending network change through sudo when the state directory is not readable by the SSH user', () => {
@@ -3584,6 +3610,177 @@ exit 1
     const apply = body.indexOf('netplan apply');
     expect(delBridge).toBeGreaterThan(removeFile);
     expect(apply).toBeGreaterThan(delBridge);
+  });
+
+  it('reuses a systemd-networkd DUID client identifier and its IAID for the bridge', () => {
+    const dir = path.join(TEST_ROOT, 'etc/netplan');
+    fs.mkdirSync(dir, { recursive: true });
+    const leases = path.join(TEST_ROOT, 'run/systemd/netif/leases');
+    fs.mkdirSync(leases, { recursive: true });
+    fs.writeFileSync(path.join(leases, '9'), 'CLIENTID=ff12345678aabbccdd\n');
+    const ip = `#!/bin/sh
+case "$*" in
+  "-j addr") cat ${JSON.stringify(path.join(fixtures, 'ip-addr.json'))} ;;
+  "-j route") cat ${JSON.stringify(path.join(fixtures, 'ip-route.json'))} ;;
+  "-o link show dev eth9") echo '9: eth9: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 state UP' ;;
+  "link show br-duid") exit 1 ;;
+  "link show eth9") exit 0 ;;
+  "-o link show type bridge") exit 0 ;;
+esac
+exit 1
+`;
+    try {
+      const r = runWith('net-host.sh', { op: 'bridge_create', name: 'br-duid', uplink: 'eth9', stp: 'false', vlan_filtering: 'false', i_understand: 'false', confirm_sec: '30' },
+        { ip, netplan: '#!/bin/sh\nexit 0\n' }, { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22' });
+      expect(r.status, r.stdout).toBe(0);
+      const drop = path.join(TEST_ROOT, 'etc/systemd/network/10-netplan-br-duid.network.d/50-bosun-dhcp.conf');
+      expect(fs.readFileSync(drop, 'utf8')).toBe('[DHCPv4]\nClientIdentifier=duid\nIAID=305419896\n');
+      expect(fs.readFileSync(path.join(dir, '90-bosun-br-duid.yaml'), 'utf8')).toContain('dhcp-identifier: mac');
+    } finally {
+      fs.rmSync(path.join(dir, '90-bosun-br-duid.yaml'), { force: true });
+      fs.rmSync(path.join(TEST_ROOT, 'etc/systemd/network/10-netplan-br-duid.network.d'), { recursive: true, force: true });
+      fs.rmSync(path.join(leases, '9'), { force: true });
+      fs.rmSync(path.join(TEST_ROOT, 'run/bosun-net/pending'), { force: true });
+    }
+  });
+
+  it('keeps dhcp-identifier: mac when the lease used a MAC client identifier', () => {
+    const dir = path.join(TEST_ROOT, 'etc/netplan');
+    fs.mkdirSync(dir, { recursive: true });
+    const leases = path.join(TEST_ROOT, 'run/systemd/netif/leases');
+    fs.mkdirSync(leases, { recursive: true });
+    fs.writeFileSync(path.join(leases, '9'), 'CLIENTID=01525400123456\n');
+    const ip = `#!/bin/sh
+case "$*" in
+  "-j addr") cat ${JSON.stringify(path.join(fixtures, 'ip-addr.json'))} ;;
+  "-j route") cat ${JSON.stringify(path.join(fixtures, 'ip-route.json'))} ;;
+  "-o link show dev eth9") echo '9: eth9: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 state UP' ;;
+  "link show br-mac") exit 1 ;;
+  "link show eth9") exit 0 ;;
+  "-o link show type bridge") exit 0 ;;
+esac
+exit 1
+`;
+    try {
+      const r = runWith('net-host.sh', { op: 'bridge_create', name: 'br-mac', uplink: 'eth9', stp: 'false', vlan_filtering: 'false', i_understand: 'false', confirm_sec: '30' },
+        { ip, netplan: '#!/bin/sh\nexit 0\n' }, { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22' });
+      expect(r.status, r.stdout).toBe(0);
+      expect(fs.existsSync(path.join(TEST_ROOT, 'etc/systemd/network/10-netplan-br-mac.network.d'))).toBe(false);
+      expect(fs.readFileSync(path.join(dir, '90-bosun-br-mac.yaml'), 'utf8')).toContain('dhcp-identifier: mac');
+    } finally {
+      fs.rmSync(path.join(dir, '90-bosun-br-mac.yaml'), { force: true });
+      fs.rmSync(path.join(leases, '9'), { force: true });
+      fs.rmSync(path.join(TEST_ROOT, 'run/bosun-net/pending'), { force: true });
+    }
+  });
+
+  it('copies the NetworkManager DHCP client id and IAID to the bridge', () => {
+    fs.mkdirSync(path.join(TEST_ROOT, 'run/NetworkManager'), { recursive: true });
+    const log = path.join(TEST_ROOT, 'nm-bridge-id.log');
+    fs.rmSync(log, { force: true });
+    const nmcli = `#!/bin/sh
+echo "$*" >> ${JSON.stringify(log)}
+case "$*" in
+  "-t -f NAME,DEVICE connection show --active") echo 'Wired connection 1:eth0' ;;
+  "-g ipv4.dhcp-client-id connection show Wired connection 1") echo 'duid' ;;
+  "-g ipv4.dhcp-iaid connection show Wired connection 1") echo '0x12345678' ;;
+esac
+exit 0
+`;
+    const ip = `#!/bin/sh
+case "$*" in
+  "-j addr") cat ${JSON.stringify(path.join(fixtures, 'ip-addr.json'))} ;;
+  "-j route") cat ${JSON.stringify(path.join(fixtures, 'ip-route.json'))} ;;
+  "route show default") echo 'default via 192.168.1.1 dev eth0' ;;
+  "link show br-nm-id") exit 1 ;;
+  "link show eth0") exit 0 ;;
+  "-o link show type bridge") exit 0 ;;
+esac
+exit 1
+`;
+    const r = runWith('net-host.sh', { op: 'bridge_create', name: 'br-nm-id', uplink: 'eth0', stp: 'false', vlan_filtering: 'false', i_understand: 'true', confirm_sec: '30' },
+      { ip, nmcli }, { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22' });
+    expect(r.status, r.stdout).toBe(0);
+    const calls = fs.readFileSync(log, 'utf8');
+    expect(calls).toContain('ipv4.dhcp-client-id duid');
+    expect(calls).toContain('ipv4.dhcp-iaid 0x12345678');
+  });
+
+  it('rolls back immediately when the bridge gets a different address than the uplink', () => {
+    const dir = path.join(TEST_ROOT, 'etc/netplan');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.writeFileSync(path.join(dir, '50-cloud-init.yaml'), [
+      'network:', '  version: 2', '  ethernets:', '    eth0:', '      dhcp4: true', '',
+    ].join('\n'));
+    const marker = path.join(TEST_ROOT, 'br-wrong.applied');
+    const applied = path.join(TEST_ROOT, 'ip-addr-applied.json');
+    const addr = JSON.parse(fs.readFileSync(path.join(fixtures, 'ip-addr.json'), 'utf8'));
+    const row = JSON.parse(JSON.stringify(addr.find((r: { ifname: string }) => r.ifname === 'eth0')));
+    row.ifname = 'br-wrong'; row.ifindex = 10; row.addr_info = [{ family: 'inet', local: '192.168.1.94', prefixlen: 24 }];
+    addr.push(row);
+    fs.writeFileSync(applied, JSON.stringify(addr));
+    const ip = `#!/bin/sh
+case "$*" in
+  "-j addr") if [ -f ${JSON.stringify(marker)} ]; then cat ${JSON.stringify(applied)}; else cat ${JSON.stringify(path.join(fixtures, 'ip-addr.json'))}; fi ;;
+  "-j route") cat ${JSON.stringify(path.join(fixtures, 'ip-route.json'))} ;;
+  "route show default") echo 'default via 192.168.1.1 dev eth0' ;;
+  "link show br-wrong") [ -f ${JSON.stringify(marker)} ] && exit 0; exit 1 ;;
+  "link show eth0") exit 0 ;;
+  "-o link show type bridge") exit 0 ;;
+  "link delete br-wrong type bridge") exit 0 ;;
+esac
+exit 1
+`;
+    try {
+      const r = runWith('net-host.sh', { op: 'bridge_create', name: 'br-wrong', uplink: 'eth0', stp: 'false', vlan_filtering: 'false', i_understand: 'true', confirm_sec: '30' },
+        { ip, netplan: `#!/bin/sh\n: > ${JSON.stringify(marker)}\nexit 0\n` },
+        { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22', BOSUN_NET_WAIT_SEC: '1' });
+      expect(r.status).toBe(1);
+      expect(r.stdout).toContain('the bridge got 192.168.1.94/24 instead of 192.168.1.10/24; rolled back');
+      expect(fs.existsSync(path.join(dir, '90-bosun-br-wrong.yaml'))).toBe(false);
+      expect(fs.existsSync(path.join(TEST_ROOT, 'run/bosun-net/pending'))).toBe(false);
+      expect(fs.readdirSync(path.join(TEST_ROOT, 'run/bosun-net')).some(n => n.startsWith('rolledback-'))).toBe(true);
+    } finally {
+      fs.rmSync(marker, { force: true });
+      fs.rmSync(applied, { force: true });
+    }
+  });
+
+  it('refuses to change a static uplink when a 0600 netplan file cannot be read', () => {
+    const dir = path.join(TEST_ROOT, 'etc/netplan');
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(dir, '50-root-only.yaml');
+    fs.writeFileSync(file, [
+      'network:', '  version: 2', '  ethernets:', '    eth8:', '      dhcp4: false', '      addresses:', '        - 192.168.1.20/24', '',
+    ].join('\n'));
+    fs.chmodSync(file, 0o600);
+    const sudo = `#!/bin/sh
+shift
+case "$*" in
+  "true") exit 0 ;;
+  "cat "*) exit 1 ;;
+esac
+exit 0
+`;
+    const ip = `#!/bin/sh
+case "$*" in
+  "-j addr") cat ${JSON.stringify(path.join(fixtures, 'ip-addr.json'))} ;;
+  "-j route") cat ${JSON.stringify(path.join(fixtures, 'ip-route.json'))} ;;
+  "link show br-static") exit 1 ;;
+  "link show eth8") exit 0 ;;
+  "-o link show type bridge") exit 0 ;;
+esac
+exit 1
+`;
+    try {
+      const r = runWith('net-host.sh', { op: 'bridge_create', name: 'br-static', uplink: 'eth8', stp: 'false', vlan_filtering: 'false', i_understand: 'false', confirm_sec: '30', access: 'sudo' },
+        { ip, netplan: '#!/bin/sh\nexit 0\n', sudo }, { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22' });
+      expect(r.status).toBe(1);
+      expect(r.stdout).toContain('cannot read the netplan files for eth8');
+      expect(fs.existsSync(path.join(dir, '90-bosun-br-static.yaml'))).toBe(false);
+    } finally {
+      fs.rmSync(file, { force: true });
+    }
   });
 
   it('validates CIDRs and DHCP ranges before a network action runs', () => {

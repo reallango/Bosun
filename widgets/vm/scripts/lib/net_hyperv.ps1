@@ -76,6 +76,12 @@ function NwConfirm([string]$token) {
   $pending = Join-Path $script:NwStateDir 'net-pending'
   Remove-Item -LiteralPath $pending -Force -ErrorAction SilentlyContinue
   & schtasks.exe /delete /tn ("BosunNetRollback-" + $token) /f 2>$null | Out-Null
+  # The task is gone; the restore script is no longer needed. Old markers are kept for a day for a late task.
+  Remove-Item -LiteralPath (Join-Path $script:NwStateDir ("net-rollback-" + $token + ".ps1")) -Force -ErrorAction SilentlyContinue
+  $cutoff = (Get-Date).AddDays(-1)
+  Get-ChildItem -LiteralPath $script:NwStateDir -File -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -match '^net-(confirm|rollback)-' -and $_.LastWriteTime -lt $cutoff } |
+    Remove-Item -Force -ErrorAction SilentlyContinue
 }
 
 function NwIsSshNic([string]$nicName) {

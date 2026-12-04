@@ -358,27 +358,44 @@ libvirt-owned interfaces are refused outright.
    that made the change may be the one that dies. The action's `followUp` is `net_confirm`, which core runs as a
    separate action over a new command/connection (the SSH pool reconnects when the old connection is gone). That is the
    proof the host is still reachable; it checks that a default route and the SSH address still exist before writing
-   `confirmed-<token>`, removing `pending` and stopping the transient `.timer` and `.service` units. A crash-safety
-   timer is armed before the change for `confirm_sec + 360 s`; when the action returns, `leave_pending` stops it and
-   starts the real `confirm_sec` window (unit suffix `-keep`), so a slow action cannot consume the confirmation time.
-3. If the follow-up cannot run (the session died), the timer runs the restore script after `confirm_sec` (default 180 s,
-   15–600; raise `bridge_create` if DHCP needs longer to settle). The script first checks `confirmed-<token>` and
-   `rolledback-<token>` and exits without changing anything when either exists, so a timer that fires during a slow
-   action or after a previous timer already rolled back cannot undo or repeat a change. Otherwise it restores the previous configuration, writes `rolledback-<token>`, and removes `pending` and
-   its own script. A late `net_confirm` sees `rolledback-<token>` and reports "already rolled back" instead of keeping
-   a change that is gone. NetworkManager: delete the `bosun-*` connections it created and re-activate the original
-   uplink connection. netplan: remove the `90-bosun-*.yaml` file and **delete the virtual bridge/VLAN link before**
+   `confirmed-<token>`, removing `pending`, deleting the restore script and stopping the transient `.timer` and
+   `.service` units. A crash-safety timer is armed before the change for `confirm_sec + 360 s`; when the action returns,
+   `leave_pending` stops it and starts the real `confirm_sec` window (unit suffix `-keep`), so a slow action cannot
+   consume the confirmation time.
+3. If the action loses its SSH session after applying the change and before it prints `DONE`, core does not report a
+   plain failure: when `pending` exists, it retries `net_confirm` over a new connection for most of `confirm_sec` and
+   reports "applied, waiting for confirmation (rolls back in N s if Bosun cannot reconnect)". A follow-up that finds no
+   pending change returns an error, so an action that failed before applying anything is not mistaken for a kept change.
+4. If the follow-up cannot run (the host stays unreachable), the timer runs the restore script after `confirm_sec`
+   (default 180 s, 15–600; raise `bridge_create` if DHCP needs longer to settle). The script first checks
+   `confirmed-<token>` and `rolledback-<token>` and exits without changing anything when either exists, so a timer that
+   fires during a slow action or after a previous timer already rolled back cannot undo or repeat a change. Otherwise
+   it restores the previous configuration, writes `rolledback-<token>`, and removes `pending` and its own script. A late
+   `net_confirm` sees `rolledback-<token>` and reports "already rolled back" instead of keeping a change that is gone.
+   NetworkManager: delete the `bosun-*` connections it created and re-activate the original uplink connection. netplan:
+   remove the `90-bosun-*.yaml` file, the generated networkd drop-in, and **delete the virtual bridge/VLAN link before**
    `netplan apply`, because `netplan apply` never removes a virtual link and cannot give an uplink its address back
    while the uplink is still enslaved. A rollback of `vlan_delete`/`bridge_delete` recreates the deleted link and its
    bridge before applying the restored file. The state directory is root-owned (Bosun creates it with sudo), so
    `net_confirm` reads `pending` and writes the marker through `sudo -n` when the SSH user cannot read it directly.
-4. The Networks page shows a banner with a **Keep the change** button while a change is pending; it calls `net_confirm`
-   by hand when the automatic follow-up could not run. The MCP caller can also call `vm__net_confirm`.
-5. When a bridge takes over a DHCP uplink, the bridge repeats the uplink's DHCP identity instead of letting
-   systemd-networkd/NetworkManager send a new DUID: netplan writes `dhcp-identifier: mac` for DHCPv4 and keeps
-   `dhcp6: true` when the uplink had DHCPv6; NetworkManager copies the uplink's `ipv4.dhcp-client-id` or sets `mac`.
-   Netplan has no DHCPv6 MAC client-id setting, so DHCPv6 keeps the host's DUID; the same file turns `dhcp4`/`dhcp6`
-   off on the uplink so it does not keep competing for its old lease.
+5. The Networks page shows a banner with a **Keep the change** button while a change is pending; it calls `net_confirm`
+   by hand when the automatic follow-up could not run. The MCP caller can also call `vm__net_confirm`. `net_confirm`
+   keeps `confirmed-<token>` for a day (a late timer can still see it) and removes markers/restore scripts older than
+   that, so `/run/bosun-net` does not grow without bound.
+6. When a bridge takes over a DHCP uplink, it reuses the **exact** DHCPv4 client identity, not just the MAC.
+   systemd-networkd: the lease at `/run/systemd/netif/leases/<ifindex>` is read (through `sudo -n` when needed). If its
+   `CLIENTID` starts with `01`, netplan's `dhcp-identifier: mac` is enough. If it starts with `ff` (DUID + IAID), Bosun
+   writes `/etc/systemd/network/10-netplan-<bridge>.network.d/50-bosun-dhcp.conf` with
+   `[DHCPv4] ClientIdentifier=duid` and `IAID=<the 4 bytes after ff>`; the machine's DUID stays the same. The drop-in is
+   removed on delete and by the rollback. NetworkManager copies the active connection's `ipv4.dhcp-client-id` and
+   `ipv4.dhcp-iaid`. After applying, the action waits up to 30 s for the bridge's IPv4; if the uplink's old address is
+   not there, it rolls back immediately and fails with "the bridge got <new> instead of <old>; rolled back" rather than
+   leaving the host unreachable for the whole confirmation window. Netplan has no DHCPv6 MAC client-id setting, so
+   DHCPv6 keeps the host's DUID; the same file turns `dhcp4`/`dhcp6` off on the uplink so it does not keep competing
+   for its old lease.
+7. Netplan files are read through the same elevation as the writes. Ubuntu 24.04 writes `/etc/netplan/*.yaml` as
+   root:root 0600; a file Bosun cannot read is a hard failure before anything is written, never "this interface has no
+   address" (which would put `dhcp4: true` on a bridge for a static host).
 
 On Windows the same design uses a `schtasks.exe` SYSTEM task that runs a generated rollback `.ps1` after `confirm_sec`.
 `switch_create` removes the new switch unless the confirm marker exists; `switch_delete` recreates an External switch
@@ -402,12 +419,13 @@ silently dropping `followUp` and leaving a risky change unconfirmed.
 
 ### Network limitations
 
-- **No real hosts were available while writing this.** The scripts are syntax-checked (`bash -n`/`sh -n`) and exercised
-  against captured `ip -j addr`/`ip -j link`/`ip -j route` and PowerShell JSON fixtures, but a live libvirt host with
-  NetworkManager and one with netplan, and a live Hyper-V host, are untested. Test them before production.
+- **Live-tested on Ubuntu 24.04 (netplan + systemd-networkd, cloud-init DHCP) and Windows Server 2025 (Hyper-V).** The
+  automated tests use captured `ip -j addr`/`ip -j link`/`ip -j route` and PowerShell JSON fixtures; NetworkManager,
+  libvirt-bridge and macvtap paths remain fixture-tested and should be tried on a non-production host first.
 - A netplan bridge copies the uplink's MAC and, when a netplan file gives it a static address, that address and the
-  current default gateway. DHCP is used when the uplink is DHCP or when no netplan file names it; adjust the generated
-  `90-bosun-*.yaml` if the host uses a non-netplan static configuration.
+  current default gateway. For DHCP it reuses the lease's exact client identity (MAC or DUID+IAID) and checks the old
+  address after applying; a mismatch is rolled back immediately. Adjust the generated `90-bosun-*.yaml` if the host uses
+  a non-netplan static configuration.
 - The NetworkManager bridge path moves the uplink's IPv4 address, gateway and DNS best-effort; IPv6 and policy routing
   may need manual changes.
 - On netplan, a bridge over an uplink that already has its own netplan file (for example a cloud-init file) can

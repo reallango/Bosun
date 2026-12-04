@@ -31,6 +31,8 @@ case "$vlan_filtering" in true|false) ;; *) fail 'vlan_filtering must be true or
 case "$make_bridge" in true|false) ;; *) fail 'make_bridge must be true or false' ;; esac
 case "$confirm_sec" in ''|*[!0-9]*) fail 'confirm_sec must be a whole number of seconds' ;; esac
 [ "$confirm_sec" -ge 15 ] && [ "$confirm_sec" -le 600 ] || fail 'confirm_sec must be between 15 and 600 seconds'
+wait_sec=${BOSUN_NET_WAIT_SEC:-30}
+case "$wait_sec" in ''|*[!0-9]*) fail 'BOSUN_NET_WAIT_SEC must be a whole number of seconds' ;; esac
 if [ "$op" = vlan_create ]; then
   if [ "$make_bridge" = true ]; then
     if [ -z "$bridge" ]; then case "$vlan_id" in ''|*[!0-9]*) ;; *) bridge="br-vlan$vlan_id" ;; esac; fi
@@ -112,12 +114,16 @@ guard_bridge_owned() {
 }
 
 np_file() { printf '%s/etc/netplan/90-bosun-%s.yaml' "${VM_ROOT}" "$1"; }
-# Whether the uplink has DHCPv6 enabled in a netplan file. The bridge has to repeat it, with a MAC identifier.
+# Netplan files are root:root 0600 on Ubuntu 24.04. Read them through the same elevation as every write; a file that
+# cannot be read is a hard failure (status 2), never "no address here", or a static host would get dhcp4 on the bridge.
+np_cat() { if [ -n "$S" ]; then $S cat "$1" 2>/dev/null; else cat "$1" 2>/dev/null; fi; }
+# Whether the uplink has DHCPv6 enabled in a netplan file. The bridge has to repeat it; DHCPv4 identity is handled below.
 np_uplink_dhcp6() {
   # Keep this loop variable separate from np_bridge_create's _f: the function runs in the caller's shell.
   for _nf in "${VM_ROOT}"/etc/netplan/*.yaml; do
     [ -f "$_nf" ] || continue
-    awk -v n="$1" '
+    _text=$(np_cat "$_nf") || return 2
+    printf '%s\n' "$_text" | awk -v n="$1" '
       function ind(s,  i) { i = 0; while (substr(s, i + 1, 1) == " ") i++; return i }
       { raw = $0; sub(/#.*/, "", raw); if (raw ~ /^[[:space:]]*$/) next
         i = ind(raw); t = raw; sub(/^[[:space:]]*/, "", t)
@@ -126,15 +132,16 @@ np_uplink_dhcp6() {
         if (t ~ /^dhcp6:[[:space:]]*true/) found = 1
       }
       END { exit(found ? 0 : 1) }
-    ' "$_nf" && return 0
+    ' && return 0
   done
   return 1
 }
 # The uplink's static addresses from the netplan files, or nothing when it uses DHCP (or no file names it).
 np_uplink_static_addrs() {
-  for _f in "${VM_ROOT}"/etc/netplan/*.yaml; do
-    [ -f "$_f" ] || continue
-    awk -v n="$1" '
+  for _nf in "${VM_ROOT}"/etc/netplan/*.yaml; do
+    [ -f "$_nf" ] || continue
+    _text=$(np_cat "$_nf") || return 2
+    printf '%s\n' "$_text" | awk -v n="$1" '
       function ind(s,  i) { i = 0; while (substr(s, i + 1, 1) == " ") i++; return i }
       { raw = $0; sub(/#.*/, "", raw); if (raw ~ /^[[:space:]]*$/) next
         i = ind(raw); t = raw; sub(/^[[:space:]]*/, "", t)
@@ -152,9 +159,56 @@ np_uplink_static_addrs() {
         for (i = 1; i <= na; i++) printf "%s%s", (i > 1 ? ", " : ""), addrs[i]
         if (na) printf "\n"
       }
-    ' "$_f" && return 0
+    ' && return 0
   done
   return 1
+}
+
+# The DHCPv4 identity systemd-networkd used for the uplink. A lease's CLIENTID is either 01+MAC (mac identity) or
+# ff+IAID+DUID (duid identity). Reusing it is the only way to get the same lease after moving the MAC to a bridge.
+np_ifindex() { run ip -o link show dev "$1" 2>/dev/null | sed -n 's/^\([0-9][0-9]*\):.*/\1/p' | head -n 1; }
+np_lease_clientid() {
+  _idx=$(np_ifindex "$1"); [ -n "$_idx" ] || return 1
+  _text=$(np_cat "${VM_ROOT}/run/systemd/netif/leases/$_idx") || return 1
+  printf '%s\n' "$_text" | sed -n 's/^CLIENTID=//p' | head -n 1
+}
+# Print "mac " or "duid <iaid>" for the bridge's DHCPv4 configuration.
+np_dhcp_identity() {
+  _cid=$(np_lease_clientid "$1") || { printf 'mac '; return 0; }
+  case "$_cid" in
+    01*) printf 'mac ' ;;
+    ff*)
+      _hex=$(printf '%s' "$_cid" | cut -c3-10)
+      printf '%s' "$_hex" | grep -Eq '^[0-9a-fA-F]{8}$' || { printf 'ERROR: cannot read the DHCP IAID for %s.\n' "$1" >&2; return 1; }
+      _iaid=$(nc_hex_uint "$_hex") || { printf 'ERROR: cannot read the DHCP IAID for %s.\n' "$1" >&2; return 1; }
+      printf 'duid %s' "$_iaid" ;;
+    '') printf 'mac ' ;;
+    *) printf 'ERROR: unsupported DHCP client identifier for %s.\n' "$1" >&2; return 1 ;;
+  esac
+}
+np_dropin_dir() { printf '%s/etc/systemd/network/10-netplan-%s.network.d' "${VM_ROOT}" "$1"; }
+np_write_dropin() {
+  _dir=$(np_dropin_dir "$1"); _iaid=$2
+  $S mkdir -p "$_dir" 2>/dev/null || mkdir -p "$_dir" 2>/dev/null || return 1
+  printf '[DHCPv4]\nClientIdentifier=duid\nIAID=%s\n' "$_iaid" \
+    | $S sh -c "umask 077; cat > '$_dir/50-bosun-dhcp.conf'" 2>/dev/null
+}
+np_remove_dropin() {
+  _dir=$(np_dropin_dir "$1")
+  rm -rf "$_dir" 2>/dev/null || $S rm -rf "$_dir" 2>/dev/null || true
+}
+# The bridge must have the uplink's old address; otherwise the lease identity was not preserved and the host may be
+# unreachable. Wait for DHCP, then let the caller run the rollback immediately.
+wait_bridge_address() {
+  _br=$1; _old=$2
+  [ -n "$_old" ] && [ "$wait_sec" -gt 0 ] || return 0
+  _until=$(( $(date +%s 2>/dev/null || printf 0) + wait_sec ))
+  while :; do
+    _new=$(v4_of "$_br")
+    case ",$_new," in *",$_old,"*) return 0 ;; esac
+    [ "$(date +%s 2>/dev/null || printf 0)" -ge "$_until" ] && { printf '%s' "${_new:-no IPv4 address}"; return 1; }
+    sleep 1
+  done
 }
 
 # ---- detached rollback -----------------------------------------------------------------------------------------
@@ -242,6 +296,7 @@ restore_for() {
           printf 'ip link delete %s type bridge >/dev/null 2>&1 || true\n' "'$name'"
           ;;
         netplan)
+          printf 'rm -rf %s\n' "'$(np_dropin_dir "$name")'"
           printf 'rm -f %s\n' "'$(np_file "$name")'"
           # netplan apply never deletes a virtual link; delete the bridge first so the uplink is released, then let
           # netplan apply give the uplink its old address back.
@@ -257,6 +312,7 @@ restore_for() {
           ;;
         netplan)
           printf 'cp %s %s\n' "'$state_dir/backup-bridge-$name.yaml'" "'$(np_file "$name")'"
+          [ -d "$state_dir/dropin-bridge-$name" ] && printf 'mkdir -p %s\ncp -a %s/. %s/\n' "'$(np_dropin_dir "$name")'" "'$state_dir/dropin-bridge-$name'" "'$(np_dropin_dir "$name")'"
           printf 'ip link show %s >/dev/null 2>&1 || ip link add name %s type bridge >/dev/null 2>&1 || true\n' "'$name'" "'$name'"
           printf 'ip link set %s up >/dev/null 2>&1 || true\n' "'$name'"
           printf 'netplan apply >/dev/null 2>&1 || true\n'
@@ -317,10 +373,11 @@ nm_bridge_create() {
     ip_is_bridge && { printf 'DONE The bridge %s already exists; nothing changed.\n' "$name"; return 0; }
     fail "$name already exists and is not a bridge"
   fi
-  _orig=''
-  [ -n "$uplink" ] && _orig=$(nm_uplink_conn "$uplink")
+  _orig=''; _old_v4=''
+  [ -n "$uplink" ] && { _orig=$(nm_uplink_conn "$uplink"); _old_v4=$(v4_of "$uplink"); }
   _orig_mac=''; [ -n "$uplink" ] && _orig_mac=$(mac_of "$uplink")
-  _orig_client=''; [ -n "$_orig" ] && _orig_client=$(nm_field "$_orig" ipv4.dhcp-client-id)
+  _orig_client=''; _orig_iaid=''
+  [ -n "$_orig" ] && { _orig_client=$(nm_field "$_orig" ipv4.dhcp-client-id); _orig_iaid=$(nm_field "$_orig" ipv4.dhcp-iaid); }
   step "creating the NetworkManager bridge bosun-$name"
   run nmcli connection add type bridge ifname "$name" con-name "bosun-$name" stp "$([ "$stp" = true ] && printf yes || printf no)" >/dev/null 2>&1 \
     || fail 'NetworkManager refused to create the bridge connection'
@@ -329,6 +386,7 @@ nm_bridge_create() {
   # Keep the uplink's DHCP identity, or make one from the MAC; NetworkManager otherwise sends a DUID and the router
   # gives the bridge a different lease than the NIC had.
   [ -n "$uplink" ] && { run nmcli connection modify "bosun-$name" ipv4.dhcp-client-id "${_orig_client:-mac}" >/dev/null 2>&1 || true; }
+  [ -n "$_orig_iaid" ] && { run nmcli connection modify "bosun-$name" ipv4.dhcp-iaid "$_orig_iaid" >/dev/null 2>&1 || true; }
   if [ -n "$uplink" ]; then
     _orig_addr=$(nm_field "$_orig" ipv4.addresses); _orig_gw=$(nm_field "$_orig" ipv4.gateway)
     _orig_dns=$(nm_field "$_orig" ipv4.dns); _orig_method=$(nm_field "$_orig" ipv4.method)
@@ -343,6 +401,10 @@ nm_bridge_create() {
     [ -n "$_orig" ] && { run nmcli connection down "$_orig" >/dev/null 2>&1 || true; }
   fi
   run nmcli connection up "bosun-$name" >/dev/null 2>&1 || fail "NetworkManager could not bring up the bridge $name"
+  if [ -n "$_old_v4" ] && ! _got=$(wait_bridge_address "$name" "${_old_v4%%,*}"); then
+    $S /bin/sh "$restore" >/dev/null 2>&1 || /bin/sh "$restore" >/dev/null 2>&1 || true
+    fail "the bridge got ${_got:-no IPv4 address} instead of ${_old_v4%%,*}; rolled back"
+  fi
   changed=true
   ( umask 077; printf 'ORIG_CONN=%s\n' "'$_orig'" > "$state_dir/bridge-$name.env" ) 2>/dev/null || true
   printf 'DONE The bridge %s was created%s.\n' "$name" "$([ -n "$uplink" ] && printf " and $uplink was moved into it" || printf '')"
@@ -411,10 +473,20 @@ np_bridge_create() {
     fail "$name already exists and is not a bridge"
   fi
   _f=$(np_file "$name")
-  _mac=''; _v4=''; _gw=''; _dhcp6=false
+  _mac=''; _v4=''; _gw=''; _dhcp6=false; _dhcp_kind=mac; _dhcp_iaid=''; _old_v4=''
   if [ -n "$uplink" ]; then
-    _mac=$(mac_of "$uplink"); _v4=$(np_uplink_static_addrs "$uplink"); _gw=$(default_gateway_now)
-    np_uplink_dhcp6 "$uplink" && _dhcp6=true
+    _mac=$(mac_of "$uplink"); _old_v4=$(v4_of "$uplink")
+    _v4=$(np_uplink_static_addrs "$uplink"); _st=$?
+    [ "$_st" -le 1 ] || fail "cannot read the netplan files for $uplink; refusing to change $name"
+    np_uplink_dhcp6 "$uplink"; _st=$?
+    [ "$_st" -le 1 ] || fail "cannot read the netplan files for $uplink; refusing to change $name"
+    [ "$_st" = 0 ] && _dhcp6=true
+    _gw=$(default_gateway_now)
+    if [ -z "$_v4" ]; then
+      _identity=$(np_dhcp_identity "$uplink") || fail "cannot read the DHCP identity of $uplink; refusing to move its lease"
+      set -- $_identity
+      _dhcp_kind=${1:-mac}; _dhcp_iaid=${2:-}
+    fi
   fi
   step "writing the netplan bridge file for $name"
   {
@@ -428,7 +500,7 @@ np_bridge_create() {
     else
       printf '      dhcp4: %s\n' "$([ -n "$uplink" ] && printf true || printf false)"
       if [ -n "$uplink" ]; then
-        # systemd-networkd otherwise uses a DUID-based client identifier and the router hands out a new lease.
+        # The normal case is mac; a lease obtained with the systemd-networkd DUID is overridden by the drop-in below.
         printf '      dhcp-identifier: mac\n'
         if [ "$_dhcp6" = true ]; then
           printf '      dhcp6: true\n'
@@ -441,7 +513,14 @@ np_bridge_create() {
       printf '  ethernets:\n    %s:\n      dhcp4: false\n      dhcp6: false\n' "$uplink"
     fi
   } | np_write "$_f" || fail "cannot write $_f"
+  if [ "$_dhcp_kind" = duid ]; then
+    np_write_dropin "$name" "$_dhcp_iaid" || { rm -f "$_f" 2>/dev/null || $S rm -f "$_f" 2>/dev/null || true; fail "cannot write the DHCP identity drop-in for $name"; }
+  fi
   np_apply || fail "netplan could not apply the bridge $name"
+  if [ -n "$_old_v4" ] && ! _got=$(wait_bridge_address "$name" "${_old_v4%%,*}"); then
+    $S /bin/sh "$restore" >/dev/null 2>&1 || /bin/sh "$restore" >/dev/null 2>&1 || true
+    fail "the bridge got ${_got:-no IPv4 address} instead of ${_old_v4%%,*}; rolled back"
+  fi
   changed=true
   printf 'DONE The bridge %s was created%s.\n' "$name" "$([ -n "$uplink" ] && printf " with $uplink in it" || printf '')"
 }
@@ -450,6 +529,7 @@ np_bridge_delete() {
   [ -f "$_f" ] || fail "Bosun did not create the bridge $name; it will not delete it"
   step "removing the netplan bridge file for $name"
   rm -f "$_f" 2>/dev/null || $S rm -f "$_f"
+  np_remove_dropin "$name"
   # netplan apply does not delete a virtual link whose definition is gone, and it cannot give the uplink its address
   # back while the uplink is still enslaved. Delete the bridge first, then apply the restored uplink config.
   ip_delete_link "$name" bridge
@@ -512,6 +592,7 @@ case "$op" in
     if [ "$risky" = true ]; then
       if [ "$manager" = netplan ]; then
         _f=$(np_file "$name"); [ -f "$_f" ] && { cp "$_f" "$state_dir/backup-bridge-$name.yaml" 2>/dev/null || $S cp "$_f" "$state_dir/backup-bridge-$name.yaml" 2>/dev/null || true; }
+        _drop=$(np_dropin_dir "$name"); [ -d "$_drop" ] && { rm -rf "$state_dir/dropin-bridge-$name" 2>/dev/null || $S rm -rf "$state_dir/dropin-bridge-$name" 2>/dev/null || true; cp -a "$_drop" "$state_dir/dropin-bridge-$name" 2>/dev/null || $S cp -a "$_drop" "$state_dir/dropin-bridge-$name" 2>/dev/null || true; }
       fi
       restore_for | arm_start "bridge_delete $name"
     fi

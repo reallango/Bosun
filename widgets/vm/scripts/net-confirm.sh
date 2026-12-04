@@ -2,7 +2,8 @@
 # Virtual Machines (Linux): keep a host-network change that is waiting for its rollback timer. The risky host actions
 # start a detached rollback and then return; this action runs as their follow-up over a NEW SSH connection (the page's
 # "Keep the change" button also calls it). Running at all proves the new connection works; it still checks the default
-# route and the SSH address before writing the marker. With nothing pending it is a no-op success.
+# route and the SSH address before writing the marker. With nothing pending it reports an error, so a caller that
+# retries a dropped action does not mistake an old, absent pending change for a confirmation.
 # The fragments (common.sh, net_common.sh) are included above this comment by the package.
 access=${BOSUN_PARAM_access:-}
 [ "$access" = sudo ] || access=''
@@ -13,6 +14,13 @@ state_dir=${NC_STATE_DIR}
 # through sudo as well; a plain test/cat would always report "nothing pending" while the timer keeps running.
 state_exists() { $S test -e "$1" 2>/dev/null || [ -e "$1" ]; }
 state_glob_exists() { $S sh -c "ls '$state_dir'/$1 >/dev/null 2>&1" 2>/dev/null || ls "$state_dir"/$1 >/dev/null 2>&1; }
+# Confirmed/rolled-back markers and old restore scripts are useful only while a timer may still race with them. Keep a
+# day, then remove them; the current token's script is removed as soon as it is confirmed.
+prune_state() {
+  $S find "$state_dir" -maxdepth 1 -type f \( -name 'confirmed-*' -o -name 'rolledback-*' -o -name 'rollback-*.sh' \) -mmin +1440 -delete 2>/dev/null \
+    || find "$state_dir" -maxdepth 1 -type f \( -name 'confirmed-*' -o -name 'rolledback-*' -o -name 'rollback-*.sh' \) -mmin +1440 -delete 2>/dev/null || true
+}
+prune_state
 token=${BOSUN_PARAM_token:-}
 case "$token" in *[!A-Za-z0-9._-]*) printf 'ERROR: the token is not valid.\n'; exit 1 ;; esac
 if ! state_exists "$state_dir/pending"; then
@@ -28,8 +36,8 @@ if ! state_exists "$state_dir/pending"; then
     printf 'ERROR: a network change was already rolled back; nothing was kept.\n'
     exit 1
   fi
-  printf 'DONE No network change is waiting for confirmation; nothing changed.\n'
-  exit 0
+  printf 'ERROR: No network change is waiting for confirmation; nothing changed.\n'
+  exit 1
 fi
 probe_ok() {
   have ip || return 0
@@ -66,13 +74,17 @@ if state_exists "$state_dir/rolledback-$token"; then
   rm -f "$state_dir/confirmed-$token" 2>/dev/null || $S rm -f "$state_dir/confirmed-$token" 2>/dev/null || true
   rm -f "$state_dir/pending" 2>/dev/null || $S rm -f "$state_dir/pending" 2>/dev/null || true
   $S rm -f "$state_dir/rolledback-$token" 2>/dev/null || rm -f "$state_dir/rolledback-$token" 2>/dev/null || true
+  $S rm -f "$state_dir/rollback-$token.sh" 2>/dev/null || rm -f "$state_dir/rollback-$token.sh" 2>/dev/null || true
   printf 'ERROR: the network change was already rolled back; nothing was kept.\n'
   exit 1
 fi
 rm -f "$state_dir/pending" 2>/dev/null || $S rm -f "$state_dir/pending" 2>/dev/null || true
+# The timer is stopped below; the restore script is no longer needed and would otherwise accumulate for every change.
+$S rm -f "$state_dir/rollback-$token.sh" 2>/dev/null || rm -f "$state_dir/rollback-$token.sh" 2>/dev/null || true
 if have systemctl; then
   $S systemctl stop "bosun-net-$token.timer" "bosun-net-$token.service" "bosun-net-$token-keep.timer" "bosun-net-$token-keep.service" >/dev/null 2>&1 \
     || systemctl stop "bosun-net-$token.timer" "bosun-net-$token.service" "bosun-net-$token-keep.timer" "bosun-net-$token-keep.service" >/dev/null 2>&1 || true
 fi
+prune_state
 printf 'DONE Kept the pending network change (%s).\n' "$(printf '%s' "$desc" | cut -c1-120)"
 exit 0
