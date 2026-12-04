@@ -196,12 +196,12 @@ describe('the vm package manifest', () => {
   const actions = spec?.actions ?? [];
   const action = (id: string) => actions.find(a => a.id === id);
 
-  it('validates, is version 0.9.0 for widget API level 24, and declares its permissions', () => {
+  it('validates, is version 0.10.0 for widget API level 24, and declares its permissions', () => {
     expect(errors).toEqual([]);
     expect(packages).toHaveLength(1);
     const m = packages[0].manifest;
     expect(m.id).toBe('vm');
-    expect(m.version).toBe('0.9.0');
+    expect(m.version).toBe('0.10.0');
     expect(m.requires?.api).toBe(24);
     expect(m.permissions.map(p => [p.id, p.defaultLevel])).toEqual([
       ['vm.view', 'viewer'], ['vm.scan', 'operator'], ['vm.control', 'operator'], ['vm.force', 'admin'], ['vm.snapshot', 'operator'],
@@ -3638,7 +3638,7 @@ function Test-Path { param($Path) $Path -like '*Oracle\\VirtualBox\\VBoxManage.e
 });
 
 
-// ---- host networks (VM 0.9.0) -----------------------------------------------------------------------------------
+// ---- host networks (VM 0.10.0) -----------------------------------------------------------------------------------
 describe('vm host networks', () => {
   const { packages, errors } = readBundledPackages(root, ['vm']);
   const manifest = packages[0]?.manifest;
