@@ -110,24 +110,26 @@ M 'end'
 // `-Command -` would read stdin line by line, so a function or a here-string spanning several
 // lines would fail to parse: the whole text is read first and run as one script block.
 //
-// PowerShell does not read the pipe itself. Windows PowerShell 5.1 hangs in a read of its own stdin
-// (Console.In, OpenStandardInput, $input) whenever the data arrives after the read started: even
-// 1 KB sent a moment late never returns, so a script that ssh2 writes after the exec reply (and
-// anything over a few KB) stalled at random (seen live on Windows Server 2025). Native programs read
-// the same late data fine, so a child `findstr` prints every stdin line (/v of a line that never
-// occurs) and PowerShell takes the text from the child's output, which it decodes with
-// [Console]::OutputEncoding: that is set to UTF-8 first (guarded, a host without a console handle
-// refuses the setter), or the script would be decoded in the OEM code page. findstr keeps empty
-// lines, tabs and lines over 8 KB, and adds the newline a last line may lack.
+// The script is read only through PowerShell's own pipeline reader, `$input`. Windows PowerShell 5.1 hangs in a
+// direct read of its stdin ([Console]::In, OpenStandardInput) whenever the data arrives after the read started
+// (even 1 KB sent a moment late never returns; ssh2 writes stdin only after the exec reply), and the host also
+// reads a redirected stdin itself, so a second reader (even a child process such as findstr) loses part of the
+// script to it. `$input` is that host reader: live on Windows Server 2025 and Windows 11 it returned the whole
+// script whether it arrived at once, 2 s late or in 512-byte pieces.
 //
-// No `$` in the command, so a host whose default shell is PowerShell (which would expand variables
-// in the quoted argument) still runs it unchanged. The block is dot-sourced (`.`, not `&`): it then
-// runs in the top-level scope, as the script did with -EncodedCommand, so `$script:` variables that a
-// package script's functions write (e.g. widgets/vm detect.ps1) are the same ones the script reads.
-const STDIN_READER = 'cmd.exe /d /c findstr /v /c:BOSUN-STDIN-NO-SUCH-LINE-5c1e7a';
+// `$input` has already decoded the bytes with the console input code page (437/850) before the command runs, so
+// setting [Console]::InputEncoding is too late ("café" arrived as "caf├⌐"). The text is turned back into the
+// original bytes with that same code page and decoded as UTF-8: the OEM code pages map every byte, so this is
+// lossless (checked live with · é ✓ — ü ß € 日本). `$input` also drops the line breaks, put back with LF.
+//
+// The block is dot-sourced (`.`, not `&`): it then runs in the top-level scope, as the script did with
+// -EncodedCommand, so `$script:` variables that a package script's functions write (e.g. widgets/vm detect.ps1)
+// are the same ones the script reads. The command contains `$input`; Windows OpenSSH runs it through cmd.exe,
+// which leaves `$` alone. (A host whose DefaultShell is set to PowerShell would expand it: Bosun requires cmd.)
 const PS_STDIN_COMMAND = 'powershell.exe -NoLogo -NoProfile -NonInteractive -Command '
   + '"try { [Console]::OutputEncoding=[Text.Encoding]::UTF8 } catch {}; '
-  + `. ([ScriptBlock]::Create(((${STDIN_READER}) -join [char]10)))"`;
+  + '. ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString('
+  + '[Console]::InputEncoding.GetBytes((@($input) -join [char]10)))))"';
 
 /**
  * PowerShell writes its stdout in the console code page (437 or 850 on a Windows host), while Bosun decodes the bytes as

@@ -52,17 +52,19 @@ describe('Windows script transport', () => {
     expect(command).not.toContain('& ([ScriptBlock]');
     // The child's output is decoded with Console.OutputEncoding, so it is switched to UTF-8 first (guarded).
     expect(command).toContain('try { [Console]::OutputEncoding=[Text.Encoding]::UTF8 } catch {}');
-    // No `$`: a host whose default shell is PowerShell would expand it inside the quoted argument.
-    expect(command).not.toContain('$');
+    // The only `$` is PowerShell's own pipeline reader: cmd.exe (Windows OpenSSH's exec shell) leaves it alone.
+    expect(command.match(/\$\w+/g)).toEqual(['$input']);
   });
 
-  it('never lets PowerShell read the stdin pipe itself (5.1 hangs when the data arrives late)', () => {
+  it('reads the script only through $input (5.1 hangs in a direct stdin read when the data arrives late)', () => {
     const { command } = execScript('Write-Output x');
-    // A native child reads stdin; PowerShell only takes its output.
-    expect(command).toMatch(/\(\(cmd\.exe \/d \/c findstr \/v \/c:BOSUN-STDIN-NO-SUCH-LINE-[0-9a-f]+\) -join \[char\]10\)/);
+    // `$input` is the host's own reader; a direct read hangs, and a second reader (findstr) loses data to the host.
+    expect(command).toContain('(@($input) -join [char]10)');
     expect(command).not.toContain('OpenStandardInput');
-    expect(command).not.toContain('[Console]::In');
-    expect(command).not.toMatch(/\$input\b/i);
+    expect(command).not.toContain('[Console]::In.');
+    expect(command).not.toContain('findstr');
+    // `$input` has decoded the bytes with the console code page: they are turned back into bytes and read as UTF-8.
+    expect(command).toContain('[Text.Encoding]::UTF8.GetString([Console]::InputEncoding.GetBytes((@($input) -join [char]10)))');
   });
 
   it('never builds a compressed or encoded bootstrap', () => {
