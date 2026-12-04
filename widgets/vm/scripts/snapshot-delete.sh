@@ -1,9 +1,10 @@
 #!/bin/sh
 # Virtual Machines (Linux): delete one libvirt snapshot. External snapshots need libvirt 9.0 or later (deletion merges
-# the overlay back into its parent); the host is checked first. With `children` every descendant is removed too, deepest
-# first, so the VM's current state is kept and no disk is left in a half-merged chain. Without it libvirt reparents the
-# children of an internal snapshot, and of an external snapshot with one child; only a chain it cannot handle is refused.
-# Prints `DONE ...` or `ERROR: ...` and exits non-zero.
+# the overlay back into its parent); the host is checked first. External deletion is refused for the current snapshot,
+# for a parent with more than one child, and for any overlay still used by the active disk or a remaining snapshot;
+# before and after the delete the remaining chains are checked with qemu-img. With `children` every descendant is
+# removed too, deepest first, so no disk is left in a half-merged chain. Prints `DONE ...` or `ERROR: ...` and exits
+# non-zero.
 # The fragments (common.sh, libvirt_manage.sh, snapshot.sh) are included above this comment by the package.
 fail() { printf 'ERROR: %s\n' "$*"; exit 1; }
 id=${BOSUN_PARAM_id:-}

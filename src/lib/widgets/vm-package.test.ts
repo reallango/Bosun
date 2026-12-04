@@ -2770,7 +2770,9 @@ describe('vm snapshots (libvirt)', () => {
     expect(fs.readFileSync(chain.log, 'utf8')).not.toContain(`snapshot-delete ${UUID_A} s2r`);
     for (const file of referenced) expect(fs.existsSync(path.join(chain.dir, file)), file).toBe(true);
 
-    expect(run('snapshot-create.sh', { name: 's4', description: '', memory: 'true', keep_last: '2' }).status).toBe(0);
+    const s4 = run('snapshot-create.sh', { name: 's4', description: '', memory: 'true', keep_last: '2' });
+    expect(s4.status, s4.stderr).toBe(0);
+    expect(s4.stdout).toContain('Could not prune older snapshot');
     const active = fs.readFileSync(chain.domainFile, 'utf8').trim();
     const qemu = path.join(chain.dir, 'qemu-img');
     fs.writeFileSync(qemu, chain.qemu, { mode: 0o755 });
