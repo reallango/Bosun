@@ -56,7 +56,10 @@ try {
     $keepN = [int]$keep
     $snaps = @(Get-VMSnapshot -VM $v -ErrorAction SilentlyContinue | Sort-Object CreationTime)
     $bosun = @($snaps | Where-Object { HVSnapIsBosun $_ ([string]$v.Id) })
-    while ($bosun.Count -gt $keepN) {
+    # Count the new checkpoint even when Get-VMSnapshot has not returned it yet, or keep_last removes one fewer.
+    $bosunCount = $bosun.Count
+    if (@($bosun | Where-Object { [string]$_.Id -eq [string]$snap.Id }).Count -eq 0) { $bosunCount++ }
+    while ($bosunCount -gt $keepN) {
       $victim = $null
       foreach ($s in $bosun) {
         if ([string]$s.Id -eq [string]$snap.Id) { continue }
@@ -67,6 +70,7 @@ try {
       if (-not $victim) { $note += ' Could not prune older checkpoints: only the new or current checkpoint is left.'; break }
       try { Remove-VMSnapshot -VMSnapshot $victim -Confirm:$false -ErrorAction Stop } catch { $note += ' Could not prune an older checkpoint.'; break }
       $bosun = @($bosun | Where-Object { [string]$_.Id -ne [string]$victim.Id })
+      $bosunCount--
     }
     $remaining = @(Get-VMSnapshot -VM $v -ErrorAction SilentlyContinue | Where-Object { HVSnapIsBosun $_ ([string]$v.Id) })
     HVSnapMarkerWrite ([string]$v.Id) @($remaining | ForEach-Object { [string]$_.Id })

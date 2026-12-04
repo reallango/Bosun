@@ -105,6 +105,9 @@ case "$*" in
 esac
 exit 1
 `;
+const QEMU_IMG_OK = `#!/bin/sh
+exit 0
+`;
 // ---- the nested test VMs of the live bed (AI-Laptop), as libvirt 10.0 really prints them -------------------------
 // `domstats --raw` has no UUID and no domain.* keys: the name is only in the header, the state is `state.state`
 // (1 running, 3 paused, 5 shut off) and memory comes from `balloon.*` in KiB. UUIDs come from `list --all --uuid --name`.
@@ -537,6 +540,11 @@ function Invoke-CimMethod {
     expect(buttons?.actions).toEqual(expect.arrayContaining(['new_iso', 'new_cloud', 'download_iso_open', 'fetch_image_open']));
     expect(overview.some(b => b.type === 'buttons' && (b.actions as string[] | undefined)?.includes('scan'))).toBe(true);
     expect(overview.some(b => b.type === 'buttons' && (b.actions as string[] | undefined)?.includes('rescan'))).toBe(true);
+    const olderScan = overview.find(b => b.type === 'notice' && typeof b.text === 'string' && b.text.includes('older package')) as { when?: unknown } | undefined;
+    expect(olderScan?.when).toEqual({ all: [
+      { field: 'config.vm.scanned_at', exists: true },
+      { field: 'config.vm.creatable', exists: false },
+    ] });
     const hostKv = overview.find(b => b.type === 'kv') as { items?: Array<{ label: string; value: string }> } | undefined;
     expect(hostKv?.items?.find(i => i.label === 'OS')?.value).toBe('{config.vm.host.os}');
     expect(hostKv?.items?.some(i => i.value === '{config.vm.host}')).toBe(false);
@@ -2211,13 +2219,13 @@ case "$cmd" in
   snapshot-dumpxml)
     id=$1; name=$2
     awk -F'|' -v n="$name" -v disk="$DISK" '$1 == n {
-      printf "<domainsnapshot><name>%s</name><description>%s</description><creationTime>%s</creationTime>", $1, $2, $3
-      if ($4 != "") printf "<parent><name>%s</name></parent>", $4
-      if ($8 == "true" && $5 == "external") printf "<memory snapshot=\\047external\\047 file=\\047%s.%s.mem\\047/>", disk, $1
-      else if ($8 == "true") printf "<memory snapshot=\\047internal\\047/>"
-      else printf "<memory snapshot=\\047no\\047/>"
-      if ($5 == "external") printf "<disks><disk type=\\047file\\047 device=\\047disk\\047><source file=\\047%s.%s.qcow2\\047/></disk></disks>", disk, $1
-      else printf "<disks><disk type=\\047file\\047 device=\\047disk\\047><source file=\\047%s\\047/></disk></disks>", disk
+      printf "<domainsnapshot>\\n<name>%s</name>\\n<description>%s</description>\\n<creationTime>%s</creationTime>\\n", $1, $2, $3
+      if ($4 != "") printf "<parent>\\n<name>%s</name>\\n</parent>\\n", $4
+      if ($8 == "true" && $5 == "external") printf "<memory snapshot=\\047external\\047 file=\\047%s.%s.mem\\047/>\\n", disk, $1
+      else if ($8 == "true") printf "<memory snapshot=\\047internal\\047/>\\n"
+      else printf "<memory snapshot=\\047no\\047/>\\n"
+      if ($5 == "external") printf "<disks>\\n<disk type=\\047file\\047 device=\\047disk\\047><source file=\\047%s.%s.qcow2\\047/></disk>\\n</disks>\\n", disk, $1
+      else printf "<disks>\\n<disk type=\\047file\\047 device=\\047disk\\047><source file=\\047%s\\047/></disk>\\n</disks>\\n", disk
       printf "</domainsnapshot>\\n"; exit
     }' "$STATE"
     exit 0 ;;
@@ -2245,9 +2253,10 @@ case "$cmd" in
     exit 0 ;;
   snapshot-create)
     xml=$2
+    cat "$xml" >> "$LOG"
     name=$(awk -F'<name>' '{ if (NF > 1) { split($2, a, "</name>"); print a[1]; exit } }' "$xml")
     desc=$(sed -n 's:.*<description>\\([^<]*\\)</description>.*:\\1:p' "$xml" | head -n 1)
-    parent=$(sed -n 's:.*<parent><name>\\([^<]*\\)</name></parent>.*:\\1:p' "$xml" | head -n 1)
+    parent=$(sed -n '/<parent>/,/<\\/parent>/s:.*<name>\\([^<]*\\)</name>.*:\\1:p' "$xml" | head -n 1)
     cur=no; for a in "$@"; do [ "$a" = "--current" ] && cur=yes; done
     now=$(date +%s)
     awk -F'|' -v n="$name" -v d="$desc" -v p="$parent" -v c="$cur" -v now="$now" '
@@ -2256,7 +2265,6 @@ case "$cmd" in
       { print }
       END { if (!found) print n,d,now,p,"internal","shutoff",c,"true" }
     ' "$STATE" > "$STATE.tmp"; mv "$STATE.tmp" "$STATE"
-    cat "$xml" >> "$LOG"
     exit 0 ;;
   snapshot-revert) exit 0 ;;
   domname) echo web; exit 0 ;;
@@ -2270,6 +2278,132 @@ esac
 exit 1
 `;
   return { stub: body, log, stateFile };
+}
+
+/** A stateful external-snapshot chain: each create adds an overlay whose file names its backing, as qemu-img sees it. */
+function chainVirsh(disk: string) {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-chain-'));
+  const stateFile = path.join(dir, 'state');
+  const domainFile = path.join(dir, 'domain');
+  const domStateFile = path.join(dir, 'domstate');
+  const log = path.join(dir, 'calls');
+  fs.writeFileSync(disk, '');
+  fs.writeFileSync(domainFile, disk);
+  fs.writeFileSync(domStateFile, 'shut off');
+  fs.writeFileSync(stateFile, '');
+  const qemu = `#!/bin/sh
+file=''
+for a in "$@"; do file=$a; done
+if [ ! -f "$file" ]; then echo "Could not open '$file': No such file or directory" >&2; exit 1; fi
+while [ -n "$file" ]; do
+  printf 'image: %s\n' "$file"
+  [ -f "$file" ] || { echo "Could not open backing file '$file'" >&2; exit 1; }
+  file=$(cat "$file" 2>/dev/null)
+done
+exit 0
+`;
+  const body = `#!/bin/sh
+STATE='${stateFile}'
+DOMAIN='${domainFile}'
+DOMSTATE='${domStateFile}'
+LOG='${log}'
+echo "virsh $*" >> "$LOG"
+if [ "$1" = "-c" ]; then shift 2; fi
+cmd=$1
+shift
+case "$cmd" in
+  --version) echo '10.0.0'; exit 0 ;;
+  list) printf ' Id   Name\\n----\\n 1    pr149-lv\\n'; exit 0 ;;
+  domname) echo pr149-lv; exit 0 ;;
+  domstate) cat "$DOMSTATE"; exit 0 ;;
+  dumpxml)
+    active=$(cat "$DOMAIN")
+    cat <<XML
+<domain type='kvm'>
+  <os><loader type='pflash'>/usr/share/OVMF/OVMF_CODE.fd</loader></os>
+  <devices>
+    <disk type='file' device='disk'><driver name='qemu' type='qcow2'/><source file='$active'/><target dev='vda'/></disk>
+  </devices>
+</domain>
+XML
+    exit 0 ;;
+  snapshot-list)
+    awk -F'|' '{ print $1 }' "$STATE"; exit 0 ;;
+  snapshot-current)
+    id=''
+    for a in "$@"; do [ "$a" = "--name" ] || id=$a; done
+    awk -F'|' '$7 == "yes" { print $1; exit }' "$STATE"; exit 0 ;;
+  snapshot-info)
+    id=$1; name=$2
+    awk -F'|' -v n="$name" '$1 == n { printf "Name: %s\\nCurrent: %s\\nState: %s\\nLocation: %s\\nParent: %s\\nChildren: 0\\n", $1, $7, $6, $5, ($4 == "" ? "--" : $4); exit }' "$STATE"
+    exit 0 ;;
+  snapshot-dumpxml)
+    id=$1; name=$2
+    awk -F'|' -v n="$name" '$1 == n {
+      printf "<domainsnapshot>\\n<name>%s</name>\\n<description>%s</description>\\n<creationTime>%s</creationTime>\\n", $1, $2, $3
+      if ($4 != "") printf "<parent>\\n<name>%s</name>\\n</parent>\\n", $4
+      if ($8 == "true") printf "<memory snapshot=\\047external\\047 file=\\047%s\\047/>\\n", $10
+      else printf "<memory snapshot=\\047no\\047/>\\n"
+      printf "<disks>\\n<disk type=\\047file\\047 device=\\047disk\\047><source file=\\047%s\\047/></disk>\\n</disks>\\n</domainsnapshot>\\n", $9
+      exit
+    }' "$STATE"
+    exit 0 ;;
+  snapshot-create-as)
+    id=$1; name=$2; desc=$3; shift 3
+    _overlay=''; _mem=''
+    while [ $# -gt 0 ]; do
+      case "$1" in
+        --diskspec) shift; _spec=$1; case "$_spec" in *file=*) _overlay=$(printf '%s' "$_spec" | sed 's/.*file=//; s/,snapshot=.*//') ;; esac ;;
+        --memspec) shift; _spec=$1; case "$_spec" in *file=*) _mem=$(printf '%s' "$_spec" | sed 's/.*file=//; s/,snapshot=.*//') ;; esac ;;
+      esac
+      shift
+    done
+    active=$(cat "$DOMAIN")
+    parent=$(awk -F'|' '$7 == "yes" { print $1; exit }' "$STATE")
+    [ -n "$_overlay" ] || _overlay="$active.$name.qcow2"
+    printf '%s\\n' "$active" > "$_overlay"
+    [ -n "$_mem" ] && : > "$_mem"
+    printf '%s\\n' "$_overlay" > "$DOMAIN"
+    awk -F'|' 'BEGIN { OFS="|" } { $7="no"; print }' "$STATE" > "$STATE.tmp"; mv "$STATE.tmp" "$STATE"
+    _state=shutoff
+    case "$(cat "$DOMSTATE")" in *running*) _state=running ;; *paused*) _state=paused ;; esac
+    _memory=false; [ -n "$_mem" ] && _memory=true
+    printf '%s|%s|%s|%s|external|%s|yes|%s|%s|%s\\n' "$name" "$desc" "$(date +%s)" "$parent" "$_state" "$_memory" "$_overlay" "$_mem" >> "$STATE"
+    exit 0 ;;
+  snapshot-revert)
+    id=$1; name=$2
+    source=$(awk -F'|' -v n="$name" '$1 == n { print $9; exit }' "$STATE")
+    [ -n "$source" ] && printf '%s\\n' "$source" > "$DOMAIN"
+    awk -F'|' -v n="$name" 'BEGIN { OFS="|" } { $7=($1 == n ? "yes" : "no"); print }' "$STATE" > "$STATE.tmp"; mv "$STATE.tmp" "$STATE"
+    exit 0 ;;
+  snapshot-create)
+    xml=$2; name=$(sed -n 's:.*<name>\\(.*\\)</name>.*:\\1:p' "$xml" | head -n 1)
+    desc=$(sed -n 's:.*<description>\\(.*\\)</description>.*:\\1:p' "$xml" | head -n 1)
+    parent=$(sed -n '/<parent>/,/<\\/parent>/s:.*<name>\\(.*\\)</name>.*:\\1:p' "$xml" | head -n 1)
+    source=$(sed -n "s/.*<source file='\\([^']*\\)'.*/\\1/p" "$xml" | head -n 1)
+    cur=no; for a in "$@"; do [ "$a" = "--current" ] && cur=yes; done
+    awk -F'|' 'BEGIN { OFS="|" } { $7="no"; print }' "$STATE" > "$STATE.tmp"; mv "$STATE.tmp" "$STATE"
+    awk -F'|' -v n="$name" -v d="$desc" -v p="$parent" -v c="$cur" -v src="$source" -v now=$(date +%s) '
+      BEGIN { OFS="|"; found=0 }
+      $1 == n { $2=d; $4=p; $7=c; if (src != "") $9=src; print; found=1; next }
+      { print }
+      END { if (!found) print n,d,now,p,"external","shutoff",c,"false",src,"" }
+    ' "$STATE" > "$STATE.tmp"; mv "$STATE.tmp" "$STATE"
+    exit 0 ;;
+  snapshot-delete)
+    id=$1; name=$2; metadata=false
+    for a in "$@"; do [ "$a" = "--metadata" ] && metadata=true; done
+    if [ "$metadata" = false ]; then
+      src=$(awk -F'|' -v n="$name" '$1 == n { print $9; exit }' "$STATE")
+      [ -n "$src" ] && rm -f "$src"
+    fi
+    awk -F'|' -v n="$name" '$1 != n' "$STATE" > "$STATE.tmp"; mv "$STATE.tmp" "$STATE"
+    exit 0 ;;
+  destroy) exit 0 ;;
+esac
+exit 1
+`;
+  return { stub: body, log, stateFile, domainFile, domStateFile, qemu, dir };
 }
 
 describe('vm snapshots (libvirt)', () => {
@@ -2451,7 +2585,7 @@ describe('vm snapshots (libvirt)', () => {
     });
     const r = runScript('snapshot-delete.sh', {
       backend: 'libvirt', id: UUID_A, snapshot: 'snap1', children: 'false', access: '',
-    }, { virsh: stub });
+    }, { virsh: stub, 'qemu-img': QEMU_IMG_OK });
     expect(r.status, r.stderr).toBe(0);
     expect(fs.existsSync(overlay)).toBe(false);
     expect(fs.existsSync(memory)).toBe(false);
@@ -2561,7 +2695,7 @@ describe('vm snapshots (libvirt)', () => {
     ] });
     const r = runScript('snapshot-delete.sh', {
       backend: 'libvirt', id: UUID_A, snapshot: 'a', children: 'false', access: '',
-    }, { virsh: stub });
+    }, { virsh: stub, 'qemu-img': QEMU_IMG_OK });
     expect(r.status, r.stderr).toBe(0);
     expect(fs.readFileSync(log, 'utf8')).toContain(`snapshot-delete ${UUID_A} a`);
   });
@@ -2574,10 +2708,22 @@ describe('vm snapshots (libvirt)', () => {
     ] });
     const r = runScript('snapshot-delete.sh', {
       backend: 'libvirt', id: UUID_A, snapshot: 'a', children: 'false', access: '',
-    }, { virsh: stub });
+    }, { virsh: stub, 'qemu-img': QEMU_IMG_OK });
     expect(r.status).toBe(1);
     expect(r.stdout).toContain('more than one child');
     expect(fs.readFileSync(log, 'utf8')).not.toContain(`snapshot-delete ${UUID_A} a`);
+  });
+
+  it('refuses to delete the current external snapshot even when it is a leaf', () => {
+    const { stub, log } = snapshotVirsh({ state: [
+      { name: 'snap1', desc: 'x', created: 100, location: 'external', state: 'shutoff', current: true },
+    ] });
+    const r = runScript('snapshot-delete.sh', {
+      backend: 'libvirt', id: UUID_A, snapshot: 'snap1', children: 'false', access: '',
+    }, { virsh: stub, 'qemu-img': QEMU_IMG_OK });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('current external snapshot');
+    expect(fs.readFileSync(log, 'utf8')).not.toContain(`snapshot-delete ${UUID_A} snap1`);
   });
 
   it('renames a snapshot, removes the old metadata and reparents its child', () => {
@@ -2593,13 +2739,47 @@ describe('vm snapshots (libvirt)', () => {
     expect(text).toContain(`snapshot-create ${UUID_A}`);
     expect(text).toContain('<name>snap2</name>');
     expect(text).toContain('<description>bosun: new</description>');
-    expect(text).toContain('<parent><name>snap2</name></parent>');
+    expect(text).toContain('<parent>\n<name>snap2</name>');
     expect(text).toContain(`snapshot-delete ${UUID_A} snap1 --metadata`);
     const state = fs.readFileSync(stateFile, 'utf8');
     expect(state).not.toMatch(/^snap1\|/m);
     expect(state).toMatch(/^snap2\|/m);
     expect(state).toMatch(/^child\|.*\|snap2\|/m);
     expect(state).toMatch(/^snap2\|.*\|yes\|/m);
+  });
+
+  it('replays the external chain that lost a backing file and refuses the unsafe delete', () => {
+    const disk = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'vm-replay-')), 'pr149-lv.qcow2');
+    const chain = chainVirsh(disk);
+    const opts = { virsh: chain.stub, 'qemu-img': chain.qemu };
+    const run = (name: string, params: Record<string, string>) =>
+      runScript(name, { backend: 'libvirt', id: UUID_A, access: '', ...params }, opts);
+
+    expect(run('snapshot-create.sh', { name: 's1', description: '', memory: 'true', keep_last: '' }).status).toBe(0);
+    fs.writeFileSync(chain.domStateFile, 'running');
+    expect(run('snapshot-create.sh', { name: 's2', description: '', memory: 'true', keep_last: '' }).status).toBe(0);
+    expect(run('snapshot-create.sh', { name: 's3', description: '', memory: 'true', keep_last: '' }).status).toBe(0);
+    expect(run('snapshot-rename.sh', { snapshot: 's2', new_name: 's2r', description: '' }).status).toBe(0);
+    expect(run('snapshot-revert.sh', { snapshot: 's1', start_after: 'running' }).status).toBe(0);
+    expect(run('snapshot-revert.sh', { snapshot: 's2r', start_after: 'as-taken' }).status).toBe(0);
+
+    const referenced = fs.readdirSync(chain.dir).filter(f => /\.(qcow2|mem)$/.test(f));
+    const r = run('snapshot-delete.sh', { snapshot: 's2r', children: 'false' });
+    expect(r.status, r.stderr).toBe(1);
+    expect(r.stdout).toContain('current external snapshot');
+    expect(fs.readFileSync(chain.log, 'utf8')).not.toContain(`snapshot-delete ${UUID_A} s2r`);
+    for (const file of referenced) expect(fs.existsSync(path.join(chain.dir, file)), file).toBe(true);
+
+    expect(run('snapshot-create.sh', { name: 's4', description: '', memory: 'true', keep_last: '2' }).status).toBe(0);
+    const active = fs.readFileSync(chain.domainFile, 'utf8').trim();
+    const qemu = path.join(chain.dir, 'qemu-img');
+    fs.writeFileSync(qemu, chain.qemu, { mode: 0o755 });
+    expect(spawnSync(qemu, ['info', '--backing-chain', '-U', active]).status).toBe(0);
+    for (const line of fs.readFileSync(chain.stateFile, 'utf8').trim().split('\n').filter(Boolean)) {
+      const source = line.split('|')[8];
+      expect(fs.existsSync(source), source).toBe(true);
+      expect(spawnSync(qemu, ['info', '--backing-chain', '-U', source]).status).toBe(0);
+    }
   });
 
   it('writes the Hyper-V checkpoint rules into the Windows scripts', () => {
@@ -2612,6 +2792,9 @@ describe('vm snapshots (libvirt)', () => {
     expect(create).toContain('HVSnapMarkerAdd');
     expect(create).toContain('Remove-VMSnapshot -VMSnapshot $victim');
     expect(create).toContain('Sort-Object CreationTime');
+    expect(create).toContain('$bosunCount = $bosun.Count');
+    expect(create).toContain('$bosunCount++');
+    expect(create).toContain('$bosunCount--');
     expect(create).not.toContain('Get-VMSnapshot -ChildOf');
     expect(helper).toContain('function HVSnapSetNotes');
     expect(helper).toContain('Msvm_SnapshotOfVirtualSystem');

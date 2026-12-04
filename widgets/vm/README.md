@@ -287,9 +287,11 @@ Memory defaults to on for a running or paused VM and is ignored for a stopped on
 removes the oldest snapshots **Bosun created for this VM** after the new one exists. Bosun marks its own snapshots with
 a `bosun: ` description prefix on libvirt and a per-VM id list under `%ProgramData%\Bosun\vm-snapshots\` on Hyper-V; a
 snapshot without the mark is never deleted automatically. The marker is written even when the description is empty.
-Retention never removes the new or current snapshot. It may remove a parent and keep its children: libvirt reparents
-the children of an internal snapshot (and of an external snapshot with one child), and Hyper-V merges a parent into
-its child when `Remove-VMSnapshot` is called without `-IncludeAllChildSnapshots`.
+Retention never removes the new or current snapshot, and `keep_last=N` counts the new snapshot: Hyper-V removes
+older checkpoints until N Bosun checkpoints remain in total, and libvirt stops at N Bosun snapshots. It may remove a
+parent and keep its children: libvirt reparents the children of an internal snapshot (and of an external snapshot with
+one child), and Hyper-V merges a parent into its child when `Remove-VMSnapshot` is called without
+`-IncludeAllChildSnapshots`.
 
 **libvirt.** Every VM this package creates is UEFI with pflash firmware and qcow2 disks. A UEFI/pflash VM, or a VM
 that already has an external snapshot, **always** uses the external form, including while it is off: libvirt does not
@@ -304,16 +306,28 @@ The result line names the form that was used. External snapshots need libvirt 9.
 reads `virsh --version` first and refuses with the version it found instead of failing obscurely. A disk-only external
 snapshot of a running VM is stored by libvirt as `disk-snapshot`, which libvirt cannot revert; Bosun refuses that
 combination before creating it, marks existing rows as not revertible with the reason, and `snapshot_revert` refuses
-them with the same explanation. Deleting an external snapshot lets libvirt merge the overlay back into its parent, so
-the VM's current state is kept. Without `children`, a middle snapshot is deleted and its later snapshots are kept:
-libvirt reparents an internal snapshot, and an external snapshot with one child; an external snapshot with more than
-one child, or a chain that mixes internal and external snapshots, is refused with that reason. With `children` every
-descendant is removed deepest first (never `--children`, which external snapshots reject), so a chain is never left
-half-merged. Renaming uses `snapshot-dumpxml` plus `snapshot-create --redefine` (what `snapshot-edit --rename` does),
-then removes the old metadata with `snapshot-delete --metadata` and redefines each direct child with its parent name,
-keeping the `bosun: ` marker and whichever snapshot was current. Revert passes `--force`, optionally `--running` or
-`--paused`, and for `off` destroys the domain after the revert; if libvirt reports an NVRAM mismatch the revert is
-retried once with `--reset-nvram`. A failed command prints libvirt's own error text.
+them with the same explanation.
+
+Deleting an external snapshot is the part libvirt 10.0 does not make safe by itself: `snapshot-delete` blockcommits
+the snapshot into its parent, and a snapshot that is current, or is a parent of the current snapshot, can take a file
+the active disk or a later snapshot still needs. Bosun therefore refuses an external delete unless it is a
+**non-current leaf**, or a **non-current parent with exactly one child that is not an ancestor of the current
+snapshot**. It refuses the current external snapshot outright, even when it is a leaf, and refuses any snapshot whose
+overlay is the active disk or a backing file of a remaining snapshot. Before deleting it computes the expected disk
+files, deletes, and then verifies every remaining snapshot source and the active disk with
+`qemu-img info --backing-chain -U`; if the chain cannot be resolved it refuses and reports why. `qemu-img` is therefore
+required for external deletion, and the check is repeated for `children`/tree deletion before the first delete.
+Without `children`, an internal snapshot is deleted and its later snapshots are kept: libvirt reparents them, and an
+external snapshot with more than one child is refused with that reason. With `children` every descendant is removed
+deepest first (never `--children`, which external snapshots reject), so a chain is never left half-merged. Retention
+uses the same safety check and skips a snapshot it cannot delete safely, with a note in the create result.
+
+Renaming uses `snapshot-dumpxml` plus `snapshot-create --redefine` (what `snapshot-edit --rename` does), then removes
+the old metadata with `snapshot-delete --metadata` and redefines each direct child with its parent name. The parent
+parser accepts the multi-line `<parent><name>…</name></parent>` form real virsh writes, not only the compact one, so a
+child is not left pointing at the old name. Revert passes `--force`, optionally `--running` or `--paused`, and for
+`off` destroys the domain after the revert; if libvirt reports an NVRAM mismatch the revert is retried once with
+`--reset-nvram`. A failed command prints libvirt's own error text.
 
 **Hyper-V.** Checkpoints use `Checkpoint-VM`, `Get-VMSnapshot`, `Restore-VMSnapshot`, `Remove-VMSnapshot`
 (`-IncludeAllChildSnapshots` when children are chosen) and `Rename-VMSnapshot`. Deleting a checkpoint without
@@ -345,8 +359,9 @@ progress line, and has six tabs:
 
 - **Overview**: running/total VMs, usable backends, snapshots and ISOs; the scan time, access and host; notices for a
   host that was never scanned, a scan that found no usable backend, a pending Hyper-V restart, a snapshot-list note,
-  VMs without a console and Hyper-V VMs with checkpoints disabled; buttons for **New VM from ISO**, **New VM from cloud
-  image**, **Download an ISO**, **Fetch a cloud image**, **Scan** and **Rescan**, plus the install offer.
+  VMs without a console, Hyper-V VMs with checkpoints disabled, and a host scanned by an older package that cannot
+  say whether creating VMs is possible; buttons for **New VM from ISO**, **New VM from cloud image**, **Download an
+  ISO**, **Fetch a cloud image**, **Scan** and **Rescan**, plus the install offer.
 - **Virtual machines**: the full table (state, CPUs, memory, disk, uptime, NICs, snapshot count, current snapshot)
   with every per-VM action: power, force, console, Hardware & network, Snapshots and Delete.
 - **Snapshots**: every snapshot of the usable backends, grouped by VM in one table, with the same Revert, Delete,

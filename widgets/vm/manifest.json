@@ -4524,6 +4524,25 @@
                       },
                       {
                         "type": "notice",
+                        "level": "info",
+                        "text": "This host was scanned by an older package, so Bosun does not know whether it can create VMs. Rescan to enable the create buttons.",
+                        "when": {
+                          "all": [
+                            {
+                              "field": "config.vm.scanned_at",
+                              "exists": true
+                            },
+                            {
+                              "field": "config.vm.creatable",
+                              "exists": false
+                            }
+                          ]
+                        },
+                        "action": "rescan",
+                        "actionLabel": "Rescan"
+                      },
+                      {
+                        "type": "notice",
                         "level": "warning",
                         "text": "A restart is required to finish installing Hyper-V. Restart now, then Rescan.",
                         "when": {

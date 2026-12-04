@@ -175,7 +175,29 @@ snap_dump_field() {
 }
 
 snap_parent() {
-  _p=$(snap_dumpxml "$1" "$2" | sed -n 's:.*<parent><name>\(.*\)</name></parent>.*:\1:p' | sed -n '1p')
+  # Real virsh writes <parent>, <name> and </parent> on separate lines. The awk state also handles a compact parent and
+  # never mistakes the snapshot's own top-level <name> for the parent when both are on one line.
+  _p=$(snap_dumpxml "$1" "$2" | awk '
+    {
+      if (!in_parent && /<parent>/) {
+        in_parent = 1
+        line = $0
+        sub(/^.*<parent>/, "", line)
+        if (line ~ /<name>/) {
+          sub(/^.*<name>/, "", line)
+          sub(/<\/name>.*$/, "", line)
+          print line
+          exit
+        }
+      } else if (in_parent && /<name>/) {
+        line = $0
+        sub(/^.*<name>/, "", line)
+        sub(/<\/name>.*$/, "", line)
+        print line
+        exit
+      }
+      if (in_parent && /<\/parent>/) exit
+    }')
   [ -n "$_p" ] || _p=$(snap_info_field "$1" "$2" Parent)
   case "$_p" in ''|--) _p='' ;; esac
   printf '%s' "$_p"
@@ -332,6 +354,180 @@ snap_overlay_path() {
   printf '%s/%s.%s.qcow2' "$_dir" "$_base" "$_safe"
 }
 
+# Disk source files named by one snapshot's <disks> block. The snapshot XML also contains the saved domain XML, so only
+# the <disks> section is read; the saved domain's active source is not a snapshot file.
+snap_snapshot_disk_files() {
+  snap_dumpxml "$1" "$2" | sed 's/></>\n</g' | awk '
+    /<disks>/ { in_disks = 1; next }
+    in_disks && /<\/disks>/ { in_disks = 0; next }
+    in_disks { print }
+  ' | sed -n -e "s/.*<source[^>]*file='\([^']*\)'.*/\1/p" -e 's/.*<source[^>]*file="\([^"]*\)".*/\1/p'
+}
+
+snap_domain_disk_files() { snap_disks "$1" | awk -F'|' '$2 != "" { print $2 }'; }
+
+snap_current_name() {
+  _cur=$(run $virsh_cmd snapshot-current --name "$1" 2>/dev/null | sed -n '1p' | tr -d '\r')
+  if [ -z "$_cur" ]; then
+    _names=$(mktemp 2>/dev/null) || return 0
+    if snap_names "$1" > "$_names"; then
+      while IFS= read -r _n; do
+        [ -n "$_n" ] || continue
+        if snap_is_current "$1" "$_n"; then _cur=$_n; break; fi
+      done < "$_names"
+    fi
+    rm -f "$_names"
+  fi
+  printf '%s' "$_cur"
+}
+
+snap_is_ancestor() {
+  _anc=$2; _tree=$3
+  _cur=$(snap_current_name "$1")
+  [ -n "$_cur" ] || return 1
+  snap_descendants "$_tree" "$_anc" | grep -Fxq -- "$_cur"
+}
+
+# Is needle the top file or anywhere in top's backing chain? Used only for a safety check; a missing qemu-img is caught by
+# snap_verify_current_chains, which refuses the operation rather than guessing.
+snap_file_in_chain() {
+  _needle=$1; _top=$2
+  [ -n "$_needle" ] && [ -n "$_top" ] || return 1
+  [ "$_needle" = "$_top" ] && return 0
+  have qemu-img || return 1
+  $S qemu-img info --backing-chain -U "$_top" 2>/dev/null | grep -F -- "$_needle" >/dev/null 2>&1
+}
+
+snap_verify_file_chain() {
+  _file=$1
+  have qemu-img || { printf 'qemu-img is not installed, so the disk chain cannot be verified'; return 1; }
+  if ! $S qemu-img info --backing-chain -U "$_file" >/dev/null 2>&1; then
+    printf 'qemu-img cannot resolve the disk chain for %s' "$_file"
+    return 1
+  fi
+  return 0
+}
+
+# Every file the domain and each remaining snapshot currently names must resolve through qemu-img. Refuse when the check
+# cannot be done: an external delete is not worth guessing about.
+snap_verify_current_chains() {
+  _id=$1
+  _files=$(mktemp 2>/dev/null) || { printf 'cannot create a temporary file'; return 1; }
+  _names=$(mktemp 2>/dev/null) || { rm -f "$_files"; printf 'cannot create a temporary file'; return 1; }
+  snap_domain_disk_files "$_id" > "$_files"
+  if ! snap_names "$_id" > "$_names"; then
+    rm -f "$_files" "$_names"
+    printf 'cannot list the snapshots to verify their disk chains'
+    return 1
+  fi
+  while IFS= read -r _n; do
+    [ -n "$_n" ] || continue
+    snap_snapshot_disk_files "$_id" "$_n" >> "$_files"
+  done < "$_names"
+  rm -f "$_names"
+  while IFS= read -r _f; do
+    [ -n "$_f" ] || continue
+    if ! _why=$(snap_verify_file_chain "$_f"); then
+      rm -f "$_files"
+      printf '%s' "$_why"
+      return 1
+    fi
+  done < "$_files"
+  rm -f "$_files"
+  return 0
+}
+
+# Refuse the external deletes that libvirt 10.0 cannot do without touching a file another snapshot or the active domain
+# still needs. A current snapshot is refused outright: its overlay is the active disk. A non-current parent is allowed
+# only with one child and only when it is not an ancestor of the current snapshot; a non-current leaf is allowed.
+snap_external_delete_check() {
+  _id=$1; _target=$2; _tree=$3; _allow_children=${4:-false}
+  [ "$(snap_location "$_id" "$_target")" = external ] || return 0
+  _cur=$(snap_current_name "$_id")
+  if [ "$_cur" = "$_target" ]; then
+    printf 'refusing to delete the current external snapshot %s: its overlay is the active disk' "$_target"
+    return 1
+  fi
+  _children=$(snap_direct_children "$_tree" "$_target")
+  _child_count=0
+  [ -n "$_children" ] && _child_count=$(printf '%s\n' "$_children" | sed '/^$/d' | wc -l | tr -d ' ')
+  if [ "$_allow_children" != true ] && [ "$_child_count" -gt 1 ]; then
+    printf 'refusing to delete external snapshot %s alone: it has more than one child' "$_target"
+    return 1
+  fi
+  if [ "$_child_count" -eq 1 ] && snap_is_ancestor "$_id" "$_target" "$_tree"; then
+    printf 'refusing to delete external snapshot %s: it is an ancestor of the current snapshot' "$_target"
+    return 1
+  fi
+  if [ "$_allow_children" = true ]; then
+    _desc=$(snap_descendants "$_tree" "$_target")
+    while IFS= read -r _d; do
+      [ -n "$_d" ] || continue
+      if [ "$_d" = "$_cur" ]; then
+        printf 'refusing to delete a tree that contains the current external snapshot %s' "$_d"
+        return 1
+      fi
+    done <<EOF
+$_desc
+EOF
+  fi
+  _target_files=$(mktemp 2>/dev/null) || { printf 'cannot create a temporary file'; return 1; }
+  _active=$(mktemp 2>/dev/null) || { rm -f "$_target_files"; printf 'cannot create a temporary file'; return 1; }
+  _remaining=$(mktemp 2>/dev/null) || { rm -f "$_target_files" "$_active"; printf 'cannot create a temporary file'; return 1; }
+  _desc=$(mktemp 2>/dev/null) || { rm -f "$_target_files" "$_active" "$_remaining"; printf 'cannot create a temporary file'; return 1; }
+  snap_snapshot_disk_files "$_id" "$_target" > "$_target_files"
+  snap_domain_disk_files "$_id" > "$_active"
+  snap_names "$_id" > "$_remaining"
+  snap_descendants "$_tree" "$_target" > "$_desc"
+  if [ ! -s "$_target_files" ]; then
+    rm -f "$_target_files" "$_active" "$_remaining" "$_desc"
+    printf 'cannot identify the disk files of external snapshot %s' "$_target"
+    return 1
+  fi
+  while IFS= read -r _tf; do
+    [ -n "$_tf" ] || continue
+    if grep -Fxq -- "$_tf" "$_active"; then
+      rm -f "$_target_files" "$_active" "$_remaining" "$_desc"
+      printf 'refusing to delete external snapshot %s: %s is the active disk' "$_target" "$_tf"
+      return 1
+    fi
+    while IFS= read -r _af; do
+      [ -n "$_af" ] || continue
+      if snap_file_in_chain "$_tf" "$_af"; then
+        rm -f "$_target_files" "$_active" "$_remaining" "$_desc"
+        printf 'refusing to delete external snapshot %s: %s is in the active disk chain' "$_target" "$_tf"
+        return 1
+      fi
+    done < "$_active"
+    while IFS= read -r _rn; do
+      [ -n "$_rn" ] || continue
+      [ "$_rn" = "$_target" ] && continue
+      if snap_snapshot_disk_files "$_id" "$_rn" | grep -Fxq -- "$_tf"; then
+        rm -f "$_target_files" "$_active" "$_remaining" "$_desc"
+        printf 'refusing to delete external snapshot %s: %s is still named by snapshot %s' "$_target" "$_tf" "$_rn"
+        return 1
+      fi
+      grep -Fxq -- "$_rn" "$_desc" && continue
+      while IFS= read -r _rf; do
+        [ -n "$_rf" ] || continue
+        if snap_file_in_chain "$_tf" "$_rf"; then
+          rm -f "$_target_files" "$_active" "$_remaining" "$_desc"
+          printf 'refusing to delete external snapshot %s: %s is a backing file of snapshot %s' "$_target" "$_tf" "$_rn"
+          return 1
+        fi
+      done <<EOF
+$(snap_snapshot_disk_files "$_id" "$_rn")
+EOF
+    done < "$_remaining"
+  done < "$_target_files"
+  rm -f "$_target_files" "$_active" "$_remaining" "$_desc"
+  if ! _why=$(snap_verify_current_chains "$_id"); then
+    printf '%s' "$_why"
+    return 1
+  fi
+  return 0
+}
+
 snap_error_reason() { lv_error_reason "$1"; }
 
 # Internal snapshot: memory included unless the caller asked for disk-only. Sets SNAP_ERROR and returns non-zero on
@@ -425,29 +621,57 @@ snap_remove_overlays() {
   [ -s "$_files" ] || return 0
   _refs=$(mktemp 2>/dev/null) || return 0
   _names=$(mktemp 2>/dev/null) || { rm -f "$_refs"; return 0; }
+  _tops=$(mktemp 2>/dev/null) || { rm -f "$_refs" "$_names"; return 0; }
   _ok=true
   snap_xml "$_id" >> "$_refs" || _ok=false
   run $virsh_cmd dumpxml "$_id" >> "$_refs" 2>/dev/null || _ok=false
   snap_names "$_id" > "$_names" || _ok=false
+  snap_domain_disk_files "$_id" >> "$_tops" || _ok=false
   while IFS= read -r _n; do
     [ -n "$_n" ] || continue
     snap_dumpxml "$_id" "$_n" >> "$_refs" || _ok=false
+    snap_snapshot_disk_files "$_id" "$_n" >> "$_tops" || _ok=false
   done < "$_names"
   if [ "$_ok" = true ]; then
     while IFS= read -r _f; do
       [ -n "$_f" ] || continue
       if grep -Fq "file='$_f'" "$_refs" || grep -Fq "file=\"$_f\"" "$_refs"; then continue; fi
-      $S rm -f "$_f" 2>/dev/null || true
+      case "$_f" in
+        *.mem) $S rm -f "$_f" 2>/dev/null || true ;;
+        *)
+          have qemu-img || continue
+          _used=false
+          while IFS= read -r _top; do
+            [ -n "$_top" ] || continue
+            if snap_file_in_chain "$_f" "$_top"; then _used=true; break; fi
+          done < "$_tops"
+          [ "$_used" = true ] && continue
+          $S rm -f "$_f" 2>/dev/null || true
+          ;;
+      esac
     done < "$_files"
   fi
-  rm -f "$_refs" "$_names"
+  rm -f "$_refs" "$_names" "$_tops"
 }
 
 snap_delete_one() {
   _sid=$1; _sname=$2
   _loc=$(snap_location "$_sid" "$_sname")
+  _tree=''
   if [ "$_loc" = external ]; then
     _verr=$(snap_require_external 9.0 delete) || { printf '%s\n' "$_verr"; return 1; }
+    _tree=$(mktemp 2>/dev/null) || _tree=/tmp/bosun-snapdel-tree.$$
+    snap_tree "$_sid" > "$_tree"
+    if ! _why=$(snap_external_delete_check "$_sid" "$_sname" "$_tree" false); then
+      rm -f "$_tree"
+      printf 'ERROR: %s\n' "$_why"
+      return 1
+    fi
+    rm -f "$_tree"
+    if ! _why=$(snap_verify_current_chains "$_sid"); then
+      printf 'ERROR: refusing to delete snapshot %s: %s\n' "$_sname" "$_why"
+      return 1
+    fi
   fi
   _files=$(mktemp 2>/dev/null) || _files=/tmp/bosun-snapfiles.$$
   snap_overlay_files "$_sid" "$_sname" > "$_files"
@@ -459,26 +683,62 @@ snap_delete_one() {
     return 1
   fi
   rm -f "$_err"
+  if [ "$_loc" = external ]; then
+    if ! _why=$(snap_verify_current_chains "$_sid"); then
+      rm -f "$_files"
+      printf 'ERROR: snapshot %s was deleted, but the remaining disk chains do not verify: %s\n' "$_sname" "$_why"
+      return 1
+    fi
+  fi
   snap_remove_overlays "$_sid" "$_files"
   rm -f "$_files"
   return 0
 }
 
 # Delete a snapshot and every descendant, deepest first. This works for internal and external snapshots, and never
-# asks libvirt for --children (which external snapshots reject). The caller checks the external version first.
+# asks libvirt for --children (which external snapshots reject). The tree is checked before anything is removed so a
+# refusal cannot leave only some descendants deleted.
 snap_delete_with_children() {
   _id=$1; _name=$2; _tree=$3
   _target=$_name
   _loc=$(snap_location "$_id" "$_target")
   if [ "$_loc" = external ]; then
     _verr=$(snap_require_external 9.0 delete) || { printf '%s\n' "$_verr"; return 1; }
+    if ! _why=$(snap_external_delete_check "$_id" "$_target" "$_tree" true); then
+      printf 'ERROR: %s\n' "$_why"
+      return 1
+    fi
   fi
-  _desc=$(snap_descendants "$_tree" "$_target")
-  if [ -n "$_desc" ]; then
-    for _d in $(printf '%s\n' "$_desc" | snap_reverse_lines); do
-      snap_delete_one "$_id" "$_d" || return 1
-    done
+  _all=$(mktemp 2>/dev/null) || { printf 'ERROR: cannot create a temporary file\n'; return 1; }
+  printf '%s\n' "$_target" > "$_all"
+  snap_descendants "$_tree" "$_target" >> "$_all"
+  _has_external=false
+  while IFS= read -r _n; do
+    [ -n "$_n" ] || continue
+    [ "$(snap_location "$_id" "$_n")" = external ] || continue
+    _has_external=true
+    if ! _why=$(snap_external_delete_check "$_id" "$_n" "$_tree" true); then
+      rm -f "$_all"
+      printf 'ERROR: %s\n' "$_why"
+      return 1
+    fi
+  done < "$_all"
+  rm -f "$_all"
+  if [ "$_has_external" = true ]; then
+    if ! _why=$(snap_verify_current_chains "$_id"); then
+      printf 'ERROR: refusing to delete the snapshot tree: %s\n' "$_why"
+      return 1
+    fi
   fi
+  _desc=$(mktemp 2>/dev/null) || { printf 'ERROR: cannot create a temporary file\n'; return 1; }
+  _rev=$(mktemp 2>/dev/null) || { rm -f "$_desc"; printf 'ERROR: cannot create a temporary file\n'; return 1; }
+  snap_descendants "$_tree" "$_target" > "$_desc"
+  snap_reverse_lines < "$_desc" > "$_rev"
+  while IFS= read -r _d; do
+    [ -n "$_d" ] || continue
+    snap_delete_one "$_id" "$_d" || { rm -f "$_desc" "$_rev"; return 1; }
+  done < "$_rev"
+  rm -f "$_desc" "$_rev"
   snap_delete_one "$_id" "$_target"
 }
 
@@ -487,6 +747,7 @@ snap_delete_with_children() {
 # note on stdout when it could not get down to `keep`.
 snap_prune() {
   _id=$1; _keep=$2
+  _note=''
   [ -n "$_keep" ] || return 0
   while :; do
     _tree=$(mktemp 2>/dev/null) || return 0
@@ -506,20 +767,26 @@ snap_prune() {
     while IFS='|' read -r _c _n; do
       [ -n "$_n" ] || continue
       snap_is_current "$_id" "$_n" && continue
-      snap_can_delete_one "$_id" "$_n" "$_tree" || continue
+      if ! _why=$(snap_external_delete_check "$_id" "$_n" "$_tree" false); then
+        _note=" Could not prune older snapshot $_n: $_why."
+        continue
+      fi
       _victim=$_n; break
     done < "$_sorted"
     rm -f "$_sorted" "$_list"
     if [ -z "$_victim" ]; then
       rm -f "$_tree"
-      printf ' Could not prune older snapshots: the remaining one is current, or libvirt cannot delete it alone (more than one child, or a mixed internal/external chain).'
+      printf '%s' "${_note:- Could not prune older snapshots: the remaining one is current, or libvirt cannot delete it alone.}"
       return 0
     fi
-    if ! snap_delete_one "$_id" "$_victim" >/dev/null 2>&1; then
-      rm -f "$_tree"
-      printf ' Could not prune older snapshots; the new snapshot is still there.'
+    _out=$(mktemp 2>/dev/null) || _out=/tmp/bosun-snapprune.$$
+    if ! snap_delete_one "$_id" "$_victim" >"$_out" 2>&1; then
+      _why=$(sed -n '1p' "$_out" | sed 's/^ERROR: //')
+      rm -f "$_out" "$_tree"
+      printf ' Could not prune older snapshots: %s' "${_why:-the new snapshot is still there.}"
       return 0
     fi
-    rm -f "$_tree"
+    _note=''
+    rm -f "$_out" "$_tree"
   done
 }

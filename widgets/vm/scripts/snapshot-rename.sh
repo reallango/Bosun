@@ -86,9 +86,19 @@ if [ "$new_name" != "$snapshot" ]; then
     snap_dumpxml "$id" "$_child" | awk -v old="$_old_name_xml" -v new="$_new_name_xml" '
       {
         if (!done && /<parent>/) {
-          sub("<parent><name>" old "</name></parent>", "<parent><name>" new "</name></parent>")
+          in_parent = 1
+          if ($0 ~ /<name>/) {
+            sub("<name>" old "</name>", "<name>" new "</name>")
+            done = 1
+          }
+          print
+          next
+        }
+        if (!done && in_parent && /<name>/) {
+          sub("<name>" old "</name>", "<name>" new "</name>")
           done = 1
         }
+        if (/<\/parent>/) in_parent = 0
         print
       }
     ' > "$_c_xml"
