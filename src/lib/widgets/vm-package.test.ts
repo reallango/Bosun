@@ -3754,13 +3754,13 @@ exit 1
       'network:', '  version: 2', '  ethernets:', '    eth8:', '      dhcp4: false', '      addresses:', '        - 192.168.1.20/24', '',
     ].join('\n'));
     fs.chmodSync(file, 0o600);
-    const sudo = `#!/bin/sh
-shift
-case "$*" in
-  "true") exit 0 ;;
-  "cat "*) exit 1 ;;
+    // Run as root in CI, where a 0600 file is still readable. A cat stub fails only for the netplan file, so the
+    // script's read path is exercised exactly as it is for an unprivileged SSH user.
+    const cat = `#!/bin/sh
+case "$1" in
+  *50-root-only.yaml) exit 1 ;;
 esac
-exit 0
+exec /bin/cat "$@"
 `;
     const ip = `#!/bin/sh
 case "$*" in
@@ -3773,8 +3773,8 @@ esac
 exit 1
 `;
     try {
-      const r = runWith('net-host.sh', { op: 'bridge_create', name: 'br-static', uplink: 'eth8', stp: 'false', vlan_filtering: 'false', i_understand: 'false', confirm_sec: '30', access: 'sudo' },
-        { ip, netplan: '#!/bin/sh\nexit 0\n', sudo }, { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22' });
+      const r = runWith('net-host.sh', { op: 'bridge_create', name: 'br-static', uplink: 'eth8', stp: 'false', vlan_filtering: 'false', i_understand: 'false', confirm_sec: '30', access: 'direct' },
+        { ip, netplan: '#!/bin/sh\nexit 0\n', cat }, { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22' });
       expect(r.status).toBe(1);
       expect(r.stdout).toContain('cannot read the netplan files for eth8');
       expect(fs.existsSync(path.join(dir, '90-bosun-br-static.yaml'))).toBe(false);
