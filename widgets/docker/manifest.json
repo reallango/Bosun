@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "docker",
   "name": "Docker Containers",
-  "version": "1.8.1",
+  "version": "1.8.2",
   "description": "Containers on the host with logs, a shell, start, stop and restart; edit a container, create containers and stacks (a compose file, or one from a Git repository), back containers and stacks up with restic (volumes, mapped folders, stack files and the image, with the pinned image version) and restore them, update containers and stacks to newer images with a health check and automatic rollback, a Shell page, a Shell look for a dashboard, and a Manage page for images, volumes, networks and backups.",
   "author": "Bosun",
   "requires": {
@@ -5188,7 +5188,7 @@
                     "required": true,
                     "placeholder": "my-stack",
                     "help": "Lowercase letters, digits, - and _.",
-                    "tab": "compose"
+                    "tab": "general"
                   },
                   {
                     "name": "source",
@@ -5204,7 +5204,7 @@
                         "label": "A Git repository"
                       }
                     ],
-                    "tab": "compose"
+                    "tab": "general"
                   },
                   {
                     "name": "yaml",
@@ -5217,7 +5217,7 @@
                       "field": "values.source",
                       "equals": "editor"
                     },
-                    "tab": "compose",
+                    "tab": "general",
                     "validate": "yaml",
                     "templates": [
                       {
@@ -5245,7 +5245,7 @@
                       "equals": "git"
                     },
                     "help": "Private repository? Add a Git access credential on the Docker widget's Manage page, Credentials tab.",
-                    "tab": "git"
+                    "tab": "general"
                   },
                   {
                     "name": "credential",
@@ -5258,7 +5258,7 @@
                       "equals": "git"
                     },
                     "help": "Automatic picks the entry whose host and owner/repository scope match the repository URL (the longest match wins). Pick an entry to pin it to this stack.",
-                    "tab": "git"
+                    "tab": "general"
                   },
                   {
                     "name": "branch",
@@ -5278,7 +5278,7 @@
                       "path": "items",
                       "value": "name"
                     },
-                    "tab": "git"
+                    "tab": "general"
                   },
                   {
                     "name": "file",
@@ -5298,7 +5298,7 @@
                       },
                       "path": "items"
                     },
-                    "tab": "git"
+                    "tab": "general"
                   },
                   {
                     "name": "h_override",
@@ -5309,7 +5309,7 @@
                       "field": "values.source",
                       "equals": "git"
                     },
-                    "tab": "git"
+                    "tab": "general"
                   },
                   {
                     "name": "override",
@@ -5389,7 +5389,7 @@
                       }
                     ],
                     "parse": "^svc\\.(?<service>[^.=]+)\\.(?<setting>container_name|port|volume|network)=(?<value>.+)$",
-                    "tab": "git"
+                    "tab": "general"
                   },
                   {
                     "name": "env",
@@ -5446,12 +5446,8 @@
                 ],
                 "tabs": [
                   {
-                    "id": "compose",
-                    "label": "Compose file"
-                  },
-                  {
-                    "id": "git",
-                    "label": "Git repository"
+                    "id": "general",
+                    "label": "General"
                   },
                   {
                     "id": "environment",
@@ -5464,7 +5460,7 @@
                 ],
                 "review": {
                   "label": "Review",
-                  "template": "Compose file for {values.name}. The Compose tab is checked as you type, and the lines of the Environment tab are added to it when it is deployed.",
+                  "template": "Compose file for {values.name}. The compose file is checked as you type, and the lines of the Environment tab are added to it when it is deployed.",
                   "text": "yaml"
                 }
               }
@@ -5502,7 +5498,7 @@
                         "label": "A Git repository"
                       }
                     ],
-                    "tab": "compose"
+                    "tab": "general"
                   },
                   {
                     "name": "yaml",
@@ -5516,7 +5512,7 @@
                       "field": "values.source",
                       "equals": "editor"
                     },
-                    "tab": "compose",
+                    "tab": "general",
                     "validate": "yaml",
                     "templates": [
                       {
@@ -5545,7 +5541,7 @@
                       "equals": "git"
                     },
                     "help": "Private repository? Add a Git access credential on the Docker widget's Manage page, Credentials tab.",
-                    "tab": "git"
+                    "tab": "general"
                   },
                   {
                     "name": "credential",
@@ -5558,7 +5554,7 @@
                       "equals": "git"
                     },
                     "help": "Automatic picks the entry whose host and owner/repository scope match the repository URL (the longest match wins). Pick an entry to pin it to this stack.",
-                    "tab": "git"
+                    "tab": "general"
                   },
                   {
                     "name": "branch",
@@ -5579,7 +5575,7 @@
                       "path": "items",
                       "value": "name"
                     },
-                    "tab": "git"
+                    "tab": "general"
                   },
                   {
                     "name": "file",
@@ -5600,7 +5596,7 @@
                       },
                       "path": "items"
                     },
-                    "tab": "git"
+                    "tab": "general"
                   },
                   {
                     "name": "h_override",
@@ -5611,7 +5607,7 @@
                       "field": "values.source",
                       "equals": "git"
                     },
-                    "tab": "git"
+                    "tab": "general"
                   },
                   {
                     "name": "override",
@@ -5692,7 +5688,7 @@
                       }
                     ],
                     "parse": "^svc\\.(?<service>[^.=]+)\\.(?<setting>container_name|port|volume|network)=(?<value>.+)$",
-                    "tab": "git"
+                    "tab": "general"
                   },
                   {
                     "name": "env",
@@ -5750,12 +5746,8 @@
                 ],
                 "tabs": [
                   {
-                    "id": "compose",
-                    "label": "Compose file"
-                  },
-                  {
-                    "id": "git",
-                    "label": "Git repository"
+                    "id": "general",
+                    "label": "General"
                   },
                   {
                     "id": "environment",
@@ -5768,7 +5760,7 @@
                 ],
                 "review": {
                   "label": "Review",
-                  "template": "Compose file for {values.name}. The Compose tab is checked as you type, and the lines of the Environment tab are added to it when it is deployed.",
+                  "template": "Compose file for {values.name}. The compose file is checked as you type, and the lines of the Environment tab are added to it when it is deployed.",
                   "text": "yaml"
                 }
               }

@@ -1091,6 +1091,37 @@ const V38_SECRET_EXPIRY: string[] = [
     `ALTER TABLE secrets ADD COLUMN expires_at DATETIME`,
 ];
 
+// V39: phone notifications. One row per notification pushed to ntfy (the key makes delivery at most once across a
+// leader change), and one row per Approve/Deny button (only the SHA-256 of the token is stored; the token itself is
+// only ever in the URL that was sent).
+const V39_PHONE_NOTIFICATIONS: string[] = [
+    `CREATE TABLE IF NOT EXISTS notification_deliveries (
+        notification_id TEXT PRIMARY KEY,
+        channel TEXT NOT NULL DEFAULT 'ntfy',
+        status TEXT NOT NULL DEFAULT 'sending',
+        attempts INTEGER NOT NULL DEFAULT 0,
+        error TEXT,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_notification_deliveries_status ON notification_deliveries(status)`,
+    `CREATE TABLE IF NOT EXISTS phone_links (
+        token_hash TEXT PRIMARY KEY,
+        request_id TEXT NOT NULL,
+        action TEXT NOT NULL CHECK (action IN ('approve', 'deny')),
+        decide_as_user_id TEXT NOT NULL,
+        created_at DATETIME NOT NULL,
+        expires_at DATETIME NOT NULL,
+        used_at DATETIME,
+        revoked INTEGER NOT NULL DEFAULT 0,
+        attempts INTEGER NOT NULL DEFAULT 0,
+        sent_at DATETIME
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_phone_links_request ON phone_links(request_id)`,
+    `CREATE INDEX IF NOT EXISTS idx_phone_links_expiry ON phone_links(expires_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_notifications_server_kind ON notifications(server_id, kind, created_at)`,
+];
+
 export const MIGRATIONS: Migration[] = [
     {
         version: 1,
@@ -1138,6 +1169,7 @@ export const MIGRATIONS: Migration[] = [
     { version: 36, name: 'display_session_config', statements: V36_DISPLAY_SESSION_CONFIG },
     { version: 37, name: 'secrets', statements: V37_SECRETS },
     { version: 38, name: 'secret_expiry', statements: V38_SECRET_EXPIRY },
+    { version: 39, name: 'phone_notifications', statements: V39_PHONE_NOTIFICATIONS },
 ];
 
 /** The schema version this build expects. */
@@ -1188,6 +1220,8 @@ export const CORE_TABLES: string[] = [
     'registry_digests',
     'secrets',
     'secret_uses',
+    'notification_deliveries',
+    'phone_links',
 ];
 
 export class LegacySchemaError extends Error {

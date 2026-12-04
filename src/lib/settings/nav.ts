@@ -47,6 +47,7 @@ export const SETTINGS_NAV: SettingsNavGroup[] = [
     label: 'System',
     items: [
       { href: '/settings', label: 'General', exact: true },
+      { href: '/settings/notifications', label: 'Notifications' },
       { href: '/settings/widgets', label: 'Widgets' },
       { href: '/settings/updates', label: 'Updates' },
       { href: '/settings/database', label: 'Database' },

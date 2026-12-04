@@ -15,7 +15,16 @@ import { kindsForFilter } from './filters';
 
 export { NOTIFICATION_KIND_GROUPS, kindsForFilter } from './filters';
 
-export type NotificationKind = 'alert' | 'widget_update' | 'widget_upgraded' | 'access_request' | 'access_decision' | 'bosun_update';
+export type NotificationKind =
+  | 'alert'
+  | 'widget_update'
+  | 'widget_upgraded'
+  | 'access_request'
+  | 'access_decision'
+  | 'bosun_update'
+  | 'server_offline'
+  | 'server_online'
+  | 'task_failed';
 export type NotificationSeverity = 'info' | 'success' | 'warning' | 'critical';
 
 export interface NewNotification {

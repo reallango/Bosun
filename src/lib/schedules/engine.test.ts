@@ -111,6 +111,16 @@ describe('a dataset run', () => {
     expect(logAudit.mock.calls.some(c => c[0].action === 'schedule.execute' && c[0].status === 'success')).toBe(true);
   });
 
+  it('raises a task_failed notice when the run throws', async () => {
+    loadDataset.mockRejectedValue(new Error('collector exploded'));
+    const out = await executeScheduleRun('s1', { trigger: 'schedule' });
+    expect(out.status).toBe('failed');
+    expect(notify).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'task_failed', severity: 'warning', audience: 'admin',
+      title: 'Scheduled run failed: Nightly', dedupeKey: expect.stringMatching(/^schedule-failed:/),
+    }));
+  });
+
   it('raises no notice when no row matches the condition', async () => {
     const withWhen = loaded();
     (withWhen.spec.schedules[0] as { notify?: unknown }).notify = { when: { field: 'available', equals: 'never' }, title: '{count}', message: '{server}' };
