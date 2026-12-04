@@ -45,14 +45,24 @@ describe('Windows script transport', () => {
     const { command } = execScript('function f {\n  1\n}\nf');
     // `-Command -` alone would read stdin line by line and fail on a block spanning several lines.
     expect(command).not.toMatch(/-Command -"?$/);
-    expect(command).toContain('[Console]::OpenStandardInput()');
     expect(command).toContain('[ScriptBlock]::Create(');
     // Dot-sourced, not called with &: a called block gets its own scope, and `$script:` writes from functions in it
     // land in the caller's scope, which lost every result of the VM scan live on Windows Server 2025.
-    expect(command).toContain('". ([ScriptBlock]::Create(');
-    expect(command).not.toContain('"& ([ScriptBlock]');
-    // UTF-8 is named explicitly: a pipe is decoded in the host's OEM code page otherwise.
-    expect(command).toContain('[Text.Encoding]::UTF8');
+    expect(command).toContain('; . ([ScriptBlock]::Create(');
+    expect(command).not.toContain('& ([ScriptBlock]');
+    // The child's output is decoded with Console.OutputEncoding, so it is switched to UTF-8 first (guarded).
+    expect(command).toContain('try { [Console]::OutputEncoding=[Text.Encoding]::UTF8 } catch {}');
+    // No `$`: a host whose default shell is PowerShell would expand it inside the quoted argument.
+    expect(command).not.toContain('$');
+  });
+
+  it('never lets PowerShell read the stdin pipe itself (5.1 hangs when the data arrives late)', () => {
+    const { command } = execScript('Write-Output x');
+    // A native child reads stdin; PowerShell only takes its output.
+    expect(command).toMatch(/\(\(cmd\.exe \/d \/c findstr \/v \/c:BOSUN-STDIN-NO-SUCH-LINE-[0-9a-f]+\) -join \[char\]10\)/);
+    expect(command).not.toContain('OpenStandardInput');
+    expect(command).not.toContain('[Console]::In');
+    expect(command).not.toMatch(/\$input\b/i);
   });
 
   it('never builds a compressed or encoded bootstrap', () => {

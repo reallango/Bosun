@@ -108,14 +108,26 @@ M 'end'
 // run with `iex`, is the exact shape of a malware stager, and endpoint protection may kill the
 // process (Defender reported Behavior:Win32/PShellCobStager.A and PowerShell died with no output).
 // `-Command -` would read stdin line by line, so a function or a here-string spanning several
-// lines would fail to parse: the whole text is read first and run as one script block. UTF-8 is
-// named explicitly because a pipe is otherwise decoded in the host's OEM code page. No `$` in it,
-// so a host whose default shell is PowerShell (which would expand variables in the quoted
-// argument) still runs the inner command unchanged. The block is dot-sourced (`.`, not `&`): it then
+// lines would fail to parse: the whole text is read first and run as one script block.
+//
+// PowerShell does not read the pipe itself. Windows PowerShell 5.1 hangs in a read of its own stdin
+// (Console.In, OpenStandardInput, $input) whenever the data arrives after the read started: even
+// 1 KB sent a moment late never returns, so a script that ssh2 writes after the exec reply (and
+// anything over a few KB) stalled at random (seen live on Windows Server 2025). Native programs read
+// the same late data fine, so a child `findstr` prints every stdin line (/v of a line that never
+// occurs) and PowerShell takes the text from the child's output, which it decodes with
+// [Console]::OutputEncoding: that is set to UTF-8 first (guarded, a host without a console handle
+// refuses the setter), or the script would be decoded in the OEM code page. findstr keeps empty
+// lines, tabs and lines over 8 KB, and adds the newline a last line may lack.
+//
+// No `$` in the command, so a host whose default shell is PowerShell (which would expand variables
+// in the quoted argument) still runs it unchanged. The block is dot-sourced (`.`, not `&`): it then
 // runs in the top-level scope, as the script did with -EncodedCommand, so `$script:` variables that a
 // package script's functions write (e.g. widgets/vm detect.ps1) are the same ones the script reads.
+const STDIN_READER = 'cmd.exe /d /c findstr /v /c:BOSUN-STDIN-NO-SUCH-LINE-5c1e7a';
 const PS_STDIN_COMMAND = 'powershell.exe -NoLogo -NoProfile -NonInteractive -Command '
-  + '". ([ScriptBlock]::Create((New-Object IO.StreamReader([Console]::OpenStandardInput(),[Text.Encoding]::UTF8)).ReadToEnd()))"';
+  + '"try { [Console]::OutputEncoding=[Text.Encoding]::UTF8 } catch {}; '
+  + `. ([ScriptBlock]::Create(((${STDIN_READER}) -join [char]10)))"`;
 
 /**
  * PowerShell writes its stdout in the console code page (437 or 850 on a Windows host), while Bosun decodes the bytes as
