@@ -14,6 +14,7 @@ const h = vi.hoisted(() => ({
   platform: 'linux' as 'linux' | 'windows',
   failService: false,
   rateAllowed: true,
+  serviceDelayMs: 0,
 }));
 
 vi.mock('@/lib/ssh/shell-target', () => ({
@@ -29,6 +30,7 @@ vi.mock('@/lib/ssh/connection-pool', () => ({
   runOnServerId: async (_id: string, command: string, opts: { timeoutMs?: number }) => {
     h.serviceRuns.push({ command, timeoutMs: opts.timeoutMs });
     if (h.failService) throw new Error('ssh down');
+    if (h.serviceDelayMs) await new Promise((r) => setTimeout(r, h.serviceDelayMs));
     return h.serviceResult;
   },
 }));
@@ -43,7 +45,7 @@ import { commandRateLimited, runContainerCommand, runServerCommand, withRemoteTi
 describe('runServerCommand', () => {
   beforeEach(() => {
     h.userRuns.length = 0; h.serviceRuns.length = 0; h.audits.length = 0;
-    h.failService = false; h.rateAllowed = true; h.platform = 'linux';
+    h.failService = false; h.rateAllowed = true; h.platform = 'linux'; h.serviceDelayMs = 0;
   });
 
   it('runs as the non-admin account for as=user, with the given timeout', async () => {
@@ -73,6 +75,16 @@ describe('runServerCommand', () => {
     h.serviceResult = { stdout: '', stderr: '', exitCode: 124, timedOut: false };
     const r = await runServerCommand({ serverId: 'srv-1', command: 'sleep 20', as: 'service', timeoutMs: 3_000 });
     expect(r.timedOut).toBe(true);
+  });
+
+  it('reports exit 137 as a timeout only once the deadline has passed (timeout -k killed a command that ignored TERM)', async () => {
+    h.serviceResult = { stdout: 'before', stderr: 'Killed', exitCode: 137, timedOut: false };
+    // Killed straight away (out of memory, say): not a timeout.
+    expect((await runServerCommand({ serverId: 'srv-1', command: 'x', as: 'service', timeoutMs: 1_000 })).timedOut).toBe(false);
+    // Killed after the deadline: timeout -k did it.
+    h.serviceDelayMs = 1_050;
+    const r = await runServerCommand({ serverId: 'srv-1', command: 'trap "" TERM; sleep 30', as: 'service', timeoutMs: 1_000 });
+    expect(r).toMatchObject({ timedOut: true, exitCode: 137, stdout: 'before' });
   });
 
   it('gives a Windows command its deadline too', async () => {
@@ -204,9 +216,14 @@ describe('withRemoteTimeout', () => {
     // The child shares the console and writes in its output encoding (UTF-8 after the transport preamble): the files are
     // read back with that encoding, not as ANSI ("café" came back double-encoded, live on Windows Server 2025).
     expect(wrapped).toContain('$benc = [Console]::OutputEncoding');
-    expect(wrapped).toContain('[IO.File]::ReadAllText($bo, $benc)');
-    expect(wrapped).toContain('[IO.File]::ReadAllText($be, $benc)');
+    expect(wrapped).toContain('New-Object IO.StreamReader($fs, $benc)');
+    expect(wrapped).toContain('$bout = Read-BosunFile $bo');
+    expect(wrapped).toContain('$berr = Read-BosunFile $be');
     expect(wrapped).not.toContain('Get-Content');
+    // Opened shared: a process the command started may still hold the file open for writing.
+    expect(wrapped).toContain("[IO.File]::Open($p, 'Open', 'Read', 'ReadWrite, Delete')");
+    // A standard account logged in with a key is refused taskkill (it needs WMI): our own child is then killed directly.
+    expect(wrapped).toContain('if (-not $bp.WaitForExit(1000)) { try { $bp.Kill() } catch {}; $null = $bp.WaitForExit(3000) }');
   });
 
   // Runs the wrapper in real PowerShell where there is one (a Windows development machine).

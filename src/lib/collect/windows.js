@@ -448,7 +448,9 @@ function buildSnapshot(raw, prev, now = Date.now()) {
  * when stderr is not a console. Turn that into the plain text it represents, dropping progress records.
  */
 function cleanPowerShellOutput(text) {
-  const s = String(text || '');
+  // PowerShell writes the "#< CLIXML" header as soon as it starts its error stream, so it can come with no objects
+  // after it (a command stopped at its deadline): it is never part of the output.
+  const s = String(text || '').replace(/^#< CLIXML\r?\n?/, '');
   if (!s.includes('<Objs')) return s;
   const lines = [];
   for (const m of s.matchAll(/<S S="(?:Error|Output|Warning)">([\s\S]*?)<\/S>/g)) {

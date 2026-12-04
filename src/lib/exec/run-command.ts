@@ -83,12 +83,17 @@ export function withRemoteTimeout(platform: 'linux' | 'windows', command: string
       `$bt = [IO.Path]::GetTempFileName(); $bo = "$bt.out"; $be = "$bt.err"`,
       `$bp = Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','${encoded}' -NoNewWindow -PassThru -RedirectStandardOutput $bo -RedirectStandardError $be`,
       `$null = $bp.Handle`, // without this ExitCode stays empty for a redirected process
-      `if ($bp.WaitForExit(${seconds * 1000})) { $bx = $bp.ExitCode } else { & taskkill.exe /PID $bp.Id /T /F 2>&1 | Out-Null; $bx = 124 }`,
+      // taskkill ends the whole tree, but a standard account logged in with a key is refused it ("Access denied", it
+      // needs WMI): the command then kept running and held its output files. Process.Kill() always works on our own
+      // child (only that process, so the tree is not covered there).
+      `if ($bp.WaitForExit(${seconds * 1000})) { $bx = $bp.ExitCode } else { & taskkill.exe /PID $bp.Id /T /F 2>&1 | Out-Null; if (-not $bp.WaitForExit(1000)) { try { $bp.Kill() } catch {}; $null = $bp.WaitForExit(3000) }; $bx = 124 }`,
       // The child shares this console, so it writes its redirected output in the console's output encoding (UTF-8
-      // once the transport preamble switched it); Get-Content would read the file as ANSI and double-encode "é".
+      // once the transport preamble switched it); Get-Content would read the file as ANSI and double-encode "é". The
+      // files are opened shared: a process the command started may still hold them open for writing.
       `$benc = [Console]::OutputEncoding`,
-      `$bout = $null; try { $bout = [IO.File]::ReadAllText($bo, $benc) } catch {}; if ($bout) { [Console]::Out.Write($bout) }`,
-      `$berr = $null; try { $berr = [IO.File]::ReadAllText($be, $benc) } catch {}; if ($berr) { [Console]::Error.Write($berr) }`,
+      `function Read-BosunFile($p) { try { $fs = [IO.File]::Open($p, 'Open', 'Read', 'ReadWrite, Delete'); try { (New-Object IO.StreamReader($fs, $benc)).ReadToEnd() } finally { $fs.Dispose() } } catch { $null } }`,
+      `$bout = Read-BosunFile $bo; if ($bout) { [Console]::Out.Write($bout) }`,
+      `$berr = Read-BosunFile $be; if ($berr) { [Console]::Error.Write($berr) }`,
       `if ($bx -eq 124) { [Console]::Error.WriteLine('Stopped after ${seconds} s (timeout)') }`,
       `Remove-Item -LiteralPath $bt, $bo, $be -Force -ErrorAction SilentlyContinue`,
       `exit $bx`,
@@ -98,9 +103,13 @@ export function withRemoteTimeout(platform: 'linux' | 'windows', command: string
   return `${shell}; if command -v timeout >/dev/null 2>&1; then timeout -k 5 ${seconds} "$S" -c ${shq(command)}; else "$S" -c ${shq(command)}; fi`;
 }
 
-/** `timeout` exits 124 when it stopped the command; the channel close is the local backstop. */
-function stoppedByTimeout(r: { exitCode: number; timedOut?: boolean }): boolean {
-  return !!r.timedOut || r.exitCode === 124;
+/**
+ * `timeout` exits 124 when it stopped the command, and 137 (128 + KILL) when the command ignored TERM and was killed
+ * `-k 5` seconds later; the channel close is the local backstop. A 137 counts only once the deadline has passed, so a
+ * command killed for another reason (out of memory) is not reported as a timeout.
+ */
+function stoppedByTimeout(r: { exitCode: number; timedOut?: boolean }, elapsedMs = 0, timeoutMs = Infinity): boolean {
+  return !!r.timedOut || r.exitCode === 124 || (r.exitCode === 137 && elapsedMs >= timeoutMs);
 }
 
 /** Run one command as the host's non-admin shell account (or the privileged service account). */
@@ -120,7 +129,7 @@ export async function runServerCommand(opts: RunCommandOptions): Promise<RunComm
         action: AuditActions.SERVER_SHELL_EXEC, status: r.exitCode === 0 ? 'success' : 'failure',
         details: `${target.config.username}: ${redactCommandText(command).slice(0, 500)}${note}`.slice(0, 900), durationMs: Date.now() - started,
       });
-      return { stdout: r.stdout.slice(0, 256 * 1024), stderr: r.stderr.slice(0, 64 * 1024), exitCode: r.exitCode, timedOut: stoppedByTimeout(r), account: target.config.username, as: 'user' };
+      return { stdout: r.stdout.slice(0, 256 * 1024), stderr: r.stderr.slice(0, 64 * 1024), exitCode: r.exitCode, timedOut: stoppedByTimeout(r, Date.now() - started, timeoutMs), account: target.config.username, as: 'user' };
     }
     const target = await loadServerTarget(opts.serverId);
     const r = await runOnServerId(opts.serverId, withRemoteTimeout(target.platform, command, timeoutMs), { timeoutMs: timeoutMs + REMOTE_TIMEOUT_GRACE_MS });
@@ -129,7 +138,7 @@ export async function runServerCommand(opts: RunCommandOptions): Promise<RunComm
       action: AuditActions.SERVER_EXEC, status: r.exitCode === 0 ? 'success' : 'failure',
       details: `${redactCommandText(command).slice(0, 500)}${note}`.slice(0, 900), durationMs: Date.now() - started,
     });
-    return { stdout: r.stdout.slice(0, 256 * 1024), stderr: r.stderr.slice(0, 64 * 1024), exitCode: r.exitCode, timedOut: stoppedByTimeout(r), account: target.config.username, as: 'service' };
+    return { stdout: r.stdout.slice(0, 256 * 1024), stderr: r.stderr.slice(0, 64 * 1024), exitCode: r.exitCode, timedOut: stoppedByTimeout(r, Date.now() - started, timeoutMs), account: target.config.username, as: 'service' };
   } catch (error) {
     await logAudit({
       userId: opts.userId, serverId: opts.serverId, ipAddress: opts.ip,
@@ -165,7 +174,7 @@ export async function runContainerCommand(opts: { serverId: string; container: s
       action: AuditActions.SERVER_EXEC, status: r.exitCode === 0 ? 'success' : 'failure',
       details: `docker exec ${container}: ${redactCommandText(command).slice(0, 400)}`, durationMs: Date.now() - started,
     });
-    return { stdout: r.stdout.slice(0, 256 * 1024), stderr: r.stderr.slice(0, 64 * 1024), exitCode: r.exitCode, timedOut: stoppedByTimeout(r), account: 'service', as: 'service' };
+    return { stdout: r.stdout.slice(0, 256 * 1024), stderr: r.stderr.slice(0, 64 * 1024), exitCode: r.exitCode, timedOut: stoppedByTimeout(r, Date.now() - started, timeoutMs), account: 'service', as: 'service' };
   } catch (error) {
     await logAudit({
       userId: opts.userId, serverId: opts.serverId, ipAddress: opts.ip,
