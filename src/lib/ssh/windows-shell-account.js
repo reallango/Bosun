@@ -208,14 +208,25 @@ function Test-SshdConfig {
 try {
   if ((Test-Path $cfg) -and (Test-Path $sshd)) {
     Copy-Item -Path $cfg -Destination ($cfg + '.bosun-bak') -Force
-    # Our earlier block is dropped first: it may point at a profile path from an older run. A Match
-    # block runs to the next Match (or the end), so only lines up to that belong to us.
+    # Our earlier block is dropped first: it may point at a profile path from an older run. It is the marker,
+    # the "Match User <acct>" line right after it and that line's settings, up to the next Match line (a Match
+    # block runs to the next Match or the end). An unmarked "Match User <acct>" block holding only settings this
+    # script writes is ours as well (left by an earlier version) and goes too; any other block is kept as it is.
+    $ours = '^\\s*(AuthorizedKeysFile|AllowTcpForwarding|AllowAgentForwarding|X11Forwarding|PermitTunnel|GatewayPorts)\\s'
+    $matchUs = '^\\s*Match\\s+User\\s+' + [regex]::Escape($acct) + '\\s*$'
+    $lines = [System.IO.File]::ReadAllLines($cfg)
     $kept = New-Object System.Collections.Generic.List[string]
-    $skip = $false
-    foreach ($l in ([System.IO.File]::ReadAllLines($cfg))) {
-      if ($l.Trim() -eq $marker) { $skip = $true; continue }
-      if ($skip) { if ($l -match '^\\s*Match\\s+') { $skip = $false } else { continue } }
-      $kept.Add($l)
+    $i = 0
+    while ($i -lt $lines.Length) {
+      $l = $lines[$i]
+      $start = $i
+      if ($l.Trim() -eq $marker) { $i++; if ($i -lt $lines.Length -and $lines[$i] -match $matchUs) { $i++ } }
+      elseif ($l -match $matchUs) { $i++ }
+      else { $kept.Add($l); $i++; continue }
+      $body = New-Object System.Collections.Generic.List[string]
+      while ($i -lt $lines.Length -and $lines[$i] -notmatch '^\\s*Match\\s+' -and $lines[$i].Trim() -ne $marker) { $body.Add($lines[$i]); $i++ }
+      $foreign = @($body | Where-Object { $_.Trim() -ne '' -and $_ -notmatch $ours })
+      if ($lines[$start].Trim() -ne $marker -and $foreign.Count -gt 0) { for ($j = $start; $j -lt $i; $j++) { $kept.Add($lines[$j]) } }
     }
     # AuthorizedKeysFile is pinned to the file written above: an account that is not in Administrators is
     # not covered by the shipped "Match Group administrators" block, and this leaves nothing to resolve.

@@ -63,6 +63,16 @@ describe('windowsShellAccountScript', () => {
     expect(line).toContain("('    AuthorizedKeysFile ' + $ak.Replace(");
   });
 
+  it('replaces its earlier sshd block instead of adding another (the Match line after the marker is ours too)', () => {
+    // Skipping only "up to the next Match" stopped at our own "Match User" line right after the marker, so each
+    // run left the old block behind and added a new one (four copies after three runs, live on Windows Server 2025).
+    expect(s).toContain("if ($l.Trim() -eq $marker) { $i++; if ($i -lt $lines.Length -and $lines[$i] -match $matchUs) { $i++ } }");
+    expect(s).toContain("$matchUs = '^\\s*Match\\s+User\\s+' + [regex]::Escape($acct)");
+    // An unmarked block for the account goes only when it holds nothing but settings this script writes.
+    expect(s).toContain('(AuthorizedKeysFile|AllowTcpForwarding|AllowAgentForwarding|X11Forwarding|PermitTunnel|GatewayPorts)');
+    expect(s).toContain("if ($lines[$start].Trim() -ne $marker -and $foreign.Count -gt 0)");
+  });
+
   it('never lets the optional sshd tightening abort account creation (a native command that writes to stderr is fatal under Stop in PowerShell 5.1)', () => {
     expect(s).not.toMatch(/sshd -T/);                  // the effective-config query cannot resolve a local user and threw
     expect(s).not.toContain('-C (');
@@ -100,12 +110,6 @@ describe('windowsShellAccountScript', () => {
     expect(s).toContain('BOSUN_KEYOWNER');
     expect(s).toContain('BOSUN_ADMINS');
     expect(s).toContain("if ($adminsOf) { throw");
-  });
-
-  it('replaces a Match block it wrote earlier instead of appending a second one', () => {
-    expect(s).toContain("$l.Trim() -eq $marker");
-    expect(s).toMatch(/\$skip = \$true/);
-    expect(s).toContain('[System.IO.File]::WriteAllText($cfg,');
   });
 
   it('joins the built-in OpenSSH Users group by SID so sshd accepts a standard user', () => {
