@@ -6,6 +6,7 @@
 import { describe, it, expect } from 'vitest';
 import { EventEmitter } from 'events';
 import { exec, execRetrying, streamLines } from './ssh';
+import { PS_STDIN_COMMAND, PS_STDIN_INNER, SHELL_PROBE, parseShellProbe, isWrongShellResult } from './windows';
 
 const tick = () => new Promise(r => setImmediate(r));
 
@@ -318,5 +319,120 @@ describe('execRetrying', () => {
     first.emit('close');
     expect(await p).toMatchObject({ connectionLost: true });
     expect(reconnects).toBe(0);
+  });
+});
+
+/** A fake host: answers the DefaultShell probe with `probeAnswer` and every other command with "ok". */
+function shellHost(probeAnswer: string | Error) {
+  const client = new FakeClient();
+  client.onExec = (cb, stream) => {
+    const cmd = client.commands[client.commands.length - 1];
+    if (cmd === SHELL_PROBE && probeAnswer instanceof Error) { cb(probeAnswer); return; }
+    cb(null, stream);
+    setImmediate(() => {
+      if (cmd === SHELL_PROBE) {
+        stream.emit('data', Buffer.from(probeAnswer as string));
+      } else {
+        stream.emit('data', Buffer.from('ok'));
+      }
+      stream.emit('close', 0);
+    });
+  };
+  return client;
+}
+
+describe('Windows DefaultShell', () => {
+  it('reads the probe: cmd.exe expands %COMSPEC%, PowerShell prints it unchanged', () => {
+    expect(parseShellProbe('C:\\Windows\\system32\\cmd.exe\r\n')).toBe('cmd');
+    expect(parseShellProbe('%COMSPEC%\r\n')).toBe('powershell');
+    expect(parseShellProbe('')).toBeNull();
+    // The inner part is exactly what the full launcher passes to -Command.
+    expect(PS_STDIN_COMMAND.endsWith(`-Command "${PS_STDIN_INNER}"`)).toBe(true);
+  });
+
+  it('gives a host whose DefaultShell is PowerShell only the inner part, and asks once per connection', async () => {
+    const client = shellHost('%COMSPEC%\r\n');
+    expect((await exec(client as any, PS_STDIN_COMMAND, { stdin: 'Write-Output 1', timeoutMs: 5000 })).stdout).toBe('ok');
+    await exec(client as any, PS_STDIN_COMMAND, { stdin: 'Write-Output 2', timeoutMs: 5000 });
+    expect(client.commands).toEqual([SHELL_PROBE, PS_STDIN_INNER, PS_STDIN_INNER]);
+    // The script still travels on stdin.
+    expect(client.streams[1].sent).toBe('Write-Output 1');
+  });
+
+  it('keeps the full launcher for cmd.exe, and never probes for other commands', async () => {
+    const client = shellHost('C:\\Windows\\system32\\cmd.exe\r\n');
+    await exec(client as any, 'uptime', { timeoutMs: 5000 });
+    await exec(client as any, PS_STDIN_COMMAND, { stdin: 'x', timeoutMs: 5000 });
+    await exec(client as any, PS_STDIN_COMMAND, { stdin: 'y', timeoutMs: 5000 });
+    expect(client.commands).toEqual(['uptime', SHELL_PROBE, PS_STDIN_COMMAND, PS_STDIN_COMMAND]);
+  });
+
+  it('falls back to the cmd.exe form when the probe fails, and asks again next time', async () => {
+    const client = shellHost(new Error('channel broke'));
+    await exec(client as any, PS_STDIN_COMMAND, { stdin: 'x', timeoutMs: 5000 }).catch(() => null);
+    await exec(client as any, PS_STDIN_COMMAND, { stdin: 'y', timeoutMs: 5000 }).catch(() => null);
+    expect(client.commands).toEqual([SHELL_PROBE, PS_STDIN_COMMAND, SHELL_PROBE, PS_STDIN_COMMAND]);
+  });
+});
+
+/**
+ * A fake Windows host whose DefaultShell can change while the connection stays open. It answers like the real ones
+ * (Windows Server 2025): the wrong form fails before running anything, with these errors and exit code 1.
+ */
+function changingHost(initial: 'cmd' | 'powershell') {
+  const host = { shell: initial, ran: 0, client: new FakeClient() };
+  host.client.onExec = (cb, stream) => {
+    const cmd = host.client.commands[host.client.commands.length - 1];
+    cb(null, stream);
+    setImmediate(() => {
+      let code = 0;
+      if (cmd === SHELL_PROBE) stream.emit('data', Buffer.from(host.shell === 'cmd' ? 'C:\\Windows\\system32\\cmd.exe\r\n' : '%COMSPEC%\r\n'));
+      else if (cmd === PS_STDIN_COMMAND && host.shell === 'powershell') {
+        stream.stderr.emit('data', Buffer.from('At line:1 char:1\r\n+ @powershell.exe -NoLogo -NoProfile ...\r\n    + CategoryInfo          : ParserError: (:) [], ParentContainsErrorRecordException\r\n'));
+        code = 1;
+      } else if (cmd === PS_STDIN_INNER && host.shell === 'cmd') {
+        stream.stderr.emit('data', Buffer.from("'try' is not recognized as an internal or external command,\r\noperable program or batch file.\r\n"));
+        code = 1;
+      } else { host.ran += 1; stream.emit('data', Buffer.from('ok')); }
+      stream.emit('close', code);
+    });
+  };
+  return host;
+}
+
+describe('Windows DefaultShell changing under an open connection', () => {
+  it('cmd -> PowerShell: recognises the parse error, asks again and runs the script once', async () => {
+    const host = changingHost('cmd');
+    await exec(host.client as any, PS_STDIN_COMMAND, { stdin: 'a', timeoutMs: 5000 });
+    host.shell = 'powershell';
+    const r = await exec(host.client as any, PS_STDIN_COMMAND, { stdin: 'b', timeoutMs: 5000 });
+    expect(r).toMatchObject({ stdout: 'ok', exitCode: 0 });
+    expect(host.ran).toBe(2);
+    expect(host.client.commands).toEqual([SHELL_PROBE, PS_STDIN_COMMAND, PS_STDIN_COMMAND, SHELL_PROBE, PS_STDIN_INNER]);
+    // The new answer is kept for the next script.
+    await exec(host.client as any, PS_STDIN_COMMAND, { stdin: 'c', timeoutMs: 5000 });
+    expect(host.client.commands.slice(-1)).toEqual([PS_STDIN_INNER]);
+  });
+
+  it('PowerShell -> cmd: recognises "try is not recognized", asks again and runs the script once', async () => {
+    const host = changingHost('powershell');
+    await exec(host.client as any, PS_STDIN_COMMAND, { stdin: 'a', timeoutMs: 5000 });
+    host.shell = 'cmd';
+    const r = await exec(host.client as any, PS_STDIN_COMMAND, { stdin: 'b', timeoutMs: 5000 });
+    expect(r).toMatchObject({ stdout: 'ok', exitCode: 0 });
+    expect(host.ran).toBe(2);
+    expect(host.client.commands).toEqual([SHELL_PROBE, PS_STDIN_INNER, PS_STDIN_INNER, SHELL_PROBE, PS_STDIN_COMMAND]);
+    // The retry sends the script again on stdin.
+    expect(host.client.streams[4].sent).toBe('b');
+  });
+
+  it('never retries a script that ran and failed on its own', () => {
+    // A script's own error (exit 1, a message, maybe mentioning try or @powershell.exe) is not a shell mismatch.
+    expect(isWrongShellResult('cmd', { stdout: 'partial', stderr: 'ParserError @powershell.exe', exitCode: 1 })).toBe(false);
+    expect(isWrongShellResult('powershell', { stdout: '', stderr: "'try' is not recognized", exitCode: 0 })).toBe(false);
+    expect(isWrongShellResult('powershell', { stdout: '', stderr: 'ParserError near try {', exitCode: 1 })).toBe(false);
+    expect(isWrongShellResult('cmd', { stdout: '', stderr: 'Get-Thing failed', exitCode: 1 })).toBe(false);
+    expect(isWrongShellResult(null, { stdout: '', stderr: '+ @powershell.exe -NoLogo\r\n+ CategoryInfo : ParserError', exitCode: 1 })).toBe(true);
+    expect(isWrongShellResult('cmd', { stdout: '', stderr: '+ @powershell.exe\r\nParserError', exitCode: 1, timedOut: true })).toBe(false);
   });
 });

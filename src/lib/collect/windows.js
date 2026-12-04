@@ -124,12 +124,58 @@ M 'end'
 //
 // The block is dot-sourced (`.`, not `&`): it then runs in the top-level scope, as the script did with
 // -EncodedCommand, so `$script:` variables that a package script's functions write (e.g. widgets/vm detect.ps1)
-// are the same ones the script reads. The command contains `$input`; Windows OpenSSH runs it through cmd.exe,
-// which leaves `$` alone. (A host whose DefaultShell is set to PowerShell would expand it: Bosun requires cmd.)
-const PS_STDIN_COMMAND = 'powershell.exe -NoLogo -NoProfile -NonInteractive -Command '
-  + '"try { [Console]::OutputEncoding=[Text.Encoding]::UTF8 } catch {}; '
+// are the same ones the script reads. The command contains `$input`; cmd.exe (Windows OpenSSH's default shell)
+// leaves `$` alone. A host whose DefaultShell is PowerShell gets only the inner part (see SHELL_PROBE below).
+const PS_STDIN_INNER = 'try { [Console]::OutputEncoding=[Text.Encoding]::UTF8 } catch {}; '
   + '. ([ScriptBlock]::Create([Text.Encoding]::UTF8.GetString('
-  + '[Console]::InputEncoding.GetBytes((@($input) -join [char]10)))))"';
+  + '[Console]::InputEncoding.GetBytes((@($input) -join [char]10)))))';
+const PS_STDIN_COMMAND = `@powershell.exe -NoLogo -NoProfile -NonInteractive -Command "${PS_STDIN_INNER}"`;
+
+/**
+ * OpenSSH on Windows runs a command through its DefaultShell: cmd.exe unless the host's registry
+ * (HKLM\SOFTWARE\OpenSSH DefaultShell) names PowerShell, which many setups do. PowerShell as the outer shell
+ * expands `$input` inside the quoted -Command argument before the launcher ever runs, and no single command line
+ * reads the script correctly under both shells (tried live on Windows Server 2025: Get-Variable, -join, --% and
+ * cmd /c each fail on one side). PowerShell as the outer shell is however already a PowerShell reading stdin, so it
+ * is given just the inner part. The shell is asked once per connection (see collect/ssh exec):
+ * cmd.exe expands %COMSPEC% to its own path; PowerShell prints the text unchanged.
+ *
+ * A connection lives long and the host's DefaultShell can change under it, so a wrong form must fail before
+ * anything runs, recognisably, whatever the host's language:
+ * - The full launcher starts with `@` (cmd.exe: do not echo the line). For PowerShell `@powershell.exe` is a
+ *   parse error, so nothing runs; without it, PowerShell expanded `$input` itself, swallowing the script and
+ *   running parts of it in the wrong place (exit 0). The error repeats the source line, `@powershell.exe`.
+ * - The inner part starts with `try`, which cmd.exe cannot run; its error names the command, `try`.
+ * Either way stdout is empty and the exit code is not 0 (see isWrongShellResult).
+ */
+const SHELL_PROBE = 'echo %COMSPEC%';
+
+/** @returns {'cmd' | 'powershell' | null} null when the answer says neither (the caller keeps the cmd.exe form). */
+function parseShellProbe(stdout) {
+  const out = String(stdout || '').trim();
+  if (/^%COMSPEC%$/im.test(out)) return 'powershell';
+  if (/[\\/]cmd\.exe$/im.test(out) || /^[A-Za-z]:\\/m.test(out)) return 'cmd';
+  return null;
+}
+
+/**
+ * Did the launcher fail because the host's DefaultShell is not the one it was written for? Only the two failures
+ * above count, so a retry never runs a script twice.
+ * @param {'cmd' | 'powershell' | null} shell the shell the command was written for (null: the cmd.exe form)
+ * @param {{ stdout?: string, stderr?: string, exitCode?: number, timedOut?: boolean, aborted?: boolean }} r
+ */
+function isWrongShellResult(shell, r) {
+  if (!r || r.exitCode === 0 || r.timedOut || r.aborted || String(r.stdout || '').trim() !== '') return false;
+  const err = String(r.stderr || '');
+  return shell === 'powershell'
+    ? /\btry\b/.test(err) && !/ParserError/.test(err)
+    : err.includes('@powershell.exe') && /ParserError/.test(err);
+}
+
+/** The launcher as the host's DefaultShell must receive it; any other command is returned unchanged. */
+function commandForShell(command, shell) {
+  return command === PS_STDIN_COMMAND && shell === 'powershell' ? PS_STDIN_INNER : command;
+}
 
 /**
  * PowerShell writes its stdout in the console code page (437 or 850 on a Windows host), while Bosun decodes the bytes as
@@ -413,4 +459,4 @@ function cleanPowerShellOutput(text) {
   return [rest, lines.join('').trim()].filter(Boolean).join('\n');
 }
 
-module.exports = { PROBES, SCRIPT, UTF8_OUTPUT, buildCommand, execScript, cleanPowerShellOutput, splitSections, buildSnapshot, _parsers: { parseWinTemp } };
+module.exports = { PROBES, SCRIPT, UTF8_OUTPUT, PS_STDIN_COMMAND, PS_STDIN_INNER, SHELL_PROBE, parseShellProbe, commandForShell, isWrongShellResult, buildCommand, execScript, cleanPowerShellOutput, splitSections, buildSnapshot, _parsers: { parseWinTemp } };

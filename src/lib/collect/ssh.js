@@ -19,6 +19,8 @@
 
 const crypto = require('crypto');
 
+const windows = require('./windows');
+
 function loadSsh2() {
   // Required lazily so this module can be imported where ssh2 is unused (tests).
   return require('ssh2');
@@ -131,7 +133,7 @@ const NO_REPLY = 'SSH_EXEC_NO_REPLY';
  * @param {string} command
  * @param {{ stdin?: string, timeoutMs?: number, startTimeoutMs?: number, maxBytes?: number, pty?: object, onData?: (text: string, isErr: boolean) => void, signal?: AbortSignal, graceMs?: number }} [opts]
  */
-function exec(client, command, opts = {}) {
+function execRaw(client, command, opts = {}) {
   const {
     stdin, timeoutMs = 30000, startTimeoutMs = EXEC_START_TIMEOUT_MS, maxBytes = 4 * 1024 * 1024,
     pty, onData, signal, graceMs = CLOSE_GRACE_MS,
@@ -266,6 +268,51 @@ function exec(client, command, opts = {}) {
 }
 
 /** True when the command provably never ran, so running it again cannot duplicate its effect. */
+/** Per connection: the Windows DefaultShell the host runs commands with (see windows.SHELL_PROBE). */
+const windowsShellOf = new WeakMap();
+
+function windowsShell(client) {
+  let p = windowsShellOf.get(client);
+  if (!p) {
+    // A failed or unclear probe keeps the cmd.exe form (the OpenSSH default) and is asked again next time.
+    p = execRaw(client, windows.SHELL_PROBE, { timeoutMs: 15000 })
+      .then((r) => windows.parseShellProbe(r.stdout), () => null)
+      .then((shell) => { if (!shell) windowsShellOf.delete(client); return shell; });
+    windowsShellOf.set(client, p);
+  }
+  return p;
+}
+
+/**
+ * The Windows script launcher, adapted to the host's DefaultShell (asked once per connection). When the shell has
+ * changed since it was asked, the launcher fails before running anything (windows.isWrongShellResult): the shell is
+ * asked again and the script sent once more in the right form.
+ */
+async function execWindowsLauncher(client, opts) {
+  const shell = await windowsShell(client);
+  const first = await execRaw(client, windows.commandForShell(windows.PS_STDIN_COMMAND, shell), opts);
+  if (!windows.isWrongShellResult(shell, first)) return first;
+  windowsShellOf.delete(client);
+  // The failure itself says which shell it was not; a probe that cannot answer falls back to that.
+  const next = (await windowsShell(client)) || (shell === 'powershell' ? 'cmd' : 'powershell');
+  if (next === (shell || 'cmd')) return first;
+  windowsShellOf.set(client, Promise.resolve(next));
+  return execRaw(client, windows.commandForShell(windows.PS_STDIN_COMMAND, next), opts);
+}
+
+/**
+ * Run one command on a connected client. The Windows script launcher (windows.execScript) is first adapted to the
+ * host's DefaultShell; every other command runs as given.
+ * @param {any} client
+ * @param {string} command
+ * @param {Parameters<typeof execRaw>[2]} [opts]
+ * @returns {ReturnType<typeof execRaw>}
+ */
+function exec(client, command, opts = {}) {
+  if (command !== windows.PS_STDIN_COMMAND) return execRaw(client, command, opts);
+  return execWindowsLauncher(client, opts);
+}
+
 function isRetryableExecError(err, opts = {}) {
   const code = err && err.code;
   if (code === CHANNEL_OPEN_FAILED) return true;

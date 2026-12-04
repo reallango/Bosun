@@ -62,7 +62,7 @@ describe('script data collectors', () => {
       seen = { command, stdin: o.stdin };
       return { stdout: '{}', stderr: '', exitCode: 0 };
     });
-    expect(seen.command).toMatch(/^powershell\.exe .* -Command "/);
+    expect(seen.command).toMatch(/^@powershell\.exe .* -Command "/);
     expect(seen.command).not.toContain('-EncodedCommand');
     // the script (preamble and all) travels as stdin, never on the command line
     expect(seen.stdin).toContain(`$env:BOSUN_PARAM_command = 'uptime'`);

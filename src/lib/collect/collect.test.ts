@@ -164,7 +164,7 @@ const CMD_EXE_LIMIT = 8191;
 describe('windows collector', () => {
   it('sends the script on stdin and validates probe names', () => {
     const inv = windows.buildCommand(['stat', "x'; Remove-Item C:\\"]);
-    expect(inv.command).toMatch(/^powershell\.exe /);
+    expect(inv.command).toMatch(/^@powershell\.exe /);
     expect(inv.stdin.startsWith(windows.UTF8_OUTPUT)).toBe(true);
     expect(inv.stdin.slice(windows.UTF8_OUTPUT.length).startsWith("$Probes = @('stat')")).toBe(true);
     expect(inv.stdin).toContain(windows.SCRIPT);

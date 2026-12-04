@@ -29,7 +29,7 @@ describe('runOnServer', () => {
     const script = `Write-Output '${'x'.repeat(50 * 1024)}'`;
     await runOnServer(p, { id: 's1', platform: 'windows' }, config, script);
     expect(calls).toHaveLength(1);
-    expect(calls[0].command).toMatch(/^powershell\.exe -NoLogo -NoProfile -NonInteractive -Command "/);
+    expect(calls[0].command).toMatch(/^@powershell\.exe -NoLogo -NoProfile -NonInteractive -Command "/);
     expect(calls[0].command.length).toBeLessThan(300);
     expect(calls[0].stdin).toBe(UTF8_OUTPUT + script);
   });

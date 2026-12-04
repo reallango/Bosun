@@ -8,7 +8,7 @@ const CMD_EXE_LIMIT = 8191;
 
 /** The pwsh arguments of a transport command line: the same text, run by pwsh instead of powershell.exe. */
 function pwshArgs(command: string): string[] {
-  const m = /^powershell\.exe (.+) -Command "([\s\S]*)"$/.exec(command);
+  const m = /^@powershell\.exe (.+) -Command "([\s\S]*)"$/.exec(command);
   if (!m) throw new Error(`unexpected transport command line: ${command}`);
   return [...m[1].split(' '), '-Command', m[2]];
 }
@@ -30,7 +30,7 @@ describe('Windows script transport', () => {
     const large = execScript(big);
 
     for (const inv of [small, large]) {
-      expect(inv.command).toMatch(/^powershell\.exe -NoLogo -NoProfile -NonInteractive -Command "/);
+      expect(inv.command).toMatch(/^@powershell\.exe -NoLogo -NoProfile -NonInteractive -Command "/);
       expect(inv.command.length).toBeLessThan(300);
       expect(inv.command.length).toBeLessThan(CMD_EXE_LIMIT);
       // nothing that looks like an encoded payload

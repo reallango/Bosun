@@ -61,7 +61,7 @@ describe('runCollector', () => {
       seen = { command: cmd, stdin: o.stdin };
       return { stdout: 'ok', stderr: '', exitCode: 0, timedOut: false };
     });
-    expect(seen.command).toMatch(/^powershell\.exe /);
+    expect(seen.command).toMatch(/^@powershell\.exe /);
     expect(seen.command).not.toContain('-EncodedCommand');
     expect(seen.stdin).toBe(windows.UTF8_OUTPUT + 'Get-Date');
     expect(r).toEqual({ ok: true, data: { text: 'ok' } });
