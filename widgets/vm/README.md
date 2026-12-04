@@ -355,23 +355,29 @@ libvirt-owned interfaces are refused outright.
    timer with `systemd-run --on-active` (fallback: `setsid`/`nohup`). It records the token in
    `pending`. The timer survives the SSH session dropping; a child of the shell would not.
 2. It applies the change and returns at once, leaving `pending` in place. It does **not** confirm itself: the session
-   that made the change may be the one that dies. The action's `followUp` is `net_confirm`, which core runs as a
-   separate action over a new command/connection (the SSH pool reconnects when the old connection is gone). That is the
-   proof the host is still reachable; it checks that a default route and the SSH address still exist before writing
-   `confirmed-<token>`, removing `pending`, deleting the restore script and stopping the transient `.timer` and
-   `.service` units. A crash-safety timer is armed before the change for `confirm_sec + 360 s`; when the action returns,
-   `leave_pending` stops it and starts the real `confirm_sec` window (unit suffix `-keep`), so a slow action cannot
-   consume the confirmation time.
+   that made the change may be the one that dies. A script that arms a rollback prints a machine-readable
+   `PENDING <token> <confirm_sec>` line before the change; only then does core run the action's `followUp`
+   (`net_confirm`) as a separate action over a new command/connection (the SSH pool reconnects when the old connection
+   is gone). A create or delete that needs no rollback prints no `PENDING` line, so core runs no follow-up and reports a
+   plain success. That new connection is the proof the host is still reachable; `net_confirm` checks that a default
+   route and the SSH address still exist before writing `confirmed-<token>`, removing `pending`, deleting the restore
+   script and stopping the transient `.timer` and `.service` units. A crash-safety timer is armed before the change for
+   `confirm_sec + 360 s`; when the action returns, `leave_pending` stops it and starts the real `confirm_sec` window
+   (unit suffix `-keep`), so a slow action cannot consume the confirmation time.
 3. If the action loses its SSH session after applying the change and before it prints `DONE`, core does not report a
-   plain failure: when `pending` exists, it retries `net_confirm` over a new connection for most of `confirm_sec` and
-   reports "applied, waiting for confirmation (rolls back in N s if Bosun cannot reconnect)". A follow-up that finds no
-   pending change returns an error, so an action that failed before applying anything is not mistaken for a kept change.
+   plain failure: when the output contains the `PENDING` line, it retries `net_confirm` with that exact token over a new
+   connection for most of `confirm_sec` and reports "applied, waiting for confirmation (rolls back in N s if Bosun
+   cannot reconnect)". Without `PENDING` there was nothing staged, so no follow-up runs and no false warning appears.
+   An explicit token makes `net_confirm` look only at that token's state, never at an unrelated old `rolledback-*`
+   marker.
 4. If the follow-up cannot run (the host stays unreachable), the timer runs the restore script after `confirm_sec`
    (default 180 s, 15–600; raise `bridge_create` if DHCP needs longer to settle). The script first checks
    `confirmed-<token>` and `rolledback-<token>` and exits without changing anything when either exists, so a timer that
    fires during a slow action or after a previous timer already rolled back cannot undo or repeat a change. Otherwise
    it restores the previous configuration, writes `rolledback-<token>`, and removes `pending` and its own script. A late
    `net_confirm` sees `rolledback-<token>` and reports "already rolled back" instead of keeping a change that is gone.
+   When the 30 s address safety net rolls back immediately, the action also stops the token's timer and service units
+   and runs `systemctl reset-failed` on them; the unit command ignores a restore script that has already been removed.
    NetworkManager: delete the `bosun-*` connections it created and re-activate the original uplink connection. netplan:
    remove the `90-bosun-*.yaml` file, the generated networkd drop-in, and **delete the virtual bridge/VLAN link before**
    `netplan apply`, because `netplan apply` never removes a virtual link and cannot give an uplink its address back
@@ -403,7 +409,8 @@ libvirt-owned interfaces are refused outright.
 
 On Windows the same design uses a `schtasks.exe` SYSTEM task that runs a generated rollback `.ps1` after `confirm_sec`.
 `switch_create` removes the new switch unless the confirm marker exists; `switch_delete` recreates an External switch
-with AllowManagementOS on its old NIC. `net_confirm` runs as the action's follow-up (or from the page banner), writes the
+with AllowManagementOS on its old NIC. A risky switch action prints the same `PENDING <token> <secs>` line; an Internal
+or Private switch create does not, so core does not run `net_confirm` for it. When it does run, `net_confirm` writes the
 marker and deletes the task. If the Task Scheduler is unavailable, the fallback is a detached process, which does not
 survive the session; the action says so in its output.
 

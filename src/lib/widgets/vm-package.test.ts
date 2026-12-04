@@ -2868,6 +2868,26 @@ exit 1
     expect(short.stdout).toContain('confirm_sec must be between 15 and 600');
   });
 
+  it('creates a bridge without an uplink without staging a rollback', () => {
+    fs.mkdirSync(path.join(TEST_ROOT, 'etc/netplan'), { recursive: true });
+    fs.rmSync(path.join(TEST_ROOT, 'run/bosun-net/pending'), { force: true });
+    const ip = `#!/bin/sh
+case "$*" in
+  "-j addr") cat ${JSON.stringify(path.join(fixtures, 'ip-addr.json'))} ;;
+  "-j route") cat ${JSON.stringify(path.join(fixtures, 'ip-route.json'))} ;;
+  "link show br-t6") exit 1 ;;
+  "-o link show type bridge") exit 0 ;;
+esac
+exit 1
+`;
+    const r = runWith('net-host.sh', { op: 'bridge_create', name: 'br-t6', uplink: '', stp: 'false', vlan_filtering: 'false', i_understand: 'false', confirm_sec: '30' },
+      { ip, netplan: '#!/bin/sh\nexit 0\n' }, { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22' });
+    expect(r.status, r.stdout).toBe(0);
+    expect(r.stdout).toContain('DONE The bridge br-t6 was created.');
+    expect(r.stdout).not.toContain('PENDING');
+    expect(fs.existsSync(path.join(TEST_ROOT, 'run/bosun-net/pending'))).toBe(false);
+  });
+
   it('creates a VLAN with netplan, arms a rollback and keeps it when the host still answers', () => {
     fs.mkdirSync(path.join(TEST_ROOT, 'etc/netplan'), { recursive: true });
     const stateDir = path.join(TEST_ROOT, 'run/bosun-net');
@@ -2908,6 +2928,7 @@ exit 1
     const pendingText = fs.readFileSync(path.join(state, 'pending'), 'utf8');
     expect(pendingText).toContain('vlan_create');
     const token = pendingText.split('|')[0];
+    expect(r.stdout).toContain(`PENDING ${token} 30`);
     const body = fs.readFileSync(path.join(state, `rollback-${token}.sh`), 'utf8');
     // The change is not confirmed by the session that made it: a separate action (over a new connection) does that.
     const wrong = runWith('net-confirm.sh', { token: 'nope', access: 'direct' }, stubs,
@@ -2982,6 +3003,29 @@ exit 1
     expect(r.stdout).toContain('No network change is waiting');
     expect(fs.existsSync(marker)).toBe(false);
     expect(fs.existsSync(script)).toBe(false);
+  });
+
+  it('with an explicit token ignores an unrelated old rolledback marker', () => {
+    const state = path.join(TEST_ROOT, 'run/bosun-net');
+    fs.mkdirSync(state, { recursive: true });
+    fs.rmSync(path.join(state, 'pending'), { force: true });
+    fs.writeFileSync(path.join(state, 'rolledback-old-token'), '');
+    const stubs = {
+      ip: `#!/bin/sh
+case "$*" in
+  "-j addr") cat ${JSON.stringify(path.join(fixtures, 'ip-addr.json'))} ;;
+  "-j route") cat ${JSON.stringify(path.join(fixtures, 'ip-route.json'))} ;;
+esac
+exit 1
+`,
+      systemctl: '#!/bin/sh\nexit 0\n',
+    };
+    const r = runWith('net-confirm.sh', { token: 'wanted-token', access: 'direct' }, stubs,
+      { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22' });
+    expect(r.status).toBe(1);
+    expect(r.stdout).toContain('No network change is waiting');
+    expect(r.stdout).not.toContain('already rolled back');
+    fs.rmSync(path.join(state, 'rolledback-old-token'), { force: true });
   });
 
   it('reads a pending network change through sudo when the state directory is not readable by the SSH user', () => {
@@ -3226,6 +3270,24 @@ function New-VMSwitch { param($Name, $NetAdapterName, $AllowManagementOS) $scrip
     const pending = path.join(dir, 'Bosun', 'net-pending');
     expect(fs.existsSync(pending)).toBe(true);
     expect(fs.readFileSync(pending, 'utf8')).toContain('switch_delete Ext');
+    const token = fs.readFileSync(pending, 'utf8').trim().split('|')[0];
+    expect(r.stdout).toContain(`PENDING ${token} 30`);
+  });
+
+  it('creates an Internal switch without staging a rollback or printing PENDING', () => {
+    if (!hasPwsh) return;
+    const stubs = `
+$env:SSH_CONNECTION = '10.0.0.5 5555 192.168.1.10 22'
+function Get-VMSwitch { param($Name, $ErrorAction) }
+function New-VMSwitch { param($Name, $NetAdapterName, $AllowManagementOS, $SwitchType) }
+`;
+    const r = runPwsh(stubs, 'net-switch.ps1', {
+      op: 'switch_create', name: 'bosun-t5', type: 'Internal', nic: '', allow_mgmt: 'true', mgmt_vlan: '',
+      i_understand: 'false', confirm_sec: '30', access: 'direct',
+    });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toContain('DONE The Internal switch bosun-t5 was created.');
+    expect(r.stdout).not.toContain('PENDING');
   });
 
   it('renames the management vNIC with the switch and applies its VLAN after the rename', () => {
@@ -3584,6 +3646,7 @@ exit 1
     const calls = fs.readFileSync(log, 'utf8').trim().split('\n');
     expect(calls.some(c => c.includes('--on-active=390s'))).toBe(true);
     expect(calls.some(c => c.includes('--on-active=30s') && c.includes('-keep'))).toBe(true);
+    expect(calls.some(c => c.includes("test ! -f"))).toBe(true);
     const pending = fs.readFileSync(path.join(TEST_ROOT, 'run/bosun-net/pending'), 'utf8').trim().split('|');
     expect(Number(pending[2])).toBeGreaterThan(Math.floor(Date.now() / 1000) + 20);
   });
@@ -3727,6 +3790,12 @@ exit 1
     ].join('\n'));
     const marker = path.join(TEST_ROOT, 'br-wrong.applied');
     const applied = path.join(TEST_ROOT, 'ip-addr-applied.json');
+    const syslog = path.join(TEST_ROOT, 'br-wrong-systemctl.log');
+    fs.rmSync(syslog, { force: true });
+    const systemctl = `#!/bin/sh
+echo "$*" >> ${JSON.stringify(syslog)}
+exit 0
+`;
     const addr = JSON.parse(fs.readFileSync(path.join(fixtures, 'ip-addr.json'), 'utf8'));
     const row = JSON.parse(JSON.stringify(addr.find((r: { ifname: string }) => r.ifname === 'eth0')));
     row.ifname = 'br-wrong'; row.ifindex = 10; row.addr_info = [{ family: 'inet', local: '192.168.1.94', prefixlen: 24 }];
@@ -3746,13 +3815,16 @@ exit 1
 `;
     try {
       const r = runWith('net-host.sh', { op: 'bridge_create', name: 'br-wrong', uplink: 'eth0', stp: 'false', vlan_filtering: 'false', i_understand: 'true', confirm_sec: '30' },
-        { ip, netplan: `#!/bin/sh\n: > ${JSON.stringify(marker)}\nexit 0\n` },
+        { ip, netplan: `#!/bin/sh\n: > ${JSON.stringify(marker)}\nexit 0\n`, systemctl },
         { SSH_CONNECTION: '10.0.0.5 5555 192.168.1.10 22', BOSUN_NET_WAIT_SEC: '1' });
       expect(r.status).toBe(1);
       expect(r.stdout).toContain('the bridge got 192.168.1.94/24 instead of 192.168.1.10/24; rolled back');
       expect(fs.existsSync(path.join(dir, '90-bosun-br-wrong.yaml'))).toBe(false);
       expect(fs.existsSync(path.join(TEST_ROOT, 'run/bosun-net/pending'))).toBe(false);
       expect(fs.readdirSync(path.join(TEST_ROOT, 'run/bosun-net')).some(n => n.startsWith('rolledback-'))).toBe(true);
+      const calls = fs.readFileSync(syslog, 'utf8');
+      expect(calls).toContain('stop bosun-net-');
+      expect(calls).toContain('reset-failed bosun-net-');
     } finally {
       fs.rmSync(marker, { force: true });
       fs.rmSync(applied, { force: true });

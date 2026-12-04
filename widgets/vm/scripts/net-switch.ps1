@@ -37,6 +37,7 @@ try {
       if ($risky) {
         if ($i_understand -ne 'true') { throw 'an External switch on this NIC takes over the host network (it carries the default route or Bosun SSH); tick i_understand to create it' }
         $token = NwArmRollback ('switch_create ' + $name) @(("Remove-VMSwitch -Name '" + $name + "' -Force -ErrorAction SilentlyContinue")) $secs
+        Write-Output ('PENDING ' + $token + ' ' + $secs)
       }
       try {
         if ($type -eq 'External') { New-VMSwitch -Name $name -NetAdapterName $nic -AllowManagementOS $am | Out-Null }
@@ -75,6 +76,7 @@ try {
         if (-not $nicName) { $nicName = [string]$sw.NetAdapterInterfaceDescription }
         if (-not $nicName) { throw 'cannot find the NIC this External switch is bound to; delete it from Hyper-V Manager' }
         $token = NwArmRollback ('switch_delete ' + $name) @(("New-VMSwitch -Name '" + $name + "' -NetAdapterName '" + $nicName + "' -AllowManagementOS `$true")) $secs
+        Write-Output ('PENDING ' + $token + ' ' + $secs)
       }
       try { Remove-VMSwitch -Name $name -Force | Out-Null } catch { if ($risky) { NwConfirm $token }; throw }
       if ($risky) {

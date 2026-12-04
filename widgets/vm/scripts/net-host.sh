@@ -257,12 +257,15 @@ write_restore() {
 start_watchdog() {
   _delay=${1:-$confirm_sec}; _suffix=${2:-}
   if have systemd-run; then
-    run $S systemd-run --unit="bosun-net-$token$_suffix" --on-active="${_delay}s" --timer-property=AccuracySec=1s /bin/sh "$restore" >/dev/null 2>&1 && return 0
+    # Ignore a restore script that has already been removed (a confirmed or immediate rollback): the unit must not
+    # fail later just because its command is gone.
+    run $S systemd-run --unit="bosun-net-$token$_suffix" --on-active="${_delay}s" --timer-property=AccuracySec=1s \
+      /bin/sh -c "test ! -f '$restore' || /bin/sh '$restore'" >/dev/null 2>&1 && return 0
   fi
   if have setsid; then
-    setsid sh -c "sleep $_delay; $S /bin/sh '$restore'" </dev/null >/dev/null 2>&1 &
+    setsid sh -c "sleep $_delay; test ! -f '$restore' || $S /bin/sh '$restore'" </dev/null >/dev/null 2>&1 &
   else
-    nohup sh -c "sleep $_delay; $S /bin/sh '$restore'" </dev/null >/dev/null 2>&1 &
+    nohup sh -c "sleep $_delay; test ! -f '$restore' || $S /bin/sh '$restore'" </dev/null >/dev/null 2>&1 &
   fi
   return 0
 }
@@ -271,12 +274,20 @@ stop_watchdog() {
     # systemd-run --on-active creates a transient timer, not only the service unit. -keep is the post-action timer.
     $S systemctl stop "bosun-net-$token.timer" "bosun-net-$token.service" "bosun-net-$token-keep.timer" "bosun-net-$token-keep.service" >/dev/null 2>&1 \
       || systemctl stop "bosun-net-$token.timer" "bosun-net-$token.service" "bosun-net-$token-keep.timer" "bosun-net-$token-keep.service" >/dev/null 2>&1 || true
+    # A unit that already ran (and failed because its script was gone) stays in the failed list without this.
+    $S systemctl reset-failed "bosun-net-$token.timer" "bosun-net-$token.service" "bosun-net-$token-keep.timer" "bosun-net-$token-keep.service" >/dev/null 2>&1 \
+      || systemctl reset-failed "bosun-net-$token.timer" "bosun-net-$token.service" "bosun-net-$token-keep.timer" "bosun-net-$token-keep.service" >/dev/null 2>&1 || true
   fi
+}
+rollback_now() {
+  $S /bin/sh "$restore" >/dev/null 2>&1 || /bin/sh "$restore" >/dev/null 2>&1 || true
+  stop_watchdog
 }
 confirm_now() {
   ( umask 077; : > "$state_dir/confirmed-$token" ) 2>/dev/null || $S sh -c ": > '$state_dir/confirmed-$token'" 2>/dev/null || true
   rm -f "$state_dir/pending" 2>/dev/null || $S rm -f "$state_dir/pending" 2>/dev/null || true
   stop_watchdog
+  printf 'CONFIRMED %s\n' "$token"
 }
 probe_ok() {
   have ip || return 0
@@ -293,6 +304,9 @@ arm_start() {
   write_restore
   ( umask 077; printf '%s|%s|%s\n' "$token" "$1" "$deadline" > "$state_dir/pending" ) 2>/dev/null \
     || $S sh -c "printf '%s|%s|%s\n' '$token' '$1' '$deadline' > '$state_dir/pending'" 2>/dev/null || true
+  # Core runs the follow-up confirmation only for a staged change; print the signal before the change, so a dropped
+  # session after it was applied still tells core which token to confirm.
+  printf 'PENDING %s %s\n' "$token" "$confirm_sec"
   # The action itself may take up to the script timeout. The timer must not fire before it returns, so start a long
   # crash-safety timer now and replace it with the real confirm window in leave_pending.
   start_watchdog "$((confirm_sec + 360))"
@@ -429,7 +443,7 @@ nm_bridge_create() {
   fi
   run nmcli connection up "bosun-$name" >/dev/null 2>&1 || fail "NetworkManager could not bring up the bridge $name"
   if [ -n "$_old_v4" ] && ! _got=$(wait_bridge_address "$name" "${_old_v4%%,*}"); then
-    $S /bin/sh "$restore" >/dev/null 2>&1 || /bin/sh "$restore" >/dev/null 2>&1 || true
+    rollback_now
     fail "${_got:-the bridge has no IPv4 address}; rolled back"
   fi
   changed=true
@@ -545,7 +559,7 @@ np_bridge_create() {
   fi
   np_apply || fail "netplan could not apply the bridge $name"
   if [ -n "$_old_v4" ] && ! _got=$(wait_bridge_address "$name" "${_old_v4%%,*}"); then
-    $S /bin/sh "$restore" >/dev/null 2>&1 || /bin/sh "$restore" >/dev/null 2>&1 || true
+    rollback_now
     fail "${_got:-the bridge has no IPv4 address}; rolled back"
   fi
   changed=true

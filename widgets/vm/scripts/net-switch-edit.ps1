@@ -77,6 +77,7 @@ try {
         }
         if ($new_name -and $new_name -ne $name) { $restore += ("Rename-VMSwitch -Name '" + $new_name + "' -NewName '" + $name + "' -ErrorAction SilentlyContinue") }
         $token = NwArmRollback ('switch_edit ' + $name) $restore $secs
+        Write-Output ('PENDING ' + $token + ' ' + $secs)
       }
       if ($allow_mgmt -eq 'true' -or $allow_mgmt -eq 'false') { Set-VMSwitch -Name $name -AllowManagementOS ($allow_mgmt -eq 'true') | Out-Null }
       $target = $name

@@ -37,6 +37,24 @@ export function actionResultMessage(
   return result.success ? result.protocol.done : null;
 }
 
+/**
+ * The machine-readable line a host-network script prints when it has staged a rollback. `PENDING <token> <seconds>`
+ * means core should run the follow-up confirmation with that token; `CONFIRMED <token>` cancels it when the action
+ * finished without leaving a pending change (idempotent no-op). Without a PENDING line there is nothing to confirm.
+ */
+export function pendingChange(stdout: string): { token: string; confirmSec: number } | null {
+  let pending: { token: string; confirmSec: number } | null = null;
+  const confirmed = new Set<string>();
+  for (const raw of stdout.split(/\r?\n/)) {
+    const line = raw.trim();
+    const p = /^PENDING[ \t]+([A-Za-z0-9._-]+)[ \t]+(\d+)$/.exec(line);
+    if (p) { pending = { token: p[1], confirmSec: Number(p[2]) }; continue; }
+    const c = /^CONFIRMED[ \t]+([A-Za-z0-9._-]+)$/.exec(line);
+    if (c) confirmed.add(c[1]);
+  }
+  return pending && !confirmed.has(pending.token) ? pending : null;
+}
+
 /** The route wraps a result as `{ data: { success, message } }` and an error as `{ error: { message } }`. */
 export function followUpOutcome(json: unknown): { success: boolean; message: string | null } {
   const body = json as { data?: { success?: unknown; message?: unknown }; error?: { message?: unknown } } | null;
@@ -242,7 +260,9 @@ export async function runWidgetAction(
         // printed DONE. The script leaves `pending` and a detached rollback; a new connection must confirm it. Retry
         // the follow-up for most of the rollback window so the change is kept when the host is reachable again.
         const droppedAfterApply = !ran && !r.protocol.done && !r.protocol.error;
-        if (action.followUp && !opts.followUp && (ran || droppedAfterApply)) {
+        // Only a script that actually armed a rollback prints PENDING; a plain create/delete has nothing to confirm.
+        const pending = pendingChange(r.stdout);
+        if (action.followUp && !opts.followUp && pending && (ran || droppedAfterApply)) {
           const target = loaded.spec.actions.find(a => a.id === action.followUp);
           if (target) {
             const params: Record<string, unknown> = {};
@@ -250,8 +270,8 @@ export async function runWidgetAction(
               const given = body.params && typeof body.params === 'object' ? (body.params as Record<string, unknown>)[name] : undefined;
               params[name] = given === undefined ? p.default : given;
             }
-            const rawSec = body.params && typeof body.params === 'object' ? (body.params as Record<string, unknown>).confirm_sec : undefined;
-            const confirmSec = Math.min(600, Math.max(15, Number(rawSec) || 180));
+            if ('token' in target.params) params.token = pending.token;
+            const confirmSec = Math.min(600, Math.max(15, pending.confirmSec || 180));
             const retryUntil = Date.now() + Math.max(2, confirmSec - 15) * 1000;
             let outcome = { success: false, message: null as string | null };
             for (;;) {
