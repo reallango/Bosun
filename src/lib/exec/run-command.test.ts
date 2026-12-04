@@ -38,7 +38,7 @@ vi.mock('@/lib/audit/logger', async (importOriginal) => {
 });
 vi.mock('@/lib/utils/rate-limiter', () => ({ consumeActionRateLimit: () => ({ allowed: h.rateAllowed }) }));
 
-import { commandRateLimited, runContainerCommand, runServerCommand, withRemoteTimeout } from './run-command';
+import { commandRateLimited, runContainerCommand, runServerCommand, withRemoteTimeout, REMOTE_TIMEOUT_GRACE_MS } from './run-command';
 
 describe('runServerCommand', () => {
   beforeEach(() => {
@@ -49,7 +49,9 @@ describe('runServerCommand', () => {
   it('runs as the non-admin account for as=user, with the given timeout', async () => {
     const r = await runServerCommand({ serverId: 'srv-1', command: '  uptime  ', as: 'user', timeoutMs: 5_000, userId: 'u1', ip: '10.0.0.1' });
     expect(h.userRuns).toHaveLength(1);
-    expect(h.userRuns[0].timeoutMs).toBe(5_000);
+    // The channel outlives the host's own deadline, so the host can still report what ran and that it was stopped.
+    expect(h.userRuns[0].timeoutMs).toBe(5_000 + REMOTE_TIMEOUT_GRACE_MS);
+    expect(h.userRuns[0].command).toContain('timeout -k 5 5 ');
     expect(h.userRuns[0].command).toContain(`timeout -k 5 5 "$S" -c 'uptime'`);
     expect(h.serviceRuns).toHaveLength(0);
     expect(r).toMatchObject({ stdout: 'user out', stderr: '', exitCode: 0, as: 'user', account: 'deploy' });
@@ -60,7 +62,7 @@ describe('runServerCommand', () => {
   it('runs as the service account for as=service', async () => {
     const r = await runServerCommand({ serverId: 'srv-1', command: 'id', as: 'service', timeoutMs: 1_000, userId: 'u1' });
     expect(h.serviceRuns).toHaveLength(1);
-    expect(h.serviceRuns[0].timeoutMs).toBe(1_000);
+    expect(h.serviceRuns[0].timeoutMs).toBe(1_000 + REMOTE_TIMEOUT_GRACE_MS);
     expect(h.serviceRuns[0].command).toContain(`timeout -k 5 1 "$S" -c 'id'`);
     expect(h.userRuns).toHaveLength(0);
     expect(r).toMatchObject({ stdout: 'root out', stderr: 'warn', exitCode: 3, as: 'service', account: 'root' });
@@ -199,6 +201,12 @@ describe('withRemoteTimeout', () => {
     expect(wrapped).toContain('WaitForExit(3000)');
     expect(wrapped).toContain('taskkill.exe /PID $bp.Id /T /F');
     expect(wrapped).toContain('exit $bx');
+    // The child shares the console and writes in its output encoding (UTF-8 after the transport preamble): the files are
+    // read back with that encoding, not as ANSI ("café" came back as "cafÃ©", live on Windows Server 2025).
+    expect(wrapped).toContain('$benc = [Console]::OutputEncoding');
+    expect(wrapped).toContain('[IO.File]::ReadAllText($bo, $benc)');
+    expect(wrapped).toContain('[IO.File]::ReadAllText($be, $benc)');
+    expect(wrapped).not.toContain('Get-Content');
   });
 
   // Runs the wrapper in real PowerShell where there is one (a Windows development machine).

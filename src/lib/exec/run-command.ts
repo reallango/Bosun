@@ -55,6 +55,13 @@ function noteOf(opts: RunCommandOptions): string {
   return opts.approvedBy ? ` approved by ${opts.approvedBy}${opts.requestId ? ` (request ${opts.requestId})` : ''}` : '';
 }
 
+/**
+ * How long the SSH channel stays open past the command's own deadline. The host stops the command itself (timeout /
+ * taskkill) and then still reports what it printed and that it was stopped; closing the channel at the same moment lost
+ * all of that ("(no output)" for a command that had printed lines). Only a host that ignores its deadline hits this.
+ */
+export const REMOTE_TIMEOUT_GRACE_MS = 15_000;
+
 function timeoutOf(ms: number | undefined, fallback = 60_000): number {
   return Math.min(Math.max(Math.round(ms ?? fallback), 1000), 300_000);
 }
@@ -77,8 +84,11 @@ export function withRemoteTimeout(platform: 'linux' | 'windows', command: string
       `$bp = Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','${encoded}' -NoNewWindow -PassThru -RedirectStandardOutput $bo -RedirectStandardError $be`,
       `$null = $bp.Handle`, // without this ExitCode stays empty for a redirected process
       `if ($bp.WaitForExit(${seconds * 1000})) { $bx = $bp.ExitCode } else { & taskkill.exe /PID $bp.Id /T /F 2>&1 | Out-Null; $bx = 124 }`,
-      `$bout = Get-Content -LiteralPath $bo -Raw -ErrorAction SilentlyContinue; if ($bout) { [Console]::Out.Write($bout) }`,
-      `$berr = Get-Content -LiteralPath $be -Raw -ErrorAction SilentlyContinue; if ($berr) { [Console]::Error.Write($berr) }`,
+      // The child shares this console, so it writes its redirected output in the console's output encoding (UTF-8
+      // once the transport preamble switched it); Get-Content would read the file as ANSI and double-encode "é".
+      `$benc = [Console]::OutputEncoding`,
+      `$bout = $null; try { $bout = [IO.File]::ReadAllText($bo, $benc) } catch {}; if ($bout) { [Console]::Out.Write($bout) }`,
+      `$berr = $null; try { $berr = [IO.File]::ReadAllText($be, $benc) } catch {}; if ($berr) { [Console]::Error.Write($berr) }`,
       `if ($bx -eq 124) { [Console]::Error.WriteLine('Stopped after ${seconds} s (timeout)') }`,
       `Remove-Item -LiteralPath $bt, $bo, $be -Force -ErrorAction SilentlyContinue`,
       `exit $bx`,
@@ -104,7 +114,7 @@ export async function runServerCommand(opts: RunCommandOptions): Promise<RunComm
     if (opts.as === 'user') {
       const target = await loadShellTarget(opts.serverId);
       await assertShellAccountSafe(target);
-      const r = await runOnShellTarget(target, withRemoteTimeout(target.platform, command, timeoutMs), { timeoutMs });
+      const r = await runOnShellTarget(target, withRemoteTimeout(target.platform, command, timeoutMs), { timeoutMs: timeoutMs + REMOTE_TIMEOUT_GRACE_MS });
       await logAudit({
         userId: opts.userId, serverId: opts.serverId, ipAddress: opts.ip,
         action: AuditActions.SERVER_SHELL_EXEC, status: r.exitCode === 0 ? 'success' : 'failure',
@@ -113,7 +123,7 @@ export async function runServerCommand(opts: RunCommandOptions): Promise<RunComm
       return { stdout: r.stdout.slice(0, 256 * 1024), stderr: r.stderr.slice(0, 64 * 1024), exitCode: r.exitCode, timedOut: stoppedByTimeout(r), account: target.config.username, as: 'user' };
     }
     const target = await loadServerTarget(opts.serverId);
-    const r = await runOnServerId(opts.serverId, withRemoteTimeout(target.platform, command, timeoutMs), { timeoutMs });
+    const r = await runOnServerId(opts.serverId, withRemoteTimeout(target.platform, command, timeoutMs), { timeoutMs: timeoutMs + REMOTE_TIMEOUT_GRACE_MS });
     await logAudit({
       userId: opts.userId, serverId: opts.serverId, ipAddress: opts.ip,
       action: AuditActions.SERVER_EXEC, status: r.exitCode === 0 ? 'success' : 'failure',
@@ -146,7 +156,7 @@ export async function runContainerCommand(opts: { serverId: string; container: s
   const run = `docker exec ${shq(container)} sh -c ${shq(command)}`;
   try {
     const target = await loadServerTarget(opts.serverId);
-    const r = await runOnServerId(opts.serverId, withRemoteTimeout(target.platform, run, timeoutMs), { timeoutMs });
+    const r = await runOnServerId(opts.serverId, withRemoteTimeout(target.platform, run, timeoutMs), { timeoutMs: timeoutMs + REMOTE_TIMEOUT_GRACE_MS });
     if (r.exitCode !== 0 && /executable file not found|no such file or directory: sh\b/i.test(r.stderr)) {
       throw new CommandError('This container has no POSIX shell (sh), so a command cannot be run in it', 409, 'CONTAINER_NO_SHELL');
     }
