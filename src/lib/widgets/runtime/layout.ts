@@ -66,6 +66,25 @@ export function activeTabId(tabs: readonly { id: string }[], requested: string |
   return tabs[0]?.id;
 }
 
+/**
+ * The query key of a page's tabs at a nesting depth: the outer tabs use `tab`, a tabs block inside them uses `tab2`,
+ * and so on. A nested tabs block must not write the outer block's key, or the outer block falls back to its first tab.
+ */
+export function tabQueryKey(depth: number): string {
+  return depth > 0 ? `tab${depth + 1}` : 'tab';
+}
+
+/** Switch a page tab and drop the keys of tabs nested below it, so a new outer tab starts at its own first tab. */
+export function setActiveTabParam(search: URLSearchParams, depth: number, id: string): URLSearchParams {
+  const params = new URLSearchParams(search.toString());
+  params.set(tabQueryKey(depth), id);
+  for (const key of Array.from(params.keys())) {
+    const nested = /^tab(\d+)$/.exec(key);
+    if (nested && Number(nested[1]) > depth + 1) params.delete(key);
+  }
+  return params;
+}
+
 /** A form or editor that opens in a dialog instead of showing inline (spec key `"open": "dialog"`). */
 export const opensInDialog = (b: Block): b is Extract<Block, { type: 'form' | 'editor' }> =>
   (b.type === 'form' || b.type === 'editor') && b.open === 'dialog';

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { visible, visibleBadges, coerceParam, actionApplies, formInitial, formParams, selectParams, selectCurrent, text, jobHeadline, JOB_ACTIVE, tabCount, activeTabId, layoutRows, primaryToolbarEntry, confirmTemplateContext, type PublicActionLike } from './layout';
+import { visible, visibleBadges, coerceParam, actionApplies, formInitial, formParams, selectParams, selectCurrent, text, jobHeadline, JOB_ACTIVE, tabCount, activeTabId, tabQueryKey, setActiveTabParam, layoutRows, primaryToolbarEntry, confirmTemplateContext, type PublicActionLike } from './layout';
 import { fillTemplate } from './spec';
 import type { Block, FormField } from './spec-v2';
 
@@ -103,6 +103,20 @@ describe('tabs', () => {
     expect(activeTabId(tabs, 'nope')).toBe('overview');
     expect(activeTabId(tabs, null)).toBe('overview');
     expect(activeTabId([], 'images')).toBeUndefined();
+  });
+  it('scopes nested tabs to their own query keys and clears deeper keys on a switch', () => {
+    expect(tabQueryKey(0)).toBe('tab');
+    expect(tabQueryKey(1)).toBe('tab2');
+    expect(tabQueryKey(2)).toBe('tab3');
+    const outer = setActiveTabParam(new URLSearchParams('tab=networks&tab2=bridges&tab3=vlan&keep=1'), 0, 'vms');
+    expect(outer.get('tab')).toBe('vms');
+    expect(outer.has('tab2')).toBe(false);
+    expect(outer.has('tab3')).toBe(false);
+    expect(outer.get('keep')).toBe('1');
+    const inner = setActiveTabParam(new URLSearchParams('tab=networks&tab2=bridges&tab3=vlan'), 1, 'vlans');
+    expect(inner.get('tab')).toBe('networks');
+    expect(inner.get('tab2')).toBe('vlans');
+    expect(inner.has('tab3')).toBe(false);
   });
 });
 
