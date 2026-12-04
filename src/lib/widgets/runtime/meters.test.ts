@@ -65,6 +65,9 @@ describe('value formats', () => {
     expect(formatValue(46.4, 'temp')).toBe('46°C');
     expect(formatValue(90061, 'duration')).toBe('1d 1h');
     expect(formatValue(89.94, 'percent')).toBe('89.9%');
+    expect(formatValue(true, 'yesno')).toBe('Yes');
+    expect(formatValue('false', 'yesno')).toBe('No');
+    expect(formatValue('unknown', 'yesno')).toBe('unknown');
   });
 
   it('keeps a value that is not a number as text', () => {

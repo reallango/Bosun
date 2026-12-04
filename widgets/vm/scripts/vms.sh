@@ -5,8 +5,9 @@
 # One JSON object:
 #   {"checked_at":ISO,"vms":[{...}],"running_vms":[{...}],"running":n,"total":n,"summary_text":"...",
 #    "backends":[{"id","name","ok","vm_count","note"}],"missing":[ids],"missing_text":"a, b"}
-# A row: backend, backend_name, id, name, state (running|paused|shut off|saved|other), vcpus, memory_mb, disk_gb,
-# uptime (seconds or null), uptime_text, detail_text, autostart (always|if-running|never|null), os, kind, access.
+# A row: backend, backend_name, id, name, state (running|paused|shut off|saved|other), vcpus, memory_mb, memory_text,
+# disk_gb, disk_text, uptime (seconds or null), uptime_text, detail_text, autostart (always|if-running|never|null), os,
+# kind, access.
 # The libvirt fragment (libvirt.sh) is included above this comment by the package.
 ids=${BOSUN_PARAM_backends:-}
 access=${BOSUN_PARAM_access:-}
@@ -40,6 +41,7 @@ old_ifs=$IFS
 for id in $(printf '%s' "$ids" | tr ',' ' '); do
   id=$(printf '%s' "$id" | tr -cd 'a-z0-9_')
   [ -n "$id" ] || continue
+  [ "$id" = none ] && continue
   case "$id" in
     libvirt) libvirt_rows ;;
     *) add_status "$id" false 0 "$(backend_name "$id") is not managed by this widget yet" no ;;

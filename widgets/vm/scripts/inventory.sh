@@ -24,15 +24,17 @@ fi
 isos=$(lv_json_isos 2>/dev/null)
 [ -n "$isos" ] || isos=''
 networks=''
+network_rows=''
 pools=''
 if [ "$usable" = true ]; then
   networks=$(lv_json_networks 2>/dev/null)
+  network_rows=$(lv_json_network_rows 2>/dev/null)
   pools=$(lv_json_pools 2>/dev/null)
 fi
 [ -n "$networks" ] || networks='{"value":"none","label":"None (no network)"}'
 swtpm=false; lv_swtpm && swtpm=true
 cloud_dir=$(lv_cloud_dir)
-printf '{"backend":"libvirt","usable":%s,"note":"%s","isos":[%s],"networks":[%s],"pools":[%s],"vm_path":"%s","cloud_folder":"%s","swtpm":%s,"cloud_supported":%s,"cloud_images":%s}\n' \
-  "$(bool "$usable")" "$(esc "$note")" "$isos" "$networks" "$pools" \
+printf '{"backend":"libvirt","usable":%s,"note":"%s","isos":[%s],"networks":[%s],"network_rows":[%s],"pools":[%s],"vm_path":"%s","cloud_folder":"%s","swtpm":%s,"cloud_supported":%s,"cloud_images":%s}\n' \
+  "$(bool "$usable")" "$(esc "$note")" "$isos" "$networks" "$network_rows" "$pools" \
   "$(esc "$(lv_default_pool_path)")" "$(esc "$cloud_dir")" "$(bool "$swtpm")" "$(bool "$usable")" "$(lv_json_cloud_images)"
 exit 0

@@ -21,7 +21,8 @@ export const VERSION_RE = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
 export const MAX_FILE_BYTES = 2 * 1024 * 1024;
 export const MAX_FILES_BYTES = 8 * 1024 * 1024;
 export const MAX_FILES = 100;
-export const MAX_SPEC_BYTES = 128 * 1024;
+// Headroom for declarative packages that combine several features (the VM package is one).
+export const MAX_SPEC_BYTES = 192 * 1024;
 const FILE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
 
 export interface PackageWidget {

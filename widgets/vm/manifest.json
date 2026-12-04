@@ -3,7 +3,7 @@
   "id": "vm",
   "name": "Virtual Machines",
   "version": "0.9.0",
-  "description": "Find the VM software on a Linux or Windows host and list its VMs with their state and resources. libvirt/KVM and Hyper-V are supported. Create a VM from an ISO or a cloud image, download an ISO, delete or control a VM, install the VM software, open a console, and manage the host's networks: libvirt networks, bridges, VLANs, Hyper-V switches and NAT networks.",
+  "description": "Find the VM software on a Linux or Windows host and list its VMs with their state and resources. libvirt/KVM and Hyper-V are supported; other software is only detected. Create a VM from an ISO or cloud image, download an ISO with a checksum, delete or control a VM, take and restore snapshots, install the VM software, open a graphical console, manage everything from a Manage page, and manage host networks: libvirt networks, bridges, VLANs, Hyper-V switches and NAT networks.",
   "author": "Bosun",
   "requires": {
     "api": 24
@@ -42,6 +42,15 @@
       "description": "Force a virtual machine off and reset it, which can lose unsaved data inside the guest.",
       "group": "Virtual Machines",
       "defaultLevel": "admin",
+      "risk": "high",
+      "scope": "server"
+    },
+    {
+      "id": "vm.snapshot",
+      "label": "Take and restore VM snapshots",
+      "description": "Take, revert, rename and delete virtual machine snapshots. Reverting to a snapshot discards the VM's current state.",
+      "group": "Virtual Machines",
+      "defaultLevel": "operator",
       "risk": "high",
       "scope": "server"
     },
@@ -142,7 +151,8 @@
                 "type": "string",
                 "maxLength": 200,
                 "pattern": "^[a-z_,]*$",
-                "description": "The usable backend ids the scan found, comma separated."
+                "description": "The usable backend ids the scan found, comma separated.",
+                "default": "none"
               },
               "access": {
                 "type": "string",
@@ -1299,6 +1309,344 @@
                 "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo."
               }
             }
+          },
+          "snapshots": {
+            "as": "service",
+            "timeoutSec": 120,
+            "linux": "scripts/snapshots.sh",
+            "windows": "scripts/snapshots.ps1",
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh",
+                "scripts/lib/libvirt_manage.sh",
+                "scripts/lib/snapshot.sh"
+              ],
+              "windows": [
+                "scripts/lib/hyperv_snapshots.ps1"
+              ]
+            },
+            "params": {
+              "backend": {
+                "type": "text",
+                "maxLength": 20,
+                "maxLines": 1,
+                "linePattern": "^(libvirt|hyperv)?$",
+                "default": "",
+                "description": "The backend to list; empty lists the usable ones."
+              },
+              "id": {
+                "type": "text",
+                "maxLength": 36,
+                "maxLines": 1,
+                "linePattern": "^([0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})?$",
+                "default": "",
+                "description": "One VM's id; empty lists every VM."
+              },
+              "backends": {
+                "type": "text",
+                "maxLength": 200,
+                "maxLines": 1,
+                "linePattern": "^[a-z_,]*$",
+                "default": "",
+                "description": "The usable backend ids the scan found, comma separated."
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[a-z]*$",
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo."
+              }
+            }
+          },
+          "snapshot_create": {
+            "as": "service",
+            "timeoutSec": 900,
+            "linux": "scripts/snapshot-create.sh",
+            "windows": "scripts/snapshot-create.ps1",
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh",
+                "scripts/lib/libvirt_manage.sh",
+                "scripts/lib/snapshot.sh"
+              ],
+              "windows": [
+                "scripts/lib/hyperv_snapshots.ps1"
+              ]
+            },
+            "params": {
+              "backend": {
+                "type": "string",
+                "values": [
+                  "libvirt",
+                  "hyperv"
+                ],
+                "maxLength": 20,
+                "description": "The backend the VM belongs to."
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The VM's id: the domain's UUID on libvirt, the VM's GUID on Hyper-V."
+              },
+              "name": {
+                "type": "text",
+                "maxLength": 100,
+                "maxLines": 1,
+                "linePattern": "^([A-Za-z0-9][A-Za-z0-9._ -]{0,99})?$",
+                "default": "",
+                "description": "The snapshot name; empty means bosun-YYYYMMDD-HHMMSS."
+              },
+              "description": {
+                "type": "text",
+                "maxLength": 300,
+                "maxLines": 1,
+                "default": "",
+                "description": "An optional description."
+              },
+              "memory": {
+                "type": "boolean",
+                "default": true,
+                "description": "Include the RAM state of a running VM."
+              },
+              "keep_last": {
+                "type": "text",
+                "maxLength": 2,
+                "maxLines": 1,
+                "linePattern": "^([1-9]|[1-4][0-9]|50)?$",
+                "default": "",
+                "description": "Keep only this many snapshots Bosun created; empty keeps all."
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[a-z]*$",
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo."
+              }
+            }
+          },
+          "snapshot_revert": {
+            "as": "service",
+            "timeoutSec": 600,
+            "linux": "scripts/snapshot-revert.sh",
+            "windows": "scripts/snapshot-revert.ps1",
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh",
+                "scripts/lib/libvirt_manage.sh",
+                "scripts/lib/snapshot.sh"
+              ],
+              "windows": [
+                "scripts/lib/hyperv_snapshots.ps1"
+              ]
+            },
+            "params": {
+              "backend": {
+                "type": "string",
+                "values": [
+                  "libvirt",
+                  "hyperv"
+                ],
+                "maxLength": 20,
+                "description": "The backend the VM belongs to."
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The VM's id: the domain's UUID on libvirt, the VM's GUID on Hyper-V."
+              },
+              "snapshot": {
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._ -]{0,99}$",
+                "description": "The snapshot's name."
+              },
+              "start_after": {
+                "type": "string",
+                "maxLength": 10,
+                "values": [
+                  "running",
+                  "paused",
+                  "off",
+                  "as-taken"
+                ],
+                "default": "as-taken",
+                "description": "The VM's state after the revert."
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[a-z]*$",
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo."
+              }
+            }
+          },
+          "snapshot_delete": {
+            "as": "service",
+            "timeoutSec": 900,
+            "linux": "scripts/snapshot-delete.sh",
+            "windows": "scripts/snapshot-delete.ps1",
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh",
+                "scripts/lib/libvirt_manage.sh",
+                "scripts/lib/snapshot.sh"
+              ],
+              "windows": [
+                "scripts/lib/hyperv_snapshots.ps1"
+              ]
+            },
+            "params": {
+              "backend": {
+                "type": "string",
+                "values": [
+                  "libvirt",
+                  "hyperv"
+                ],
+                "maxLength": 20,
+                "description": "The backend the VM belongs to."
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The VM's id: the domain's UUID on libvirt, the VM's GUID on Hyper-V."
+              },
+              "snapshot": {
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._ -]{0,99}$",
+                "description": "The snapshot's name."
+              },
+              "children": {
+                "type": "boolean",
+                "default": false,
+                "description": "Also delete the snapshot's descendants."
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[a-z]*$",
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo."
+              }
+            }
+          },
+          "snapshot_rename": {
+            "as": "service",
+            "timeoutSec": 300,
+            "linux": "scripts/snapshot-rename.sh",
+            "windows": "scripts/snapshot-rename.ps1",
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh",
+                "scripts/lib/libvirt_manage.sh",
+                "scripts/lib/snapshot.sh"
+              ],
+              "windows": [
+                "scripts/lib/hyperv_snapshots.ps1"
+              ]
+            },
+            "params": {
+              "backend": {
+                "type": "string",
+                "values": [
+                  "libvirt",
+                  "hyperv"
+                ],
+                "maxLength": 20,
+                "description": "The backend the VM belongs to."
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The VM's id: the domain's UUID on libvirt, the VM's GUID on Hyper-V."
+              },
+              "snapshot": {
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._ -]{0,99}$",
+                "description": "The snapshot's name."
+              },
+              "new_name": {
+                "type": "text",
+                "maxLength": 100,
+                "maxLines": 1,
+                "linePattern": "^([A-Za-z0-9][A-Za-z0-9._ -]{0,99})?$",
+                "default": "",
+                "description": "The new name; empty keeps the current name."
+              },
+              "description": {
+                "type": "text",
+                "maxLength": 300,
+                "maxLines": 1,
+                "default": "",
+                "description": "The new description; empty clears it."
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[a-z]*$",
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo."
+              }
+            }
+          },
+          "checkpoint_settings": {
+            "as": "service",
+            "timeoutSec": 120,
+            "linux": "scripts/checkpoint-settings.sh",
+            "windows": "scripts/checkpoint-settings.ps1",
+            "include": {
+              "windows": [
+                "scripts/lib/hyperv_snapshots.ps1"
+              ]
+            },
+            "params": {
+              "backend": {
+                "type": "string",
+                "values": [
+                  "libvirt",
+                  "hyperv"
+                ],
+                "maxLength": 20,
+                "description": "The backend the VM belongs to."
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The VM's id: the domain's UUID on libvirt, the VM's GUID on Hyper-V."
+              },
+              "checkpoint_type": {
+                "type": "text",
+                "maxLength": 20,
+                "maxLines": 1,
+                "linePattern": "^(Standard|Production|ProductionOnly)?$",
+                "default": "",
+                "description": "Standard, Production or ProductionOnly; empty keeps it."
+              },
+              "auto_checkpoints": {
+                "type": "text",
+                "maxLength": 5,
+                "maxLines": 1,
+                "linePattern": "^(true|false)?$",
+                "default": "",
+                "description": "Automatic checkpoints on or off; empty keeps it."
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[a-z]*$",
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo."
+              }
+            }
           }
         },
         "data": {
@@ -2428,7 +2776,7 @@
           },
           {
             "id": "settings_open",
-            "label": "Hardware & network\u2026",
+            "label": "Hardware & network…",
             "permission": "vm.manage",
             "kind": "screen",
             "icon": "settings",
@@ -3557,6 +3905,473 @@
             "kind": "screen",
             "screen": "nat_create",
             "after": "none"
+          },
+          {
+            "id": "snapshot_create",
+            "label": "Take snapshot",
+            "description": "Take a snapshot of this VM. Internal when libvirt allows it; otherwise an external overlay is made next to the disk.",
+            "permission": "vm.snapshot",
+            "icon": "plus",
+            "kind": "script",
+            "variants": [
+              {
+                "script": "snapshot_create"
+              }
+            ],
+            "params": {
+              "backend": {
+                "type": "string",
+                "values": [
+                  "libvirt",
+                  "hyperv"
+                ],
+                "maxLength": 20,
+                "description": "The backend the VM belongs to."
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The VM's id: the domain's UUID on libvirt, the VM's GUID on Hyper-V."
+              },
+              "name": {
+                "type": "text",
+                "maxLength": 100,
+                "maxLines": 1,
+                "linePattern": "^([A-Za-z0-9][A-Za-z0-9._ -]{0,99})?$",
+                "default": "",
+                "description": "The snapshot name; empty means bosun-YYYYMMDD-HHMMSS."
+              },
+              "description": {
+                "type": "text",
+                "maxLength": 300,
+                "maxLines": 1,
+                "default": "",
+                "description": "An optional description."
+              },
+              "memory": {
+                "type": "boolean",
+                "default": true,
+                "description": "Include the RAM state of a running VM."
+              },
+              "keep_last": {
+                "type": "text",
+                "maxLength": 2,
+                "maxLines": 1,
+                "linePattern": "^([1-9]|[1-4][0-9]|50)?$",
+                "default": "",
+                "description": "Keep only this many snapshots Bosun created; empty keeps all."
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[a-z]*$",
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo."
+              }
+            },
+            "target": {
+              "kind": "vm",
+              "param": "id"
+            },
+            "after": "refresh",
+            "invalidates": [
+              "snapshots",
+              "vms"
+            ]
+          },
+          {
+            "id": "snapshot_revert",
+            "label": "Revert to this",
+            "description": "Revert the VM to this snapshot. Its current state is lost.",
+            "permission": "vm.snapshot",
+            "icon": "rotate-cw",
+            "kind": "script",
+            "variants": [
+              {
+                "script": "snapshot_revert"
+              }
+            ],
+            "params": {
+              "backend": {
+                "type": "string",
+                "values": [
+                  "libvirt",
+                  "hyperv"
+                ],
+                "maxLength": 20,
+                "description": "The backend the VM belongs to.",
+                "from": "backend"
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The VM's id: the domain's UUID on libvirt, the VM's GUID on Hyper-V.",
+                "from": "vm_id"
+              },
+              "snapshot": {
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._ -]{0,99}$",
+                "description": "The snapshot's name.",
+                "from": "name"
+              },
+              "start_after": {
+                "type": "string",
+                "maxLength": 10,
+                "values": [
+                  "running",
+                  "paused",
+                  "off",
+                  "as-taken"
+                ],
+                "default": "as-taken",
+                "description": "The VM's state after the revert."
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[a-z]*$",
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo.",
+                "from": "access"
+              }
+            },
+            "target": {
+              "kind": "vm",
+              "param": "id"
+            },
+            "after": "refresh",
+            "invalidates": [
+              "snapshots",
+              "vms"
+            ],
+            "confirm": {
+              "title": "Revert {vm_name} to {name}?",
+              "text": "Its current state is lost.",
+              "destructive": true
+            },
+            "when": {
+              "all": [
+                {
+                  "field": "backend",
+                  "in": [
+                    "libvirt",
+                    "hyperv"
+                  ]
+                },
+                {
+                  "field": "revertible",
+                  "equals": true
+                }
+              ]
+            }
+          },
+          {
+            "id": "snapshot_delete",
+            "label": "Delete snapshot",
+            "description": "Delete this snapshot. Its disks are merged back and the VM's current state is kept.",
+            "permission": "vm.snapshot",
+            "icon": "trash-2",
+            "kind": "script",
+            "variants": [
+              {
+                "script": "snapshot_delete"
+              }
+            ],
+            "params": {
+              "backend": {
+                "type": "string",
+                "values": [
+                  "libvirt",
+                  "hyperv"
+                ],
+                "maxLength": 20,
+                "description": "The backend the VM belongs to.",
+                "from": "backend"
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The VM's id: the domain's UUID on libvirt, the VM's GUID on Hyper-V.",
+                "from": "vm_id"
+              },
+              "snapshot": {
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._ -]{0,99}$",
+                "description": "The snapshot's name.",
+                "from": "name"
+              },
+              "children": {
+                "type": "boolean",
+                "default": false,
+                "description": "Also delete the snapshot's descendants."
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[a-z]*$",
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo.",
+                "from": "access"
+              }
+            },
+            "target": {
+              "kind": "vm",
+              "param": "id"
+            },
+            "after": "refresh",
+            "invalidates": [
+              "snapshots",
+              "vms"
+            ],
+            "confirm": {
+              "title": "Delete the snapshot {name} of {vm_name}?",
+              "text": "The snapshot is removed and its disks are merged back. The VM's current state is kept.",
+              "destructive": true
+            },
+            "when": {
+              "field": "backend",
+              "in": [
+                "libvirt",
+                "hyperv"
+              ]
+            }
+          },
+          {
+            "id": "snapshot_delete_tree",
+            "label": "Delete with children",
+            "description": "Delete this snapshot and every descendant. The VM's current state is kept.",
+            "permission": "vm.snapshot",
+            "icon": "trash-2",
+            "kind": "script",
+            "variants": [
+              {
+                "script": "snapshot_delete",
+                "args": {
+                  "children": "literal:true"
+                }
+              }
+            ],
+            "params": {
+              "backend": {
+                "type": "string",
+                "values": [
+                  "libvirt",
+                  "hyperv"
+                ],
+                "maxLength": 20,
+                "description": "The backend the VM belongs to.",
+                "from": "backend"
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The VM's id: the domain's UUID on libvirt, the VM's GUID on Hyper-V.",
+                "from": "vm_id"
+              },
+              "snapshot": {
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._ -]{0,99}$",
+                "description": "The snapshot's name.",
+                "from": "name"
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[a-z]*$",
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo.",
+                "from": "access"
+              }
+            },
+            "target": {
+              "kind": "vm",
+              "param": "id"
+            },
+            "after": "refresh",
+            "invalidates": [
+              "snapshots",
+              "vms"
+            ],
+            "confirm": {
+              "title": "Delete the snapshot {name} and its children of {vm_name}?",
+              "text": "The snapshot and every descendant are removed and their disks merged back. The VM's current state is kept.",
+              "destructive": true
+            },
+            "when": {
+              "field": "backend",
+              "in": [
+                "libvirt",
+                "hyperv"
+              ]
+            }
+          },
+          {
+            "id": "snapshot_rename",
+            "label": "Rename snapshot",
+            "description": "Rename a snapshot and/or change its description.",
+            "permission": "vm.snapshot",
+            "icon": "pencil",
+            "kind": "script",
+            "variants": [
+              {
+                "script": "snapshot_rename"
+              }
+            ],
+            "params": {
+              "backend": {
+                "type": "string",
+                "values": [
+                  "libvirt",
+                  "hyperv"
+                ],
+                "maxLength": 20,
+                "description": "The backend the VM belongs to."
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The VM's id: the domain's UUID on libvirt, the VM's GUID on Hyper-V."
+              },
+              "snapshot": {
+                "type": "string",
+                "maxLength": 100,
+                "pattern": "^[A-Za-z0-9][A-Za-z0-9._ -]{0,99}$",
+                "description": "The snapshot's name."
+              },
+              "new_name": {
+                "type": "text",
+                "maxLength": 100,
+                "maxLines": 1,
+                "linePattern": "^([A-Za-z0-9][A-Za-z0-9._ -]{0,99})?$",
+                "default": "",
+                "description": "The new name; empty keeps the current name."
+              },
+              "description": {
+                "type": "text",
+                "maxLength": 300,
+                "maxLines": 1,
+                "default": "",
+                "description": "The new description; empty clears it."
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[a-z]*$",
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo."
+              }
+            },
+            "target": {
+              "kind": "vm",
+              "param": "id"
+            },
+            "after": "refresh",
+            "invalidates": [
+              "snapshots",
+              "vms"
+            ]
+          },
+          {
+            "id": "checkpoint_settings",
+            "label": "Checkpoint settings",
+            "description": "Change the checkpoint type and automatic checkpoints of a Hyper-V VM.",
+            "permission": "vm.snapshot",
+            "icon": "settings",
+            "kind": "script",
+            "variants": [
+              {
+                "script": "checkpoint_settings"
+              }
+            ],
+            "params": {
+              "backend": {
+                "type": "string",
+                "values": [
+                  "libvirt",
+                  "hyperv"
+                ],
+                "maxLength": 20,
+                "description": "The backend the VM belongs to."
+              },
+              "id": {
+                "type": "string",
+                "maxLength": 36,
+                "pattern": "^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}$",
+                "description": "The VM's id: the domain's UUID on libvirt, the VM's GUID on Hyper-V."
+              },
+              "checkpoint_type": {
+                "type": "text",
+                "maxLength": 20,
+                "maxLines": 1,
+                "linePattern": "^(Standard|Production|ProductionOnly)?$",
+                "default": "",
+                "description": "Standard, Production or ProductionOnly; empty keeps it."
+              },
+              "auto_checkpoints": {
+                "type": "text",
+                "maxLength": 5,
+                "maxLines": 1,
+                "linePattern": "^(true|false)?$",
+                "default": "",
+                "description": "Automatic checkpoints on or off; empty keeps it."
+              },
+              "access": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[a-z]*$",
+                "default": "direct",
+                "description": "How the scan reaches the VM tools: empty, or sudo for passwordless sudo."
+              }
+            },
+            "target": {
+              "kind": "vm",
+              "param": "id"
+            },
+            "after": "refresh",
+            "invalidates": [
+              "snapshots",
+              "vms"
+            ]
+          },
+          {
+            "id": "snapshots_open",
+            "label": "Snapshots",
+            "description": "Take, revert, rename and delete this VM's snapshots.",
+            "permission": "vm.view",
+            "kind": "screen",
+            "screen": "snapshots",
+            "icon": "layers",
+            "when": {
+              "field": "backend",
+              "in": [
+                "libvirt",
+                "hyperv"
+              ]
+            }
+          },
+          {
+            "id": "snapshot_rename_open",
+            "label": "Rename…",
+            "description": "Rename this snapshot or change its description.",
+            "permission": "vm.snapshot",
+            "kind": "screen",
+            "screen": "snapshot_rename",
+            "icon": "pencil",
+            "when": {
+              "field": "backend",
+              "in": [
+                "libvirt",
+                "hyperv"
+              ]
+            }
           }
         ],
         "datasets": {
@@ -3573,6 +4388,11 @@
           "networks": {
             "script": "networks",
             "cacheSec": 15,
+            "permission": "vm.view"
+          },
+          "snapshots": {
+            "script": "snapshots",
+            "cacheSec": 0,
             "permission": "vm.view"
           }
         },
@@ -3608,7 +4428,7 @@
             },
             {
               "type": "text",
-              "text": "Checking the usable backends\u2026",
+              "text": "Checking the usable backends…",
               "when": {
                 "all": [
                   {
@@ -3855,6 +4675,7 @@
                         "console",
                         "enable_console",
                         "settings_open",
+                        "snapshots_open",
                         "delete"
                       ],
                       "inline": {
@@ -3968,7 +4789,8 @@
                   "items": [
                     {
                       "label": "Scanned",
-                      "value": "{config.vm.scanned_at}"
+                      "value": "{config.vm.scanned_at}",
+                      "format": "ago"
                     },
                     {
                       "label": "Usable backends",
@@ -4644,7 +5466,7 @@
           "settings": {
             "kind": "dialog",
             "size": "lg",
-            "title": "Hardware & network \u2014 {context.name}",
+            "title": "Hardware & network — {context.name}",
             "description": "Change CPUs, memory, dynamic memory or network adapters of {context.name}.",
             "load": {
               "inventory": {
@@ -4823,6 +5645,165 @@
                     "label": "Network"
                   }
                 ]
+              },
+              {
+                "type": "notice",
+                "level": "info",
+                "text": "On Hyper-V, CPU, memory and dynamic memory changes need the VM powered off; on libvirt they take effect at the next boot. Network changes can be made while it runs (Hyper-V generation 1 VMs: only connect/disconnect)."
+              },
+              {
+                "type": "editor",
+                "fields": [
+                  {
+                    "name": "backend",
+                    "label": "Backend",
+                    "input": "text",
+                    "value": "context.backend",
+                    "transient": true,
+                    "when": {
+                      "field": "values.backend",
+                      "equals": "__never__"
+                    },
+                    "tab": "hardware"
+                  },
+                  {
+                    "name": "h_hw",
+                    "label": "Hardware",
+                    "input": "heading",
+                    "tab": "hardware"
+                  },
+                  {
+                    "name": "cpus",
+                    "label": "vCPUs",
+                    "input": "number",
+                    "value": "context.vcpus",
+                    "help": "Leave as is to keep the current count.",
+                    "tab": "hardware"
+                  },
+                  {
+                    "name": "memory_mb",
+                    "label": "Memory (MiB)",
+                    "input": "number",
+                    "value": "context.memory_mb",
+                    "help": "Startup memory, in 256 MiB steps.",
+                    "tab": "hardware"
+                  },
+                  {
+                    "name": "dynamic_memory",
+                    "label": "Dynamic memory (Hyper-V)",
+                    "input": "select",
+                    "value": "context.dynamic_memory",
+                    "default": "",
+                    "options": [
+                      {
+                        "value": "",
+                        "label": "Leave unchanged"
+                      },
+                      {
+                        "value": "true",
+                        "label": "On"
+                      },
+                      {
+                        "value": "false",
+                        "label": "Off"
+                      }
+                    ],
+                    "when": {
+                      "field": "values.backend",
+                      "equals": "hyperv"
+                    },
+                    "tab": "hardware"
+                  },
+                  {
+                    "name": "h_net",
+                    "label": "Network",
+                    "input": "heading",
+                    "tab": "network"
+                  },
+                  {
+                    "name": "nic_action",
+                    "label": "Adapter action",
+                    "input": "select",
+                    "default": "",
+                    "options": [
+                      {
+                        "value": "",
+                        "label": "Leave unchanged"
+                      },
+                      {
+                        "value": "add",
+                        "label": "Add an adapter"
+                      },
+                      {
+                        "value": "connect",
+                        "label": "Connect an adapter"
+                      },
+                      {
+                        "value": "disconnect",
+                        "label": "Disconnect an adapter"
+                      },
+                      {
+                        "value": "remove",
+                        "label": "Remove an adapter"
+                      }
+                    ],
+                    "help": "Network changes can be made while it runs; Hyper-V Gen 1 add/remove needs Off.",
+                    "tab": "network"
+                  },
+                  {
+                    "name": "network",
+                    "label": "Network",
+                    "input": "select",
+                    "default": "none",
+                    "optionsFrom": {
+                      "path": "datasets.inventory.networks",
+                      "value": "value",
+                      "label": "label"
+                    },
+                    "help": "The switch, libvirt network or host bridge for add/connect.",
+                    "tab": "network"
+                  },
+                  {
+                    "name": "nic",
+                    "label": "Adapter",
+                    "input": "select",
+                    "default": "",
+                    "optionsFrom": {
+                      "path": "context.nics",
+                      "value": "id",
+                      "label": "label"
+                    },
+                    "help": "Hyper-V adapter name or libvirt MAC; used by connect, disconnect and remove.",
+                    "tab": "network"
+                  }
+                ],
+                "submits": [
+                  {
+                    "action": "settings",
+                    "label": "Apply changes",
+                    "params": {
+                      "backend": "context.backend",
+                      "id": "context.id",
+                      "cpus": "values.cpus",
+                      "memory_mb": "values.memory_mb",
+                      "dynamic_memory": "values.dynamic_memory",
+                      "nic_action": "values.nic_action",
+                      "network": "values.network",
+                      "nic": "values.nic",
+                      "access": "config.vm.access"
+                    }
+                  }
+                ],
+                "tabs": [
+                  {
+                    "id": "hardware",
+                    "label": "Hardware"
+                  },
+                  {
+                    "id": "network",
+                    "label": "Network"
+                  }
+                ]
               }
             ]
           },
@@ -4905,7 +5886,7 @@
           },
           "networks": {
             "kind": "page",
-            "title": "Host networks \u2014 {server.name}",
+            "title": "Host networks — {server.name}",
             "description": "Physical NICs, bridges and VLANs, plus {datasets.networks.platform_label} networks of this host.",
             "size": "xl",
             "load": {
@@ -6478,6 +7459,1828 @@
                 ]
               }
             ]
+          },
+          "snapshots": {
+            "kind": "dialog",
+            "size": "xl",
+            "title": "Snapshots — {context.name}",
+            "description": "Take, revert, rename and delete the snapshots of {context.name}. Reverting discards its current state.",
+            "load": {
+              "snapshots": {
+                "dataset": "snapshots",
+                "args": {
+                  "backend": "context.backend",
+                  "id": "context.id",
+                  "access": "config.vm.access"
+                }
+              }
+            },
+            "blocks": [
+              {
+                "type": "notice",
+                "level": "warning",
+                "text": "Reverting to a snapshot discards everything the VM has done since it was taken."
+              },
+              {
+                "type": "jobProgress"
+              },
+              {
+                "type": "view",
+                "path": "datasets.snapshots.rows",
+                "view": {
+                  "type": "table",
+                  "empty": "No snapshots yet",
+                  "summary": [
+                    {
+                      "label": "snapshots"
+                    }
+                  ],
+                  "filter": {
+                    "fields": [
+                      "name",
+                      "description",
+                      "created_at"
+                    ],
+                    "placeholder": "Filter"
+                  },
+                  "defaultSort": {
+                    "column": "Created",
+                    "dir": "desc"
+                  },
+                  "columns": [
+                    {
+                      "title": "Name",
+                      "value": "{name}",
+                      "format": "text",
+                      "sort": "name"
+                    },
+                    {
+                      "title": "Created",
+                      "value": "{created_at}",
+                      "format": "ago",
+                      "sort": "created_at"
+                    },
+                    {
+                      "title": "State",
+                      "value": "{state}",
+                      "format": "badge",
+                      "tones": {
+                        "running": "success",
+                        "paused": "warning"
+                      }
+                    },
+                    {
+                      "title": "Revert",
+                      "value": "{revert_text}",
+                      "format": "text",
+                      "hideBelow": "md"
+                    },
+                    {
+                      "title": "Memory",
+                      "value": "{memory_text}",
+                      "format": "text"
+                    },
+                    {
+                      "title": "Kind",
+                      "value": "{kind}",
+                      "format": "badge"
+                    },
+                    {
+                      "title": "Description",
+                      "value": "{description}",
+                      "format": "text",
+                      "hideBelow": "md"
+                    },
+                    {
+                      "title": "Current",
+                      "value": "{current_text}",
+                      "format": "text"
+                    },
+                    {
+                      "title": "Created by",
+                      "value": "{created_by_text}",
+                      "format": "text",
+                      "hideBelow": "md"
+                    }
+                  ],
+                  "rowActions": [
+                    "snapshot_revert",
+                    "snapshot_rename_open",
+                    "snapshot_delete",
+                    "snapshot_delete_tree"
+                  ]
+                }
+              },
+              {
+                "type": "editor",
+                "fields": [
+                  {
+                    "name": "name",
+                    "label": "Name",
+                    "input": "text",
+                    "placeholder": "bosun-YYYYMMDD-HHMMSS"
+                  },
+                  {
+                    "name": "description",
+                    "label": "Description",
+                    "input": "text"
+                  },
+                  {
+                    "name": "memory",
+                    "label": "Include memory (a running VM)",
+                    "input": "checkbox",
+                    "default": "true"
+                  },
+                  {
+                    "name": "keep_last",
+                    "label": "Keep only the last",
+                    "input": "number",
+                    "placeholder": "keep all",
+                    "help": "1-50; empty keeps every snapshot. Only snapshots Bosun created are removed."
+                  }
+                ],
+                "submits": [
+                  {
+                    "action": "snapshot_create",
+                    "label": "Take snapshot",
+                    "style": "primary",
+                    "params": {
+                      "backend": "context.backend",
+                      "id": "context.id",
+                      "name": "values.name",
+                      "description": "values.description",
+                      "memory": "values.memory",
+                      "keep_last": "values.keep_last",
+                      "access": "config.vm.access"
+                    }
+                  }
+                ]
+              },
+              {
+                "type": "section",
+                "title": "Checkpoint settings",
+                "defaultOpen": false,
+                "when": {
+                  "field": "context.backend",
+                  "equals": "hyperv"
+                },
+                "blocks": [
+                  {
+                    "type": "kv",
+                    "items": [
+                      {
+                        "label": "Checkpoint type",
+                        "value": "{datasets.snapshots.vm.checkpoint_type}",
+                        "format": "text"
+                      },
+                      {
+                        "label": "Automatic checkpoints",
+                        "value": "{datasets.snapshots.vm.auto_checkpoints_text}",
+                        "format": "text"
+                      }
+                    ],
+                    "when": {
+                      "field": "context.backend",
+                      "equals": "hyperv"
+                    }
+                  },
+                  {
+                    "type": "editor",
+                    "when": {
+                      "field": "context.backend",
+                      "equals": "hyperv"
+                    },
+                    "fields": [
+                      {
+                        "name": "backend",
+                        "label": "Backend",
+                        "input": "text",
+                        "value": "context.backend",
+                        "transient": true,
+                        "when": {
+                          "field": "values.backend",
+                          "equals": "__never__"
+                        }
+                      },
+                      {
+                        "name": "checkpoint_type",
+                        "label": "Checkpoint type",
+                        "input": "select",
+                        "value": "datasets.snapshots.vm.checkpoint_type",
+                        "options": [
+                          {
+                            "value": "Standard",
+                            "label": "Standard (includes memory)"
+                          },
+                          {
+                            "value": "Production",
+                            "label": "Production (no memory)"
+                          },
+                          {
+                            "value": "ProductionOnly",
+                            "label": "Production only (no memory)"
+                          }
+                        ]
+                      },
+                      {
+                        "name": "auto_checkpoints",
+                        "label": "Automatic checkpoints",
+                        "input": "select",
+                        "default": "",
+                        "options": [
+                          {
+                            "value": "",
+                            "label": "Leave unchanged"
+                          },
+                          {
+                            "value": "true",
+                            "label": "On"
+                          },
+                          {
+                            "value": "false",
+                            "label": "Off"
+                          }
+                        ]
+                      }
+                    ],
+                    "submits": [
+                      {
+                        "action": "checkpoint_settings",
+                        "label": "Save checkpoint settings",
+                        "style": "primary",
+                        "params": {
+                          "backend": "context.backend",
+                          "id": "context.id",
+                          "checkpoint_type": "values.checkpoint_type",
+                          "auto_checkpoints": "values.auto_checkpoints",
+                          "access": "config.vm.access"
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
+          },
+          "snapshot_rename": {
+            "kind": "dialog",
+            "size": "md",
+            "title": "Rename {context.name}",
+            "description": "Rename the snapshot or change its description.",
+            "load": {},
+            "blocks": [
+              {
+                "type": "jobProgress"
+              },
+              {
+                "type": "editor",
+                "fields": [
+                  {
+                    "name": "new_name",
+                    "label": "New name",
+                    "input": "text",
+                    "value": "context.name",
+                    "required": true
+                  },
+                  {
+                    "name": "description",
+                    "label": "Description",
+                    "input": "text",
+                    "value": "context.description"
+                  }
+                ],
+                "submits": [
+                  {
+                    "action": "snapshot_rename",
+                    "label": "Save",
+                    "style": "primary",
+                    "params": {
+                      "backend": "context.backend",
+                      "id": "context.id",
+                      "snapshot": "context.name",
+                      "new_name": "values.new_name",
+                      "description": "values.description",
+                      "access": "config.vm.access"
+                    }
+                  }
+                ],
+                "tabs": [
+                  {
+                    "id": "rename",
+                    "label": "Rename"
+                  }
+                ]
+              }
+            ]
+          },
+          "manage": {
+            "kind": "page",
+            "title": "Virtual machines on {server.name}",
+            "description": "VMs, snapshots, images, networks and the backend of this host.",
+            "load": {
+              "vms": {
+                "dataset": "vms",
+                "args": {
+                  "backends": "config.vm.usable_csv",
+                  "access": "config.vm.access"
+                }
+              },
+              "inventory": {
+                "dataset": "inventory",
+                "args": {
+                  "access": "config.vm.access"
+                }
+              },
+              "snapshots": {
+                "dataset": "snapshots",
+                "args": {
+                  "backends": "config.vm.usable_csv",
+                  "access": "config.vm.access"
+                }
+              },
+              "networks": {
+                "dataset": "networks",
+                "args": {
+                  "access": "config.vm.access"
+                }
+              }
+            },
+            "blocks": [
+              {
+                "type": "jobProgress"
+              },
+              {
+                "type": "tabs",
+                "tabs": [
+                  {
+                    "id": "overview",
+                    "label": "Overview",
+                    "blocks": [
+                      {
+                        "type": "notice",
+                        "level": "info",
+                        "text": "Not scanned yet. Scan this server to find VM software.",
+                        "when": {
+                          "field": "config.vm.scanned_at",
+                          "exists": false
+                        },
+                        "action": "scan",
+                        "actionLabel": "Scan"
+                      },
+                      {
+                        "type": "notice",
+                        "level": "warning",
+                        "text": "No usable VM software found. The scan below says why.",
+                        "when": {
+                          "all": [
+                            {
+                              "field": "config.vm.scanned_at",
+                              "exists": true
+                            },
+                            {
+                              "field": "config.vm.usable_count",
+                              "equals": 0
+                            },
+                            {
+                              "field": "config.vm.restart_required",
+                              "notEquals": true
+                            },
+                            {
+                              "field": "config.vm.install_result.ok",
+                              "notEquals": true
+                            }
+                          ]
+                        },
+                        "action": "rescan",
+                        "actionLabel": "Rescan"
+                      },
+                      {
+                        "type": "notice",
+                        "level": "info",
+                        "text": "This host was scanned by an older package, so Bosun does not know whether it can create VMs. Rescan to enable the create buttons.",
+                        "when": {
+                          "all": [
+                            {
+                              "field": "config.vm.scanned_at",
+                              "exists": true
+                            },
+                            {
+                              "field": "config.vm.creatable",
+                              "exists": false
+                            }
+                          ]
+                        },
+                        "action": "rescan",
+                        "actionLabel": "Rescan"
+                      },
+                      {
+                        "type": "notice",
+                        "level": "warning",
+                        "text": "A restart is required to finish installing Hyper-V. Restart now, then Rescan.",
+                        "when": {
+                          "field": "config.vm.restart_required",
+                          "equals": true
+                        },
+                        "action": "restart_now",
+                        "actionLabel": "Restart now"
+                      },
+                      {
+                        "type": "notice",
+                        "level": "info",
+                        "text": "{datasets.snapshots.note}",
+                        "when": {
+                          "field": "datasets.snapshots.note",
+                          "exists": true
+                        }
+                      },
+                      {
+                        "type": "notice",
+                        "level": "info",
+                        "text": "Some VMs have no graphical console. Enable console adds a local VNC console (or uses the Hyper-V snapshot console).",
+                        "when": {
+                          "count": {
+                            "path": "datasets.vms.vms",
+                            "where": {
+                              "field": "console_available",
+                              "equals": false
+                            }
+                          },
+                          "gt": 0
+                        }
+                      },
+                      {
+                        "type": "notice",
+                        "level": "warning",
+                        "text": "Some Hyper-V VMs have checkpoints disabled, so they cannot take a snapshot. Enable them in Checkpoint settings.",
+                        "when": {
+                          "count": {
+                            "path": "datasets.snapshots.rows",
+                            "where": {
+                              "field": "checkpoint_type",
+                              "equals": "Disabled"
+                            }
+                          },
+                          "gt": 0
+                        }
+                      },
+                      {
+                        "type": "buttons",
+                        "actions": [
+                          "new_iso",
+                          "new_cloud",
+                          "download_iso_open",
+                          "fetch_image_open"
+                        ]
+                      },
+                      {
+                        "type": "stat",
+                        "items": [
+                          {
+                            "label": "Running",
+                            "value": "{datasets.vms.running}",
+                            "sub": "of {datasets.vms.total}",
+                            "tab": "vms"
+                          },
+                          {
+                            "label": "VMs",
+                            "value": "{datasets.vms.total}",
+                            "tab": "vms"
+                          },
+                          {
+                            "label": "Usable backends",
+                            "value": "{config.vm.usable_count}",
+                            "tab": "backend"
+                          },
+                          {
+                            "label": "Snapshots",
+                            "count": {
+                              "path": "datasets.snapshots.rows"
+                            },
+                            "sub": "on this host",
+                            "tab": "snapshots"
+                          },
+                          {
+                            "label": "ISOs",
+                            "count": {
+                              "path": "datasets.inventory.isos"
+                            },
+                            "sub": "in the ISO folders",
+                            "tab": "images"
+                          }
+                        ]
+                      },
+                      {
+                        "type": "kv",
+                        "items": [
+                          {
+                            "label": "Scanned",
+                            "value": "{config.vm.scanned_at}",
+                            "format": "ago"
+                          },
+                          {
+                            "label": "Access",
+                            "value": "{config.vm.access}",
+                            "format": "text"
+                          },
+                          {
+                            "label": "OS",
+                            "value": "{config.vm.host.os}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.os",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Edition",
+                            "value": "{config.vm.host.edition}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.edition",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Hyper-V enabled",
+                            "value": "{config.vm.host.hyperv_enabled}",
+                            "format": "yesno",
+                            "when": {
+                              "field": "config.vm.host.hyperv_enabled",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Hyper-V capable",
+                            "value": "{config.vm.host.hyperv_capable}",
+                            "format": "yesno",
+                            "when": {
+                              "field": "config.vm.host.hyperv_capable",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Firmware virtualization",
+                            "value": "{config.vm.host.virtualization_firmware_enabled}",
+                            "format": "yesno",
+                            "when": {
+                              "field": "config.vm.host.virtualization_firmware_enabled",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Hypervisor present",
+                            "value": "{config.vm.host.hypervisor_present}",
+                            "format": "yesno",
+                            "when": {
+                              "field": "config.vm.host.hypervisor_present",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "KVM",
+                            "value": "{config.vm.host.kvm}",
+                            "format": "yesno",
+                            "when": {
+                              "field": "config.vm.host.kvm",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "CPU virtualization",
+                            "value": "{config.vm.host.cpu_virt}",
+                            "format": "yesno",
+                            "when": {
+                              "field": "config.vm.host.cpu_virt",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Nested virtualization",
+                            "value": "{config.vm.host.nested}",
+                            "format": "yesno",
+                            "when": {
+                              "field": "config.vm.host.nested",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Is a VM",
+                            "value": "{config.vm.host.is_vm}",
+                            "format": "yesno",
+                            "when": {
+                              "field": "config.vm.host.is_vm",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Virtualization",
+                            "value": "{config.vm.host.virt}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.virt",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Distribution family",
+                            "value": "{config.vm.host.id_like}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.id_like",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Package manager",
+                            "value": "{config.vm.host.package_manager}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.package_manager",
+                              "exists": true
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "type": "notice",
+                        "level": "info",
+                        "text": "{config.vm.install.message}",
+                        "when": {
+                          "all": [
+                            {
+                              "field": "config.vm.usable_count",
+                              "equals": 0
+                            },
+                            {
+                              "field": "config.vm.install",
+                              "exists": true
+                            },
+                            {
+                              "field": "config.vm.restart_required",
+                              "notEquals": true
+                            },
+                            {
+                              "field": "config.vm.install_result.ok",
+                              "notEquals": true
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "type": "buttons",
+                        "actions": [
+                          "install"
+                        ],
+                        "when": {
+                          "all": [
+                            {
+                              "field": "config.vm.install.offer",
+                              "equals": true
+                            },
+                            {
+                              "field": "config.vm.restart_required",
+                              "notEquals": true
+                            },
+                            {
+                              "field": "config.vm.install_result.ok",
+                              "notEquals": true
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "type": "buttons",
+                        "actions": [
+                          "scan"
+                        ],
+                        "when": {
+                          "field": "config.vm.scanned_at",
+                          "exists": false
+                        }
+                      },
+                      {
+                        "type": "buttons",
+                        "actions": [
+                          "rescan"
+                        ],
+                        "when": {
+                          "field": "config.vm.scanned_at",
+                          "exists": true
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "id": "vms",
+                    "label": "Virtual machines",
+                    "count": "datasets.vms.vms",
+                    "blocks": [
+                      {
+                        "type": "notice",
+                        "level": "warning",
+                        "text": "No usable VM software found. The scan below says why.",
+                        "when": {
+                          "all": [
+                            {
+                              "field": "config.vm.scanned_at",
+                              "exists": true
+                            },
+                            {
+                              "field": "config.vm.usable_count",
+                              "equals": 0
+                            },
+                            {
+                              "field": "config.vm.restart_required",
+                              "notEquals": true
+                            },
+                            {
+                              "field": "config.vm.install_result.ok",
+                              "notEquals": true
+                            }
+                          ]
+                        },
+                        "action": "rescan",
+                        "actionLabel": "Rescan"
+                      },
+                      {
+                        "type": "buttons",
+                        "actions": [
+                          "new_iso",
+                          "new_cloud"
+                        ],
+                        "when": {
+                          "field": "config.vm.creatable",
+                          "equals": true
+                        }
+                      },
+                      {
+                        "type": "view",
+                        "path": "datasets.vms.vms",
+                        "view": {
+                          "type": "table",
+                          "empty": "No VMs on this server",
+                          "summary": [
+                            {
+                              "label": "VMs"
+                            },
+                            {
+                              "label": "running",
+                              "where": {
+                                "field": "state",
+                                "equals": "running"
+                              }
+                            }
+                          ],
+                          "filter": {
+                            "fields": [
+                              "name",
+                              "backend_name",
+                              "state"
+                            ],
+                            "placeholder": "Filter"
+                          },
+                          "defaultSort": {
+                            "column": "Name",
+                            "dir": "asc"
+                          },
+                          "columns": [
+                            {
+                              "title": "Name",
+                              "value": "{name}",
+                              "format": "text",
+                              "sort": "name"
+                            },
+                            {
+                              "title": "Backend",
+                              "value": "{backend_name}",
+                              "format": "text"
+                            },
+                            {
+                              "title": "State",
+                              "value": "{state}",
+                              "format": "badge",
+                              "tones": {
+                                "running": "success",
+                                "paused": "warning"
+                              }
+                            },
+                            {
+                              "title": "vCPUs",
+                              "value": "{vcpus}",
+                              "format": "text"
+                            },
+                            {
+                              "title": "Memory",
+                              "value": "{memory_text}",
+                              "format": "text"
+                            },
+                            {
+                              "title": "Disk",
+                              "value": "{disk_text}",
+                              "format": "text"
+                            },
+                            {
+                              "title": "Uptime",
+                              "value": "{uptime}",
+                              "format": "duration"
+                            },
+                            {
+                              "title": "NICs",
+                              "value": "{nics_text}",
+                              "format": "text"
+                            },
+                            {
+                              "title": "Snapshots",
+                              "value": "{snapshot_count}",
+                              "format": "text",
+                              "sort": "snapshot_count"
+                            },
+                            {
+                              "title": "Current snapshot",
+                              "value": "{current_snapshot}",
+                              "format": "text",
+                              "hideBelow": "lg"
+                            }
+                          ],
+                          "rowActions": [
+                            "start",
+                            "resume",
+                            "shutdown",
+                            "reboot",
+                            "suspend",
+                            "reset",
+                            "destroy",
+                            "console",
+                            "enable_console",
+                            "settings_open",
+                            "snapshots_open",
+                            "delete"
+                          ]
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "id": "snapshots",
+                    "label": "Snapshots",
+                    "count": "datasets.snapshots.rows",
+                    "blocks": [
+                      {
+                        "type": "notice",
+                        "level": "info",
+                        "text": "{datasets.snapshots.note}",
+                        "when": {
+                          "field": "datasets.snapshots.note",
+                          "exists": true
+                        }
+                      },
+                      {
+                        "type": "text",
+                        "text": "Every snapshot on this host. Choose a VM under Virtual machines and press Snapshots to take one or see a focused list."
+                      },
+                      {
+                        "type": "view",
+                        "path": "datasets.snapshots.rows",
+                        "view": {
+                          "type": "table",
+                          "empty": "No snapshots on this host",
+                          "summary": [
+                            {
+                              "label": "snapshots"
+                            }
+                          ],
+                          "filter": {
+                            "fields": [
+                              "vm_name",
+                              "name",
+                              "description"
+                            ],
+                            "placeholder": "Filter"
+                          },
+                          "defaultSort": {
+                            "column": "Created",
+                            "dir": "desc"
+                          },
+                          "columns": [
+                            {
+                              "title": "VM",
+                              "value": "{vm_name}",
+                              "format": "text",
+                              "sort": "vm_name"
+                            },
+                            {
+                              "title": "Name",
+                              "value": "{name}",
+                              "format": "text",
+                              "sort": "name"
+                            },
+                            {
+                              "title": "Created",
+                              "value": "{created_at}",
+                              "format": "ago",
+                              "sort": "created_at"
+                            },
+                            {
+                              "title": "State",
+                              "value": "{state}",
+                              "format": "badge",
+                              "tones": {
+                                "running": "success",
+                                "paused": "warning"
+                              }
+                            },
+                            {
+                              "title": "Memory",
+                              "value": "{memory_text}",
+                              "format": "text"
+                            },
+                            {
+                              "title": "Kind",
+                              "value": "{kind}",
+                              "format": "badge"
+                            },
+                            {
+                              "title": "Description",
+                              "value": "{description}",
+                              "format": "text",
+                              "hideBelow": "md"
+                            },
+                            {
+                              "title": "Current",
+                              "value": "{current_text}",
+                              "format": "text"
+                            },
+                            {
+                              "title": "Created by",
+                              "value": "{created_by_text}",
+                              "format": "text",
+                              "hideBelow": "md"
+                            }
+                          ],
+                          "rowActions": [
+                            "snapshot_revert",
+                            "snapshot_delete",
+                            "snapshot_delete_tree",
+                            "snapshot_rename_open"
+                          ]
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "id": "images",
+                    "label": "Images",
+                    "count": "datasets.inventory.isos",
+                    "blocks": [
+                      {
+                        "type": "notice",
+                        "level": "info",
+                        "text": "Cloud images are not available on this host yet.",
+                        "when": {
+                          "field": "datasets.inventory.cloud_supported",
+                          "equals": false
+                        }
+                      },
+                      {
+                        "type": "buttons",
+                        "actions": [
+                          "download_iso_open",
+                          "fetch_image_open"
+                        ],
+                        "when": {
+                          "field": "config.vm.creatable",
+                          "equals": true
+                        }
+                      },
+                      {
+                        "type": "view",
+                        "path": "datasets.inventory.isos",
+                        "view": {
+                          "type": "table",
+                          "empty": "No ISOs found",
+                          "columns": [
+                            {
+                              "title": "Name",
+                              "value": "{name}",
+                              "format": "text",
+                              "sort": "name"
+                            },
+                            {
+                              "title": "Path",
+                              "value": "{path}",
+                              "format": "text"
+                            },
+                            {
+                              "title": "Size",
+                              "value": "{size_gb}",
+                              "format": "text",
+                              "sort": "size_gb"
+                            }
+                          ],
+                          "filter": {
+                            "fields": [
+                              "name",
+                              "path"
+                            ],
+                            "placeholder": "Filter"
+                          }
+                        }
+                      },
+                      {
+                        "type": "text",
+                        "text": "Deleting an ISO file is not offered here; remove it on the host."
+                      },
+                      {
+                        "type": "view",
+                        "path": "datasets.inventory.cloud_images",
+                        "view": {
+                          "type": "table",
+                          "empty": "No cloud images are cached",
+                          "columns": [
+                            {
+                              "title": "Image",
+                              "value": "{id}",
+                              "format": "text"
+                            },
+                            {
+                              "title": "Cached",
+                              "value": "{cached}",
+                              "format": "badge",
+                              "tones": {
+                                "true": "success",
+                                "false": "warning"
+                              }
+                            }
+                          ]
+                        },
+                        "when": {
+                          "field": "datasets.inventory.cloud_supported",
+                          "equals": true
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "id": "networks",
+                    "label": "Networks",
+                    "count": "datasets.inventory.network_rows",
+                    "blocks": [
+                      {
+                        "type": "notice",
+                        "level": "warning",
+                        "text": "A network change is pending: {datasets.networks.pending.description}. It is rolled back in {datasets.networks.pending.seconds_left} s unless you keep it.",
+                        "when": {
+                          "field": "datasets.networks.pending",
+                          "exists": true
+                        },
+                        "action": "net_confirm",
+                        "actionLabel": "Keep the change"
+                      },
+                      {
+                        "type": "tabs",
+                        "tabs": [
+                          {
+                            "id": "networks",
+                            "label": "Networks",
+                            "blocks": [
+                              {
+                                "type": "notice",
+                                "level": "warning",
+                                "text": "Docker interfaces exist on this host. A new NAT or routed network adds firewall rules; check that its subnet does not overlap a Docker network.",
+                                "when": {
+                                  "field": "datasets.networks.has_docker",
+                                  "equals": true
+                                }
+                              },
+                              {
+                                "type": "text",
+                                "text": "libvirt networks",
+                                "when": {
+                                  "field": "datasets.networks.platform",
+                                  "equals": "linux"
+                                }
+                              },
+                              {
+                                "type": "buttons",
+                                "actions": [
+                                  "net_create_open"
+                                ],
+                                "when": {
+                                  "field": "datasets.networks.platform",
+                                  "equals": "linux"
+                                }
+                              },
+                              {
+                                "type": "view",
+                                "path": "datasets.networks.libvirt_networks",
+                                "view": {
+                                  "type": "table",
+                                  "columns": [
+                                    {
+                                      "title": "Name",
+                                      "value": "{name}",
+                                      "sort": "name"
+                                    },
+                                    {
+                                      "title": "Mode",
+                                      "value": "{forward}"
+                                    },
+                                    {
+                                      "title": "Bridge",
+                                      "value": "{bridge}"
+                                    },
+                                    {
+                                      "title": "Interface",
+                                      "value": "{interface}"
+                                    },
+                                    {
+                                      "title": "IP",
+                                      "value": "{ip}"
+                                    },
+                                    {
+                                      "title": "DHCP from",
+                                      "value": "{dhcp_start}"
+                                    },
+                                    {
+                                      "title": "DHCP to",
+                                      "value": "{dhcp_end}"
+                                    },
+                                    {
+                                      "title": "Active",
+                                      "value": "{active_text}",
+                                      "format": "badge",
+                                      "tones": {
+                                        "Active": "success",
+                                        "Inactive": "warning"
+                                      }
+                                    },
+                                    {
+                                      "title": "Autostart",
+                                      "value": "{autostart_text}",
+                                      "format": "badge",
+                                      "tones": {
+                                        "Yes": "success",
+                                        "No": "warning"
+                                      }
+                                    },
+                                    {
+                                      "title": "VMs",
+                                      "value": "{vms}",
+                                      "sort": "vms"
+                                    }
+                                  ],
+                                  "rowActions": [
+                                    "net_edit_open",
+                                    "net_start",
+                                    "net_stop",
+                                    "net_delete"
+                                  ],
+                                  "empty": "No libvirt networks"
+                                },
+                                "when": {
+                                  "field": "datasets.networks.platform",
+                                  "equals": "linux"
+                                }
+                              },
+                              {
+                                "type": "text",
+                                "text": "Hyper-V NAT networks",
+                                "when": {
+                                  "field": "datasets.networks.platform",
+                                  "equals": "windows"
+                                }
+                              },
+                              {
+                                "type": "buttons",
+                                "actions": [
+                                  "nat_create_open"
+                                ],
+                                "when": {
+                                  "field": "datasets.networks.platform",
+                                  "equals": "windows"
+                                }
+                              },
+                              {
+                                "type": "view",
+                                "path": "datasets.networks.nat_networks",
+                                "view": {
+                                  "type": "table",
+                                  "columns": [
+                                    {
+                                      "title": "Name",
+                                      "value": "{name}"
+                                    },
+                                    {
+                                      "title": "Prefix",
+                                      "value": "{prefix}"
+                                    }
+                                  ],
+                                  "rowActions": [
+                                    "nat_delete"
+                                  ],
+                                  "empty": "No NAT networks"
+                                },
+                                "when": {
+                                  "field": "datasets.networks.platform",
+                                  "equals": "windows"
+                                }
+                              }
+                            ]
+                          },
+                          {
+                            "id": "bridges",
+                            "label": "Bridges & switches",
+                            "blocks": [
+                              {
+                                "type": "text",
+                                "text": "Linux bridges",
+                                "when": {
+                                  "field": "datasets.networks.platform",
+                                  "equals": "linux"
+                                }
+                              },
+                              {
+                                "type": "buttons",
+                                "actions": [
+                                  "bridge_create_open"
+                                ],
+                                "when": {
+                                  "field": "datasets.networks.platform",
+                                  "equals": "linux"
+                                }
+                              },
+                              {
+                                "type": "view",
+                                "path": "datasets.networks.bridges",
+                                "view": {
+                                  "type": "table",
+                                  "columns": [
+                                    {
+                                      "title": "Name",
+                                      "value": "{name}"
+                                    },
+                                    {
+                                      "title": "Members",
+                                      "value": "{members}"
+                                    },
+                                    {
+                                      "title": "IPv4",
+                                      "value": "{ipv4_text}"
+                                    },
+                                    {
+                                      "title": "STP",
+                                      "value": "{stp_text}",
+                                      "format": "badge",
+                                      "tones": {
+                                        "Yes": "success",
+                                        "No": "warning"
+                                      }
+                                    },
+                                    {
+                                      "title": "VLAN filtering",
+                                      "value": "{vlan_filtering_text}",
+                                      "format": "badge",
+                                      "tones": {
+                                        "Yes": "success",
+                                        "No": "warning"
+                                      }
+                                    },
+                                    {
+                                      "title": "Owned by",
+                                      "value": "{owned_by}"
+                                    },
+                                    {
+                                      "title": "Protected",
+                                      "value": "{protected_text}",
+                                      "format": "badge",
+                                      "tones": {
+                                        "Yes": "danger",
+                                        "No": "success"
+                                      }
+                                    },
+                                    {
+                                      "title": "Reason",
+                                      "value": "{reason}"
+                                    }
+                                  ],
+                                  "rowActions": [
+                                    "bridge_delete_open"
+                                  ],
+                                  "empty": "No Linux bridges"
+                                },
+                                "when": {
+                                  "field": "datasets.networks.platform",
+                                  "equals": "linux"
+                                }
+                              },
+                              {
+                                "type": "buttons",
+                                "actions": [
+                                  "switch_create_open"
+                                ],
+                                "when": {
+                                  "field": "datasets.networks.platform",
+                                  "equals": "windows"
+                                }
+                              },
+                              {
+                                "type": "view",
+                                "path": "datasets.networks.switches",
+                                "view": {
+                                  "type": "table",
+                                  "columns": [
+                                    {
+                                      "title": "Name",
+                                      "value": "{name}",
+                                      "sort": "name"
+                                    },
+                                    {
+                                      "title": "Type",
+                                      "value": "{type}"
+                                    },
+                                    {
+                                      "title": "Bound NIC",
+                                      "value": "{bound_nic}"
+                                    },
+                                    {
+                                      "title": "AllowManagementOS",
+                                      "value": "{allow_management_os_text}",
+                                      "format": "badge",
+                                      "tones": {
+                                        "Yes": "success",
+                                        "No": "warning"
+                                      }
+                                    }
+                                  ],
+                                  "rowActions": [
+                                    "switch_edit_open",
+                                    "switch_delete_open"
+                                  ],
+                                  "empty": "No Hyper-V switches"
+                                },
+                                "when": {
+                                  "field": "datasets.networks.platform",
+                                  "equals": "windows"
+                                }
+                              },
+                              {
+                                "type": "text",
+                                "text": "Management-OS vNICs",
+                                "when": {
+                                  "field": "datasets.networks.platform",
+                                  "equals": "windows"
+                                }
+                              },
+                              {
+                                "type": "view",
+                                "path": "datasets.networks.management_nics",
+                                "view": {
+                                  "type": "table",
+                                  "columns": [
+                                    {
+                                      "title": "Name",
+                                      "value": "{name}"
+                                    },
+                                    {
+                                      "title": "Switch",
+                                      "value": "{switch}"
+                                    },
+                                    {
+                                      "title": "VLAN mode",
+                                      "value": "{vlan_mode}"
+                                    },
+                                    {
+                                      "title": "VLAN id",
+                                      "value": "{vlan_id}"
+                                    }
+                                  ],
+                                  "rowActions": [],
+                                  "empty": "No management-OS vNICs"
+                                },
+                                "when": {
+                                  "field": "datasets.networks.platform",
+                                  "equals": "windows"
+                                }
+                              }
+                            ]
+                          },
+                          {
+                            "id": "vlans",
+                            "label": "VLANs",
+                            "blocks": [
+                              {
+                                "type": "text",
+                                "text": "Linux VLAN interfaces",
+                                "when": {
+                                  "field": "datasets.networks.platform",
+                                  "equals": "linux"
+                                }
+                              },
+                              {
+                                "type": "buttons",
+                                "actions": [
+                                  "vlan_create_open"
+                                ],
+                                "when": {
+                                  "field": "datasets.networks.platform",
+                                  "equals": "linux"
+                                }
+                              },
+                              {
+                                "type": "view",
+                                "path": "datasets.networks.vlans",
+                                "view": {
+                                  "type": "table",
+                                  "columns": [
+                                    {
+                                      "title": "Name",
+                                      "value": "{name}"
+                                    },
+                                    {
+                                      "title": "Parent",
+                                      "value": "{parent}"
+                                    },
+                                    {
+                                      "title": "VLAN id",
+                                      "value": "{vlan_id}"
+                                    },
+                                    {
+                                      "title": "Bridge master",
+                                      "value": "{master}"
+                                    },
+                                    {
+                                      "title": "IPv4",
+                                      "value": "{ipv4_text}"
+                                    },
+                                    {
+                                      "title": "Owned by",
+                                      "value": "{owned_by}"
+                                    }
+                                  ],
+                                  "rowActions": [
+                                    "vlan_delete_open"
+                                  ],
+                                  "empty": "No VLAN interfaces"
+                                },
+                                "when": {
+                                  "field": "datasets.networks.platform",
+                                  "equals": "linux"
+                                }
+                              },
+                              {
+                                "type": "notice",
+                                "level": "info",
+                                "text": "For a libvirt VM on a VLAN, attach it to the VLAN's bridge (for example br-vlan100) from Hardware & network. libvirt can only tag a VM directly on an Open vSwitch bridge.",
+                                "when": {
+                                  "field": "datasets.networks.platform",
+                                  "equals": "linux"
+                                }
+                              },
+                              {
+                                "type": "text",
+                                "text": "Per-VM adapter VLANs (Hyper-V)",
+                                "when": {
+                                  "field": "datasets.networks.platform",
+                                  "equals": "windows"
+                                }
+                              },
+                              {
+                                "type": "view",
+                                "path": "datasets.networks.vm_adapters",
+                                "view": {
+                                  "type": "table",
+                                  "columns": [
+                                    {
+                                      "title": "VM",
+                                      "value": "{vm}"
+                                    },
+                                    {
+                                      "title": "Adapter",
+                                      "value": "{name}"
+                                    },
+                                    {
+                                      "title": "Switch",
+                                      "value": "{switch}"
+                                    },
+                                    {
+                                      "title": "Mode",
+                                      "value": "{vlan_mode}"
+                                    },
+                                    {
+                                      "title": "VLAN id",
+                                      "value": "{vlan_id}"
+                                    },
+                                    {
+                                      "title": "Trunk",
+                                      "value": "{trunk}"
+                                    },
+                                    {
+                                      "title": "Native",
+                                      "value": "{native}"
+                                    }
+                                  ],
+                                  "rowActions": [],
+                                  "empty": "No VM adapters"
+                                },
+                                "when": {
+                                  "field": "datasets.networks.platform",
+                                  "equals": "windows"
+                                }
+                              },
+                              {
+                                "type": "notice",
+                                "level": "info",
+                                "text": "Set a VM adapter's VLAN from Hardware & network: untagged, access <id>, or trunk with an allowed list and a native id.",
+                                "when": {
+                                  "field": "datasets.networks.platform",
+                                  "equals": "windows"
+                                }
+                              }
+                            ]
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "id": "backend",
+                    "label": "Backend",
+                    "blocks": [
+                      {
+                        "type": "kv",
+                        "items": [
+                          {
+                            "label": "Scanned",
+                            "value": "{config.vm.scanned_at}",
+                            "format": "ago"
+                          },
+                          {
+                            "label": "Usable backends",
+                            "value": "{config.vm.usable_count}",
+                            "format": "text"
+                          },
+                          {
+                            "label": "Access",
+                            "value": "{config.vm.access}",
+                            "format": "text"
+                          },
+                          {
+                            "label": "OS",
+                            "value": "{config.vm.host.os}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.os",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Edition",
+                            "value": "{config.vm.host.edition}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.edition",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Hyper-V enabled",
+                            "value": "{config.vm.host.hyperv_enabled}",
+                            "format": "yesno",
+                            "when": {
+                              "field": "config.vm.host.hyperv_enabled",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Hyper-V capable",
+                            "value": "{config.vm.host.hyperv_capable}",
+                            "format": "yesno",
+                            "when": {
+                              "field": "config.vm.host.hyperv_capable",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Firmware virtualization",
+                            "value": "{config.vm.host.virtualization_firmware_enabled}",
+                            "format": "yesno",
+                            "when": {
+                              "field": "config.vm.host.virtualization_firmware_enabled",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Hypervisor present",
+                            "value": "{config.vm.host.hypervisor_present}",
+                            "format": "yesno",
+                            "when": {
+                              "field": "config.vm.host.hypervisor_present",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "KVM",
+                            "value": "{config.vm.host.kvm}",
+                            "format": "yesno",
+                            "when": {
+                              "field": "config.vm.host.kvm",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "CPU virtualization",
+                            "value": "{config.vm.host.cpu_virt}",
+                            "format": "yesno",
+                            "when": {
+                              "field": "config.vm.host.cpu_virt",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Nested virtualization",
+                            "value": "{config.vm.host.nested}",
+                            "format": "yesno",
+                            "when": {
+                              "field": "config.vm.host.nested",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Is a VM",
+                            "value": "{config.vm.host.is_vm}",
+                            "format": "yesno",
+                            "when": {
+                              "field": "config.vm.host.is_vm",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Virtualization",
+                            "value": "{config.vm.host.virt}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.virt",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Distribution family",
+                            "value": "{config.vm.host.id_like}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.id_like",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Package manager",
+                            "value": "{config.vm.host.package_manager}",
+                            "format": "text",
+                            "when": {
+                              "field": "config.vm.host.package_manager",
+                              "exists": true
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "type": "view",
+                        "path": "config.vm.backends",
+                        "view": {
+                          "type": "table",
+                          "empty": "No VM software found",
+                          "columns": [
+                            {
+                              "title": "Backend",
+                              "value": "{name}",
+                              "format": "text"
+                            },
+                            {
+                              "title": "State",
+                              "value": "{state}",
+                              "format": "badge",
+                              "tones": {
+                                "usable": "success",
+                                "installed": "warning",
+                                "unsupported": "warning",
+                                "managed": "warning",
+                                "absent": "danger"
+                              }
+                            },
+                            {
+                              "title": "Version",
+                              "value": "{version}",
+                              "format": "text"
+                            },
+                            {
+                              "title": "VMs",
+                              "value": "{live.vm_count}",
+                              "format": "text",
+                              "sort": "vm_count"
+                            },
+                            {
+                              "title": "Note",
+                              "value": "{note}",
+                              "format": "text"
+                            }
+                          ],
+                          "join": {
+                            "path": "datasets.vms.backends",
+                            "on": {
+                              "id": "id"
+                            },
+                            "as": "live"
+                          }
+                        },
+                        "when": {
+                          "field": "config.vm.scanned_at",
+                          "exists": true
+                        }
+                      },
+                      {
+                        "type": "notice",
+                        "level": "info",
+                        "text": "{config.vm.install.message}",
+                        "when": {
+                          "field": "config.vm.install",
+                          "exists": true
+                        }
+                      },
+                      {
+                        "type": "notice",
+                        "level": "warning",
+                        "text": "{config.vm.install.warning}",
+                        "when": {
+                          "all": [
+                            {
+                              "field": "config.vm.install.offer",
+                              "equals": true
+                            },
+                            {
+                              "field": "config.vm.install.warning",
+                              "exists": true
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "type": "buttons",
+                        "actions": [
+                          "install"
+                        ],
+                        "when": {
+                          "all": [
+                            {
+                              "field": "config.vm.install.offer",
+                              "equals": true
+                            },
+                            {
+                              "field": "config.vm.restart_required",
+                              "notEquals": true
+                            },
+                            {
+                              "field": "config.vm.install_result.ok",
+                              "notEquals": true
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "type": "notice",
+                        "level": "warning",
+                        "text": "A restart is required to finish installing Hyper-V. Restart now, then Rescan.",
+                        "when": {
+                          "field": "config.vm.restart_required",
+                          "equals": true
+                        },
+                        "action": "restart_now",
+                        "actionLabel": "Restart now"
+                      },
+                      {
+                        "type": "buttons",
+                        "actions": [
+                          "scan"
+                        ],
+                        "when": {
+                          "field": "config.vm.scanned_at",
+                          "exists": false
+                        }
+                      },
+                      {
+                        "type": "buttons",
+                        "actions": [
+                          "rescan"
+                        ],
+                        "when": {
+                          "field": "config.vm.scanned_at",
+                          "exists": true
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
           }
         },
         "menu": [
@@ -6515,6 +9318,12 @@
             "icon": "settings",
             "screen": "networks",
             "permission": "vm.view"
+          },
+          {
+            "id": "manage",
+            "label": "Manage",
+            "icon": "settings",
+            "screen": "manage"
           }
         ]
       }
