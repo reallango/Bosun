@@ -322,7 +322,21 @@ export async function importDatabase(
   const oldGrid = Number(doc.meta.schemaVersion) < 31;
   for (const table of BACKUP_TABLES) {
     const rows = doc.tables[table];
-    if (!rows || rows.length === 0) continue;
+    if (!rows) continue;
+    if (rows.length === 0) {
+      // A table the backup holds EMPTY must be emptied by a replace; skipping it left rows that did not exist at backup time
+      // (a group, a schedule, a secret) in the restored database. A table the backup does not list at all stays untouched.
+      if (replace) {
+        try {
+          await rqlite.executeBatch([{ sql: `DELETE FROM ${table}`, params: [] as unknown[] }], { transaction: true });
+        } catch (err) {
+          invalidateCaches();
+          throw new Error(`Emptying ${table} failed, so that table was left unchanged: ${err instanceof Error ? err.message : String(err)}`);
+        }
+        counts[table] = 0;
+      }
+      continue;
+    }
 
     // A JSON export from before migration 31 stores the old grid units; convert its widget rows on the way in.
     const incomingRows = table === 'widgets' && oldGrid ? rows.map(row => scaleWidgetGridRow(row)) : rows;

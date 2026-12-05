@@ -13,6 +13,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
+import { readJson } from '@/lib/api/readJson';
 
 interface ImportResult {
   format: string;
@@ -56,8 +57,8 @@ export function DatabaseImportDialog({ open, onOpenChange, onImported }: Databas
       formData.append('replace', String(replace));
 
       const res = await fetchWithAuth('/api/db/import', { method: 'POST', body: formData });
-      const json = await res.json();
-      if (json.error) throw new Error(json.error.message);
+      const json = await readJson<{ data?: unknown; error?: { message?: string } }>(res);
+      if (json.error) throw new Error(json.error.message || `HTTP ${res.status}`);
       setResult(json.data as ImportResult);
       onImported?.();
     } catch (err) {
