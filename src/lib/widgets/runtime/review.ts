@@ -16,12 +16,13 @@ export interface ReviewCommand {
   /** `terminal`: opens the web terminal (the person types their own login there). */
   as: 'service' | 'shell' | 'terminal';
   command: string;
-  windowsCommand?: string;
+  /** The command per platform id when the package gives more than the default one. */
+  commands?: Record<string, string>;
   confirm: boolean;
 }
 
 export interface ReviewScriptFile {
-  platform: 'linux' | 'windows';
+  platform: string;
   file: string;
   /** SHA-256 of the file, when the files are at hand (an uploaded package). */
   sha256?: string;
@@ -55,7 +56,7 @@ export interface PackageReview {
 
 const MAX_TEXT = 20_000;
 
-function fileEntry(platform: 'linux' | 'windows', file: string, files?: PackageFiles): ReviewScriptFile {
+function fileEntry(platform: string, file: string, files?: PackageFiles): ReviewScriptFile {
   const entry: ReviewScriptFile = { platform, file };
   const content = files?.[file];
   if (typeof content === 'string') {
@@ -68,8 +69,7 @@ function fileEntry(platform: 'linux' | 'windows', file: string, files?: PackageF
 
 function scriptFiles(s: ScriptSpec, files?: PackageFiles): ReviewScriptFile[] {
   const out: ReviewScriptFile[] = [];
-  for (const platform of ['linux', 'windows'] as const) {
-    const file = s[platform];
+  for (const [platform, file] of Object.entries(s.files ?? {})) {
     if (!file) continue;
     for (const fragment of includePathsFor(s, platform)) out.push(fileEntry(platform, fragment, files));
     out.push(fileEntry(platform, file, files));
@@ -88,7 +88,7 @@ export function reviewPackage(m: PackageManifest, files?: PackageFiles): Package
         use(spec.data.script, 'the widget data (runs when it refreshes)');
         commands.push({ what: 'data (runs when the widget refreshes)', as: spec.data.as, command: `script "${spec.data.script}"`, confirm: false, ...(spec.data.permission ? { permission: spec.data.permission } : {}) });
       } else {
-        commands.push({ what: 'data (runs when the widget refreshes)', as: spec.data.as, command: spec.data.command, ...(spec.data.windowsCommand ? { windowsCommand: spec.data.windowsCommand } : {}), confirm: false, ...(spec.data.permission ? { permission: spec.data.permission } : {}) });
+        commands.push({ what: 'data (runs when the widget refreshes)', as: spec.data.as, command: spec.data.command, ...(spec.data.commands ? { commands: spec.data.commands } : {}), confirm: false, ...(spec.data.permission ? { permission: spec.data.permission } : {}) });
       }
     }
     if (spec?.state) {
@@ -122,7 +122,7 @@ export function reviewPackage(m: PackageManifest, files?: PackageFiles): Package
         commands.push({ what: a.label, actionId: a.id, permission: a.permission, as: a.as, command: `script ${Array.from(new Set(names)).map(n => `"${n}"`).join(', ')}`, confirm: !!a.confirm });
         continue;
       }
-      commands.push({ what: a.label, actionId: a.id, permission: a.permission, as: a.as, command: a.command, ...(a.windowsCommand ? { windowsCommand: a.windowsCommand } : {}), confirm: !!a.confirm });
+      commands.push({ what: a.label, actionId: a.id, permission: a.permission, as: a.as, command: a.command, ...(a.commands ? { commands: a.commands } : {}), confirm: !!a.confirm });
     }
     const scripts: ReviewScript[] = Object.entries(spec?.scripts ?? {}).map(([id, s]) => ({
       id, as: s.as, timeoutSec: s.timeoutSec, params: Object.keys(s.params), ...(s.secrets?.length ? { secrets: s.secrets } : {}), files: scriptFiles(s, files), usedBy: usedBy.get(id) ?? [],

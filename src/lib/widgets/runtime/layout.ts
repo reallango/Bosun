@@ -7,6 +7,7 @@
  */
 import { evalCond, fillTemplate, getPath, type ActionSpec, type Cond, type ParamSpec } from '@/lib/widgets/runtime/spec';
 import type { Badge, Block, EditorField, EditorSubmit, FormField } from '@/lib/widgets/runtime/spec-v2';
+import type { ActionCommandAliases } from '@/lib/widgets/runtime/legacy-keys';
 
 export interface JobState {
   id: string;
@@ -44,7 +45,7 @@ export interface ViewContext {
 }
 
 /** An action as the browser has it: the variants carry only their conditions. */
-export type PublicActionLike = Omit<ActionSpec, 'command' | 'windowsCommand' | 'as' | 'timeoutSec' | 'variants'> & { variants?: { when?: Cond }[] };
+export type PublicActionLike = Omit<ActionSpec, 'command' | 'commands' | keyof ActionCommandAliases | 'as' | 'timeoutSec' | 'variants'> & { variants?: { when?: Cond }[] };
 
 export const visible = (b: { when?: Cond }, ctx: ViewContext): boolean => !b.when || evalCond(b.when, ctx);
 

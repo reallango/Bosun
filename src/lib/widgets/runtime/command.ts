@@ -9,6 +9,7 @@ import type { ActionSpec } from '@/lib/widgets/runtime/spec';
 import { ParamError, validateParamValues } from '@/lib/widgets/runtime/script-run';
 import { getAdapter } from '@/lib/os/registry';
 import type { PlatformId } from '@/lib/os/platforms';
+import { commandFor as commandForPlatform } from '@/lib/widgets/runtime/legacy-keys';
 
 export { ParamError };
 
@@ -41,7 +42,7 @@ export function renderCommand(template: string, values: Record<string, string>, 
   });
 }
 
-/** The command an action runs on a platform (its `windowsCommand` on Windows, when given), or null when it has none for it. */
-export function commandFor(action: Pick<ActionSpec, 'command' | 'windowsCommand'>, platform: PlatformId): string | null {
-  return action[getAdapter(platform).commandField] ?? null;
+/** The command an action runs on a platform (from its `commands` map, or the old linux/windows fields), or null. */
+export function commandFor(action: Parameters<typeof commandForPlatform>[0], platform: PlatformId): string | null {
+  return commandForPlatform(action, platform);
 }

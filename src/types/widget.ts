@@ -52,7 +52,8 @@ export interface WidgetDefinition {
   isCustom?: boolean;
   /** Where a package widget comes from: the Bosun repository ("optional") or a zip someone imported ("custom"). */
   origin?: 'optional' | 'custom';
-  /** Platform support; both default to true. */
+  /** Platform ids this widget supports (level 25; the two booleans below are the built-in aliases, both default to true). */
+  supports?: string[];
   supportsLinux?: boolean;
   supportsWindows?: boolean;
   /** Declarative settings rendered in the widget settings dialog. */

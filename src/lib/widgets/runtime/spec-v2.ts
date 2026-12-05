@@ -26,6 +26,8 @@ import { validateMeters, type MeterItem, type MeterLayout, type MeterShape } fro
 import { VALUE_FORMATS, type ValueFormat } from './number-format';
 import { cond, condScoped, fail, FIELD_RE, ID_RE, intIn, isObj, PARAM_RE, text, validateParam, type Obj, type Validated } from './spec-util';
 import { MAX_INCLUDES } from './script-compose';
+import { mergeScriptFiles, legacyFileFields } from './legacy-keys';
+import { isPlatformId, scriptExtensionFor } from './platform-ids';
 
 export const SCRIPT_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
 export const MAX_SCRIPTS = 48;
@@ -37,22 +39,21 @@ const STATE_KEY_RE = /^[a-z][a-z0-9_]*(\.[a-z0-9_]+)*$/;
 const IPV4_RE = /^[0-9]+(\.[0-9]+){3}$/;
 const HOST_RE = /^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$/;
 
-/** Level 19: package files prepended to a script's text before it runs (see script-compose.js). */
-export interface ScriptInclude {
-  linux?: string[];
-  windows?: string[];
-}
+/** Level 19: package files prepended to a script's text before it runs (see script-compose.js). Level 25 keys are platform ids. */
+export type ScriptInclude = Record<string, string[]>;
 
 export interface ScriptSpec {
   as: RunAs;
   timeoutSec: number;
-  /** Package file per platform (`linux` ends in .sh, `windows` in .ps1); a script need not exist on both. */
+  /** Level 25: package file per platform id; a script need not exist on every platform. */
+  files?: Record<string, string>;
+  /** Aliases of `files.linux` / `files.windows`, kept on the parsed spec for older consumers. */
   linux?: string;
   windows?: string;
   /** Package files prepended to the script's text, in order, after its shebang or first comment line. */
   include?: ScriptInclude;
   params: Record<string, ParamSpec>;
-  /** Secrets of the package (declared in its manifest) this script receives as BOSUN_SECRET_<id> (Linux hosts only). */
+  /** Secrets of the package (declared in its manifest) this script receives as BOSUN_SECRET_<id> (POSIX hosts only). */
   secrets?: string[];
 }
 
@@ -419,39 +420,42 @@ export function validateScripts(raw: unknown): Validated<Record<string, ScriptSp
     if (s.as !== 'service' && s.as !== 'shell') return fail(`${where}: "as" must be "service" (the privileged account) or "shell" (the non-admin account)`);
     const timeoutSec = intIn(s.timeoutSec, 1, 3600, 60);
     if (timeoutSec === null) return fail(`${where}: timeoutSec must be 1-3600`);
-    const files: { linux?: string; windows?: string } = {};
-    for (const [platform, ext] of [['linux', '.sh'], ['windows', '.ps1']] as const) {
-      const f = (s as Obj)[platform];
-      if (f === undefined) continue;
-      if (typeof f !== 'string' || f.length > 120 || !SCRIPT_FILE_RE.test(f) || f.split('/').some(p => p === '.' || p === '..') || !f.endsWith(ext)) {
-        return fail(`${where}: "${platform}" must be a file of the package ending in ${ext}`);
+    const merged = mergeScriptFiles(s);
+    if (!merged.ok) return fail(`${where}: ${merged.error}`);
+    const files: Record<string, string> = {};
+    for (const [platform, f] of Object.entries(merged.files)) {
+      if (!isPlatformId(platform)) return fail(`${where}: "${platform}" is not a platform id`);
+      const ext = scriptExtensionFor(platform);
+      const extensions = ext ? [ext] : ['.sh', '.ps1'];
+      if (typeof f !== 'string' || f.length > 120 || !SCRIPT_FILE_RE.test(f) || f.split('/').some(p => p === '.' || p === '..') || !extensions.some(e => f.endsWith(e))) {
+        return fail(`${where}: "${platform}" must be a file of the package ending in ${extensions.join(' or ')}`);
       }
       files[platform] = f;
     }
-    if (!files.linux && !files.windows) return fail(`${where}: give a "linux" and/or a "windows" file`);
+    if (!Object.keys(files).length) return fail(`${where}: give a "files" entry (or the "linux"/"windows" aliases)`);
     let include: ScriptInclude | undefined;
     if (s.include !== undefined) {
-      if (!isObj(s.include)) return fail(`${where}: "include" must be an object of "linux" and/or "windows" file lists`);
-      for (const k of Object.keys(s.include)) if (k !== 'linux' && k !== 'windows') return fail(`${where}: "include" only knows "linux" and "windows"`);
+      if (!isObj(s.include)) return fail(`${where}: "include" must be an object of platform ids and file lists`);
       const inc: ScriptInclude = {};
-      for (const [platform, ext] of [['linux', '.sh'], ['windows', '.ps1']] as const) {
-        const list = (s.include as Obj)[platform];
-        if (list === undefined) continue;
+      for (const [platform, list] of Object.entries(s.include)) {
+        if (!isPlatformId(platform)) return fail(`${where}: "include" names "${platform}", which is not a platform id`);
         if (!files[platform]) return fail(`${where}: "include.${platform}" needs a "${platform}" script file`);
         if (!Array.isArray(list) || list.length < 1 || list.length > MAX_INCLUDES) {
           return fail(`${where}: "include.${platform}" must be a list of 1-${MAX_INCLUDES} files`);
         }
+        const ext = scriptExtensionFor(platform);
+        const extensions = ext ? [ext] : ['.sh', '.ps1'];
         const paths: string[] = [];
         for (const p of list) {
-          if (typeof p !== 'string' || p.length > 120 || !SCRIPT_FILE_RE.test(p) || p.split('/').some(x => x === '.' || x === '..') || !p.endsWith(ext)) {
-            return fail(`${where}: include files must be package files ending in ${ext}`);
+          if (typeof p !== 'string' || p.length > 120 || !SCRIPT_FILE_RE.test(p) || p.split('/').some(x => x === '.' || x === '..') || !extensions.some(e => p.endsWith(e))) {
+            return fail(`${where}: include files must be package files ending in ${extensions.join(' or ')}`);
           }
           if (paths.includes(p)) return fail(`${where}: "${p}" is included twice`);
           paths.push(p);
         }
         inc[platform] = paths;
       }
-      if (!inc.linux && !inc.windows) return fail(`${where}: "include" needs a "linux" and/or "windows" list`);
+      if (!Object.keys(inc).length) return fail(`${where}: "include" needs at least one platform list`);
       include = inc;
     }
     const params: Record<string, ParamSpec> = {};
@@ -468,21 +472,22 @@ export function validateScripts(raw: unknown): Validated<Record<string, ScriptSp
       if (!Array.isArray(s.secrets) || s.secrets.length < 1 || s.secrets.length > 4 || !s.secrets.every(x => typeof x === 'string' && /^[a-z][a-z0-9_]{0,29}$/.test(x))) {
         return fail(`${where}: "secrets" must list up to 4 secret ids of the package`);
       }
-      if (files.windows) return fail(`${where}: a script that uses secrets cannot have a Windows file (secrets are not available there)`);
+      const powershellFile = Object.keys(files).find(platform => scriptExtensionFor(platform) === '.ps1' || (scriptExtensionFor(platform) === null && files[platform].endsWith('.ps1')));
+      if (powershellFile) return fail(`${where}: a script that uses secrets cannot have a file for the PowerShell family (secrets are not available there)`);
       secrets = s.secrets as string[];
     }
-    out[id] = { as: s.as, timeoutSec, ...files, ...(include ? { include } : {}), params, ...(secrets ? { secrets } : {}) };
+    out[id] = { as: s.as, timeoutSec, files, ...legacyFileFields(files), ...(include ? { include } : {}), params, ...(secrets ? { secrets } : {}) };
   }
   // One level only: a fragment that is itself a script with includes would silently lose its own fragments.
   const scriptsWithIncludes = new Set<string>();
   for (const spec of Object.values(out)) {
-    for (const platform of ['linux', 'windows'] as const) {
-      if (spec[platform] && spec.include?.[platform]?.length) scriptsWithIncludes.add(spec[platform]!);
+    for (const [platform, file] of Object.entries(spec.files ?? {})) {
+      if (spec.include?.[platform]?.length) scriptsWithIncludes.add(file);
     }
   }
   for (const [id, spec] of Object.entries(out)) {
-    for (const platform of ['linux', 'windows'] as const) {
-      for (const p of spec.include?.[platform] ?? []) {
+    for (const list of Object.values(spec.include ?? {})) {
+      for (const p of list) {
         if (scriptsWithIncludes.has(p)) return fail(`script "${id}": "${p}" is a script that itself has includes; includes cannot be nested`);
       }
     }

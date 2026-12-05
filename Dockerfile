@@ -87,7 +87,7 @@ COPY --from=builder /app/src/lib/terminal ./src/lib/terminal
 COPY --from=builder /app/src/lib/display ./src/lib/display
 COPY --from=builder /app/src/lib/ssh/shell-account.js /app/src/lib/ssh/windows-shell-account.js ./src/lib/ssh/
 # Package widget data shaping and host script running, shared by the web app and the poller.
-COPY --from=builder /app/src/lib/widgets/runtime/data.js /app/src/lib/widgets/runtime/script-run.js /app/src/lib/widgets/runtime/script-compose.js /app/src/lib/widgets/runtime/cond.js /app/src/lib/widgets/runtime/password-hash.js ./src/lib/widgets/runtime/
+COPY --from=builder /app/src/lib/widgets/runtime/data.js /app/src/lib/widgets/runtime/script-run.js /app/src/lib/widgets/runtime/script-compose.js /app/src/lib/widgets/runtime/cond.js /app/src/lib/widgets/runtime/password-hash.js /app/src/lib/widgets/runtime/legacy-keys.js /app/src/lib/widgets/runtime/platform-ids.js ./src/lib/widgets/runtime/
 # Widget packages installed by default (see widgets/bundled.json).
 COPY --from=builder /app/widgets ./widgets
 # Cluster settings + the start-time helper used by the rqlite service (and its node-to-node TLS files).

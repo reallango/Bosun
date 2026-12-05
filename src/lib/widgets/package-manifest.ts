@@ -12,6 +12,10 @@ import { lookSizesProblem, readLookSize } from '@/lib/widgets/runtime/looks';
 import { lookupHosts } from '@/lib/widgets/runtime/spec-v2';
 import type { WidgetApiRequires } from '@/lib/widgets/api-level';
 import { validateCredentialKinds, type CredentialKindDef } from '@/lib/widgets/credentials-schema';
+import { isPlatformId } from '@/lib/widgets/runtime/platform-ids';
+import {
+  LEGACY_PLATFORM_IDS, SUPPORT_COLUMNS, rawSpecUsesLevel25Keys, supportsOfRawWidget, supportColumnValues, specForExport,
+} from '@/lib/widgets/runtime/legacy-keys';
 
 export const MANIFEST_SCHEMA = 1;
 export const PACKAGE_ID_RE = /^[a-z][a-z0-9_]{1,39}$/;
@@ -29,6 +33,8 @@ export interface PackageWidget {
   type: string;
   /** Column values ready for `custom_widgets` (JSON serialised, booleans as 0/1). */
   columns: CustomWidgetColumns;
+  /** The platform ids this widget runs on (`supports`, derived from the two old columns when it names none). */
+  supports: string[];
   /** Declarative definition interpreted by the widget runtime; stored as given. */
   spec: WidgetSpec | null;
 }
@@ -241,6 +247,17 @@ export function validateManifest(
     types.add(type);
     const v = sanitizeCustomWidget(w, true);
     if ('error' in v) return fail(`widget "${type}": ${v.error}`);
+    let supports: string[];
+    if (w.supports !== undefined) {
+      if (!Array.isArray(w.supports) || w.supports.length < 1 || w.supports.length > 32) {
+        return fail(`widget "${type}": "supports" must list 1-32 platform ids`);
+      }
+      if (!w.supports.every(isPlatformId)) return fail(`widget "${type}": "supports" must list platform ids`);
+      if (new Set(w.supports).size !== w.supports.length) return fail(`widget "${type}": "supports" lists a platform twice`);
+      supports = w.supports as string[];
+    } else {
+      supports = supportsOfRawWidget(w);
+    }
     let spec: WidgetSpec | null = null;
     if (w.spec !== undefined) {
       if (!w.spec || typeof w.spec !== 'object' || Array.isArray(w.spec)) return fail(`widget "${type}": "spec" must be an object`);
@@ -254,6 +271,11 @@ export function validateManifest(
       for (const host of lookupHosts(spec.lookups)) {
         if (!network.includes(host)) return fail(`widget "${type}": a lookup contacts ${host}, which the manifest does not list under "network"`);
       }
+    }
+    // Level 25 keys are the general form of the old linux/windows ones. A package that uses them must say so, so an
+    // older Bosun refuses it instead of silently ignoring them.
+    if ((w.supports !== undefined || rawSpecUsesLevel25Keys(w.spec)) && (requires?.api ?? 1) < 25) {
+      return fail(`widget "${type}": "files", "commands", "supports" and platform ids other than "linux"/"windows" need "requires.api" 25 or higher`);
     }
     // A settings field can require a permission of the package to be changed (for example the command of a Custom Command).
     for (const field of parseSchema(v.values.config_schema)) {
@@ -270,7 +292,7 @@ export function validateManifest(
       const problem = lookSizesProblem(spec.looks, declared(v.values.default_size) ?? { w: 8, h: 6 }, declared(v.values.max_size));
       if (problem) return fail(`widget "${type}": ${problem}`);
     }
-    widgets.push({ type, columns: v.values, spec });
+    widgets.push({ type, columns: v.values, supports, spec });
   }
 
   return { ok: true, value: { schema: MANIFEST_SCHEMA, id, name, version, description, author, widgets, permissions, network, secrets, credentials: credentials.value, ...(requires ? { requires } : {}) } };
@@ -319,12 +341,16 @@ export function manifestToJson(m: PackageManifest): Record<string, unknown> {
         if (s === null || s === undefined) return undefined;
         try { return JSON.parse(String(s)); } catch { return undefined; }
       };
+      const supportValues = supportColumnValues(w.supports);
+      // Keep an undeclared column out of the exported manifest, so an old package exports byte-for-byte as before.
+      const supportFields = Object.fromEntries(SUPPORT_COLUMNS.map((column, i) => [column, c[column] === undefined ? undefined : supportValues[i] === 1]));
+      const extraPlatforms = w.supports.some(platform => !LEGACY_PLATFORM_IDS.includes(platform));
       return {
         type: w.type, display_name: c.display_name, description: c.description, icon: c.icon, category: c.category,
         default_size: j(c.default_size), min_size: j(c.min_size), min_sizes: j(c.min_sizes), max_size: j(c.max_size), phone_height: c.phone_height, refresh_interval: c.refresh_interval,
-        supports_linux: c.supports_linux === undefined ? undefined : !!c.supports_linux,
-        supports_windows: c.supports_windows === undefined ? undefined : !!c.supports_windows,
-        config_schema: j(c.config_schema), ...(w.spec ? { spec: w.spec } : {}),
+        ...supportFields,
+        ...(extraPlatforms ? { supports: w.supports } : {}),
+        config_schema: j(c.config_schema), ...(w.spec ? { spec: specForExport(w.spec) } : {}),
       };
     }),
   };
@@ -345,10 +371,8 @@ export function scriptFilesOf(m: PackageManifest): string[] {
   const out = new Set<string>();
   for (const w of m.widgets) {
     for (const s of Object.values(w.spec?.scripts ?? {})) {
-      if (s.linux) out.add(s.linux);
-      if (s.windows) out.add(s.windows);
-      for (const p of s.include?.linux ?? []) out.add(p);
-      for (const p of s.include?.windows ?? []) out.add(p);
+      for (const file of Object.values(s.files ?? {})) out.add(file);
+      for (const list of Object.values(s.include ?? {})) for (const p of list) out.add(p);
     }
   }
   return Array.from(out);

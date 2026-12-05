@@ -18,6 +18,7 @@
  */
 
 const { sha512Crypt, isSha512Crypt } = require('./password-hash');
+const { scriptFileFor } = require('./legacy-keys');
 
 const MAX_STEPS = 200;
 const MAX_STATE_LINES = 500;
@@ -119,14 +120,19 @@ const pidPathSh = (jobId) => `d=$HOME; { [ -n "$d" ] && [ -d "$d" ] && [ -w "$d"
  * On Windows `command` is the PowerShell text to run (runOnServerId and execScript send it on stdin).
  */
 function buildScriptInvocation(platform, scriptText, params = {}, opts = {}) {
+  // The transport family decides quoting and how parameters travel. The registry is required here, not at the top of the
+  // file: adapter.js loads the quoting helpers below, so a top-level require would close that cycle too early.
+  const { getAdapter } = require('../../os/registry');
+  const adapter = getAdapter(platform);
+  const powershell = adapter.family === 'powershell';
   const names = Object.keys(params);
   const jobId = opts.jobId;
   if (jobId !== undefined && !JOB_ID_RE.test(jobId)) throw new Error('invalid job id');
   for (const n of names) if (!PARAM_NAME_RE.test(n)) throw new Error(`invalid parameter name "${n}"`);
-  // Text parameters (a settings blob with passwords in it, a compose file) are large and can hold secrets: on Linux they travel
-  // with the script text on stdin, like secrets, not on the command line (which is limited to about 128 KB and which other users
-  // of the host can list while the script runs). They are not part of BOSUN_PARAMS either.
-  const stdinNames = platform === 'windows' ? [] : (Array.isArray(opts.stdinParams) ? opts.stdinParams.filter((n) => names.includes(n)) : []);
+  // Text parameters (a settings blob with passwords in it, a compose file) are large and can hold secrets: on the POSIX
+  // family they travel with the script text on stdin, like secrets, not on the command line (which is limited to about
+  // 128 KB and which other users of the host can list while the script runs). They are not part of BOSUN_PARAMS either.
+  const stdinNames = powershell ? [] : (Array.isArray(opts.stdinParams) ? opts.stdinParams.filter((n) => names.includes(n)) : []);
   const inlineNames = names.filter((n) => !stdinNames.includes(n));
   const json = JSON.stringify(Object.fromEntries(inlineNames.map((n) => [n, params[n]])));
   // Secrets of the package (a token): exported at the top of the script text, which reaches the host on stdin and is kept in a
@@ -141,8 +147,8 @@ function buildScriptInvocation(platform, scriptText, params = {}, opts = {}) {
   const credentials = opts.credentials && typeof opts.credentials === 'object' ? opts.credentials : {};
   const credentialNames = Object.keys(credentials);
   for (const n of credentialNames) if (!CRED_NAME_RE.test(n)) throw new Error(`invalid credential variable "${n}"`);
-  if (platform === 'windows' && (secretNames.length || credentialNames.length)) throw new Error('Secrets and credentials are not available to scripts on Windows hosts');
-  if (platform === 'windows') {
+  if (powershell && (secretNames.length || credentialNames.length)) throw new Error(`Secrets and credentials are not available to scripts on ${adapter.manifest.name} hosts`);
+  if (powershell) {
     const lines = [`$env:BOSUN_PARAMS = ${quotePs(json)}`];
     if (jobId) lines.push(`Set-Content -Path (Join-Path $env:TEMP 'bosun-job-${jobId}.pid') -Value $PID`);
     for (const n of inlineNames) lines.push(`$env:BOSUN_PARAM_${n} = ${quotePs(params[n])}`);
@@ -163,7 +169,8 @@ function buildScriptInvocation(platform, scriptText, params = {}, opts = {}) {
  */
 function buildCancelInvocation(platform, jobId) {
   if (!JOB_ID_RE.test(jobId)) throw new Error('invalid job id');
-  if (platform === 'windows') {
+  const { getAdapter } = require('../../os/registry');
+  if (getAdapter(platform).family === 'powershell') {
     return { command: `$p = Join-Path $env:TEMP 'bosun-job-${jobId}.pid'; if (Test-Path $p) { $id = [int](Get-Content $p); & taskkill.exe /PID $id /T /F | Out-Null; Remove-Item $p -Force }` };
   }
   // Each process is stopped before its children are killed, so a script cannot run its next line in between (it gets TERM
@@ -255,12 +262,6 @@ function parseStateOutput(text, fields) {
     setPath(out, key, value);
   }
   return out;
-}
-
-/** The package file a script uses on a platform, or null when it has none for it. */
-function scriptFileFor(script, platform) {
-  const f = platform === 'windows' ? script.windows : script.linux;
-  return typeof f === 'string' && f ? f : null;
 }
 
 module.exports = { CONTROL_RE, ParamError, validateParamValues, quoteSh, quotePs, buildScriptInvocation, buildCancelInvocation, parseScriptOutput, parseStateOutput, scriptFileFor };
