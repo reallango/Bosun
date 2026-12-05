@@ -28,6 +28,9 @@ const TOLERANCES = Object.freeze([
   { pattern: 'sections.cpu_memory.cpu.temperature', abs: 8 },
   { pattern: 'sections.cpu_memory.cpu.temperatureSource', ignore: true },
   { pattern: 'sections.cpu_memory.cpu.temperatureStatus', ignore: true },
+  { pattern: 'sections.disks[*].usedMB', abs: 64 },
+  { pattern: 'sections.disks[*].availableMB', abs: 64 },
+  { pattern: 'sections.disks[*].usagePercent', abs: 1 },
   { pattern: 'sections.cpu_memory.memory.usagePercent', abs: 2 },
   { pattern: 'sections.cpu_memory.memory.usedMB', abs: 64 },
   { pattern: 'sections.cpu_memory.memory.availableMB', abs: 64 },
@@ -104,8 +107,12 @@ function snapshotPaths(snap) {
 /**
  * Compare two snapshots. Returns one human-readable line per difference (empty when they agree).
  * Only `sections` and `metrics` are compared; the collector state holds counters and timestamps by design.
+ *
+ * `opts.skipMissingInLegacy` is for the package path's first poll, which runs every tier while the legacy snapshot of
+ * that poll only has the tiers that were due on its own schedule: a path the legacy side did not collect is then not a
+ * difference. Everywhere else a field only the package path produces is a real gap and is reported.
  */
-function compareSnapshots(legacy, pkg) {
+function compareSnapshots(legacy, pkg, opts = {}) {
   const a = snapshotPaths(legacy);
   const b = snapshotPaths(pkg);
   const diffs = [];
@@ -115,6 +122,7 @@ function compareSnapshots(legacy, pkg) {
     if (tol && tol.ignore) continue;
     const hasA = Object.prototype.hasOwnProperty.call(a, key);
     const hasB = Object.prototype.hasOwnProperty.call(b, key);
+    if (!hasA && opts.skipMissingInLegacy) continue;
     if (!hasA || !hasB) {
       // A volatile field missing on one side (a rate on the first poll of one path) is not a difference.
       if (tol) continue;

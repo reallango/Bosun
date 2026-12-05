@@ -114,3 +114,24 @@ describe('shadow tolerances found on real hosts', () => {
     expect(compareSnapshots(a as never, b as never).length).toBe(1);
   });
 });
+
+describe('first shadow poll with extra tiers', () => {
+  const legacy = { sections: { cpu_memory: { cpu: { model: 'X' } } } };
+  const pkg = { sections: { cpu_memory: { cpu: { model: 'X' } }, disks: [{ mountPoint: 'C:', sizeMB: 65208 }] } };
+
+  it('reports a field only the package path has by default', () => {
+    expect(compareSnapshots(legacy as never, pkg as never)).toEqual(['sections.disks[0].mountPoint: missing vs "C:"', 'sections.disks[0].sizeMB: missing vs 65208']);
+  });
+
+  it('skips paths the legacy poll did not collect when asked, but still compares the shared ones', () => {
+    expect(compareSnapshots(legacy as never, pkg as never, { skipMissingInLegacy: true })).toEqual([]);
+    const wrong = { sections: { cpu_memory: { cpu: { model: 'Unknown' } } } };
+    expect(compareSnapshots(legacy as never, wrong as never, { skipMissingInLegacy: true }).length).toBe(1);
+  });
+
+  it('accepts disk usage drifting by a megabyte or two between the two reads', () => {
+    const a = { sections: { disks: [{ usedMB: 214005, availableMB: 696465 }] } };
+    const b = { sections: { disks: [{ usedMB: 214006, availableMB: 696464 }] } };
+    expect(compareSnapshots(a as never, b as never)).toEqual([]);
+  });
+});
