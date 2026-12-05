@@ -27,6 +27,11 @@ const manifest = (extra: Record<string, unknown> = {}) => ({
   collector: { tiers: [{ name: 'fast', probes: ['stat'], periodMs: 0 }] },
   terminal: { mode: 'login-shell', banner: '', clearLoginBanner: true },
   shellVerifyTimeoutMs: 15000,
+  // Phase 3 made these sections part of every package.
+  power: { shutdown: 'shutdown -p now', restart: 'shutdown -r now' },
+  wol: { check: 'command -v wakeonlan >/dev/null 2>&1 && echo INSTALLED || echo MISSING',
+    installPlans: [{ match: { default: true }, label: 'manual', command: null, canInstall: false, note: 'Install wakeonlan manually.' }] },
+  detect: { script: 'detect.sh', format: 'key-value' },
   adminUser: 'root', adminHint: 'root', adminKeyNote: '', provisionNote: 'Over SSH.', transportNote: 'SSH.',
   ...extra,
 });

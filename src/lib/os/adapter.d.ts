@@ -13,6 +13,43 @@ export interface OsTerminal {
   clearLoginBanner: boolean;
 }
 
+export interface OsPower {
+  shutdown: string;
+  restart: string;
+  /** Printed when the SSH user needs a password for sudo (POSIX hosts). */
+  noSudoMarker?: string;
+}
+
+export interface OsWolMatch {
+  /** Substrings matched against the detected os_type, lowercased. */
+  osTypes?: string[];
+  /** The fallback plan when no osTypes entry matches. Exactly one plan has this. */
+  default?: true;
+}
+
+export interface OsWolPlan {
+  match: OsWolMatch;
+  label?: string;
+  /** The install command, or null when the plan cannot install automatically. */
+  command: string | null;
+  canInstall: boolean;
+  note?: string;
+}
+
+export interface OsWol {
+  /** Command that prints INSTALLED or MISSING. */
+  check: string;
+  installPlans: OsWolPlan[];
+  /** How to run an install command as root (POSIX hosts); absent when installs are unsupported. */
+  install?: { rootCheck: string; sudoPrefix?: string };
+}
+
+export interface OsDetect {
+  /** Package-relative script path. */
+  script: string;
+  format?: 'key-value';
+}
+
 export interface OsManifest {
   schema: 1;
   id: string;
@@ -35,6 +72,9 @@ export interface OsManifest {
   collector: { tiers: OsTier[] };
   terminal: OsTerminal;
   shellVerifyTimeoutMs: number;
+  power: OsPower;
+  wol: OsWol;
+  detect: OsDetect;
 }
 
 export interface ExecInvocation {

@@ -19,6 +19,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { OS_API_LEVEL, osApiLevelProblem } = require('./api-level');
 const { manifestSourceProblem } = require('./manifest-source-rules');
+const { validateDetectPowerSection } = require('./manifest-detect-power');
 
 /** Package ids: lowercase, start with a letter, 2-40 characters. */
 const OS_ID_RE = /^[a-z][a-z0-9_]{1,39}$/;
@@ -118,6 +119,7 @@ function validateOsManifest(raw, opts = {}) {
   if (!Number.isFinite(raw.shellVerifyTimeoutMs) || raw.shellVerifyTimeoutMs <= 0) {
     return fail('shellVerifyTimeoutMs must be a positive number');
   }
+  const sectionProblem = validateDetectPowerSection(raw); if (sectionProblem) return fail(sectionProblem);
   return { ok: true, value: raw };
 }
 

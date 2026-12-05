@@ -70,6 +70,7 @@ COPY --from=builder /app/src/lib/collect ./src/lib/collect
 # OS packages (os/<id>/os.json) and the CommonJS runtime that loads them, shared by the web app, poller and ws-server.
 COPY --from=builder /app/os ./os
 COPY --from=builder /app/src/lib/os/adapter.js /app/src/lib/os/registry.js /app/src/lib/os/loader.js /app/src/lib/os/api-level.js ./src/lib/os/
+COPY --from=builder /app/src/lib/os/manifest-detect-power.js /app/src/lib/os/detect-output.js ./src/lib/os/
 COPY --from=builder /app/src/lib/os/db-source.js ./src/lib/os/db-source.js
 COPY --from=builder /app/src/lib/os/manifest-source-rules.js ./src/lib/os/manifest-source-rules.js
 COPY --from=builder /app/src/lib/secrets.js ./src/lib/secrets.js
