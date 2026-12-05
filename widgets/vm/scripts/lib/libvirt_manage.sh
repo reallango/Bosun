@@ -85,19 +85,32 @@ lv_name() {
 }
 
 lv_undefine() {
-  # Remove the definition, its NVRAM and any TPM state. --tpm needs libvirt 8.6; an older virsh is retried without it.
-  _out=$(run_t $virsh_cmd undefine "$1" --nvram --managed-save --tpm 2>&1)
-  _rc=$?
-  [ "$_rc" -eq 0 ] && return 0
-  case "$_out" in
-    *'unrecognized option'*|*'Unknown option'*|*'unknown option'*)
-      _out=$(run_t $virsh_cmd undefine "$1" --nvram --managed-save 2>&1); _rc=$?
-      [ "$_rc" -eq 0 ] && return 0
-      _out=$(run_t $virsh_cmd undefine "$1" --nvram 2>&1); _rc=$?
-      [ "$_rc" -eq 0 ] && return 0 ;;
-  esac
+  # Remove the definition, its NVRAM, TPM state and snapshot metadata. libvirt refuses to undefine a VM that still has
+  # snapshots ("cannot delete inactive domain with 1 snapshots") unless told to drop their metadata. An older virsh that
+  # does not know an option is retried without it (--tpm needs libvirt 8.6).
+  for _opts in '--nvram --managed-save --snapshots-metadata --tpm' '--nvram --managed-save --snapshots-metadata' '--nvram --snapshots-metadata' '--nvram'; do
+    _out=$(run_t $virsh_cmd undefine "$1" $_opts 2>&1)
+    _rc=$?
+    [ "$_rc" -eq 0 ] && return 0
+    case "$_out" in
+      *'unrecognized option'*|*'Unknown option'*|*'unknown option'*) ;;
+      *) break ;;
+    esac
+  done
   printf '%s\n' "$_out" | sed -n '$p' | cut -c1-300
   return 1
+}
+
+# Every file a disk of the domain names, backing files included, one per line (to clean up a deleted VM's folder).
+lv_vm_disk_chain() {
+  $virsh_cmd dumpxml --inactive "$1" 2>/dev/null | sed 's/></>\
+</g' | awk '
+    /<disk[ >]/ { d = $0; next }
+    /<\/disk>/ { d = ""; next }
+    d != "" && d ~ /device=.disk./ && /<source / {
+      s = $0
+      if (s ~ /file=/) { sub(/.*file=./, "", s); sub(/[\047"].*/, "", s); print s }
+    }'
 }
 
 lv_json_networks() {

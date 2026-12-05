@@ -76,6 +76,10 @@ fi
 if [ -z "$mode" ]; then
   snap_create_external "$id" "$name" "$marker" "$memory" || fail "libvirt refused the external snapshot: ${SNAP_ERROR:-no reason given}"
   mode=external
+  # Name the whole disk chain in the saved definition, or the VM cannot be started again (see snap_pin_chain).
+  if ! _pin=$(snap_pin_chain "$id"); then
+    note="$note The snapshot was taken, but the disk chain could not be saved in the VM definition (${_pin:-no reason given}); the VM may not start again until it is."
+  fi
 fi
 
 prune_note=$(snap_prune "$id" "$keep")

@@ -50,7 +50,7 @@ snap_xml() { run $virsh_cmd dumpxml --inactive "$1"; }
 snap_disks() {
   snap_xml "$1" | sed 's/></>\n</g' | awk '
     /<disk[ >]/ {
-      indisk = 1; device = ""; target = ""; file = ""; fmt = ""
+      indisk = 1; bs = 0; device = ""; target = ""; file = ""; fmt = ""
       if ($0 ~ /device=/) { s = $0; sub(/.*device=./, "", s); sub(/[\047"> ].*/, "", s); device = s }
       next
     }
@@ -59,9 +59,12 @@ snap_disks() {
       indisk = 0
       next
     }
-    indisk && /<driver/ { if ($0 ~ /type=/) { s = $0; sub(/.*type=./, "", s); sub(/[\047"> ].*/, "", s); fmt = s } }
-    indisk && /<source/ { if ($0 ~ /file=/) { s = $0; sub(/.*file=./, "", s); sub(/[\047"].*/, "", s); file = s } }
-    indisk && /<target/ { if ($0 ~ /dev=/) { s = $0; sub(/.*dev=./, "", s); sub(/[\047"].*/, "", s); target = s } }
+    indisk && !bs && /<driver/ { if ($0 ~ /type=/) { s = $0; sub(/.*type=./, "", s); sub(/[\047"> ].*/, "", s); fmt = s } }
+    # Only the own <source> of the disk counts: those inside <backingStore> name backing files, not the disk.
+    indisk && /<backingStore[ >]/ && !/\/>[[:space:]]*$/ { bs++ }
+    indisk && /<\/backingStore>/ { bs--; next }
+    indisk && !bs && /<source/ { if (file == "" && $0 ~ /file=/) { s = $0; sub(/.*file=./, "", s); sub(/[\047"].*/, "", s); file = s } }
+    indisk && !bs && /<target/ { if ($0 ~ /dev=/) { s = $0; sub(/.*dev=./, "", s); sub(/[\047"].*/, "", s); target = s } }
   '
 }
 
@@ -621,6 +624,73 @@ EOF
     return 1
   fi
   rm -f "$_err"
+  return 0
+}
+
+# libvirt (10.0 at least) saves only the new overlay and ONE level of backing file in a domain's persistent definition
+# after an external snapshot. A VM made from a cloud image has a longer chain (overlay -> VM disk -> shared base image),
+# so the base image is then missing from the definition. The next start is refused by AppArmor ("Could not open
+# .../ubuntu-24.04.qcow2: Permission denied") because libvirt only allows the files its definition names. This rewrites
+# every file disk's <backingStore> chain in the persistent definition from what qemu-img reports, so the whole chain is
+# named. Prints nothing and returns 0 on success; prints a short reason and returns 1 when it could not.
+snap_pin_chain() {
+  _id=$1
+  have qemu-img || { printf 'qemu-img is not installed'; return 1; }
+  _dir=$(mktemp -d 2>/dev/null) || { printf 'no temporary folder'; return 1; }
+  _disks=$(snap_disks "$_id")
+  _any=false
+  while IFS='|' read -r _target _file _fmt; do
+    [ -n "$_target" ] && [ -n "$_file" ] || continue
+    case "$_file" in *[\'\"\<\>\&]*) continue ;; esac
+    # Backing files below the top image, nearest first, as path|format.
+    $S qemu-img info --backing-chain -U "$_file" 2>/dev/null | awk '
+      /^image: / { p = $0; sub(/^image: /, "", p); sub(/\r$/, "", p); n++; path[n] = p }
+      /^file format: / { f = $0; sub(/^file format: /, "", f); sub(/\r$/, "", f); fmt[n] = f }
+      END { for (i = 2; i <= n; i++) print path[i] "|" fmt[i] }' > "$_dir/chain"
+    [ -s "$_dir/chain" ] || continue
+    # Nested from the far end inwards: the farthest file is closed with an empty <backingStore/>.
+    _snip='<backingStore/>'
+    _ok=true
+    snap_reverse_lines < "$_dir/chain" > "$_dir/rev"
+    while IFS='|' read -r _bp _bf; do
+      case "$_bp$_bf" in *[\'\"\<\>\&]*) _ok=false; break ;; esac
+      [ -n "$_bf" ] || _bf=qcow2
+      _snip="<backingStore type='file'><format type='$_bf'/><source file='$_bp'/>$_snip</backingStore>"
+    done < "$_dir/rev"
+    [ "$_ok" = true ] || continue
+    printf '%s' "$_snip" > "$_dir/disk.$_target"
+    _any=true
+  done <<EOF
+$_disks
+EOF
+  if [ "$_any" != true ]; then rm -rf "$_dir"; return 0; fi
+  if ! snap_xml "$_id" | sed 's/></>\
+</g' > "$_dir/in.xml"; then rm -rf "$_dir"; printf 'could not read the VM definition'; return 1; fi
+  # Drop each file disk's existing <backingStore> block and put the full chain in front of its <target>.
+  awk -v dir="$_dir" '
+    { sub(/^[ \t]+/, "") }
+    /<disk[ >]/ { indisk = 1; isdisk = ($0 ~ /device=.disk./); depth = 0 }
+    indisk && isdisk {
+      if ($0 ~ /^<backingStore[ >]/ && $0 !~ /\/>[[:space:]]*$/) { depth++; next }
+      if ($0 ~ /^<backingStore[ ]*\/>/ || $0 ~ /^<backingStore [^>]*\/>/) next
+      if ($0 ~ /^<\/backingStore>/) { depth--; next }
+      if (depth > 0) next
+      if ($0 ~ /^<target / && match($0, /dev=.[^\047"]*/)) {
+        t = substr($0, RSTART + 5, RLENGTH - 5)
+        f = dir "/disk." t
+        if ((getline snip < f) > 0) print snip
+        close(f)
+      }
+    }
+    { print }
+    /<\/disk>/ { indisk = 0; isdisk = 0 }
+  ' "$_dir/in.xml" > "$_dir/out.xml" || { rm -rf "$_dir"; printf 'could not rewrite the VM definition'; return 1; }
+  if ! _perr=$(run_t $virsh_cmd define "$_dir/out.xml" 2>&1 >/dev/null); then
+    rm -rf "$_dir"
+    printf '%s' "$_perr" | sed -n '$p' | cut -c1-200
+    return 1
+  fi
+  rm -rf "$_dir"
   return 0
 }
 
