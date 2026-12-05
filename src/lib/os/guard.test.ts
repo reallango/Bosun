@@ -14,23 +14,7 @@ const root = process.cwd();
 
 interface Allowed { file: string; reason: string; phase: number }
 
-const ALLOW: Allowed[] = [
-  // Phase 6 generalises widget specs: windowsCommand / supports_windows / per-platform include.
-  { file: 'src/lib/widgets/runtime/spec.ts', phase: 6, reason: 'The widget spec still has windowsCommand and platform-specific placeholder placement.' },
-  { file: 'src/lib/widgets/runtime/spec-v2.ts', phase: 6, reason: 'The v2 widget spec still knows only the linux and windows script keys.' },
-  { file: 'src/lib/widgets/package-manifest.ts', phase: 6, reason: 'The package manifest still validates supports_windows and include.windows.' },
-  { file: 'src/lib/widgets/package-store.ts', phase: 6, reason: 'The package store still writes the supports_windows column.' },
-  { file: 'src/lib/widgets/runtime/script-compose.js', phase: 6, reason: 'Script composition still chooses include.linux or include.windows.' },
-  { file: 'src/lib/widgets/runtime/script-run.js', phase: 6, reason: 'Script running still branches on the windows platform string for quoting and secrets.' },
-  { file: 'src/lib/widgets/runtime/command.ts', phase: 6, reason: 'ActionSpec still carries windowsCommand for the commandFor lookup.' },
-  { file: 'src/lib/widgets/runtime/review.ts', phase: 6, reason: 'The review output still shows windowsCommand next to command.' },
-  { file: 'src/lib/widgets/runtime/layout.ts', phase: 6, reason: 'The public action shape still omits the windowsCommand field by name.' },
-  { file: 'src/lib/widgets/custom-widget-input.ts', phase: 6, reason: 'The custom widget input still validates the supports_windows column.' },
-  { file: 'src/lib/collect/packages.js', phase: 6, reason: 'The poller still reads the widget spec windowsCommand until phase 6 removes the key.' },
-  { file: 'src/app/api/widget-definitions/[type]/route.ts', phase: 6, reason: 'The widget definition route still reads the supports_windows column.' },
-  { file: 'src/components/widgets/registry-loader.ts', phase: 6, reason: 'The widget registry still maps the supports_windows column to supportsWindows.' },
-  { file: 'src/components/settings/WidgetTypeSettings.tsx', phase: 6, reason: 'The widget type settings UI still edits the supports_windows column.' },
-];
+const ALLOW: Allowed[] = [];
 
 const ALLOWED_FILES = new Set(ALLOW.map(a => a.file));
 
@@ -48,6 +32,9 @@ const EXEMPT = [
   'src/lib/collect/linux.js',
   'src/lib/ssh/windows-',
   'src/lib/ssh/shell-account.js',
+  // Level 25: the one compatibility module that still spells out the old keys (windowsCommand, supports_windows,
+  // include.windows) and turns them into platform ids. Everything else goes through platform ids.
+  'src/lib/widgets/runtime/legacy-keys',
 ];
 
 const BRANCHES: { re: RegExp; label: string }[] = [

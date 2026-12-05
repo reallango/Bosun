@@ -26,7 +26,8 @@
     {
       "file": "src/lib/widgets/package-manifest.ts",
       "names": [
-        "network"
+        "network",
+        "commands"
       ],
       "reason": "\"network\" is the manifest field that lists the hosts a package's lookups may contact, not a widget type."
     },
@@ -41,7 +42,8 @@
       "file": "src/lib/widgets/runtime/spec.ts",
       "names": [
         "cpu_memory",
-        "network"
+        "network",
+        "commands"
       ],
       "reason": "SNAPSHOT_SECTIONS lists the sections the collectors write into every snapshot (generic host data any widget may read); sections are core data, not widget types."
     },
@@ -72,6 +74,34 @@
         "vm"
       ],
       "reason": "A generic resource-kind example in a validation message or comment; not the VM widget package."
+    },
+    {
+      "file": "src/lib/widgets/runtime/command.ts",
+      "names": [
+        "commands"
+      ],
+      "reason": "The level 25 spec key \"commands\" (the per-platform command map), not the bundled package id \"commands\"."
+    },
+    {
+      "file": "src/lib/widgets/runtime/layout.ts",
+      "names": [
+        "commands"
+      ],
+      "reason": "The level 25 spec key \"commands\" (the per-platform command map), not the bundled package id \"commands\"."
+    },
+    {
+      "file": "src/lib/widgets/runtime/legacy-keys.d.ts",
+      "names": [
+        "commands"
+      ],
+      "reason": "The level 25 spec key \"commands\" (the per-platform command map), not the bundled package id \"commands\"."
+    },
+    {
+      "file": "src/lib/widgets/runtime/legacy-keys.js",
+      "names": [
+        "commands"
+      ],
+      "reason": "The level 25 spec key \"commands\" (the per-platform command map), not the bundled package id \"commands\"."
     }
   ]
 }

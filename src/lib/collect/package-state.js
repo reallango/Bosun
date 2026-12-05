@@ -9,19 +9,16 @@
  * validated against the script's declaration and reach it as data (see widgets/runtime/script-run.js).
  */
 
-const { findAdapter, getAdapter, listAdapters } = require('../os/registry');
+const { findAdapter, listAdapters } = require('../os/registry');
 const { parseOutput, shapeData } = require('../widgets/runtime/data');
 const { buildScriptInvocation, parseStateOutput, scriptFileFor, validateParamValues } = require('../widgets/runtime/script-run');
 const { composeScript, includePathsFor } = require('../widgets/runtime/script-compose');
+const { scriptExtensionFor } = require('../widgets/runtime/platform-ids');
 const { collectorApplies } = require('../widgets/runtime/cond');
 
 const STATE_SUFFIX = ':state';
 const MIN_PERIOD_SEC = 5;
 
-// phase 6: widget specs still name only the built-in script platforms. Any other OS package gets the existing clean
-// "not available" result instead of a registry throw.
-const WIDGET_PLATFORM_IDS = ['linux', 'windows'];
-const widgetPlatformSupported = (platform) => WIDGET_PLATFORM_IDS.includes(platform);
 const platformName = (platform) => {
   const adapter = findAdapter(platform);
   return adapter ? adapter.manifest.name : String(platform);
@@ -45,7 +42,8 @@ function scriptSource(spec, scriptId, filesRaw) {
     const platform = adapter.id;
     const file = scriptFileFor(script, platform);
     if (file && typeof files[file] !== 'string') return null;   // a declared file that the package does not hold
-    if (!file) { texts[platform] = null; continue; }
+    const ext = scriptExtensionFor(platform);
+    if (!file || (ext && !file.endsWith(ext))) { texts[platform] = null; continue; }
     const fragments = [];
     for (const fragment of includePathsFor(script, platform)) {
       if (typeof files[fragment] !== 'string') return null;   // an included file that the package does not hold
@@ -80,13 +78,13 @@ function resolveArgs(argMap, params, config) {
 
 /** The command (and stdin) for a script on a platform, wrapped for exec. */
 function invocationFor(source, platform, values, credentials) {
-  if (!widgetPlatformSupported(platform)) return null;
-  const adapter = getAdapter(platform);
+  const adapter = findAdapter(platform);
+  if (!adapter) return null;
   const text = source.texts[adapter.id];
   if (!text) return null;
   const stdinParams = Object.entries(source.params || {}).filter(([, p]) => p.type === 'text').map(([n]) => n);
   const inv = buildScriptInvocation(adapter.id, text, values, { ...(credentials ? { credentials } : {}), stdinParams });
-  // On Windows buildScriptInvocation returns the PowerShell text; it goes to the host on stdin.
+  // On the PowerShell family buildScriptInvocation returns the PowerShell text; it goes to the host on stdin.
   return adapter.execInvocation(inv.command, { stdin: inv.stdin });
 }
 

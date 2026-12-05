@@ -6,13 +6,16 @@
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
 import { minSizesProblem, readMinSize, readMinSizes, type MinSize } from '@/lib/widgets/min-sizes';
+import { isPlatformId } from '@/lib/widgets/runtime/platform-ids';
+import { SUPPORT_COLUMNS, supportColumnValues } from '@/lib/widgets/runtime/legacy-keys';
 
 const FIELD_TYPES = ['string', 'number', 'boolean', 'select', 'multiselect'];
 const CATEGORIES = ['system', 'docker', 'gpu', 'ai', 'network', 'utility', 'advanced', 'custom'];
 
+type SupportColumn = (typeof SUPPORT_COLUMNS)[number];
 export type CustomWidgetColumns = Partial<Record<
   'display_name' | 'description' | 'icon' | 'category' | 'default_size' | 'min_size' | 'min_sizes' | 'max_size' | 'phone_height' | 'refresh_interval' |
-  'supports_linux' | 'supports_windows' | 'config_schema' | 'enabled', string | number | null>>;
+  SupportColumn | 'config_schema' | 'enabled', string | number | null>>;
 
 function size(v: any): { w: number; h: number } | null {
   return readMinSize(v);
@@ -40,7 +43,7 @@ function schema(v: any): string | null {
   return JSON.stringify(out);
 }
 
-export function sanitizeCustomWidget(body: any, creating: boolean): { values: CustomWidgetColumns } | { error: string } {
+export function sanitizeCustomWidget(body: any, creating: boolean): { values: CustomWidgetColumns; supports?: string[] } | { error: string } {
   const values: CustomWidgetColumns = {};
   if (body?.display_name !== undefined || creating) {
     const name = String(body?.display_name ?? '').trim();
@@ -96,7 +99,16 @@ export function sanitizeCustomWidget(body: any, creating: boolean): { values: Cu
     if (!(r >= 5 && r <= 3600)) return { error: 'refresh_interval must be 5-3600 seconds' };
     values.refresh_interval = r;
   }
-  for (const key of ['supports_linux', 'supports_windows', 'enabled'] as const) {
+  let supports: string[] | undefined;
+  if (body?.supports !== undefined) {
+    if (!Array.isArray(body.supports) || body.supports.length < 1 || body.supports.length > 32) return { error: 'supports must list 1-32 platform ids' };
+    if (!body.supports.every(isPlatformId)) return { error: 'supports must list platform ids' };
+    if (new Set(body.supports).size !== body.supports.length) return { error: 'supports lists a platform twice' };
+    supports = body.supports as string[];
+    const supportValues = supportColumnValues(supports);
+    SUPPORT_COLUMNS.forEach((column, i) => { values[column] = supportValues[i]; });
+  }
+  for (const key of [...SUPPORT_COLUMNS, 'enabled'] as const) {
     if (body?.[key] !== undefined) values[key] = body[key] ? 1 : 0;
   }
   if (body?.config_schema !== undefined) {
@@ -104,13 +116,17 @@ export function sanitizeCustomWidget(body: any, creating: boolean): { values: Cu
     if (!s) return { error: 'config_schema must be a list of {key, label, type} fields' };
     values.config_schema = s;
   }
-  if (values.supports_linux === 0 && values.supports_windows === 0) return { error: 'A widget must support at least one platform' };
-  return { values };
+  // The old columns say whether the two built-in platforms are supported. A supports list is authoritative (it can
+  // name other platforms too); otherwise both columns set to 0 is still refused.
+  const columnsSet = SUPPORT_COLUMNS.every(column => values[column] !== undefined);
+  if (!supports && columnsSet && SUPPORT_COLUMNS.every(column => values[column] === 0)) {
+    return { error: 'A widget must support at least one platform' };
+  }
+  return { values, ...(supports ? { supports } : {}) };
 }
 
 /** Rows sent to the browser omit `spec`: it holds the commands a package widget runs. */
-export function withoutSpec<T extends Record<string, unknown>>(row: T): Omit<T, 'spec'> {
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const { spec, ...rest } = row;
-  return rest;
+export function withoutSpec<T extends object>(row: T): Omit<T, 'spec'> {
+  const { spec: _spec, ...rest } = row as T & { spec?: unknown };
+  return rest as Omit<T, 'spec'>;
 }
