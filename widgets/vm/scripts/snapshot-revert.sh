@@ -36,6 +36,11 @@ if [ "$(snap_location "$id" "$snapshot")" = external ]; then
   _verr=$(snap_require_external 9.9 revert) || fail "${_verr#ERROR: }"
 fi
 
+# The snapshot's saved XML can name a cloud-init CD-ROM image that is gone, or a disk chain missing its base image.
+if [ "$(snap_location "$id" "$snapshot")" = external ]; then
+  _merr=$(snap_prepare_revert "$id" "$snapshot") || fail "could not prepare the snapshot for the revert: ${_merr:-no reason given}"
+fi
+
 set -- snapshot-revert "$id" "$snapshot" --force
 case "$start_after" in
   running) set -- "$@" --running ;;
@@ -58,7 +63,16 @@ if ! snap_run_t $virsh_cmd "$@" >/dev/null 2>"$_err"; then
 fi
 rm -f "$_err"
 
+# A revert creates a new overlay and, like a snapshot, saves only one level of the backing chain (see snap_pin_chain).
+_pinnote=''
+if [ "$(snap_location "$id" "$snapshot")" = external ]; then
+  if ! _pin=$(snap_pin_chain "$id"); then
+    _pinnote=" The disk chain could not be saved in the VM definition (${_pin:-no reason given}); the VM may not start until it is."
+  fi
+fi
+
 suffix=''
+
 if [ "$start_after" = off ]; then
   _state=$(lv_state "$id")
   case "$(norm_state "$_state")" in
@@ -76,4 +90,4 @@ elif [ "$start_after" = paused ]; then
 else
   suffix=' The VM is in the state it had when the snapshot was taken.'
 fi
-printf 'DONE Reverted %s to %s.%s\n' "$vm_name" "$snapshot" "$suffix"
+printf 'DONE Reverted %s to %s.%s%s\n' "$vm_name" "$snapshot" "$suffix" "$_pinnote"

@@ -27,8 +27,9 @@ case "$(norm_state "$state")" in
     $virsh_cmd destroy "$id" >/dev/null 2>&1 || true
     ;;
 esac
-disks=$(lv_vm_disks "$id")
 folder=$(lv_vm_dir "$actual")
+# The current disks, plus overlays and backing files that sit in this VM's own folder (a snapshot leaves some there).
+disks=$( { lv_vm_disks "$id"; lv_vm_disk_chain "$id" | grep -F -- "$folder/"; } | sort -u )
 out=$(lv_undefine "$id") || fail "libvirt refused to remove the definition: $out"
 removed=0
 kept=''
@@ -48,6 +49,8 @@ if [ "$delete_disks" = true ]; then
     if $S rm -f "$p" 2>/dev/null; then removed=$((removed + 1)); else kept="$kept $p (could not be removed)"; fi
   done
   IFS=$old_ifs
+  # Snapshot memory files and overlays (named <disk>.<snapshot>.*) live in the VM's own folder and go with its disks.
+  for p in "$folder"/*.mem "$folder/$actual".*; do [ -f "$p" ] && $S rm -f "$p" 2>/dev/null; done
   $S rmdir "$folder" >/dev/null 2>&1 || true
   lv_remove_pool_path "$folder"
 fi
