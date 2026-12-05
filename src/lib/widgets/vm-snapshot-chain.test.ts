@@ -52,7 +52,7 @@ function harness(body: string, virsh: string, xml = XML_AFTER_SNAPSHOT) {
   const r = spawnSync('sh', ['-c', `${fragments}\nvirsh_cmd=virsh\nS=''\n${body}\n`], { encoding: 'utf8', env: env(dir) });
   return { dir, out: r.stdout, err: r.stderr };
 }
-const sourcesOf = (xml: string) => [...xml.matchAll(/<source file='([^']+)'/g)].map(m => m[1]);
+const sourcesOf = (xml: string) => Array.from(xml.matchAll(/<source file='([^']+)'/g)).map(m => m[1]);
 
 const VIRSH_DEFINE = `#!/bin/sh
 case "$*" in
