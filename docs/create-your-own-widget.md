@@ -59,7 +59,7 @@ load_probe/                 folder name == package id
   "version": "1.0.0",
   "description": "...",
   "author": "You",
-  "requires": { "api": 8 },
+  "requires": { "api": 11 },
   "permissions": [ ... ],
   "widgets": [ ... ]
 }
@@ -67,8 +67,8 @@ load_probe/                 folder name == package id
 
 `schema` is always `1`. `version` is `major.minor.patch` (digits only; a higher version shows as an upgrade).
 `requires.api` is the widget API level your package needs. Work out the number from section 9 and put it in; Bosun does
-not infer it for you (see pitfall 1). Load Probe uses a `stat` block (level 4) with `decimals` and `emphasis` (level 8),
-so it needs 8.
+not infer it for you (see pitfall 1). Load Probe uses a `stat` block (level 4) with `decimals` (level 8) and an `info` block (level 11),
+so it needs 11.
 
 ### Step 2: permissions
 
@@ -170,12 +170,19 @@ settings under `config.`, and the server row at `server.`.
 ```json
 "view": { "type": "layout", "blocks": [
   { "type": "stat", "items": [
-      { "label": "Load (1 min)", "value": "{data.load1}", "decimals": 2, "sub": "{data.host}" },
-      { "label": "Per core",     "value": "{data.perCore}", "decimals": 2 } ] },
+      { "label": "Load (1 min)", "value": "{data.load1}", "decimals": 2, "sub": "{data.host}" } ] },
+  { "type": "info", "hideBelow": "sm", "items": [
+      { "label": "Per core", "value": "{data.perCore}" },
+      { "label": "5 min",    "value": "{data.load5}" },
+      { "label": "Cores",    "value": "{data.cores}" } ] },
   { "type": "notice", "level": "warning", "text": "...", "when": { "field": "data.overloaded", "equals": true } },
-  { "type": "buttons", "actions": ["check_now"] }
+  { "type": "buttons", "hideBelow": "sm", "actions": ["check_now"] }
 ] }
 ```
+
+The `info` block (one line of `label value` pairs, level 11) and the button block have `hideBelow: "sm"`, so a tile at the
+minimum size shows just the 1-minute load, and the other numbers and the button appear once the tile is wide enough.
+Prefer this to raising `min_size`.
 
 ### Step 9: validate, zip, import
 

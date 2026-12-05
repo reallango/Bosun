@@ -2,10 +2,10 @@
   "schema": 1,
   "id": "load_probe",
   "name": "Load Probe",
-  "version": "1.0.0",
+  "version": "1.0.5",
   "description": "Example package for the 'Creating a widget' guide: shows the host's load average and flags it when it is high. Works on Linux and Windows.",
   "author": "You",
-  "requires": { "api": 8 },
+  "requires": { "api": 11 },
   "permissions": [
     {
       "id": "load_probe.view",
@@ -87,14 +87,20 @@
             {
               "type": "stat",
               "items": [
-                { "label": "Load (1 min)", "value": "{data.load1}", "decimals": 2, "sub": "{data.host}" },
-                { "label": "Load (5 min)", "value": "{data.load5}", "decimals": 2, "emphasis": "muted" },
-                { "label": "Cores", "value": "{data.cores}" },
-                { "label": "Per core", "value": "{data.perCore}", "decimals": 2 }
+                { "label": "Load (1 min)", "value": "{data.load1}", "decimals": 2, "sub": "{data.host}" }
+              ]
+            },
+            {
+              "type": "info",
+              "hideBelow": "sm",
+              "items": [
+                { "label": "Per core", "value": "{data.perCore}" },
+                { "label": "5 min", "value": "{data.load5}" },
+                { "label": "Cores", "value": "{data.cores}" }
               ]
             },
             { "type": "notice", "level": "warning", "text": "Load per core is above the warning level you set in this widget's settings.", "when": { "field": "data.overloaded", "equals": true } },
-            { "type": "buttons", "actions": ["check_now"] }
+            { "type": "buttons", "hideBelow": "sm", "actions": ["check_now"] }
           ]
         }
       }
