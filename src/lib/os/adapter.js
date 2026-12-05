@@ -14,7 +14,7 @@ const windows = require('../collect/windows');
 const { SHELL_VERIFY_COMMAND, parseShellVerification } = require('../ssh/shell-account');
 const { WINDOWS_SHELL_VERIFY_COMMAND, parseWindowsShellVerification } = require('../ssh/windows-shell-account');
 const { quoteSh, quotePs } = require('../widgets/runtime/script-run');
-const { loadOsPackages } = require('./loader');
+const { loadOsPackages, setAdapterCacheClearer } = require('./loader');
 
 /** Marker printed when the SSH user cannot run `sudo` without a password. */
 const NO_SUDO_MARKER = 'BOSUN_NOSUDO';
@@ -122,13 +122,21 @@ function buildAdapter(manifest) {
   };
 }
 
-/** Adapters built from the image's OS packages, by id. */
+/** Adapters built from the effective OS packages, by id. */
 let adapters = null;
+setAdapterCacheClearer(() => { adapters = null; });
 
 function adaptersById() {
   if (adapters) return adapters;
   adapters = new Map();
-  for (const pkg of loadOsPackages()) adapters.set(pkg.id, buildAdapter(pkg.manifest));
+  for (const pkg of loadOsPackages()) {
+    const adapter = buildAdapter(pkg.manifest);
+    adapter.source = pkg.source;
+    adapter.protected = !!pkg.protected;
+    adapter.installed = !!pkg.installed;
+    adapter.fallbackReason = pkg.fallbackReason ?? null;
+    adapters.set(pkg.id, adapter);
+  }
   return adapters;
 }
 
