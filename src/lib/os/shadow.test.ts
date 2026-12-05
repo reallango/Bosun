@@ -1,0 +1,84 @@
+import { describe, expect, it } from 'vitest';
+import { compareSnapshots, ShadowLogLimiter, TOLERANCES } from './shadow';
+
+const snap = (over: Record<string, unknown> = {}) => ({
+  sections: {
+    cpu_memory: {
+      cpu: { usagePercent: 10, cores: [{ usagePercent: 10 }], temperature: 50 },
+      memory: { usagePercent: 40, usedMB: 1000 },
+      uptimeSeconds: 100,
+    },
+    net_rates: { rates: { eth0: { rxBps: 10, txBps: 20 } }, rxBps: 10, txBps: 20 },
+    disk_io: { readBps: 5, writeBps: 6, devices: [{ name: 'sda', readBps: 5, writeBps: 6 }] },
+    network: [{ name: 'eth0', rxBps: 10, txBps: 20, state: 'UP' }],
+    disks: [{ mountPoint: '/', usagePercent: 50, readBps: 5, writeBps: 6 }],
+    metrics: { 'cpu.usage': 10 },
+  },
+  metrics: { 'cpu.usage': 10, 'net.rx_bps': 10, 'disk.root_used_pct': 50 },
+  ...over,
+});
+
+describe('shadow snapshot comparison', () => {
+  it('finds no difference in identical snapshots', () => {
+    expect(compareSnapshots(snap(), snap())).toEqual([]);
+  });
+
+  it('ignores values that legitimately move between two samples', () => {
+    const b = snap();
+    b.sections.cpu_memory.cpu.usagePercent = 20;
+    b.sections.cpu_memory.cpu.cores[0].usagePercent = 21;
+    b.sections.cpu_memory.cpu.temperature = 52;
+    b.sections.cpu_memory.memory.usedMB = 1040;
+    b.sections.cpu_memory.uptimeSeconds = 130;
+    b.sections.net_rates.rates.eth0.rxBps = 900;
+    b.sections.net_rates.rxBps = 900;
+    b.sections.disk_io.readBps = 900;
+    b.sections.disk_io.devices[0].readBps = 900;
+    b.sections.network[0].rxBps = 900;
+    b.sections.disks[0].readBps = 900;
+    b.metrics['net.rx_bps'] = 900;
+    expect(compareSnapshots(snap(), b)).toEqual([]);
+  });
+
+  it('reports a difference outside the tolerance table', () => {
+    const b = snap();
+    b.metrics['cpu.usage'] = 40; // tolerance is 15
+    expect(compareSnapshots(snap(), b)).toEqual(['metrics.cpu.usage: 10 vs 40']);
+  });
+
+  it('reports a non-volatile field missing on one side', () => {
+    const b = snap();
+    delete (b.sections as Record<string, unknown>).disks;
+    expect(compareSnapshots(snap(), b).some(d => d.startsWith('sections.disks'))).toBe(true);
+  });
+
+  it('does not report a volatile field missing on the first poll of one path', () => {
+    const b = snap();
+    delete (b.metrics as Record<string, unknown>)['net.rx_bps'];
+    expect(compareSnapshots(snap(), b)).toEqual([]);
+  });
+
+  it('has a tolerance table with at least one entry', () => {
+    expect(TOLERANCES.length).toBeGreaterThan(0);
+  });
+});
+
+describe('shadow log rate limit', () => {
+  it('allows at most five lines per host per ten minutes', () => {
+    let now = 0;
+    const limiter = new ShadowLogLimiter({ now: () => now });
+    expect(limiter.take('host', 3, now)).toBe(3);
+    expect(limiter.take('host', 3, now)).toBe(2);
+    expect(limiter.take('host', 3, now)).toBe(0);
+    expect(limiter.take('other', 2, now)).toBe(2);
+  });
+
+  it('starts a new window after ten minutes', () => {
+    let now = 0;
+    const limiter = new ShadowLogLimiter({ now: () => now });
+    expect(limiter.take('host', 5, now)).toBe(5);
+    expect(limiter.take('host', 1, now)).toBe(0);
+    now = 10 * 60 * 1000;
+    expect(limiter.take('host', 5, now)).toBe(5);
+  });
+});

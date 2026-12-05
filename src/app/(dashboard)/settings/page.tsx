@@ -8,6 +8,7 @@ import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import AppSettingsCard from '@/components/settings/AppSettingsCard';
+import CollectionModeCard from '@/components/settings/CollectionModeCard';
 import WakeOnLanCard from '@/components/settings/WakeOnLanCard';
 import SmtpSettingsCard from '@/components/settings/SmtpSettingsCard';
 import ProvisioningModeCard from '@/components/settings/ProvisioningModeCard';
@@ -57,6 +58,8 @@ export default function SettingsPage() {
         </Card>
 
         <AppSettingsCard />
+
+        {user?.role === 'admin' && <CollectionModeCard />}
 
         <WakeOnLanCard />
 

@@ -14,7 +14,26 @@ const windows = require('../collect/windows');
 const { SHELL_VERIFY_COMMAND, parseShellVerification } = require('../ssh/shell-account');
 const { WINDOWS_SHELL_VERIFY_COMMAND, parseWindowsShellVerification } = require('../ssh/windows-shell-account');
 const { quoteSh, quotePs } = require('../widgets/runtime/script-run');
-const { loadOsPackages } = require('./loader');
+const { loadOsPackages, readOsFile, setAdapterCacheClearer } = require('./loader');
+const { getNormalizer } = require('./normalizers');
+
+/** Probe names that may reach a collector shell; the same rule for every package. */
+const SAFE_PROBE_RE = /^[A-Za-z0-9_.-]+$/;
+
+function collectorProbeList(probes, known) {
+  return probes.filter(p => typeof p === 'string' && (known ? known.has(p) : SAFE_PROBE_RE.test(p)));
+}
+
+function posixCollectorCommand(probes, known) {
+  const list = collectorProbeList(probes, known).join(' ');
+  return 'if command -v ionice >/dev/null 2>&1; then exec nice -n 19 ionice -c 3 sh -s ' + list +
+    '; else exec nice -n 19 sh -s ' + list + '; fi';
+}
+
+function powershellCollectorScript(probes, known, script) {
+  const list = collectorProbeList(probes, known).map(p => `'${p}'`).join(',');
+  return `$Probes = @(${list})\n${script}`;
+}
 
 /** Marker printed when the SSH user cannot run `sudo` without a password. */
 const NO_SUDO_MARKER = 'BOSUN_NOSUDO';
@@ -57,28 +76,22 @@ function remoteTimeoutSh(command, timeoutMs) {
   return `${shell}; if command -v timeout >/dev/null 2>&1; then timeout -k 5 ${seconds} "$S" -c ${shq(command)}; else "$S" -c ${shq(command)}; fi`;
 }
 
-/** The command that powers a host off or restarts it (moved verbatim from ssh/power.ts). */
-function powerCommandPs(action) {
-  return action === 'shutdown'
-    ? 'shutdown.exe /s /t 3 /c "Bosun: shutdown requested"'
-    : 'shutdown.exe /r /t 3 /c "Bosun: restart requested"';
-}
-
-function powerCommandSh(action) {
-  const run = action === 'shutdown'
-    ? 'systemctl poweroff || shutdown -h now || poweroff'
-    : 'systemctl reboot || shutdown -r now || reboot';
-  return `if ! sudo -n true 2>/dev/null; then echo ${NO_SUDO_MARKER}; exit 1; fi; `
-    + `nohup sudo -n sh -c 'sleep 2; ${run}' >/dev/null 2>&1 & echo BOSUN_SCHEDULED`;
-}
-
 /**
  * Build the runtime adapter for one OS package.
- * @param {{ id: string, family: string, collector: { tiers: object[] }, terminal: object, shellVerifyTimeoutMs: number }} manifest
+ * @param {{ id: string, family: string, collector: { tiers: object[], probes: string, normalizer: string }, terminal: object, shellVerifyTimeoutMs: number }} manifest
  * @returns {object} a PlatformAdapter (see adapter.d.ts)
  */
 function buildAdapter(manifest) {
   const powershell = manifest.family === 'powershell';
+  const normalizer = getNormalizer(manifest.collector.normalizer);
+  const firstParty = normalizer.name === 'linux-proc' || normalizer.name === 'windows-cim';
+  // The probe file is read through readOsFile (never an fs path), so phase 2's database packages work unchanged.
+  const knownProbes = firstParty ? new Set(powershell ? windows.PROBES : linux.PROBES) : null;
+  let probeText = null;
+  const probeScript = () => {
+    if (probeText === null) probeText = readOsFile(manifest.id, manifest.collector.probes);
+    return probeText;
+  };
   return {
     id: manifest.id,
     family: manifest.family,
@@ -102,11 +115,25 @@ function buildAdapter(manifest) {
     quote: powershell ? quotePs : quoteSh,
     collector: {
       tiers: manifest.collector.tiers,
+      normalizer: normalizer.name,
+      probes: manifest.collector.probes,
+      /** The package path: the probe file from the package plus its named normalizer. */
       buildInvocation(probes) {
-        return powershell ? windows.buildCommand(probes) : { command: linux.buildCommand(probes), stdin: linux.SCRIPT };
+        const script = probeScript();
+        return powershell
+          ? windows.execScript(powershellCollectorScript(probes, knownProbes, script))
+          : { command: posixCollectorCommand(probes, knownProbes), stdin: script };
       },
-      splitSections: powershell ? windows.splitSections : linux.splitSections,
-      buildSnapshot: powershell ? windows.buildSnapshot : linux.buildSnapshot,
+      splitSections: normalizer.splitSections,
+      buildSnapshot: normalizer.buildSnapshot,
+      /** The legacy path (until phase 7 removes it): only a first-party normalizer has one. */
+      legacy: firstParty ? {
+        buildInvocation(probes) {
+          return powershell ? windows.buildCommand(probes) : { command: linux.buildCommand(probes), stdin: linux.SCRIPT };
+        },
+        splitSections: powershell ? windows.splitSections : linux.splitSections,
+        buildSnapshot: powershell ? windows.buildSnapshot : linux.buildSnapshot,
+      } : null,
     },
     shellVerify: {
       timeoutMs: manifest.shellVerifyTimeoutMs,
@@ -117,18 +144,30 @@ function buildAdapter(manifest) {
       },
       parse: powershell ? parseWindowsShellVerification : parseShellVerification,
     },
-    powerCommand: powershell ? powerCommandPs : powerCommandSh,
+    powerCommand(action) {
+      const command = manifest.power && manifest.power[action];
+      if (typeof command !== 'string') throw new Error(`OS package "${manifest.id}" has no power.${action} command`);
+      return command;
+    },
     remoteTimeout: powershell ? remoteTimeoutPs : remoteTimeoutSh,
   };
 }
 
-/** Adapters built from the image's OS packages, by id. */
+/** Adapters built from the effective OS packages, by id. */
 let adapters = null;
+setAdapterCacheClearer(() => { adapters = null; });
 
 function adaptersById() {
   if (adapters) return adapters;
   adapters = new Map();
-  for (const pkg of loadOsPackages()) adapters.set(pkg.id, buildAdapter(pkg.manifest));
+  for (const pkg of loadOsPackages()) {
+    const adapter = buildAdapter(pkg.manifest);
+    adapter.source = pkg.source;
+    adapter.protected = !!pkg.protected;
+    adapter.installed = !!pkg.installed;
+    adapter.fallbackReason = pkg.fallbackReason ?? null;
+    adapters.set(pkg.id, adapter);
+  }
   return adapters;
 }
 

@@ -200,22 +200,18 @@ async function wakeFromContainer(auth: any, serverId: string, macs: string[], br
 
 /** Install the `wakeonlan` utility on the sending server. */
 async function installWol(auth: any, ctx: SenderCtx) {
-  const plan = getWebAdapter(ctx.platform).wol.installPlan(ctx.server.os_type);
-  if (!plan.supported || !plan.command) {
-    return NextResponse.json({ error: { message: plan.note || 'Automatic installation is not supported on this host.', code: 'WOL_INSTALL_UNSUPPORTED' } }, { status: 400 });
+  const result = await getWebAdapter(ctx.platform).wol.install(ctx, ctx.server.os_type);
+  if (!result.supported) {
+    return NextResponse.json({ error: { message: result.note || 'Automatic installation is not supported on this host.', code: 'WOL_INSTALL_UNSUPPORTED' } }, { status: 400 });
   }
-  // Root installs directly; otherwise non-interactive sudo fails fast instead of hanging.
-  const asRoot = (await ctx.run('id -u')).stdout.trim() === '0';
-  const r = await ctx.run(asRoot ? plan.command : `sudo -n ${plan.command}`);
-  if (r.exitCode !== 0) {
-    const detail = (r.stderr || r.stdout).trim() || `exit code ${r.exitCode}`;
-    await logAudit({ userId: auth.userId, action: AuditActions.SERVER_WOL_INSTALL, status: 'failure', details: JSON.stringify({ host: ctx.server.hostname, error: detail }) });
-    return NextResponse.json({ error: { message: `Install failed on ${ctx.server.name}: ${detail}. You can also install wakeonlan manually on the host.`, code: 'WOL_INSTALL_FAILED' } }, { status: WAKE_FAILED });
+  if (result.error) {
+    await logAudit({ userId: auth.userId, action: AuditActions.SERVER_WOL_INSTALL, status: 'failure', details: JSON.stringify({ host: ctx.server.hostname, error: result.error }) });
+    return NextResponse.json({ error: { message: `Install failed on ${ctx.server.name}: ${result.error}. You can also install wakeonlan manually on the host.`, code: 'WOL_INSTALL_FAILED' } }, { status: WAKE_FAILED });
   }
-  const installed = (await ctx.run('command -v wakeonlan >/dev/null 2>&1 && echo INSTALLED || echo MISSING')).stdout.includes('INSTALLED');
+  const installed = result.installed;
   await setConfig(`wol.installed.${ctx.server.id}`, installed ? 'true' : 'false');
   await logAudit({ userId: auth.userId, action: AuditActions.SERVER_WOL_INSTALL, status: installed ? 'success' : 'failure',
-    details: JSON.stringify({ host: ctx.server.hostname, command: plan.command, installed }) });
+    details: JSON.stringify({ host: ctx.server.hostname, command: result.command, installed }) });
   if (!installed) {
     return NextResponse.json({ error: { message: `Install finished on ${ctx.server.name} but wakeonlan is still missing.`, code: 'WOL_INSTALL_FAILED' } }, { status: WAKE_FAILED });
   }
