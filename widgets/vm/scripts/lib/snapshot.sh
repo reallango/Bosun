@@ -50,7 +50,7 @@ snap_xml() { run $virsh_cmd dumpxml --inactive "$1"; }
 snap_disks() {
   snap_xml "$1" | sed 's/></>\n</g' | awk '
     /<disk[ >]/ {
-      indisk = 1; device = ""; target = ""; file = ""; fmt = ""
+      indisk = 1; bs = 0; device = ""; target = ""; file = ""; fmt = ""
       if ($0 ~ /device=/) { s = $0; sub(/.*device=./, "", s); sub(/[\047"> ].*/, "", s); device = s }
       next
     }
@@ -59,9 +59,12 @@ snap_disks() {
       indisk = 0
       next
     }
-    indisk && /<driver/ { if ($0 ~ /type=/) { s = $0; sub(/.*type=./, "", s); sub(/[\047"> ].*/, "", s); fmt = s } }
-    indisk && /<source/ { if ($0 ~ /file=/) { s = $0; sub(/.*file=./, "", s); sub(/[\047"].*/, "", s); file = s } }
-    indisk && /<target/ { if ($0 ~ /dev=/) { s = $0; sub(/.*dev=./, "", s); sub(/[\047"].*/, "", s); target = s } }
+    indisk && !bs && /<driver/ { if ($0 ~ /type=/) { s = $0; sub(/.*type=./, "", s); sub(/[\047"> ].*/, "", s); fmt = s } }
+    # Only the own <source> of the disk counts: those inside <backingStore> name backing files, not the disk.
+    indisk && /<backingStore[ >]/ && !/\/>[[:space:]]*$/ { bs++ }
+    indisk && /<\/backingStore>/ { bs--; next }
+    indisk && !bs && /<source/ { if (file == "" && $0 ~ /file=/) { s = $0; sub(/.*file=./, "", s); sub(/[\047"].*/, "", s); file = s } }
+    indisk && !bs && /<target/ { if ($0 ~ /dev=/) { s = $0; sub(/.*dev=./, "", s); sub(/[\047"].*/, "", s); target = s } }
   '
 }
 
@@ -621,6 +624,137 @@ EOF
     return 1
   fi
   rm -f "$_err"
+  return 0
+}
+
+# libvirt (10.0 at least) saves only the new overlay and ONE level of backing file in a domain's persistent definition
+# after an external snapshot or a revert, and in the domain a snapshot records. A VM made from a cloud image has a longer
+# chain (overlay -> VM disk -> shared base image), so the base image is then missing. The next start is refused by
+# AppArmor ("Could not open .../ubuntu-24.04.qcow2: Permission denied") because libvirt only allows the files its XML
+# names. snap_chain_rewrite fixes an XML document (a domain, or a snapshot with its domains): every file disk's
+# <backingStore> chain is replaced by what qemu-img reports. $1 is the XML file, $2 a work folder; the result is
+# $2/out.xml. Returns 0 even when there was nothing to change; $2/changed exists when the output differs.
+snap_chain_rewrite() {
+  _xml=$1; _wd=$2
+  have qemu-img || return 1
+  : > "$_wd/snips"
+  # The own file of each disk (not a backing file), one per line.
+  awk '
+    { l = $0; sub(/^[ \t]+/, "", l) }
+    l ~ /^<disk[ >]/ { d = (l ~ /device=.disk./); bs = 0 }
+    l ~ /^<\/disk>/ { d = 0 }
+    d && l ~ /^<backingStore[ >]/ && l !~ /\/>[[:space:]]*$/ { bs++ }
+    d && l ~ /^<\/backingStore>/ { bs--; next }
+    d && !bs && l ~ /^<source / && l ~ /file=/ { s = l; sub(/.*file=./, "", s); sub(/[\047"].*/, "", s); print s }
+  ' "$_xml" | sort -u > "$_wd/tops"
+  while IFS= read -r _top; do
+    [ -n "$_top" ] || continue
+    case "$_top" in *[\'\"\<\>\&\|]*) continue ;; esac
+    # Backing files below the top image, nearest first, as path|format.
+    $S qemu-img info --backing-chain -U "$_top" 2>/dev/null | awk '
+      /^image: / { p = $0; sub(/^image: /, "", p); sub(/\r$/, "", p); n++; path[n] = p }
+      /^file format: / { f = $0; sub(/^file format: /, "", f); sub(/\r$/, "", f); fmt[n] = f }
+      END { for (i = 2; i <= n; i++) print path[i] "|" fmt[i] }' > "$_wd/chain"
+    [ -s "$_wd/chain" ] || continue
+    # Nested from the far end inwards: the farthest file is closed with an empty <backingStore/>.
+    _snip='<backingStore/>'
+    _ok=true
+    snap_reverse_lines < "$_wd/chain" > "$_wd/rev"
+    while IFS='|' read -r _bp _bf; do
+      case "$_bp$_bf" in *[\'\"\<\>\&]*) _ok=false; break ;; esac
+      [ -n "$_bf" ] || _bf=qcow2
+      _snip="<backingStore type='file'><format type='$_bf'/><source file='$_bp'/>$_snip</backingStore>"
+    done < "$_wd/rev"
+    [ "$_ok" = true ] && printf '%s|%s\n' "$_top" "$_snip" >> "$_wd/snips"
+  done < "$_wd/tops"
+  # Drop each file disk's existing <backingStore> block and put the full chain in front of its <target>.
+  awk -v snips="$_wd/snips" '
+    BEGIN { while ((getline line < snips) > 0) { i = index(line, "|"); snip[substr(line, 1, i - 1)] = substr(line, i + 1) } }
+    { l = $0; sub(/^[ \t]+/, "", l) }
+    l ~ /^<disk[ >]/ { d = (l ~ /device=.disk./); bs = 0; top = ""; held = 0 }
+    d {
+      if (l ~ /^<backingStore[ >]/ && l !~ /\/>[[:space:]]*$/) { bs++; next }
+      if (l ~ /^<backingStore[ ]*\/>/ || l ~ /^<backingStore [^>]*\/>/) next
+      if (l ~ /^<\/backingStore>/) { bs--; next }
+      if (bs > 0) next
+      if (top == "" && l ~ /^<source / && l ~ /file=/) { s = l; sub(/.*file=./, "", s); sub(/[\047"].*/, "", s); top = s }
+      if (l ~ /^<target / && top in snip) print snip[top]
+    }
+    { print }
+    l ~ /^<\/disk>/ { d = 0 }
+  ' "$_xml" > "$_wd/out.xml" || return 1
+  cmp -s "$_xml" "$_wd/out.xml" || : > "$_wd/changed"
+  return 0
+}
+
+# Fix the saved definition of a domain (see snap_chain_rewrite). Prints nothing and returns 0 on success; prints a short
+# reason and returns 1 when it could not.
+snap_pin_chain() {
+  _id=$1
+  have qemu-img || { printf 'qemu-img is not installed'; return 1; }
+  _dir=$(mktemp -d 2>/dev/null) || { printf 'no temporary folder'; return 1; }
+  if ! snap_xml "$_id" | sed 's/></>\
+</g' > "$_dir/in.xml" || [ ! -s "$_dir/in.xml" ]; then rm -rf "$_dir"; printf 'could not read the VM definition'; return 1; fi
+  snap_chain_rewrite "$_dir/in.xml" "$_dir" || { rm -rf "$_dir"; printf 'could not rewrite the VM definition'; return 1; }
+  if [ -e "$_dir/changed" ]; then
+    if ! _perr=$(run_t $virsh_cmd define "$_dir/out.xml" 2>&1 >/dev/null); then
+      rm -rf "$_dir"
+      printf '%s' "$_perr" | sed -n '$p' | cut -c1-200
+      return 1
+    fi
+  fi
+  rm -rf "$_dir"
+  return 0
+}
+
+# Make a snapshot revertable. Two things in the XML libvirt saved with it stop a revert:
+#  - A snapshot taken while a cloud-init CD-ROM was inserted keeps that image's path. virt-install deletes the image once
+#    the VM has booted, and libvirt then refuses ("source for disk 'sda' is not a regular file; refusing to generate
+#    external snapshot name"). The CD-ROM / floppy sources whose file no longer exists are dropped, so the drive is empty.
+#  - The recorded disk chains name one backing level only (see snap_chain_rewrite), and the revert starts the VM from
+#    them. The whole chain is written back.
+# Disks proper are otherwise untouched. Prints nothing and returns 0 when nothing needed doing or it worked; prints a
+# short reason and returns 1 when it could not.
+snap_prepare_revert() {
+  _id=$1; _sn=$2
+  _dir=$(mktemp -d 2>/dev/null) || return 0
+  snap_dumpxml "$_id" "$_sn" | sed 's/></>\
+</g' > "$_dir/in.xml"
+  [ -s "$_dir/in.xml" ] || { rm -rf "$_dir"; return 0; }
+  awk '
+    { l = $0; sub(/^[ \t]+/, "", l) }
+    l ~ /^<disk[ >]/ { d = (l ~ /device=.(cdrom|floppy)./) }
+    l ~ /^<\/disk>/ { d = 0 }
+    d && l ~ /^<source / && l ~ /file=/ && l ~ /\/>[[:space:]]*$/ { s = l; sub(/.*file=./, "", s); sub(/[\047"].*/, "", s); print s }
+  ' "$_dir/in.xml" | sort -u > "$_dir/media"
+  : > "$_dir/gone"
+  while IFS= read -r _f; do
+    [ -n "$_f" ] || continue
+    $S test -e "$_f" 2>/dev/null || printf '%s\n' "$_f" >> "$_dir/gone"
+  done < "$_dir/media"
+  awk -v gone="$_dir/gone" '
+    BEGIN { while ((getline f < gone) > 0) miss[f] = 1 }
+    { l = $0; sub(/^[ \t]+/, "", l) }
+    l ~ /^<disk[ >]/ { d = (l ~ /device=.(cdrom|floppy)./) }
+    l ~ /^<\/disk>/ { d = 0 }
+    d && l ~ /^<source / && l ~ /file=/ && l ~ /\/>[[:space:]]*$/ {
+      s = l; sub(/.*file=./, "", s); sub(/[\047"].*/, "", s)
+      if (s in miss) next
+    }
+    { print }
+  ' "$_dir/in.xml" > "$_dir/media.xml" || { rm -rf "$_dir"; printf 'could not rewrite the snapshot'; return 1; }
+  cmp -s "$_dir/in.xml" "$_dir/media.xml" || : > "$_dir/changed"
+  mkdir "$_dir/c" && snap_chain_rewrite "$_dir/media.xml" "$_dir/c" 2>/dev/null
+  if [ -e "$_dir/c/changed" ]; then cp "$_dir/c/out.xml" "$_dir/final.xml"; : > "$_dir/changed"; else cp "$_dir/media.xml" "$_dir/final.xml"; fi
+  if [ ! -e "$_dir/changed" ]; then rm -rf "$_dir"; return 0; fi
+  _flag=''
+  [ "$(snap_current_name "$_id")" = "$_sn" ] && _flag=--current
+  if ! _perr=$(run_t $virsh_cmd snapshot-create "$_id" "$_dir/final.xml" --redefine $_flag 2>&1 >/dev/null); then
+    rm -rf "$_dir"
+    printf '%s' "$_perr" | sed -n '$p' | cut -c1-200
+    return 1
+  fi
+  rm -rf "$_dir"
   return 0
 }
 
