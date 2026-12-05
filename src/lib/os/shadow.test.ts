@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compareSnapshots, ShadowLogLimiter, TOLERANCES } from './shadow';
+import { compareSnapshots, firstShadowProbes, ShadowLogLimiter, TOLERANCES } from './shadow';
 
 const snap = (over: Record<string, unknown> = {}) => ({
   sections: {
@@ -80,5 +80,37 @@ describe('shadow log rate limit', () => {
     expect(limiter.take('host', 1, now)).toBe(0);
     now = 10 * 60 * 1000;
     expect(limiter.take('host', 5, now)).toBe(5);
+  });
+});
+
+describe('first shadow poll probes', () => {
+  it('includes the slow tier but not tiers held back by an initial delay', () => {
+    const tiers = [
+      { name: 'fast', probes: ['stat', 'mem'], periodMs: 0 },
+      { name: 'slow', probes: ['services', 'system'], periodMs: 300000 },
+      { name: 'late', probes: ['inventory'], periodMs: 600000, initialDelayMs: 120000 },
+    ];
+    expect(firstShadowProbes(tiers)).toEqual(['stat', 'mem', 'services', 'system']);
+  });
+
+  it('covers the system probe for both built-in packages', async () => {
+    const { getAdapter } = await import('./registry');
+    for (const id of ['linux', 'windows']) {
+      expect(firstShadowProbes(getAdapter(id).collector.tiers)).toContain('system');
+    }
+  });
+});
+
+describe('shadow tolerances found on real hosts', () => {
+  it('accepts load averages, disk rates and a few degrees of temperature drift', () => {
+    const a = { sections: { cpu_memory: { cpu: { loadAvg1: 0.46, loadAvg5: 0.62, temperature: 43 } } }, metrics: { disk: { read_bps: 45845 }, cpu: { temp: 43 } } };
+    const b = { sections: { cpu_memory: { cpu: { loadAvg1: 0.5, loadAvg5: 0.63, temperature: 49 } } }, metrics: { disk: { read_bps: 22141 }, cpu: { temp: 49 } } };
+    expect(compareSnapshots(a as never, b as never)).toEqual([]);
+  });
+
+  it('still reports a missing CPU model', () => {
+    const a = { sections: { cpu_memory: { cpu: { model: 'Intel(R) Core(TM) i7' } } } };
+    const b = { sections: { cpu_memory: { cpu: { model: 'Unknown' } } } };
+    expect(compareSnapshots(a as never, b as never).length).toBe(1);
   });
 });

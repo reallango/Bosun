@@ -20,7 +20,12 @@ const TOLERANCES = Object.freeze([
   { pattern: 'sections.cpu_memory.uptimeSeconds', ignore: true },
   { pattern: 'sections.cpu_memory.cpu.usagePercent', abs: 15 },
   { pattern: 'sections.cpu_memory.cpu.cores[*].usagePercent', abs: 15 },
-  { pattern: 'sections.cpu_memory.cpu.temperature', abs: 3 },
+  { pattern: 'sections.cpu_memory.cpu.loadAvg1', abs: 1 },
+  { pattern: 'sections.cpu_memory.cpu.loadAvg5', abs: 1 },
+  { pattern: 'sections.cpu_memory.cpu.loadAvg15', abs: 1 },
+  // Laptop thermal zones swing by several degrees between two reads a few seconds apart (seen on the test hosts:
+  // 51 vs 45, then 43 vs 49, in both directions), so the tolerance is wider than for the other fields.
+  { pattern: 'sections.cpu_memory.cpu.temperature', abs: 8 },
   { pattern: 'sections.cpu_memory.cpu.temperatureSource', ignore: true },
   { pattern: 'sections.cpu_memory.cpu.temperatureStatus', ignore: true },
   { pattern: 'sections.cpu_memory.memory.usagePercent', abs: 2 },
@@ -36,14 +41,16 @@ const TOLERANCES = Object.freeze([
   { pattern: 'sections.services[*].status', ignore: true },
   { pattern: 'metrics.cpu.usage', abs: 15 },
   { pattern: 'metrics.cpu.load1', abs: 1 },
-  { pattern: 'metrics.cpu.temp', abs: 3 },
+  { pattern: 'metrics.cpu.temp', abs: 8 },
   { pattern: 'metrics.mem.used_pct', abs: 2 },
   { pattern: 'metrics.mem.used_mb', abs: 64 },
   { pattern: 'metrics.swap.used_mb', abs: 64 },
   { pattern: 'metrics.net.rx_bps', rel: 0.5, abs: 1024 },
   { pattern: 'metrics.net.tx_bps', rel: 0.5, abs: 1024 },
-  { pattern: 'metrics.disk.read_bps', rel: 0.5, abs: 1024 },
-  { pattern: 'metrics.disk.write_bps', rel: 0.5, abs: 1024 },
+  // Disk throughput is a rate over the time since the previous sample, and the two paths sample at different moments
+  // (45845 vs 22141 B/s was seen on an idle host), so like sections.disks[*].readBps it is not compared.
+  { pattern: 'metrics.disk.read_bps', ignore: true },
+  { pattern: 'metrics.disk.write_bps', ignore: true },
   { pattern: 'metrics.disk.root_used_pct', abs: 1 },
   { pattern: 'metrics.disk.max_used_pct', abs: 1 },
   { pattern: 'metrics.gpu*.util', abs: 15 },
@@ -143,4 +150,19 @@ class ShadowLogLimiter {
   }
 }
 
-module.exports = { TOLERANCES, compareSnapshots, ShadowLogLimiter };
+/**
+ * The probes the package path runs on its first shadow poll (and on the first one after its state was dropped): every
+ * tier that is not held back by an initial delay, like a forced legacy poll. Without this the package path only gets
+ * the probes that happen to be due on the legacy schedule, so the slow tier (`system`: CPU model, core count) stays
+ * unread for minutes while the legacy path already has it from earlier polls, and every poll reports a difference.
+ *
+ * @param {Array<{probes: string[], initialDelayMs?: number}>} tiers the collector's tiers
+ * @returns {string[]}
+ */
+function firstShadowProbes(tiers) {
+  const probes = [];
+  for (const tier of Array.isArray(tiers) ? tiers : []) if (!tier.initialDelayMs) probes.push(...tier.probes);
+  return probes;
+}
+
+module.exports = { TOLERANCES, compareSnapshots, ShadowLogLimiter, firstShadowProbes };
