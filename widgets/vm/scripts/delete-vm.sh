@@ -50,7 +50,7 @@ if [ "$delete_disks" = true ]; then
   done
   IFS=$old_ifs
   # Snapshot memory files and overlays (named <disk>.<snapshot>.*) live in the VM's own folder and go with its disks.
-  for p in "$folder"/*.mem "$folder/$actual".qcow2.*; do [ -f "$p" ] && $S rm -f "$p" 2>/dev/null; done
+  for p in "$folder"/*.mem "$folder/$actual".*; do [ -f "$p" ] && $S rm -f "$p" 2>/dev/null; done
   $S rmdir "$folder" >/dev/null 2>&1 || true
   lv_remove_pool_path "$folder"
 fi
