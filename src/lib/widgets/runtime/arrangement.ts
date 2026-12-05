@@ -131,15 +131,14 @@ export function balancedArrangement(n: number, width: number, height: number, ki
   // A tile whose value cannot even reach the readable floor is clipped; leave it out rather than render it.
   const eligible = ordered.filter(c => c.cellWidth >= floor && c.cellHeight > 0 && (kind !== 'stat' || valueOf(c) >= FLOOR_PX));
   if (!eligible.length) {
-    // Nothing reaches the readable floor. Squeezing every tile into one column of slivers clips them all, so when the
-    // box is merely short (the value still fits a cell's width) the arrangement that shows the values largest wins,
-    // even below the floor; only a box too narrow for any cell falls back to the widest one.
+    // Nothing reaches the readable floor. Squeezing every tile into one column of slivers clips them all, while a tile's
+    // value shrinks with its cell's width, so the arrangement that shows the values largest wins even below the floor.
+    // Only when no cell can show a value at all does the widest one win.
     if (kind === 'stat') {
-      const valueFloorWidth = tileMinWidth(opts.valueChars ?? 0);
       let bestFit: Arrangement | null = null;
       let bestValue = 0;
       for (const c of ordered) {
-        if (c.cellWidth < valueFloorWidth || c.cellHeight <= 0) continue;
+        if (c.cellHeight <= 0) continue;
         const value = valueOf(c);
         if (value > bestValue + EPSILON) { bestFit = c; bestValue = value; }
       }

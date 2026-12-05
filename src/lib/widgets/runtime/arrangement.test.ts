@@ -150,8 +150,9 @@ describe('the lower bounds of a tile', () => {
     const a = balancedArrangement(3, 390, 100, 'stat', 8, { valueChars: 5 });
     expect(a.cols).toBe(3);
     expect(a.cellHeight).toBeGreaterThan(80);
-    // Five tiles in a 490 x 100 px box: never the 1x5 stack of 12px rows.
+    // Five tiles in a 490 x 100 px box: never the 1x5 stack of 12px rows, even with a long value.
     expect(balancedArrangement(5, 490, 100, 'stat', 8, { valueChars: 6 }).cols).toBeGreaterThan(1);
+    expect(balancedArrangement(3, 365, 94, 'stat', 8, { valueChars: 12 }).cols).toBe(3);
   });
 
   it('ignores the value floor for rings, which are square', () => {

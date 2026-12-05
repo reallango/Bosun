@@ -336,7 +336,8 @@
                   "label": "Cores",
                   "value": "{data.cpu.threads}"
                 }
-              ]
+              ],
+              "hideBelow": "sm"
             },
             {
               "type": "meters",
