@@ -57,21 +57,6 @@ function remoteTimeoutSh(command, timeoutMs) {
   return `${shell}; if command -v timeout >/dev/null 2>&1; then timeout -k 5 ${seconds} "$S" -c ${shq(command)}; else "$S" -c ${shq(command)}; fi`;
 }
 
-/** The command that powers a host off or restarts it (moved verbatim from ssh/power.ts). */
-function powerCommandPs(action) {
-  return action === 'shutdown'
-    ? 'shutdown.exe /s /t 3 /c "Bosun: shutdown requested"'
-    : 'shutdown.exe /r /t 3 /c "Bosun: restart requested"';
-}
-
-function powerCommandSh(action) {
-  const run = action === 'shutdown'
-    ? 'systemctl poweroff || shutdown -h now || poweroff'
-    : 'systemctl reboot || shutdown -r now || reboot';
-  return `if ! sudo -n true 2>/dev/null; then echo ${NO_SUDO_MARKER}; exit 1; fi; `
-    + `nohup sudo -n sh -c 'sleep 2; ${run}' >/dev/null 2>&1 & echo BOSUN_SCHEDULED`;
-}
-
 /**
  * Build the runtime adapter for one OS package.
  * @param {{ id: string, family: string, collector: { tiers: object[] }, terminal: object, shellVerifyTimeoutMs: number }} manifest
@@ -117,7 +102,11 @@ function buildAdapter(manifest) {
       },
       parse: powershell ? parseWindowsShellVerification : parseShellVerification,
     },
-    powerCommand: powershell ? powerCommandPs : powerCommandSh,
+    powerCommand(action) {
+      const command = manifest.power && manifest.power[action];
+      if (typeof command !== 'string') throw new Error(`OS package "${manifest.id}" has no power.${action} command`);
+      return command;
+    },
     remoteTimeout: powershell ? remoteTimeoutPs : remoteTimeoutSh,
   };
 }

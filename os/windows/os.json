@@ -25,5 +25,16 @@
   "adminHint": "A Windows administrator",
   "adminKeyNote": "On Windows, place this key in C:\\ProgramData\\ssh\\administrators_authorized_keys.",
   "provisionNote": "Windows hosts are provisioned with PowerShell over OpenSSH.",
-  "transportNote": "Windows hosts use PowerShell over OpenSSH."
+  "transportNote": "Windows hosts use PowerShell over OpenSSH.",
+  "power": {
+    "shutdown": "shutdown.exe /s /t 3 /c \"Bosun: shutdown requested\"",
+    "restart": "shutdown.exe /r /t 3 /c \"Bosun: restart requested\""
+  },
+  "wol": {
+    "check": "if (Get-Command wakeonlan -ErrorAction SilentlyContinue) { 'INSTALLED' } else { 'MISSING' }",
+    "installPlans": [
+      { "match": { "default": true }, "label": "manual", "command": null, "canInstall": false, "note": "Install a wakeonlan CLI on the Windows host and ensure it is on PATH, then retry." }
+    ]
+  },
+  "detect": { "script": "detect.ps1", "format": "key-value" }
 }
