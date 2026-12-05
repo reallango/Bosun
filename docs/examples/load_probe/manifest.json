@@ -1,0 +1,103 @@
+{
+  "schema": 1,
+  "id": "load_probe",
+  "name": "Load Probe",
+  "version": "1.0.0",
+  "description": "Example package for the 'Creating a widget' guide: shows the host's load average and flags it when it is high. Works on Linux and Windows.",
+  "author": "You",
+  "requires": { "api": 8 },
+  "permissions": [
+    {
+      "id": "load_probe.view",
+      "label": "See Load Probe widgets",
+      "description": "See the Load Probe widget and the output of its script.",
+      "group": "Load Probe",
+      "defaultLevel": "viewer",
+      "risk": "low",
+      "scope": "server"
+    },
+    {
+      "id": "load_probe.check",
+      "label": "Run a Load Probe check now",
+      "description": "Run the probe script on the host immediately instead of waiting for the next refresh.",
+      "group": "Load Probe",
+      "defaultLevel": "operator",
+      "risk": "low",
+      "scope": "server"
+    }
+  ],
+  "widgets": [
+    {
+      "type": "load_probe",
+      "display_name": "Load Probe",
+      "description": "Load average per core, with a warning level you choose",
+      "icon": "gauge",
+      "category": "system",
+      "default_size": { "w": 6, "h": 3 },
+      "min_size": { "w": 4, "h": 2 },
+      "max_size": { "w": 12, "h": 6 },
+      "phone_height": 3,
+      "refresh_interval": 30,
+      "supports_linux": true,
+      "supports_windows": true,
+      "config_schema": [
+        { "key": "warn", "label": "Warn above (load per core)", "type": "number", "default": 1.5, "description": "The widget shows a warning when the load per core is higher than this." }
+      ],
+      "spec": {
+        "version": 2,
+        "scripts": {
+          "probe": {
+            "as": "shell",
+            "timeoutSec": 15,
+            "linux": "scripts/probe.sh",
+            "windows": "scripts/probe.ps1",
+            "params": {
+              "warn": { "type": "number", "min": 0.1, "max": 100, "integer": false, "default": 1.5, "description": "Warning level, load per core" }
+            }
+          }
+        },
+        "data": {
+          "source": "command",
+          "as": "shell",
+          "command": "",
+          "script": "probe",
+          "args": { "warn": "config.warn" },
+          "parse": "json",
+          "cacheSec": 30,
+          "timeoutSec": 15,
+          "permission": "load_probe.view"
+        },
+        "actions": [
+          {
+            "id": "check_now",
+            "label": "Check now",
+            "icon": "refresh-cw",
+            "permission": "load_probe.check",
+            "kind": "script",
+            "params": { "warn": { "type": "number", "min": 0.1, "max": 100, "integer": false, "default": 1.5 } },
+            "variants": [ { "script": "probe" } ],
+            "stores": "data",
+            "result": "toast",
+            "after": "refresh"
+          }
+        ],
+        "view": {
+          "type": "layout",
+          "blocks": [
+            {
+              "type": "stat",
+              "items": [
+                { "label": "Load (1 min)", "value": "{data.load1}", "decimals": 2, "sub": "{data.host}" },
+                { "label": "Load (5 min)", "value": "{data.load5}", "decimals": 2, "emphasis": "muted" },
+                { "label": "Cores", "value": "{data.cores}" },
+                { "label": "Per core", "value": "{data.perCore}", "decimals": 2 }
+              ]
+            },
+            { "type": "notice", "level": "warning", "text": "Load per core is above the warning level you set in this widget's settings.", "when": { "field": "data.overloaded", "equals": true } },
+            { "type": "buttons", "actions": ["check_now"] }
+          ]
+        }
+      }
+    }
+  ]
+}

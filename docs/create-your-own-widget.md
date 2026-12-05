@@ -1,211 +1,585 @@
-# Create your own widget
+# Creating a widget
 
-A widget in Bosun is a **package**: a folder with a `manifest.json` and the scripts it runs. Everything the widget
-needs lives in that folder: its settings, its permissions, the scripts that collect data or do things on the host,
-and the screen that shows the result. Bosun itself contains no code for any one widget, which is why you can write
-your own without changing Bosun. The bundled widgets (Docker, Ollama, OS Update Check, Custom Command, ...) are
-ordinary packages built the same way; read them in `widgets/` when you need a larger example.
+Written against widget API level **24**
+(`WIDGET_API_LEVEL` in `src/lib/widgets/api-level.ts`). Everything below was checked against the code, not against the
+old docs. Items marked "not verified live" were checked in the validator and unit tests only, not on a running Bosun.
 
-The worked example below is in `docs/examples/hello_host/`. It is not installed by default; a test keeps it valid.
+A Bosun widget is a **package**: a folder with a `manifest.json` and the scripts it runs. There is no SDK and no
+build step. The manifest declares the widget's settings, permissions, host scripts, data source, actions, screens
+and look. Bosun renders it with its generic runtime. Bosun's own code contains nothing about any particular widget
+(a test enforces this, see "Rules Bosun keeps"). The bundled widgets in `widgets/` (Docker, Ollama, VM, ...) are
+ordinary packages built the same way.
 
-## The shape of a package
+Contents: 1 Quick start, 2 Package layout, 3 Tutorial, 4 Manifest reference, 5 Scripts, 6 Spec reference,
+7 Permissions, 8 Sizing, 9 API levels, 10 Packaging, install and repositories, 11 Versioning and compatibility,
+12 MCP and REST exposure, 13 Testing, 14 Checklist, 15 Pitfalls.
+
+---
+
+## 1. Quick start
+
+A complete working example is in `docs/examples/load_probe/`.
+It shows the host's load per core on Linux and Windows, flags it above a threshold you set, and has a "Check now"
+action. Its manifest passes `validateManifest`, `validateFiles` and `validateScriptFiles` from the real code, the
+Linux script was run through Bosun's own `buildScriptInvocation`, and the zip round-trips through Bosun's zip reader.
+The Windows script was not run.
+
+To try it: Settings → Widgets → zip the `load_probe` folder and import it, review and confirm, then add "Load Probe" to a
+dashboard.
+
+## 2. Package layout
 
 ```
-hello_host/
-  manifest.json          required
-  scripts/hello.sh       Linux script
-  scripts/hello.ps1      Windows script (PowerShell)
+load_probe/                 folder name == package id
+  manifest.json             required
+  scripts/probe.sh          Linux script (POSIX sh)
+  scripts/probe.ps1         Windows script (PowerShell)
+  scripts/lib/common.sh     optional fragment, prepended with "include" (level 19)
 ```
 
-The folder name is the package id (`a-z`, `0-9`, `_`, starts with a letter, 2-40 characters). Text files may sit
-next to the manifest, up to two folders deep.
+- Package id: `^[a-z][a-z0-9_]{1,39}$` (2-40 characters), and it must equal the folder name in a repository.
+  Folders starting with `_` are ignored (templates). A widget type is `^[a-z][a-z0-9_]{0,63}$`.
+- Extra files must be UTF-8 text with names `A-Za-z0-9._-` and `/` (no leading dot or dash segment, no `..`), at most
+  120 characters. Limits: **100 files**, **2 MB per file**, **8 MB total**; a zip upload is at most **8 MB** and 120 entries.
+  A package fetched from GitHub is read at most two folder levels deep. Zip import has no depth limit, so keep it at two
+  anyway.
+- The `manifest.json` spec text (all widgets' `spec` together per widget) is capped at 192 KB per widget.
+- Binary files are refused. A script must be shipped as a package file; there is no way to call a file on the host
+  that Bosun did not send.
 
-## 1. Describe the package
+## 3. Tutorial: build "Load Probe"
 
-`manifest.json` names the package, the permissions it adds and the widgets it offers:
+### Step 1: the manifest skeleton
 
-```jsonc
+```json
 {
   "schema": 1,
-  "id": "hello_host",
-  "name": "Hello Host",
-  "version": "1.0.0",                          // a higher version shows as an upgrade
+  "id": "load_probe",
+  "name": "Load Probe",
+  "version": "1.0.0",
   "description": "...",
   "author": "You",
-  "permissions": [{
-    "id": "hello_host.view",                   // must start with "<package id>."
-    "label": "See Hello Host widgets",
-    "description": "See the widget and the output of its script.",
-    "group": "Hello Host",
-    "defaultLevel": "viewer",                  // viewer (everybody) | operator | admin
-    "risk": "low",                             // low | medium | high
-    "scope": "server"
-  }],
-  "widgets": [ { "type": "hello_host", "display_name": "Hello Host", "...": "..." } ]
+  "requires": { "api": 8 },
+  "permissions": [ ... ],
+  "widgets": [ ... ]
 }
 ```
 
-Each widget has the fields of the Add Widget picker (`display_name`, `description`, `icon`, `category`,
-`default_size`, `min_size`, `refresh_interval`, `supports_linux`, `supports_windows`), `config_schema` (the
-settings a person fills in when adding it) and a `spec`.
+`schema` is always `1`. `version` is `major.minor.patch` (digits only; a higher version shows as an upgrade).
+`requires.api` is the widget API level your package needs. Work out the number from section 9 and put it in; Bosun does
+not infer it for you (see pitfall 1). Load Probe uses a `stat` block (level 4) with `decimals` and `emphasis` (level 8),
+so it needs 8.
 
-## 2. Write the scripts
+### Step 2: permissions
 
-A script is a plain file per platform. It prints what it found; it never receives anything as part of its
-text. Values the person chose arrive as **parameters**, in the environment: `BOSUN_PARAM_<name>` (and all of them as
-JSON in `BOSUN_PARAMS`).
+```json
+{ "id": "load_probe.view",  "label": "See Load Probe widgets", "description": "...", "group": "Load Probe",
+  "defaultLevel": "viewer",   "risk": "low", "scope": "server" },
+{ "id": "load_probe.check", "label": "Run a Load Probe check now", "description": "...", "group": "Load Probe",
+  "defaultLevel": "operator", "risk": "low", "scope": "server" }
+```
+
+Ids must start with `<package id>.`. Each needs `label` (100), `description` (400), `group` (60), `defaultLevel`
+(`viewer` | `operator` | `admin`), `risk` (`low` | `medium` | `high`) and `scope` (`server` | `global`). The data
+permission is the one that decides who sees the widget at all: make it `viewer` if Read only users should keep it.
+
+### Step 3: the widget entry and its settings
+
+```json
+{
+  "type": "load_probe", "display_name": "Load Probe", "description": "...", "icon": "gauge", "category": "system",
+  "default_size": { "w": 6, "h": 3 }, "min_size": { "w": 4, "h": 2 }, "max_size": { "w": 12, "h": 6 }, "phone_height": 3,
+  "refresh_interval": 30, "supports_linux": true, "supports_windows": true,
+  "config_schema": [
+    { "key": "warn", "label": "Warn above (load per core)", "type": "number", "default": 1.5, "description": "..." }
+  ],
+  "spec": { ... }
+}
+```
+
+`config_schema` entries become the widget's settings dialog. See the reference in section 4.
+
+### Step 4: the script
+
+`scripts/probe.sh` prints one JSON object. The warning level arrives as `$BOSUN_PARAM_warn`; it is data in the
+environment and is never part of the script text.
 
 ```sh
 #!/bin/sh
 host=$(hostname)
-up=$(uptime -p 2>/dev/null || uptime)
-printf '{"message":"%s, %s","uptime":"%s"}\n' "$BOSUN_PARAM_greeting" "$host" "$up"
+cores=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+read -r l1 l5 _ < /proc/loadavg
+awk -v host="$host" -v cores="$cores" -v l1="$l1" -v l5="$l5" -v warn="$BOSUN_PARAM_warn" 'BEGIN {
+  per = l1 / cores
+  printf "{\"host\":\"%s\",\"cores\":%d,\"load1\":%s,\"load5\":%s,\"perCore\":%.3f,\"overloaded\":%s}\n", host, cores, l1, l5, per, (per > warn ? "true" : "false")
+}'
 ```
 
-Declare each script in the spec with the account it runs as, its timeout and its parameters. Every string
-parameter needs an anchored `pattern` (or a fixed list of `values`), every number a `min` and `max`; Bosun checks
-the value before the script ever starts.
+`scripts/probe.ps1` does the same with PowerShell and `ConvertTo-Json -Compress`. Windows has no load average, so the
+example scales CPU load percentage.
 
-```jsonc
+### Step 5: declare the script and its parameters
+
+```json
 "scripts": {
-  "hello": {
-    "as": "shell",                             // "shell": non-admin account; "service": the privileged account
-    "timeoutSec": 15,
-    "linux": "scripts/hello.sh",
-    "windows": "scripts/hello.ps1",            // leave out to make the widget Linux-only
-    "params": { "greeting": { "type": "string", "pattern": "^[A-Za-z ,!.-]{1,40}$", "maxLength": 40, "default": "Hello" } }
+  "probe": {
+    "as": "shell", "timeoutSec": 15,
+    "linux": "scripts/probe.sh", "windows": "scripts/probe.ps1",
+    "params": { "warn": { "type": "number", "min": 0.1, "max": 100, "integer": false, "default": 1.5 } }
   }
 }
 ```
 
-Scripts can also print `PROGRESS`, `DONE` and `ERROR:` lines to report progress or fail with a message; a
-long running script can be declared a `job` that the screen follows (see `widgets/ollama` for installs and
-updates, and `widgets/docker` for a terminal action).
+Every parameter needs a type and bounds (a string needs an anchored `pattern` or a `values` list, a number needs `min`
+and `max`; see the table in section 5). Bosun validates the value before the script starts.
 
-## 3. Say where the data comes from and how it looks
+### Step 6: where the data comes from
 
-```jsonc
+```json
 "data": {
-  "source": "command", "as": "shell", "command": "",
-  "script": "hello",
-  "args": { "greeting": "config.greeting" },   // parameter <- widget setting
-  "parse": "json",                             // json | jsonlines | lines | text
-  "cacheSec": 30, "timeoutSec": 15,
-  "permission": "hello_host.view"              // required: who may see the widget and its data
-},
-"view": {
-  "type": "fields",
-  "fields": [ { "label": "Message", "value": "{message}" }, { "label": "Up", "value": "{uptime}" } ]
+  "source": "command", "as": "shell", "command": "", "script": "probe",
+  "args": { "warn": "config.warn" },
+  "parse": "json", "cacheSec": 30, "timeoutSec": 15,
+  "permission": "load_probe.view"
 }
 ```
 
-The `data` can also read what Bosun's collectors already gather (`"source": "snapshot"`, with a `section`) so a
-widget that only shows CPU, disks or services needs no script at all. Views are `list`, `table`, `fields`, `text`,
-`chart`, or a `layout` of blocks (sections, key/value lists, buttons, forms, notices, job progress). Actions
-(`actions`) run a script on a row or from a button, each with its own permission; `state` probes and `lookups`
-(plain HTTPS GETs of hosts the manifest lists under `network`) fill the screen with facts about the host.
-`widgets/README.md` lists every part of the spec.
+`args` must map **every** script parameter that has no default to a `config.<key>` path (the validator enforces
+"needs the parameter ... map it to an instance setting"). `permission` is required and must be one of your own.
 
-## 4. Settings that need a permission
+### Step 7: an action
 
-A setting that changes what runs on the host should say so: add `"requires_permission": "<your.permission>"` to
-its `config_schema` entry. Bosun then refuses to save a value from anybody who does not hold that permission,
-in the widget's settings and through the API.
+```json
+"actions": [{
+  "id": "check_now", "label": "Check now", "icon": "refresh-cw", "permission": "load_probe.check",
+  "kind": "script",
+  "params": { "warn": { "type": "number", "min": 0.1, "max": 100, "integer": false, "default": 1.5 } },
+  "variants": [ { "script": "probe" } ],
+  "stores": "data", "result": "toast", "after": "refresh"
+}]
+```
 
-## 5. Install and try it
+A `script` action runs the first variant whose `when` holds. `stores: "data"` replaces the widget's stored data with
+the script's JSON output (a "check now" action). `after: "refresh"` asks the poller to collect again.
 
-1. Zip the folder (`manifest.json` at the top, or inside one folder) and import it in **Settings → Widgets**,
-   or push it to a folder in a public GitHub repository and add that repository under Settings → Widgets, then
-   install it from its Stable or Dev channel.
-2. Bosun shows every script, the account it runs as and the permissions it adds, and asks to confirm.
-3. Add the widget to a dashboard. Grant the permissions you declared to the groups that should have them.
+### Step 8: the view
 
-The scripts are stored in Bosun's database and written to each host that needs them when the widget runs, so one
-package works on every node of a cluster. Upgrading is installing a higher `version`; a widget change is released
-this way and does not wait for a new Bosun image.
+A version 2 `layout` view is a list of blocks. In a layout the widget's data is under `data.`, the widget's saved
+settings under `config.`, and the server row at `server.`.
+
+```json
+"view": { "type": "layout", "blocks": [
+  { "type": "stat", "items": [
+      { "label": "Load (1 min)", "value": "{data.load1}", "decimals": 2, "sub": "{data.host}" },
+      { "label": "Per core",     "value": "{data.perCore}", "decimals": 2 } ] },
+  { "type": "notice", "level": "warning", "text": "...", "when": { "field": "data.overloaded", "equals": true } },
+  { "type": "buttons", "actions": ["check_now"] }
+] }
+```
+
+### Step 9: validate, zip, import
+
+1. Run the validation test in section 13 (`validate-example.test.ts`) against your folder. It fails with the same error
+   text an admin would see.
+2. Zip `manifest.json` and `scripts/` (manifest at the top level, or inside exactly one folder).
+3. Settings → Widgets → import. Bosun lists every script, the account it runs as and the permissions it adds, and asks
+   to confirm. Use "dry run" first from the API if you want only the review (`POST /api/widget-packages/import?dry_run=1`).
+4. Grant the new permissions to the groups that should have them, then add the widget to a dashboard.
+
+---
+
+## 4. Manifest reference
+
+### Top level
+
+| Key | Required | Rule |
+| --- | --- | --- |
+| `schema` | yes | Must be `1`. |
+| `id` | yes | `^[a-z][a-z0-9_]{1,39}$`; equals the folder name; cannot be a system package id. |
+| `name` | yes | Text, at most 80 characters. |
+| `version` | yes | `^\d{1,6}\.\d{1,6}\.\d{1,6}$`. A higher version is an upgrade. |
+| `description` | no | At most 500 characters. |
+| `author` | no | At most 120 characters. A different author on re-import counts as a different source (stored secrets are cleared). |
+| `requires` | no | `{ "api": N }`, `N` a whole number 1 to 1,000,000. Absent means level 1. |
+| `permissions` | no | Up to 30. See below. |
+| `secrets` | no | Up to 5 `{ id, label, description?, legacy? }`. Id `^[a-z][a-z0-9_]{0,29}$`. Label at most 80, description at most 300. |
+| `credentials` | no | Credential kinds (per server or repository values). See `widgets/README.md`, "Package credentials". Level 12. |
+| `network` | no | Up to 8 lowercase host names (`api.github.com`). Required for any host used by `lookups`. |
+| `widgets` | yes | 1 to 10 widget entries. |
+
+### Permission entry
+
+| Key | Rule |
+| --- | --- |
+| `id` | `^<package id>\.[a-z][a-z0-9_.]{0,40}$`; unique; must not already exist in Bosun's catalog. |
+| `label`, `description`, `group` | Required text (100, 400, 60 characters). |
+| `defaultLevel` | `viewer` (everybody, including Read only), `operator`, `admin`. |
+| `risk` | `low`, `medium`, `high`. Shown in the install review and MCP annotations (high marks an action destructive). |
+| `scope` | `server` or `global`. |
+| `implies` | Optional list of **your own** permission ids. May not imply a built-in permission or one with a higher default level. |
+
+### Widget entry
+
+| Key | Rule |
+| --- | --- |
+| `type` | `^[a-z][a-z0-9_]{0,63}$`; unique in the package; not the type of a system widget (only the SSH Terminal is one now). |
+| `display_name` | Required, at most 80 characters. |
+| `description` | At most 300 characters. |
+| `icon` | A lucide-style name (letters, digits, dashes). Unknown names fall back to a puzzle piece in the Add Widget picker. |
+| `category` | One of `system`, `docker`, `gpu`, `ai`, `network`, `utility`, `advanced`, `custom`. |
+| `default_size`, `min_size`, `max_size` | `{ "w": n, "h": n }`, n from 0.5 to 48 in half steps. Left out: 8x6, 4x4, no maximum. `max_size` may not be smaller than the others. |
+| `min_sizes` | 1 to 4 alternative minimum shapes (level 17). Cannot be set together with `min_size`. |
+| `phone_height` | Whole rows 1 to 48 when stacked on a phone. |
+| `refresh_interval` | Seconds, 5 to 3600. |
+| `supports_linux`, `supports_windows` | Booleans; at least one must be true. |
+| `config_schema` | Up to 20 settings (below). |
+| `spec` | The declarative definition (section 6). Without it the widget has nothing to show. |
+
+`config_schema` entry: `key` `^[a-zA-Z][a-zA-Z0-9_]{0,40}$`, `type` one of `string`, `number`, `boolean`, `select`,
+`multiselect`, plus optional `label` (80), `description` (200), `placeholder` (100), `default`, `options` (up to 30
+strings), `optionsFrom: "metrics"` and `requires_permission` (a permission your package declares: nobody without it
+can save a value for this setting, in the dialog or through the API). Use `requires_permission` for any setting that
+changes what runs on a host.
+
+## 5. Scripts
+
+### Declaration (`spec.scripts.<id>`)
+
+| Key | Rule |
+| --- | --- |
+| id | `^[a-z][a-z0-9_]{0,39}$`; at most 48 scripts per widget. |
+| `as` | `shell` (the non-admin account: no sudo, no Docker) or `service` (privileged account). Required. |
+
+> **Windows `shell` scripts run as a standard user.** WMI/CIM (`Get-CimInstance`) and performance counters (`Get-Counter`) are refused to that account, and
+> an unreadable value then arrives as `$null`/`0` rather than as an error. Read what a standard user can (`$env:NUMBER_OF_PROCESSORS`, files, `Get-Process` for its own
+> processes), or use `as: service` for anything that needs admin rights, and exit non-zero with a message on stderr when a value cannot be read.
+
+| `timeoutSec` | 1 to 3600, default 60. |
+| `linux` / `windows` | Package file ending `.sh` / `.ps1`. At least one. A widget with only `linux` is not offered on Windows hosts. |
+| `include` | `{ "linux": [...], "windows": [...] }`: up to 8 fragment files per platform, prepended to the script (level 19). They do not nest. |
+| `params` | Up to 12 parameters. |
+| `secrets` | Up to 4 ids from the manifest's `secrets`. **Linux only**: a script with a `windows` file cannot use secrets. |
+
+### Parameter types
+
+Parameter names: `^[a-z][a-zA-Z0-9_]{0,29}$`. The names `confirm`, `server_id` and `widget_id` are reserved by the MCP layer.
+
+| Type | Required keys | Optional |
+| --- | --- | --- |
+| `string` | an anchored `pattern` (starts `^`, ends `$`, at most 200 characters) or a `values` list (1-100) | `maxLength` (1-2000, default 200), `default`, `description`, `from`, `hash` |
+| `number` | `min`, `max` | `integer` (default **true**; set `false` for decimals), `default`, `description`, `from` |
+| `boolean` | | `default`, `description`, `from` |
+| `text` | | `maxLength` (1-65536, default 8000), `maxLines` (1-2000, default 200), anchored `linePattern`, `default`, `description`, `from`, `hash` |
+
+Control characters are always refused (a `text` parameter may contain newlines and tabs). `hash: "sha512-crypt"` (level
+23) turns the value into a `$6$` hash in core before the script runs.
+
+### How a script receives input
+
+- Parameters: environment variable `BOSUN_PARAM_<name>` for each, and all of them as one JSON object in `BOSUN_PARAMS`.
+  Exception, **Linux `text` parameters**: they are exported at the top of the script text on stdin (they can hold secrets
+  and are large), so `BOSUN_PARAM_<name>` is set for the script but the value is **not** in `BOSUN_PARAMS`.
+- Secrets (`secrets` on the script): `BOSUN_SECRET_<id>`, Linux only, delivered on stdin, never on a command line.
+  Output is scrubbed of their values.
+- Credentials (`credentials` on a variant or dataset): `BOSUN_CRED_<KIND>_<FIELD>`, `..._ID`, `..._NAME`, Linux only.
+  Copy them into your own variables and `unset` the `BOSUN_CRED_*` ones before running anything else.
+- Stdin is closed while the script runs (so a command inside it cannot swallow the script).
+- On Windows the script is run by `powershell.exe`; the parameters are set by a short preamble made only of quoted
+  values.
+
+### Output protocol
+
+What a script prints is parsed by one generic protocol:
+
+| Line | Meaning |
+| --- | --- |
+| `[step] text` | A step started (up to 200 are kept). |
+| `PROGRESS 3/10` or `PROGRESS 40%` | Progress. |
+| `DONE text` | Finished well. |
+| `ERROR: text` | Failed. The last `DONE` or `ERROR:` wins. |
+| anything else | Plain output (up to 2000 lines). |
+
+A data script prints a document in the format named by `data.parse` (`json`, `jsonlines`, `lines`, `text`). A
+state probe prints `dotted.key=value` lines for the keys declared in `state.fields` (types `string`, `number`,
+`boolean`; undeclared keys are ignored). A long script is run as a **job** by setting `"job": true` on the action,
+not on the script: its steps and log appear in the notification area and it can be cancelled.
+
+## 6. Spec reference
+
+`spec.version` is `1` or `2`. Version 2 is needed for `scripts`, `state`, `lookups`, `datasets`, `screens`, `menu`,
+`stacks`, `setup`, `schedules`, `reachability`, `layout` views and script/screen/power/display actions. Use 2 for any
+new package. Exact rules are in `src/lib/widgets/runtime/spec.ts`, `spec-v2.ts`, `spec-screens.ts`.
+
+| Key | What it does | Limits and notes |
+| --- | --- | --- |
+| `data` | Where rows come from. `source: "snapshot"` (a poller section: `cpu_memory`, `disks`, `disk_io`, `gpus`, `system`, `net_rates`, `network`, `network_headline`, `services`, `metrics`; `also`, `server`) or `"command"` (a script via `script` + `args`, or an inline `command`). | `permission` required. Script data: `cacheSec` 5-86400, `timeoutSec` 1-900, `initialDelaySec` 0-3600, `cacheSecFrom: "config.<key>"`. `parse`: json, jsonlines, lines, text. `when` (level 20) skips collection per widget instance. `resources` limits rows to granted stacks/containers. |
+| `view` | `list`, `table`, `fields`, `chart`, `text` or `layout` (v2). | Layout blocks: `section`, `kv`, `stat`, `gauges`, `meters`, `info`, `text`, `notice`, `buttons`, `form`, `select`, `jobProgress`, `view`, `tabs`, `editor`, `code`, `credentials`, `gates`, `terminal`. |
+| `actions` | Up to 64 (40 before level 6). Kinds: `command` (inline), `script` (variants), `terminal`, `screen`, `power`, `display`. | Needs one of your permissions, except `power` (fixed to `power.restart` / `power.shutdown`). Icons for actions are limited to: play, square, rotate-cw, scroll-text, trash-2, download, upload, power, refresh-cw, terminal-square, pause, info, pencil, plus, copy, settings, external-link, layers. `confirm` (`title`, `text`, `destructive`, `requireText`), `result` toast/text/none, `after` refresh/none, `invalidates`, `followUp` (level 24), `target`, `when`. |
+| `scripts` | Host scripts (section 5). | 48 max. |
+| `state` | A probe script run on a timer; its typed `key=value` output is the widget's `state.` context. | Script must have no parameters; `periodSec` 30-86400, `initialDelaySec` 0-3600, `cacheSec` 0-3600, up to 40 fields. |
+| `lookups` | Plain HTTPS GETs of listed hosts, JSON path (and optional one-capture-group `match`). | Up to 8; `https` only, host name only (no IP, port or credentials); `ttlSec` 300-86400; each host must be in the manifest's `network`. |
+| `datasets` | Read-only scripts a screen loads when opened. | Up to 20; need `script`, `cacheSec` 0-3600, `permission`; optional `target`, `resources`, `credentials`. |
+| `screens` | `dialog` or `page` (`size` md/lg/xl) with `load` (up to 8 datasets) and `blocks`. A page opens at `/widgets/<widget instance id>/<screen id>`. | Up to 16. |
+| `menu` | Entries of the widget's three-dot menu that open a screen. | Up to 6; icons plus, settings, layout-grid, list, package, download, terminal, refresh-cw, info. |
+| `looks` | Named ways to draw the main numbers; adds a "Look" setting, read as `config.look`. | 1-6 looks; each may carry its own `min_size` / `min_sizes` / `default_size`. |
+| `metrics` | Statistics tracked as history; computed ones must start with the package id. | See `widgets/README.md`, "More of the spec". |
+| `schedules` | Runs offered under Settings → Schedules. | Level 5. |
+| `stacks`, `setup` | Compose stack import and "install software on this server" entries. | Level 2-3. |
+| `reachability` | Run a resource only while a URL answers. | Level 15; see `spec-reachability.ts` header (the old docs point at a README section that does not exist). |
+| `density` | Widget-level density of stat tiles and gauges. | Level 8. |
+
+Placeholders: inline `command` actions may use `{{param}}` only for declared parameters (Bosun quotes the value; do not
+add quotes). Templates in views use `{field}` over the row or the layout context. Conditions (`when`) support `field`
+with `equals`, `notEquals`, `in`, `exists`, `gt`, `gte`, `lt`, `lte`, `newerThan`, `all`, `any`, `not` and `count`.
+
+Action variant `args` values are a context path (`state.install.name`, `param.value`, `context.name`) or
+`literal:<text>`. Every script parameter must be supplied by `args`, by an action parameter of the same name, or by a
+default.
+
+## 7. Permissions
+
+- Every package declares its own permissions; there is no way to ship a widget that borrows a built-in one.
+- `data.permission` is required: it decides who sees the widget and its data, for that server. A widget is hidden from
+  dashboards, the picker and the API from anybody without it, or whose group denies it.
+- Every action, dataset and menu entry names one of your permissions. Actions that need a rank above operator, shells and
+  anything risky belong behind an `admin` or `high` permission.
+- A package cannot imply a built-in permission and cannot set the permission of a `power` action.
+- Grants can be limited to stacks or containers when an action or dataset declares `target` or `resources`.
+- Package management (import, install, secrets) is Full access only; an API key must be Full access.
+- `defaultLevel`: viewer is everybody including Read only, operator is "Read + actions", admin is Full access.
+- Install review: the admin sees every script (with SHA-256 and text), the account it runs as, the permissions and the
+  `network` hosts, and must confirm. Anything running as `service` is flagged.
+
+## 8. Sizing rules
+
+- Sizes in a manifest are in the old 24-column units and may use half steps (`3.5`, level 18). Instances store them
+  doubled on a 48-column grid. Allowed values 0.5 to 48 in 0.5 steps.
+- `min_size` is a floor the dashboard will not let a person resize below. `min_sizes` (1-4 shapes) allows any size
+  that reaches one shape in both dimensions (wide and short, or narrow and tall). No shape may be redundant and none
+  may exceed `max_size`. `default_size` must satisfy at least one shape.
+- `max_size` caps growth; `phone_height` is the row height when stacked on a phone.
+- **Looks** can have their own `min_size`/`min_sizes`/`default_size` (levels 11, 17). A look floor may exceed the
+  widget's `default_size` (level 13) but not `max_size`. Switching look changes the instance's floor.
+- Size classes are measured on the widget's content box: `xs` under 280 px, `sm` under 420, `md` under 640, `lg` above.
+  Dialogs and pages are always `lg`. Use `hideBelow` (`sm`/`md`/`lg`) on blocks, fields, columns, summary entries, filters
+  and toggles, and `row.inline` / `row.subtitleHideBelow` on rows, to drop parts on small tiles. Older Bosun versions ignore
+  these keys.
+- Measure by looking: add the widget at its minimum size, at `xs`, and on a phone before you publish.
+
+## 9. API levels
+
+`requires.api` is the level your package needs. Bosun refuses a package above its own level (on install, upgrade,
+zip import and in the available list), and in a cluster defers a version until every voting node has the level.
+`GET /api/health` reports `widget_api_level`. The level of this Bosun is 24.
+
+| Level | What it added |
+| --- | --- |
+| 1 | `data` (snapshot and command sources), `view` (list, table, fields, text), command and terminal `actions`, `metrics`, filters, the unavailable notice, formats. |
+| 2 | Spec version 2: `scripts`, package `secrets`, `state`, `lookups`, script actions with variants and jobs, `layout` views, editor blocks, screens, datasets, menu entries, `text` parameters, `stacks`, `resources`, `target`. |
+| 3 | `stacks.retag`, `deployLater`, `deployPrivilegedLater`, `setup`, `hideBelow`, `row.inline`, `row.subtitleHideBelow`. |
+| 4 | `bulk`, the `stat` block, tab `count`, `open: "dialog"`, column `sort`, `defaultSort`, view `open`. |
+| 5 | `schedules`. |
+| 6 | Up to 64 actions (was 40). |
+| 7 | `looks`, `trend`, stat keys `bar`, `unit`, `thresholds`, the `gauges` block. |
+| 8 | `size`, `minItemWidth`, `columns`, `thickness`, `emphasis`, `decimals`, `density`. |
+| 9 | `before` on an action variant, `target.byKind`. |
+| 10 | `meters` block, `count` and `format` on tiles, `format` on gauges, `rate` format, dotted data keys. |
+| 11 | Per-look sizes, `when`/`alternatives` on items, `info` block, `footer`, `layout` on `meters`, `count` in conditions. |
+| 12 | Package `credentials`, `BOSUN_CRED_*`. |
+| 13 | Gauges from a list (`path`/`item`/`empty`), `format` on info pairs and footers, look floors above the default size. |
+| 14 | The easier editor: tabs, `validate`, `default`, `suggest`, `defaultFrom`, `elevated`, `bulk: "env"`, `templates`, `review`, `advanced`/`custom` columns, `conflict`, `onlyWhenElevated`. |
+| 15 | `reachability` on a widget. |
+| 16 | `gates` layout block. |
+| 17 | `min_sizes`, `layout: "columns"` on `meters`. |
+| 18 | `terminal` layout block, `terminal.session`, half-step manifest sizes. |
+| 19 | `join` on a table, `include` on a script, `runtime: "registry"`, `power` actions, badge `tones`, `invalidates`. |
+| 20 | `when` on `data` and `state`, block `path` reading `config.`/`state.`/`server.`/`lookups.`/`collect.`, `stores: "config"` + `configMap`. |
+| 21 | `display` action kind (VNC), console page and the six `display_*` MCP tools. |
+| 22 | Snapshot display provider (`screenshot` + `input` scripts, `display.type: "snapshot"`). |
+| 23 | `hash: "sha512-crypt"` on string/text parameters. |
+| 24 | `followUp` on a script action: the name of a synchronous script action with the same permission, run over a new connection after the first succeeds (used for confirm-or-roll-back host network changes; the VM package prints `PENDING <token> <confirm_sec>` before the risky step). It cannot chain, name itself, target a job, or name an action with another permission. |
+
+How to pick `requires.api`: take the highest level of any key you use. The table is the source. For a quick check, the
+repository's `src/lib/widgets/bundled-levels.test.ts` contains a function (`manifestLevel`) that computes the minimum for
+a manifest; copy it into a scratch test and run it on your manifest (this is how `load_probe` was verified: it asks for
+level 8). Declaring less than you need passes validation on this Bosun but an older Bosun will accept the package and
+silently misrender it.
+
+## 10. Packaging, install and repositories
+
+**Zip import** (Settings → Widgets, or `POST /api/widget-packages/import` with the zip as the body,
+`application/zip`, up to 8 MB; MCP `widget_package_import` takes `content_base64`):
+
+- `manifest.json` at the top of the zip, or inside exactly one top-level folder.
+- `?dry_run=1` validates and returns the review (every script with its hash, the permissions, commands) without
+  installing. `?replace=1` allows re-importing the same or an older version over an installed one.
+- Import is Full access only. API keys must be Full access keys, and the MCP tool asks for `confirm: true`.
+- A re-import from a different author or source clears the package's stored secrets (they were set for other code).
+
+**Repository** (built-in `reallango/Bosun`, or any public GitHub repository you add under Settings → Widgets):
+
+- Each repository has a folder (default `widgets`), a Stable branch (default `main`) and a Dev branch (default `dev`).
+  Every sub-folder named like a package id is offered. The folder name must equal `id` in its manifest.
+- Admins pick the repository and channel; install and upgrade go through a review of the exact manifest hash.
+- A package installed from one repository is not silently replaced by one with the same id from another. Replacing
+  needs an explicit confirmation because it runs different code.
+- Bundled packages (`widgets/bundled.json`) are installed by the image at start; they can be removed or upgraded from
+  GitHub. A widget-only commit does not rebuild the image, so releasing a widget is pushing it to the channel branch.
+- A package fetched from GitHub is subject to the same file limits as a zip (100 files, 2 MB per file).
+
+**Upgrading** is installing a higher `version`. Moving to the same or an older one needs `replace`. Packages can be
+rolled back together with a Bosun rollback; Bosun then holds the older package version until every node is above the
+level that was running.
+
+**Export**: Settings → Widgets can export an installed package as a zip (MCP `widget_package_export`), a handy way to
+get a bundled package as a template.
+
+## 11. Versioning and compatibility with core
+
+- `version` in the manifest is your package version. `requires.api` is the compatibility contract with core. Bosun
+  itself has no release number for widgets; the API level is the only thing a package can depend on.
+- Raise `requires.api` whenever you start using a key from a higher level. Never lower it.
+- A cluster is one database: a version is only written once every voter node has the level. Until then installs from
+  GitHub or zip are refused naming the lagging nodes, and the bundled seed keeps the old version.
+- A node below an installed package's level shows "This widget needs a newer Bosun on this node" instead of the widget,
+  and its MCP tools are replaced by one `<type>__unavailable` tool.
+- Keys an older Bosun can safely ignore (for example most sizing hints) do not raise the level, so check the table.
+
+## 12. MCP and REST exposure
+
+Nothing extra is needed: every dataset and runnable action your package declares is exposed automatically.
+
+- REST: `GET /api/servers/:serverId/widget-data/:widgetType`,
+  `GET /api/servers/:serverId/widget-datasets/:widgetType/:datasetId`,
+  `POST /api/servers/:serverId/widget-actions/:widgetType/:actionId` with `{ "params": {...}, "confirm": true }`.
+  `GET /api/openapi.json` describes all installed packages.
+- MCP (`POST /api/mcp`): a read-only tool `<widget type>__<dataset id>` per dataset and a tool `<widget type>__<action id>`
+  per action except `screen` actions. If a name is already used, `_data` / `_action` (and a number) is appended. Names
+  are `[A-Za-z0-9_.-]`, at most 128 characters.
+- Tools are listed only for callers who hold the permission on at least one visible server; the description says which
+  permission is needed. An action with `confirm`, or one that needs `confirm: true`, says so. `job: true` actions return a
+  `job_id` to follow with `job_wait`. `power` and `terminal` and `display` actions have their own descriptions.
+- Secret-looking values in dataset output come back as `bosun-sealed:` placeholders that actions on the same target
+  accept unchanged.
+- A package with a risky permission (`risk: "high"`) or `confirm.destructive` is marked destructive for MCP clients.
+- The list of tools changes when a package is installed or upgraded (list-changed notification).
+
+To keep MCP useful, write good `label` and `description` text on actions and `description` on parameters; they are what
+an agent sees.
+
+## 13. Testing
+
+### A. Validate the manifest (no Bosun needed)
+
+Copy `validate-example.test.ts` (next to this file) into a clone of Bosun at `src/lib/widgets/`, then:
+
+```bash
+npm ci
+EXAMPLE_DIR=/path/to/my_package npx vitest run src/lib/widgets/validate-example.test.ts
+```
+
+It runs `validateManifest`, `validateFiles`, `validateScriptFiles`, `reviewPackage`, checks the API level against
+`WIDGET_API_LEVEL`, round-trips a zip and runs the Linux script through `buildScriptInvocation` (the same code that
+sends it to a host). Edit the script file names at the top. The repository's own `src/lib/widgets/example-package.test.ts`
+does the same for `docs/examples/hello_host`, and `bundled.test.ts` / `bundled-levels.test.ts` for every bundled package.
+(`npm run typecheck && npm run lint` are the project's other checks.)
+
+### B. Run the script by hand
+
+```sh
+BOSUN_PARAMS='{"warn":"1.5"}' BOSUN_PARAM_warn=1.5 sh scripts/probe.sh
+```
+
+On Windows set `$env:BOSUN_PARAM_warn` and run the `.ps1`. Test with dash/busybox `sh` too: scripts run under `sh`,
+not bash.
+
+### C. A development Bosun
+
+`npm run dev` (needs rqlite on :4001), or `docker compose up -d --build` for a full container. Import the zip, add the
+widget, grant permissions. The poller collects data on the widget's refresh interval; use the widget's Refresh button
+for an immediate poll.
+
+### D. A test instance (throwaway Bosun)
+
+Use a separate Bosun with its own database for anything destructive or admin-level, never your production one. Publish a
+branch image with the repository's `image.yml` workflow (`gh workflow run image.yml --ref <branch>`), pin the test
+stack to `:sha-<short>` (never a moving tag that production also uses), and add test hosts (Ubuntu with sshd, an
+Alpine `docker:dind` for anything that touches Docker). Import your zip there, grant the permissions to a test user, then
+exercise the widget by browser (Playwright works) and over MCP. Check each state: first load with no data, an error from
+the script, a timeout, a host that is offline, a Windows host.
+
+### E. What to look at
+
+1. The install review lists exactly the scripts and permissions you expect, with no `service` you do not need.
+2. A Read only user sees the widget if (and only if) its data permission is `viewer`.
+3. Someone without your action permission cannot run the action (REST answers with a permission error; MCP marks the tool as not held).
+4. The MCP tool list shows your tools (`mcp` `tools/list`), and an action without `confirm: true` is refused when
+   it has `confirm`.
+
+## 14. Checklist
+
+- [ ] Folder name equals `id`; `schema` is 1; `version` is higher than the installed one.
+- [ ] `requires.api` is at least the highest level of every key used (use `manifestLevel`).
+- [ ] Every permission id starts with `<id>.`; `data.permission` is declared and at the right level.
+- [ ] Every script has `as`, `timeoutSec`, at least one platform file, and parameters with bounds/anchored patterns.
+- [ ] Both `linux` and `windows` files exist if `supports_windows` is true, or `supports_windows` is false.
+- [ ] No script that uses `secrets` or `credentials` has a Windows file.
+- [ ] `data.args` maps every script parameter without a default to a `config.<key>` setting.
+- [ ] Every `lookups` host is listed in `network`.
+- [ ] Destructive actions have `confirm` (with `destructive: true`, and `requireText` for deletes) and a high-risk permission.
+- [ ] Settings that change host behaviour use `requires_permission`.
+- [ ] Sizes: `min_size`/`min_sizes` fit `default_size` and `max_size`; looked at `xs` and a phone.
+- [ ] Output is valid JSON for `parse: "json"` and ends with `DONE` or `ERROR:` for scripts used as jobs.
+- [ ] Zip imports with `dry_run=1`; the review matches the intent.
+- [ ] Tried on a test instance with a Linux and a Windows host.
+- [ ] Tested as viewer, operator and admin; checked MCP tool names and descriptions.
+
+## 15. Common pitfalls
+
+1. **`requires.api` is not computed.** Validation passes on a current Bosun even when `requires` is missing or too
+   low. An older Bosun then installs the package and silently ignores keys it does not know. Work it out from section 9.
+   (The repository's own `docs/examples/hello_host` omits it although it needs 2.)
+2. **Interpolating a parameter into a command.** Never build a command from `{{param}}` in a shell pipeline; inline
+   command placeholders are validated by position and quoting rules, and scripts should read `$BOSUN_PARAM_x` as data
+   and quote it (`"$BOSUN_PARAM_x"`). Never `eval` it.
+3. **Unanchored `pattern`.** A string parameter pattern must be anchored (`^...$`), or Bosun refuses the package.
+4. **Unmapped script parameters.** Every parameter without a default must be mapped in `data.args` (to a `config.` path)
+   or in an action variant's `args` (or an action parameter of the same name).
+5. **Secrets on Windows.** A script with `secrets` cannot also have a Windows file, and credentials fail at run time on
+   Windows. Put secret-using work in a Linux-only script.
+6. **`BOSUN_PARAMS` and `text` parameters.** On Linux a `text` parameter is not in `BOSUN_PARAMS`; read
+   `$BOSUN_PARAM_<name>`.
+7. **`bash` features.** Linux scripts run under `sh`; avoid arrays, `[[ ]]` and process substitution, or declare a
+   `#!/bin/sh` and keep to POSIX. Hosts may be busybox.
+8. **Reading output that is not JSON.** One stray `echo` before the JSON makes `parse: "json"` fail. Send diagnostics to
+   stderr, and use `ERROR: reason` to fail cleanly.
+9. **Timeouts.** `timeoutSec` on a script is a hard limit; the data source has its own `timeoutSec` (1-900) and
+   `cacheSec` (5-86400). A slow script blocks the widget's refresh. Make it a dataset (loaded when a screen opens) or a
+   job action.
+10. **`min_size` and `min_sizes` together.** Refused. So is a `min_sizes` shape that is larger than `max_size`, or a
+    redundant shape.
+11. **Half steps need level 18.** `3.5` in a manifest size is rejected by older Bosun versions.
+12. **Same id from another source.** An upload over an installed package of another source or author needs `replace`,
+    and clears stored secrets.
+13. **Settings default vs saved value.** `config.<key>` may be empty until someone saves the settings dialog. Give
+    every script parameter you map from config its own `default`, as Load Probe does, and avoid templates that print
+    `{config.x}` unconditionally. (Only `config.look` is filled with its default before data is sent.)
+14. **A `followUp` action must be synchronous and have the same permission.** Otherwise validation fails (level 24).
+15. **Core changes.** If your widget needs something no package can do, add a *generic* capability to the runtime. Do not
+    add widget names, package ids or permission ids to core code: `guard-rails.test.ts` fails when you do.
 
 ## Rules Bosun keeps for you
 
-- The package id and widget types cannot clash with Bosun's own; permission ids start with the package id.
-- A package cannot grant itself a stronger built-in permission.
+- Package id and widget type cannot clash with Bosun's own; permission ids start with the package id.
+- A package cannot grant itself a built-in permission.
 - A widget is hidden from everybody who lacks its data permission for that server.
 - Parameters are validated and passed as data, never spliced into a script.
-- Nothing in Bosun's own code names a widget type, a package id or a package permission. A test
-  (`src/lib/widgets/guard-rails.test.ts`) fails when it does; the few legitimate exceptions are listed, with the
-  reason, in `src/lib/widgets/guard-rails.allow.json`. If the widget you want needs something Bosun cannot do
-  for any package, add a **generic** capability to the runtime, not a special case for your widget.
+- Nothing in Bosun's own code names a widget type, a package id or a package permission
+  (`src/lib/widgets/guard-rails.test.ts`; exceptions listed with reasons in `guard-rails.allow.json`).
 
-## Bigger widgets: screens, datasets, menu entries and secrets
+## Where to read more
 
-A widget can have more than its small view. All of this is declared in the spec (version 2) and the package's scripts; Bosun has no
-code for any particular widget. The Docker package (`widgets/docker`) uses every part of it; read its manifest next to this section.
-
-```jsonc
-"datasets": {                                  // read-only scripts a screen loads when it opens
-  "images": { "script": "images", "cacheSec": 5, "permission": "docker.view" }
-},
-"screens": {
-  "create": {
-    "kind": "dialog",                          // a pop-up ("page" = a full page at /widgets/<widget id>/<screen id>)
-    "title": "New container", "size": "xl",    // md | lg | xl
-    "load": { "networks": { "dataset": "networks", "args": {} } },     // datasets.networks in the blocks below
-    "blocks": [ { "type": "editor", "param": "settings", "fields": [ ... ], "submits": [ { "action": "create", "label": "Create" } ] } ]
-  }
-},
-"menu": [ { "id": "new", "label": "New container", "icon": "plus", "screen": "create", "permission": "docker.manage" } ],
-"actions": [ { "id": "edit", "label": "Edit", "icon": "pencil", "kind": "screen", "screen": "edit", "permission": "docker.manage" } ]
-```
-
-- **Screens** are made of the layout blocks (`section`, `kv`, `notice`, `buttons`, `form`, `view` for tables and lists) plus `tabs` and
-  `editor`. A screen opened by a row action (`"kind": "screen"`) gets that row as `context`, and a `load` entry can pass fields of it to a
-  dataset (`"args": { "name": "context.name" }`). A `view` block reads a list with `"path": "datasets.images"`. A table can also
-  join a second dataset by one or more matching fields (`"join": { "path": "datasets.updates", "on": { "name": "container", "image": "image" }, "as": "update" }`),
-  so a slow dataset does not hold back the table's own rows; see "Joining another list" in `widgets/README.md`.
-- **Datasets** run one of the package's scripts as the account it declares, with the usual parameter rules, and must print one JSON
-  document. They need a permission of the package and are cached for `cacheSec`. They run when a person opens the screen (over the
-  shared connection of the host), never in the background.
-- **The editor** block has fields `text`, `number`, `select` (fixed `options` or `optionsFrom` a list in the context), `checkbox`,
-  `textarea`, `lines` (a list of values), `pairs` (a list of name and value) and `heading`. Each field has an optional `when` over
-  `values.<field>`, a `warn` text for risky fields, and `required`. A submit calls an action; the fields reach it either as one
-  **`text` parameter** (`"param": "settings"`: a line `key=value` per setting, repeated keys for lists) or one by one
-  (`"params": { "name": "values.name" }`). A `text` parameter may hold several lines (`maxLength`, `maxLines`, and a `linePattern`
-  every line must match); the script parses it as data and must never paste it into a command.
-- **Secrets**: declare `"secrets": [{ "id": "git_token", "label": "GitHub access token" }]` in the manifest and name the ones a script
-  needs (`"secrets": ["git_token"]` on the script, Linux only). An admin sets them under Settings, Widgets (key icon); they are
-  stored encrypted, never shown again, and reach only that script, as `BOSUN_SECRET_git_token`, at the top of the script text on stdin
-  (so not on the command line). Output is scrubbed of their values.
-
-### More of the editor, and tasks
-
-- **Rows** (`"input": "rows"`): a list whose rows have labelled boxes (`columns`: text, number or a drop-down). `format` says how a row is written as one
-  line of the settings (`{ "col": "host_port", "suffix": ":" }`, fixed text with `{ "lit": "svc." }`, `optional`, `omit`), `parse` is the anchored regular
-  expression with a named group per column that reads a stored line back, and `derive` fills a column from another one after parsing. The Docker package
-  uses it for ports (host port, container port, protocol, and the host address behind "More") and volumes (volume or folder, source, path, read only).
-- **Options from the host**: a `select` (or a rows field, for its select columns marked `"remote": true`) with `"remote": { "dataset", "args", "path", "value" }`
-  asks one of the package's datasets while the form is open, with arguments from other fields (`"values.repo"`), and shows the answer as its options. `"custom":
-  "Custom…"` adds an entry that lets the person type a value, which is also what the field becomes when the host finds nothing.
-- **Buttons that fill the form**: `{ "input": "button", "tool": { "dataset", "args" } }` calls a dataset and applies its answer
-  `{ "fill": { "<field key>": value }, "errors": [], "notes": [] }` to the fields. A list or rows field takes lines, a checkbox "true" or "false". Errors are shown in
-  red under the button and say what could not be converted. Use `"transient": true` on a box that only feeds a button (the pasted text), and a heading with
-  `"collapsed": true` to hide the fields below it until the person opens it.
-- **Text areas** take `"height"` (lines) and `"upload": true` (a file is read into the box). A `code` block shows text from the context with Copy and Download.
-- **Secrets in a list**: `"mask": "secret-names"` on a `pairs` or text area of `KEY=value` lines hides the values of names such as PASSWORD or TOKEN, and keeps them
-  out of logs. Short forms count as a whole part of a name (`TADMIN_PW`, `DB_PW`, `adminPw`), not inside a word (`PWM_CHANNEL`).
-- **Easier forms** (level 14): `tabs` on an `editor` block (up to 8 `{ "id", "label" }`) groups the fields whose `tab` names one; each tab
-  shows a badge with how many of its fields are set, the first tab is the one that opens, and a submit that finds a missing or invalid field
-  switches to its tab. On a phone the tabs become a picker. `validate` checks a box before the form is sent: `memory` (`512m`, `2g`), `cpus`
-  (`1.5`), `port` (1-65535), `duration` (`30s`), `number` or `yaml` (with the line of the first problem); a rows column takes it too.
-  `default` gives a starting value, `suggest` offers the values of a list in the context (an image already on the host), and
-  `defaultFrom: { "field": "image", "slug": true }` fills the name from the image until the person edits the name. `elevated` marks
-  the options that can reach the host: `true` counts any value, `{ "values": ["host"] }` the named ones, `{ "except": [...] }` the
-  lines or pairs outside a safe list (a capability Docker does not grant by default), and `{ "pathColumn": "source", "paths": [...],
-  "homes": "/home" }` a rows field whose column holds a sensitive host path. The submit with `onlyWhenElevated` (the danger one)
-  appears when one of those options is set; a plain submit always stays, so a person whose rights leave out the danger action can
-  still submit (the script's own message names what needs elevation). `"bulk": "env"` adds a "Paste .env" box to a `pairs` field,
-  `templates` on a text area starts it from a sample, and `review` adds a last tab with the command the settings become
-  (`preview`) or the text of a field.
-- **Errors** of an action started from an editor are shown in the pop-up itself, under the buttons.
-- **Tasks**: an action with `"job": true` runs in the background and appears in the notification area at the top of Bosun with its steps, its log and, when
-  it was started from an editor, "Open the screen": the screen comes back with what was filled in, to correct it and try again. Values the editor marks with
-  `mask` are kept encrypted on the server and never sent back to the browser (it only gets a placeholder that the server turns into the real value when the
-  form is submitted again); logs never contain them. Different actions can run at the same time; the same action only once per widget and server.
+- `widgets/README.md`: the original reference (stat tiles, looks, gauges, meters, schedules, credentials, backups).
+- `src/lib/widgets/package-manifest.ts`, `runtime/spec.ts`, `runtime/spec-v2.ts`, `runtime/spec-screens.ts`: the validator
+  is the exact truth. Its error messages are written for authors.
+- `widgets/docker/manifest.json` and `widgets/vm/manifest.json`: large real packages that use nearly every part.
