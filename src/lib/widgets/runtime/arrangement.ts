@@ -130,7 +130,23 @@ export function balancedArrangement(n: number, width: number, height: number, ki
   const valueOf = (c: Arrangement) => kind === 'stat' ? predictedTileValuePx(c.cellWidth, c.cellHeight, opts.valueChars ?? 4, opts.parts) : 0;
   // A tile whose value cannot even reach the readable floor is clipped; leave it out rather than render it.
   const eligible = ordered.filter(c => c.cellWidth >= floor && c.cellHeight > 0 && (kind !== 'stat' || valueOf(c) >= FLOOR_PX));
-  if (!eligible.length) return ordered.reduce((best, c) => (c.cellWidth > best.cellWidth ? c : best));
+  if (!eligible.length) {
+    // Nothing reaches the readable floor. Squeezing every tile into one column of slivers clips them all, so when the
+    // box is merely short (the value still fits a cell's width) the arrangement that shows the values largest wins,
+    // even below the floor; only a box too narrow for any cell falls back to the widest one.
+    if (kind === 'stat') {
+      const valueFloorWidth = tileMinWidth(opts.valueChars ?? 0);
+      let bestFit: Arrangement | null = null;
+      let bestValue = 0;
+      for (const c of ordered) {
+        if (c.cellWidth < valueFloorWidth || c.cellHeight <= 0) continue;
+        const value = valueOf(c);
+        if (value > bestValue + EPSILON) { bestFit = c; bestValue = value; }
+      }
+      if (bestFit) return bestFit;
+    }
+    return ordered.reduce((best, c) => (c.cellWidth > best.cellWidth ? c : best));
+  }
   let best = eligible[0];
   for (const candidate of eligible.slice(1)) {
     const value = valueOf(candidate);
