@@ -224,7 +224,7 @@ function setInstalledSource(rows) {
     const norm = normalizeInstalledRow(row);
     if (!norm) continue;
     const checked = norm.manifest
-      ? validateOsManifest(norm.manifest, { source: norm.source, checkApi: false, readFile: filesReader(norm.files) })
+      ? validateOsManifest(norm.manifest, { source: norm.source, checkApi: false })
       : { ok: false, error: 'the manifest is not an object' };
     if (checked.ok) {
       const good = { ...norm, manifest: checked.value };
@@ -305,7 +305,7 @@ function resolveEffectivePackages(dir) {
   for (const row of installedRows.values()) {
     const imagePkg = imageById.get(row.id);
     const checked = row.manifest
-      ? validateOsManifest(row.manifest, { source: row.source, checkApi: false, readFile: filesReader(row.files) })
+      ? validateOsManifest(row.manifest, { source: row.source, checkApi: false })
       : { ok: false, error: 'the manifest is not an object' };
     if (!checked.ok) {
       if (imagePkg) {

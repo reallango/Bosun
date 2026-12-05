@@ -65,7 +65,7 @@ function toInstalled(row: Record<string, unknown>): InstalledOsPackage | null {
   let raw: unknown;
   try { raw = JSON.parse(String(row.manifest)); } catch { return null; }
   const source: OsPackageSource = row.source === 'bundled' ? 'bundled' : row.source === 'github' ? 'github' : 'upload';
-  const checked = validateOsManifest(raw, { source, checkApi: false, readFile: filesReader(parseFiles(row.files)) });
+  const checked = validateOsManifest(raw, { source, checkApi: false });
   if (!checked.ok) return null;
   return {
     id: String(row.id), name: String(row.name), version: String(row.version),
