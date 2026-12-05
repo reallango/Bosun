@@ -65,7 +65,7 @@ describe('shadow snapshot comparison', () => {
 
 describe('shadow log rate limit', () => {
   it('allows at most five lines per host per ten minutes', () => {
-    let now = 0;
+    const now = 0;
     const limiter = new ShadowLogLimiter({ now: () => now });
     expect(limiter.take('host', 3, now)).toBe(3);
     expect(limiter.take('host', 3, now)).toBe(2);
