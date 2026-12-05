@@ -146,7 +146,8 @@ async function connectToServer(serverId, sshUser, sshPassword) {
   const server = servers[0];
   const serverHostname = server[1];
   const sshPort = server[2] || 22;
-  const platform = server[3] || 'linux';
+  // An id with no installed OS package is refused before opening SSH; the caller sends the message and closes.
+  const platform = getAdapter(server[3] || 'linux').id;
   const pinned = server[4] || undefined;
 
   const client = await sshHelpers.connect({

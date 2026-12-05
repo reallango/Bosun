@@ -154,3 +154,34 @@ export interface DBNotificationChannel {
   created_at: string;
   updated_at: string;
 }
+
+/** An imported OS package (empty until phase 2 seeds the bundled Linux and Windows packages). */
+export interface DBOSPackage {
+  id: string;
+  name: string;
+  version: string;
+  description: string;
+  author: string;
+  source: 'github' | 'upload' | 'bundled';
+  source_ref: string | null;
+  manifest: string;
+  files: string;
+  protected: number;
+  installed_by: string | null;
+  installed_at: string;
+  updated_at: string;
+  content_hash: string | null;
+  source_repo: string | null;
+}
+
+/** The version an OS package upgrade replaced. */
+export interface DBOSPackageHistory {
+  id: string;
+  package_id: string;
+  version: string;
+  manifest: string;
+  files: string;
+  source: string;
+  source_ref: string | null;
+  replaced_at: string;
+}

@@ -1,13 +1,14 @@
 /** Validation for cleanup after provisioning: everything but `service_account` is required, and that one has a default. */
 import { DEFAULT_SERVICE_ACCOUNT, SERVICE_ACCOUNT_RE } from './service-account';
-import { getAdapter } from '@/lib/os/registry';
+import { findAdapter } from '@/lib/os/registry';
+import { platformOrDefault, unknownPlatformMessage, type PlatformId } from '@/lib/os/platforms';
 
 export interface ProvisionKeysInput {
   hostname: string;
   port: number;
   adminUser: string;
   adminPassword: string;
-  platform: 'linux' | 'windows';
+  platform: PlatformId;
   serviceAccount: string;
   keepKeyId: string;
   fingerprints: string[];
@@ -22,12 +23,13 @@ export function parseProvisionKeysInput(body: Record<string, unknown>): Provisio
   const port = Number(body.port) || 22;
   const adminUser = typeof body.admin_username === 'string' ? body.admin_username : '';
   const adminPassword = typeof body.admin_password === 'string' ? body.admin_password : '';
-  const platform = getAdapter(typeof body.platform === 'string' ? body.platform : null).id as 'linux' | 'windows';
+  const platform = platformOrDefault(body.platform);
   const named = typeof body.service_account === 'string' ? body.service_account.trim() : '';
   const account = named || DEFAULT_SERVICE_ACCOUNT;
   const keepKeyId = typeof body.keep_key_id === 'string' ? body.keep_key_id : '';
   const fingerprints = Array.isArray(body.fingerprints) ? body.fingerprints : null;
 
+  if (!findAdapter(platform)) return { ok: false, message: unknownPlatformMessage(platform) };
   if (!hostname || !adminUser || !adminPassword) return { ok: false, message: 'hostname, admin_username and admin_password required' };
   if (!SERVICE_ACCOUNT_RE.test(account)) return { ok: false, message: 'service_account is not valid' };
   if (!keepKeyId) {

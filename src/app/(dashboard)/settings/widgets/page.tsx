@@ -17,6 +17,7 @@ import { WidgetRepositories, type WidgetRepository } from '@/components/settings
 import { channelName } from '@/lib/channels';
 import { WIDGET_API_LEVEL } from '@/lib/widgets/api-level';
 import type { ApiLevelBanner, BlockedUpdate } from '@/lib/widgets/api-level-status';
+import { platformLabel, usePlatforms } from '@/hooks/usePlatforms';
 
 interface InstalledItem {
   id: string;
@@ -64,8 +65,8 @@ interface AvailableItem {
 interface PackageReview {
   widgets: {
     type: string; name: string;
-    commands: { what: string; as: 'service' | 'shell' | 'terminal'; command: string; windowsCommand?: string; permission?: string; confirm: boolean }[];
-    scripts: { id: string; as: 'service' | 'shell'; timeoutSec: number; params: string[]; secrets?: string[]; usedBy: string[]; files: { platform: 'linux' | 'windows'; file: string; sha256?: string; text?: string; truncated?: boolean }[] }[];
+    commands: { what: string; as: 'service' | 'shell' | 'terminal'; command: string; permission?: string; confirm: boolean; [key: string]: unknown }[];
+    scripts: { id: string; as: 'service' | 'shell'; timeoutSec: number; params: string[]; secrets?: string[]; usedBy: string[]; files: { platform: string; file: string; sha256?: string; text?: string; truncated?: boolean }[] }[];
   }[];
   permissions: { id: string; label: string; risk: string; defaultLevel: string }[];
   network: string[];
@@ -104,8 +105,16 @@ const errText = (err: unknown) => (err instanceof Error ? err.message : undefine
  * repository on the chosen branch) are on the left, installed ones on the right. System widgets
  * are built in: they show their version but cannot be removed or upgraded here.
  */
+/** Extra platform-specific command variants a review command carries (for example its Windows form). */
+function commandVariants(command: Record<string, unknown>): { platform: string; command: string }[] {
+  return Object.entries(command)
+    .filter(([key, value]) => key.endsWith('Command') && typeof value === 'string')
+    .map(([key, value]) => ({ platform: key.slice(0, -'Command'.length), command: value as string }));
+}
+
 export default function WidgetPackagesPage() {
   const { toast } = useToast();
+  const platforms = usePlatforms();
   const { user } = useAuth();
   const isAdmin = user?.role === 'admin';
   const fileRef = useRef<HTMLInputElement>(null);
@@ -365,7 +374,11 @@ export default function WidgetPackagesPage() {
                         {c.confirm && <span className="text-muted-foreground">asks to confirm</span>}
                       </div>
                       <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-all font-mono text-xs">{c.command}</pre>
-                      {c.windowsCommand && <pre className="mt-1 overflow-x-auto whitespace-pre-wrap break-all font-mono text-xs"><span className="text-muted-foreground">Windows: </span>{c.windowsCommand}</pre>}
+                      {commandVariants(c).map(v => (
+                        <pre key={v.platform} className="mt-1 overflow-x-auto whitespace-pre-wrap break-all font-mono text-xs">
+                          <span className="text-muted-foreground">{platformLabel(platforms, v.platform)}: </span>{v.command}
+                        </pre>
+                      ))}
                     </li>
                   ))}
                 </ul>
@@ -386,7 +399,7 @@ export default function WidgetPackagesPage() {
                           {s.files.map(f => (
                             <details key={f.file} className="mt-1">
                               <summary className="cursor-pointer">
-                                {f.platform === 'windows' ? 'Windows' : 'Linux'}: <code>{f.file}</code>
+                                {platformLabel(platforms, f.platform)}: <code>{f.file}</code>
                                 {f.sha256 && <span className="text-muted-foreground"> sha256 {f.sha256.slice(0, 16)}…</span>}
                               </summary>
                               {f.text !== undefined

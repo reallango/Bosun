@@ -321,7 +321,7 @@ function createXtermScreen(cols: number, rows: number): Screen {
 
 async function openSshPty(opts: OpenPtyOptions): Promise<PtyHandle> {
   let config: { host: string; port: number; username: string; privateKey: string; passphrase?: string };
-  let platform: 'linux' | 'windows';
+  let platform: string;
   if (opts.as === 'user') {
     const target = await loadShellTarget(opts.serverId);
     await assertShellAccountSafe(target);

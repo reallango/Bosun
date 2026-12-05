@@ -10,7 +10,7 @@
  * app only reads that stored section: opening a dashboard never starts an SSH command.
  */
 
-const { getAdapter } = require('../os/registry');
+const { findAdapter, getAdapter } = require('../os/registry');
 const { parseOutput, shapeData, extractMetrics } = require('../widgets/runtime/data');
 const { collectorApplies, notCollected } = require('../widgets/runtime/cond');
 const scripts = require('./package-state');
@@ -151,6 +151,12 @@ function isDue(collector, last, now, force = false, firstSeen = undefined) {
  * account the collector needs. Returns what to store: `{ ok: true, data }` or `{ ok: false, error }`.
  */
 async function runCollector(collector, platform, exec) {
+  // phase 6: widget specs still name only the built-in script platforms. Any other OS package gets the existing clean
+  // "not available" result instead of a registry throw.
+  if (!['linux', 'windows'].includes(platform)) {
+    const adapter = findAdapter(platform);
+    return { ok: false, error: `This widget is not available on ${adapter ? adapter.manifest.name : String(platform)} hosts` };
+  }
   if (collector.script) return scripts.runScriptCollector(collector, platform, exec);
   const adapter = getAdapter(platform);
   const template = collector[adapter.commandField];

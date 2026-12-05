@@ -25,7 +25,7 @@ const WAKE_FAILED = 424;
 
 interface SenderCtx {
   server: { id: string; name: string; hostname: string; os_type: string | null };
-  platform: 'linux' | 'windows';
+  platform: string;
   run: (cmd: string) => Promise<CommandResult>;
   runPS: (script: string) => Promise<CommandResult>;
 }
@@ -136,6 +136,10 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         outcomes.push(await wol.wake(ctx, mac, broadcast, WOL_PORT));
       }
     } catch (err) {
+      if ((err as { code?: unknown })?.code === 'UNKNOWN_PLATFORM') {
+        const message = err instanceof Error ? err.message : String(err);
+        return NextResponse.json({ error: { message, code: 'UNKNOWN_PLATFORM' } }, { status: 409 });
+      }
       const message = err instanceof Error ? err.message : String(err);
       // In auto mode the host is the one this node runs on; if SSH to it fails
       // anyway, the container is the next best sender.
@@ -166,6 +170,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       },
     }, { status: WAKE_FAILED });
   } catch (error) {
+    if ((error as { code?: unknown })?.code === 'UNKNOWN_PLATFORM') {
+      return NextResponse.json({ error: { message: error instanceof Error ? error.message : 'Unknown platform', code: 'UNKNOWN_PLATFORM' } }, { status: 409 });
+    }
     console.error('Wake-on-LAN error:', error);
     return NextResponse.json({ error: { message: error instanceof Error ? error.message : 'Internal server error', code: 'INTERNAL_ERROR' } }, { status: 500 });
   }

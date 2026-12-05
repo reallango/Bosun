@@ -1,4 +1,5 @@
 import { getAdapter, NO_SUDO_MARKER } from '@/lib/os/registry';
+import type { PlatformId } from '@/lib/os/platforms';
 
 export type PowerAction = 'shutdown' | 'restart';
 
@@ -18,6 +19,6 @@ export { NO_SUDO_MARKER };
  * sudo and fails fast, reporting NO_SUDO_MARKER, when it needs a password.
  * Windows has no sudo: the service account is an administrator.
  */
-export function powerCommand(platform: 'linux' | 'windows', action: PowerAction): string {
+export function powerCommand(platform: PlatformId, action: PowerAction): string {
   return getAdapter(platform).powerCommand(action);
 }

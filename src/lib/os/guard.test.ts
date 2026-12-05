@@ -15,16 +15,6 @@ const root = process.cwd();
 interface Allowed { file: string; reason: string; phase: number }
 
 const ALLOW: Allowed[] = [
-  // Phase 1 replaces the servers.platform CHECK with the os_packages lookup and widens the column.
-  { file: 'src/lib/db/migrations/index.ts', phase: 1, reason: 'The DB migration still hard-codes the servers.platform CHECK and the widget supports_windows column.' },
-
-  // Phase 1 feeds the platform dropdown and its labels from the registry.
-  { file: 'src/app/(dashboard)/settings/servers/[serverId]/page.tsx', phase: 1, reason: 'The server settings page still compares form.platform to the Windows string.' },
-  // Phase 1 feeds the platform list from the registry.
-  { file: 'src/app/(dashboard)/settings/widgets/page.tsx', phase: 1, reason: 'The widget settings page still compares a script file platform to the Windows string.' },
-  // Phase 5 moves provisioning into OS packages, including this dialog's platform defaults.
-  { file: 'src/components/settings/ReprovisionDialog.tsx', phase: 5, reason: 'The re-provision dialog still picks its admin user and labels from the Windows string.' },
-
   // Phase 6 generalises widget specs: windowsCommand / supports_windows / per-platform include.
   { file: 'src/lib/widgets/runtime/spec.ts', phase: 6, reason: 'The widget spec still has windowsCommand and platform-specific placeholder placement.' },
   { file: 'src/lib/widgets/runtime/spec-v2.ts', phase: 6, reason: 'The v2 widget spec still knows only the linux and windows script keys.' },
@@ -43,6 +33,13 @@ const ALLOW: Allowed[] = [
 ];
 
 const ALLOWED_FILES = new Set(ALLOW.map(a => a.file));
+
+/**
+ * Historical migrations keep the SQL they were written with (including the old servers.platform CHECK), so the whole
+ * directory is exempt from the source-level guards. New schema changes still get a migration, they just do not rewrite
+ * the old ones.
+ */
+const MIGRATIONS_DIR = 'src/lib/db/migrations/';
 
 /** Where OS-specific code is allowed to live: the adapters, the two transport families and their verifiers. */
 const EXEMPT = [
@@ -89,6 +86,7 @@ describe('OS-specific branches live in the adapters', () => {
     const offenders: string[] = [];
     for (const file of coreSources()) {
       const fileRel = rel(file);
+      if (fileRel.startsWith(MIGRATIONS_DIR)) continue;
       if (EXEMPT.some(prefix => fileRel.startsWith(prefix))) continue;
       if (ALLOWED_FILES.has(fileRel)) continue;
       const lines = fs.readFileSync(file, 'utf8').split(/\r?\n/);
@@ -97,6 +95,21 @@ describe('OS-specific branches live in the adapters', () => {
         for (const branch of BRANCHES) {
           if (branch.re.test(line)) offenders.push(`${fileRel}:${i + 1}  ${branch.label}  ${line.trim().slice(0, 120)}`);
         }
+      });
+    }
+    expect(offenders, `\n${offenders.join('\n')}\n`).toEqual([]);
+  });
+
+  it('no core file outside migrations still declares a closed linux | windows platform union', () => {
+    const closedUnion = /'linux'\s*\|\s*'windows'/;
+    const offenders: string[] = [];
+    for (const file of coreSources()) {
+      const fileRel = rel(file);
+      if (fileRel.startsWith(MIGRATIONS_DIR)) continue;
+      if (EXEMPT.some(prefix => fileRel.startsWith(prefix))) continue;
+      if (ALLOWED_FILES.has(fileRel)) continue;
+      fs.readFileSync(file, 'utf8').split(/\r?\n/).forEach((line, i) => {
+        if (!isComment(line) && closedUnion.test(line)) offenders.push(`${fileRel}:${i + 1}  ${line.trim().slice(0, 120)}`);
       });
     }
     expect(offenders, `\n${offenders.join('\n')}\n`).toEqual([]);

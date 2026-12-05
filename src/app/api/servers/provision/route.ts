@@ -11,7 +11,8 @@ import { sshExec, sshExecWithKey, pinnedHostKey, stripSudo, type SshAuth } from 
 import { DEFAULT_SERVICE_ACCOUNT, SERVICE_ACCOUNT_RE } from '@/lib/ssh/service-account';
 import crypto from 'crypto';
 import { getWebAdapter, type ProvisionAdapter } from '@/lib/os/web';
-import { getAdapter } from '@/lib/os/registry';
+import { findAdapter } from '@/lib/os/registry';
+import { unknownPlatformMessage, validatePlatformInput } from '@/lib/os/platforms';
 
 /** Setup steps that start with this are shown as warnings, not successes. */
 const WARNING = 'Warning: ';
@@ -116,7 +117,11 @@ export async function POST(request: NextRequest) {
             shell_account = DEFAULT_SHELL_ACCOUNT,
         } = body;
         const { admin_username, admin_password, replace_keys = true, create_shell_account = true } = body;
-        platform = getAdapter(platform).id;
+        const platformCheck = validatePlatformInput(platform);
+        if (!platformCheck.ok) return NextResponse.json({
+            error: { message: platformCheck.message, code: 'VALIDATION_ERROR' },
+        }, { status: 400 });
+        platform = platformCheck.id;
 
         // Re-provisioning a server that is already added: its address, platform and accounts come from
         // its record (only the administrator login and the options come from the request), and that
@@ -131,7 +136,11 @@ export async function POST(request: NextRequest) {
             if (!row) return NextResponse.json({ error: { message: 'Server not found', code: 'NOT_FOUND' } }, { status: 404 });
             hostname = String(row[0]);
             port = Number(row[1]) || 22;
-            platform = getAdapter(typeof row[2] === 'string' ? row[2] : null).id;
+            const recordPlatform = findAdapter(typeof row[2] === 'string' ? row[2] : null);
+            if (!recordPlatform) return NextResponse.json({
+                error: { message: unknownPlatformMessage(row[2]), code: 'UNKNOWN_PLATFORM' },
+            }, { status: 409 });
+            platform = recordPlatform.id;
             // Reuse the service account only if Bosun created it (its key is labeled <host>-<account>). A server added
             // with someone's own key and login keeps that login untouched: it gets a proper bosun-svc account instead.
             // An explicit name in the request (changing the account's name) wins over the record's.

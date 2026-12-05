@@ -9,7 +9,7 @@
  * validated against the script's declaration and reach it as data (see widgets/runtime/script-run.js).
  */
 
-const { getAdapter, listAdapters } = require('../os/registry');
+const { findAdapter, getAdapter, listAdapters } = require('../os/registry');
 const { parseOutput, shapeData } = require('../widgets/runtime/data');
 const { buildScriptInvocation, parseStateOutput, scriptFileFor, validateParamValues } = require('../widgets/runtime/script-run');
 const { composeScript, includePathsFor } = require('../widgets/runtime/script-compose');
@@ -17,6 +17,15 @@ const { collectorApplies } = require('../widgets/runtime/cond');
 
 const STATE_SUFFIX = ':state';
 const MIN_PERIOD_SEC = 5;
+
+// phase 6: widget specs still name only the built-in script platforms. Any other OS package gets the existing clean
+// "not available" result instead of a registry throw.
+const WIDGET_PLATFORM_IDS = ['linux', 'windows'];
+const widgetPlatformSupported = (platform) => WIDGET_PLATFORM_IDS.includes(platform);
+const platformName = (platform) => {
+  const adapter = findAdapter(platform);
+  return adapter ? adapter.manifest.name : String(platform);
+};
 
 /** The snapshot section a package's state probe is stored in; a probe with a `when` is per widget instance. */
 const stateSectionFor = (type, instanceId) => (instanceId ? `pkg:${type}${STATE_SUFFIX}#${instanceId}` : `pkg:${type}${STATE_SUFFIX}`);
@@ -71,6 +80,7 @@ function resolveArgs(argMap, params, config) {
 
 /** The command (and stdin) for a script on a platform, wrapped for exec. */
 function invocationFor(source, platform, values, credentials) {
+  if (!widgetPlatformSupported(platform)) return null;
   const adapter = getAdapter(platform);
   const text = source.texts[adapter.id];
   if (!text) return null;
@@ -92,7 +102,10 @@ function credentialSecrets(credentials) {
   return out;
 }
 
-const clean = (platform) => getAdapter(platform).cleanOutput;
+const clean = (platform) => {
+  const adapter = findAdapter(platform);
+  return adapter ? adapter.cleanOutput : (value) => String(value || '');
+};
 
 /**
  * Run a collector whose data comes from a package script. Same result shape as runCollector:
@@ -107,7 +120,7 @@ async function runScriptCollector(collector, platform, exec) {
   } catch (err) {
     return { ok: false, error: String((err && err.message) || err).slice(0, 300) };
   }
-  if (!inv) return { ok: false, error: `This widget is not available on ${getAdapter(platform).manifest.name} hosts` };
+  if (!inv) return { ok: false, error: `This widget is not available on ${platformName(platform)} hosts` };
   let r;
   try {
     r = await exec(inv.command, { timeoutMs: collector.timeoutMs, stdin: inv.stdin });
@@ -181,7 +194,7 @@ function isStateDue(probe, last, firstSeen, now, force = false) {
 /** Run a probe: `{ ok: true, data }` with the typed object, or `{ ok: false, error }`. */
 async function runStateProbe(probe, platform, exec, values = {}, credentials, opts = {}) {
   const inv = invocationFor(probe.script, platform, values, credentials);
-  if (!inv) return { ok: false, error: `This widget is not available on ${getAdapter(platform).manifest.name} hosts` };
+  if (!inv) return { ok: false, error: `This widget is not available on ${platformName(platform)} hosts` };
   let r;
   try {
     r = await exec(inv.command, { timeoutMs: probe.timeoutMs, stdin: inv.stdin });

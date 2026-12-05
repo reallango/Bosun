@@ -8,6 +8,7 @@ import { Dialog, DialogBody, DialogContent, DialogDescription, DialogFooter, Dia
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { ProvisionSteps } from '@/components/settings/ProvisionSteps';
 import { LeftoverKeysPanel, type LeftoverKey, type ProvisionCreds } from '@/components/settings/LeftoverKeysPanel';
+import { usePlatforms } from '@/hooks/usePlatforms';
 
 export interface ReprovisionServer {
   id: string;
@@ -27,7 +28,8 @@ export interface ReprovisionServer {
  * is asked for each time (it is used for this run only and never stored).
  */
 export function ReprovisionDialog({ server, open, onOpenChange, onDone }: { server: ReprovisionServer | null; open: boolean; onOpenChange: (o: boolean) => void; onDone: () => void }) {
-  const windows = server?.platform === 'windows';
+  const platforms = usePlatforms();
+  const platform = platforms.find(p => p.id === (server?.platform || 'linux'));
   const [adminUser, setAdminUser] = useState('');
   const [adminPassword, setAdminPassword] = useState('');
   const [rotate, setRotate] = useState(true);
@@ -41,7 +43,7 @@ export function ReprovisionDialog({ server, open, onOpenChange, onDone }: { serv
 
   useEffect(() => {
     if (!open || !server) return;
-    setAdminUser(server.platform === 'windows' ? 'Administrator' : 'root');
+    setAdminUser(platform?.adminUser || '');
     setAdminPassword('');
     setRotate(true);
     setCreateShell(true);
@@ -52,7 +54,7 @@ export function ReprovisionDialog({ server, open, onOpenChange, onDone }: { serv
     setCreds(null);
     // Only when the dialog opens (or for another server): the parent builds `server` fresh on every render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [open, server?.id]);
+  }, [open, server?.id, platform?.id]);
 
   if (!server) return null;
 
@@ -119,7 +121,7 @@ export function ReprovisionDialog({ server, open, onOpenChange, onDone }: { serv
             <DialogBody className="space-y-4">
               {error && <div role="alert" className="rounded-md bg-destructive/10 p-2 text-sm text-destructive">{error}</div>}
               <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 rounded-md bg-muted/40 p-3 text-sm">
-                <dt className="text-muted-foreground">Host</dt><dd className="break-all">{server.host}:{server.ssh_port} ({windows ? 'Windows' : 'Linux'})</dd>
+                <dt className="text-muted-foreground">Host</dt><dd className="break-all">{server.host}:{server.ssh_port} ({platform?.label || server.platform || 'linux'})</dd>
                 <dt className="text-muted-foreground">Admin account</dt><dd>{server.ssh_user || 'bosun-svc'}</dd>
                 <dt className="text-muted-foreground">Non-admin account</dt><dd>{server.shell_user || 'not set up yet'}</dd>
               </dl>
@@ -135,7 +137,7 @@ export function ReprovisionDialog({ server, open, onOpenChange, onDone }: { serv
                 <div className="space-y-1.5">
                   <Label htmlFor="rp-user">Admin username</Label>
                   <Input id="rp-user" value={adminUser} onChange={e => setAdminUser(e.target.value)} required />
-                  <p className="text-xs text-muted-foreground">{windows ? 'A Windows administrator' : 'root, or a user with sudo'}</p>
+                  <p className="text-xs text-muted-foreground">{platform?.adminHint}</p>
                 </div>
                 <div className="space-y-1.5">
                   <Label htmlFor="rp-pass">Admin password</Label>

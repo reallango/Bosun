@@ -19,5 +19,10 @@
     "banner": "\r\n\u001b[32mConnected to server via SSH\u001b[0m\r\n\r\n",
     "clearLoginBanner": true
   },
-  "shellVerifyTimeoutMs": 15000
+  "shellVerifyTimeoutMs": 15000,
+  "adminUser": "root",
+  "adminHint": "root, or a user with sudo",
+  "adminKeyNote": "",
+  "provisionNote": "Linux hosts are provisioned over SSH.",
+  "transportNote": "Linux hosts use SSH."
 }

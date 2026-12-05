@@ -16,6 +16,7 @@ import { MacAddressFields, MacValue } from '@/components/servers/MacAddressField
 import { ReprovisionDialog } from '@/components/settings/ReprovisionDialog';
 import { PortainerImportCard } from '@/components/settings/PortainerImportCard';
 import { ServerSetupCard } from '@/components/settings/ServerSetupCard';
+import { platformLabel, usePlatforms } from '@/hooks/usePlatforms';
 
 export default function EditServerPage() {
     const { serverId } = useParams<{ serverId: string }>();
@@ -34,10 +35,12 @@ export default function EditServerPage() {
     const [shell, setShell] = useState<{ user: string | null; keyId: string | null }>({ user: null, keyId: null });
     const [reprovisionOpen, setReprovisionOpen] = useState(false);
     const [version, setVersion] = useState(0);
+    const platforms = usePlatforms();
     const [form, setForm] = useState({
         name: '', hostname: '', ssh_port: 22, ssh_user: '', ssh_key_id: '', notes: '', platform: 'linux',
         poll_enabled: true, poll_interval_sec: 15, mac_address: null as MacValue, mac_address_alt: null as MacValue,
     });
+    const currentPlatform = platforms.find(p => p.id === form.platform);
 
     useEffect(() => {
         fetchWithAuth(`/api/servers/${serverId}`)
@@ -161,8 +164,8 @@ RAM: ${d.data.total_ram_mb} MB`,
                                 <select id="platform" value={form.platform}
                                     onChange={e => setForm(f => ({ ...f, platform: e.target.value }))}
                                     className="form-select">
-                                    <option value="linux">Linux</option>
-                                    <option value="windows">Windows</option>
+                                    {!platforms.some(p => p.id === form.platform) && <option value={form.platform}>{platformLabel(platforms, form.platform)}</option>}
+                                    {platforms.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
                                 </select>
                             </div>
                         </div>
@@ -191,10 +194,8 @@ RAM: ${d.data.total_ram_mb} MB`,
                                         </option>
                                     ))}
                                 </select>
-                                {form.platform === 'windows' && (
-                                    <p className="text-xs text-muted-foreground mt-1">
-                                        On Windows, place this key in <code>C:\ProgramData\ssh\administrators_authorized_keys</code>.
-                                    </p>
+                                {currentPlatform?.adminKeyNote && (
+                                    <p className="text-xs text-muted-foreground mt-1">{currentPlatform.adminKeyNote}</p>
                                 )}
                             </div>
                         </fieldset>

@@ -161,6 +161,7 @@ async function handleApiTerminal(ws, parsedUrl, deps) {
       stream.write(msg);
     });
   } catch (err) {
+    if (err && err.code === 'UNKNOWN_PLATFORM') return fail(err.message, 4000);
     console.error('[WS] api-terminal error:', err && err.message);
     refuse(ws, 4002, 'Could not open the terminal: ' + String((err && err.message) || err).slice(0, 100));
     finish('failed to open');

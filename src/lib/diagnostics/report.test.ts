@@ -130,7 +130,7 @@ describe('buildDiagnosticsReport', () => {
       update: null,
     });
     expect(report.servers).toEqual({
-      total: 3, online: 2, offline: 1, linux: 2, windows: 1,
+      total: 3, online: 2, offline: 1, linux: 2, windows: 1, platforms: { linux: 2, windows: 1 },
       os: [
         { label: 'Debian 12', count: 1 },
         { label: 'Ubuntu 24.04', count: 1 },

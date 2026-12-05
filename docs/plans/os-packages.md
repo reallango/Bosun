@@ -1,7 +1,8 @@
 # Plan: OS packages (pluggable operating systems)
 
-Status: **phase 0 implemented on its PR (not merged).** Written against `dev` at v0.2.2 (`aefd55b`). Counts and file
-references come from reading and grepping that commit; no code was run for this plan.
+Status: **phases 0 and 1 implemented on their PRs (not merged).** Written against `dev` at v0.2.2 (`aefd55b`). The
+counts and file references in the phase descriptions come from reading and grepping that commit; phase 1 was executed
+and tested on its PR.
 
 Goal: adding support for another operating system means importing an **OS package** (details plus scripts), not changing
 Bosun's code. **Linux and Windows are converted to the same format**, so they are upgraded the same way and the
@@ -163,14 +164,12 @@ day), with review and testing on AI-NUC as `test-*` stacks or on the throwaway t
 
 Phase 0 landed the adapter interface, the registry and the two package folders (`os/linux/`, `os/windows/`) loaded
 from the image by `src/lib/os/loader.js`. The adapters still delegate to the legacy code, so behaviour is unchanged.
-The guard test `src/lib/os/guard.test.ts` allows these files until the named phase removes the remaining platform key:
+The guard test `src/lib/os/guard.test.ts` allows these files until the named phase removes the remaining platform key.
+Phase 1 removed the four entries that were marked phase 1 (the migration, the server settings page, the widgets
+settings page and the re-provision dialog), so only the phase 6 entries remain:
 
 | File | Phase |
 |---|---|
-| `src/lib/db/migrations/index.ts` | 1 |
-| `src/app/(dashboard)/settings/servers/[serverId]/page.tsx` | 1 |
-| `src/app/(dashboard)/settings/widgets/page.tsx` | 1 |
-| `src/components/settings/ReprovisionDialog.tsx` | 1 |
 | `src/lib/widgets/runtime/spec.ts` | 6 |
 | `src/lib/widgets/runtime/spec-v2.ts` | 6 |
 | `src/lib/widgets/package-manifest.ts` | 6 |
@@ -185,6 +184,42 @@ The guard test `src/lib/os/guard.test.ts` allows these files until the named pha
 | `src/app/api/widget-definitions/[type]/route.ts` | 6 |
 | `src/components/widgets/registry-loader.ts` | 6 |
 | `src/components/settings/WidgetTypeSettings.tsx` | 6 |
+
+### Phase 1 notes
+
+Phase 1 made `servers.platform` an open string id that must name an installed OS package. Linux and Windows behave
+exactly as before; no host's platform value or command changes.
+
+- **Migration V40** rebuilds `servers` without `CHECK (platform IN ('linux','windows'))`, keeping the same columns,
+  types, defaults, NOT NULL/UNIQUE constraints and foreign keys, and recreates its indexes. It follows the V9/V21
+  create-copy-drop-rename pattern inside the runner's transaction; `IF NOT EXISTS` / `INSERT OR IGNORE` make a re-run
+  harmless. rqlite runs without `-fk`, so the DROP does not cascade into the ~15 child tables that reference
+  `servers(id)`; none of their `REFERENCES` text changes. V40 also adds empty `os_packages` and
+  `os_package_history` tables, shaped like `widget_packages` / `widget_package_history`.
+- **Registry lookup.** `findAdapter(id)` returns the adapter or `null` (empty means `linux`), `hasAdapter(id)` wraps it,
+  and `getAdapter(id)` now throws `UnknownPlatformError` (`code: 'UNKNOWN_PLATFORM'`, status 409) for an id with no
+  installed package instead of silently using Linux. `listAdapters()` feeds the API and the MCP schemas.
+- **Unknown platforms.** The platform is validated when it is written (`POST /api/servers`,
+  `PATCH /api/servers/{id}`, `POST /api/servers/provision`, MCP `server_create` / `server_update`) and the answer is
+  400 `Unknown platform "<x>" (available: ...)`. A record whose package is gone is refused with 409
+  `UNKNOWN_PLATFORM` on provisioning, exec, terminal, power, wake and detect. The poller does not connect: it records
+  `is_online = 0` and `last_error = 'Unknown platform "<x>": install its OS package'`, and retries on the next server
+  reload so installing the package later heals the host. The widget runtime keeps its clean
+  `PLATFORM_UNSUPPORTED` refusal ("This widget is not available on <adapter name> hosts") until phase 6 generalises
+  widget specs.
+- **Types and UI.** Server, shell, exec, terminal, wake and widget-runtime platform fields are `PlatformId` (a string).
+  `GET /api/os-packages` lists the installed packages (id, name, label, icon, family, version plus the admin and
+  transport hints), and every platform picker reads it. The manifest gained `adminUser`, `adminHint`, `adminKeyNote`,
+  `provisionNote` and `transportNote`; Linux and Windows behave and read exactly as before.
+- **Diagnostics** keeps the `linux` and `windows` counts and adds `platforms: { <id>: count }`, including ids with no
+  installed package.
+- **Guard.** The migrations directory is now permanently exempt (historical SQL is not rewritten), the phase-1
+  allow-list entries are gone, and a new assertion rejects a closed `'linux' | 'windows'` union outside migrations and
+  the phase-6 widget-spec files.
+
+Phase 2 will validate and import `os.json`, zip and repository packages, add the OS API level and review screen, and
+seed the bundled Linux and Windows rows into the empty `os_packages` table (with history on upgrade). The tables stay
+empty in phase 1.
 
 ## 5. Risks and open points
 

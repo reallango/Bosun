@@ -22,6 +22,16 @@ export interface OsManifest {
   family: 'posix' | 'powershell';
   label: string;
   icon: string;
+  /** The administrator login a person starts from (root / Administrator). */
+  adminUser: string;
+  /** What that login needs to be, for a form hint. */
+  adminHint: string;
+  /** Where an administrator key belongs on this OS, or '' when there is nothing extra to say. */
+  adminKeyNote: string;
+  /** One line about how provisioning reaches this OS. */
+  provisionNote: string;
+  /** One line about the transport family, for the platform picker. */
+  transportNote: string;
   collector: { tiers: OsTier[] };
   terminal: OsTerminal;
   shellVerifyTimeoutMs: number;

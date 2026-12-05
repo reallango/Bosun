@@ -8,6 +8,7 @@
 import type { ActionSpec } from '@/lib/widgets/runtime/spec';
 import { ParamError, validateParamValues } from '@/lib/widgets/runtime/script-run';
 import { getAdapter } from '@/lib/os/registry';
+import type { PlatformId } from '@/lib/os/platforms';
 
 export { ParamError };
 
@@ -32,7 +33,7 @@ export function validateParams(action: Pick<ActionSpec, 'params'>, input: unknow
 }
 
 /** Fill the placeholders of a command template with already-validated values, quoted for the platform. */
-export function renderCommand(template: string, values: Record<string, string>, platform: 'linux' | 'windows'): string {
+export function renderCommand(template: string, values: Record<string, string>, platform: PlatformId): string {
   const quote = getAdapter(platform).quote;
   return template.replace(PLACEHOLDER_RE, (_, name: string) => {
     if (!(name in values)) throw new ParamError(`Missing parameter: ${name}`);
@@ -41,6 +42,6 @@ export function renderCommand(template: string, values: Record<string, string>, 
 }
 
 /** The command an action runs on a platform (its `windowsCommand` on Windows, when given), or null when it has none for it. */
-export function commandFor(action: Pick<ActionSpec, 'command' | 'windowsCommand'>, platform: 'linux' | 'windows'): string | null {
+export function commandFor(action: Pick<ActionSpec, 'command' | 'windowsCommand'>, platform: PlatformId): string | null {
   return action[getAdapter(platform).commandField] ?? null;
 }

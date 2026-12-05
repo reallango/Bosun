@@ -46,6 +46,9 @@ export function buildOpenApi(widgets: OpenApiWidget[], serverUrl = '/'): Json {
     '/api/servers': {
       get: { operationId: 'listServers', summary: 'List servers', tags: ['Servers'], responses: { '200': { description: 'Servers' }, '401': errorResponses['401'] } },
     },
+    '/api/os-packages': {
+      get: { operationId: 'listOsPackages', summary: 'List installed OS packages', tags: ['Servers'], description: 'The platform ids a server may use, with their labels and manifest hints. Holds no secrets.', responses: { '200': { description: 'os packages: [{ id, name, label, icon, family, version }]' }, '401': errorResponses['401'] } },
+    },
     '/api/servers/{serverId}/exec': {
       post: {
         operationId: 'execAsServiceAccount', summary: 'Run a command as the privileged service account', tags: ['Commands'],
