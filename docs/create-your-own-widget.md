@@ -249,6 +249,11 @@ changes what runs on a host.
 | --- | --- |
 | id | `^[a-z][a-z0-9_]{0,39}$`; at most 48 scripts per widget. |
 | `as` | `shell` (the non-admin account: no sudo, no Docker) or `service` (privileged account). Required. |
+
+> **Windows `shell` scripts run as a standard user.** WMI/CIM (`Get-CimInstance`) and performance counters (`Get-Counter`) are refused to that account, and
+> an unreadable value then arrives as `$null`/`0` rather than as an error. Read what a standard user can (`$env:NUMBER_OF_PROCESSORS`, files, `Get-Process` for its own
+> processes), or use `as: service` for anything that needs admin rights, and exit non-zero with a message on stderr when a value cannot be read.
+
 | `timeoutSec` | 1 to 3600, default 60. |
 | `linux` / `windows` | Package file ending `.sh` / `.ps1`. At least one. A widget with only `linux` is not offered on Windows hosts. |
 | `include` | `{ "linux": [...], "windows": [...] }`: up to 8 fragment files per platform, prepended to the script (level 19). They do not nest. |
