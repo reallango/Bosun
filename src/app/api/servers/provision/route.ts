@@ -13,6 +13,8 @@ import crypto from 'crypto';
 import { getWebAdapter, type ProvisionAdapter } from '@/lib/os/web';
 import { findAdapter } from '@/lib/os/registry';
 import { unknownPlatformMessage, validatePlatformInput } from '@/lib/os/platforms';
+import { getProvisioningMode } from '@/lib/os/provisioning-mode';
+import { provisionFromPackages } from '@/lib/os/provision-run';
 
 /** Setup steps that start with this are shown as warnings, not successes. */
 const WARNING = 'Warning: ';
@@ -100,7 +102,16 @@ async function setupShellAccount(args: {
     return { user: shellAccount, keyId };
 }
 
+/**
+ * The flag decides which implementation runs. `legacy` is the default and is kept exactly as it was; the
+ * package path lives in `provision-run.ts`. Both implementations enforce the admin role themselves.
+ */
 export async function POST(request: NextRequest) {
+    if (await getProvisioningMode() === 'package') return provisionFromPackages(request);
+    return legacyProvision(request);
+}
+
+async function legacyProvision(request: NextRequest) {
     // Require admin role
     const auth = await requireAuth(request);
     if (auth instanceof NextResponse) return auth;

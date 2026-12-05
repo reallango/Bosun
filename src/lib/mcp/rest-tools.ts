@@ -1104,6 +1104,16 @@ export function restTools(): CatalogTool[] {
       },
     }),
     def({
+      name: 'os_provisioning_mode_get', title: 'Get the OS provisioning mode', method: 'GET', route: 'os-packages/provisioning-mode',
+      readOnly: true, description: 'How new servers are provisioned: legacy code or the steps in the OS package. Admin only.',
+    }),
+    def({
+      name: 'os_provisioning_mode_update', title: 'Set the OS provisioning mode', method: 'PUT', route: 'os-packages/provisioning-mode',
+      description: 'Switch how new servers are provisioned. Test on a throwaway host first. Admin only.',
+      properties: { mode: str('Provisioning mode.', { enum: ['legacy', 'package'] }) },
+      required: ['mode'],
+    }),
+    def({
       name: 'system_health', title: 'System health', method: 'GET', route: 'system/health',
       readOnly: true, description: 'Bosun host health: disk, memory, database and services.',
     }),

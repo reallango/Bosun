@@ -10,6 +10,7 @@ import { Label } from '@/components/ui/label';
 import AppSettingsCard from '@/components/settings/AppSettingsCard';
 import WakeOnLanCard from '@/components/settings/WakeOnLanCard';
 import SmtpSettingsCard from '@/components/settings/SmtpSettingsCard';
+import ProvisioningModeCard from '@/components/settings/ProvisioningModeCard';
 import { readJson } from '@/lib/api/readJson';
 import { channelName } from '@/lib/channels';
 
@@ -58,6 +59,8 @@ export default function SettingsPage() {
         <AppSettingsCard />
 
         <WakeOnLanCard />
+
+        {user?.role === 'admin' && <ProvisioningModeCard />}
 
         {user?.role === 'admin' && <SmtpSettingsCard />}
       </div>

@@ -6,6 +6,8 @@ import { parseCandidates, keyBody } from '@/lib/ssh/key-cleanup';
 import { sshExec, stripSudo, pinnedHostKey, type SshAuth } from '@/lib/ssh/admin-exec';
 import { parseProvisionKeysInput } from '@/lib/ssh/provision-keys-input';
 import { getWebAdapter } from '@/lib/os/web';
+import { getProvisioningMode } from '@/lib/os/provisioning-mode';
+import { provisionKeysFromPackages } from '@/lib/os/provision-run';
 
 /**
  * Remove chosen leftover keys from a host after provisioning.
@@ -19,6 +21,11 @@ import { getWebAdapter } from '@/lib/os/web';
  * Body: { hostname, port?, admin_username, admin_password, platform, service_account, keep_key_id, fingerprints: [...] }
  */
 export async function POST(request: NextRequest) {
+  if (await getProvisioningMode() === 'package') return provisionKeysFromPackages(request);
+  return legacyProvisionKeys(request);
+}
+
+async function legacyProvisionKeys(request: NextRequest) {
   const auth = await requireAuth(request);
   if (auth instanceof NextResponse) return auth;
   const roleCheck = requireRole(auth, 'admin');

@@ -25,5 +25,253 @@
   "adminHint": "A Windows administrator",
   "adminKeyNote": "On Windows, place this key in C:\\ProgramData\\ssh\\administrators_authorized_keys.",
   "provisionNote": "Windows hosts are provisioned with PowerShell over OpenSSH.",
-  "transportNote": "Windows hosts use PowerShell over OpenSSH."
+  "transportNote": "Windows hosts use PowerShell over OpenSSH.",
+  "provisioning": {
+    "api": 1,
+    "connectTest": {
+      "file": "provision/connect-test.ps1",
+      "timeoutMs": 120000
+    },
+    "serviceKeyTest": {
+      "file": "provision/service-key-test.ps1",
+      "timeoutMs": 30000
+    },
+    "serviceAccount": {
+      "removeAccountHint": "remove it with Remove-LocalUser",
+      "actions": [
+        {
+          "id": "account",
+          "file": "provision/service-account.ps1",
+          "as": "none",
+          "timeoutMs": 120000,
+          "outcomes": [
+            {
+              "when": {
+                "exitCodeNot": 0
+              },
+              "level": "fatal",
+              "code": "ACCOUNT_CREATE_FAILED",
+              "text": "Failed to create account: {{stderrOrStdoutTrim}}"
+            },
+            {
+              "when": {
+                "stdoutNotIncludes": "READY"
+              },
+              "level": "fatal",
+              "code": "ACCOUNT_CREATE_FAILED",
+              "text": "Failed to create account: {{stderrOrStdoutTrim}}"
+            },
+            {
+              "when": {
+                "stdoutIncludes": "CREATED"
+              },
+              "level": "step",
+              "text": "Created service account: {{serviceAccount}}"
+            },
+            {
+              "level": "step",
+              "text": "Service account exists: {{serviceAccount}}"
+            }
+          ],
+          "onSuccess": [
+            {
+              "level": "step",
+              "text": "Added service account to Administrators and hid it from the login screen"
+            }
+          ]
+        },
+        {
+          "id": "install-key",
+          "file": "provision/service-install-key.ps1",
+          "as": "none",
+          "timeoutMs": 120000,
+          "outcomes": [
+            {
+              "when": {
+                "exitCodeNot": 0
+              },
+              "level": "fatal",
+              "code": "KEY_INSTALL_FAILED",
+              "text": "Failed to install key: {{stderrOrStdoutTrim}}"
+            },
+            {
+              "when": {
+                "stdoutNotIncludes": "OK"
+              },
+              "level": "fatal",
+              "code": "KEY_INSTALL_FAILED",
+              "text": "Failed to install key: {{stderrOrStdoutTrim}}"
+            },
+            {
+              "level": "step",
+              "text": "Public key installed"
+            }
+          ]
+        },
+        {
+          "id": "password-auth",
+          "file": "provision/service-password-auth.ps1",
+          "as": "none",
+          "timeoutMs": 120000,
+          "outcomes": [
+            {
+              "when": {
+                "stdoutIncludes": "OK"
+              },
+              "level": "step",
+              "text": "Enabled password authentication for sshd"
+            },
+            {
+              "level": "step",
+              "text": "sshd password authentication not enabled: {{#stderrTrim}}{{stderrTrim}}{{/stderrTrim}}{{^stderrTrim}}config unavailable{{/stderrTrim}}"
+            }
+          ]
+        }
+      ]
+    },
+    "shellAccount": {
+      "file": "provision/shell-account.ps1",
+      "as": "none",
+      "timeoutMs": 120000,
+      "catchDropped": true,
+      "success": {
+        "stdoutIncludes": "BOSUN_SHELL_OK"
+      },
+      "failureText": "Could not create the non-admin shell account {{shellAccount}} ({{failure:240}}); API terminals and shell commands are not enabled for this host.",
+      "successText": "Created the non-admin shell account {{shellAccount}}: standard user, not an administrator, random password nobody knows, key-only (verified by logging in as it)",
+      "diagnostics": [
+        {
+          "stdoutRegex": "^BOSUN_KEYFILE (.+)$",
+          "level": "step",
+          "text": "Shell account key installed in {{capture1}}"
+        },
+        {
+          "stdoutIncludes": "BOSUN_SSH_GROUP added",
+          "level": "step",
+          "text": "Added {{shellAccount}} to the OpenSSH Users group (Windows Server 2025 only lets members of administrators and OpenSSH Users log in over SSH)"
+        },
+        {
+          "stdoutRegex": "^BOSUN_PROFILE_FALLBACK (.+)$",
+          "level": "warning",
+          "text": "Windows had no registered profile for {{shellAccount}}, so its key was written to {{capture1}}; if the login below fails, run Provision again after the account has logged on once."
+        },
+        {
+          "stdoutRegex": "^BOSUN_ALLOW_EXCLUDES (.+)$",
+          "level": "warning",
+          "text": "sshd only lets certain groups or users log in ({{capture1:160}}) and {{shellAccount}} is not covered by it, so logins as it will be refused until an administrator adds it there. Bosun does not edit that line."
+        }
+      ],
+      "restriction": {
+        "outcomes": [
+          {
+            "when": {
+              "stdoutIncludes": "BOSUN_SSHD_RESTRICTED"
+            },
+            "level": "step",
+            "text": "Blocked port, agent, X11 and tunnel forwarding for {{shellAccount}} in sshd"
+          },
+          {
+            "level": "warning",
+            "text": "sshd was not restricted for {{shellAccount}} (the sshd_config change did not validate or could not be checked, so it was left unchanged); the account still has no admin rights."
+          }
+        ]
+      }
+    },
+    "shellVerify": {
+      "file": "provision/shell-verify.ps1",
+      "timeoutMs": 30000,
+      "attempts": 10,
+      "delayMs": 2500,
+      "parser": "powershell",
+      "loginFailureText": "Created {{shellAccount}} but could not log in as it ({{error:160}}); API terminals and shell commands are not enabled for this host.",
+      "problemsText": "The shell account {{shellAccount}} was NOT enabled because {{problems}}. Remove that access from the account (or pick another name) and run Provision again."
+    },
+    "keyPrune": {
+      "file": "provision/key-prune.ps1",
+      "as": "none",
+      "timeoutMs": 60000,
+      "outcomes": [
+        {
+          "when": {
+            "removedAtLeast": 1
+          },
+          "level": "step",
+          "text": "Removed {{removedCount}} earlier Bosun {{removedWord}} for {{keyName}} from administrators_authorized_keys (a backup was saved next to it as .bosun-bak; any other Bosun install using them is revoked)",
+          "set": {
+            "keysRemoved": true
+          }
+        },
+        {
+          "when": {
+            "stdoutIncludes": "BOSUN_REMOVED=0"
+          },
+          "level": "step",
+          "text": "No earlier Bosun keys to remove",
+          "set": {
+            "keysRemoved": true
+          }
+        },
+        {
+          "when": {
+            "stdoutIncludes": "BOSUN_RESTORED"
+          },
+          "level": "warning",
+          "text": "Removing earlier Bosun keys failed a safety check, so administrators_authorized_keys was restored from its backup; earlier keys are still authorized."
+        },
+        {
+          "when": {
+            "stdoutIncludes": "BOSUN_NOFILE"
+          },
+          "level": "warning",
+          "text": "Could not remove earlier Bosun keys (administrators_authorized_keys was not found); they are still authorized."
+        },
+        {
+          "when": {
+            "stdoutIncludes": "BOSUN_NEWKEY_MISSING"
+          },
+          "level": "warning",
+          "text": "Could not remove earlier Bosun keys (the new key was not found in administrators_authorized_keys); they are still authorized."
+        },
+        {
+          "level": "warning",
+          "text": "Could not remove earlier Bosun keys ({{pruneWhy}}); they are still authorized."
+        }
+      ],
+      "onSuccess": [
+        {
+          "when": {
+            "lookalikeAtLeast": 1
+          },
+          "level": "warning",
+          "text": "{{lookalikeCount}} other {{lookalikeWord}} in administrators_authorized_keys end in {{accountSuffix}} but are not labeled {{keyName}}. They were left alone: you can choose which to remove."
+        }
+      ],
+      "exceptionText": "Could not remove earlier Bosun keys ({{error:200}}); they are still authorized."
+    },
+    "keyRemove": {
+      "file": "provision/key-remove.ps1",
+      "as": "none",
+      "timeoutMs": 60000,
+      "outcomes": [
+        {
+          "when": {
+            "removedAtLeast": 1
+          },
+          "level": "step",
+          "text": "Retired the previous Bosun key for {{oldFileAccount}} on this host ({{removedCount}} removed; it can no longer log in)"
+        },
+        {
+          "when": {
+            "stdoutIncludes": "BOSUN_REMOVED="
+          },
+          "level": "silent"
+        },
+        {
+          "level": "warning",
+          "text": "Could not check whether the previous Bosun key was removed ({{checkWhy}}); it may still be authorized."
+        }
+      ],
+      "exceptionText": "Could not remove the previous Bosun key ({{error:160}}); it may still be authorized."
+    }
+  }
 }

@@ -1,0 +1,1 @@
+f=$(mktemp) && echo "{{account}} ALL=(ALL) NOPASSWD:ALL" > "$f" && visudo -cf "$f" >/dev/null && install -m 440 -o root -g root "$f" /etc/sudoers.d/zz-bosun-{{account:safe}}; rc=$?; rm -f "$f"; [ $rc -eq 0 ] || exit $rc; rm -f /etc/sudoers.d/bosun-{{account:safe}}; sudo -u {{account}} sudo -n true >/dev/null 2>&1 || exit 4

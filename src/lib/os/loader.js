@@ -11,6 +11,7 @@
 const fs = require('fs');
 const path = require('path');
 const { osApiLevelProblem } = require('./api-level');
+const { validateProvisioningSection } = require('./manifest-provisioning');
 
 /** Package ids: lowercase, start with a letter, 2-40 characters. */
 const OS_ID_RE = /^[a-z][a-z0-9_]{1,39}$/;
@@ -39,9 +40,10 @@ function isObject(value) {
 /**
  * Validate one os.json. Returns `{ ok: true, value }` or `{ ok: false, error }`.
  * @param {unknown} raw
+ * @param {{ readFile?: (relPath: string) => string }} [ctx] package files, when the caller has them
  * @returns {{ ok: true, value: object } | { ok: false, error: string }}
  */
-function validateOsManifest(raw) {
+function validateOsManifest(raw, ctx) {
   if (!isObject(raw)) return fail('the manifest is not an object');
   if (raw.schema !== 1) return fail('schema must be 1');
   if (typeof raw.id !== 'string' || !OS_ID_RE.test(raw.id)) return fail('id must match ^[a-z][a-z0-9_]{1,39}$');
@@ -89,6 +91,8 @@ function validateOsManifest(raw) {
   if (!Number.isFinite(raw.shellVerifyTimeoutMs) || raw.shellVerifyTimeoutMs <= 0) {
     return fail('shellVerifyTimeoutMs must be a positive number');
   }
+  const provisioningProblem = validateProvisioningSection(raw, ctx);
+  if (provisioningProblem) return fail(provisioningProblem);
   return { ok: true, value: raw };
 }
 
@@ -123,7 +127,10 @@ function loadOsPackages(dir = osDir()) {
     } catch (err) {
       throw new Error(`OS package "${entry.name}": cannot read os.json: ${err.message}`);
     }
-    const checked = validateOsManifest(raw);
+    if (raw && typeof raw.id === 'string' && OS_ID_RE.test(raw.id) && raw.id !== entry.name) {
+      throw new Error(`OS package "${entry.name}": the manifest id is "${raw.id}"`);
+    }
+    const checked = validateOsManifest(raw, { readFile: (relPath) => readPackageFile(folder, relPath) });
     if (!checked.ok) throw new Error(`OS package "${entry.name}": ${checked.error}`);
     if (checked.value.id !== entry.name) {
       throw new Error(`OS package "${entry.name}": the manifest id is "${checked.value.id}"`);
@@ -141,6 +148,27 @@ function clearOsPackagesCache() {
 }
 
 /**
+ * Read a file from a package folder. The path is held to the folder: no absolute paths, no `..`, and the same
+ * file-name rules as widget packages. Throws on anything unsafe or missing.
+ * @param {string} dir
+ * @param {string} relPath
+ * @returns {string}
+ */
+function readPackageFile(dir, relPath) {
+  if (typeof relPath !== 'string' || !relPath) throw new Error('a file path is required');
+  if (path.isAbsolute(relPath)) throw new Error(`"${relPath}" is an absolute path`);
+  if (relPath.split(/[\\/]/).some(part => part === '..' || part === '.')) {
+    throw new Error(`"${relPath}" leaves the package folder`);
+  }
+  if (!FILE_NAME_RE.test(relPath) || relPath.length > 120) throw new Error(`"${relPath}" is not an allowed file name`);
+  const full = path.resolve(dir, relPath);
+  if (full !== dir && !full.startsWith(dir + path.sep)) {
+    throw new Error(`"${relPath}" leaves the package folder`);
+  }
+  return fs.readFileSync(full, 'utf8');
+}
+
+/**
  * Read a file from an OS package. The path is held to the package folder: no absolute paths, no `..`, and the
  * same file-name rules as widget packages. Throws on anything unsafe or missing.
  * @param {string} id
@@ -151,17 +179,7 @@ function clearOsPackagesCache() {
 function readOsFile(id, relPath, dir = osDir()) {
   const pkg = loadOsPackages(dir).find(p => p.id === id);
   if (!pkg) throw new Error(`OS package "${id}" is not installed`);
-  if (typeof relPath !== 'string' || !relPath) throw new Error('a file path is required');
-  if (path.isAbsolute(relPath)) throw new Error(`"${relPath}" is an absolute path`);
-  if (relPath.split(/[\\/]/).some(part => part === '..' || part === '.')) {
-    throw new Error(`"${relPath}" leaves the package folder`);
-  }
-  if (!FILE_NAME_RE.test(relPath) || relPath.length > 120) throw new Error(`"${relPath}" is not an allowed file name`);
-  const full = path.resolve(pkg.dir, relPath);
-  if (full !== pkg.dir && !full.startsWith(pkg.dir + path.sep)) {
-    throw new Error(`"${relPath}" leaves the package folder`);
-  }
-  return fs.readFileSync(full, 'utf8');
+  return readPackageFile(pkg.dir, relPath);
 }
 
 module.exports = {
