@@ -45,6 +45,15 @@ function readPackageZip(buf: Buffer): { raw: unknown; files: Record<string, Buff
  * the warnings) together with a review token. A second request without `review=1` sends the same zip plus
  * `?token=...`; the token must match the reviewed bytes, so what is installed is exactly what was reviewed.
  */
+/** A `readFile` over the zip's files, so the manifest check can confirm the scripts it names are in the package. */
+function zipReader(files: Record<string, Buffer>): (relPath: string) => string {
+  return (relPath) => {
+    const buf = files[relPath];
+    if (!buf) throw new Error(`the package does not contain "${relPath}"`);
+    return buf.toString('utf8');
+  };
+}
+
 export async function POST(request: NextRequest) {
   const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
@@ -61,7 +70,7 @@ export async function POST(request: NextRequest) {
     if ('error' in parsed) return fail(parsed.error, parsed.status, parsed.code);
 
     // Structure first (without the source rules, so the review can warn about a normalizer an import may not use).
-    const structure = validateOsManifest(parsed.raw);
+    const structure = validateOsManifest(parsed.raw, { readFile: zipReader(parsed.files) });
     if (!structure.ok) return fail(structure.error, 422, 'INVALID_MANIFEST');
     const files = validateFiles(parsed.files);
     if (!files.ok) return fail(files.error, 422, 'INVALID_FILES');
@@ -83,7 +92,7 @@ export async function POST(request: NextRequest) {
       return fail('The zip does not match what was reviewed. Review it again.', 409, 'REVIEW_MISMATCH');
     }
     // Full validation, including the source rules (only the canonical normalizer for an import).
-    const checked = validateOsManifest(parsed.raw, { source: 'upload' });
+    const checked = validateOsManifest(parsed.raw, { source: 'upload', readFile: zipReader(parsed.files) });
     if (!checked.ok) return fail(checked.error, 422, 'INVALID_MANIFEST');
 
     const result = await installOsPackage({ manifest: checked.value, files: files.value, source: 'upload', userId: auth.userId });

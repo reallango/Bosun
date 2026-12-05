@@ -13,7 +13,7 @@ import crypto from 'crypto';
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import type { OsManifest } from './adapter';
 import { osApiLevelProblem } from './api-level';
-import { compareVersions, loadImageOsPackages, validateOsManifest } from './loader';
+import { compareVersions, filesReader, loadImageOsPackages, validateOsManifest } from './loader';
 import { osHistoryStatements, type OsPackageSource } from './package-history';
 import { clearAdapterCache } from './registry';
 import { refreshOsPackagesNow } from './web-source';
@@ -145,7 +145,7 @@ export async function installOsPackage(opts: OsInstallOptions): Promise<OsInstal
   const { manifest, files } = opts;
   const apiProblem = osApiLevelProblem(manifest.requires);
   if (apiProblem) throw new OsPackageError(apiProblem, 422, 'NEWER_BOSUN_REQUIRED');
-  const checked = validateOsManifest(manifest, { source: opts.source });
+  const checked = validateOsManifest(manifest, { source: opts.source, readFile: filesReader(files) });
   if (!checked.ok) throw new OsPackageError(checked.error, 400, 'INVALID_MANIFEST');
 
   const floorProblem = uploadFloorProblem(imageFloorVersion(manifest.id), manifest.version, opts.source);

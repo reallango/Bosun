@@ -36,6 +36,7 @@ export const ROUTE_MODULES: Record<string, RouteLoader> = {
   "metrics": () => import("@/app/api/metrics/route"),
   "notification-channels": () => import("@/app/api/notification-channels/route"),
   "os-packages": () => import("@/app/api/os-packages/route"),
+  "os-packages/provisioning-mode": () => import("@/app/api/os-packages/provisioning-mode/route"),
   "os-packages/collection-mode": () => import("@/app/api/os-packages/collection-mode/route"),
   "os-packages/[id]": () => import("@/app/api/os-packages/[id]/route"),
   "os-packages/import": () => import("@/app/api/os-packages/import/route"),

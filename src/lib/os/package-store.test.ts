@@ -54,6 +54,20 @@ import { installOsPackage, removeOsPackage, OsPackageError } from './package-sto
 const linuxManifest = (): Record<string, unknown> =>
   JSON.parse(fs.readFileSync(path.join(process.cwd(), 'os', 'linux', 'os.json'), 'utf8'));
 
+/** The text files of the built-in Linux package (provision/*.sh and the rest), which an upload of it must carry. */
+function linuxFiles(): Record<string, string> {
+  const out: Record<string, string> = {};
+  const root = path.join(process.cwd(), 'os', 'linux');
+  const walk = (rel: string) => {
+    for (const e of fs.readdirSync(path.join(root, rel), { withFileTypes: true })) {
+      const r = rel ? `${rel}/${e.name}` : e.name;
+      if (e.isDirectory()) walk(r); else if (r !== 'os.json') out[r] = fs.readFileSync(path.join(root, r), 'utf8');
+    }
+  };
+  walk('');
+  return out;
+}
+
 // A third-party package may only name the canonical normalizer (phase 4).
 const freebsdManifest = (version = '2.0.0') => {
   const m = linuxManifest();
@@ -86,10 +100,10 @@ describe('OS package protections', () => {
     const base = linuxManifest() as { collector: object };
     const canonical = { ...base.collector, normalizer: 'canonical' };
     const manifest = { ...base, version: '1.0.0', collector: canonical };
-    await expect(installOsPackage({ manifest: manifest as never, files: {}, source: 'upload' }))
+    await expect(installOsPackage({ manifest: manifest as never, files: linuxFiles(), source: 'upload' }))
       .rejects.toMatchObject({ status: 409, code: 'VERSION_FLOOR' });
     const newer = { ...base, version: '1.0.1', collector: canonical };
-    const result = await installOsPackage({ manifest: newer as never, files: {}, source: 'upload' });
+    const result = await installOsPackage({ manifest: newer as never, files: linuxFiles(), source: 'upload' });
     expect(result.version).toBe('1.0.1');
     expect(result.protected).toBe(true);
   });

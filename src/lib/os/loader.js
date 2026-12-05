@@ -21,6 +21,7 @@ const { OS_API_LEVEL, osApiLevelProblem } = require('./api-level');
 const { manifestSourceProblem } = require('./manifest-source-rules');
 const { validateDetectPowerSection } = require('./manifest-detect-power');
 const { validateCollectorSection } = require('./manifest-collector');
+const { validateProvisioningSection } = require('./manifest-provisioning');
 
 /** Package ids: lowercase, start with a letter, 2-40 characters. */
 const OS_ID_RE = /^[a-z][a-z0-9_]{1,39}$/;
@@ -65,7 +66,7 @@ function compareVersions(a, b) {
  * `opts.source` applies the source-dependent rules (`manifest-source-rules.js`); `opts.checkApi === false`
  * skips the API-level check so the loader can report "needs OS API level N" separately from a broken manifest.
  * @param {unknown} raw
- * @param {{ source?: string, checkApi?: boolean }} [opts]
+ * @param {{ source?: string, checkApi?: boolean, readFile?: (relPath: string) => string }} [opts]
  * @returns {{ ok: true, value: object } | { ok: false, error: string }}
  */
 function validateOsManifest(raw, opts = {}) {
@@ -122,6 +123,8 @@ function validateOsManifest(raw, opts = {}) {
     return fail('shellVerifyTimeoutMs must be a positive number');
   }
   const sectionProblem = validateDetectPowerSection(raw); if (sectionProblem) return fail(sectionProblem);
+  const provisioningProblem = validateProvisioningSection(raw, opts);
+  if (provisioningProblem) return fail(provisioningProblem);
   return { ok: true, value: raw };
 }
 
@@ -157,7 +160,10 @@ function loadImageOsPackages(dir = osDir()) {
     } catch (err) {
       throw new Error(`OS package "${entry.name}": cannot read os.json: ${err.message}`);
     }
-    const checked = validateOsManifest(raw);
+    if (raw && typeof raw.id === 'string' && OS_ID_RE.test(raw.id) && raw.id !== entry.name) {
+      throw new Error(`OS package "${entry.name}": the manifest id is "${raw.id}"`);
+    }
+    const checked = validateOsManifest(raw, { readFile: (relPath) => readPackageFile(folder, relPath) });
     if (!checked.ok) throw new Error(`OS package "${entry.name}": ${checked.error}`);
     if (checked.value.id !== entry.name) {
       throw new Error(`OS package "${entry.name}": the manifest id is "${checked.value.id}"`);
@@ -409,7 +415,38 @@ function readOsPackageFiles(pkg) {
   return out;
 }
 
+/**
+ * Read a file from an image package folder while its manifest is being validated (phase 5 checks that the scripts a
+ * manifest names exist). Same path rules as readOsFile.
+ * @param {string} dir
+ * @param {string} relPath
+ * @returns {string}
+ */
+function readPackageFile(dir, relPath) {
+  checkRelPath(relPath);
+  const full = path.resolve(dir, relPath);
+  if (full !== dir && !full.startsWith(dir + path.sep)) {
+    throw new Error(`"${relPath}" leaves the package folder`);
+  }
+  return fs.readFileSync(full, 'utf8');
+}
+
+/**
+ * A `readFile` for validating a package whose files are already in memory (a database row or an uploaded zip), so
+ * the manifest check can confirm the scripts it names exist. Throws for a file the package does not contain.
+ * @param {Record<string, string> | null | undefined} files
+ * @returns {(relPath: string) => string}
+ */
+function filesReader(files) {
+  return (relPath) => {
+    const text = files && typeof files === 'object' ? files[relPath] : undefined;
+    if (typeof text !== 'string') throw new Error(`the package does not contain "${relPath}"`);
+    return text;
+  };
+}
+
 module.exports = {
+  filesReader,
   OS_ID_RE, FAMILIES, FILE_NAME_RE, INSTALLED_SQL, osDir, compareVersions, validateOsManifest,
   loadImageOsPackages, loadOsPackages, clearOsPackagesCache, readOsFile, readOsPackageFiles,
   setInstalledSource, clearInstalledSource, refreshInstalled, setAdapterCacheClearer,

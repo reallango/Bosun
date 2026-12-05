@@ -31,8 +31,9 @@ export function osDir(): string;
 export function compareVersions(a: string, b: string): number;
 export function validateOsManifest(
   raw: unknown,
-  opts?: { source?: string; checkApi?: boolean },
+  opts?: { source?: string; checkApi?: boolean; readFile?: (relPath: string) => string },
 ): { ok: true; value: OsManifest } | { ok: false; error: string };
+export function filesReader(files: Record<string, string> | null | undefined): (relPath: string) => string;
 export function loadImageOsPackages(dir?: string): ImageOsPackage[];
 export function loadOsPackages(dir?: string): EffectiveOsPackage[];
 export function clearOsPackagesCache(): void;

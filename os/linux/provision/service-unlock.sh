@@ -1,0 +1,1 @@
+h=$(getent shadow {{account}} 2>/dev/null | cut -d: -f2); case "$h" in '!'|'!!') usermod -p '*' {{account}} ;; esac
