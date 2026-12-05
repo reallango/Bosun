@@ -674,7 +674,7 @@ class HostAgent {
       }
       const snap = adapter.collector.buildSnapshot(raw, this.shadowState, Date.now());
       this.shadowState = snap.state;
-      const diffs = compareSnapshots(legacySnap, snap);
+      const diffs = compareSnapshots(legacySnap, snap, { skipMissingInLegacy: first.length > 0 });
       if (diffs.length) {
         this.shadowDiffs = (this.shadowDiffs || 0) + diffs.length;
         this.lastShadowDiff = { at: new Date().toISOString(), count: diffs.length, sample: diffs.slice(0, 5) };
