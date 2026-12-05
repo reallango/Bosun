@@ -6,7 +6,8 @@ import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { setConfig } from '@/lib/db/migrations';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { normalizeMac, formatMac, sendMagicPacket, broadcastForIp, WOL_PORT } from '@/lib/network/wake-on-lan';
-import { wakeViaLinuxHost, wakeViaWindowsHost, wolInstallPlanLinux, wolInstallPlanWindows, HostWakeOutcome } from '@/lib/network/host-wol';
+import { HostWakeOutcome } from '@/lib/network/host-wol';
+import { getWebAdapter } from '@/lib/os/web';
 import { resolveWolSender } from '@/lib/network/node-host';
 import { sshPool, loadServerTarget, CommandResult } from '@/lib/ssh/connection-pool';
 import { execScript } from '@/lib/ssh/platform';
@@ -130,10 +131,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const outcomes: HostWakeOutcome[] = [];
     try {
       ctx = await senderContext(sender.serverId);
+      const wol = getWebAdapter(ctx.platform).wol;
       for (const mac of formatted) {
-        outcomes.push(ctx.platform === 'windows'
-          ? await wakeViaWindowsHost(ctx.runPS, mac, broadcast, WOL_PORT)
-          : await wakeViaLinuxHost(ctx.run, mac, broadcast, WOL_PORT));
+        outcomes.push(await wol.wake(ctx, mac, broadcast, WOL_PORT));
       }
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
@@ -193,7 +193,7 @@ async function wakeFromContainer(auth: any, serverId: string, macs: string[], br
 
 /** Install the `wakeonlan` utility on the sending server. */
 async function installWol(auth: any, ctx: SenderCtx) {
-  const plan = ctx.platform === 'windows' ? wolInstallPlanWindows() : wolInstallPlanLinux(ctx.server.os_type);
+  const plan = getWebAdapter(ctx.platform).wol.installPlan(ctx.server.os_type);
   if (!plan.supported || !plan.command) {
     return NextResponse.json({ error: { message: plan.note || 'Automatic installation is not supported on this host.', code: 'WOL_INSTALL_UNSUPPORTED' } }, { status: 400 });
   }

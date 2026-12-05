@@ -26,6 +26,7 @@ import { resolveCredentialUses, CredentialError, type ResolvedCredentials } from
 import type { CredentialKindDef } from '@/lib/widgets/credentials-schema';
 import type { CredentialUse, ScriptSpec } from '@/lib/widgets/runtime/spec-v2';
 import { composeScript, includePathsFor } from '@/lib/widgets/runtime/script-compose';
+import { getAdapter } from '@/lib/os/registry';
 
 export class RuntimeError extends Error {
   status: number;
@@ -98,7 +99,7 @@ async function loadServer(serverId: string): Promise<ServerInfo> {
   const r = await rqlite.query('SELECT id, platform FROM servers WHERE id = ?', [serverId]);
   const row = r.values?.[0];
   if (!row) throw new RuntimeError('Server not found', 404, 'NOT_FOUND');
-  return { id: String(row[0]), platform: row[1] === 'windows' ? 'windows' : 'linux' };
+  return { id: String(row[0]), platform: getAdapter(typeof row[1] === 'string' ? row[1] : null).id as 'linux' | 'windows' };
 }
 
 export interface CommandOutput {
@@ -173,7 +174,7 @@ export interface ScriptResult extends ActionResult {
 /** The text a script is run from: its package file with its included fragments prepended, in order. */
 async function loadScriptText(packageId: string, script: ScriptSpec, platform: 'linux' | 'windows'): Promise<string> {
   const file = scriptFileFor(script, platform);
-  if (!file) throw new RuntimeError(`This script is not available on ${platform === 'windows' ? 'Windows' : 'Linux'} hosts`, 409, 'PLATFORM_UNSUPPORTED');
+  if (!file) throw new RuntimeError(`This script is not available on ${getAdapter(platform).manifest.name} hosts`, 409, 'PLATFORM_UNSUPPORTED');
   const text = await getPackageFile(packageId, file);
   if (text === null) throw new RuntimeError(`The package file "${file}" is missing`, 500, 'SCRIPT_MISSING');
   const includes = includePathsFor(script, platform);
@@ -346,7 +347,7 @@ export async function buildActionContext(serverId: string, loaded: LoadedSpec, i
   const rt = await loadRuntimeData(serverId, loaded, false, instance?.config ?? {}, instance?.id).catch(() => null);
   return {
     state: rt?.state ?? null, data: rt?.data ?? null, config: instance?.config ?? {}, lookups: rt?.lookups ?? {},
-    server: { name: s.name, hostname: s.hostname, platform: s.platform === 'windows' ? 'windows' : 'linux' }, param,
+    server: { name: s.name, hostname: s.hostname, platform: getAdapter(typeof s.platform === 'string' ? s.platform : null).id as 'linux' | 'windows' }, param,
   };
 }
 
@@ -409,7 +410,7 @@ async function conditionServer(serverId: string): Promise<Record<string, unknown
   const r = rowsToObjects(await rqlite.query(
     'SELECT id, name, hostname, platform, os_type, os_version FROM servers WHERE id = ?', [serverId], { level: 'none' }));
   const o = r[0] ?? {};
-  return { ...o, platform: o.platform === 'windows' ? 'windows' : 'linux' };
+  return { ...o, platform: getAdapter(typeof o.platform === 'string' ? o.platform : null).id };
 }
 
 /**

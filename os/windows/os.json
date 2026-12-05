@@ -1,0 +1,24 @@
+{
+  "schema": 1,
+  "id": "windows",
+  "name": "Windows",
+  "version": "1.0.0",
+  "requires": { "api": 1 },
+  "family": "powershell",
+  "label": "Windows",
+  "icon": "monitor",
+  "collector": {
+    "tiers": [
+      { "name": "fast", "probes": ["stat", "mem", "temp", "netdev", "diskstats", "gpu"], "periodMs": 0 },
+      { "name": "medium", "probes": ["df"], "periodMs": 120000 },
+      { "name": "slow", "probes": ["ip", "services", "system"], "periodMs": 900000 }
+    ]
+  },
+  "terminal": {
+    "mode": "exec",
+    "command": "powershell -NoLogo -NoProfile",
+    "banner": "\r\n\u001b[32mConnected to server via PowerShell\u001b[0m\r\n\r\n",
+    "clearLoginBanner": false
+  },
+  "shellVerifyTimeoutMs": 30000
+}

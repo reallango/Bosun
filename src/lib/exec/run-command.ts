@@ -11,6 +11,7 @@ import { loadServerTarget, runOnServerId } from '@/lib/ssh/connection-pool';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { consumeActionRateLimit } from '@/lib/utils/rate-limiter';
 import { redactCommandText } from '@/lib/security/redact-command';
+import { getAdapter } from '@/lib/os/registry';
 
 export const MAX_COMMAND_LENGTH = 4000;
 export const CONTAINER_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
@@ -76,31 +77,7 @@ function timeoutOf(ms: number | undefined, fallback = 60_000): number {
  * deadline its whole process tree is ended with `taskkill /T /F` and the call exits 124, like `timeout` does.
  */
 export function withRemoteTimeout(platform: 'linux' | 'windows', command: string, timeoutMs: number): string {
-  const seconds = Math.max(1, Math.ceil(timeoutMs / 1000));
-  if (platform === 'windows') {
-    const encoded = Buffer.from(command, 'utf16le').toString('base64');
-    return [
-      `$bt = [IO.Path]::GetTempFileName(); $bo = "$bt.out"; $be = "$bt.err"`,
-      `$bp = Start-Process -FilePath powershell.exe -ArgumentList '-NoProfile','-NonInteractive','-EncodedCommand','${encoded}' -NoNewWindow -PassThru -RedirectStandardOutput $bo -RedirectStandardError $be`,
-      `$null = $bp.Handle`, // without this ExitCode stays empty for a redirected process
-      // taskkill ends the whole tree, but a standard account logged in with a key is refused it ("Access denied", it
-      // needs WMI): the command then kept running and held its output files. Process.Kill() always works on our own
-      // child (only that process, so the tree is not covered there).
-      `if ($bp.WaitForExit(${seconds * 1000})) { $bx = $bp.ExitCode } else { & taskkill.exe /PID $bp.Id /T /F 2>&1 | Out-Null; if (-not $bp.WaitForExit(1000)) { try { $bp.Kill() } catch {}; $null = $bp.WaitForExit(3000) }; $bx = 124 }`,
-      // The child shares this console, so it writes its redirected output in the console's output encoding (UTF-8
-      // once the transport preamble switched it); Get-Content would read the file as ANSI and double-encode "é". The
-      // files are opened shared: a process the command started may still hold them open for writing.
-      `$benc = [Console]::OutputEncoding`,
-      `function Read-BosunFile($p) { try { $fs = [IO.File]::Open($p, 'Open', 'Read', 'ReadWrite, Delete'); try { (New-Object IO.StreamReader($fs, $benc)).ReadToEnd() } finally { $fs.Dispose() } } catch { $null } }`,
-      `$bout = Read-BosunFile $bo; if ($bout) { [Console]::Out.Write($bout) }`,
-      `$berr = Read-BosunFile $be; if ($berr) { [Console]::Error.Write($berr) }`,
-      `if ($bx -eq 124) { [Console]::Error.WriteLine('Stopped after ${seconds} s (timeout)') }`,
-      `Remove-Item -LiteralPath $bt, $bo, $be -Force -ErrorAction SilentlyContinue`,
-      `exit $bx`,
-    ].join('\n');
-  }
-  const shell = 'if command -v bash >/dev/null 2>&1; then S=bash; else S=sh; fi';
-  return `${shell}; if command -v timeout >/dev/null 2>&1; then timeout -k 5 ${seconds} "$S" -c ${shq(command)}; else "$S" -c ${shq(command)}; fi`;
+  return getAdapter(platform).remoteTimeout(command, timeoutMs);
 }
 
 /**

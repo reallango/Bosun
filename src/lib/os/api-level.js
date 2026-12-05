@@ -1,0 +1,23 @@
+'use strict';
+
+/**
+ * The OS package API level of this Bosun, and the manifest field that names the level a package needs.
+ *
+ * Mirrors `src/lib/widgets/api-level.ts`: an OS package says `"requires": { "api": 1 }`; a package without
+ * `requires` needs level 1. Raise OS_API_LEVEL when an os.json key gains a meaning an older Bosun cannot honour.
+ */
+
+/** The OS package API level of this Bosun. */
+const OS_API_LEVEL = 1;
+
+/**
+ * Why this Bosun cannot honour an OS package's `requires`, or null when it can (or the package names none).
+ * @param {{ api?: number } | null | undefined} requires
+ * @returns {string | null}
+ */
+function osApiLevelProblem(requires) {
+  if (!requires || !Number.isFinite(requires.api) || requires.api <= OS_API_LEVEL) return null;
+  return `This OS package needs a newer Bosun (OS API level ${requires.api}; this Bosun has ${OS_API_LEVEL}). Update Bosun first.`;
+}
+
+module.exports = { OS_API_LEVEL, osApiLevelProblem };
