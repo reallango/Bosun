@@ -31,7 +31,7 @@ const http = require('http');
 const crypto = require('crypto');
 const { findAdapter, getAdapter } = require('./src/lib/os/registry');
 const { COLLECTION_MODE_KEY, DEFAULT_COLLECTION_MODE, parseCollectionMode } = require('./src/lib/os/collection-mode');
-const { compareSnapshots, ShadowLogLimiter } = require('./src/lib/os/shadow');
+const { compareSnapshots, ShadowLogLimiter, firstShadowProbes } = require('./src/lib/os/shadow');
 const { startInstalledRefresh } = require('./src/lib/os/db-source');
 const ssh = require('./src/lib/collect/ssh');
 /** The probe tiers now live in the OS packages; kept as an export for existing callers. */
@@ -663,7 +663,9 @@ class HostAgent {
   async runShadow(adapter, probes, legacySnap) {
     this.shadowPolls = (this.shadowPolls || 0) + 1;
     try {
-      const inv = adapter.collector.buildInvocation(probes);
+      // With no state of its own yet the package path needs every immediate tier, not just what the legacy schedule made due.
+      const first = this.shadowState ? [] : firstShadowProbes(adapter.collector.tiers);
+      const inv = adapter.collector.buildInvocation(first.length ? first : probes);
       const r = await this.execOn(this.client, inv.command, { stdin: inv.stdin, timeoutMs: 45000 });
       if (r.timedOut) throw new Error(`shadow collection timed out after ${r.durationMs} ms`);
       const raw = adapter.collector.splitSections(r.stdout);
