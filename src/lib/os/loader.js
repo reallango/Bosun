@@ -11,6 +11,7 @@
 const fs = require('fs');
 const path = require('path');
 const { osApiLevelProblem } = require('./api-level');
+const { validateCollectorSection } = require('./manifest-collector');
 
 /** Package ids: lowercase, start with a letter, 2-40 characters. */
 const OS_ID_RE = /^[a-z][a-z0-9_]{1,39}$/;
@@ -39,9 +40,10 @@ function isObject(value) {
 /**
  * Validate one os.json. Returns `{ ok: true, value }` or `{ ok: false, error }`.
  * @param {unknown} raw
+ * @param {{ source?: string }} [ctx] where the manifest came from (missing means bundled)
  * @returns {{ ok: true, value: object } | { ok: false, error: string }}
  */
-function validateOsManifest(raw) {
+function validateOsManifest(raw, ctx) {
   if (!isObject(raw)) return fail('the manifest is not an object');
   if (raw.schema !== 1) return fail('schema must be 1');
   if (typeof raw.id !== 'string' || !OS_ID_RE.test(raw.id)) return fail('id must match ^[a-z][a-z0-9_]{1,39}$');
@@ -75,6 +77,7 @@ function validateOsManifest(raw) {
     }
     if (!Number.isFinite(tier.periodMs) || tier.periodMs < 0) return fail(`tier "${tier.name}" needs periodMs`);
   }
+  const collectorProblem = validateCollectorSection(raw, ctx); if (collectorProblem) return fail(collectorProblem);
 
   if (!isObject(raw.terminal)) return fail('terminal is required');
   if (!TERMINAL_MODES.includes(raw.terminal.mode)) return fail('terminal.mode must be login-shell or exec');

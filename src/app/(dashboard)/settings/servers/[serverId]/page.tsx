@@ -30,6 +30,7 @@ export default function EditServerPage() {
     // Pinned SSH host key and the poller's last error (read-only status).
     const [hostKey, setHostKey] = useState<string | null>(null);
     const [lastError, setLastError] = useState<string | null>(null);
+    const [shadow, setShadow] = useState<{ polls: number; diffs: number } | null>(null);
     const { toast } = useToast();
     // The non-admin account Bosun created for this server (read-only here: it is managed by Re-provision).
     const [shell, setShell] = useState<{ user: string | null; keyId: string | null }>({ user: null, keyId: null });
@@ -72,6 +73,20 @@ export default function EditServerPage() {
             .then(j => { if (j.data) setSSHKeys(Array.isArray(j.data) ? j.data : j.data.ssh_keys || []); })
             .catch(() => {});
     }, [serverId, version]);
+
+    // Shadow mode counters from the poller (only while the collection mode is shadow).
+    useEffect(() => {
+        let alive = true;
+        fetchWithAuth(`/api/servers/${serverId}/health`)
+            .then(r => r.json())
+            .then(j => {
+                if (!alive || j.data?.poller?.mode !== 'shadow' || !j.data.poller.host) return;
+                const host = j.data.poller.host;
+                setShadow({ polls: Number(host.shadowPolls) || 0, diffs: Number(host.shadowDiffs) || 0 });
+            })
+            .catch(() => {});
+        return () => { alive = false; };
+    }, [serverId]);
 
     const save = async () => {
         setSaving(true); setError('');
@@ -262,6 +277,7 @@ RAM: ${d.data.total_ram_mb} MB`,
                                 {hostKey || 'Not pinned yet (pinned on first connection)'}
                             </p>
                             {lastError && <p className="mt-2 break-words text-xs text-destructive">Last poll error: {lastError}</p>}
+                            {shadow && <p className="mt-2 text-xs text-muted-foreground">shadow: {shadow.polls} polls, {shadow.diffs} differences</p>}
                         </div>
 
                         <MacAddressFields serverId={serverId} mac={form.mac_address} macAlt={form.mac_address_alt}

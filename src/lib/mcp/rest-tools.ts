@@ -1073,6 +1073,15 @@ export function restTools(): CatalogTool[] {
 
     // ---- Settings, system, database and cluster --------------------------------------------------------------
     def({
+      name: 'collection_mode_get', title: 'Get the metric collection mode', method: 'GET', route: 'os-packages/collection-mode',
+      readOnly: true, description: 'How the poller collects metrics: legacy (default), shadow (compare both) or package. Admin only.',
+    }),
+    def({
+      name: 'collection_mode_update', title: 'Set the metric collection mode', method: 'PUT', route: 'os-packages/collection-mode',
+      description: 'Change how the poller collects metrics. Shadow writes the legacy result and also runs the package path on the same poll, which doubles the SSH commands per poll. Admin only.',
+      properties: { mode: str('Collection mode.', { enum: ['legacy', 'shadow', 'package'] }) }, required: ['mode'],
+    }),
+    def({
       name: 'smtp_settings_get', title: 'Get SMTP settings', method: 'GET', route: 'settings/smtp',
       readOnly: true, description: 'SMTP settings (the password is not returned). Full access only.',
     }),

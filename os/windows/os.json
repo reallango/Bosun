@@ -8,6 +8,8 @@
   "label": "Windows",
   "icon": "monitor",
   "collector": {
+    "probes": "collect/probes.ps1",
+    "normalizer": "windows-cim",
     "tiers": [
       { "name": "fast", "probes": ["stat", "mem", "temp", "netdev", "diskstats", "gpu"], "periodMs": 0 },
       { "name": "medium", "probes": ["df"], "periodMs": 120000 },

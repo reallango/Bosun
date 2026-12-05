@@ -32,7 +32,7 @@ export interface OsManifest {
   provisionNote: string;
   /** One line about the transport family, for the platform picker. */
   transportNote: string;
-  collector: { tiers: OsTier[] };
+  collector: { tiers: OsTier[]; probes: string; normalizer: string };
   terminal: OsTerminal;
   shellVerifyTimeoutMs: number;
 }
@@ -48,12 +48,24 @@ export interface ShellVerify {
   parse(stdout: string, account: string): { ok: boolean; problems: string[] };
 }
 
-export interface Collector {
-  tiers: OsTier[];
-  /** The command and stdin that run the given probes, exactly as poller.js builds them today. */
+export interface LegacyCollector {
   buildInvocation(probes: string[]): ExecInvocation;
   splitSections(stdout: string): Record<string, string>;
   buildSnapshot(raw: Record<string, unknown>, prev: unknown, now?: number): unknown;
+}
+
+export interface Collector {
+  tiers: OsTier[];
+  /** The named normalizer this package uses (canonical, linux-proc or windows-cim). */
+  normalizer: string;
+  /** The package-relative probe file (read through readOsFile). */
+  probes: string;
+  /** The package path: the command and stdin that run the given probes. */
+  buildInvocation(probes: string[]): ExecInvocation;
+  splitSections(stdout: string): Record<string, string>;
+  buildSnapshot(raw: Record<string, unknown>, prev: unknown, now?: number): unknown;
+  /** The legacy path, present only for the bundled first-party packages. */
+  legacy: LegacyCollector | null;
 }
 
 export interface PlatformAdapter {
