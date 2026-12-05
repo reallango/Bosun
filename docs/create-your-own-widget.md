@@ -9,6 +9,7 @@ build step. The manifest declares the widget's settings, permissions, host scrip
 and look. Bosun renders it with its generic runtime. Bosun's own code contains nothing about any particular widget
 (a test enforces this, see "Rules Bosun keeps"). The bundled widgets in `widgets/` (Docker, Ollama, VM, ...) are
 ordinary packages built the same way.
+To add support for a new operating system rather than a widget, see [Creating an OS package](create-an-os-package.md).
 
 Contents: 1 Quick start, 2 Package layout, 3 Tutorial, 4 Manifest reference, 5 Scripts, 6 Spec reference,
 7 Permissions, 8 Sizing, 9 API levels, 10 Packaging, install and repositories, 11 Versioning and compatibility,

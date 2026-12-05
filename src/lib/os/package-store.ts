@@ -9,11 +9,10 @@
  * `os_packages` holds one row per installed package (manifest + extra files); `os_package_history` keeps the
  * versions a replace or remove overwrote.
  */
-import crypto from 'crypto';
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import type { OsManifest } from './adapter';
 import { osApiLevelProblem } from './api-level';
-import { compareVersions, filesReader, loadImageOsPackages, validateOsManifest } from './loader';
+import { compareVersions, filesReader, hashPackageContent, loadImageOsPackages, validateOsManifest } from './loader';
 import { osHistoryStatements, type OsPackageSource } from './package-history';
 import { clearAdapterCache } from './registry';
 import { refreshOsPackagesNow } from './web-source';
@@ -42,6 +41,8 @@ export interface InstalledOsPackage {
   manifest: OsManifest;
   files: Record<string, string>;
   protected: boolean;
+  /** SHA-256 recorded at install time, comparable with an image package's `contentHash`. */
+  contentHash: string | null;
   installedAt: string;
   updatedAt: string;
 }
@@ -72,6 +73,7 @@ function toInstalled(row: Record<string, unknown>): InstalledOsPackage | null {
     description: String(row.description ?? ''), author: String(row.author ?? ''),
     source, sourceRef: row.source_ref ? String(row.source_ref) : null, sourceRepo: row.source_repo ? String(row.source_repo) : null,
     manifest: checked.value, files: parseFiles(row.files), protected: Number(row.protected) === 1,
+    contentHash: row.content_hash ? String(row.content_hash) : null,
     installedAt: String(row.installed_at), updatedAt: String(row.updated_at),
   };
 }
@@ -102,10 +104,6 @@ export function imageFloorVersion(id: string): string | null {
   } catch {
     return null;
   }
-}
-
-function contentHashOf(manifest: OsManifest, files: Record<string, string>): string {
-  return crypto.createHash('sha256').update(JSON.stringify(manifest)).update('\0').update(JSON.stringify(files)).digest('hex');
 }
 
 export interface OsInstallOptions {
@@ -175,7 +173,7 @@ export async function installOsPackage(opts: OsInstallOptions): Promise<OsInstal
             content_hash = excluded.content_hash, updated_at = CURRENT_TIMESTAMP`,
     params: [
       checked.value.id, checked.value.name, checked.value.version, '', '', opts.source, opts.sourceRef ?? null, opts.sourceRepo ?? null,
-      manifestJson, JSON.stringify(files), protectedFlag ? 1 : 0, opts.userId ?? null, contentHashOf(checked.value, files),
+      manifestJson, JSON.stringify(files), protectedFlag ? 1 : 0, opts.userId ?? null, hashPackageContent(checked.value, files),
     ],
   });
 

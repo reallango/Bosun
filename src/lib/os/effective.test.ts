@@ -26,29 +26,29 @@ afterEach(() => {
 
 describe('effective OS packages', () => {
   it('uses a higher installed version over the image copy', () => {
-    expect(getAdapter('linux').manifest.version).toBe('1.0.0');
-    const manifest = { ...linuxManifest(), version: '1.1.0' };
-    setInstalledSource([row('linux', '1.1.0', manifest)]);
+    expect(getAdapter('linux').manifest.version).toBe('1.1.0');
+    const manifest = { ...linuxManifest(), version: '1.2.0' };
+    setInstalledSource([row('linux', '1.2.0', manifest)]);
     const pkg = byId('linux');
     expect(pkg.source).toBe('db');
     expect(pkg.installed).toBe(true);
     expect(pkg.protected).toBe(true);
-    expect(pkg.manifest.version).toBe('1.1.0');
+    expect(pkg.manifest.version).toBe('1.2.0');
     expect(pkg.fallbackReason).toBeNull();
-    expect(getAdapter('linux').manifest.version).toBe('1.1.0');
+    expect(getAdapter('linux').manifest.version).toBe('1.2.0');
   });
 
   it('falls back to the image copy when the installed version needs a newer OS API level', () => {
-    const manifest = { ...linuxManifest(), version: '1.1.0', requires: { api: 99 } };
-    setInstalledSource([row('linux', '1.1.0', manifest)]);
+    const manifest = { ...linuxManifest(), version: '1.2.0', requires: { api: 99 } };
+    setInstalledSource([row('linux', '1.2.0', manifest)]);
     const pkg = byId('linux');
     expect(pkg.source).toBe('image');
-    expect(pkg.manifest.version).toBe('1.0.0');
+    expect(pkg.manifest.version).toBe('1.1.0');
     expect(pkg.fallbackReason).toBe('needs OS API level 99');
   });
 
   it('falls back to the image copy when the installed manifest is invalid', () => {
-    setInstalledSource([row('linux', '1.1.0', '{not json')]);
+    setInstalledSource([row('linux', '1.2.0', '{not json')]);
     const pkg = byId('linux');
     expect(pkg.source).toBe('image');
     expect(pkg.fallbackReason).toMatch(/failed validation/);
@@ -59,16 +59,16 @@ describe('effective OS packages', () => {
     setInstalledSource([row('linux', '0.9.0', manifest)]);
     const pkg = byId('linux');
     expect(pkg.source).toBe('image');
-    expect(pkg.manifest.version).toBe('1.0.0');
+    expect(pkg.manifest.version).toBe('1.1.0');
     expect(pkg.fallbackReason).toMatch(/older than the image/);
   });
 
   it('keeps the last known good set when a refresh fails', async () => {
-    const manifest = { ...linuxManifest(), version: '1.1.0' };
-    setInstalledSource([row('linux', '1.1.0', manifest)]);
+    const manifest = { ...linuxManifest(), version: '1.2.0' };
+    setInstalledSource([row('linux', '1.2.0', manifest)]);
     await refreshInstalled(async () => { throw new Error('rqlite down'); });
     expect(byId('linux').source).toBe('db');
-    expect(byId('linux').manifest.version).toBe('1.1.0');
+    expect(byId('linux').manifest.version).toBe('1.2.0');
   });
 
   it('shows a third-party id only while the DB row is present', () => {
@@ -86,8 +86,8 @@ describe('effective OS packages', () => {
   });
 
   it('reads files from the installed copy, not the image folder', () => {
-    const manifest = { ...linuxManifest(), version: '1.1.0' };
-    setInstalledSource([row('linux', '1.1.0', manifest, { files: JSON.stringify({ 'probes/stat.sh': 'echo from-db\n' }) })]);
+    const manifest = { ...linuxManifest(), version: '1.2.0' };
+    setInstalledSource([row('linux', '1.2.0', manifest, { files: JSON.stringify({ 'probes/stat.sh': 'echo from-db\n' }) })]);
     expect(readOsFile('linux', 'probes/stat.sh')).toBe('echo from-db\n');
     expect(() => readOsFile('linux', '../os.json')).toThrow();
   });

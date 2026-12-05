@@ -1,0 +1,1 @@
+d=/home/{{account}}/.ssh; ak="$d/authorized_keys"; KEY={{publicKey:shq}}; mkdir -p "$d" && touch "$ak" && { grep -qxF -- "$KEY" "$ak" || echo "$KEY" >> "$ak"; } && chmod 700 "$d" && chmod 600 "$ak" && chown -R {{account}}:{{account}} "$d"

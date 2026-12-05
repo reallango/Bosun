@@ -31,7 +31,7 @@ describe('OS packages load from the image', () => {
     for (const pkg of packages) {
       const checked = validateOsManifest(pkg.manifest);
       expect(checked.ok).toBe(true);
-      expect(pkg.manifest.version).toBe('1.0.0');
+      expect(pkg.manifest.version).toBe('1.1.0');
       expect(pkg.manifest.requires.api).toBe(1);
       expect(pkg.manifest.collector.tiers.length).toBeGreaterThan(0);
       expect(pkg.manifest.terminal.banner).toContain('Connected to server');

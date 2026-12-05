@@ -6,8 +6,8 @@
  * The image copy is always in force as the loader's fallback, so deferring or failing a write never stops a host
  * from being polled. A package an admin uploaded at a higher version is never downgraded.
  */
-import { compareVersions, loadImageOsPackages, readOsPackageFiles } from './loader';
-import { getInstalledOsPackage, installOsPackage } from './package-store';
+import { compareVersions, loadImageOsPackages, readOsPackageFiles, type ImageOsPackage } from './loader';
+import { getInstalledOsPackage, installOsPackage, type InstalledOsPackage } from './package-store';
 import { osClusterState } from './cluster-level';
 import { OS_API_LEVEL } from './api-level';
 import { rqlite } from '@/lib/db/rqlite-client';
@@ -38,6 +38,22 @@ export function seedDecision(
   if (action === 'skip') return 'skip';
   const minimum = cluster.minimum === null ? 0 : cluster.minimum;
   return cluster.requiresApi <= minimum ? action : 'defer';
+}
+
+/**
+ * Does the installed copy differ from the one this image ships, at the same version? A database seeded by an
+ * earlier build can carry the old manifest (or scripts) because the version did not change; the version comparison
+ * alone would keep it forever, and it then fails validation and falls back to the image copy with a warning. The
+ * loader hashes the normalized manifest and every file, and `os_packages.content_hash` stores the same hash, so the
+ * two are directly comparable. A zip upload is the admin's and is never touched.
+ */
+export function seedContentChanged(
+  image: ImageOsPackage,
+  installed: Pick<InstalledOsPackage, 'source' | 'version' | 'contentHash'> | null,
+): boolean {
+  if (!installed || installed.source !== 'bundled') return false;
+  if (compareVersions(image.manifest.version, installed.version) !== 0) return false;
+  return image.contentHash !== installed.contentHash;
 }
 
 const g = globalThis as unknown as {
@@ -75,7 +91,14 @@ async function seedOnce(): Promise<void> {
         const action = seedDecision(pkg.manifest.version, have ? { source: have.source, version: have.version } : null, { minimum, requiresApi });
         if (action === 'defer') { logDeferred(pkg.id, pkg.manifest.version, requiresApi, minimum); continue; }
         forgetDeferred(pkg.id);
-        if (action === 'skip') continue;
+        if (action === 'skip') {
+          if (!seedContentChanged(pkg, have)) continue;
+          await installOsPackage({
+            manifest: pkg.manifest, files: readOsPackageFiles(pkg), source: 'bundled', allowSameOrOlder: true,
+          });
+          console.log(`[os] refreshed bundled package ${pkg.id} ${pkg.manifest.version}: the installed copy had different content`);
+          continue;
+        }
         await installOsPackage({
           manifest: pkg.manifest, files: readOsPackageFiles(pkg), source: 'bundled', allowSameOrOlder: true,
         });

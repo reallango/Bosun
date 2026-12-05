@@ -99,12 +99,12 @@ describe('OS package protections', () => {
     // An upload may only name the canonical normalizer (phase 4), so the floor is what is under test here.
     const base = linuxManifest() as { collector: object };
     const canonical = { ...base.collector, normalizer: 'canonical' };
-    const manifest = { ...base, version: '1.0.0', collector: canonical };
+    const manifest = { ...base, version: '1.1.0', collector: canonical };
     await expect(installOsPackage({ manifest: manifest as never, files: linuxFiles(), source: 'upload' }))
       .rejects.toMatchObject({ status: 409, code: 'VERSION_FLOOR' });
-    const newer = { ...base, version: '1.0.1', collector: canonical };
+    const newer = { ...base, version: '1.1.1', collector: canonical };
     const result = await installOsPackage({ manifest: newer as never, files: linuxFiles(), source: 'upload' });
-    expect(result.version).toBe('1.0.1');
+    expect(result.version).toBe('1.1.1');
     expect(result.protected).toBe(true);
   });
 
