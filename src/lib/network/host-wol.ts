@@ -12,6 +12,7 @@
  * costs a single SSH command.
  */
 import { CommandResult } from '@/lib/ssh/connection-pool';
+import type { OsWol } from '@/lib/os/adapter';
 
 export type WolRun = (command: string) => Promise<CommandResult>;
 export type WolRunPS = (script: string) => Promise<CommandResult>;
@@ -47,82 +48,46 @@ function failureDetail(result: CommandResult): string {
   return (result.stderr || result.stdout).trim() || `wakeonlan exited with code ${result.exitCode}`;
 }
 
-/** Is the `wakeonlan` utility present on a Linux host? */
-export async function isWolInstalledLinux(run: WolRun): Promise<boolean> {
-  const r = await run(`command -v ${WOL_BIN} >/dev/null 2>&1 && echo INSTALLED || echo MISSING`);
+/** Does the package's check command report INSTALLED? */
+export async function isWolInstalled(run: WolRun, checkCommand: string): Promise<boolean> {
+  const r = await run(checkCommand);
   return r.stdout.includes('INSTALLED');
 }
 
-/** Is the `wakeonlan` utility present on a Windows host (on PATH)? */
-export async function isWolInstalledWindows(runPS: WolRunPS): Promise<boolean> {
-  const r = await runPS(
-    `if (Get-Command ${WOL_BIN} -ErrorAction SilentlyContinue) { 'INSTALLED' } else { 'MISSING' }`
-  );
-  return r.stdout.includes('INSTALLED');
-}
-
-/** How to install the utility on a Linux host, by package manager. */
-export function wolInstallPlanLinux(osType: string | null): WolInstallPlan {
-  const t = (osType || '').toLowerCase();
-  if (t.includes('unraid') || t.includes('slackware')) {
-    // Unraid has no apt/dnf; slackpkg can pull the Slackware package.
-    return {
-      supported: true,
-      command: `/sbin/slackpkg -batch=on -default_answer=y install wakeonlan`,
-    };
-  }
-  if (t.includes('rhel') || t.includes('centos') || t.includes('fedora') || t.includes('rocky') || t.includes('alma')) {
-    return { supported: true, command: `dnf install -y wakeonlan` };
-  }
-  return { supported: true, command: `apt-get install -y wakeonlan` };
-}
-
-export function wolInstallPlanWindows(): WolInstallPlan {
+/**
+ * The install plan for an os_type, selected from the package's `wol.installPlans` data.
+ * `osTypes` are substrings of the lowercased os_type; the single `default` plan is the fallback.
+ */
+export function selectWolInstallPlan(wol: OsWol, osType: string | null): WolInstallPlan {
+  const type = (osType || '').toLowerCase();
+  const plan = wol.installPlans.find(entry => {
+    if (entry.match.default) return true;
+    return (entry.match.osTypes || []).some(value => type.includes(value.toLowerCase()));
+  });
+  if (!plan) return { supported: false, command: null };
   return {
-    supported: false,
-    command: null,
-    note: 'Install a wakeonlan CLI on the Windows host and ensure it is on PATH, then retry.',
+    supported: plan.canInstall,
+    command: plan.canInstall ? plan.command : null,
+    ...(plan.note ? { note: plan.note } : {}),
   };
 }
 
 /**
- * Run the wake command on a Linux host. On failure, probe for the binary so the
+ * Run the wake command on a host. On failure, probe for the utility so the
  * caller can distinguish "not installed" from "installed but the send failed".
  */
-export async function wakeViaLinuxHost(
+export async function wakeViaHost(
   run: WolRun,
   mac: string,
   broadcast: string,
-  port: number
+  port: number,
+  checkCommand: string,
 ): Promise<HostWakeOutcome> {
   const result = await run(`${WOL_BIN} ${wakeArgs(mac, broadcast, port)}`);
   if (result.exitCode === 0) {
     return { ok: true, needsInstall: false, broadcast, port, stdout: result.stdout, stderr: result.stderr };
   }
-  const installed = await isWolInstalledLinux(run);
-  return {
-    ok: false,
-    needsInstall: !installed,
-    broadcast,
-    port,
-    stdout: result.stdout,
-    stderr: result.stderr,
-    error: failureDetail(result),
-  };
-}
-
-/** Run the wake command on a Windows host (same probe-on-failure contract). */
-export async function wakeViaWindowsHost(
-  runPS: WolRunPS,
-  mac: string,
-  broadcast: string,
-  port: number
-): Promise<HostWakeOutcome> {
-  const result = await runPS(`${WOL_BIN} ${wakeArgs(mac, broadcast, port)}`);
-  if (result.exitCode === 0) {
-    return { ok: true, needsInstall: false, broadcast, port, stdout: result.stdout, stderr: result.stderr };
-  }
-  const installed = await isWolInstalledWindows(runPS);
+  const installed = await isWolInstalled(run, checkCommand);
   return {
     ok: false,
     needsInstall: !installed,

@@ -1,0 +1,15 @@
+# Bosun Windows OS detection: prints canonical key=value lines.
+[Console]::OutputEncoding = [System.Text.Encoding]::UTF8
+$os = Get-CimInstance Win32_OperatingSystem
+$cpu = Get-CimInstance Win32_Processor | Select-Object -First 1
+$version = if ($os -and $os.Version) { [string]$os.Version } else { '' }
+$cpuName = if ($cpu -and $cpu.Name) { [string]$cpu.Name } else { 'Unknown' }
+$cores = if ($cpu -and $cpu.NumberOfCores) { [int]$cpu.NumberOfCores } else { 1 }
+$ram = if ($os -and $os.TotalVisibleMemorySize) { [math]::Round([double]$os.TotalVisibleMemorySize / 1024) } else { 0 }
+Write-Output 'os_type=windows'
+Write-Output "os_version=$version"
+Write-Output 'os_codename='
+Write-Output "kernel_version=$version"
+Write-Output "cpu_model=$cpuName"
+Write-Output "cpu_cores=$cores"
+Write-Output "total_ram_mb=$ram"

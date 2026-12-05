@@ -27,14 +27,10 @@ export async function detectServerOs(
   sshConfig: SSHConnectionConfig
 ): Promise<DetectedOs> {
   const adapter = getWebAdapter(server.platform);
-  const result = await adapter.detect(serverId, sshConfig);
+  const { os, platform } = await adapter.detect(serverId, sshConfig);
 
-  if (adapter.windows) {
-    await rqlite.execute("UPDATE servers SET platform='windows',os_type=?,os_version=?,os_codename=?,kernel_version=?,cpu_model=?,cpu_cores=?,total_ram_mb=?,is_online=1,last_seen=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?",
-      [result.os_type, result.os_version, result.os_codename, result.kernel_version, result.cpu_model, result.cpu_cores, result.total_ram_mb, serverId]);
-  } else {
-    await rqlite.execute("UPDATE servers SET os_type=?,os_version=?,os_codename=?,kernel_version=?,cpu_model=?,cpu_cores=?,total_ram_mb=?,is_online=1,last_seen=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?",
-      [result.os_type, result.os_version, result.os_codename, result.kernel_version, result.cpu_model, result.cpu_cores, result.total_ram_mb, serverId]);
-  }
-  return result;
+  // A null platform leaves the stored value alone; the adapter supplies an id only when detection corrects it.
+  await rqlite.execute("UPDATE servers SET platform=COALESCE(?, platform),os_type=?,os_version=?,os_codename=?,kernel_version=?,cpu_model=?,cpu_cores=?,total_ram_mb=?,is_online=1,last_seen=CURRENT_TIMESTAMP,updated_at=CURRENT_TIMESTAMP WHERE id=?",
+    [platform, os.os_type, os.os_version, os.os_codename, os.kernel_version, os.cpu_model, os.cpu_cores, os.total_ram_mb, serverId]);
+  return os;
 }

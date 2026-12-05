@@ -13,6 +13,43 @@ export interface OsTerminal {
   clearLoginBanner: boolean;
 }
 
+export interface OsPower {
+  shutdown: string;
+  restart: string;
+  /** Printed when the SSH user needs a password for sudo (POSIX hosts). */
+  noSudoMarker?: string;
+}
+
+export interface OsWolMatch {
+  /** Substrings matched against the detected os_type, lowercased. */
+  osTypes?: string[];
+  /** The fallback plan when no osTypes entry matches. Exactly one plan has this. */
+  default?: true;
+}
+
+export interface OsWolPlan {
+  match: OsWolMatch;
+  label?: string;
+  /** The install command, or null when the plan cannot install automatically. */
+  command: string | null;
+  canInstall: boolean;
+  note?: string;
+}
+
+export interface OsWol {
+  /** Command that prints INSTALLED or MISSING. */
+  check: string;
+  installPlans: OsWolPlan[];
+  /** How to run an install command as root (POSIX hosts); absent when installs are unsupported. */
+  install?: { rootCheck: string; sudoPrefix?: string };
+}
+
+export interface OsDetect {
+  /** Package-relative script path. */
+  script: string;
+  format?: 'key-value';
+}
+
 export interface OsManifest {
   schema: 1;
   id: string;
@@ -35,6 +72,9 @@ export interface OsManifest {
   collector: { tiers: OsTier[]; probes: string; normalizer: string };
   terminal: OsTerminal;
   shellVerifyTimeoutMs: number;
+  power: OsPower;
+  wol: OsWol;
+  detect: OsDetect;
 }
 
 export interface ExecInvocation {
@@ -72,6 +112,14 @@ export interface PlatformAdapter {
   id: string;
   family: 'posix' | 'powershell';
   manifest: OsManifest;
+  /** Where the effective package came from: the image copy or the database. */
+  source?: 'image' | 'db';
+  /** True for the built-ins: they cannot be removed. */
+  protected?: boolean;
+  /** True when a database version is in force (false for the image fallback). */
+  installed?: boolean;
+  /** Why the image copy is in force instead of an installed version, when it is. */
+  fallbackReason?: string | null;
   /** True for the PowerShell family. */
   windows: boolean;
   /** True for the POSIX family. */

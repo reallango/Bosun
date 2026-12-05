@@ -14,7 +14,7 @@ const windows = require('../collect/windows');
 const { SHELL_VERIFY_COMMAND, parseShellVerification } = require('../ssh/shell-account');
 const { WINDOWS_SHELL_VERIFY_COMMAND, parseWindowsShellVerification } = require('../ssh/windows-shell-account');
 const { quoteSh, quotePs } = require('../widgets/runtime/script-run');
-const { loadOsPackages, readOsFile } = require('./loader');
+const { loadOsPackages, readOsFile, setAdapterCacheClearer } = require('./loader');
 const { getNormalizer } = require('./normalizers');
 
 /** Probe names that may reach a collector shell; the same rule for every package. */
@@ -74,21 +74,6 @@ function remoteTimeoutSh(command, timeoutMs) {
   const seconds = Math.max(1, Math.ceil(timeoutMs / 1000));
   const shell = 'if command -v bash >/dev/null 2>&1; then S=bash; else S=sh; fi';
   return `${shell}; if command -v timeout >/dev/null 2>&1; then timeout -k 5 ${seconds} "$S" -c ${shq(command)}; else "$S" -c ${shq(command)}; fi`;
-}
-
-/** The command that powers a host off or restarts it (moved verbatim from ssh/power.ts). */
-function powerCommandPs(action) {
-  return action === 'shutdown'
-    ? 'shutdown.exe /s /t 3 /c "Bosun: shutdown requested"'
-    : 'shutdown.exe /r /t 3 /c "Bosun: restart requested"';
-}
-
-function powerCommandSh(action) {
-  const run = action === 'shutdown'
-    ? 'systemctl poweroff || shutdown -h now || poweroff'
-    : 'systemctl reboot || shutdown -r now || reboot';
-  return `if ! sudo -n true 2>/dev/null; then echo ${NO_SUDO_MARKER}; exit 1; fi; `
-    + `nohup sudo -n sh -c 'sleep 2; ${run}' >/dev/null 2>&1 & echo BOSUN_SCHEDULED`;
 }
 
 /**
@@ -159,18 +144,30 @@ function buildAdapter(manifest) {
       },
       parse: powershell ? parseWindowsShellVerification : parseShellVerification,
     },
-    powerCommand: powershell ? powerCommandPs : powerCommandSh,
+    powerCommand(action) {
+      const command = manifest.power && manifest.power[action];
+      if (typeof command !== 'string') throw new Error(`OS package "${manifest.id}" has no power.${action} command`);
+      return command;
+    },
     remoteTimeout: powershell ? remoteTimeoutPs : remoteTimeoutSh,
   };
 }
 
-/** Adapters built from the image's OS packages, by id. */
+/** Adapters built from the effective OS packages, by id. */
 let adapters = null;
+setAdapterCacheClearer(() => { adapters = null; });
 
 function adaptersById() {
   if (adapters) return adapters;
   adapters = new Map();
-  for (const pkg of loadOsPackages()) adapters.set(pkg.id, buildAdapter(pkg.manifest));
+  for (const pkg of loadOsPackages()) {
+    const adapter = buildAdapter(pkg.manifest);
+    adapter.source = pkg.source;
+    adapter.protected = !!pkg.protected;
+    adapter.installed = !!pkg.installed;
+    adapter.fallbackReason = pkg.fallbackReason ?? null;
+    adapters.set(pkg.id, adapter);
+  }
   return adapters;
 }
 
