@@ -1,8 +1,8 @@
 # Plan: OS packages (pluggable operating systems)
 
-Status: **phases 0 and 1 implemented on their PRs (not merged).** Written against `dev` at v0.2.2 (`aefd55b`). The
-counts and file references in the phase descriptions come from reading and grepping that commit; phase 1 was executed
-and tested on its PR.
+Status: **phases 0 to 6 merged on this branch; phase 7 in review.** Written against `dev` at v0.2.2 (`aefd55b`).
+The counts and file references in the phase descriptions come from reading and grepping that commit; each phase's own
+notes file records what it changed and how it was verified.
 
 Goal: adding support for another operating system means importing an **OS package** (details plus scripts), not changing
 Bosun's code. **Linux and Windows are converted to the same format**, so they are upgraded the same way and the
@@ -155,71 +155,27 @@ day), with review and testing on AI-NUC as `test-*` stacks or on the throwaway t
 6. **Widget spec generalisation.** `files` and `supports` keys with the old keys as aliases, `include` per platform,
    `server.platform` conditions unchanged. Update `docs/create-your-own-widget.md` and `widgets/README.md`, and add an
    OS package guide.
-7. **Prove it and clean up.** A sample third-party package (FreeBSD or macOS) on a test host. Delete the legacy code
-   paths once each concern has run clean in shadow on Linux and Windows. Extend the guard-rails test so core fails the
-   build when it contains OS-specific logic outside the transport families and the listed normalizers.
+7. **Prove it and document it.** A sample third-party package (FreeBSD) with tests that stub the host commands; a
+   real-host run is still an open item. Write the legacy removal checklist and its gate, but do not delete the legacy
+   code until the gate is met. Extend the guard-rails test so core fails the build when it contains OS-specific logic
+   outside the transport families and the listed normalizers, and add the Dockerfile copy-closure test.
 8. **Optional:** a data-driven launcher for custom transports. Not committed to.
 
-### Phase 0 notes
+### Phase notes
 
-Phase 0 landed the adapter interface, the registry and the two package folders (`os/linux/`, `os/windows/`) loaded
-from the image by `src/lib/os/loader.js`. The adapters still delegate to the legacy code, so behaviour is unchanged.
-The guard test `src/lib/os/guard.test.ts` allows these files until the named phase removes the remaining platform key.
-Phase 1 removed the four entries that were marked phase 1 (the migration, the server settings page, the widgets
-settings page and the re-provision dialog), so only the phase 6 entries remain:
+Each phase has its own notes file with the exact changes, tests and verification counts. The summaries here are only
+for orientation.
 
-| File | Phase |
-|---|---|
-| `src/lib/widgets/runtime/spec.ts` | 6 |
-| `src/lib/widgets/runtime/spec-v2.ts` | 6 |
-| `src/lib/widgets/package-manifest.ts` | 6 |
-| `src/lib/widgets/package-store.ts` | 6 |
-| `src/lib/widgets/runtime/script-compose.js` | 6 |
-| `src/lib/widgets/runtime/script-run.js` | 6 |
-| `src/lib/widgets/runtime/command.ts` | 6 |
-| `src/lib/widgets/runtime/review.ts` | 6 |
-| `src/lib/widgets/runtime/layout.ts` | 6 |
-| `src/lib/widgets/custom-widget-input.ts` | 6 |
-| `src/lib/collect/packages.js` | 6 |
-| `src/app/api/widget-definitions/[type]/route.ts` | 6 |
-| `src/components/widgets/registry-loader.ts` | 6 |
-| `src/components/settings/WidgetTypeSettings.tsx` | 6 |
-
-### Phase 1 notes
-
-Phase 1 made `servers.platform` an open string id that must name an installed OS package. Linux and Windows behave
-exactly as before; no host's platform value or command changes.
-
-- **Migration V40** rebuilds `servers` without `CHECK (platform IN ('linux','windows'))`, keeping the same columns,
-  types, defaults, NOT NULL/UNIQUE constraints and foreign keys, and recreates its indexes. It follows the V9/V21
-  create-copy-drop-rename pattern inside the runner's transaction; `IF NOT EXISTS` / `INSERT OR IGNORE` make a re-run
-  harmless. rqlite runs without `-fk`, so the DROP does not cascade into the ~15 child tables that reference
-  `servers(id)`; none of their `REFERENCES` text changes. V40 also adds empty `os_packages` and
-  `os_package_history` tables, shaped like `widget_packages` / `widget_package_history`.
-- **Registry lookup.** `findAdapter(id)` returns the adapter or `null` (empty means `linux`), `hasAdapter(id)` wraps it,
-  and `getAdapter(id)` now throws `UnknownPlatformError` (`code: 'UNKNOWN_PLATFORM'`, status 409) for an id with no
-  installed package instead of silently using Linux. `listAdapters()` feeds the API and the MCP schemas.
-- **Unknown platforms.** The platform is validated when it is written (`POST /api/servers`,
-  `PATCH /api/servers/{id}`, `POST /api/servers/provision`, MCP `server_create` / `server_update`) and the answer is
-  400 `Unknown platform "<x>" (available: ...)`. A record whose package is gone is refused with 409
-  `UNKNOWN_PLATFORM` on provisioning, exec, terminal, power, wake and detect. The poller does not connect: it records
-  `is_online = 0` and `last_error = 'Unknown platform "<x>": install its OS package'`, and retries on the next server
-  reload so installing the package later heals the host. The widget runtime keeps its clean
-  `PLATFORM_UNSUPPORTED` refusal ("This widget is not available on <adapter name> hosts") until phase 6 generalises
-  widget specs.
-- **Types and UI.** Server, shell, exec, terminal, wake and widget-runtime platform fields are `PlatformId` (a string).
-  `GET /api/os-packages` lists the installed packages (id, name, label, icon, family, version plus the admin and
-  transport hints), and every platform picker reads it. The manifest gained `adminUser`, `adminHint`, `adminKeyNote`,
-  `provisionNote` and `transportNote`; Linux and Windows behave and read exactly as before.
-- **Diagnostics** keeps the `linux` and `windows` counts and adds `platforms: { <id>: count }`, including ids with no
-  installed package.
-- **Guard.** The migrations directory is now permanently exempt (historical SQL is not rewritten), the phase-1
-  allow-list entries are gone, and a new assertion rejects a closed `'linux' | 'windows'` union outside migrations and
-  the phase-6 widget-spec files.
-
-Phase 2 will validate and import `os.json`, zip and repository packages, add the OS API level and review screen, and
-seed the bundled Linux and Windows rows into the empty `os_packages` table (with history on upgrade). The tables stay
-empty in phase 1.
+| Phase | What it landed | Notes |
+|---|---|---|
+| 0 | Adapter interface, registry, `os/linux` and `os/windows` loaded from the image; behaviour unchanged. | this file, section 4 |
+| 1 | `servers.platform` is an open id; V40 migration, unknown-platform state, package-fed pickers and diagnostics. | this file, section 4 |
+| 2 | `os.json` validation, zip/repository import with review and hashes, OS API level, bundled seeding, history/rollback. | [phase 2](os-packages-phase-2.md) |
+| 3 | Detection, power, Wake-on-LAN and terminal settings moved to package files and canonical output. | [phase 3](os-packages-phase-3.md) |
+| 4 | Collection probes in package files, `canonical` normalizer, shadow mode and the comparison tolerances. | [phase 4](os-packages-phase-4.md) |
+| 5 | Provisioning step contract in `os.json`, generic `provision-run.ts`, `os.provisioning_mode`. | [phase 5](os-packages-phase-5.md) |
+| 6 | Widget `files`/`commands`/`supports` per platform id, old keys as aliases, widget API level 25. | [phase 6](os-packages-phase-6.md) |
+| 7 | FreeBSD example package, OS-package guide, guard and Dockerfile-closure tests, legacy removal checklist, built-in version bump and content-hash seeding. | this PR (in review) |
 
 ## 5. Risks and open points
 
@@ -229,5 +185,28 @@ empty in phase 1.
 - A third-party OS whose output cannot reach the canonical shapes loses widgets that read those sections; widgets must
   show "not supported on this OS" via `supports`.
 - The `servers` table rebuild must keep foreign keys and be safe on a cluster (one leader writes the migration).
-- Decisions to confirm before phase 1: v1 is POSIX-over-SSH plus PowerShell only; packages may ship provisioning
-  scripts (with the review gate); Linux and Windows are bundled and protected.
+- Decisions confirmed: v1 is POSIX-over-SSH plus PowerShell only; packages may ship provisioning scripts (with the
+  review gate); Linux and Windows are bundled and protected.
+
+## 6. Open items before this goes to `dev`
+
+- **Shadow verification on real hosts.** Run `os.collection_mode=shadow` for at least 7 days on at least one Linux and
+  one Windows host and confirm there are no unexplained differences. The exact log and status lines to check are in
+  `docs/plans/os-packages-legacy-removal.md`.
+- **Live provisioning test.** Run `os.provisioning_mode=package` on a throwaway Linux host and a throwaway Windows host
+  using the procedure in `docs/plans/os-packages-phase-5.md`; include re-provision, key prune/remove and a failed shell
+  verification. The automated tests use a fake `sshExec`.
+- **Legacy removal.** Execute `docs/plans/os-packages-legacy-removal.md` only after its gate is met: shadow clean for
+  7 days on both host types, package provisioning live-tested on throwaway hosts, and both flags on `package` in
+  production for a week. Until then the legacy collectors/generators and the `legacy` defaults stay.
+- **Built-in version bump and seeding.** `os/linux` and `os/windows` are `1.1.0`; the bundled seed now also refreshes an
+  equal-version copy whose content hash differs, and never touches an `upload`. Check the upgrade path on a database
+  seeded by an earlier build (the old row is replaced, not left to fall back with a warning).
+- **FreeBSD is not verified on a real host.** The example package is tested with stubbed commands and a fake `sshExec`.
+  Run the manual procedure in `docs/examples/os_freebsd/README.md` on a FreeBSD VM (the VM widget can create one)
+  before calling it supported.
+- **Other things noticed while doing phase 7:** the guard now exempts two container-deployment files that mention
+  `sudo -n` (`src/lib/servers/deploy-bosun.ts`, `src/lib/update/self-container.ts`) because they talk to the Bosun
+  container's Docker daemon, not a managed host; the legacy provisioning route remains the only OS-command exemption
+  with a removal step. `docs/create-an-os-package.md` is linked from `docs/create-your-own-widget.md` and
+  `widgets/README.md`.

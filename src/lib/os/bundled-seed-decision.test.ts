@@ -1,5 +1,28 @@
 import { describe, it, expect } from 'vitest';
-import { seedDecision } from './bundled-seed';
+import { seedDecision, seedContentChanged } from './bundled-seed';
+import type { ImageOsPackage } from './loader';
+
+const image = (version: string, contentHash: string): ImageOsPackage => ({
+  id: 'linux', dir: '/image/linux', manifest: { version } as ImageOsPackage['manifest'], contentHash,
+});
+
+describe('OS bundled seed content change', () => {
+  it('refreshes an equal-version bundled copy whose stored content hash differs', () => {
+    expect(seedContentChanged(image('1.1.0', 'new'), { source: 'bundled', version: '1.1.0', contentHash: 'old' })).toBe(true);
+    expect(seedContentChanged(image('1.1.0', 'new'), { source: 'bundled', version: '1.1.0', contentHash: null })).toBe(true);
+  });
+
+  it('does nothing when the content matches or the version differs', () => {
+    expect(seedContentChanged(image('1.1.0', 'same'), { source: 'bundled', version: '1.1.0', contentHash: 'same' })).toBe(false);
+    expect(seedContentChanged(image('1.1.0', 'new'), { source: 'bundled', version: '1.0.0', contentHash: 'old' })).toBe(false);
+    expect(seedContentChanged(image('1.1.0', 'new'), null)).toBe(false);
+  });
+
+  it('never touches an admin upload, even at the same version', () => {
+    expect(seedContentChanged(image('1.1.0', 'new'), { source: 'upload', version: '1.1.0', contentHash: 'old' })).toBe(false);
+    expect(seedContentChanged(image('1.1.0', 'new'), { source: 'github', version: '1.1.0', contentHash: 'old' })).toBe(false);
+  });
+});
 
 describe('OS bundled seed decision', () => {
   it('installs a built-in that is missing', () => {

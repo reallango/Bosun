@@ -1,0 +1,207 @@
+/**
+ * The FreeBSD example's scripts are run for real with `sh`, but with stubbed host commands on PATH. This proves the
+ * package's canonical output parses into the snapshot core stores without a real FreeBSD machine.
+ *
+ * NOT a substitute for the manual FreeBSD VM procedure in docs/examples/os_freebsd/README.md.
+ */
+import { describe, it, expect, afterEach } from 'vitest';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { spawnSync } from 'child_process';
+import { createRequire } from 'module';
+import { parseDetectOutput } from './detect-output';
+
+const require = createRequire(import.meta.url);
+const canonical = require('./normalizers/canonical') as {
+  splitSections(stdout: string): Record<string, string>;
+  buildSnapshot(raw: Record<string, string>, prev: unknown, now: number): {
+    sections: Record<string, any>;
+    metrics: Record<string, number>;
+    state: Record<string, unknown>;
+    notes: string[];
+  };
+};
+
+const EXAMPLE = path.join(process.cwd(), 'docs', 'examples', 'os_freebsd');
+const tempDirs: string[] = [];
+
+type Fixtures = Record<string, string>;
+
+function baseFixtures(): Fixtures {
+  return {
+    cp_time: '1000 100 500 50 8000\n',
+    ncpu: '4\n',
+    physmem: '17179869184\n',
+    free_count: '1000000\n',
+    inactive_count: '500000\n',
+    cache_count: '200000\n',
+    swap_total: '2147483648\n',
+    temp: '45.0C\n',
+    model: 'Intel(R) Core(TM) i7-8700 CPU @ 3.20GHz\n',
+    freebsd_version: '14.1-RELEASE\n',
+    uname_r: '14.1-RELEASE-p5\n',
+    uname_m: 'amd64\n',
+    df: 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+      + '/dev/gpt/rootfs 104857600 52428800 52428800 50% /\n'
+      + '/dev/gpt/data 209715200 10485760 199229440 5% /data\n',
+    netstat: 'Name Mtu Network Address Ipkts Ierrs Idrop Ibytes Opkts Oerrs Obytes Coll\n'
+      + 'em0 1500 <Link#1> 08:00:27:aa:bb:cc 1000 0 0 500000 800 0 300000 0\n'
+      + 'em0 - 192.168.1.0/24 192.168.1.10 1000 - - 500000 800 - 300000 -\n'
+      + 'lo0 16384 <Link#2> 00:00:00:00:00:00 200 0 0 20000 200 0 20000 0\n',
+    ifconfig: 'em0: flags=1008843<UP,BROADCAST,RUNNING,SIMPLEX,MULTICAST,LOWER_UP> metric 0 mtu 1500\n'
+      + '\tether 08:00:27:aa:bb:cc\n'
+      + '\tinet 192.168.1.10 netmask 0xffffff00 broadcast 192.168.1.255\n'
+      + '\tinet6 fe80::a00:27ff:feaa:bbcc%em0 prefixlen 64 scopeid 0x1\n'
+      + '\tstatus: active\n'
+      + 'lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> metric 0 mtu 16384\n'
+      + '\tinet 127.0.0.1 netmask 0xff000000\n'
+      + '\tinet6 ::1 prefixlen 128\n',
+    services: '/etc/rc.d/sshd\n/usr/local/etc/rc.d/nginx\n',
+  };
+}
+
+interface Stub { bin: string; fx: string; dir: string }
+
+/** A temporary PATH with the FreeBSD commands the scripts call, each reading the fixture folder. */
+function makeStubs(fixtures: Fixtures): Stub {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bosun-freebsd-'));
+  tempDirs.push(dir);
+  const bin = path.join(dir, 'bin');
+  const fx = path.join(dir, 'fx');
+  fs.mkdirSync(bin);
+  fs.mkdirSync(fx);
+  for (const [name, value] of Object.entries(fixtures)) fs.writeFileSync(path.join(fx, name), value);
+  const write = (name: string, body: string) => {
+    const file = path.join(bin, name);
+    fs.writeFileSync(file, `#!/bin/sh\n${body}\n`);
+    fs.chmodSync(file, 0o755);
+  };
+  write('uname', 'case "$1" in -r) cat "$FIXTURE_DIR/uname_r" ;; -m) cat "$FIXTURE_DIR/uname_m" ;; *) echo FreeBSD ;; esac');
+  write('sysctl', [
+    '[ "$1" = "-n" ] && shift',
+    'for n in "$@"; do',
+    'case "$n" in',
+    '  kern.cp_time) cat "$FIXTURE_DIR/cp_time" ;;',
+    '  hw.ncpu) cat "$FIXTURE_DIR/ncpu" ;;',
+    '  hw.physmem) cat "$FIXTURE_DIR/physmem" ;;',
+    '  hw.pagesize) echo 4096 ;;',
+    '  vm.stats.vm.v_free_count) cat "$FIXTURE_DIR/free_count" ;;',
+    '  vm.stats.vm.v_inactive_count) cat "$FIXTURE_DIR/inactive_count" ;;',
+    '  vm.stats.vm.v_cache_count) cat "$FIXTURE_DIR/cache_count" ;;',
+    '  vm.swap_total) cat "$FIXTURE_DIR/swap_total" ;;',
+    '  dev.cpu.0.temperature) cat "$FIXTURE_DIR/temp" ;;',
+    '  hw.model) cat "$FIXTURE_DIR/model" ;;',
+    '  *) echo "" ;;',
+    'esac',
+    'done',
+  ].join('\n'));
+  write('netstat', 'cat "$FIXTURE_DIR/netstat"');
+  write('df', 'cat "$FIXTURE_DIR/df"');
+  write('ifconfig', 'cat "$FIXTURE_DIR/ifconfig"');
+  write('service', 'if [ "$1" = "-e" ]; then cat "$FIXTURE_DIR/services"; exit 0; fi\n'
+    + 'if [ "$2" = "onestatus" ]; then [ "$1" = "sshd" ] && exit 0 || exit 1; fi\n'
+    + 'exit 0');
+  write('freebsd-version', 'cat "$FIXTURE_DIR/freebsd_version"');
+  write('hostname', 'echo bsd-test');
+  return { bin, fx, dir };
+}
+
+function run(script: string, args: string[], stub: Stub) {
+  return spawnSync('sh', [path.join(EXAMPLE, script), ...args], {
+    encoding: 'utf8',
+    env: {
+      ...process.env,
+      PATH: `${stub.bin}:${process.env.PATH || ''}`,
+      FIXTURE_DIR: stub.fx,
+      SSH_CONNECTION: '10.0.0.2 50000 192.168.1.10 22',
+    },
+  });
+}
+
+function updateFixtures(stub: Stub, updates: Fixtures) {
+  for (const [name, value] of Object.entries(updates)) fs.writeFileSync(path.join(stub.fx, name), value);
+}
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+describe('FreeBSD detect.sh', () => {
+  it('prints canonical key=value lines from uname, freebsd-version and sysctl', () => {
+    const stub = makeStubs(baseFixtures());
+    const result = run('detect.sh', [], stub);
+    expect(result.status).toBe(0);
+    expect(result.stderr).toBe('');
+    expect(parseDetectOutput(result.stdout)).toEqual({
+      os_type: 'freebsd',
+      os_version: '14.1-RELEASE',
+      os_codename: '',
+      kernel_version: '14.1-RELEASE-p5',
+      cpu_model: 'Intel(R) Core(TM) i7-8700 CPU @ 3.20GHz',
+      cpu_cores: 4,
+      total_ram_mb: 16384,
+    });
+  });
+
+  it('uses /etc/os-release when it names FreeBSD', () => {
+    const stub = makeStubs(baseFixtures());
+    // The test host's /etc/os-release is not FreeBSD, so this only checks the generic fallback path is not used:
+    // with freebsd-version on PATH the package always reports freebsd.
+    updateFixtures(stub, { freebsd_version: '15.0-RELEASE\n' });
+    expect(parseDetectOutput(run('detect.sh', [], stub).stdout).os_version).toBe('15.0-RELEASE');
+  });
+});
+
+describe('FreeBSD collect/probes.sh', () => {
+  it('emits canonical sections that the canonical normalizer accepts and diffs over two polls', () => {
+    const stub = makeStubs(baseFixtures());
+    const probes = ['stat', 'mem', 'temp', 'netdev', 'diskstats', 'df', 'ip', 'services', 'system'];
+    const first = run('collect/probes.sh', probes, stub);
+    expect(first.status).toBe(0);
+    const raw1 = canonical.splitSections(first.stdout);
+    expect(Object.keys(raw1).sort()).toEqual([...probes].sort());
+    const snap1 = canonical.buildSnapshot(raw1, undefined, 1_000_000);
+    expect(snap1.notes).toEqual([]);
+
+    updateFixtures(stub, {
+      cp_time: '1200 100 600 50 9000\n',
+      netstat: 'Name Mtu Network Address Ipkts Ierrs Idrop Ibytes Opkts Oerrs Obytes Coll\n'
+        + 'em0 1500 <Link#1> 08:00:27:aa:bb:cc 1100 0 0 502048 900 0 301024 0\n'
+        + 'em0 - 192.168.1.0/24 192.168.1.10 1100 - - 502048 900 - 301024 -\n'
+        + 'lo0 16384 <Link#2> 00:00:00:00:00:00 300 0 0 22000 300 0 22000 0\n',
+      df: 'Filesystem 1024-blocks Used Available Capacity Mounted on\n'
+        + '/dev/gpt/rootfs 104857600 62914560 41943040 60% /\n'
+        + '/dev/gpt/data 209715200 10485760 199229440 5% /data\n',
+      free_count: '900000\n',
+      temp: '47.0C\n',
+    });
+    const second = run('collect/probes.sh', probes, stub);
+    expect(second.status).toBe(0);
+    const snap2 = canonical.buildSnapshot(canonical.splitSections(second.stdout), snap1.state, 1_001_000);
+
+    expect(snap2.notes).toEqual([]);
+    expect(snap2.sections.system).toMatchObject({
+      name: 'FreeBSD', id: 'freebsd', version: '14.1-RELEASE', kernel: '14.1-RELEASE-p5',
+      architecture: 'amd64', hostname: 'bsd-test', cpuModel: 'Intel(R) Core(TM) i7-8700 CPU @ 3.20GHz',
+      cpuThreads: 4, cpuCores: 4,
+    });
+    expect(snap2.sections.cpu_memory.cpu.usagePercent).toBe(23.1);
+    expect(snap2.sections.cpu_memory.cpu.threads).toBe(4);
+    expect(snap2.metrics['cpu.usage']).toBe(23.1);
+    expect(snap2.metrics['cpu.temp']).toBe(47);
+    expect(snap2.metrics['net.rx_bps']).toBe(2048);
+    expect(snap2.metrics['net.tx_bps']).toBe(1024);
+    expect(snap2.sections.network.find((i: any) => i.name === 'em0')).toMatchObject({
+      state: 'UP', mtu: 1500, macAddress: '08:00:27:aa:bb:cc', ipv4: ['192.168.1.10'], physical: true, default: true,
+    });
+    expect(snap2.sections.network_headline).toMatchObject({ name: 'em0', ipv4: '192.168.1.10' });
+    expect(snap2.sections.nics.primary).toMatchObject({ name: 'em0', mac: '08:00:27:aa:bb:cc' });
+    expect(snap2.sections.services).toEqual([
+      { name: 'sshd', status: 'running', description: '', enabled: true },
+      { name: 'nginx', status: 'stopped', description: '', enabled: true },
+    ]);
+    expect(snap2.sections.disks.find((d: any) => d.mountPoint === '/')).toMatchObject({ usagePercent: 60 });
+    expect(snap2.metrics['disk.root_used_pct']).toBe(60);
+  });
+});

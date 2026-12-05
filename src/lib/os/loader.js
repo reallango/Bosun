@@ -168,7 +168,10 @@ function loadImageOsPackages(dir = osDir()) {
     if (checked.value.id !== entry.name) {
       throw new Error(`OS package "${entry.name}": the manifest id is "${checked.value.id}"`);
     }
-    packages.push({ id: checked.value.id, dir: folder, manifest: checked.value });
+    packages.push({
+      id: checked.value.id, dir: folder, manifest: checked.value,
+      contentHash: hashPackageContent(checked.value, readOsPackageFiles({ dir: folder })),
+    });
   }
   packages.sort((a, b) => a.id.localeCompare(b.id));
   imageCache.set(key, packages);
@@ -189,7 +192,8 @@ const effectiveCache = new Map();
 const fileCache = new Map();
 
 function hashPackageContent(manifest, files) {
-  return crypto.createHash('sha256').update(JSON.stringify(manifest)).update('\0').update(JSON.stringify(files || {})).digest('hex');
+  const entries = Object.keys(files || {}).sort().map(name => [name, files[name]]);
+  return crypto.createHash('sha256').update(JSON.stringify(manifest)).update('\0').update(JSON.stringify(entries)).digest('hex');
 }
 
 /** Parse and normalise one `os_packages` row; null when it has no usable id. */
@@ -299,7 +303,7 @@ function resolveEffectivePackages(dir) {
   for (const pkg of image) {
     out.set(pkg.id, {
       id: pkg.id, manifest: pkg.manifest, source: 'image', dir: pkg.dir,
-      protected: true, installed: false, contentHash: hashPackageContent(pkg.manifest, {}), fallbackReason: null,
+      protected: true, installed: false, contentHash: pkg.contentHash, fallbackReason: null,
     });
   }
   for (const row of installedRows.values()) {
@@ -403,7 +407,7 @@ function readOsFile(id, relPath, dir = osDir()) {
 
 /** Every text file of an image package (os.json excluded), for seeding its stored copy. */
 function readOsPackageFiles(pkg) {
-  const out = {};
+  const out = Object.create(null);
   const walk = (rel) => {
     for (const entry of fs.readdirSync(path.join(pkg.dir, rel), { withFileTypes: true })) {
       const r = rel ? `${rel}/${entry.name}` : entry.name;
@@ -449,5 +453,6 @@ module.exports = {
   filesReader,
   OS_ID_RE, FAMILIES, FILE_NAME_RE, INSTALLED_SQL, osDir, compareVersions, validateOsManifest,
   loadImageOsPackages, loadOsPackages, clearOsPackagesCache, readOsFile, readOsPackageFiles,
+  hashPackageContent,
   setInstalledSource, clearInstalledSource, refreshInstalled, setAdapterCacheClearer,
 };

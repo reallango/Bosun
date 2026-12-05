@@ -6,6 +6,9 @@ Bosun reads this folder from the built-in repository (`reallango/Bosun`) on the 
 package folder and Stable/Dev branches; a package installed from one repository is not silently replaced by a package
 with the same id from another one.
 
+A widget's platform ids come from the installed OS packages. To add a new operating system, see
+[Creating an OS package](../docs/create-an-os-package.md).
+
 A package folder is named after its package id and contains:
 
 - `manifest.json` (required), see `_template/manifest.json`

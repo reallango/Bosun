@@ -5,6 +5,8 @@ export interface ImageOsPackage {
   id: string;
   dir: string;
   manifest: OsManifest;
+  /** SHA-256 of the normalized manifest and every file in the folder; comparable with `os_packages.content_hash`. */
+  contentHash: string;
 }
 
 /** A package after the installed rows are applied: the image copy, or a database version. */
@@ -39,6 +41,8 @@ export function loadOsPackages(dir?: string): EffectiveOsPackage[];
 export function clearOsPackagesCache(): void;
 export function readOsFile(id: string, relPath: string, dir?: string): string;
 export function readOsPackageFiles(pkg: ImageOsPackage): Record<string, string>;
+/** SHA-256 of the normalized manifest and the files, with file names sorted so the hash is order-independent. */
+export function hashPackageContent(manifest: OsManifest, files: Record<string, string>): string;
 export function setInstalledSource(rows: Array<Record<string, unknown>>): void;
 export function setAdapterCacheClearer(fn: (() => void) | null): void;
 export function clearInstalledSource(): void;

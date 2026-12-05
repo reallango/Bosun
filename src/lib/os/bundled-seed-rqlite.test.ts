@@ -53,6 +53,7 @@ vi.mock('@/lib/db/rqlite-client', async (importOriginal) => {
 vi.mock('./cluster-level', () => ({ osClusterState: async () => ({ nodes: [], minimum: db.cluster.minimum }) }));
 
 import { seedBundledOsPackages } from './bundled-seed';
+import { loadImageOsPackages } from './loader';
 
 const linuxManifest = (version: string) => {
   const m = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'os', 'linux', 'os.json'), 'utf8'));
@@ -85,7 +86,7 @@ describe('seedBundledOsPackages against rqlite', () => {
     for (const row of Array.from(db.rows.values())) {
       expect(row.source).toBe('bundled');
       expect(row.protected).toBe(1);
-      expect(row.version).toBe('1.0.0');
+      expect(row.version).toBe('1.1.0');
     }
     expect(db.batches).toHaveLength(2);
   });
@@ -93,7 +94,7 @@ describe('seedBundledOsPackages against rqlite', () => {
   it('upgrades an older bundled package and records the replaced version', async () => {
     db.rows.set('linux', storedRow('linux', '0.9.0', 'bundled'));
     await seedBundledOsPackages();
-    expect(installed('linux')?.version).toBe('1.0.0');
+    expect(installed('linux')?.version).toBe('1.1.0');
     const history = db.batches.flat().some(s => /INSERT INTO os_package_history/.test(s.sql));
     expect(history).toBe(true);
   });
@@ -110,6 +111,25 @@ describe('seedBundledOsPackages against rqlite', () => {
     expect(installed('linux')?.version).toBe('2.0.0');
     expect(installed('linux')?.source).toBe('upload');
     expect(installed('windows')?.source).toBe('bundled');
+  });
+
+  it('refreshes an equal-version bundled package whose stored content hash differs', async () => {
+    const stale = storedRow('linux', '1.1.0', 'bundled');
+    stale.content_hash = 'stale';
+    db.rows.set('linux', stale);
+    await seedBundledOsPackages();
+    expect(installed('linux')?.version).toBe('1.1.0');
+    expect(installed('linux')?.content_hash).toBe(loadImageOsPackages().find(p => p.id === 'linux')!.contentHash);
+    expect(db.batches.flat().some(s => /INSERT INTO os_package_history/.test(s.sql))).toBe(true);
+  });
+
+  it('leaves an equal-version admin upload with a different hash alone', async () => {
+    const upload = storedRow('linux', '1.1.0', 'upload');
+    upload.content_hash = 'stale';
+    db.rows.set('linux', upload);
+    await seedBundledOsPackages();
+    expect(installed('linux')?.content_hash).toBe('stale');
+    expect(installed('linux')?.source).toBe('upload');
   });
 
   it('defers everything while the cluster minimum is below the needed level', async () => {
