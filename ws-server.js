@@ -6,6 +6,7 @@ const WebSocket = require('ws');
 const crypto = require('crypto');
 const sshHelpers = require('./src/lib/collect/ssh');
 const { getAdapter } = require('./src/lib/os/registry');
+const { startInstalledRefresh } = require('./src/lib/os/db-source');
 const { clientIpFromHeaders } = require('./src/lib/net/client-ip');
 
 const PORT = process.env.WS_PORT || 3002;
@@ -107,6 +108,20 @@ async function queryRqlite(sql, params = []) {
     console.error('[WS] Rqlite query error:', err.message);
     throw err;
   }
+}
+
+// The installed OS packages as objects, for the adapter source (queryRqlite returns bare value arrays).
+async function queryOsPackages(sql) {
+  const res = await fetch(`http://${RQLITE_HOST}/db/query`, {
+    method: 'POST',
+    headers: { ...rqliteAuthHeaders(), 'Content-Type': 'application/json' },
+    body: JSON.stringify([[sql]]),
+  });
+  const json = await res.json();
+  const result = json.results?.[0];
+  if (result?.error) throw new Error(result.error);
+  const columns = result?.columns || [];
+  return (result?.values || []).map(row => Object.fromEntries(columns.map((c, i) => [c, row[i]])));
 }
 
 // Append an audit record (best effort; never throws).
@@ -590,6 +605,9 @@ wss.on('connection', async (ws, req) => {
     if (sshSessions.get(sessionKey) === session) destroySession(sessionKey);
   }
 });
+
+// The installed OS packages, so the terminal and API terminal use the effective adapter.
+startInstalledRefresh(queryOsPackages);
 
 // Loopback only by default: browsers reach this through nginx on port 3042.
 server.listen(PORT, process.env.BOSUN_INTERNAL_HOST || '127.0.0.1', () => {

@@ -60,6 +60,14 @@ export interface PlatformAdapter {
   id: string;
   family: 'posix' | 'powershell';
   manifest: OsManifest;
+  /** Where the effective package came from: the image copy or the database. */
+  source?: 'image' | 'db';
+  /** True for the built-ins: they cannot be removed. */
+  protected?: boolean;
+  /** True when a database version is in force (false for the image fallback). */
+  installed?: boolean;
+  /** Why the image copy is in force instead of an installed version, when it is. */
+  fallbackReason?: string | null;
   /** True for the PowerShell family. */
   windows: boolean;
   /** True for the POSIX family. */
