@@ -45,7 +45,8 @@ function fakeOsDir(): string {
   const linux = JSON.parse(fs.readFileSync(path.join(repoOsDir, 'linux', 'os.json'), 'utf8'));
   for (const [id, family, name] of [['linux', 'posix', 'Linux'], ['windows', 'powershell', 'Windows'], ['ubuntu', 'posix', 'Ubuntu'], ['win11', 'powershell', 'Windows 11']]) {
     const folder = path.join(dir, id);
-    fs.mkdirSync(folder);
+    // The whole Linux package folder: its manifest names script files (provision/, collect/, detect) that must exist.
+    fs.cpSync(path.join(repoOsDir, 'linux'), folder, { recursive: true });
     fs.writeFileSync(path.join(folder, 'os.json'), JSON.stringify({ ...linux, id, family, name, label: name }));
   }
   return dir;
