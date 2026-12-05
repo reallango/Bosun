@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "docker",
   "name": "Docker Containers",
-  "version": "1.8.2",
+  "version": "1.8.3",
   "description": "Containers on the host with logs, a shell, start, stop and restart; edit a container, create containers and stacks (a compose file, or one from a Git repository), back containers and stacks up with restic (volumes, mapped folders, stack files and the image, with the pinned image version) and restore them, update containers and stacks to newer images with a health check and automatic rollback, a Shell page, a Shell look for a dashboard, and a Manage page for images, volumes, networks and backups.",
   "author": "Bosun",
   "requires": {
@@ -3166,13 +3166,17 @@
                 "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
                 "maxLength": 63,
                 "from": "name"
+              },
+              "volumes": {
+                "type": "boolean",
+                "default": false
               }
             },
             "variants": [
               {
                 "script": "stack_remove",
                 "args": {
-                  "volumes": "literal:false"
+                  "volumes": "param.volumes"
                 }
               }
             ],
@@ -3180,7 +3184,7 @@
             "after": "refresh",
             "confirm": {
               "title": "Remove stack {name}?",
-              "text": "Its containers and networks are removed (volumes are kept).",
+              "text": "Its containers and networks are removed. Named volumes are kept unless volumes is on, which deletes their data too.",
               "destructive": true,
               "requireText": "{name}"
             },
@@ -3547,7 +3551,7 @@
             "cacheSec": 0,
             "permission": "docker.manage"
           },
-          "exposed_ports": {
+          "image_ports": {
             "script": "exposed_ports",
             "cacheSec": 0,
             "permission": "docker.manage",
@@ -3787,7 +3791,7 @@
                     "label": "Publish all exposed ports",
                     "input": "button",
                     "tool": {
-                      "dataset": "exposed_ports",
+                      "dataset": "image_ports",
                       "args": {
                         "ref": "values.image"
                       },
@@ -4595,7 +4599,7 @@
                     "label": "Publish all exposed ports",
                     "input": "button",
                     "tool": {
-                      "dataset": "exposed_ports",
+                      "dataset": "image_ports",
                       "args": {
                         "ref": "values.image"
                       },

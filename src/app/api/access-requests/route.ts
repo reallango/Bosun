@@ -2,14 +2,14 @@ import { NextRequest, NextResponse } from 'next/server';
 import { requireAuth } from '@/lib/auth/middleware';
 import { ok, fail, failFrom } from '@/lib/api/response';
 import { registeredPermissionDefs } from '@/lib/permissions/store';
-import { createRequest, listRequests, RequestError } from '@/lib/access/requests';
+import { createRequest, listRequests, summarizeRequest, RequestError } from '@/lib/access/requests';
 import { validateRequestInput } from '@/lib/access/validate';
 import { accessRequestLimiter } from '@/lib/access/limiter';
 
 export const dynamic = 'force-dynamic';
 
 /**
- * GET: the caller's requests (`?mine=1`, or for people who can decide, everyone's; `?status=pending`).
+ * GET: the caller's requests (`?mine=1`, or for people who can decide, everyone's; `?status=pending`; `?summary=1` shortens commands and results).
  * POST: ask for access. See GET /api/access for the shape and examples.
  */
 export async function GET(request: NextRequest) {
@@ -19,8 +19,9 @@ export async function GET(request: NextRequest) {
     const q = new URL(request.url).searchParams;
     const status = q.get('status');
     if (status && !['pending', 'approved', 'denied', 'expired', 'cancelled', 'failed'].includes(status)) return fail('Unknown status');
-    return ok({ requests: await listRequests(auth, { mine: q.get('mine') === '1', status: status ?? undefined, limit: Number(q.get('limit')) || 100 }) },
-      { headers: { 'Cache-Control': 'no-store' } });
+    const requests = await listRequests(auth, { mine: q.get('mine') === '1', status: status ?? undefined, limit: Number(q.get('limit')) || 100 });
+    // ?summary=1: one-line commands and no command output, so a list of requests that ran long scripts stays small.
+    return ok({ requests: q.get('summary') === '1' ? requests.map(summarizeRequest) : requests }, { headers: { 'Cache-Control': 'no-store' } });
   } catch (error) {
     return failFrom(error);
   }
