@@ -168,10 +168,16 @@ function Toolbar({ blocks, ctx, ui }: { blocks: Block[]; ctx: ViewContext; ui: L
   );
 }
 
+/** A kv block: inside a widget its rows measure the body and tighten before anything is cut off; elsewhere they keep their natural size. */
+function KvBlock({ items, ctx }: { items: Extract<Block, { type: 'kv' }>['items']; ctx: ViewContext }) {
+  const fill = useWidgetFill();
+  return <Fields fields={items} data={ctx} fit={fill} />;
+}
+
 function BlockView({ block, ctx, ui, toolbar }: { block: Block; ctx: ViewContext; ui: LayoutUi; toolbar?: ToolbarLook }) {
   switch (block.type) {
     case 'section': return <Section block={block} ctx={ctx} ui={ui} />;
-    case 'kv': return <Fields fields={block.items} data={ctx} />;
+    case 'kv': return <KvBlock items={block.items} ctx={ctx} />;
     case 'stat': return <StatBlock block={block} ctx={ctx} />;
     case 'gauges': return <GaugeBlock block={block} ctx={ctx} />;
     case 'meters': return <MetersBlock block={block} ctx={ctx} />;
