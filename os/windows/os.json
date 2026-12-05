@@ -20,5 +20,10 @@
     "banner": "\r\n\u001b[32mConnected to server via PowerShell\u001b[0m\r\n\r\n",
     "clearLoginBanner": false
   },
-  "shellVerifyTimeoutMs": 30000
+  "shellVerifyTimeoutMs": 30000,
+  "adminUser": "Administrator",
+  "adminHint": "A Windows administrator",
+  "adminKeyNote": "On Windows, place this key in C:\\ProgramData\\ssh\\administrators_authorized_keys.",
+  "provisionNote": "Windows hosts are provisioned with PowerShell over OpenSSH.",
+  "transportNote": "Windows hosts use PowerShell over OpenSSH."
 }

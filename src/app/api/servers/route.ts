@@ -7,6 +7,7 @@ import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { SHELL_ACCOUNT_RE } from '@/lib/ssh/shell-account';
 import { visibleServerIds } from '@/lib/permissions/effective';
 import { getAdapter } from '@/lib/os/registry';
+import { validatePlatformInput } from '@/lib/os/platforms';
 import crypto from 'crypto';
 
 export async function GET(request: NextRequest) {
@@ -69,9 +70,11 @@ export async function POST(request: NextRequest) {
     if ((shell_user || shell_key_id) && !(typeof shell_user === 'string' && SHELL_ACCOUNT_RE.test(shell_user) && typeof shell_key_id === 'string' && shell_user !== ssh_user && shell_key_id !== ssh_key_id)) {
       return NextResponse.json({ error: { message: 'shell_user and shell_key_id must be given together, shell_user must be a valid account name different from ssh_user, and the key must differ from ssh_key_id' } }, { status: 400 });
     }
+    const platformCheck = validatePlatformInput(platform);
+    if (!platformCheck.ok) return NextResponse.json({ error: { message: platformCheck.message } }, { status: 400 });
     const serverId = crypto.randomUUID();
     const now = new Date().toISOString();
-    const adapter = getAdapter(platform);
+    const adapter = getAdapter(platformCheck.id);
     const platformValue = adapter.id;
     // Windows runs PowerShell per poll, which costs more than a sh script; poll it less often.
     const configured = Number((await rqlite.query("SELECT value FROM app_config WHERE key = 'poller.default_interval_sec'")).values?.[0]?.[0]) || 15;

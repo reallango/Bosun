@@ -40,6 +40,8 @@ export interface ServerDiagnostics {
   offline: number;
   linux: number;
   windows: number;
+  /** Every platform id that appears on a host -> count, including ids with no installed OS package. */
+  platforms: Record<string, number>;
   /** "Ubuntu 24.04" -> count, most common first. */
   os: { label: string; count: number }[];
   dockerHosts: number;

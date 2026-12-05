@@ -7,6 +7,7 @@ import { Input } from '@/components/ui/input';
 import { Button } from '@/components/ui/button';
 import { Label } from '@/components/ui/label';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
+import { platformLabel, usePlatforms } from '@/hooks/usePlatforms';
 
 interface ServerFormData {
   name: string;
@@ -29,6 +30,7 @@ export default function ServerForm() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [sshKeys, setSSHKeys] = useState<SSHKey[]>([]);
+  const platforms = usePlatforms();
   const [formData, setFormData] = useState<ServerFormData>({
     name: '',
     hostname: '',
@@ -150,8 +152,8 @@ export default function ServerForm() {
               onChange={(e) => handleChange('platform', e.target.value)}
               className="form-select"
             >
-              <option value="linux">Linux</option>
-              <option value="windows">Windows</option>
+              {platforms.length === 0 && <option value={formData.platform}>{platformLabel(platforms, formData.platform)}</option>}
+              {platforms.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
             </select>
           </div>
           <div className="space-y-2">

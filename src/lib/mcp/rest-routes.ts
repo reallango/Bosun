@@ -35,6 +35,7 @@ export const ROUTE_MODULES: Record<string, RouteLoader> = {
   "db/settings": () => import("@/app/api/db/settings/route"),
   "metrics": () => import("@/app/api/metrics/route"),
   "notification-channels": () => import("@/app/api/notification-channels/route"),
+  "os-packages": () => import("@/app/api/os-packages/route"),
   "notifications/[id]": () => import("@/app/api/notifications/[id]/route"),
   "notifications": () => import("@/app/api/notifications/route"),
   "permission-groups/[groupId]": () => import("@/app/api/permission-groups/[groupId]/route"),

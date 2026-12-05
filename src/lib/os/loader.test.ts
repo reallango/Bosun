@@ -3,7 +3,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { loadOsPackages, readOsFile, validateOsManifest, clearOsPackagesCache } from './loader';
-import { getAdapter, listAdapters, clearAdapterCache } from './registry';
+import { getAdapter, findAdapter, hasAdapter, listAdapters, clearAdapterCache, UnknownPlatformError } from './registry';
 
 const repoOsDir = path.join(process.cwd(), 'os');
 const tempDirs: string[] = [];
@@ -73,11 +73,31 @@ describe('the adapter registry', () => {
     expect(getAdapter('linux').manifest.name).toBe('Linux');
   });
 
-  it('temporarily treats every other value as Linux (phase 1 replaces this)', () => {
-    expect(getAdapter('freebsd').id).toBe('linux');
+  it('defaults empty values to Linux', () => {
     expect(getAdapter(undefined).id).toBe('linux');
     expect(getAdapter(null).id).toBe('linux');
     expect(getAdapter('').id).toBe('linux');
+  });
+
+  it('throws UnknownPlatformError for an id that is not installed', () => {
+    expect(() => getAdapter('freebsd')).toThrow(UnknownPlatformError);
+    try {
+      getAdapter('freebsd');
+      throw new Error('expected getAdapter to throw');
+    } catch (error) {
+      expect(error).toBeInstanceOf(UnknownPlatformError);
+      expect((error as UnknownPlatformError).code).toBe('UNKNOWN_PLATFORM');
+      expect((error as Error).message).toBe('Unknown platform "freebsd": install its OS package');
+    }
+  });
+
+  it('findAdapter returns null for an unknown id and the default adapter for an empty one', () => {
+    expect(findAdapter('freebsd')).toBeNull();
+    expect(findAdapter(undefined)?.id).toBe('linux');
+    expect(findAdapter(null)?.id).toBe('linux');
+    expect(findAdapter('')?.id).toBe('linux');
+    expect(hasAdapter('freebsd')).toBe(false);
+    expect(hasAdapter('windows')).toBe(true);
   });
 
   it('lists both built-in adapters', () => {

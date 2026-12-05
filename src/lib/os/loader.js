@@ -55,6 +55,11 @@ function validateOsManifest(raw) {
   if (!FAMILIES.includes(raw.family)) return fail('family must be posix or powershell');
   if (typeof raw.label !== 'string' || !raw.label.trim()) return fail('label is required');
   if (typeof raw.icon !== 'string' || !raw.icon.trim()) return fail('icon is required');
+  if (typeof raw.adminUser !== 'string' || !raw.adminUser.trim()) return fail('adminUser is required');
+  if (typeof raw.adminHint !== 'string' || !raw.adminHint.trim()) return fail('adminHint is required');
+  if (typeof raw.adminKeyNote !== 'string') return fail('adminKeyNote must be a string');
+  if (typeof raw.provisionNote !== 'string' || !raw.provisionNote.trim()) return fail('provisionNote is required');
+  if (typeof raw.transportNote !== 'string' || !raw.transportNote.trim()) return fail('transportNote is required');
 
   if (!isObject(raw.collector) || !Array.isArray(raw.collector.tiers) || raw.collector.tiers.length === 0) {
     return fail('collector.tiers must be a non-empty list');

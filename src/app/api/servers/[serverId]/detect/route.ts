@@ -1,5 +1,5 @@
 import { getMasterKey } from '@/lib/secrets';
-import { internalError } from '@/lib/api/response';
+import { failFrom, internalError } from '@/lib/api/response';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireLevel } from '@/lib/auth/middleware';
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
@@ -26,6 +26,7 @@ export async function POST(request: NextRequest, { params }: { params: { serverI
     await logAudit({ userId: payload.userId, serverId, action: AuditActions.SERVER_DETECT, status: 'success', details: `${data.os_type} ${data.os_version}` });
     return NextResponse.json({ data });
   } catch (error) {
+    if ((error as { code?: unknown })?.code === 'UNKNOWN_PLATFORM') return failFrom(error);
     console.error('OS detect error:', error);
     return internalError(error);
   }

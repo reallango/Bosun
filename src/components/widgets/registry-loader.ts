@@ -1,5 +1,5 @@
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
-import { getAdapter } from '@/lib/os/registry';
+import { findAdapter } from '@/lib/os/registry';
 import { WidgetDefinition, WidgetConfigField } from '@/types/widget';
 import { loosest, readMinSizes } from '@/lib/widgets/min-sizes';
 import { widgetRegistry, getWidgetDefinition as getBuiltinDefinition } from './registry';
@@ -91,7 +91,9 @@ export function customRowToDefinition(row: CustomWidgetRow): WidgetDefinition {
 
 /** Does this definition run on the given platform? Defaults to yes. */
 export function supportsPlatform(def: WidgetDefinition, platform: string | null | undefined): boolean {
-  return getAdapter(platform).windows ? def.supportsWindows !== false : def.supportsLinux !== false;
+  const adapter = findAdapter(platform);
+  if (!adapter) return false;
+  return adapter.windows ? def.supportsWindows !== false : def.supportsLinux !== false;
 }
 
 export async function getCustomWidgetDefinitions(): Promise<WidgetDefinition[]> {

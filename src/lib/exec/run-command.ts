@@ -12,6 +12,7 @@ import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { consumeActionRateLimit } from '@/lib/utils/rate-limiter';
 import { redactCommandText } from '@/lib/security/redact-command';
 import { getAdapter } from '@/lib/os/registry';
+import type { PlatformId } from '@/lib/os/platforms';
 
 export const MAX_COMMAND_LENGTH = 4000;
 export const CONTAINER_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$/;
@@ -76,7 +77,7 @@ function timeoutOf(ms: number | undefined, fallback = 60_000): number {
  * On Windows the command runs as a child `powershell.exe -EncodedCommand` (no quoting to get wrong); when it outlives the
  * deadline its whole process tree is ended with `taskkill /T /F` and the call exits 124, like `timeout` does.
  */
-export function withRemoteTimeout(platform: 'linux' | 'windows', command: string, timeoutMs: number): string {
+export function withRemoteTimeout(platform: PlatformId, command: string, timeoutMs: number): string {
   return getAdapter(platform).remoteTimeout(command, timeoutMs);
 }
 

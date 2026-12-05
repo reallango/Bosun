@@ -5,6 +5,7 @@ import { decrypt } from '@/lib/crypto/keys';
 // Shared CommonJS helpers (also used by poller.js / ws-server.js).
 import * as sshHelpers from '@/lib/collect/ssh';
 import { getAdapter } from '@/lib/os/registry';
+import type { PlatformId } from '@/lib/os/platforms';
 
 export interface SSHConnectionConfig {
   host: string;
@@ -164,7 +165,7 @@ export const sshPool: SSHConnectionPool = g.__bosunSshPool ?? (g.__bosunSshPool 
 export interface ServerTarget {
   id: string;
   name: string;
-  platform: 'linux' | 'windows';
+  platform: PlatformId;
   config: SSHConnectionConfig;
 }
 
@@ -181,7 +182,7 @@ export async function loadServerTarget(serverId: string): Promise<ServerTarget> 
   return {
     id: String(id),
     name: String(name),
-    platform: getAdapter(typeof platform === 'string' ? platform : null).id as 'linux' | 'windows',
+    platform: getAdapter(typeof platform === 'string' ? platform : null).id,
     config: {
       host: String(hostname),
       port: Number(port) || 22,
@@ -197,7 +198,7 @@ export async function loadServerTarget(serverId: string): Promise<ServerTarget> 
  * script, which travels to the host on stdin (see collect/windows execScript);
  * on Linux a POSIX shell command.
  */
-export async function runOnServerId(serverId: string, command: string, opts: ExecOptions = {}): Promise<CommandResult & { platform: 'linux' | 'windows' }> {
+export async function runOnServerId(serverId: string, command: string, opts: ExecOptions = {}): Promise<CommandResult & { platform: PlatformId }> {
   const t = await loadServerTarget(serverId);
   const adapter = getAdapter(t.platform);
   const inv = adapter.execInvocation(command, { stdin: opts.stdin });

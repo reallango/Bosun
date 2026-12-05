@@ -1122,6 +1122,93 @@ const V39_PHONE_NOTIFICATIONS: string[] = [
     `CREATE INDEX IF NOT EXISTS idx_notifications_server_kind ON notifications(server_id, kind, created_at)`,
 ];
 
+// V40: `servers.platform` becomes an OS package id instead of the closed `linux | windows` set. SQLite cannot drop
+// a CHECK constraint, so the table is rebuilt exactly as it is today minus that CHECK. The final column order is the
+// order the earlier migrations left behind (the baseline columns, then the ALTER TABLE additions). Its PRIMARY KEY
+// and UNIQUE(name) indexes come back with the table; it has no explicit indexes to recreate.
+//
+// About 15 tables reference servers(id) ON DELETE CASCADE. rqlite runs without `-fk` (see
+// s6-overlay/s6-rc.d/rqlite/run), so foreign keys are not enforced and DROP TABLE does not cascade into those rows;
+// no child table's REFERENCES text changes. Every row is copied before the drop, and the copy, drop and rename run in
+// the same transaction as the version row (the runner), so a crash cannot leave a half-built servers table.
+// The `IF NOT EXISTS` / `INSERT OR IGNORE` forms keep a re-run on a database that already applied V40 harmless.
+const V40_OS_PACKAGES: string[] = [
+    `CREATE TABLE IF NOT EXISTS servers_v40 (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL UNIQUE,
+        hostname TEXT NOT NULL,
+        ssh_port INTEGER NOT NULL DEFAULT 22,
+        ssh_user TEXT NOT NULL,
+        ssh_key_id TEXT REFERENCES ssh_keys(id) ON DELETE SET NULL,
+        platform TEXT NOT NULL DEFAULT 'linux',
+        os_type TEXT,
+        os_version TEXT,
+        os_codename TEXT,
+        kernel_version TEXT,
+        cpu_model TEXT,
+        cpu_cores INTEGER,
+        total_ram_mb INTEGER,
+        notes TEXT,
+        tags TEXT NOT NULL DEFAULT '[]',
+        capabilities TEXT NOT NULL DEFAULT '{}',
+        poll_enabled INTEGER NOT NULL DEFAULT 1,
+        poll_interval_sec INTEGER NOT NULL DEFAULT 15,
+        is_online INTEGER NOT NULL DEFAULT 0,
+        last_seen DATETIME,
+        last_error TEXT,
+        host_key_fingerprint TEXT,
+        poll_requested_at INTEGER,
+        created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        mac_address TEXT,
+        updates_requested_at INTEGER,
+        mac_address_alt TEXT,
+        shell_user TEXT,
+        shell_key_id TEXT
+    )`,
+    `INSERT OR IGNORE INTO servers_v40 (id, name, hostname, ssh_port, ssh_user, ssh_key_id, platform, os_type, os_version,
+        os_codename, kernel_version, cpu_model, cpu_cores, total_ram_mb, notes, tags, capabilities, poll_enabled,
+        poll_interval_sec, is_online, last_seen, last_error, host_key_fingerprint, poll_requested_at, created_at,
+        updated_at, mac_address, updates_requested_at, mac_address_alt, shell_user, shell_key_id)
+     SELECT id, name, hostname, ssh_port, ssh_user, ssh_key_id, platform, os_type, os_version,
+        os_codename, kernel_version, cpu_model, cpu_cores, total_ram_mb, notes, tags, capabilities, poll_enabled,
+        poll_interval_sec, is_online, last_seen, last_error, host_key_fingerprint, poll_requested_at, created_at,
+        updated_at, mac_address, updates_requested_at, mac_address_alt, shell_user, shell_key_id
+     FROM servers`,
+    `DROP TABLE servers`,
+    `ALTER TABLE servers_v40 RENAME TO servers`,
+
+    // Empty for now: phase 2 seeds the bundled Linux and Windows packages and adds import/history.
+    `CREATE TABLE IF NOT EXISTS os_packages (
+        id TEXT PRIMARY KEY,
+        name TEXT NOT NULL,
+        version TEXT NOT NULL,
+        description TEXT NOT NULL DEFAULT '',
+        author TEXT NOT NULL DEFAULT '',
+        source TEXT NOT NULL CHECK (source IN ('github', 'upload', 'bundled')),
+        source_ref TEXT,
+        manifest TEXT NOT NULL,
+        files TEXT NOT NULL DEFAULT '{}',
+        protected INTEGER NOT NULL DEFAULT 0,
+        installed_by TEXT,
+        installed_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+        content_hash TEXT,
+        source_repo TEXT
+    )`,
+    `CREATE TABLE IF NOT EXISTS os_package_history (
+        id TEXT PRIMARY KEY,
+        package_id TEXT NOT NULL,
+        version TEXT NOT NULL,
+        manifest TEXT NOT NULL,
+        files TEXT NOT NULL DEFAULT '{}',
+        source TEXT NOT NULL,
+        source_ref TEXT,
+        replaced_at DATETIME NOT NULL DEFAULT CURRENT_TIMESTAMP
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_os_package_history_package ON os_package_history(package_id, replaced_at)`,
+];
+
 export const MIGRATIONS: Migration[] = [
     {
         version: 1,
@@ -1170,6 +1257,7 @@ export const MIGRATIONS: Migration[] = [
     { version: 37, name: 'secrets', statements: V37_SECRETS },
     { version: 38, name: 'secret_expiry', statements: V38_SECRET_EXPIRY },
     { version: 39, name: 'phone_notifications', statements: V39_PHONE_NOTIFICATIONS },
+    { version: 40, name: 'os_packages', statements: V40_OS_PACKAGES },
 ];
 
 /** The schema version this build expects. */

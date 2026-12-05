@@ -3,12 +3,13 @@ import { rqlite } from '@/lib/db/rqlite-client';
 import { decrypt } from '@/lib/crypto/keys';
 import { sshPool, type SSHConnectionConfig } from '@/lib/ssh/connection-pool';
 import { getAdapter } from '@/lib/os/registry';
+import type { PlatformId } from '@/lib/os/platforms';
 import type { CommandResult, ExecOptions } from '@/lib/ssh/connection-pool';
 
 export interface ShellTarget {
   id: string;
   name: string;
-  platform: 'linux' | 'windows';
+  platform: PlatformId;
   config: SSHConnectionConfig;
 }
 
@@ -39,7 +40,7 @@ export async function loadShellTarget(serverId: string): Promise<ShellTarget> {
   return {
     id: String(id),
     name: String(name),
-    platform: getAdapter(typeof platform === 'string' ? platform : null).id as 'linux' | 'windows',
+    platform: getAdapter(typeof platform === 'string' ? platform : null).id,
     config: {
       host: String(hostname),
       port: Number(port) || 22,

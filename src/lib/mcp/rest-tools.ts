@@ -7,10 +7,13 @@
  * how tool arguments map to path/query/body.
  */
 import type { CatalogTool, HttpMethod, ObjectJsonSchema, RestQueryParam } from './types';
+import { listAdapters } from '@/lib/os/registry';
 
 type Schema = Record<string, unknown>;
 
 const str = (description: string, extra: Schema = {}): Schema => ({ type: 'string', description, ...extra });
+/** The ids of the installed OS packages, so a platform schema cannot list one that is not installed. */
+const platformIds = (): string[] => listAdapters().map(adapter => adapter.id);
 const bool = (description: string): Schema => ({ type: 'boolean', description });
 const int = (description: string, extra: Schema = {}): Schema => ({ type: 'integer', description, ...extra });
 const obj = (description: string, extra: Schema = {}): Schema => ({ type: 'object', description, additionalProperties: true, ...extra });
@@ -115,6 +118,10 @@ export function restTools(): CatalogTool[] {
   return [
     // ---- Servers ---------------------------------------------------------------------------------------------
     def({
+      name: 'os_packages_list', title: 'List installed OS packages', method: 'GET', route: 'os-packages', readOnly: true,
+      description: 'List the platform ids a server may use, with their labels and manifest hints. Holds no secrets.',
+    }),
+    def({
       name: 'server_create', title: 'Add a server', method: 'POST', route: 'servers', openWorld: true,
       description: 'Add a server by name, hostname and SSH details (same body as POST /api/servers). Full access only.',
       properties: {
@@ -125,7 +132,7 @@ export function restTools(): CatalogTool[] {
         ssh_key_id: str('SSH key id for ssh_user (see ssh_keys_list).'),
         shell_user: str('Non-admin shell account (give it with shell_key_id).'),
         shell_key_id: str('SSH key id for the non-admin shell account.'),
-        platform: str('Platform.', { enum: ['linux', 'windows'] }),
+        platform: str('Platform.', { enum: platformIds() }),
         notes: str('Notes.'),
         tags: arr('Tags.', { type: 'string' }),
         mac_address: str('Primary MAC address for Wake-on-LAN.'),
@@ -143,7 +150,7 @@ export function restTools(): CatalogTool[] {
         ssh_port: int('SSH port.', { minimum: 1, maximum: 65535 }), ssh_user: str('SSH user.'), ssh_key_id: str('SSH key id.'),
         shell_user: str('Non-admin shell account (null clears it).'),
         shell_key_id: str('SSH key id for the non-admin shell account (null clears it).'),
-        platform: str('Platform.', { enum: ['linux', 'windows'] }), notes: str('Notes.'), tags: arr('Tags.', { type: 'string' }),
+        platform: str('Platform.', { enum: platformIds() }), notes: str('Notes.'), tags: arr('Tags.', { type: 'string' }),
         poll_enabled: bool('Poll this server.'), poll_interval_sec: int('Poll interval in seconds.', { minimum: 5, maximum: 3600 }),
         os_type: str('Detected OS type.'), os_version: str('Detected OS version.'), os_codename: str('Detected OS codename.'),
         kernel_version: str('Detected kernel version.'),
@@ -214,7 +221,7 @@ export function restTools(): CatalogTool[] {
       properties: {
         name: str('Display name.'), hostname: str('Hostname or IP address.'), port: int('SSH port.', { minimum: 1, maximum: 65535 }),
         admin_username: str('Administrator login.'), admin_password: str('Administrator password (never stored).'),
-        platform: str('Platform.', { enum: ['linux', 'windows'] }), service_account: str('Service account name.'),
+        platform: str('Platform.', { enum: platformIds() }), service_account: str('Service account name.'),
         shell_account: str('Non-admin shell account name.'), ssh_user: str('Existing SSH user, when keeping a login.'),
         keep_key_id: str('Existing key to keep.'), fingerprints: arr('Host key fingerprints to accept.', { type: 'string' }),
         replace_keys: bool('Replace existing Bosun keys.'), create_shell_account: bool('Create the non-admin shell account.'),
@@ -229,7 +236,7 @@ export function restTools(): CatalogTool[] {
       properties: {
         hostname: str('Hostname or IP address.'), port: int('SSH port.', { minimum: 1, maximum: 65535 }),
         admin_username: str('Administrator login.'), admin_password: str('Administrator password (never stored).'),
-        platform: str('Platform.', { enum: ['linux', 'windows'] }),
+        platform: str('Platform.', { enum: platformIds() }),
         service_account: str('Service account name (default bosun-svc).'),
         keep_key_id: str('Key to keep (the host\'s Bosun key id).'), fingerprints: arr('Host key fingerprints to accept.', { type: 'string' }),
       },

@@ -29,7 +29,7 @@
 
 const http = require('http');
 const crypto = require('crypto');
-const { getAdapter } = require('./src/lib/os/registry');
+const { findAdapter, getAdapter } = require('./src/lib/os/registry');
 const ssh = require('./src/lib/collect/ssh');
 /** The probe tiers now live in the OS packages; kept as an export for existing callers. */
 const TIERS = { linux: getAdapter('linux').collector.tiers, windows: getAdapter('windows').collector.tiers };
@@ -57,6 +57,16 @@ const MAX_BACKOFF_MS = 5 * 60 * 1000;
 
 const log = (...a) => console.log('[Poller]', ...a);
 const warn = (...a) => console.warn('[Poller]', ...a);
+
+/** The error text for a host whose platform is not an installed OS package, or null when it is. */
+function unknownPlatformError(platform) {
+  return findAdapter(platform) ? null : `Unknown platform "${platform}": install its OS package`;
+}
+
+/** The status update that marks such a host offline without touching a connection. */
+function unknownPlatformStatement(id, platform) {
+  return { sql: 'UPDATE servers SET is_online = 0, last_error = ? WHERE id = ?', params: [unknownPlatformError(platform), id] };
+}
 
 // ---------------------------------------------------------------- rqlite ---
 
@@ -203,11 +213,12 @@ class HostAgent {
   }
 
   get platform() {
-    return getAdapter(this.row.platform).id;
+    return this.row.platform || 'linux';
   }
 
   get intervalMs() {
-    const def = getAdapter(this.platform).defaultPollIntervalSec;
+    const adapter = findAdapter(this.platform);
+    const def = adapter ? adapter.defaultPollIntervalSec : 15;
     return Math.max(MIN_INTERVAL_SEC, Number(this.row.poll_interval_sec) || def) * 1000;
   }
 
@@ -496,9 +507,18 @@ class HostAgent {
   async poll({ forceAll = false } = {}) {
     this.busy = true;
     const started = Date.now();
-    const adapter = getAdapter(this.platform);
     const gen0 = this.generation || 0;
     try {
+      const problem = unknownPlatformError(this.platform);
+      if (problem) {
+        // Not polled until an OS package with this id is installed; the next server reload retries, so installing it
+        // later heals the host without a poller restart.
+        this.lastError = problem;
+        this.nextDue = Date.now() + Math.min(this.intervalMs, 60_000);
+        if (leader) await executeBatch([unknownPlatformStatement(this.id, this.platform)]).catch(e => warn('status update failed:', e.message));
+        return;
+      }
+      const adapter = getAdapter(this.platform);
       const client = await this.ensureConnected();
       // First poll after (re)connecting collects everything so widgets fill in.
       const probes = this.dueProbes(started, forceAll || this.polls === 0);
@@ -867,4 +887,4 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { HostAgent, TIERS };
+module.exports = { HostAgent, TIERS, unknownPlatformError, unknownPlatformStatement };
