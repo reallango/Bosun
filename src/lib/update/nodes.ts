@@ -6,6 +6,7 @@ import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { getConfig } from '@/lib/db/migrations';
 import { detectNodeHost, nodeName, ownContainerIds } from '@/lib/network/node-host';
 import { WIDGET_API_LEVEL } from '@/lib/widgets/api-level';
+import { OS_API_LEVEL } from '@/lib/os/api-level';
 import { bosunVersion, validVersion } from './version';
 
 export interface NodeRecord { server_id: string | null; container_id: string | null; commit: string; at: string }
@@ -21,6 +22,8 @@ export interface NodeStatus {
   version: string | null;
   /** The node's widget API level from /api/health; null when it is unreachable or runs a build without the field. */
   apiLevel: number | null;
+  /** The node's OS package API level from /api/health; null when it is unreachable or runs a build without the field. */
+  osApiLevel?: number | null;
   record: NodeRecord | null;
   self: boolean;
 }
@@ -70,11 +73,11 @@ export function webAddress(apiAddr: string | null | undefined, webPort: number):
   }
 }
 
-export async function health(web: string | null): Promise<{ healthy: boolean; commit: string | null; channel: string | null; version: string | null; apiLevel: number | null }> {
-  if (!web) return { healthy: false, commit: null, channel: null, version: null, apiLevel: null };
+export async function health(web: string | null): Promise<{ healthy: boolean; commit: string | null; channel: string | null; version: string | null; apiLevel: number | null; osApiLevel: number | null }> {
+  if (!web) return { healthy: false, commit: null, channel: null, version: null, apiLevel: null, osApiLevel: null };
   try {
     const r = await fetch(`${web}/api/health`, { signal: AbortSignal.timeout(5000), cache: 'no-store' });
-    const j = await r.json().catch(() => null) as { status?: string; version?: { commit?: string; channel?: string; version?: string }; widget_api_level?: unknown } | null;
+    const j = await r.json().catch(() => null) as { status?: string; version?: { commit?: string; channel?: string; version?: string }; widget_api_level?: unknown; os_api_level?: unknown } | null;
     const version = validVersion(j?.version?.version);
     return {
       healthy: r.ok && (j?.status === 'ok' || j?.status === 'degraded'),
@@ -82,9 +85,10 @@ export async function health(web: string | null): Promise<{ healthy: boolean; co
       channel: j?.version?.channel ?? null,
       version: version === 'unknown' ? null : version,
       apiLevel: typeof j?.widget_api_level === 'number' && Number.isFinite(j.widget_api_level) ? j.widget_api_level : null,
+      osApiLevel: typeof j?.os_api_level === 'number' && Number.isFinite(j.os_api_level) ? j.os_api_level : null,
     };
   } catch {
-    return { healthy: false, commit: null, channel: null, version: null, apiLevel: null };
+    return { healthy: false, commit: null, channel: null, version: null, apiLevel: null, osApiLevel: null };
   }
 }
 
@@ -97,7 +101,7 @@ export async function listNodes(webPort: number): Promise<NodeStatus[]> {
     const web = webAddress(n.api_addr, webPort);
     const own = bosunVersion();
     const h = self
-      ? { healthy: true, commit: own.commit, channel: own.channel, version: own.version === 'unknown' ? null : own.version, apiLevel: WIDGET_API_LEVEL }
+      ? { healthy: true, commit: own.commit, channel: own.channel, version: own.version === 'unknown' ? null : own.version, apiLevel: WIDGET_API_LEVEL, osApiLevel: OS_API_LEVEL }
       : await health(web);
     return { id: n.id, leader: n.leader, reachable: n.reachable, web, ...h, record: recs.get(n.id.replace(/[^A-Za-z0-9_.-]/g, '_')) ?? null, self };
   }));

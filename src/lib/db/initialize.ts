@@ -35,6 +35,9 @@ export async function initializeDatabase(): Promise<void> {
     // (see bundled-seed.ts and credentials.ts: the migration must follow the upgrade it reads the manifest of).
     const { seedBundledPackages } = await import('@/lib/widgets/bundled-seed');
     await seedBundledPackages();
+    // Installs and upgrades the bundled OS packages (the Linux and Windows copies in the image) in the same way.
+    const { seedBundledOsPackages } = await import('@/lib/os/bundled-seed');
+    await seedBundledOsPackages();
     return;
   }
 

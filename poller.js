@@ -30,6 +30,7 @@
 const http = require('http');
 const crypto = require('crypto');
 const { findAdapter, getAdapter } = require('./src/lib/os/registry');
+const { startInstalledRefresh } = require('./src/lib/os/db-source');
 const ssh = require('./src/lib/collect/ssh');
 /** The probe tiers now live in the OS packages; kept as an export for existing callers. */
 const TIERS = { linux: getAdapter('linux').collector.tiers, windows: getAdapter('windows').collector.tiers };
@@ -869,6 +870,8 @@ async function main() {
     log('waiting for the database schema (the web app creates it on startup)...');
     await new Promise(r => setTimeout(r, 3000));
   }
+  // The installed OS packages, so adapters come from the effective package (built-ins stay available regardless).
+  startInstalledRefresh(query);
   setInterval(tick, TICK_MS);
   tick();
 }
