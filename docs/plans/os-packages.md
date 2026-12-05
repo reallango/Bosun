@@ -1,6 +1,6 @@
 # Plan: OS packages (pluggable operating systems)
 
-Status: **proposed (2026-12-05), nothing built.** Written against `dev` at v0.2.2 (`aefd55b`). Counts and file
+Status: **phase 0 implemented on its PR (not merged).** Written against `dev` at v0.2.2 (`aefd55b`). Counts and file
 references come from reading and grepping that commit; no code was run for this plan.
 
 Goal: adding support for another operating system means importing an **OS package** (details plus scripts), not changing
@@ -158,6 +158,33 @@ day), with review and testing on AI-NUC as `test-*` stacks or on the throwaway t
    paths once each concern has run clean in shadow on Linux and Windows. Extend the guard-rails test so core fails the
    build when it contains OS-specific logic outside the transport families and the listed normalizers.
 8. **Optional:** a data-driven launcher for custom transports. Not committed to.
+
+### Phase 0 notes
+
+Phase 0 landed the adapter interface, the registry and the two package folders (`os/linux/`, `os/windows/`) loaded
+from the image by `src/lib/os/loader.js`. The adapters still delegate to the legacy code, so behaviour is unchanged.
+The guard test `src/lib/os/guard.test.ts` allows these files until the named phase removes the remaining platform key:
+
+| File | Phase |
+|---|---|
+| `src/lib/db/migrations/index.ts` | 1 |
+| `src/app/(dashboard)/settings/servers/[serverId]/page.tsx` | 1 |
+| `src/app/(dashboard)/settings/widgets/page.tsx` | 1 |
+| `src/components/settings/ReprovisionDialog.tsx` | 1 |
+| `src/lib/widgets/runtime/spec.ts` | 6 |
+| `src/lib/widgets/runtime/spec-v2.ts` | 6 |
+| `src/lib/widgets/package-manifest.ts` | 6 |
+| `src/lib/widgets/package-store.ts` | 6 |
+| `src/lib/widgets/runtime/script-compose.js` | 6 |
+| `src/lib/widgets/runtime/script-run.js` | 6 |
+| `src/lib/widgets/runtime/command.ts` | 6 |
+| `src/lib/widgets/runtime/review.ts` | 6 |
+| `src/lib/widgets/runtime/layout.ts` | 6 |
+| `src/lib/widgets/custom-widget-input.ts` | 6 |
+| `src/lib/collect/packages.js` | 6 |
+| `src/app/api/widget-definitions/[type]/route.ts` | 6 |
+| `src/components/widgets/registry-loader.ts` | 6 |
+| `src/components/settings/WidgetTypeSettings.tsx` | 6 |
 
 ## 5. Risks and open points
 

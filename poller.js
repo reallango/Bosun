@@ -29,9 +29,10 @@
 
 const http = require('http');
 const crypto = require('crypto');
-const linux = require('./src/lib/collect/linux');
-const windows = require('./src/lib/collect/windows');
+const { getAdapter } = require('./src/lib/os/registry');
 const ssh = require('./src/lib/collect/ssh');
+/** The probe tiers now live in the OS packages; kept as an export for existing callers. */
+const TIERS = { linux: getAdapter('linux').collector.tiers, windows: getAdapter('windows').collector.tiers };
 const store = require('./src/lib/collect/store');
 const alerts = require('./src/lib/collect/alerts');
 const serverStatus = require('./src/lib/collect/server-status');
@@ -41,8 +42,6 @@ const packages = require('./src/lib/collect/packages');
 const packageState = require('./src/lib/collect/package-state');
 const registryRun = require('./src/lib/collect/registry-run');
 const { extractMetrics, shapeData } = require('./src/lib/widgets/runtime/data');
-const { SHELL_VERIFY_COMMAND, parseShellVerification } = require('./src/lib/ssh/shell-account');
-const { WINDOWS_SHELL_VERIFY_COMMAND, parseWindowsShellVerification } = require('./src/lib/ssh/windows-shell-account');
 
 const RQLITE_HOST = process.env.RQLITE_HOST || '127.0.0.1:4001';
 const { getMasterKey, rqliteAuthHeaders } = require('./src/lib/secrets');
@@ -55,20 +54,6 @@ const clusterConfig = require('./src/lib/cluster/config');
 const nodeName = () => clusterConfig.effectiveClusterConfig().node_id;
 const MIN_INTERVAL_SEC = 5;
 const MAX_BACKOFF_MS = 5 * 60 * 1000;
-
-/** Probe tiers: [probes, period ms]. The fast tier runs every poll. */
-const TIERS = {
-  linux: [
-    { name: 'fast', probes: ['stat', 'mem', 'load', 'temp', 'netdev', 'diskstats', 'gpu'], periodMs: 0 },
-    { name: 'medium', probes: ['df', 'ip'], periodMs: 60 * 1000 },
-    { name: 'slow', probes: ['services', 'system'], periodMs: 5 * 60 * 1000 },
-  ],
-  windows: [
-    { name: 'fast', probes: ['stat', 'mem', 'temp', 'netdev', 'diskstats', 'gpu'], periodMs: 0 },
-    { name: 'medium', probes: ['df'], periodMs: 2 * 60 * 1000 },
-    { name: 'slow', probes: ['ip', 'services', 'system'], periodMs: 15 * 60 * 1000 },
-  ],
-};
 
 const log = (...a) => console.log('[Poller]', ...a);
 const warn = (...a) => console.warn('[Poller]', ...a);
@@ -218,11 +203,11 @@ class HostAgent {
   }
 
   get platform() {
-    return this.row.platform === 'windows' ? 'windows' : 'linux';
+    return getAdapter(this.row.platform).id;
   }
 
   get intervalMs() {
-    const def = this.platform === 'windows' ? 30 : 15;
+    const def = getAdapter(this.platform).defaultPollIntervalSec;
     return Math.max(MIN_INTERVAL_SEC, Number(this.row.poll_interval_sec) || def) * 1000;
   }
 
@@ -348,11 +333,11 @@ class HostAgent {
       this.shellVerifiedAt = 0;
     }
     if (Date.now() - (this.shellVerifiedAt || 0) > 5 * 60 * 1000) {
-      const windowsHost = this.platform === 'windows';
+      const adapter = getAdapter(this.platform);
       // A Windows script travels on stdin, never on the command line (see collect/windows execScript).
-      const verify = windowsHost ? windows.execScript(WINDOWS_SHELL_VERIFY_COMMAND) : { command: SHELL_VERIFY_COMMAND, stdin: undefined };
+      const verify = adapter.shellVerify.invocation();
       const r = await this.execOn(this.shellClient, verify.command, { stdin: verify.stdin, timeoutMs: 30000 });
-      const v = windowsHost ? parseWindowsShellVerification(r.stdout, this.row.shell_user) : parseShellVerification(r.stdout, this.row.shell_user);
+      const v = adapter.shellVerify.parse(r.stdout, this.row.shell_user);
       if (!v.ok) {
         try { this.shellClient.end(); } catch { /* ignore */ }
         this.shellClient = null;
@@ -493,7 +478,7 @@ class HostAgent {
   /** Probes due this poll; marks their tiers as run. */
   dueProbes(now, forceAll) {
     const probes = [];
-    for (const tier of TIERS[this.platform]) {
+    for (const tier of getAdapter(this.platform).collector.tiers) {
       const last = this.tierLast[tier.name];
       let due;
       // Forced/initial polls refresh everything except tiers with an initial delay, which keep their own schedule.
@@ -511,21 +496,21 @@ class HostAgent {
   async poll({ forceAll = false } = {}) {
     this.busy = true;
     const started = Date.now();
-    const lib = this.platform === 'windows' ? windows : linux;
+    const adapter = getAdapter(this.platform);
     const gen0 = this.generation || 0;
     try {
       const client = await this.ensureConnected();
       // First poll after (re)connecting collects everything so widgets fill in.
       const probes = this.dueProbes(started, forceAll || this.polls === 0);
       // Linux sends the script on stdin as well; only the command line differs.
-      const inv = this.platform === 'windows' ? windows.buildCommand(probes) : { command: linux.buildCommand(probes), stdin: linux.SCRIPT };
+      const inv = adapter.collector.buildInvocation(probes);
       const r = await this.execOn(client, inv.command, { stdin: inv.stdin, timeoutMs: 45000 });
       if (r.timedOut) throw new Error(`collection timed out after ${r.durationMs} ms`);
-      const raw = lib.splitSections(r.stdout);
+      const raw = adapter.collector.splitSections(r.stdout);
       if (!Object.keys(raw).length) {
         throw new Error(`no output from collector (exit ${r.exitCode}): ${(r.stderr || '').trim().slice(0, 200)}`);
       }
-      const snap = lib.buildSnapshot(raw, this.state, Date.now());
+      const snap = adapter.collector.buildSnapshot(raw, this.state, Date.now());
       this.state = snap.state;
 
       const stmts = store.buildPollStatements(this.id, snap, Date.now(), this.hashes);

@@ -1,0 +1,23 @@
+{
+  "schema": 1,
+  "id": "linux",
+  "name": "Linux",
+  "version": "1.0.0",
+  "requires": { "api": 1 },
+  "family": "posix",
+  "label": "Linux",
+  "icon": "terminal",
+  "collector": {
+    "tiers": [
+      { "name": "fast", "probes": ["stat", "mem", "load", "temp", "netdev", "diskstats", "gpu"], "periodMs": 0 },
+      { "name": "medium", "probes": ["df", "ip"], "periodMs": 60000 },
+      { "name": "slow", "probes": ["services", "system"], "periodMs": 300000 }
+    ]
+  },
+  "terminal": {
+    "mode": "login-shell",
+    "banner": "\r\n\u001b[32mConnected to server via SSH\u001b[0m\r\n\r\n",
+    "clearLoginBanner": true
+  },
+  "shellVerifyTimeoutMs": 15000
+}

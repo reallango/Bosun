@@ -10,7 +10,7 @@
  * app only reads that stored section: opening a dashboard never starts an SSH command.
  */
 
-const windows = require('./windows');
+const { getAdapter } = require('../os/registry');
 const { parseOutput, shapeData, extractMetrics } = require('../widgets/runtime/data');
 const { collectorApplies, notCollected } = require('../widgets/runtime/cond');
 const scripts = require('./package-state');
@@ -152,16 +152,17 @@ function isDue(collector, last, now, force = false, firstSeen = undefined) {
  */
 async function runCollector(collector, platform, exec) {
   if (collector.script) return scripts.runScriptCollector(collector, platform, exec);
-  const template = platform === 'windows' ? collector.windowsCommand : collector.command;
-  if (!template) return { ok: false, error: 'This widget is not available on Windows hosts' };
-  const inv = platform === 'windows' ? windows.execScript(template) : { command: template };
+  const adapter = getAdapter(platform);
+  const template = collector[adapter.commandField];
+  if (!template) return { ok: false, error: `This widget is not available on ${adapter.manifest.name} hosts` };
+  const inv = adapter.execInvocation(template);
   let r;
   try {
     r = await exec(inv.command, { timeoutMs: collector.timeoutMs, stdin: inv.stdin });
   } catch (err) {
     return { ok: false, error: String((err && err.message) || err).slice(0, 300) };
   }
-  const clean = platform === 'windows' ? windows.cleanPowerShellOutput : (s) => String(s || '');
+  const clean = adapter.cleanOutput;
   const stdout = clean(r.stdout);
   const stderr = clean(r.stderr);
   if (r.timedOut) return { ok: false, error: 'The command timed out' };

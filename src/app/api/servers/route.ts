@@ -6,6 +6,7 @@ import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { SHELL_ACCOUNT_RE } from '@/lib/ssh/shell-account';
 import { visibleServerIds } from '@/lib/permissions/effective';
+import { getAdapter } from '@/lib/os/registry';
 import crypto from 'crypto';
 
 export async function GET(request: NextRequest) {
@@ -70,10 +71,11 @@ export async function POST(request: NextRequest) {
     }
     const serverId = crypto.randomUUID();
     const now = new Date().toISOString();
-    const platformValue = platform === 'windows' ? 'windows' : 'linux';
+    const adapter = getAdapter(platform);
+    const platformValue = adapter.id;
     // Windows runs PowerShell per poll, which costs more than a sh script; poll it less often.
     const configured = Number((await rqlite.query("SELECT value FROM app_config WHERE key = 'poller.default_interval_sec'")).values?.[0]?.[0]) || 15;
-    const pollInterval = platformValue === 'windows' ? Math.max(30, configured) : configured;
+    const pollInterval = adapter.windows ? Math.max(adapter.defaultPollIntervalSec, configured) : configured;
     await rqlite.execute("INSERT INTO servers (id,name,hostname,ssh_port,ssh_user,ssh_key_id,shell_user,shell_key_id,notes,tags,platform,poll_interval_sec,mac_address,mac_address_alt,host_key_fingerprint,created_at,updated_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)", [serverId, name, hostname, ssh_port||22, ssh_user, ssh_key_id||null, shell_user||null, shell_key_id||null, notes||null, JSON.stringify(tags||[]), platformValue, pollInterval, mac, macAlt, hostKey, now, now]);
     await rqlite.execute("INSERT INTO dashboards (id,name,type,server_id,sort_order,created_at,updated_at) VALUES (?,?,'server',?,(SELECT COALESCE(MAX(sort_order),0)+1 FROM dashboards WHERE type='server'),?,?)", [crypto.randomUUID(), name, serverId, now, now]);
     await logAudit({ userId: payload.userId, serverId, action: AuditActions.SERVER_CREATE, status: 'success' });

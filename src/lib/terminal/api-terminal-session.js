@@ -20,9 +20,7 @@ const WebSocket = require('ws');
 const { connect: sshConnect, exec: sshExec, decryptSecret } = require('../collect/ssh');
 const { getMasterKey } = require('../secrets');
 const api = require('./api-terminal');
-const { SHELL_VERIFY_COMMAND, parseShellVerification } = require('../ssh/shell-account');
-const { WINDOWS_SHELL_VERIFY_COMMAND, parseWindowsShellVerification } = require('../ssh/windows-shell-account');
-const { execScript } = require('../collect/windows');
+const { getAdapter } = require('../os/registry');
 
 const usedTokens = new api.UsedTokens();
 const limiter = new api.SessionLimiter();
@@ -93,8 +91,8 @@ async function handleApiTerminal(ws, parsedUrl, deps) {
     const s = await queryRqlite('SELECT hostname, ssh_port, platform, host_key_fingerprint, ssh_user, ssh_key_id, shell_user, shell_key_id FROM servers WHERE id = ?', [payload.serverId]);
     if (!s.length) return fail('Server not found', 4000);
     const [hostname, port, platform, fingerprint, sshUser, sshKeyId, shellUser, shellKeyId] = s[0];
-    const isWindows = platform === 'windows';
-    if (isWindows && payload.target !== 'host') return fail('This terminal is not available on Windows hosts', 4000);
+    const adapter = getAdapter(platform);
+    if (!adapter.apiTerminalSupported && payload.target !== 'host') return fail('This terminal is not available on Windows hosts', 4000);
 
     // Which key and account does this session use? Exactly one, fixed by the token's target.
     const isHost = payload.target === 'host';
@@ -117,13 +115,13 @@ async function handleApiTerminal(ws, parsedUrl, deps) {
     let command = null;
     if (isHost) {
       // Prove, on every open, that the account still has no admin rights.
-      const inv = isWindows ? execScript(WINDOWS_SHELL_VERIFY_COMMAND) : { command: SHELL_VERIFY_COMMAND };
-      const v = await sshExec(client, inv.command, { stdin: inv.stdin, timeoutMs: isWindows ? 30000 : 15000 });
-      const verdict = isWindows ? parseWindowsShellVerification(v.stdout, account) : parseShellVerification(v.stdout, account);
+      const inv = adapter.shellVerify.invocation();
+      const v = await sshExec(client, inv.command, { stdin: inv.stdin, timeoutMs: adapter.shellVerify.timeoutMs });
+      const verdict = adapter.shellVerify.parse(v.stdout, account);
       if (!verdict.ok) return fail('The shell account is not safe to use: ' + verdict.problems.join('; '), 4003);
       // Windows: an interactive PowerShell on a PTY (client.shell() would start cmd.exe). Still the same
       // non-admin account, and nothing else is run.
-      if (isWindows) command = 'powershell -NoLogo -NoProfile';
+      command = adapter.terminal.command;
     } else {
       // The privileged account runs exactly the command the package's terminal action declared and its check pinned (it
       // is in the signed token); nothing else, and no host shell behind it.

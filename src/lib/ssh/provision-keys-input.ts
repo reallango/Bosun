@@ -1,5 +1,6 @@
 /** Validation for cleanup after provisioning: everything but `service_account` is required, and that one has a default. */
 import { DEFAULT_SERVICE_ACCOUNT, SERVICE_ACCOUNT_RE } from './service-account';
+import { getAdapter } from '@/lib/os/registry';
 
 export interface ProvisionKeysInput {
   hostname: string;
@@ -21,7 +22,7 @@ export function parseProvisionKeysInput(body: Record<string, unknown>): Provisio
   const port = Number(body.port) || 22;
   const adminUser = typeof body.admin_username === 'string' ? body.admin_username : '';
   const adminPassword = typeof body.admin_password === 'string' ? body.admin_password : '';
-  const platform = body.platform === 'windows' ? 'windows' : 'linux';
+  const platform = getAdapter(typeof body.platform === 'string' ? body.platform : null).id as 'linux' | 'windows';
   const named = typeof body.service_account === 'string' ? body.service_account.trim() : '';
   const account = named || DEFAULT_SERVICE_ACCOUNT;
   const keepKeyId = typeof body.keep_key_id === 'string' ? body.keep_key_id : '';

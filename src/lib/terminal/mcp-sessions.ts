@@ -16,6 +16,7 @@ import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { loadShellTarget, assertShellAccountSafe } from '@/lib/ssh/shell-target';
 import { loadServerTarget } from '@/lib/ssh/connection-pool';
 import * as sshHelpers from '@/lib/collect/ssh';
+import { getAdapter } from '@/lib/os/registry';
 import { CONTAINER_NAME_RE } from '@/lib/exec/run-command';
 
 export type TerminalAccount = 'user' | 'service';
@@ -331,7 +332,8 @@ async function openSshPty(opts: OpenPtyOptions): Promise<PtyHandle> {
     config = target.config;
     platform = target.platform;
   }
-  if (opts.container && platform === 'windows') throw new TerminalError('Container terminals are not available on Windows hosts', 409, 'SHELL_UNAVAILABLE');
+  const adapter = getAdapter(platform);
+  if (opts.container && adapter.windows) throw new TerminalError('Container terminals are not available on Windows hosts', 409, 'SHELL_UNAVAILABLE');
 
   const fp = await rqlite.query('SELECT host_key_fingerprint FROM servers WHERE id = ?', [opts.serverId]).catch(() => null);
   const expected = (fp?.values?.[0]?.[0] as string | null) || undefined;
@@ -344,7 +346,7 @@ async function openSshPty(opts: OpenPtyOptions): Promise<PtyHandle> {
   const pty = { term: 'xterm-256color', cols: opts.cols, rows: opts.rows };
   const command = opts.container
     ? `docker exec -it ${shq(opts.container)} sh`
-    : platform === 'windows' ? 'powershell -NoLogo -NoProfile' : null;
+    : adapter.terminal.command;
   const stream = await new Promise<PtyStream>((resolve, reject) => {
     const onStream = (err: Error | undefined, value: PtyStream) => (err ? reject(err) : resolve(value));
     if (command) client.exec(command, { pty }, onStream);

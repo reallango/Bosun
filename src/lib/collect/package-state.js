@@ -9,7 +9,7 @@
  * validated against the script's declaration and reach it as data (see widgets/runtime/script-run.js).
  */
 
-const windows = require('./windows');
+const { getAdapter, listAdapters } = require('../os/registry');
 const { parseOutput, shapeData } = require('../widgets/runtime/data');
 const { buildScriptInvocation, parseStateOutput, scriptFileFor, validateParamValues } = require('../widgets/runtime/script-run');
 const { composeScript, includePathsFor } = require('../widgets/runtime/script-compose');
@@ -32,7 +32,8 @@ function scriptSource(spec, scriptId, filesRaw) {
   const files = parseJson(filesRaw);
   if (!script || !files || typeof files !== 'object') return null;
   const texts = {};
-  for (const platform of ['linux', 'windows']) {
+  for (const adapter of listAdapters()) {
+    const platform = adapter.id;
     const file = scriptFileFor(script, platform);
     if (file && typeof files[file] !== 'string') return null;   // a declared file that the package does not hold
     if (!file) { texts[platform] = null; continue; }
@@ -70,12 +71,13 @@ function resolveArgs(argMap, params, config) {
 
 /** The command (and stdin) for a script on a platform, wrapped for exec. */
 function invocationFor(source, platform, values, credentials) {
-  const text = source.texts[platform === 'windows' ? 'windows' : 'linux'];
+  const adapter = getAdapter(platform);
+  const text = source.texts[adapter.id];
   if (!text) return null;
   const stdinParams = Object.entries(source.params || {}).filter(([, p]) => p.type === 'text').map(([n]) => n);
-  const inv = buildScriptInvocation(platform, text, values, { ...(credentials ? { credentials } : {}), stdinParams });
+  const inv = buildScriptInvocation(adapter.id, text, values, { ...(credentials ? { credentials } : {}), stdinParams });
   // On Windows buildScriptInvocation returns the PowerShell text; it goes to the host on stdin.
-  return platform === 'windows' ? windows.execScript(inv.command) : inv;
+  return adapter.execInvocation(inv.command, { stdin: inv.stdin });
 }
 
 /** The secret values inside a BOSUN_CRED_* value (the last tab-separated column of each line). */
@@ -90,7 +92,7 @@ function credentialSecrets(credentials) {
   return out;
 }
 
-const clean = (platform) => (platform === 'windows' ? windows.cleanPowerShellOutput : (s) => String(s || ''));
+const clean = (platform) => getAdapter(platform).cleanOutput;
 
 /**
  * Run a collector whose data comes from a package script. Same result shape as runCollector:
@@ -105,7 +107,7 @@ async function runScriptCollector(collector, platform, exec) {
   } catch (err) {
     return { ok: false, error: String((err && err.message) || err).slice(0, 300) };
   }
-  if (!inv) return { ok: false, error: `This widget is not available on ${platform === 'windows' ? 'Windows' : 'Linux'} hosts` };
+  if (!inv) return { ok: false, error: `This widget is not available on ${getAdapter(platform).manifest.name} hosts` };
   let r;
   try {
     r = await exec(inv.command, { timeoutMs: collector.timeoutMs, stdin: inv.stdin });
@@ -179,7 +181,7 @@ function isStateDue(probe, last, firstSeen, now, force = false) {
 /** Run a probe: `{ ok: true, data }` with the typed object, or `{ ok: false, error }`. */
 async function runStateProbe(probe, platform, exec, values = {}, credentials, opts = {}) {
   const inv = invocationFor(probe.script, platform, values, credentials);
-  if (!inv) return { ok: false, error: `This widget is not available on ${platform === 'windows' ? 'Windows' : 'Linux'} hosts` };
+  if (!inv) return { ok: false, error: `This widget is not available on ${getAdapter(platform).manifest.name} hosts` };
   let r;
   try {
     r = await exec(inv.command, { timeoutMs: probe.timeoutMs, stdin: inv.stdin });

@@ -1,0 +1,77 @@
+/** Types for the runtime PlatformAdapter (src/lib/os/adapter.js). */
+
+export interface OsTier {
+  name: string;
+  probes: string[];
+  periodMs: number;
+}
+
+export interface OsTerminal {
+  mode: 'login-shell' | 'exec';
+  command?: string;
+  banner: string;
+  clearLoginBanner: boolean;
+}
+
+export interface OsManifest {
+  schema: 1;
+  id: string;
+  name: string;
+  version: string;
+  requires: { api: number };
+  family: 'posix' | 'powershell';
+  label: string;
+  icon: string;
+  collector: { tiers: OsTier[] };
+  terminal: OsTerminal;
+  shellVerifyTimeoutMs: number;
+}
+
+export interface ExecInvocation {
+  command: string;
+  stdin?: string;
+}
+
+export interface ShellVerify {
+  timeoutMs: number;
+  invocation(): ExecInvocation;
+  parse(stdout: string, account: string): { ok: boolean; problems: string[] };
+}
+
+export interface Collector {
+  tiers: OsTier[];
+  /** The command and stdin that run the given probes, exactly as poller.js builds them today. */
+  buildInvocation(probes: string[]): ExecInvocation;
+  splitSections(stdout: string): Record<string, string>;
+  buildSnapshot(raw: Record<string, unknown>, prev: unknown, now?: number): unknown;
+}
+
+export interface PlatformAdapter {
+  id: string;
+  family: 'posix' | 'powershell';
+  manifest: OsManifest;
+  /** True for the PowerShell family. */
+  windows: boolean;
+  /** True for the POSIX family. */
+  linux: boolean;
+  /** Whether command terminals over the API are supported (today: POSIX only). */
+  apiTerminalSupported: boolean;
+  /** The action field that holds the host command. */
+  commandField: 'command' | 'windowsCommand';
+  defaultPollIntervalSec: number;
+  pollIntervalSec(configured: number): number;
+  terminal: OsTerminal & { command: string | null };
+  execInvocation(command: string, opts?: { stdin?: string }): ExecInvocation;
+  cleanOutput(text: string): string;
+  quote(value: string): string;
+  collector: Collector;
+  shellVerify: ShellVerify;
+  powerCommand(action: 'shutdown' | 'restart'): string;
+  /** Wrap a command so the host stops it at its own deadline. */
+  remoteTimeout(command: string, timeoutMs: number): string;
+}
+
+export const NO_SUDO_MARKER: string;
+export function buildAdapter(manifest: OsManifest): PlatformAdapter;
+export function adaptersById(): Map<string, PlatformAdapter>;
+export function clearAdapterCache(): void;
