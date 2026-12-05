@@ -364,7 +364,8 @@
                 "field": "data.cpu.temperatureStatus",
                 "equals": "ok"
               },
-              "text": "Load {data.cpu.loadAvg1} / {data.cpu.loadAvg5} / {data.cpu.loadAvg15}  ·  {data.cpu.temperature}°C  ·  swap {data.memory.swapUsedMB} MB"
+              "text": "Load {data.cpu.loadAvg1} / {data.cpu.loadAvg5} / {data.cpu.loadAvg15}  ·  {data.cpu.temperature}°C  ·  swap {data.memory.swapUsedMB} MB",
+              "hideBelow": "sm"
             },
             {
               "type": "text",
@@ -372,7 +373,8 @@
                 "field": "data.cpu.temperatureStatus",
                 "equals": "no_sensor"
               },
-              "text": "Load {data.cpu.loadAvg1} / {data.cpu.loadAvg5} / {data.cpu.loadAvg15}  ·  no CPU sensor  ·  swap {data.memory.swapUsedMB} MB"
+              "text": "Load {data.cpu.loadAvg1} / {data.cpu.loadAvg5} / {data.cpu.loadAvg15}  ·  no CPU sensor  ·  swap {data.memory.swapUsedMB} MB",
+              "hideBelow": "sm"
             },
             {
               "type": "text",
@@ -380,7 +382,8 @@
                 "field": "data.cpu.temperatureStatus",
                 "exists": false
               },
-              "text": "Load {data.cpu.loadAvg1} / {data.cpu.loadAvg5} / {data.cpu.loadAvg15}  ·  swap {data.memory.swapUsedMB} MB"
+              "text": "Load {data.cpu.loadAvg1} / {data.cpu.loadAvg5} / {data.cpu.loadAvg15}  ·  swap {data.memory.swapUsedMB} MB",
+              "hideBelow": "sm"
             },
             {
               "type": "text",
@@ -388,7 +391,8 @@
                 "field": "data.cpu.temperatureHelper",
                 "equals": "stale"
               },
-              "text": "sensor helper not running"
+              "text": "sensor helper not running",
+              "hideBelow": "sm"
             },
             {
               "type": "buttons",

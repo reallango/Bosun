@@ -318,7 +318,8 @@
                   {
                     "title": "Used",
                     "value": "{usedMB}",
-                    "format": "mb"
+                    "format": "mb",
+                    "hideBelow": "sm"
                   },
                   {
                     "title": "Size",
@@ -345,7 +346,8 @@
                   "label": "Mounts",
                   "value": "{data.disks.length}"
                 }
-              ]
+              ],
+              "hideBelow": "sm"
             }
           ]
         }
