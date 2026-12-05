@@ -1,0 +1,1 @@
+{{#adminIsRoot}}useradd -m -s /bin/bash {{groupFlag}}{{account}}{{/adminIsRoot}}{{^adminIsRoot}}echo '{{adminPassword:shqBody}}' | sudo -S useradd -m -s /bin/bash {{groupFlag}}{{account}}{{/adminIsRoot}}

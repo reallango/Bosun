@@ -40,6 +40,7 @@ const FULL_ACCESS_ONLY_ROUTES = new Set([
   'servers/[serverId]/portainer/detach', 'servers/[serverId]/portainer/import',
   'servers/[serverId]/portainer/stacks', 'system/update',
   'users', 'users/[userId]', 'users/[userId]/groups',
+  'os-packages/import',
   'widget-packages', 'widget-packages/[id]', 'widget-packages/[id]/export',
   'widget-packages/[id]/secrets', 'widget-packages/available', 'widget-packages/import',
   'widget-packages/install', 'widget-packages/settings',
@@ -120,6 +121,32 @@ export function restTools(): CatalogTool[] {
     def({
       name: 'os_packages_list', title: 'List installed OS packages', method: 'GET', route: 'os-packages', readOnly: true,
       description: 'List the platform ids a server may use, with their labels and manifest hints. Holds no secrets.',
+    }),
+    def({
+      name: 'os_packages_get', title: 'Get an OS package', method: 'GET', route: 'os-packages/[id]',
+      path: { id: 'package_id' }, readOnly: true,
+      description: 'One OS package: its manifest summary, file names/sizes/hashes and the servers using it.',
+      properties: { package_id: ID('OS package') }, required: ['package_id'],
+    }),
+    def({
+      name: 'os_package_remove', title: 'Remove an OS package', method: 'DELETE', route: 'os-packages/[id]',
+      path: { id: 'package_id' }, query: [{ arg: 'force', trueValue: '1' }], destructive: true,
+      confirmText: 'The OS package is removed; hosts of that platform show "Unknown platform" until it is installed again.',
+      description: 'Remove a third-party OS package. The bundled Linux and Windows packages cannot be removed, and a package servers still use needs force=true. Full access (a Full access API key or a signed-in user). Requires confirm: true.',
+      properties: { package_id: ID('OS package'), force: bool('Remove it even though servers use it.') },
+      required: ['package_id'],
+    }),
+    def({
+      name: 'os_package_import', title: 'Import an OS package', method: 'POST', route: 'os-packages/import',
+      query: [{ arg: 'review', trueValue: '1' }, 'token'], binary: 'raw', destructive: true,
+      confirmText: 'Importing installs the package\'s scripts on this Bosun.',
+      description: 'Import an OS package zip. Send the zip as base64 in content_base64. Use review=true first to get the file hashes and the review token, then send the same zip with that token. Full access (a Full access API key or a signed-in user). Requires confirm: true.',
+      properties: {
+        content_base64: str('The package zip, base64-encoded.', { minLength: 1 }),
+        review: bool('Validate and describe the package without installing it.'),
+        token: str('The review token returned by review=true.'),
+      },
+      required: ['content_base64'],
     }),
     def({
       name: 'server_create', title: 'Add a server', method: 'POST', route: 'servers', openWorld: true,
@@ -1073,6 +1100,15 @@ export function restTools(): CatalogTool[] {
 
     // ---- Settings, system, database and cluster --------------------------------------------------------------
     def({
+      name: 'collection_mode_get', title: 'Get the metric collection mode', method: 'GET', route: 'os-packages/collection-mode',
+      readOnly: true, description: 'How the poller collects metrics: legacy (default), shadow (compare both) or package. Admin only.',
+    }),
+    def({
+      name: 'collection_mode_update', title: 'Set the metric collection mode', method: 'PUT', route: 'os-packages/collection-mode',
+      description: 'Change how the poller collects metrics. Shadow writes the legacy result and also runs the package path on the same poll, which doubles the SSH commands per poll. Admin only.',
+      properties: { mode: str('Collection mode.', { enum: ['legacy', 'shadow', 'package'] }) }, required: ['mode'],
+    }),
+    def({
       name: 'smtp_settings_get', title: 'Get SMTP settings', method: 'GET', route: 'settings/smtp',
       readOnly: true, description: 'SMTP settings (the password is not returned). Full access only.',
     }),
@@ -1102,6 +1138,16 @@ export function restTools(): CatalogTool[] {
         sender: str('Sender mode.', { enum: ['auto', 'local_server', 'container'] }),
         local_server_id: str('Local server id.'), node_host_server_id: str('Node host server id.'),
       },
+    }),
+    def({
+      name: 'os_provisioning_mode_get', title: 'Get the OS provisioning mode', method: 'GET', route: 'os-packages/provisioning-mode',
+      readOnly: true, description: 'How new servers are provisioned: legacy code or the steps in the OS package. Admin only.',
+    }),
+    def({
+      name: 'os_provisioning_mode_update', title: 'Set the OS provisioning mode', method: 'PUT', route: 'os-packages/provisioning-mode',
+      description: 'Switch how new servers are provisioned. Test on a throwaway host first. Admin only.',
+      properties: { mode: str('Provisioning mode.', { enum: ['legacy', 'package'] }) },
+      required: ['mode'],
     }),
     def({
       name: 'system_health', title: 'System health', method: 'GET', route: 'system/health',

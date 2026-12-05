@@ -7,12 +7,14 @@
  * and scripts, moved essentially verbatim from their old homes.
  */
 import { getAdapter } from './registry';
+import { readOsFile } from './loader';
+import { parseDetectOutput } from './detect-output';
+import type { PlatformAdapter } from './adapter';
 import { sshPool, type SSHConnectionConfig } from '@/lib/ssh/connection-pool';
 import type { DetectedOs } from '@/lib/ssh/detect';
-import { execScript } from '@/lib/collect/windows';
 import {
-  isWolInstalledLinux, isWolInstalledWindows, wolInstallPlanLinux, wolInstallPlanWindows,
-  wakeViaLinuxHost, wakeViaWindowsHost, type WolRun, type WolInstallPlan, type HostWakeOutcome,
+  isWolInstalled, selectWolInstallPlan, wakeViaHost,
+  type WolRun, type WolInstallPlan, type HostWakeOutcome,
 } from '@/lib/network/host-wol';
 import type { SshAuth } from '@/lib/ssh/admin-exec';
 import * as linuxProvision from './provision-linux';
@@ -25,6 +27,23 @@ export type { SetupResult, RunResult, KeyCommand, ShellAccountCommand } from './
 export interface WolContext {
   run: WolRun;
   runPS: WolRun;
+}
+
+/** The detected fields plus the platform the adapter corrected, if any (null leaves the stored value). */
+export interface DetectedOsResult {
+  os: DetectedOs;
+  platform: string | null;
+}
+
+/** The result of trying to install the Wake-on-LAN utility from the package's plan. */
+export interface WolInstallResult {
+  supported: boolean;
+  command: string | null;
+  note?: string;
+  /** The install command's failure detail, when it failed. */
+  error?: string;
+  /** Whether the utility is present after the install attempt. */
+  installed: boolean;
 }
 
 export interface ProvisionAdapter {
@@ -66,64 +85,31 @@ export interface ProvisionAdapter {
 
 export interface WebAdapter {
   windows: boolean;
-  /** The OS-specific half of `detectServerOs`; the shared function keeps the servers UPDATE and the return type. */
-  detect(serverId: string, sshConfig: SSHConnectionConfig): Promise<DetectedOs>;
+  /** The package's detection script, parsed; the shared function keeps the servers UPDATE and the return type. */
+  detect(serverId: string, sshConfig: SSHConnectionConfig): Promise<DetectedOsResult>;
   wol: {
+    /** The package's "is the utility installed" command. */
+    checkCommand: string;
     isInstalled(run: WolRun): Promise<boolean>;
     installPlan(osType: string | null): WolInstallPlan;
+    install(ctx: WolContext, osType: string | null): Promise<WolInstallResult>;
     wake(ctx: WolContext, mac: string, broadcast: string, port: number): Promise<HostWakeOutcome>;
   };
   provision: ProvisionAdapter;
 }
 
-async function detectWindows(serverId: string, sshConfig: SSHConnectionConfig): Promise<DetectedOs> {
-  const runPS = async (script: string) => {
-    const inv = execScript(script);
-    return sshPool.executeCommand(serverId, sshConfig, inv.command, { stdin: inv.stdin });
-  };
-  const script = "[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $os = Get-CimInstance Win32_OperatingSystem; $cpu = Get-CimInstance Win32_Processor | Select-Object -First 1; [pscustomobject]@{ caption=$os.Caption; version=$os.Version; arch=$os.OSArchitecture; cpu=$cpu.Name; cores=[int]$cpu.NumberOfCores; ramMB=[math]::Round([double]$os.TotalVisibleMemorySize/1024) } | ConvertTo-Json -Compress";
-  const r = await runPS(script);
-  let d: any = {};
-  try { d = JSON.parse(r.stdout.trim()); } catch {}
-  return {
-    os_type: 'windows',
-    os_version: d.version || '',
-    os_codename: '',
-    kernel_version: d.version || '',
-    cpu_model: d.cpu || 'Unknown',
-    cpu_cores: d.cores || 1,
-    total_ram_mb: d.ramMB || 0,
-  };
-}
-
-async function detectLinux(serverId: string, sshConfig: SSHConnectionConfig): Promise<DetectedOs> {
-  const run = async (cmd: string) => sshPool.executeCommand(serverId, sshConfig, cmd);
-
-  const unraid = await run('cat /etc/unraid-version 2>/dev/null');
-  let osType = 'generic', osVer = '', osCn = '';
-  if (unraid.exitCode === 0 && unraid.stdout.trim()) {
-    osType = 'unraid'; osVer = unraid.stdout.match(/version="?([^"\n]+)"?/)?.[1] || '';
-  } else {
-    const osr = await run('cat /etc/os-release');
-    const p: Record<string, string> = {};
-    osr.stdout.split('\n').forEach(l => { const [k, ...v] = l.split('='); if (k && v.length) p[k.trim()] = v.join('=').replace(/"/g, '').trim(); });
-    const id = (p['ID'] || '').toLowerCase();
-    osType = ['ubuntu', 'pop', 'linuxmint'].includes(id) ? 'ubuntu' : ['debian', 'raspbian'].includes(id) ? 'debian' : id || 'generic';
-    osVer = p['VERSION_ID'] || ''; osCn = p['VERSION_CODENAME'] || '';
-  }
-  const [kern, cpu, mem] = await Promise.all([run('uname -r'), run('lscpu 2>/dev/null||cat /proc/cpuinfo|head -20'), run('cat /proc/meminfo')]);
-  let cpuModel = 'Unknown', cores = 1;
-  cpu.stdout.split('\n').forEach(l => { if (l.startsWith('Model name:')) cpuModel = l.split(':')[1]?.trim() || cpuModel; if (l.startsWith('CPU(s):')) cores = parseInt(l.split(':')[1]?.trim() || '1', 10); });
-  const mm = mem.stdout.match(/MemTotal:\s+(\d+)/);
-  const ram = mm ? Math.round(parseInt(mm[1], 10) / 1024) : 0;
-  return {
-    os_type: osType,
-    os_version: osVer,
-    os_codename: osCn,
-    kernel_version: kern.stdout.trim(),
-    cpu_model: cpuModel,
-    cpu_cores: cores,
-    total_ram_mb: ram,
+/**
+ * Run the package's detection script through its own transport and parse the canonical lines.
+ * Core supplies no detection commands: the script path and output shape come from the package.
+ */
+function detectWith(adapter: PlatformAdapter) {
+  return async (serverId: string, sshConfig: SSHConnectionConfig): Promise<DetectedOsResult> => {
+    const script = readOsFile(adapter.id, adapter.manifest.detect.script);
+    const inv = adapter.execInvocation(script);
+    const r = await sshPool.executeCommand(serverId, sshConfig, inv.command, { stdin: inv.stdin });
+    const fallbackOsType = adapter.family === 'powershell' ? adapter.id : 'generic';
+    const os = parseDetectOutput(adapter.cleanOutput(r.stdout), { os_type: fallbackOsType });
+    return { os, platform: adapter.family === 'powershell' ? adapter.id : null };
   };
 }
 
@@ -199,21 +185,37 @@ function windowsProvisionAdapter(): ProvisionAdapter {
 
 /** The web-side adapter for a platform (anything but exactly `'windows'` is Linux, as in getAdapter). */
 export function getWebAdapter(platform?: string | null): WebAdapter {
-  const windows = getAdapter(platform).windows;
+  const adapter = getAdapter(platform);
+  const windows = adapter.windows;
+  const wol = adapter.manifest.wol;
   return {
     windows,
-    detect: windows ? detectWindows : detectLinux,
-    wol: windows
-      ? {
-        isInstalled: isWolInstalledWindows,
-        installPlan: () => wolInstallPlanWindows(),
-        wake: (ctx, mac, broadcast, port) => wakeViaWindowsHost(ctx.runPS, mac, broadcast, port),
-      }
-      : {
-        isInstalled: isWolInstalledLinux,
-        installPlan: (osType) => wolInstallPlanLinux(osType),
-        wake: (ctx, mac, broadcast, port) => wakeViaLinuxHost(ctx.run, mac, broadcast, port),
+    detect: detectWith(adapter),
+    wol: {
+      checkCommand: wol.check,
+      isInstalled: (run) => isWolInstalled(run, wol.check),
+      installPlan: (osType) => selectWolInstallPlan(wol, osType),
+      async install(ctx, osType) {
+        const plan = selectWolInstallPlan(wol, osType);
+        if (!plan.supported || !plan.command) {
+          return { supported: false, command: plan.command, note: plan.note, installed: false };
+        }
+        const run = windows ? ctx.runPS : ctx.run;
+        let command = plan.command;
+        if (wol.install) {
+          const asRoot = (await run(wol.install.rootCheck)).stdout.trim() === '0';
+          if (!asRoot) command = `${wol.install.sudoPrefix || ''}${command}`;
+        }
+        const r = await run(command);
+        if (r.exitCode !== 0) {
+          const detail = (r.stderr || r.stdout).trim() || `exit code ${r.exitCode}`;
+          return { supported: true, command: plan.command, error: detail, installed: false };
+        }
+        const installed = await isWolInstalled(run, wol.check);
+        return { supported: true, command: plan.command, installed };
       },
+      wake: (ctx, mac, broadcast, port) => wakeViaHost(windows ? ctx.runPS : ctx.run, mac, broadcast, port, wol.check),
+    },
     provision: windows ? windowsProvisionAdapter() : linuxProvisionAdapter(),
   };
 }

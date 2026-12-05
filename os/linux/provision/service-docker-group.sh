@@ -1,0 +1,1 @@
+getent group docker >/dev/null 2>&1 || exit 3; usermod -aG docker {{account}}

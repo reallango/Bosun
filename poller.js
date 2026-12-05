@@ -30,6 +30,9 @@
 const http = require('http');
 const crypto = require('crypto');
 const { findAdapter, getAdapter } = require('./src/lib/os/registry');
+const { COLLECTION_MODE_KEY, DEFAULT_COLLECTION_MODE, parseCollectionMode } = require('./src/lib/os/collection-mode');
+const { compareSnapshots, ShadowLogLimiter } = require('./src/lib/os/shadow');
+const { startInstalledRefresh } = require('./src/lib/os/db-source');
 const ssh = require('./src/lib/collect/ssh');
 /** The probe tiers now live in the OS packages; kept as an export for existing callers. */
 const TIERS = { linux: getAdapter('linux').collector.tiers, windows: getAdapter('windows').collector.tiers };
@@ -57,6 +60,41 @@ const MAX_BACKOFF_MS = 5 * 60 * 1000;
 
 const log = (...a) => console.log('[Poller]', ...a);
 const warn = (...a) => console.warn('[Poller]', ...a);
+
+// --------------------------------------------------------- collection mode ---
+
+/** Current `os.collection_mode` (default legacy). Re-read when servers reload, at most every 15 s. */
+let collectionMode = DEFAULT_COLLECTION_MODE;
+let collectionModeAt = 0;
+let unknownCollectionMode = null;
+const shadowLimiter = new ShadowLogLimiter({ maxLines: 5, windowMs: 10 * 60 * 1000 });
+
+function getCollectionMode() {
+  return collectionMode;
+}
+
+/** Set the cached mode from a stored value (used by the refresh and by tests). */
+function setCollectionMode(value) {
+  collectionMode = parseCollectionMode(value).mode;
+  return collectionMode;
+}
+
+async function refreshCollectionMode(now = Date.now()) {
+  if (now - collectionModeAt < 15000) return collectionMode;
+  collectionModeAt = now;
+  try {
+    const rows = await query('SELECT value FROM app_config WHERE key = ?', [COLLECTION_MODE_KEY]);
+    const parsed = parseCollectionMode(rows[0] && rows[0].value);
+    if (parsed.unknown && parsed.value !== unknownCollectionMode) {
+      unknownCollectionMode = parsed.value;
+      warn(`unknown ${COLLECTION_MODE_KEY} "${parsed.value}"; using legacy collection`);
+    }
+    setCollectionMode(parsed.mode);
+  } catch (err) {
+    warn('collection mode read failed:', err.message);
+  }
+  return collectionMode;
+}
 
 /** The error text for a host whose platform is not an installed OS package, or null when it is. */
 function unknownPlatformError(platform) {
@@ -185,6 +223,11 @@ class HostAgent {
     this.client = null;
     this.connecting = null;
     this.state = null; // counters from the previous poll
+    this.shadowState = null; // counters from the previous shadow (package-path) poll
+    this.shadowPolls = 0;
+    this.shadowDiffs = 0;
+    this.lastShadowDiff = null;
+    this.lastShadowError = null;
     this.hashes = new Map();
     this.tierLast = {};
     this.started = Date.now();
@@ -209,6 +252,7 @@ class HostAgent {
       log(`${row.name}: connection settings changed, reconnecting`);
       this.close();
       this.state = null;
+      this.shadowState = null;
     }
   }
 
@@ -522,16 +566,23 @@ class HostAgent {
       const client = await this.ensureConnected();
       // First poll after (re)connecting collects everything so widgets fill in.
       const probes = this.dueProbes(started, forceAll || this.polls === 0);
+      // legacy is the default; package uses the package probe file and normalizer. A package with no legacy path
+      // (a third-party OS) always collects through its package.
+      const mode = getCollectionMode();
+      const legacy = adapter.collector.legacy;
+      const usePackage = mode === 'package' || !legacy;
+      const path = usePackage ? adapter.collector : legacy;
       // Linux sends the script on stdin as well; only the command line differs.
-      const inv = adapter.collector.buildInvocation(probes);
+      const inv = path.buildInvocation(probes);
       const r = await this.execOn(client, inv.command, { stdin: inv.stdin, timeoutMs: 45000 });
       if (r.timedOut) throw new Error(`collection timed out after ${r.durationMs} ms`);
-      const raw = adapter.collector.splitSections(r.stdout);
+      const raw = path.splitSections(r.stdout);
       if (!Object.keys(raw).length) {
         throw new Error(`no output from collector (exit ${r.exitCode}): ${(r.stderr || '').trim().slice(0, 200)}`);
       }
-      const snap = adapter.collector.buildSnapshot(raw, this.state, Date.now());
+      const snap = path.buildSnapshot(raw, this.state, Date.now());
       this.state = snap.state;
+      const shadow = mode === 'shadow' && !!legacy;
 
       const stmts = store.buildPollStatements(this.id, snap, Date.now(), this.hashes);
       // Wake-on-LAN MACs: filled from the host's NICs while still unset.
@@ -577,6 +628,7 @@ class HostAgent {
       this.polls++;
       this.lastDurationMs = Date.now() - started;
       this.nextDue = started + this.intervalMs;
+      if (shadow) await this.runShadow(adapter, probes, snap);
       this.collectPackages(client, forceAll || this.polls === 1);
     } catch (err) {
       this.failures++;
@@ -587,6 +639,7 @@ class HostAgent {
       // A failed exec usually means a dead connection; start clean next time.
       this.close();
       this.state = null;
+      this.shadowState = null;
       this.tierLast = {};
       this.polls = 0;
       const offline = this.failures >= 2 || err.code === 'HOST_KEY_MISMATCH' ? 0 : 1;
@@ -602,12 +655,54 @@ class HostAgent {
     }
   }
 
+  /**
+   * Shadow mode: run the package path on the same poll and compare it with the legacy snapshot that was written.
+   * It keeps its own counter state, never touches the legacy result, and a failure is only logged. Returns the
+   * legacy snapshot unchanged (the caller can rely on that even when the package path throws).
+   */
+  async runShadow(adapter, probes, legacySnap) {
+    this.shadowPolls = (this.shadowPolls || 0) + 1;
+    try {
+      const inv = adapter.collector.buildInvocation(probes);
+      const r = await this.execOn(this.client, inv.command, { stdin: inv.stdin, timeoutMs: 45000 });
+      if (r.timedOut) throw new Error(`shadow collection timed out after ${r.durationMs} ms`);
+      const raw = adapter.collector.splitSections(r.stdout);
+      if (!Object.keys(raw).length) {
+        throw new Error(`no output from shadow collector (exit ${r.exitCode}): ${(r.stderr || '').trim().slice(0, 200)}`);
+      }
+      const snap = adapter.collector.buildSnapshot(raw, this.shadowState, Date.now());
+      this.shadowState = snap.state;
+      const diffs = compareSnapshots(legacySnap, snap);
+      if (diffs.length) {
+        this.shadowDiffs = (this.shadowDiffs || 0) + diffs.length;
+        this.lastShadowDiff = { at: new Date().toISOString(), count: diffs.length, sample: diffs.slice(0, 5) };
+        const allowed = shadowLimiter.take(this.id, Math.min(diffs.length, 5));
+        if (allowed > 0) {
+          warn(`${this.row.name}: shadow collection differs in ${diffs.length} field(s): ${diffs.slice(0, allowed).join('; ')}`);
+        }
+      }
+      this.lastShadowError = null;
+    } catch (err) {
+      // A broken package path is what shadow mode is meant to reveal, but it must never affect the legacy result.
+      this.lastShadowError = String((err && err.message) || err).slice(0, 300);
+      warn(`${this.row.name}: shadow collection failed (legacy result unaffected): ${this.lastShadowError}`);
+    }
+    return legacySnap;
+  }
+
   status() {
-    return {
+    const status = {
       id: this.id, name: this.row.name, platform: this.platform, connected: !!this.client,
       intervalSec: this.intervalMs / 1000, failures: this.failures, lastPollAt: this.lastPollAt,
       lastDurationMs: this.lastDurationMs, lastError: this.lastError, nextDueInSec: Math.max(0, Math.round((this.nextDue - Date.now()) / 1000)),
     };
+    if (getCollectionMode() === 'shadow') {
+      status.shadowPolls = this.shadowPolls || 0;
+      status.shadowDiffs = this.shadowDiffs || 0;
+      status.lastShadowDiff = this.lastShadowDiff || null;
+      if (this.lastShadowError) status.lastShadowError = this.lastShadowError;
+    }
+    return status;
   }
 }
 
@@ -708,6 +803,7 @@ async function dispatchNtfy(now) {
 }
 
 async function syncServers() {
+  await refreshCollectionMode();
   const rows = await query(
     'SELECT id, name, hostname, ssh_port, ssh_user, ssh_key_id, shell_user, shell_key_id, platform, poll_enabled, poll_interval_sec, ' +
     'is_online, last_seen, host_key_fingerprint, poll_requested_at, capabilities FROM servers');
@@ -869,6 +965,8 @@ async function main() {
     log('waiting for the database schema (the web app creates it on startup)...');
     await new Promise(r => setTimeout(r, 3000));
   }
+  // The installed OS packages, so adapters come from the effective package (built-ins stay available regardless).
+  startInstalledRefresh(query);
   setInterval(tick, TICK_MS);
   tick();
 }
@@ -887,4 +985,7 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { HostAgent, TIERS, unknownPlatformError, unknownPlatformStatement };
+module.exports = {
+  HostAgent, TIERS, unknownPlatformError, unknownPlatformStatement,
+  getCollectionMode, setCollectionMode, refreshCollectionMode, parseCollectionMode,
+};
