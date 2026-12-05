@@ -20,6 +20,7 @@ const crypto = require('crypto');
 const { OS_API_LEVEL, osApiLevelProblem } = require('./api-level');
 const { manifestSourceProblem } = require('./manifest-source-rules');
 const { validateDetectPowerSection } = require('./manifest-detect-power');
+const { validateCollectorSection } = require('./manifest-collector');
 
 /** Package ids: lowercase, start with a letter, 2-40 characters. */
 const OS_ID_RE = /^[a-z][a-z0-9_]{1,39}$/;
@@ -105,6 +106,7 @@ function validateOsManifest(raw, opts = {}) {
     }
     if (!Number.isFinite(tier.periodMs) || tier.periodMs < 0) return fail(`tier "${tier.name}" needs periodMs`);
   }
+  const collectorProblem = validateCollectorSection(raw, opts); if (collectorProblem) return fail(collectorProblem);
 
   if (!isObject(raw.terminal)) return fail('terminal is required');
   if (!TERMINAL_MODES.includes(raw.terminal.mode)) return fail('terminal.mode must be login-shell or exec');

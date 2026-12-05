@@ -54,7 +54,11 @@ import { installOsPackage, removeOsPackage, OsPackageError } from './package-sto
 const linuxManifest = (): Record<string, unknown> =>
   JSON.parse(fs.readFileSync(path.join(process.cwd(), 'os', 'linux', 'os.json'), 'utf8'));
 
-const freebsdManifest = (version = '2.0.0') => ({ ...linuxManifest(), id: 'freebsd', name: 'FreeBSD', version });
+// A third-party package may only name the canonical normalizer (phase 4).
+const freebsdManifest = (version = '2.0.0') => {
+  const m = linuxManifest();
+  return { ...m, id: 'freebsd', name: 'FreeBSD', version, collector: { ...(m.collector as object), normalizer: 'canonical' } };
+};
 
 function stored(id: string, manifest: Record<string, unknown>, opts: { source?: string; protected?: number } = {}) {
   db.rows.set(id, {
@@ -78,10 +82,13 @@ describe('OS package protections', () => {
   });
 
   it('refuses an upload at or below the image version (the floor)', async () => {
-    const manifest = { ...linuxManifest(), version: '1.0.0' };
+    // An upload may only name the canonical normalizer (phase 4), so the floor is what is under test here.
+    const base = linuxManifest() as { collector: object };
+    const canonical = { ...base.collector, normalizer: 'canonical' };
+    const manifest = { ...base, version: '1.0.0', collector: canonical };
     await expect(installOsPackage({ manifest: manifest as never, files: {}, source: 'upload' }))
       .rejects.toMatchObject({ status: 409, code: 'VERSION_FLOOR' });
-    const newer = { ...linuxManifest(), version: '1.0.1' };
+    const newer = { ...base, version: '1.0.1', collector: canonical };
     const result = await installOsPackage({ manifest: newer as never, files: {}, source: 'upload' });
     expect(result.version).toBe('1.0.1');
     expect(result.protected).toBe(true);

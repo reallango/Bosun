@@ -60,7 +60,9 @@ const linuxManifest = (version: string) => {
 };
 
 function storedRow(id: string, version: string, source: string): Record<string, unknown> {
-  const m = id === 'linux' ? linuxManifest(version) : { ...linuxManifest(version), id, name: 'Windows', family: 'powershell' };
+  const base = id === 'linux' ? linuxManifest(version) : { ...linuxManifest(version), id, name: 'Windows', family: 'powershell' };
+  // Only bundled first-party packages may name linux-proc/windows-cim (phase 4); an upload uses the canonical one.
+  const m = source === 'bundled' ? base : { ...base, collector: { ...base.collector, normalizer: 'canonical' } };
   return {
     id, name: m.name, version, description: '', author: '', source,
     source_ref: null, source_repo: null, manifest: JSON.stringify(m), files: '{}', protected: 1,

@@ -24,7 +24,7 @@ import { writeZip } from '@/lib/widgets/zip';
 const manifest = (extra: Record<string, unknown> = {}) => ({
   schema: 1, id: 'freebsd', name: 'FreeBSD', version: '2.0.0', requires: { api: 1 },
   family: 'posix', label: 'FreeBSD', icon: 'terminal',
-  collector: { tiers: [{ name: 'fast', probes: ['stat'], periodMs: 0 }] },
+  collector: { tiers: [{ name: 'fast', probes: ['stat'], periodMs: 0 }], probes: 'collect/probes.sh', normalizer: 'canonical' },
   terminal: { mode: 'login-shell', banner: '', clearLoginBanner: true },
   shellVerifyTimeoutMs: 15000,
   // Phase 3 made these sections part of every package.
@@ -62,7 +62,7 @@ describe('POST /api/os-packages/import review', () => {
   });
 
   it('warns that an import may only use the canonical normalizer', async () => {
-    const res = await postZip(validZip({ collector: { normalizer: 'linux-proc', tiers: [{ name: 'fast', probes: [], periodMs: 0 }] } }), '?review=1');
+    const res = await postZip(validZip({ collector: { normalizer: 'linux-proc', probes: 'collect/probes.sh', tiers: [{ name: 'fast', probes: [], periodMs: 0 }] } }), '?review=1');
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.data.warnings.join(' ')).toContain('canonical');
@@ -130,7 +130,7 @@ describe('POST /api/os-packages/import validation', () => {
   });
 
   it('rejects a package that names a normalizer an import may not use', async () => {
-    const zip = validZip({ collector: { normalizer: 'linux-proc', tiers: [{ name: 'fast', probes: [], periodMs: 0 }] } });
+    const zip = validZip({ collector: { normalizer: 'linux-proc', probes: 'collect/probes.sh', tiers: [{ name: 'fast', probes: [], periodMs: 0 }] } });
     const review = await (await postZip(zip, '?review=1')).json();
     const res = await postZip(zip, `?token=${encodeURIComponent(review.data.token)}`);
     expect(res.status).toBe(422);

@@ -8,6 +8,8 @@
   "label": "Linux",
   "icon": "terminal",
   "collector": {
+    "probes": "collect/probes.sh",
+    "normalizer": "linux-proc",
     "tiers": [
       { "name": "fast", "probes": ["stat", "mem", "load", "temp", "netdev", "diskstats", "gpu"], "periodMs": 0 },
       { "name": "medium", "probes": ["df", "ip"], "periodMs": 60000 },

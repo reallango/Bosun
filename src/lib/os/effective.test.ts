@@ -73,7 +73,9 @@ describe('effective OS packages', () => {
 
   it('shows a third-party id only while the DB row is present', () => {
     expect(loadOsPackages().map(p => p.id)).toEqual(['linux', 'windows']);
-    const manifest = { ...linuxManifest(), id: 'freebsd', name: 'FreeBSD', version: '2.0.0' };
+    const base = linuxManifest() as { collector: object };
+    // A third-party package may only name the canonical normalizer (phase 4).
+    const manifest = { ...base, id: 'freebsd', name: 'FreeBSD', version: '2.0.0', collector: { ...base.collector, normalizer: 'canonical' } };
     setInstalledSource([row('freebsd', '2.0.0', manifest, { source: 'upload', protected: 0 })]);
     const pkg = byId('freebsd');
     expect(pkg.source).toBe('db');
