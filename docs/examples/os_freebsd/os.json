@@ -31,8 +31,8 @@
     "api": 1,
     "elevation": {
       "methods": [
-        { "id": "sudo", "check": "command -v sudo >/dev/null 2>&1", "command": "sudo -S -p '' {{run}}", "stdin": "password" },
-        { "id": "doas", "check": "doas -n true >/dev/null 2>&1", "command": "doas -n {{run}}", "stdin": "none" }
+        { "id": "sudo", "check": "sudo -S -p '' true", "command": "sudo -S -p '' {{run}}", "stdin": "password" },
+        { "id": "doas", "check": "doas -n true", "command": "doas -n {{run}}", "stdin": "none" }
       ]
     },
     "connectTest": {

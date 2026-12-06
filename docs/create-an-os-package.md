@@ -193,12 +193,12 @@ password on stdin, exactly as before. A package can list up to five methods, tri
 
 ```json
 "elevation": { "methods": [
-  { "id": "sudo", "check": "command -v sudo >/dev/null 2>&1", "command": "sudo -S -p '' {{run}}", "stdin": "password" },
-  { "id": "doas", "check": "doas -n true >/dev/null 2>&1",   "command": "doas -n {{run}}",         "stdin": "none" }
+  { "id": "sudo", "check": "sudo -S -p '' true", "command": "sudo -S -p '' {{run}}", "stdin": "password" },
+  { "id": "doas", "check": "doas -n true",   "command": "doas -n {{run}}",         "stdin": "none" }
 ] }
 ```
 
-`check` is a one-line `sh` test run once as the admin; the first method whose check succeeds is used for the whole run.
+`check` is a one-line `sh` test run once as the admin, and the first method whose check succeeds is used for the whole run. A method with `"stdin": "password"` has the admin password fed to its check on stdin (never on the command line), so the check proves the method works for this admin, not merely that the tool is installed.
 `command` is one line containing `{{run}}` exactly once (Bosun puts the script there); `stdin` is `password` (the admin
 password followed by a newline) or `none`. If no check succeeds the run stops with `NO_ELEVATION` before any
 change. Root admins never elevate. The package must say `"requires": { "api": 3 }`. Use `"as": "root"` rather than

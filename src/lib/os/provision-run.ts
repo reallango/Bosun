@@ -94,7 +94,7 @@ export async function resolveElevation(sshConfig: SshAuth, section: Provisioning
     elevations.set(sshConfig, methods && methods.length ? methods[0] : SUDO_ELEVATION);
     return true;
   }
-  const probe = await sshExec(sshConfig, elevationProbeCommand(methods), { timeoutMs: 30000 });
+  const probe = await sshExec(sshConfig, elevationProbeCommand(methods, sshConfig.password || ''), { timeoutMs: 30000 });
   const chosen = parseElevationProbe(probe.stdout, methods);
   if (!chosen) return false;
   elevations.set(sshConfig, chosen);

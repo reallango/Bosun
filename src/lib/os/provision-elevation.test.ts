@@ -6,7 +6,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { createRequire } from 'module';
 import { readOsExample } from './os-example';
 
-const h = vi.hoisted(() => ({ probeStdout: '', calls: [] as string[] }));
+const h = vi.hoisted(() => ({ probeStdout: '', calls: [] as string[], stdins: [] as string[] }));
 
 vi.mock('@/lib/ssh/admin-exec', async importOriginal => {
   const actual = await importOriginal<typeof import('@/lib/ssh/admin-exec')>();
@@ -14,6 +14,7 @@ vi.mock('@/lib/ssh/admin-exec', async importOriginal => {
     ...actual,
     sshExec: async (_config: unknown, command: unknown) => {
       h.calls.push(typeof command === 'string' ? command : (command as { command: string }).command);
+      h.stdins.push(typeof command === 'string' ? '' : (command as { stdin: string }).stdin);
       return { stdout: h.probeStdout, stderr: '', exitCode: 0 };
     },
   };
@@ -37,7 +38,7 @@ const root = { ...admin, username: 'root' };
 const DOAS: ElevationMethod = { id: 'doas', check: 'doas -n true', command: 'doas -n {{run}}', stdin: 'none' };
 const decode = (command: string) => Buffer.from((command.match(/'([A-Za-z0-9+/=]+)'/) as RegExpMatchArray)[1], 'base64').toString('utf8');
 
-beforeEach(() => { h.calls = []; h.probeStdout = ''; });
+beforeEach(() => { h.calls = []; h.stdins = []; h.probeStdout = ''; });
 
 describe('asRootCommand', () => {
   it('keeps sudo with the password on stdin when no method is given, exactly as before', () => {
@@ -77,15 +78,26 @@ describe('the elevation probe', () => {
   const methods = [SUDO_ELEVATION, DOAS];
 
   it('tests the methods in order and names the first that works', () => {
-    const script = decode(elevationProbeCommand(methods));
-    expect(script.indexOf('command -v sudo')).toBeLessThan(script.indexOf('doas -n true'));
+    const script = decode(elevationProbeCommand(methods, 'pw').command);
+    expect(script.indexOf("sudo -S -p '' true")).toBeLessThan(script.indexOf('doas -n true'));
     expect(script).toContain('echo BOSUN_ELEVATION=sudo');
     expect(script).toContain('echo BOSUN_ELEVATION=doas');
     expect(script.trim().split('\n').pop()).toBe('echo BOSUN_ELEVATION=none');
   });
 
-  it('runs as sh, not the admin login shell', () => {
-    expect(elevationProbeCommand(methods)).toMatch(/^sh -c "\$\(printf %s '/);
+  it('runs as sh, not the admin login shell, and keeps the password out of the command text', () => {
+    const probe = elevationProbeCommand(methods, 'hunter2');
+    expect(probe.command).toMatch(/^sh -c "\$\(printf %s '/);
+    expect(probe.command).not.toContain('hunter2');
+    expect(decode(probe.command)).not.toContain('hunter2');
+    expect(probe.stdin).toBe('hunter2\n');
+  });
+
+  it('feeds the password only to checks of methods that take it', () => {
+    const script = decode(elevationProbeCommand(methods, 'pw').command);
+    expect(script).toContain('IFS= read -r BOSUN_PW');
+    expect(script).toContain(`printf '%s\\n' "$BOSUN_PW" | ( sudo -S -p '' true )`);
+    expect(script).toContain('( doas -n true ) </dev/null');
   });
 
   it('parses the answer', () => {
@@ -112,6 +124,7 @@ describe('resolveElevation', () => {
     expect(await resolveElevation(config, section([SUDO_ELEVATION, DOAS]))).toBe(true);
     expect(h.calls).toHaveLength(1);
     expect(decode(h.calls[0])).toContain('doas -n true');
+    expect(h.stdins[0]).toBe('pw\n');
   });
 
   it('returns false when no method works for the admin', async () => {

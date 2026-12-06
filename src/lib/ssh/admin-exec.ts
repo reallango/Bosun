@@ -136,7 +136,7 @@ export interface ElevationMethod {
 /** sudo with the admin password on stdin: the behaviour that provisioning always had. */
 export const SUDO_ELEVATION: ElevationMethod = {
   id: 'sudo',
-  check: 'command -v sudo >/dev/null 2>&1',
+  check: "sudo -S -p '' true",
   command: "sudo -S -p '' {{run}}",
   stdin: 'password',
 };
@@ -170,10 +170,16 @@ export function asRootCommand(sshConfig: SshAuth, adminPassword: string, script:
 const ELEVATION_MARKER = 'BOSUN_ELEVATION=';
 
 /** One command that tests each method in order and prints the id of the first usable one (or `none`). */
-export function elevationProbeCommand(methods: readonly ElevationMethod[]): string {
-  const lines = methods.map(m => `if ( ${m.check} ) >/dev/null 2>&1; then echo ${ELEVATION_MARKER}${m.id}; exit 0; fi`);
+export function elevationProbeCommand(methods: readonly ElevationMethod[], adminPassword = ''): RootCommand {
+  // The admin password reaches the probe on stdin only (never in the command text): a method whose `stdin` is
+  // "password" has its check fed that line, so "sudo is installed" and "sudo works for this admin" are told apart.
+  const lines = ['IFS= read -r BOSUN_PW'];
+  for (const m of methods) {
+    const run = m.stdin === 'password' ? `printf '%s\\n' "$BOSUN_PW" | ( ${m.check} )` : `( ${m.check} ) </dev/null`;
+    lines.push(`if ${run} >/dev/null 2>&1; then echo ${ELEVATION_MARKER}${m.id}; exit 0; fi`);
+  }
   lines.push(`echo ${ELEVATION_MARKER}none`);
-  return shRun(lines.join('\n'));
+  return { command: shRun(lines.join('\n')), stdin: `${adminPassword}\n` };
 }
 
 /** The method the probe picked, or null when none of them works for this admin. */
