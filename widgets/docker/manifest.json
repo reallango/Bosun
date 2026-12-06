@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "docker",
   "name": "Docker Containers",
-  "version": "1.8.2",
+  "version": "1.9.0",
   "description": "Containers on the host with logs, a shell, start, stop and restart; edit a container, create containers and stacks (a compose file, or one from a Git repository), back containers and stacks up with restic (volumes, mapped folders, stack files and the image, with the pinned image version) and restore them, update containers and stacks to newer images with a health check and automatic rollback, a Shell page, a Shell look for a dashboard, and a Manage page for images, volumes, networks and backups.",
   "author": "Bosun",
   "requires": {
-    "api": 19
+    "api": 25
   },
   "permissions": [
     {
@@ -147,8 +147,6 @@
         "h": 3
       },
       "refresh_interval": 15,
-      "supports_linux": true,
-      "supports_windows": false,
       "spec": {
         "version": 2,
         "scripts": {
@@ -7574,7 +7572,10 @@
           "runtime": "registry",
           "cacheSec": 300
         }
-      }
+      },
+      "supports": [
+        "linux"
+      ]
     }
   ],
   "secrets": [

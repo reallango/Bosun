@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "metrics_chart",
   "name": "Metrics History",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Charts the recorded history of a server's statistics, or shows their current values as tiles.",
   "author": "Bosun",
   "requires": {
-    "api": 17
+    "api": 25
   },
   "permissions": [
     {
@@ -35,8 +35,6 @@
         "h": 4
       },
       "refresh_interval": 60,
-      "supports_linux": true,
-      "supports_windows": true,
       "spec": {
         "version": 2,
         "data": {
@@ -204,6 +202,10 @@
           "default": "24h",
           "description": "The window the chart opens with. The range buttons in the widget still change it for the current session."
         }
+      ],
+      "supports": [
+        "family:posix",
+        "family:powershell"
       ]
     }
   ]

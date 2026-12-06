@@ -64,7 +64,7 @@ describe('the Docker manager package', () => {
     expect(tab('images').blocks[0]).toMatchObject({ type: 'form', open: 'dialog', label: 'Pull image' });
     expect(tab('volumes').blocks[0]).toMatchObject({ type: 'editor', open: 'dialog', label: 'New volume' });
     expect(tab('networks').blocks[0]).toMatchObject({ type: 'editor', open: 'dialog', label: 'New network' });
-    expect(manifest.requires).toEqual({ api: 19 }); // level 12: credential kinds; level 14: editor tabs, validation and the review panel; level 15: reachability gates; level 16: the Manage gates tab; level 17: measured look min_sizes; level 18: the terminal (shell view) block; level 19: the joined Containers table and included script fragments
+    expect(manifest.requires).toEqual({ api: 25 }); // level 12: credential kinds; level 14: editor tabs, validation and the review panel; level 15: reachability gates; level 16: the Manage gates tab; level 17: measured look min_sizes; level 18: the terminal (shell view) block; level 19: the joined Containers table and included script fragments; level 25: the `supports` list
   });
 
   it('offers a Shell screen and Manage tab that reuse the Shell action and its session', () => {

@@ -7,7 +7,7 @@
 
 import { minSizesProblem, readMinSize, readMinSizes, type MinSize } from '@/lib/widgets/min-sizes';
 import { isPlatformId } from '@/lib/widgets/runtime/platform-ids';
-import { SUPPORT_COLUMNS, supportColumnValues } from '@/lib/widgets/runtime/legacy-keys';
+import { SUPPORT_COLUMNS, supportColumnValues, isSupportsEntry } from '@/lib/widgets/runtime/legacy-keys';
 
 const FIELD_TYPES = ['string', 'number', 'boolean', 'select', 'multiselect'];
 const CATEGORIES = ['system', 'docker', 'gpu', 'ai', 'network', 'utility', 'advanced', 'custom'];
@@ -102,7 +102,7 @@ export function sanitizeCustomWidget(body: any, creating: boolean): { values: Cu
   let supports: string[] | undefined;
   if (body?.supports !== undefined) {
     if (!Array.isArray(body.supports) || body.supports.length < 1 || body.supports.length > 32) return { error: 'supports must list 1-32 platform ids' };
-    if (!body.supports.every(isPlatformId)) return { error: 'supports must list platform ids' };
+    if (!body.supports.every(isSupportsEntry)) return { error: 'supports must list platform ids or family:posix / family:powershell' };
     if (new Set(body.supports).size !== body.supports.length) return { error: 'supports lists a platform twice' };
     supports = body.supports as string[];
     const supportValues = supportColumnValues(supports);

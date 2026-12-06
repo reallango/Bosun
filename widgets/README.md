@@ -21,7 +21,7 @@ Rules the manifest is checked against (a package that fails is listed as "skippe
 - `widgets` lists 1-10 widget types. Their fields are the ones on the Custom Widgets page
   (`display_name`, `description`, `icon`, `category`, `default_size`, `min_size`, `max_size`, `phone_height`,
   `refresh_interval`, `supports`, `supports_linux`, `supports_windows`, `config_schema`). `supports` is the level 25
-  platform id list (`["linux", "windows"]`); `supports_linux` / `supports_windows` are its old aliases. An optional
+  platform list: ids (`["linux", "windows"]`) or family selectors (`"family:posix"`, `"family:powershell"`, any OS package of that family, for widgets that only read collector sections); `supports_linux` / `supports_windows` are its old aliases. The bundled widgets all declare `supports` (and so need API 25). An optional
   `spec` object holds the declarative definition interpreted by the widget runtime.
 - `permissions` lists the permissions the package adds. Ids must start with `<package id>.`, and a package may
   not imply a built-in high-risk permission. `defaultLevel` is `viewer` (everybody, including Read only), `operator` or `admin`.

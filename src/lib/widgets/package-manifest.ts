@@ -14,7 +14,7 @@ import type { WidgetApiRequires } from '@/lib/widgets/api-level';
 import { validateCredentialKinds, type CredentialKindDef } from '@/lib/widgets/credentials-schema';
 import { isPlatformId } from '@/lib/widgets/runtime/platform-ids';
 import {
-  LEGACY_PLATFORM_IDS, SUPPORT_COLUMNS, rawSpecUsesLevel25Keys, supportsOfRawWidget, supportColumnValues, specForExport,
+  LEGACY_PLATFORM_IDS, SUPPORT_COLUMNS, isSupportsEntry, rawSpecUsesLevel25Keys, supportsOfRawWidget, supportColumnValues, specForExport,
 } from '@/lib/widgets/runtime/legacy-keys';
 
 export const MANIFEST_SCHEMA = 1;
@@ -252,7 +252,7 @@ export function validateManifest(
       if (!Array.isArray(w.supports) || w.supports.length < 1 || w.supports.length > 32) {
         return fail(`widget "${type}": "supports" must list 1-32 platform ids`);
       }
-      if (!w.supports.every(isPlatformId)) return fail(`widget "${type}": "supports" must list platform ids`);
+      if (!w.supports.every(isSupportsEntry)) return fail(`widget "${type}": "supports" must list platform ids or "family:posix" / "family:powershell"`);
       if (new Set(w.supports).size !== w.supports.length) return fail(`widget "${type}": "supports" lists a platform twice`);
       supports = w.supports as string[];
     } else {

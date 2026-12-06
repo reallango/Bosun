@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "gpu_monitoring",
   "name": "GPU Monitoring",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "NVIDIA GPU utilisation, memory, temperature and power. Tracks each GPU as history.",
   "author": "Bosun",
   "requires": {
-    "api": 18
+    "api": 25
   },
   "permissions": [
     {
@@ -35,8 +35,6 @@
         "h": 2
       },
       "refresh_interval": 10,
-      "supports_linux": true,
-      "supports_windows": true,
       "spec": {
         "version": 2,
         "data": {
@@ -426,7 +424,11 @@
             }
           ]
         }
-      }
+      },
+      "supports": [
+        "family:posix",
+        "family:powershell"
+      ]
     }
   ]
 }

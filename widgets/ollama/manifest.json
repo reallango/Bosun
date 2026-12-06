@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "ollama",
   "name": "Ollama Status",
-  "version": "1.4.0",
+  "version": "1.5.0",
   "description": "Models, loaded models and their memory split; pull and delete models; shows how Ollama is installed (Windows service with nssm, systemd service, Docker container), updates it, starts and stops it, sets its startup method, restart policy and settings, and installs it.",
   "author": "Bosun",
   "requires": {
-    "api": 18
+    "api": 25
   },
   "network": [
     "api.github.com"
@@ -65,8 +65,6 @@
         "h": 3
       },
       "refresh_interval": 30,
-      "supports_linux": true,
-      "supports_windows": true,
       "spec": {
         "version": 2,
         "scripts": {
@@ -456,21 +454,45 @@
               "id": "tiles",
               "label": "Tiles",
               "min_sizes": [
-                { "w": 6, "h": 3 },
-                { "w": 4, "h": 4 },
-                { "w": 3, "h": 5 }
+                {
+                  "w": 6,
+                  "h": 3
+                },
+                {
+                  "w": 4,
+                  "h": 4
+                },
+                {
+                  "w": 3,
+                  "h": 5
+                }
               ],
-              "default_size": { "w": 8, "h": 5 }
+              "default_size": {
+                "w": 8,
+                "h": 5
+              }
             },
             {
               "id": "details",
               "label": "Details",
               "min_sizes": [
-                { "w": 8, "h": 4 },
-                { "w": 5.5, "h": 5 },
-                { "w": 4, "h": 7.5 }
+                {
+                  "w": 8,
+                  "h": 4
+                },
+                {
+                  "w": 5.5,
+                  "h": 5
+                },
+                {
+                  "w": 4,
+                  "h": 7.5
+                }
               ],
-              "default_size": { "w": 8, "h": 6 }
+              "default_size": {
+                "w": 8,
+                "h": 6
+              }
             }
           ]
         },
@@ -1731,7 +1753,11 @@
             }
           ]
         }
-      }
+      },
+      "supports": [
+        "linux",
+        "windows"
+      ]
     }
   ]
 }

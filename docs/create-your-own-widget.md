@@ -239,7 +239,7 @@ Prefer this to raising `min_size`.
 | `min_sizes` | 1 to 4 alternative minimum shapes (level 17). Cannot be set together with `min_size`. |
 | `phone_height` | Whole rows 1 to 48 when stacked on a phone. |
 | `refresh_interval` | Seconds, 5 to 3600. |
-| `supports` | Level 25: the platform ids the widget runs on, for example `["linux", "windows"]` or `["ubuntu"]`. At least one. The two old columns `supports_linux` / `supports_windows` remain aliases; when `supports` is absent it is derived from them (both default to true). |
+| `supports` | Level 25: the platform ids the widget runs on, for example `["linux", "windows"]` or `["ubuntu"]`, or a family selector, `"family:posix"` / `"family:powershell"`, which covers every installed OS package of that transport family (including ones added later). Use a selector only for a widget that just reads the canonical collector sections (`data.source: "snapshot"`): it then works on any OS whose package supplies those sections. A widget that runs scripts or commands lists the ids it ships files for, because there is no fallback from one platform's script to another. At least one entry. The two old columns `supports_linux` / `supports_windows` remain aliases; when `supports` is absent it is derived from them (both default to true). |
 | `supports_linux`, `supports_windows` | Booleans, the old aliases of `supports` for the two built-in platform ids; at least one must be true when `supports` is not given. |
 | `config_schema` | Up to 20 settings (below). |
 | `spec` | The declarative definition (section 6). Without it the widget has nothing to show. |

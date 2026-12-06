@@ -140,10 +140,34 @@ function supportsOfRawWidget(raw) {
   return supportsFromColumns({ supports_linux: raw.supports_linux, supports_windows: raw.supports_windows });
 }
 
+/**
+ * A `supports` entry can also select a whole transport family: `family:posix` or `family:powershell`. It matches any
+ * installed OS package of that family, so a widget that only reads the canonical collector sections works on an OS
+ * package added later without the widget being updated. The OS must still supply those sections.
+ */
+const SUPPORT_FAMILY_RE = /^family:(posix|powershell)$/;
+const LEGACY_FAMILY = { linux: 'posix', windows: 'powershell' };
+
+/** The family of the two built-in platform ids, for a list shown before the OS packages have loaded (else null). */
+function legacyFamilyOf(id) {
+  return Object.prototype.hasOwnProperty.call(LEGACY_FAMILY, id) ? LEGACY_FAMILY[id] : null;
+}
+
+/** Whether a value is a valid `supports` entry: a platform id or a family selector. */
+function isSupportsEntry(value) {
+  return typeof value === 'string' && (SUPPORT_FAMILY_RE.test(value) || /^[a-z][a-z0-9_]{1,39}$/.test(value));
+}
+
+/** Does a supports list cover a platform? `family` is the platform's transport family (null when not known). */
+function supportsCovers(supports, platformId, family) {
+  if (!Array.isArray(supports)) return true;
+  return supports.includes(platformId) || (!!family && supports.includes('family:' + family));
+}
+
 /** The values of the two old supports columns for a supports list (absent means both). */
 function supportColumnValues(supports) {
   const list = Array.isArray(supports) ? supports : null;
-  return LEGACY_PLATFORM_IDS.map(id => (list ? (list.includes(id) ? 1 : 0) : 1));
+  return LEGACY_PLATFORM_IDS.map(id => (list ? (supportsCovers(list, id, LEGACY_FAMILY[id]) ? 1 : 0) : 1));
 }
 
 /**
@@ -203,6 +227,6 @@ module.exports = {
   LEGACY_PLATFORM_IDS, SUPPORT_COLUMNS, SUPPORT_COLUMNS_SQL,
   mergeScriptFiles, legacyFileFields, scriptFileFor,
   mergeCommands, hasCommandFields, withoutCommandFields, actionCommandFields, collectorCommandFields, commandFor,
-  supportsFromColumns, supportsOfRawWidget, supportColumnValues,
+  supportsFromColumns, supportsOfRawWidget, supportColumnValues, isSupportsEntry, supportsCovers, legacyFamilyOf,
   scriptForExport, commandsForExport, specForExport, rawSpecUsesLevel25Keys,
 };
