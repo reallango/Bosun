@@ -19,7 +19,7 @@ describe('Custom Command package on FreeBSD', () => {
   it('uses the shell script on freebsd and linux and the PowerShell one on windows', () => {
     const r = validateManifest(manifest);
     if (!r.ok) throw new Error('invalid');
-    const script = (r.value.widgets[0].spec as { scripts: Record<string, never> }).scripts.run;
+    const script = (r.value.widgets[0].spec as unknown as { scripts: Record<string, any> }).scripts.run;
     expect(scriptFileFor(script, 'freebsd')).toBe('scripts/run.sh');
     expect(scriptFileFor(script, 'linux')).toBe('scripts/run.sh');
     expect(scriptFileFor(script, 'windows')).toBe('scripts/run.ps1');
