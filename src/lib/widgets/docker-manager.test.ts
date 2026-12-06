@@ -31,7 +31,7 @@ describe('the Docker manager package', () => {
   it('has screens, datasets and menu entries that exist, and a review that lists what runs', () => {
     expect(Object.keys(spec.screens ?? {}).sort()).toEqual(['backup_target', 'create', 'edit', 'manage', 'registry_login', 'restore_backup', 'shell', 'stack_edit', 'stack_new']);
     expect(spec.menu?.map(m => m.id)).toEqual(['new_container', 'new_stack', 'manage', 'shell']);
-    expect(Object.keys(spec.datasets ?? {}).sort()).toEqual(['backups', 'convert', 'detach_result', 'export_compose', 'export_run', 'exposed_ports', 'git_branches', 'git_files', 'git_services', 'host_detect', 'image_updates', 'image_updates_summary', 'images', 'inspect', 'networks', 'reachability_check', 'stack_get', 'stacks', 'system', 'volumes']);
+    expect(Object.keys(spec.datasets ?? {}).sort()).toEqual(['backups', 'convert', 'detach_result', 'export_compose', 'export_run', 'git_branches', 'git_files', 'git_services', 'host_detect', 'image_ports', 'image_updates', 'image_updates_summary', 'images', 'inspect', 'networks', 'reachability_check', 'stack_get', 'stacks', 'system', 'volumes']);
     const review = reviewPackage(manifest);
     expect(review.runsAsService).toBe(true);
     expect(review.widgets[0].commands.some(c => /dataset "inspect"/.test(c.what))).toBe(true);
@@ -280,6 +280,10 @@ describe('the Docker manager package', () => {
       expect(spec.actions.find(a => a.id === id)!.confirm, id).toBeTruthy();
     }
     for (const id of ['remove', 'volume_remove', 'stack_remove']) expect(spec.actions.find(a => a.id === id)!.confirm!.requireText, id).toBeTruthy();
+    // Removing a stack can also delete its volumes, off by default, like removing a container.
+    const stackRemove = spec.actions.find(a => a.id === 'stack_remove')!;
+    expect(stackRemove.params?.volumes).toMatchObject({ type: 'boolean', default: false });
+    expect(stackRemove.variants?.[0].args).toEqual({ volumes: 'param.volumes' });
   });
 
   it('the editors use only keys of the settings blob, and mark the risky ones', () => {
