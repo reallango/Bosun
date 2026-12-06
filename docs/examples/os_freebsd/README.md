@@ -4,12 +4,13 @@ This folder is a complete OS package for FreeBSD. It is the worked example for
 [Creating an OS package](../../create-an-os-package.md) and the proof that a new OS is a package, not a change to
 Bosun.
 
-> **NOT verified on a real FreeBSD host.** No FreeBSD machine was available while this example was written. Every
-> script is exercised by the automated tests with **stubbed commands** (a temporary `PATH` with fake `uname`,
-> `sysctl`, `df`, `netstat`, `ifconfig`, `service` and `freebsd-version`). The provisioning scripts are rendered and
-> driven through the package orchestrator against a fake `sshExec`; they have never run against `pw(8)`, `visudo`,
-> `sshd` or a real `authorized_keys` on FreeBSD. Treat this as a starting point, not a supported package. Run the
-> manual procedure below on a throwaway VM before relying on it.
+> **Verified on a real FreeBSD 15.1-RELEASE host (2026-12-06)**, a QEMU/KVM VM (the official `BASIC-CLOUDINIT`
+> image) added to a throwaway Bosun. Running it there found four script bugs that the stubbed-command tests could
+> not (a wrong `pw(8)` option, a wrong `pw usershow` field, an unlock step that failed on an unlocked account, and
+> `service onestatus` reporting root daemons as stopped to an unprivileged poller); they are fixed in 1.0.4 and
+> pinned by `src/lib/os/freebsd-live-findings.test.ts`. **Still not verified:** other FreeBSD releases, hosts that
+> use `doas` instead of sudo, a host with Docker installed (the Docker group step), ZFS-only layouts, Wake-on-LAN,
+> shutdown from the UI, and the `BOSUN_NOSUDO` path. Treat it as a supported starting point, not a supported package.
 
 ## What it exercises
 
