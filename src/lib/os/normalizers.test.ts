@@ -161,4 +161,35 @@ describe('canonical normalizer', () => {
     expect(snap.notes.some((n: string) => n.startsWith('mem: section is larger'))).toBe(true);
     expect(snap.sections.cpu_memory.memory).toBeNull();
   });
+
+  it('reads the load average from its own section and records the 1-minute load as a metric', () => {
+    const normalizer = getNormalizer('canonical');
+    const snap = normalizer.buildSnapshot(normalizer.splitSections(canonicalText({ load: { load1: 0.5, load5: 0.4567, load15: 0.3 } })), null, 0);
+    expect(snap.notes).toEqual([]);
+    expect(snap.sections.cpu_memory.cpu).toMatchObject({ loadAvg1: 0.5, loadAvg5: 0.46, loadAvg15: 0.3 });
+    expect(snap.metrics['cpu.load1']).toBe(0.5);
+  });
+
+  it('shows no load until the section arrives, and keeps the last load on a poll that does not carry it', () => {
+    const normalizer = getNormalizer('canonical');
+    const none = normalizer.buildSnapshot(normalizer.splitSections(canonicalText()), null, 0);
+    expect(none.sections.cpu_memory.cpu).toMatchObject({ loadAvg1: 0, loadAvg5: 0, loadAvg15: 0 });
+    expect(none.metrics['cpu.load1']).toBeUndefined();
+
+    const first = normalizer.buildSnapshot(normalizer.splitSections(canonicalText({ load: { load1: 1.25, load5: 0.75, load15: 0.5 } })), null, 0);
+    const second = normalizer.buildSnapshot(normalizer.splitSections(canonicalText()), first.state, 1000);
+    expect(second.sections.cpu_memory.cpu).toMatchObject({ loadAvg1: 1.25, loadAvg5: 0.75, loadAvg15: 0.5 });
+    expect(second.metrics['cpu.load1']).toBe(1.25);
+  });
+
+  it('drops a load section with a negative, missing or non-numeric value, and keeps the previous load', () => {
+    const normalizer = getNormalizer('canonical');
+    const first = normalizer.buildSnapshot(normalizer.splitSections(canonicalText({ load: { load1: 2, load5: 1, load15: 0.5 } })), null, 0);
+    for (const bad of [{ load1: -1, load5: 1, load15: 1 }, { load1: 1, load5: 1 }, { load1: 'x', load5: 1, load15: 1 }, '[1,2,3]']) {
+      const snap = normalizer.buildSnapshot(normalizer.splitSections(canonicalText({ load: bad })), first.state, 1000);
+      expect(snap.notes.some((n: string) => n.startsWith('load: '))).toBe(true);
+      expect(snap.sections.cpu_memory.cpu).toMatchObject({ loadAvg1: 2, loadAvg5: 1, loadAvg15: 0.5 });
+    }
+  });
 });
+

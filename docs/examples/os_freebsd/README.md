@@ -8,8 +8,7 @@ Bosun.
 > image) added to a throwaway Bosun. Running it there found four script bugs that the stubbed-command tests could
 > not (a wrong `pw(8)` option, a wrong `pw usershow` field, an unlock step that failed on an unlocked account, and
 > `service onestatus` reporting root daemons as stopped to an unprivileged poller); they are fixed in 1.0.4 and
-> pinned by `src/lib/os/freebsd-live-findings.test.ts`. **Still not verified:** other FreeBSD releases, hosts that
-> use `doas` instead of sudo, a host with Docker installed (the Docker group step), ZFS-only layouts, Wake-on-LAN,
+> pinned by `src/lib/os/freebsd-live-findings.test.ts`. **Still not verified:** other FreeBSD releases, a host with Docker installed (the Docker group step), ZFS-only layouts, Wake-on-LAN,
 > shutdown from the UI, and the `BOSUN_NOSUDO` path. Treat it as a supported starting point, not a supported package.
 
 ## What it exercises

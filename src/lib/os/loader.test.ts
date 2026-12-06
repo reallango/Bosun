@@ -49,8 +49,13 @@ describe('OS packages load from the image', () => {
   });
 
   it('rejects a package that needs a newer OS API level', () => {
-    const dir = tempPackage('freebsd', { ...baseManifest(), id: 'freebsd', family: 'posix', requires: { api: 2 } });
+    const dir = tempPackage('freebsd', { ...baseManifest(), id: 'freebsd', family: 'posix', requires: { api: 4 } });
     expect(() => loadOsPackages(dir)).toThrow(/needs a newer Bosun/);
+  });
+
+  it('accepts a package that needs OS API level 3 (the load section and provisioning elevation)', () => {
+    const dir = tempPackage('freebsd', { ...baseManifest(), id: 'freebsd', family: 'posix', requires: { api: 3 } });
+    expect(() => loadOsPackages(dir)).not.toThrow(/needs a newer Bosun/);
   });
 
   it('rejects a folder whose manifest id does not match its name', () => {

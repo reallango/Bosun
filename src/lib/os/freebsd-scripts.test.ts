@@ -38,6 +38,7 @@ const IOSTAT = (kr: number, kw: number) => '                        extended dev
 function baseFixtures(): Fixtures {
   return {
     cp_time: '1000 100 500 50 8000\n',
+    loadavg: '{ 0.52 0.41 0.30 }\n',
     ncpu: '4\n',
     physmem: '17179869184\n',
     free_count: '1000000\n',
@@ -91,6 +92,7 @@ function makeStubs(fixtures: Fixtures): Stub {
     'for n in "$@"; do',
     'case "$n" in',
     '  kern.cp_time) cat "$FIXTURE_DIR/cp_time" ;;',
+    '  vm.loadavg) cat "$FIXTURE_DIR/loadavg" ;;',
     '  hw.ncpu) cat "$FIXTURE_DIR/ncpu" ;;',
     '  hw.physmem) cat "$FIXTURE_DIR/physmem" ;;',
     '  hw.pagesize) echo 4096 ;;',
@@ -220,3 +222,32 @@ describe('FreeBSD collect/probes.sh', () => {
     expect(snap2.metrics['disk.root_used_pct']).toBe(60);
   });
 });
+
+describe('FreeBSD collect/probes.sh: load average', () => {
+  it('sends the 1, 5 and 15 minute load from vm.loadavg and the normalizer shows it', () => {
+    const stub = makeStubs(baseFixtures());
+    const out = canonical.splitSections(run('collect/probes.sh', ['stat', 'load', 'mem'], stub).stdout);
+    expect(JSON.parse(out.load)).toEqual({ load1: 0.52, load5: 0.41, load15: 0.3 });
+    const snap = canonical.buildSnapshot(out, undefined, 1_000_000);
+    expect(snap.notes).toEqual([]);
+    expect(snap.sections.cpu_memory.cpu).toMatchObject({ loadAvg1: 0.52, loadAvg5: 0.41, loadAvg15: 0.3 });
+    expect(snap.metrics['cpu.load1']).toBe(0.52);
+  });
+
+  it('prints an empty section, not invalid JSON, when vm.loadavg is unreadable', () => {
+    const stub = makeStubs({ ...baseFixtures(), loadavg: '' });
+    const out = canonical.splitSections(run('collect/probes.sh', ['stat', 'load', 'mem'], stub).stdout);
+    expect(out.load).toBe('');
+    // an empty body is not JSON: the normalizer drops it with a note and the rest still arrives
+    const snap = canonical.buildSnapshot(out, undefined, 1_000_000);
+    expect(snap.notes).toContain('load: body is not valid JSON');
+    expect(snap.sections.cpu_memory.memory).toMatchObject({ totalMB: 16384 });
+  });
+
+  it('is in the fast tier, and the package needs OS API level 3', () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(EXAMPLE, 'os.json'), 'utf8'));
+    expect(manifest.requires).toEqual({ api: 3 });
+    expect(manifest.collector.tiers.find((t: { name: string }) => t.name === 'fast').probes).toContain('load');
+  });
+});
+

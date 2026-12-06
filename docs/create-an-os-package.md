@@ -1,6 +1,6 @@
 # Creating an OS package
 
-Written against OS API level **1** (`OS_API_LEVEL` in `src/lib/os/api-level.js`). A Bosun OS package is a folder with
+Written against OS API level **2** (`OS_API_LEVEL` in `src/lib/os/api-level.js`). A Bosun OS package is a folder with
 an `os.json` and the scripts it runs. Adding a supported operating system is importing that folder, not changing
 Bosun's code. Linux and Windows are ordinary packages in `os/linux/` and `os/windows/`; the sample third-party package
 in `docs/examples/os_freebsd/` uses exactly the interface a package you write gets.
@@ -187,6 +187,23 @@ shutdown (Linux uses `nohup … &` and prints `BOSUN_SCHEDULED`) so the SSH conn
 
 ### 3.7 Provisioning
 
+**Becoming root (`provisioning.elevation`, OS API level 3).** When the admin is not `root`, every action with
+`"as": "root"` is wrapped so it runs as root. Without an `elevation` list that is `sudo -S -p ''` with the admin
+password on stdin, exactly as before. A package can list up to five methods, tried in order against the admin account:
+
+```json
+"elevation": { "methods": [
+  { "id": "sudo", "check": "sudo -S -p '' true", "command": "sudo -S -p '' {{run}}", "stdin": "password" },
+  { "id": "doas", "check": "doas -n true",   "command": "doas -n {{run}}",         "stdin": "none" }
+] }
+```
+
+`check` is a one-line `sh` test run once as the admin, and the first method whose check succeeds is used for the whole run. A method with `"stdin": "password"` has the admin password fed to its check on stdin (never on the command line), so the check proves the method works for this admin, not merely that the tool is installed.
+`command` is one line containing `{{run}}` exactly once (Bosun puts the script there); `stdin` is `password` (the admin
+password followed by a newline) or `none`. If no check succeeds the run stops with `NO_ELEVATION` before any
+change. Root admins never elevate. The package must say `"requires": { "api": 3 }`. Use `"as": "root"` rather than
+writing `sudo` inside a script; the admin password is then never rendered into script text.
+
 `provisioning` is the phase-5 contract. Core owns the order of the seven steps, the key rows, the database, the audit
 entry and the rollback. The package owns the scripts, the sub-step order inside `serviceAccount`, the timeouts, the
 retries and the messages.
@@ -292,6 +309,7 @@ Unknown section names are ignored. The canonical shapes are:
 | `services` | `[{ "name", "status", "description"?, "enabled"? }]` | `status` is a string (`running`, `stopped`, …). |
 | `system` | `{ "name", "id", "version", "codename", "prettyName", "kernel", "architecture", "hostname", "cpuModel", "cpuThreads", "cpuCores" }` | All keys optional; missing values become empty strings or 0. |
 | `temp` | `{ "celsius": 55, "source"?: "…" }` | `celsius` may be `null` when no sensor is readable. |
+| `load` | `{ "load1", "load5", "load15" }` | The 1, 5 and 15 minute load average, non-negative numbers (OS API level 2: a package that sends `load` must say `"requires": { "api": 2 }`). Feeds the CPU/Memory widget's load line and the `cpu.load1` metric. A poll without a `load` section (it can sit in another tier) keeps the last value; until the first one the widget shows 0 / 0 / 0. |
 
 The normalizer builds the derived sections core stores (`cpu_memory`, `net_rates`, `network`, `network_headline`,
 `nics`, `gpus`, `disk_io`, `disks`, `services`, `system`, `metrics`). A malformed section is dropped with a note in
@@ -413,8 +431,8 @@ verdict. It can only provide the files and data described here.
 
 ## 8. API level and clusters
 
-`requires.api` is the OS package API level, separate from the widget API level. This Bosun is level **1**
-(`OS_API_LEVEL` in `src/lib/os/api-level.js`). A package that needs a higher level is refused at import with a clear
+`requires.api` is the OS package API level, separate from the widget API level. This Bosun is level **3**
+(`OS_API_LEVEL` in `src/lib/os/api-level.js`). Level 1 is the original format; level 2 adds the canonical `load` section; level 3 adds `provisioning.elevation`. A package that needs a higher level is refused at import with a clear
 "update Bosun first" message. The image's built-ins are validated against the same level.
 
 On a cluster, the seed and install compare the package's `requires.api` with the **lowest voter's** reported OS API
