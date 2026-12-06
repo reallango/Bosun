@@ -190,10 +190,13 @@ for orientation.
 
 ## 6. Open items before this goes to `dev`
 
-- **Shadow verification on real hosts.** Run `os.collection_mode=shadow` for at least 7 days on at least one Linux and
+- **Shadow verification on real hosts.** A first short run (2026-12-05, minutes on one Linux and one Windows host) found and
+  fixed three problems; see "Live verification so far" in `docs/plans/os-packages-legacy-removal.md`. Run `os.collection_mode=shadow` for at least 7 days on at least one Linux and
   one Windows host and confirm there are no unexplained differences. The exact log and status lines to check are in
   `docs/plans/os-packages-legacy-removal.md`.
-- **Live provisioning test.** Run `os.provisioning_mode=package` on a throwaway Linux host and a throwaway Windows host
+- **Live provisioning test.** Done on 2026-12-05 for fresh and re-provision with replace keys on Linux and Windows, a wrong
+  password and a pre-existing admin-group shell account (results in the legacy-removal doc); the other failure paths below are
+  still untried. Run `os.provisioning_mode=package` on a throwaway Linux host and a throwaway Windows host
   using the procedure in `docs/plans/os-packages-phase-5.md`; include re-provision, key prune/remove and a failed shell
   verification. The automated tests use a fake `sshExec`.
 - **Legacy removal.** Execute `docs/plans/os-packages-legacy-removal.md` only after its gate is met: shadow clean for

@@ -88,6 +88,32 @@ Pass when no host has a `fallbackReason` that says a package failed, no server s
 reason other than a deliberate removal, and the poller has no `shadow` or `legacy` warnings. The flags being
 `package` for a week is what proves the package path is the one actually serving production, not just the tests.
 
+## Live verification so far (2026-12-05, throwaway hosts on AI-NUC)
+
+Images built from `plan/os-packages` (`sha-be1c4cc`, then `sha-697b70b`) on the throwaway test Bosun and on a second,
+isolated single-node instance (`test-os-packages`, port 9992). Hosts: an Ubuntu container (`test-bosun-host2`) and a
+Windows Server VM (`test-vmhost-win`). This covers parts of gates 1 and 2 only; the 7-day and production-week parts of
+the gate are **not** met.
+
+- **Upgrade path:** migration 40 applied to an existing database with data; both built-ins were seeded at 1.1.0; a mixed
+  cluster (new node, old nodes) deferred the packages with `needs OS API 1, cluster minimum is 0` until every node was
+  upgraded.
+- **Shadow collection** (about 15 polls Linux, 7 Windows, minutes not days). It found three real problems that are fixed
+  on `plan/os-packages`: the package path's first poll missed the slow tier (`cpu.model` `Unknown`, `coreCount` 1) because
+  it only ran the probes the legacy schedule had due (#168); that fix then reported 669 `missing vs ...` diffs on a
+  reconnect, because the legacy snapshot of that poll lacks the tiers that were not due (#169); and tolerances were
+  missing for load averages, disk throughput and disk usage. After the fixes: Windows 0 differences; Linux only
+  `cpu.temp` (47 vs 57 once, 2 of 15 polls). Linux uses the unchanged legacy parsers on the same probe output, so that is
+  sensor jitter between two reads about a second apart (laptop thermal zones swing 6 to 10 degrees), not a different
+  sensor choice. Expect an occasional `cpu.temp` line over 7 days; treat it as explained.
+- **Provisioning in package mode:** fresh Linux and fresh Windows (new service and shell accounts, with the host-side
+  checks of the procedure), re-provision with replace keys on both (the prune removed only this install's key, left a
+  `.bosun-bak`, and kept other installs' keys), wrong admin password (HTTP 400, nothing changed), and a shell account
+  that was already in `sudo` (stripped and verified). Package-mode **collection** was also run on both hosts for a few
+  minutes with no errors.
+- **Not covered:** a failed shell verification, key-test failure, Windows prune safety failure, `sshd -t` rejection,
+  Windows Server profile fallback, a host without Docker, FreeBSD on a real host, and anything over days.
+
 ## What is legacy, what replaces it, and when it goes
 
 The order is the removal order. Steps 1–3 are code; step 4 is the flags and their surface; step 5 is tests and the
