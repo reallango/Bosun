@@ -181,7 +181,7 @@ describe('the CPU/Memory reference adoption', () => {
 
   it('needs the new API level and a version past the one it ever had', () => {
     expect(manifest.value.requires).toEqual({ api: 26 });
-    expect(manifest.value.version).toBe('1.7.0');
+    expect(manifest.value.version).toBe('1.7.1');
   });
 
   it('offers a Windows-only sensor helper install/remove action', () => {
