@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "updates",
   "name": "OS Update Check",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "Check for and install operating system updates (apt, dnf and yum on Linux, Windows Update on Windows).",
   "author": "Bosun",
   "requires": {
@@ -174,7 +174,8 @@
                   "value": "{collectedAt}",
                   "format": "ago"
                 }
-              ]
+              ],
+              "hideBelowHeight": "lg"
             },
             {
               "type": "notice",
