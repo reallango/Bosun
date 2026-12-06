@@ -4,7 +4,7 @@ import { forwardRef } from 'react';
 import { Copy, Download, ExternalLink, Info, Layers, Pause, Pencil, Play, Plus, Power, RefreshCw, RotateCw, ScrollText, Settings, Square, TerminalSquare, Trash2, Upload } from 'lucide-react';
 import { evalCond, fillTemplate, type FieldSpec } from '@/lib/widgets/runtime/spec';
 import { formatValue } from '@/lib/widgets/runtime/number-format';
-import { fitsSize } from '@/lib/widgets/runtime/size';
+import { fitsBox } from '@/lib/widgets/runtime/size';
 import { shapeSparkline, sparklinePath, trendWindowSec, type TrendSpec } from '@/lib/widgets/runtime/trends';
 import { useElementSize, useWidgetSize } from '@/components/dashboard/widget-size';
 import { useTrendData } from './trends';
@@ -64,9 +64,9 @@ export function Sparkline({ trend, tone, className }: { trend: TrendSpec; tone?:
  * scroll.
  */
 export function Fields({ fields, data, fit = false }: { fields: FieldSpec[]; data: unknown; fit?: boolean }) {
-  const { size } = useWidgetSize();
+  const { size, heightSize } = useWidgetSize();
   const { ref, height } = useElementSize<HTMLDivElement>();
-  const shown = fields.filter(f => fitsSize(f, size) && (!f.when || evalCond(f.when, data)));
+  const shown = fields.filter(f => fitsBox(f, size, heightSize) && (!f.when || evalCond(f.when, data)));
   const rows = shown.map(f => {
     const text = formatValue(fillTemplate(f.value, data), f.format);
     const bar = f.bar ? Number(fillTemplate(f.bar, data)) : NaN;

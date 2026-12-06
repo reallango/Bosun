@@ -6,7 +6,7 @@ import { requirePermission } from '@/lib/permissions/authorize';
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { denyGuardedConfigChange } from '@/lib/widgets/config-guard-http';
 import { resolveWidgetDefinition, supportsPlatform } from '@/components/widgets/registry-loader';
-import { visibleWidgets } from '@/lib/widgets/visibility';
+import { visibleDashboards, visibleWidgets } from '@/lib/widgets/visibility';
 import { serverVisible } from '@/lib/permissions/effective';
 import { loadWidgetSpec } from '@/lib/widgets/runtime/execute';
 import { viewFilter } from '@/lib/widgets/runtime/resource-check';
@@ -41,6 +41,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   try {
     const { widget_type, server_id, config, title_override, grid_x, grid_y, grid_w, grid_h } = await request.json();
     if (!widget_type||!server_id) return NextResponse.json({ error: { message: 'widget_type and server_id required' } }, { status: 400 });
+    // A widget needs a dashboard to live on: one that does not exist (or that this caller cannot see) is refused, not
+    // inserted as an orphan row nothing would ever show.
+    const dash = await rqlite.query('SELECT * FROM dashboards WHERE id = ?', [dashboardId]);
+    if (!dash.values?.length || (await visibleDashboards(auth, rowsToObjects(dash) as any[])).length === 0) {
+      return NextResponse.json({ error: { message: 'Dashboard not found' } }, { status: 404 });
+    }
     // Nobody places a widget on a server they cannot see.
     if (!(await serverVisible(auth, String(server_id)))) return NextResponse.json({ error: { message: 'Server not found' } }, { status: 404 });
     const def = await resolveWidgetDefinition(widget_type);

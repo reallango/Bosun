@@ -27,6 +27,11 @@ describe('layout body blocks', () => {
     expect(FIELDS_BODY_CLASS).not.toContain('overflow');
   });
 
+  it('treats a kv block like a fields view, so its rows fit the body instead of being clipped', () => {
+    expect(bodyBlockClass(true, { type: 'kv' })).toBe(FIELDS_BODY_CLASS);
+    expect(bodyBlockClass(false, { type: 'kv' })).toBeUndefined(); // a dialog or page keeps natural rows
+  });
+
   it('keeps an info line at the bottom and outside does not assign a class', () => {
     expect(bodyBlockClass(true, { type: 'info' })).toBe('mt-auto shrink-0');
     expect(bodyBlockClass(false, { type: 'stat' })).toBeUndefined();

@@ -1,5 +1,6 @@
 'use client';
 
+import { waitForJobEnd, type JobState } from './job-wait';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Dialog } from 'radix-ui';
 import dynamic from 'next/dynamic';
@@ -35,6 +36,8 @@ export function paramsFor(action: PublicAction, row: Row | null): Record<string,
   return out;
 }
 
+/** How long a form or confirmation dialog waits for the background job it started before it closes and leaves the job to Activity. */
+export const QUICK_JOB_WAIT_MS = 20_000;
 export type SubmitResult = { ok: boolean; error?: string };
 /** Where an editor submit came from (so the job can be reopened), and the task whose saved secrets it uses. */
 export type SubmitExtra = { origin?: unknown; savedFrom?: string; /** The screen row, for confirmation placeholders when there is no row action. */ confirmContext?: unknown };
@@ -129,18 +132,18 @@ export function useActionRunner(o: Options) {
     }
   }, [o.serverId, o.widgetType, o.widgetId, o.version, o.rowTitle, o.changed, o.templateContext, refreshJob, needsConfirm]);
 
-  /** Wait until a background job ends; throws when it failed, was cancelled or disappeared. */
-  const waitForJob = useCallback(async (jobId: string): Promise<void> => {
-    for (;;) {
-      await new Promise(resolve => setTimeout(resolve, 1000));
-      const res = await fetchWithAuth(`/api/servers/${o.serverId}/widget-jobs/${encodeURIComponent(o.widgetType)}?id=${encodeURIComponent(jobId)}`);
-      const json = await readJson<{ data?: { job?: { status?: string; message?: string | null } | null } }>(res);
-      const job = json.data?.job;
-      if (!job) throw new Error('The task disappeared before it finished');
-      if (job.status === 'running') continue;
-      if (job.status !== 'success') throw new Error(job.message || (job.status === 'cancelled' ? 'The task was cancelled' : `The task ${job.status || 'failed'}`));
-      return;
-    }
+  /**
+   * Wait until a background job ends; throws when it failed, was cancelled or disappeared. With `giveUpMs` it stops
+   * waiting after that long and resolves while the job is still running (the job carries on; Activity has it).
+   */
+  const waitForJob = useCallback(async (jobId: string, giveUpMs?: number): Promise<void> => {
+    return waitForJobEnd(jobId, giveUpMs, {
+      fetchJob: async id => {
+        const res = await fetchWithAuth(`/api/servers/${o.serverId}/widget-jobs/${encodeURIComponent(o.widgetType)}?id=${encodeURIComponent(id)}`);
+        const json = await readJson<{ data?: { job?: JobState | null } }>(res);
+        return json.data?.job;
+      },
+    });
   }, [o.serverId, o.widgetType]);
 
   /** Start an action from a row, a button or a form. Asks for confirmation first when the action does. */
@@ -168,8 +171,11 @@ export function useActionRunner(o: Options) {
       return new Promise<SubmitResult>(resolve => setPending({ action, row: null, params, extra, resolve }));
     }
     // The message goes back to the form that asked (it shows it where the person is looking), not to the page behind a pop-up.
-    return run(action, null, params, extra).then(() => ({ ok: true }), err => ({ ok: false, error: err instanceof Error ? err.message : String(err) }));
-  }, [run, needsConfirm]);
+    // A quick background job (a snapshot) is waited for, so its failure shows in the form that started it; a long one lets the form close.
+    return run(action, null, params, extra)
+      .then(async r => { if (r.jobId) await waitForJob(r.jobId, QUICK_JOB_WAIT_MS); return { ok: true }; })
+      .then(r => r, err => ({ ok: false, error: err instanceof Error ? err.message : String(err) }));
+  }, [run, needsConfirm, waitForJob]);
 
   const confirmCtx = confirmTemplateContext(pending?.row, pending?.extra?.confirmContext, o.templateContext);
   const powerConfirm = pending?.action.kind === 'power' ? pending.action.power : undefined;
@@ -192,7 +198,8 @@ export function useActionRunner(o: Options) {
         onConfirm={async () => {
           if (!pending) return;
           try {
-            await run(pending.action, pending.row, pending.params, pending.extra);   // a failure is shown in the dialog
+            const started = await run(pending.action, pending.row, pending.params, pending.extra);   // a failure is shown in the dialog
+            if (started.jobId) await waitForJob(started.jobId, QUICK_JOB_WAIT_MS);                    // so is the failure of a quick job
           } catch (err) {
             lastConfirmError.current = err instanceof Error ? err.message : String(err);
             throw err;

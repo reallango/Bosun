@@ -22,7 +22,7 @@ comparisons of the platform to Windows; this scan looked for everything the guar
 | `|| 'linux'` defaults (`mcp/core.ts`, `servers/route.ts`, forms, `poller.js`) | The default platform id for a record with none; harmless. |
 | `src/lib/diagnostics/report.ts` | Counts `linux` / `windows` hosts for the report next to a per-id count; informational. |
 | `src/lib/update/registry.ts` | `linux/amd64` is the container image platform, not a managed host. |
-| `src/lib/widgets/runtime/legacy-keys.js` | The `linux` / `windows` aliases of the level 25 keys. They stay forever by design. |
+| `src/lib/widgets/runtime/legacy-keys.js` | The `linux` / `windows` aliases of the level 26 keys. They stay forever by design. |
 
 ## Widgets
 

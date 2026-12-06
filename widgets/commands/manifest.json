@@ -6,7 +6,7 @@
   "description": "Run a command on the host as its non-admin account (PowerShell on Windows) and show its output, repeated at the interval you choose.",
   "author": "Bosun",
   "requires": {
-    "api": 25
+    "api": 26
   },
   "permissions": [
     {
@@ -101,7 +101,8 @@
             {
               "type": "text",
               "text": "$ {config.command}",
-              "hideBelow": "sm"
+              "hideBelow": "sm",
+              "hideBelowHeight": "md"
             },
             {
               "type": "view",

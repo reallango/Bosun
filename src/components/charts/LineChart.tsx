@@ -1,7 +1,7 @@
 'use client';
 
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { selectedWindow, xTickFractions } from '@/lib/metrics/chart-window';
+import { selectedWindow, xTickFractions, yTickGaps } from '@/lib/metrics/chart-window';
 import { cn } from '@/lib/utils';
 
 export interface ChartPoint { t: number; avg: number; min: number; max: number }
@@ -73,9 +73,10 @@ export function LineChart({ series, unit, from, to, yMax, height = 180, showBand
       for (const s of series) for (const p of s.points) m = Math.max(m, showBand ? p.max : p.avg);
       m = m <= 0 ? 1 : m * 1.1;
     }
-    const step = m / 4;
-    return { max: m, ticks: [0, step, step * 2, step * 3, m] };
-  }, [series, yMax, showBand]);
+    // Fewer labels on a short chart, so they never overlap.
+    const gaps = yTickGaps(h);
+    return { max: m, ticks: Array.from({ length: gaps + 1 }, (_, i) => (m * i) / gaps) };
+  }, [series, yMax, showBand, h]);
 
   const span = Math.max(1, to - from);
   const x = (t: number) => pad.l + ((t - from) / span) * w;

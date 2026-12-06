@@ -1,6 +1,6 @@
 # Creating a widget
 
-Written against widget API level **25**
+Written against widget API level **26**
 (`WIDGET_API_LEVEL` in `src/lib/widgets/api-level.ts`). Everything below was checked against the code, not against the
 old docs. Items marked "not verified live" were checked in the validator and unit tests only, not on a running Bosun.
 
@@ -239,7 +239,7 @@ Prefer this to raising `min_size`.
 | `min_sizes` | 1 to 4 alternative minimum shapes (level 17). Cannot be set together with `min_size`. |
 | `phone_height` | Whole rows 1 to 48 when stacked on a phone. |
 | `refresh_interval` | Seconds, 5 to 3600. |
-| `supports` | Level 25: the platform ids the widget runs on, for example `["linux", "windows"]` or `["ubuntu"]`, or a family selector, `"family:posix"` / `"family:powershell"`, which covers every installed OS package of that transport family (including ones added later). Use a selector only for a widget that just reads the canonical collector sections (`data.source: "snapshot"`): it then works on any OS whose package supplies those sections. A widget that runs scripts or commands lists the ids it ships files for, because there is no fallback from one platform's script to another. At least one entry. The two old columns `supports_linux` / `supports_windows` remain aliases; when `supports` is absent it is derived from them (both default to true). |
+| `supports` | Level 26: the platform ids the widget runs on, for example `["linux", "windows"]` or `["ubuntu"]`, or a family selector, `"family:posix"` / `"family:powershell"`, which covers every installed OS package of that transport family (including ones added later). Use a selector only for a widget that just reads the canonical collector sections (`data.source: "snapshot"`): it then works on any OS whose package supplies those sections. A widget that runs scripts or commands lists the ids it ships files for, because there is no fallback from one platform's script to another. At least one entry. The two old columns `supports_linux` / `supports_windows` remain aliases; when `supports` is absent it is derived from them (both default to true). |
 | `supports_linux`, `supports_windows` | Booleans, the old aliases of `supports` for the two built-in platform ids; at least one must be true when `supports` is not given. |
 | `config_schema` | Up to 20 settings (below). |
 | `spec` | The declarative definition (section 6). Without it the widget has nothing to show. |
@@ -264,7 +264,7 @@ changes what runs on a host.
 > processes), or use `as: service` for anything that needs admin rights, and exit non-zero with a message on stderr when a value cannot be read.
 
 | `timeoutSec` | 1 to 3600, default 60. |
-| `files` | Level 25: `{ "<platformId>": "scripts/x.sh" }`, one package file per platform id. A platform with no entry is not available there; the widget is refused with "This widget is not available on <name> hosts". A file must end `.sh` for a posix-family OS package and `.ps1` for a powershell-family one. |
+| `files` | Level 26: `{ "<platformId>": "scripts/x.sh" }`, one package file per platform id. A platform with no entry is not available there; the widget is refused with "This widget is not available on <name> hosts". A file must end `.sh` for a posix-family OS package and `.ps1` for a powershell-family one. |
 | `linux` / `windows` | The old aliases of `files.linux` / `files.windows`; either form may be used, but not both for the same platform. A widget with only a Linux file is not offered on Windows hosts. |
 | `include` | Level 19: `{ "<platformId>": [files] }`, up to 8 fragment files per platform, prepended to the script. `linux` / `windows` are the same keys as before. They do not nest. |
 | `params` | Up to 12 parameters. |
@@ -338,7 +338,7 @@ new package. Exact rules are in `src/lib/widgets/runtime/spec.ts`, `spec-v2.ts`,
 | `reachability` | Run a resource only while a URL answers. | Level 15; see `spec-reachability.ts` header (the old docs point at a README section that does not exist). |
 | `density` | Widget-level density of stat tiles and gauges. | Level 8. |
 
-Inline commands: `command` is the POSIX/Linux command and `windowsCommand` its old Windows alias. Level 25 adds
+Inline commands: `command` is the POSIX/Linux command and `windowsCommand` its old Windows alias. Level 26 adds
 `commands: { "<platformId>": "..." }`; the two old fields are aliases of `commands.linux` / `commands.windows` and may
 not be combined with the same platform in the map. Bosun picks the command for the host's platform id.
 
@@ -346,7 +346,7 @@ Placeholders: inline `command` actions may use `{{param}}` only for declared par
 add quotes). The quoting dialect follows the platform's family (posix or powershell). Templates in views use `{field}`
 over the row or the layout context. Conditions (`when`) support `field` with `equals`, `notEquals`, `in`, `exists`,
 `gt`, `gte`, `lt`, `lte`, `newerThan`, `all`, `any`, `not` and `count`. `server.platform` holds any platform id and
-`server.family` is `posix` or `powershell` (level 25).
+`server.family` is `posix` or `powershell` (level 26).
 
 Action variant `args` values are a context path (`state.install.name`, `param.value`, `context.name`) or
 `literal:<text>`. Every script parameter must be supplied by `args`, by an action parameter of the same name, or by a
@@ -379,14 +379,15 @@ default.
 - Size classes are measured on the widget's content box: `xs` under 280 px, `sm` under 420, `md` under 640, `lg` above.
   Dialogs and pages are always `lg`. Use `hideBelow` (`sm`/`md`/`lg`) on blocks, fields, columns, summary entries, filters
   and toggles, and `row.inline` / `row.subtitleHideBelow` on rows, to drop parts on small tiles. Older Bosun versions ignore
-  these keys.
+  these keys. `hideBelowHeight` (`sm`/`md`/`lg`, level 25) does the same for the height of the body (`xs` under 90 px, `sm`
+  under 150, `md` under 240): put the main content first and mark the secondary lines of a short tile with it.
 - Measure by looking: add the widget at its minimum size, at `xs`, and on a phone before you publish.
 
 ## 9. API levels
 
 `requires.api` is the level your package needs. Bosun refuses a package above its own level (on install, upgrade,
 zip import and in the available list), and in a cluster defers a version until every voting node has the level.
-`GET /api/health` reports `widget_api_level`. The level of this Bosun is 25.
+`GET /api/health` reports `widget_api_level`. The level of this Bosun is 26.
 
 | Level | What it added |
 | --- | --- |
@@ -414,7 +415,8 @@ zip import and in the available list), and in a cluster defers a version until e
 | 22 | Snapshot display provider (`screenshot` + `input` scripts, `display.type: "snapshot"`). |
 | 23 | `hash: "sha512-crypt"` on string/text parameters. |
 | 24 | `followUp` on a script action: the name of a synchronous script action with the same permission, run over a new connection after the first succeeds (used for confirm-or-roll-back host network changes; the VM package prints `PENDING <token> <confirm_sec>` before the risky step). It cannot chain, name itself, target a job, or name an action with another permission. |
-| 25 | Platform ids in the spec: `files` on a script (the general form of `linux` / `windows`), `commands` on an action or data source (the general form of `command` / `windowsCommand`), `supports` on a widget entry (the general form of `supports_linux` / `supports_windows`), and `server.family` in a condition. The old keys remain aliases forever. A package that uses any of these, or names a platform id other than `linux` / `windows`, sets `requires.api` to 25. |
+| 25 | `hideBelowHeight` on a layout block, a `kv` field, a `stat` tile or a ring of a `gauges` block (tiles and rings also take `hideBelow`); `showBelowHeight` on a layout block shows it only while the body is shorter than the class: hidden while the widget body is shorter than the height class (`xs` < 90 px, `sm` < 150, `md` < 240, `lg`). |
+| 26 | Platform ids in the spec: `files` on a script (the general form of `linux` / `windows`), `commands` on an action or data source (the general form of `command` / `windowsCommand`), `supports` on a widget entry (the general form of `supports_linux` / `supports_windows`), and `server.family` in a condition. The old keys remain aliases forever. A package that uses any of these, or names a platform id other than `linux` / `windows`, sets `requires.api` to 26. |
 
 How to pick `requires.api`: take the highest level of any key you use. The table is the source. For a quick check, the
 repository's `src/lib/widgets/bundled-levels.test.ts` contains a function (`manifestLevel`) that computes the minimum for

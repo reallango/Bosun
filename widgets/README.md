@@ -20,8 +20,8 @@ Rules the manifest is checked against (a package that fails is listed as "skippe
 - `version` is `major.minor.patch` (for example `0.0.1`). A higher version shows as an upgrade.
 - `widgets` lists 1-10 widget types. Their fields are the ones on the Custom Widgets page
   (`display_name`, `description`, `icon`, `category`, `default_size`, `min_size`, `max_size`, `phone_height`,
-  `refresh_interval`, `supports`, `supports_linux`, `supports_windows`, `config_schema`). `supports` is the level 25
-  platform list: ids (`["linux", "windows"]`) or family selectors (`"family:posix"`, `"family:powershell"`, any OS package of that family, for widgets that only read collector sections); `supports_linux` / `supports_windows` are its old aliases. The bundled widgets all declare `supports` (and so need API 25). An optional
+  `refresh_interval`, `supports`, `supports_linux`, `supports_windows`, `config_schema`). `supports` is the level 26
+  platform list: ids (`["linux", "windows"]`) or family selectors (`"family:posix"`, `"family:powershell"`, any OS package of that family, for widgets that only read collector sections); `supports_linux` / `supports_windows` are its old aliases. The bundled widgets all declare `supports` (and so need API 26). An optional
   `spec` object holds the declarative definition interpreted by the widget runtime.
 - `permissions` lists the permissions the package adds. Ids must start with `<package id>.`, and a package may
   not imply a built-in high-risk permission. `defaultLevel` is `viewer` (everybody, including Read only), `operator` or `admin`.
@@ -91,7 +91,8 @@ until the node is updated.
 | 22 | A display action with `screenshot` and `input` naming package scripts (or `display.type: "snapshot"`): a provider without VNC. Core polls the screenshot script for an RGB565 frame and sends input through the input script, while the same page and the same six MCP tools keep working. The page maps clicks and keys to guest coordinates, and the MCP tools scale coordinates from a downscaled screenshot back to the guest size. A package that uses it sets `requires.api` to 22. |
 | 23 | `hash` on a `string` or `text` script parameter: `"hash": "sha512-crypt"` turns the validated value into its `$6$...` SHA-512 crypt hash in core, before the script is invoked, so a password never reaches the host command line, the job log or the script (a package uses it to put a cloud-init `passwd:` hash on the host). An empty value stays empty, and a value that is already a `$6$` hash is not hashed again. A package that uses it sets `requires.api` to 23. |
 | 24 | `followUp` on a script action: the name of a synchronous script action with the same permission, run over a new connection after the first succeeds (used for confirm-or-roll-back host network changes; a script prints `PENDING <token> <confirm_sec>` before the risky step). It cannot chain, name itself, target a job, or name an action with another permission. A package that uses it sets `requires.api` to 24. |
-| 25 | Platform ids in the spec: `files` on a script (`{ "ubuntu": "scripts/x.sh" }`, the general form of `linux` / `windows`), `commands` on an action or data source (`{ "ubuntu": "..." }`, the general form of `command` / `windowsCommand`), `supports` on a widget entry (`["linux", "windows"]`, the general form of `supports_linux` / `supports_windows`), and `server.family` (`posix` / `powershell`) in a `when`. The old keys stay aliases forever and are normalised into the new form when the spec is parsed. The file extension follows the platform's family: `.sh` for posix, `.ps1` for powershell; an id with no installed OS package may use either at validation time and is checked again when it runs. A platform id with no file is not available there (`PLATFORM_UNSUPPORTED`, "This widget is not available on <name> hosts"), and a Linux file is never used for another id. A package that uses any of these keys, or a platform id other than `linux` / `windows`, sets `requires.api` to 25. |
+| 25 | `hideBelowHeight` (`sm`/`md`/`lg`) on a layout block, a `kv` field, a `stat` tile or a ring of a `gauges` block (a tile or ring also takes `hideBelow` for the width); a layout block also takes `showBelowHeight` (the reverse: shown only while the body is shorter than that class, for a one-line stand-in): hidden while the widget body is shorter than that height class (`xs` under 90 px, `sm` under 150, `md` under 240, `lg` above, measured on the content box like the width classes). Use it to drop the secondary lines of a short tile instead of letting the main content clip. A package that uses it sets `requires.api` to 25. |
+| 26 | Platform ids in the spec: `files` on a script (`{ "ubuntu": "scripts/x.sh" }`, the general form of `linux` / `windows`), `commands` on an action or data source (`{ "ubuntu": "..." }`, the general form of `command` / `windowsCommand`), `supports` on a widget entry (`["linux", "windows"]`, the general form of `supports_linux` / `supports_windows`), and `server.family` (`posix` / `powershell`) in a `when`. The old keys stay aliases forever and are normalised into the new form when the spec is parsed. The file extension follows the platform's family: `.sh` for posix, `.ps1` for powershell; an id with no installed OS package may use either at validation time and is checked again when it runs. A platform id with no file is not available there (`PLATFORM_UNSUPPORTED`, "This widget is not available on <name> hosts"), and a Linux file is never used for another id. A package that uses any of these keys, or a platform id other than `linux` / `windows`, sets `requires.api` to 26. |
 
 New spec keys that an older Bosun cannot honour raise the level in `src/lib/widgets/api-level.ts`; keys an older
 Bosun can safely ignore (because it renders the widget sensibly without them) do not.
@@ -99,7 +100,7 @@ Bosun can safely ignore (because it renders the widget sensibly without them) do
 ### Included script fragments
 
 A script may list package files that Bosun prepends to its text before the script is sent to a host. Every script on a
-platform declares its own list; level 25 keys the list by platform id, and `linux` / `windows` remain the same keys:
+platform declares its own list; level 26 keys the list by platform id, and `linux` / `windows` remain the same keys:
 
 ```jsonc
 "scripts": {
@@ -138,7 +139,7 @@ whose spec breaks them is rejected):
     "as": "service",              // command only: "service" (privileged account) or "shell" (non-admin account)
     "command": "docker ps -a --format '{{json .}}'",
     "windowsCommand": "...",      // optional; without it a command-based widget is not available on Windows
-    // level 25: "commands": { "linux": "...", "windows": "...", "ubuntu": "..." } (the two old fields are aliases)
+    // level 26: "commands": { "linux": "...", "windows": "...", "ubuntu": "..." } (the two old fields are aliases)
     "parse": "jsonlines",         // json | jsonlines | lines | text
     "map": { "name": "Names" },   // add fields: new name <- source field
     "path": "items",              // select a field of the parsed data
@@ -271,7 +272,7 @@ dataset or action a widget declares, on the timetable a user picks, with that us
 
 Bosun measures the room each widget has on the dashboard (its content box, not the screen) and puts it in one of four
 size classes: `xs` (under 280 px wide), `sm` (under 420), `md` (under 640) and `lg`. Dialogs and full pages always count
-as `lg`. A spec can say what to drop on small widgets; older Bosun versions ignore these keys and show everything.
+as `lg`. The height has its own four classes (`xs` under 90 px tall, `sm` under 150, `md` under 240, `lg`), used by `hideBelowHeight` on blocks and `kv` fields (level 25). A spec can say what to drop on small widgets; older Bosun versions ignore these keys and show everything.
 
 ```jsonc
 "view": {

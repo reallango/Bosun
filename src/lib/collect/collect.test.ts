@@ -237,6 +237,18 @@ describe('windows collector', () => {
     expect(c.sections.network_headline).toEqual({ name: 'Ethernet', ipv4: '192.168.1.50', state: 'UP', macAddress: 'aa-bb-cc-dd-ee-ff' });
   });
 
+  it('keeps a virtual adapter when it is the only one (a Hyper-V guest), and hides it next to a real NIC', () => {
+    const hv = { name: 'Ethernet', desc: 'Microsoft Hyper-V Network Adapter', mac: '00-15-5D-01-02-03', idx: 3, up: true, ips: ['172.30.0.5'] };
+    const real = { name: 'Ethernet 2', desc: 'Intel(R) Ethernet', mac: 'AA-BB-CC-DD-EE-FF', idx: 7, up: true, ips: ['192.168.1.50'] };
+    const sw = { name: 'vEthernet (Default Switch)', desc: 'Hyper-V Virtual Ethernet Adapter', mac: '00-15-5D-0A-0B-0C', idx: 9, up: true, ips: ['172.20.0.1'] };
+    const ip = (...a: unknown[]) => `SSHCONN 1 2 3 22\nDEFAULT 3\n${JSON.stringify(a)}`;
+    const guest = windows.buildSnapshot({ ip: ip(hv) }, null, 0);
+    expect(guest.sections.network).toHaveLength(1);
+    expect(guest.sections.network_headline).toMatchObject({ ipv4: '172.30.0.5', state: 'UP' });
+    const host = windows.buildSnapshot({ ip: ip(real, sw) }, null, 0);
+    expect(host.sections.network.map((n: { name: string }) => n.name)).toEqual(['Ethernet 2']);
+  });
+
   it('picks the CPU thermal zone and ignores an unpopulated one', () => {
     const { parseWinTemp } = windows._parsers;
     const laptop = [

@@ -5,6 +5,8 @@ import { LineChart, formatValue, SERIES_COLORS } from '@/components/charts/LineC
 import { useMetricSeries, useMetricCatalog, RANGE_OPTIONS, type MetricWindow } from '@/hooks/useMetrics';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { chartHeightFor } from '@/lib/metrics/chart-height';
+import { fitsHeight } from '@/lib/widgets/runtime/size';
+import { useWidgetSize } from '@/components/dashboard/widget-size';
 
 interface Props {
   widgetId: string;
@@ -36,6 +38,9 @@ export function MetricsChartWidget({ widgetId, serverId, defaultMetrics, config:
   const [local, setLocal] = useState<ChartConfig | null>(null);
   const [zoom, setZoom] = useState<MetricWindow | null>(null);
   const [picking, setPicking] = useState(false);
+  // A short tile keeps its room for the plot: the range buttons come back from the md height class (the saved range still applies).
+  const { heightSize } = useWidgetSize();
+  const showRanges = fitsHeight({ hideBelowHeight: 'md' }, heightSize);
   const bodyRef = useRef<HTMLDivElement>(null);
   const [bodyHeight, setBodyHeight] = useState(0);
   const catalog = useMetricCatalog(picking ? serverId : null);
@@ -77,7 +82,7 @@ export function MetricsChartWidget({ widgetId, serverId, defaultMetrics, config:
   return (
     <div className="flex h-full min-h-0 flex-col gap-1.5 text-sm">
       <div className="flex flex-wrap items-center gap-1">
-        {RANGE_OPTIONS.map(r => (
+        {showRanges && RANGE_OPTIONS.map(r => (
           <button key={r} onClick={() => save({ ...config, metrics, range: r })}
             className={`rounded px-1.5 py-0.5 text-xs ${r === range ? 'bg-blue-600 text-white' : 'text-gray-500 hover:bg-gray-100 dark:hover:bg-gray-800'}`}>
             {r}

@@ -298,6 +298,23 @@ export async function listRequests(viewer: TokenPayload, opts: { mine?: boolean;
   return out;
 }
 
+/**
+ * A list-sized copy of a request: the command, reason and summary cut to one line's worth and the result reduced to its
+ * outcome. A request that ran a long script otherwise puts the whole script and its output in every list row.
+ */
+export function summarizeRequest(r: AccessRequestDto): AccessRequestDto {
+  const cut = (t: string, n = 160) => (t.length <= n ? t : `${t.slice(0, n)}…`);
+  const cutNull = (t: string | null, n = 160) => (t === null ? t : cut(t, n));
+  const result = r.result && typeof r.result === 'object' ? (r.result as Record<string, unknown>) : null;
+  return {
+    ...r,
+    summary: cut(r.summary),
+    reason: cutNull(r.reason, 200),
+    command: r.command ? { ...r.command, command: cut(r.command.command) } : r.command,
+    result: result ? ({ ...(result.exitCode !== undefined ? { exitCode: result.exitCode } : {}), ...(result.timedOut ? { timedOut: true } : {}), ...(result.error ? { error: cut(String(result.error)) } : {}), summarized: true } as unknown as AccessRequestDto['result']) : r.result,
+  };
+}
+
 export async function getRequest(viewer: TokenPayload, id: string): Promise<AccessRequestDto | null> {
   await expireStale();
   const row = rowsToObjects(await rqlite.query('SELECT * FROM access_requests WHERE id = ?', [id]))[0];

@@ -6,7 +6,7 @@
   "description": "NVIDIA GPU utilisation, memory, temperature and power. Tracks each GPU as history.",
   "author": "Bosun",
   "requires": {
-    "api": 25
+    "api": 26
   },
   "permissions": [
     {
@@ -201,7 +201,9 @@
                     "warning": 80,
                     "danger": 90
                   },
-                  "sub": "{data.metrics.gpu0.vram_mb} MB used"
+                  "sub": "{data.metrics.gpu0.vram_mb} MB used",
+                  "hideBelow": "sm",
+                  "hideBelowHeight": "sm"
                 },
                 {
                   "label": "Temperature",
@@ -215,12 +217,116 @@
                 }
               ],
               "minItemWidth": "xs",
-              "footer": [
+              "hideBelowHeight": "sm"
+            },
+            {
+              "type": "text",
+              "text": "GPUs {data.gpus.length}  ·  Util {data.metrics.gpu0.util}%  ·  Temp {data.metrics.gpu0.temp}°C",
+              "when": {
+                "all": [
+                  {
+                    "field": "config.look",
+                    "equals": "gauges"
+                  },
+                  {
+                    "count": {
+                      "path": "data.gpus"
+                    },
+                    "gt": 0
+                  }
+                ]
+              },
+              "showBelowHeight": "sm"
+            },
+            {
+              "type": "info",
+              "items": [
                 {
                   "label": "GPUs",
                   "value": "{data.gpus.length}"
                 }
-              ]
+              ],
+              "when": {
+                "all": [
+                  {
+                    "field": "config.look",
+                    "equals": "gauges"
+                  },
+                  {
+                    "count": {
+                      "path": "data.gpus"
+                    },
+                    "gt": 0
+                  }
+                ]
+              },
+              "hideBelowHeight": "md"
+            },
+            {
+              "type": "text",
+              "text": "{data.gpus.length} GPUs in total, showing GPU 0",
+              "hideBelowHeight": "md",
+              "showBelowHeight": "lg",
+              "when": {
+                "all": [
+                  {
+                    "field": "config.look",
+                    "equals": "gauges"
+                  },
+                  {
+                    "count": {
+                      "path": "data.gpus"
+                    },
+                    "gt": 1
+                  }
+                ]
+              }
+            },
+            {
+              "type": "view",
+              "path": "gpus",
+              "hideBelowHeight": "lg",
+              "view": {
+                "type": "list",
+                "empty": "No GPUs detected on this host",
+                "row": {
+                  "title": "#{index} {name}",
+                  "fields": [
+                    {
+                      "label": "Utilisation",
+                      "value": "{utilization_percent}",
+                      "format": "percent",
+                      "bar": "{utilization_percent}"
+                    },
+                    {
+                      "label": "VRAM used",
+                      "value": "{vram_used_mb}",
+                      "format": "mb",
+                      "bar": "{vram_percent}"
+                    },
+                    {
+                      "label": "Temperature",
+                      "value": "{temperature_c}",
+                      "format": "temp"
+                    }
+                  ],
+                  "actions": []
+                }
+              },
+              "when": {
+                "all": [
+                  {
+                    "field": "config.look",
+                    "equals": "gauges"
+                  },
+                  {
+                    "count": {
+                      "path": "data.gpus"
+                    },
+                    "gt": 1
+                  }
+                ]
+              }
             },
             {
               "type": "stat",
@@ -283,13 +389,97 @@
                     "danger": 85
                   }
                 }
-              ],
-              "footer": [
+              ]
+            },
+            {
+              "type": "info",
+              "items": [
                 {
                   "label": "GPUs",
                   "value": "{data.gpus.length}"
                 }
-              ]
+              ],
+              "when": {
+                "all": [
+                  {
+                    "field": "config.look",
+                    "equals": "tiles"
+                  },
+                  {
+                    "count": {
+                      "path": "data.gpus"
+                    },
+                    "gt": 0
+                  }
+                ]
+              },
+              "hideBelowHeight": "md"
+            },
+            {
+              "type": "text",
+              "text": "{data.gpus.length} GPUs in total, showing GPU 0",
+              "hideBelowHeight": "md",
+              "showBelowHeight": "lg",
+              "when": {
+                "all": [
+                  {
+                    "field": "config.look",
+                    "equals": "tiles"
+                  },
+                  {
+                    "count": {
+                      "path": "data.gpus"
+                    },
+                    "gt": 1
+                  }
+                ]
+              }
+            },
+            {
+              "type": "view",
+              "path": "gpus",
+              "hideBelowHeight": "lg",
+              "view": {
+                "type": "list",
+                "empty": "No GPUs detected on this host",
+                "row": {
+                  "title": "#{index} {name}",
+                  "fields": [
+                    {
+                      "label": "Utilisation",
+                      "value": "{utilization_percent}",
+                      "format": "percent",
+                      "bar": "{utilization_percent}"
+                    },
+                    {
+                      "label": "VRAM used",
+                      "value": "{vram_used_mb}",
+                      "format": "mb",
+                      "bar": "{vram_percent}"
+                    },
+                    {
+                      "label": "Temperature",
+                      "value": "{temperature_c}",
+                      "format": "temp"
+                    }
+                  ],
+                  "actions": []
+                }
+              },
+              "when": {
+                "all": [
+                  {
+                    "field": "config.look",
+                    "equals": "tiles"
+                  },
+                  {
+                    "count": {
+                      "path": "data.gpus"
+                    },
+                    "gt": 1
+                  }
+                ]
+              }
             },
             {
               "type": "meters",
@@ -327,6 +517,24 @@
                 {
                   "label": "GPUs",
                   "value": "{data.gpus.length}"
+                },
+                {
+                  "label": "Util",
+                  "value": "{data.metrics.gpu0.util}",
+                  "format": "percent",
+                  "when": {
+                    "field": "data.metrics.gpu0.util",
+                    "exists": true
+                  }
+                },
+                {
+                  "label": "Temp",
+                  "value": "{data.metrics.gpu0.temp}",
+                  "format": "temp",
+                  "when": {
+                    "field": "data.metrics.gpu0.temp",
+                    "exists": true
+                  }
                 }
               ],
               "when": {
@@ -405,6 +613,24 @@
                 {
                   "label": "GPUs",
                   "value": "{data.gpus.length}"
+                },
+                {
+                  "label": "Util",
+                  "value": "{data.metrics.gpu0.util}",
+                  "format": "percent",
+                  "when": {
+                    "field": "data.metrics.gpu0.util",
+                    "exists": true
+                  }
+                },
+                {
+                  "label": "Temp",
+                  "value": "{data.metrics.gpu0.temp}",
+                  "format": "temp",
+                  "when": {
+                    "field": "data.metrics.gpu0.temp",
+                    "exists": true
+                  }
                 }
               ],
               "when": {

@@ -204,8 +204,8 @@ function specForExport(spec) {
   return out;
 }
 
-/** Whether a raw spec uses a key that only widget API level 25 understands. */
-function rawSpecUsesLevel25Keys(rawSpec) {
+/** Whether a raw spec uses a key that only widget API level 26 understands. */
+function rawSpecUsesLevel26Keys(rawSpec) {
   if (!isObject(rawSpec)) return false;
   const nonLegacy = (id) => typeof id === 'string' && !LEGACY_PLATFORM_IDS.includes(id);
   if (isObject(rawSpec.scripts)) {
@@ -228,5 +228,5 @@ module.exports = {
   mergeScriptFiles, legacyFileFields, scriptFileFor,
   mergeCommands, hasCommandFields, withoutCommandFields, actionCommandFields, collectorCommandFields, commandFor,
   supportsFromColumns, supportsOfRawWidget, supportColumnValues, isSupportsEntry, supportsCovers, legacyFamilyOf,
-  scriptForExport, commandsForExport, specForExport, rawSpecUsesLevel25Keys,
+  scriptForExport, commandsForExport, specForExport, rawSpecUsesLevel26Keys,
 };

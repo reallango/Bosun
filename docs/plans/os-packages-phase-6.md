@@ -52,8 +52,8 @@ as before.
 
 ### API level
 
-`WIDGET_API_LEVEL` is 25, mirrored in the Dockerfile `ARG` and the image workflow. A package that uses `files`,
-`commands`, `supports` or a platform id other than `linux` / `windows` must declare `requires.api >= 25`; the old
+`WIDGET_API_LEVEL` is 26, mirrored in the Dockerfile `ARG` and the image workflow. A package that uses `files`,
+`commands`, `supports` or a platform id other than `linux` / `windows` must declare `requires.api >= 26`; the old
 aliases alone keep the old level.
 
 ### Guard rail
@@ -64,7 +64,7 @@ and normalises them to platform ids.
 
 ## Tests
 
-- `src/lib/widgets/bundled-specs.test.ts` pins the parsed spec of every bundled package before level 25 (fixture
+- `src/lib/widgets/bundled-specs.test.ts` pins the parsed spec of every bundled package before level 26 (fixture
   `src/lib/widgets/__fixtures__/bundled-specs.json`) and compares it after parsing, ignoring only the derived `files`
   and `commands` fields that phase 6 adds.
 - `src/lib/widgets/runtime/platform-spec.test.ts` covers: files/alias equivalence, duplicate platform rejection,

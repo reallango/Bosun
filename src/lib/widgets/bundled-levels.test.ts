@@ -39,6 +39,9 @@ function blockLevel(b: Obj, widgetDefault: Size | null): number {
       if (gauge && given(it, 'format')) bump(10);
     }
   };
+  // Level 25: a block or one of its fields can hide below a height class.
+  if (given(b, 'hideBelowHeight') || given(b, 'showBelowHeight')) bump(25);
+  for (const it of items(b.items)) if (given(it, 'hideBelowHeight') || ((b.type === 'gauges' || b.type === 'stat') && given(it, 'hideBelow'))) bump(25);
   switch (b.type) {
     case 'stat': {
       bump(4);
@@ -120,7 +123,7 @@ function viewLevel(view: Obj, widgetDefault: Size | null): number {
       if (given(v.row, 'inline') || given(v.row, 'subtitleHideBelow')) bump(3);
     }
     if (Array.isArray(v.columns)) for (const c of v.columns) if (isObj(c)) { if (given(c, 'sort')) bump(4); if (given(c, 'tones')) bump(19); }
-    if (Array.isArray(v.fields)) for (const f of v.fields) if (isObj(f)) { if (given(f, 'trend')) bump(7); if (v.format === 'rate' || f.format === 'rate') bump(10); }
+    if (Array.isArray(v.fields)) for (const f of v.fields) if (isObj(f)) { if (given(f, 'hideBelowHeight')) bump(25); if (given(f, 'trend')) bump(7); if (v.format === 'rate' || f.format === 'rate') bump(10); }
     if (v.gauge && isObj(v.gauge)) { bump(7); if (given(v.gauge, 'format')) bump(10); }
   };
   walk(view);
@@ -230,11 +233,20 @@ describe('every bundled package declares the API level it uses', () => {
       const raw = JSON.parse(fs.readFileSync(path.join(widgetsDir(), id, 'manifest.json'), 'utf8')) as Obj;
       const needed = manifestLevel(raw);
       const declared = requiredApiLevel(isObj(raw.requires) ? (raw.requires as never) : undefined);
-      // Derived from the README's history table; 23 is the newest level this build knows.
-      expect(needed).toBeLessThanOrEqual(23);
+      // Derived from the README's history table; 25 is the newest level this build knows.
+      expect(needed).toBeLessThanOrEqual(25);
       expect(declared).toBeGreaterThanOrEqual(needed);
     });
   }
+
+  it('asks for level 25 for a block or a field that hides below a height', () => {
+    const block = { widgets: [{ type: 'sample', spec: { version: 2, view: { type: 'fields', blocks: [{ type: 'text', text: 'x', hideBelowHeight: 'sm' }] } } }] };
+    expect(manifestLevel(block)).toBe(25);
+    const field = { widgets: [{ type: 'sample', spec: { version: 2, view: { type: 'fields', blocks: [{ type: 'kv', items: [{ label: 'A', value: '{a}', format: 'text', hideBelowHeight: 'md' }] }] } } }] };
+    expect(manifestLevel(field)).toBe(25);
+    const ring = { widgets: [{ type: 'sample', spec: { version: 2, view: { type: 'fields', blocks: [{ type: 'gauges', items: [{ label: 'A', value: '{a}', hideBelow: 'sm' }] }] } } }] };
+    expect(manifestLevel(ring)).toBe(25);
+  });
 
   it('asks for level 19 for an included script fragment', () => {
     const included = { widgets: [{ type: 'sample', spec: {

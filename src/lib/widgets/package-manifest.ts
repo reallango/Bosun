@@ -14,7 +14,7 @@ import type { WidgetApiRequires } from '@/lib/widgets/api-level';
 import { validateCredentialKinds, type CredentialKindDef } from '@/lib/widgets/credentials-schema';
 import { isPlatformId } from '@/lib/widgets/runtime/platform-ids';
 import {
-  LEGACY_PLATFORM_IDS, SUPPORT_COLUMNS, isSupportsEntry, rawSpecUsesLevel25Keys, supportsOfRawWidget, supportColumnValues, specForExport,
+  LEGACY_PLATFORM_IDS, SUPPORT_COLUMNS, isSupportsEntry, rawSpecUsesLevel26Keys, supportsOfRawWidget, supportColumnValues, specForExport,
 } from '@/lib/widgets/runtime/legacy-keys';
 
 export const MANIFEST_SCHEMA = 1;
@@ -272,10 +272,10 @@ export function validateManifest(
         if (!network.includes(host)) return fail(`widget "${type}": a lookup contacts ${host}, which the manifest does not list under "network"`);
       }
     }
-    // Level 25 keys are the general form of the old linux/windows ones. A package that uses them must say so, so an
+    // Level 26 keys are the general form of the old linux/windows ones. A package that uses them must say so, so an
     // older Bosun refuses it instead of silently ignoring them.
-    if ((w.supports !== undefined || rawSpecUsesLevel25Keys(w.spec)) && (requires?.api ?? 1) < 25) {
-      return fail(`widget "${type}": "files", "commands", "supports" and platform ids other than "linux"/"windows" need "requires.api" 25 or higher`);
+    if ((w.supports !== undefined || rawSpecUsesLevel26Keys(w.spec)) && (requires?.api ?? 1) < 26) {
+      return fail(`widget "${type}": "files", "commands", "supports" and platform ids other than "linux"/"windows" need "requires.api" 26 or higher`);
     }
     // A settings field can require a permission of the package to be changed (for example the command of a Custom Command).
     for (const field of parseSchema(v.values.config_schema)) {

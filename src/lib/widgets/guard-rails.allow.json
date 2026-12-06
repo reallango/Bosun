@@ -80,28 +80,28 @@
       "names": [
         "commands"
       ],
-      "reason": "The level 25 spec key \"commands\" (the per-platform command map), not the bundled package id \"commands\"."
+      "reason": "The level 26 spec key \"commands\" (the per-platform command map), not the bundled package id \"commands\"."
     },
     {
       "file": "src/lib/widgets/runtime/layout.ts",
       "names": [
         "commands"
       ],
-      "reason": "The level 25 spec key \"commands\" (the per-platform command map), not the bundled package id \"commands\"."
+      "reason": "The level 26 spec key \"commands\" (the per-platform command map), not the bundled package id \"commands\"."
     },
     {
       "file": "src/lib/widgets/runtime/legacy-keys.d.ts",
       "names": [
         "commands"
       ],
-      "reason": "The level 25 spec key \"commands\" (the per-platform command map), not the bundled package id \"commands\"."
+      "reason": "The level 26 spec key \"commands\" (the per-platform command map), not the bundled package id \"commands\"."
     },
     {
       "file": "src/lib/widgets/runtime/legacy-keys.js",
       "names": [
         "commands"
       ],
-      "reason": "The level 25 spec key \"commands\" (the per-platform command map), not the bundled package id \"commands\"."
+      "reason": "The level 26 spec key \"commands\" (the per-platform command map), not the bundled package id \"commands\"."
     }
   ]
 }

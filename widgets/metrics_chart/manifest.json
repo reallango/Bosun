@@ -6,7 +6,7 @@
   "description": "Charts the recorded history of a server's statistics, or shows their current values as tiles.",
   "author": "Bosun",
   "requires": {
-    "api": 25
+    "api": 26
   },
   "permissions": [
     {
