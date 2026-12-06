@@ -30,10 +30,19 @@ export interface TileLayout {
 /** A tile is laid out side by side when its box is at least this many times wider than tall. */
 export const HORIZONTAL_ASPECT = 3;
 
+/** The line height both FILL_LABEL and FILL_SUB set (`leading-[1.25]`); without it the line inherits a fixed 20px. */
+export const LINE_HEIGHT = 1.25;
+
 /** The height of the label line, sized as FILL_LABEL is (clamp(0.85rem, max(3.4cqw, 5cqmin), 1.1rem), line-height 1.25). */
 export function labelLinePx(width: number, height: number): number {
   const font = Math.min(1.1 * ROOT_FONT_PX, Math.max(0.85 * ROOT_FONT_PX, 0.034 * width, 0.05 * Math.min(width, height)));
-  return font * 1.25;
+  return font * LINE_HEIGHT;
+}
+
+/** The height of the sub-line, sized as FILL_SUB is (clamp(0.7rem, max(3cqw, 4.5cqmin), 0.9rem), line-height 1.25). */
+export function subLinePx(width: number, height: number): number {
+  const font = Math.min(0.9 * ROOT_FONT_PX, Math.max(0.7 * ROOT_FONT_PX, 0.03 * width, 0.045 * Math.min(width, height)));
+  return font * LINE_HEIGHT;
 }
 
 /** The height of a sparkline, sized as SPARKLINE is (clamp(0.9rem, min(16cqw, 22cqh), 5rem)). */
@@ -42,7 +51,6 @@ export function sparklinePx(width: number, height: number): number {
 }
 
 const BAR_PX = 6;
-const SUB_PX = 16;
 
 /**
  * Lay out one tile whose content box is `width` x `height` px. `gap` is the space between its parts (gap-1 or gap-0.5).
@@ -61,7 +69,7 @@ export function tileLayout(width: number, height: number, parts: TileParts, gap 
   }
   const show = { ...parts };
   const room = () => {
-    const extras = [show.bar ? BAR_PX : 0, show.trend ? sparklinePx(w, h) : 0, show.sub ? SUB_PX : 0].filter(x => x > 0);
+    const extras = [show.bar ? BAR_PX : 0, show.trend ? sparklinePx(w, h) : 0, show.sub ? subLinePx(w, h) : 0].filter(x => x > 0);
     return h - label - extras.reduce((a, b) => a + b, 0) - gap * (1 + extras.length);
   };
   const enough = FLOOR_PX * 1.5;
