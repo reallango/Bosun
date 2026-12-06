@@ -34,8 +34,6 @@ const { COLLECTION_MODE_KEY, DEFAULT_COLLECTION_MODE, parseCollectionMode } = re
 const { compareSnapshots, ShadowLogLimiter, firstShadowProbes } = require('./src/lib/os/shadow');
 const { startInstalledRefresh } = require('./src/lib/os/db-source');
 const ssh = require('./src/lib/collect/ssh');
-/** The probe tiers now live in the OS packages; kept as an export for existing callers. */
-const TIERS = { linux: getAdapter('linux').collector.tiers, windows: getAdapter('windows').collector.tiers };
 const store = require('./src/lib/collect/store');
 const alerts = require('./src/lib/collect/alerts');
 const serverStatus = require('./src/lib/collect/server-status');
@@ -991,6 +989,6 @@ if (require.main === module) {
 }
 
 module.exports = {
-  HostAgent, TIERS, unknownPlatformError, unknownPlatformStatement,
+  HostAgent, unknownPlatformError, unknownPlatformStatement,
   getCollectionMode, setCollectionMode, refreshCollectionMode, parseCollectionMode,
 };
