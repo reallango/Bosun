@@ -136,8 +136,12 @@ interesting case because only administrators and the OpenSSH Users group may log
 
 - **Wrong admin password:** the run stops at `Cannot connect: …` with HTTP 400; nothing is changed.
 - **Shell account already in an admin group:** pre-create the shell account and add it to `sudo`
-  (Linux) or Administrators (Windows). The run creates the key but reports
-  `The shell account … was NOT enabled because …`; no shell key row is stored.
+  (Linux) or Administrators (Windows). The shell-account script removes it from the privileged groups
+  (`sudo`, `wheel`, `admin`, `docker`, `lxd`, `lxc`, `libvirt`, `disk`, `root`, `shadow` on Linux), locks its
+  password and then verifies by logging in as it, so the run reports `Created the non-admin shell account …`
+  and stores the shell key. Only when that verification fails does it report
+  `The shell account … was NOT enabled because …` and store no shell key. (Checked live on 2026-12-05: a
+  pre-created `sudo` member ended up in no groups and `sudo -l` refused it. The legacy script does the same.)
 - **Key test failure:** block the service account's key login (for example, temporarily break its
   `authorized_keys`). The run reports `Key test failed: …`, keeps the old keys and the record, and
   deletes the unused new key row.
