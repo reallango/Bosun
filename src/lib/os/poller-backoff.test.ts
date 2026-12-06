@@ -2,7 +2,7 @@ import { createRequire } from 'module';
 import { describe, expect, it } from 'vitest';
 
 const require = createRequire(import.meta.url);
-const { HostAgent, backoffMs } = require('../../../poller');
+const { HostAgent, backoffMs, parseLastSeen } = require('../../../poller');
 
 const MIN = 60_000;
 const row = (over: Record<string, unknown> = {}) => ({
@@ -73,5 +73,48 @@ describe('HostAgent failure scheduling', () => {
     await agent.poll();
     expect(agent.offlineSince).not.toBeNull();
     agent.close();
+  });
+});
+
+describe('the 30-minute window survives a poller restart (seeded from servers.last_seen)', () => {
+  const sqlite = (ms: number) => new Date(ms).toISOString().slice(0, 19).replace('T', ' ');   // CURRENT_TIMESTAMP form
+  const failing = (agent: { ensureConnected: () => Promise<unknown> }) => {
+    agent.ensureConnected = async () => { throw new Error('Connection timed out'); };
+  };
+
+  it('reads SQLite and ISO timestamps as UTC, and ignores empty or unreadable values', () => {
+    const now = Date.parse('2026-12-06T05:00:00Z');
+    expect(parseLastSeen('2026-12-06 04:30:00', now)).toBe(Date.parse('2026-12-06T04:30:00Z'));
+    expect(parseLastSeen('2026-12-06T04:30:00Z', now)).toBe(Date.parse('2026-12-06T04:30:00Z'));
+    expect(parseLastSeen('2026-12-06T06:30:00+02:00', now)).toBe(Date.parse('2026-12-06T04:30:00Z'));
+    expect(parseLastSeen('2026-12-06 09:00:00', now)).toBe(now);      // clock skew: never in the future
+    for (const bad of [null, undefined, '', '  ', 'never', 12345]) expect(parseLastSeen(bad as never, now)).toBeNull();
+  });
+
+  it('a new agent for a host seen 10 minutes ago retries within a minute after a restart', async () => {
+    const agent = new HostAgent(row({ last_seen: sqlite(Date.now() - 10 * MIN) }));
+    expect(agent.lastOkAt).toBeGreaterThan(Date.now() - 11 * MIN);
+    failing(agent);
+    for (let i = 0; i < 6; i += 1) {
+      const before = Date.now();
+      await agent.poll();
+      expect(agent.nextDue - before).toBeLessThanOrEqual(60_000 + 50);
+    }
+    agent.close();
+  });
+
+  it('a host last seen over 30 minutes ago, or never, keeps the 5 minute cap', async () => {
+    for (const lastSeen of [sqlite(Date.now() - 45 * MIN), null]) {
+      const agent = new HostAgent(row({ last_seen: lastSeen, is_online: 0 }));
+      failing(agent);
+      let last = 0;
+      for (let i = 0; i < 5; i += 1) {
+        const before = Date.now();
+        await agent.poll();
+        last = agent.nextDue - before;
+      }
+      expect(last).toBeGreaterThan(200_000);
+      agent.close();
+    }
   });
 });

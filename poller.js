@@ -73,6 +73,18 @@ const RECENT_BACKOFF_CAP_MS = 60 * 1000;
  * @param {number|null} lastOkAt epoch ms of the last successful poll, or null
  * @param {number} [now]
  */
+/**
+ * Epoch ms of a `servers.last_seen` value (SQLite CURRENT_TIMESTAMP is UTC 'YYYY-MM-DD HH:MM:SS'; rqlite may return it as
+ * ISO text with a Z), or null when it is empty or unreadable. A time in the future is clamped to now.
+ */
+function parseLastSeen(value, now = Date.now()) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const text = value.trim();
+  const iso = /^\d{4}-\d{2}-\d{2} \d/.test(text) ? text.replace(' ', 'T') : text;
+  const ms = Date.parse(/(Z|[+-]\d{2}:?\d{2})$/.test(iso) ? iso : `${iso}Z`);
+  return Number.isFinite(ms) ? Math.min(ms, now) : null;
+}
+
 function backoffMs(intervalMs, failures, lastOkAt, now = Date.now()) {
   const recent = typeof lastOkAt === 'number' && now - lastOkAt <= RECENT_ONLINE_WINDOW_MS;
   const cap = recent ? Math.min(MAX_BACKOFF_MS, Math.max(RECENT_BACKOFF_CAP_MS, intervalMs)) : MAX_BACKOFF_MS;
@@ -260,8 +272,11 @@ class HostAgent {
     this.offlineNotified = false;
     this.busy = false;
     this.lastPollAt = null;
-    /** Epoch ms of the last successful poll (null until one succeeds); decides how fast a failing host is retried. */
-    this.lastOkAt = null;
+    /**
+     * Epoch ms of the last successful poll; decides how fast a failing host is retried. Seeded from servers.last_seen
+     * (written by whichever node polled last) so the 30-minute window survives a poller restart or a leader change.
+     */
+    this.lastOkAt = parseLastSeen(row.last_seen);
     this.lastDurationMs = null;
     this.lastError = null;
     this.polls = 0;
@@ -1019,3 +1034,4 @@ module.exports = {
   getCollectionMode, setCollectionMode, refreshCollectionMode, parseCollectionMode,
 };
 module.exports.backoffMs = backoffMs;
+module.exports.parseLastSeen = parseLastSeen;
