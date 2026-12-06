@@ -46,6 +46,8 @@ export function hashPackageContent(manifest: OsManifest, files: Record<string, s
 export function setInstalledSource(rows: Array<Record<string, unknown>>): void;
 export function setAdapterCacheClearer(fn: (() => void) | null): void;
 export function clearInstalledSource(): void;
+/** Bumped each time the installed set changes; shared by every copy of the module in the process. */
+export function getInstalledGeneration(): number;
 export function refreshInstalled(
   queryFn: (sql: string) => Promise<Array<Record<string, unknown>>>,
 ): Promise<{ ok: boolean; count?: number; error?: string }>;

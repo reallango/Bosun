@@ -14,7 +14,7 @@ const windows = require('../collect/windows');
 const { SHELL_VERIFY_COMMAND, parseShellVerification } = require('../ssh/shell-account');
 const { WINDOWS_SHELL_VERIFY_COMMAND, parseWindowsShellVerification } = require('../ssh/windows-shell-account');
 const { quoteSh, quotePs } = require('../widgets/runtime/script-run');
-const { loadOsPackages, readOsFile, setAdapterCacheClearer } = require('./loader');
+const { loadOsPackages, readOsFile, setAdapterCacheClearer, getInstalledGeneration } = require('./loader');
 const { getNormalizer } = require('./normalizers');
 
 /** Probe names that may reach a collector shell; the same rule for every package. */
@@ -155,10 +155,15 @@ function buildAdapter(manifest) {
 
 /** Adapters built from the effective OS packages, by id. */
 let adapters = null;
+/** The installed-set generation the cache was built for. The loader's state is shared by every copy of the module in
+ *  the process, but this cache is per copy, so each copy compares the generation instead of waiting to be told. */
+let adaptersGeneration = -1;
 setAdapterCacheClearer(() => { adapters = null; });
 
 function adaptersById() {
-  if (adapters) return adapters;
+  const generation = getInstalledGeneration();
+  if (adapters && adaptersGeneration === generation) return adapters;
+  adaptersGeneration = generation;
   adapters = new Map();
   for (const pkg of loadOsPackages()) {
     const adapter = buildAdapter(pkg.manifest);
