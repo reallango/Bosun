@@ -106,6 +106,21 @@ the gate are **not** met.
   `cpu.temp` (47 vs 57 once, 2 of 15 polls). Linux uses the unchanged legacy parsers on the same probe output, so that is
   sensor jitter between two reads about a second apart (laptop thermal zones swing 6 to 10 degrees), not a different
   sensor choice. Expect an occasional `cpu.temp` line over 7 days; treat it as explained.
+  - **Measured later (2026-12-06, i5-7260U host):** 40 reads of `x86_pkg_temp` ranged 41 to 53 C (mean 43), and two reads
+    150 ms apart differed by up to 8 C. The same probe lists `pch_skylake` (chipset, steady at 43-44 C), an `iwlwifi`
+    zone with no data, and the `coretemp` hwmon chip, which is the same package sensor as `x86_pkg_temp`. Both paths run the
+    same parser and prefer `x86_pkg_temp`, so the package path already reports the real CPU temperature. Shadow mode now
+    compares `temperatureSource` exactly (it would show a different zone being picked) and allows 20 C on the value, which
+    still catches a unit error. With that, a `cpu.temp` line is no longer expected; a remaining one is worth a look.
+  - **Windows test VM handshake timeouts (2026-12-06):** `Timed out while waiting for handshake` on `os-win-vm` is the VM
+    being power-cycled from its Hyper-V host (System log: event 1074, "Other (Planned)", shutdown type `shutdown` or
+    `restart` through the Hyper-V integration services, on 2026-12-01, 12-04 (four times) and 12-06 02:53 UTC), not a
+    network fault: the VM sits behind a NAT that still accepts the TCP connection while the guest is down or booting, so the
+    SSH client sees a silent peer, not a refused connection. Outside those windows the handshake takes about 0.13 s (15 of
+    15 tries), sshd logged no errors in 14 days, and the VM's NIC is a normal 172.30.0.x NAT address with a gateway. The VM
+    also runs nested Hyper-V guests (`test-hv-a`, `test-hv-b` at full CPU), which keeps its 4 vCPUs near 44% busy and
+    slows its boot. The poller backs off 30 s, 60 s, 120 s, 240 s up to 5 minutes, so a host that was down for 4 minutes is
+    noticed again a little later than it came back.
 - **Provisioning in package mode:** fresh Linux and fresh Windows (new service and shell accounts, with the host-side
   checks of the procedure), re-provision with replace keys on both (the prune removed only this install's key, left a
   `.bosun-bak`, and kept other installs' keys), wrong admin password (HTTP 400, nothing changed), and a shell account
