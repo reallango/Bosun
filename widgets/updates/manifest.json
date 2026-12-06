@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "updates",
   "name": "OS Update Check",
-  "version": "1.4.3",
+  "version": "1.4.4",
   "description": "Check for and install operating system updates (apt, dnf and yum on Linux, Windows Update on Windows).",
   "author": "Bosun",
   "requires": {
@@ -214,6 +214,31 @@
                   {
                     "field": "data.updatesAvailable",
                     "gt": 0
+                  }
+                ]
+              }
+            },
+            {
+              "type": "notice",
+              "level": "info",
+              "text": "No update check yet. Run Check for updates.",
+              "when": {
+                "all": [
+                  {
+                    "field": "config.look",
+                    "equals": "details"
+                  },
+                  {
+                    "not": {
+                      "field": "data.updatesAvailable",
+                      "exists": true
+                    }
+                  },
+                  {
+                    "not": {
+                      "field": "data.error",
+                      "exists": true
+                    }
                   }
                 ]
               }
