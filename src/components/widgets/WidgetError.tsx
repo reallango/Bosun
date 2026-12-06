@@ -75,7 +75,10 @@ export function WidgetError({ error, onRetry }: WidgetErrorProps) {
     const Icon = display.icon;
     // Under about 90px of body height the icon, title and button no longer fit in a column: drop the icon and the
     // description and put the title and the button side by side so none of them is cut off.
-    const compact = useWidgetSize().heightSize === 'xs';
+    const heightSize = useWidgetSize().heightSize;
+    const compact = heightSize === 'xs';
+    // Up to about 150px the description would be cut mid-line: leave it out and keep the icon, title and button.
+    const showText = heightSize !== 'sm';
 
     if (compact) {
         return (
@@ -99,10 +102,12 @@ export function WidgetError({ error, onRetry }: WidgetErrorProps) {
         <div role="alert" className="flex h-full min-h-16 flex-col items-center justify-center gap-1 overflow-hidden p-2 text-center">
             <Icon className="mb-1 size-6 shrink-0 text-muted-foreground @[12rem]:size-7" aria-hidden />
             <div className="shrink-0 text-sm font-medium">{display.title}</div>
-            <div className="hidden min-h-0 max-w-xs shrink overflow-hidden break-words text-xs text-muted-foreground @[10rem]:block" title={error}>
-                {display.description}
-            </div>
-            {display.actionHint && <div className="hidden min-h-0 shrink overflow-hidden text-xs text-primary @[12rem]:block">{display.actionHint}</div>}
+            {showText && (
+                <div className="hidden min-h-0 max-w-xs shrink overflow-hidden break-words text-xs text-muted-foreground @[10rem]:block" title={error}>
+                    {display.description}
+                </div>
+            )}
+            {showText && display.actionHint && <div className="hidden min-h-0 shrink overflow-hidden text-xs text-primary @[12rem]:block">{display.actionHint}</div>}
             {onRetry && (
                 <button
                     type="button"
