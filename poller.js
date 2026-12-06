@@ -13,7 +13,8 @@
  *    minute, services/OS facts every few minutes;
  *  - CPU% and network rates come from counter deltas between polls, so
  *    nothing sleeps on the host;
- *  - failures back off exponentially (up to 5 minutes) and drop the
+ *  - failures back off exponentially (up to 5 minutes, or 1 minute for a host that
+ *    was polled successfully in the last 30 minutes) and drop the
  *    connection; a host is marked offline after 2 consecutive failures.
  *
  * Results go to rqlite in one transaction per poll: latest snapshots per
@@ -57,6 +58,26 @@ const clusterConfig = require('./src/lib/cluster/config');
 const nodeName = () => clusterConfig.effectiveClusterConfig().node_id;
 const MIN_INTERVAL_SEC = 5;
 const MAX_BACKOFF_MS = 5 * 60 * 1000;
+// A host that was polled successfully a moment ago is most likely rebooting or briefly unreachable, not gone: retry it
+// at least every minute, so it is picked up soon after it is back. The 5 minute ceiling applies to hosts that have been
+// failing for longer than the window (or never answered since this process started).
+const RECENT_ONLINE_WINDOW_MS = 30 * 60 * 1000;
+const RECENT_BACKOFF_CAP_MS = 60 * 1000;
+
+/**
+ * How long to wait before retrying a failed poll: the interval doubled per consecutive failure (at most 64 times the
+ * interval), capped at 5 minutes, or at 1 minute while the host's last successful poll is within the last 30 minutes
+ * (never below the host's own interval, so a slow-polled host is not retried faster than it is normally polled).
+ * @param {number} intervalMs the host's poll interval
+ * @param {number} failures consecutive failures including this one
+ * @param {number|null} lastOkAt epoch ms of the last successful poll, or null
+ * @param {number} [now]
+ */
+function backoffMs(intervalMs, failures, lastOkAt, now = Date.now()) {
+  const recent = typeof lastOkAt === 'number' && now - lastOkAt <= RECENT_ONLINE_WINDOW_MS;
+  const cap = recent ? Math.min(MAX_BACKOFF_MS, Math.max(RECENT_BACKOFF_CAP_MS, intervalMs)) : MAX_BACKOFF_MS;
+  return Math.min(cap, intervalMs * 2 ** Math.min(failures, 6));
+}
 
 const log = (...a) => console.log('[Poller]', ...a);
 const warn = (...a) => console.warn('[Poller]', ...a);
@@ -239,6 +260,8 @@ class HostAgent {
     this.offlineNotified = false;
     this.busy = false;
     this.lastPollAt = null;
+    /** Epoch ms of the last successful poll (null until one succeeds); decides how fast a failing host is retried. */
+    this.lastOkAt = null;
     this.lastDurationMs = null;
     this.lastError = null;
     this.polls = 0;
@@ -627,6 +650,7 @@ class HostAgent {
       }
 
       this.failures = 0;
+      this.lastOkAt = Date.now();
       this.lastError = null;
       this.polls++;
       this.lastDurationMs = Date.now() - started;
@@ -636,7 +660,7 @@ class HostAgent {
     } catch (err) {
       this.failures++;
       this.lastError = err.message;
-      const backoff = Math.min(MAX_BACKOFF_MS, this.intervalMs * 2 ** Math.min(this.failures, 6));
+      const backoff = backoffMs(this.intervalMs, this.failures, this.lastOkAt);
       this.nextDue = Date.now() + backoff;
       warn(`${this.row.name}: poll failed (${this.failures}x, retry in ${Math.round(backoff / 1000)}s): ${err.message}`);
       // A failed exec usually means a dead connection; start clean next time.
@@ -994,3 +1018,4 @@ module.exports = {
   HostAgent, TIERS, unknownPlatformError, unknownPlatformStatement,
   getCollectionMode, setCollectionMode, refreshCollectionMode, parseCollectionMode,
 };
+module.exports.backoffMs = backoffMs;
