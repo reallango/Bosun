@@ -14,7 +14,7 @@
  * reviewed scripts. Pure (no I/O).
  */
 import type { ActionSpec, Cond, FieldSpec, ParamSpec, RunAs, ViewSpec } from './spec';
-import { validateHideBelow, type WidgetSize } from './size';
+import { validateHideBelow, validateHideBelowHeight, type WidgetSize } from './size';
 import {
   validateBlockSizing, validateDecimals, validateEmphasis, validateGaugeThickness,
   type BlockSize, type Emphasis, type GaugeThickness, type MinItemWidth,
@@ -397,7 +397,7 @@ export type Block = (
    * under `terminal.session:<serverId>:<target>` and survives leaving the page.
    */
   | { type: 'terminal'; action: string; path?: string; label?: string; detail?: string; only?: Cond; empty?: string; when?: Cond }
-) & { hideBelow?: WidgetSize };
+) & { hideBelow?: WidgetSize; /** Hidden while the widget body is shorter than that height class (level 25). */ hideBelowHeight?: WidgetSize };
 
 /** What the validators of version 1 give version 2 to work with. */
 export interface V2Context {
@@ -1130,7 +1130,9 @@ export function validateLayout(
       if (!when.ok) return when;
       const hb = validateHideBelow(b.hideBelow, w);
       if (!hb.ok) return hb;
-      const base = { ...(when.value ? { when: when.value } : {}), ...hb.value };
+      const hh = validateHideBelowHeight(b.hideBelowHeight, w);
+      if (!hh.ok) return hh;
+      const base = { ...(when.value ? { when: when.value } : {}), ...hb.value, ...hh.value };
       const actionRef = (id: unknown): string | null => (typeof id === "string" && actionIds.has(id) ? id : null);
       switch (b.type) {
         case 'section': {

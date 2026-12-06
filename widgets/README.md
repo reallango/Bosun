@@ -87,6 +87,7 @@ until the node is updated.
 | 22 | A display action with `screenshot` and `input` naming package scripts (or `display.type: "snapshot"`): a provider without VNC. Core polls the screenshot script for an RGB565 frame and sends input through the input script, while the same page and the same six MCP tools keep working. The page maps clicks and keys to guest coordinates, and the MCP tools scale coordinates from a downscaled screenshot back to the guest size. A package that uses it sets `requires.api` to 22. |
 | 23 | `hash` on a `string` or `text` script parameter: `"hash": "sha512-crypt"` turns the validated value into its `$6$...` SHA-512 crypt hash in core, before the script is invoked, so a password never reaches the host command line, the job log or the script (a package uses it to put a cloud-init `passwd:` hash on the host). An empty value stays empty, and a value that is already a `$6$` hash is not hashed again. A package that uses it sets `requires.api` to 23. |
 | 24 | `followUp` on a script action: the name of a synchronous script action with the same permission, run over a new connection after the first succeeds (used for confirm-or-roll-back host network changes; a script prints `PENDING <token> <confirm_sec>` before the risky step). It cannot chain, name itself, target a job, or name an action with another permission. A package that uses it sets `requires.api` to 24. |
+| 25 | `hideBelowHeight` (`sm`/`md`/`lg`) on a layout block or a `kv` field: hidden while the widget body is shorter than that height class (`xs` under 90 px, `sm` under 150, `md` under 240, `lg` above, measured on the content box like the width classes). Use it to drop the secondary lines of a short tile instead of letting the main content clip. A package that uses it sets `requires.api` to 25. |
 
 New spec keys that an older Bosun cannot honour raise the level in `src/lib/widgets/api-level.ts`; keys an older
 Bosun can safely ignore (because it renders the widget sensibly without them) do not.
@@ -265,7 +266,7 @@ dataset or action a widget declares, on the timetable a user picks, with that us
 
 Bosun measures the room each widget has on the dashboard (its content box, not the screen) and puts it in one of four
 size classes: `xs` (under 280 px wide), `sm` (under 420), `md` (under 640) and `lg`. Dialogs and full pages always count
-as `lg`. A spec can say what to drop on small widgets; older Bosun versions ignore these keys and show everything.
+as `lg`. The height has its own four classes (`xs` under 90 px tall, `sm` under 150, `md` under 240, `lg`), used by `hideBelowHeight` on blocks and `kv` fields (level 25). A spec can say what to drop on small widgets; older Bosun versions ignore these keys and show everything.
 
 ```jsonc
 "view": {

@@ -12,7 +12,7 @@ import {
   type JobState, type PublicActionLike, type ViewContext,
 } from '@/lib/widgets/runtime/layout';
 import { Bar, Fields, Sparkline, type StatToneName } from './parts';
-import { fitsSize, type WidgetSize } from '@/lib/widgets/runtime/size';
+import { fitsBox, type WidgetSize } from '@/lib/widgets/runtime/size';
 import { countRows, statTone, withUnit } from '@/lib/widgets/runtime/stat';
 import { thresholdTone } from '@/lib/widgets/runtime/thresholds';
 import { formatStatValue, formatValue } from '@/lib/widgets/runtime/number-format';
@@ -100,9 +100,9 @@ export interface LayoutUi {
 
 export function LayoutBlocks({ blocks, ctx, ui, groupToolbar }: { blocks: Block[]; ctx: ViewContext; ui: LayoutUi; groupToolbar?: boolean }) {
   // Blocks with `hideBelow` drop out while the widget is smaller (dialogs and pages count as the largest size).
-  const { size } = useWidgetSize();
+  const { size, heightSize } = useWidgetSize();
   const fill = useWidgetFill();
-  const shown = blocks.filter(b => fitsSize(b, size) && visible(b, ctx));
+  const shown = blocks.filter(b => fitsBox(b, size, heightSize) && visible(b, ctx));
   if (groupToolbar) {
     // A tab's create buttons and actions share one row above the list they belong to.
     return (

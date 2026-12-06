@@ -60,7 +60,7 @@ function fakeGithub(manifests: Record<string, unknown>) {
 afterEach(() => { vi.unstubAllGlobals(); });
 beforeEach(() => {
   state.installed = [];
-  state.cluster = { minimum: 24, nodes: [{ id: 'node-a', level: 24 }] };
+  state.cluster = { minimum: 25, nodes: [{ id: 'node-a', level: 25 }] };
 });
 
 describe('GET /api/widget-packages/available and the widget API level', () => {
@@ -77,12 +77,12 @@ describe('GET /api/widget-packages/available and the widget API level', () => {
     expect(byId.get('future')).toMatchObject({
       requiresApi: 99,
       installable: false,
-      blockedReason: 'This widget needs a newer Bosun (widget API level 99; this Bosun has 24). Update Bosun first.',
+      blockedReason: 'This widget needs a newer Bosun (widget API level 99; this Bosun has 25). Update Bosun first.',
     });
     expect(byId.get('current')).toMatchObject({ requiresApi: 3, installable: true, blockedReason: null });
     expect(byId.get('plain')).toMatchObject({ requiresApi: 1, installable: true, blockedReason: null });
-    expect(body.data.apiLevel).toBe(24);
-    expect(body.data.cluster).toEqual({ minimum: 24, lagging: [] });
+    expect(body.data.apiLevel).toBe(25);
+    expect(body.data.cluster).toEqual({ minimum: 25, lagging: [] });
     expect(body.data.banner).toMatchObject({ count: 1 });
     expect(body.data.banner.message).toContain('FUTURE 1.0.0 needs 99');
   });
@@ -92,19 +92,19 @@ describe('GET /api/widget-packages/available and the widget API level', () => {
       id: 'gpu', name: 'GPU', version: '1.0.0', source: 'github', author: 'Bosun', sourceRepo: repository.repo,
       manifest: { requires: { api: 18 }, secrets: [] },
     }];
-    vi.stubGlobal('fetch', fakeGithub({ gpu: manifest('gpu', { version: '2.0.0', requires: { api: 25 } }) }));
+    vi.stubGlobal('fetch', fakeGithub({ gpu: manifest('gpu', { version: '2.0.0', requires: { api: 26 } }) }));
     const res = await GET(new NextRequest('http://localhost/api/widget-packages/available?refresh=1'));
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body.data.installed).toEqual([{
       id: 'gpu', name: 'GPU', version: '1.0.0', requiresApi: 18,
       blockedUpdate: {
-        version: '2.0.0', requiresApi: 25, reason: 'node', node: null,
-        message: 'Update to 2.0.0 needs widget API 25 (this Bosun: 24). Update Bosun.',
+        version: '2.0.0', requiresApi: 26, reason: 'node', node: null,
+        message: 'Update to 2.0.0 needs widget API 26 (this Bosun: 25). Update Bosun.',
       },
     }]);
     expect(body.data.banner).toMatchObject({ count: 1 });
-    expect(body.data.banner.message).toContain('GPU 2.0.0 needs 25');
+    expect(body.data.banner.message).toContain('GPU 2.0.0 needs 26');
   });
 
   it('reports a blocked update that only a lagging cluster node holds back', async () => {

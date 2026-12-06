@@ -370,7 +370,8 @@ default.
 - Size classes are measured on the widget's content box: `xs` under 280 px, `sm` under 420, `md` under 640, `lg` above.
   Dialogs and pages are always `lg`. Use `hideBelow` (`sm`/`md`/`lg`) on blocks, fields, columns, summary entries, filters
   and toggles, and `row.inline` / `row.subtitleHideBelow` on rows, to drop parts on small tiles. Older Bosun versions ignore
-  these keys.
+  these keys. `hideBelowHeight` (`sm`/`md`/`lg`, level 25) does the same for the height of the body (`xs` under 90 px, `sm`
+  under 150, `md` under 240): put the main content first and mark the secondary lines of a short tile with it.
 - Measure by looking: add the widget at its minimum size, at `xs`, and on a phone before you publish.
 
 ## 9. API levels
@@ -405,6 +406,7 @@ zip import and in the available list), and in a cluster defers a version until e
 | 22 | Snapshot display provider (`screenshot` + `input` scripts, `display.type: "snapshot"`). |
 | 23 | `hash: "sha512-crypt"` on string/text parameters. |
 | 24 | `followUp` on a script action: the name of a synchronous script action with the same permission, run over a new connection after the first succeeds (used for confirm-or-roll-back host network changes; the VM package prints `PENDING <token> <confirm_sec>` before the risky step). It cannot chain, name itself, target a job, or name an action with another permission. |
+| 25 | `hideBelowHeight` on a layout block or a `kv` field: hidden while the widget body is shorter than the height class (`xs` < 90 px, `sm` < 150, `md` < 240, `lg`). |
 
 How to pick `requires.api`: take the highest level of any key you use. The table is the source. For a quick check, the
 repository's `src/lib/widgets/bundled-levels.test.ts` contains a function (`manifestLevel`) that computes the minimum for

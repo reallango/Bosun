@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { fitsSize, sizeClassFor, splitActions, splitRowActions, validateHideBelow, validateInline } from './size';
+import { fitsBox, fitsHeight, fitsSize, heightClassFor, sizeClassFor, validateHideBelowHeight, splitActions, splitRowActions, validateHideBelow, validateInline } from './size';
 import { validateWidgetSpec } from './spec';
 
 describe('widget size classes', () => {
@@ -23,6 +23,39 @@ describe('widget size classes', () => {
     expect(fitsSize({ hideBelow: 'md' }, 'sm')).toBe(false);
     expect(fitsSize({ hideBelow: 'md' }, 'md')).toBe(true);
     expect(fitsSize({ hideBelow: 'md' }, 'lg')).toBe(true);
+  });
+});
+
+describe('height classes', () => {
+  it('come from the height of the widget content box', () => {
+    expect(heightClassFor(50)).toBe('xs');
+    expect(heightClassFor(89)).toBe('xs');
+    expect(heightClassFor(90)).toBe('sm');
+    expect(heightClassFor(149)).toBe('sm');
+    expect(heightClassFor(150)).toBe('md');
+    expect(heightClassFor(239)).toBe('md');
+    expect(heightClassFor(240)).toBe('lg');
+  });
+
+  it('count as the largest before the widget is measured', () => {
+    expect(heightClassFor(0)).toBe('lg');
+    expect(heightClassFor(Number.NaN)).toBe('lg');
+  });
+
+  it('hide a part only below its hideBelowHeight, independently of the width', () => {
+    expect(fitsHeight({}, 'xs')).toBe(true);
+    expect(fitsHeight({ hideBelowHeight: 'md' }, 'sm')).toBe(false);
+    expect(fitsHeight({ hideBelowHeight: 'md' }, 'md')).toBe(true);
+    expect(fitsBox({ hideBelow: 'md', hideBelowHeight: 'sm' }, 'lg', 'xs')).toBe(false);
+    expect(fitsBox({ hideBelow: 'md', hideBelowHeight: 'sm' }, 'sm', 'lg')).toBe(false);
+    expect(fitsBox({ hideBelow: 'md', hideBelowHeight: 'sm' }, 'md', 'sm')).toBe(true);
+  });
+
+  it('validates hideBelowHeight like hideBelow', () => {
+    expect(validateHideBelowHeight(undefined, 'x')).toEqual({ ok: true, value: {} });
+    expect(validateHideBelowHeight('md', 'x')).toEqual({ ok: true, value: { hideBelowHeight: 'md' } });
+    expect(validateHideBelowHeight('xs', 'x').ok).toBe(false);
+    expect(validateHideBelowHeight('big', 'x').ok).toBe(false);
   });
 });
 
