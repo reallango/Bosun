@@ -107,6 +107,8 @@ function makeStubs(fixtures: Fixtures): Stub {
     '  vm.stats.vm.v_inactive_count) cat "$FIXTURE_DIR/inactive_count" ;;',
     '  vm.stats.vm.v_cache_count) cat "$FIXTURE_DIR/cache_count" ;;',
     '  vm.swap_total) cat "$FIXTURE_DIR/swap_total" ;;',
+    '  kstat.zfs.misc.arcstats.size) cat "$FIXTURE_DIR/arc_size" 2>/dev/null ;;',
+    '  kstat.zfs.misc.arcstats.c_min) cat "$FIXTURE_DIR/arc_min" 2>/dev/null ;;',
     '  dev.cpu.0.temperature) cat "$FIXTURE_DIR/temp" ;;',
     '  hw.model) cat "$FIXTURE_DIR/model" ;;',
     '  *) echo "" ;;',
@@ -317,3 +319,27 @@ describe('FreeBSD collect/probes.sh: per-core CPU, uptime and swap', () => {
   });
 });
 
+
+describe('FreeBSD collect/probes.sh: ZFS ARC counts as available memory', () => {
+  const mem = (extra: Record<string, string>) => {
+    const stub = makeStubs({ ...baseFixtures(), ...extra });
+    return JSON.parse(canonical.splitSections(run('collect/probes.sh', ['mem'], stub).stdout).mem);
+  };
+
+  it('without ZFS the numbers are as before', () => {
+    // 16384 MB total; free + inactive + cache = 1700000 pages * 4096 = 6640.6 MB available
+    expect(mem({})).toMatchObject({ totalMB: 16384, availableMB: 6641, usedMB: 9743 });
+  });
+
+  it('adds the ARC above its floor to available memory', () => {
+    // ARC 8 GiB, floor 1 GiB: 7 GiB (7168 MB) is reclaimable
+    const out = mem({ arc_size: String(8 * 1024 ** 3) + '\n', arc_min: String(1024 ** 3) + '\n' });
+    expect(out.availableMB).toBe(6641 + 7168);
+    expect(out.usedMB).toBe(16384 - 6641 - 7168);
+  });
+
+  it('never reports more available than total, and ignores an ARC below its floor', () => {
+    expect(mem({ arc_size: String(64 * 1024 ** 3) + '\n', arc_min: '0\n' })).toMatchObject({ availableMB: 16384, usedMB: 0 });
+    expect(mem({ arc_size: String(512 * 1024 ** 2) + '\n', arc_min: String(1024 ** 3) + '\n' }).availableMB).toBe(6641);
+  });
+});

@@ -68,6 +68,12 @@ mem)
   inactive=$(sysctl -n vm.stats.vm.v_inactive_count 2>/dev/null)
   cache=$(sysctl -n vm.stats.vm.v_cache_count 2>/dev/null)
   swaptotal=$(sysctl -n vm.swap_total 2>/dev/null)
+  # ZFS: the ARC is memory the filesystem gives back under pressure, so the part above its floor counts as available
+  # (without this a ZFS host looks nearly full). Hosts without ZFS have no such sysctl and add nothing.
+  arc=$(sysctl -n kstat.zfs.misc.arcstats.size 2>/dev/null)
+  arcmin=$(sysctl -n kstat.zfs.misc.arcstats.c_min 2>/dev/null)
+  case "$arc" in ''|*[!0-9]*) arc=0 ;; esac
+  case "$arcmin" in ''|*[!0-9]*) arcmin=0 ;; esac
   # swapinfo -k prints one row per swap device (and a Total row when there are several): used kilobytes are column 3.
   swapused=$(swapinfo -k 2>/dev/null | awk 'NR > 1 && $1 != "Total" && $3 ~ /^[0-9]+$/ { u += $3 } END { printf "%d", u }')
   case "$page" in ''|*[!0-9]*) page=4096 ;; esac
@@ -78,10 +84,13 @@ mem)
   case "$swapused" in ''|*[!0-9]*) swapused=0 ;; esac
   case "$total" in ''|*[!0-9]*) total=0 ;; esac
   if [ "$total" -gt 0 ]; then
-    awk -v total="$total" -v page="$page" -v free="$free" -v inactive="$inactive" -v cache="$cache" -v swaptotal="$swaptotal" -v swapused="$swapused" '
+    awk -v total="$total" -v arc="$arc" -v arcmin="$arcmin" -v page="$page" -v free="$free" -v inactive="$inactive" -v cache="$cache" -v swaptotal="$swaptotal" -v swapused="$swapused" '
       BEGIN {
         totalMB = int(total / 1048576 + 0.5)
-        availableMB = int(((free + inactive + cache) * page) / 1048576 + 0.5)
+        reclaim = arc - arcmin
+        if (reclaim < 0) reclaim = 0
+        availableMB = int(((free + inactive + cache) * page + reclaim) / 1048576 + 0.5)
+        if (availableMB > totalMB) availableMB = totalMB
         usedMB = totalMB - availableMB
         if (usedMB < 0) usedMB = 0
         cachedMB = int((cache * page) / 1048576 + 0.5)
