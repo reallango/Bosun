@@ -7,7 +7,7 @@
 #   stat      kern.cp_time, in ticks (1 tick = 1 ms on FreeBSD)
 #   mem       hw.physmem and vm.stats.vm.* pages
 #   netdev    netstat -ibn byte counters
-#   diskstats iostat reports rates, not counters, so this example emits an empty device list
+#   diskstats iostat -x -I -d cumulative kilobyte counters
 #   df        df -P -k (1024-blocks)
 #   ip        ifconfig -a
 #   services  service -e
@@ -95,9 +95,16 @@ netdev)
     END { printf "]}\n" }'
   ;;
 diskstats)
-  # iostat reports rates rather than cumulative counters; an empty list keeps the canonical shape.
+  # `iostat -x -I -d` prints cumulative counters (kr/i and kw/i are kilobytes since boot), which is what the
+  # canonical section wants. Optical drives, pass-through devices and memory disks are left out.
   m diskstats
-  printf '{"unit":"bytes","devices":[]}\n'
+  iostat -x -I -d 2>/dev/null | awk '
+    BEGIN { printf "{\"unit\":\"bytes\",\"devices\":["; sep = "" }
+    NR > 2 && $1 !~ /^(cd|pass|md)[0-9]*$/ && NF >= 5 {
+      printf "%s{\"name\":\"%s\",\"read\":%.0f,\"write\":%.0f}", sep, $1, $4 * 1024, $5 * 1024
+      sep = ","
+    }
+    END { printf "]}\n" }'
   ;;
 df)
   m df
