@@ -73,6 +73,13 @@ describe('the arrangement of a stat or gauge block', () => {
     expect(box(balancedArrangement(2, 600, 240, 'gauges', 8))).toBe('2x1');
   });
 
+  it('puts two rings side by side in a short, wide box even when a wide minItemWidth would stack them into slivers', () => {
+    // 300 x 91: stacked each ring is 41px; side by side 146 x 91 gives a 91px ring although a cell is under the 168px floor.
+    expect(box(balancedArrangement(2, 300, 91, 'gauges', 8, { minItemWidth: 168 }))).toBe('2x1');
+    // Where the floor-respecting arrangement already gives a readable ring it still wins.
+    expect(box(balancedArrangement(2, 200, 400, 'gauges', 8, { minItemWidth: 168 }))).toBe('1x2');
+  });
+
   it('breaks a tie towards fewer rows', () => {
     // A 400 x 400 box leaves 3x2 and 2x3 with the same min(cellWidth, cellHeight) for rings: 128px each.
     expect(box(arrange(6, SQUARE, 'gauges'))).toBe('3x2');
