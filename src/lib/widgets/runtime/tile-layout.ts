@@ -4,7 +4,7 @@
  * what says what the number is. Pure, so the arrangement can predict a tile's value size for every candidate grid
  * without rendering it, and the renderer uses the same numbers.
  */
-import { TILE_VALUE_FLOOR_REM } from './sizing';
+import { TILE_VALUE_FLOOR_REM, SIZE_SCALE, type BlockSize } from './sizing';
 
 const ROOT_FONT_PX = 16;
 const FLOOR_PX = TILE_VALUE_FLOOR_REM * ROOT_FONT_PX;
@@ -33,10 +33,13 @@ export const HORIZONTAL_ASPECT = 3;
 /** The line height both FILL_LABEL and FILL_SUB set (`leading-[1.25]`); without it the line inherits a fixed 20px. */
 export const LINE_HEIGHT = 1.25;
 
-/** The height of the label line, sized as FILL_LABEL is (clamp(0.85rem, max(3.4cqw, 5cqmin), 1.1rem), line-height 1.25). */
-export function labelLinePx(width: number, height: number): number {
+/**
+ * The height of the label line, sized as FILL_LABEL is (clamp(0.85rem, max(3.4cqw, 5cqmin), 1.1rem), line-height 1.25).
+ * `scale` is the block's size scale (`labelFontSize` multiplies the font by it: sm 0.85, md 1, lg 1.2).
+ */
+export function labelLinePx(width: number, height: number, scale = 1): number {
   const font = Math.min(1.1 * ROOT_FONT_PX, Math.max(0.85 * ROOT_FONT_PX, 0.034 * width, 0.05 * Math.min(width, height)));
-  return font * LINE_HEIGHT;
+  return font * scale * LINE_HEIGHT;
 }
 
 /** The height of the sub-line, sized as FILL_SUB is (clamp(0.7rem, max(3cqw, 4.5cqmin), 0.9rem), line-height 1.25). */
@@ -53,14 +56,15 @@ export function sparklinePx(width: number, height: number): number {
 const BAR_PX = 6;
 
 /**
- * Lay out one tile whose content box is `width` x `height` px. `gap` is the space between its parts (gap-1 or gap-0.5).
+ * Lay out one tile whose content box is `width` x `height` px. `gap` is the space between its parts (gap-1 or gap-0.5);
+ * `size` is the block's size, which scales the label.
  * Parts are given up while the value would have less than ~1.5x the readable floor: first the trend line, then the
  * sub-line, then the bar.
  */
-export function tileLayout(width: number, height: number, parts: TileParts, gap = 4): TileLayout {
+export function tileLayout(width: number, height: number, parts: TileParts, gap = 4, size: BlockSize = 'md'): TileLayout {
   const w = Math.max(0, width);
   const h = Math.max(0, height);
-  const label = labelLinePx(w, h);
+  const label = labelLinePx(w, h, SIZE_SCALE[size]);
   if (parts.trend && h > 0 && w >= HORIZONTAL_ASPECT * h) {
     // Wide and short: the number keeps the full height under its label, the trend line takes the right half.
     const bar = parts.bar ? BAR_PX + gap : 0;

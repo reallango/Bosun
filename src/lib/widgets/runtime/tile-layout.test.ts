@@ -101,6 +101,15 @@ describe('the line heights the layout counts are the ones the CSS sets', () => {
     expect(subLinePx(400, 100)).toBeCloseTo(12 * 1.25, 5);
   });
 
+  it('counts the label at the block size it is drawn at (sm 0.85, lg 1.2)', () => {
+    const md = labelLinePx(127, 40);
+    expect(labelLinePx(127, 40, 1.2)).toBeCloseTo(md * 1.2, 5);
+    const lg = tileLayout(127, 40, { bar: false, trend: false, sub: false }, 2, 'lg');
+    const base = tileLayout(127, 40, { bar: false, trend: false, sub: false }, 2, 'md');
+    expect(lg.valueHeight).toBeLessThan(base.valueHeight);
+    expect(lg.valueHeight + labelLinePx(127, 40, 1.2) + 2).toBeCloseTo(40, 5);
+  });
+
   it('never gives the label, value, bar and sub-line more height than the box has', () => {
     const parts = { bar: true, trend: false, sub: true };
     for (const [w, h] of [[279, 56], [212, 49], [580, 110], [580, 122], [150, 90], [400, 300]] as const) {

@@ -479,7 +479,7 @@ function StatBlock({ block, ctx }: { block: Extract<Block, { type: 'stat' }>; ct
     sub: !compact && shown.some(({ item }) => !!item.sub),
   };
   const measured = fill && card.width > 0 && card.height > 0;
-  const layout = measured ? tileLayout(card.width, card.height, parts, tight ? 2 : 4) : null;
+  const layout = measured ? tileLayout(card.width, card.height, parts, tight ? 2 : 4, blockSize) : null;
   const show = layout?.show ?? parts;
   // Every item in the block takes the same size and the same split decision, chosen from its widest value, so
   // neighbours stay balanced.
