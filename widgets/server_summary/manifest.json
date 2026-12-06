@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "server_summary",
   "name": "Server Summary",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Compact overview: online status, address, operating system and the main vitals.",
   "author": "Bosun",
   "requires": {
-    "api": 17
+    "api": 25
   },
   "permissions": [
     {
@@ -35,8 +35,6 @@
         "h": 2
       },
       "refresh_interval": 15,
-      "supports_linux": true,
-      "supports_windows": true,
       "spec": {
         "version": 2,
         "data": {
@@ -404,7 +402,11 @@
             }
           ]
         }
-      }
+      },
+      "supports": [
+        "family:posix",
+        "family:powershell"
+      ]
     }
   ]
 }

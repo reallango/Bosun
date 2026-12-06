@@ -2,7 +2,7 @@ import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { findAdapter } from '@/lib/os/registry';
 import { WidgetDefinition, WidgetConfigField } from '@/types/widget';
 import { loosest, readMinSizes } from '@/lib/widgets/min-sizes';
-import { supportsFromColumns, supportsOfRawWidget } from '@/lib/widgets/runtime/legacy-keys';
+import { supportsFromColumns, supportsOfRawWidget, supportsCovers } from '@/lib/widgets/runtime/legacy-keys';
 import { widgetRegistry, getWidgetDefinition as getBuiltinDefinition } from './registry';
 
 /**
@@ -97,8 +97,8 @@ export function customRowToDefinition(row: CustomWidgetRow): WidgetDefinition {
     origin: row.package_source === 'github' || row.package_source === 'bundled' ? 'optional' : 'custom',
     packageId: row.package_id ?? undefined,
     supports,
-    supportsLinux: supports.includes('linux'),
-    supportsWindows: supports.includes('windows'),
+    supportsLinux: supportsCovers(supports, 'linux', 'posix'),
+    supportsWindows: supportsCovers(supports, 'windows', 'powershell'),
     configSchema: parseJson<WidgetConfigField[]>(row.config_schema, []),
   };
 }
@@ -107,7 +107,7 @@ export function customRowToDefinition(row: CustomWidgetRow): WidgetDefinition {
 export function supportsPlatform(def: WidgetDefinition, platform: string | null | undefined): boolean {
   const adapter = findAdapter(platform);
   if (!adapter) return false;
-  if (def.supports) return def.supports.includes(adapter.id);
+  if (def.supports) return supportsCovers(def.supports, adapter.id, adapter.family);
   return adapter.windows ? def.supportsWindows !== false : def.supportsLinux !== false;
 }
 

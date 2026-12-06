@@ -23,12 +23,23 @@
       "description": "Shown in the Add Widget picker.",
       "icon": "puzzle",
       "category": "custom",
-      "default_size": { "w": 6, "h": 4 },
-      "min_size": { "w": 4, "h": 3 },
+      "default_size": {
+        "w": 6,
+        "h": 4
+      },
+      "min_size": {
+        "w": 4,
+        "h": 3
+      },
       "refresh_interval": 30,
-      "supports_linux": true,
-      "supports_windows": true,
-      "config_schema": []
+      "config_schema": [],
+      "supports": [
+        "linux",
+        "windows"
+      ]
     }
-  ]
+  ],
+  "requires": {
+    "api": 25
+  }
 }

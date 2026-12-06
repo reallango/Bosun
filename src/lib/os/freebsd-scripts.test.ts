@@ -28,6 +28,13 @@ const tempDirs: string[] = [];
 
 type Fixtures = Record<string, string>;
 
+/** `iostat -x -I -d` as printed on FreeBSD 15.1 (cumulative kilobytes in kr/i and kw/i). */
+const IOSTAT = (kr: number, kw: number) => '                        extended device statistics  \n'
+  + 'device           r/i         w/i         kr/i         kw/i qlen   tsvc_t/i      sb/i  \n'
+  + `vtbd0         4389.0       245.0      ${kr.toFixed(1)}      ${kw.toFixed(1)}    0        0.6       0.4 \n`
+  + 'cd0             33.0         0.0        128.0          0.0    0        0.0       0.0 \n'
+  + 'pass0            0.0         0.0          0.0          0.0    0        0.0       0.0 \n';
+
 function baseFixtures(): Fixtures {
   return {
     cp_time: '1000 100 500 50 8000\n',
@@ -57,6 +64,7 @@ function baseFixtures(): Fixtures {
       + 'lo0: flags=8049<UP,LOOPBACK,RUNNING,MULTICAST> metric 0 mtu 16384\n'
       + '\tinet 127.0.0.1 netmask 0xff000000\n'
       + '\tinet6 ::1 prefixlen 128\n',
+    iostat: IOSTAT(48676.0, 4520.5),
     services: '/etc/rc.d/sshd\n/usr/local/etc/rc.d/nginx\n',
   };
 }
@@ -98,6 +106,7 @@ function makeStubs(fixtures: Fixtures): Stub {
   ].join('\n'));
   write('netstat', 'cat "$FIXTURE_DIR/netstat"');
   write('df', 'cat "$FIXTURE_DIR/df"');
+  write('iostat', 'cat "$FIXTURE_DIR/iostat"');
   write('ifconfig', 'cat "$FIXTURE_DIR/ifconfig"');
   write('service', 'if [ "$1" = "-e" ]; then cat "$FIXTURE_DIR/services"; exit 0; fi\n'
     + 'if [ "$2" = "onestatus" ]; then [ "$1" = "sshd" ] && exit 0 || exit 1; fi\n'
@@ -174,6 +183,7 @@ describe('FreeBSD collect/probes.sh', () => {
         + '/dev/gpt/rootfs 104857600 62914560 41943040 60% /\n'
         + '/dev/gpt/data 209715200 10485760 199229440 5% /data\n',
       free_count: '900000\n',
+      iostat: IOSTAT(48676.0 + 2048, 4520.5 + 1024),
       temp: '47.0C\n',
     });
     const second = run('collect/probes.sh', probes, stub);
@@ -190,6 +200,8 @@ describe('FreeBSD collect/probes.sh', () => {
     expect(snap2.sections.cpu_memory.cpu.threads).toBe(4);
     expect(snap2.metrics['cpu.usage']).toBe(23.1);
     expect(snap2.metrics['cpu.temp']).toBe(47);
+    expect(snap2.metrics['disk.read_bps']).toBe(2048 * 1024);
+    expect(snap2.metrics['disk.write_bps']).toBe(1024 * 1024);
     expect(snap2.metrics['net.rx_bps']).toBe(2048);
     expect(snap2.metrics['net.tx_bps']).toBe(1024);
     expect(snap2.sections.network.find((i: any) => i.name === 'em0')).toMatchObject({

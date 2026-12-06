@@ -1,12 +1,12 @@
 U={{shellAccount:shq}}; P={{privilegedAccount:shq}}; KEY={{publicKey:shq}}
 if ! pw usershow "$U" >/dev/null 2>&1; then pw useradd "$U" -m -s /bin/sh || exit 11; fi
 for g in wheel operator sudo admin docker; do if pw groupshow "$g" >/dev/null 2>&1; then pw groupmod "$g" -d "$U" >/dev/null 2>&1; fi; done
-pw usermod "$U" -p '*' || exit 12
-home=$(pw usershow "$U" | cut -d: -f6); [ -n "$home" ] || exit 13
+pw usermod "$U" -w no || exit 12
+home=$(pw usershow "$U" | cut -d: -f9); [ -n "$home" ] || exit 13
 d="$home/.ssh"; ak="$d/authorized_keys"; mkdir -p "$d" || exit 14
 {{#replaceKeys}}printf '%s\n' "$KEY" > "$ak"{{/replaceKeys}}{{^replaceKeys}}touch "$ak"; grep -qxF -- "$KEY" "$ak" || printf '%s\n' "$KEY" >> "$ak"{{/replaceKeys}}
 chmod 700 "$d"; chmod 600 "$ak"; chown -R "$U":"$(id -gn "$U")" "$d"
-ph=$(pw usershow "$P" | cut -d: -f6); [ -n "$ph" ] && chmod go-rwx "$ph" 2>/dev/null
+ph=$(pw usershow "$P" | cut -d: -f9); [ -n "$ph" ] && chmod go-rwx "$ph" 2>/dev/null
 rule='Match User %s
     AllowTcpForwarding no
     AllowAgentForwarding no
