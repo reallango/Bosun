@@ -7,10 +7,13 @@
  * how tool arguments map to path/query/body.
  */
 import type { CatalogTool, HttpMethod, ObjectJsonSchema, RestQueryParam } from './types';
+import { listAdapters } from '@/lib/os/registry';
 
 type Schema = Record<string, unknown>;
 
 const str = (description: string, extra: Schema = {}): Schema => ({ type: 'string', description, ...extra });
+/** The ids of the installed OS packages, so a platform schema cannot list one that is not installed. */
+const platformIds = (): string[] => listAdapters().map(adapter => adapter.id);
 const bool = (description: string): Schema => ({ type: 'boolean', description });
 const int = (description: string, extra: Schema = {}): Schema => ({ type: 'integer', description, ...extra });
 const obj = (description: string, extra: Schema = {}): Schema => ({ type: 'object', description, additionalProperties: true, ...extra });
@@ -37,6 +40,7 @@ const FULL_ACCESS_ONLY_ROUTES = new Set([
   'servers/[serverId]/portainer/detach', 'servers/[serverId]/portainer/import',
   'servers/[serverId]/portainer/stacks', 'system/update',
   'users', 'users/[userId]', 'users/[userId]/groups',
+  'os-packages/import',
   'widget-packages', 'widget-packages/[id]', 'widget-packages/[id]/export',
   'widget-packages/[id]/secrets', 'widget-packages/available', 'widget-packages/import',
   'widget-packages/install', 'widget-packages/settings',
@@ -115,6 +119,36 @@ export function restTools(): CatalogTool[] {
   return [
     // ---- Servers ---------------------------------------------------------------------------------------------
     def({
+      name: 'os_packages_list', title: 'List installed OS packages', method: 'GET', route: 'os-packages', readOnly: true,
+      description: 'List the platform ids a server may use, with their labels and manifest hints. Holds no secrets.',
+    }),
+    def({
+      name: 'os_packages_get', title: 'Get an OS package', method: 'GET', route: 'os-packages/[id]',
+      path: { id: 'package_id' }, readOnly: true,
+      description: 'One OS package: its manifest summary, file names/sizes/hashes and the servers using it.',
+      properties: { package_id: ID('OS package') }, required: ['package_id'],
+    }),
+    def({
+      name: 'os_package_remove', title: 'Remove an OS package', method: 'DELETE', route: 'os-packages/[id]',
+      path: { id: 'package_id' }, query: [{ arg: 'force', trueValue: '1' }], destructive: true,
+      confirmText: 'The OS package is removed; hosts of that platform show "Unknown platform" until it is installed again.',
+      description: 'Remove a third-party OS package. The bundled Linux and Windows packages cannot be removed, and a package servers still use needs force=true. Full access (a Full access API key or a signed-in user). Requires confirm: true.',
+      properties: { package_id: ID('OS package'), force: bool('Remove it even though servers use it.') },
+      required: ['package_id'],
+    }),
+    def({
+      name: 'os_package_import', title: 'Import an OS package', method: 'POST', route: 'os-packages/import',
+      query: [{ arg: 'review', trueValue: '1' }, 'token'], binary: 'raw', destructive: true,
+      confirmText: 'Importing installs the package\'s scripts on this Bosun.',
+      description: 'Import an OS package zip. Send the zip as base64 in content_base64. Use review=true first to get the file hashes and the review token, then send the same zip with that token. Full access (a Full access API key or a signed-in user). Requires confirm: true.',
+      properties: {
+        content_base64: str('The package zip, base64-encoded.', { minLength: 1 }),
+        review: bool('Validate and describe the package without installing it.'),
+        token: str('The review token returned by review=true.'),
+      },
+      required: ['content_base64'],
+    }),
+    def({
       name: 'server_create', title: 'Add a server', method: 'POST', route: 'servers', openWorld: true,
       description: 'Add a server by name, hostname and SSH details (same body as POST /api/servers). Full access only.',
       properties: {
@@ -125,7 +159,7 @@ export function restTools(): CatalogTool[] {
         ssh_key_id: str('SSH key id for ssh_user (see ssh_keys_list).'),
         shell_user: str('Non-admin shell account (give it with shell_key_id).'),
         shell_key_id: str('SSH key id for the non-admin shell account.'),
-        platform: str('Platform.', { enum: ['linux', 'windows'] }),
+        platform: str('Platform.', { enum: platformIds() }),
         notes: str('Notes.'),
         tags: arr('Tags.', { type: 'string' }),
         mac_address: str('Primary MAC address for Wake-on-LAN.'),
@@ -143,7 +177,7 @@ export function restTools(): CatalogTool[] {
         ssh_port: int('SSH port.', { minimum: 1, maximum: 65535 }), ssh_user: str('SSH user.'), ssh_key_id: str('SSH key id.'),
         shell_user: str('Non-admin shell account (null clears it).'),
         shell_key_id: str('SSH key id for the non-admin shell account (null clears it).'),
-        platform: str('Platform.', { enum: ['linux', 'windows'] }), notes: str('Notes.'), tags: arr('Tags.', { type: 'string' }),
+        platform: str('Platform.', { enum: platformIds() }), notes: str('Notes.'), tags: arr('Tags.', { type: 'string' }),
         poll_enabled: bool('Poll this server.'), poll_interval_sec: int('Poll interval in seconds.', { minimum: 5, maximum: 3600 }),
         os_type: str('Detected OS type.'), os_version: str('Detected OS version.'), os_codename: str('Detected OS codename.'),
         kernel_version: str('Detected kernel version.'),
@@ -214,7 +248,7 @@ export function restTools(): CatalogTool[] {
       properties: {
         name: str('Display name.'), hostname: str('Hostname or IP address.'), port: int('SSH port.', { minimum: 1, maximum: 65535 }),
         admin_username: str('Administrator login.'), admin_password: str('Administrator password (never stored).'),
-        platform: str('Platform.', { enum: ['linux', 'windows'] }), service_account: str('Service account name.'),
+        platform: str('Platform.', { enum: platformIds() }), service_account: str('Service account name.'),
         shell_account: str('Non-admin shell account name.'), ssh_user: str('Existing SSH user, when keeping a login.'),
         keep_key_id: str('Existing key to keep.'), fingerprints: arr('Host key fingerprints to accept.', { type: 'string' }),
         replace_keys: bool('Replace existing Bosun keys.'), create_shell_account: bool('Create the non-admin shell account.'),
@@ -229,7 +263,7 @@ export function restTools(): CatalogTool[] {
       properties: {
         hostname: str('Hostname or IP address.'), port: int('SSH port.', { minimum: 1, maximum: 65535 }),
         admin_username: str('Administrator login.'), admin_password: str('Administrator password (never stored).'),
-        platform: str('Platform.', { enum: ['linux', 'windows'] }),
+        platform: str('Platform.', { enum: platformIds() }),
         service_account: str('Service account name (default bosun-svc).'),
         keep_key_id: str('Key to keep (the host\'s Bosun key id).'), fingerprints: arr('Host key fingerprints to accept.', { type: 'string' }),
       },
@@ -1066,6 +1100,15 @@ export function restTools(): CatalogTool[] {
 
     // ---- Settings, system, database and cluster --------------------------------------------------------------
     def({
+      name: 'collection_mode_get', title: 'Get the metric collection mode', method: 'GET', route: 'os-packages/collection-mode',
+      readOnly: true, description: 'How the poller collects metrics: legacy (default), shadow (compare both) or package. Admin only.',
+    }),
+    def({
+      name: 'collection_mode_update', title: 'Set the metric collection mode', method: 'PUT', route: 'os-packages/collection-mode',
+      description: 'Change how the poller collects metrics. Shadow writes the legacy result and also runs the package path on the same poll, which doubles the SSH commands per poll. Admin only.',
+      properties: { mode: str('Collection mode.', { enum: ['legacy', 'shadow', 'package'] }) }, required: ['mode'],
+    }),
+    def({
       name: 'smtp_settings_get', title: 'Get SMTP settings', method: 'GET', route: 'settings/smtp',
       readOnly: true, description: 'SMTP settings (the password is not returned). Full access only.',
     }),
@@ -1095,6 +1138,16 @@ export function restTools(): CatalogTool[] {
         sender: str('Sender mode.', { enum: ['auto', 'local_server', 'container'] }),
         local_server_id: str('Local server id.'), node_host_server_id: str('Node host server id.'),
       },
+    }),
+    def({
+      name: 'os_provisioning_mode_get', title: 'Get the OS provisioning mode', method: 'GET', route: 'os-packages/provisioning-mode',
+      readOnly: true, description: 'How new servers are provisioned: legacy code or the steps in the OS package. Admin only.',
+    }),
+    def({
+      name: 'os_provisioning_mode_update', title: 'Set the OS provisioning mode', method: 'PUT', route: 'os-packages/provisioning-mode',
+      description: 'Switch how new servers are provisioned. Test on a throwaway host first. Admin only.',
+      properties: { mode: str('Provisioning mode.', { enum: ['legacy', 'package'] }) },
+      required: ['mode'],
     }),
     def({
       name: 'system_health', title: 'System health', method: 'GET', route: 'system/health',

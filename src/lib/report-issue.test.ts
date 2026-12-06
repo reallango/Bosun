@@ -21,7 +21,7 @@ const diagnostics: DiagnosticsReport = {
     update: null,
   },
   servers: {
-    total: 4, online: 3, offline: 1, linux: 3, windows: 1,
+    total: 4, online: 3, offline: 1, linux: 3, windows: 1, platforms: { linux: 3, windows: 1 },
     os: [{ label: 'Ubuntu 24.04', count: 3 }, { label: 'Windows 11', count: 1 }], dockerHosts: 2,
   },
   widgets: {

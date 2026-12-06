@@ -417,6 +417,10 @@ async function finish(r: Rollout): Promise<void> {
   await import('@/lib/widgets/bundled-seed')
     .then(m => m.retryDeferredBundledPackages())
     .catch(err => console.warn('[widgets] deferred packages after the rollout:', err instanceof Error ? err.message : err));
+  // The same for the bundled OS packages (see lib/os/bundled-seed.ts).
+  await import('@/lib/os/bundled-seed')
+    .then(m => m.retryDeferredOsPackages())
+    .catch(err => console.warn('[os] deferred packages after the rollout:', err instanceof Error ? err.message : err));
 }
 
 /** On startup: if this node was the last step of a running update and now runs the target, close the record. */

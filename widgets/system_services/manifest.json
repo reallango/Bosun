@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "system_services",
   "name": "System Services",
-  "version": "1.3.2",
+  "version": "1.4.0",
   "description": "System services with their status. Counts the running and failed ones, or shows the full list.",
   "author": "Bosun",
   "requires": {
-    "api": 25
+    "api": 26
   },
   "permissions": [
     {
@@ -35,8 +35,6 @@
         "h": 3
       },
       "refresh_interval": 30,
-      "supports_linux": true,
-      "supports_windows": true,
       "config_schema": [
         {
           "key": "filter",
@@ -258,7 +256,11 @@
             }
           ]
         }
-      }
+      },
+      "supports": [
+        "family:posix",
+        "family:powershell"
+      ]
     }
   ]
 }

@@ -4,6 +4,7 @@ import { rqlite } from '@/lib/db/rqlite-client';
 import { getConfig, setConfig } from '@/lib/db/migrations';
 import { effectiveClusterConfig } from '@/lib/cluster/config';
 import { runOnServerId } from '@/lib/ssh/connection-pool';
+import { familyOf } from '@/lib/widgets/runtime/platform-ids';
 
 /**
  * Which managed server is this Bosun node's container running on?
@@ -67,8 +68,9 @@ async function pollForHost(ids: string[]): Promise<string | null> {
   const short = ids.map(id => id.slice(0, 12)).find(s => /^[0-9a-f]{12}$/.test(s));
   let found: string | null = null;
   if (short) {
-    const r = await rqlite.query("SELECT id FROM servers WHERE COALESCE(platform, 'linux') = 'linux' AND ssh_key_id IS NOT NULL ORDER BY name");
-    const candidates = (r.values || []).map(v => String(v[0]));
+    // Any POSIX-family OS package may run Docker; the platform id is not assumed to be `linux`.
+    const r = await rqlite.query("SELECT id, COALESCE(platform, 'linux') FROM servers WHERE ssh_key_id IS NOT NULL ORDER BY name");
+    const candidates = (r.values || []).filter(v => familyOf(String(v[1])) === 'posix').map(v => String(v[0]));
     // A few at a time, so a large fleet is not asked all at once.
     for (let i = 0; i < candidates.length && !found; i += 6) {
       const batch = candidates.slice(i, i + 6);

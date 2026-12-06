@@ -14,6 +14,7 @@ import { consumeActionRateLimit } from '@/lib/utils/rate-limiter';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { ok, fail, failFrom } from '@/lib/api/response';
 import { TOKEN_TYPE, WEB_CMD_TOKEN_TYPE, LIMIT_KEYS, terminalLimits } from '@/lib/terminal/api-terminal';
+import { getAdapter } from '@/lib/os/registry';
 
 /**
  * Rate limit, check the server can offer that kind of terminal, and mint the token. `auth` must be an
@@ -34,7 +35,7 @@ export async function issueApiTerminalToken(
     const row = r.values?.[0];
     if (!row) return fail('Server not found', 404);
     const [platform, shellUser, shellKeyId, sshKeyId] = row as (string | null)[];
-    if (platform === 'windows' && target === 'command') return fail('This terminal is not available on Windows hosts', 409, 'SHELL_UNAVAILABLE');
+    if (!getAdapter(platform).apiTerminalSupported && target === 'command') return fail('This terminal is not available on Windows hosts', 409, 'SHELL_UNAVAILABLE');
     if (target === 'host' && !(shellUser && shellKeyId)) return fail('This server has no non-admin shell account. Provision it again (Add Server) to create one.', 409, 'SHELL_UNAVAILABLE');
     if (target === 'command' && !sshKeyId) return fail('No SSH key assigned to this server', 409, 'SHELL_UNAVAILABLE');
 
@@ -67,7 +68,7 @@ export async function issueWebCommandToken(auth: TokenPayload, serverId: string,
   try {
     const r = await rqlite.query('SELECT platform FROM servers WHERE id = ?', [serverId]);
     if (!r.values?.length) return fail('Server not found', 404);
-    if (r.values[0][0] === 'windows') return fail('This terminal is not available on Windows hosts', 409, 'SHELL_UNAVAILABLE');
+    if (!getAdapter(typeof r.values[0][0] === 'string' ? r.values[0][0] : null).apiTerminalSupported) return fail('This terminal is not available on Windows hosts', 409, 'SHELL_UNAVAILABLE');
     const ttl = 60;
     const token = await new SignJWT({ userId: auth.userId, username: auth.username, type: WEB_CMD_TOKEN_TYPE, serverId, cmd: command, label })
       .setProtectedHeader({ alg: 'HS256' })

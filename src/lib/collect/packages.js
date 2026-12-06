@@ -10,9 +10,10 @@
  * app only reads that stored section: opening a dashboard never starts an SSH command.
  */
 
-const windows = require('./windows');
+const { findAdapter } = require('../os/registry');
 const { parseOutput, shapeData, extractMetrics } = require('../widgets/runtime/data');
 const { collectorApplies, notCollected } = require('../widgets/runtime/cond');
+const { mergeCommands, collectorCommandFields, commandFor } = require('../widgets/runtime/legacy-keys');
 const scripts = require('./package-state');
 
 const SECTION_PREFIX = 'pkg:';
@@ -40,7 +41,9 @@ function collectorsFrom(rows) {
     let spec = row.spec;
     if (typeof spec === 'string') { try { spec = JSON.parse(spec); } catch { continue; } }
     const d = spec && spec.data;
-    if (!d || d.source !== 'command' || (d.as !== 'service' && d.as !== 'shell') || typeof d.command !== 'string') continue;
+    if (!d || d.source !== 'command' || (d.as !== 'service' && d.as !== 'shell')) continue;
+    const merged = mergeCommands(d);
+    if (!merged.ok || !Object.keys(merged.commands).length) continue;
     const config = configOf(row);
     // Level 20: a `when` reads the settings of the widget, so a collector with one runs per widget instance.
     const when = d.when;
@@ -64,8 +67,8 @@ function collectorsFrom(rows) {
         key: k,
         instanceId: perInstance ? String(row.widget_id) : null,
         as: src.as,
-        command: '',
-        windowsCommand: null,
+        ...collectorCommandFields({}),
+        commands: {},
         script: src,
         args: d.args || {},
         config,
@@ -90,8 +93,8 @@ function collectorsFrom(rows) {
       key: k,
       instanceId: perInstance ? String(row.widget_id) : null,
       as: d.as,
-      command: d.command,
-      windowsCommand: typeof d.windowsCommand === 'string' ? d.windowsCommand : null,
+      ...collectorCommandFields(merged.commands),
+      commands: merged.commands,
       parse: d.parse,
       path: d.path,
       map: d.map,
@@ -151,17 +154,19 @@ function isDue(collector, last, now, force = false, firstSeen = undefined) {
  * account the collector needs. Returns what to store: `{ ok: true, data }` or `{ ok: false, error }`.
  */
 async function runCollector(collector, platform, exec) {
+  const adapter = findAdapter(platform);
+  if (!adapter) return { ok: false, error: `This widget is not available on ${String(platform)} hosts` };
   if (collector.script) return scripts.runScriptCollector(collector, platform, exec);
-  const template = platform === 'windows' ? collector.windowsCommand : collector.command;
-  if (!template) return { ok: false, error: 'This widget is not available on Windows hosts' };
-  const inv = platform === 'windows' ? windows.execScript(template) : { command: template };
+  const template = commandFor(collector, platform);
+  if (!template) return { ok: false, error: `This widget is not available on ${adapter.manifest.name} hosts` };
+  const inv = adapter.execInvocation(template);
   let r;
   try {
     r = await exec(inv.command, { timeoutMs: collector.timeoutMs, stdin: inv.stdin });
   } catch (err) {
     return { ok: false, error: String((err && err.message) || err).slice(0, 300) };
   }
-  const clean = platform === 'windows' ? windows.cleanPowerShellOutput : (s) => String(s || '');
+  const clean = adapter.cleanOutput;
   const stdout = clean(r.stdout);
   const stderr = clean(r.stderr);
   if (r.timedOut) return { ok: false, error: 'The command timed out' };

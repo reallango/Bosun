@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "disk_usage",
   "name": "Disk Usage",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "Per-mount disk usage as tiles, bars or a table. Tracks the fullest disk and the root disk as history.",
   "author": "Bosun",
   "requires": {
-    "api": 17
+    "api": 26
   },
   "permissions": [
     {
@@ -35,8 +35,6 @@
         "h": 2
       },
       "refresh_interval": 30,
-      "supports_linux": true,
-      "supports_windows": true,
       "spec": {
         "version": 2,
         "data": {
@@ -351,7 +349,11 @@
             }
           ]
         }
-      }
+      },
+      "supports": [
+        "family:posix",
+        "family:powershell"
+      ]
     }
   ]
 }

@@ -48,7 +48,7 @@ export async function accessView(auth: TokenPayload) {
         notes: 'The action runs once, exactly with these parameters, when someone approves it. GET /api/openapi.json lists every action and its parameters.',
       },
       command: {
-        kind: 'command', server_id: servers[0]?.id ?? '<server id>', command: 'systemctl status nginx', as: 'user',
+        kind: 'command', server_id: servers[0]?.id ?? '<server id>', command: 'uptime', as: 'user',
         reason: 'Check why the site is down',
         notes: 'One command, shown verbatim to the approver, runs once as the non-admin account (as "user") or the privileged service account (as "service").',
       },

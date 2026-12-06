@@ -1,0 +1,1 @@
+id {{account}} 2>/dev/null && echo EXISTS || echo MISSING

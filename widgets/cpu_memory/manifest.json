@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "cpu_memory",
   "name": "CPU/Memory",
-  "version": "1.6.3",
+  "version": "1.7.0",
   "description": "CPU and memory usage with load averages, swap and temperature. Tracks CPU, load, temperature, memory and swap as history; installs an optional sensor helper on Windows hosts without an ACPI CPU zone.",
   "author": "Bosun",
   "requires": {
-    "api": 25
+    "api": 26
   },
   "network": [
     "github.com",
@@ -49,8 +49,6 @@
         "h": 3
       },
       "refresh_interval": 5,
-      "supports_linux": true,
-      "supports_windows": true,
       "spec": {
         "version": 2,
         "scripts": {
@@ -442,7 +440,11 @@
             }
           ]
         }
-      }
+      },
+      "supports": [
+        "family:posix",
+        "family:powershell"
+      ]
     }
   ]
 }

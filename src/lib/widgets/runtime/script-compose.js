@@ -12,15 +12,15 @@
 const MAX_INCLUDES = 8;
 
 /**
- * The files a script includes on a platform, in order.
- * @param {{ include?: { linux?: string[], windows?: string[] } }} script
- * @param {'linux'|'windows'} platform
+ * The files a script includes on a platform id, in order.
+ * @param {{ include?: Record<string, string[]> }} script
+ * @param {string} platform
  * @returns {string[]}
  */
 function includePathsFor(script, platform) {
   const inc = script && script.include;
   if (!inc || typeof inc !== 'object') return [];
-  const list = inc[platform === 'windows' ? 'windows' : 'linux'];
+  const list = inc[platform];
   return Array.isArray(list) ? list.filter((p) => typeof p === 'string') : [];
 }
 

@@ -1,0 +1,284 @@
+{
+  "schema": 1,
+  "id": "freebsd",
+  "name": "FreeBSD",
+  "version": "1.0.4",
+  "requires": { "api": 1 },
+  "family": "posix",
+  "label": "FreeBSD",
+  "icon": "terminal",
+  "adminUser": "root",
+  "adminHint": "root, or a user with sudo or doas",
+  "adminKeyNote": "",
+  "provisionNote": "FreeBSD hosts are provisioned over SSH with pw(8).",
+  "transportNote": "FreeBSD hosts use SSH.",
+  "collector": {
+    "probes": "collect/probes.sh",
+    "normalizer": "canonical",
+    "tiers": [
+      { "name": "fast", "probes": ["stat", "mem", "temp", "netdev", "diskstats"], "periodMs": 0 },
+      { "name": "medium", "probes": ["df", "ip"], "periodMs": 60000 },
+      { "name": "slow", "probes": ["services", "system"], "periodMs": 300000 }
+    ]
+  },
+  "terminal": {
+    "mode": "login-shell",
+    "banner": "\r\n\u001b[32mConnected to server via SSH\u001b[0m\r\n\r\n",
+    "clearLoginBanner": true
+  },
+  "shellVerifyTimeoutMs": 15000,
+  "provisioning": {
+    "api": 1,
+    "connectTest": {
+      "file": "provision/connect-test.sh",
+      "timeoutMs": 120000
+    },
+    "keysConnectTest": {
+      "file": "provision/keys-connect-test.sh",
+      "timeoutMs": 120000
+    },
+    "serviceKeyTest": {
+      "file": "provision/service-key-test.sh",
+      "timeoutMs": 30000
+    },
+    "serviceAccount": {
+      "removeAccountHint": "remove it with pw userdel {{previousAccount}} and delete /usr/local/etc/sudoers.d/zz-bosun-{{previousAccount:safe}}",
+      "actions": [
+        {
+          "id": "admin-group",
+          "file": "provision/service-admin-group.sh",
+          "as": "none",
+          "timeoutMs": 120000,
+          "capture": {
+            "name": "adminGroup",
+            "regex": "^(wheel)$"
+          },
+          "derive": {
+            "groupFlag": "-G {{adminGroup}} "
+          }
+        },
+        {
+          "id": "account-check",
+          "file": "provision/service-account-check.sh",
+          "as": "none",
+          "timeoutMs": 120000,
+          "outcomes": [
+            {
+              "when": { "stdoutIncludes": "EXISTS" },
+              "level": "step",
+              "text": "Service account exists: {{serviceAccount}}"
+            }
+          ]
+        },
+        {
+          "id": "create",
+          "file": "provision/service-create.sh",
+          "as": "none",
+          "timeoutMs": 120000,
+          "when": { "from": "account-check", "stdoutNotIncludes": "EXISTS" },
+          "outcomes": [
+            {
+              "when": { "exitCode": 0 },
+              "level": "step",
+              "text": "Created service account: {{serviceAccount}}"
+            },
+            {
+              "when": { "stderrIncludes": "already exists" },
+              "level": "step",
+              "text": "Created service account: {{serviceAccount}}"
+            },
+            {
+              "level": "fatal",
+              "code": "ACCOUNT_CREATE_FAILED",
+              "text": "Failed to create account: {{stderrSudo}}"
+            }
+          ]
+        },
+        {
+          "id": "unlock",
+          "file": "provision/service-unlock.sh",
+          "as": "root",
+          "timeoutMs": 120000,
+          "outcomes": [
+            {
+              "when": { "exitCode": 0 },
+              "level": "silent"
+            },
+            {
+              "level": "warning",
+              "text": "Could not unlock the service account for key login ({{stderrSudoOrExit}})"
+            }
+          ]
+        },
+        {
+          "id": "docker-group",
+          "file": "provision/service-docker-group.sh",
+          "as": "root",
+          "timeoutMs": 120000,
+          "outcomes": [
+            {
+              "when": { "exitCode": 0 },
+              "level": "step",
+              "text": "Added service account to docker group"
+            },
+            {
+              "when": { "exitCode": 3 },
+              "level": "warning",
+              "text": "Docker is not set up on this host (no docker group), so the service account was not added to it. Docker widgets will not work until Docker is installed; run Provision again afterwards."
+            },
+            {
+              "level": "warning",
+              "text": "Could not add the service account to the docker group ({{stderrSudoOrExit}}). Docker widgets may not work."
+            }
+          ]
+        },
+        {
+          "id": "sudoers",
+          "file": "provision/service-sudoers.sh",
+          "as": "root",
+          "timeoutMs": 120000,
+          "outcomes": [
+            {
+              "when": { "exitCode": 0 },
+              "level": "step",
+              "text": "Enabled passwordless sudo for the service account (checked with sudo -n)"
+            },
+            {
+              "when": { "exitCode": 4 },
+              "level": "warning",
+              "text": "Installed the sudo rule, but sudo -n still asks the service account for a password (another rule in /usr/local/etc/sudoers or /usr/local/etc/sudoers.d wins); restart, shut down and OS updates need it"
+            },
+            {
+              "level": "warning",
+              "text": "Could not enable passwordless sudo ({{stderrSudoOrExit}}); restart, shut down and OS updates need it"
+            }
+          ]
+        },
+        {
+          "id": "install-key",
+          "file": "provision/service-install-key.sh",
+          "as": "root",
+          "timeoutMs": 120000,
+          "outcomes": [
+            {
+              "when": { "exitCode": 0 },
+              "level": "step",
+              "text": "Public key installed"
+            },
+            {
+              "level": "fatal",
+              "code": "KEY_INSTALL_FAILED",
+              "text": "Failed to install key: {{stderrSudo}}"
+            }
+          ]
+        }
+      ]
+    },
+    "shellAccount": {
+      "file": "provision/shell-account.sh",
+      "as": "root",
+      "timeoutMs": 120000,
+      "catchDropped": false,
+      "success": {
+        "exitCode": 0,
+        "stdoutIncludes": "BOSUN_SHELL_OK"
+      },
+      "failureText": "Could not create the non-admin shell account {{shellAccount}} ({{failure:240}}); API terminals and shell commands are not enabled for this host.",
+      "successText": "Created the non-admin shell account {{shellAccount}}: no wheel, no sudo, no Docker group, no password, key-only (verified by logging in as it)",
+      "diagnostics": [],
+      "restriction": {
+        "outcomes": [
+          {
+            "when": { "stdoutIncludes": "BOSUN_SSHD_RESTRICTED" },
+            "level": "step",
+            "text": "Blocked port, agent, X11 and tunnel forwarding for {{shellAccount}} in sshd"
+          },
+          {
+            "when": { "stdoutIncludes": "BOSUN_SSHD_NOINCLUDE" },
+            "level": "warning",
+            "text": "sshd was not restricted for {{shellAccount}} (sshd_config has no Include for sshd_config.d); the account still has no admin rights."
+          },
+          {
+            "level": "warning",
+            "text": "sshd was not restricted for {{shellAccount}} (the new sshd configuration did not validate, so it was left unchanged); the account still has no admin rights."
+          }
+        ]
+      }
+    },
+    "shellVerify": {
+      "file": "provision/shell-verify.sh",
+      "timeoutMs": 30000,
+      "attempts": 6,
+      "delayMs": 1500,
+      "parser": "posix",
+      "loginFailureText": "Created {{shellAccount}} but could not log in as it ({{error:160}}); API terminals and shell commands are not enabled for this host.",
+      "problemsText": "The shell account {{shellAccount}} was NOT enabled because {{problems}}. Remove that access from the account (or pick another name) and run Provision again."
+    },
+    "keyPrune": {
+      "file": "provision/key-prune.sh",
+      "as": "root",
+      "timeoutMs": 60000,
+      "outcomes": [
+        {
+          "when": { "exitCode": 0, "removedAtLeast": 1 },
+          "level": "step",
+          "text": "Removed {{removedCount}} earlier Bosun {{removedWord}} for {{keyName}} from {{serviceAccount}} (a backup was saved next to the file as .bosun-bak; access for any other Bosun install using them is revoked)",
+          "set": { "keysRemoved": true }
+        },
+        {
+          "when": { "exitCode": 0, "stdoutIncludes": "BOSUN_REMOVED=0" },
+          "level": "step",
+          "text": "No earlier Bosun keys to remove",
+          "set": { "keysRemoved": true }
+        },
+        {
+          "level": "warning",
+          "text": "Could not remove earlier Bosun keys ({{stderrSudoOrExit}}); they are still authorized."
+        }
+      ],
+      "onSuccess": [
+        {
+          "when": { "leftoverAtLeast": 1 },
+          "level": "warning",
+          "text": "{{leftoverCount}} other {{leftoverWord}} for {{serviceAccount}} end in {{accountSuffix}} but are not labeled {{keyName}}. They were left alone: you can choose which to remove."
+        }
+      ],
+      "exceptionText": "Could not remove earlier Bosun keys ({{error:200}}); they are still authorized."
+    },
+    "keyRemove": {
+      "file": "provision/key-remove.sh",
+      "as": "root",
+      "timeoutMs": 60000,
+      "outcomes": [
+        {
+          "when": { "removedAtLeast": 1 },
+          "level": "step",
+          "text": "Retired the previous Bosun key for {{oldFileAccount}} on this host ({{removedCount}} removed; it can no longer log in)"
+        },
+        {
+          "when": { "stdoutIncludes": "BOSUN_REMOVED=" },
+          "level": "silent"
+        },
+        {
+          "level": "warning",
+          "text": "Could not check whether the previous Bosun key was removed ({{checkWhy}}); it may still be authorized."
+        }
+      ],
+      "exceptionText": "Could not remove the previous Bosun key ({{error:160}}); it may still be authorized."
+    }
+  },
+  "power": {
+    "shutdown": "if sudo -n true 2>/dev/null; then S='sudo -n'; elif command -v doas >/dev/null 2>&1 && doas -n true 2>/dev/null; then S='doas'; else echo BOSUN_NOSUDO; exit 1; fi; nohup $S sh -c 'sleep 2; shutdown -p now' >/dev/null 2>&1 & echo BOSUN_SCHEDULED",
+    "restart": "if sudo -n true 2>/dev/null; then S='sudo -n'; elif command -v doas >/dev/null 2>&1 && doas -n true 2>/dev/null; then S='doas'; else echo BOSUN_NOSUDO; exit 1; fi; nohup $S sh -c 'sleep 2; shutdown -r now' >/dev/null 2>&1 & echo BOSUN_SCHEDULED",
+    "noSudoMarker": "BOSUN_NOSUDO"
+  },
+  "wol": {
+    "check": "command -v wakeonlan >/dev/null 2>&1 && echo INSTALLED || echo MISSING",
+    "installPlans": [
+      { "match": { "osTypes": ["freebsd"] }, "label": "pkg", "command": "pkg install -y wakeonlan", "canInstall": true },
+      { "match": { "default": true }, "label": "manual", "command": null, "canInstall": false, "note": "Install wakeonlan with pkg install -y wakeonlan, then retry." }
+    ],
+    "install": { "rootCheck": "id -u", "sudoPrefix": "sudo -n " }
+  },
+  "detect": { "script": "detect.sh", "format": "key-value" }
+}

@@ -17,6 +17,7 @@ import { rolloutRunning } from '@/lib/update/rollback';
 import { listInstalledPackages, type InstalledPackage } from '@/lib/widgets/package-store';
 import { selectedRepository } from '@/lib/widgets/repositories';
 import { systemPackages, type SystemPackage } from '@/lib/widgets/system-packages';
+import { findAdapter } from '@/lib/os/registry';
 import { recentConsoleErrors } from './console-buffer';
 import { scrub } from './scrub';
 import type {
@@ -35,7 +36,8 @@ const shortCommit = (commit: string | null | undefined): string => {
 function osLabel(value: string): string {
   const id = value.trim().toLowerCase();
   if (!id) return 'Unknown OS';
-  if (id === 'windows') return 'Windows';
+  const adapter = findAdapter(id);
+  if (adapter) return adapter.manifest.name;
   if (id === 'generic') return 'Linux';
   return id.charAt(0).toUpperCase() + id.slice(1);
 }
@@ -128,7 +130,13 @@ async function serverDiagnostics(): Promise<ServerDiagnostics> {
   const rows = rowsToObjects(await rqlite.query('SELECT platform, os_type, os_version, is_online FROM servers'));
   const total = rows.length;
   const online = rows.filter(r => Number(r.is_online) === 1).length;
-  const linux = rows.filter(r => String(r.platform ?? '') === 'linux').length;
+  const byAdapter = new Map<string, number>();
+  for (const row of rows) {
+    const raw = String(row.platform ?? '');
+    const adapter = findAdapter(raw);
+    const id = adapter ? adapter.id : (raw || 'linux');
+    byAdapter.set(id, (byAdapter.get(id) ?? 0) + 1);
+  }
   const byOs = new Map<string, number>();
   for (const row of rows) {
     const family = osLabel(String(row.os_type ?? row.platform ?? ''));
@@ -143,8 +151,9 @@ async function serverDiagnostics(): Promise<ServerDiagnostics> {
     total,
     online,
     offline: total - online,
-    linux,
-    windows: total - linux,
+    linux: byAdapter.get('linux') ?? 0,
+    windows: byAdapter.get('windows') ?? 0,
+    platforms: Object.fromEntries(byAdapter),
     os: Array.from(byOs.entries()).map(([label, count]) => ({ label, count })).sort((a, b) => b.count - a.count || a.label.localeCompare(b.label)),
     dockerHosts: Number(docker?.n ?? 0) || 0,
   };

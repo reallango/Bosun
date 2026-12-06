@@ -1,10 +1,12 @@
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Input } from '@/components/ui/input';
 import { useToast } from '@/components/ui/toast';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { readJson } from '@/lib/api/readJson';
+import { platformLabel, usePlatforms } from '@/hooks/usePlatforms';
+import { LEGACY_PLATFORM_IDS, SUPPORT_COLUMNS, supportsCovers, legacyFamilyOf } from '@/lib/widgets/runtime/legacy-keys';
 
 /** The row of a widget type as `/api/custom-widgets` returns it. */
 export interface WidgetTypeRow {
@@ -13,8 +15,6 @@ export interface WidgetTypeRow {
   default_size: string;
   min_size: string;
   refresh_interval: number;
-  supports_linux: number;
-  supports_windows: number;
   enabled: number;
 }
 
@@ -31,9 +31,27 @@ const sizeOf = (raw: string, fallback: { w: number; h: number }): { w: number; h
  */
 export default function WidgetTypeSettings({ row, onChanged }: { row: WidgetTypeRow; onChanged: () => void | Promise<void> }) {
   const { toast } = useToast();
+  const platforms = usePlatforms();
   const [busy, setBusy] = useState(false);
+  const [supports, setSupports] = useState<string[] | null>(null);
   const def = sizeOf(row.default_size, { w: 8, h: 6 });
   const min = sizeOf(row.min_size, { w: 4, h: 4 });
+
+  useEffect(() => {
+    let cancelled = false;
+    fetchWithAuth(`/api/widget-definitions/${encodeURIComponent(row.type)}`)
+      .then(r => r.json())
+      .then(j => { if (!cancelled && Array.isArray(j?.data?.widget?.supports)) setSupports(j.data.widget.supports); })
+      .catch(() => undefined);
+    return () => { cancelled = true; };
+  }, [row.type]);
+
+  const shown = platforms.length
+    ? platforms.map(p => ({ id: p.id, label: p.label }))
+    : LEGACY_PLATFORM_IDS.map(id => ({ id, label: platformLabel(platforms, id) }));
+  const isBuiltin = (id: string) => LEGACY_PLATFORM_IDS.includes(id);
+  const isChecked = (id: string) => !!supports && supportsCovers(supports, id, platforms.find(p => p.id === id)?.family ?? legacyFamilyOf(id));
+  const supportColumn = (id: string) => SUPPORT_COLUMNS[LEGACY_PLATFORM_IDS.indexOf(id)];
 
   const patch = async (body: Record<string, unknown>) => {
     setBusy(true);
@@ -62,8 +80,13 @@ export default function WidgetTypeSettings({ row, onChanged }: { row: WidgetType
       <legend className="sr-only">Settings of {row.display_name}</legend>
       <div className="flex flex-wrap items-center gap-x-4 gap-y-1 ">
         <label className="flex items-center gap-2"><input type="checkbox" checked={row.enabled === 1} onChange={e => patch({ enabled: e.target.checked })} /> Offered when adding widgets</label>
-        <label className="flex items-center gap-2"><input type="checkbox" checked={row.supports_linux === 1} onChange={e => patch({ supports_linux: e.target.checked })} /> Linux</label>
-        <label className="flex items-center gap-2"><input type="checkbox" checked={row.supports_windows === 1} onChange={e => patch({ supports_windows: e.target.checked })} /> Windows</label>
+        {shown.map(p => (
+          <label key={p.id} className="flex items-center gap-2" title={isBuiltin(p.id) ? undefined : 'Set by the widget package'}>
+            <input type="checkbox" checked={isChecked(p.id)} disabled={!isBuiltin(p.id)}
+              onChange={e => patch({ [supportColumn(p.id)]: e.target.checked })} />
+            {p.label}
+          </label>
+        ))}
       </div>
       <div className="flex items-center gap-2">
         <span className="w-28 shrink-0 text-muted-foreground">Default size</span>

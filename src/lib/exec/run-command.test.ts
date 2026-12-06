@@ -11,7 +11,7 @@ const h = vi.hoisted(() => ({
   audits: [] as Array<Record<string, unknown>>,
   userResult: { stdout: 'user out', stderr: '', exitCode: 0, timedOut: false },
   serviceResult: { stdout: 'root out', stderr: 'warn', exitCode: 3, timedOut: false },
-  platform: 'linux' as 'linux' | 'windows',
+  platform: 'linux',
   failService: false,
   rateAllowed: true,
   serviceDelayMs: 0,

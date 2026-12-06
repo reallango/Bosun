@@ -26,6 +26,9 @@ import { resolveCredentialUses, CredentialError, type ResolvedCredentials } from
 import type { CredentialKindDef } from '@/lib/widgets/credentials-schema';
 import type { CredentialUse, ScriptSpec } from '@/lib/widgets/runtime/spec-v2';
 import { composeScript, includePathsFor } from '@/lib/widgets/runtime/script-compose';
+import { scriptExtensionFor } from '@/lib/widgets/runtime/platform-ids';
+import { findAdapter } from '@/lib/os/registry';
+import { platformOrDefault, type PlatformId } from '@/lib/os/platforms';
 
 export class RuntimeError extends Error {
   status: number;
@@ -35,6 +38,11 @@ export class RuntimeError extends Error {
     this.status = status;
     this.code = code;
   }
+}
+
+function platformUnsupported(platform: PlatformId): RuntimeError {
+  const name = findAdapter(platform)?.manifest.name ?? platform;
+  return new RuntimeError(`This widget is not available on ${name} hosts`, 409, 'PLATFORM_UNSUPPORTED');
 }
 
 export interface LoadedSpec {
@@ -92,13 +100,13 @@ async function packageMetaOf(packageId: string): Promise<{ network: string[]; cr
   } catch { return { network: [], credentials: [] }; }
 }
 
-interface ServerInfo { id: string; platform: 'linux' | 'windows' }
+interface ServerInfo { id: string; platform: PlatformId }
 
 async function loadServer(serverId: string): Promise<ServerInfo> {
   const r = await rqlite.query('SELECT id, platform FROM servers WHERE id = ?', [serverId]);
   const row = r.values?.[0];
   if (!row) throw new RuntimeError('Server not found', 404, 'NOT_FOUND');
-  return { id: String(row[0]), platform: row[1] === 'windows' ? 'windows' : 'linux' };
+  return { id: String(row[0]), platform: platformOrDefault(row[1]) };
 }
 
 export interface CommandOutput {
@@ -157,8 +165,10 @@ export async function runAction(serverId: string, action: ActionSpec, params: un
     throw new RuntimeError('This action opens a remote display; call it through the widget-actions endpoint.', 400, 'NOT_RUNNABLE');
   }
   const server = await loadServer(serverId);
+  const adapter = findAdapter(server.platform);
+  if (!adapter) throw platformUnsupported(server.platform);
   const template = commandFor(action, server.platform);
-  if (template === null) throw new RuntimeError(`"${action.label}" is not available on Windows hosts`, 409, 'PLATFORM_UNSUPPORTED');
+  if (template === null) throw new RuntimeError(`"${action.label}" is not available on ${adapter.manifest.name} hosts`, 409, 'PLATFORM_UNSUPPORTED');
   const values = validateParams(action, params);
   const command = renderCommand(template, values, server.platform);
   const out = await runAs(server, action.as, command, action.timeoutSec);
@@ -171,9 +181,17 @@ export interface ScriptResult extends ActionResult {
 }
 
 /** The text a script is run from: its package file with its included fragments prepended, in order. */
-async function loadScriptText(packageId: string, script: ScriptSpec, platform: 'linux' | 'windows'): Promise<string> {
+async function loadScriptText(packageId: string, script: ScriptSpec, platform: PlatformId): Promise<string> {
+  const adapter = findAdapter(platform);
+  if (!adapter) throw platformUnsupported(platform);
   const file = scriptFileFor(script, platform);
-  if (!file) throw new RuntimeError(`This script is not available on ${platform === 'windows' ? 'Windows' : 'Linux'} hosts`, 409, 'PLATFORM_UNSUPPORTED');
+  if (!file) throw new RuntimeError(`This script is not available on ${adapter.manifest.name} hosts`, 409, 'PLATFORM_UNSUPPORTED');
+  // An id that had no OS package when the package was validated may now have one of another family.
+  const ext = scriptExtensionFor(platform);
+  if (ext && !file.endsWith(ext)) throw new RuntimeError(`This script is not available on ${adapter.manifest.name} hosts`, 409, 'PLATFORM_UNSUPPORTED');
+  if (script.secrets?.length && adapter.family === 'powershell') {
+    throw new RuntimeError(`Secrets are not available to scripts on ${adapter.manifest.name} hosts`, 409, 'PLATFORM_UNSUPPORTED');
+  }
   const text = await getPackageFile(packageId, file);
   if (text === null) throw new RuntimeError(`The package file "${file}" is missing`, 500, 'SCRIPT_MISSING');
   const includes = includePathsFor(script, platform);
@@ -323,6 +341,7 @@ export async function cancelScript(serverId: string, loaded: LoadedSpec, scriptI
   const script = loaded.spec.scripts?.[scriptId];
   if (!script) return;
   const server = await loadServer(serverId);
+  if (!findAdapter(server.platform)) return;
   const inv = buildCancelInvocation(server.platform, jobId);
   await runAs(server, script.as, inv.command, 20);
 }
@@ -346,7 +365,7 @@ export async function buildActionContext(serverId: string, loaded: LoadedSpec, i
   const rt = await loadRuntimeData(serverId, loaded, false, instance?.config ?? {}, instance?.id).catch(() => null);
   return {
     state: rt?.state ?? null, data: rt?.data ?? null, config: instance?.config ?? {}, lookups: rt?.lookups ?? {},
-    server: { name: s.name, hostname: s.hostname, platform: s.platform === 'windows' ? 'windows' : 'linux' }, param,
+    server: { name: s.name, hostname: s.hostname, platform: platformOrDefault(s.platform) }, param,
   };
 }
 
@@ -409,7 +428,8 @@ async function conditionServer(serverId: string): Promise<Record<string, unknown
   const r = rowsToObjects(await rqlite.query(
     'SELECT id, name, hostname, platform, os_type, os_version FROM servers WHERE id = ?', [serverId], { level: 'none' }));
   const o = r[0] ?? {};
-  return { ...o, platform: o.platform === 'windows' ? 'windows' : 'linux' };
+  const platform = platformOrDefault(o.platform);
+  return { ...o, platform, family: findAdapter(platform)?.family ?? null };
 }
 
 /**
@@ -444,7 +464,10 @@ async function withExtras(serverId: string, ds: Extract<DataSpec, { source: 'sna
   if (ds.server) {
     const s = await rqlite.query('SELECT id, name, hostname, platform, os_type, os_version, is_online, last_seen, last_error FROM servers WHERE id = ?', [serverId], { level: 'none' });
     const o = rowsToObjects(s)[0];
-    if (o) out.server = { ...o, is_online: !!o.is_online, platform: o.platform || 'linux' };
+    if (o) {
+      const platform = platformOrDefault(o.platform);
+      out.server = { ...o, is_online: !!o.is_online, platform, family: findAdapter(platform)?.family ?? null };
+    }
   }
   return out;
 }

@@ -1,4 +1,5 @@
 import { SSHConnectionPool, SSHConnectionConfig, CommandResult } from './connection-pool';
+import { getAdapter } from '../os/registry';
 import { execScript } from '../collect/windows';
 
 /**
@@ -20,7 +21,7 @@ export interface PlatformServer {
 }
 
 export function isWindows(server: { platform?: string | null } | null | undefined): boolean {
-  return server?.platform === 'windows';
+  return getAdapter(server?.platform).windows;
 }
 
 export { execScript };
@@ -35,6 +36,6 @@ export async function runOnServer(
   sshConfig: SSHConnectionConfig,
   command: string
 ): Promise<CommandResult> {
-  const inv = isWindows(server) ? execScript(command) : { command, stdin: undefined };
+  const inv = getAdapter(server.platform).execInvocation(command);
   return pool.executeCommand(server.id, sshConfig, inv.command, { stdin: inv.stdin });
 }

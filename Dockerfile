@@ -67,6 +67,15 @@ COPY --from=builder /app/next.config.mjs ./next.config.mjs
 COPY --from=builder /app/ws-server.js ./ws-server.js
 COPY --from=builder /app/poller.js ./poller.js
 COPY --from=builder /app/src/lib/collect ./src/lib/collect
+# OS packages (os/<id>/os.json) and the CommonJS runtime that loads them, shared by the web app, poller and ws-server.
+COPY --from=builder /app/os ./os
+COPY --from=builder /app/src/lib/os/adapter.js /app/src/lib/os/registry.js /app/src/lib/os/loader.js /app/src/lib/os/api-level.js ./src/lib/os/
+COPY --from=builder /app/src/lib/os/manifest-detect-power.js /app/src/lib/os/detect-output.js ./src/lib/os/
+COPY --from=builder /app/src/lib/os/db-source.js ./src/lib/os/db-source.js
+COPY --from=builder /app/src/lib/os/manifest-source-rules.js ./src/lib/os/manifest-source-rules.js
+COPY --from=builder /app/src/lib/os/manifest-collector.js /app/src/lib/os/collection-mode.js /app/src/lib/os/shadow.js ./src/lib/os/
+COPY --from=builder /app/src/lib/os/normalizers ./src/lib/os/normalizers
+COPY --from=builder /app/src/lib/os/manifest-provisioning.js ./src/lib/os/
 COPY --from=builder /app/src/lib/secrets.js ./src/lib/secrets.js
 # Phone push (poller.js): settings parsing, ntfy publish and the delivery cursor.
 COPY --from=builder /app/src/lib/notifications/ntfy.js ./src/lib/notifications/ntfy.js
@@ -78,7 +87,7 @@ COPY --from=builder /app/src/lib/terminal ./src/lib/terminal
 COPY --from=builder /app/src/lib/display ./src/lib/display
 COPY --from=builder /app/src/lib/ssh/shell-account.js /app/src/lib/ssh/windows-shell-account.js ./src/lib/ssh/
 # Package widget data shaping and host script running, shared by the web app and the poller.
-COPY --from=builder /app/src/lib/widgets/runtime/data.js /app/src/lib/widgets/runtime/script-run.js /app/src/lib/widgets/runtime/script-compose.js /app/src/lib/widgets/runtime/cond.js /app/src/lib/widgets/runtime/password-hash.js ./src/lib/widgets/runtime/
+COPY --from=builder /app/src/lib/widgets/runtime/data.js /app/src/lib/widgets/runtime/script-run.js /app/src/lib/widgets/runtime/script-compose.js /app/src/lib/widgets/runtime/cond.js /app/src/lib/widgets/runtime/password-hash.js /app/src/lib/widgets/runtime/legacy-keys.js /app/src/lib/widgets/runtime/platform-ids.js ./src/lib/widgets/runtime/
 # Widget packages installed by default (see widgets/bundled.json).
 COPY --from=builder /app/widgets ./widgets
 # Cluster settings + the start-time helper used by the rqlite service (and its node-to-node TLS files).

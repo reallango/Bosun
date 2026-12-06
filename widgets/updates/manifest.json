@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "updates",
   "name": "OS Update Check",
-  "version": "1.4.5",
+  "version": "1.5.0",
   "description": "Check for and install operating system updates (apt, dnf and yum on Linux, Windows Update on Windows).",
   "author": "Bosun",
   "requires": {
-    "api": 25
+    "api": 26
   },
   "permissions": [
     {
@@ -56,8 +56,6 @@
         "h": 2
       },
       "refresh_interval": 3600,
-      "supports_linux": true,
-      "supports_windows": true,
       "spec": {
         "version": 2,
         "scripts": {
@@ -388,7 +386,11 @@
             }
           }
         ]
-      }
+      },
+      "supports": [
+        "linux",
+        "windows"
+      ]
     }
   ]
 }

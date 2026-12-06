@@ -29,6 +29,12 @@ export async function register() {
         // Retry bundled widget upgrades deferred while a rolling update left a node behind (lib/widgets/bundled-seed.ts).
         const { startBundledSeedRetry } = await import('@/lib/widgets/bundled-seed');
         startBundledSeedRetry();
+        // The installed OS packages, for the adapters of this web process (lib/os/web-source.ts).
+        const { startOsPackageRefresh } = await import('@/lib/os/web-source');
+        startOsPackageRefresh();
+        // Retry bundled OS package upgrades deferred while a rolling update left a node behind (lib/os/bundled-seed.ts).
+        const { startOsSeedRetry } = await import('@/lib/os/bundled-seed');
+        startOsSeedRetry();
         // Schedules: the leader runs what widget packages declare (lib/schedules/engine.ts).
         const { startScheduleEngine } = await import('@/lib/schedules/engine');
         startScheduleEngine();

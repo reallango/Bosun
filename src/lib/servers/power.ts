@@ -8,6 +8,7 @@ import type { TokenPayload } from '@/lib/auth/jwt';
 import { requirePermission } from '@/lib/permissions/authorize';
 import { rqlite } from '@/lib/db/rqlite-client';
 import { runOnServerId } from '@/lib/ssh/connection-pool';
+import { getAdapter } from '@/lib/os/registry';
 import { isPowerAction, powerCommand, NO_SUDO_MARKER, type PowerAction } from '@/lib/ssh/power';
 import { consumeActionRateLimit } from '@/lib/utils/rate-limiter';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
@@ -41,7 +42,7 @@ export async function performServerPower(
     const srv = await rqlite.query('SELECT platform FROM servers WHERE id = ?', [serverId]);
     if (!srv.values?.length) return { ok: false, response: fail('Server not found', 404, 'NOT_FOUND') };
     // runOnServerId wraps the command in PowerShell for Windows hosts.
-    const platform = srv.values[0][0] === 'windows' ? 'windows' : 'linux';
+    const platform = getAdapter(typeof srv.values[0][0] === 'string' ? srv.values[0][0] : null).id;
     const r = await runOnServerId(serverId, powerCommand(platform, action), { timeoutMs: 20_000 });
 
     if (r.stdout.includes(NO_SUDO_MARKER)) {
