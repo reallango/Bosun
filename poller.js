@@ -253,6 +253,9 @@ class HostAgent {
       this.close();
       this.state = null;
       this.shadowState = null;
+      // The cached state held what the slow tier read (CPU model, core count, services), so that tier has to run again
+      // on the next poll; otherwise the host reports `Unknown` for minutes (5 on Linux, 15 on Windows) after a re-provision.
+      this.tierLast = {};
     }
   }
 
