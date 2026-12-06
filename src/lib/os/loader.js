@@ -180,16 +180,24 @@ function loadImageOsPackages(dir = osDir()) {
 
 // --------------------------------------------------------------- installed ---
 
-/** @type {Map<string, object>} the rows from the last successful refresh, by id. */
-let installedRows = new Map();
-/** @type {Map<string, object>} the last row of each id that validated, for "keep the last known good". */
-let lastGood = new Map();
-/** Bumped whenever the installed set changes, so the effective cache and the adapter cache are rebuilt. */
-let installedGeneration = 0;
-/** @type {Map<string, Array<object>>} effective packages keyed by `${dir}\0${generation}`. */
-const effectiveCache = new Map();
-/** @type {Map<string, string>} file contents keyed by package content hash + path. */
-const fileCache = new Map();
+/**
+ * The installed-package state is kept on globalThis, not in module variables. Next.js bundles the instrumentation hook
+ * and every API route separately, so each gets its own copy of this module; with module variables the 30-second
+ * refresh (started from instrumentation) filled a copy that no route ever read, and after a restart the web process
+ * listed only the image packages (an imported third-party OS vanished until the next import or remove).
+ */
+const shared = globalThis.__bosunOsLoaderState || (globalThis.__bosunOsLoaderState = {
+  /** the rows from the last successful refresh, by id. */
+  installedRows: new Map(),
+  /** the last row of each id that validated, for "keep the last known good". */
+  lastGood: new Map(),
+  /** Bumped whenever the installed set changes, so the effective cache and the adapter cache are rebuilt. */
+  installedGeneration: 0,
+  /** effective packages keyed by `${dir}\0${generation}`. */
+  effectiveCache: new Map(),
+  /** file contents keyed by package content hash + path. */
+  fileCache: new Map(),
+});
 
 function hashPackageContent(manifest, files) {
   const entries = Object.keys(files || {}).sort().map(name => [name, files[name]]);
@@ -223,7 +231,7 @@ function normalizeInstalledRow(row) {
  */
 function setInstalledSource(rows) {
   const next = new Map();
-  const nextGood = new Map(lastGood);
+  const nextGood = new Map(shared.lastGood);
   for (const row of Array.isArray(rows) ? rows : []) {
     const norm = normalizeInstalledRow(row);
     if (!norm) continue;
@@ -234,27 +242,27 @@ function setInstalledSource(rows) {
       const good = { ...norm, manifest: checked.value };
       nextGood.set(norm.id, good);
       next.set(norm.id, good);
-    } else if (lastGood.has(norm.id)) {
-      next.set(norm.id, lastGood.get(norm.id));
+    } else if (shared.lastGood.has(norm.id)) {
+      next.set(norm.id, shared.lastGood.get(norm.id));
     } else {
       next.set(norm.id, norm);
     }
   }
-  installedRows = next;
-  lastGood = nextGood;
-  installedGeneration += 1;
-  effectiveCache.clear();
-  fileCache.clear();
+  shared.installedRows = next;
+  shared.lastGood = nextGood;
+  shared.installedGeneration += 1;
+  shared.effectiveCache.clear();
+  shared.fileCache.clear();
   clearAdapterCacheSafe();
 }
 
 /** Forget the installed rows (tests, and a process that has not refreshed yet). */
 function clearInstalledSource() {
-  installedRows = new Map();
-  lastGood = new Map();
-  installedGeneration += 1;
-  effectiveCache.clear();
-  fileCache.clear();
+  shared.installedRows = new Map();
+  shared.lastGood = new Map();
+  shared.installedGeneration += 1;
+  shared.effectiveCache.clear();
+  shared.fileCache.clear();
   clearAdapterCacheSafe();
 }
 
@@ -273,7 +281,7 @@ async function refreshInstalled(queryFn) {
   }
   if (!Array.isArray(rows)) return { ok: false, error: 'the installed package query did not return rows' };
   setInstalledSource(rows);
-  return { ok: true, count: installedRows.size };
+  return { ok: true, count: shared.installedRows.size };
 }
 
 /**
@@ -306,7 +314,7 @@ function resolveEffectivePackages(dir) {
       protected: true, installed: false, contentHash: pkg.contentHash, fallbackReason: null,
     });
   }
-  for (const row of installedRows.values()) {
+  for (const row of shared.installedRows.values()) {
     const imagePkg = imageById.get(row.id);
     const checked = row.manifest
       ? validateOsManifest(row.manifest, { source: row.source, checkApi: false })
@@ -348,19 +356,19 @@ function resolveEffectivePackages(dir) {
  * @returns {Array<object>}
  */
 function loadOsPackages(dir = osDir()) {
-  const key = `${path.resolve(dir)}\0${installedGeneration}`;
-  const hit = effectiveCache.get(key);
+  const key = `${path.resolve(dir)}\0${shared.installedGeneration}`;
+  const hit = shared.effectiveCache.get(key);
   if (hit) return hit;
   const packages = resolveEffectivePackages(dir);
-  effectiveCache.set(key, packages);
+  shared.effectiveCache.set(key, packages);
   return packages;
 }
 
 /** Forget the image and effective caches (tests point BOSUN_OS_DIR at a temporary folder). */
 function clearOsPackagesCache() {
   imageCache.clear();
-  effectiveCache.clear();
-  fileCache.clear();
+  shared.effectiveCache.clear();
+  shared.fileCache.clear();
 }
 
 function checkRelPath(relPath) {
@@ -386,7 +394,7 @@ function readOsFile(id, relPath, dir = osDir()) {
   if (!pkg) throw new Error(`OS package "${id}" is not installed`);
   checkRelPath(relPath);
   const cacheKey = `${pkg.id}\0${pkg.contentHash}\0${relPath}`;
-  const hit = fileCache.get(cacheKey);
+  const hit = shared.fileCache.get(cacheKey);
   if (hit !== undefined) return hit;
 
   let text;
@@ -401,7 +409,7 @@ function readOsFile(id, relPath, dir = osDir()) {
     }
     text = fs.readFileSync(full, 'utf8');
   }
-  fileCache.set(cacheKey, text);
+  shared.fileCache.set(cacheKey, text);
   return text;
 }
 
@@ -455,4 +463,5 @@ module.exports = {
   loadImageOsPackages, loadOsPackages, clearOsPackagesCache, readOsFile, readOsPackageFiles,
   hashPackageContent,
   setInstalledSource, clearInstalledSource, refreshInstalled, setAdapterCacheClearer,
+  getInstalledGeneration: () => shared.installedGeneration,
 };
