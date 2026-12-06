@@ -366,7 +366,8 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
               {isOpen && (
                 <tr>
                   <td colSpan={cols.length + (bulkEnabled ? 1 : 0) + ((view.rowActions?.length ?? 0) > 0 ? 1 : 0)} className="px-2 pb-1.5 pt-0">
-                    <ExpandLines lines={lines} label={`Entries of ${rowName}`} />
+                    {/* w-0 + min-w-full: the list takes the table's width but never widens it */}
+                    <div className="w-0 min-w-full"><ExpandLines lines={lines} label={`Entries of ${rowName}`} /></div>
                   </td>
                 </tr>
               )}
