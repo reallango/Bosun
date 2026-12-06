@@ -75,7 +75,7 @@ describe('the three ported packages (Ollama, OS Update Check, Custom Command)', 
       confirm: { destructive: true }, when: { field: 'data.rebootRequired', equals: true },
     });
     const blocks = spec.view.blocks ?? [];
-    const notice = blocks.findIndex(b => b.type === 'notice' && (b as { text?: string }).text === 'Restart required to finish installing updates.');
+    const notice = blocks.findIndex(b => b.type === 'notice' && (b as { text?: string }).text === 'Restart required.');
     expect(notice).toBeGreaterThanOrEqual(0);
     expect(blocks[notice + 1]).toMatchObject({ type: 'buttons', actions: ['check_now', 'install', 'restart_now'] });
   });

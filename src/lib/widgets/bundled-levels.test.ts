@@ -40,8 +40,8 @@ function blockLevel(b: Obj, widgetDefault: Size | null): number {
     }
   };
   // Level 25: a block or one of its fields can hide below a height class.
-  if (given(b, 'hideBelowHeight')) bump(25);
-  for (const it of items(b.items)) if (given(it, 'hideBelowHeight')) bump(25);
+  if (given(b, 'hideBelowHeight') || given(b, 'showBelowHeight')) bump(25);
+  for (const it of items(b.items)) if (given(it, 'hideBelowHeight') || ((b.type === 'gauges' || b.type === 'stat') && given(it, 'hideBelow'))) bump(25);
   switch (b.type) {
     case 'stat': {
       bump(4);
@@ -244,6 +244,8 @@ describe('every bundled package declares the API level it uses', () => {
     expect(manifestLevel(block)).toBe(25);
     const field = { widgets: [{ type: 'sample', spec: { version: 2, view: { type: 'fields', blocks: [{ type: 'kv', items: [{ label: 'A', value: '{a}', format: 'text', hideBelowHeight: 'md' }] }] } } }] };
     expect(manifestLevel(field)).toBe(25);
+    const ring = { widgets: [{ type: 'sample', spec: { version: 2, view: { type: 'fields', blocks: [{ type: 'gauges', items: [{ label: 'A', value: '{a}', hideBelow: 'sm' }] }] } } }] };
+    expect(manifestLevel(ring)).toBe(25);
   });
 
   it('asks for level 19 for an included script fragment', () => {

@@ -14,7 +14,7 @@
  * reviewed scripts. Pure (no I/O).
  */
 import type { ActionSpec, Cond, FieldSpec, ParamSpec, RunAs, ViewSpec } from './spec';
-import { validateHideBelow, validateHideBelowHeight, type WidgetSize } from './size';
+import { validateHideBelow, validateHideBelowHeight, validateShowBelowHeight, type WidgetSize } from './size';
 import {
   validateBlockSizing, validateDecimals, validateEmphasis, validateGaugeThickness,
   type BlockSize, type Emphasis, type GaugeThickness, type MinItemWidth,
@@ -175,6 +175,9 @@ export interface StatItem {
   when?: Cond;
   /** Level 11: fallbacks tried in order when this item's `when` does not hold; the first one that does is drawn. */
   alternatives?: StatItem[];
+  /** Level 25: the whole tile (with its alternatives) is left out while the widget is narrower or shorter than these classes. */
+  hideBelow?: WidgetSize;
+  hideBelowHeight?: WidgetSize;
 }
 
 /** One `label value` pair of an `info` block or of a block's `footer`. `when` hides the pair when it does not hold. */
@@ -397,7 +400,7 @@ export type Block = (
    * under `terminal.session:<serverId>:<target>` and survives leaving the page.
    */
   | { type: 'terminal'; action: string; path?: string; label?: string; detail?: string; only?: Cond; empty?: string; when?: Cond }
-) & { hideBelow?: WidgetSize; /** Hidden while the widget body is shorter than that height class (level 25). */ hideBelowHeight?: WidgetSize };
+) & { hideBelow?: WidgetSize; /** Hidden while the widget body is shorter than that height class (level 25). */ hideBelowHeight?: WidgetSize; /** Shown only while the widget body is shorter than that height class (level 25). */ showBelowHeight?: WidgetSize };
 
 /** What the validators of version 1 give version 2 to work with. */
 export interface V2Context {
@@ -1072,9 +1075,14 @@ function validateStatItem(raw: unknown, where: string, statTabs: { tab: string; 
       alternatives.push(v.value);
     }
   }
+  const hideW = validateHideBelow(raw.hideBelow, `${where}: stat "${label}"`);
+  if (!hideW.ok) return hideW;
+  const hideH = validateHideBelowHeight(raw.hideBelowHeight, `${where}: stat "${label}"`);
+  if (!hideH.ok) return hideH;
   return {
     ok: true,
     value: {
+      ...hideW.value, ...hideH.value,
       label, ...(value ? { value } : {}), ...(count ? { count } : {}), ...(sub ? { sub } : {}), ...(tone ? { tone } : {}), ...(tab ? { tab } : {}),
       ...(bar ? { bar } : {}), ...(unit ? { unit } : {}), ...(trend.value ? { trend: trend.value } : {}), ...(thresholds.value ? { thresholds: thresholds.value } : {}),
       ...(decimals.value !== undefined ? { decimals: decimals.value } : {}), ...(emphasis.value ? { emphasis: emphasis.value } : {}),
@@ -1132,7 +1140,9 @@ export function validateLayout(
       if (!hb.ok) return hb;
       const hh = validateHideBelowHeight(b.hideBelowHeight, w);
       if (!hh.ok) return hh;
-      const base = { ...(when.value ? { when: when.value } : {}), ...hb.value, ...hh.value };
+      const sh = validateShowBelowHeight(b.showBelowHeight, w);
+      if (!sh.ok) return sh;
+      const base = { ...(when.value ? { when: when.value } : {}), ...hb.value, ...hh.value, ...sh.value };
       const actionRef = (id: unknown): string | null => (typeof id === "string" && actionIds.has(id) ? id : null);
       switch (b.type) {
         case 'section': {

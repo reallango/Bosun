@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "commands",
   "name": "Custom Command",
-  "version": "1.1.1",
+  "version": "1.1.2",
   "description": "Run a command on the host as its non-admin account (PowerShell on Windows) and show its output, repeated at the interval you choose.",
   "author": "Bosun",
   "requires": {
-    "api": 10
+    "api": 25
   },
   "permissions": [
     {
@@ -103,7 +103,8 @@
             {
               "type": "text",
               "text": "$ {config.command}",
-              "hideBelow": "sm"
+              "hideBelow": "sm",
+              "hideBelowHeight": "md"
             },
             {
               "type": "view",

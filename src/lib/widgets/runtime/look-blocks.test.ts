@@ -180,8 +180,8 @@ describe('the CPU/Memory reference adoption', () => {
   const spec = manifest.value.widgets[0].spec as WidgetSpec;
 
   it('needs the new API level and a version past the one it ever had', () => {
-    expect(manifest.value.requires).toEqual({ api: 17 });
-    expect(manifest.value.version).toBe('1.6.1');
+    expect(manifest.value.requires).toEqual({ api: 25 });
+    expect(manifest.value.version).toBe('1.6.3');
   });
 
   it('offers a Windows-only sensor helper install/remove action', () => {
@@ -247,16 +247,21 @@ describe('the CPU/Memory reference adoption', () => {
     expect(tiles.when).toEqual({ field: 'config.look', equals: 'tiles' });
     expect(gauges.when).toEqual({ field: 'config.look', equals: 'gauges' });
     expect(tiles.items.map(i => i.label)).toEqual(['CPU', 'Memory']);
-    expect(gauges.items!.map(i => i.label)).toEqual(['CPU', 'Memory']);
+    expect(gauges.items!.map(i => i.label)).toEqual(['CPU', 'Memory', 'Temperature', 'Swap']);
     for (const tile of tiles.items) {
       expect(tile.trend?.window).toBe('1h');
       expect(tile.bar).toBeDefined();
       expect(tile.thresholds).toEqual({ warning: 75, danger: 90 });
     }
-    for (const gauge of gauges.items!) {
+    for (const gauge of gauges.items!.slice(0, 2)) {
       expect(gauge.max).toBe(100);
       expect(gauge.thresholds).toEqual({ warning: 75, danger: 90 });
     }
+    // Temperature and Swap only come with room (md and lg) and only when the host has them.
+    const [temp, swap] = gauges.items!.slice(2);
+    expect([temp.hideBelow, temp.hideBelowHeight, swap.hideBelow, swap.hideBelowHeight]).toEqual(['md', 'md', 'lg', 'md']);
+    expect(temp.when).toEqual({ field: 'data.cpu.temperatureStatus', equals: 'ok' });
+    expect(swap.when).toEqual({ field: 'data.memory.swapTotalMB', gt: 0 });
   });
 
   it('keeps load, temperature and swap in one quiet text line, and says when there is no sensor', () => {

@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "updates",
   "name": "OS Update Check",
-  "version": "1.4.3",
+  "version": "1.4.5",
   "description": "Check for and install operating system updates (apt, dnf and yum on Linux, Windows Update on Windows).",
   "author": "Bosun",
   "requires": {
@@ -204,7 +204,7 @@
             {
               "type": "notice",
               "level": "warning",
-              "text": "{data.updatesAvailable} updates available, {data.securityUpdates} of them security updates",
+              "text": "{data.updatesAvailable} updates ({data.securityUpdates} security)",
               "when": {
                 "all": [
                   {
@@ -220,8 +220,33 @@
             },
             {
               "type": "notice",
+              "level": "info",
+              "text": "No update check yet. Run Check for updates.",
+              "when": {
+                "all": [
+                  {
+                    "field": "config.look",
+                    "equals": "details"
+                  },
+                  {
+                    "not": {
+                      "field": "data.updatesAvailable",
+                      "exists": true
+                    }
+                  },
+                  {
+                    "not": {
+                      "field": "data.error",
+                      "exists": true
+                    }
+                  }
+                ]
+              }
+            },
+            {
+              "type": "notice",
               "level": "warning",
-              "text": "Restart required to finish installing updates.",
+              "text": "Restart required.",
               "when": {
                 "field": "data.rebootRequired",
                 "equals": true

@@ -50,10 +50,11 @@ export function heightClassFor(height: number): WidgetSize {
 }
 
 /** Is a part with `hideBelowHeight` shown at height class `heightSize`? A part without it always is. */
-export const fitsHeight = (part: { hideBelowHeight?: WidgetSize }, heightSize: WidgetSize): boolean => !part.hideBelowHeight || rank(heightSize) >= rank(part.hideBelowHeight);
+export const fitsHeight = (part: { hideBelowHeight?: WidgetSize; showBelowHeight?: WidgetSize }, heightSize: WidgetSize): boolean =>
+  (!part.hideBelowHeight || rank(heightSize) >= rank(part.hideBelowHeight)) && (!part.showBelowHeight || rank(heightSize) < rank(part.showBelowHeight));
 
 /** Is a part shown at this width class and this height class? (`hideBelow` and `hideBelowHeight` both have to hold.) */
-export const fitsBox = (part: { hideBelow?: WidgetSize; hideBelowHeight?: WidgetSize }, size: WidgetSize, heightSize: WidgetSize): boolean => fitsSize(part, size) && fitsHeight(part, heightSize);
+export const fitsBox = (part: { hideBelow?: WidgetSize; hideBelowHeight?: WidgetSize; showBelowHeight?: WidgetSize }, size: WidgetSize, heightSize: WidgetSize): boolean => fitsSize(part, size) && fitsHeight(part, heightSize);
 
 /** Is a part with `hideBelow` shown at `size`? A part without it always is. */
 export const fitsSize = (part: { hideBelow?: WidgetSize }, size: WidgetSize): boolean => !part.hideBelow || rank(size) >= rank(part.hideBelow);
@@ -102,6 +103,15 @@ export function validateHideBelowHeight(raw: unknown, where: string): Validated<
     return fail(`${where}: "hideBelowHeight" must be one of sm, md, lg`);
   }
   return { ok: true, value: { hideBelowHeight: raw as WidgetSize } };
+}
+
+/** Validate an optional `showBelowHeight` (level 25): the part shows only while the body is shorter than that class (a short stand-in for something that needs room). */
+export function validateShowBelowHeight(raw: unknown, where: string): Validated<{ showBelowHeight?: WidgetSize }> {
+  if (raw === undefined) return { ok: true, value: {} };
+  if (typeof raw !== 'string' || !(WIDGET_SIZES as readonly string[]).includes(raw) || raw === 'xs') {
+    return fail(`${where}: "showBelowHeight" must be one of sm, md, lg`);
+  }
+  return { ok: true, value: { showBelowHeight: raw as WidgetSize } };
 }
 
 /** Validate an optional `row.inline` ({"xs": 1, "md": 4}). */
