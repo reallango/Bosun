@@ -626,7 +626,7 @@ function GaugeBlock({ block, ctx }: { block: Extract<Block, { type: 'gauges' }>;
   return (
     <div className={fill ? `flex h-full min-h-0 flex-col gap-1${panel ? ' overflow-y-auto' : ''}` : 'space-y-1'}>
       {/* With a list open the rings keep a readable height and the widget scrolls, instead of squeezing the rings away. */}
-      <div className={fill ? `min-h-0 flex-1${panel ? ' min-h-[7.5rem]' : ''}` : undefined}>{grid}</div>
+      <div className={fill ? `${panel ? 'min-h-[7.5rem]' : 'min-h-0'} flex-1` : undefined}>{grid}</div>
       {panel}
       {block.footer?.length ? <InfoLine items={block.footer} ctx={ctx} /> : null}
     </div>
