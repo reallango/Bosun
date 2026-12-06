@@ -27,10 +27,10 @@ export function ExpandLines({ lines, label }: { lines: MeterRowView[]; label: st
     <ul aria-label={label} className="max-h-24 min-h-0 space-y-0.5 overflow-y-auto overscroll-contain rounded-md border border-border bg-muted/30 px-2 py-1">
       {lines.map((v, i) => (
         <li key={i} className="flex items-center gap-2 text-[11px] leading-4" title={v.sub ? `${v.label} (${v.sub}): ${v.valueText}` : `${v.label}: ${v.valueText}`}>
-          <span className="min-w-0 flex-1 truncate text-foreground">{v.label}</span>
-          {v.sub && <span className="hidden max-w-[40%] shrink truncate text-muted-foreground sm:inline">{v.sub}</span>}
-          <span className="w-10 shrink-0"><Bar value={v.pct} tone={v.tone} className="h-1" /></span>
-          <span className={`w-10 shrink-0 text-right tabular-nums ${v.tone ? TONE_TEXT[v.tone] : 'text-foreground'}`}>{v.valueText}</span>
+          <span className="min-w-[3rem] flex-1 truncate text-foreground">{v.label}</span>
+          {v.sub && <span className="hidden max-w-[40%] shrink truncate text-muted-foreground @[18rem]/frame:inline">{v.sub}</span>}
+          <span className="hidden w-10 shrink-0 @[12rem]/frame:block"><Bar value={v.pct} tone={v.tone} className="h-1" /></span>
+          <span className={`w-9 shrink-0 text-right tabular-nums ${v.tone ? TONE_TEXT[v.tone] : 'text-foreground'}`}>{v.valueText}</span>
         </li>
       ))}
     </ul>
