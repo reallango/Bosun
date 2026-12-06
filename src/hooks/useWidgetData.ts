@@ -15,6 +15,11 @@ export interface WidgetDataExtra {
   notCollected?: boolean;
 }
 
+/** While a widget has no stored data yet (the poller was asked to collect it), look again this soon instead of at the next regular refresh. */
+export const PENDING_RETRY_MS = 3000;
+/** At most this many quick looks (about two minutes); after that the regular interval takes over. */
+export const PENDING_RETRY_MAX = 40;
+
 /**
  * Polls /api/widgets/:id/data. The enclosing WidgetFrame's "Refresh" action
  * triggers a forced (cache-bypassing) fetch through the same code path.
@@ -26,12 +31,15 @@ export function useWidgetData(widgetId: string, refreshInterval: number = 15) {
   const [unavailable, setUnavailable] = useState<string | null>(null);
   const [extra, setExtra] = useState<WidgetDataExtra>({});
   const mounted = useRef(true);
+  const pendingTries = useRef(0);
+  const pendingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const frame = useWidgetFrame();
 
   useEffect(() => {
     mounted.current = true;
     return () => {
       mounted.current = false;
+      if (pendingTimer.current) clearTimeout(pendingTimer.current);
     };
   }, []);
 
@@ -39,7 +47,7 @@ export function useWidgetData(widgetId: string, refreshInterval: number = 15) {
     try {
       const url = force ? `/api/widgets/${widgetId}/data?force=true` : `/api/widgets/${widgetId}/data`;
       const res = await fetchWithAuth(url);
-      const json = await readJson<{ data?: unknown; unavailable?: string; error?: { message?: string } } & WidgetDataExtra>(res);
+      const json = await readJson<{ data?: unknown; pending?: boolean; unavailable?: string; error?: { message?: string } } & WidgetDataExtra>(res);
       if (!mounted.current) return;
       if (json.error) {
         setError(json.error.message || 'Request failed');
@@ -48,6 +56,14 @@ export function useWidgetData(widgetId: string, refreshInterval: number = 15) {
         setUnavailable(json.unavailable ?? null);
         setExtra({ state: json.state, stateError: json.stateError, lookups: json.lookups, config: json.config, server: json.server, collectedAt: json.collectedAt, notCollected: json.notCollected });
         setError(null);
+        // No stored data yet: the poller has been asked to collect it. Look again soon rather than after a whole refresh interval.
+        if (pendingTimer.current) clearTimeout(pendingTimer.current);
+        if (json.pending && pendingTries.current < PENDING_RETRY_MAX) {
+          pendingTries.current += 1;
+          pendingTimer.current = setTimeout(() => { if (mounted.current && !document.hidden) void fetchData(); }, PENDING_RETRY_MS);
+        } else if (!json.pending) {
+          pendingTries.current = 0;
+        }
       }
     } catch (err) {
       if (mounted.current) setError(err instanceof Error ? err.message : String(err));
