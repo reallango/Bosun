@@ -158,7 +158,12 @@ services)
   sep=''
   for f in $(service -e 2>/dev/null); do
     n=${f##*/}
-    if service "$n" onestatus >/dev/null 2>&1; then st=running; else st=stopped; fi
+    # Bosun polls as an unprivileged account, and rc scripts read root-owned pid files (/var/run/cron.pid is mode 600), so
+    # `onestatus` fails with "Permission denied" for a daemon that is running. Fall back to the process table then.
+    out=$(service "$n" onestatus 2>&1); rc=$?
+    if [ "$rc" -eq 0 ]; then st=running
+    elif printf '%s' "$out" | grep -q 'Permission denied' && pgrep -x "$n" >/dev/null 2>&1; then st=running
+    else st=stopped; fi
     printf '%s{"name":"%s","status":"%s","description":"","enabled":true}' "$sep" "$n" "$st"
     sep=','
   done

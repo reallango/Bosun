@@ -65,7 +65,7 @@ function baseFixtures(): Fixtures {
       + '\tinet 127.0.0.1 netmask 0xff000000\n'
       + '\tinet6 ::1 prefixlen 128\n',
     iostat: IOSTAT(48676.0, 4520.5),
-    services: '/etc/rc.d/sshd\n/usr/local/etc/rc.d/nginx\n',
+    services: '/etc/rc.d/sshd\n/etc/rc.d/cron\n/usr/local/etc/rc.d/nginx\n',
   };
 }
 
@@ -109,9 +109,10 @@ function makeStubs(fixtures: Fixtures): Stub {
   write('iostat', 'cat "$FIXTURE_DIR/iostat"');
   write('ifconfig', 'cat "$FIXTURE_DIR/ifconfig"');
   write('service', 'if [ "$1" = "-e" ]; then cat "$FIXTURE_DIR/services"; exit 0; fi\n'
-    + 'if [ "$2" = "onestatus" ]; then [ "$1" = "sshd" ] && exit 0 || exit 1; fi\n'
+    + 'if [ "$2" = "onestatus" ]; then [ "$1" = "sshd" ] && exit 0; [ "$1" = "cron" ] && { echo "eval: cannot open /var/run/cron.pid: Permission denied"; echo "cron is not running."; exit 1; }; exit 1; fi\n'
     + 'exit 0');
   write('freebsd-version', 'cat "$FIXTURE_DIR/freebsd_version"');
+  write('pgrep', '[ "$1" = "-x" ] && [ "$2" = "cron" ]');
   write('hostname', 'echo bsd-test');
   return { bin, fx, dir };
 }
@@ -211,6 +212,8 @@ describe('FreeBSD collect/probes.sh', () => {
     expect(snap2.sections.nics.primary).toMatchObject({ name: 'em0', mac: '08:00:27:aa:bb:cc' });
     expect(snap2.sections.services).toEqual([
       { name: 'sshd', status: 'running', description: '', enabled: true },
+      // a running daemon whose pid file the unprivileged poller cannot read (live FreeBSD 15.1: cron, syslogd)
+      { name: 'cron', status: 'running', description: '', enabled: true },
       { name: 'nginx', status: 'stopped', description: '', enabled: true },
     ]);
     expect(snap2.sections.disks.find((d: any) => d.mountPoint === '/')).toMatchObject({ usagePercent: 60 });
