@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "commands",
   "name": "Custom Command",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Run a command on the host as its non-admin account (PowerShell on Windows) and show its output, repeated at the interval you choose.",
   "author": "Bosun",
   "requires": {
@@ -68,8 +68,11 @@
           "run": {
             "as": "shell",
             "timeoutSec": 30,
-            "linux": "scripts/run.sh",
-            "windows": "scripts/run.ps1",
+            "files": {
+              "linux": "scripts/run.sh",
+              "freebsd": "scripts/run.sh",
+              "windows": "scripts/run.ps1"
+            },
             "params": {
               "command": {
                 "type": "string",
@@ -118,6 +121,7 @@
       },
       "supports": [
         "linux",
+        "freebsd",
         "windows"
       ]
     }
