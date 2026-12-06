@@ -196,13 +196,13 @@ describe('the vm package manifest', () => {
   const actions = spec?.actions ?? [];
   const action = (id: string) => actions.find(a => a.id === id);
 
-  it('validates, is version 0.10.4 for widget API level 24, and declares its permissions', () => {
+  it('validates, is version 0.10.5 for widget API level 25, and declares its permissions', () => {
     expect(errors).toEqual([]);
     expect(packages).toHaveLength(1);
     const m = packages[0].manifest;
     expect(m.id).toBe('vm');
-    expect(m.version).toBe('0.10.4');
-    expect(m.requires?.api).toBe(24);
+    expect(m.version).toBe('0.10.5');
+    expect(m.requires?.api).toBe(25);
     expect(m.permissions.map(p => [p.id, p.defaultLevel])).toEqual([
       ['vm.view', 'viewer'], ['vm.scan', 'operator'], ['vm.control', 'operator'], ['vm.force', 'admin'], ['vm.snapshot', 'operator'],
       ['vm.install', 'admin'], ['vm.console', 'operator'], ['vm.manage', 'admin'], ['vm.network', 'admin'],
