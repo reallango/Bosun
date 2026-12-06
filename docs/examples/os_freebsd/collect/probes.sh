@@ -5,8 +5,8 @@
 # docs/plans/os-packages-phase-4.md). Cumulative counters are declared with their unit and core diffs
 # them between polls:
 #   load      vm.loadavg (1, 5 and 15 minute load average; needs OS API level 2)
-#   stat      kern.cp_time, in ticks (1 tick = 1 ms on FreeBSD)
-#   mem       hw.physmem and vm.stats.vm.* pages
+#   stat      kern.cp_time and kern.cp_times (per CPU), in ticks (1 tick = 1 ms on FreeBSD); uptime from kern.boottime
+#   mem       hw.physmem and vm.stats.vm.* pages; swap used from swapinfo -k
 #   netdev    netstat -ibn byte counters
 #   diskstats iostat -x -I -d cumulative kilobyte counters
 #   df        df -P -k (1024-blocks)
@@ -14,7 +14,7 @@
 #   services  service -e
 #   system    uname / freebsd-version / sysctl
 #
-# NOT verified on a real FreeBSD host. The tests run this file with stubbed commands; see README.md.
+# Run on a real FreeBSD 15.1-RELEASE host (see README.md); the unit tests run it with stubbed commands.
 
 export LC_ALL=C
 
@@ -32,14 +32,31 @@ stat)
   ncpu=$(sysctl -n hw.ncpu 2>/dev/null)
   case "$ncpu" in ''|*[!0-9]*) ncpu=1 ;; esac
   ct=$(sysctl -n kern.cp_time 2>/dev/null)
+  # kern.cp_times has the same five counters for every CPU, in CPU order (absent on a kernel without it).
+  cts=$(sysctl -n kern.cp_times 2>/dev/null)
+  # kern.boottime prints `{ sec = 1796555108, usec = 123456 } Sun Dec  6 ...`; uptime is now less that second count.
+  boot=$(sysctl -n kern.boottime 2>/dev/null | sed -n 's/^[{ ]*sec = \([0-9][0-9]*\).*/\1/p' | head -n 1)
+  now=$(date +%s 2>/dev/null)
   if [ -n "$ct" ]; then
-    printf '%s\n' "$ct" | awk -v threads="$ncpu" '
+    printf '%s\n' "$ct" | awk -v threads="$ncpu" -v cts="$cts" -v boot="$boot" -v now="$now" '
       {
         total = 0
         for (i = 1; i <= NF; i++) total += $i
         # user nice sys intr idle: idle is the last of the five counters
         idle = $NF
-        printf "{\"unit\":\"ticks\",\"idle\":%d,\"total\":%d,\"threads\":%d}\n", idle, total, threads
+        extra = ""
+        n = split(cts, c, " ")
+        if (n >= 5 && n % 5 == 0) {
+          list = ""
+          for (k = 0; k < n / 5; k++) {
+            ct = 0
+            for (j = 1; j <= 5; j++) ct += c[k * 5 + j]
+            list = list (k > 0 ? "," : "") sprintf("{\"id\":%d,\"idle\":%d,\"total\":%d}", k, c[k * 5 + 5], ct)
+          }
+          extra = extra ",\"cores\":[" list "]"
+        }
+        if (boot ~ /^[0-9]+$/ && now ~ /^[0-9]+$/ && now + 0 >= boot + 0) extra = extra sprintf(",\"uptimeSeconds\":%d", now - boot)
+        printf "{\"unit\":\"ticks\",\"idle\":%d,\"total\":%d,\"threads\":%d%s}\n", idle, total, threads, extra
       }'
   fi
   ;;
@@ -51,14 +68,17 @@ mem)
   inactive=$(sysctl -n vm.stats.vm.v_inactive_count 2>/dev/null)
   cache=$(sysctl -n vm.stats.vm.v_cache_count 2>/dev/null)
   swaptotal=$(sysctl -n vm.swap_total 2>/dev/null)
+  # swapinfo -k prints one row per swap device (and a Total row when there are several): used kilobytes are column 3.
+  swapused=$(swapinfo -k 2>/dev/null | awk 'NR > 1 && $1 != "Total" && $3 ~ /^[0-9]+$/ { u += $3 } END { printf "%d", u }')
   case "$page" in ''|*[!0-9]*) page=4096 ;; esac
   case "$free" in ''|*[!0-9]*) free=0 ;; esac
   case "$inactive" in ''|*[!0-9]*) inactive=0 ;; esac
   case "$cache" in ''|*[!0-9]*) cache=0 ;; esac
   case "$swaptotal" in ''|*[!0-9]*) swaptotal=0 ;; esac
+  case "$swapused" in ''|*[!0-9]*) swapused=0 ;; esac
   case "$total" in ''|*[!0-9]*) total=0 ;; esac
   if [ "$total" -gt 0 ]; then
-    awk -v total="$total" -v page="$page" -v free="$free" -v inactive="$inactive" -v cache="$cache" -v swaptotal="$swaptotal" '
+    awk -v total="$total" -v page="$page" -v free="$free" -v inactive="$inactive" -v cache="$cache" -v swaptotal="$swaptotal" -v swapused="$swapused" '
       BEGIN {
         totalMB = int(total / 1048576 + 0.5)
         availableMB = int(((free + inactive + cache) * page) / 1048576 + 0.5)
@@ -66,7 +86,9 @@ mem)
         if (usedMB < 0) usedMB = 0
         cachedMB = int((cache * page) / 1048576 + 0.5)
         swapTotalMB = int(swaptotal / 1048576 + 0.5)
-        printf "{\"totalMB\":%d,\"availableMB\":%d,\"usedMB\":%d,\"cachedMB\":%d,\"swapTotalMB\":%d}\n", totalMB, availableMB, usedMB, cachedMB, swapTotalMB
+        swapUsedMB = int(swapused / 1024 + 0.5)
+        if (swapUsedMB > swapTotalMB) swapUsedMB = swapTotalMB
+        printf "{\"totalMB\":%d,\"availableMB\":%d,\"usedMB\":%d,\"cachedMB\":%d,\"swapTotalMB\":%d,\"swapUsedMB\":%d}\n", totalMB, availableMB, usedMB, cachedMB, swapTotalMB, swapUsedMB
       }'
   fi
   ;;

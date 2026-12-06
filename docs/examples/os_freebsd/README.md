@@ -8,8 +8,15 @@ Bosun.
 > image) added to a throwaway Bosun. Running it there found four script bugs that the stubbed-command tests could
 > not (a wrong `pw(8)` option, a wrong `pw usershow` field, an unlock step that failed on an unlocked account, and
 > `service onestatus` reporting root daemons as stopped to an unprivileged poller); they are fixed in 1.0.4 and
-> pinned by `src/lib/os/freebsd-live-findings.test.ts`. **Still not verified:** other FreeBSD releases, a host with Docker installed (the Docker group step), ZFS-only layouts, Wake-on-LAN,
-> shutdown from the UI, and the `BOSUN_NOSUDO` path. Treat it as a supported starting point, not a supported package.
+> pinned by `src/lib/os/freebsd-live-findings.test.ts`. Version 1.0.5 (merged here into 1.3.0) adds per-CPU usage (`kern.cp_times`), uptime
+> (`kern.boottime`) and swap in use (`swapinfo -k`), checked on the same host (swap in use was 0 there, so a non-zero
+> value was only tested with stubbed output). Also checked on that host through Bosun: Restart and Shutdown from the UI
+> (the guest rebooted and powered off), the `BOSUN_NOSUDO` answer for a user with neither sudo nor doas, the `doas`
+> branch (a user with doas but no sudo ran the command as root), and Wake-on-LAN from this host (Bosun installed
+> `wakeonlan` with `pkg`, and a magic packet left the NIC: UDP broadcast, port 9, six 0xFF bytes then the MAC 16 times).
+> **Still not verified:** other FreeBSD releases and architectures, a host with Docker installed (the Docker group
+> step), ZFS-only layouts, and a powered-off machine actually waking. Provisioning raises privileges through
+> a package-declared list of methods (sudo, doas; OS API level 3), checked live with a doas-only admin.
 
 ## What it exercises
 
