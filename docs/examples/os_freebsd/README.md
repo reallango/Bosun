@@ -8,7 +8,9 @@ Bosun.
 > image) added to a throwaway Bosun. Running it there found four script bugs that the stubbed-command tests could
 > not (a wrong `pw(8)` option, a wrong `pw usershow` field, an unlock step that failed on an unlocked account, and
 > `service onestatus` reporting root daemons as stopped to an unprivileged poller); they are fixed in 1.0.4 and
-> pinned by `src/lib/os/freebsd-live-findings.test.ts`. **Still not verified:** other FreeBSD releases, hosts that
+> pinned by `src/lib/os/freebsd-live-findings.test.ts`. Version 1.0.5 adds per-CPU usage (`kern.cp_times`), uptime
+> (`kern.boottime`) and swap in use (`swapinfo -k`), checked on the same host (swap in use was 0 there, so a non-zero
+> value was only tested with stubbed output). **Still not verified:** other FreeBSD releases, hosts that
 > use `doas` instead of sudo, a host with Docker installed (the Docker group step), ZFS-only layouts, Wake-on-LAN,
 > shutdown from the UI, and the `BOSUN_NOSUDO` path. Treat it as a supported starting point, not a supported package.
 
