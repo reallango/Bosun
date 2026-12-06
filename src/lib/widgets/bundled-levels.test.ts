@@ -123,7 +123,7 @@ function viewLevel(view: Obj, widgetDefault: Size | null): number {
       if (given(v.row, 'inline') || given(v.row, 'subtitleHideBelow')) bump(3);
     }
     if (Array.isArray(v.columns)) for (const c of v.columns) if (isObj(c)) { if (given(c, 'sort')) bump(4); if (given(c, 'tones')) bump(19); }
-    if (Array.isArray(v.fields)) for (const f of v.fields) if (isObj(f)) { if (given(f, 'trend')) bump(7); if (v.format === 'rate' || f.format === 'rate') bump(10); }
+    if (Array.isArray(v.fields)) for (const f of v.fields) if (isObj(f)) { if (given(f, 'hideBelowHeight')) bump(25); if (given(f, 'trend')) bump(7); if (v.format === 'rate' || f.format === 'rate') bump(10); }
     if (v.gauge && isObj(v.gauge)) { bump(7); if (given(v.gauge, 'format')) bump(10); }
   };
   walk(view);

@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "os_info",
   "name": "OS Info",
-  "version": "1.3.0",
+  "version": "1.3.1",
   "description": "Operating system, kernel, architecture, hostname, processor and uptime.",
   "author": "Bosun",
   "requires": {
-    "api": 17
+    "api": 25
   },
   "permissions": [
     {
@@ -105,7 +105,8 @@
                 {
                   "label": "CPU",
                   "value": "{data.system.cpuModel}",
-                  "format": "text"
+                  "format": "text",
+                  "hideBelowHeight": "sm"
                 },
                 {
                   "label": "Cores",
@@ -116,7 +117,8 @@
                 {
                   "label": "Uptime",
                   "value": "{data.metrics.sys.uptime_s}",
-                  "format": "duration"
+                  "format": "duration",
+                  "hideBelowHeight": "sm"
                 }
               ]
             },
