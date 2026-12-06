@@ -7,6 +7,7 @@ import { updateStatus } from '@/lib/update/rollout';
 import { getJob, viewOf } from '@/lib/widgets/jobs/store';
 import { mayUse } from '@/lib/widgets/jobs/tasks';
 import { accessView } from '@/lib/access/view';
+import { compactAccessView } from './whoami';
 import { validateRequestInput } from '@/lib/access/validate';
 import { createRequest, waitForDecision } from '@/lib/access/requests';
 import { accessRequestLimiter } from '@/lib/access/limiter';
@@ -200,7 +201,7 @@ async function accessWhoami(ctx: CoreContext): Promise<ToolResult> {
     limited.length ? `Limited grants: ${limited.slice(0, 15).map(([p, ids]) => `${p} on ${(ids as string[]).join(', ')}`).join('; ')}` : undefined,
     pending.length ? `Pending requests (${pending.length}): ${pending.map(r => `${r.id} ${r.summary}`).join('; ')}` : 'Pending requests: none',
   ].filter(Boolean).join('\n');
-  return textResult(text, view as unknown as Record<string, unknown>);
+  return textResult(text, compactAccessView(view) as unknown as Record<string, unknown>);
 }
 
 async function accessRequest(ctx: CoreContext, args: Record<string, unknown>): Promise<ToolResult> {

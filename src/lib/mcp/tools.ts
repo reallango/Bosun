@@ -266,7 +266,7 @@ export function coreTools(): CatalogTool[] {
       coreName: 'access_whoami',
       name: 'access_whoami',
       title: 'What am I allowed to do?',
-      description: 'What this API key or signed-in user holds, which servers it may see, and its access requests (same data as GET /api/access).',
+      description: 'What this API key or signed-in user holds (grouped: held on every server, held on some), the permission ids you can ask for, the servers it may see and its latest requests, in a compact form. GET /api/access has the full view with descriptions.',
       inputSchema: noArgs(),
       annotations: { readOnlyHint: true, openWorldHint: false },
     },
