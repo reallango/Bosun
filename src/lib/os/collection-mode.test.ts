@@ -110,3 +110,25 @@ describe('shadow counters in the host status', () => {
     agent.close();
   });
 });
+
+describe('connection settings change', () => {
+  it('drops the tier schedule with the cached state so the slow tier runs again', () => {
+    const agent = new HostAgent(row({ ssh_user: 'tadmin', ssh_key_id: 'k1' }));
+    agent.tierLast = { fast: 1, medium: 2, slow: 3 };
+    agent.state = { sys: 'cached' };
+    agent.shadowState = { sys: 'cached' };
+    agent.update(row({ ssh_user: 'bosun-svc', ssh_key_id: 'k2' }));
+    expect(agent.state).toBeNull();
+    expect(agent.shadowState).toBeNull();
+    expect(agent.tierLast).toEqual({});
+    // every tier is due on the next poll, so the slow tier (system) is part of it
+    expect(agent.dueProbes(Date.now(), false)).toContain('system');
+  });
+
+  it('keeps the schedule when nothing about the connection changed', () => {
+    const agent = new HostAgent(row());
+    agent.tierLast = { slow: 3 };
+    agent.update(row({ name: 'Renamed' }));
+    expect(agent.tierLast).toEqual({ slow: 3 });
+  });
+});
