@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "ollama",
   "name": "Ollama Status",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Models, loaded models and their memory split; pull and delete models; shows how Ollama is installed (Windows service with nssm, systemd service, Docker container), updates it, starts and stops it, sets its startup method, restart policy and settings, and installs it.",
   "author": "Bosun",
   "requires": {
@@ -1229,6 +1229,8 @@
                   "label": "Version",
                   "value": "{data.version}",
                   "sub": "Ollama",
+                  "hideBelow": "sm",
+                  "hideBelowHeight": "sm",
                   "when": {
                     "field": "data.version",
                     "exists": true

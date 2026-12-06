@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { fitsBox, fitsHeight, fitsSize, heightClassFor, sizeClassFor, validateHideBelowHeight, splitActions, splitRowActions, validateHideBelow, validateInline } from './size';
+import { fitsBox, fitsHeight, fitsSize, heightClassFor, sizeClassFor, validateHideBelowHeight, validateShowBelowHeight, splitActions, splitRowActions, validateHideBelow, validateInline } from './size';
 import { validateWidgetSpec } from './spec';
 
 describe('widget size classes', () => {
@@ -46,6 +46,12 @@ describe('height classes', () => {
     expect(fitsHeight({}, 'xs')).toBe(true);
     expect(fitsHeight({ hideBelowHeight: 'md' }, 'sm')).toBe(false);
     expect(fitsHeight({ hideBelowHeight: 'md' }, 'md')).toBe(true);
+    // showBelowHeight is the other way round: a short stand-in that leaves when there is room.
+    expect(fitsHeight({ showBelowHeight: 'sm' }, 'xs')).toBe(true);
+    expect(fitsHeight({ showBelowHeight: 'sm' }, 'sm')).toBe(false);
+    expect(fitsHeight({ showBelowHeight: 'lg', hideBelowHeight: 'md' }, 'sm')).toBe(false);
+    expect(fitsHeight({ showBelowHeight: 'lg', hideBelowHeight: 'md' }, 'md')).toBe(true);
+    expect(fitsHeight({ showBelowHeight: 'lg', hideBelowHeight: 'md' }, 'lg')).toBe(false);
     expect(fitsBox({ hideBelow: 'md', hideBelowHeight: 'sm' }, 'lg', 'xs')).toBe(false);
     expect(fitsBox({ hideBelow: 'md', hideBelowHeight: 'sm' }, 'sm', 'lg')).toBe(false);
     expect(fitsBox({ hideBelow: 'md', hideBelowHeight: 'sm' }, 'md', 'sm')).toBe(true);
@@ -166,5 +172,14 @@ describe('size hints in a spec', () => {
     const r = validateWidgetSpec(spec({ type: 'list', row: { title: '{name}', actions: ['a'] } }), ['p.view']);
     if (!r.ok) throw new Error(r.error);
     expect(r.value.view.row).toEqual({ title: '{name}', actions: ['a'] });
+  });
+});
+
+describe('showBelowHeight', () => {
+  it('validates like hideBelowHeight', () => {
+    expect(validateShowBelowHeight(undefined, 'x')).toEqual({ ok: true, value: {} });
+    expect(validateShowBelowHeight('sm', 'x')).toEqual({ ok: true, value: { showBelowHeight: 'sm' } });
+    expect(validateShowBelowHeight('xs', 'x').ok).toBe(false);
+    expect(validateShowBelowHeight('tall', 'x').ok).toBe(false);
   });
 });

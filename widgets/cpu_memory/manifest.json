@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "cpu_memory",
   "name": "CPU/Memory",
-  "version": "1.6.2",
+  "version": "1.6.3",
   "description": "CPU and memory usage with load averages, swap and temperature. Tracks CPU, load, temperature, memory and swap as history; installs an optional sensor helper on Windows hosts without an ACPI CPU zone.",
   "author": "Bosun",
   "requires": {
@@ -311,9 +311,41 @@
                     "warning": 75,
                     "danger": 90
                   }
+                },
+                {
+                  "label": "Temperature",
+                  "value": "{data.cpu.temperature}",
+                  "max": 100,
+                  "format": "temp",
+                  "thresholds": {
+                    "warning": 80,
+                    "danger": 95
+                  },
+                  "when": {
+                    "field": "data.cpu.temperatureStatus",
+                    "equals": "ok"
+                  },
+                  "hideBelow": "md",
+                  "hideBelowHeight": "md"
+                },
+                {
+                  "label": "Swap",
+                  "value": "{data.memory.swapUsagePercent}",
+                  "max": 100,
+                  "unit": "%",
+                  "thresholds": {
+                    "warning": 50,
+                    "danger": 80
+                  },
+                  "sub": "{data.memory.swapUsedMB} MB used",
+                  "when": {
+                    "field": "data.memory.swapTotalMB",
+                    "gt": 0
+                  },
+                  "hideBelow": "lg",
+                  "hideBelowHeight": "md"
                 }
-              ],
-              "columns": 2
+              ]
             },
             {
               "type": "info",

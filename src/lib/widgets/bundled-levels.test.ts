@@ -40,8 +40,8 @@ function blockLevel(b: Obj, widgetDefault: Size | null): number {
     }
   };
   // Level 25: a block or one of its fields can hide below a height class.
-  if (given(b, 'hideBelowHeight')) bump(25);
-  for (const it of items(b.items)) if (given(it, 'hideBelowHeight') || (b.type === 'gauges' && given(it, 'hideBelow'))) bump(25);
+  if (given(b, 'hideBelowHeight') || given(b, 'showBelowHeight')) bump(25);
+  for (const it of items(b.items)) if (given(it, 'hideBelowHeight') || ((b.type === 'gauges' || b.type === 'stat') && given(it, 'hideBelow'))) bump(25);
   switch (b.type) {
     case 'stat': {
       bump(4);

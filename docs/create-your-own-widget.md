@@ -406,7 +406,7 @@ zip import and in the available list), and in a cluster defers a version until e
 | 22 | Snapshot display provider (`screenshot` + `input` scripts, `display.type: "snapshot"`). |
 | 23 | `hash: "sha512-crypt"` on string/text parameters. |
 | 24 | `followUp` on a script action: the name of a synchronous script action with the same permission, run over a new connection after the first succeeds (used for confirm-or-roll-back host network changes; the VM package prints `PENDING <token> <confirm_sec>` before the risky step). It cannot chain, name itself, target a job, or name an action with another permission. |
-| 25 | `hideBelowHeight` on a layout block, a `kv` field or a ring of a `gauges` block (which also takes `hideBelow`): hidden while the widget body is shorter than the height class (`xs` < 90 px, `sm` < 150, `md` < 240, `lg`). |
+| 25 | `hideBelowHeight` on a layout block, a `kv` field, a `stat` tile or a ring of a `gauges` block (tiles and rings also take `hideBelow`); `showBelowHeight` on a layout block shows it only while the body is shorter than the class: hidden while the widget body is shorter than the height class (`xs` < 90 px, `sm` < 150, `md` < 240, `lg`). |
 
 How to pick `requires.api`: take the highest level of any key you use. The table is the source. For a quick check, the
 repository's `src/lib/widgets/bundled-levels.test.ts` contains a function (`manifestLevel`) that computes the minimum for

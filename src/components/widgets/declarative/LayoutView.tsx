@@ -455,7 +455,7 @@ function InfoLine({ items, ctx }: { items: InfoItem[]; ctx: ViewContext }) {
 
 /** A responsive grid of number cards; a card with a `tab` switches to that tab when it is inside a tab group. */
 function StatBlock({ block, ctx }: { block: Extract<Block, { type: 'stat' }>; ctx: ViewContext }) {
-  const { size: widgetSize, height } = useWidgetSize();
+  const { size: widgetSize, heightSize, height } = useWidgetSize();
   const fill = useWidgetFill();
   const density = useWidgetDensity();
   const card = useCardSize();
@@ -466,7 +466,7 @@ function StatBlock({ block, ctx }: { block: Extract<Block, { type: 'stat' }>; ct
   const tight = compact || shortCard;
   const selectTab = useContext(TabSelectContext);
   const blockSize = block.size ?? 'md';
-  const items = block.items.map(item => pickAdaptive(item, ctx)).filter((item): item is NonNullable<typeof item> => item !== null);
+  const items = block.items.filter(item => fitsBox(item, widgetSize, heightSize)).map(item => pickAdaptive(item, ctx)).filter((item): item is NonNullable<typeof item> => item !== null);
   const shown = items.map(item => {
     const raw = item.count ? String(countRows(item.count, ctx)) : text(item.value ?? '', ctx);
     return { item, ...formatStatValue(raw, item.format, item.unit, item.decimals) };

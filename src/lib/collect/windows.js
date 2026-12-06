@@ -307,7 +307,7 @@ function buildSnapshot(raw, prev, now = Date.now()) {
       const usedMB = totalMB - availableMB;
       const swapTotalMB = Math.round((m.pageTotalKB || 0) / 1024);
       memory = { totalMB, usedMB, freeMB: availableMB, availableMB, usagePercent: totalMB ? round1((usedMB / totalMB) * 100) : 0,
-        swapTotalMB, swapUsedMB: swapTotalMB - Math.round((m.pageFreeKB || 0) / 1024), cachedMB: 0 };
+        swapTotalMB, swapUsagePercent: swapTotalMB > 0 ? round1(((swapTotalMB - Math.round((m.pageFreeKB || 0) / 1024)) / swapTotalMB) * 100) : 0, swapUsedMB: swapTotalMB - Math.round((m.pageFreeKB || 0) / 1024), cachedMB: 0 };
       metrics['mem.used_pct'] = memory.usagePercent;
       metrics['mem.used_mb'] = memory.usedMB;
       state.memory = memory;
