@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "gpu_monitoring",
   "name": "GPU Monitoring",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "NVIDIA GPU utilisation, memory, temperature and power. Tracks each GPU as history.",
   "author": "Bosun",
   "requires": {
-    "api": 18
+    "api": 25
   },
   "permissions": [
     {
@@ -216,13 +216,31 @@
                   }
                 }
               ],
-              "minItemWidth": "xs",
-              "footer": [
+              "minItemWidth": "xs"
+            },
+            {
+              "type": "info",
+              "items": [
                 {
                   "label": "GPUs",
                   "value": "{data.gpus.length}"
                 }
-              ]
+              ],
+              "when": {
+                "all": [
+                  {
+                    "field": "config.look",
+                    "equals": "gauges"
+                  },
+                  {
+                    "count": {
+                      "path": "data.gpus"
+                    },
+                    "gt": 0
+                  }
+                ]
+              },
+              "hideBelowHeight": "md"
             },
             {
               "type": "stat",
@@ -285,13 +303,31 @@
                     "danger": 85
                   }
                 }
-              ],
-              "footer": [
+              ]
+            },
+            {
+              "type": "info",
+              "items": [
                 {
                   "label": "GPUs",
                   "value": "{data.gpus.length}"
                 }
-              ]
+              ],
+              "when": {
+                "all": [
+                  {
+                    "field": "config.look",
+                    "equals": "tiles"
+                  },
+                  {
+                    "count": {
+                      "path": "data.gpus"
+                    },
+                    "gt": 0
+                  }
+                ]
+              },
+              "hideBelowHeight": "md"
             },
             {
               "type": "meters",
@@ -329,6 +365,24 @@
                 {
                   "label": "GPUs",
                   "value": "{data.gpus.length}"
+                },
+                {
+                  "label": "Util",
+                  "value": "{data.metrics.gpu0.util}",
+                  "format": "percent",
+                  "when": {
+                    "field": "data.metrics.gpu0.util",
+                    "exists": true
+                  }
+                },
+                {
+                  "label": "Temp",
+                  "value": "{data.metrics.gpu0.temp}",
+                  "format": "temp",
+                  "when": {
+                    "field": "data.metrics.gpu0.temp",
+                    "exists": true
+                  }
                 }
               ],
               "when": {
@@ -407,6 +461,24 @@
                 {
                   "label": "GPUs",
                   "value": "{data.gpus.length}"
+                },
+                {
+                  "label": "Util",
+                  "value": "{data.metrics.gpu0.util}",
+                  "format": "percent",
+                  "when": {
+                    "field": "data.metrics.gpu0.util",
+                    "exists": true
+                  }
+                },
+                {
+                  "label": "Temp",
+                  "value": "{data.metrics.gpu0.temp}",
+                  "format": "temp",
+                  "when": {
+                    "field": "data.metrics.gpu0.temp",
+                    "exists": true
+                  }
                 }
               ],
               "when": {
