@@ -1,13 +1,13 @@
 # Creating an OS package
 
-Written against OS API level **2** (`OS_API_LEVEL` in `src/lib/os/api-level.js`). A Bosun OS package is a folder with
+Written against OS API level **3** (`OS_API_LEVEL` in `src/lib/os/api-level.js`). A Bosun OS package is a folder with
 an `os.json` and the scripts it runs. Adding a supported operating system is importing that folder, not changing
-Bosun's code. Linux and Windows are ordinary packages in `os/linux/` and `os/windows/`; the sample third-party package
-in `docs/examples/os_freebsd/` uses exactly the interface a package you write gets.
+Bosun's code. Linux, Windows and FreeBSD are ordinary packages in `os/linux/`, `os/windows/` and `os/freebsd/`; the FreeBSD one
+(written as a third-party package first) uses exactly the interface a package you write gets.
 
-> **Honest status.** The FreeBSD example has **not** been run on a real FreeBSD host. Its manifest, scripts and
-> provisioning steps are exercised by automated tests with **stubbed commands** and a fake `sshExec`. Nothing in this
-> guide was verified live on FreeBSD. The Linux and Windows packages are the ones that have run in production; their
+> **Honest status.** The FreeBSD package was run on a real FreeBSD 15.1 host (a throwaway VM); see `os/freebsd/README.md`
+> for what was and was not verified. Its manifest, scripts and provisioning steps are also exercised by automated tests
+> with **stubbed commands** and a fake `sshExec`. The Linux and Windows packages are the ones that have run in production; their
 > provisioning scripts have been rendered and compared with the legacy generators, but package-mode provisioning has
 > not yet been live-tested on a throwaway host (see `docs/plans/os-packages-phase-5.md`). Run the manual procedure in
 > the example's README on a throwaway VM before relying on a new package.
@@ -20,11 +20,11 @@ flags, 10 Testing a package, 11 Honest status, 12 Checklist and pitfalls.
 
 ## 1. Quick start
 
-A complete working example is in `docs/examples/os_freebsd/`. It is a real folder an administrator can zip and import:
+A complete working example is in `os/freebsd/` (bundled in the image; to try it as an upload, change its `id` and `name` first). It is a real folder an administrator can zip and import:
 
 ```bash
-cd docs/examples
-zip -r os_freebsd.zip os_freebsd
+cd os
+zip -r freebsd.zip freebsd
 ```
 
 1. Open **Settings → OS packages → Import**, choose the zip, read the review (every file and its SHA-256, every script,

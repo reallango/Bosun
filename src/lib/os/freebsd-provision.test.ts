@@ -97,7 +97,7 @@ import type { ProvisioningManifest } from './provision-render';
 
 const example = readOsExample();
 const repoOsDir = path.join(process.cwd(), 'os');
-const exampleDir = path.join(process.cwd(), 'docs', 'examples', 'os_freebsd');
+const exampleDir = path.join(process.cwd(), 'os', 'freebsd');
 const tempDirs: string[] = [];
 let previousOsDir: string | undefined;
 

@@ -2,7 +2,7 @@
  * The FreeBSD example's scripts are run for real with `sh`, but with stubbed host commands on PATH. This proves the
  * package's canonical output parses into the snapshot core stores without a real FreeBSD machine.
  *
- * NOT a substitute for the manual FreeBSD VM procedure in docs/examples/os_freebsd/README.md.
+ * NOT a substitute for the manual FreeBSD VM procedure in os/freebsd/README.md.
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import fs from 'fs';
@@ -23,7 +23,7 @@ const canonical = require('./normalizers/canonical') as {
   };
 };
 
-const EXAMPLE = path.join(process.cwd(), 'docs', 'examples', 'os_freebsd');
+const EXAMPLE = path.join(process.cwd(), 'os', 'freebsd');
 const tempDirs: string[] = [];
 
 type Fixtures = Record<string, string>;

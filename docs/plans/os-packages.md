@@ -207,7 +207,7 @@ for orientation.
   seeded by an earlier build (the old row is replaced, not left to fall back with a warning).
 - **FreeBSD was run on a real host on 2026-12-06** (FreeBSD 15.1-RELEASE, QEMU/KVM VM on AI-NUC, imported into a
   throwaway Bosun). Detection, collection, fresh and replace-keys provisioning, restart from the UI and the section
-  widgets all work after four script fixes (sample 1.0.4); see `docs/examples/os_freebsd/README.md` for what is still
+  widgets all work after four script fixes (sample 1.0.4); see `os/freebsd/README.md` for what is still
   untried. The run also found two core bugs, both fixed: the web process lost an imported third-party package after a
   restart (loader state was per bundle), and no built-in widget could be placed on a new OS (widget `supports` now
   accepts `family:posix` / `family:powershell`).

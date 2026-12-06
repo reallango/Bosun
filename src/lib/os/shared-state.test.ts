@@ -8,12 +8,12 @@ import fs from 'fs';
 import path from 'path';
 
 /** The FreeBSD sample as an installed row (a valid third-party package, with its files). */
-const dir = path.join(process.cwd(), 'docs/examples/os_freebsd');
+const dir = path.join(process.cwd(), 'os/freebsd');
 const walk = (rel = ''): string[] => fs.readdirSync(path.join(dir, rel), { withFileTypes: true })
   .flatMap(e => (e.isDirectory() ? walk(path.join(rel, e.name)) : [path.join(rel, e.name)]));
 const row = () => ({
-  id: 'freebsd', version: '1.0.2', source: 'upload', protected: 0,
-  manifest: fs.readFileSync(path.join(dir, 'os.json'), 'utf8'),
+  id: 'openbsd', version: '1.0.2', source: 'upload', protected: 0,
+  manifest: JSON.stringify({ ...JSON.parse(fs.readFileSync(path.join(dir, 'os.json'), 'utf8')), id: 'openbsd', name: 'OpenBSD' }),
   files: JSON.stringify(Object.fromEntries(walk().filter(f => f !== 'os.json' && f !== 'README.md').map(f => [f.split(path.sep).join('/'), fs.readFileSync(path.join(dir, f), 'utf8')]))),
 });
 
@@ -39,10 +39,10 @@ describe('the OS package state is shared by every copy of the loader', () => {
     const adapterB = await import('./adapter.js');
     expect(adapterB).not.toBe(adapterA);
     const before = adapterB.adaptersById();
-    expect(before.has('freebsd')).toBe(false);
+    expect(before.has('openbsd')).toBe(false);
     loaderA.setInstalledSource([row()]);
-    expect(adapterB.adaptersById().has('freebsd')).toBe(true);
+    expect(adapterB.adaptersById().has('openbsd')).toBe(true);
     loaderA.clearInstalledSource();
-    expect(adapterB.adaptersById().has('freebsd')).toBe(false);
+    expect(adapterB.adaptersById().has('openbsd')).toBe(false);
   });
 });

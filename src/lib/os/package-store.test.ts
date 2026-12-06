@@ -71,7 +71,7 @@ function linuxFiles(): Record<string, string> {
 // A third-party package may only name the canonical normalizer (phase 4).
 const freebsdManifest = (version = '2.0.0') => {
   const m = linuxManifest();
-  return { ...m, id: 'freebsd', name: 'FreeBSD', version, collector: { ...(m.collector as object), normalizer: 'canonical' } };
+  return { ...m, id: 'openbsd', name: 'OpenBSD', version, collector: { ...(m.collector as object), normalizer: 'canonical' } };
 };
 
 function stored(id: string, manifest: Record<string, unknown>, opts: { source?: string; protected?: number } = {}) {
@@ -109,24 +109,24 @@ describe('OS package protections', () => {
   });
 
   it('lists the servers that use a third-party package and refuses unless forced', async () => {
-    stored('freebsd', freebsdManifest());
-    db.servers.push({ id: 's1', name: 'web-1', platform: 'freebsd' }, { id: 's2', name: 'web-2', platform: 'freebsd' });
-    const err = await removeOsPackage('freebsd').catch(e => e);
+    stored('openbsd', freebsdManifest());
+    db.servers.push({ id: 's1', name: 'web-1', platform: 'openbsd' }, { id: 's2', name: 'web-2', platform: 'openbsd' });
+    const err = await removeOsPackage('openbsd').catch(e => e);
     expect(err).toBeInstanceOf(OsPackageError);
     expect(err.status).toBe(409);
     expect(err.code).toBe('IN_USE');
     expect(err.message).toContain('web-1, web-2');
-    expect(db.rows.has('freebsd')).toBe(true);
+    expect(db.rows.has('openbsd')).toBe(true);
 
-    const result = await removeOsPackage('freebsd', { force: true });
+    const result = await removeOsPackage('openbsd', { force: true });
     expect(result.servers.map(s => s.name)).toEqual(['web-1', 'web-2']);
-    expect(db.rows.has('freebsd')).toBe(false);
+    expect(db.rows.has('openbsd')).toBe(false);
     expect(db.batches.flat().some(s => /INSERT INTO os_package_history/.test(s.sql))).toBe(true);
   });
 
   it('removes a third-party package nobody uses', async () => {
-    stored('freebsd', freebsdManifest());
-    await removeOsPackage('freebsd');
-    expect(db.rows.has('freebsd')).toBe(false);
+    stored('openbsd', freebsdManifest());
+    await removeOsPackage('openbsd');
+    expect(db.rows.has('openbsd')).toBe(false);
   });
 });

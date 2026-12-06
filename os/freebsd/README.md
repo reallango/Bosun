@@ -1,8 +1,12 @@
-# FreeBSD — sample third-party OS package
+# FreeBSD — bundled OS package
 
-This folder is a complete OS package for FreeBSD. It is the worked example for
-[Creating an OS package](../../create-an-os-package.md) and the proof that a new OS is a package, not a change to
-Bosun.
+This folder is the OS package for FreeBSD, shipped in the image next to `os/linux` and `os/windows`. It is also the
+worked example for [Creating an OS package](../../docs/create-an-os-package.md): it was written as a third-party package
+first, and uses exactly the interface any package you write gets.
+
+**Supported on FreeBSD:** collection (CPU incl. per core, load, memory, swap, uptime, disks, network, services, system),
+power and Wake-on-LAN, provisioning (root, sudo or doas admin), Custom Command and OS Update Check (`pkg`; widgets 1.3.0 / 1.6.0).
+**Not supported on FreeBSD:** Docker, Ollama and VM widgets; base-system updates in OS Update Check (`freebsd-update`, pkgbase).
 
 > **Verified on a real FreeBSD 15.1-RELEASE host (2026-12-06)**, a QEMU/KVM VM (the official `BASIC-CLOUDINIT`
 > image) added to a throwaway Bosun. Running it there found four script bugs that the stubbed-command tests could
@@ -36,7 +40,7 @@ Only the `canonical` normalizer is used, as an imported package must: no first-p
 ## Files
 
 ```
-os_freebsd/
+freebsd/
   os.json                    manifest
   detect.sh                  canonical key=value detection
   collect/probes.sh          canonical JSON sections
@@ -57,7 +61,7 @@ The FreeBSD specifics are:
 1. Zip the folder so `os.json` is at the top of the zip (or inside one top-level folder):
 
    ```bash
-   cd docs/examples && zip -r os_freebsd.zip os_freebsd
+   cd os && zip -r freebsd.zip freebsd
    ```
 
 2. In Bosun, open **Settings → OS packages → Import**, choose the zip, review every file and its SHA-256, and
