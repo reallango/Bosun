@@ -87,7 +87,7 @@ describe('seedBundledOsPackages against rqlite', () => {
     for (const row of Array.from(db.rows.values())) {
       expect(row.source).toBe('bundled');
       expect(row.protected).toBe(1);
-      expect(row.version).toBe(row.id === 'freebsd' ? '1.3.1' : '1.1.0');
+      expect(row.version).toBe(row.id === 'freebsd' ? '1.3.2' : '1.1.0');
     }
     expect(db.batches).toHaveLength(3);
   });

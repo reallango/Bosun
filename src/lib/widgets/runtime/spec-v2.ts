@@ -23,6 +23,7 @@ import { validateThresholds, type Thresholds } from './thresholds';
 import { validateTrend, type TrendSpec } from './trends';
 import { validateGaugeItem, type GaugeItem } from './gauges';
 import { validateMeters, type MeterItem, type MeterLayout, type MeterShape } from './meters';
+import { validateExpand, type ExpandSpec } from './expand';
 import { VALUE_FORMATS, type ValueFormat } from './number-format';
 import { cond, condScoped, fail, FIELD_RE, ID_RE, intIn, isObj, PARAM_RE, text, validateParam, type Obj, type Validated } from './spec-util';
 import { MAX_INCLUDES } from './script-compose';
@@ -373,8 +374,8 @@ export type Block = (
   | { type: 'kv'; items: FieldSpec[]; when?: Cond }
   | { type: 'stat'; items: StatItem[]; size?: BlockSize; minItemWidth?: MinItemWidth; columns?: number; footer?: InfoItem[]; when?: Cond }
   /** `items` draws fixed rings; `path` + `item` draws one ring per row of a data list (level 13). */
-  | { type: 'gauges'; items?: GaugeItem[]; path?: string; item?: GaugeItem; empty?: string; size?: BlockSize; minItemWidth?: MinItemWidth; columns?: number; thickness?: GaugeThickness; footer?: InfoItem[]; when?: Cond }
-  | { type: 'meters'; path?: string; shape: MeterShape; layout?: MeterLayout; item: MeterItem; empty?: string; when?: Cond }
+  | { type: 'gauges'; items?: GaugeItem[]; path?: string; item?: GaugeItem; empty?: string; size?: BlockSize; minItemWidth?: MinItemWidth; columns?: number; thickness?: GaugeThickness; footer?: InfoItem[]; expand?: ExpandSpec; when?: Cond }
+  | { type: 'meters'; path?: string; shape: MeterShape; layout?: MeterLayout; item: MeterItem; empty?: string; expand?: ExpandSpec; when?: Cond }
   | { type: 'info'; items: InfoItem[]; when?: Cond }
   | { type: 'text'; text: string; when?: Cond }
   | {
@@ -1226,8 +1227,11 @@ export function validateLayout(
           }
           const footer = b.footer === undefined ? undefined : validateInfoItems(b.footer, `${w} footer`);
           if (footer && !footer.ok) return footer;
+          const expand = validateExpand(b.expand, w);
+          if (!expand.ok) return expand;
+          if (expand.value && !list) return fail(`${w}: "expand" needs a gauge list ("path" and "item")`);
           out.push({
-            type: 'gauges', ...(items ? { items } : { path: path!, item: item! }), ...(empty ? { empty } : {}), ...sizing.value,
+            type: 'gauges', ...(items ? { items } : { path: path!, item: item! }), ...(empty ? { empty } : {}), ...(expand.value ? { expand: expand.value } : {}), ...sizing.value,
             ...(thickness.value ? { thickness: thickness.value } : {}), ...(footer && footer.value.length ? { footer: footer.value } : {}), ...base,
           });
           break;
@@ -1235,7 +1239,10 @@ export function validateLayout(
         case 'meters': {
           const meters = validateMeters(b, w);
           if (!meters.ok) return meters;
-          out.push({ type: 'meters', ...meters.value, ...base });
+          const expand = validateExpand(b.expand, w);
+          if (!expand.ok) return expand;
+          if (expand.value && (meters.value.layout !== 'rows' || meters.value.shape !== 'bar')) return fail(`${w}: "expand" is for meters with the "bar" shape in "rows" layout`);
+          out.push({ type: 'meters', ...meters.value, ...(expand.value ? { expand: expand.value } : {}), ...base });
           break;
         }
         case 'info': {
