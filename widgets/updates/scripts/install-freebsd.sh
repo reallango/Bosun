@@ -17,14 +17,13 @@ if ! have pkg; then
 fi
 echo "[step] Refreshing the package catalogue"
 $elev pkg update -q >/dev/null 2>&1
-total=$(pkg upgrade -n 2>/dev/null | awk '/^[A-Za-z]/ { mode = ($0 ~ /to be (UPGRADED|INSTALLED|REINSTALLED):/) } mode && /^\t/ { n++ } END { print n + 0 }')
-[ "$total" -ge 1 ] || total=1
 echo "[step] Installing updates with pkg"
 { $elev env ASSUME_ALWAYS_YES=yes pkg upgrade -y 2>&1; echo "BOSUN_EXIT:$?"; } | {
-  i=0
   while IFS= read -r line; do
     case "$line" in
-      "["[0-9]*"/"[0-9]*"] "*) i=$((i + 1)); echo "PROGRESS $i/$total" ;;
+      "["[0-9]*"/"[0-9]*"] Upgrading "*|"["[0-9]*"/"[0-9]*"] Installing "*|"["[0-9]*"/"[0-9]*"] Reinstalling "*)
+        # pkg prints one "[n/m] Verb ..." line per package for its own count; Fetching and Extracting lines are skipped.
+        n=${line#\[}; n=${n%%/*}; m=${line#*/}; m=${m%%\]*}; echo "PROGRESS $n/$m" ;;
       BOSUN_EXIT:0)
         running=$(uname -r); installed=$(freebsd-version -k 2>/dev/null)
         if [ -n "$installed" ] && [ "$installed" != "$running" ]; then echo "DONE Updates installed. The server needs a restart."; else echo "DONE Updates installed"; fi ;;
