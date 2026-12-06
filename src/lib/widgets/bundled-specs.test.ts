@@ -4,14 +4,14 @@ import path from 'path';
 import { catalogIds, readBundledPackages, widgetsDir } from './bundled';
 
 /**
- * The parsed specs of every package in `widgets/`, recorded before level 25. A package that does not use the new
+ * The parsed specs of every package in `widgets/`, recorded before level 26. A package that does not use the new
  * keys must parse exactly as it did, apart from the derived fields listed in `withoutDerived`.
  */
 const fixture: Record<string, { type: string; spec: Record<string, unknown> }[]> = JSON.parse(
   fs.readFileSync(path.join(process.cwd(), 'src/lib/widgets/__fixtures__/bundled-specs.json'), 'utf8'),
 );
 
-/** The level 25 fields the parser adds to the old linux/windows form; the old aliases stay on the parsed spec. */
+/** The level 26 fields the parser adds to the old linux/windows form; the old aliases stay on the parsed spec. */
 function withoutDerived(spec: Record<string, unknown>): Record<string, unknown> {
   const out = JSON.parse(JSON.stringify(spec)) as Record<string, any>;
   for (const script of Object.values(out.scripts ?? {})) delete (script as Record<string, unknown>).files;
@@ -20,7 +20,7 @@ function withoutDerived(spec: Record<string, unknown>): Record<string, unknown> 
   return out;
 }
 
-describe('bundled packages parse as they did before level 25', () => {
+describe('bundled packages parse as they did before level 26', () => {
   const { packages, errors } = readBundledPackages(widgetsDir(), catalogIds());
   expect(errors).toEqual([]);
 

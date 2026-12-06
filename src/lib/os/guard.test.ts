@@ -36,7 +36,7 @@ const EXEMPT = [
   // the `os.provisioning_mode=legacy` fallback until the removal checklist's gate is met.
   'src/lib/ssh/provision-scripts.ts',
   'src/lib/ssh/key-cleanup.ts',
-  // Level 25: the one compatibility module that still spells out the old keys (windowsCommand, supports_windows,
+  // Level 26: the one compatibility module that still spells out the old keys (windowsCommand, supports_windows,
   // include.windows) and turns them into platform ids. Everything else goes through platform ids.
   'src/lib/widgets/runtime/legacy-keys',
 ];

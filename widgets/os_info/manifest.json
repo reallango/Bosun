@@ -6,7 +6,7 @@
   "description": "Operating system, kernel, architecture, hostname, processor and uptime.",
   "author": "Bosun",
   "requires": {
-    "api": 25
+    "api": 26
   },
   "permissions": [
     {
@@ -93,7 +93,8 @@
                 {
                   "label": "Arch",
                   "value": "{data.system.architecture}",
-                  "format": "text"
+                  "format": "text",
+                  "hideBelowHeight": "md"
                 },
                 {
                   "label": "Hostname",
@@ -103,7 +104,8 @@
                 {
                   "label": "CPU",
                   "value": "{data.system.cpuModel}",
-                  "format": "text"
+                  "format": "text",
+                  "hideBelowHeight": "sm"
                 },
                 {
                   "label": "Cores",
@@ -114,7 +116,8 @@
                 {
                   "label": "Uptime",
                   "value": "{data.metrics.sys.uptime_s}",
-                  "format": "duration"
+                  "format": "duration",
+                  "hideBelowHeight": "sm"
                 }
               ]
             },

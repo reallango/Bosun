@@ -63,7 +63,7 @@ describe('the three ported packages (Ollama, OS Update Check, Custom Command)', 
     expect(spec.data).toMatchObject({ cacheSec: 21600, initialDelaySec: 60, timeoutSec: 600 });
     expect(spec.actions.find(a => a.id === 'check_now')).toMatchObject({ job: true, stores: 'data' });
     expect(spec.actions.find(a => a.id === 'install')).toMatchObject({ job: true, after: 'refresh' });
-    expect(m.value.requires?.api).toBe(25);
+    expect(m.value.requires?.api).toBe(26);
   });
 
   it('OS Update Check offers "Restart now" next to the restart notice', () => {
@@ -75,7 +75,7 @@ describe('the three ported packages (Ollama, OS Update Check, Custom Command)', 
       confirm: { destructive: true }, when: { field: 'data.rebootRequired', equals: true },
     });
     const blocks = spec.view.blocks ?? [];
-    const notice = blocks.findIndex(b => b.type === 'notice' && (b as { text?: string }).text === 'Restart required to finish installing updates.');
+    const notice = blocks.findIndex(b => b.type === 'notice' && (b as { text?: string }).text === 'Restart required.');
     expect(notice).toBeGreaterThanOrEqual(0);
     expect(blocks[notice + 1]).toMatchObject({ type: 'buttons', actions: ['check_now', 'install', 'restart_now'] });
   });

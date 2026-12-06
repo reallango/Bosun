@@ -6,7 +6,7 @@
   "description": "Compact overview: online status, address, operating system and the main vitals.",
   "author": "Bosun",
   "requires": {
-    "api": 25
+    "api": 26
   },
   "permissions": [
     {
@@ -309,7 +309,8 @@
                     "when": {
                       "field": "server.is_online",
                       "equals": true
-                    }
+                    },
+                    "hideBelowHeight": "sm"
                   },
                   {
                     "label": "Status",
@@ -323,12 +324,14 @@
                   {
                     "label": "Server",
                     "value": "{server.name} ({server.hostname})",
-                    "format": "text"
+                    "format": "text",
+                    "hideBelowHeight": "sm"
                   },
                   {
                     "label": "OS",
                     "value": "{system.prettyName}",
-                    "format": "text"
+                    "format": "text",
+                    "hideBelowHeight": "md"
                   },
                   {
                     "label": "CPU",
@@ -358,7 +361,8 @@
                     "when": {
                       "field": "metrics.disk.root_used_pct",
                       "exists": true
-                    }
+                    },
+                    "hideBelowHeight": "sm"
                   },
                   {
                     "label": "GPU",
@@ -368,7 +372,8 @@
                     "when": {
                       "field": "metrics.gpu0.util",
                       "exists": true
-                    }
+                    },
+                    "hideBelowHeight": "md"
                   },
                   {
                     "label": "Network in /s",
@@ -377,7 +382,8 @@
                     "when": {
                       "field": "metrics.net.rx_bps",
                       "exists": true
-                    }
+                    },
+                    "hideBelowHeight": "md"
                   },
                   {
                     "label": "Network out /s",
@@ -386,7 +392,8 @@
                     "when": {
                       "field": "metrics.net.tx_bps",
                       "exists": true
-                    }
+                    },
+                    "hideBelowHeight": "md"
                   },
                   {
                     "label": "Uptime",
@@ -395,7 +402,8 @@
                     "when": {
                       "field": "metrics.sys.uptime_s",
                       "exists": true
-                    }
+                    },
+                    "hideBelowHeight": "md"
                   }
                 ]
               }

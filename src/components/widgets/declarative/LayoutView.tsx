@@ -12,7 +12,7 @@ import {
   type JobState, type PublicActionLike, type ViewContext,
 } from '@/lib/widgets/runtime/layout';
 import { Bar, Fields, Sparkline, type StatToneName } from './parts';
-import { fitsSize, type WidgetSize } from '@/lib/widgets/runtime/size';
+import { fitsBox, type WidgetSize } from '@/lib/widgets/runtime/size';
 import { countRows, statTone, withUnit } from '@/lib/widgets/runtime/stat';
 import { thresholdTone } from '@/lib/widgets/runtime/thresholds';
 import { formatStatValue, formatValue } from '@/lib/widgets/runtime/number-format';
@@ -100,9 +100,9 @@ export interface LayoutUi {
 
 export function LayoutBlocks({ blocks, ctx, ui, groupToolbar }: { blocks: Block[]; ctx: ViewContext; ui: LayoutUi; groupToolbar?: boolean }) {
   // Blocks with `hideBelow` drop out while the widget is smaller (dialogs and pages count as the largest size).
-  const { size } = useWidgetSize();
+  const { size, heightSize } = useWidgetSize();
   const fill = useWidgetFill();
-  const shown = blocks.filter(b => fitsSize(b, size) && visible(b, ctx));
+  const shown = blocks.filter(b => fitsBox(b, size, heightSize) && visible(b, ctx));
   if (groupToolbar) {
     // A tab's create buttons and actions share one row above the list they belong to.
     return (
@@ -168,10 +168,16 @@ function Toolbar({ blocks, ctx, ui }: { blocks: Block[]; ctx: ViewContext; ui: L
   );
 }
 
+/** A kv block: inside a widget its rows measure the body and tighten before anything is cut off; elsewhere they keep their natural size. */
+function KvBlock({ items, ctx }: { items: Extract<Block, { type: 'kv' }>['items']; ctx: ViewContext }) {
+  const fill = useWidgetFill();
+  return <Fields fields={items} data={ctx} fit={fill} />;
+}
+
 function BlockView({ block, ctx, ui, toolbar }: { block: Block; ctx: ViewContext; ui: LayoutUi; toolbar?: ToolbarLook }) {
   switch (block.type) {
     case 'section': return <Section block={block} ctx={ctx} ui={ui} />;
-    case 'kv': return <Fields fields={block.items} data={ctx} />;
+    case 'kv': return <KvBlock items={block.items} ctx={ctx} />;
     case 'stat': return <StatBlock block={block} ctx={ctx} />;
     case 'gauges': return <GaugeBlock block={block} ctx={ctx} />;
     case 'meters': return <MetersBlock block={block} ctx={ctx} />;
@@ -449,7 +455,7 @@ function InfoLine({ items, ctx }: { items: InfoItem[]; ctx: ViewContext }) {
 
 /** A responsive grid of number cards; a card with a `tab` switches to that tab when it is inside a tab group. */
 function StatBlock({ block, ctx }: { block: Extract<Block, { type: 'stat' }>; ctx: ViewContext }) {
-  const { size: widgetSize, height } = useWidgetSize();
+  const { size: widgetSize, heightSize, height } = useWidgetSize();
   const fill = useWidgetFill();
   const density = useWidgetDensity();
   const card = useCardSize();
@@ -460,7 +466,7 @@ function StatBlock({ block, ctx }: { block: Extract<Block, { type: 'stat' }>; ct
   const tight = compact || shortCard;
   const selectTab = useContext(TabSelectContext);
   const blockSize = block.size ?? 'md';
-  const items = block.items.map(item => pickAdaptive(item, ctx)).filter((item): item is NonNullable<typeof item> => item !== null);
+  const items = block.items.filter(item => fitsBox(item, widgetSize, heightSize)).map(item => pickAdaptive(item, ctx)).filter((item): item is NonNullable<typeof item> => item !== null);
   const shown = items.map(item => {
     const raw = item.count ? String(countRows(item.count, ctx)) : text(item.value ?? '', ctx);
     return { item, ...formatStatValue(raw, item.format, item.unit, item.decimals) };
@@ -570,7 +576,7 @@ function Gauge({ item, ctx, fill, compact, fit, blockSize, thickness, cardRef }:
 }
 
 function GaugeBlock({ block, ctx }: { block: Extract<Block, { type: 'gauges' }>; ctx: ViewContext }) {
-  const { size: widgetSize, height } = useWidgetSize();
+  const { size: widgetSize, height, heightSize } = useWidgetSize();
   const fill = useWidgetFill();
   const density = useWidgetDensity();
   const compact = fill && (density === 'compact' || (height > 0 && height < GAUGE_COMPACT_HEIGHT));
@@ -580,19 +586,21 @@ function GaugeBlock({ block, ctx }: { block: Extract<Block, { type: 'gauges' }>;
   const items = block.path
     ? (block.item ? gaugeItemsFromRows(block.item, pathIn(ctx, block.path)) : [])
     : (block.items ?? []).map(item => pickAdaptive(item, ctx)).filter((item): item is NonNullable<typeof item> => item !== null);
-  if (!items.length) return <div className="py-4 text-center text-xs text-muted-foreground">{block.empty || 'Nothing to show'}</div>;
-  const values: ValueText[] = items.map(item => {
+  // A ring can leave when the widget is narrow or short (`hideBelow`, `hideBelowHeight`), so the rest keep their room.
+  const shown = items.filter(item => fitsBox(item, widgetSize, heightSize));
+  if (!shown.length) return <div className="py-4 text-center text-xs text-muted-foreground">{block.empty || 'Nothing to show'}</div>;
+  const values: ValueText[] = shown.map(item => {
     const value = text(item.value, ctx);
     return formatStatValue(value, item.format, item.unit, item.decimals);
   });
   // One size for the block, sized for its thickest ring so a mixed `thickness` still shares it.
-  const stroke = Math.max(...items.map(item => gaugeStroke(item.thickness ?? block.thickness)));
+  const stroke = Math.max(...shown.map(item => gaugeStroke(item.thickness ?? block.thickness)));
   const fit = fitGaugeValues(values, { size: blockSize, stroke, width: card.width, height: card.height });
   const valueChars = longestValueLength(values.map(value => withUnit(value.number, value.unit)));
   const grid = (
-    <ItemGrid fill={fill} columns={block.columns} minItemWidth={block.minItemWidth} kind="gauges" count={items.length}
+    <ItemGrid fill={fill} columns={block.columns} minItemWidth={block.minItemWidth} kind="gauges" count={shown.length}
       valueChars={valueChars} compact={compact} className={itemGridClass(fill, widgetSize, block)}>
-      {items.map((item, i) => (
+      {shown.map((item, i) => (
         <Gauge key={i} item={item} ctx={ctx} fill={fill} compact={compact} fit={fit} blockSize={blockSize} thickness={block.thickness}
           cardRef={fill && i === 0 ? card.ref : undefined} />
       ))}

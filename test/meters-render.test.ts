@@ -23,7 +23,7 @@ const render = (size: WidgetSizeInfo, density: 'comfortable' | 'compact' = 'comf
 
 describe('the columns meter layout', () => {
   it('draws one line per item with its label, bar and value', () => {
-    const html = render({ width: 360, height: 220, size: 'md' });
+    const html = render({ width: 360, height: 220, size: 'md', heightSize: 'lg' });
     const items = html.split('<li').slice(1);
     expect(items).toHaveLength(3);
     items.forEach((item, i) => {
@@ -37,7 +37,7 @@ describe('the columns meter layout', () => {
   });
 
   it('falls back to container-query styling until the list has its own measurement', () => {
-    const html = render({ width: 360, height: 220, size: 'md' });
+    const html = render({ width: 360, height: 220, size: 'md', heightSize: 'lg' });
     expect(html).toContain('repeat(auto-fill,minmax(8rem,1fr))');
     expect(html).toContain('auto-rows-fr');
     expect(html).toContain('overflow-auto');
@@ -45,7 +45,7 @@ describe('the columns meter layout', () => {
   });
 
   it('tightens the gaps on a short widget', () => {
-    const html = render({ width: 360, height: 100, size: 'sm' });
+    const html = render({ width: 360, height: 100, size: 'sm', heightSize: 'lg' });
     expect(html).toContain('gap-x-2');
     expect(html).not.toContain('gap-x-3');
   });

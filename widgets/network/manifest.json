@@ -6,7 +6,7 @@
   "description": "Network interfaces with their addresses and live traffic. Tracks total receive and transmit rates as history.",
   "author": "Bosun",
   "requires": {
-    "api": 25
+    "api": 26
   },
   "permissions": [
     {

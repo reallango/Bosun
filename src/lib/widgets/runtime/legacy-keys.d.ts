@@ -21,4 +21,4 @@ export function supportsCovers(supports: string[] | null | undefined, platformId
 export function scriptForExport(script: object): Record<string, unknown>;
 export function commandsForExport(holder: object): Record<string, unknown>;
 export function specForExport(spec: object | null | undefined): Record<string, unknown> | null | undefined;
-export function rawSpecUsesLevel25Keys(rawSpec: unknown): boolean;
+export function rawSpecUsesLevel26Keys(rawSpec: unknown): boolean;

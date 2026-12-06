@@ -307,7 +307,7 @@ function buildSnapshot(raw, prev, now = Date.now()) {
       const usedMB = totalMB - availableMB;
       const swapTotalMB = Math.round((m.pageTotalKB || 0) / 1024);
       memory = { totalMB, usedMB, freeMB: availableMB, availableMB, usagePercent: totalMB ? round1((usedMB / totalMB) * 100) : 0,
-        swapTotalMB, swapUsedMB: swapTotalMB - Math.round((m.pageFreeKB || 0) / 1024), cachedMB: 0 };
+        swapTotalMB, swapUsagePercent: swapTotalMB > 0 ? round1(((swapTotalMB - Math.round((m.pageFreeKB || 0) / 1024)) / swapTotalMB) * 100) : 0, swapUsedMB: swapTotalMB - Math.round((m.pageFreeKB || 0) / 1024), cachedMB: 0 };
       metrics['mem.used_pct'] = memory.usagePercent;
       metrics['mem.used_mb'] = memory.usedMB;
       state.memory = memory;
@@ -344,8 +344,13 @@ function buildSnapshot(raw, prev, now = Date.now()) {
     const sshConn = (lines.find(l => l.startsWith('SSHCONN')) || '').replace(/^SSHCONN ?/, '');
     const defLine = lines.find(l => l.startsWith('DEFAULT'));
     const defaultIdx = defLine ? Number(defLine.replace(/^DEFAULT ?/, '')) : -1;
-    const adapters = arr(jsonOf(lines.filter(l => !/^(SSHCONN|DEFAULT)/.test(l)).join('\n').trim()))
-      .filter(a => !/bluetooth|virtual|hyper-v|vpn|tap-|miniport|loopback/i.test(`${a.name || ''} ${a.desc || ''}`));
+    const listed = arr(jsonOf(lines.filter(l => !/^(SSHCONN|DEFAULT)/.test(l)).join('\n').trim()))
+      .filter(a => !/bluetooth|vpn|tap-|miniport|loopback/i.test(`${a.name || ''} ${a.desc || ''}`));
+    // Virtual adapters (a Hyper-V switch port on a host) are noise next to a real NIC, but on a virtual machine the
+    // "Microsoft Hyper-V Network Adapter" is the only NIC there is: dropping it left "Interfaces 0" and "No network
+    // data yet" beside live receive and transmit rates. They stay hidden only while some other adapter is shown.
+    const real = listed.filter(a => !/virtual|hyper-v/i.test(`${a.name || ''} ${a.desc || ''}`));
+    const adapters = real.length ? real : listed;
     sections.network = adapters.map(a => ({
       name: a.name || a.desc, description: a.desc || '', state: a.up ? 'UP' : 'DOWN', mtu: null, macAddress: (a.mac || '').toLowerCase(),
       ipv4: arr(a.ips).filter(ip => ip.includes('.')), ipv6: arr(a.ips).filter(ip => ip.includes(':')),

@@ -6,7 +6,7 @@
   "description": "Per-mount disk usage as tiles, bars or a table. Tracks the fullest disk and the root disk as history.",
   "author": "Bosun",
   "requires": {
-    "api": 25
+    "api": 26
   },
   "permissions": [
     {
@@ -69,12 +69,12 @@
               },
               "min_sizes": [
                 {
-                  "w": 10,
-                  "h": 3
+                  "w": 8,
+                  "h": 2.5
                 },
                 {
-                  "w": 4,
-                  "h": 6
+                  "w": 3,
+                  "h": 3.5
                 }
               ]
             },
@@ -316,7 +316,8 @@
                   {
                     "title": "Used",
                     "value": "{usedMB}",
-                    "format": "mb"
+                    "format": "mb",
+                    "hideBelow": "sm"
                   },
                   {
                     "title": "Size",
@@ -343,7 +344,8 @@
                   "label": "Mounts",
                   "value": "{data.disks.length}"
                 }
-              ]
+              ],
+              "hideBelow": "sm"
             }
           ]
         }

@@ -6,7 +6,7 @@ import { isSupportsEntry, supportsCovers, supportColumnValues, legacyFamilyOf } 
 import { supportsPlatform } from '@/components/widgets/registry-loader';
 import type { WidgetDefinition } from '@/types/widget';
 
-const base = (supports: unknown, api = 25) => ({
+const base = (supports: unknown, api = 26) => ({
   schema: 1, id: 'hello_pkg', name: 'Hello', version: '0.0.1', description: 'd', author: 'me', requires: { api },
   permissions: [{ id: 'hello_pkg.run', label: 'Run hello', description: 'Runs it', group: 'Hello', defaultLevel: 'admin', risk: 'low', scope: 'server' }],
   widgets: [{ type: 'hello_widget', display_name: 'Hello', description: 'x', default_size: { w: 4, h: 3 }, supports,
@@ -43,7 +43,7 @@ describe('supports entries', () => {
     expect(legacyFamilyOf('freebsd')).toBeNull();
   });
 
-  it('a manifest may use a selector at API level 25, and exports it unchanged', () => {
+  it('a manifest may use a selector at API level 26, and exports it unchanged', () => {
     const r = validateManifest(base(['family:posix']));
     expect(r.ok).toBe(true);
     if (!r.ok) return;
@@ -53,7 +53,7 @@ describe('supports entries', () => {
     if (again.ok) expect(again.value.widgets[0].supports).toEqual(['family:posix']);
   });
 
-  it('refuses an unknown selector, a duplicate, and a selector below level 25', () => {
+  it('refuses an unknown selector, a duplicate, and a selector below level 26', () => {
     expect(validateManifest(base(['family:bsd'])).ok).toBe(false);
     expect(validateManifest(base(['family:posix', 'family:posix'])).ok).toBe(false);
     expect(validateManifest(base(['family:posix'], 24)).ok).toBe(false);
@@ -76,8 +76,8 @@ describe('the bundled widget packages declare their operating systems', () => {
   it('lists every package', () => expect(packages.length).toBeGreaterThanOrEqual(13));
 
   for (const { id, manifest } of packages) {
-    it(`${id} has a supports list and requires API 25`, () => {
-      expect(manifest.requires?.api).toBeGreaterThanOrEqual(25);
+    it(`${id} has a supports list and requires API 26`, () => {
+      expect(manifest.requires?.api).toBeGreaterThanOrEqual(26);
       for (const w of manifest.widgets) {
         expect(Array.isArray(w.supports) && w.supports.length > 0, `${id}/${w.type} supports`).toBe(true);
         expect(w.supports.every(isSupportsEntry)).toBe(true);

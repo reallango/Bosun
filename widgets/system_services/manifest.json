@@ -6,7 +6,7 @@
   "description": "System services with their status. Counts the running and failed ones, or shows the full list.",
   "author": "Bosun",
   "requires": {
-    "api": 25
+    "api": 26
   },
   "permissions": [
     {
@@ -101,6 +101,10 @@
               "id": "tiles",
               "label": "Tiles",
               "min_sizes": [
+                {
+                  "w": 10,
+                  "h": 2.5
+                },
                 {
                   "w": 8,
                   "h": 3
@@ -208,10 +212,11 @@
                     }
                   },
                   "emphasis": "muted",
-                  "sub": "not running"
+                  "sub": "not running",
+                  "hideBelow": "sm",
+                  "hideBelowHeight": "sm"
                 }
-              ],
-              "columns": 3
+              ]
             },
             {
               "type": "view",

@@ -73,6 +73,13 @@ describe('the arrangement of a stat or gauge block', () => {
     expect(box(balancedArrangement(2, 600, 240, 'gauges', 8))).toBe('2x1');
   });
 
+  it('puts two rings side by side in a short, wide box even when a wide minItemWidth would stack them into slivers', () => {
+    // 300 x 91: stacked each ring is 41px; side by side 146 x 91 gives a 91px ring although a cell is under the 168px floor.
+    expect(box(balancedArrangement(2, 300, 91, 'gauges', 8, { minItemWidth: 168 }))).toBe('2x1');
+    // Where the floor-respecting arrangement already gives a readable ring it still wins.
+    expect(box(balancedArrangement(2, 200, 400, 'gauges', 8, { minItemWidth: 168 }))).toBe('1x2');
+  });
+
   it('breaks a tie towards fewer rows', () => {
     // A 400 x 400 box leaves 3x2 and 2x3 with the same min(cellWidth, cellHeight) for rings: 128px each.
     expect(box(arrange(6, SQUARE, 'gauges'))).toBe('3x2');
@@ -143,6 +150,16 @@ describe('the lower bounds of a tile', () => {
   it('falls back to the widest arrangement when even one column is too narrow', () => {
     expect(box(balancedArrangement(4, 60, 400, 'stat', 8, { minItemWidth: MIN_ITEM_WIDTH_PX.lg }))).toBe('1x4');
     expect(box(balancedArrangement(6, 60, 400, 'stat', 8, { valueChars: 20 }))).toBe('1x6');
+  });
+
+  it('keeps a short box readable instead of stacking every tile into slivers', () => {
+    // Three tiles in a 390 x 100 px box: one column would leave 25px rows, three columns keep every value legible.
+    const a = balancedArrangement(3, 390, 100, 'stat', 8, { valueChars: 5 });
+    expect(a.cols).toBe(3);
+    expect(a.cellHeight).toBeGreaterThan(80);
+    // Five tiles in a 490 x 100 px box: never the 1x5 stack of 12px rows, even with a long value.
+    expect(balancedArrangement(5, 490, 100, 'stat', 8, { valueChars: 6 }).cols).toBeGreaterThan(1);
+    expect(balancedArrangement(3, 365, 94, 'stat', 8, { valueChars: 12 }).cols).toBe(3);
   });
 
   it('ignores the value floor for rings, which are square', () => {

@@ -1,17 +1,19 @@
 'use client';
 
 import { createContext, useContext, useEffect, useRef, useState } from 'react';
-import { sizeClassFor, type WidgetSize } from '@/lib/widgets/runtime/size';
+import { heightClassFor, sizeClassFor, type WidgetSize } from '@/lib/widgets/runtime/size';
 
 /** How much room the widget inside a frame has (its content box), shared with every widget the same way. */
 export interface WidgetSizeInfo {
   width: number;
   height: number;
   size: WidgetSize;
+  /** The class of the height (see size.ts), for `hideBelowHeight`. */
+  heightSize: WidgetSize;
 }
 
 /** Outside a frame (dialogs, full pages) a widget has the room of the largest class. */
-export const WIDGET_SIZE_DEFAULT: WidgetSizeInfo = { width: 0, height: 0, size: 'lg' };
+export const WIDGET_SIZE_DEFAULT: WidgetSizeInfo = { width: 0, height: 0, size: 'lg', heightSize: 'lg' };
 
 export const WidgetSizeContext = createContext<WidgetSizeInfo>(WIDGET_SIZE_DEFAULT);
 
@@ -62,9 +64,10 @@ export function useMeasuredSize<T extends HTMLElement>() {
       if (!box) return;
       // Pixels in steps of 8 so a drag-resize does not re-render the widget on every pixel; the class uses the exact width.
       const size = sizeClassFor(box.width);
+      const heightSize = heightClassFor(box.height);
       const width = Math.round(box.width / 8) * 8;
       const height = Math.round(box.height / 8) * 8;
-      setInfo(prev => (prev.width === width && prev.height === height && prev.size === size ? prev : { width, height, size }));
+      setInfo(prev => (prev.width === width && prev.height === height && prev.size === size && prev.heightSize === heightSize ? prev : { width, height, size, heightSize }));
     });
     ro.observe(el);
     return () => ro.disconnect();

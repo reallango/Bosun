@@ -548,10 +548,10 @@ export function restTools(): CatalogTool[] {
     // ---- Access requests -------------------------------------------------------------------------------------
     def({
       name: 'access_requests_list', title: 'List access requests', method: 'GET', route: 'access-requests',
-      query: [{ arg: 'mine', trueValue: '1' }, 'status', 'limit'], readOnly: true, paging: true,
-      description: 'Access requests the caller may see: their own, plus everyone\'s for people who can decide. A long list is paged: pass offset/limit.',
+      query: [{ arg: 'mine', trueValue: '1' }, 'status', 'limit', { arg: 'summary', trueValue: '1' }], readOnly: true, paging: true,
+      description: 'Access requests the caller may see: an API key sees only its own; a signed-in person who can decide sees everyone\'s. A long list is paged: pass offset/limit. Pass summary to cut each command, reason and result to a line (access_request_get returns one request in full).',
       properties: {
-        mine: bool('Only my requests.'), status: str('Filter by status.', { enum: ['pending', 'approved', 'denied', 'expired', 'cancelled', 'failed'] }),
+        mine: bool('Only my requests.'), summary: bool('One-line commands and no command output.'), status: str('Filter by status.', { enum: ['pending', 'approved', 'denied', 'expired', 'cancelled', 'failed'] }),
         ...paging(),
       },
     }),

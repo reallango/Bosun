@@ -174,7 +174,7 @@ for orientation.
 | 3 | Detection, power, Wake-on-LAN and terminal settings moved to package files and canonical output. | [phase 3](os-packages-phase-3.md) |
 | 4 | Collection probes in package files, `canonical` normalizer, shadow mode and the comparison tolerances. | [phase 4](os-packages-phase-4.md) |
 | 5 | Provisioning step contract in `os.json`, generic `provision-run.ts`, `os.provisioning_mode`. | [phase 5](os-packages-phase-5.md) |
-| 6 | Widget `files`/`commands`/`supports` per platform id, old keys as aliases, widget API level 25. | [phase 6](os-packages-phase-6.md) |
+| 6 | Widget `files`/`commands`/`supports` per platform id, old keys as aliases, widget API level 26. | [phase 6](os-packages-phase-6.md) |
 | 7 | FreeBSD example package, OS-package guide, guard and Dockerfile-closure tests, legacy removal checklist, built-in version bump and content-hash seeding. | this PR (in review) |
 
 ## 5. Risks and open points

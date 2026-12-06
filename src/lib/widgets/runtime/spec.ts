@@ -19,7 +19,7 @@ import { cond, condScoped, fail, FIELD_RE, ID_RE, PARAM_RE, intIn, isObj, scalar
 export type { Validated } from './spec-util';
 import { validateDatasets, validateMenu, validateScreens, type DatasetSpec, type MenuEntry, type ScreenSpec } from './spec-screens';
 import { validateResourceFields, validateTarget, type ResourceFields, type ResourceTarget } from './resources';
-import { validateHideBelow, validateInline, type InlineActions, type WidgetSize } from './size';
+import { validateHideBelow, validateHideBelowHeight, validateInline, type InlineActions, type WidgetSize } from './size';
 export type { WidgetSize } from './size';
 import { validateLooks, type LooksSpec } from './looks';
 export type { LooksSpec, WidgetLook } from './looks';
@@ -169,7 +169,7 @@ export interface ActionSpec extends ActionCommandAliases {
   terminal?: { ref: string; refPattern: string; command: string; check?: string; session?: string };
   as: RunAs;
   command: string;
-  /** Level 25: the command per platform id; `command` and the old Windows field stay as aliases. */
+  /** Level 26: the command per platform id; `command` and the old Windows field stay as aliases. */
   commands?: Record<string, string>;
   params: Record<string, ParamSpec>;
   timeoutSec: number;
@@ -189,7 +189,7 @@ export interface ActionSpec extends ActionCommandAliases {
 /** One labelled value. `bar` (a template that gives 0-100) draws a gauge under it; `when` hides it for data it does not match. */
 /** `hideBelow` (on any part that has it): hidden while the widget is smaller than that size class (see size.ts). */
 /** `trend` (version 7) draws a small line of the metric's recent history under the value. */
-export interface FieldSpec { label: string; value: string; format: (typeof FORMATS)[number]; bar?: string; trend?: TrendSpec; when?: Cond; hideBelow?: WidgetSize }
+export interface FieldSpec { label: string; value: string; format: (typeof FORMATS)[number]; bar?: string; trend?: TrendSpec; when?: Cond; hideBelow?: WidgetSize; hideBelowHeight?: WidgetSize }
 
 /**
  * One column of a table view. `sort` names a raw row field to sort by (the value shown may be formatted). A `badge`
@@ -859,6 +859,9 @@ function validateFields(raw: unknown, where: string): Validated<FieldSpec[]> {
     const hb = validateHideBelow(f.hideBelow, where);
     if (!hb.ok) return hb;
     Object.assign(item, hb.value);
+    const hh = validateHideBelowHeight(f.hideBelowHeight, where);
+    if (!hh.ok) return hh;
+    Object.assign(item, hh.value);
     out.push(item);
   }
   return { ok: true, value: out };

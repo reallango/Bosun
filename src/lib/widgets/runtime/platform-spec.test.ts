@@ -142,7 +142,7 @@ describe('commands by platform id', () => {
   });
 });
 
-describe('manifest supports and level 25', () => {
+describe('manifest supports and level 26', () => {
   const manifest = (widget: Record<string, unknown>, requires?: unknown) => ({
     schema: 1, id: 'test_pkg', name: 'Test', version: '0.0.1', description: 'd', author: 'me',
     ...(requires ? { requires } : {}),
@@ -160,28 +160,28 @@ describe('manifest supports and level 25', () => {
     expect(r.value.widgets[0].supports).toEqual(['linux']);
   });
 
-  it('accepts any platform id in supports and requires API level 25 for it', () => {
+  it('accepts any platform id in supports and requires API level 26 for it', () => {
     expect(validateManifest(manifest({ supports: ['linux', 'ubuntu'] })).ok).toBe(false);
-    const r = validateManifest(manifest({ supports: ['linux', 'ubuntu'] }, { api: 25 }));
+    const r = validateManifest(manifest({ supports: ['linux', 'ubuntu'] }, { api: 26 }));
     if (!r.ok) throw new Error(r.error);
     expect(r.value.widgets[0].supports).toEqual(['linux', 'ubuntu']);
     expect(r.value.widgets[0].columns.supports_linux).toBe(1);
     expect(r.value.widgets[0].columns.supports_windows).toBe(0);
   });
 
-  it('requires API level 25 for files and commands but not for the old aliases', () => {
+  it('requires API level 26 for files and commands but not for the old aliases', () => {
     const filesSpec = { version: 2, data: { source: 'snapshot', section: 'services', permission: 'test_pkg.view' }, view: { type: 'text', text: 'x' }, actions: [], scripts: { run: script({ files: { linux: 'scripts/run.sh' } }) } };
     const oldSpec = { ...filesSpec, scripts: { run: script({ linux: 'scripts/run.sh' }) } };
     expect(validateManifest(manifest({ spec: filesSpec })).ok).toBe(false);
     expect(validateManifest(manifest({ spec: oldSpec })).ok).toBe(true);
-    expect(validateManifest(manifest({ spec: filesSpec }, { api: 25 })).ok).toBe(true);
+    expect(validateManifest(manifest({ spec: filesSpec }, { api: 26 })).ok).toBe(true);
 
     const commandsSpec = {
       ...oldSpec,
       actions: [{ id: 'run', label: 'Run', permission: 'test_pkg.view', as: 'service', commands: { linux: 'echo hi' } }],
     };
     expect(validateManifest(manifest({ spec: commandsSpec })).ok).toBe(false);
-    expect(validateManifest(manifest({ spec: commandsSpec }, { api: 25 })).ok).toBe(true);
+    expect(validateManifest(manifest({ spec: commandsSpec }, { api: 26 })).ok).toBe(true);
   });
 });
 

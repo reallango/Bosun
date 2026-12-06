@@ -138,6 +138,7 @@ function parseMeminfo(text) {
     usagePercent: totalMB > 0 ? round1((usedMB / totalMB) * 100) : 0,
     swapTotalMB,
     swapUsedMB: swapTotalMB - Math.round((kv.SwapFree || 0) / 1024),
+    swapUsagePercent: swapTotalMB > 0 ? round1(((swapTotalMB - Math.round((kv.SwapFree || 0) / 1024)) / swapTotalMB) * 100) : 0,
     cachedMB: Math.round(((kv.Cached || 0) + (kv.Buffers || 0)) / 1024),
   };
 }
