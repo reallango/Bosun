@@ -33,7 +33,7 @@ Number of packages to be installed: 1
 let bin: string;
 const stub = (name: string, body: string) => { fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 }); };
 const run = (script: string, env: Record<string, string> = {}) => execFileSync('sh', [path.join(dir, 'scripts', script)], {
-  env: { PATH: `${bin}:/usr/bin:/bin`, ...env } as NodeJS.ProcessEnv, encoding: 'utf8',
+  env: { PATH: `${bin}:/usr/bin:/bin`, ...env } as unknown as NodeJS.ProcessEnv, encoding: 'utf8',
 });
 
 beforeEach(() => {
