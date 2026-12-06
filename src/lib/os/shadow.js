@@ -23,10 +23,12 @@ const TOLERANCES = Object.freeze([
   { pattern: 'sections.cpu_memory.cpu.loadAvg1', abs: 1 },
   { pattern: 'sections.cpu_memory.cpu.loadAvg5', abs: 1 },
   { pattern: 'sections.cpu_memory.cpu.loadAvg15', abs: 1 },
-  // Laptop thermal zones swing by several degrees between two reads a few seconds apart (seen on the test hosts:
-  // 51 vs 45, then 43 vs 49, in both directions), so the tolerance is wider than for the other fields.
-  { pattern: 'sections.cpu_memory.cpu.temperature', abs: 8 },
-  { pattern: 'sections.cpu_memory.cpu.temperatureSource', ignore: true },
+  // The package sensor (x86_pkg_temp) is real but spiky: measured on an i5-7260U host, 40 samples ranged 41-53 C
+  // (mean 43) and two reads 150 ms apart differed by up to 8 C, in both directions. Both paths pick the sensor with the
+  // same code, so a value difference is only the two reads happening at different instants. The value tolerance is
+  // therefore wide (it still catches a unit error such as degrees against millidegrees), and which sensor was chosen
+  // (`temperatureSource`) is compared exactly: that is what shows the package path reading a different zone.
+  { pattern: 'sections.cpu_memory.cpu.temperature', abs: 20 },
   { pattern: 'sections.cpu_memory.cpu.temperatureStatus', ignore: true },
   { pattern: 'sections.disks[*].usedMB', abs: 64 },
   { pattern: 'sections.disks[*].availableMB', abs: 64 },
@@ -44,7 +46,7 @@ const TOLERANCES = Object.freeze([
   { pattern: 'sections.services[*].status', ignore: true },
   { pattern: 'metrics.cpu.usage', abs: 15 },
   { pattern: 'metrics.cpu.load1', abs: 1 },
-  { pattern: 'metrics.cpu.temp', abs: 8 },
+  { pattern: 'metrics.cpu.temp', abs: 20 },
   { pattern: 'metrics.mem.used_pct', abs: 2 },
   { pattern: 'metrics.mem.used_mb', abs: 64 },
   { pattern: 'metrics.swap.used_mb', abs: 64 },

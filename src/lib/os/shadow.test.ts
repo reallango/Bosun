@@ -108,6 +108,14 @@ describe('shadow tolerances found on real hosts', () => {
     expect(compareSnapshots(a as never, b as never)).toEqual([]);
   });
 
+  it('accepts the 10-20 degree spikes of the package sensor, but not a different sensor or a unit error', () => {
+    const cpu = (temperature: number, temperatureSource = 'x86_pkg_temp') => ({ sections: { cpu_memory: { cpu: { temperature, temperatureSource } } }, metrics: { cpu: { temp: temperature } } });
+    expect(compareSnapshots(cpu(42) as never, cpu(54) as never)).toEqual([]);
+    expect(compareSnapshots(cpu(62) as never, cpu(45) as never)).toEqual([]);
+    expect(compareSnapshots(cpu(43) as never, cpu(43, 'pch_skylake') as never).length).toBe(1);
+    expect(compareSnapshots(cpu(43) as never, cpu(43000) as never).length).toBe(2);
+  });
+
   it('still reports a missing CPU model', () => {
     const a = { sections: { cpu_memory: { cpu: { model: 'Intel(R) Core(TM) i7' } } } };
     const b = { sections: { cpu_memory: { cpu: { model: 'Unknown' } } } };
