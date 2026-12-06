@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "updates",
   "name": "OS Update Check",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Check for and install operating system updates (apt, dnf and yum on Linux, Windows Update on Windows).",
   "author": "Bosun",
   "requires": {
@@ -95,16 +95,12 @@
               "label": "Tiles",
               "min_sizes": [
                 {
-                  "w": 5,
-                  "h": 4
-                },
-                {
-                  "w": 4,
-                  "h": 5
+                  "w": 6,
+                  "h": 3
                 },
                 {
                   "w": 3,
-                  "h": 6
+                  "h": 4
                 }
               ]
             },

@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "cpu_memory",
   "name": "CPU/Memory",
-  "version": "1.6.0",
+  "version": "1.6.1",
   "description": "CPU and memory usage with load averages, swap and temperature. Tracks CPU, load, temperature, memory and swap as history; installs an optional sensor helper on Windows hosts without an ACPI CPU zone.",
   "author": "Bosun",
   "requires": {
@@ -96,8 +96,8 @@
               "label": "Gauges",
               "min_sizes": [
                 {
-                  "w": 6,
-                  "h": 3
+                  "w": 5,
+                  "h": 2.5
                 },
                 {
                   "w": 4,
@@ -336,7 +336,8 @@
                   "label": "Cores",
                   "value": "{data.cpu.threads}"
                 }
-              ]
+              ],
+              "hideBelow": "sm"
             },
             {
               "type": "meters",
@@ -364,7 +365,8 @@
                 "field": "data.cpu.temperatureStatus",
                 "equals": "ok"
               },
-              "text": "Load {data.cpu.loadAvg1} / {data.cpu.loadAvg5} / {data.cpu.loadAvg15}  ·  {data.cpu.temperature}°C  ·  swap {data.memory.swapUsedMB} MB"
+              "text": "Load {data.cpu.loadAvg1} / {data.cpu.loadAvg5} / {data.cpu.loadAvg15}  ·  {data.cpu.temperature}°C  ·  swap {data.memory.swapUsedMB} MB",
+              "hideBelow": "sm"
             },
             {
               "type": "text",
@@ -372,7 +374,8 @@
                 "field": "data.cpu.temperatureStatus",
                 "equals": "no_sensor"
               },
-              "text": "Load {data.cpu.loadAvg1} / {data.cpu.loadAvg5} / {data.cpu.loadAvg15}  ·  no CPU sensor  ·  swap {data.memory.swapUsedMB} MB"
+              "text": "Load {data.cpu.loadAvg1} / {data.cpu.loadAvg5} / {data.cpu.loadAvg15}  ·  no CPU sensor  ·  swap {data.memory.swapUsedMB} MB",
+              "hideBelow": "sm"
             },
             {
               "type": "text",
@@ -380,7 +383,8 @@
                 "field": "data.cpu.temperatureStatus",
                 "exists": false
               },
-              "text": "Load {data.cpu.loadAvg1} / {data.cpu.loadAvg5} / {data.cpu.loadAvg15}  ·  swap {data.memory.swapUsedMB} MB"
+              "text": "Load {data.cpu.loadAvg1} / {data.cpu.loadAvg5} / {data.cpu.loadAvg15}  ·  swap {data.memory.swapUsedMB} MB",
+              "hideBelow": "sm"
             },
             {
               "type": "text",
@@ -388,7 +392,8 @@
                 "field": "data.cpu.temperatureHelper",
                 "equals": "stale"
               },
-              "text": "sensor helper not running"
+              "text": "sensor helper not running",
+              "hideBelow": "sm"
             },
             {
               "type": "buttons",

@@ -52,6 +52,13 @@ const FLOOR_PX = TILE_VALUE_FLOOR_REM * ROOT_FONT_PX;
 /** How much larger a tile arrangement's values must be to beat a better-shaped one. */
 const VALUE_WIN = 1.25;
 
+/**
+ * The smallest ring (px, the shorter side of its cell) that still shows its number inside the ring. A block's
+ * `minItemWidth` only decides between arrangements that all reach this; below it the larger ring wins, since a wide
+ * strip of tiny rings with overlapping numbers is worse than rings side by side that are a little narrower than asked.
+ */
+export const GAUGE_READABLE_PX = 64;
+
 /** The divisors of `n`, ascending: the possible column counts of a balanced grid. */
 export function divisors(n: number): number[] {
   const out: number[] = [];
@@ -130,7 +137,22 @@ export function balancedArrangement(n: number, width: number, height: number, ki
   const valueOf = (c: Arrangement) => kind === 'stat' ? predictedTileValuePx(c.cellWidth, c.cellHeight, opts.valueChars ?? 4, opts.parts) : 0;
   // A tile whose value cannot even reach the readable floor is clipped; leave it out rather than render it.
   const eligible = ordered.filter(c => c.cellWidth >= floor && c.cellHeight > 0 && (kind !== 'stat' || valueOf(c) >= FLOOR_PX));
-  if (!eligible.length) return ordered.reduce((best, c) => (c.cellWidth > best.cellWidth ? c : best));
+  if (!eligible.length) {
+    // Nothing reaches the readable floor. Squeezing every tile into one column of slivers clips them all, while a tile's
+    // value shrinks with its cell's width, so the arrangement that shows the values largest wins even below the floor.
+    // Only when no cell can show a value at all does the widest one win.
+    if (kind === 'stat') {
+      let bestFit: Arrangement | null = null;
+      let bestValue = 0;
+      for (const c of ordered) {
+        if (c.cellHeight <= 0) continue;
+        const value = valueOf(c);
+        if (value > bestValue + EPSILON) { bestFit = c; bestValue = value; }
+      }
+      if (bestFit) return bestFit;
+    }
+    return ordered.reduce((best, c) => (c.cellWidth > best.cellWidth ? c : best));
+  }
   let best = eligible[0];
   for (const candidate of eligible.slice(1)) {
     const value = valueOf(candidate);
@@ -140,6 +162,10 @@ export function balancedArrangement(n: number, width: number, height: number, ki
     const clearlyLarger = kind === 'stat' && value > bestValue * VALUE_WIN;
     const clearlySmaller = kind === 'stat' && value * VALUE_WIN < bestValue;
     if (clearlyLarger || (!clearlySmaller && score > bestScore + EPSILON)) best = candidate;
+  }
+  if (kind === 'gauges' && cellScore(kind, best.cellWidth, best.cellHeight) < GAUGE_READABLE_PX) {
+    // The width floor left only rings too small to read: take the arrangement with the largest ring instead.
+    for (const c of ordered) if (cellScore(kind, c.cellWidth, c.cellHeight) > cellScore(kind, best.cellWidth, best.cellHeight) + EPSILON) best = c;
   }
   return best;
 }

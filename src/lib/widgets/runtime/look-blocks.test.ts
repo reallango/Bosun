@@ -181,7 +181,7 @@ describe('the CPU/Memory reference adoption', () => {
 
   it('needs the new API level and a version past the one it ever had', () => {
     expect(manifest.value.requires).toEqual({ api: 17 });
-    expect(manifest.value.version).toBe('1.6.0');
+    expect(manifest.value.version).toBe('1.6.1');
   });
 
   it('offers a Windows-only sensor helper install/remove action', () => {
@@ -226,7 +226,7 @@ describe('the CPU/Memory reference adoption', () => {
       default: 'tiles',
       options: [
         { id: 'tiles', label: 'Tiles', min_sizes: [{ w: 6, h: 3 }, { w: 4, h: 4 }, { w: 3, h: 5 }] },
-        { id: 'gauges', label: 'Gauges', min_sizes: [{ w: 6, h: 3 }, { w: 4, h: 4 }, { w: 3, h: 5 }] },
+        { id: 'gauges', label: 'Gauges', min_sizes: [{ w: 5, h: 2.5 }, { w: 4, h: 4 }, { w: 3, h: 5 }] },
         { id: 'cores', label: 'Cores', min_sizes: [{ w: 5, h: 2 }, { w: 3, h: 4 }], default_size: { w: 10, h: 6 } },
       ],
     });
