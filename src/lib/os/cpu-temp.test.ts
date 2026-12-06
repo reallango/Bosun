@@ -17,9 +17,12 @@ const STAT = 'cpu  100 0 100 800 0 0 0 0 0 0\ncpu0 100 0 100 800 0 0 0 0 0 0\n';
 const MEM = 'MemTotal: 2048000 kB\nMemFree: 1024000 kB\nMemAvailable: 1500000 kB\nBuffers: 0 kB\nCached: 0 kB\nSwapTotal: 0 kB\nSwapFree: 0 kB\n';
 const text = (raw: string) => `@@BOSUN stat\n${STAT}\n@@BOSUN mem\n${MEM}\n@@BOSUN temp\n${raw}\n`;
 
-const snapshotFor = (_platformId: 'linux', raw: string) => {
+/** The snapshot's shape is the store's (untyped in the adapter); the test reads only what it asserts on. */
+type Snap = { sections: { cpu_memory: { cpu: { temperature: number | null; temperatureSource: string | null } } }; metrics: Record<string, number> };
+
+const snapshotFor = (_platformId: 'linux', raw: string): Snap => {
   const adapter = getAdapter('linux');
-  return adapter.collector.buildSnapshot(adapter.collector.splitSections(text(raw)), undefined, 1_000_000);
+  return adapter.collector.buildSnapshot(adapter.collector.splitSections(text(raw)), undefined, 1_000_000) as Snap;
 };
 
 describe('the Linux collector reports the CPU package sensor', () => {
@@ -32,8 +35,8 @@ describe('the Linux collector reports the CPU package sensor', () => {
 
   it('the legacy path and the package path choose the same sensor from the same text', () => {
     const adapter = getAdapter('linux');
-    const pkg = adapter.collector.buildSnapshot(adapter.collector.splitSections(text(RAW)), undefined, 1_000_000);
-    const legacy = adapter.collector.legacy!.buildSnapshot(adapter.collector.legacy!.splitSections(text(RAW)), undefined, 1_000_000);
+    const pkg = adapter.collector.buildSnapshot(adapter.collector.splitSections(text(RAW)), undefined, 1_000_000) as Snap;
+    const legacy = adapter.collector.legacy!.buildSnapshot(adapter.collector.legacy!.splitSections(text(RAW)), undefined, 1_000_000) as Snap;
     expect(pkg.sections.cpu_memory.cpu.temperatureSource).toBe(legacy.sections.cpu_memory.cpu.temperatureSource);
     expect(pkg.metrics['cpu.temp']).toBe(legacy.metrics['cpu.temp']);
   });
