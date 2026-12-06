@@ -33,11 +33,14 @@ const TOLERANCES = Object.freeze([
   { pattern: 'sections.disks[*].usedMB', abs: 64 },
   { pattern: 'sections.disks[*].availableMB', abs: 64 },
   { pattern: 'sections.disks[*].usagePercent', abs: 1 },
+  // Memory moves between two reads on a busy host (seen on the test hosts: used 5618 vs 5509, free 290 vs 415, and
+  // 2049 vs 1967 on the Windows VM, which runs nested guests), so the megabyte fields allow 256 MB. A parsing
+  // mistake (free against available, kB against MB) is off by gigabytes, so it is still caught.
   { pattern: 'sections.cpu_memory.memory.usagePercent', abs: 2 },
-  { pattern: 'sections.cpu_memory.memory.usedMB', abs: 64 },
-  { pattern: 'sections.cpu_memory.memory.availableMB', abs: 64 },
-  { pattern: 'sections.cpu_memory.memory.freeMB', abs: 64 },
-  { pattern: 'sections.cpu_memory.memory.cachedMB', abs: 64 },
+  { pattern: 'sections.cpu_memory.memory.usedMB', abs: 256 },
+  { pattern: 'sections.cpu_memory.memory.availableMB', abs: 256 },
+  { pattern: 'sections.cpu_memory.memory.freeMB', abs: 256 },
+  { pattern: 'sections.cpu_memory.memory.cachedMB', abs: 256 },
   { pattern: 'sections.network[*].rxBps', ignore: true },
   { pattern: 'sections.network[*].txBps', ignore: true },
   { pattern: 'sections.network[*].state', ignore: true },
@@ -48,7 +51,7 @@ const TOLERANCES = Object.freeze([
   { pattern: 'metrics.cpu.load1', abs: 1 },
   { pattern: 'metrics.cpu.temp', abs: 20 },
   { pattern: 'metrics.mem.used_pct', abs: 2 },
-  { pattern: 'metrics.mem.used_mb', abs: 64 },
+  { pattern: 'metrics.mem.used_mb', abs: 256 },
   { pattern: 'metrics.swap.used_mb', abs: 64 },
   { pattern: 'metrics.net.rx_bps', rel: 0.5, abs: 1024 },
   { pattern: 'metrics.net.tx_bps', rel: 0.5, abs: 1024 },
