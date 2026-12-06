@@ -9,10 +9,11 @@
  * Levels:
  *  1  the original format.
  *  2  the canonical `load` probe section (1, 5 and 15 minute load average), so an imported OS can report load.
+ *  3  `provisioning.elevation`: how a non-root admin becomes root during provisioning (sudo, doas, ...).
  */
 
 /** The OS package API level of this Bosun. */
-const OS_API_LEVEL = 2;
+const OS_API_LEVEL = 3;
 
 /**
  * Why this Bosun cannot honour an OS package's `requires`, or null when it can (or the package names none).

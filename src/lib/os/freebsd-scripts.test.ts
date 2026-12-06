@@ -244,9 +244,9 @@ describe('FreeBSD collect/probes.sh: load average', () => {
     expect(snap.sections.cpu_memory.memory).toMatchObject({ totalMB: 16384 });
   });
 
-  it('is in the fast tier, and the package needs OS API level 2', () => {
+  it('is in the fast tier, and the package needs OS API level 3', () => {
     const manifest = JSON.parse(fs.readFileSync(path.join(EXAMPLE, 'os.json'), 'utf8'));
-    expect(manifest.requires).toEqual({ api: 2 });
+    expect(manifest.requires).toEqual({ api: 3 });
     expect(manifest.collector.tiers.find((t: { name: string }) => t.name === 'fast').probes).toContain('load');
   });
 });

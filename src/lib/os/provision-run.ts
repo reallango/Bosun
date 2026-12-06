@@ -17,7 +17,7 @@ import { generateSSHKeyPair } from '@/lib/ssh/keygen';
 import { keyBody, parseCandidates, type KeyCandidate } from '@/lib/ssh/key-cleanup';
 import { DEFAULT_SHELL_ACCOUNT, SHELL_ACCOUNT_RE, parseShellVerification } from '@/lib/ssh/shell-account';
 import { parseWindowsShellVerification } from '@/lib/ssh/windows-shell-account';
-import { sshExec, sshExecWithKey, pinnedHostKey, stripSudo, asRootCommand, type SshAuth } from '@/lib/ssh/admin-exec';
+import { sshExec, sshExecWithKey, pinnedHostKey, stripSudo, asRootCommand, elevationProbeCommand, parseElevationProbe, SUDO_ELEVATION, type ElevationMethod, type SshAuth } from '@/lib/ssh/admin-exec';
 import { DEFAULT_SERVICE_ACCOUNT, SERVICE_ACCOUNT_RE } from '@/lib/ssh/service-account';
 import { parseProvisionKeysInput } from '@/lib/ssh/provision-keys-input';
 import { execScript } from '@/lib/collect/windows';
@@ -76,6 +76,38 @@ export function getProvisioningSection(platform: string): { adapter: ProvisionAd
   return { adapter, section };
 }
 
+/**
+ * How each run's admin account becomes root, keyed by the run's SshAuth object. Set once, right after the connection test
+ * (`resolveElevation`); `commandFor` reads it, so the nine call sites keep their signature. A run that never set one
+ * (root, or a package with no `elevation` list) uses sudo with the admin password, as before.
+ */
+const elevations = new WeakMap<object, ElevationMethod>();
+
+/**
+ * Pick how a non-root admin becomes root on this host: the first method of the package's `provisioning.elevation`
+ * list whose check passes, found with one SSH command. Returns false when none works. Root, and a package that
+ * declares no list, need no probe (sudo, as before).
+ */
+export async function resolveElevation(sshConfig: SshAuth, section: ProvisioningManifest): Promise<boolean> {
+  const methods = section.elevation?.methods;
+  if (sshConfig.username === 'root' || !methods || !methods.length) {
+    elevations.set(sshConfig, methods && methods.length ? methods[0] : SUDO_ELEVATION);
+    return true;
+  }
+  const probe = await sshExec(sshConfig, elevationProbeCommand(methods), { timeoutMs: 30000 });
+  const chosen = parseElevationProbe(probe.stdout, methods);
+  if (!chosen) return false;
+  elevations.set(sshConfig, chosen);
+  return true;
+}
+
+/** The sentence for a host where no elevation method works for the admin account. */
+export function noElevationMessage(section: ProvisioningManifest, adminUser: string): string {
+  const ids = (section.elevation?.methods || []).map(m => m.id).join(' or ');
+  return `The admin account "${adminUser}" cannot become root on this host (${ids || 'sudo'} is not usable for it without a prompt). `
+    + 'Use root, or an account that can.';
+}
+
 /** The command a spec produces: a rendered script, run as root, as the PowerShell family, or verbatim. */
 function commandFor(
   adapter: ProvisionAdapterLike,
@@ -85,7 +117,7 @@ function commandFor(
   adminPassword: string,
 ): string | { command: string; stdin: string } {
   const text = spec.file ? renderScript(readOsFile(adapter.id, spec.file), values) : renderScript(spec.command || '', values);
-  if (spec.as === 'root') return asRootCommand(sshConfig, adminPassword, text);
+  if (spec.as === 'root') return asRootCommand(sshConfig, adminPassword, text, elevations.get(sshConfig));
   if (adapter.family === 'powershell') return execScript(text);
   return text;
 }
@@ -480,6 +512,11 @@ export async function provisionFromPackages(request: NextRequest): Promise<NextR
     } catch (err) {
       return fail(`Cannot connect: ${String(err)}`, 'SSH_CONNECT_FAILED', 400);
     }
+    try {
+      if (!(await resolveElevation(sshConfig, section))) return fail(noElevationMessage(section, admin_username), 'NO_ELEVATION', 400);
+    } catch (err) {
+      return fail(`Cannot connect: ${String(err)}`, 'SSH_CONNECT_FAILED', 400);
+    }
 
     const previous = await rqlite.query(
       'SELECT k.public_key FROM servers s JOIN ssh_keys k ON k.id = s.ssh_key_id '
@@ -698,6 +735,11 @@ export async function provisionKeysFromPackages(request: NextRequest): Promise<N
       await sshExec(ssh, commandFor(adapter, connectSpec, baseValues({
         sshConfig: ssh, serviceAccount: account, shellAccount: DEFAULT_SHELL_ACCOUNT, hostname, port, publicKey,
       }), ssh, adminPassword));
+    } catch (err) {
+      return bad(`Cannot connect: ${String(err)}`, 400, 'SSH_CONNECT_FAILED');
+    }
+    try {
+      if (!(await resolveElevation(ssh, section))) return bad(noElevationMessage(section, adminUser), 400, 'NO_ELEVATION');
     } catch (err) {
       return bad(`Cannot connect: ${String(err)}`, 400, 'SSH_CONNECT_FAILED');
     }

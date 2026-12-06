@@ -87,6 +87,8 @@ export interface ProvisionKeyStep extends ProvisionCommandSpec {
 
 export interface ProvisioningManifest {
   api: number;
+  /** How a non-root admin becomes root; absent means sudo with the admin password. */
+  elevation?: { methods: { id: string; check: string; command: string; stdin: 'password' | 'none' }[] };
   connectTest: ProvisionCommandSpec;
   keysConnectTest?: ProvisionCommandSpec;
   serviceKeyTest: ProvisionCommandSpec;

@@ -2,8 +2,8 @@
   "schema": 1,
   "id": "freebsd",
   "name": "FreeBSD",
-  "version": "1.1.0",
-  "requires": { "api": 2 },
+  "version": "1.2.0",
+  "requires": { "api": 3 },
   "family": "posix",
   "label": "FreeBSD",
   "icon": "terminal",
@@ -29,6 +29,12 @@
   "shellVerifyTimeoutMs": 15000,
   "provisioning": {
     "api": 1,
+    "elevation": {
+      "methods": [
+        { "id": "sudo", "check": "command -v sudo >/dev/null 2>&1", "command": "sudo -S -p '' {{run}}", "stdin": "password" },
+        { "id": "doas", "check": "doas -n true >/dev/null 2>&1", "command": "doas -n {{run}}", "stdin": "none" }
+      ]
+    },
     "connectTest": {
       "file": "provision/connect-test.sh",
       "timeoutMs": 120000
@@ -42,7 +48,7 @@
       "timeoutMs": 30000
     },
     "serviceAccount": {
-      "removeAccountHint": "remove it with pw userdel {{previousAccount}} and delete /usr/local/etc/sudoers.d/zz-bosun-{{previousAccount:safe}}",
+      "removeAccountHint": "remove it with pw userdel {{previousAccount}} and delete /usr/local/etc/sudoers.d/zz-bosun-{{previousAccount:safe}} (or its line in /usr/local/etc/doas.conf)",
       "actions": [
         {
           "id": "admin-group",
@@ -73,7 +79,7 @@
         {
           "id": "create",
           "file": "provision/service-create.sh",
-          "as": "none",
+          "as": "root",
           "timeoutMs": 120000,
           "when": { "from": "account-check", "stdoutNotIncludes": "EXISTS" },
           "outcomes": [
@@ -141,16 +147,16 @@
             {
               "when": { "exitCode": 0 },
               "level": "step",
-              "text": "Enabled passwordless sudo for the service account (checked with sudo -n)"
+              "text": "Enabled passwordless root for the service account (checked with sudo -n or doas -n)"
             },
             {
               "when": { "exitCode": 4 },
               "level": "warning",
-              "text": "Installed the sudo rule, but sudo -n still asks the service account for a password (another rule in /usr/local/etc/sudoers or /usr/local/etc/sudoers.d wins); restart, shut down and OS updates need it"
+              "text": "Installed the sudo or doas rule, but the service account is still asked for a password (another rule in /usr/local/etc/sudoers, sudoers.d or doas.conf wins); restart, shut down and OS updates need it"
             },
             {
               "level": "warning",
-              "text": "Could not enable passwordless sudo ({{stderrSudoOrExit}}); restart, shut down and OS updates need it"
+              "text": "Could not enable passwordless sudo or doas ({{stderrSudoOrExit}}); restart, shut down and OS updates need it"
             }
           ]
         },

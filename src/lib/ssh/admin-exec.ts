@@ -118,17 +118,67 @@ export function stripSudo(stderr: string): string {
 export const shq = (s: string) => `'${s.replace(/'/g, `'\\''`)}'`;
 
 /**
+ * How an administrator who is not root becomes root for provisioning. An OS package may declare an ordered list
+ * (`provisioning.elevation.methods` in os.json); a package that declares none gets `SUDO_ELEVATION`, which is what
+ * every package did before the list existed.
+ */
+export interface ElevationMethod {
+  /** A short name, shown in errors. */
+  id: string;
+  /** A POSIX shell test that exits 0 when this method can be used by the admin account (it must not prompt). */
+  check: string;
+  /** The command that runs the script as root. `{{run}}` stands for the script's own `sh -c "..."` command. */
+  command: string;
+  /** `password`: the admin password goes in on stdin (sudo -S). `none`: nothing is fed in (doas -n, a NOPASSWD rule). */
+  stdin: 'password' | 'none';
+}
+
+/** sudo with the admin password on stdin: the behaviour that provisioning always had. */
+export const SUDO_ELEVATION: ElevationMethod = {
+  id: 'sudo',
+  check: 'command -v sudo >/dev/null 2>&1',
+  command: "sudo -S -p '' {{run}}",
+  stdin: 'password',
+};
+
+/** The placeholder in an elevation command that the script's own command replaces. */
+export const ELEVATION_RUN_PLACEHOLDER = '{{run}}';
+
+/** `sh -c` of a script that travels base64-encoded, so it can contain any quoting and runs under sh, not the admin's login shell. */
+function shRun(script: string): string {
+  return `sh -c "$(printf %s '${Buffer.from(script).toString('base64')}' | base64 -d)"`;
+}
+
+/**
  * Wrap a script so it runs as root on the host: directly when the admin user is
- * root, otherwise through sudo with the admin password, which goes in on stdin
- * (never on the command line, where other users of the host could see it). The
+ * root, otherwise through the elevation method (sudo with the admin password by default), whose password, when it
+ * needs one, goes in on stdin (never on the command line, where other users of the host could see it). The
  * script travels base64-encoded so it can contain any quoting.
  */
-export function asRootCommand(sshConfig: SshAuth, adminPassword: string, script: string): RootCommand {
+export function asRootCommand(sshConfig: SshAuth, adminPassword: string, script: string, method: ElevationMethod = SUDO_ELEVATION): RootCommand {
   // The script's own stdin is closed first, so it can never read the password
   // (sudo may not ask for it: NOPASSWD, or a cached sudo timestamp).
-  const body = `exec </dev/null\n${script}`;
-  const run = `sh -c "$(printf %s '${Buffer.from(body).toString('base64')}' | base64 -d)"`;
-  return sshConfig.username === 'root'
-    ? { command: run, stdin: '' }
-    : { command: `sudo -S -p '' ${run}`, stdin: `${adminPassword}\n` };
+  const run = shRun(`exec </dev/null\n${script}`);
+  if (sshConfig.username === 'root') return { command: run, stdin: '' };
+  return {
+    command: method.command.split(ELEVATION_RUN_PLACEHOLDER).join(run),
+    stdin: method.stdin === 'password' ? `${adminPassword}\n` : '',
+  };
+}
+
+/** The marker the elevation probe prints for the method it picked. */
+const ELEVATION_MARKER = 'BOSUN_ELEVATION=';
+
+/** One command that tests each method in order and prints the id of the first usable one (or `none`). */
+export function elevationProbeCommand(methods: readonly ElevationMethod[]): string {
+  const lines = methods.map(m => `if ( ${m.check} ) >/dev/null 2>&1; then echo ${ELEVATION_MARKER}${m.id}; exit 0; fi`);
+  lines.push(`echo ${ELEVATION_MARKER}none`);
+  return shRun(lines.join('\n'));
+}
+
+/** The method the probe picked, or null when none of them works for this admin. */
+export function parseElevationProbe(stdout: string, methods: readonly ElevationMethod[]): ElevationMethod | null {
+  const found = stdout.match(/BOSUN_ELEVATION=([A-Za-z0-9_-]+)/);
+  if (!found) return null;
+  return methods.find(m => m.id === found[1]) || null;
 }

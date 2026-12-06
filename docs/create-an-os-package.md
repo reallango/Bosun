@@ -187,6 +187,23 @@ shutdown (Linux uses `nohup … &` and prints `BOSUN_SCHEDULED`) so the SSH conn
 
 ### 3.7 Provisioning
 
+**Becoming root (`provisioning.elevation`, OS API level 3).** When the admin is not `root`, every action with
+`"as": "root"` is wrapped so it runs as root. Without an `elevation` list that is `sudo -S -p ''` with the admin
+password on stdin, exactly as before. A package can list up to five methods, tried in order against the admin account:
+
+```json
+"elevation": { "methods": [
+  { "id": "sudo", "check": "command -v sudo >/dev/null 2>&1", "command": "sudo -S -p '' {{run}}", "stdin": "password" },
+  { "id": "doas", "check": "doas -n true >/dev/null 2>&1",   "command": "doas -n {{run}}",         "stdin": "none" }
+] }
+```
+
+`check` is a one-line `sh` test run once as the admin; the first method whose check succeeds is used for the whole run.
+`command` is one line containing `{{run}}` exactly once (Bosun puts the script there); `stdin` is `password` (the admin
+password followed by a newline) or `none`. If no check succeeds the run stops with `NO_ELEVATION` before any
+change. Root admins never elevate. The package must say `"requires": { "api": 3 }`. Use `"as": "root"` rather than
+writing `sudo` inside a script; the admin password is then never rendered into script text.
+
 `provisioning` is the phase-5 contract. Core owns the order of the seven steps, the key rows, the database, the audit
 entry and the rollback. The package owns the scripts, the sub-step order inside `serviceAccount`, the timeouts, the
 retries and the messages.
@@ -414,8 +431,8 @@ verdict. It can only provide the files and data described here.
 
 ## 8. API level and clusters
 
-`requires.api` is the OS package API level, separate from the widget API level. This Bosun is level **2**
-(`OS_API_LEVEL` in `src/lib/os/api-level.js`). Level 1 is the original format; level 2 adds the canonical `load` section. A package that needs a higher level is refused at import with a clear
+`requires.api` is the OS package API level, separate from the widget API level. This Bosun is level **3**
+(`OS_API_LEVEL` in `src/lib/os/api-level.js`). Level 1 is the original format; level 2 adds the canonical `load` section; level 3 adds `provisioning.elevation`. A package that needs a higher level is refused at import with a clear
 "update Bosun first" message. The image's built-ins are validated against the same level.
 
 On a cluster, the seed and install compare the package's `requires.api` with the **lowest voter's** reported OS API

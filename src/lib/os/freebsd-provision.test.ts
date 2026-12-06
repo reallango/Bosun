@@ -176,15 +176,38 @@ describe('FreeBSD provisioning scripts render', () => {
     expect(renderScript(example.files['provision/key-prune.sh'], values)).toContain('/home/bosun-svc/.ssh/authorized_keys');
   });
 
-  it('rejects a hostile account name and quotes hostile keys and passwords', () => {
+  it('rejects a hostile account name and quotes hostile keys; the admin password never enters the script', () => {
     expect(() => renderScript(example.files['provision/service-create.sh'], { ...values, account: 'x; rm -rf /' }))
       .toThrow(/unsafe value for placeholder "account"/);
     const shell = renderScript(example.files['provision/shell-account.sh'], { ...values, shellAccount: "a'b" });
     expect(shell).toContain("'a'\\''b'");
     const create = renderScript(example.files['provision/service-create.sh'], { ...values, adminIsRoot: false, adminPassword: "a'b" });
-    expect(create).toContain("'a'\\''b'");
+    // The admin password is no longer written into the script: the core elevation method supplies it.
+    expect(create).not.toContain('a\'b');
+    expect(create).not.toMatch(/sudo|doas/);
     const prune = renderScript(example.files['provision/key-prune.sh'], { ...values, publicKeyBody: "body; rm -rf /" });
     expect(prune).toContain("'body; rm -rf /'");
+  });
+});
+
+describe('FreeBSD passwordless-root script', () => {
+  it('writes a sudoers drop-in and/or one marked doas line, checks each as the service account, and fails when neither tool exists', () => {
+    const script = renderScript(example.files['provision/service-sudoers.sh'], values);
+    expect(script).toContain('zz-bosun-bosun-svc');
+    expect(script).toContain('permit nopass bosun-svc # bosun-bosun-svc');
+    expect(script).toContain('doas -C "$f"');
+    expect(script).toContain("grep -v '# bosun-bosun-svc$'");
+    expect(script).toContain("su -m bosun-svc -c 'doas -n true'");
+    expect(script).toContain("su -m bosun-svc -c 'sudo -n true'");
+    expect(script.trim().split('\n').pop()).toBe('[ $done_any -eq 1 ] || exit 5');
+  });
+
+  it('declares sudo and doas as elevation methods, and creates the account as root without an inline sudo', () => {
+    const manifest = example.manifest as any;
+    expect(manifest.requires).toEqual({ api: 3 });
+    expect(manifest.provisioning.elevation.methods.map((m: { id: string }) => m.id)).toEqual(['sudo', 'doas']);
+    const create = manifest.provisioning.serviceAccount.actions.find((a: { id: string }) => a.id === 'create');
+    expect(create.as).toBe('root');
   });
 });
 
@@ -202,7 +225,7 @@ describe('FreeBSD provisioning orchestration', () => {
     expect(steps).toEqual([
       'Created service account: bosun-svc',
       'Added service account to docker group',
-      'Enabled passwordless sudo for the service account (checked with sudo -n)',
+      'Enabled passwordless root for the service account (checked with sudo -n or doas -n)',
       'Public key installed',
     ]);
     // The admin-group capture supplied the FreeBSD group flag.
