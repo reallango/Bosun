@@ -111,6 +111,15 @@ the gate are **not** met.
   `.bosun-bak`, and kept other installs' keys), wrong admin password (HTTP 400, nothing changed), and a shell account
   that was already in `sudo` (stripped and verified). Package-mode **collection** was also run on both hosts for a few
   minutes with no errors.
+- **Second run, on a self-contained stack** (`test-bosun-os`: its own Bosun node, two Ubuntu host containers without Docker, and
+  the Windows VM; image `sha-f50d89c`). UI checked with Playwright: the OS packages screen, a FreeBSD zip import with its
+  SHA-256 review, and the Add Server platform list built from the packages (FreeBSD, Linux, Windows). Provisioning in
+  package mode on an unmanaged record (added with the admin's own key; it gets a proper `bosun-svc`), the no-Docker warning
+  path, and replace-keys re-provision on all three hosts. Shadow mode found one more difference, a **legacy** bug that
+  also exists on `dev`: `HostAgent.update()` dropped the cached state on a connection change but kept the tier schedule, so
+  after a re-provision the slow tier (`system`, `services`) did not run for 5 min (Linux) or 15 min (Windows) and the host
+  showed CPU model `Unknown` and 1 core. Fixed in #177 (`tierLast` reset). After the fix: 0 differences on the Windows VM,
+  0 on both Linux hosts at baseline, and only the `cpu.temp` jitter after the reconnect.
 - **Not covered:** a failed shell verification, key-test failure, Windows prune safety failure, `sshd -t` rejection,
   Windows Server profile fallback, a host without Docker, FreeBSD on a real host, and anything over days.
 
