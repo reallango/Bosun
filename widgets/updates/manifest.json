@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "updates",
   "name": "OS Update Check",
-  "version": "1.4.2",
+  "version": "1.4.3",
   "description": "Check for and install operating system updates (apt, dnf and yum on Linux, Windows Update on Windows).",
   "author": "Bosun",
   "requires": {
-    "api": 19
+    "api": 25
   },
   "permissions": [
     {
@@ -233,7 +233,8 @@
                 "check_now",
                 "install",
                 "restart_now"
-              ]
+              ],
+              "hideBelowHeight": "sm"
             },
             {
               "type": "kv",
@@ -252,7 +253,8 @@
                   "value": "{collectedAt}",
                   "format": "ago"
                 }
-              ]
+              ],
+              "hideBelowHeight": "lg"
             },
             {
               "type": "jobProgress"
@@ -294,7 +296,8 @@
                     }
                   }
                 }
-              ]
+              ],
+              "hideBelowHeight": "md"
             }
           ]
         },

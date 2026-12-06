@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "server_summary",
   "name": "Server Summary",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "Compact overview: online status, address, operating system and the main vitals.",
   "author": "Bosun",
   "requires": {
-    "api": 17
+    "api": 25
   },
   "permissions": [
     {
@@ -325,12 +325,14 @@
                   {
                     "label": "Server",
                     "value": "{server.name} ({server.hostname})",
-                    "format": "text"
+                    "format": "text",
+                    "hideBelowHeight": "sm"
                   },
                   {
                     "label": "OS",
                     "value": "{system.prettyName}",
-                    "format": "text"
+                    "format": "text",
+                    "hideBelowHeight": "md"
                   },
                   {
                     "label": "CPU",
@@ -360,7 +362,8 @@
                     "when": {
                       "field": "metrics.disk.root_used_pct",
                       "exists": true
-                    }
+                    },
+                    "hideBelowHeight": "sm"
                   },
                   {
                     "label": "GPU",
@@ -370,7 +373,8 @@
                     "when": {
                       "field": "metrics.gpu0.util",
                       "exists": true
-                    }
+                    },
+                    "hideBelowHeight": "md"
                   },
                   {
                     "label": "Network in /s",
@@ -379,7 +383,8 @@
                     "when": {
                       "field": "metrics.net.rx_bps",
                       "exists": true
-                    }
+                    },
+                    "hideBelowHeight": "md"
                   },
                   {
                     "label": "Network out /s",
@@ -388,7 +393,8 @@
                     "when": {
                       "field": "metrics.net.tx_bps",
                       "exists": true
-                    }
+                    },
+                    "hideBelowHeight": "md"
                   },
                   {
                     "label": "Uptime",
@@ -397,7 +403,8 @@
                     "when": {
                       "field": "metrics.sys.uptime_s",
                       "exists": true
-                    }
+                    },
+                    "hideBelowHeight": "md"
                   }
                 ]
               }

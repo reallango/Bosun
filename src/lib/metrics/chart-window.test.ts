@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { normalizeWindow, selectedWindow, timeAtX, xTickFractions } from './chart-window';
+import { normalizeWindow, selectedWindow, timeAtX, xTickFractions, yTickGaps } from './chart-window';
 
 describe('chart pointer math', () => {
   it('maps a pointer inside the plot to a time', () => {
@@ -22,8 +22,15 @@ describe('chart pointer math', () => {
   });
 
   it('uses fewer x labels as the plot gets narrower', () => {
+    expect(xTickFractions(80)).toEqual([1]);
     expect(xTickFractions(120)).toEqual([0, 1]);
     expect(xTickFractions(300)).toEqual([0, 0.5, 1]);
     expect(xTickFractions(600)).toEqual([0, 0.25, 0.5, 0.75, 1]);
+  });
+
+  it('uses fewer y labels as the plot gets shorter', () => {
+    expect(yTickGaps(30)).toBe(1);
+    expect(yTickGaps(54)).toBe(3);
+    expect(yTickGaps(180)).toBe(4);
   });
 });

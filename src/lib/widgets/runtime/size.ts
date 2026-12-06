@@ -8,6 +8,15 @@
  *   sm     < 420 px
  *   md     < 640 px
  *   lg     >= 640 px    (also what dialogs and pages use)
+ *
+ * The height has the same four names on its own scale (`hideBelowHeight`, widget API level 25), measured on the widget
+ * body's content box:
+ *
+ *   class  content height
+ *   xs     < 90 px      (about 5 grid rows or fewer: a title strip and a line or two)
+ *   sm     < 150 px
+ *   md     < 240 px
+ *   lg     >= 240 px    (also what dialogs and pages use)
  */
 import { fail, type Validated } from './spec-util';
 
@@ -16,6 +25,9 @@ export type WidgetSize = (typeof WIDGET_SIZES)[number];
 
 /** Lower edge (px) of each class. */
 export const WIDGET_SIZE_MIN: Record<WidgetSize, number> = { xs: 0, sm: 280, md: 420, lg: 640 };
+
+/** Lower edge (px) of each height class. */
+export const WIDGET_HEIGHT_MIN: Record<WidgetSize, number> = { xs: 0, sm: 90, md: 150, lg: 240 };
 
 const rank = (s: WidgetSize): number => WIDGET_SIZES.indexOf(s);
 
@@ -27,6 +39,21 @@ export function sizeClassFor(width: number): WidgetSize {
   if (width >= WIDGET_SIZE_MIN.sm) return 'sm';
   return 'xs';
 }
+
+/** The height class of a content box `height` px tall. 0 or unknown (not measured yet) counts as `lg`, so nothing hides before measuring. */
+export function heightClassFor(height: number): WidgetSize {
+  if (!Number.isFinite(height) || height <= 0) return 'lg';
+  if (height >= WIDGET_HEIGHT_MIN.lg) return 'lg';
+  if (height >= WIDGET_HEIGHT_MIN.md) return 'md';
+  if (height >= WIDGET_HEIGHT_MIN.sm) return 'sm';
+  return 'xs';
+}
+
+/** Is a part with `hideBelowHeight` shown at height class `heightSize`? A part without it always is. */
+export const fitsHeight = (part: { hideBelowHeight?: WidgetSize }, heightSize: WidgetSize): boolean => !part.hideBelowHeight || rank(heightSize) >= rank(part.hideBelowHeight);
+
+/** Is a part shown at this width class and this height class? (`hideBelow` and `hideBelowHeight` both have to hold.) */
+export const fitsBox = (part: { hideBelow?: WidgetSize; hideBelowHeight?: WidgetSize }, size: WidgetSize, heightSize: WidgetSize): boolean => fitsSize(part, size) && fitsHeight(part, heightSize);
 
 /** Is a part with `hideBelow` shown at `size`? A part without it always is. */
 export const fitsSize = (part: { hideBelow?: WidgetSize }, size: WidgetSize): boolean => !part.hideBelow || rank(size) >= rank(part.hideBelow);
@@ -66,6 +93,15 @@ export function validateHideBelow(raw: unknown, where: string): Validated<{ hide
     return fail(`${where}: "hideBelow" must be one of sm, md, lg`);
   }
   return { ok: true, value: { hideBelow: raw as WidgetSize } };
+}
+
+/** Validate an optional `hideBelowHeight` (level 25); returns the object to spread into the validated part. */
+export function validateHideBelowHeight(raw: unknown, where: string): Validated<{ hideBelowHeight?: WidgetSize }> {
+  if (raw === undefined) return { ok: true, value: {} };
+  if (typeof raw !== 'string' || !(WIDGET_SIZES as readonly string[]).includes(raw) || raw === 'xs') {
+    return fail(`${where}: "hideBelowHeight" must be one of sm, md, lg`);
+  }
+  return { ok: true, value: { hideBelowHeight: raw as WidgetSize } };
 }
 
 /** Validate an optional `row.inline` ({"xs": 1, "md": 4}). */

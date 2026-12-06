@@ -15,6 +15,8 @@ export function normalizeWindow(a: number, b: number, minPx = 8): { from: number
 
 /** How many x-axis labels a plot of this width can show without overlap. */
 export function xTickFractions(plotWidth: number): number[] {
+  // Two time labels need about 100 px; narrower than that only the end (the latest time) is labelled.
+  if (plotWidth < 100) return [1];
   if (plotWidth < 180) return [0, 1];
   if (plotWidth < 380) return [0, 0.5, 1];
   return [0, 0.25, 0.5, 0.75, 1];
@@ -36,4 +38,9 @@ export function selectedWindow(
     timeAtX(Math.max(startPx, endPx), padLeft, plotWidth, from, span),
     0,
   );
+}
+
+/** How many gaps the y axis is divided into (so gaps + 1 labels): one per ~18 px of plot height, from 1 to 4. */
+export function yTickGaps(plotHeight: number): number {
+  return Math.max(1, Math.min(4, Math.floor(plotHeight / 18)));
 }
