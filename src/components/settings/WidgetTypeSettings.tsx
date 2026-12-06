@@ -6,7 +6,7 @@ import { useToast } from '@/components/ui/toast';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { readJson } from '@/lib/api/readJson';
 import { platformLabel, usePlatforms } from '@/hooks/usePlatforms';
-import { LEGACY_PLATFORM_IDS, SUPPORT_COLUMNS } from '@/lib/widgets/runtime/legacy-keys';
+import { LEGACY_PLATFORM_IDS, SUPPORT_COLUMNS, supportsCovers, legacyFamilyOf } from '@/lib/widgets/runtime/legacy-keys';
 
 /** The row of a widget type as `/api/custom-widgets` returns it. */
 export interface WidgetTypeRow {
@@ -50,7 +50,7 @@ export default function WidgetTypeSettings({ row, onChanged }: { row: WidgetType
     ? platforms.map(p => ({ id: p.id, label: p.label }))
     : LEGACY_PLATFORM_IDS.map(id => ({ id, label: platformLabel(platforms, id) }));
   const isBuiltin = (id: string) => LEGACY_PLATFORM_IDS.includes(id);
-  const isChecked = (id: string) => !!supports?.includes(id);
+  const isChecked = (id: string) => !!supports && supportsCovers(supports, id, platforms.find(p => p.id === id)?.family ?? legacyFamilyOf(id));
   const supportColumn = (id: string) => SUPPORT_COLUMNS[LEGACY_PLATFORM_IDS.indexOf(id)];
 
   const patch = async (body: Record<string, unknown>) => {

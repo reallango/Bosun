@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "network",
   "name": "Network",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Network interfaces with their addresses and live traffic. Tracks total receive and transmit rates as history.",
   "author": "Bosun",
   "requires": {
-    "api": 17
+    "api": 25
   },
   "permissions": [
     {
@@ -35,8 +35,6 @@
         "h": 3
       },
       "refresh_interval": 30,
-      "supports_linux": true,
-      "supports_windows": true,
       "spec": {
         "version": 2,
         "data": {
@@ -190,7 +188,11 @@
             }
           ]
         }
-      }
+      },
+      "supports": [
+        "family:posix",
+        "family:powershell"
+      ]
     }
   ]
 }

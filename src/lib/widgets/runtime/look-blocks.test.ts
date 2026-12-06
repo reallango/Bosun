@@ -180,8 +180,8 @@ describe('the CPU/Memory reference adoption', () => {
   const spec = manifest.value.widgets[0].spec as WidgetSpec;
 
   it('needs the new API level and a version past the one it ever had', () => {
-    expect(manifest.value.requires).toEqual({ api: 17 });
-    expect(manifest.value.version).toBe('1.6.0');
+    expect(manifest.value.requires).toEqual({ api: 25 });
+    expect(manifest.value.version).toBe('1.7.0');
   });
 
   it('offers a Windows-only sensor helper install/remove action', () => {
