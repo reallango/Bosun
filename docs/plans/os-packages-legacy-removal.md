@@ -112,6 +112,10 @@ the gate are **not** met.
     same parser and prefer `x86_pkg_temp`, so the package path already reports the real CPU temperature. Shadow mode now
     compares `temperatureSource` exactly (it would show a different zone being picked) and allows 20 C on the value, which
     still catches a unit error. With that, a `cpu.temp` line is no longer expected; a remaining one is worth a look.
+    Checked live on the test stack: 0 temperature differences in 57 polls on each Linux host. The differences that did
+    remain were memory (used 5618 vs 5509, free 290 vs 415 on the Linux hosts; 2049 vs 1967 on the Windows VM, 12 diffs
+    in 29 polls), the same sampling effect on a busy host; the memory tolerance is now 256 MB, which still catches a
+    free-against-available or kB-against-MB mistake.
   - **Windows test VM handshake timeouts (2026-12-06):** `Timed out while waiting for handshake` on `os-win-vm` is the VM
     being power-cycled from its Hyper-V host (System log: event 1074, "Other (Planned)", shutdown type `shutdown` or
     `restart` through the Hyper-V integration services, on 2026-12-01, 12-04 (four times) and 12-06 02:53 UTC), not a
