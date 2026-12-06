@@ -11,6 +11,7 @@ import { notifyServersChanged } from '@/lib/dashboards/events';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { ProvisionSteps } from '@/components/settings/ProvisionSteps';
 import { LeftoverKeysPanel } from '@/components/settings/LeftoverKeysPanel';
+import { platformLabel, usePlatforms } from '@/hooks/usePlatforms';
 
 interface SSHKey {
   id: string;
@@ -24,6 +25,12 @@ export default function NewServerPage() {
   const [error, setError] = useState('');
   const [setupMethod, setSetupMethod] = useState<'existing' | 'auto'>('existing');
   const [sshKeys, setSSHKeys] = useState<SSHKey[]>([]);
+  const platforms = usePlatforms();
+  const [selectedPlatform, setSelectedPlatform] = useState('linux');
+  const [selectedExistingPlatform, setSelectedExistingPlatform] = useState('linux');
+  const selectedPlatformInfo = platforms.find(p => p.id === selectedPlatform);
+  const selectedExistingPlatformInfo = platforms.find(p => p.id === selectedExistingPlatform);
+  const adminPlaceholder = platforms.map(p => p.adminUser).join(' or ') || 'root or Administrator';
   
   // Auto-provision state
   const [provisioning, setProvisioning] = useState(false);
@@ -263,16 +270,16 @@ export default function NewServerPage() {
                     <div className="space-y-2">
                       <Label htmlFor="platform">Platform</Label>
                       <select id="platform" name="platform" defaultValue="linux"
-                        className="form-select">
-                        <option value="linux">Linux</option>
-                        <option value="windows">Windows</option>
+                        className="form-select" onChange={e => setSelectedPlatform(e.target.value)}>
+                        {platforms.length === 0 && <option value="linux">{platformLabel(platforms, 'linux')}</option>}
+                        {platforms.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
                       </select>
-                      <p className="text-xs text-muted-foreground">Windows hosts are provisioned with PowerShell over OpenSSH.</p>
+                      <p className="text-xs text-muted-foreground">{selectedPlatformInfo?.provisionNote}</p>
                     </div>
                     <div className="space-y-2">
                       <Label htmlFor="admin_username">Admin Username *</Label>
-                      <Input id="admin_username" name="admin_username" placeholder="root or Administrator" required />
-                      <p className="text-xs text-muted-foreground">SSH user with sudo (Linux) or Administrator (Windows) rights</p>
+                      <Input id="admin_username" name="admin_username" placeholder={adminPlaceholder} required />
+                      <p className="text-xs text-muted-foreground">{selectedPlatformInfo?.adminHint}</p>
                     </div>
                     <div className="space-y-2">
                       <Label htmlFor="admin_password">Admin Password *</Label>
@@ -358,11 +365,11 @@ export default function NewServerPage() {
                 <div className="space-y-2">
                   <Label htmlFor="platform">Platform</Label>
                   <select id="platform" name="platform" defaultValue="linux"
-                    className="form-select">
-                    <option value="linux">Linux</option>
-                    <option value="windows">Windows</option>
+                    className="form-select" onChange={e => setSelectedExistingPlatform(e.target.value)}>
+                    {platforms.length === 0 && <option value="linux">{platformLabel(platforms, 'linux')}</option>}
+                    {platforms.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
                   </select>
-                  <p className="text-xs text-muted-foreground">Windows hosts use PowerShell over OpenSSH.</p>
+                  <p className="text-xs text-muted-foreground">{selectedExistingPlatformInfo?.transportNote}</p>
                 </div>
                 <div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
                   <div className="space-y-2">

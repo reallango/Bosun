@@ -5,6 +5,7 @@ import { requireLevel } from '@/lib/auth/middleware';
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { sshPool } from '@/lib/ssh/connection-pool';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
+import { validatePlatformInput } from '@/lib/os/platforms';
 
 export async function GET(request: NextRequest, { params }: { params: { serverId: string } }) {
   try {
@@ -34,7 +35,11 @@ export async function PATCH(request: NextRequest, { params }: { params: { server
       if (!allowed.includes(k)) continue;
       let value: unknown = v;
       if (k === 'tags') value = JSON.stringify(v);
-      if (k === 'platform') value = v === 'windows' ? 'windows' : 'linux';
+      if (k === 'platform') {
+        const checked = validatePlatformInput(v);
+        if (!checked.ok) return NextResponse.json({ error: { message: checked.message } }, { status: 400 });
+        value = checked.id;
+      }
       if (k === 'poll_enabled') value = v ? 1 : 0;
       if (k === 'poll_interval_sec') value = Math.min(3600, Math.max(5, Math.round(Number(v) || 15)));
       // Only clearing is allowed (re-trust a host whose key legitimately changed).

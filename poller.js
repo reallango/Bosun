@@ -13,7 +13,8 @@
  *    minute, services/OS facts every few minutes;
  *  - CPU% and network rates come from counter deltas between polls, so
  *    nothing sleeps on the host;
- *  - failures back off exponentially (up to 5 minutes) and drop the
+ *  - failures back off exponentially (up to 5 minutes, or 1 minute for a host that
+ *    was polled successfully in the last 30 minutes) and drop the
  *    connection; a host is marked offline after 2 consecutive failures.
  *
  * Results go to rqlite in one transaction per poll: latest snapshots per
@@ -29,8 +30,10 @@
 
 const http = require('http');
 const crypto = require('crypto');
-const linux = require('./src/lib/collect/linux');
-const windows = require('./src/lib/collect/windows');
+const { findAdapter, getAdapter } = require('./src/lib/os/registry');
+const { COLLECTION_MODE_KEY, DEFAULT_COLLECTION_MODE, parseCollectionMode } = require('./src/lib/os/collection-mode');
+const { compareSnapshots, ShadowLogLimiter, firstShadowProbes } = require('./src/lib/os/shadow');
+const { startInstalledRefresh } = require('./src/lib/os/db-source');
 const ssh = require('./src/lib/collect/ssh');
 const store = require('./src/lib/collect/store');
 const alerts = require('./src/lib/collect/alerts');
@@ -41,8 +44,6 @@ const packages = require('./src/lib/collect/packages');
 const packageState = require('./src/lib/collect/package-state');
 const registryRun = require('./src/lib/collect/registry-run');
 const { extractMetrics, shapeData } = require('./src/lib/widgets/runtime/data');
-const { SHELL_VERIFY_COMMAND, parseShellVerification } = require('./src/lib/ssh/shell-account');
-const { WINDOWS_SHELL_VERIFY_COMMAND, parseWindowsShellVerification } = require('./src/lib/ssh/windows-shell-account');
 
 const RQLITE_HOST = process.env.RQLITE_HOST || '127.0.0.1:4001';
 const { getMasterKey, rqliteAuthHeaders } = require('./src/lib/secrets');
@@ -55,23 +56,86 @@ const clusterConfig = require('./src/lib/cluster/config');
 const nodeName = () => clusterConfig.effectiveClusterConfig().node_id;
 const MIN_INTERVAL_SEC = 5;
 const MAX_BACKOFF_MS = 5 * 60 * 1000;
+// A host that was polled successfully a moment ago is most likely rebooting or briefly unreachable, not gone: retry it
+// at least every minute, so it is picked up soon after it is back. The 5 minute ceiling applies to hosts that have been
+// failing for longer than the window (or never answered since this process started).
+const RECENT_ONLINE_WINDOW_MS = 30 * 60 * 1000;
+const RECENT_BACKOFF_CAP_MS = 60 * 1000;
 
-/** Probe tiers: [probes, period ms]. The fast tier runs every poll. */
-const TIERS = {
-  linux: [
-    { name: 'fast', probes: ['stat', 'mem', 'load', 'temp', 'netdev', 'diskstats', 'gpu'], periodMs: 0 },
-    { name: 'medium', probes: ['df', 'ip'], periodMs: 60 * 1000 },
-    { name: 'slow', probes: ['services', 'system'], periodMs: 5 * 60 * 1000 },
-  ],
-  windows: [
-    { name: 'fast', probes: ['stat', 'mem', 'temp', 'netdev', 'diskstats', 'gpu'], periodMs: 0 },
-    { name: 'medium', probes: ['df'], periodMs: 2 * 60 * 1000 },
-    { name: 'slow', probes: ['ip', 'services', 'system'], periodMs: 15 * 60 * 1000 },
-  ],
-};
+/**
+ * How long to wait before retrying a failed poll: the interval doubled per consecutive failure (at most 64 times the
+ * interval), capped at 5 minutes, or at 1 minute while the host's last successful poll is within the last 30 minutes
+ * (never below the host's own interval, so a slow-polled host is not retried faster than it is normally polled).
+ * @param {number} intervalMs the host's poll interval
+ * @param {number} failures consecutive failures including this one
+ * @param {number|null} lastOkAt epoch ms of the last successful poll, or null
+ * @param {number} [now]
+ */
+/**
+ * Epoch ms of a `servers.last_seen` value (SQLite CURRENT_TIMESTAMP is UTC 'YYYY-MM-DD HH:MM:SS'; rqlite may return it as
+ * ISO text with a Z), or null when it is empty or unreadable. A time in the future is clamped to now.
+ */
+function parseLastSeen(value, now = Date.now()) {
+  if (typeof value !== 'string' || !value.trim()) return null;
+  const text = value.trim();
+  const iso = /^\d{4}-\d{2}-\d{2} \d/.test(text) ? text.replace(' ', 'T') : text;
+  const ms = Date.parse(/(Z|[+-]\d{2}:?\d{2})$/.test(iso) ? iso : `${iso}Z`);
+  return Number.isFinite(ms) ? Math.min(ms, now) : null;
+}
+
+function backoffMs(intervalMs, failures, lastOkAt, now = Date.now()) {
+  const recent = typeof lastOkAt === 'number' && now - lastOkAt <= RECENT_ONLINE_WINDOW_MS;
+  const cap = recent ? Math.min(MAX_BACKOFF_MS, Math.max(RECENT_BACKOFF_CAP_MS, intervalMs)) : MAX_BACKOFF_MS;
+  return Math.min(cap, intervalMs * 2 ** Math.min(failures, 6));
+}
 
 const log = (...a) => console.log('[Poller]', ...a);
 const warn = (...a) => console.warn('[Poller]', ...a);
+
+// --------------------------------------------------------- collection mode ---
+
+/** Current `os.collection_mode` (default legacy). Re-read when servers reload, at most every 15 s. */
+let collectionMode = DEFAULT_COLLECTION_MODE;
+let collectionModeAt = 0;
+let unknownCollectionMode = null;
+const shadowLimiter = new ShadowLogLimiter({ maxLines: 5, windowMs: 10 * 60 * 1000 });
+
+function getCollectionMode() {
+  return collectionMode;
+}
+
+/** Set the cached mode from a stored value (used by the refresh and by tests). */
+function setCollectionMode(value) {
+  collectionMode = parseCollectionMode(value).mode;
+  return collectionMode;
+}
+
+async function refreshCollectionMode(now = Date.now()) {
+  if (now - collectionModeAt < 15000) return collectionMode;
+  collectionModeAt = now;
+  try {
+    const rows = await query('SELECT value FROM app_config WHERE key = ?', [COLLECTION_MODE_KEY]);
+    const parsed = parseCollectionMode(rows[0] && rows[0].value);
+    if (parsed.unknown && parsed.value !== unknownCollectionMode) {
+      unknownCollectionMode = parsed.value;
+      warn(`unknown ${COLLECTION_MODE_KEY} "${parsed.value}"; using legacy collection`);
+    }
+    setCollectionMode(parsed.mode);
+  } catch (err) {
+    warn('collection mode read failed:', err.message);
+  }
+  return collectionMode;
+}
+
+/** The error text for a host whose platform is not an installed OS package, or null when it is. */
+function unknownPlatformError(platform) {
+  return findAdapter(platform) ? null : `Unknown platform "${platform}": install its OS package`;
+}
+
+/** The status update that marks such a host offline without touching a connection. */
+function unknownPlatformStatement(id, platform) {
+  return { sql: 'UPDATE servers SET is_online = 0, last_error = ? WHERE id = ?', params: [unknownPlatformError(platform), id] };
+}
 
 // ---------------------------------------------------------------- rqlite ---
 
@@ -190,6 +254,11 @@ class HostAgent {
     this.client = null;
     this.connecting = null;
     this.state = null; // counters from the previous poll
+    this.shadowState = null; // counters from the previous shadow (package-path) poll
+    this.shadowPolls = 0;
+    this.shadowDiffs = 0;
+    this.lastShadowDiff = null;
+    this.lastShadowError = null;
     this.hashes = new Map();
     this.tierLast = {};
     this.started = Date.now();
@@ -201,6 +270,11 @@ class HostAgent {
     this.offlineNotified = false;
     this.busy = false;
     this.lastPollAt = null;
+    /**
+     * Epoch ms of the last successful poll; decides how fast a failing host is retried. Seeded from servers.last_seen
+     * (written by whichever node polled last) so the 30-minute window survives a poller restart or a leader change.
+     */
+    this.lastOkAt = parseLastSeen(row.last_seen);
     this.lastDurationMs = null;
     this.lastError = null;
     this.polls = 0;
@@ -214,15 +288,20 @@ class HostAgent {
       log(`${row.name}: connection settings changed, reconnecting`);
       this.close();
       this.state = null;
+      this.shadowState = null;
+      // The cached state held what the slow tier read (CPU model, core count, services), so that tier has to run again
+      // on the next poll; otherwise the host reports `Unknown` for minutes (5 on Linux, 15 on Windows) after a re-provision.
+      this.tierLast = {};
     }
   }
 
   get platform() {
-    return this.row.platform === 'windows' ? 'windows' : 'linux';
+    return this.row.platform || 'linux';
   }
 
   get intervalMs() {
-    const def = this.platform === 'windows' ? 30 : 15;
+    const adapter = findAdapter(this.platform);
+    const def = adapter ? adapter.defaultPollIntervalSec : 15;
     return Math.max(MIN_INTERVAL_SEC, Number(this.row.poll_interval_sec) || def) * 1000;
   }
 
@@ -348,11 +427,11 @@ class HostAgent {
       this.shellVerifiedAt = 0;
     }
     if (Date.now() - (this.shellVerifiedAt || 0) > 5 * 60 * 1000) {
-      const windowsHost = this.platform === 'windows';
+      const adapter = getAdapter(this.platform);
       // A Windows script travels on stdin, never on the command line (see collect/windows execScript).
-      const verify = windowsHost ? windows.execScript(WINDOWS_SHELL_VERIFY_COMMAND) : { command: SHELL_VERIFY_COMMAND, stdin: undefined };
+      const verify = adapter.shellVerify.invocation();
       const r = await this.execOn(this.shellClient, verify.command, { stdin: verify.stdin, timeoutMs: 30000 });
-      const v = windowsHost ? parseWindowsShellVerification(r.stdout, this.row.shell_user) : parseShellVerification(r.stdout, this.row.shell_user);
+      const v = adapter.shellVerify.parse(r.stdout, this.row.shell_user);
       if (!v.ok) {
         try { this.shellClient.end(); } catch { /* ignore */ }
         this.shellClient = null;
@@ -493,7 +572,7 @@ class HostAgent {
   /** Probes due this poll; marks their tiers as run. */
   dueProbes(now, forceAll) {
     const probes = [];
-    for (const tier of TIERS[this.platform]) {
+    for (const tier of getAdapter(this.platform).collector.tiers) {
       const last = this.tierLast[tier.name];
       let due;
       // Forced/initial polls refresh everything except tiers with an initial delay, which keep their own schedule.
@@ -511,22 +590,38 @@ class HostAgent {
   async poll({ forceAll = false } = {}) {
     this.busy = true;
     const started = Date.now();
-    const lib = this.platform === 'windows' ? windows : linux;
     const gen0 = this.generation || 0;
     try {
+      const problem = unknownPlatformError(this.platform);
+      if (problem) {
+        // Not polled until an OS package with this id is installed; the next server reload retries, so installing it
+        // later heals the host without a poller restart.
+        this.lastError = problem;
+        this.nextDue = Date.now() + Math.min(this.intervalMs, 60_000);
+        if (leader) await executeBatch([unknownPlatformStatement(this.id, this.platform)]).catch(e => warn('status update failed:', e.message));
+        return;
+      }
+      const adapter = getAdapter(this.platform);
       const client = await this.ensureConnected();
       // First poll after (re)connecting collects everything so widgets fill in.
       const probes = this.dueProbes(started, forceAll || this.polls === 0);
+      // legacy is the default; package uses the package probe file and normalizer. A package with no legacy path
+      // (a third-party OS) always collects through its package.
+      const mode = getCollectionMode();
+      const legacy = adapter.collector.legacy;
+      const usePackage = mode === 'package' || !legacy;
+      const path = usePackage ? adapter.collector : legacy;
       // Linux sends the script on stdin as well; only the command line differs.
-      const inv = this.platform === 'windows' ? windows.buildCommand(probes) : { command: linux.buildCommand(probes), stdin: linux.SCRIPT };
+      const inv = path.buildInvocation(probes);
       const r = await this.execOn(client, inv.command, { stdin: inv.stdin, timeoutMs: 45000 });
       if (r.timedOut) throw new Error(`collection timed out after ${r.durationMs} ms`);
-      const raw = lib.splitSections(r.stdout);
+      const raw = path.splitSections(r.stdout);
       if (!Object.keys(raw).length) {
         throw new Error(`no output from collector (exit ${r.exitCode}): ${(r.stderr || '').trim().slice(0, 200)}`);
       }
-      const snap = lib.buildSnapshot(raw, this.state, Date.now());
+      const snap = path.buildSnapshot(raw, this.state, Date.now());
       this.state = snap.state;
+      const shadow = mode === 'shadow' && !!legacy;
 
       const stmts = store.buildPollStatements(this.id, snap, Date.now(), this.hashes);
       // Wake-on-LAN MACs: filled from the host's NICs while still unset.
@@ -568,20 +663,23 @@ class HostAgent {
       }
 
       this.failures = 0;
+      this.lastOkAt = Date.now();
       this.lastError = null;
       this.polls++;
       this.lastDurationMs = Date.now() - started;
       this.nextDue = started + this.intervalMs;
+      if (shadow) await this.runShadow(adapter, probes, snap);
       this.collectPackages(client, forceAll || this.polls === 1);
     } catch (err) {
       this.failures++;
       this.lastError = err.message;
-      const backoff = Math.min(MAX_BACKOFF_MS, this.intervalMs * 2 ** Math.min(this.failures, 6));
+      const backoff = backoffMs(this.intervalMs, this.failures, this.lastOkAt);
       this.nextDue = Date.now() + backoff;
       warn(`${this.row.name}: poll failed (${this.failures}x, retry in ${Math.round(backoff / 1000)}s): ${err.message}`);
       // A failed exec usually means a dead connection; start clean next time.
       this.close();
       this.state = null;
+      this.shadowState = null;
       this.tierLast = {};
       this.polls = 0;
       const offline = this.failures >= 2 || err.code === 'HOST_KEY_MISMATCH' ? 0 : 1;
@@ -597,12 +695,56 @@ class HostAgent {
     }
   }
 
+  /**
+   * Shadow mode: run the package path on the same poll and compare it with the legacy snapshot that was written.
+   * It keeps its own counter state, never touches the legacy result, and a failure is only logged. Returns the
+   * legacy snapshot unchanged (the caller can rely on that even when the package path throws).
+   */
+  async runShadow(adapter, probes, legacySnap) {
+    this.shadowPolls = (this.shadowPolls || 0) + 1;
+    try {
+      // With no state of its own yet the package path needs every immediate tier, not just what the legacy schedule made due.
+      const first = this.shadowState ? [] : firstShadowProbes(adapter.collector.tiers);
+      const inv = adapter.collector.buildInvocation(first.length ? first : probes);
+      const r = await this.execOn(this.client, inv.command, { stdin: inv.stdin, timeoutMs: 45000 });
+      if (r.timedOut) throw new Error(`shadow collection timed out after ${r.durationMs} ms`);
+      const raw = adapter.collector.splitSections(r.stdout);
+      if (!Object.keys(raw).length) {
+        throw new Error(`no output from shadow collector (exit ${r.exitCode}): ${(r.stderr || '').trim().slice(0, 200)}`);
+      }
+      const snap = adapter.collector.buildSnapshot(raw, this.shadowState, Date.now());
+      this.shadowState = snap.state;
+      const diffs = compareSnapshots(legacySnap, snap, { skipMissingInLegacy: first.length > 0 });
+      if (diffs.length) {
+        this.shadowDiffs = (this.shadowDiffs || 0) + diffs.length;
+        this.lastShadowDiff = { at: new Date().toISOString(), count: diffs.length, sample: diffs.slice(0, 5) };
+        const allowed = shadowLimiter.take(this.id, Math.min(diffs.length, 5));
+        if (allowed > 0) {
+          warn(`${this.row.name}: shadow collection differs in ${diffs.length} field(s): ${diffs.slice(0, allowed).join('; ')}`);
+        }
+      }
+      this.lastShadowError = null;
+    } catch (err) {
+      // A broken package path is what shadow mode is meant to reveal, but it must never affect the legacy result.
+      this.lastShadowError = String((err && err.message) || err).slice(0, 300);
+      warn(`${this.row.name}: shadow collection failed (legacy result unaffected): ${this.lastShadowError}`);
+    }
+    return legacySnap;
+  }
+
   status() {
-    return {
+    const status = {
       id: this.id, name: this.row.name, platform: this.platform, connected: !!this.client,
       intervalSec: this.intervalMs / 1000, failures: this.failures, lastPollAt: this.lastPollAt,
       lastDurationMs: this.lastDurationMs, lastError: this.lastError, nextDueInSec: Math.max(0, Math.round((this.nextDue - Date.now()) / 1000)),
     };
+    if (getCollectionMode() === 'shadow') {
+      status.shadowPolls = this.shadowPolls || 0;
+      status.shadowDiffs = this.shadowDiffs || 0;
+      status.lastShadowDiff = this.lastShadowDiff || null;
+      if (this.lastShadowError) status.lastShadowError = this.lastShadowError;
+    }
+    return status;
   }
 }
 
@@ -703,6 +845,7 @@ async function dispatchNtfy(now) {
 }
 
 async function syncServers() {
+  await refreshCollectionMode();
   const rows = await query(
     'SELECT id, name, hostname, ssh_port, ssh_user, ssh_key_id, shell_user, shell_key_id, platform, poll_enabled, poll_interval_sec, ' +
     'is_online, last_seen, host_key_fingerprint, poll_requested_at, capabilities FROM servers');
@@ -864,6 +1007,8 @@ async function main() {
     log('waiting for the database schema (the web app creates it on startup)...');
     await new Promise(r => setTimeout(r, 3000));
   }
+  // The installed OS packages, so adapters come from the effective package (built-ins stay available regardless).
+  startInstalledRefresh(query);
   setInterval(tick, TICK_MS);
   tick();
 }
@@ -882,4 +1027,9 @@ if (require.main === module) {
   main();
 }
 
-module.exports = { HostAgent, TIERS };
+module.exports = {
+  HostAgent, unknownPlatformError, unknownPlatformStatement,
+  getCollectionMode, setCollectionMode, refreshCollectionMode, parseCollectionMode,
+};
+module.exports.backoffMs = backoffMs;
+module.exports.parseLastSeen = parseLastSeen;

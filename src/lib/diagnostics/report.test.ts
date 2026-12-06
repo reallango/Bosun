@@ -103,7 +103,7 @@ describe('buildDiagnosticsReport', () => {
     expect(report.level).toBe('basic');
     expect(report.bosun).toEqual({
       version: '0.3.0', commit: 'abcdef0', channel: 'dev', imageTag: 'sha-abcdef0', uptimeSec: expect.any(Number),
-      nodeVersion: process.version, platform: process.platform, arch: process.arch, schemaVersion: 31, widgetApiLevel: 25,
+      nodeVersion: process.version, platform: process.platform, arch: process.arch, schemaVersion: 31, widgetApiLevel: 26,
     });
     expect(report.pageWidgets).toEqual([
       { type: 'cpu_memory', version: '0.0.1' },
@@ -130,7 +130,7 @@ describe('buildDiagnosticsReport', () => {
       update: null,
     });
     expect(report.servers).toEqual({
-      total: 3, online: 2, offline: 1, linux: 2, windows: 1,
+      total: 3, online: 2, offline: 1, linux: 2, windows: 1, platforms: { linux: 2, windows: 1 },
       os: [
         { label: 'Debian 12', count: 1 },
         { label: 'Ubuntu 24.04', count: 1 },

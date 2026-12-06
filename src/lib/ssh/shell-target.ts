@@ -2,15 +2,14 @@ import { getMasterKey } from '@/lib/secrets';
 import { rqlite } from '@/lib/db/rqlite-client';
 import { decrypt } from '@/lib/crypto/keys';
 import { sshPool, type SSHConnectionConfig } from '@/lib/ssh/connection-pool';
-import { SHELL_VERIFY_COMMAND, parseShellVerification } from '@/lib/ssh/shell-account';
-import { WINDOWS_SHELL_VERIFY_COMMAND, parseWindowsShellVerification } from '@/lib/ssh/windows-shell-account';
-import { execScript, cleanPowerShellOutput } from '@/lib/collect/windows';
+import { getAdapter } from '@/lib/os/registry';
+import type { PlatformId } from '@/lib/os/platforms';
 import type { CommandResult, ExecOptions } from '@/lib/ssh/connection-pool';
 
 export interface ShellTarget {
   id: string;
   name: string;
-  platform: 'linux' | 'windows';
+  platform: PlatformId;
   config: SSHConnectionConfig;
 }
 
@@ -41,7 +40,7 @@ export async function loadShellTarget(serverId: string): Promise<ShellTarget> {
   return {
     id: String(id),
     name: String(name),
-    platform: platform === 'windows' ? 'windows' : 'linux',
+    platform: getAdapter(typeof platform === 'string' ? platform : null).id,
     config: {
       host: String(hostname),
       port: Number(port) || 22,
@@ -66,15 +65,14 @@ export async function assertShellAccountSafe(target: ShellTarget): Promise<void>
   if (last && Date.now() - last < VERIFIED_FOR_MS) return;
   verifiedAt.delete(key);
   let stdout = '';
+  const adapter = getAdapter(target.platform);
   try {
-    const inv = target.platform === 'windows' ? execScript(WINDOWS_SHELL_VERIFY_COMMAND) : { command: SHELL_VERIFY_COMMAND, stdin: undefined };
-    stdout = (await sshPool.executeCommand(target.id, target.config, inv.command, { stdin: inv.stdin, timeoutMs: target.platform === 'windows' ? 30_000 : 15_000 })).stdout;
+    const inv = adapter.shellVerify.invocation();
+    stdout = (await sshPool.executeCommand(target.id, target.config, inv.command, { stdin: inv.stdin, timeoutMs: adapter.shellVerify.timeoutMs })).stdout;
   } catch (err) {
     throw new ShellUnavailableError(`Could not log in as the shell account: ${String(err).slice(0, 160)}`, 502, 'SHELL_LOGIN_FAILED');
   }
-  const v = target.platform === 'windows'
-    ? parseWindowsShellVerification(stdout, target.config.username)
-    : parseShellVerification(stdout, target.config.username);
+  const v = adapter.shellVerify.parse(stdout, target.config.username);
   if (!v.ok) {
     await sshPool.drainServer(target.id);
     throw new ShellUnavailableError(`The shell account is not safe to use: ${v.problems.join('; ')}`, 409, 'SHELL_ACCOUNT_UNSAFE');
@@ -87,7 +85,8 @@ export async function assertShellAccountSafe(target: ShellTarget): Promise<void>
  * host on stdin); on Linux a POSIX shell command. Output is cleaned of PowerShell's XML wrapper.
  */
 export async function runOnShellTarget(target: ShellTarget, command: string, opts: ExecOptions = {}): Promise<CommandResult> {
-  const inv = target.platform === 'windows' ? execScript(command) : { command, stdin: opts.stdin };
+  const adapter = getAdapter(target.platform);
+  const inv = adapter.execInvocation(command, { stdin: opts.stdin });
   const r = await sshPool.executeCommand(target.id, target.config, inv.command, { ...opts, stdin: inv.stdin });
-  return target.platform === 'windows' ? { ...r, stdout: cleanPowerShellOutput(r.stdout), stderr: cleanPowerShellOutput(r.stderr) } : r;
+  return { ...r, stdout: adapter.cleanOutput(r.stdout), stderr: adapter.cleanOutput(r.stderr) };
 }

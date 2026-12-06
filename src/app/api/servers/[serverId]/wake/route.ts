@@ -6,7 +6,8 @@ import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { setConfig } from '@/lib/db/migrations';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { normalizeMac, formatMac, sendMagicPacket, broadcastForIp, WOL_PORT } from '@/lib/network/wake-on-lan';
-import { wakeViaLinuxHost, wakeViaWindowsHost, wolInstallPlanLinux, wolInstallPlanWindows, HostWakeOutcome } from '@/lib/network/host-wol';
+import { HostWakeOutcome } from '@/lib/network/host-wol';
+import { getWebAdapter } from '@/lib/os/web';
 import { resolveWolSender } from '@/lib/network/node-host';
 import { sshPool, loadServerTarget, CommandResult } from '@/lib/ssh/connection-pool';
 import { execScript } from '@/lib/ssh/platform';
@@ -24,7 +25,7 @@ const WAKE_FAILED = 424;
 
 interface SenderCtx {
   server: { id: string; name: string; hostname: string; os_type: string | null };
-  platform: 'linux' | 'windows';
+  platform: string;
   run: (cmd: string) => Promise<CommandResult>;
   runPS: (script: string) => Promise<CommandResult>;
 }
@@ -130,12 +131,15 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const outcomes: HostWakeOutcome[] = [];
     try {
       ctx = await senderContext(sender.serverId);
+      const wol = getWebAdapter(ctx.platform).wol;
       for (const mac of formatted) {
-        outcomes.push(ctx.platform === 'windows'
-          ? await wakeViaWindowsHost(ctx.runPS, mac, broadcast, WOL_PORT)
-          : await wakeViaLinuxHost(ctx.run, mac, broadcast, WOL_PORT));
+        outcomes.push(await wol.wake(ctx, mac, broadcast, WOL_PORT));
       }
     } catch (err) {
+      if ((err as { code?: unknown })?.code === 'UNKNOWN_PLATFORM') {
+        const message = err instanceof Error ? err.message : String(err);
+        return NextResponse.json({ error: { message, code: 'UNKNOWN_PLATFORM' } }, { status: 409 });
+      }
       const message = err instanceof Error ? err.message : String(err);
       // In auto mode the host is the one this node runs on; if SSH to it fails
       // anyway, the container is the next best sender.
@@ -166,6 +170,9 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       },
     }, { status: WAKE_FAILED });
   } catch (error) {
+    if ((error as { code?: unknown })?.code === 'UNKNOWN_PLATFORM') {
+      return NextResponse.json({ error: { message: error instanceof Error ? error.message : 'Unknown platform', code: 'UNKNOWN_PLATFORM' } }, { status: 409 });
+    }
     console.error('Wake-on-LAN error:', error);
     return NextResponse.json({ error: { message: error instanceof Error ? error.message : 'Internal server error', code: 'INTERNAL_ERROR' } }, { status: 500 });
   }
@@ -193,22 +200,18 @@ async function wakeFromContainer(auth: any, serverId: string, macs: string[], br
 
 /** Install the `wakeonlan` utility on the sending server. */
 async function installWol(auth: any, ctx: SenderCtx) {
-  const plan = ctx.platform === 'windows' ? wolInstallPlanWindows() : wolInstallPlanLinux(ctx.server.os_type);
-  if (!plan.supported || !plan.command) {
-    return NextResponse.json({ error: { message: plan.note || 'Automatic installation is not supported on this host.', code: 'WOL_INSTALL_UNSUPPORTED' } }, { status: 400 });
+  const result = await getWebAdapter(ctx.platform).wol.install(ctx, ctx.server.os_type);
+  if (!result.supported) {
+    return NextResponse.json({ error: { message: result.note || 'Automatic installation is not supported on this host.', code: 'WOL_INSTALL_UNSUPPORTED' } }, { status: 400 });
   }
-  // Root installs directly; otherwise non-interactive sudo fails fast instead of hanging.
-  const asRoot = (await ctx.run('id -u')).stdout.trim() === '0';
-  const r = await ctx.run(asRoot ? plan.command : `sudo -n ${plan.command}`);
-  if (r.exitCode !== 0) {
-    const detail = (r.stderr || r.stdout).trim() || `exit code ${r.exitCode}`;
-    await logAudit({ userId: auth.userId, action: AuditActions.SERVER_WOL_INSTALL, status: 'failure', details: JSON.stringify({ host: ctx.server.hostname, error: detail }) });
-    return NextResponse.json({ error: { message: `Install failed on ${ctx.server.name}: ${detail}. You can also install wakeonlan manually on the host.`, code: 'WOL_INSTALL_FAILED' } }, { status: WAKE_FAILED });
+  if (result.error) {
+    await logAudit({ userId: auth.userId, action: AuditActions.SERVER_WOL_INSTALL, status: 'failure', details: JSON.stringify({ host: ctx.server.hostname, error: result.error }) });
+    return NextResponse.json({ error: { message: `Install failed on ${ctx.server.name}: ${result.error}. You can also install wakeonlan manually on the host.`, code: 'WOL_INSTALL_FAILED' } }, { status: WAKE_FAILED });
   }
-  const installed = (await ctx.run('command -v wakeonlan >/dev/null 2>&1 && echo INSTALLED || echo MISSING')).stdout.includes('INSTALLED');
+  const installed = result.installed;
   await setConfig(`wol.installed.${ctx.server.id}`, installed ? 'true' : 'false');
   await logAudit({ userId: auth.userId, action: AuditActions.SERVER_WOL_INSTALL, status: installed ? 'success' : 'failure',
-    details: JSON.stringify({ host: ctx.server.hostname, command: plan.command, installed }) });
+    details: JSON.stringify({ host: ctx.server.hostname, command: result.command, installed }) });
   if (!installed) {
     return NextResponse.json({ error: { message: `Install finished on ${ctx.server.name} but wakeonlan is still missing.`, code: 'WOL_INSTALL_FAILED' } }, { status: WAKE_FAILED });
   }

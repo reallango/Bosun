@@ -5,6 +5,8 @@ const url = require('url');
 const WebSocket = require('ws');
 const crypto = require('crypto');
 const sshHelpers = require('./src/lib/collect/ssh');
+const { getAdapter } = require('./src/lib/os/registry');
+const { startInstalledRefresh } = require('./src/lib/os/db-source');
 const { clientIpFromHeaders } = require('./src/lib/net/client-ip');
 
 const PORT = process.env.WS_PORT || 3002;
@@ -108,6 +110,20 @@ async function queryRqlite(sql, params = []) {
   }
 }
 
+// The installed OS packages as objects, for the adapter source (queryRqlite returns bare value arrays).
+async function queryOsPackages(sql) {
+  const res = await fetch(`http://${RQLITE_HOST}/db/query`, {
+    method: 'POST',
+    headers: { ...rqliteAuthHeaders(), 'Content-Type': 'application/json' },
+    body: JSON.stringify([[sql]]),
+  });
+  const json = await res.json();
+  const result = json.results?.[0];
+  if (result?.error) throw new Error(result.error);
+  const columns = result?.columns || [];
+  return (result?.values || []).map(row => Object.fromEntries(columns.map((c, i) => [c, row[i]])));
+}
+
 // Append an audit record (best effort; never throws).
 async function auditLog(entry) {
   try {
@@ -145,7 +161,8 @@ async function connectToServer(serverId, sshUser, sshPassword) {
   const server = servers[0];
   const serverHostname = server[1];
   const sshPort = server[2] || 22;
-  const platform = server[3] || 'linux';
+  // An id with no installed OS package is refused before opening SSH; the caller sends the message and closes.
+  const platform = getAdapter(server[3] || 'linux').id;
   const pinned = server[4] || undefined;
 
   const client = await sshHelpers.connect({
@@ -510,6 +527,7 @@ wss.on('connection', async (ws, req) => {
     // Open a PTY. Windows hosts get an interactive PowerShell session; Linux
     // hosts get their login shell. Everything downstream (stream, reattach,
     // buffer, resize) is transport-agnostic once a stream exists.
+    const adapter = getAdapter(connected.platform);
     const openPty = (err, stream) => {
       if (err) {
         sendToSession(session, '\r\n*** SSH shell failed: ' + err.message + ' ***\r\n');
@@ -522,10 +540,8 @@ wss.on('connection', async (ws, req) => {
       session.stream = stream;
       // Windows sessions have no MOTD/"Last login" preamble, so only Linux
       // needs the post-login screen clear.
-      let loginBannerCleared = connected.platform === 'windows';
-      sendToSession(session, connected.platform === 'windows'
-        ? '\r\n\x1b[32mConnected to server via PowerShell\x1b[0m\r\n\r\n'
-        : '\r\n\x1b[32mConnected to server via SSH\x1b[0m\r\n\r\n');
+      let loginBannerCleared = !adapter.terminal.clearLoginBanner;
+      sendToSession(session, adapter.terminal.banner);
 
       // Flush input buffered while the session was starting, then route all
       // further input straight to the stream.
@@ -573,10 +589,10 @@ wss.on('connection', async (ws, req) => {
       // A package's terminal: its one command through the host's SSH session (the person's own login).
       sendToSession(session, '\r\n\x1b[36mOpening ' + cmdLabel + '...\x1b[0m\r\n');
       connected.client.exec(command, { pty: { term: 'xterm-256color', cols: 80, rows: 24 } }, openPty);
-    } else if (connected.platform === 'windows') {
+    } else if (adapter.terminal.command) {
       // exec() gives a stream we can drive directly; with a pty, powershell.exe
       // renders an interactive prompt (client.shell() would run cmd.exe).
-      connected.client.exec('powershell -NoLogo -NoProfile', { pty: { term: 'xterm-256color', cols: 80, rows: 24 } }, openPty);
+      connected.client.exec(adapter.terminal.command, { pty: { term: 'xterm-256color', cols: 80, rows: 24 } }, openPty);
     } else {
       connected.client.shell({ term: 'xterm-256color', cols: 80, rows: 24 }, openPty);
     }
@@ -589,6 +605,9 @@ wss.on('connection', async (ws, req) => {
     if (sshSessions.get(sessionKey) === session) destroySession(sessionKey);
   }
 });
+
+// The installed OS packages, so the terminal and API terminal use the effective adapter.
+startInstalledRefresh(queryOsPackages);
 
 // Loopback only by default: browsers reach this through nginx on port 3042.
 server.listen(PORT, process.env.BOSUN_INTERNAL_HOST || '127.0.0.1', () => {

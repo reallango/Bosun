@@ -1,0 +1,191 @@
+#!/bin/sh
+# Bosun FreeBSD collection probes: prints canonical JSON sections under @@BOSUN markers.
+#
+# The normalizer is `canonical`, so this script prints the shapes core stores (see
+# docs/plans/os-packages-phase-4.md). Cumulative counters are declared with their unit and core diffs
+# them between polls:
+#   stat      kern.cp_time, in ticks (1 tick = 1 ms on FreeBSD)
+#   mem       hw.physmem and vm.stats.vm.* pages
+#   netdev    netstat -ibn byte counters
+#   diskstats iostat -x -I -d cumulative kilobyte counters
+#   df        df -P -k (1024-blocks)
+#   ip        ifconfig -a
+#   services  service -e
+#   system    uname / freebsd-version / sysctl
+#
+# NOT verified on a real FreeBSD host. The tests run this file with stubbed commands; see README.md.
+
+export LC_ALL=C
+
+m() { printf '\n@@BOSUN %s\n' "$1"; }
+have() { command -v "$1" >/dev/null 2>&1; }
+
+json_escape() {
+  printf '%s' "$1" | sed 's/\\/\\\\/g;s/"/\\"/g'
+}
+
+for p in "$@"; do
+case "$p" in
+stat)
+  m stat
+  ncpu=$(sysctl -n hw.ncpu 2>/dev/null)
+  case "$ncpu" in ''|*[!0-9]*) ncpu=1 ;; esac
+  ct=$(sysctl -n kern.cp_time 2>/dev/null)
+  if [ -n "$ct" ]; then
+    printf '%s\n' "$ct" | awk -v threads="$ncpu" '
+      {
+        total = 0
+        for (i = 1; i <= NF; i++) total += $i
+        # user nice sys intr idle: idle is the last of the five counters
+        idle = $NF
+        printf "{\"unit\":\"ticks\",\"idle\":%d,\"total\":%d,\"threads\":%d}\n", idle, total, threads
+      }'
+  fi
+  ;;
+mem)
+  m mem
+  total=$(sysctl -n hw.physmem 2>/dev/null)
+  page=$(sysctl -n hw.pagesize 2>/dev/null)
+  free=$(sysctl -n vm.stats.vm.v_free_count 2>/dev/null)
+  inactive=$(sysctl -n vm.stats.vm.v_inactive_count 2>/dev/null)
+  cache=$(sysctl -n vm.stats.vm.v_cache_count 2>/dev/null)
+  swaptotal=$(sysctl -n vm.swap_total 2>/dev/null)
+  case "$page" in ''|*[!0-9]*) page=4096 ;; esac
+  case "$free" in ''|*[!0-9]*) free=0 ;; esac
+  case "$inactive" in ''|*[!0-9]*) inactive=0 ;; esac
+  case "$cache" in ''|*[!0-9]*) cache=0 ;; esac
+  case "$swaptotal" in ''|*[!0-9]*) swaptotal=0 ;; esac
+  case "$total" in ''|*[!0-9]*) total=0 ;; esac
+  if [ "$total" -gt 0 ]; then
+    awk -v total="$total" -v page="$page" -v free="$free" -v inactive="$inactive" -v cache="$cache" -v swaptotal="$swaptotal" '
+      BEGIN {
+        totalMB = int(total / 1048576 + 0.5)
+        availableMB = int(((free + inactive + cache) * page) / 1048576 + 0.5)
+        usedMB = totalMB - availableMB
+        if (usedMB < 0) usedMB = 0
+        cachedMB = int((cache * page) / 1048576 + 0.5)
+        swapTotalMB = int(swaptotal / 1048576 + 0.5)
+        printf "{\"totalMB\":%d,\"availableMB\":%d,\"usedMB\":%d,\"cachedMB\":%d,\"swapTotalMB\":%d}\n", totalMB, availableMB, usedMB, cachedMB, swapTotalMB
+      }'
+  fi
+  ;;
+temp)
+  m temp
+  t=$(sysctl -n dev.cpu.0.temperature 2>/dev/null)
+  if [ -n "$t" ]; then
+    c=$(printf '%s' "$t" | sed 's/[[:space:]]*C[[:space:]]*$//;s/[[:space:]]*$//')
+    case "$c" in
+      ''|*[!0-9.]*) printf '{"celsius":null}\n' ;;
+      *) printf '{"celsius":%s,"source":"dev.cpu.0"}\n' "$c" ;;
+    esac
+  else
+    printf '{"celsius":null}\n'
+  fi
+  ;;
+netdev)
+  m netdev
+  netstat -ibn 2>/dev/null | awk '
+    BEGIN { printf "{\"unit\":\"bytes\",\"interfaces\":["; sep = "" }
+    $3 ~ /^<Link/ {
+      name = $1; rx = $8; tx = $11
+      virt = (name ~ /^lo/) ? "true" : "false"
+      printf "%s{\"name\":\"%s\",\"rx\":%s,\"tx\":%s,\"virtual\":%s}", sep, name, rx, tx, virt
+      sep = ","
+    }
+    END { printf "]}\n" }'
+  ;;
+diskstats)
+  # `iostat -x -I -d` prints cumulative counters (kr/i and kw/i are kilobytes since boot), which is what the
+  # canonical section wants. Optical drives, pass-through devices and memory disks are left out.
+  m diskstats
+  iostat -x -I -d 2>/dev/null | awk '
+    BEGIN { printf "{\"unit\":\"bytes\",\"devices\":["; sep = "" }
+    NR > 2 && $1 !~ /^(cd|pass|md)[0-9]*$/ && NF >= 5 {
+      printf "%s{\"name\":\"%s\",\"read\":%.0f,\"write\":%.0f}", sep, $1, $4 * 1024, $5 * 1024
+      sep = ","
+    }
+    END { printf "]}\n" }'
+  ;;
+df)
+  m df
+  df -P -k 2>/dev/null | awk '
+    BEGIN { printf "["; sep = "" }
+    NR == 1 { next }
+    NF >= 6 {
+      mount = $6
+      for (i = 7; i <= NF; i++) mount = mount " " $i
+      capacity = $5
+      gsub(/%/, "", capacity)
+      printf "%s{\"filesystem\":\"%s\",\"sizeMB\":%d,\"usedMB\":%d,\"availableMB\":%d,\"usagePercent\":%s,\"mountPoint\":\"%s\"}", sep, $1, $2 / 1024, $3 / 1024, $4 / 1024, capacity, mount
+      sep = ","
+    }
+    END { printf "]\n" }'
+  ;;
+ip)
+  m ip
+  server_ip=$(printf '%s' "${SSH_CONNECTION:-}" | awk '{ print $3 }')
+  if [ -n "$server_ip" ]; then sip="\"$server_ip\""; else sip="null"; fi
+  ifconfig -a 2>/dev/null | awk -v sip="$sip" '
+    BEGIN { printf "{\"serverIp\":%s,\"interfaces\":[", sip; sep = ""; def = 0 }
+    /^[A-Za-z0-9_.-]+:/ {
+      if (name != "") emit()
+      name = $1; sub(/:$/, "", name)
+      mtu = 0; mac = ""; state = "UNKNOWN"; n4 = 0; n6 = 0; up = 0
+      for (i = 1; i <= NF; i++) if ($i == "mtu") mtu = $(i + 1) + 0
+      if ($0 ~ /<UP/) { up = 1; state = "UP" }
+      next
+    }
+    $1 == "ether" { mac = $2 }
+    $1 == "inet" { n4++; v4[n4] = $2 }
+    $1 == "inet6" { n6++; v6[n6] = $2 }
+    function emit(  i, s4, s6, phys, dflt) {
+      if (name == "") return
+      phys = (name ~ /^lo/) ? "false" : "true"
+      dflt = "false"
+      if (def == 0 && phys == "true" && up == 1 && n4 > 0) { def = 1; dflt = "true" }
+      s4 = ""
+      for (i = 1; i <= n4; i++) s4 = s4 (i > 1 ? "," : "") "\"" v4[i] "\""
+      s6 = ""
+      for (i = 1; i <= n6; i++) s6 = s6 (i > 1 ? "," : "") "\"" v6[i] "\""
+      printf "%s{\"name\":\"%s\",\"state\":\"%s\",\"mtu\":%d,\"macAddress\":\"%s\",\"ipv4\":[%s],\"ipv6\":[%s],\"physical\":%s,\"wireless\":false,\"default\":%s}", sep, name, state, mtu, mac, s4, s6, phys, dflt
+      sep = ","
+    }
+    END { if (name != "") emit(); printf "]}\n" }'
+  ;;
+services)
+  m services
+  printf '['
+  sep=''
+  for f in $(service -e 2>/dev/null); do
+    n=${f##*/}
+    # Bosun polls as an unprivileged account, and rc scripts read root-owned pid files (/var/run/cron.pid is mode 600), so
+    # `onestatus` fails with "Permission denied" for a daemon that is running. Fall back to the process table then.
+    out=$(service "$n" onestatus 2>&1); rc=$?
+    if [ "$rc" -eq 0 ]; then st=running
+    elif printf '%s' "$out" | grep -q 'Permission denied' && pgrep -x "$n" >/dev/null 2>&1; then st=running
+    else st=stopped; fi
+    printf '%s{"name":"%s","status":"%s","description":"","enabled":true}' "$sep" "$n" "$st"
+    sep=','
+  done
+  printf ']\n'
+  ;;
+system)
+  m system
+  ver=''
+  if [ -r /etc/os-release ] && grep -qi '^ID="\{0,1\}freebsd"\{0,1\}$' /etc/os-release 2>/dev/null; then
+    ver=$(sed -n 's/^VERSION_ID="\{0,1\}\([^"]*\)"\{0,1\}[[:space:]]*$/\1/p' /etc/os-release | head -n 1)
+  fi
+  [ -n "$ver" ] || ver=$(freebsd-version -u 2>/dev/null | head -n 1)
+  kernel=$(uname -r 2>/dev/null)
+  arch=$(uname -m 2>/dev/null)
+  host=$(hostname 2>/dev/null)
+  model=$(sysctl -n hw.model 2>/dev/null)
+  ncpu=$(sysctl -n hw.ncpu 2>/dev/null)
+  case "$ncpu" in ''|*[!0-9]*) ncpu=1 ;; esac
+  printf '{"name":"FreeBSD","id":"freebsd","version":"%s","prettyName":"FreeBSD %s","kernel":"%s","architecture":"%s","hostname":"%s","cpuModel":"%s","cpuThreads":%d,"cpuCores":%d}\n' \
+    "$(json_escape "$ver")" "$(json_escape "$ver")" "$(json_escape "$kernel")" "$(json_escape "$arch")" \
+    "$(json_escape "$host")" "$(json_escape "$model")" "$ncpu" "$ncpu"
+  ;;
+esac
+done
+m end

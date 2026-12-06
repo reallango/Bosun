@@ -5,6 +5,14 @@ import { ok, fail, failFrom } from '@/lib/api/response';
 import { sanitizeCustomWidget, withoutSpec } from '@/lib/widgets/custom-widget-input';
 import { minSizesProblem, readMinSize, readMinSizes } from '@/lib/widgets/min-sizes';
 import { markCatalogChanged } from '@/lib/mcp/list-changed';
+import { supportsOfRow, type CustomWidgetRow } from '@/components/widgets/registry-loader';
+import { LEGACY_PLATFORM_IDS, SUPPORT_COLUMNS, SUPPORT_COLUMNS_SQL } from '@/lib/widgets/runtime/legacy-keys';
+
+/** The row as the browser gets it: no spec and no package manifest, plus the derived platform list. */
+function publicWidget(row: CustomWidgetRow) {
+  const { package_manifest: _manifest, ...rest } = row;
+  return { ...withoutSpec(rest), supports: supportsOfRow(row) };
+}
 
 /**
  * Admin management of one database-defined widget type: rename, resize
@@ -17,9 +25,11 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   if (auth instanceof NextResponse) return auth;
   const { type } = await params;
   try {
-    const res = await rqlite.query('SELECT * FROM custom_widgets WHERE type = ?', [type]);
+    const res = await rqlite.query('SELECT w.*, p.manifest AS package_manifest FROM custom_widgets w LEFT JOIN widget_packages p ON p.id = w.package_id WHERE w.type = ?', [type]);
     const rows = rowsToObjects(res);
-    return rows.length ? ok({ widget: withoutSpec(rows[0]) }) : fail('Custom widget not found', 404);
+    if (!rows.length) return fail('Custom widget not found', 404);
+    const row = rows[0] as unknown as CustomWidgetRow;
+    return ok({ widget: publicWidget(row) });
   } catch (error) {
     return failFrom(error);
   }
@@ -32,14 +42,19 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
   if (roleError) return roleError;
   const { type } = await params;
   try {
-    const existing = await rqlite.query('SELECT supports_linux, supports_windows, default_size, min_size, min_sizes, max_size FROM custom_widgets WHERE type = ?', [type]);
+    const existing = await rqlite.query(`SELECT ${SUPPORT_COLUMNS_SQL}, default_size, min_size, min_sizes, max_size FROM custom_widgets WHERE type = ?`, [type]);
     if (!existing.values?.length) return fail('Custom widget not found (built-in types are read-only)', 404);
     const body = await request.json();
     const v = sanitizeCustomWidget(body, false);
     if ('error' in v) return fail(v.error);
-    const linux = v.values.supports_linux ?? Number(existing.values[0][0]);
-    const windows = v.values.supports_windows ?? Number(existing.values[0][1]);
+    const [linuxColumn, windowsColumn] = SUPPORT_COLUMNS as (keyof typeof v.values)[];
+    const linux = v.values[linuxColumn] ?? Number(existing.values[0][0]);
+    const windows = v.values[windowsColumn] ?? Number(existing.values[0][1]);
     if (!linux && !windows) return fail('A widget must support at least one platform');
+    // The columns only know the two built-in ids; other platform ids are declared by the package manifest.
+    if (v.supports && v.supports.some(id => !LEGACY_PLATFORM_IDS.includes(id))) {
+      return fail('Platforms other than Linux and Windows are set by the widget package');
+    }
     const parse = (raw: unknown) => { try { return JSON.parse(String(raw)); } catch { return null; } };
     const def = readMinSize(parse(v.values.default_size ?? existing.values[0][2]));
     const min = readMinSize(parse(v.values.min_size !== undefined ? v.values.min_size : existing.values[0][3]));
@@ -60,8 +75,9 @@ export async function PATCH(request: NextRequest, { params }: { params: Promise<
       [...cols.map(c => v.values[c]), type]);
     // A package widget's enabled state and display name decide its MCP tools; tell open MCP streams.
     markCatalogChanged();
-    const updated = await rqlite.query('SELECT * FROM custom_widgets WHERE type = ?', [type]);
-    return ok({ widget: withoutSpec(rowsToObjects(updated)[0]) });
+    const updated = await rqlite.query('SELECT w.*, p.manifest AS package_manifest FROM custom_widgets w LEFT JOIN widget_packages p ON p.id = w.package_id WHERE w.type = ?', [type]);
+    const row = rowsToObjects(updated)[0] as unknown as CustomWidgetRow;
+    return ok({ widget: publicWidget(row) });
   } catch (error) {
     return failFrom(error);
   }

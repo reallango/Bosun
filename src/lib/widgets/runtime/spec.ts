@@ -34,6 +34,8 @@ export type { ScheduleNotify, ScheduleOptions, ScheduleRun, ScheduleSpec, Schedu
 import { validateReachability, type ReachabilitySpec } from './spec-reachability';
 export type { ReachabilitySpec, ReachabilityTarget } from './spec-reachability';
 import type { PowerAction } from '@/lib/ssh/power';
+import { mergeCommands, hasCommandFields, withoutCommandFields, actionCommandFields, type ActionCommandAliases, type CommandFields } from './legacy-keys';
+import { isPlatformId, quotingDialect } from './platform-ids';
 
 export const SPEC_VERSION = 1;
 /** Versions the validators accept. Version 2 adds scripts, state, lookups, script actions and layout views (spec-v2.ts). */
@@ -101,7 +103,7 @@ export type DataSpec =
   | ({ source: 'snapshot'; section: string; also?: string[]; server?: boolean; path?: string; map?: Record<string, string>; permission: string } & DataCommon)
   | ({
       /** Version 2: `script` names a package script that produces the data instead of an inline `command` (then empty); `args` gives its parameters from instance settings, `cacheSecFrom` takes the interval from one. */
-      source: 'command'; as: RunAs; command: string; script?: string; args?: Record<string, string>; cacheSecFrom?: string; initialDelaySec?: number; windowsCommand?: string; parse: (typeof PARSERS)[number];
+      source: 'command'; as: RunAs; command: string; script?: string; args?: Record<string, string>; cacheSecFrom?: string; initialDelaySec?: number; commands?: Record<string, string>; parse: (typeof PARSERS)[number];
       path?: string; map?: Record<string, string>; cacheSec: number; timeoutSec: number; permission: string;
     } & DataCommon);
 
@@ -116,7 +118,7 @@ export type ParamSpec =
   /** Several lines of text (a settings blob, a compose file) for script actions; newlines are allowed, every other control character is not. */
   | { type: 'text'; maxLength: number; maxLines: number; linePattern?: string; from?: string; default?: string; description?: string; hash?: ParamHash };
 
-export interface ActionSpec {
+export interface ActionSpec extends ActionCommandAliases {
   id: string;
   label: string;
   description?: string;
@@ -167,7 +169,8 @@ export interface ActionSpec {
   terminal?: { ref: string; refPattern: string; command: string; check?: string; session?: string };
   as: RunAs;
   command: string;
-  windowsCommand?: string;
+  /** Level 26: the command per platform id; `command` and the old Windows field stay as aliases. */
+  commands?: Record<string, string>;
   params: Record<string, ParamSpec>;
   timeoutSec: number;
   when?: Cond;
@@ -318,8 +321,8 @@ const SHELL_FLAG_RE = /^(-[a-z]*c|-com\w*|-e|-ec|-en\w*|\/c|\/k)$/i;
  * a value is inserted as one quoted word, which is only safe where a word starts unquoted and where nothing runs the
  * text again as code (`sh -c`, `bash -c`, `eval`, `powershell -Command`, `ssh`, ...).
  */
-export function placeholderPlacementProblem(command: string, platform: 'linux' | 'windows', opts: { allowQuoted?: boolean } = {}): string | null {
-  const ps = platform === 'windows';
+export function placeholderPlacementProblem(command: string, platform: string, opts: { allowQuoted?: boolean } = {}): string | null {
+  const ps = quotingDialect(platform) === 'powershell';
   const starts = new Map<number, string>();
   for (const m of Array.from(command.matchAll(PLACEHOLDER_RE))) starts.set(m.index ?? 0, m[0]);
   if (starts.size === 0) return null;
@@ -383,7 +386,7 @@ export function placeholderPlacementProblem(command: string, platform: 'linux' |
   return null;
 }
 
-function validateCommand(command: unknown, params: Record<string, ParamSpec> | null, where: string, platform: 'linux' | 'windows' = 'linux'): Validated<string> {
+function validateCommand(command: unknown, params: Record<string, ParamSpec> | null, where: string, platform = 'linux'): Validated<string> {
   if (typeof command !== 'string' || !command.trim() || command.length > MAX_COMMAND_LENGTH) return fail(`${where}: a command is required (max ${MAX_COMMAND_LENGTH} characters)`);
   if (params === null) return { ok: true, value: command };
   for (const m of Array.from(command.matchAll(PLACEHOLDER_RE))) {
@@ -392,6 +395,22 @@ function validateCommand(command: unknown, params: Record<string, ParamSpec> | n
   const problem = placeholderPlacementProblem(command, platform);
   if (problem) return fail(`${where}: ${problem}`);
   return { ok: true, value: command };
+}
+
+/** The commands of an action or data source: the general `commands` map, with `command`/`windowsCommand` as aliases. */
+function validateCommands(raw: Obj, params: Record<string, ParamSpec> | null, where: string): Validated<{ commands: Record<string, string> } & CommandFields> {
+  const merged = mergeCommands(raw);
+  if (!merged.ok) return fail(`${where}: ${merged.error}`);
+  const entries = Object.entries(merged.commands);
+  if (!entries.length) return fail(`${where}: a command is required (max ${MAX_COMMAND_LENGTH} characters)`);
+  const commands: Record<string, string> = {};
+  for (const [platform, value] of entries) {
+    if (!isPlatformId(platform)) return fail(`${where}: "${platform}" is not a platform id`);
+    const v = validateCommand(value, params, `${where} commands.${platform}`, platform);
+    if (!v.ok) return v;
+    commands[platform] = v.value;
+  }
+  return { ok: true, value: { commands, ...actionCommandFields(commands) } };
 }
 
 const SETTING_RE = /^[a-z][a-zA-Z0-9_]{0,29}$/;
@@ -509,21 +528,15 @@ function validateData(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { script
   }
   if (raw.source === 'command') {
     if (raw.as !== 'service' && raw.as !== 'shell') return fail('data.as must be "service" (the privileged account) or "shell" (the non-admin account)');
-    const command = validateCommand(raw.command, null, 'data');
+    const command = validateCommands(raw, null, 'data');
     if (!command.ok) return command;
-    let windowsCommand: string | undefined;
-    if (raw.windowsCommand !== undefined) {
-      const w = validateCommand(raw.windowsCommand, null, 'data.windowsCommand', 'windows');
-      if (!w.ok) return w;
-      windowsCommand = w.value;
-    }
     if (!(PARSERS as readonly string[]).includes(String(raw.parse))) return fail(`data.parse must be one of: ${PARSERS.join(', ')}`);
     const cacheSec = intIn(raw.cacheSec, 5, 300, 10);
     const timeoutSec = intIn(raw.timeoutSec, 1, 60, 20);
     if (cacheSec === null || timeoutSec === null) return fail('data.cacheSec must be 5-300 and data.timeoutSec 1-60');
     return {
       ok: true,
-      value: { source: 'command', as: raw.as, command: command.value, ...(windowsCommand ? { windowsCommand } : {}), parse: raw.parse as (typeof PARSERS)[number], cacheSec, timeoutSec, ...base },
+      value: { source: 'command', as: raw.as, ...command.value, command: command.value.command, parse: raw.parse as (typeof PARSERS)[number], cacheSec, timeoutSec, ...base },
     };
   }
   return fail('data.source must be "snapshot" or "command"');
@@ -603,7 +616,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
     if (power !== 'restart' && power !== 'shutdown') return fail(`${where}: "power" must be "restart" or "shutdown"`);
     const fixed = power === 'restart' ? 'power.restart' : 'power.shutdown';
     if (raw.permission !== undefined && raw.permission !== fixed) return fail(`${where}: a power action's permission is fixed to "${fixed}"`);
-    if ((typeof raw.command === 'string' && raw.command !== '') || raw.windowsCommand !== undefined || raw.variants !== undefined
+    if (hasCommandFields(raw) || raw.variants !== undefined
       || raw.screen !== undefined || (isObj(raw.params) && Object.keys(raw.params).length > 0)) {
       return fail(`${where}: a power action runs Bosun's built-in ${power}: it has no command, variants, parameters or screen`);
     }
@@ -642,7 +655,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
       if (!('ref' in v2.scripts[t.check].params)) return fail(`${where}: the check script "${t.check}" must declare a parameter named "ref"`);
       check = t.check;
     }
-    const hasCommand = (typeof raw.command === 'string' && raw.command !== '') || raw.windowsCommand !== undefined
+    const hasCommand = hasCommandFields(raw)
       || (isObj(raw.params) && Object.keys(raw.params).length > 0);
     if (hasCommand) return fail(`${where}: a terminal action opens the web terminal and cannot also have a command or parameters`);
     let when: Cond | undefined;
@@ -667,7 +680,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
   if (raw.kind === 'screen') {
     if (!v2) return fail(`${where}: screen actions need spec version 2`);
     if (typeof raw.screen !== 'string' || !ID_RE.test(raw.screen)) return fail(`${where}: "screen" must name a screen of this widget`);
-    if ((typeof raw.command === 'string' && raw.command !== '') || raw.windowsCommand !== undefined || raw.variants !== undefined || (isObj(raw.params) && Object.keys(raw.params).length > 0)) {
+    if (hasCommandFields(raw) || raw.variants !== undefined || (isObj(raw.params) && Object.keys(raw.params).length > 0)) {
       return fail(`${where}: a screen action only opens a screen: it has no command, variants or parameters`);
     }
     let swhen: Cond | undefined;
@@ -710,7 +723,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
     if (!isObj(raw.display) || typeof raw.display.script !== 'string' || !(raw.display.script in v2.scripts)) {
       return fail(`${where}: "display" needs "script": one of the package scripts`);
     }
-    if ((typeof raw.command === 'string' && raw.command !== '') || raw.windowsCommand !== undefined
+    if (hasCommandFields(raw)
       || raw.variants !== undefined || raw.screen !== undefined || raw.job === true || raw.stores !== undefined || raw.configMap !== undefined) {
       return fail(`${where}: a display action runs its one display script: it has no command, variants, screen, job or stored output`);
     }
@@ -759,7 +772,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
     // Version 2: runs the first variant whose condition holds (a script of the package, as the account it declares).
     if (!v2) return fail(`${where}: script actions need spec version 2`);
     // (An empty `command`, and `as`/`timeoutSec`, are what a stored script action carries; the script decides those.)
-    if ((typeof raw.command === 'string' && raw.command !== '') || raw.windowsCommand !== undefined) return fail(`${where}: a script action has "variants" instead of a command`);
+    if (hasCommandFields(raw)) return fail(`${where}: a script action has "variants" instead of a command`);
     const sparams = actionParams(raw, where);
     if (!sparams.ok) return sparams;
     const variants = validateVariants(raw.variants, where, v2.scripts, sparams.value, credentialKinds);
@@ -801,14 +814,8 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
 
   const params = actionParams(raw, where);
   if (!params.ok) return params;
-  const command = validateCommand(raw.command, params.value, where);
+  const command = validateCommands(raw, params.value, where);
   if (!command.ok) return command;
-  let windowsCommand: string | undefined;
-  if (raw.windowsCommand !== undefined) {
-    const w = validateCommand(raw.windowsCommand, params.value, `${where} windowsCommand`, 'windows');
-    if (!w.ok) return w;
-    windowsCommand = w.value;
-  }
   const timeoutSec = intIn(raw.timeoutSec, 1, 300, 30);
   if (timeoutSec === null) return fail(`${where}: timeoutSec must be 1-300`);
   const tail = actionTail(raw, where);
@@ -819,7 +826,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
     ok: true,
     value: {
       id, label, ...(description ? { description } : {}), ...(raw.icon ? { icon: raw.icon as ActionSpec['icon'] } : {}), permission: raw.permission, kind: 'command', as: raw.as,
-      command: command.value, ...(windowsCommand ? { windowsCommand } : {}), params: params.value, timeoutSec, ...tail.value,
+      ...command.value, command: command.value.command, params: params.value, timeoutSec, ...tail.value,
       ...(ctarget.value ? { target: ctarget.value } : {}),
     },
   };
@@ -1374,7 +1381,7 @@ export function fillTemplate(template: string, row: unknown): string {
  */
 export function publicSpec(spec: WidgetSpec): Omit<WidgetSpec, 'data' | 'actions' | 'scripts' | 'state' | 'lookups' | 'datasets'> & {
   data: { source: DataSpec['source'] };
-  actions: (Omit<ActionSpec, 'command' | 'windowsCommand' | 'as' | 'timeoutSec' | 'variants' | 'terminal'> & { variants?: { when?: Cond }[]; terminal?: { ref: string; refPattern: string; session?: string } })[];
+  actions: (Omit<ActionSpec, 'command' | 'commands' | 'as' | 'timeoutSec' | 'variants' | 'terminal' | keyof ActionCommandAliases> & { variants?: { when?: Cond }[]; terminal?: { ref: string; refPattern: string; session?: string } })[];
 } {
   // Scripts, the state probe, lookups and the arguments of script variants are never sent to the browser; it only
   // gets what it needs to draw the widget and to decide which actions to offer (a variant's condition).
@@ -1388,7 +1395,7 @@ export function publicSpec(spec: WidgetSpec): Omit<WidgetSpec, 'data' | 'actions
     data: { source: spec.data.source },
     actions: spec.actions.map(a => {
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      const { command, windowsCommand, as, timeoutSec, variants, terminal, ...rest } = a;
+      const { as, timeoutSec, variants, terminal, ...rest } = withoutCommandFields(a);
       return { ...rest, ...(variants ? { variants: variants.map(v => (v.when ? { when: v.when } : {})) } : {}), ...(terminal ? { terminal: { ref: terminal.ref, refPattern: terminal.refPattern, ...(terminal.session ? { session: terminal.session } : {}) } } : {}) };
     }),
   };

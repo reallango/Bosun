@@ -1,6 +1,8 @@
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
+import { findAdapter } from '@/lib/os/registry';
 import { WidgetDefinition, WidgetConfigField } from '@/types/widget';
 import { loosest, readMinSizes } from '@/lib/widgets/min-sizes';
+import { supportsFromColumns, supportsOfRawWidget, supportsCovers } from '@/lib/widgets/runtime/legacy-keys';
 import { widgetRegistry, getWidgetDefinition as getBuiltinDefinition } from './registry';
 
 /**
@@ -28,14 +30,14 @@ export interface CustomWidgetRow {
   max_size: string | null;
   phone_height: number | null;
   refresh_interval: number | null;
-  supports_linux: number;
-  supports_windows: number;
   config_schema: string | null;
   enabled: number;
   builtin: number;
   package_id?: string | null;
   /** widget_packages.source of the package that provides the type (joined in). */
   package_source?: string | null;
+  /** widget_packages.manifest of the package that provides the type (joined in). */
+  package_manifest?: string | null;
 }
 
 /**
@@ -61,11 +63,23 @@ function optionalSize(raw: unknown): { w: number; h: number } | undefined {
   return w >= 1 && h >= 1 ? { w, h } : undefined;
 }
 
+/**
+ * The platform ids a row's package supports. The two old columns only know linux and windows; any other id lives in
+ * the package manifest (the least invasive place without a schema change).
+ */
+export function supportsOfRow(row: CustomWidgetRow): string[] {
+  const manifest = parseJson<{ widgets?: Record<string, unknown>[] } | null>(row.package_manifest, null);
+  const widget = manifest?.widgets?.find(w => w.type === row.type);
+  if (widget) return supportsOfRawWidget(widget);
+  return supportsFromColumns(row);
+}
+
 /** Convert a `custom_widgets` row into the shared WidgetDefinition shape. */
 export function customRowToDefinition(row: CustomWidgetRow): WidgetDefinition {
   const phoneHeight = Math.round(Number(row.phone_height));
   const minSizes = readMinSizes(parseJson(row.min_sizes, null)) ?? undefined;
   const minSize = parseJson(row.min_size, { w: 4, h: 4 });
+  const supports = supportsOfRow(row);
   return {
     type: row.type,
     displayName: row.display_name,
@@ -82,20 +96,24 @@ export function customRowToDefinition(row: CustomWidgetRow): WidgetDefinition {
     isCustom: true,
     origin: row.package_source === 'github' || row.package_source === 'bundled' ? 'optional' : 'custom',
     packageId: row.package_id ?? undefined,
-    supportsLinux: !!row.supports_linux,
-    supportsWindows: !!row.supports_windows,
+    supports,
+    supportsLinux: supportsCovers(supports, 'linux', 'posix'),
+    supportsWindows: supportsCovers(supports, 'windows', 'powershell'),
     configSchema: parseJson<WidgetConfigField[]>(row.config_schema, []),
   };
 }
 
 /** Does this definition run on the given platform? Defaults to yes. */
 export function supportsPlatform(def: WidgetDefinition, platform: string | null | undefined): boolean {
-  return platform === 'windows' ? def.supportsWindows !== false : def.supportsLinux !== false;
+  const adapter = findAdapter(platform);
+  if (!adapter) return false;
+  if (def.supports) return supportsCovers(def.supports, adapter.id, adapter.family);
+  return adapter.windows ? def.supportsWindows !== false : def.supportsLinux !== false;
 }
 
 export async function getCustomWidgetDefinitions(): Promise<WidgetDefinition[]> {
   try {
-    const res = await rqlite.query(`SELECT w.*, p.source AS package_source FROM custom_widgets w LEFT JOIN widget_packages p ON p.id = w.package_id WHERE w.enabled = 1 ORDER BY w.display_name`);
+    const res = await rqlite.query(`SELECT w.*, p.source AS package_source, p.manifest AS package_manifest FROM custom_widgets w LEFT JOIN widget_packages p ON p.id = w.package_id WHERE w.enabled = 1 ORDER BY w.display_name`);
     return rowsToObjects(res).map(r => customRowToDefinition(r as unknown as CustomWidgetRow));
   } catch {
     return [];
@@ -117,7 +135,7 @@ export async function resolveWidgetDefinition(type: string): Promise<WidgetDefin
   const builtin = getBuiltinDefinition(type);
   if (builtin) return builtin;
   try {
-    const res = await rqlite.query('SELECT w.*, p.source AS package_source FROM custom_widgets w LEFT JOIN widget_packages p ON p.id = w.package_id WHERE w.type = ?', [type]);
+    const res = await rqlite.query('SELECT w.*, p.source AS package_source, p.manifest AS package_manifest FROM custom_widgets w LEFT JOIN widget_packages p ON p.id = w.package_id WHERE w.type = ?', [type]);
     const rows = rowsToObjects(res);
     return rows.length ? customRowToDefinition(rows[0] as unknown as CustomWidgetRow) : undefined;
   } catch {

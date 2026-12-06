@@ -4,7 +4,8 @@ import { rqlite } from '@/lib/db/rqlite-client';
 import { decrypt } from '@/lib/crypto/keys';
 // Shared CommonJS helpers (also used by poller.js / ws-server.js).
 import * as sshHelpers from '@/lib/collect/ssh';
-import { execScript, cleanPowerShellOutput } from '@/lib/collect/windows';
+import { getAdapter } from '@/lib/os/registry';
+import type { PlatformId } from '@/lib/os/platforms';
 
 export interface SSHConnectionConfig {
   host: string;
@@ -164,7 +165,7 @@ export const sshPool: SSHConnectionPool = g.__bosunSshPool ?? (g.__bosunSshPool 
 export interface ServerTarget {
   id: string;
   name: string;
-  platform: 'linux' | 'windows';
+  platform: PlatformId;
   config: SSHConnectionConfig;
 }
 
@@ -181,7 +182,7 @@ export async function loadServerTarget(serverId: string): Promise<ServerTarget> 
   return {
     id: String(id),
     name: String(name),
-    platform: platform === 'windows' ? 'windows' : 'linux',
+    platform: getAdapter(typeof platform === 'string' ? platform : null).id,
     config: {
       host: String(hostname),
       port: Number(port) || 22,
@@ -197,12 +198,11 @@ export async function loadServerTarget(serverId: string): Promise<ServerTarget> 
  * script, which travels to the host on stdin (see collect/windows execScript);
  * on Linux a POSIX shell command.
  */
-export async function runOnServerId(serverId: string, command: string, opts: ExecOptions = {}): Promise<CommandResult & { platform: 'linux' | 'windows' }> {
+export async function runOnServerId(serverId: string, command: string, opts: ExecOptions = {}): Promise<CommandResult & { platform: PlatformId }> {
   const t = await loadServerTarget(serverId);
-  const inv = t.platform === 'windows' ? execScript(command) : { command, stdin: opts.stdin };
+  const adapter = getAdapter(t.platform);
+  const inv = adapter.execInvocation(command, { stdin: opts.stdin });
   const r = await sshPool.executeCommand(t.id, t.config, inv.command, { ...opts, stdin: inv.stdin });
   // PowerShell wraps its error and progress streams in CLIXML; show the plain text instead.
-  return t.platform === 'windows'
-    ? { ...r, stdout: cleanPowerShellOutput(r.stdout), stderr: cleanPowerShellOutput(r.stderr), platform: t.platform }
-    : { ...r, platform: t.platform };
+  return { ...r, stdout: adapter.cleanOutput(r.stdout), stderr: adapter.cleanOutput(r.stderr), platform: t.platform };
 }

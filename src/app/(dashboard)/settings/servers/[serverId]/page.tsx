@@ -16,6 +16,7 @@ import { MacAddressFields, MacValue } from '@/components/servers/MacAddressField
 import { ReprovisionDialog } from '@/components/settings/ReprovisionDialog';
 import { PortainerImportCard } from '@/components/settings/PortainerImportCard';
 import { ServerSetupCard } from '@/components/settings/ServerSetupCard';
+import { platformLabel, usePlatforms } from '@/hooks/usePlatforms';
 
 export default function EditServerPage() {
     const { serverId } = useParams<{ serverId: string }>();
@@ -29,15 +30,18 @@ export default function EditServerPage() {
     // Pinned SSH host key and the poller's last error (read-only status).
     const [hostKey, setHostKey] = useState<string | null>(null);
     const [lastError, setLastError] = useState<string | null>(null);
+    const [shadow, setShadow] = useState<{ polls: number; diffs: number } | null>(null);
     const { toast } = useToast();
     // The non-admin account Bosun created for this server (read-only here: it is managed by Re-provision).
     const [shell, setShell] = useState<{ user: string | null; keyId: string | null }>({ user: null, keyId: null });
     const [reprovisionOpen, setReprovisionOpen] = useState(false);
     const [version, setVersion] = useState(0);
+    const platforms = usePlatforms();
     const [form, setForm] = useState({
         name: '', hostname: '', ssh_port: 22, ssh_user: '', ssh_key_id: '', notes: '', platform: 'linux',
         poll_enabled: true, poll_interval_sec: 15, mac_address: null as MacValue, mac_address_alt: null as MacValue,
     });
+    const currentPlatform = platforms.find(p => p.id === form.platform);
 
     useEffect(() => {
         fetchWithAuth(`/api/servers/${serverId}`)
@@ -69,6 +73,20 @@ export default function EditServerPage() {
             .then(j => { if (j.data) setSSHKeys(Array.isArray(j.data) ? j.data : j.data.ssh_keys || []); })
             .catch(() => {});
     }, [serverId, version]);
+
+    // Shadow mode counters from the poller (only while the collection mode is shadow).
+    useEffect(() => {
+        let alive = true;
+        fetchWithAuth(`/api/servers/${serverId}/health`)
+            .then(r => r.json())
+            .then(j => {
+                if (!alive || j.data?.poller?.mode !== 'shadow' || !j.data.poller.host) return;
+                const host = j.data.poller.host;
+                setShadow({ polls: Number(host.shadowPolls) || 0, diffs: Number(host.shadowDiffs) || 0 });
+            })
+            .catch(() => {});
+        return () => { alive = false; };
+    }, [serverId]);
 
     const save = async () => {
         setSaving(true); setError('');
@@ -161,8 +179,8 @@ RAM: ${d.data.total_ram_mb} MB`,
                                 <select id="platform" value={form.platform}
                                     onChange={e => setForm(f => ({ ...f, platform: e.target.value }))}
                                     className="form-select">
-                                    <option value="linux">Linux</option>
-                                    <option value="windows">Windows</option>
+                                    {!platforms.some(p => p.id === form.platform) && <option value={form.platform}>{platformLabel(platforms, form.platform)}</option>}
+                                    {platforms.map(p => <option key={p.id} value={p.id}>{p.label}</option>)}
                                 </select>
                             </div>
                         </div>
@@ -191,10 +209,8 @@ RAM: ${d.data.total_ram_mb} MB`,
                                         </option>
                                     ))}
                                 </select>
-                                {form.platform === 'windows' && (
-                                    <p className="text-xs text-muted-foreground mt-1">
-                                        On Windows, place this key in <code>C:\ProgramData\ssh\administrators_authorized_keys</code>.
-                                    </p>
+                                {currentPlatform?.adminKeyNote && (
+                                    <p className="text-xs text-muted-foreground mt-1">{currentPlatform.adminKeyNote}</p>
                                 )}
                             </div>
                         </fieldset>
@@ -261,6 +277,7 @@ RAM: ${d.data.total_ram_mb} MB`,
                                 {hostKey || 'Not pinned yet (pinned on first connection)'}
                             </p>
                             {lastError && <p className="mt-2 break-words text-xs text-destructive">Last poll error: {lastError}</p>}
+                            {shadow && <p className="mt-2 text-xs text-muted-foreground">shadow: {shadow.polls} polls, {shadow.diffs} differences</p>}
                         </div>
 
                         <MacAddressFields serverId={serverId} mac={form.mac_address} macAlt={form.mac_address_alt}

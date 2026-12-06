@@ -115,12 +115,12 @@ export const FILL_VALUE_COMPACT = 'whitespace-nowrap font-semibold leading-none 
 export const FILL_GAUGE_VALUE = 'whitespace-nowrap font-semibold leading-none tabular-nums [font-size:clamp(0.8rem,24cqmin,3.5rem)]';
 
 /** A tile's or gauge's label: never below 0.85rem, growing with the card up to 1.1rem. */
-export const FILL_LABEL = 'shrink-0 truncate text-muted-foreground [font-size:clamp(0.85rem,max(3.4cqw,5cqmin),1.1rem)]';
+export const FILL_LABEL = 'shrink-0 truncate leading-[1.25] text-muted-foreground [font-size:clamp(0.85rem,max(3.4cqw,5cqmin),1.1rem)]';
 
 /** The label under the value inside a ring, used when the card is too short to put it above the ring. */
 export const FILL_GAUGE_LABEL = 'truncate text-muted-foreground [font-size:clamp(0.75rem,15cqmin,1rem)]';
 
-export const FILL_SUB = 'truncate text-muted-foreground [font-size:clamp(0.7rem,max(3cqw,4.5cqmin),0.9rem)]';
+export const FILL_SUB = 'truncate leading-[1.25] text-muted-foreground [font-size:clamp(0.7rem,max(3cqw,4.5cqmin),0.9rem)]';
 
 /** A sparkline stretches to the tile width; its height grows with the card but leaves the number room. */
 export const SPARKLINE = 'block w-full [height:clamp(0.9rem,min(16cqw,22cqh),5rem)]';

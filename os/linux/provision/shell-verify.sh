@@ -1,0 +1,1 @@
+echo "WHOAMI $(whoami)"; echo "UID $(id -u)"; echo "GROUPS $(id -nG 2>/dev/null)"; if sudo -n true >/dev/null 2>&1; then echo SUDO_OK; else echo SUDO_NO; fi; if [ -r /var/run/docker.sock ] || [ -w /var/run/docker.sock ]; then echo DOCKER_SOCKET_OK; else echo DOCKER_SOCKET_NO; fi
