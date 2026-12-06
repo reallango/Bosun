@@ -1,6 +1,7 @@
 // src/components/widgets/WidgetError.tsx
 'use client';
 
+import { useWidgetSize } from '@/components/dashboard/widget-size';
 import { CircleHelp, KeyRound, Lock, RefreshCw, TriangleAlert, WifiOff, type LucideIcon } from 'lucide-react';
 
 interface WidgetErrorProps {
@@ -72,6 +73,27 @@ function getErrorDisplay(error: string): { icon: LucideIcon; title: string; desc
 export function WidgetError({ error, onRetry }: WidgetErrorProps) {
     const display = getErrorDisplay(error);
     const Icon = display.icon;
+    // Under about 90px of body height the icon, title and button no longer fit in a column: drop the icon and the
+    // description and put the title and the button side by side so none of them is cut off.
+    const compact = useWidgetSize().heightSize === 'xs';
+
+    if (compact) {
+        return (
+            <div role="alert" title={error} className="flex h-full items-center justify-center gap-2 overflow-hidden px-2 text-center">
+                <div className="min-w-0 truncate text-sm font-medium">{display.title}</div>
+                {onRetry && (
+                    <button
+                        type="button"
+                        onClick={onRetry}
+                        className="inline-flex shrink-0 items-center gap-1 rounded-md border px-2 py-0.5 text-xs transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                        <RefreshCw className="size-3" aria-hidden />
+                        Retry
+                    </button>
+                )}
+            </div>
+        );
+    }
 
     return (
         <div role="alert" className="flex h-full min-h-16 flex-col items-center justify-center gap-1 overflow-hidden p-2 text-center">
