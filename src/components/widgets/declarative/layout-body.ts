@@ -13,7 +13,8 @@ export const FILLED_BODY_CLASS = 'flex min-h-0 flex-1 flex-col overflow-hidden';
 export const FIELDS_BODY_CLASS = 'flex min-h-0 flex-1 flex-col';
 
 export function bodyBlockClass(fill: boolean, block: BodyBlockLike): string | undefined {
-  if (fill && block.type === 'view' && block.view?.type === 'fields') return FIELDS_BODY_CLASS;
+  // A kv block is the same list of labelled values as a fields view, so it gets the same fitting.
+  if (fill && (block.type === 'kv' || (block.type === 'view' && block.view?.type === 'fields'))) return FIELDS_BODY_CLASS;
   if (fill && fillsBody(block)) return FILLED_BODY_CLASS;
   if (fill && block.type === 'info') return 'mt-auto shrink-0';
   return undefined;

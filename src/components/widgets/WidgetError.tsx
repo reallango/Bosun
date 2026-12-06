@@ -74,18 +74,18 @@ export function WidgetError({ error, onRetry }: WidgetErrorProps) {
     const Icon = display.icon;
 
     return (
-        <div role="alert" className="flex h-full min-h-16 flex-col items-center justify-center gap-1 p-2 text-center">
-            <Icon className="mb-1 size-6 text-muted-foreground @[12rem]:size-7" aria-hidden />
-            <div className="text-sm font-medium">{display.title}</div>
-            <div className="hidden max-w-xs break-words text-xs text-muted-foreground @[10rem]:block" title={error}>
+        <div role="alert" className="flex h-full min-h-16 flex-col items-center justify-center gap-1 overflow-hidden p-2 text-center">
+            <Icon className="mb-1 size-6 shrink-0 text-muted-foreground @[12rem]:size-7" aria-hidden />
+            <div className="shrink-0 text-sm font-medium">{display.title}</div>
+            <div className="hidden min-h-0 max-w-xs shrink overflow-hidden break-words text-xs text-muted-foreground @[10rem]:block" title={error}>
                 {display.description}
             </div>
-            {display.actionHint && <div className="hidden text-xs text-primary @[12rem]:block">{display.actionHint}</div>}
+            {display.actionHint && <div className="hidden min-h-0 shrink overflow-hidden text-xs text-primary @[12rem]:block">{display.actionHint}</div>}
             {onRetry && (
                 <button
                     type="button"
                     onClick={onRetry}
-                    className="mt-1 inline-flex items-center gap-1 rounded-md border px-2.5 py-1 text-xs transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    className="mt-1 inline-flex shrink-0 items-center gap-1 rounded-md border px-2.5 py-1 text-xs transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 >
                     <RefreshCw className="size-3" aria-hidden />
                     Retry
