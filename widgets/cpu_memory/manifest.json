@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "cpu_memory",
   "name": "CPU/Memory",
-  "version": "1.6.1",
+  "version": "1.6.2",
   "description": "CPU and memory usage with load averages, swap and temperature. Tracks CPU, load, temperature, memory and swap as history; installs an optional sensor helper on Windows hosts without an ACPI CPU zone.",
   "author": "Bosun",
   "requires": {
-    "api": 17
+    "api": 25
   },
   "network": [
     "github.com",
@@ -393,7 +393,8 @@
                 "equals": "stale"
               },
               "text": "sensor helper not running",
-              "hideBelow": "sm"
+              "hideBelow": "sm",
+              "hideBelowHeight": "sm"
             },
             {
               "type": "buttons",
@@ -404,7 +405,8 @@
               "actions": [
                 "sensor_helper_install",
                 "sensor_helper_remove"
-              ]
+              ],
+              "hideBelowHeight": "sm"
             }
           ]
         }
