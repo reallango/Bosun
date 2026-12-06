@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "gpu_monitoring",
   "name": "GPU Monitoring",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "NVIDIA GPU utilisation, memory, temperature and power. Tracks each GPU as history.",
   "author": "Bosun",
   "requires": {
@@ -203,7 +203,9 @@
                     "warning": 80,
                     "danger": 90
                   },
-                  "sub": "{data.metrics.gpu0.vram_mb} MB used"
+                  "sub": "{data.metrics.gpu0.vram_mb} MB used",
+                  "hideBelow": "sm",
+                  "hideBelowHeight": "sm"
                 },
                 {
                   "label": "Temperature",

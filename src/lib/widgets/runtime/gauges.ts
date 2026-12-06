@@ -8,6 +8,7 @@ import { validateThresholds, type Thresholds } from './thresholds';
 import { VALUE_FORMATS, type ValueFormat } from './number-format';
 import { evalCond, fillTemplate, type Cond } from './spec';
 import { meterRows } from './meters';
+import { validateHideBelow, validateHideBelowHeight, type WidgetSize } from './size';
 
 export const GAUGE_VIEWBOX = 100;
 export const GAUGE_STROKE = 10;
@@ -39,6 +40,10 @@ export interface GaugeItem {
   when?: Cond;
   /** Level 11: fallbacks tried in order when this gauge's `when` does not hold; the first one that does is drawn. */
   alternatives?: GaugeItem[];
+  /** Level 25: the ring is left out while the widget is narrower than this width class. */
+  hideBelow?: WidgetSize;
+  /** Level 25: the ring is left out while the widget is shorter than this height class. */
+  hideBelowHeight?: WidgetSize;
 }
 
 /** Validate one item of a `gauges` block. */
@@ -78,6 +83,10 @@ export function validateGaugeItem(raw: unknown, where: string, depth = 0): Valid
     if (!c.ok) return c;
     when = c.value;
   }
+  const hideWidth = validateHideBelow(raw.hideBelow, `${where} gauge "${label}"`);
+  if (!hideWidth.ok) return hideWidth;
+  const hideHeight = validateHideBelowHeight(raw.hideBelowHeight, `${where} gauge "${label}"`);
+  if (!hideHeight.ok) return hideHeight;
   let alternatives: GaugeItem[] | undefined;
   if (raw.alternatives !== undefined) {
     if (!Array.isArray(raw.alternatives) || raw.alternatives.length < 1 || raw.alternatives.length > 4) {
@@ -101,6 +110,7 @@ export function validateGaugeItem(raw: unknown, where: string, depth = 0): Valid
       ...(format ? { format } : {}),
       ...(when ? { when } : {}),
       ...(alternatives ? { alternatives } : {}),
+      ...hideWidth.value, ...hideHeight.value,
     },
   };
 }

@@ -576,7 +576,7 @@ function Gauge({ item, ctx, fill, compact, fit, blockSize, thickness, cardRef }:
 }
 
 function GaugeBlock({ block, ctx }: { block: Extract<Block, { type: 'gauges' }>; ctx: ViewContext }) {
-  const { size: widgetSize, height } = useWidgetSize();
+  const { size: widgetSize, height, heightSize } = useWidgetSize();
   const fill = useWidgetFill();
   const density = useWidgetDensity();
   const compact = fill && (density === 'compact' || (height > 0 && height < GAUGE_COMPACT_HEIGHT));
@@ -586,19 +586,21 @@ function GaugeBlock({ block, ctx }: { block: Extract<Block, { type: 'gauges' }>;
   const items = block.path
     ? (block.item ? gaugeItemsFromRows(block.item, pathIn(ctx, block.path)) : [])
     : (block.items ?? []).map(item => pickAdaptive(item, ctx)).filter((item): item is NonNullable<typeof item> => item !== null);
-  if (!items.length) return <div className="py-4 text-center text-xs text-muted-foreground">{block.empty || 'Nothing to show'}</div>;
-  const values: ValueText[] = items.map(item => {
+  // A ring can leave when the widget is narrow or short (`hideBelow`, `hideBelowHeight`), so the rest keep their room.
+  const shown = items.filter(item => fitsBox(item, widgetSize, heightSize));
+  if (!shown.length) return <div className="py-4 text-center text-xs text-muted-foreground">{block.empty || 'Nothing to show'}</div>;
+  const values: ValueText[] = shown.map(item => {
     const value = text(item.value, ctx);
     return formatStatValue(value, item.format, item.unit, item.decimals);
   });
   // One size for the block, sized for its thickest ring so a mixed `thickness` still shares it.
-  const stroke = Math.max(...items.map(item => gaugeStroke(item.thickness ?? block.thickness)));
+  const stroke = Math.max(...shown.map(item => gaugeStroke(item.thickness ?? block.thickness)));
   const fit = fitGaugeValues(values, { size: blockSize, stroke, width: card.width, height: card.height });
   const valueChars = longestValueLength(values.map(value => withUnit(value.number, value.unit)));
   const grid = (
-    <ItemGrid fill={fill} columns={block.columns} minItemWidth={block.minItemWidth} kind="gauges" count={items.length}
+    <ItemGrid fill={fill} columns={block.columns} minItemWidth={block.minItemWidth} kind="gauges" count={shown.length}
       valueChars={valueChars} compact={compact} className={itemGridClass(fill, widgetSize, block)}>
-      {items.map((item, i) => (
+      {shown.map((item, i) => (
         <Gauge key={i} item={item} ctx={ctx} fill={fill} compact={compact} fit={fit} blockSize={blockSize} thickness={block.thickness}
           cardRef={fill && i === 0 ? card.ref : undefined} />
       ))}

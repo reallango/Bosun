@@ -23,6 +23,15 @@ describe('validateGaugeItem', () => {
   });
 });
 
+describe('validateGaugeItem hiding', () => {
+  it('keeps hideBelow and hideBelowHeight and refuses a bad class', () => {
+    const ok = validateGaugeItem({ label: 'VRAM', value: '{v}', hideBelow: 'sm', hideBelowHeight: 'md' }, 'w');
+    expect(ok.ok && ok.value).toMatchObject({ hideBelow: 'sm', hideBelowHeight: 'md' });
+    expect(validateGaugeItem({ label: 'VRAM', value: '{v}', hideBelow: 'xs' }, 'w').ok).toBe(false);
+    expect(validateGaugeItem({ label: 'VRAM', value: '{v}', hideBelowHeight: 'huge' }, 'w').ok).toBe(false);
+  });
+});
+
 describe('gaugeGeometry', () => {
   it('fills the ring in proportion to max', () => {
     const half = gaugeGeometry(50, 100);
