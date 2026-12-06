@@ -4,6 +4,7 @@
 # The normalizer is `canonical`, so this script prints the shapes core stores (see
 # docs/plans/os-packages-phase-4.md). Cumulative counters are declared with their unit and core diffs
 # them between polls:
+#   load      vm.loadavg (1, 5 and 15 minute load average; needs OS API level 2)
 #   stat      kern.cp_time, in ticks (1 tick = 1 ms on FreeBSD)
 #   mem       hw.physmem and vm.stats.vm.* pages
 #   netdev    netstat -ibn byte counters
@@ -68,6 +69,17 @@ mem)
         printf "{\"totalMB\":%d,\"availableMB\":%d,\"usedMB\":%d,\"cachedMB\":%d,\"swapTotalMB\":%d}\n", totalMB, availableMB, usedMB, cachedMB, swapTotalMB
       }'
   fi
+  ;;
+load)
+  # vm.loadavg prints `{ 0.52 0.41 0.30 }`: the 1, 5 and 15 minute load average.
+  m load
+  sysctl -n vm.loadavg 2>/dev/null | awk '
+    {
+      gsub(/[{}]/, " ")
+      if (NF >= 3 && $1 ~ /^[0-9.]+$/ && $2 ~ /^[0-9.]+$/ && $3 ~ /^[0-9.]+$/) {
+        printf "{\"load1\":%s,\"load5\":%s,\"load15\":%s}\n", $1, $2, $3
+      }
+    }'
   ;;
 temp)
   m temp

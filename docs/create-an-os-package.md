@@ -1,6 +1,6 @@
 # Creating an OS package
 
-Written against OS API level **1** (`OS_API_LEVEL` in `src/lib/os/api-level.js`). A Bosun OS package is a folder with
+Written against OS API level **2** (`OS_API_LEVEL` in `src/lib/os/api-level.js`). A Bosun OS package is a folder with
 an `os.json` and the scripts it runs. Adding a supported operating system is importing that folder, not changing
 Bosun's code. Linux and Windows are ordinary packages in `os/linux/` and `os/windows/`; the sample third-party package
 in `docs/examples/os_freebsd/` uses exactly the interface a package you write gets.
@@ -292,6 +292,7 @@ Unknown section names are ignored. The canonical shapes are:
 | `services` | `[{ "name", "status", "description"?, "enabled"? }]` | `status` is a string (`running`, `stopped`, …). |
 | `system` | `{ "name", "id", "version", "codename", "prettyName", "kernel", "architecture", "hostname", "cpuModel", "cpuThreads", "cpuCores" }` | All keys optional; missing values become empty strings or 0. |
 | `temp` | `{ "celsius": 55, "source"?: "…" }` | `celsius` may be `null` when no sensor is readable. |
+| `load` | `{ "load1", "load5", "load15" }` | The 1, 5 and 15 minute load average, non-negative numbers (OS API level 2: a package that sends `load` must say `"requires": { "api": 2 }`). Feeds the CPU/Memory widget's load line and the `cpu.load1` metric. A poll without a `load` section (it can sit in another tier) keeps the last value; until the first one the widget shows 0 / 0 / 0. |
 
 The normalizer builds the derived sections core stores (`cpu_memory`, `net_rates`, `network`, `network_headline`,
 `nics`, `gpus`, `disk_io`, `disks`, `services`, `system`, `metrics`). A malformed section is dropped with a note in
@@ -413,8 +414,8 @@ verdict. It can only provide the files and data described here.
 
 ## 8. API level and clusters
 
-`requires.api` is the OS package API level, separate from the widget API level. This Bosun is level **1**
-(`OS_API_LEVEL` in `src/lib/os/api-level.js`). A package that needs a higher level is refused at import with a clear
+`requires.api` is the OS package API level, separate from the widget API level. This Bosun is level **2**
+(`OS_API_LEVEL` in `src/lib/os/api-level.js`). Level 1 is the original format; level 2 adds the canonical `load` section. A package that needs a higher level is refused at import with a clear
 "update Bosun first" message. The image's built-ins are validated against the same level.
 
 On a cluster, the seed and install compare the package's `requires.api` with the **lowest voter's** reported OS API

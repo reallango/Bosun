@@ -2,8 +2,8 @@
   "schema": 1,
   "id": "freebsd",
   "name": "FreeBSD",
-  "version": "1.0.4",
-  "requires": { "api": 1 },
+  "version": "1.1.0",
+  "requires": { "api": 2 },
   "family": "posix",
   "label": "FreeBSD",
   "icon": "terminal",
@@ -16,7 +16,7 @@
     "probes": "collect/probes.sh",
     "normalizer": "canonical",
     "tiers": [
-      { "name": "fast", "probes": ["stat", "mem", "temp", "netdev", "diskstats"], "periodMs": 0 },
+      { "name": "fast", "probes": ["stat", "load", "mem", "temp", "netdev", "diskstats"], "periodMs": 0 },
       { "name": "medium", "probes": ["df", "ip"], "periodMs": 60000 },
       { "name": "slow", "probes": ["services", "system"], "periodMs": 300000 }
     ]
