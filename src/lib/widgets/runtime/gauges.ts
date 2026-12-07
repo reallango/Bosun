@@ -130,15 +130,23 @@ function pickRowGauge(item: GaugeItem, row: Record<string, unknown>): GaugeItem 
  * templates filled and the item's `when` and `alternatives` read against that row.
  */
 export function gaugeItemsFromRows(item: GaugeItem, source: unknown): GaugeItem[] {
-  const out: GaugeItem[] = [];
+  return gaugeEntriesFromRows(item, source).map(e => e.item);
+}
+
+/** The same rings, each with the data row it was drawn from (a ring that expands to the row's own list needs it). */
+export function gaugeEntriesFromRows(item: GaugeItem, source: unknown): { item: GaugeItem; row: Record<string, unknown> }[] {
+  const out: { item: GaugeItem; row: Record<string, unknown> }[] = [];
   for (const row of meterRows(source)) {
     const picked = pickRowGauge(item, row);
     if (!picked) continue;
     out.push({
-      ...picked,
-      label: fillTemplate(picked.label, row),
-      value: fillTemplate(picked.value, row),
-      ...(picked.sub ? { sub: fillTemplate(picked.sub, row) } : {}),
+      row,
+      item: {
+        ...picked,
+        label: fillTemplate(picked.label, row),
+        value: fillTemplate(picked.value, row),
+        ...(picked.sub ? { sub: fillTemplate(picked.sub, row) } : {}),
+      },
     });
   }
   return out;

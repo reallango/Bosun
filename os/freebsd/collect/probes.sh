@@ -9,7 +9,7 @@
 #   mem       hw.physmem and vm.stats.vm.* pages; swap used from swapinfo -k
 #   netdev    netstat -ibn byte counters
 #   diskstats iostat -x -I -d cumulative kilobyte counters
-#   df        df -P -k (1024-blocks)
+#   df        df -T -P -k (1024-blocks, with the filesystem type); ZFS datasets grouped under their pool (zfs list -d 0)
 #   ip        ifconfig -a
 #   services  service -e
 #   system    uname / freebsd-version / sysctl
@@ -151,18 +151,55 @@ diskstats)
   ;;
 df)
   m df
-  df -P -k 2>/dev/null | awk '
-    BEGIN { printf "["; sep = "" }
-    NR == 1 { next }
-    NF >= 6 {
-      mount = $6
-      for (i = 7; i <= NF; i++) mount = mount " " $i
-      capacity = $5
-      gsub(/%/, "", capacity)
-      printf "%s{\"filesystem\":\"%s\",\"sizeMB\":%d,\"usedMB\":%d,\"availableMB\":%d,\"usagePercent\":%s,\"mountPoint\":\"%s\"}", sep, $1, $2 / 1024, $3 / 1024, $4 / 1024, capacity, mount
+  # `df -T` adds the filesystem type. Every ZFS dataset of a pool reports the pool's free space, so the datasets are
+  # grouped: one row for the pool (its size, used and free from `zfs list -d 0`, which counts snapshots and children) with
+  # the datasets in `children`. Other filesystems stay one row each.
+  zl=$(zfs list -Hp -d 0 -o name,used,avail 2>/dev/null) || zl=""
+  { df -T -P -k 2>/dev/null || df -P -k 2>/dev/null; } | ZL="$zl" awk '
+    function pct(u, s) { return s > 0 ? int(u * 100 / s + 0.5) : 0 }
+    function row(fs, ty, sz, us, av, mp) {
+      return sprintf("{\"filesystem\":\"%s\",\"fsType\":\"%s\",\"sizeMB\":%d,\"usedMB\":%d,\"availableMB\":%d,\"usagePercent\":%d,\"mountPoint\":\"%s\"}", fs, ty, sz, us, av, pct(us, sz), mp)
+    }
+    BEGIN {
+      n = split(ENVIRON["ZL"], zlines, "\n")
+      for (i = 1; i <= n; i++) {
+        split(zlines[i], f, "\t")
+        if (f[1] != "") { zused[f[1]] = f[2] / 1048576; zavail[f[1]] = f[3] / 1048576; haveZ[f[1]] = 1 }
+      }
+      printf "["; sep = ""; np = 0
+    }
+    NR == 1 { typed = ($2 == "Type"); next }
+    {
+      o = typed ? 1 : 0
+      if (NF < 6 + o) next
+      fs = $1; ty = typed ? $2 : ""
+      size = $(2 + o) / 1024; used = $(3 + o) / 1024; avail = $(4 + o) / 1024
+      mount = $(6 + o)
+      for (i = 7 + o; i <= NF; i++) mount = mount " " $i
+      if (ty == "zfs") {
+        pool = fs; sub(/\/.*/, "", pool)
+        if (!(pool in seen)) { seen[pool] = 1; pools[++np] = pool; kids[pool] = ""; ksep[pool] = ""; psum[pool] = 0; pavail[pool] = avail; pmount[pool] = pool }
+        if (fs == pool) pmount[pool] = mount
+        psum[pool] += used
+        if (avail < pavail[pool]) pavail[pool] = avail
+        kids[pool] = kids[pool] ksep[pool] row(fs, "zfs", size, used, avail, mount)
+        ksep[pool] = ","
+        next
+      }
+      printf "%s%s", sep, row(fs, ty, size, used, avail, mount)
       sep = ","
     }
-    END { printf "]\n" }'
+    END {
+      for (i = 1; i <= np; i++) {
+        p = pools[i]
+        if (p in haveZ) { u = zused[p]; a = zavail[p] } else { u = psum[p]; a = pavail[p] }
+        r = row(p, "zfs", u + a, u, a, pmount[p])
+        sub(/}$/, ",\"children\":[" kids[p] "]}", r)
+        printf "%s%s", sep, r
+        sep = ","
+      }
+      printf "]\n"
+    }'
   ;;
 ip)
   m ip

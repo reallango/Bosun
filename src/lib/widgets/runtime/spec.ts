@@ -26,6 +26,7 @@ export type { LooksSpec, WidgetLook } from './looks';
 import { validateTrend, type TrendSpec } from './trends';
 export type { TrendSpec, TrendWindow } from './trends';
 import { validateDensity, type Density } from './sizing';
+import { validateExpand, type ExpandSpec } from './expand';
 export type { Density } from './sizing';
 import { STAT_TONES, secretSettingKeys, validateLayout, validateLookups, validateScripts, validateState, validateVariants, type ActionVariant, type Block, type LookupSpec, type ScriptSpec, type StateSpec, type StatTone } from './spec-v2';
 export type { ActionVariant, Block, LookupSpec, ScriptSpec, StateSpec } from './spec-v2';
@@ -231,6 +232,8 @@ export interface ViewSpec {
   open?: string;
   /** A table on a page: these row actions can run on several selected rows at once, with one confirmation. */
   bulk?: string[];
+  /** A table (level 27): a row with its own list (at `path`) gets an expander that shows that list under it, in a scrollable box. */
+  expand?: ExpandSpec;
   text?: string;
 }
 
@@ -954,6 +957,7 @@ function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false, 
   }
   if (raw.bulk !== undefined && raw.type !== 'table') return fail('view.bulk is only for table views');
   if (raw.join !== undefined && raw.type !== 'table') return fail('view.join is only for table views');
+  if (raw.expand !== undefined && raw.type !== 'table') return fail('view.expand is only for table views');
   if (raw.type === 'list') {
     if (!isObj(raw.row)) return fail('a list view needs "row"');
     const title = text(raw.row.title, 200);
@@ -1024,6 +1028,9 @@ function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false, 
     const a = refActions(raw.rowActions, 'view.rowActions');
     if (!a.ok) return a;
     view.rowActions = a.value;
+    const expand = validateExpand(raw.expand, 'view');
+    if (!expand.ok) return expand;
+    if (expand.value) view.expand = expand.value;
     if (raw.bulk !== undefined) {
       if (!Array.isArray(raw.bulk) || raw.bulk.length < 1 || raw.bulk.length > 10 || !raw.bulk.every(x => typeof x === 'string' && actionIds.has(x))) {
         return fail('view.bulk must list 1-10 ids of actions this widget declares');

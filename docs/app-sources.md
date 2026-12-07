@@ -37,7 +37,7 @@ All routes need a signed-in user and hold no secrets (public catalogues). Each i
 
 ## The form field
 
-`input: "catalog"` with `catalog: "app-sources"` (widget API level 27, `widgets/README.md`). It carries no value and is never sent with the form. A package that uses it sets `requires.api` to 27; the Docker package does from 1.11.0.
+`input: "catalog"` with `catalog: "app-sources"` (widget API level 28, `widgets/README.md`). It carries no value and is never sent with the form. A package that uses it sets `requires.api` to 28; the Docker package does from 1.11.0.
 
 ## Adding a source
 

@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "disk_usage",
   "name": "Disk Usage",
-  "version": "1.5.0",
+  "version": "1.6.0",
   "description": "Per-mount disk usage as tiles, bars or a table. Tracks the fullest disk and the root disk as history.",
   "author": "Bosun",
   "requires": {
-    "api": 26
+    "api": 27
   },
   "permissions": [
     {
@@ -256,6 +256,19 @@
                 },
                 "max": 100
               },
+              "expand": {
+                "path": "children",
+                "item": {
+                  "label": "{filesystem}",
+                  "sub": "{mountPoint}",
+                  "value": "{usagePercent}",
+                  "unit": "%",
+                  "thresholds": {
+                    "warning": 80,
+                    "danger": 90
+                  }
+                }
+              },
               "minItemWidth": "xs",
               "footer": [
                 {
@@ -271,6 +284,19 @@
                 "equals": "bars"
               },
               "path": "disks",
+              "expand": {
+                "path": "children",
+                "item": {
+                  "label": "{filesystem}",
+                  "sub": "{mountPoint}",
+                  "value": "{usagePercent}",
+                  "unit": "%",
+                  "thresholds": {
+                    "warning": 80,
+                    "danger": 90
+                  }
+                }
+              },
               "shape": "bar",
               "empty": "No disk data",
               "item": {
@@ -307,6 +333,19 @@
               "view": {
                 "type": "table",
                 "empty": "No disk data",
+                "expand": {
+                  "path": "children",
+                  "item": {
+                    "label": "{filesystem}",
+                    "sub": "{mountPoint}",
+                    "value": "{usagePercent}",
+                    "unit": "%",
+                    "thresholds": {
+                      "warning": 80,
+                      "danger": 90
+                    }
+                  }
+                },
                 "columns": [
                   {
                     "title": "Mount",
