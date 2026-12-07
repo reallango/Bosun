@@ -342,7 +342,8 @@
             },
             "include": {
               "linux": [
-                "scripts/lib/registry_login.sh"
+                "scripts/lib/registry_login.sh",
+                "scripts/lib/unraid.sh"
               ]
             }
           },
@@ -374,7 +375,8 @@
             },
             "include": {
               "linux": [
-                "scripts/lib/registry_login.sh"
+                "scripts/lib/registry_login.sh",
+                "scripts/lib/unraid.sh"
               ]
             }
           },
@@ -398,7 +400,8 @@
             },
             "include": {
               "linux": [
-                "scripts/lib/registry_login.sh"
+                "scripts/lib/registry_login.sh",
+                "scripts/lib/unraid.sh"
               ]
             }
           },
@@ -421,6 +424,11 @@
                 "maxLength": 20,
                 "default": "false"
               }
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/unraid.sh"
+              ]
             }
           },
           "image_pull": {
@@ -5215,6 +5223,15 @@
             "description": "A stack is a Docker Compose project: write the compose file here, or deploy one from a Git repository (GitHub, GitLab, Gitea, your own server).",
             "blocks": [
               {
+                "type": "notice",
+                "level": "warning",
+                "text": "Docker Compose (the docker compose plugin) is not installed on this host, so a stack cannot be deployed from here. Hosts such as Unraid do not ship it; install it first, then open this dialog again.",
+                "when": {
+                  "field": "datasets.system.compose",
+                  "equals": false
+                }
+              },
+              {
                 "type": "editor",
                 "fields": [
                   {
@@ -5500,7 +5517,13 @@
                   "text": "yaml"
                 }
               }
-            ]
+            ],
+            "load": {
+              "system": {
+                "dataset": "system",
+                "args": {}
+              }
+            }
           },
           "stack_edit": {
             "kind": "dialog",
@@ -5513,9 +5536,22 @@
                 "args": {
                   "name": "context.name"
                 }
+              },
+              "system": {
+                "dataset": "system",
+                "args": {}
               }
             },
             "blocks": [
+              {
+                "type": "notice",
+                "level": "warning",
+                "text": "Docker Compose (the docker compose plugin) is not installed on this host, so a stack cannot be deployed from here. Hosts such as Unraid do not ship it; install it first, then open this dialog again.",
+                "when": {
+                  "field": "datasets.system.compose",
+                  "equals": false
+                }
+              },
               {
                 "type": "editor",
                 "fields": [
