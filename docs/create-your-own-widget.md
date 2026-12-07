@@ -1,6 +1,6 @@
 # Creating a widget
 
-Written against widget API level **26**
+Written against widget API level **27**
 (`WIDGET_API_LEVEL` in `src/lib/widgets/api-level.ts`). Everything below was checked against the code, not against the
 old docs. Items marked "not verified live" were checked in the validator and unit tests only, not on a running Bosun.
 
@@ -387,7 +387,7 @@ default.
 
 `requires.api` is the level your package needs. Bosun refuses a package above its own level (on install, upgrade,
 zip import and in the available list), and in a cluster defers a version until every voting node has the level.
-`GET /api/health` reports `widget_api_level`. The level of this Bosun is 26.
+`GET /api/health` reports `widget_api_level`. The level of this Bosun is 27.
 
 | Level | What it added |
 | --- | --- |
@@ -417,6 +417,7 @@ zip import and in the available list), and in a cluster defers a version until e
 | 24 | `followUp` on a script action: the name of a synchronous script action with the same permission, run over a new connection after the first succeeds (used for confirm-or-roll-back host network changes; the VM package prints `PENDING <token> <confirm_sec>` before the risky step). It cannot chain, name itself, target a job, or name an action with another permission. |
 | 25 | `hideBelowHeight` on a layout block, a `kv` field, a `stat` tile or a ring of a `gauges` block (tiles and rings also take `hideBelow`); `showBelowHeight` on a layout block shows it only while the body is shorter than the class: hidden while the widget body is shorter than the height class (`xs` < 90 px, `sm` < 150, `md` < 240, `lg`). |
 | 26 | Platform ids in the spec: `files` on a script (the general form of `linux` / `windows`), `commands` on an action or data source (the general form of `command` / `windowsCommand`), `supports` on a widget entry (the general form of `supports_linux` / `supports_windows`), and `server.family` in a condition. The old keys remain aliases forever. A package that uses any of these, or names a platform id other than `linux` / `windows`, sets `requires.api` to 26. |
+| 27 | `expand` on a `meters` block (`bar` shape, `rows` layout), on a `gauges` block that names a list (`path` + `item`) and on a `table` view: `"expand": { "path": "children", "item": { "label": "{filesystem}", "sub": "{mountPoint}", "value": "{usagePercent}", "unit": "%" } }`. A row that has a list at `path` (the datasets of a ZFS pool) gets a chevron that shows that list under it, in a scrollable box (one list at a time under the rings of a `gauges` block); a row without one gets no chevron. `item` is a meters row template. A package that uses it sets `requires.api` to 27. |
 
 How to pick `requires.api`: take the highest level of any key you use. The table is the source. For a quick check, the
 repository's `src/lib/widgets/bundled-levels.test.ts` contains a function (`manifestLevel`) that computes the minimum for

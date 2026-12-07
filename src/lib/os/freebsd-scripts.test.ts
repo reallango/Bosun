@@ -119,6 +119,7 @@ function makeStubs(fixtures: Fixtures): Stub {
   write('date', '[ "$1" = "+%s" ] && cat "$FIXTURE_DIR/now"');
   write('netstat', 'cat "$FIXTURE_DIR/netstat"');
   write('df', 'cat "$FIXTURE_DIR/df"');
+  write('zfs', '[ -f "$FIXTURE_DIR/zfs_list" ] || exit 1; cat "$FIXTURE_DIR/zfs_list"');
   write('iostat', 'cat "$FIXTURE_DIR/iostat"');
   write('ifconfig', 'cat "$FIXTURE_DIR/ifconfig"');
   write('service', 'if [ "$1" = "-e" ]; then cat "$FIXTURE_DIR/services"; exit 0; fi\n'
@@ -341,5 +342,64 @@ describe('FreeBSD collect/probes.sh: ZFS ARC counts as available memory', () => 
   it('never reports more available than total, and ignores an ARC below its floor', () => {
     expect(mem({ arc_size: String(64 * 1024 ** 3) + '\n', arc_min: '0\n' })).toMatchObject({ availableMB: 16384, usedMB: 0 });
     expect(mem({ arc_size: String(512 * 1024 ** 2) + '\n', arc_min: String(1024 ** 3) + '\n' }).availableMB).toBe(6641);
+  });
+});
+
+describe('FreeBSD collect/probes.sh: df with the filesystem type and ZFS pools', () => {
+  const DF_ZFS = 'Filesystem         Type    1024-blocks     Used     Avail Capacity  Mounted on\n'
+    + 'zroot/ROOT/default zfs        10485760  2097152   8388608    20%    /\n'
+    + 'devfs              devfs              1        0         1     0%    /dev\n'
+    + 'zroot/tmp          zfs         8388864      256   8388608     0%    /tmp\n'
+    + 'zroot/home         zfs         8912896   524288   8388608     6%    /home\n'
+    + 'zroot              zfs         8388736      128   8388608     0%    /zroot\n'
+    + '/dev/gpt/efiesp    msdosfs       32764      647     32117     2%    /boot/efi\n'
+    + 'tank/mydata        zfs         4194304  1048576   3145728    25%    /mnt/my data\n';
+  // `zfs list -Hp -d 0`: tab separated bytes. The pool's used counts its children and snapshots.
+  const ZFS_LIST = `zroot\t${3 * 1024 ** 3}\t${8 * 1024 ** 3}\ntank\t${1024 ** 3}\t${3 * 1024 ** 3}\n`;
+
+  const disks = (fx: Record<string, string>) => {
+    const stub = makeStubs({ ...baseFixtures(), ...fx });
+    const out = run('collect/probes.sh', ['df'], stub);
+    const raw = canonical.splitSections(out.stdout);
+    return { raw: JSON.parse(raw.df), snap: canonical.buildSnapshot(raw, undefined, 1_000_000) };
+  };
+
+  it('prints the type, and keeps the old output shape when df has no Type column', () => {
+    const { raw } = disks({ df: 'Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/gpt/rootfs 104857600 52428800 52428800 50% /\n' });
+    expect(raw).toEqual([{ filesystem: '/dev/gpt/rootfs', fsType: '', sizeMB: 102400, usedMB: 51200, availableMB: 51200, usagePercent: 50, mountPoint: '/' }]);
+    const typed = disks({ df: 'Filesystem Type 1024-blocks Used Avail Capacity Mounted on\n/dev/gpt/rootfs ufs 104857600 52428800 52428800 50% /\ndevfs devfs 1 0 1 0% /dev\n' }).snap.sections.disks;
+    // devfs is 1 KB, so it has no size and the normalizer leaves it out, as before
+    expect(typed).toHaveLength(1);
+    expect(typed[0]).toMatchObject({ filesystem: '/dev/gpt/rootfs', fsType: 'ufs', mountPoint: '/', sizeMB: 102400 });
+  });
+
+  it('shows one row per pool, with its datasets under it, instead of a row per dataset', () => {
+    const { raw } = disks({ df: DF_ZFS, zfs_list: ZFS_LIST });
+    const rows = raw.filter((r: { sizeMB: number }) => r.sizeMB > 0);
+    expect(rows.map((r: { filesystem: string }) => r.filesystem)).toEqual(['/dev/gpt/efiesp', 'zroot', 'tank']);
+    const zroot = rows[1];
+    // the pool row comes from `zfs list`: used 3 GiB, free 8 GiB, so 11 GiB and 27%
+    expect(zroot).toMatchObject({ fsType: 'zfs', sizeMB: 11264, usedMB: 3072, availableMB: 8192, usagePercent: 27, mountPoint: '/zroot' });
+    expect(zroot.children.map((c: { filesystem: string }) => c.filesystem)).toEqual(['zroot/ROOT/default', 'zroot/tmp', 'zroot/home', 'zroot']);
+    expect(zroot.children[0]).toMatchObject({ fsType: 'zfs', mountPoint: '/', usedMB: 2048, availableMB: 8192 });
+    // a mount point with a space survives
+    expect(rows[2]).toMatchObject({ filesystem: 'tank', mountPoint: 'tank', children: [{ filesystem: 'tank/mydata', mountPoint: '/mnt/my data' }] });
+  });
+
+  it('adds the datasets up when zfs list is not available', () => {
+    const { raw } = disks({ df: DF_ZFS });
+    const zroot = raw.find((r: { filesystem: string }) => r.filesystem === 'zroot');
+    // used: 2097152 + 256 + 524288 + 128 KB = 2621824 KB = 2560 MB; free is the pool's 8192 MB
+    expect(zroot).toMatchObject({ usedMB: 2560, availableMB: 8192, sizeMB: 10752 });
+  });
+
+  it('the normalizer keeps the datasets, puts the pool that holds / first, and takes the root usage from it', () => {
+    const { snap } = disks({ df: DF_ZFS, zfs_list: ZFS_LIST });
+    expect(snap.notes).toEqual([]);
+    const sec = snap.sections.disks;
+    expect(sec.map((d: { filesystem: string }) => d.filesystem)).toEqual(['zroot', 'tank', '/dev/gpt/efiesp']);
+    expect(sec[0].children).toHaveLength(4);
+    expect(snap.metrics['disk.root_used_pct']).toBe(27);
+    expect(snap.metrics['disk.max_used_pct']).toBe(27);
   });
 });

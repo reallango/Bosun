@@ -39,6 +39,8 @@ function blockLevel(b: Obj, widgetDefault: Size | null): number {
       if (gauge && given(it, 'format')) bump(10);
     }
   };
+  // Level 27: a row of a meters, gauges or table block can expand to a list of its own.
+  if (given(b, 'expand')) bump(27);
   // Level 25: a block or one of its fields can hide below a height class.
   if (given(b, 'hideBelowHeight') || given(b, 'showBelowHeight')) bump(25);
   for (const it of items(b.items)) if (given(it, 'hideBelowHeight') || ((b.type === 'gauges' || b.type === 'stat') && given(it, 'hideBelow'))) bump(25);
@@ -94,7 +96,7 @@ function blockLevel(b: Obj, widgetDefault: Size | null): number {
         const cols = Array.isArray(f.columns) ? f.columns : [];
         for (const c of cols) if (isObj(c) && ['advanced', 'custom', 'validate'].some(k => given(c, k))) bump(14);
         if (given(f, 'conflict')) bump(14);
-        if (f.input === 'catalog') bump(27);
+        if (f.input === 'catalog') bump(28);
       }
       const submits = Array.isArray(b.submits) ? b.submits : [];
       for (const s of submits) if (isObj(s) && given(s, 'onlyWhenElevated')) bump(14);
@@ -117,6 +119,7 @@ function viewLevel(view: Obj, widgetDefault: Size | null): number {
     if (given(v, 'defaultSort') || given(v, 'open')) bump(4);
     if (given(v, 'bulk')) bump(4);
     if (given(v, 'join')) bump(19);
+    if (given(v, 'expand')) bump(27);
     if (Array.isArray(v.blocks)) {
       for (const b of v.blocks) if (isObj(b)) bump(blockLevel(b, widgetDefault));
     }
@@ -234,8 +237,8 @@ describe('every bundled package declares the API level it uses', () => {
       const raw = JSON.parse(fs.readFileSync(path.join(widgetsDir(), id, 'manifest.json'), 'utf8')) as Obj;
       const needed = manifestLevel(raw);
       const declared = requiredApiLevel(isObj(raw.requires) ? (raw.requires as never) : undefined);
-      // Derived from the README's history table; 27 is the newest level this build knows.
-      expect(needed).toBeLessThanOrEqual(27);
+      // Derived from the README's history table; 28 is the newest level this build knows.
+      expect(needed).toBeLessThanOrEqual(28);
       expect(declared).toBeGreaterThanOrEqual(needed);
     });
   }
