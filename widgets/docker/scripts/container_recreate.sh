@@ -375,6 +375,8 @@ echo 'PROGRESS 5/6'; echo '[step] Checking that the new container stays running'
 state=$($D inspect --type container --format '{{.State.Running}} {{.State.Restarting}}' "$NEWID" 2>/dev/null)
 [ "$state" = 'true false' ] || rollback 'the new container did not stay running'
 echo '[step] Removing the old container'
+unraid_write_template "$NEWNAME"
+[ "$NEWNAME" = "$OLD" ] || unraid_remove_template "$OLD"
 if $D rm -f "$BACKUP" >/dev/null 2>"$errf"; then
   echo 'PROGRESS 6/6'
   echo "DONE recreated $NEWNAME"
