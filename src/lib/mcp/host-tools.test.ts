@@ -16,6 +16,18 @@ const h = vi.hoisted(() => ({
   terminalOutput: { output: 'done\n', more: false, password_required: false },
   closeFound: true,
   requestAllowed: true,
+  atPrompt: true,
+  secretSent: [] as Array<Record<string, unknown>>,
+  resolveError: null as null | string,
+  resolved: [] as Array<Record<string, unknown>>,
+}));
+
+vi.mock('@/lib/secrets/store', () => ({
+  resolveSecretRef: async (ref: string, options: Record<string, unknown>) => {
+    h.resolved.push({ ref, ...options });
+    if (h.resolveError) throw new Error(h.resolveError);
+    return { name: 'vm/root', value: 'S3cret!value', length: 12 };
+  },
 }));
 
 vi.mock('@/lib/permissions/authorize', () => ({
@@ -56,6 +68,9 @@ vi.mock('@/lib/terminal/mcp-sessions', () => ({
     send: async (owner: string, sessionId: string, input: string) => { h.sent.push({ owner, sessionId, input }); return h.terminalOutput; },
     read: async () => h.terminalOutput,
     screenText: async () => 'screen text',
+    serverOf: () => 'srv-1',
+    atPasswordPrompt: async () => h.atPrompt,
+    sendSecret: async (...a: unknown[]) => { h.secretSent.push({ value: a[2], name: a[3], submit: a[4] }); return { output: "typed [secret hidden] ok", more: false, password_required: false }; },
     close: async () => h.closeFound,
   }),
   principalKey: (auth: { userId?: string }) => `user:${String(auth.userId)}`,
@@ -199,5 +214,41 @@ describe('terminal tools', () => {
     const result = await callHostTool(ctx, tool('terminal_close'), { session_id: 'gone' });
     expect(result.isError).toBe(true);
     expect(textOf(result)).toContain('node-local');
+  });
+});
+
+describe('terminal_send with a secret', () => {
+  beforeEach(() => { h.atPrompt = true; h.secretSent.length = 0; h.resolved.length = 0; h.resolveError = null; });
+
+  it('types the secret at a password prompt and never returns its value', async () => {
+    const result = await callHostTool(ctx, tool('terminal_send'), { session_id: 'sess-1', secret: 'secret:vm/root' });
+    expect(h.resolved[0]).toMatchObject({ ref: 'secret:vm/root', sink: 'terminal.send', serverId: 'srv-1', target: 'sess-1' });
+    expect(h.secretSent[0]).toMatchObject({ name: 'vm/root', submit: true });
+    expect(textOf(result)).toContain('Typed secret vm/root (12 characters)');
+    expect(JSON.stringify(result)).not.toContain('S3cret!value');
+  });
+
+  it('refuses when the terminal is not at a password prompt, without using the secret', async () => {
+    h.atPrompt = false;
+    const result = await callHostTool(ctx, tool('terminal_send'), { session_id: 'sess-1', secret: 'secret:vm/root' });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain('not at a password prompt');
+    expect(h.resolved).toHaveLength(0);
+    expect(h.secretSent).toHaveLength(0);
+  });
+
+  it('reports a refused secret (no grant, expired, wrong server) without typing anything', async () => {
+    h.resolveError = 'This secret cannot be used here: terminal.send needs a current grant';
+    const result = await callHostTool(ctx, tool('terminal_send'), { session_id: 'sess-1', secret: 'secret:vm/root' });
+    expect(result.isError).toBe(true);
+    expect(textOf(result)).toContain('needs a current grant');
+    expect(h.secretSent).toHaveLength(0);
+  });
+
+  it('refuses input and secret together, and still sends plain input as before', async () => {
+    const both = await callHostTool(ctx, tool('terminal_send'), { session_id: 'sess-1', secret: 'secret:vm/root', input: 'x' });
+    expect(both.isError).toBe(true);
+    const plain = await callHostTool(ctx, tool('terminal_send'), { session_id: 'sess-1', input: '{enter}' });
+    expect(plain.isError).not.toBe(true);
   });
 });

@@ -28,8 +28,43 @@ import {
  * back by the caller. A console can be read back by whoever controls it, but the value is already inside that VM;
  * a command, file, URL or stack env can be read back by the AI itself, so those are refused.
  */
-export const SECRET_SINKS = Object.freeze(['display.type'] as const);
+export const SECRET_SINKS = Object.freeze(['display.type', 'terminal.send'] as const);
 export type SecretSink = (typeof SECRET_SINKS)[number];
+
+/** Sinks every new secret may use. */
+export const DEFAULT_SECRET_SINKS: readonly SecretSink[] = Object.freeze(['display.type'] as SecretSink[]);
+
+/**
+ * Sinks that are off until a person grants them for a limited time. A shell session can read a typed value back
+ * (history, `echo`, an editor), so `terminal.send` also needs the terminal to be sitting at a password prompt and masks
+ * the value in everything it returns (see `src/lib/terminal/mcp-sessions.ts`). The grant is stored in `allowed_sinks`
+ * as `<sink>@<ISO expiry>`, so the column keeps its shape and older versions simply ignore the entry.
+ */
+export const GRANT_ONLY_SINKS: readonly SecretSink[] = Object.freeze(['terminal.send'] as SecretSink[]);
+export const SINK_GRANT_MAX_HOURS = 24;
+
+export interface SinkGrant { sink: string; expires_at: string }
+
+/** The time-limited grants in a row's sink list that have not run out. */
+export function activeSinkGrants(sinks: readonly string[], nowMs: number = Date.now()): SinkGrant[] {
+  const out: SinkGrant[] = [];
+  for (const entry of sinks) {
+    const at = entry.indexOf('@');
+    if (at < 1) continue;
+    const sink = entry.slice(0, at);
+    const until = Date.parse(entry.slice(at + 1));
+    if ((GRANT_ONLY_SINKS as readonly string[]).includes(sink) && Number.isFinite(until) && until > nowMs) {
+      out.push({ sink, expires_at: new Date(until).toISOString() });
+    }
+  }
+  return out;
+}
+
+/** Plain sinks plus the grants still in force; an expired or unknown grant is dropped. */
+export function effectiveSinks(sinks: readonly string[], nowMs: number = Date.now()): string[] {
+  const plain = sinks.filter(s => !s.includes('@') && !(GRANT_ONLY_SINKS as readonly string[]).includes(s));
+  return [...plain, ...activeSinkGrants(sinks, nowMs).map(g => g.sink)];
+}
 
 export function isSecretSink(value: unknown): value is SecretSink {
   return typeof value === 'string' && (SECRET_SINKS as readonly string[]).includes(value);
@@ -72,6 +107,8 @@ export interface SecretMeta {
   server_id: string | null;
   created_by: SecretPrincipal | null;
   allowed_sinks: string[];
+  /** Time-limited grants in force (for example `terminal.send`), each with the moment it runs out. */
+  sink_grants: SinkGrant[];
   use_by: SecretUseBy;
   max_uses: number | null;
   use_count: number;
@@ -185,7 +222,8 @@ function metaOf(record: SecretRecord, length: number | null): SecretMeta {
     description: record.description,
     server_id: record.serverId,
     created_by: record.createdBy,
-    allowed_sinks: record.allowedSinks,
+    allowed_sinks: effectiveSinks(record.allowedSinks),
+    sink_grants: activeSinkGrants(record.allowedSinks),
     use_by: record.useBy,
     max_uses: record.maxUses,
     use_count: record.useCount,
@@ -452,7 +490,7 @@ export async function createSecret(options: CreateSecretOptions): Promise<Secret
       `INSERT INTO secrets (id, name, value_enc, description, server_id, created_by, allowed_sinks, use_by, max_uses, use_count, notify_on_use, expires_at)
        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
       [id, name, encrypt(value, masterKey()), description, serverId, JSON.stringify(principal),
-        JSON.stringify([...SECRET_SINKS]), useBy, maxUses, notifyOnUse ? 1 : 0, expiresAt],
+        JSON.stringify([...DEFAULT_SECRET_SINKS]), useBy, maxUses, notifyOnUse ? 1 : 0, expiresAt],
     );
   } catch (err) {
     if (/unique|constraint/i.test(err instanceof Error ? err.message : String(err))) {
@@ -468,7 +506,7 @@ export async function createSecret(options: CreateSecretOptions): Promise<Secret
   });
   const record = await fetchSecret(name);
   return metaOf(record ?? {
-    id, name, valueEnc: '', description, serverId, createdBy: principal, allowedSinks: [...SECRET_SINKS],
+    id, name, valueEnc: '', description, serverId, createdBy: principal, allowedSinks: [...DEFAULT_SECRET_SINKS],
     useBy, maxUses, useCount: 0, notifyOnUse, expiresAt, createdAt: '', updatedAt: '', lastUsedAt: null,
   }, value.length);
 }
@@ -542,6 +580,39 @@ export async function updateSecretExpiry(name: unknown, expiresInHours: unknown,
   return metaOf(updated ?? { ...record, expiresAt: newExpiresAt }, length);
 }
 
+/**
+ * Grant (or revoke) a time-limited sink on a secret. Only a signed-in person with `secrets.manage` may do it: an API key
+ * (the AI) can never grant itself a sink. A grant lasts 1..24 hours, replaces an earlier one for the same sink, and is
+ * audited as `secret.update`. Revoking removes it at once.
+ */
+export async function setSecretSinkGrant(
+  name: unknown, sink: unknown, hours: number | null, principal: TokenPayload, ip?: string,
+): Promise<SecretMeta> {
+  const parsed = parseSecretRef(name);
+  const record = await fetchSecret(parsed);
+  if (!record) throw new SecretError('Secret not found', 404, 'NOT_FOUND');
+  if (typeof sink !== 'string' || !(GRANT_ONLY_SINKS as readonly string[]).includes(sink)) {
+    throw new SecretError(`sink must be one of: ${GRANT_ONLY_SINKS.join(', ')}`);
+  }
+  const caller = principalInfo(principal);
+  if (caller.type === 'api_key') throw new SecretError('Only a signed-in person can grant a secret a new use', 403, 'FORBIDDEN');
+  await requireSecretPermission(principal, 'secrets.manage', record.serverId);
+  if (hours !== null && (!Number.isInteger(hours) || hours < 1 || hours > SINK_GRANT_MAX_HOURS)) {
+    throw new SecretError(`hours must be a whole number from 1 to ${SINK_GRANT_MAX_HOURS}`);
+  }
+  const kept = record.allowedSinks.filter(e => e !== sink && !e.startsWith(`${sink}@`));
+  const until = hours === null ? null : new Date(Date.now() + hours * 3_600_000).toISOString();
+  const next = until === null ? kept : [...kept, `${sink}@${until}`];
+  await rqlite.execute('UPDATE secrets SET allowed_sinks = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?', [JSON.stringify(next), record.id]);
+  await logAudit({
+    userId: principal.userId, serverId: record.serverId ?? undefined, action: AuditActions.SECRET_UPDATE, status: 'success',
+    details: auditDetails({ name: record.name, sink, granted_until: until, revoked: until === null, principal: caller }),
+    ...(ip ? { ipAddress: ip } : {}),
+  });
+  const updated = await fetchSecret(record.name);
+  return metaOf(updated ?? { ...record, allowedSinks: next }, lengthOf(record.valueEnc));
+}
+
 /** Reveal a value to a signed-in user with `secrets.manage`. API keys are always refused. */
 export async function revealSecret(name: unknown, principal: TokenPayload, ip?: string): Promise<{ name: string; value: string; length: number }> {
   if (principalInfo(principal).type !== 'user') {
@@ -571,8 +642,11 @@ export async function resolveSecretRef(ref: unknown, options: SecretUseOptions):
     await auditUseDenied(name, options, principal, 'not_found');
     throw new SecretError('Secret not found', 404, 'NOT_FOUND');
   }
-  if (!isSecretSink(options.sink) || !record.allowedSinks.includes(options.sink)) {
-    return deny(record, options, principal, 'sink', 'This secret cannot be used here (sink not allowed).');
+  if (!isSecretSink(options.sink) || !effectiveSinks(record.allowedSinks).includes(options.sink)) {
+    const needsGrant = (GRANT_ONLY_SINKS as readonly string[]).includes(String(options.sink));
+    return deny(record, options, principal, 'sink', needsGrant
+      ? `This secret cannot be used here: ${options.sink} needs a current grant from a person with "Manage and reveal secrets".`
+      : 'This secret cannot be used here (sink not allowed).');
   }
   if (isExpired(record)) {
     return deny(record, options, principal, 'expired', 'This secret has expired. Create a new one.');

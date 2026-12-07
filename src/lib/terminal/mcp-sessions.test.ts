@@ -132,6 +132,44 @@ describe('terminal sessions', () => {
     expect(String(input.details)).not.toContain('hunter2');
   });
 
+  it('types a secret only at a password prompt, masks it everywhere, and never audits it', async () => {
+    const { deps, state, stream } = fakeDeps();
+    const manager = new TerminalSessionManager(deps);
+    const opened = await manager.open('user:u1', auth(), { serverId: 'srv-1', as: 'user' });
+    const id = opened.session_id;
+    expect(manager.serverOf('user:u1', id)).toBe('srv-1');
+
+    stream().emit('deploy@host:~$ ');
+    expect(await manager.atPasswordPrompt('user:u1', id)).toBe(false);
+
+    stream().emit('echo done\n[sudo] password for deploy: ');
+    expect(await manager.atPasswordPrompt('user:u1', id)).toBe(true);
+
+    const value = 'Zq7!hunter2-value';
+    stream().onWrite = text => { if (text.includes(value)) stream().emit(`${value}\nSorry, try again.\n[sudo] password for deploy: `); };
+    const r = await manager.sendSecret('user:u1', id, value, 'vm/root', true, 0, auth());
+    expect(stream().written.at(-1)).toBe(`${value}\r`);
+    expect(r.output).not.toContain(value);
+    expect(r.output).toContain('[secret hidden]');
+    expect(r.output).toContain('Sorry, try again');
+    expect(await manager.screenText('user:u1', id)).not.toContain(value);
+    expect(JSON.stringify(state.audits)).not.toContain(value);
+    expect(String(state.audits.at(-1)!.details)).toContain('typed secret vm/root (17 characters, masked)');
+
+    // later output keeps being masked for the life of the session
+    stream().emit(`history: ${value}`);
+    const later = await manager.read('user:u1', id, 0);
+    expect(later.output).toBe('history: [secret hidden]');
+  });
+
+  it('does not treat a prompt that scrolled away as a prompt', async () => {
+    const { deps, stream } = fakeDeps();
+    const manager = new TerminalSessionManager(deps);
+    const opened = await manager.open('user:u1', auth(), { serverId: 'srv-1', as: 'user' });
+    stream().emit('Password: \nlogin failed\n$ ');
+    expect(await manager.atPasswordPrompt('user:u1', opened.session_id)).toBe(false);
+  });
+
   it('enforces ownership', async () => {
     const { deps } = fakeDeps();
     const manager = new TerminalSessionManager(deps);
