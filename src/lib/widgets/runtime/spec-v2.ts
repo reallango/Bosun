@@ -191,7 +191,10 @@ export interface InfoItem {
   when?: Cond;
 }
 
-export const EDITOR_INPUTS = ['text', 'number', 'select', 'checkbox', 'textarea', 'lines', 'pairs', 'rows', 'button', 'heading'] as const;
+export const EDITOR_INPUTS = ['text', 'number', 'select', 'checkbox', 'textarea', 'lines', 'pairs', 'rows', 'button', 'catalog', 'heading'] as const;
+
+/** Level 27: the catalogues a `catalog` field can search. Each is a core API that lists items and answers a form `fill`. */
+export const EDITOR_CATALOGS = ['app-sources'] as const;
 
 /** Checks the renderer applies to a box before it lets the form be sent. */
 export const EDITOR_VALIDATORS = ['memory', 'cpus', 'port', 'duration', 'number', 'yaml'] as const;
@@ -328,6 +331,8 @@ export interface EditorField {
   conflict?: RowConflict;
   /** Button: asks the host to fill fields. The dataset answers { fill: { <field key>: value }, errors?: [], notes?: [] }. */
   tool?: { dataset: string; args: Record<string, string>; busy?: string };
+  /** Level 27, catalog: which catalogue to search. Picking an entry fills the form like a button's tool does. */
+  catalog?: (typeof EDITOR_CATALOGS)[number];
   /** Select: the options are the entries of this credential kind (plus "Automatic"), loaded from the generic credentials API. */
   credentialsKind?: string;
   /** Level 14: the tab this field belongs to (a field without one goes in the editor's first tab). */
@@ -809,13 +814,13 @@ function validateEditorFields(raw: unknown, where: string, kinds: ReadonlySet<st
       field.defaultFrom = { field: d.field, ...(d.slug ? { slug: true } : {}) };
     }
     if (f.validate !== undefined) {
-      if (!(EDITOR_VALIDATORS as readonly string[]).includes(String(f.validate)) || f.input === 'heading' || f.input === 'button') {
+      if (!(EDITOR_VALIDATORS as readonly string[]).includes(String(f.validate)) || f.input === 'heading' || f.input === 'button' || f.input === 'catalog') {
         return fail(`${where}: field "${f.name}": "validate" must be one of ${EDITOR_VALIDATORS.join(', ')}`);
       }
       field.validate = f.validate as EditorValidator;
     }
     if (f.elevated !== undefined) {
-      if (f.input === 'heading' || f.input === 'button') return fail(`${where}: field "${f.name}": "elevated" is for a field`);
+      if (f.input === 'heading' || f.input === 'button' || f.input === 'catalog') return fail(`${where}: field "${f.name}": "elevated" is for a field`);
       if (f.elevated === true) field.elevated = true;
       else {
         const e = f.elevated;
@@ -881,6 +886,10 @@ function validateEditorFields(raw: unknown, where: string, kinds: ReadonlySet<st
       const busy = t.busy === undefined ? undefined : text(t.busy, 60);
       if (busy === null) return fail(`${where}: button "${f.name}": "tool.busy" must be short text`);
       field.tool = { dataset: t.dataset, args, ...(busy ? { busy } : {}) };
+    }
+    if (f.input === 'catalog') {
+      if (!(EDITOR_CATALOGS as readonly string[]).includes(String(f.catalog))) return fail(`${where}: catalog field "${f.name}" needs "catalog": one of ${EDITOR_CATALOGS.join(', ')}`);
+      field.catalog = f.catalog as (typeof EDITOR_CATALOGS)[number];
     }
     if (f.input === 'rows') {
       if (!Array.isArray(f.columns) || f.columns.length < 2 || f.columns.length > 6) return fail(`${where}: rows field "${f.name}" needs 2-6 "columns"`);

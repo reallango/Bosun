@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "docker",
   "name": "Docker Containers",
-  "version": "1.9.0",
+  "version": "1.11.0",
   "description": "Containers on the host with logs, a shell, start, stop and restart; edit a container, create containers and stacks (a compose file, or one from a Git repository), back containers and stacks up with restic (volumes, mapped folders, stack files and the image, with the pinned image version) and restore them, update containers and stacks to newer images with a health check and automatic rollback, a Shell page, a Shell look for a dashboard, and a Manage page for images, volumes, networks and backups.",
   "author": "Bosun",
   "requires": {
-    "api": 26
+    "api": 27
   },
   "permissions": [
     {
@@ -4487,6 +4487,22 @@
                 "type": "editor",
                 "param": "settings",
                 "fields": [
+                  {
+                    "name": "h_catalog",
+                    "label": "Pick an app from a catalogue",
+                    "input": "heading",
+                    "collapsed": true,
+                    "tab": "basics"
+                  },
+                  {
+                    "name": "app_pick",
+                    "label": "App catalogue",
+                    "input": "catalog",
+                    "catalog": "app-sources",
+                    "transient": true,
+                    "help": "Fills in the form from the app's template (image, ports, folders, variables). Nothing is created until you press Create. Elevated options such as the Docker socket are left out unless you tick the box.",
+                    "tab": "basics"
+                  },
                   {
                     "name": "h_import",
                     "label": "Import from a docker run command or a compose file",

@@ -64,7 +64,7 @@ export interface EditorProblem { name: string; label: string; message: string }
 export function editorProblems(fields: EditorField[], values: EditorValues): EditorProblem[] {
   const out: EditorProblem[] = [];
   for (const f of fields) {
-    if (f.input === 'heading' || f.input === 'button' || !editorFieldVisible(f, values)) continue;
+    if (f.input === 'heading' || f.input === 'button' || f.input === 'catalog' || !editorFieldVisible(f, values)) continue;
     const message = fieldProblem(f, values);
     if (message) out.push({ name: f.name, label: f.label, message });
   }

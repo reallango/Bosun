@@ -64,7 +64,41 @@ describe('the Docker manager package', () => {
     expect(tab('images').blocks[0]).toMatchObject({ type: 'form', open: 'dialog', label: 'Pull image' });
     expect(tab('volumes').blocks[0]).toMatchObject({ type: 'editor', open: 'dialog', label: 'New volume' });
     expect(tab('networks').blocks[0]).toMatchObject({ type: 'editor', open: 'dialog', label: 'New network' });
-    expect(manifest.requires).toEqual({ api: 26 }); // level 26: platform ids (files, commands, supports); level 25: blocks that hide below a height class; level 12: credential kinds; level 14: editor tabs, validation and the review panel; level 15: reachability gates; level 16: the Manage gates tab; level 17: measured look min_sizes; level 18: the terminal (shell view) block; level 19: the joined Containers table and included script fragments; level 26: the `supports` list
+    expect(manifest.requires).toEqual({ api: 27 }); // level 27: the catalog field (app picker); level 26: platform ids (files, commands, supports); level 25: blocks that hide below a height class; level 12: credential kinds; level 14: editor tabs, validation and the review panel; level 15: reachability gates; level 16: the Manage gates tab; level 17: measured look min_sizes; level 18: the terminal (shell view) block; level 19: the joined Containers table and included script fragments; level 26: the `supports` list
+  });
+
+  it('the New container form has one app catalogue field that carries no value and is not sent', () => {
+    const all: EditorField[] = [];
+    const walk = (v: unknown): void => {
+      if (Array.isArray(v)) v.forEach(walk);
+      else if (v && typeof v === 'object') {
+        const o = v as Record<string, unknown>;
+        if (o.type === 'editor' && Array.isArray(o.fields)) all.push(...(o.fields as EditorField[]));
+        Object.values(o).forEach(walk);
+      }
+    };
+    walk(spec.screens);
+    const picks = all.filter(f => f.input === 'catalog');
+    expect(picks).toHaveLength(1);
+    expect(picks[0]).toMatchObject({ name: 'app_pick', catalog: 'app-sources', transient: true });
+    const values = editorInitial(all, { values: {} } as never);
+    expect('app_pick' in values).toBe(false);
+  });
+
+  it('refuses a catalog field that names an unknown catalogue', () => {
+    const bad = JSON.parse(JSON.stringify(raw));
+    const fix = (v: unknown): void => {
+      if (Array.isArray(v)) v.forEach(fix);
+      else if (v && typeof v === 'object') {
+        const o = v as Record<string, unknown>;
+        if (o.input === 'catalog') o.catalog = 'nowhere';
+        Object.values(o).forEach(fix);
+      }
+    };
+    fix(bad);
+    const r = validateManifest(bad);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatch(/catalog field "app_pick" needs "catalog"/);
   });
 
   it('offers a Shell screen and Manage tab that reuse the Shell action and its session', () => {
