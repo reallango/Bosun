@@ -10,8 +10,11 @@ in=$(mktemp) || exit 1
 trap 'rm -f "$in"' EXIT
 tab=$(printf '\t')
 $D ps -a --filter label=com.docker.compose.project --format '{{.Label "com.docker.compose.project"}}{{"\t"}}{{.Label "com.docker.compose.service"}}{{"\t"}}{{.State}}' 2>/dev/null | sed "s/^/C$tab/" > "$in"
+# Stack folders. On Unraid $HOME is RAM, so they live on the flash in Compose Manager's projects folder (small files only).
+SDIR=$HOME/bosun-stacks
+if [ -f /etc/unraid-version ] && [ -d /boot/config/plugins ]; then SDIR=/boot/config/plugins/compose.manager/projects; fi
 case "$HOME" in /*)
-  for d in "$HOME"/bosun-stacks/*/; do
+  for d in "$SDIR"/*/; do
     [ -d "$d" ] || continue
     n=${d%/}; n=${n##*/}
     case "$n" in ''|[!a-z0-9]*|*[!a-z0-9_-]*) continue ;; esac

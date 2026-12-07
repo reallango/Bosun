@@ -11,7 +11,10 @@ name=$BOSUN_PARAM_name
 case "$name" in ''|[!a-z0-9]*|*[!a-z0-9_-]*) fail 'invalid stack name' ;; esac
 [ "${#name}" -le 63 ] || fail 'invalid stack name'
 case "$HOME" in /*) ;; *) fail 'HOME is not set' ;; esac
-DIR="$HOME/bosun-stacks/$name"
+# Stack folders. On Unraid $HOME is RAM, so they live on the flash in Compose Manager's projects folder (small files only).
+SDIR=$HOME/bosun-stacks
+if [ -f /etc/unraid-version ] && [ -d /boot/config/plugins ]; then SDIR=/boot/config/plugins/compose.manager/projects; fi
+DIR="$SDIR/$name"
 # JSON-string helpers: control characters are dropped, \ and " escaped, newlines kept as \n (the text always ends with one).
 jstr() { V=$1 awk 'BEGIN { s = ENVIRON["V"]; o = ""; n = length(s); for (i = 1; i <= n; i++) { c = substr(s, i, 1); if (c == "\\") o = o "\\\\"; else if (c == "\"") o = o "\\\""; else if (c < " " || c == "\177") o = o ""; else o = o c } printf "\"%s\"", o }'; }
 jfile() { # $1 = file, at most 1 MB of text

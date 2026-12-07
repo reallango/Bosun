@@ -482,7 +482,10 @@ BOSUN_AWK_END
 }
 pin_stack() { # $1 = stack name; redeploys it with an extra override file, the user's compose file is left alone
   s=$1
-  DIR="$HOME/bosun-stacks/$s"
+# Stack folders. On Unraid $HOME is RAM, so they live on the flash in Compose Manager's projects folder (small files only).
+SDIR=$HOME/bosun-stacks
+if [ -f /etc/unraid-version ] && [ -d /boot/config/plugins ]; then SDIR=/boot/config/plugins/compose.manager/projects; fi
+  DIR="$SDIR/$s"
   [ -d "$DIR" ] || fail "the data was restored, but the stack $s was not created by Bosun, so its image cannot be pinned"
   meta_get() { [ -f "$DIR/bosun.meta" ] || return 0; while IFS= read -r l; do case "$l" in "$1="*) printf '%s' "${l#*=}"; return 0 ;; esac; done < "$DIR/bosun.meta"; }
   if [ "$(meta_get source)" = git ]; then
