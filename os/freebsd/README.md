@@ -4,7 +4,7 @@ This folder is the OS package for FreeBSD, shipped in the image next to `os/linu
 worked example for [Creating an OS package](../../docs/create-an-os-package.md): it was written as a third-party package
 first, and uses exactly the interface any package you write gets.
 
-**Supported on FreeBSD:** collection (CPU incl. per core, load, memory, swap, uptime, disks, network, services, system),
+**Supported on FreeBSD:** collection (CPU incl. per core, load, memory, swap, uptime, disks with the filesystem type and ZFS pools with their datasets, network, services, system),
 power and Wake-on-LAN, provisioning (root, sudo or doas admin), Custom Command and OS Update Check (`pkg`; widgets 1.3.0 / 1.6.0).
 **Not supported on FreeBSD:** Docker, Ollama and VM widgets; base-system updates in OS Update Check (`freebsd-update`, pkgbase).
 
@@ -54,7 +54,7 @@ The FreeBSD specifics are:
 - `/etc/ssh/sshd_config` (with an `sshd_config.d` drop-in when the file includes it) for the shell-account
   `Match User` restrictions, and `service sshd reload`;
 - `kern.cp_time` counters (ticks), `vm.stats.vm.*` page counts, `netstat -ibn` byte counters, `ifconfig -a`,
-  `df -P -k` and `service -e`.
+  `df -T -P -k` (ZFS datasets are grouped under their pool with `zfs list -d 0`) and `service -e`.
 
 ## Install it
 

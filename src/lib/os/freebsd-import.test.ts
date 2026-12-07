@@ -65,7 +65,7 @@ function postZip(zip: Buffer, query = '') {
 beforeEach(() => {
   auth.value = { userId: 'u1', role: 'admin' };
   store.installed = null;
-  store.install.mockReset().mockResolvedValue({ id: 'openbsd', version: '1.3.1', previousVersion: null, protected: false });
+  store.install.mockReset().mockResolvedValue({ id: 'openbsd', version: '1.3.2', previousVersion: null, protected: false });
   loader.clearInstalledSource();
 });
 
@@ -80,7 +80,7 @@ describe('FreeBSD package import and adapter', () => {
     const reviewResponse = await postZip(zip, '?review=1');
     expect(reviewResponse.status).toBe(200);
     const review = (await reviewResponse.json()).data;
-    expect(review).toMatchObject({ id: 'openbsd', name: 'OpenBSD', version: '1.3.1', family: 'posix', requiresApi: 3 });
+    expect(review).toMatchObject({ id: 'openbsd', name: 'OpenBSD', version: '1.3.2', family: 'posix', requiresApi: 3 });
     expect(review.files.length).toBeGreaterThan(10);
     for (const file of review.files) expect(file.sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(review.scripts.map((s: { name: string }) => s.name)).toEqual(expect.arrayContaining([

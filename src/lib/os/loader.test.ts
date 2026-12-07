@@ -31,8 +31,8 @@ describe('OS packages load from the image', () => {
     for (const pkg of packages) {
       const checked = validateOsManifest(pkg.manifest);
       expect(checked.ok).toBe(true);
-      // FreeBSD is bundled too (1.3.1, needs OS API level 3 for the elevation list); Linux and Windows are 1.1.0 / level 1.
-      expect(pkg.manifest.version).toBe(pkg.id === 'freebsd' ? '1.3.1' : '1.1.0');
+      // FreeBSD is bundled too (1.3.2, needs OS API level 3 for the elevation list); Linux and Windows are 1.1.0 / level 1.
+      expect(pkg.manifest.version).toBe(pkg.id === 'freebsd' ? '1.3.2' : '1.1.0');
       expect(pkg.manifest.requires.api).toBe(pkg.id === 'freebsd' ? 3 : 1);
       expect(pkg.manifest.collector.tiers.length).toBeGreaterThan(0);
       expect(pkg.manifest.terminal.banner).toContain('Connected to server');

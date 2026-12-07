@@ -20,13 +20,15 @@ import { meterRowView, visibleMeterRows } from '@/lib/widgets/runtime/meters';
 import { meterColumnLayout } from '@/lib/widgets/runtime/meter-columns';
 import { pickAdaptive, visibleInfo } from '@/lib/widgets/runtime/adaptive';
 import { gaugeLabelFontSize, labelFontSize, fitGaugeValues, fitTileValues, longestValueLength, unitOnOwnLine, type BlockSize, type MinItemWidth, type ValueFit, type ValueText } from '@/lib/widgets/runtime/sizing';
-import { gaugeGeometry, gaugeItemsFromRows, gaugeStroke, GAUGE_VIEWBOX, type GaugeItem } from '@/lib/widgets/runtime/gauges';
+import { gaugeEntriesFromRows, gaugeGeometry, gaugeStroke, GAUGE_VIEWBOX, type GaugeItem } from '@/lib/widgets/runtime/gauges';
 import { useElementSize, useWidgetSize } from '@/components/dashboard/widget-size';
 import { useWidgetDensity, useWidgetFill } from './fill';
 import { useAuth } from '@/hooks/useAuth';
 import { noticeStorageKey, noticeVisible } from '@/lib/widgets/runtime/notice-dismiss';
 import { CodeBlock, EditorBlock } from './EditorBlock';
 import { ItemGrid } from './ItemGrid';
+import { ExpandLines, ExpandToggle } from './ExpandList';
+import { expandLines } from '@/lib/widgets/runtime/expand';
 import { shortCardFromOuter, tileLayout, type TileParts } from '@/lib/widgets/runtime/tile-layout';
 import { CredentialsBlock } from './CredentialsBlock';
 import { GatesBlock } from './GatesBlock';
@@ -535,9 +537,11 @@ function StatBlock({ block, ctx }: { block: Extract<Block, { type: 'stat' }>; ct
 }
 
 /** A ring gauge: the value in the middle of a circle that fills as it approaches `max`. */
-function Gauge({ item, ctx, fill, compact, fit, blockSize, thickness, cardRef }: {
+function Gauge({ item, ctx, fill, compact, fit, blockSize, thickness, cardRef, toggle }: {
   item: GaugeItem; ctx: ViewContext; fill: boolean; compact: boolean; fit: ValueFit; blockSize: BlockSize;
   thickness?: GaugeItem['thickness']; cardRef?: (el: HTMLElement | null) => void;
+  /** The expander of a ring whose row has a list of its own (level 27), drawn in the card's corner. */
+  toggle?: React.ReactNode;
 }) {
   const value = text(item.value, ctx);
   const numeric = Number(fillTemplate(item.value, ctx));
@@ -552,7 +556,8 @@ function Gauge({ item, ctx, fill, compact, fit, blockSize, thickness, cardRef }:
   // A split value already has two lines; the in-ring label would make three, so it moves under the ring instead.
   const split = fill && fit.split;
   return (
-    <div className={fill ? (compact ? FILL_GAUGE_CARD_COMPACT : FILL_GAUGE_CARD) : GAUGE_CARD}>
+    <div className={`${fill ? (compact ? FILL_GAUGE_CARD_COMPACT : FILL_GAUGE_CARD) : GAUGE_CARD}${toggle ? ' relative' : ''}`}>
+      {toggle && <div className="absolute right-0 top-0 z-10">{toggle}</div>}
       {/* A short card puts the label inside the ring, under the value, so the ring can use the whole height. */}
       {!compact && <div className={fill ? FILL_LABEL : tileLabelClass(blockSize)} style={fill ? { fontSize: labelFontSize(blockSize) } : undefined}>{labelText}</div>}
       <div ref={cardRef} title={label} className={fill ? 'relative min-h-0 w-full flex-1 [container-type:size]' : 'relative mx-auto aspect-square w-full max-w-[9rem]'}>
@@ -582,13 +587,17 @@ function GaugeBlock({ block, ctx }: { block: Extract<Block, { type: 'gauges' }>;
   const compact = fill && (density === 'compact' || (height > 0 && height < GAUGE_COMPACT_HEIGHT));
   const blockSize = block.size ?? 'md';
   const card = useCardSize();
+  const [openRing, setOpenRing] = useState<string | null>(null);
   // A block either lists its rings, or names a data list and draws one ring per row.
+  const entries = block.path && block.item ? gaugeEntriesFromRows(block.item, pathIn(ctx, block.path)) : [];
+  const rowOf = new Map(entries.map(e => [e.item, e.row] as const));
   const items = block.path
-    ? (block.item ? gaugeItemsFromRows(block.item, pathIn(ctx, block.path)) : [])
+    ? entries.map(e => e.item)
     : (block.items ?? []).map(item => pickAdaptive(item, ctx)).filter((item): item is NonNullable<typeof item> => item !== null);
   // A ring can leave when the widget is narrow or short (`hideBelow`, `hideBelowHeight`), so the rest keep their room.
   const shown = items.filter(item => fitsBox(item, widgetSize, heightSize));
   if (!shown.length) return <div className="py-4 text-center text-xs text-muted-foreground">{block.empty || 'Nothing to show'}</div>;
+  const linesOf = (item: GaugeItem) => (block.expand && rowOf.has(item) ? expandLines(block.expand, rowOf.get(item)) : []);
   const values: ValueText[] = shown.map(item => {
     const value = text(item.value, ctx);
     return formatStatValue(value, item.format, item.unit, item.decimals);
@@ -602,15 +611,24 @@ function GaugeBlock({ block, ctx }: { block: Extract<Block, { type: 'gauges' }>;
       valueChars={valueChars} compact={compact} className={itemGridClass(fill, widgetSize, block)}>
       {shown.map((item, i) => (
         <Gauge key={i} item={item} ctx={ctx} fill={fill} compact={compact} fit={fit} blockSize={blockSize} thickness={block.thickness}
-          cardRef={fill && i === 0 ? card.ref : undefined} />
+          cardRef={fill && i === 0 ? card.ref : undefined}
+          toggle={linesOf(item).length > 0
+            ? <ExpandToggle open={openRing === item.label} name={item.label} count={linesOf(item).length}
+                onToggle={() => setOpenRing(o => (o === item.label ? null : item.label))} />
+            : undefined} />
       ))}
     </ItemGrid>
   );
-  if (!block.footer?.length) return grid;
+  // One list at a time, under the rings: the rings keep their grid, and the list scrolls inside its own box.
+  const openItem = openRing === null ? undefined : shown.find(item => item.label === openRing && linesOf(item).length > 0);
+  const panel = openItem ? <div className="shrink-0 pt-1"><ExpandLines lines={linesOf(openItem)} label={`Entries of ${openItem.label}`} /></div> : null;
+  if (!block.footer?.length && !panel) return grid;
   return (
-    <div className={fill ? 'flex h-full min-h-0 flex-col gap-1' : 'space-y-1'}>
-      <div className={fill ? 'min-h-0 flex-1' : undefined}>{grid}</div>
-      <InfoLine items={block.footer} ctx={ctx} />
+    <div className={fill ? `flex h-full min-h-0 flex-col gap-1${panel ? ' overflow-y-auto' : ''}` : 'space-y-1'}>
+      {/* With a list open the rings keep a readable height and the widget scrolls, instead of squeezing the rings away. */}
+      <div className={fill ? `${panel ? 'min-h-[7.5rem]' : 'min-h-0'} flex-1` : undefined}>{grid}</div>
+      {panel}
+      {block.footer?.length ? <InfoLine items={block.footer} ctx={ctx} /> : null}
     </div>
   );
 }
@@ -636,6 +654,7 @@ function MeterRing({ pct, tone, label, compact }: { pct: number; tone: ReturnTyp
  * one template per row field, so a widget never needs code for its own list.
  */
 export function MetersBlock({ block, ctx }: { block: Extract<Block, { type: 'meters' }>; ctx: ViewContext }) {
+  const [openRows, setOpenRows] = useState<Set<string>>(() => new Set());
   const { height } = useWidgetSize();
   const { ref: listRef, width: listWidth, height: listHeight } = useElementSize<HTMLUListElement>();
   const fill = useWidgetFill();
@@ -721,9 +740,15 @@ export function MetersBlock({ block, ctx }: { block: Extract<Block, { type: 'met
       <ul className={`${fill ? (compact ? METER_LIST_COMPACT : METER_LIST) : 'space-y-2'} ${fill ? 'h-full' : ''}`}>
         {views.map((v, i) => {
           const toneClass = v.tone ? STAT_TONE_CLASS[v.tone] : v.emphasis === 'muted' ? 'text-muted-foreground' : 'text-foreground';
+          const lines = expandLines(block.expand, rows[i]);
+          const isOpen = lines.length > 0 && openRows.has(v.label);
           return (
             <li key={i} className={METER_ROW}>
               {ring && <MeterRing pct={v.pct} tone={v.tone} label={`${v.label}: ${v.valueText}`} compact={compact} />}
+              {block.expand && (lines.length > 0
+                ? <ExpandToggle open={isOpen} name={v.label} count={lines.length} className="-ml-1 self-start"
+                    onToggle={() => setOpenRows(s => { const n = new Set(s); if (n.has(v.label)) n.delete(v.label); else n.add(v.label); return n; })} />
+                : <span className="-ml-1 size-5 shrink-0 self-start" aria-hidden />)}
               <div className="min-w-0 flex-1">
                 <div className="flex items-baseline justify-between gap-2">
                   <span className="truncate text-foreground" style={rowFont}>{v.label}</span>
@@ -731,6 +756,7 @@ export function MetersBlock({ block, ctx }: { block: Extract<Block, { type: 'met
                 </div>
                 {!ring && <Bar value={v.pct} tone={v.tone} className={barHeight} />}
                 {!compact && v.sub && <div className={METER_SUB} style={subFont}>{v.sub}</div>}
+                {isOpen && block.expand && <div className="mt-1"><ExpandLines lines={lines} label={`Entries of ${v.label}`} /></div>}
               </div>
             </li>
           );

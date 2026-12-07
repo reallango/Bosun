@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { ChevronDown, ChevronUp, Ellipsis, Info, Loader2, Search, X } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -27,6 +27,8 @@ import type { ViewContext } from '@/lib/widgets/runtime/layout';
 import { MetricsChartWidget } from '@/components/widgets/metrics-chart/MetricsChartWidget';
 import { Bar, DOT, Fields, formatValue, ICONS, IconBtn, type Row, type StatToneName } from './parts';
 import { LayoutBlocks, type LayoutUi } from './LayoutView';
+import { ExpandLines, ExpandToggle } from './ExpandList';
+import { expandLines } from '@/lib/widgets/runtime/expand';
 import { WidgetDensityContext, WidgetFillContext } from './fill';
 import { TrendProvider } from './trends';
 import { inputClass, toolbarButtonClass } from './styles';
@@ -162,6 +164,8 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
   }, [all, view, query, toggles, sort]);
   const { size } = useWidgetSize();
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
+  /** Table rows whose own list (`view.expand`) is open, by the text of their first column. */
+  const [openRows, setOpenRows] = useState<ReadonlySet<string>>(() => new Set());
   const [bulkConfirm, setBulkConfirm] = useState<BulkCandidate<PublicAction> | null>(null);
   const [bulkProgress, setBulkProgress] = useState<{ done: number; total: number; failed: number } | null>(null);
 
@@ -326,8 +330,13 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
             </tr>
           </thead>
           <tbody className="divide-y divide-border">
-            {rows.map((row, i) => (
-              <tr key={i} {...rowProps(row)} className={clickable ? 'cursor-pointer hover:bg-muted' : undefined}>
+            {rows.map((row, i) => {
+              const lines = expandLines(view.expand, row);
+              const rowName = cols.length ? fillTemplate(cols[0].value, row) : String(i);
+              const isOpen = lines.length > 0 && openRows.has(rowName);
+              return (
+              <Fragment key={i}>
+              <tr {...rowProps(row)} className={clickable ? 'cursor-pointer hover:bg-muted' : undefined}>
                 {bulkEnabled && (
                   <td className="px-2 py-1" onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
                     <input type="checkbox" checked={selected.has(keyOf(row))} onChange={e => setSelected(s => toggleSelected(s, keyOf(row), e.target.checked))}
@@ -343,11 +352,28 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
                   const content = c.format === 'badge'
                     ? (text ? <span className={`inline-block whitespace-nowrap rounded px-1 ${tone ? BADGE_TONE[tone] : 'bg-muted'}`}>{text}</span> : null)
                     : Number.isFinite(bar) ? <div className="min-w-[4rem]"><div className="text-right">{text}</div><Bar value={bar} /></div> : text;
+                  const toggle = ci === 0 && view.expand
+                    ? (lines.length > 0
+                      ? <ExpandToggle open={isOpen} name={rowName} count={lines.length}
+                          onToggle={() => setOpenRows(set => { const n = new Set(set); if (n.has(rowName)) n.delete(rowName); else n.add(rowName); return n; })} />
+                      : <span className="inline-block size-5 shrink-0 align-middle" aria-hidden />)
+                    : null;
+                  if (toggle) return <td key={c.title} className="px-2 py-1"><div className="flex items-center gap-1">{toggle}<span className="min-w-0 flex-1 truncate">{content}</span></div></td>;
                   return <td key={c.title} className={`px-2 py-1 ${c.format === 'badge' ? 'whitespace-nowrap' : ''}`}>{content}{ci === 0 && <ReachabilityBadge gate={gates.byResource.get(resourceOf(row))} />}</td>;
                 })}
                 {(view.rowActions?.length ?? 0) > 0 && <td className="px-2 py-1 text-right" onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}><div className="flex justify-end gap-0.5">{rowButtons(row, view.rowActions ?? [], size === 'lg' ? 'table' : 'all')}</div></td>}
               </tr>
-            ))}
+              {isOpen && (
+                <tr>
+                  <td colSpan={cols.length + (bulkEnabled ? 1 : 0) + ((view.rowActions?.length ?? 0) > 0 ? 1 : 0)} className="px-2 pb-1.5 pt-0">
+                    {/* w-0 + min-w-full: the list takes the table's width but never widens it */}
+                    <div className="w-0 min-w-full"><ExpandLines lines={lines} label={`Entries of ${rowName}`} /></div>
+                  </td>
+                </tr>
+              )}
+              </Fragment>
+              );
+            })}
           </tbody>
         </table>
       </div>
