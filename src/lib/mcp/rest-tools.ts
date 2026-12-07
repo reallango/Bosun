@@ -119,6 +119,32 @@ export function restTools(): CatalogTool[] {
   return [
     // ---- Servers ---------------------------------------------------------------------------------------------
     def({
+      name: 'app_sources_list', title: 'List app sources', method: 'GET', route: 'app-sources', readOnly: true,
+      description: "The catalogues Bosun can browse for container apps to install (for example Unraid's Community Apps). Public data, no secrets.",
+    }),
+    def({
+      name: 'app_sources_search', title: 'Search an app source', method: 'GET', route: 'app-sources/[source]/apps',
+      path: { source: 'source' }, query: [{ arg: 'query', param: 'q' }, 'category', 'limit', 'offset'], readOnly: true, openWorld: true,
+      description: "Search one app source by words (name, image, category, author, overview). The source's list is fetched and cached by Bosun.",
+      properties: {
+        source: ID('App source'), query: str('Words to look for; every word must match.', { maxLength: 200 }),
+        category: str('Only apps of this category.', { maxLength: 80 }),
+        limit: int('Page size (default 30).', { minimum: 1, maximum: 100 }), offset: int('Rows to skip.', { minimum: 0 }),
+      },
+      required: ['source'],
+    }),
+    def({
+      name: 'app_sources_get', title: 'Convert an app for the New container form', method: 'GET', route: 'app-sources/[source]/app',
+      path: { source: 'source' }, query: ['id', 'name', { arg: 'unraid', trueValue: '1' }, { arg: 'include_risky', trueValue: '1' }], readOnly: true, openWorld: true,
+      description: 'One app of a source as the settings the Docker New container form takes (fill), the risks to show before installing, and the settings text. Nothing is installed.',
+      properties: {
+        source: ID('App source'), id: str('The app id from a search result.', { minLength: 1, maxLength: 300 }),
+        name: str('Container name (default: from the app name).', { maxLength: 63 }),
+        unraid: bool('The target host is Unraid.'), include_risky: bool('Keep optional mounts of the Docker socket or sensitive host folders.'),
+      },
+      required: ['source', 'id'],
+    }),
+    def({
       name: 'os_packages_list', title: 'List installed OS packages', method: 'GET', route: 'os-packages', readOnly: true,
       description: 'List the platform ids a server may use, with their labels and manifest hints. Holds no secrets.',
     }),

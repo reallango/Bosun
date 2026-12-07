@@ -3,3 +3,8 @@ export * from './risks';
 export * from './run-flags';
 export * from './community-apps';
 export * from './to-fill';
+export * from './provider';
+export * from './search';
+export * from './feed-cache';
+export * from './community-provider';
+export * from './registry';
