@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -196,12 +196,12 @@ describe('the vm package manifest', () => {
   const actions = spec?.actions ?? [];
   const action = (id: string) => actions.find(a => a.id === id);
 
-  it('validates, is version 0.11.0 for widget API level 26, and declares its permissions', () => {
+  it('validates, is version 0.12.0 for widget API level 26, and declares its permissions', () => {
     expect(errors).toEqual([]);
     expect(packages).toHaveLength(1);
     const m = packages[0].manifest;
     expect(m.id).toBe('vm');
-    expect(m.version).toBe('0.11.0');
+    expect(m.version).toBe('0.12.0');
     expect(m.requires?.api).toBe(26);
     expect(m.permissions.map(p => [p.id, p.defaultLevel])).toEqual([
       ['vm.view', 'viewer'], ['vm.scan', 'operator'], ['vm.control', 'operator'], ['vm.force', 'admin'], ['vm.snapshot', 'operator'],
@@ -4906,5 +4906,138 @@ done
     expect(r.stdout).toContain('dhcp-bad:192.168.1.20-192.168.1.10');
     expect(r.stdout).toContain('dhcp-bad:10.0.0.10-10.0.0.20');
     expect(r.stdout).toContain('dhcp-bad:192.168.1.0-192.168.1.20');
+  });
+});
+
+describe('vm on an Unraid host', () => {
+  const unraidDir = fs.mkdtempSync(path.join(os.tmpdir(), 'unraid-vm-'));
+  const domains = path.join(unraidDir, 'domains');
+  const isos = path.join(unraidDir, 'isos');
+  const markerFile = path.join(TEST_ROOT, 'etc/unraid-version');
+  const cfgFile = path.join(TEST_ROOT, 'boot/config/domain.cfg');
+  const log = (name: string) => path.join(TEST_ROOT, name);
+  const readLog = (name: string) => { try { return fs.readFileSync(log(name), 'utf8'); } catch { return ''; } };
+  const setUnraid = (service = 'enable') => {
+    fs.writeFileSync(markerFile, 'version="7.4.1"\n');
+    fs.mkdirSync(path.dirname(cfgFile), { recursive: true });
+    fs.writeFileSync(cfgFile, `SERVICE="${service}"\nDOMAINDIR="${domains}/"\nMEDIADIR="${isos}/"\n`);
+    fs.mkdirSync(path.join(TEST_ROOT, 'proc/sys/kernel/random'), { recursive: true });
+    fs.writeFileSync(path.join(TEST_ROOT, 'proc/sys/kernel/random/uuid'), '22222222-2222-4222-8222-222222222222\n');
+  };
+  const unsetUnraid = () => { fs.rmSync(markerFile, { force: true }); fs.rmSync(path.dirname(cfgFile), { recursive: true, force: true }); };
+  beforeEach(() => { fs.mkdirSync(domains, { recursive: true }); fs.mkdirSync(isos, { recursive: true }); for (const f of ['virsh.log', 'define.xml', 'qemu-img.args']) fs.rmSync(log(f), { force: true }); });
+  afterEach(() => { unsetUnraid(); fs.rmSync(domains, { recursive: true, force: true }); fs.rmSync(isos, { recursive: true, force: true }); });
+  afterAll(() => fs.rmSync(unraidDir, { recursive: true, force: true }));
+
+  // virsh that records its calls and keeps the XML given to `define`; no virt-install anywhere on the PATH.
+  const virsh = (state = 'shut off', name = 'lab') => `#!/bin/sh
+echo "$*" >> "$BOSUN_TEST_ROOT/virsh.log"
+case "$*" in
+  *net-list*) echo default; exit 0 ;;
+  *pool-list*) exit 0 ;;
+  *"list --all"*) echo " Id Name"; exit 0 ;;
+  *dominfo*) exit 1 ;;
+  *domname*) echo "${name}"; exit 0 ;;
+  *domstate*) echo "${state}"; exit 0 ;;
+  *dumpxml*) cat "$BOSUN_TEST_ROOT/dumpxml.xml"; exit 0 ;;
+  *define*) for a in "$@"; do f=$a; done; cp "$f" "$BOSUN_TEST_ROOT/define.xml"; exit 0 ;;
+esac
+exit 0
+`;
+  const qemuImg = `#!/bin/sh
+printf '%s\\n' "$*" >> "$BOSUN_TEST_ROOT/qemu-img.args"
+for a in "$@"; do f=$a; done
+case "$f" in *.qcow2) ;; *) shift; f=$2 ;; esac
+for a in "$@"; do case "$a" in /*.qcow2) : > "$a" ;; esac; done
+exit 0
+`;
+  const iso = () => { const f = path.join(isos, 'debian.iso'); fs.writeFileSync(f, 'iso'); return f; };
+  const params = (over: Record<string, string> = {}) => ({ name: 'lab', vcpus: '2', memory: '2048', disk: '20', iso: iso(), ostype: 'linux', network: 'bridge=br0', start: 'false', access: 'direct', ...over });
+
+  it('creates a VM in the VM folder without virt-install, with Unraid template metadata', () => {
+    setUnraid();
+    const r = runScript('create-iso.sh', params(), { virsh: virsh(), 'qemu-img': qemuImg });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toContain('DONE');
+    expect(readLog('qemu-img.args')).toContain(path.join(domains, 'lab', 'vdisk1.qcow2'));
+    const xml = readLog('define.xml');
+    expect(xml).toContain("<vmtemplate xmlns='http://unraid' name='Linux' icon='linux.png' os='linux'/>");
+    expect(xml).toContain('<uuid>22222222-2222-4222-8222-222222222222</uuid>');
+    expect(xml).toContain(`<source file='${path.join(domains, 'lab', 'vdisk1.qcow2')}'/>`);
+    expect(xml).toContain(`<source file='${path.join(isos, 'debian.iso')}'/>`);
+    expect(xml).toContain("<nvram template='/usr/share/qemu/ovmf-x64/OVMF_VARS-pure-efi.fd'>/etc/libvirt/qemu/nvram/22222222-2222-4222-8222-222222222222_VARS-pure-efi.fd</nvram>");
+    expect(fs.existsSync(path.join(TEST_ROOT, 'etc/libvirt/qemu/nvram'))).toBe(true);
+    expect(xml).toContain("<interface type='bridge'><source bridge='br0'/>");
+    expect(xml).toContain("listen='127.0.0.1'");
+    expect(xml).not.toContain('<tpm');
+    expect(readLog('virsh.log')).toContain('define');
+    expect(readLog('virsh.log')).not.toContain('start lab');
+  });
+
+  it('gives Windows 11 its TPM firmware, a tpm-tis device and the Windows 11 template', () => {
+    setUnraid();
+    const r = runScript('create-iso.sh', params({ ostype: 'win11', network: 'none', start: 'true' }), { virsh: virsh(), 'qemu-img': qemuImg, swtpm: '#!/bin/sh\nexit 0\n' });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    const xml = readLog('define.xml');
+    expect(xml).toContain("name='Windows 11' icon='windows11.png' os='windowstpm'");
+    expect(xml).toContain('OVMF_CODE-pure-efi-tpm.fd');
+    expect(xml).toContain("<tpm model='tpm-tis'>");
+    expect(xml).not.toContain('<interface');
+    expect(readLog('virsh.log')).toContain('start lab');
+  });
+
+  it('refuses when the VM folder is missing (array not started) instead of making one in RAM', () => {
+    setUnraid();
+    fs.rmSync(domains, { recursive: true, force: true });
+    const r = runScript('create-iso.sh', params(), { virsh: virsh(), 'qemu-img': qemuImg });
+    expect(r.status).not.toBe(0);
+    expect(r.stdout).toContain('does not exist');
+    expect(fs.existsSync(domains)).toBe(false);
+  });
+
+  it('says the VM service is off instead of a generic permission error', () => {
+    setUnraid('disable');
+    const off = '#!/bin/sh\ncase "$*" in *--version*) echo 12.2.0; exit 0 ;; esac\nexit 1\n';
+    const r = runScript('create-iso.sh', params(), { virsh: off, 'qemu-img': qemuImg });
+    expect(r.status).not.toBe(0);
+    expect(r.stdout).toContain("Unraid's VM service is off");
+  });
+
+  it('lists the media folder ISOs, reports Unraid and turns cloud images off', () => {
+    setUnraid();
+    iso();
+    const r = runScript('inventory.sh', { access: 'direct' }, { virsh: virsh(), ip: '#!/bin/sh\nexit 0\n', swtpm: '#!/bin/sh\nexit 0\n' });
+    expect(r.status, r.stderr).toBe(0);
+    const doc = JSON.parse(r.stdout.trim());
+    expect(doc.unraid).toBe(true);
+    expect(doc.cloud_supported).toBe(false);
+    expect(doc.vm_path).toBe(domains);
+    expect(doc.isos.map((x: { name: string }) => x.name)).toContain('debian.iso');
+    expect(doc.storage_note).toBe('');
+  });
+
+  it('inventory names the service when it is off', () => {
+    setUnraid('disable');
+    const off = '#!/bin/sh\ncase "$*" in *--version*) echo 12.2.0; exit 0 ;; esac\nexit 1\n';
+    const r = runScript('inventory.sh', { access: 'direct' }, { virsh: off, ip: '#!/bin/sh\nexit 0\n' });
+    const doc = JSON.parse(r.stdout.trim());
+    expect(doc.usable).toBe(false);
+    expect(doc.note).toContain("Unraid's VM service is off");
+  });
+
+  it('delete removes disks in the VM folder and keeps ones outside it', () => {
+    setUnraid();
+    const dir = path.join(domains, 'lab');
+    fs.mkdirSync(dir, { recursive: true });
+    const inside = path.join(dir, 'vdisk1.qcow2');
+    const outside = path.join(unraidDir, 'elsewhere.img');
+    fs.writeFileSync(inside, 'd'); fs.writeFileSync(outside, 'd');
+    fs.writeFileSync(log('dumpxml.xml'), `<domain><devices><disk type='file' device='disk'><source file='${inside}'/></disk><disk type='file' device='disk'><source file='${outside}'/></disk></devices></domain>`);
+    const r = runScript('delete-vm.sh', { id: '11111111-1111-4111-8111-111111111111', typed_name: 'lab', force: 'false', delete_disks: 'true', access: 'direct' }, { virsh: virsh() });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(fs.existsSync(inside)).toBe(false);
+    expect(fs.existsSync(dir)).toBe(false);
+    expect(fs.existsSync(outside)).toBe(true);
+    expect(r.stdout).toContain('outside the VM folder');
   });
 });

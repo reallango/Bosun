@@ -24,10 +24,45 @@ lv_set_access() {
   if [ "$(id -u 2>/dev/null)" != 0 ] && have sudo && sudo -n true 2>/dev/null; then S='sudo -n'; fi
 }
 
+
+# ---- Unraid ------------------------------------------------------------------------------------------------------------
+# Unraid has libvirt but no pools and no virt-install. Its VM Manager keeps VMs in DOMAINDIR and installer media in
+# MEDIADIR (/boot/config/domain.cfg, defaults /mnt/user/domains and /mnt/user/isos); the VM service must be on, or libvirtd
+# is not running at all. The default image folder is on Unraid's RAM root, so it is never used there.
+lv_unraid() { [ -r "${VM_ROOT}/etc/unraid-version" ]; }
+
+# A value of /boot/config/domain.cfg (KEY="value"), or the default when the file or key is missing.
+lv_unraid_cfg() {
+  _v=$(sed -n "s/^$1=\"\(.*\)\"[[:space:]]*\$/\1/p" "${VM_ROOT}/boot/config/domain.cfg" 2>/dev/null | head -n 1 | tr -d '\r')
+  [ -n "$_v" ] || _v=$2
+  while :; do case "$_v" in */) _v=${_v%/} ;; *) break ;; esac; done
+  case "$_v" in /?*) ;; *) _v=$2 ;; esac
+  case "$_v" in *[!A-Za-z0-9_./-]*) _v=$2 ;; esac
+  printf '%s' "$_v"
+}
+lv_unraid_domaindir() { lv_unraid_cfg DOMAINDIR /mnt/user/domains; }
+lv_unraid_mediadir() { lv_unraid_cfg MEDIADIR /mnt/user/isos; }
+
+lv_unraid_service_off() { [ "$(sed -n 's/^SERVICE="\(.*\)"$/\1/p' "${VM_ROOT}/boot/config/domain.cfg" 2>/dev/null | head -n 1)" != enable ]; }
+
+# Says why a VM cannot be stored: the array is not started (the folder would be made in RAM) or it is missing.
+lv_unraid_storage_problem() {
+  _d=$(lv_unraid_domaindir)
+  if [ ! -d "$_d" ]; then printf "the VM folder %s does not exist; start Unraid's array (or fix the VM folder in Settings > VM Manager)" "$_d"; return 0; fi
+  # A folder on the same device as / is Unraid's RAM disk, so the array is not what is behind it.
+  if [ -z "$VM_ROOT" ] && [ "$(stat -c %d "$_d" 2>/dev/null)" = "$(stat -c %d / 2>/dev/null)" ]; then
+    printf "the VM folder %s is on Unraid's RAM disk; start the array first" "$_d"; return 0
+  fi
+  return 1
+}
+
 lv_ready() {
   have virsh || { printf 'ERROR: virsh is not installed; run the install action first\n'; return 1; }
   lv_set_access
   run $virsh_cmd list --all >/dev/null 2>&1 || {
+    if lv_unraid && lv_unraid_service_off; then
+      printf "ERROR: Unraid's VM service is off; enable it in Settings > VM Manager\n"; return 1
+    fi
     printf 'ERROR: libvirt does not answer for this account (it is not in the libvirt group and has no passwordless sudo)\n'
     return 1
   }
@@ -42,6 +77,7 @@ lv_pool_path() {
 }
 
 lv_default_pool_path() {
+  if lv_unraid; then lv_unraid_domaindir; return; fi
   # Prefer the pool literally named default, then any pool whose target is the conventional image folder, then the
   # conventional path itself. Never fall back to the first pool libvirt lists.
   _p=$(lv_pool_path default)
@@ -173,7 +209,10 @@ lv_json_isos() {
   # The .iso files under the two default folders (up to 200, with a little recursion). A missing folder is skipped.
   # The folders are root-owned 0711 on a stock Debian host, so the scan uses the same $S as the rest of the file work.
   _list=$(mktemp 2>/dev/null) || return 1
-  for _d in "${VM_ROOT}/var/lib/libvirt/images" "${VM_ROOT}/var/lib/libvirt/images/iso"; do
+  _dirs="${VM_ROOT}/var/lib/libvirt/images ${VM_ROOT}/var/lib/libvirt/images/iso"
+  # Unraid keeps installer media in its media folder (a share), not in the RAM-backed image folder.
+  if lv_unraid; then _dirs="$(lv_unraid_mediadir) $(lv_unraid_domaindir)"; fi
+  for _d in $_dirs; do
     [ -d "$_d" ] || continue
     $S find "$_d" -maxdepth 3 -type f -iname '*.iso' 2>/dev/null >> "$_list"
   done
