@@ -167,3 +167,27 @@ Built from the owner's feedback list and verified in the browser against a throw
 
 Not verified live: a successful stack deploy from GitHub (with an override, with a token), Docker Compose older than 2.24 (overrides), the prune actions against a real Docker, Windows.
 Known limits: one running job per action, widget and server; the editor's export shows the saved container, not unsaved edits.
+
+## Unraid hosts (package 1.10.0)
+
+Unraid's Docker tab lists every container, but only manages the ones that look like its own. On a host where `/etc/unraid-version`
+exists (and `/boot/config/plugins/dockerMan` is there), `scripts/lib/unraid.sh` (included by `container_create`, `container_recreate`,
+`container_update` and `container_remove`) does three things, and nothing at all on any other host:
+
+- **New containers** get the label `net.unraid.docker.managed=dockerman` (autostart box, update status) unless the settings already name a
+  manager, and a `net.unraid.docker.webui=http://[IP]:[PORT:<port>]/` label made from the first TCP port unless the settings have a WebUI
+  label or the port is a well-known non-web one (databases, SMTP, SSH...). An icon cannot be guessed: a `net.unraid.docker.icon` label in the
+  settings is kept, and Unraid downloads it.
+- **A template** `/boot/config/plugins/dockerMan/templates-user/my-<name>.xml` is written after create and edit (ports, bind mounts,
+  variables and labels read back from Docker, not the image's own), so the name in Unraid's tab opens its edit form. The file carries a
+  `bosun-managed template` comment: a template without it (made by Unraid or by hand) is never overwritten, and only a marked one is deleted
+  when the container is removed. Not carried into the template: restart policy, memory and CPU limits, user, capabilities, devices, command
+  (Unraid's edit form would not show them, and applying the form there would drop them).
+- **Update status:** after an update here, `DockerUpdate::setUpdateStatus(image, digest)` of Unraid's own code is called, or its tab keeps
+  saying "update ready" until its next check.
+
+The stack dialogs show a warning when `docker compose` is missing (Unraid does not ship it). Hiding the "New stack" menu entry would need
+a `when` on menu entries in the widget runtime (a core change), so it is not done.
+
+Tests: `docker-manager-scripts.test.ts` ("Unraid support in the container scripts") with the `BOSUN_UNRAID_*` environment hooks.
+Checked live on Unraid 7.4.1 (create, edit, update with a stale status, remove, and Unraid's own code reading the template).
