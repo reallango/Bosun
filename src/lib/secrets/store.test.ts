@@ -6,7 +6,7 @@ import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { notify } from '@/lib/notifications/store';
 import { decrypt } from '@/lib/crypto/keys';
 import {
-  SECRET_RATE_PER_HOUR, SECRET_RATE_PER_MINUTE, SECRET_SINKS, SecretError,
+  SECRET_RATE_PER_HOUR, SECRET_RATE_PER_MINUTE, SECRET_SINKS, SecretError, setSecretSinkGrant,
   createSecret, deleteSecret, isSecretSink, isoTimestamp, listSecrets, resolveSecretRef, revealSecret, updateSecretExpiry,
 } from './store';
 
@@ -82,6 +82,12 @@ beforeEach(() => {
         max_uses: p[8] as number | null, use_count: 0, notify_on_use: Number(p[9]), expires_at: p[10] as string | null,
         created_at: '2026-12-02 00:00:00', updated_at: '2026-12-02 00:00:00', last_used_at: null,
       });
+      return { rows_affected: 1 };
+    }
+    if (sql.includes('UPDATE secrets SET allowed_sinks')) {
+      const row = db.secrets.find(r => r.id === p[1]);
+      if (!row) return { rows_affected: 0 };
+      row.allowed_sinks = String(p[0]);
       return { rows_affected: 1 };
     }
     if (sql.includes('UPDATE secrets SET expires_at')) {
@@ -214,9 +220,10 @@ describe('creator binding and API-key use', () => {
 });
 
 describe('the sink allowlist', () => {
-  it('allows exactly display.type', () => {
-    expect(SECRET_SINKS).toEqual(['display.type']);
+  it('knows exactly display.type and terminal.send', () => {
+    expect(SECRET_SINKS).toEqual(['display.type', 'terminal.send']);
     expect(isSecretSink('display.type')).toBe(true);
+    expect(isSecretSink('terminal.send')).toBe(true);
     for (const sink of ['server.command', 'server.exec', 'terminal', 'widget.action', 'widget.script', 'dataset', 'stack.env', 'schedule', 'notification', 'webhook', 'http', 'file.write']) {
       expect(isSecretSink(sink)).toBe(false);
     }
@@ -240,6 +247,71 @@ describe('the sink allowlist', () => {
     db.secrets[0].allowed_sinks = '[]';
     await expect(resolveSecretRef('sink/row', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: user }))
       .rejects.toMatchObject({ status: 403 });
+  });
+});
+
+describe('the terminal.send grant', () => {
+  const term = { sink: 'terminal.send', serverId: 'srv-1', target: 'sess-1' };
+
+  it('is off for a new secret, and for the creator, until a person grants it', async () => {
+    await make('term/one', 'Zq7!term-value');
+    expect(JSON.parse(db.secrets[0].allowed_sinks)).toEqual(['display.type']);
+    await expect(resolveSecretRef('term/one', { ...term, principal: user })).rejects.toMatchObject({ status: 403 });
+    expect(auditCalls(AuditActions.SECRET_USE_DENIED).at(-1)?.details).toContain('"reason":"sink"');
+  });
+
+  it('is refused to an API key, which cannot grant itself a use', async () => {
+    await make('term/two', 'Zq7!term-value', { serverId: 'srv-1' });
+    await expect(setSecretSinkGrant('term/two', 'terminal.send', 1, apiKey)).rejects.toMatchObject({ status: 403 });
+    expect(JSON.parse(db.secrets[0].allowed_sinks)).toEqual(['display.type']);
+  });
+
+  it('needs secrets.manage and a known grant-only sink and a sane duration', async () => {
+    await make('term/three', 'Zq7!term-value', { serverId: 'srv-1' });
+    permission.mockImplementation(async (_p, perm) => perm === 'secrets.use');
+    await expect(setSecretSinkGrant('term/three', 'terminal.send', 1, otherUser)).rejects.toMatchObject({ status: 403 });
+    permission.mockImplementation(async () => true);
+    await expect(setSecretSinkGrant('term/three', 'display.type', 1, user)).rejects.toBeInstanceOf(SecretError);
+    await expect(setSecretSinkGrant('term/three', 'terminal.send', 0, user)).rejects.toBeInstanceOf(SecretError);
+    await expect(setSecretSinkGrant('term/three', 'terminal.send', 25, user)).rejects.toBeInstanceOf(SecretError);
+  });
+
+  it('lets the creator use the secret in a terminal while the grant lasts, shows it in the list, and audits it', async () => {
+    await make('term/four', 'Zq7!term-value', { serverId: 'srv-1' });
+    const meta = await setSecretSinkGrant('term/four', 'terminal.send', 2, user);
+    expect(meta.sink_grants).toHaveLength(1);
+    expect(meta.allowed_sinks).toEqual(['display.type', 'terminal.send']);
+    const left = Date.parse(meta.sink_grants[0].expires_at) - Date.now();
+    expect(left).toBeGreaterThan(1.9 * 3_600_000);
+    expect(left).toBeLessThanOrEqual(2 * 3_600_000);
+    expect(auditCalls(AuditActions.SECRET_UPDATE).at(-1)?.details).toContain('"granted_until"');
+    await expect(resolveSecretRef('term/four', { ...term, principal: user })).resolves.toMatchObject({ value: 'Zq7!term-value' });
+    expect(db.uses.at(-1)).toMatchObject({ sink: 'terminal.send', target: 'sess-1', outcome: 'success' });
+  });
+
+  it('stops working when the grant expires and when it is revoked', async () => {
+    await make('term/five', 'Zq7!term-value', { serverId: 'srv-1' });
+    db.secrets[0].allowed_sinks = JSON.stringify(['display.type', `terminal.send@${new Date(Date.now() - 1000).toISOString()}`]);
+    await expect(resolveSecretRef('term/five', { ...term, principal: user })).rejects.toMatchObject({ status: 403 });
+    await setSecretSinkGrant('term/five', 'terminal.send', 1, user);
+    await expect(resolveSecretRef('term/five', { ...term, principal: user })).resolves.toBeDefined();
+    const revoked = await setSecretSinkGrant('term/five', 'terminal.send', null, user);
+    expect(revoked.sink_grants).toEqual([]);
+    expect(JSON.parse(db.secrets[0].allowed_sinks)).toEqual(['display.type']);
+    await expect(resolveSecretRef('term/five', { ...term, principal: user })).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('a second grant replaces the first and never duplicates the entry', async () => {
+    await make('term/six', 'Zq7!term-value', { serverId: 'srv-1' });
+    await setSecretSinkGrant('term/six', 'terminal.send', 1, user);
+    await setSecretSinkGrant('term/six', 'terminal.send', 3, user);
+    expect(JSON.parse(db.secrets[0].allowed_sinks).filter((e: string) => e.startsWith('terminal.send'))).toHaveLength(1);
+  });
+
+  it('a bare terminal.send entry on a row is not a grant (it must carry an expiry)', async () => {
+    await make('term/seven', 'Zq7!term-value', { serverId: 'srv-1' });
+    db.secrets[0].allowed_sinks = '["display.type","terminal.send"]';
+    await expect(resolveSecretRef('term/seven', { ...term, principal: user })).rejects.toMatchObject({ status: 403 });
   });
 });
 

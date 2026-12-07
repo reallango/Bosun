@@ -8,7 +8,7 @@ const apiKey: TokenPayload = { userId: 'apikey:key-1', username: 'key', role: 'o
 
 const meta: SecretMeta = {
   name: 'vm/test/one', description: 'test', server_id: 'srv-1', created_by: { type: 'user', id: 'user-1', name: 'alice' },
-  allowed_sinks: ['display.type'], use_by: 'creator', max_uses: null, use_count: 0, notify_on_use: false,
+  allowed_sinks: ['display.type'], sink_grants: [], use_by: 'creator', max_uses: null, use_count: 0, notify_on_use: false,
   expires_at: null, expired: false, purge_at: null, created_at: '2026-12-02', updated_at: '2026-12-02', last_used_at: null, length: 20,
 };
 

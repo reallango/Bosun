@@ -665,13 +665,28 @@ Tools:
   pass `server_id`, and a secret a person creates under **Settings → Secrets** is usable by an API key only after
   they tick *Allow AI/API-key use* and pick that server. Every use is audited (`secret.use`), capped (5/minute,
   30/hour, plus optional `max_uses`) and can notify the creator; refused uses are audited as `secret.use_denied`, and
-  repeated refusals raise an admin notification. The only approved sink is typing into a VM console. Widget action
+  repeated refusals raise an admin notification. The approved sinks are typing into a VM console (`display.type`) and
+  answering a password prompt in an MCP terminal session (`terminal.send`, below). Widget action
   parameters, dataset arguments and `bosun-sealed:` unsealing refuse a handle explicitly; every other tool (commands,
-  terminals, schedules, notification channels, webhooks, file writes) sees only the literal handle text, never a value.
+  schedules, notification channels, webhooks, file writes) sees only the literal handle text, never a value.
+- **Secrets in terminal sessions (`terminal.send`).** `terminal_send` takes `secret` (a handle) instead of `input`, plus
+  optional `submit` (default true, presses Enter). It is off for every secret until a signed-in person with
+  `secrets.manage` allows it for 1..24 hours (**Settings → Secrets → terminal icon**, or `PATCH /api/secrets/{name}` with
+  `{ grant_sink: "terminal.send", hours }` / `{ revoke_sink: "terminal.send" }`); an API key can never grant it to itself.
+  The grant is stored with its expiry, listed as `sink_grants`, and audited as `secret.update`. Bosun types the value only
+  while the last line on the terminal screen is a password prompt (sudo, su, ssh, login); anywhere else it refuses and
+  does not count a use. The value is registered for masking before it is written and is replaced by `[secret hidden]` in
+  everything the session returns (`terminal_send`, `terminal_read`, `terminal_screen`) for the rest of the session; the
+  audit entry records only the secret name and length. The secret still has to be limited to the session's server, and
+  the normal use rules, caps and rate limits apply. A graphical browser login (for example a web UI in a VM console) is
+  covered by `display_type` with `secret`.
 - **Threat model.** A handle keeps a value out of the AI's conversation, the client's history and Bosun's logs. It
   does not stop anyone who controls the console from reading back what was typed there (for example by typing it into
   a text editor and taking a screenshot), so only use it for a secret that protects something the AI already
-  controls.
+  controls. For `terminal.send` the residual risk is a session that already has a shell: a program the AI starts could fake a
+  password prompt and read the value (the masking only catches the literal value, not an encoded copy). The grant is
+  therefore short, per secret, and visible in the audit log; do not grant it for a secret that protects more than the
+  host the session is on.
 - **Host commands.** `server_command(server_id, command, as, timeout)` runs one command and returns stdout, stderr
   and the exit code (truncated). `as: "user"` uses the non-admin shell account (`shell.user`); `as: "service"` uses
   the privileged service account (`exec.service`, PowerShell on Windows). `container_exec(server_id, container,

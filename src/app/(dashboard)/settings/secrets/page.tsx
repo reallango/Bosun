@@ -1,7 +1,7 @@
 'use client';
 
 import { useCallback, useEffect, useState } from 'react';
-import { CalendarClock, Check, Copy, Eye, KeyRound, Plus, Trash2 } from 'lucide-react';
+import { CalendarClock, Check, Copy, Eye, KeyRound, Plus, Terminal, Trash2 } from 'lucide-react';
 import { PageHeader } from '@/components/settings/PageHeader';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -23,6 +23,7 @@ interface Secret {
   server_id: string | null;
   created_by: { type: string; id: string; name: string } | null;
   allowed_sinks: string[];
+  sink_grants?: Array<{ sink: string; expires_at: string }>;
   use_by: 'creator' | 'any_with_permission';
   max_uses: number | null;
   use_count: number;
@@ -225,6 +226,10 @@ export default function SecretsPage() {
   const [toDelete, setToDelete] = useState<Secret | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [expiryFor, setExpiryFor] = useState<Secret | null>(null);
+  const [termFor, setTermFor] = useState<Secret | null>(null);
+  const [termHours, setTermHours] = useState('1');
+  const [termError, setTermError] = useState<string | null>(null);
+  const [termBusy, setTermBusy] = useState(false);
   const [expiryHours, setExpiryHours] = useState('');
   const [expiryError, setExpiryError] = useState<string | null>(null);
   const [savingExpiry, setSavingExpiry] = useState(false);
@@ -307,6 +312,28 @@ export default function SecretsPage() {
       setExpiryError(err instanceof Error ? err.message : String(err));
     } finally {
       setSavingExpiry(false);
+    }
+  };
+
+  const saveTerminalGrant = async (revoke: boolean) => {
+    if (!termFor) return;
+    const hours = Number(termHours);
+    if (!revoke && (!Number.isInteger(hours) || hours < 1 || hours > 24)) {
+      setTermError('Hours must be a whole number from 1 to 24.');
+      return;
+    }
+    setTermBusy(true);
+    setTermError(null);
+    try {
+      await apiAction(fetchWithAuth, `/api/secrets/${termFor.name}`, 'PATCH',
+        revoke ? { revoke_sink: 'terminal.send' } : { grant_sink: 'terminal.send', hours });
+      toast(revoke ? 'Terminal use revoked' : `Terminal use allowed for ${hours} h`, { variant: 'success' });
+      setTermFor(null);
+      fetchSecrets();
+    } catch (err) {
+      setTermError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setTermBusy(false);
     }
   };
 
@@ -400,6 +427,9 @@ export default function SecretsPage() {
                         </TableCell>
                         <TableCell className="whitespace-normal text-xs">
                           <div>{when(s.last_used_at)}</div>
+                          {(s.sink_grants ?? []).map(g => (
+                            <div key={g.sink} className="mt-1 text-amber-800 dark:text-amber-300">{g.sink} allowed until {when(g.expires_at)}</div>
+                          ))}
                           {s.expired ? (
                             <div className="mt-1 flex flex-wrap items-center gap-1 text-destructive">
                               <span className="rounded bg-destructive/15 px-1.5 py-0.5 font-medium">Expired</span>
@@ -413,6 +443,9 @@ export default function SecretsPage() {
                           <div className="flex justify-end gap-1">
                             {mayManage && can('secrets.manage', s.server_id) && (
                               <Button variant="ghost" size="icon-sm" onClick={() => reveal(s)} aria-label={`Reveal ${s.name}`} title="Reveal"><Eye /></Button>
+                            )}
+                            {mayManage && can('secrets.manage', s.server_id) && (
+                              <Button variant="ghost" size="icon-sm" onClick={() => { setTermFor(s); setTermHours('1'); setTermError(null); }} aria-label={`Terminal use of ${s.name}`} title="Allow use at terminal password prompts"><Terminal /></Button>
                             )}
                             {canChangeSecret(s) && (
                               <Button variant="ghost" size="icon-sm" onClick={() => openExpiry(s)} aria-label={`${s.expired ? 'Restore' : 'Change expiry'} ${s.name}`} title={s.expired ? 'Restore' : 'Change expiry'}><CalendarClock /></Button>
@@ -462,6 +495,28 @@ export default function SecretsPage() {
           <DialogFooter>
             {revealed && <CopyButton text={revealed.value} />}
             <Button onClick={() => setRevealed(null)}>Hide now</Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={!!termFor} onOpenChange={open => { if (!open) { setTermFor(null); setTermError(null); } }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Terminal use of {termFor?.name}</DialogTitle>
+            <DialogDescription>
+              Let the AI type this secret at a password prompt in a terminal session, for a limited time. Bosun types it only where the
+              program asks for a password, never shows it, and hides it in everything the terminal returns. Every use is audited.
+            </DialogDescription>
+          </DialogHeader>
+          <DialogBody className="space-y-2">
+            {(termFor?.sink_grants ?? []).map(g => <p key={g.sink} className="text-sm">Currently allowed until {when(g.expires_at)}.</p>)}
+            <Label htmlFor="term-hours">Allow for (hours, 1 to 24)</Label>
+            <Input id="term-hours" type="number" min={1} max={24} value={termHours} onChange={e => setTermHours(e.target.value)} />
+            {termError && <p className="text-sm text-destructive">{termError}</p>}
+          </DialogBody>
+          <DialogFooter>
+            {(termFor?.sink_grants ?? []).length > 0 && <Button variant="outline" disabled={termBusy} onClick={() => saveTerminalGrant(true)}>Revoke now</Button>}
+            <Button disabled={termBusy} onClick={() => saveTerminalGrant(false)}>Allow</Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
