@@ -13,6 +13,7 @@ set -- "$@" "$name"
 echo 'PROGRESS 0/1'; echo "[step] Removing the container $name"
 if ! out=$($D "$@" 2>&1); then fail "$(printf '%s\n' "$out" | tr -d '\r' | sed '/^$/d' | tail -n 1 | cut -c1-300)"; fi
 unraid_remove_template "$name"
+unraid_forget_autostart "$name"
 echo 'PROGRESS 1/1'
 echo "DONE removed $name"
 exit 0

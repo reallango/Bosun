@@ -9,6 +9,7 @@ UNRAID_VERSION_FILE=${BOSUN_UNRAID_VERSION_FILE:-/etc/unraid-version}
 UNRAID_TEMPLATES=${BOSUN_UNRAID_TEMPLATES:-/boot/config/plugins/dockerMan/templates-user}
 UNRAID_DOCKERMAN=${BOSUN_UNRAID_DOCKERMAN:-/usr/local/emhttp/plugins/dynamix.docker.manager}
 UNRAID_MARK='bosun-managed template'
+UNRAID_AUTOSTART=${BOSUN_UNRAID_AUTOSTART:-/var/lib/docker/unraid-autostart}
 
 is_unraid() { [ -r "$UNRAID_VERSION_FILE" ] && [ -d "$(dirname "$UNRAID_TEMPLATES")" ]; }
 
@@ -136,7 +137,29 @@ unraid_remove_template() {
   if [ -f "$_file" ] && grep -q "$UNRAID_MARK" "$_file" 2>/dev/null; then rm -f "$_file"; fi
 }
 
+# An image reference the way Docker and Unraid compare it: no docker.io/ or library/ prefix, and an explicit tag.
+unraid_norm_ref() {
+  _x=${1#docker.io/}; _x=${_x#library/}
+  case "${_x##*/}" in *:*) ;; *) _x="$_x:latest" ;; esac
+  printf '%s' "$_x"
+}
+
+# Names of the containers (other than $3 and any <name>-bosun-old) that use the image reference $1 but run an image other than
+# the id $2: the ones that still need that tag's update. Prints the names separated by spaces, nothing when there are none.
+unraid_older_users() {
+  _want=$(unraid_norm_ref "$1")
+  $D ps -aq 2>/dev/null | while read -r _id; do
+    $D inspect --type container --format '{{.Name}} {{.Config.Image}} {{.Image}}' "$_id" 2>/dev/null
+  done | while read -r _n _img _iid; do
+    _n=${_n#/}
+    case "$_n" in "$3"|*-bosun-old) continue ;; esac
+    [ "$(unraid_norm_ref "$_img")" = "$_want" ] && [ "$_iid" != "$2" ] && printf '%s ' "$_n"
+  done
+}
+
 # After the image behind $1 was pulled from outside Unraid: tell Unraid its digest, or its Docker tab keeps saying "update ready".
+# Unraid keeps that status per image tag, not per container, so it is only told when no other container still runs an older image
+# of the same tag (the one being updated is $2); otherwise the tag keeps saying "update ready", which is true for that container.
 unraid_set_update_status() {
   is_unraid || return 0
   _inc="$UNRAID_DOCKERMAN/include/DockerClient.php"
@@ -145,6 +168,56 @@ unraid_set_update_status() {
 {{end}}' "$1" 2>/dev/null | sed -n '/@sha256:/{p;q;}')
   _dg=${_dg#*@}
   case "$_dg" in sha256:*) ;; *) return 0 ;; esac
+  _cur=$($D image inspect --format '{{.Id}}' "$1" 2>/dev/null)
+  _old=$(unraid_older_users "$1" "$_cur" "$2")
+  if [ -n "$_old" ]; then
+    echo "[step] Left Unraid's update status for $1 as it is: ${_old% } still run an older image"
+    return 0
+  fi
   php -r '$docroot = dirname(dirname(dirname(dirname($argv[1])))); $_SERVER["DOCUMENT_ROOT"] = $docroot; require_once $argv[1]; (new DockerUpdate())->setUpdateStatus($argv[2], $argv[3]);' "$_inc" "$1" "$_dg" >/dev/null 2>&1 || return 0
   echo "[step] Told Unraid that $1 is up to date"
+}
+
+# Is container $1 on Unraid's autostart list? (An edit form should then show it as kept running, whatever Docker's own policy says.)
+unraid_autostart_listed() {
+  is_unraid || return 1
+  [ -f "$UNRAID_AUTOSTART" ] && awk -v n="$1" '$1==n{f=1} END{exit !f}' "$UNRAID_AUTOSTART"
+}
+
+# Environment variables Unraid puts into every container it creates or updates itself. They are Unraid's, not the user's: an edit
+# shows them as read-only and a recreate carries them over instead of saving them as settings.
+unraid_injected_env() {
+  case "$1" in TZ|HOST_OS|HOST_HOSTNAME|HOST_CONTAINERNAME) return 0 ;; *) return 1 ;; esac
+}
+
+# Unraid starts containers after a boot from its own autostart list (one "name [wait seconds]" per line), not from the Docker restart
+# policy: it stops every container at shutdown, which `unless-stopped` honours. So a container made here with a restart policy that
+# means "keep it running" (always, unless-stopped) is added to that list, and one with any other policy (no, on-failure) is taken off
+# it. $1 = container name, $2 = the policy (default: read from the container). An entry Unraid already has keeps its wait time.
+unraid_sync_autostart() {
+  is_unraid || return 0
+  _n=$1
+  case "$_n" in ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9_.-]*) return 0 ;; esac
+  [ -d "$(dirname "$UNRAID_AUTOSTART")" ] || return 0
+  _pol=${2:-$($D inspect --type container --format '{{.HostConfig.RestartPolicy.Name}}' "$_n" 2>/dev/null)}
+  _has=0; [ -f "$UNRAID_AUTOSTART" ] && awk -v n="$_n" '$1==n{f=1} END{exit !f}' "$UNRAID_AUTOSTART" && _has=1
+  case "$_pol" in
+    always|unless-stopped)
+      [ "$_has" -eq 1 ] && return 0
+      { [ -f "$UNRAID_AUTOSTART" ] && cat "$UNRAID_AUTOSTART"; printf '%s\n' "$_n"; } > "$UNRAID_AUTOSTART.tmp" 2>/dev/null \
+        && mv "$UNRAID_AUTOSTART.tmp" "$UNRAID_AUTOSTART" 2>/dev/null && echo "[step] Added $_n to Unraid's autostart list" \
+        || { rm -f "$UNRAID_AUTOSTART.tmp"; echo "[step] Could not update Unraid's autostart list"; } ;;
+    *) unraid_forget_autostart "$_n" ;;
+  esac
+}
+
+# Take a container off Unraid's autostart list (it was removed, renamed, or no longer asks to be kept running).
+unraid_forget_autostart() {
+  is_unraid || return 0
+  case "$1" in ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9_.-]*) return 0 ;; esac
+  [ -f "$UNRAID_AUTOSTART" ] || return 0
+  awk -v n="$1" '$1==n{f=1} END{exit !f}' "$UNRAID_AUTOSTART" || return 0
+  if awk -v n="$1" '$1!=n' "$UNRAID_AUTOSTART" > "$UNRAID_AUTOSTART.tmp" 2>/dev/null && mv "$UNRAID_AUTOSTART.tmp" "$UNRAID_AUTOSTART" 2>/dev/null; then
+    echo "[step] Removed $1 from Unraid's autostart list"
+  else rm -f "$UNRAID_AUTOSTART.tmp"; fi
 }
