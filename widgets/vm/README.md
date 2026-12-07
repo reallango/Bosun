@@ -750,3 +750,24 @@ not use the stdin transport from `feature/windows-stdin-transport`. Sending Wind
 Core switches every Windows script to UTF-8 output before it runs (`[Console]::OutputEncoding` and `$OutputEncoding`), so
 the ` · ` separator in a row and a VM name with an accent reach Bosun as they are instead of as `?`. That is generic,
 not part of this package.
+
+## Unraid (package 0.12.0)
+
+Unraid ships libvirt but no `virt-install` and no storage pools, and its VM Manager keeps its own folders. On a host with
+`/etc/unraid-version` the package therefore:
+
+- reads `/boot/config/domain.cfg`: `DOMAINDIR` (default `/mnt/user/domains`) is where VMs and their disks live, `MEDIADIR`
+  (default `/mnt/user/isos`) is where installer ISOs are listed from; the RAM-backed `/var/lib/libvirt/images` is never used;
+- builds the domain XML itself (q35, OVMF with its NVRAM under `/etc/libvirt/qemu/nvram`, a `tpm-tis` swtpm device and the
+  TPM firmware for Windows 11, a local VNC console) and adds Unraid's `<vmtemplate>` metadata, so Unraid's VM tab shows
+  the VM as Linux, Windows 10 or Windows 11 with the right icon and opens it in its own editor (an "other" guest stays
+  "Custom");
+- puts the disk in `DOMAINDIR/<name>/vdisk1.qcow2` (qcow2, so Bosun's snapshots work), and Delete follows that folder: disks
+  inside it are removed on request, others are kept and named;
+- refuses to create when the VM folder does not exist or sits on Unraid's RAM disk (the array is not started);
+- says "Unraid's VM service is off; enable it in Settings > VM Manager" when libvirt does not answer because the service is
+  disabled (libvirtd is not running then);
+- offers no cloud-image create (it needs `virt-install` and a seed-ISO tool).
+
+The console stays on `127.0.0.1` (Bosun's tunnel); Unraid's browser VNC button needs a reachable address, so use Bosun's
+Console for these VMs. Network choices are the host bridges (`br0`) and libvirt networks, as on any libvirt host.
