@@ -295,7 +295,7 @@ fmt=$(printf '%s' "$fmt0" | sed "s/@T@/$tok/g")
 if ! facts=$($D inspect --type container --format "$fmt" "$OLD" 2>"$errf"); then
   fail "the container $OLD was not found or could not be inspected: $(lastline)"
 fi
-OLDID=''; WASRUN=false; OLDIMG=''; UNR_MAN=''; UNR_ENV=$nl
+OLDID=''; WASRUN=false; OLDIMG=''; UNR_MAN=''; UNR_ENV=$nl; UNR_LBL=$nl
 while IFS= read -r line; do
   case "$line" in "$tok "*) ;; *) continue ;; esac
   rest=${line#"$tok "}; t=${rest%% *}; val=${rest#* }
@@ -305,7 +305,8 @@ while IFS= read -r line; do
     IMG) OLDIMG=$val ;;
     LBL) case "$val" in
         com.docker.compose.*=*) set -- "$@" "--label=$val" ;;
-        net.unraid.docker.managed=*) UNR_MAN=${val#*=} ;;
+        net.unraid.docker.managed=*) UNR_MAN=${val#*=}; UNR_LBL="$UNR_LBL$val$nl" ;;
+        net.unraid.docker.*=*) UNR_LBL="$UNR_LBL$val$nl" ;;
       esac ;;
     ENV) UNR_ENV="$UNR_ENV$val$nl" ;;
     DCR) case "$val" in *[![:alnum:]*:[:space:]]*|'') ;; *) set -- "$@" "--device-cgroup-rule=$val" ;; esac ;;
@@ -350,6 +351,19 @@ if [ "$UNR_MAN" = dockerman ]; then
     set -- "$@" "--env=$_kv"
   done <<EOS
 $UNR_ENV
+EOS
+fi
+# The same for Unraid's own labels (net.unraid.docker.managed / webui / icon): without them Unraid no longer treats the container as
+# its own (no Docker-tab entry, no template link, and the next recreate would stop carrying TZ and HOST_*), so a settings text that
+# leaves them out (an API call, a script) keeps the old values. A label the settings do give wins.
+if [ "$UNR_MAN" = dockerman ]; then
+  _given=$nl; for _a in "$@"; do case "$_a" in --label=*) _e=${_a#--label=}; _given="$_given${_e%%=*}$nl" ;; esac; done
+  while IFS= read -r _kv; do
+    case "$_kv" in net.unraid.docker.*=*) ;; *) continue ;; esac
+    case "$_given" in *"$nl${_kv%%=*}$nl"*) continue ;; esac
+    set -- "$@" "--label=$_kv"
+  done <<EOS
+$UNR_LBL
 EOS
 fi
 set -- "$@" "--name=$NEWNAME" "$IMG"
