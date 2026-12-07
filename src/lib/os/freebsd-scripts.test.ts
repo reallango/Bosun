@@ -2,7 +2,7 @@
  * The FreeBSD example's scripts are run for real with `sh`, but with stubbed host commands on PATH. This proves the
  * package's canonical output parses into the snapshot core stores without a real FreeBSD machine.
  *
- * NOT a substitute for the manual FreeBSD VM procedure in docs/examples/os_freebsd/README.md.
+ * NOT a substitute for the manual FreeBSD VM procedure in os/freebsd/README.md.
  */
 import { describe, it, expect, afterEach } from 'vitest';
 import fs from 'fs';
@@ -23,7 +23,7 @@ const canonical = require('./normalizers/canonical') as {
   };
 };
 
-const EXAMPLE = path.join(process.cwd(), 'docs', 'examples', 'os_freebsd');
+const EXAMPLE = path.join(process.cwd(), 'os', 'freebsd');
 const tempDirs: string[] = [];
 
 type Fixtures = Record<string, string>;
@@ -38,6 +38,12 @@ const IOSTAT = (kr: number, kw: number) => '                        extended dev
 function baseFixtures(): Fixtures {
   return {
     cp_time: '1000 100 500 50 8000\n',
+    loadavg: '{ 0.52 0.41 0.30 }\n',
+    // four CPUs, five counters each (user nice sys intr idle); the aggregate above is their sum
+    cp_times: '250 25 125 12 2000 250 25 125 13 2000 250 25 125 12 2000 250 25 125 13 2000\n',
+    boottime: '{ sec = 1796554200, usec = 123456 } Sun Dec  6 11:30:00 2026\n',
+    now: '1796555200\n',
+    swapinfo: 'Device          1K-blocks     Used    Avail Capacity\n/dev/gpt/swap0    2097152   524288  1572864    25%\n',
     ncpu: '4\n',
     physmem: '17179869184\n',
     free_count: '1000000\n',
@@ -91,6 +97,9 @@ function makeStubs(fixtures: Fixtures): Stub {
     'for n in "$@"; do',
     'case "$n" in',
     '  kern.cp_time) cat "$FIXTURE_DIR/cp_time" ;;',
+    '  vm.loadavg) cat "$FIXTURE_DIR/loadavg" ;;',
+    '  kern.cp_times) cat "$FIXTURE_DIR/cp_times" ;;',
+    '  kern.boottime) cat "$FIXTURE_DIR/boottime" ;;',
     '  hw.ncpu) cat "$FIXTURE_DIR/ncpu" ;;',
     '  hw.physmem) cat "$FIXTURE_DIR/physmem" ;;',
     '  hw.pagesize) echo 4096 ;;',
@@ -104,6 +113,8 @@ function makeStubs(fixtures: Fixtures): Stub {
     'esac',
     'done',
   ].join('\n'));
+  write('swapinfo', 'cat "$FIXTURE_DIR/swapinfo"');
+  write('date', '[ "$1" = "+%s" ] && cat "$FIXTURE_DIR/now"');
   write('netstat', 'cat "$FIXTURE_DIR/netstat"');
   write('df', 'cat "$FIXTURE_DIR/df"');
   write('iostat', 'cat "$FIXTURE_DIR/iostat"');
@@ -220,3 +231,89 @@ describe('FreeBSD collect/probes.sh', () => {
     expect(snap2.metrics['disk.root_used_pct']).toBe(60);
   });
 });
+
+describe('FreeBSD collect/probes.sh: load average', () => {
+  it('sends the 1, 5 and 15 minute load from vm.loadavg and the normalizer shows it', () => {
+    const stub = makeStubs(baseFixtures());
+    const out = canonical.splitSections(run('collect/probes.sh', ['stat', 'load', 'mem'], stub).stdout);
+    expect(JSON.parse(out.load)).toEqual({ load1: 0.52, load5: 0.41, load15: 0.3 });
+    const snap = canonical.buildSnapshot(out, undefined, 1_000_000);
+    expect(snap.notes).toEqual([]);
+    expect(snap.sections.cpu_memory.cpu).toMatchObject({ loadAvg1: 0.52, loadAvg5: 0.41, loadAvg15: 0.3 });
+    expect(snap.metrics['cpu.load1']).toBe(0.52);
+  });
+
+  it('prints an empty section, not invalid JSON, when vm.loadavg is unreadable', () => {
+    const stub = makeStubs({ ...baseFixtures(), loadavg: '' });
+    const out = canonical.splitSections(run('collect/probes.sh', ['stat', 'load', 'mem'], stub).stdout);
+    expect(out.load).toBe('');
+    // an empty body is not JSON: the normalizer drops it with a note and the rest still arrives
+    const snap = canonical.buildSnapshot(out, undefined, 1_000_000);
+    expect(snap.notes).toContain('load: body is not valid JSON');
+    expect(snap.sections.cpu_memory.memory).toMatchObject({ totalMB: 16384 });
+  });
+
+  it('is in the fast tier, and the package needs OS API level 3', () => {
+    const manifest = JSON.parse(fs.readFileSync(path.join(EXAMPLE, 'os.json'), 'utf8'));
+    expect(manifest.requires).toEqual({ api: 3 });
+    expect(manifest.collector.tiers.find((t: { name: string }) => t.name === 'fast').probes).toContain('load');
+  });
+});
+
+describe('FreeBSD collect/probes.sh: per-core CPU, uptime and swap', () => {
+  const probes = ['stat', 'mem'];
+
+  it('sends one entry per CPU from kern.cp_times, so the cores look has data, and diffs them over two polls', () => {
+    const stub = makeStubs(baseFixtures());
+    const first = run('collect/probes.sh', probes, stub);
+    expect(first.status).toBe(0);
+    const stat1 = JSON.parse(canonical.splitSections(first.stdout).stat);
+    expect(stat1.cores).toHaveLength(4);
+    expect(stat1.cores[0]).toEqual({ id: 0, idle: 2000, total: 2412 });
+    expect(stat1.cores[3]).toEqual({ id: 3, idle: 2000, total: 2413 });
+    const snap1 = canonical.buildSnapshot(canonical.splitSections(first.stdout), undefined, 1_000_000);
+    expect(snap1.notes).toEqual([]);
+
+    // CPU 1 is busy for the next 1000 ticks, CPU 0 is idle
+    updateFixtures(stub, {
+      cp_times: '250 25 125 12 3000 750 25 525 13 2000 250 25 125 12 2400 250 25 125 13 2400\n',
+    });
+    const second = run('collect/probes.sh', probes, stub);
+    const snap2 = canonical.buildSnapshot(canonical.splitSections(second.stdout), snap1.state, 1_001_000);
+    expect(snap2.notes).toEqual([]);
+    const cores = snap2.sections.cpu_memory.cpu.cores as { id: unknown; usagePercent: number }[];
+    expect(cores).toHaveLength(4);
+    expect(cores[0].usagePercent).toBe(0);
+    expect(cores[1].usagePercent).toBe(100);
+    expect(cores[2].usagePercent).toBeCloseTo(0, 0);
+  });
+
+  it('sends the uptime from kern.boottime and the swap in use from swapinfo', () => {
+    const stub = makeStubs(baseFixtures());
+    const out = canonical.splitSections(run('collect/probes.sh', probes, stub).stdout);
+    expect(JSON.parse(out.stat).uptimeSeconds).toBe(1000);
+    expect(JSON.parse(out.mem)).toMatchObject({ swapTotalMB: 2048, swapUsedMB: 512 });
+    const snap = canonical.buildSnapshot(out, undefined, 1_000_000);
+    expect(snap.sections.cpu_memory.memory).toMatchObject({ swapTotalMB: 2048, swapUsedMB: 512 });
+    expect(snap.sections.cpu_memory.uptimeSeconds).toBe(1000);
+  });
+
+  it('adds the swap of several devices and ignores the Total row', () => {
+    const stub = makeStubs({
+      ...baseFixtures(),
+      swapinfo: 'Device          1K-blocks     Used    Avail Capacity\n/dev/gpt/swap0    1048576   262144   786432    25%\n/dev/gpt/swap1    1048576   262144   786432    25%\nTotal             2097152   524288  1572864    25%\n',
+    });
+    const mem = JSON.parse(canonical.splitSections(run('collect/probes.sh', probes, stub).stdout).mem);
+    expect(mem.swapUsedMB).toBe(512);
+  });
+
+  it('still reports the aggregate CPU when the kernel has no per-CPU counters, no boot time and no swap', () => {
+    const stub = makeStubs({ ...baseFixtures(), cp_times: '', boottime: '', swapinfo: '', swap_total: '0\n' });
+    const out = canonical.splitSections(run('collect/probes.sh', probes, stub).stdout);
+    const stat = JSON.parse(out.stat);
+    expect(stat).toEqual({ unit: 'ticks', idle: 8000, total: 9650, threads: 4 });
+    expect(JSON.parse(out.mem)).toMatchObject({ swapTotalMB: 0, swapUsedMB: 0 });
+    expect(canonical.buildSnapshot(out, undefined, 1_000_000).notes).toEqual([]);
+  });
+});
+

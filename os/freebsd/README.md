@@ -1,16 +1,26 @@
-# FreeBSD — sample third-party OS package
+# FreeBSD — bundled OS package
 
-This folder is a complete OS package for FreeBSD. It is the worked example for
-[Creating an OS package](../../create-an-os-package.md) and the proof that a new OS is a package, not a change to
-Bosun.
+This folder is the OS package for FreeBSD, shipped in the image next to `os/linux` and `os/windows`. It is also the
+worked example for [Creating an OS package](../../docs/create-an-os-package.md): it was written as a third-party package
+first, and uses exactly the interface any package you write gets.
+
+**Supported on FreeBSD:** collection (CPU incl. per core, load, memory, swap, uptime, disks, network, services, system),
+power and Wake-on-LAN, provisioning (root, sudo or doas admin), Custom Command and OS Update Check (`pkg`; widgets 1.3.0 / 1.6.0).
+**Not supported on FreeBSD:** Docker, Ollama and VM widgets; base-system updates in OS Update Check (`freebsd-update`, pkgbase).
 
 > **Verified on a real FreeBSD 15.1-RELEASE host (2026-12-06)**, a QEMU/KVM VM (the official `BASIC-CLOUDINIT`
 > image) added to a throwaway Bosun. Running it there found four script bugs that the stubbed-command tests could
 > not (a wrong `pw(8)` option, a wrong `pw usershow` field, an unlock step that failed on an unlocked account, and
 > `service onestatus` reporting root daemons as stopped to an unprivileged poller); they are fixed in 1.0.4 and
-> pinned by `src/lib/os/freebsd-live-findings.test.ts`. **Still not verified:** other FreeBSD releases, hosts that
-> use `doas` instead of sudo, a host with Docker installed (the Docker group step), ZFS-only layouts, Wake-on-LAN,
-> shutdown from the UI, and the `BOSUN_NOSUDO` path. Treat it as a supported starting point, not a supported package.
+> pinned by `src/lib/os/freebsd-live-findings.test.ts`. Version 1.0.5 (merged here into 1.3.0) adds per-CPU usage (`kern.cp_times`), uptime
+> (`kern.boottime`) and swap in use (`swapinfo -k`), checked on the same host (swap in use was 0 there, so a non-zero
+> value was only tested with stubbed output). Also checked on that host through Bosun: Restart and Shutdown from the UI
+> (the guest rebooted and powered off), the `BOSUN_NOSUDO` answer for a user with neither sudo nor doas, the `doas`
+> branch (a user with doas but no sudo ran the command as root), and Wake-on-LAN from this host (Bosun installed
+> `wakeonlan` with `pkg`, and a magic packet left the NIC: UDP broadcast, port 9, six 0xFF bytes then the MAC 16 times).
+> **Still not verified:** other FreeBSD releases and architectures, a host with Docker installed (the Docker group
+> step), ZFS-only layouts, and a powered-off machine actually waking. Provisioning raises privileges through
+> a package-declared list of methods (sudo, doas; OS API level 3), checked live with a doas-only admin.
 
 ## What it exercises
 
@@ -30,7 +40,7 @@ Only the `canonical` normalizer is used, as an imported package must: no first-p
 ## Files
 
 ```
-os_freebsd/
+freebsd/
   os.json                    manifest
   detect.sh                  canonical key=value detection
   collect/probes.sh          canonical JSON sections
@@ -51,7 +61,7 @@ The FreeBSD specifics are:
 1. Zip the folder so `os.json` is at the top of the zip (or inside one top-level folder):
 
    ```bash
-   cd docs/examples && zip -r os_freebsd.zip os_freebsd
+   cd os && zip -r freebsd.zip freebsd
    ```
 
 2. In Bosun, open **Settings → OS packages → Import**, choose the zip, review every file and its SHA-256, and

@@ -278,6 +278,47 @@ function validateAction(action, label, ctx) {
   return validateOutcomes(action.onSuccess, `${label}.onSuccess`, false);
 }
 
+/** The OS API level that reads `provisioning.elevation`. */
+const ELEVATION_API_LEVEL = 3;
+const ELEVATION_ID_RE = /^[a-z][a-z0-9_-]{0,31}$/;
+const ELEVATION_RUN = '{{run}}';
+const MAX_ELEVATION_METHODS = 5;
+
+/**
+ * Validate `provisioning.elevation`: how a non-root admin becomes root. An ordered list of methods, each with an id,
+ * a `check` (a shell test that must not prompt), a `command` that holds `{{run}}` exactly once, and whether the admin
+ * password goes in on stdin.
+ * @param {unknown} elevation
+ * @returns {string | null}
+ */
+function validateElevation(elevation) {
+  if (!isObject(elevation)) return 'provisioning.elevation must be an object';
+  for (const key of Object.keys(elevation)) {
+    if (key !== 'methods') return `provisioning.elevation.${key} is not a known key`;
+  }
+  const methods = elevation.methods;
+  if (!Array.isArray(methods) || methods.length < 1 || methods.length > MAX_ELEVATION_METHODS) {
+    return `provisioning.elevation.methods must be a list of 1-${MAX_ELEVATION_METHODS} methods`;
+  }
+  const seen = new Set();
+  for (let i = 0; i < methods.length; i++) {
+    const m = methods[i];
+    const label = `provisioning.elevation.methods[${i}]`;
+    if (!isObject(m)) return `${label} must be an object`;
+    for (const key of Object.keys(m)) {
+      if (!['id', 'check', 'command', 'stdin'].includes(key)) return `${label}.${key} is not a known key`;
+    }
+    if (typeof m.id !== 'string' || !ELEVATION_ID_RE.test(m.id)) return `${label}.id must be 1-32 lowercase letters, digits, dash or underscore, starting with a letter`;
+    if (seen.has(m.id)) return `${label}.id "${m.id}" is used twice`;
+    seen.add(m.id);
+    if (!isNonEmptyString(m.check) || m.check.length > 500 || /[\r\n]/.test(m.check)) return `${label}.check must be one line of at most 500 characters`;
+    if (!isNonEmptyString(m.command) || m.command.length > 300 || /[\r\n]/.test(m.command)) return `${label}.command must be one line of at most 300 characters`;
+    if (m.command.split(ELEVATION_RUN).length !== 2) return `${label}.command must contain ${ELEVATION_RUN} exactly once`;
+    if (m.stdin !== 'password' && m.stdin !== 'none') return `${label}.stdin must be "password" or "none"`;
+  }
+  return null;
+}
+
 /**
  * Validate the `provisioning` section. Returns an error string or null (no section is allowed and means the OS
  * package cannot provision hosts in package mode).
@@ -291,6 +332,15 @@ function validateProvisioningSection(manifest, ctx) {
   if (p === undefined) return null;
   if (!isObject(p)) return 'provisioning must be an object';
   if (p.api !== PROVISIONING_API) return `provisioning.api must be ${PROVISIONING_API}`;
+  if (p.elevation !== undefined) {
+    const elevationProblem = validateElevation(p.elevation);
+    if (elevationProblem) return elevationProblem;
+    // An older Bosun would ignore the list and use sudo, so the package says it needs the level that reads it.
+    const needs = manifest.requires && manifest.requires.api;
+    if (!(Number.isFinite(needs) && needs >= ELEVATION_API_LEVEL)) {
+      return `provisioning.elevation needs "requires": { "api": ${ELEVATION_API_LEVEL} } (OS API level ${ELEVATION_API_LEVEL} added it)`;
+    }
+  }
 
   for (const key of STEP_KEYS) {
     if (p[key] === undefined) return `provisioning.${key} is required`;

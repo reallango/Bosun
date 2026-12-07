@@ -1,13 +1,13 @@
 # Creating an OS package
 
-Written against OS API level **1** (`OS_API_LEVEL` in `src/lib/os/api-level.js`). A Bosun OS package is a folder with
+Written against OS API level **3** (`OS_API_LEVEL` in `src/lib/os/api-level.js`). A Bosun OS package is a folder with
 an `os.json` and the scripts it runs. Adding a supported operating system is importing that folder, not changing
-Bosun's code. Linux and Windows are ordinary packages in `os/linux/` and `os/windows/`; the sample third-party package
-in `docs/examples/os_freebsd/` uses exactly the interface a package you write gets.
+Bosun's code. Linux, Windows and FreeBSD are ordinary packages in `os/linux/`, `os/windows/` and `os/freebsd/`; the FreeBSD one
+(written as a third-party package first) uses exactly the interface a package you write gets.
 
-> **Honest status.** The FreeBSD example has **not** been run on a real FreeBSD host. Its manifest, scripts and
-> provisioning steps are exercised by automated tests with **stubbed commands** and a fake `sshExec`. Nothing in this
-> guide was verified live on FreeBSD. The Linux and Windows packages are the ones that have run in production; their
+> **Honest status.** The FreeBSD package was run on a real FreeBSD 15.1 host (a throwaway VM); see `os/freebsd/README.md`
+> for what was and was not verified. Its manifest, scripts and provisioning steps are also exercised by automated tests
+> with **stubbed commands** and a fake `sshExec`. The Linux and Windows packages are the ones that have run in production; their
 > provisioning scripts have been rendered and compared with the legacy generators, but package-mode provisioning has
 > not yet been live-tested on a throwaway host (see `docs/plans/os-packages-phase-5.md`). Run the manual procedure in
 > the example's README on a throwaway VM before relying on a new package.
@@ -20,11 +20,11 @@ flags, 10 Testing a package, 11 Honest status, 12 Checklist and pitfalls.
 
 ## 1. Quick start
 
-A complete working example is in `docs/examples/os_freebsd/`. It is a real folder an administrator can zip and import:
+A complete working example is in `os/freebsd/` (bundled in the image; to try it as an upload, change its `id` and `name` first). It is a real folder an administrator can zip and import:
 
 ```bash
-cd docs/examples
-zip -r os_freebsd.zip os_freebsd
+cd os
+zip -r freebsd.zip freebsd
 ```
 
 1. Open **Settings → OS packages → Import**, choose the zip, read the review (every file and its SHA-256, every script,
@@ -187,6 +187,23 @@ shutdown (Linux uses `nohup … &` and prints `BOSUN_SCHEDULED`) so the SSH conn
 
 ### 3.7 Provisioning
 
+**Becoming root (`provisioning.elevation`, OS API level 3).** When the admin is not `root`, every action with
+`"as": "root"` is wrapped so it runs as root. Without an `elevation` list that is `sudo -S -p ''` with the admin
+password on stdin, exactly as before. A package can list up to five methods, tried in order against the admin account:
+
+```json
+"elevation": { "methods": [
+  { "id": "sudo", "check": "sudo -S -p '' true", "command": "sudo -S -p '' {{run}}", "stdin": "password" },
+  { "id": "doas", "check": "doas -n true",   "command": "doas -n {{run}}",         "stdin": "none" }
+] }
+```
+
+`check` is a one-line `sh` test run once as the admin, and the first method whose check succeeds is used for the whole run. A method with `"stdin": "password"` has the admin password fed to its check on stdin (never on the command line), so the check proves the method works for this admin, not merely that the tool is installed.
+`command` is one line containing `{{run}}` exactly once (Bosun puts the script there); `stdin` is `password` (the admin
+password followed by a newline) or `none`. If no check succeeds the run stops with `NO_ELEVATION` before any
+change. Root admins never elevate. The package must say `"requires": { "api": 3 }`. Use `"as": "root"` rather than
+writing `sudo` inside a script; the admin password is then never rendered into script text.
+
 `provisioning` is the phase-5 contract. Core owns the order of the seven steps, the key rows, the database, the audit
 entry and the rollback. The package owns the scripts, the sub-step order inside `serviceAccount`, the timeouts, the
 retries and the messages.
@@ -292,6 +309,7 @@ Unknown section names are ignored. The canonical shapes are:
 | `services` | `[{ "name", "status", "description"?, "enabled"? }]` | `status` is a string (`running`, `stopped`, …). |
 | `system` | `{ "name", "id", "version", "codename", "prettyName", "kernel", "architecture", "hostname", "cpuModel", "cpuThreads", "cpuCores" }` | All keys optional; missing values become empty strings or 0. |
 | `temp` | `{ "celsius": 55, "source"?: "…" }` | `celsius` may be `null` when no sensor is readable. |
+| `load` | `{ "load1", "load5", "load15" }` | The 1, 5 and 15 minute load average, non-negative numbers (OS API level 2: a package that sends `load` must say `"requires": { "api": 2 }`). Feeds the CPU/Memory widget's load line and the `cpu.load1` metric. A poll without a `load` section (it can sit in another tier) keeps the last value; until the first one the widget shows 0 / 0 / 0. |
 
 The normalizer builds the derived sections core stores (`cpu_memory`, `net_rates`, `network`, `network_headline`,
 `nics`, `gpus`, `disk_io`, `disks`, `services`, `system`, `metrics`). A malformed section is dropped with a note in
@@ -413,8 +431,8 @@ verdict. It can only provide the files and data described here.
 
 ## 8. API level and clusters
 
-`requires.api` is the OS package API level, separate from the widget API level. This Bosun is level **1**
-(`OS_API_LEVEL` in `src/lib/os/api-level.js`). A package that needs a higher level is refused at import with a clear
+`requires.api` is the OS package API level, separate from the widget API level. This Bosun is level **3**
+(`OS_API_LEVEL` in `src/lib/os/api-level.js`). Level 1 is the original format; level 2 adds the canonical `load` section; level 3 adds `provisioning.elevation`. A package that needs a higher level is refused at import with a clear
 "update Bosun first" message. The image's built-ins are validated against the same level.
 
 On a cluster, the seed and install compare the package's `requires.api` with the **lowest voter's** reported OS API

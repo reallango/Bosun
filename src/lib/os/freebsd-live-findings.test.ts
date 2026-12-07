@@ -7,7 +7,7 @@ import path from 'path';
  * run the scripts against stubbed commands, which cannot notice a wrong pw(8) option or field number, so these pin
  * the facts the real host taught us.
  */
-const dir = path.join(process.cwd(), 'docs/examples/os_freebsd/provision');
+const dir = path.join(process.cwd(), 'os/freebsd/provision');
 const read = (f: string) => fs.readFileSync(path.join(dir, f), 'utf8');
 
 describe('FreeBSD provisioning scripts match the real pw(8)', () => {

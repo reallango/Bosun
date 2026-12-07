@@ -33,9 +33,9 @@ const serverBody = (extra: Record<string, unknown> = {}) => ({
 
 describe('server platform validation', () => {
   it('rejects an unknown platform with 400 and lists the installed ids', async () => {
-    const res = await post(serverBody({ platform: 'freebsd' }));
+    const res = await post(serverBody({ platform: 'openbsd' }));
     expect(res.status).toBe(400);
-    expect((await res.json()).error.message).toBe('Unknown platform "freebsd" (available: linux, windows)');
+    expect((await res.json()).error.message).toBe('Unknown platform "openbsd" (available: freebsd, linux, windows)');
   });
 
   it('defaults an empty or missing platform to linux', async () => {
@@ -49,8 +49,8 @@ describe('server platform validation', () => {
   });
 
   it('rejects an unknown platform on update with 400', async () => {
-    const res = await patch({ platform: 'freebsd' });
+    const res = await patch({ platform: 'openbsd' });
     expect(res.status).toBe(400);
-    expect((await res.json()).error.message).toContain('Unknown platform "freebsd"');
+    expect((await res.json()).error.message).toContain('Unknown platform "openbsd"');
   });
 });

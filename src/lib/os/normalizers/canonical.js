@@ -132,6 +132,23 @@ function normalizeMem(v, notes) {
   };
 }
 
+/** The load average: three non-negative numbers (1, 5 and 15 minutes), rounded to two decimals. */
+function normalizeLoad(v, notes) {
+  if (!isObj(v)) {
+    notes.push('load: body is not an object');
+    return null;
+  }
+  const load1 = numOr(v.load1, NaN);
+  const load5 = numOr(v.load5, NaN);
+  const load15 = numOr(v.load15, NaN);
+  if (![load1, load5, load15].every(n => Number.isFinite(n) && n >= 0)) {
+    notes.push('load: load1, load5 and load15 must be non-negative numbers');
+    return null;
+  }
+  const round2 = n => Math.round(n * 100) / 100;
+  return { load1: round2(load1), load5: round2(load5), load15: round2(load15) };
+}
+
 function normalizeTemp(v, notes) {
   if (isObj(v)) {
     const celsius = v.celsius === null || v.celsius === undefined ? null : numOr(v.celsius, NaN);
@@ -402,6 +419,21 @@ function buildSnapshot(raw, prev, now = Date.now()) {
       cpu.temperatureSource = temp.source;
       cpu.temperatureStatus = temp.celsius === null ? 'no_sensor' : 'ok';
       if (temp.celsius !== null) metrics['cpu.temp'] = round1(temp.celsius);
+    }
+
+    // The load average arrives in its own section. A poll that does not carry it (another tier) keeps the last one.
+    let load = null;
+    if (present('load')) {
+      const l = section('load');
+      if (l !== undefined && l !== null) {
+        load = normalizeLoad(l, notes);
+        if (load) state.load = load;
+      }
+    }
+    if (!load && prev && prev.load) load = prev.load;
+    if (load) {
+      Object.assign(cpu, { loadAvg1: load.load1, loadAvg5: load.load5, loadAvg15: load.load15 });
+      metrics['cpu.load1'] = load.load1;
     }
 
     let memory = null;

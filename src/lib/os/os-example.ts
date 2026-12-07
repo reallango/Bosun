@@ -1,7 +1,7 @@
 /**
- * Test helper for the sample OS packages under `docs/examples/`.
+ * Test helper for OS package folders under `os/` (FreeBSD is the one the tests use as a non-Linux example).
  *
- * The examples are real folders an administrator can zip and import. The tests read the same folder and build the
+ * The packages are real folders an administrator can zip and import. The tests read the same folder and build the
  * zip with the repository's own zip writer, so they exercise exactly the bytes an import receives.
  */
 import fs from 'fs';
@@ -14,9 +14,10 @@ export interface OsExamplePackage {
   files: Record<string, string>;
 }
 
-/** Read one example folder (default `os_freebsd`). */
-export function readOsExample(folder = 'os_freebsd'): OsExamplePackage {
-  const root = path.join(process.cwd(), 'docs', 'examples', folder);
+/** Read one OS package folder (default `freebsd`). */
+/** `as` renames the package, so a test can treat the FreeBSD files as a third-party OS that is not in the image. */
+export function readOsExample(folder = 'freebsd', as?: { id: string; name: string }): OsExamplePackage {
+  const root = path.join(process.cwd(), 'os', folder);
   const manifest = JSON.parse(fs.readFileSync(path.join(root, 'os.json'), 'utf8')) as Record<string, unknown>;
   const files: Record<string, string> = {};
   const walk = (rel: string) => {
@@ -27,11 +28,12 @@ export function readOsExample(folder = 'os_freebsd'): OsExamplePackage {
     }
   };
   walk('');
+  if (as) Object.assign(manifest, as);
   return { manifest, files };
 }
 
 /** The example as an import zip (`os.json` at the top, every other file beside it). */
-export function osExampleZip(folder = 'os_freebsd'): Buffer {
-  const { manifest, files } = readOsExample(folder);
+export function osExampleZip(folder = 'freebsd', as?: { id: string; name: string }): Buffer {
+  const { manifest, files } = readOsExample(folder, as);
   return writeZip({ 'os.json': JSON.stringify(manifest), ...files });
 }

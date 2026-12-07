@@ -46,11 +46,12 @@ const poller = require('../../../poller') as {
   };
 };
 
-const example = readOsExample();
+// Imported as a third-party package under another id: FreeBSD itself is in the image now.
+const example = readOsExample('freebsd', { id: 'openbsd', name: 'OpenBSD' });
 
 function freebsdRow(manifest: Record<string, unknown> = example.manifest, files: Record<string, string> = example.files) {
   return {
-    id: 'freebsd', version: String(manifest.version), source: 'upload',
+    id: 'openbsd', version: String(manifest.version), source: 'upload',
     manifest: JSON.stringify(manifest), files: JSON.stringify(files), protected: 0,
   };
 }
@@ -64,7 +65,7 @@ function postZip(zip: Buffer, query = '') {
 beforeEach(() => {
   auth.value = { userId: 'u1', role: 'admin' };
   store.installed = null;
-  store.install.mockReset().mockResolvedValue({ id: 'freebsd', version: '1.0.4', previousVersion: null, protected: false });
+  store.install.mockReset().mockResolvedValue({ id: 'openbsd', version: '1.3.0', previousVersion: null, protected: false });
   loader.clearInstalledSource();
 });
 
@@ -74,12 +75,12 @@ afterEach(() => {
 
 describe('FreeBSD package import and adapter', () => {
   it('validates the upload, shows the review, installs it, and builds a working adapter', async () => {
-    const zip = osExampleZip();
+    const zip = osExampleZip('freebsd', { id: 'openbsd', name: 'OpenBSD' });
 
     const reviewResponse = await postZip(zip, '?review=1');
     expect(reviewResponse.status).toBe(200);
     const review = (await reviewResponse.json()).data;
-    expect(review).toMatchObject({ id: 'freebsd', name: 'FreeBSD', version: '1.0.4', family: 'posix', requiresApi: 1 });
+    expect(review).toMatchObject({ id: 'openbsd', name: 'OpenBSD', version: '1.3.0', family: 'posix', requiresApi: 3 });
     expect(review.files.length).toBeGreaterThan(10);
     for (const file of review.files) expect(file.sha256).toMatch(/^[0-9a-f]{64}$/);
     expect(review.scripts.map((s: { name: string }) => s.name)).toEqual(expect.arrayContaining([
@@ -94,21 +95,21 @@ describe('FreeBSD package import and adapter', () => {
     expect(store.install).toHaveBeenCalledTimes(1);
     const installed = store.install.mock.calls[0][0] as { source: string; manifest: Record<string, unknown>; files: Record<string, string> };
     expect(installed.source).toBe('upload');
-    expect(installed.manifest.id).toBe('freebsd');
+    expect(installed.manifest.id).toBe('openbsd');
     expect(installed.files['collect/probes.sh']).toContain('@@BOSUN');
     expect(installed.files['provision/shell-account.sh']).toContain('BOSUN_SHELL_OK');
 
     // What the route installed becomes the effective package (the same row the loader reads from os_packages).
     loader.setInstalledSource([freebsdRow(installed.manifest, installed.files)]);
-    const pkg = loader.loadOsPackages().find(p => p.id === 'freebsd')!;
+    const pkg = loader.loadOsPackages().find(p => p.id === 'openbsd')!;
     expect(pkg.source).toBe('db');
     expect(pkg.installed).toBe(true);
     expect(pkg.fallbackReason).toBeNull();
 
-    const adapter = registry.getAdapter('freebsd');
+    const adapter = registry.getAdapter('openbsd');
     expect(adapter.family).toBe('posix');
     expect(adapter.windows).toBe(false);
-    expect(adapter.manifest.name).toBe('FreeBSD');
+    expect(adapter.manifest.name).toBe('OpenBSD');
     expect(adapter.manifest.terminal).toMatchObject({ mode: 'login-shell', clearLoginBanner: true });
     expect(adapter.terminal).toMatchObject({ mode: 'login-shell', clearLoginBanner: true, command: null });
     expect(adapter.terminal.banner).toContain('Connected to server');
@@ -145,10 +146,10 @@ describe('FreeBSD package import and adapter', () => {
 
   it('refuses a non-admin and a confirm without a review token', async () => {
     auth.value = NextResponse.json({ error: { message: 'Forbidden', code: 'FORBIDDEN' } }, { status: 403 });
-    expect((await postZip(osExampleZip(), '?review=1')).status).toBe(403);
+    expect((await postZip(osExampleZip('freebsd', { id: 'openbsd', name: 'OpenBSD' }), '?review=1')).status).toBe(403);
 
     auth.value = { userId: 'u1', role: 'admin' };
-    const response = await postZip(osExampleZip());
+    const response = await postZip(osExampleZip('freebsd', { id: 'openbsd', name: 'OpenBSD' }));
     expect(response.status).toBe(422);
     expect((await response.json()).error.code).toBe('REVIEW_REQUIRED');
     expect(store.install).not.toHaveBeenCalled();
@@ -159,27 +160,27 @@ describe('a server on a removed third-party platform heals when it is imported a
   it('reports Unknown platform while removed and clears it after the import', async () => {
     const row = freebsdRow();
     loader.setInstalledSource([row]);
-    expect(registry.findAdapter('freebsd')).not.toBeNull();
-    expect(poller.unknownPlatformError('freebsd')).toBeNull();
+    expect(registry.findAdapter('openbsd')).not.toBeNull();
+    expect(poller.unknownPlatformError('openbsd')).toBeNull();
 
     // force-remove: the loader no longer has the id.
     loader.clearInstalledSource();
-    expect(registry.findAdapter('freebsd')).toBeNull();
-    const message = 'Unknown platform "freebsd": install its OS package';
-    expect(poller.unknownPlatformError('freebsd')).toBe(message);
-    expect(poller.unknownPlatformStatement('s1', 'freebsd')).toEqual({
+    expect(registry.findAdapter('openbsd')).toBeNull();
+    const message = 'Unknown platform "openbsd": install its OS package';
+    expect(poller.unknownPlatformError('openbsd')).toBe(message);
+    expect(poller.unknownPlatformStatement('s1', 'openbsd')).toEqual({
       sql: 'UPDATE servers SET is_online = 0, last_error = ? WHERE id = ?', params: [message, 's1'],
     });
 
-    const agent = new poller.HostAgent({ id: 's1', name: 'bsd', hostname: 'bsd.test', platform: 'freebsd' });
-    expect(agent.platform).toBe('freebsd');
+    const agent = new poller.HostAgent({ id: 's1', name: 'bsd', hostname: 'bsd.test', platform: 'openbsd' });
+    expect(agent.platform).toBe('openbsd');
     await agent.poll();
     expect(agent.lastError).toBe(message);
     agent.close();
 
     // Importing the package again is what the poller's next server reload sees.
     loader.setInstalledSource([row]);
-    expect(poller.unknownPlatformError('freebsd')).toBeNull();
-    expect(registry.findAdapter('freebsd')!.manifest.name).toBe('FreeBSD');
+    expect(poller.unknownPlatformError('openbsd')).toBeNull();
+    expect(registry.findAdapter('openbsd')!.manifest.name).toBe('OpenBSD');
   });
 });

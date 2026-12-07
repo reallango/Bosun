@@ -8,7 +8,7 @@ vi.mock('@/lib/auth/middleware', () => ({
 vi.mock('@/lib/db/rqlite-client', () => ({
   rqlite: {
     query: async (sql: string) => (sql.includes('SELECT s.hostname')
-      ? { values: [['bsd.test', 22, 'freebsd', 'root', null, null]] }
+      ? { values: [['bsd.test', 22, 'openbsd', 'root', null, null]] }
       : { values: [] }),
     execute: async () => ({}),
   },
@@ -22,10 +22,10 @@ const provision = (body: Record<string, unknown>) => POST(new NextRequest('https
 
 describe('provision platform validation', () => {
   it('rejects an unknown platform before touching the host with 400', async () => {
-    const res = await provision({ hostname: 'bsd.test', admin_username: 'root', admin_password: 'secret', platform: 'freebsd' });
+    const res = await provision({ hostname: 'bsd.test', admin_username: 'root', admin_password: 'secret', platform: 'openbsd' });
     expect(res.status).toBe(400);
     expect((await res.json()).error).toEqual({
-      message: 'Unknown platform "freebsd" (available: linux, windows)', code: 'VALIDATION_ERROR',
+      message: 'Unknown platform "openbsd" (available: freebsd, linux, windows)', code: 'VALIDATION_ERROR',
     });
   });
 
@@ -33,7 +33,7 @@ describe('provision platform validation', () => {
     const res = await provision({ server_id: 's1', admin_username: 'root', admin_password: 'secret' });
     expect(res.status).toBe(409);
     expect((await res.json()).error).toEqual({
-      message: 'Unknown platform "freebsd" (available: linux, windows)', code: 'UNKNOWN_PLATFORM',
+      message: 'Unknown platform "openbsd" (available: freebsd, linux, windows)', code: 'UNKNOWN_PLATFORM',
     });
   });
 });

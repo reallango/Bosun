@@ -27,12 +27,13 @@ afterEach(() => {
 describe('OS packages load from the image', () => {
   it('loads and validates both built-in manifests', () => {
     const packages = loadOsPackages(repoOsDir);
-    expect(packages.map(p => p.id)).toEqual(['linux', 'windows']);
+    expect(packages.map(p => p.id)).toEqual(['freebsd', 'linux', 'windows']);
     for (const pkg of packages) {
       const checked = validateOsManifest(pkg.manifest);
       expect(checked.ok).toBe(true);
-      expect(pkg.manifest.version).toBe('1.1.0');
-      expect(pkg.manifest.requires.api).toBe(1);
+      // FreeBSD is bundled too (1.3.0, needs OS API level 3 for the elevation list); Linux and Windows are 1.1.0 / level 1.
+      expect(pkg.manifest.version).toBe(pkg.id === 'freebsd' ? '1.3.0' : '1.1.0');
+      expect(pkg.manifest.requires.api).toBe(pkg.id === 'freebsd' ? 3 : 1);
       expect(pkg.manifest.collector.tiers.length).toBeGreaterThan(0);
       expect(pkg.manifest.terminal.banner).toContain('Connected to server');
     }
@@ -49,8 +50,13 @@ describe('OS packages load from the image', () => {
   });
 
   it('rejects a package that needs a newer OS API level', () => {
-    const dir = tempPackage('freebsd', { ...baseManifest(), id: 'freebsd', family: 'posix', requires: { api: 2 } });
+    const dir = tempPackage('freebsd', { ...baseManifest(), id: 'freebsd', family: 'posix', requires: { api: 4 } });
     expect(() => loadOsPackages(dir)).toThrow(/needs a newer Bosun/);
+  });
+
+  it('accepts a package that needs OS API level 3 (the load section and provisioning elevation)', () => {
+    const dir = tempPackage('freebsd', { ...baseManifest(), id: 'freebsd', family: 'posix', requires: { api: 3 } });
+    expect(() => loadOsPackages(dir)).not.toThrow(/needs a newer Bosun/);
   });
 
   it('rejects a folder whose manifest id does not match its name', () => {
@@ -80,27 +86,27 @@ describe('the adapter registry', () => {
   });
 
   it('throws UnknownPlatformError for an id that is not installed', () => {
-    expect(() => getAdapter('freebsd')).toThrow(UnknownPlatformError);
+    expect(() => getAdapter('openbsd')).toThrow(UnknownPlatformError);
     try {
-      getAdapter('freebsd');
+      getAdapter('openbsd');
       throw new Error('expected getAdapter to throw');
     } catch (error) {
       expect(error).toBeInstanceOf(UnknownPlatformError);
       expect((error as UnknownPlatformError).code).toBe('UNKNOWN_PLATFORM');
-      expect((error as Error).message).toBe('Unknown platform "freebsd": install its OS package');
+      expect((error as Error).message).toBe('Unknown platform "openbsd": install its OS package');
     }
   });
 
   it('findAdapter returns null for an unknown id and the default adapter for an empty one', () => {
-    expect(findAdapter('freebsd')).toBeNull();
+    expect(findAdapter('openbsd')).toBeNull();
     expect(findAdapter(undefined)?.id).toBe('linux');
     expect(findAdapter(null)?.id).toBe('linux');
     expect(findAdapter('')?.id).toBe('linux');
-    expect(hasAdapter('freebsd')).toBe(false);
+    expect(hasAdapter('openbsd')).toBe(false);
     expect(hasAdapter('windows')).toBe(true);
   });
 
   it('lists both built-in adapters', () => {
-    expect(listAdapters().map(a => a.id)).toEqual(['linux', 'windows']);
+    expect(listAdapters().map(a => a.id)).toEqual(['freebsd', 'linux', 'windows']);
   });
 });

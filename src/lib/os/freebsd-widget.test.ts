@@ -35,7 +35,7 @@ import { clearAdapterCache } from '@/lib/os/registry';
 import { clearOsPackagesCache } from '@/lib/os/loader';
 
 const repoOsDir = path.join(process.cwd(), 'os');
-const exampleDir = path.join(process.cwd(), 'docs', 'examples', 'os_freebsd');
+const exampleDir = path.join(process.cwd(), 'os', 'freebsd');
 const tempDirs: string[] = [];
 let previousOsDir: string | undefined;
 
