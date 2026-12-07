@@ -70,7 +70,7 @@ The FreeBSD specifics are:
 
 ## Manual test on a real FreeBSD host
 
-Use a throwaway FreeBSD VM (the VM widget can create one) with OpenSSH enabled and a root or sudo/doas account.
+Use a throwaway FreeBSD VM (the VM widget can create one) with OpenSSH enabled and a root or sudo/doas account. A doas admin needs `permit nopass <admin>` in `/usr/local/etc/doas.conf`: doas cannot be given a password by Bosun, so a rule that asks for one is refused with `NO_ELEVATION` and a message saying so.
 
 1. **Detection.** Run `sh detect.sh` as root. Expect `os_type=freebsd`, the `freebsd-version` value in
    `os_version`, the kernel from `uname -r`, the model from `hw.model`, the CPU count from `hw.ncpu` and the RAM
