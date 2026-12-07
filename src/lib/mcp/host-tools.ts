@@ -15,6 +15,7 @@ import { registeredPermissionDefs } from '@/lib/permissions/store';
 import { runServerCommand, runContainerCommand, commandRateLimited, CommandError, type RunCommandResult } from '@/lib/exec/run-command';
 import { CONTAINER_SHELL_PERMISSION } from '@/lib/exec/container-permission';
 import { getMcpTerminalManager, principalKey, TerminalError, type TerminalOutput } from '@/lib/terminal/mcp-sessions';
+import { resolveSecretRef } from '@/lib/secrets/store';
 import { errorResult, textResult, truncate } from './format';
 import { permissionErrorFromResponse } from './errors';
 
@@ -117,10 +118,13 @@ export function hostTools(): CatalogTool[] {
       description: [
         'Send input to a session, wait until its output is quiet for a short time or wait_ms passes, then return the new output since the last read (ANSI stripped).',
         'Input may contain control keys: {ctrl-a}..{ctrl-z}, {tab}, {enter}, {esc}, {backspace}, {up}, {down}, {left}, {right}, {home}, {end}, {pageup}, {pagedown}, {delete}, {space}.',
-        'A "more" flag means more output is waiting: call terminal_read. If password_required is true the PTY is asking for a password; a person must type it and you must not.',
+        'A "more" flag means more output is waiting: call terminal_read. If password_required is true the PTY is asking for a password; you must not type one yourself.',
+        'To answer a password prompt, pass secret (a handle such as secret:name) instead of input: the server types the value and presses Enter, and never returns it. This needs the terminal to be at a password prompt and a current "terminal.send" grant on the secret from a person with Manage and reveal secrets; the value is masked in all output.',
       ].join(' '),
       inputSchema: object({
-        session_id: SESSION_ID, input: { type: 'string', maxLength: 4000, description: 'Text and control keys to send.' },
+        session_id: SESSION_ID, input: { type: 'string', maxLength: 4000, description: 'Text and control keys to send. Not with secret.' },
+        secret: { type: 'string', minLength: 1, maxLength: 200, description: 'A secret handle (secret:<name>) to type at a password prompt. Not with input.' },
+        submit: { type: 'boolean', description: 'With secret: press Enter after the value (default true).' },
         wait_ms: { type: 'integer', minimum: 0, maximum: 30000, description: 'How long to collect output (default 1000 ms).' },
       }, ['session_id', 'input']),
       annotations: { readOnlyHint: false, openWorldHint: true },
@@ -259,8 +263,25 @@ async function terminalOpen(ctx: ActionContext, args: Record<string, unknown>) {
 
 async function terminalSend(ctx: ActionContext, args: Record<string, unknown>) {
   const sessionId = requiredString(args.session_id, 'session_id');
+  const manager = getMcpTerminalManager();
+  if (args.secret !== undefined && args.secret !== null && args.secret !== '') {
+    if (typeof args.input === 'string' && args.input !== '') return errorResult('Pass either input or secret, not both.');
+    const owner = principalKey(ctx.auth);
+    const serverId = manager.serverOf(owner, sessionId);
+    if (!(await manager.atPasswordPrompt(owner, sessionId))) {
+      return errorResult('The terminal is not at a password prompt, so the secret was not typed. Read the screen with terminal_screen; a secret is only typed where the program asks for a password.');
+    }
+    let resolved;
+    try {
+      resolved = await resolveSecretRef(args.secret, { sink: 'terminal.send', serverId, target: sessionId, principal: ctx.auth, ip: ctx.ip });
+    } catch (error) {
+      return errorResult(error instanceof Error ? error.message : 'The secret could not be used.');
+    }
+    const r = await manager.sendSecret(owner, sessionId, resolved.value, resolved.name, args.submit !== false, intArg(args.wait_ms, 1000, 0, 30000), ctx.auth, ctx.ip);
+    return textResult(`Typed secret ${resolved.name} (${resolved.length} characters). The value is not included in this response.\n${formatTerminalOutput(r)}`, terminalResult(r));
+  }
   const input = typeof args.input === 'string' ? args.input : '';
-  const r = await getMcpTerminalManager().send(principalKey(ctx.auth), sessionId, input, intArg(args.wait_ms, 1000, 0, 30000), ctx.auth, ctx.ip);
+  const r = await manager.send(principalKey(ctx.auth), sessionId, input, intArg(args.wait_ms, 1000, 0, 30000), ctx.auth, ctx.ip);
   return textResult(formatTerminalOutput(r), terminalResult(r));
 }
 

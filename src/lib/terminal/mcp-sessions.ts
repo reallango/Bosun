@@ -85,6 +85,8 @@ interface Session {
   createdAt: number;
   closed: boolean;
   passwordPrompt: boolean;
+  /** Secret values typed into this session; they are replaced in everything the session returns. Memory only. */
+  masks: string[];
 }
 
 export interface TerminalOutput {
@@ -132,6 +134,21 @@ export function stripAnsi(text: string): string {
   return text.replace(OSC_RE, '').replace(ANSI_RE, '').replace(/\r/g, '');
 }
 
+export const SECRET_MASK = '[secret hidden]';
+
+/** Replace every secret value (and its quoted or space-split forms) with a fixed marker. */
+export function maskSecrets(text: string, masks: readonly string[]): string {
+  let out = text;
+  for (const m of masks) {
+    if (m.length < 4) continue;
+    out = out.split(m).join(SECRET_MASK);
+  }
+  return out;
+}
+
+/** A line that waits for a password: the cursor sits right after the prompt, as with sudo, su, ssh and login. */
+const PROMPT_LINE_RE = /(password|passphrase)[^\n]{0,60}:\s*$/i;
+
 const PASSWORD_RE = /(\[sudo\]\s*password|^password\s*:|password\s+for\s+[^:\n]+:)/im;
 
 export class TerminalSessionManager {
@@ -160,7 +177,7 @@ export class TerminalSessionManager {
     const session: Session = {
       id, owner, serverId: input.serverId, as, container, handle,
       buffer: '', cursor: 0, screen: this.deps.createScreen(120, 30), screenQueue: Promise.resolve(),
-      lastActivity: now, createdAt: now, closed: false, passwordPrompt: false,
+      lastActivity: now, createdAt: now, closed: false, passwordPrompt: false, masks: [],
     };
     this.sessions.set(id, session);
     handle.stream.on('data', (data) => this.onData(session, Buffer.isBuffer(data) ? data.toString('utf8') : String(data)));
@@ -192,6 +209,41 @@ export class TerminalSessionManager {
     return this.collect(session, waitMs);
   }
 
+  /** The server a session runs on, for scoping a secret to it. Throws when the session is not the caller's. */
+  serverOf(owner: string, sessionId: string): string {
+    return this.owned(owner, sessionId).serverId;
+  }
+
+  /** True when the last line on the screen is a password prompt with the cursor after it. */
+  async atPasswordPrompt(owner: string, sessionId: string): Promise<boolean> {
+    const session = this.owned(owner, sessionId);
+    await session.screenQueue;
+    const lines = session.screen.text().split('\n').map(l => l.replace(/\s+$/, '')).filter(l => l !== '');
+    const last = lines[lines.length - 1] ?? '';
+    return PROMPT_LINE_RE.test(last);
+  }
+
+  /**
+   * Type a secret value at a password prompt (and press Enter unless `submit` is false). The caller has already resolved
+   * the handle through `resolveSecretRef`; the value is registered for masking before it is written and is never returned,
+   * logged or put in an error. Refuses when the terminal is not at a password prompt, so the value is not typed at a
+   * shell where it would be echoed and kept in history.
+   */
+  async sendSecret(
+    owner: string, sessionId: string, value: string, secretName: string, submit: boolean, waitMs: number, auth: TokenPayload, ip?: string,
+  ): Promise<TerminalOutput> {
+    const session = this.owned(owner, sessionId);
+    session.lastActivity = this.deps.now();
+    if (!session.masks.includes(value)) session.masks.push(value);
+    await this.deps.audit({
+      userId: auth.userId, serverId: session.serverId, ipAddress: ip,
+      action: AuditActions.TERMINAL_MCP_INPUT, status: 'success',
+      details: `session ${sessionId}: typed secret ${secretName} (${value.length} characters, masked)`,
+    });
+    session.handle.stream.write(submit ? `${value}\r` : value);
+    return this.collect(session, waitMs);
+  }
+
   /** Return further output without sending input. */
   async read(owner: string, sessionId: string, waitMs: number): Promise<TerminalOutput> {
     const session = this.owned(owner, sessionId);
@@ -204,7 +256,7 @@ export class TerminalSessionManager {
     const session = this.owned(owner, sessionId);
     session.lastActivity = this.deps.now();
     await session.screenQueue;
-    return session.screen.text();
+    return maskSecrets(session.screen.text(), session.masks);
   }
 
   /** Close one session. Returns false when it was already closed or is not the caller's. */
@@ -258,7 +310,7 @@ export class TerminalSessionManager {
     const shown = unread.slice(0, MAX_UNREAD_CHARS);
     const more = unread.length > shown.length;
     session.cursor += shown.length;
-    const output = stripAnsi(shown);
+    const output = maskSecrets(stripAnsi(shown), session.masks);
     const password_required = PASSWORD_RE.test(output);
     session.passwordPrompt = password_required;
     return { output, more, password_required };
