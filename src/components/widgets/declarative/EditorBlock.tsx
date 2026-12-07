@@ -15,6 +15,7 @@ import { columnProblem, editorProblems, fieldProblem } from '@/lib/widgets/runti
 import { hiddenPair, mergeEnvRows, nameFixes, parseEnvText, publishedPorts, suggestValues } from '@/lib/widgets/runtime/editor-input';
 import { previewCommand } from '@/lib/widgets/runtime/preview';
 import type { LayoutUi } from './LayoutView';
+import { CatalogPicker, type CatalogPick } from './CatalogPicker';
 import { useDialogFooterSlot } from './dialog-footer-slot';
 import { buttonClass, dangerSubmitClass, DIALOG_FOOTER, iconButtonClass, inputClass, placeholderClass, primarySubmitClass } from './styles';
 
@@ -337,7 +338,7 @@ export function EditorBlock({ block, ctx, ui, dialog }: { block: EditorBlockSpec
   const [initial] = useState<EditorValues>(() => {
     const start = editorInitial(block.fields, ctx);
     // Reopened from a task: what was filled in then (secrets come back as placeholders).
-    for (const f of block.fields) { const r = ctx.restore?.values[f.name]; if (r !== undefined && r !== null && f.input !== 'heading' && f.input !== 'button') start[f.name] = r as EditorValue; }
+    for (const f of block.fields) { const r = ctx.restore?.values[f.name]; if (r !== undefined && r !== null && f.input !== 'heading' && f.input !== 'button' && f.input !== 'catalog') start[f.name] = r as EditorValue; }
     return start;
   });
   const [values, setValues] = useState<EditorValues>(initial);
@@ -412,7 +413,7 @@ export function EditorBlock({ block, ctx, ui, dialog }: { block: EditorBlockSpec
     setProblem(null); setFailure(null);
     setSending(s.action + s.label);
     try {
-      const sendable = Object.fromEntries(block.fields.filter(x => x.input !== 'heading' && x.input !== 'button' && !x.transient).map(x => [x.name, values[x.name]]));
+      const sendable = Object.fromEntries(block.fields.filter(x => x.input !== 'heading' && x.input !== 'button' && x.input !== 'catalog' && !x.transient).map(x => [x.name, values[x.name]]));
       const extra = ctx.screenId ? { origin: { screenId: ctx.screenId, context: ctx.context ?? null, values: sendable }, confirmContext: ctx.context ?? null, ...(ctx.restore ? { savedFrom: ctx.restore.savedFrom } : {}) } : undefined;
       const r = await ui.submit(action, params, extra);
       if (!r.ok) { setFailure(r.error ?? null); setTimeout(() => errorRef.current?.scrollIntoView({ block: 'nearest' }), 50); }
@@ -443,6 +444,16 @@ export function EditorBlock({ block, ctx, ui, dialog }: { block: EditorBlockSpec
     } finally { setToolBusy(null); }
   };
 
+  /** An app picked from a catalogue: fill the form exactly as a button's tool does, and count what it filled as edited. */
+  const applyPick = (pick: CatalogPick) => {
+    const applied = applyFill(block.fields, values, pick.fill, ctx);
+    if (pick.fill && typeof pick.fill === 'object' && Object.keys(pick.fill as object).length > 0) {
+      setTouched(prev => { const n = new Set(prev); for (const name of applied.filled) n.add(name); return n; });
+      setValues(applied.values);
+    }
+    if (applied.unknown.length) pick.errors.push(`The catalogue answered with settings this form does not have: ${applied.unknown.join(', ')}`);
+  };
+
   const upload = (f: EditorField, file: File | undefined) => {
     if (!file) return;
     if (file.size > 256 * 1024) { setProblem('That file is too large (256 KB at most).'); return; }
@@ -463,6 +474,14 @@ export function EditorBlock({ block, ctx, ui, dialog }: { block: EditorBlockSpec
         );
       }
       return <h4 key={f.name} className={`pt-2 font-semibold ${big ? 'text-sm' : 'text-xs'}`}>{f.label}</h4>;
+    }
+    if (f.input === 'catalog' && f.catalog) {
+      return (
+        <div key={f.name} className="space-y-1">
+          <CatalogPicker catalog={f.catalog} big={big} onPick={applyPick} />
+          {f.help && <span className="block text-[11px] text-muted-foreground">{f.help}</span>}
+        </div>
+      );
     }
     if (f.input === 'button') {
       const res = toolResult[f.name];
