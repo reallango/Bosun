@@ -3728,7 +3728,7 @@ describe('Unraid support in the container scripts', () => {
     fs.writeFileSync(path.join(dm, 'include', 'DockerClient.php'), '<?php');
     const version = path.join(home, 'unraid-version');
     fs.writeFileSync(version, 'version="7.4.1"\n');
-    ur = { templates, version, dm, env: { BOSUN_UNRAID_VERSION_FILE: sp(version), BOSUN_UNRAID_TEMPLATES: sp(templates), BOSUN_UNRAID_DOCKERMAN: sp(dm) } };
+    ur = { templates, version, dm, env: { BOSUN_UNRAID_VERSION_FILE: sp(version), BOSUN_UNRAID_TEMPLATES: sp(templates), BOSUN_UNRAID_DOCKERMAN: sp(dm), BOSUN_UNRAID_AUTOSTART: sp(path.join(home, 'unraid-autostart')) } };
   });
   const notUnraid = (): Record<string, string> => ({ ...ur.env, BOSUN_UNRAID_VERSION_FILE: sp(path.join(home, 'nope')) });
   const tpl = () => path.join(ur.templates, `my-${NAME}.xml`);
@@ -3739,6 +3739,7 @@ case "$*" in
   'image inspect --format {{.Id}} '*) exit 0 ;;
   'create '*) echo ${ID} ;;
   'inspect --format {{.Name}} '*) echo /${NAME} ;;
+  *'RestartPolicy.Name'*) echo "\${FAKE_POLICY:-unless-stopped}" ;;
   *'.Config.Image'*) printf 'nginx:1\\nbridge\\nfalse\\nsha256:img\\n' ;;
   *'PortBindings'*) printf 'P|80/tcp|8080\\nM|/data|rw|/mnt/user/appdata/web\\nE|TZ=Europe/Berlin\\nE|PATH=/usr/bin\\nL|net.unraid.docker.managed|dockerman\\nL|net.unraid.docker.webui|http://[IP]:[PORT:80]/\\nL|net.unraid.docker.icon|http://x/i.png\\nL|org.example.note|a & b\\nL|maintainer|someone\\n' ;;
   'image inspect --format {{range .Config.Env}}'*) printf 'E|PATH=/usr/bin\\nL|maintainer|someone\\n' ;;
@@ -3790,6 +3791,40 @@ ${extra}`;
     fs.writeFileSync(log, '');
     run('container_create.sh', { settings, allow_risky: 'false' }, notUnraid());
     expect(createArgs().filter((a) => a.includes('net.unraid'))).toEqual([]);
+  });
+
+  it.skipIf(!hasSh)('mirrors the restart policy into Unraid\'s autostart list: added for always/unless-stopped, removed otherwise, wait times kept', () => {
+    fake(unraidDocker());
+    const auto = path.join(home, 'unraid-autostart');
+    const create = (policy: string) => run('container_create.sh', { settings: `name=${NAME}\nimage=nginx:1\nport=8080:80`, allow_risky: 'false' }, { ...ur.env, FAKE_POLICY: policy });
+    create('unless-stopped');
+    expect(fs.readFileSync(auto, 'utf8')).toBe(`${NAME}\n`);
+    create('always');   // already there: not repeated
+    expect(fs.readFileSync(auto, 'utf8')).toBe(`${NAME}\n`);
+    fs.writeFileSync(auto, `other 30\n${NAME} 10\n`);   // an entry Unraid already has keeps its wait time
+    create('unless-stopped');
+    expect(fs.readFileSync(auto, 'utf8')).toBe(`other 30\n${NAME} 10\n`);
+    create('no');       // no longer asks to be kept running: off the list, the others stay
+    expect(fs.readFileSync(auto, 'utf8')).toBe('other 30\n');
+    create('on-failure');
+    expect(fs.readFileSync(auto, 'utf8')).toBe('other 30\n');
+    create('unless-stopped');
+    expect(fs.readFileSync(auto, 'utf8')).toBe(`other 30\n${NAME}\n`);
+  });
+
+  it.skipIf(!hasSh)('takes a removed container off the autostart list, and leaves the list alone off Unraid', () => {
+    fake(unraidDocker());
+    const auto = path.join(home, 'unraid-autostart');
+    fs.writeFileSync(auto, `other\n${NAME} 5\nweb2\n`);
+    run('container_remove.sh', { name: NAME, volumes: 'false' }, ur.env);
+    expect(fs.readFileSync(auto, 'utf8')).toBe('other\nweb2\n');   // only that name; "web2" is another container
+
+    fs.writeFileSync(auto, `${NAME}\n`);
+    run('container_remove.sh', { name: NAME, volumes: 'false' }, notUnraid());
+    expect(fs.readFileSync(auto, 'utf8')).toBe(`${NAME}\n`);
+    fs.rmSync(auto);
+    run('container_create.sh', { settings: `name=${NAME}\nimage=nginx:1\nport=8080:80`, allow_risky: 'false' }, notUnraid());
+    expect(fs.existsSync(auto)).toBe(false);
   });
 
   it.skipIf(!hasSh)('writes the Unraid template from what Docker reports, without the image\'s own variables and labels', () => {

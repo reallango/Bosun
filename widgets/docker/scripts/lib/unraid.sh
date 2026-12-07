@@ -9,6 +9,7 @@ UNRAID_VERSION_FILE=${BOSUN_UNRAID_VERSION_FILE:-/etc/unraid-version}
 UNRAID_TEMPLATES=${BOSUN_UNRAID_TEMPLATES:-/boot/config/plugins/dockerMan/templates-user}
 UNRAID_DOCKERMAN=${BOSUN_UNRAID_DOCKERMAN:-/usr/local/emhttp/plugins/dynamix.docker.manager}
 UNRAID_MARK='bosun-managed template'
+UNRAID_AUTOSTART=${BOSUN_UNRAID_AUTOSTART:-/var/lib/docker/unraid-autostart}
 
 is_unraid() { [ -r "$UNRAID_VERSION_FILE" ] && [ -d "$(dirname "$UNRAID_TEMPLATES")" ]; }
 
@@ -147,4 +148,36 @@ unraid_set_update_status() {
   case "$_dg" in sha256:*) ;; *) return 0 ;; esac
   php -r '$docroot = dirname(dirname(dirname(dirname($argv[1])))); $_SERVER["DOCUMENT_ROOT"] = $docroot; require_once $argv[1]; (new DockerUpdate())->setUpdateStatus($argv[2], $argv[3]);' "$_inc" "$1" "$_dg" >/dev/null 2>&1 || return 0
   echo "[step] Told Unraid that $1 is up to date"
+}
+
+# Unraid starts containers after a boot from its own autostart list (one "name [wait seconds]" per line), not from the Docker restart
+# policy: it stops every container at shutdown, which `unless-stopped` honours. So a container made here with a restart policy that
+# means "keep it running" (always, unless-stopped) is added to that list, and one with any other policy (no, on-failure) is taken off
+# it. $1 = container name, $2 = the policy (default: read from the container). An entry Unraid already has keeps its wait time.
+unraid_sync_autostart() {
+  is_unraid || return 0
+  _n=$1
+  case "$_n" in ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9_.-]*) return 0 ;; esac
+  [ -d "$(dirname "$UNRAID_AUTOSTART")" ] || return 0
+  _pol=${2:-$($D inspect --type container --format '{{.HostConfig.RestartPolicy.Name}}' "$_n" 2>/dev/null)}
+  _has=0; [ -f "$UNRAID_AUTOSTART" ] && awk -v n="$_n" '$1==n{f=1} END{exit !f}' "$UNRAID_AUTOSTART" && _has=1
+  case "$_pol" in
+    always|unless-stopped)
+      [ "$_has" -eq 1 ] && return 0
+      { [ -f "$UNRAID_AUTOSTART" ] && cat "$UNRAID_AUTOSTART"; printf '%s\n' "$_n"; } > "$UNRAID_AUTOSTART.tmp" 2>/dev/null \
+        && mv "$UNRAID_AUTOSTART.tmp" "$UNRAID_AUTOSTART" 2>/dev/null && echo "[step] Added $_n to Unraid's autostart list" \
+        || { rm -f "$UNRAID_AUTOSTART.tmp"; echo "[step] Could not update Unraid's autostart list"; } ;;
+    *) unraid_forget_autostart "$_n" ;;
+  esac
+}
+
+# Take a container off Unraid's autostart list (it was removed, renamed, or no longer asks to be kept running).
+unraid_forget_autostart() {
+  is_unraid || return 0
+  case "$1" in ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9_.-]*) return 0 ;; esac
+  [ -f "$UNRAID_AUTOSTART" ] || return 0
+  awk -v n="$1" '$1==n{f=1} END{exit !f}' "$UNRAID_AUTOSTART" || return 0
+  if awk -v n="$1" '$1!=n' "$UNRAID_AUTOSTART" > "$UNRAID_AUTOSTART.tmp" 2>/dev/null && mv "$UNRAID_AUTOSTART.tmp" "$UNRAID_AUTOSTART" 2>/dev/null; then
+    echo "[step] Removed $1 from Unraid's autostart list"
+  else rm -f "$UNRAID_AUTOSTART.tmp"; fi
 }

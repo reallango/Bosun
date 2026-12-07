@@ -376,7 +376,8 @@ state=$($D inspect --type container --format '{{.State.Running}} {{.State.Restar
 [ "$state" = 'true false' ] || rollback 'the new container did not stay running'
 echo '[step] Removing the old container'
 unraid_write_template "$NEWNAME"
-[ "$NEWNAME" = "$OLD" ] || unraid_remove_template "$OLD"
+[ "$NEWNAME" = "$OLD" ] || { unraid_remove_template "$OLD"; unraid_forget_autostart "$OLD"; }
+unraid_sync_autostart "$NEWNAME"
 if $D rm -f "$BACKUP" >/dev/null 2>"$errf"; then
   echo 'PROGRESS 6/6'
   echo "DONE recreated $NEWNAME"

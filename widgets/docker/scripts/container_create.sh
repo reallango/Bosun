@@ -296,5 +296,6 @@ echo 'PROGRESS 4/4'
 cname=$($D inspect --format '{{.Name}}' "$id" 2>/dev/null)
 cname=${cname#/}
 [ -z "$cname" ] || unraid_write_template "$cname"
+[ -z "$cname" ] || unraid_sync_autostart "$cname"
 echo "DONE created ${cname:-$id}"
 exit 0
