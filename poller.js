@@ -623,7 +623,10 @@ class HostAgent {
       this.state = snap.state;
       const shadow = mode === 'shadow' && !!legacy;
 
-      const stmts = store.buildPollStatements(this.id, snap, Date.now(), this.hashes);
+      // The OS the probes report may be another installed package (FreeBSD hosts answer `freebsd`); a host with no OS yet moves to it.
+      const sysId = snap.sections.system && snap.sections.system.id;
+      const named = sysId && sysId !== this.platform ? findAdapter(sysId) : null;
+      const stmts = store.buildPollStatements(this.id, snap, Date.now(), this.hashes, { switchPlatform: named && named.id !== this.platform ? named.id : null });
       // Wake-on-LAN MACs: filled from the host's NICs while still unset.
       stmts.push(...store.macAutofillStatements(this.id, snap.sections.nics));
       const caps = store.capabilitiesOf(snap.sections, this.caps);

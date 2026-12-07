@@ -26,6 +26,8 @@ function hashOf(data) {
  * @param {{sections: object, metrics: object}} snap
  * @param {number} nowMs
  * @param {Map<string,string>} hashes  section -> last written hash (mutated)
+ * @param {{switchPlatform?: string|null}} [opts]  switchPlatform: the id of an installed OS package other than the host's own that
+ *   the system section names (FreeBSD answers `freebsd`); a host that has no os_type yet moves to it, as the Detect button does
  */
 /** Raw sample plus rollup upserts for a set of { metric: number } at one moment. */
 function metricStatements(serverId, metrics, nowMs) {
@@ -48,7 +50,7 @@ function metricStatements(serverId, metrics, nowMs) {
   return stmts;
 }
 
- function buildPollStatements(serverId, snap, nowMs, hashes) {
+ function buildPollStatements(serverId, snap, nowMs, hashes, opts) {
   const stmts = [];
   const ts = Math.floor(nowMs / 1000);
 
@@ -72,6 +74,13 @@ function metricStatements(serverId, metrics, nowMs) {
   const sys = snap.sections.system;
   if (sys) {
     const mem = snap.sections.cpu_memory && snap.sections.cpu_memory.memory;
+    // A new server starts on the default platform (linux), so the first poll only learns the OS from that package's
+    // probes. Move it to the package the answer names, once (only while os_type is still empty, so a platform the person
+    // set is never overridden later); the agent sees the change and collects with the right package from the next poll.
+    const target = opts && opts.switchPlatform;
+    if (target) {
+      stmts.push({ sql: "UPDATE servers SET platform = ? WHERE id = ? AND os_type IS NULL AND COALESCE(platform, 'linux') <> ?", params: [target, serverId, target] });
+    }
     stmts.push({
       sql: 'UPDATE servers SET is_online = 1, last_seen = CURRENT_TIMESTAMP, last_error = NULL, os_type = ?, os_version = ?, os_codename = ?, ' +
         'kernel_version = ?, cpu_model = ?, cpu_cores = ?, total_ram_mb = COALESCE(?, total_ram_mb) WHERE id = ?',
