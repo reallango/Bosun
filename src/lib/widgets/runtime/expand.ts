@@ -28,6 +28,11 @@ export function validateExpand(raw: unknown, where: string): Validated<ExpandSpe
   return { ok: true, value: { path: raw.path, item: item.value } };
 }
 
+/** True when at least one of the rows has a list to open. When none has, no row reserves room for a chevron. */
+export function anyExpandable(spec: ExpandSpec | undefined, rows: readonly unknown[]): boolean {
+  return !!spec && rows.some(row => expandLines(spec, row).length > 0);
+}
+
 /** The lines under one row (empty when the row has no list at the path, so it gets no expander). */
 export function expandLines(spec: ExpandSpec | undefined, row: unknown): MeterRowView[] {
   if (!spec || !row || typeof row !== 'object') return [];
