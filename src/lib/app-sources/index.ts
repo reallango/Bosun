@@ -8,3 +8,7 @@ export * from './search';
 export * from './feed-cache';
 export * from './community-provider';
 export * from './registry';
+export * from './xml';
+export * from './template-xml';
+export * from './compose';
+export * from './github';
