@@ -3689,3 +3689,29 @@ esac`);
     ]));
   });
 });
+
+describe('settings made from app sources', () => {
+  const create = (settings: string, allow: string) => out('container_create.sh', { settings, allow_risky: allow });
+  const entries: Record<string, unknown>[] = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'src/lib/app-sources/__fixtures__/community-apps.json'), 'utf8'));
+  beforeEach(() => fake(`case "$1" in create) echo ${ID} ;; inspect) echo /web ;; esac`));
+
+  // The converter and the script are two implementations of the same table: every real feed entry must pass the real parser,
+  // and the converter's own risk list must agree with whether the script wants the elevated flag.
+  for (const e of entries) {
+    it.skipIf(!hasSh)(`the script accepts the settings of ${String(e.Name)} and agrees on whether it is elevated`, async () => {
+      const { appToFill, fillToSettings, fromCommunityEntry } = await import('../app-sources');
+      const r = appToFill(fromCommunityEntry(e), { includeRisky: true, name: 'app1' });
+      const settings = fillToSettings(r.fill);
+      const refused = create(settings, 'false');
+      if (r.risks.length === 0) {
+        expect(refused.error, settings).toBeNull();
+        expect(refused.done).toMatch(/^created /);
+      } else {
+        expect(refused.error ?? '', settings).toContain('elevated');
+        const allowed = create(settings, 'true');
+        expect(allowed.error, settings).toBeNull();
+        expect(allowed.done).toMatch(/^created /);
+      }
+    });
+  }
+});
