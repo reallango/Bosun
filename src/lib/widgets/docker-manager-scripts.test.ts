@@ -3916,6 +3916,21 @@ exit 0`);
     expect(recreateEnv(`name=${NAME}\nimage=nginx:1`)).toEqual([]);
   });
 
+  it.skipIf(!hasSh)('a recreate keeps the Unraid labels the settings leave out, lets given ones win, and adds none to other containers', () => {
+    const labels = () => createArgs().filter((a) => a.startsWith('--label='));
+    const old = [...unraidOld, 'LBL net.unraid.docker.webui=http://[IP]:[PORT:80]/', 'LBL net.unraid.docker.icon=https://x.test/i.png', 'LBL other=1'];
+    recreateFake(old);
+    run('container_recreate.sh', { name: NAME, settings: `name=${NAME}\nimage=nginx:1`, allow_risky: 'false' }, ur.env);
+    expect(labels()).toEqual(['--label=net.unraid.docker.managed=dockerman', '--label=net.unraid.docker.webui=http://[IP]:[PORT:80]/', '--label=net.unraid.docker.icon=https://x.test/i.png']);
+    fs.writeFileSync(log, '');
+    run('container_recreate.sh', { name: NAME, settings: `name=${NAME}\nimage=nginx:1\nlabel=net.unraid.docker.webui=http://new/`, allow_risky: 'false' }, ur.env);
+    expect(labels()).toEqual(['--label=net.unraid.docker.webui=http://new/', '--label=net.unraid.docker.managed=dockerman', '--label=net.unraid.docker.icon=https://x.test/i.png']);
+    fs.writeFileSync(log, '');
+    recreateFake(old.filter((l) => l !== 'LBL net.unraid.docker.managed=dockerman'));
+    run('container_recreate.sh', { name: NAME, settings: `name=${NAME}\nimage=nginx:1`, allow_risky: 'false' }, ur.env);
+    expect(labels()).toEqual([]);
+  });
+
   it.skipIf(!hasSh)('does not tell Unraid a tag is up to date while another container still runs an older image of it', () => {
     fakeCmd('php', 'exit 0');
     const body = (others: string) => `
