@@ -13,6 +13,7 @@
  */
 
 const macs = require('../../collect/macs');
+const { normalizeFsType } = require('../../collect/fs-type');
 const { metricsSection, withSlowMetrics } = require('../../collect/metrics-section');
 
 const MARK = '@@BOSUN ';
@@ -234,6 +235,27 @@ function normalizeDiskstats(v, notes) {
   return { ...unit, devices };
 }
 
+/** One disk row of a df body (a list of rows is normalised by `normalizeDf`); null when it has no size. */
+function dfRow(d) {
+  if (!isObj(d)) return null;
+  const sizeMB = numOr(d.sizeMB, NaN);
+  if (!(sizeMB > 0)) return null;
+  const availableMB = numOr(d.availableMB, 0);
+  const usedMB = numOr(d.usedMB, sizeMB - availableMB);
+  return {
+    filesystem: strOr(d.filesystem, strOr(d.device, strOr(d.mountPoint, ''))),
+    fsType: normalizeFsType(d.fsType),
+    sizeMB,
+    usedMB,
+    availableMB,
+    usagePercent: numOr(d.usagePercent, Math.round((usedMB / sizeMB) * 100)),
+    mountPoint: strOr(d.mountPoint, ''),
+  };
+}
+
+/** The most datasets one pool row keeps. */
+const MAX_CHILDREN = 500;
+
 function normalizeDf(v, notes) {
   if (!Array.isArray(v)) {
     notes.push('df: body is not a list');
@@ -241,26 +263,25 @@ function normalizeDf(v, notes) {
   }
   const rows = [];
   for (const d of v.slice(0, MAX_ROWS)) {
-    if (!isObj(d)) continue;
-    const sizeMB = numOr(d.sizeMB, NaN);
-    if (!(sizeMB > 0)) continue;
-    const availableMB = numOr(d.availableMB, 0);
-    const usedMB = numOr(d.usedMB, sizeMB - availableMB);
-    rows.push({
-      filesystem: strOr(d.filesystem, strOr(d.device, strOr(d.mountPoint, ''))),
-      fsType: strOr(d.fsType, ''),
-      sizeMB,
-      usedMB,
-      availableMB,
-      usagePercent: numOr(d.usagePercent, Math.round((usedMB / sizeMB) * 100)),
-      mountPoint: strOr(d.mountPoint, ''),
-    });
+    const row = dfRow(d);
+    if (!row) continue;
+    // A row may carry the rows nested under it (the datasets of a ZFS pool), one level deep.
+    if (Array.isArray(d.children)) {
+      const children = d.children.slice(0, MAX_CHILDREN).map(dfRow).filter(Boolean);
+      if (children.length) row.children = children;
+    }
+    rows.push(row);
   }
   if (!rows.length) {
     notes.push('df: no usable disk rows');
     return null;
   }
   return rows;
+}
+
+/** True for a row that is the root mount or holds it (a pool whose dataset is mounted at /). */
+function holdsRoot(d) {
+  return d.mountPoint === '/' || (Array.isArray(d.children) && d.children.some(c => c.mountPoint === '/'));
 }
 
 function normalizeGpu(v, notes) {
@@ -557,12 +578,12 @@ function buildSnapshot(raw, prev, now = Date.now()) {
     if (disks) {
       const rates = state.diskRates || {};
       const names = new Set(Object.keys(rates));
-      const ordered = disks.sort((x, y) => (y.mountPoint === '/') - (x.mountPoint === '/') || (y.sizeMB || 0) - (x.sizeMB || 0));
+      const ordered = disks.sort((x, y) => holdsRoot(y) - holdsRoot(x) || (y.sizeMB || 0) - (x.sizeMB || 0));
       sections.disks = ordered.map(d => {
         const dev = deviceForMount(d.filesystem, names);
         return dev ? { ...d, readBps: rates[dev].readBps, writeBps: rates[dev].writeBps } : d;
       });
-      const root = ordered.find(d => d.mountPoint === '/');
+      const root = ordered.find(holdsRoot);
       if (root) metrics['disk.root_used_pct'] = root.usagePercent;
       if (ordered.length) metrics['disk.max_used_pct'] = Math.max(...ordered.map(d => d.usagePercent));
     }

@@ -191,5 +191,23 @@ describe('canonical normalizer', () => {
       expect(snap.sections.cpu_memory.cpu).toMatchObject({ loadAvg1: 2, loadAvg5: 1, loadAvg15: 0.5 });
     }
   });
-});
 
+  it('keeps the rows nested under a disk row (the datasets of a ZFS pool), one level, and drops unusable ones', () => {
+    const normalizer = getNormalizer('canonical');
+    const row = (filesystem: string, mountPoint: string, extra: Record<string, unknown> = {}) => ({ filesystem, fsType: 'zfs', sizeMB: 1000, usedMB: 100, availableMB: 900, usagePercent: 10, mountPoint, ...extra });
+    const df = [
+      row('/dev/ada0p1', '/boot', { fsType: 'msdosfs' }),
+      row('zroot', '/zroot', { children: [row('zroot/ROOT', '/'), { filesystem: 'zroot/none', sizeMB: 0 }, 'junk', row('zroot/home', '/home', { children: [row('deeper', '/x')] })] }),
+      row('tank', '/tank', { children: [] }),
+    ];
+    const snap = normalizer.buildSnapshot(normalizer.splitSections(canonicalText({ df })), null, 1_000_000);
+    const disks = snap.sections.disks;
+    // the pool that holds / comes first; a row with no (usable) children has no children key
+    expect(disks.map((d: { filesystem: string }) => d.filesystem)).toEqual(['zroot', '/dev/ada0p1', 'tank']);
+    expect(disks[0].children.map((c: { filesystem: string }) => c.filesystem)).toEqual(['zroot/ROOT', 'zroot/home']);
+    expect(disks[0].children[1].children).toBeUndefined();
+    expect(disks[1].children).toBeUndefined();
+    expect(disks[2].children).toBeUndefined();
+    expect(snap.metrics['disk.root_used_pct']).toBe(10);
+  });
+});

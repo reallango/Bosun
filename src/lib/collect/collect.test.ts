@@ -209,7 +209,7 @@ describe('windows collector', () => {
     const b = windows.buildSnapshot(raw(3_500_000, 20_000_000), a.state, 1000);
     expect(b.sections.cpu_memory.cpu.usagePercent).toBe(75);
     expect(b.sections.cpu_memory.memory).toMatchObject({ totalMB: 32768, usedMB: 24576, usagePercent: 75 });
-    expect(b.sections.disks).toEqual([{ filesystem: 'OS', fsType: 'NTFS', sizeMB: 100, usedMB: 75, availableMB: 25, usagePercent: 75, mountPoint: 'C:' }]);
+    expect(b.sections.disks).toEqual([{ filesystem: 'OS', fsType: 'ntfs', sizeMB: 100, usedMB: 75, availableMB: 25, usagePercent: 75, mountPoint: 'C:' }]);
     expect(b.metrics['disk.root_used_pct']).toBe(75);
   });
 
