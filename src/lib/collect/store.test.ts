@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { retentionStatements, metricStatements, likeFor, mergeDefinitions, cleanupConfig, cleanupStatements } from './store';
+import { buildPollStatements, retentionStatements, metricStatements, likeFor, mergeDefinitions, cleanupConfig, cleanupStatements } from './store';
 
 const cfg = { rawHours: 48, rollup5mDays: 30, rollup1hDays: 400 };
 const NOW = 1_700_000_000_000;
@@ -58,5 +58,25 @@ describe('cleanup of the audit log, notifications and sessions', () => {
     expect(s.map(x => x.sql.split(' WHERE')[0])).toEqual(['DELETE FROM notifications', 'DELETE FROM sessions', 'DELETE FROM permission_grants', "UPDATE access_requests SET status = 'expired'", 'UPDATE notifications SET is_read = 1, is_dismissed = 1', 'DELETE FROM access_requests']);
     expect(s[0].params).toEqual(['-14 days']);
     expect(s[1].sql).toContain('expires_at');
+  });
+});
+describe('platform switch on the first poll', () => {
+  const snap = { sections: { system: { id: 'freebsd', version: '15.1' } }, metrics: {} };
+  const platformStmt = (opts?: { switchPlatform?: string | null }) =>
+    buildPollStatements('srv', snap, NOW, undefined, opts).filter((x: { sql: string }) => /SET platform/.test(x.sql));
+
+  it('moves a host with no OS yet to the package the system section names, before the OS fields are written', () => {
+    const all = buildPollStatements('srv', snap, NOW, undefined, { switchPlatform: 'freebsd' });
+    const i = all.findIndex((x: { sql: string }) => /SET platform/.test(x.sql));
+    const j = all.findIndex((x: { sql: string }) => /os_type = \?/.test(x.sql));
+    expect(i).toBeGreaterThanOrEqual(0);
+    expect(i).toBeLessThan(j);
+    expect(all[i].sql).toMatch(/os_type IS NULL/);
+    expect(all[i].params).toEqual(['freebsd', 'srv', 'freebsd']);
+  });
+
+  it('writes nothing about the platform when no other package is named', () => {
+    expect(platformStmt()).toEqual([]);
+    expect(platformStmt({ switchPlatform: null })).toEqual([]);
   });
 });
