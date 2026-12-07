@@ -50,7 +50,7 @@ export function appToFill(app: AppRecord, opts: ConvertOptions = {}): FillResult
     volume.push(`${p.host}:${p.container}${p.mode === 'ro' ? ':ro' : ''}`);
   }
   if (volume.length) fill.volume = volume;
-  if (unraidPaths && !opts.hostIsUnraid) notes.push('Some paths start with /mnt/user, /mnt/cache or /mnt/disk (Unraid shares). Change them to folders on this host before installing.');
+  if (unraidPaths && !opts.hostIsUnraid) notes.push('Some paths start with /mnt/user, /mnt/cache or /mnt/disk (Unraid shares). If this host is not Unraid, change them to folders on this host before installing.');
 
   const env: string[] = [];
   for (const v of app.variables) {
