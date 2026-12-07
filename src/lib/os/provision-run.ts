@@ -101,11 +101,22 @@ export async function resolveElevation(sshConfig: SshAuth, section: Provisioning
   return true;
 }
 
-/** The sentence for a host where no elevation method works for the admin account. */
+/**
+ * The sentence for a host where no elevation method works for the admin account. A method that cannot be given a
+ * password (`stdin: "none"`, doas) only works when the admin's rule for it needs no password, so say that: otherwise a
+ * doas host whose rule asks for one reads the same as a host with no doas at all.
+ */
 export function noElevationMessage(section: ProvisioningManifest, adminUser: string): string {
-  const ids = (section.elevation?.methods || []).map(m => m.id).join(' or ');
-  return `The admin account "${adminUser}" cannot become root on this host (${ids || 'sudo'} is not usable for it without a prompt). `
+  const methods = section.elevation?.methods || [];
+  const ids = methods.map(m => m.id).join(' or ');
+  let message = `The admin account "${adminUser}" cannot become root on this host (${ids || 'sudo'} is not usable for it without a prompt). `
     + 'Use root, or an account that can.';
+  for (const m of methods.filter(x => x.stdin === 'none')) {
+    message += ` Bosun cannot type a password into ${m.id}, so if the admin has a ${m.id} rule that asks for one, change it to`
+      + (m.id === 'doas' ? ` a passwordless rule (for example "permit nopass ${adminUser}" in doas.conf)` : ' one that needs no password')
+      + ', or use an admin that has passwordless sudo.';
+  }
+  return message;
 }
 
 /** The command a spec produces: a rendered script, run as root, as the PowerShell family, or verbatim. */

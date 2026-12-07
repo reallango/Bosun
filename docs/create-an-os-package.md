@@ -201,7 +201,7 @@ password on stdin, exactly as before. A package can list up to five methods, tri
 `check` is a one-line `sh` test run once as the admin, and the first method whose check succeeds is used for the whole run. A method with `"stdin": "password"` has the admin password fed to its check on stdin (never on the command line), so the check proves the method works for this admin, not merely that the tool is installed.
 `command` is one line containing `{{run}}` exactly once (Bosun puts the script there); `stdin` is `password` (the admin
 password followed by a newline) or `none`. If no check succeeds the run stops with `NO_ELEVATION` before any
-change. Root admins never elevate. The package must say `"requires": { "api": 3 }`. Use `"as": "root"` rather than
+change. A method with `stdin: none` (doas, which reads its password from a terminal) only works when the admin's rule needs no password, so the error for such a package tells the admin to use a passwordless rule (for doas, `permit nopass <admin>`). Root admins never elevate. The package must say `"requires": { "api": 3 }`. Use `"as": "root"` rather than
 writing `sudo` inside a script; the admin password is then never rendered into script text.
 
 `provisioning` is the phase-5 contract. Core owns the order of the seven steps, the key rows, the database, the audit

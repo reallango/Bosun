@@ -132,6 +132,20 @@ describe('resolveElevation', () => {
     expect(await resolveElevation({ ...admin }, section([SUDO_ELEVATION, DOAS]))).toBe(false);
     expect(noElevationMessage(section([SUDO_ELEVATION, DOAS]), 'bob')).toMatch(/"bob" cannot become root.*sudo or doas.*Use root/);
   });
+
+  it('tells the admin that a doas rule must not ask for a password (doas takes none from Bosun)', () => {
+    const message = noElevationMessage(section([SUDO_ELEVATION, DOAS]), 'bob');
+    expect(message).toContain('Bosun cannot type a password into doas');
+    expect(message).toContain('permit nopass bob');
+    expect(message).toContain('passwordless sudo');
+  });
+
+  it('adds no doas advice for a package whose methods all take a password', () => {
+    const message = noElevationMessage(section([SUDO_ELEVATION]), 'bob');
+    expect(message).toMatch(/"bob" cannot become root.*sudo is not usable/);
+    expect(message).not.toContain('nopass');
+    expect(message).not.toContain('Bosun cannot type');
+  });
 });
 
 describe('provisioning.elevation in a manifest', () => {
