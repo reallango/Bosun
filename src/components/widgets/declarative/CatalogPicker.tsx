@@ -13,9 +13,9 @@ export interface CatalogPick {
   risks: { kind: string; text: string }[];
 }
 
-interface Source { id: string; label: string; description: string }
+interface Source { id: string; label: string; description: string; placeholder: string; submit: boolean }
 interface Summary { source: string; id: string; name: string; image: string; overview: string; categories: string[]; author: string }
-interface Page { apps: Summary[]; total: number; stale: boolean; categories: string[] }
+interface Page { apps: Summary[]; total: number; stale: boolean; categories: string[]; hint?: string }
 
 const PAGE = 20;
 
@@ -74,11 +74,12 @@ export function CatalogPicker({ catalog, big, onPick }: { catalog: string; big: 
   }, [catalog, source, query, category]);
 
   // Search as the person types (after a short pause), and when the source or category changes.
+  const submitOnly = sources?.find(s => s.id === source)?.submit === true;
   useEffect(() => {
-    if (!source) return;
+    if (!source || submitOnly) return;
     const t = setTimeout(() => { void search(0); }, query ? 300 : 0);
     return () => clearTimeout(t);
-  }, [source, query, category, search]);
+  }, [source, query, category, search, submitOnly]);
 
   const choose = async (app: Summary) => {
     setPicking(app.id); setError(null); setPicked(null);
@@ -98,14 +99,16 @@ export function CatalogPicker({ catalog, big, onPick }: { catalog: string; big: 
     <div className="space-y-2">
       <div className="flex flex-wrap items-center gap-2">
         {sources.length > 1 && (
-          <select aria-label="Source" className={inputClass} value={source} onChange={e => { setSource(e.target.value); setApps([]); setPage(null); }}>
+          <select aria-label="Source" className={inputClass} value={source} onChange={e => { setSource(e.target.value); setApps([]); setPage(null); setQuery(''); setCategory(''); }}>
             {sources.map(s => <option key={s.id} value={s.id}>{s.label}</option>)}
           </select>
         )}
         <label className="relative min-w-40 flex-1">
           <Search className="pointer-events-none absolute left-2 top-1/2 size-3 -translate-y-1/2 text-muted-foreground" aria-hidden />
-          <input className={`${inputClass} w-full pl-7`} type="search" aria-label="Search apps" placeholder="Search apps, e.g. plex or uptime" value={query} onChange={e => setQuery(e.target.value)} />
+          <input className={`${inputClass} w-full pl-7`} type="search" aria-label="Search apps" placeholder={sources.find(s => s.id === source)?.placeholder || 'Search apps, e.g. plex or uptime'} value={query}
+            onChange={e => setQuery(e.target.value)} onKeyDown={e => { if (submitOnly && e.key === 'Enter') { e.preventDefault(); void search(0); } }} />
         </label>
+        {submitOnly && <button type="button" className={buttonClass} disabled={busy || query.trim() === ''} onClick={() => void search(0)}>Find</button>}
         {page && page.categories.length > 0 && (
           <select aria-label="Category" className={inputClass} value={category} onChange={e => setCategory(e.target.value)}>
             <option value="">All categories</option>
@@ -144,8 +147,8 @@ export function CatalogPicker({ catalog, big, onPick }: { catalog: string; big: 
             </button>
           </li>
         ))}
-        {!busy && apps.length === 0 && page && <li className={`px-2 py-3 text-center ${text} text-muted-foreground`}>No app matches.</li>}
-        {busy && apps.length === 0 && <li className={`px-2 py-3 text-center ${text} text-muted-foreground`}><Loader2 className="mr-1 inline size-3 animate-spin motion-reduce:animate-none" aria-hidden />Loading the list (the first time can take a few seconds)…</li>}
+        {!busy && apps.length === 0 && page && <li className={`px-2 py-3 text-center ${text} text-muted-foreground`}>{page.hint ?? 'No app matches.'}</li>}
+        {busy && apps.length === 0 && <li className={`px-2 py-3 text-center ${text} text-muted-foreground`}><Loader2 className="mr-1 inline size-3 animate-spin motion-reduce:animate-none" aria-hidden />Loading… (the first time can take a few seconds)</li>}
       </ul>
       {page && apps.length < page.total && (
         <div className="flex items-center gap-2">

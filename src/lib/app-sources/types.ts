@@ -36,6 +36,10 @@ export interface AppRecord {
   /** Raw `docker run` options the source asks for (Community Apps ExtraParams) and the arguments after the image. */
   extraParams: string;
   postArgs: string;
+  /** Things the source's own converter could not carry over (shown to the person with the other notes). */
+  notes?: string[];
+  /** Restart policy when the source states one (compose); otherwise unless-stopped. */
+  restart?: 'no' | 'always' | 'unless-stopped' | 'on-failure';
 }
 
 /** A search result: enough to list and filter without fetching the whole record. */

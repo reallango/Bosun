@@ -42,7 +42,7 @@ export function appToFill(app: AppRecord, opts: ConvertOptions = {}): FillResult
   const volume: string[] = [];
   let unraidPaths = false;
   for (const p of app.paths) {
-    if (p.host === '') { notes.push(`${p.name || p.container} has no host path in the template and was left out`); continue; }
+    if (p.host === '') { notes.push(`${p.name || p.container} has no host path and was left out`); continue; }
     if (!p.host.startsWith('/') && /[:\s]/.test(p.host)) { notes.push(`${p.name || p.container}: "${p.host}" is not a path or volume name`); continue; }
     const risky = sensitivePath(p.host);
     if (risky && !p.required && !opts.includeRisky) { notes.push(`${p.name || p.container} was left out: it would mount ${risky}. Tick "include elevated options" to keep it.`); continue; }
@@ -66,7 +66,8 @@ export function appToFill(app: AppRecord, opts: ConvertOptions = {}): FillResult
 
   if (app.devices.length) fill.device = app.devices.map(d => d.path);
   if (app.privileged) fill.privileged = 'true';
-  fill.restart = 'unless-stopped';
+  fill.restart = app.restart ?? 'unless-stopped';
+  for (const n of app.notes ?? []) notes.push(n);
 
   if (app.extraParams) applyRunFlags(app.extraParams, fill, notes);
   if (app.postArgs) fill.cmd = splitWords(app.postArgs);
