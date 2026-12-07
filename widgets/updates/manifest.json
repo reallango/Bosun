@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "updates",
   "name": "OS Update Check",
-  "version": "1.5.1",
+  "version": "1.6.0",
   "description": "Check for and install operating system updates (apt, dnf and yum on Linux, Windows Update on Windows).",
   "author": "Bosun",
   "requires": {
@@ -62,15 +62,21 @@
           "check": {
             "as": "service",
             "timeoutSec": 600,
-            "linux": "scripts/check.sh",
-            "windows": "scripts/check.ps1",
+            "files": {
+              "linux": "scripts/check.sh",
+              "freebsd": "scripts/check-freebsd.sh",
+              "windows": "scripts/check.ps1"
+            },
             "params": {}
           },
           "install": {
             "as": "service",
             "timeoutSec": 3600,
-            "linux": "scripts/install.sh",
-            "windows": "scripts/install.ps1",
+            "files": {
+              "linux": "scripts/install.sh",
+              "freebsd": "scripts/install-freebsd.sh",
+              "windows": "scripts/install.ps1"
+            },
             "params": {}
           }
         },
@@ -355,7 +361,7 @@
             "params": {},
             "confirm": {
               "title": "Install OS updates?",
-              "text": "This installs {data.updatesAvailable} updates on {server.name}. On Linux it uses sudo and the host may need a restart afterwards. On Windows it runs in the background on the host and is never restarted automatically. This action is logged.",
+              "text": "This installs {data.updatesAvailable} updates on {server.name}. On Linux it uses sudo and on FreeBSD sudo or doas (packages only, not the base system), and the host may need a restart afterwards. On Windows it runs in the background on the host and is never restarted automatically. This action is logged.",
               "destructive": true
             },
             "variants": [
@@ -390,6 +396,7 @@
       },
       "supports": [
         "linux",
+        "freebsd",
         "windows"
       ]
     }
