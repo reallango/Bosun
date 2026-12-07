@@ -1,0 +1,310 @@
+{
+ "applist": [
+  {
+   "Author": "0xntpower",
+   "CategoryList": [
+    "Tools-System",
+    "Plugins"
+   ],
+   "ChangeLogPresent": "1",
+   "FirstSeen": 1790796335,
+   "Icon": "https://ca.unraid.net/cdn/UBrL0yZyMT5bkgDDmSSJ3SNjZBpe8jpFrCg5QbL991pv54WLRomQomnkIAag_ZL9ZcdMmrG0Sb6LXxU8gu7Vo3xYElIG5i4oRYiKoJcOp_YSBR_uYgY2rCpAmgtLOptM8mlyD8DkIjX1WBjSdOk-smlOlQQdCcgRjGFVZTteDd2fIXa1RNb2QsL56CftLnSa-CZD5oNTUHDh1mAQVbXabg/vastai.png",
+   "LastUpdateScan": 1796098621,
+   "MinVer": "7.2.0",
+   "Name": "Vast.ai Monitor",
+   "Overview": "Adds a dashboard tile for your Vast.ai host machines.\n\n    Shows each machine's state (rented on-demand, interruptible or reserved, listed,\n    unlisted or offline), what it earns per hour and per day, the share of its GPUs that\n    are rented, GPU model and VRAM, GPU temperature and host reliability score. An\n    expandable details row adds CPU, RAM, storage and network bandwidth. A summary line\n    shows combined earnings across the fleet and your account balance.\n\n    Answers from Vast.ai are cached on the server, so several open dashboards share one\n    request. While the API is unreachable the tile shows the last good answer, labelled\n    as stale with its age, and waits before trying again.\n\n    Requires a Vast.ai host account and an API key. Create a restricted key that can only\n    read machines and read account info. The key is kept in plaintext in the plugin's\n    settings file on the flash drive, and it is included in Unraid Connect flash backups\n    if you use them. Uninstalling blanks the key in that file. It does not remove it from\n    backups, so delete the key in the Vast.ai console when you stop using the plugin.",
+   "Plugin": true,
+   "PluginAuthor": "0xntpower",
+   "PluginURL": "https://ca.unraid.net/cdn/yHE2gnvt5P77c4WIV3qWzROTHc4ZG3HZGiHh_LqY8ck3Y1fxgGKfV2Q3CmKT8mxWH6Cz2tp36s862njUrIFF2FM49d5EltNbhflAZvlr3UWe3TMfqL4exi0lMOQp9ljMVRJ4kSkCYtJZ7dJkuYI/vastai.plg",
+   "Project": "https://ca.unraid.net/cdn/mpVnireFfjxAFurD9tyBRfAMIG7WxonETvCtUkYHMOr-oLfbMqhbH77l26VLnnuiIyCul5esV-ypT4VZvoxBBkiRLfxhEHSM8yuQqRKosA",
+   "Repo": "0xntpower's Repository",
+   "Repository": "https://ca.unraid.net/cdn/yHE2gnvt5P77c4WIV3qWzROTHc4ZG3HZGiHh_LqY8ck3Y1fxgGKfV2Q3CmKT8mxWH6Cz2tp36s862njUrIFF2FM49d5EltNbhflAZvlr3UWe3TMfqL4exi0lMOQp9ljMVRJ4kSkCYtJZ7dJkuYI/vastai.plg",
+   "Support": "https://ca.unraid.net/cdn/ylaI0w_rPK4NgO8a6xATwyfhl762Q9qPtWhrY2AjIxgquA-kPV65oojN9KiVspFWNrCVjYkB44CLAh9Gcr5-iCeDVp02-VxzJkNWR9CDJVXiXvvwA6e_AWr7nFxPj9Y1-fI",
+   "TemplatePath": "/tmp/GitHub/AppFeed/templates/vastai.xml",
+   "TemplateURL": "https://ca.unraid.net/cdn/GXlBzst8KG0h8G8wX_P_6Kg_m-mo-KUljwAU_JjwpsvD-8y0G9CWFvZDNKjtDKGQdmy5I0jrsKVD_J8rU4Ht5O1C_Ela5wHTXphNjop6XTWRt_3lnQ1T-eFeRmcw91NMBbRECaPPn8Q_TibugTd7vM9pagOGXJUR/vastai.xml",
+   "downloads": 22,
+   "pluginStats": {
+    "01": 0,
+    "02": 0,
+    "03": 0,
+    "04": 0,
+    "05": 0,
+    "06": 0,
+    "07": 0,
+    "08": 0,
+    "09": 0,
+    "10": 17,
+    "11": 5,
+    "12": 0,
+    "T": 22
+   },
+   "pluginVersion": "2026.11.21.2200"
+  },
+  {
+   "FirstSeen": null,
+   "TemplatePath": "/tmp/GitHub/repositoryClone/DRYTRIX/TimeTracker/mobile/android/app/src/main/AndroidManifest.xml",
+   "errors": [
+    "Not an unRaid Application (no Repository or PluginURL entry)"
+   ]
+  },
+  {
+   "Blacklist": true,
+   "CategoryList": [
+    "Backup",
+    "Network-Web"
+   ],
+   "FirstSeen": 1589227646,
+   "Icon": "https://ca.unraid.net/cdn/gB64zv5PrBocJLJZs3jCoHUETejXfqE_L1ivxb0uh1qIPXifDbRDbkWhPbW2p2cbviluHOfUBda0bd7oqM-V_FL3XMPVkxZDP2X7phrcwT9QfclFQJhyaf1FOgLhRLIWqrPMI-ipoyUIapr8qImwYEJ2LoVewMrbSg/backuppc.png",
+   "LastUpdate": 1716570570,
+   "LastUpdateScan": 1776611441,
+   "ModeratorComment": "Blacklisted: Unable to be pulled",
+   "Name": "backuppc",
+   "Overview": "BackupPC is a high-performance, enterprise-grade system for backing up Linux, Windows and macOS PCs and laptops to a server's disk.",
+   "Project": "https://ca.unraid.net/cdn/m1Z3MPgfBrLwT4fktcNLZLAia7b52belP55wmvueumumjIakImz-38y7_HLzcPo5Bl0rs7UzM4cOsTlGDwCSM5G7Q0EcYjylji2b3Q",
+   "Registry": "https://ca.unraid.net/cdn/fzL30z-lmnV6JpRYmaR8kiWvGCkk85ynZOIqo0o34EBGQISkLCNd6TgwbXGpKDi8s4CzrIFYPoE92CYmdwlTAfmR4-Nbi1hGT6g",
+   "Repo": "A75G's Repository",
+   "Repository": "tiredofit/backuppc:latest",
+   "Support": "https://ca.unraid.net/cdn/gfLIu37dr0KTDIlcZkbylJ4xcWn-Fi4-VFrCdZYdzgjzbtWoD4tOd678IG1EZKTVPPEZIbCp4pEVwNME7Bx4yvatrDrVHdTk3RWmFxX53uw2FIIccaE",
+   "TemplatePath": "/tmp/GitHub/AppFeed/templates/backuppc.xml",
+   "TemplateURL": "https://ca.unraid.net/cdn/QpBl7hV6iiywfn97lpDGQQI5bR0an47Cd8_yjnKDnJ9LK8oSjoa908ywBts9LD4XlizgMFYH6vKG6AwkM_PMQK496BXvoJg2r3YwihSnQCu1J_yX1I9rbF9NAKh8j86tgCQL22SZEXIPk8u9aShzXjnmJw/backuppc.xml",
+   "downloads": 218954,
+   "downloadtrend": [
+    214741,
+    215169,
+    215763,
+    216220,
+    216738,
+    217599,
+    218954
+   ],
+   "stars": 9,
+   "topPerforming": 0.619,
+   "topTrending": 0.33999999999999997,
+   "trending": 0.619,
+   "trends": [
+    0.279,
+    0.199,
+    0.275,
+    0.211,
+    0.239,
+    0.396,
+    0.619
+   ],
+   "trendsDate": [
+    1761016169,
+    1763615385,
+    1766214567,
+    1768813863,
+    1771413103,
+    1774012298,
+    1776611441
+   ]
+  },
+  {
+   "CategoryList": [
+    "Productivity",
+    "Tools-Utilities",
+    "Network-Other"
+   ],
+   "Config": [
+    {
+     "@attributes": {
+      "Default": "3001",
+      "Description": "",
+      "Display": "always",
+      "Mask": "false",
+      "Mode": "tcp",
+      "Name": "Web Interface",
+      "Required": "false",
+      "Target": "3001",
+      "Type": "Port"
+     },
+     "value": "3001"
+    },
+    {
+     "@attributes": {
+      "Default": "/mnt/user/appdata/uptimekuma",
+      "Description": "",
+      "Display": "always",
+      "Mask": "false",
+      "Mode": "rw",
+      "Name": "AppData",
+      "Required": "false",
+      "Target": "/app/data",
+      "Type": "Path"
+     },
+     "value": "/mnt/user/appdata/uptimekuma"
+    },
+    {
+     "@attributes": {
+      "Default": "/var/run/docker.sock",
+      "Description": "",
+      "Display": "always",
+      "Mask": "false",
+      "Mode": "ro",
+      "Name": "Docker Socket",
+      "Required": "false",
+      "Target": "/var/run/docker.sock",
+      "Type": "Path"
+     },
+     "value": "/var/run/docker.sock"
+    }
+   ],
+   "FirstSeen": 1627661002,
+   "Icon": "https://ca.unraid.net/cdn/rIsGjgtnM5Igd-JcvG6bzWp4rvZeS-C7pix3lfXdmEkPrrdVRMMWyJqpYTTHc7ILjM_BA52GO3IcPZ7-20MglXUfP1tzkjXpC2AQwg9Y3kKh1_X0wMdEmKGYAsrrvmUd1bl9IcFQa2gUA1ghBbkgLco2Cg4DmOCvXA/uptimekuma.png",
+   "LastUpdate": 1793499499,
+   "Name": "UptimeKuma",
+   "Network": "bridge",
+   "Overview": "Self-hosted monitoring tool like \"Uptime Robot\".  \r\nMonitoring uptime for HTTP(s) / TCP / Ping. \r\nFancy, Reactive, Fast UI/UX.Notifications via Webhook, Telegram, Discord, Gotify, Slack, Pushover, Email (SMTP) and more by Apprise. \r\nFast 20 second inverval checks.",
+   "Privileged": "false",
+   "Project": "https://ca.unraid.net/cdn/YJFNNsKNNfsGAzTkzk9An3o5OD5MVgR7Y_VWOHIfkIGb4ewecNTwia38uBQOT7EvEF-cnibZQQ3cipXORvOEiRL54V-X",
+   "Registry": "https://ca.unraid.net/cdn/JyG2tNGydu6BwxRCuMsSmnjOwWzlBG3OtPXwFjuS429otjP0csGKev-mfH-3T2p8ro4pnsbmkpPI8cVIVXgGJrktRxZh902dOawYQw",
+   "Repo": "CorneliousJD's Repository",
+   "Repository": "louislam/uptime-kuma",
+   "Shell": "sh",
+   "Support": "https://ca.unraid.net/cdn/ArfseudBo99G9z-GXs1SZjQvNood14rPzvW0aGPgem7vDDni7rkG4kD0sozrwc-VnV9rya9GF7qj4BJJZlztWp1S5H20btfwyQd1BH_Q3LxfkI8a-wKQVS45Kemu6r0IQT8DtmeKfY2TYus",
+   "TemplateURL": "https://ca.unraid.net/cdn/h4pgYm5147CPfSyvXF9kBvYoQL_z4HuR-slwao2pT2j0ByBAd6ucSWg3soGhP73ur92IEUeOdFvvUhjTk_mN5h7XrbubptuPNdGk3PpMUNYQMeV7PrYqT5VrFHGn6WsRs697hF9_AggsgczdSr6nvVThzw/uptimekuma.xml",
+   "WebUI": "http://[IP]:[PORT:3001]",
+   "downloads": 199539228,
+   "stars": 743
+  },
+  {
+   "CategoryList": [
+    "HomeAutomation",
+    "Tools-Utilities"
+   ],
+   "Config": [
+    {
+     "@attributes": {
+      "Default": "3000",
+      "Description": "",
+      "Display": "always",
+      "Mask": "false",
+      "Mode": "tcp",
+      "Name": "Port",
+      "Required": "false",
+      "Target": "3000",
+      "Type": "Port"
+     },
+     "value": "3000"
+    },
+    {
+     "@attributes": {
+      "Default": "/mnt/user/appdata/whats-up-docker",
+      "Description": "",
+      "Display": "always",
+      "Mask": "false",
+      "Mode": "rw",
+      "Name": "Data",
+      "Required": "false",
+      "Target": "/store",
+      "Type": "Path"
+     },
+     "value": "/mnt/user/appdata/whats-up-docker"
+    },
+    {
+     "@attributes": {
+      "Default": "",
+      "Description": "Example: mqtt://127.0.0.1:1883",
+      "Display": "always",
+      "Mask": "false",
+      "Mode": "",
+      "Name": "MQTT Server",
+      "Required": "false",
+      "Target": "WUD_TRIGGER_MQTT_mqtt_URL",
+      "Type": "Variable"
+     },
+     "value": ""
+    },
+    {
+     "@attributes": {
+      "Default": "",
+      "Description": "",
+      "Display": "always",
+      "Mask": "false",
+      "Mode": "",
+      "Name": "MQTT Username",
+      "Required": "false",
+      "Target": "WUD_TRIGGER_MQTT_mqtt_USER",
+      "Type": "Variable"
+     },
+     "value": ""
+    },
+    {
+     "@attributes": {
+      "Default": "",
+      "Description": "",
+      "Display": "always",
+      "Mask": "false",
+      "Mode": "",
+      "Name": "MQTT Password",
+      "Required": "false",
+      "Target": "WUD_TRIGGER_MQTT_mqtt_PASSWORD",
+      "Type": "Variable"
+     },
+     "value": ""
+    },
+    {
+     "@attributes": {
+      "Default": "false",
+      "Description": "If you want to enabled Home Assistant Auto Discovery set this to True",
+      "Display": "always",
+      "Mask": "false",
+      "Mode": "",
+      "Name": "Home Assistant Auto Discovery",
+      "Required": "false",
+      "Target": "WUD_TRIGGER_MQTT_HA_HASS_ENABLED",
+      "Type": "Variable"
+     },
+     "value": "false"
+    },
+    {
+     "@attributes": {
+      "Default": "homeassistant",
+      "Description": "",
+      "Display": "always",
+      "Mask": "false",
+      "Mode": "",
+      "Name": "Home Assistant Auto Discovery Prefix",
+      "Required": "false",
+      "Target": "WUD_TRIGGER_MQTT_HA_HASS_PREFIX",
+      "Type": "Variable"
+     },
+     "value": "homeassistant"
+    },
+    {
+     "@attributes": {
+      "Default": "/var/run/docker.sock",
+      "Description": "",
+      "Display": "always",
+      "Mask": "false",
+      "Mode": "rw",
+      "Name": "/var/run/docker.sock",
+      "Required": "false",
+      "Target": "/var/run/docker.sock",
+      "Type": "Path"
+     },
+     "value": "/var/run/docker.sock"
+    }
+   ],
+   "FirstSeen": 1673002779,
+   "Icon": "https://i.imgur.com/eIUvk2Y.png",
+   "LastUpdate": 1728817857,
+   "Name": "whats-up-docker",
+   "Network": "bridge",
+   "Overview": "What's up Docker? (aka WUD) WEBUI Included\r\nGets you notified when new versions of your Docker containers are available and lets you react the way you want.\r\n\r\nDepending what you want to do you might have to add your own variables. By default I have included MQTT.\r\n\r\nGood Integration With\r\n\r\n- Home-Assistant\r\n- Prometheus\r\n- Grafana\r\n\r\nMany Supported Triggers\r\n\r\nSend notifications using Smtp, Apprise, IFTTT, Slack, Pushover...\r\nAutomatically update your docker containers or your docker-compose stack.\r\nIntegrate with third-party systems using Kafka, Mqtt, Http Webhooks...\r\n\r\nMany supported registries\r\n\r\n- Azure Container Registry\r\n- AWS Elastic Container Registry\r\n- Google Container Registry\r\n- Github Container Registry\r\n- Docker Hub (public & private repositories)",
+   "Privileged": "false",
+   "Project": "https://ca.unraid.net/cdn/2CNMWdp5EVMm0VnpcxrEKHIIJ1IhBnkuv2gof0qf-wo1j4mZ-oijYoZqdnCvFtRaOU4BJ80sJ8XVF9abMVprgxATAAY8mQNtmew",
+   "Registry": "https://ca.unraid.net/cdn/mBprF-PAXMS4_JkCAjuzkSqSvLkj97-M73_lu-SmkyNh88IqTHKBbl6kE2gXmdRRVRF5hd4YyGPwMEaR7jFAcH5WUXcWKJxBP7geo1LMKYc",
+   "Repo": "AlexGreenUK's Repository",
+   "Repository": "fmartinou/whats-up-docker",
+   "Shell": "sh",
+   "Support": "https://ca.unraid.net/cdn/T9NAGyc0av3iSZMmUUjM-pi_FRle4LNoSD5Yk2josUhDuzFfda4xDW3uoHLQuN3jk889U6WVzaojduar-ffwk_ZiJVtPDxD_Bb6wjl1eOEMP_3zGvNV_MW4QaqxnyxH9MXowWPVbQhv6mPkTxyFrnhc",
+   "TemplateURL": "https://ca.unraid.net/cdn/lWfNLYfDDCNP5o3fJ6ENKGL6Vsg17b6_Q4uVPPVzuoceWuDF6a9V1kjwdBLnpABxMEQmJcG6mqONKW6iyz9-IIakcghg9mv3J8iqUCWgHxJNm2AWexc5qH-GyQxAHksSKww6xbSV1-G7QxY3cQ93h98Q9LnMNNTtM-HWgqOFuv-BBc7rMA/whats-up-docker.xml",
+   "WebUI": "http://[IP]:[PORT:3000]",
+   "downloads": 116219381,
+   "stars": 14
+  }
+ ],
+ "last_updated_timestamp": 1796588226
+}

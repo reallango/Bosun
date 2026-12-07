@@ -1,0 +1,965 @@
+[
+ {
+  "CategoryList": [
+   "Productivity",
+   "Tools-Utilities",
+   "Network-Other"
+  ],
+  "Config": [
+   {
+    "@attributes": {
+     "Default": "3001",
+     "Description": "",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "tcp",
+     "Name": "Web Interface",
+     "Required": "false",
+     "Target": "3001",
+     "Type": "Port"
+    },
+    "value": "3001"
+   },
+   {
+    "@attributes": {
+     "Default": "/mnt/user/appdata/uptimekuma",
+     "Description": "",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "rw",
+     "Name": "AppData",
+     "Required": "false",
+     "Target": "/app/data",
+     "Type": "Path"
+    },
+    "value": "/mnt/user/appdata/uptimekuma"
+   },
+   {
+    "@attributes": {
+     "Default": "/var/run/docker.sock",
+     "Description": "",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "ro",
+     "Name": "Docker Socket",
+     "Required": "false",
+     "Target": "/var/run/docker.sock",
+     "Type": "Path"
+    },
+    "value": "/var/run/docker.sock"
+   }
+  ],
+  "FirstSeen": 1627661002,
+  "Icon": "https://ca.unraid.net/cdn/rIsGjgtnM5Igd-JcvG6bzWp4rvZeS-C7pix3lfXdmEkPrrdVRMMWyJqpYTTHc7ILjM_BA52GO3IcPZ7-20MglXUfP1tzkjXpC2AQwg9Y3kKh1_X0wMdEmKGYAsrrvmUd1bl9IcFQa2gUA1ghBbkgLco2Cg4DmOCvXA/uptimekuma.png",
+  "LastUpdate": 1793499499,
+  "Name": "UptimeKuma",
+  "Network": "bridge",
+  "Overview": "Self-hosted monitoring tool like \"Uptime Robot\".  \r\nMonitoring uptime for HTTP(s) / TCP / Ping. \r\nFancy, Reactive, Fast UI/UX.Notifications via Webhook, Telegram, Discord, Gotify, Slack, Pushover, Email (SMTP) and more by Apprise. \r\nFast 20 second inverval checks.",
+  "Privileged": "false",
+  "Project": "https://ca.unraid.net/cdn/YJFNNsKNNfsGAzTkzk9An3o5OD5MVgR7Y_VWOHIfkIGb4ewecNTwia38uBQOT7EvEF-cnibZQQ3cipXORvOEiRL54V-X",
+  "Registry": "https://ca.unraid.net/cdn/JyG2tNGydu6BwxRCuMsSmnjOwWzlBG3OtPXwFjuS429otjP0csGKev-mfH-3T2p8ro4pnsbmkpPI8cVIVXgGJrktRxZh902dOawYQw",
+  "Repo": "CorneliousJD's Repository",
+  "Repository": "louislam/uptime-kuma",
+  "Shell": "sh",
+  "Support": "https://ca.unraid.net/cdn/ArfseudBo99G9z-GXs1SZjQvNood14rPzvW0aGPgem7vDDni7rkG4kD0sozrwc-VnV9rya9GF7qj4BJJZlztWp1S5H20btfwyQd1BH_Q3LxfkI8a-wKQVS45Kemu6r0IQT8DtmeKfY2TYus",
+  "TemplateURL": "https://ca.unraid.net/cdn/h4pgYm5147CPfSyvXF9kBvYoQL_z4HuR-slwao2pT2j0ByBAd6ucSWg3soGhP73ur92IEUeOdFvvUhjTk_mN5h7XrbubptuPNdGk3PpMUNYQMeV7PrYqT5VrFHGn6WsRs697hF9_AggsgczdSr6nvVThzw/uptimekuma.xml",
+  "WebUI": "http://[IP]:[PORT:3001]",
+  "downloads": 199539228,
+  "stars": 743
+ },
+ {
+  "CategoryList": [
+   "HomeAutomation",
+   "Tools-Utilities"
+  ],
+  "Config": [
+   {
+    "@attributes": {
+     "Default": "3000",
+     "Description": "",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "tcp",
+     "Name": "Port",
+     "Required": "false",
+     "Target": "3000",
+     "Type": "Port"
+    },
+    "value": "3000"
+   },
+   {
+    "@attributes": {
+     "Default": "/mnt/user/appdata/whats-up-docker",
+     "Description": "",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "rw",
+     "Name": "Data",
+     "Required": "false",
+     "Target": "/store",
+     "Type": "Path"
+    },
+    "value": "/mnt/user/appdata/whats-up-docker"
+   },
+   {
+    "@attributes": {
+     "Default": "",
+     "Description": "Example: mqtt://127.0.0.1:1883",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "",
+     "Name": "MQTT Server",
+     "Required": "false",
+     "Target": "WUD_TRIGGER_MQTT_mqtt_URL",
+     "Type": "Variable"
+    },
+    "value": ""
+   },
+   {
+    "@attributes": {
+     "Default": "",
+     "Description": "",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "",
+     "Name": "MQTT Username",
+     "Required": "false",
+     "Target": "WUD_TRIGGER_MQTT_mqtt_USER",
+     "Type": "Variable"
+    },
+    "value": ""
+   },
+   {
+    "@attributes": {
+     "Default": "",
+     "Description": "",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "",
+     "Name": "MQTT Password",
+     "Required": "false",
+     "Target": "WUD_TRIGGER_MQTT_mqtt_PASSWORD",
+     "Type": "Variable"
+    },
+    "value": ""
+   },
+   {
+    "@attributes": {
+     "Default": "false",
+     "Description": "If you want to enabled Home Assistant Auto Discovery set this to True",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "",
+     "Name": "Home Assistant Auto Discovery",
+     "Required": "false",
+     "Target": "WUD_TRIGGER_MQTT_HA_HASS_ENABLED",
+     "Type": "Variable"
+    },
+    "value": "false"
+   },
+   {
+    "@attributes": {
+     "Default": "homeassistant",
+     "Description": "",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "",
+     "Name": "Home Assistant Auto Discovery Prefix",
+     "Required": "false",
+     "Target": "WUD_TRIGGER_MQTT_HA_HASS_PREFIX",
+     "Type": "Variable"
+    },
+    "value": "homeassistant"
+   },
+   {
+    "@attributes": {
+     "Default": "/var/run/docker.sock",
+     "Description": "",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "rw",
+     "Name": "/var/run/docker.sock",
+     "Required": "false",
+     "Target": "/var/run/docker.sock",
+     "Type": "Path"
+    },
+    "value": "/var/run/docker.sock"
+   }
+  ],
+  "FirstSeen": 1673002779,
+  "Icon": "https://i.imgur.com/eIUvk2Y.png",
+  "LastUpdate": 1728817857,
+  "Name": "whats-up-docker",
+  "Network": "bridge",
+  "Overview": "What's up Docker? (aka WUD) WEBUI Included\r\nGets you notified when new versions of your Docker containers are available and lets you react the way you want.\r\n\r\nDepending what you want to do you might have to add your own variables. By default I have included MQTT.\r\n\r\nGood Integration With\r\n\r\n- Home-Assistant\r\n- Prometheus\r\n- Grafana\r\n\r\nMany Supported Triggers\r\n\r\nSend notifications using Smtp, Apprise, IFTTT, Slack, Pushover...\r\nAutomatically update your docker containers or your docker-compose stack.\r\nIntegrate with third-party systems using Kafka, Mqtt, Http Webhooks...\r\n\r\nMany supported registries\r\n\r\n- Azure Container Registry\r\n- AWS Elastic Container Registry\r\n- Google Container Registry\r\n- Github Container Registry\r\n- Docker Hub (public & private repositories)",
+  "Privileged": "false",
+  "Project": "https://ca.unraid.net/cdn/2CNMWdp5EVMm0VnpcxrEKHIIJ1IhBnkuv2gof0qf-wo1j4mZ-oijYoZqdnCvFtRaOU4BJ80sJ8XVF9abMVprgxATAAY8mQNtmew",
+  "Registry": "https://ca.unraid.net/cdn/mBprF-PAXMS4_JkCAjuzkSqSvLkj97-M73_lu-SmkyNh88IqTHKBbl6kE2gXmdRRVRF5hd4YyGPwMEaR7jFAcH5WUXcWKJxBP7geo1LMKYc",
+  "Repo": "AlexGreenUK's Repository",
+  "Repository": "fmartinou/whats-up-docker",
+  "Shell": "sh",
+  "Support": "https://ca.unraid.net/cdn/T9NAGyc0av3iSZMmUUjM-pi_FRle4LNoSD5Yk2josUhDuzFfda4xDW3uoHLQuN3jk889U6WVzaojduar-ffwk_ZiJVtPDxD_Bb6wjl1eOEMP_3zGvNV_MW4QaqxnyxH9MXowWPVbQhv6mPkTxyFrnhc",
+  "TemplateURL": "https://ca.unraid.net/cdn/lWfNLYfDDCNP5o3fJ6ENKGL6Vsg17b6_Q4uVPPVzuoceWuDF6a9V1kjwdBLnpABxMEQmJcG6mqONKW6iyz9-IIakcghg9mv3J8iqUCWgHxJNm2AWexc5qH-GyQxAHksSKww6xbSV1-G7QxY3cQ93h98Q9LnMNNTtM-HWgqOFuv-BBc7rMA/whats-up-docker.xml",
+  "WebUI": "http://[IP]:[PORT:3000]",
+  "downloads": 116219381,
+  "stars": 14
+ },
+ {
+  "CAComment": "This template is set up to run as Privileged. This is a possible security risk and usually does not need to be enabled. Note that some applications require privileged in order to operate correctly",
+  "CategoryList": [
+   "Tools-Utilities"
+  ],
+  "Config": [
+   {
+    "@attributes": {
+     "Default": "",
+     "Description": "Container Path: /opt/cncjs",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "rw",
+     "Name": "/config",
+     "Required": "false",
+     "Target": "/cncjs/",
+     "Type": "Path"
+    },
+    "value": "/mnt/user/appdata/cncjs"
+   },
+   {
+    "@attributes": {
+     "Default": "",
+     "Description": "Container Port: 8000",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "tcp",
+     "Name": "port",
+     "Required": "false",
+     "Target": "8000",
+     "Type": "Port"
+    },
+    "value": "8000"
+   },
+   {
+    "@attributes": {
+     "Default": "",
+     "Description": "Container Device:",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "",
+     "Name": "Webcam",
+     "Required": "false",
+     "Target": "",
+     "Type": "Device"
+    },
+    "value": "/dev/"
+   },
+   {
+    "@attributes": {
+     "Default": "",
+     "Description": "Container Device:",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "",
+     "Name": "CNC",
+     "Required": "false",
+     "Target": "",
+     "Type": "Device"
+    },
+    "value": "/dev/"
+   }
+  ],
+  "FirstSeen": 1667210631,
+  "Icon": "https://cnc.js.org/logo.png",
+  "LastUpdate": 1794727607,
+  "Name": "cncjs",
+  "Network": "bridge",
+  "Networking": {
+   "Mode": "bridge"
+  },
+  "Official": true,
+  "Overview": "A full-featured web interface for CNC controllers running Grbl, Marlin, Smoothieware, or TinyG.",
+  "Privileged": "true",
+  "Project": "https://ca.unraid.net/cdn/-raCtNFbQ8ueDYe57j02mHzoqJ2Jv00lk8EAJEe1yop7xf_EVXAtPPatxle270UofTiJstI7PzH9rpSg",
+  "Registry": "https://ca.unraid.net/cdn/mfoOrlf_GM2Fh1EHaf0E_IZpCMdpdmqV36kBRUebxcW-P66uZFazaVAyZ1s0GdWhdTKrH5UB-tgf2KjmFJUGjXEljg",
+  "Repo": "Alphacosmos' Repository",
+  "Repository": "cncjs/cncjs:latest",
+  "Shell": "sh",
+  "Support": "https://ca.unraid.net/cdn/mfoOrlf_GM2Fh1EHaf0E_IZpCMdpdmqV36kBRUebxcW-P66uZFazaVAyZ1s0GdWhdTKrH5UB-tgf2KjmFJUGjXEljg",
+  "TemplateURL": "https://ca.unraid.net/cdn/Qd4YeU-zGlUMEwDjibFXM3TLPVfWryDxRvcfyqkMX4mnKcnM83Q6umn81BkPJHy7LBiIbeSZu9F943aqeEGLSgV0xxuOilMtl6tu14-2COO4xbVVAzMqTK1i8EnonurDxuyuxtp50ZStIqP8J7d0EX5LKQphlA/CNCJS.xml",
+  "WebUI": "http://[IP]:[PORT:8000]",
+  "downloads": 24225,
+  "stars": 8
+ },
+ {
+  "Branch": {
+   "Tag": "latest",
+   "TagDescription": "Latest Hub and IT Sensor release from Lansweeper"
+  },
+  "CategoryList": [
+   "Network-Management",
+   "Tools-Utilities"
+  ],
+  "Config": [
+   {
+    "@attributes": {
+     "Default": "/mnt/user/appdata/lansweeper-network-discovery",
+     "Description": "Hub database, certificate, settings and logs, and the sensor's settings. Put this on cache or an SSD.",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "rw",
+     "Name": "App Data",
+     "Required": "true",
+     "Target": "/config",
+     "Type": "Path"
+    },
+    "value": "/mnt/user/appdata/lansweeper-network-discovery"
+   },
+   {
+    "@attributes": {
+     "Default": "",
+     "Description": "Optional. Linking code from your Lansweeper Site. Applied once; changing it applies the new code. Leave empty to link from the web UI instead.",
+     "Display": "always",
+     "Mask": "true",
+     "Mode": "",
+     "Name": "Linking Code",
+     "Required": "false",
+     "Target": "LINKING_CODE",
+     "Type": "Variable"
+    },
+    "value": ""
+   },
+   {
+    "@attributes": {
+     "Default": "59525",
+     "Description": "Port for the Hub web UI and the sensor connection. With host networking this is the port on the server.",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "",
+     "Name": "Hub HTTPS Port",
+     "Required": "true",
+     "Target": "HUB_PORT",
+     "Type": "Variable"
+    },
+    "value": "59525"
+   },
+   {
+    "@attributes": {
+     "Default": "59526",
+     "Description": "Open https://your-server:59526/ once to set the admin password. The port is only open until the password is set. Set to 0 to disable it.",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "",
+     "Name": "Setup Port",
+     "Required": "false",
+     "Target": "SETUP_PORT",
+     "Type": "Variable"
+    },
+    "value": "59526"
+   },
+   {
+    "@attributes": {
+     "Default": "",
+     "Description": "Leave empty to use active scanning on first start and keep whatever you set in the Hub UI after that. true = listen passively only, false = active scanning.",
+     "Display": "advanced",
+     "Mask": "false",
+     "Mode": "",
+     "Name": "Passive Only",
+     "Required": "false",
+     "Target": "PASSIVE_ONLY",
+     "Type": "Variable"
+    },
+    "value": ""
+   },
+   {
+    "@attributes": {
+     "Default": "true",
+     "Description": "Run the IT Sensor alongside the Hub. Set to false for a Hub only.",
+     "Display": "advanced",
+     "Mask": "false",
+     "Mode": "",
+     "Name": "Enable IT Sensor",
+     "Required": "false",
+     "Target": "ENABLE_SENSOR",
+     "Type": "Variable"
+    },
+    "value": "true"
+   },
+   {
+    "@attributes": {
+     "Default": "",
+     "Description": "Optional. Hub code for pairing the sensor, if the Hub UI asks for one.",
+     "Display": "advanced",
+     "Mask": "true",
+     "Mode": "",
+     "Name": "Hub Code",
+     "Required": "false",
+     "Target": "HUB_CODE",
+     "Type": "Variable"
+    },
+    "value": ""
+   },
+   {
+    "@attributes": {
+     "Default": "",
+     "Description": "Optional. Hostname the Hub listens on and advertises. Defaults to the server's hostname.",
+     "Display": "advanced",
+     "Mask": "false",
+     "Mode": "",
+     "Name": "Hub Hostname",
+     "Required": "false",
+     "Target": "HUB_HOSTNAME",
+     "Type": "Variable"
+    },
+    "value": ""
+   },
+   {
+    "@attributes": {
+     "Default": "Information",
+     "Description": "Verbose, Debug, Information, Warning or Error.",
+     "Display": "advanced",
+     "Mask": "false",
+     "Mode": "",
+     "Name": "Log Level",
+     "Required": "false",
+     "Target": "LOG_LEVEL",
+     "Type": "Variable"
+    },
+    "value": "Information"
+   },
+   {
+    "@attributes": {
+     "Default": "Etc/UTC",
+     "Description": "Timezone for log timestamps.",
+     "Display": "advanced",
+     "Mask": "false",
+     "Mode": "",
+     "Name": "Timezone",
+     "Required": "false",
+     "Target": "TZ",
+     "Type": "Variable"
+    },
+    "value": "Etc/UTC"
+   }
+  ],
+  "Date": "2026-09-24",
+  "ExtraParams": "--cap-add=NET_RAW --cap-add=NET_ADMIN --stop-timeout=60",
+  "ExtraSearchTerms": "lansweeper asset inventory network discovery scanner itam",
+  "FirstSeen": 1790266484,
+  "Icon": "https://ca.unraid.net/cdn/zDATdukW6_ZX8UGG1N4kL3zCkeeSu-G-9HFZMZGPcI0_Cc4EIIQ2Wg8OSZZIKyqJw86sbCrhpEP-J8GRUb_kx2TLxjPlwQGTI1W7RYSVitIzM1T4NMEK6UOiwjPNtW_QzxhZ4mMKeIMxkGMrpGuUAACsaMk0BXhgschuIRnq/icon.png",
+  "Name": "Lansweeper-Network-Discovery",
+  "Network": "host",
+  "Overview": "Unofficial container for Lansweeper Network Discovery. It runs the Hub and the IT Sensor\n    together: the sensor scans your network, and the Hub sends what it finds to your\n    Lansweeper Site. Not affiliated with or supported by Lansweeper.\n\n    The image installs the official Linux packages from Lansweeper's apt repository when it\n    is built, and is rebuilt when Lansweeper releases a new version.\n\n    To link it to your Site, paste the linking code from your Site (Discovery > Discovery\n    systems > Link discovery system) into Linking Code, or link it from the web UI after\n    the first start. The web UI uses a self-signed certificate.\n\n    First start: open https://your-server:59526/ (the Setup Port) and set the admin\n    password. The Hub only allows this from the server itself, so the container relays that\n    port locally until the password is set, then closes it. After that, use the WebUI link.\n\n    Host networking is required for discovery to see your LAN. Keep appdata on cache or an\n    SSD: the Hub uses a SQLite database, and SQLite over a network share is unreliable.",
+  "Privileged": "false",
+  "Project": "https://ca.unraid.net/cdn/cCsUXrrE0-OkjHTMmvQHY3oeYFRcwDrtGqOQAYzte7Tj7JCEA4GWXY9uP7pQST84EpBLKRUYTQYQaQ-1tM3V29_lWz8mCOEDcJgBpCSLNM0ky-Vpx8gBatsRgJQ",
+  "ReadMe": "https://ca.unraid.net/cdn/iUec_pbdbVJRpmx8dVs8Zghv9xLh-LRSb6BcqUkKiQa3OnoYy5l4uWFAu7pgEddVxUb8bpYKKaHYhWkv3Okq9Fh-aVKyK9AX_VTlVMnOpIFHiL_RCVcr1evJIJXLo6W6upEL",
+  "Registry": "https://ca.unraid.net/cdn/QBtV6RklMAZqvGeCb8nff9202Irg1syR8_hHMJeZfxw3b97M5lX4lAWW13qPfeS61GV0T6VsTkQ4P6Bbj6Talp8HlH67K_BAd7tXMxj6vFS4X3W1KfB1yvPcShWhZrnJ_E1nS9IEa2L7o8mhet6pnWwzStyJZ9g24zQfCOoTdX7QTVaSuOyONA",
+  "Repo": "007Darkmatter5's Repository",
+  "Repository": "ghcr.io/007darkmatter5/lansweeper-network-discovery:latest",
+  "Requires": "A Lansweeper Site (https://app.lansweeper.com). amd64 only.",
+  "Shell": "bash",
+  "Support": "https://ca.unraid.net/cdn/m3MAU1XXiC2gZt-QpK_BFJrPvHeX9hpls_msySpEP2iGWuqzk10yINqFoL7u-a0Dt6aZrALG0bdYn5tdUAlSuLby4-kMOup6eGDidZ7_6Eoo0mim_n6Q-Re4RBShPhC_2MBg",
+  "TemplateURL": "https://ca.unraid.net/cdn/5tQsUJS5SPRTAztrbKnudYUBAtaZrN4goZhQKh6Y6I0iLe1WFllYWvXp0CsJpAI2FMJrGOMot36MtsaqqUdFRDKCd5zSEk-lATiz2PmLk3DfOUjGNy3St99JXOHspschvHrdRrmbPPDeYhZNjtbmVQ1dRSeOtNlBsOLXcgSNbU3cou7sayFrDRpv8TdLgCU/lansweeper-network-discovery.xml",
+  "WebUI": "https://[IP]:[PORT:59525]/"
+ },
+ {
+  "BaseImage": "",
+  "BindTime": "true",
+  "CategoryList": [
+   "Tools-System"
+  ],
+  "Data": {
+   "Volume": {
+    "ContainerDir": "/var/lib/chronograf",
+    "HostDir": "",
+    "Mode": "rw"
+   }
+  },
+  "Date": "2018-03-25",
+  "FirstSeen": 1521950400,
+  "Icon": "https://ca.unraid.net/cdn/Ahh5AG6yvZ5uPl6BwgbU1fvvi1PbpWwLf-amn1cy0BGx8tKita6fdWjbK2ZiXZOynF6WqtSxhFFbjm0IzL15y5DbeEp9gldZgOEw8Pitp9Ems_zTGRRXzcC6bz0nUPQmn7K-wodrUCbueCS-hxhIp2YyQdY3UbVRqYJouEUYu8TyNA/chronograf.png",
+  "LastUpdate": 1793921906,
+  "Name": "Chronograf",
+  "Networking": {
+   "Mode": "bridge",
+   "Publish": {
+    "Port": {
+     "ContainerPort": "8888",
+     "HostPort": "8888",
+     "Protocol": "tcp"
+    }
+   }
+  },
+  "Official": true,
+  "Overview": "Chronograf is InfluxData\u2019s open source web application. Use Chronograf with the other components of the TICK stack to visualize your monitoring data and easily create alerting and automation rules.",
+  "Privileged": "false",
+  "Project": "https://ca.unraid.net/cdn/E_QqEt6dTtdVvb_Zl8NXhAMDNEaJUi3pOG8Y4MhEZh3pw_MklplBKhcdI26TNAeTMKT00QTzIowGjjKFG1wRtkzJKrnyakYSg8CbaZHbf_rpYSu6SnHBZno",
+  "Registry": "https://ca.unraid.net/cdn/3ZsH4ZOEVBWmK602cUamPtnNfUeStMC4Ta1_9R9qet1slECeyy2yc1A00To9uR-s4tjvFqDoE3ZuUka1SA3d4Mfd",
+  "Repo": "Roland's Repository",
+  "Repository": "chronograf",
+  "Support": "https://ca.unraid.net/cdn/Y_h2kZHBAy9YfNuZuOtlQwb_0rx6KRpdmdReeQpIksH30Gpz-qU7cxmrDygnCYL4hhOODIc5MxKHPsLsqcrOgNJ4261Ks7jYIpuU0lHcGmCMdZn-WQwnm0ArwkDp9A5g8Qyy",
+  "TemplateURL": "https://ca.unraid.net/cdn/c55ET85VPcbNw7xfcV-KNcYG6SSP2nZH1Ery4rCJks8fU4-qZhDvYHo8zXwxBIAcD6T7ZzZ72EkrOVDLLmdscFVdaqorQTH8IhAgYYEW3K61_V1RxKbrLxLiJaggurUmnwr9b7Rmq93D9iVEPhdy9JTothaPEDVrT9S8IC1Y/chronograf.xml",
+  "WebUI": "http://[IP]:[PORT:8888]/",
+  "downloads": 158213873,
+  "stars": 370
+ },
+ {
+  "Beta": "true",
+  "BindTime": "true",
+  "CategoryList": [
+   "HomeAutomation",
+   "Tools-Utilities",
+   "Crypto"
+  ],
+  "ChangeLogPresent": "1",
+  "Data": {
+   "Volume": {
+    "ContainerDir": "/app/config",
+    "HostDir": "/mnt/user/appdata/IdleMinerDashboard",
+    "Mode": "rw"
+   }
+  },
+  "Environment": {
+   "Variable": {
+    "Mode": "",
+    "Name": "REACT_APP_APIKEY",
+    "Value": "REPLACEME!!!!1!"
+   }
+  },
+  "FirstSeen": 1611320848,
+  "Icon": "https://ca.unraid.net/cdn/jBsuWrEYU_lR65MjH7Yoih4Ysb4lfmBJE14U5dZec3MkHkt4FQN6KgpckDssY2cW-sDjEAZ8K1VzU45v99695lGX25LiunOm3iVePMrvE3ITAQYoJoFFAgZhjEBLCczoK_DX97ub_I5PNtlIFpuFQ6X7IWh7hP2ymZCcGw/appIcon.png",
+  "LastUpdate": 1611438980,
+  "Name": "Idle-Miner-Dashboard",
+  "Networking": {
+   "Mode": "bridge",
+   "Publish": {
+    "Port": {
+     "ContainerPort": "3000",
+     "HostPort": "4650",
+     "Protocol": "tcp"
+    }
+   }
+  },
+  "Overview": "Idle Miner lets you remotely control your mining rigs as well as setting up smart rules. This component is a dashboard that lets you control all of your rigs from one place.\n  \nFor more details check the github: https://github.com/ElectricBrainUK/IdleMiner",
+  "Privileged": "false",
+  "Registry": "https://ca.unraid.net/cdn/oXOpgUVOJbTQRqgLHO9K_YbR7ef5VOVfEt5eZR_U-Hf7vTph4IaxJMoW01_Dd5Rcf1jbGpp7AM0_aXg6UZtW5-_xuU8p9fjfZCzihTqvVohvsqIodvQgtzI5ZfveqjAd90x2mOtBgtfT",
+  "Repo": "ElectricBrainUK's Repository",
+  "Repository": "electricbrainuk/idleminerdashboard",
+  "Support": "https://ca.unraid.net/cdn/lH8I4csjp03fOx26PwUGhCUCAI1bhZnmEi5CgelJHplYhGqntdFy2sWb2xz_VZkQ7nhHtsaZNFIljW4n2Q_KfY3TTI0BslyGu4XKReJX7sJ-gmxDCXfM7LkDL0s0YgNAVSkNTsxOwgbbUZYy1D4PCXM",
+  "TemplateURL": "https://ca.unraid.net/cdn/3sg8LH995nWa5qWvkaf3_jUX5a3U88JaD8DQJlAedH3GUl95FP1yTQ7wddtxOF5LWz6q_zvRtlHUaG80OmmzUfGPp-ojkHaB0HNWYjL95uYRMbiap4_OKNwtEv3-d5ebyxXk4SpPmDvxeYDtEnVEUmcP9i3CJ0-Ad2goyvlrOZY/idle-miner-dashboard.xml",
+  "WebUI": "http://[IP]:[PORT:3000]",
+  "downloads": 22523
+ },
+ {
+  "CategoryList": [
+   "MediaApp-Other",
+   "Downloaders",
+   "Tools-Utilities"
+  ],
+  "Config": [
+   {
+    "@attributes": {
+     "Default": "8080",
+     "Description": "Port for the Aggregatarr web interface.",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "tcp",
+     "Name": "WebUI",
+     "Required": "true",
+     "Target": "8080",
+     "Type": "Port"
+    },
+    "value": "8080"
+   },
+   {
+    "@attributes": {
+     "Default": "/mnt/user/appdata/aggregatarr",
+     "Description": "Database, encrypted credentials, and the ASP.NET Data Protection key ring.",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "rw",
+     "Name": "AppData",
+     "Required": "true",
+     "Target": "/config",
+     "Type": "Path"
+    },
+    "value": "/mnt/user/appdata/aggregatarr"
+   },
+   {
+    "@attributes": {
+     "Default": "99",
+     "Description": "Unraid convention. The image already runs as uid 99 (nobody). This variable is not read by the app.",
+     "Display": "advanced",
+     "Mask": "false",
+     "Mode": "",
+     "Name": "PUID",
+     "Required": "false",
+     "Target": "PUID",
+     "Type": "Variable"
+    },
+    "value": "99"
+   },
+   {
+    "@attributes": {
+     "Default": "100",
+     "Description": "Unraid convention. The image already runs as gid 100 (users). This variable is not read by the app.",
+     "Display": "advanced",
+     "Mask": "false",
+     "Mode": "",
+     "Name": "PGID",
+     "Required": "false",
+     "Target": "PGID",
+     "Type": "Variable"
+    },
+    "value": "100"
+   },
+   {
+    "@attributes": {
+     "Default": "UTC",
+     "Description": "Timezone for calendar dates.",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "",
+     "Name": "TZ",
+     "Required": "false",
+     "Target": "TZ",
+     "Type": "Variable"
+    },
+    "value": "UTC"
+   }
+  ],
+  "ExtraParams": "--user 99:100",
+  "FirstSeen": 1795724036,
+  "Icon": "https://ca.unraid.net/cdn/LmnUp-IqSNblpVdnui_zWRghy_kRAVAKDhrWq524EB1FT-sWjsrfbBeJ9kotbXiKpfJA8FQf2J54CVdy9CH_ixSqzii9C1SC1__8o19nr9uxuN9cOSZvvJQ6iPhCD4_XeWZ3K-y47716CpQ_k3pm/icon.png",
+  "Name": "Aggregatarr",
+  "Network": "bridge",
+  "Overview": "One-pane dashboard for a home media stack: live download queue across qBittorrent and SABnzbd matched to Sonarr, Radarr, and Lidarr, a combined calendar, activity feed, health alerts, and quick actions. API keys stay on the server. The container runs as nobody:users (99:100). qBittorrent and SABnzbd behind gluetun are just their own URLs (gluetun host IP and the app port).",
+  "Privileged": "false",
+  "Project": "https://ca.unraid.net/cdn/xbUIPEJCgx2IhOClaIAoomd92u0pmeI8fIzXzhFVZeJjCcgb1QGMnbvv4CAvXKbJyuaoFQfBfYr7GFFTuoQRj2D7Wi7d7Ds3BvUZ",
+  "Registry": "https://ca.unraid.net/cdn/oPsOK6fAtgEm7ub2B2t4Zv3oJ0_Qn8APP9KiOJyBR2SLHNz4G77jqE2aecvagK2OOBJKnWJSTzTeLEZN6aCAxGgyZXdALc541zhreMz_dgA9v7SHt0ZVesoiOpINyH3yxeN0FYSD",
+  "Repo": "007Darkmatter5's Repository",
+  "Repository": "ghcr.io/007darkmatter5/aggregatarr:latest",
+  "Shell": "sh",
+  "Support": "https://ca.unraid.net/cdn/dmAYhBpMAyWAVptk0O-ZofYl1yNKrUbqmRZZ-kle0OB7wNn4N-iQ6FUE5i2LmrwY11jmYaMmtY-X5Q_7SQqVPkqYYqoiuYw14BlVhuZDfAi-JQ",
+  "TemplateURL": "https://ca.unraid.net/cdn/dBwCQk1KAKVVR8sgJ_SI0LW_hh27jswS1out0qezmzzL0zG_ENGW7xFnLlCnA9TjxcJIs5iy6vx-myib5PfS74P6fj71rRaDAnM0w-4wUz2BztiFdnfo-Rg6KbCH_DgvR3XJipgv8F_guxKMyoqdmk32o4uBe-rBbWqrYWct/aggregatarr.xml",
+  "WebUI": "http://[IP]:[PORT:8080]/"
+ },
+ {
+  "CategoryList": [
+   "Productivity",
+   "Tools-Utilities"
+  ],
+  "Config": [
+   {
+    "@attributes": {
+     "Default": "3011",
+     "Description": "Port for the browser's screen. Open it with https.",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "tcp",
+     "Name": "Browser screen port (https)",
+     "Required": "true",
+     "Target": "3001",
+     "Type": "Port"
+    },
+    "value": "3011"
+   },
+   {
+    "@attributes": {
+     "Default": "/mnt/user/appdata/pantrix-browser",
+     "Description": "The browser's profile: chosen stores, store sign-ins and settings.",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "rw",
+     "Name": "Browser profile",
+     "Required": "true",
+     "Target": "/config",
+     "Type": "Path"
+    },
+    "value": "/mnt/user/appdata/pantrix-browser"
+   },
+   {
+    "@attributes": {
+     "Default": "",
+     "Description": "Username for the browser's screen.",
+     "Display": "always",
+     "Mask": "false",
+     "Name": "Screen username",
+     "Required": "true",
+     "Target": "CUSTOM_USER",
+     "Type": "Variable"
+    },
+    "value": ""
+   },
+   {
+    "@attributes": {
+     "Default": "",
+     "Description": "Password for the browser's screen.",
+     "Display": "always",
+     "Mask": "true",
+     "Name": "Screen password",
+     "Required": "true",
+     "Target": "PASSWORD",
+     "Type": "Variable"
+    },
+    "value": ""
+   },
+   {
+    "@attributes": {
+     "Default": "99",
+     "Description": "User ID the browser runs as. It owns the profile folder.",
+     "Display": "advanced",
+     "Mask": "false",
+     "Name": "PUID",
+     "Required": "true",
+     "Target": "PUID",
+     "Type": "Variable"
+    },
+    "value": "99"
+   },
+   {
+    "@attributes": {
+     "Default": "100",
+     "Description": "Group ID the browser runs as.",
+     "Display": "advanced",
+     "Mask": "false",
+     "Name": "PGID",
+     "Required": "true",
+     "Target": "PGID",
+     "Type": "Variable"
+    },
+    "value": "100"
+   }
+  ],
+  "Date": "2026-10-07",
+  "ExtraParams": "--shm-size=1gb",
+  "ExtraSearchTerms": "pantrix grocery aisle chromium browser",
+  "FirstSeen": 1791385633,
+  "Icon": "https://ca.unraid.net/cdn/1gMq_9jxZLGA7bEjM6imbJlQTl5PLtzqA4jcxiBfYPjhmHigTPlKM--HilJbljeUOdBi102QON0M19mnEzcvrdSG1Si-y_lFTU8nlOMfaXwt__XWJY0-RFMOuAjomMSTRy9D_ANF8ONEvF5RdkMzEQ/icon.png",
+  "License": "MIT",
+  "Name": "Pantrix-Browser",
+  "Network": "bridge",
+  "Overview": "An optional companion to Pantrix. Install it only if you want Pantrix to look aisles up on store websites for you; Pantrix works without it, with aisles you type in.\n\nIt is a Chromium browser (linuxserver's container) with a screen you open from another computer, set up so that Pantrix can drive it. Store websites turn away plain programs, so Pantrix asks this real browser to open a store's search page and reads the aisles off it. It does this only when someone presses \"Look up\" in Pantrix, one page at a time.\n\nSetup:\n1. In the Unraid terminal, create a network for the two containers: docker network create pantrix\n2. Set Network Type to \"pantrix\" on this container and on Pantrix. That is how Pantrix reaches the browser's control port (9223), which is deliberately not published to the rest of your network.\n3. Open this container's WebUI (https, accept the self-signed certificate), visit each store's website and choose your store. You can sign in to store accounts there too; the sign-in stays in this browser, and Pantrix never sees the password.\n4. In Pantrix, on the Admin page, enter http://Pantrix-Browser:9223 as the browser address and press Test.\n\nSet the screen username and password below. The screen includes a terminal, and the browser may be signed in to your store accounts, so it should not be open to anyone on your network. If a store site asks for a human check, Pantrix tells you and you complete it here yourself. Automated use may be against a store's terms, and a site can change or block it at any time.",
+  "Privileged": "false",
+  "Project": "https://ca.unraid.net/cdn/0Ai9qUgNIWartDzNj4B4N8OrwjJk1eotLZNuF9AwmKUFmBf6v7QgbVWvgOjnzKrGzn-aLRVUYUZwicNhwcnWEwu2cki3zlM",
+  "ReadMe": "https://ca.unraid.net/cdn/qQoOGusAM2KGWcKG977dIiVOcMvkxq3p5UsW9M-_lvk2DRfBcnfsIdnBCdgYlmPUP2SaDSieAeDv8xOpW8Gr_5d97VF6hdVvdWSZU_CnOHseCjgUYnqe7lfIY5POHg",
+  "Registry": "https://ca.unraid.net/cdn/6cxfVayANfl8J2RQ6IlxNgNmt5pdh3FVGkXg6ZACK6169HTSkJyJDSaENk3AjYH6RlKoHiQbprQI_hemo7iTPQ7Lqk0Z93z2xe17ue7Qg8pBzYkWFZcOf-TBK8lYzdbGl_xKz2D6",
+  "Repo": "007Darkmatter5's Repository",
+  "Repository": "ghcr.io/007darkmatter5/pantrix-browser:production",
+  "Requires": "Pantrix",
+  "Shell": "bash",
+  "Support": "https://ca.unraid.net/cdn/oNQnHNIaz6l36fB9mR3wY98WdzilHoWXFpH28NHJzrOhyYd8WOxvIQ9TC8kqte__89-ta4ouTfIp5XN9BdI_vlijSLu5tq75qur3KJ4Z",
+  "TemplateURL": "https://ca.unraid.net/cdn/6iodG3WLZa4RMfPdWTze6XItadLyWDjKw142MusXFQ8udNxHhPb8W6FQp5fs6Trr360qXbbQpdJgybLkHEGlMB11A5_sYbAlS_cniyLpAilAfN8kG6vranv4WEuE3g5ua8yjsPImTdolX_2KDe_6Sog1cTPdt0jBi_d0j0Lys9MK3A/pantrix-browser.xml",
+  "WebUI": "https://[IP]:[PORT:3001]/"
+ },
+ {
+  "CAComment": "This template is set up to run as Privileged. This is a possible security risk and usually does not need to be enabled. Note that some applications require privileged in order to operate correctly. This template is set up to use a custom network. You may have to adjust the network or IP address etc to match your system",
+  "CategoryList": [
+   "Tools-Utilities",
+   "Network-Other"
+  ],
+  "Config": [
+   {
+    "@attributes": {
+     "Default": "onlyoffice-mysql-server",
+     "Description": "Container Variable: onlyoffice-mysql-server ---- For database hosted on another server use the external IP ( internet IP ).",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "",
+     "Name": "MySQL Host - Read Description for Changes ----&gt;",
+     "Required": "false",
+     "Target": "MYSQL_SERVER",
+     "Type": "Variable"
+    },
+    "value": "onlyoffice-mysql-server"
+   },
+   {
+    "@attributes": {
+     "Default": "3306",
+     "Description": "Container Variable: MYSQL_SERVER_PORT",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "",
+     "Name": "MySQL Port",
+     "Required": "false",
+     "Target": "MYSQL_SERVER_PORT",
+     "Type": "Variable"
+    },
+    "value": "3306"
+   },
+   {
+    "@attributes": {
+     "Default": "mail_admin",
+     "Description": "Container Variable: MYSQL_ROOT_USER",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "",
+     "Name": "Root User for MySQL ( Default is 'mail_admin' )",
+     "Required": "false",
+     "Target": "MYSQL_ROOT_USER",
+     "Type": "Variable"
+    },
+    "value": "mail_admin"
+   },
+   {
+    "@attributes": {
+     "Default": "Isadmin123",
+     "Description": "Container Variable: MYSQL_ROOT_PASSWD",
+     "Display": "always",
+     "Mask": "true",
+     "Mode": "",
+     "Name": "Root Password for MySQL ( Default password is 'Isadmin123' )",
+     "Required": "false",
+     "Target": "MYSQL_ROOT_PASSWD",
+     "Type": "Variable"
+    },
+    "value": "Isadmin123"
+   },
+   {
+    "@attributes": {
+     "Default": "onlyoffice_mailserver",
+     "Description": "Container Variable: MYSQL_SERVER_DB_NAME",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "",
+     "Name": "Default Mail Server Database Name",
+     "Required": "false",
+     "Target": "MYSQL_SERVER_DB_NAME",
+     "Type": "Variable"
+    },
+    "value": "onlyoffice_mailserver"
+   },
+   {
+    "@attributes": {
+     "Default": "/mnt/user/appdata/onlyoffice/MailServer/data",
+     "Description": "Container Path: /var/vmail",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "rw",
+     "Name": "Mounted Mail Data",
+     "Required": "false",
+     "Target": "/var/vmail",
+     "Type": "Path"
+    },
+    "value": "/mnt/user/appdata/onlyoffice/MailServer/data"
+   },
+   {
+    "@attributes": {
+     "Default": "/mnt/user/appdata/onlyoffice/MailServer/data/certs",
+     "Description": "Container Path: /etc/pki/tls/mailserver",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "rw",
+     "Name": "Mounted Certs Folder",
+     "Required": "false",
+     "Target": "/etc/pki/tls/mailserver",
+     "Type": "Path"
+    },
+    "value": "/mnt/user/appdata/onlyoffice/MailServer/data/certs"
+   },
+   {
+    "@attributes": {
+     "Default": "/mnt/user/appdata/onlyoffice/MailServer/logs",
+     "Description": "Container Path: /var/log",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "rw",
+     "Name": "Mounted Logs Folder",
+     "Required": "false",
+     "Target": "/var/log",
+     "Type": "Path"
+    },
+    "value": "/mnt/user/appdata/onlyoffice/MailServer/logs"
+   },
+   {
+    "@attributes": {
+     "Default": "/mnt/user/appdata/onlyoffice/MailServer/mysql",
+     "Description": "Container Path: /var/lib/mysql",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "rw",
+     "Name": "Mounted MySQL Data",
+     "Required": "false",
+     "Target": "/var/lib/mysql",
+     "Type": "Path"
+    },
+    "value": "/mnt/user/appdata/onlyoffice/MailServer/mysql"
+   }
+  ],
+  "ExtraParams": "-h yourdomain.com -p 25:25 -p 465:465 -p 143:143 -p 993:993 -p 110:110 -p 995:995 -p 587:587 -p 8081:8081 -p 4190:4190",
+  "FirstSeen": 1575687936,
+  "Icon": "https://ca.unraid.net/cdn/2TFI_ZJ-7n_N8kvsPY1kGM8enfrF_gqSRnUp4jbYFK2DZavgXJruybcsagUifFXSqChlsX4GUhxVrsi3pniAF5khFpOlt0_XhGs1iTC-LNZ0vRaA9UCLw0hfJYEaD9gSetThAjX0q2PGPYLsgXPJAWm6u-WYs72W2t4/onlyoffice-ce-ds.jpg",
+  "LastUpdate": 1575309973,
+  "Name": "onlyoffice-mail-server",
+  "Network": "onlyoffice",
+  "Networking": {
+   "Mode": "onlyoffice"
+  },
+  "Overview": "OnlyOffice Mail Server for external mail. \r\nClick advanced view and setup the yourdomain.com with your domain registered hostname. \r\nFor more information visit the support thread \r\nhttps://forums.Unraid.net/topic/85643-support-amjidovu-onlyoffice-community-server/",
+  "Privileged": "true",
+  "Project": "https://ca.unraid.net/cdn/Hx5o5iNPKQBBjLFnOavmKnknOTMUmc7HB44o6b_CwunY3ol1IBPSByW6R9L8sJmw_0xyNnK2YoZV",
+  "Registry": "https://ca.unraid.net/cdn/O1jq9ilyikvsySBsWjStW2o0Cuq_O-t_26NOtHcWMfuOC72d2OKdxqtaQZt821Rgnnq9zBig7ecC2DA16fUySEcuMuBdeAtjlStfdRjMLCysRYZkrsSw2BdtEhG0Lor9EBR9q2gymwkbCIO5",
+  "Repo": "Jidovu Marius Adrian's Repository",
+  "Repository": "xternet/unraid-onlyoffice-mail-server",
+  "Shell": "sh",
+  "Support": "https://ca.unraid.net/cdn/vGMFreUnNR_xVGdZ_40KU6miNbPpGgajhFD8m1A2n740Z1sr6FLJF9TwH3lelBVju8zP5ZhlGOEyjF0hwqSFAWdhAzM4nuEGZHctP_kW-EpflgJsXcjEJx5zhbAafXyqx3MornK-pCwxqeY2e2CznoE",
+  "TemplateURL": "https://ca.unraid.net/cdn/51wYuBu4vFu1u2CAvLNEeg5AsarXTCKI8u24DXPdQnzDi49JjrwhcHOg0C3ufH9Cq7G5wTpIyfiEF_qdn8M0ZrdRTfFcXWG3FYaWkWSsm4jBZS6ufX8EzCCcQfpwQ5QiWUfELhapamRa5t89YwvIn5hVaLaKf5ooK21_Nw9mCgHl1HfrEfujn6mPGA/onlyoffice-mail-server.xml",
+  "downloads": 21797
+ },
+ {
+  "CategoryList": [
+   "Home",
+   "Automation-MQTT"
+  ],
+  "Config": [
+   {
+    "@attributes": {
+     "Default": "/mnt/user/appdata/Mosquitto",
+     "Description": "Host directory: mosquitto.conf, passwords.mqtt, data/",
+     "Display": "always",
+     "Mask": "false",
+     "Mode": "rw",
+     "Name": "Config Directory",
+     "Required": "false",
+     "Target": "/config",
+     "Type": "Path"
+    },
+    "value": ""
+   },
+   {
+    "@attributes": {
+     "Default": "UTC",
+     "Description": "Container timezone (TZ environment variable)",
+     "Display": "advanced",
+     "Mask": "false",
+     "Mode": "",
+     "Name": "Timezone",
+     "Required": "false",
+     "Target": "TZ",
+     "Type": "Variable"
+    },
+    "value": ""
+   }
+  ],
+  "ExtraParams": "--restart=unless-stopped",
+  "FirstSeen": 1662275298,
+  "Icon": "https://ca.unraid.net/cdn/bFJPhv7JDdF23CIpy3mUZXvX3HhdNklFGidAXOOM3fGldNvvDdQ6zKbwHVUhcsLU62of6ooK10slxPQLKZ_G0inhkV_SdvoQSaVsS5uCHZ7UaaF0EBDryiyuVPN-ClmxF4IzZELt7k06sRHA/icon.png",
+  "LastUpdate": 1794942132,
+  "Name": "Mosquitto",
+  "Network": "host",
+  "Networking": {
+   "Mode": "host"
+  },
+  "Official": true,
+  "Overview": "Official Eclipse Mosquitto 2.x MQTT broker (continuously updated) with a minimal Unraid template: host networking and a single /config folder. Supports MQTT protocol 5 (required by modern Home Assistant).\n\nHOW TO MANAGE USERS (no coding knowledge needed \u2014 just copy, replace, paste):\n\n1. Open the Unraid main menu and click TERMINAL.\n2. Copy the command below and paste it into the terminal (press Ctrl+Shift+V or right-click in most browsers).\n   Replace YOURNAME and YOURPASSWORD with your own values.\n   If your container has a different name than \"Mosquitto\", replace it there too.\n\nADD A NEW USER:\n  docker exec Mosquitto sh -c \"mosquitto_passwd -b /config/passwords.mqtt YOURNAME 'YOURPASSWORD'\"\n  (If the terminal says the file does not exist, use this version instead:\n   docker exec Mosquitto sh -c \"mosquitto_passwd -c -b /config/passwords.mqtt YOURNAME 'YOURPASSWORD'\")\n\nCHANGE A USER'S PASSWORD:\n  Run the ADD command again with the same name and the new password.\n\nREMOVE A USER:\n  sed -i '/^YOURNAME:/d' /mnt/user/appdata/Mosquitto/passwords.mqtt\n\nSEE ALL USERS:\n  cut -d: -f1 /mnt/user/appdata/Mosquitto/passwords.mqtt\n\n3. After ANY change above, restart the container so it takes effect:\n  docker restart Mosquitto\n   (Or simply press the Restart button in the Docker tab of the Unraid web UI.)\n\nWARNING: never run the ADD command with the -c flag when users already exist \u2014 it deletes all other users. Use -c only the very first time, when no password file exists yet.\nAfter a restart, clients (e.g. Home Assistant) reconnect automatically; if one does not, restart that app.",
+  "PostArgs": "/usr/sbin/mosquitto -c /config/mosquitto.conf",
+  "Privileged": "false",
+  "Project": "https://ca.unraid.net/cdn/8Ze7Z5yXuGt49FIYAMjOZveH2wwe02F0B__v-Q9bLHZfpSa5_4FE2Akynxm0rU4W48LkBQ",
+  "Registry": "https://ca.unraid.net/cdn/tLc608FEz0O4WTXRxoKi0D7Pr7iJHkLD8vkec-WA20AIBo3Xu0yIKdSkcS3c8nT3ZuLMW4ycGwKnV0q9m3JBOviIAt7BKtu_yt2LoSfPEYA",
+  "Repo": "Hunter47's Repository",
+  "Repository": "eclipse-mosquitto:2",
+  "Shell": "sh",
+  "Support": "https://ca.unraid.net/cdn/E8FHHsGj3lwCt9vfYUyXDC79iXPh518ggo9UGthANo7i4yuf1Oc8cCCagoyjJsf9ZBC90v2N49lPEbKHclpIPmrLCdo6ceFmLpPtbLgZqefsl-NDN4w",
+  "TemplateURL": "https://ca.unraid.net/cdn/FHXj8ywUcJStGHT5tkcQ04bF6IRs9Vqe5ZO3RQNnOGIOJpXNYi4KW0FHeRNJZ6QxB7r8SU6W5iFqddeNfmwt4nXswAq569NVAHhyQ0bJMh5HXH0S83pKUBkaJDPjZYOLzgUd6sg1JOfCas-nuyII5V6yky3r3hWGCCoS/mosquitto.xml",
+  "downloads": 697781497,
+  "stars": 1392
+ }
+]
