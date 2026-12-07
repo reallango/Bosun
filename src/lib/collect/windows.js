@@ -12,6 +12,7 @@
  */
 
 const linux = require('./linux');
+const { normalizeFsType } = require('./fs-type');
 const macs = require('./macs');
 const { metricsSection, withSlowMetrics } = require('./metrics-section');
 const { splitSections } = linux;
@@ -405,7 +406,7 @@ function buildSnapshot(raw, prev, now = Date.now()) {
     sections.disks = arr(jsonOf(raw.df)).filter(d => d.size > 0).map(d => {
       const sizeMB = Math.round(d.size / 1048576);
       const availableMB = Math.round(d.free / 1048576);
-      const disk = { filesystem: d.label || d.id, fsType: d.fs, sizeMB, usedMB: sizeMB - availableMB, availableMB,
+      const disk = { filesystem: d.label || d.id, fsType: normalizeFsType(d.fs), sizeMB, usedMB: sizeMB - availableMB, availableMB,
         usagePercent: sizeMB ? Math.round(((sizeMB - availableMB) / sizeMB) * 100) : 0, mountPoint: d.id };
       // A physical disk's name carries the drive letter ("0 C:"), which is enough to map it to the volume.
       const name = Object.keys(rates).find(n => d.id && n.includes(d.id));
