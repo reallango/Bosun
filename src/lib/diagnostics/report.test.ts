@@ -103,7 +103,7 @@ describe('buildDiagnosticsReport', () => {
     expect(report.level).toBe('basic');
     expect(report.bosun).toEqual({
       version: '0.3.0', commit: 'abcdef0', channel: 'dev', imageTag: 'sha-abcdef0', uptimeSec: expect.any(Number),
-      nodeVersion: process.version, platform: process.platform, arch: process.arch, schemaVersion: 31, widgetApiLevel: 26,
+      nodeVersion: process.version, platform: process.platform, arch: process.arch, schemaVersion: 31, widgetApiLevel: 27,
     });
     expect(report.pageWidgets).toEqual([
       { type: 'cpu_memory', version: '0.0.1' },

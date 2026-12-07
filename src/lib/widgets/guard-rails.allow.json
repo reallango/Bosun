@@ -102,6 +102,20 @@
         "commands"
       ],
       "reason": "The level 26 spec key \"commands\" (the per-platform command map), not the bundled package id \"commands\"."
+    },
+    {
+      "file": "src/lib/app-sources/run-flags.ts",
+      "names": [
+        "network"
+      ],
+      "reason": "The word is the `docker run --network` option of an app template's ExtraParams, mapped to the container settings key of the same name; it is not the network widget."
+    },
+    {
+      "file": "src/lib/app-sources/github.ts",
+      "names": [
+        "docker"
+      ],
+      "reason": "A folder name searched for in a GitHub repository (repositories keep their compose files in a folder called docker); not the Docker package id."
     }
   ]
 }
