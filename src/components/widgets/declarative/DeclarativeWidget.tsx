@@ -28,7 +28,7 @@ import { MetricsChartWidget } from '@/components/widgets/metrics-chart/MetricsCh
 import { Bar, DOT, Fields, formatValue, ICONS, IconBtn, type Row, type StatToneName } from './parts';
 import { LayoutBlocks, type LayoutUi } from './LayoutView';
 import { ExpandLines, ExpandToggle } from './ExpandList';
-import { expandLines } from '@/lib/widgets/runtime/expand';
+import { anyExpandable, expandLines } from '@/lib/widgets/runtime/expand';
 import { WidgetDensityContext, WidgetFillContext } from './fill';
 import { TrendProvider } from './trends';
 import { inputClass, toolbarButtonClass } from './styles';
@@ -162,6 +162,7 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
     });
     return sort ? sortRows(filtered, sort.field, sort.dir) : filtered;
   }, [all, view, query, toggles, sort]);
+  const hasExpand = anyExpandable(view.expand, rows);
   const { size } = useWidgetSize();
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
   /** Table rows whose own list (`view.expand`) is open, by the text of their first column. */
@@ -352,7 +353,7 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
                   const content = c.format === 'badge'
                     ? (text ? <span className={`inline-block whitespace-nowrap rounded px-1 ${tone ? BADGE_TONE[tone] : 'bg-muted'}`}>{text}</span> : null)
                     : Number.isFinite(bar) ? <div className="min-w-[4rem]"><div className="text-right">{text}</div><Bar value={bar} /></div> : text;
-                  const toggle = ci === 0 && view.expand
+                  const toggle = ci === 0 && hasExpand
                     ? (lines.length > 0
                       ? <ExpandToggle open={isOpen} name={rowName} count={lines.length}
                           onToggle={() => setOpenRows(set => { const n = new Set(set); if (n.has(rowName)) n.delete(rowName); else n.add(rowName); return n; })} />

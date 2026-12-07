@@ -28,7 +28,7 @@ import { noticeStorageKey, noticeVisible } from '@/lib/widgets/runtime/notice-di
 import { CodeBlock, EditorBlock } from './EditorBlock';
 import { ItemGrid } from './ItemGrid';
 import { ExpandLines, ExpandToggle } from './ExpandList';
-import { expandLines } from '@/lib/widgets/runtime/expand';
+import { anyExpandable, expandLines } from '@/lib/widgets/runtime/expand';
 import { shortCardFromOuter, tileLayout, type TileParts } from '@/lib/widgets/runtime/tile-layout';
 import { CredentialsBlock } from './CredentialsBlock';
 import { GatesBlock } from './GatesBlock';
@@ -664,6 +664,7 @@ export function MetersBlock({ block, ctx }: { block: Extract<Block, { type: 'met
   const rows = visibleMeterRows(block.item, source);
   if (!rows.length) return <div className="py-4 text-center text-xs text-muted-foreground">{block.empty || 'Nothing to show'}</div>;
   const views = rows.map(row => meterRowView(block.item, row));
+  const hasExpand = anyExpandable(block.expand, rows);
   const ring = block.shape === 'ring';
   // A list of many short items (one per CPU core): each item is one line of label, horizontal bar and value, in as many
   // columns as fit. The row floor keeps a short list readable; only a list too tall for the room scrolls.
@@ -745,7 +746,7 @@ export function MetersBlock({ block, ctx }: { block: Extract<Block, { type: 'met
           return (
             <li key={i} className={METER_ROW}>
               {ring && <MeterRing pct={v.pct} tone={v.tone} label={`${v.label}: ${v.valueText}`} compact={compact} />}
-              {block.expand && (lines.length > 0
+              {hasExpand && (lines.length > 0
                 ? <ExpandToggle open={isOpen} name={v.label} count={lines.length} className="-ml-1 self-start"
                     onToggle={() => setOpenRows(s => { const n = new Set(s); if (n.has(v.label)) n.delete(v.label); else n.add(v.label); return n; })} />
                 : <span className="-ml-1 size-5 shrink-0 self-start" aria-hidden />)}

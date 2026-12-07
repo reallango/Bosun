@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest';
 import fs from 'fs';
 import path from 'path';
 import { validateWidgetSpec } from './spec';
-import { expandLines, validateExpand, MAX_EXPAND_LINES } from './expand';
+import { anyExpandable, expandLines, validateExpand, MAX_EXPAND_LINES } from './expand';
 import { gaugeEntriesFromRows, gaugeItemsFromRows, type GaugeItem } from './gauges';
 import type { Block } from './spec-v2';
 
@@ -125,5 +125,19 @@ describe('the bundled Disk Usage widget', () => {
     const r = validateWidgetSpec(spec0, ['disk_usage.view']);
     if (!r.ok) throw new Error(r.error);
     expect(r.ok).toBe(true);
+  });
+});
+
+describe('anyExpandable', () => {
+  const spec = { path: 'children', item: { label: '{filesystem}', value: '{usagePercent}' } } as unknown as Parameters<typeof anyExpandable>[0];
+  it('is true when any row has a list, so every row reserves the chevron column', () => {
+    expect(anyExpandable(spec, [{ mountPoint: '/' }, { mountPoint: '/tank', children: [{ filesystem: 'tank/a', usagePercent: 1 }] }])).toBe(true);
+  });
+  it('is false when no row has a list (Linux and Windows disks), so nothing is reserved', () => {
+    expect(anyExpandable(spec, [{ mountPoint: '/' }, { mountPoint: '/data', children: [] }])).toBe(false);
+    expect(anyExpandable(spec, [])).toBe(false);
+  });
+  it('is false without an expand spec', () => {
+    expect(anyExpandable(undefined, [{ children: [{ filesystem: 'x' }] }])).toBe(false);
   });
 });
