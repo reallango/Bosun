@@ -3827,6 +3827,124 @@ ${extra}`;
     expect(fs.existsSync(auto)).toBe(false);
   });
 
+  /** `inspect.sh` for a container Unraid manages: its facts, the image's, and the label the script asks for first. */
+  const fakeUnraidInspect = (facts: string[], managed = 'dockerman') => {
+    fs.writeFileSync(path.join(bin, 'c.txt'), facts.join('\n') + '\n');
+    fs.writeFileSync(path.join(bin, 'i.txt'), 'CMDJ null\n');
+    fake(`case "$*" in
+  *'unraid.docker.managed'*) echo '${managed}' ;;
+  *) case "$1" in inspect) cat "${path.join(bin, 'c.txt')}" ;; image) cat "${path.join(bin, 'i.txt')}" ;; esac ;;
+esac`);
+  };
+  const webFacts = (policy: string) => [`ID "${ID}"`, 'NAME "web"', 'IMAGE "nginx:1"', 'IMGID sha256:1', 'STATE "running"',
+    'ENV "TZ=Europe/Berlin"', 'ENV "HOST_OS=Unraid"', 'ENV "HOST_HOSTNAME=Tower"', 'ENV "HOST_CONTAINERNAME=web"', 'ENV "MINE=1"',
+    'NETMODE "bridge"', 'NETN "bridge"', `RP "${policy}"`, 'RPN 0', 'HOSTNAME "x"'];
+
+  it.skipIf(!hasSh)('shows a container on Unraid\'s autostart list as kept running, whatever Docker\'s own policy says', () => {
+    const auto = path.join(home, 'unraid-autostart');
+    fakeUnraidInspect(webFacts('no'));
+    fs.writeFileSync(auto, `other\n${NAME} 5\n`);
+    expect(JSON.parse(run('inspect.sh', { name: NAME }, ur.env).stdout).settings.restart).toBe('unless-stopped');   // Unraid's own update leaves policy "no"
+    fs.writeFileSync(auto, 'web2\n');
+    expect(JSON.parse(run('inspect.sh', { name: NAME }, ur.env).stdout).settings.restart).toBe('no');               // not listed: as Docker says
+    fs.writeFileSync(auto, `${NAME}\n`);
+    expect(JSON.parse(run('inspect.sh', { name: NAME }, notUnraid()).stdout).settings.restart).toBe('no');          // not Unraid: untouched
+    fakeUnraidInspect(webFacts('on-failure'));
+    expect(JSON.parse(run('inspect.sh', { name: NAME }, ur.env).stdout).settings.restart).toBe('on-failure');       // only "no" is reinterpreted
+  });
+
+  it.skipIf(!hasSh)('shows the variables Unraid injects as read-only notes, not as editable settings, on containers Unraid manages', () => {
+    fakeUnraidInspect(webFacts('no'));
+    const j = JSON.parse(run('inspect.sh', { name: NAME }, ur.env).stdout);
+    expect(j.settings.env).toEqual(['MINE=1']);
+    expect(j.preserved).toEqual(['TZ=Europe/Berlin (set by Unraid)', 'HOST_OS=Unraid (set by Unraid)', 'HOST_HOSTNAME=Tower (set by Unraid)', 'HOST_CONTAINERNAME=web (set by Unraid)']);
+    expect(j.preserved_text).toContain('TZ=Europe/Berlin (set by Unraid)');
+
+    // not Unraid, or a container Unraid does not manage: the variables are the user's and stay editable
+    for (const [env, managed] of [[notUnraid(), 'dockerman'], [ur.env, 'composeman'], [ur.env, '']] as const) {
+      fakeUnraidInspect(webFacts('no'), managed);
+      const k = JSON.parse(run('inspect.sh', { name: NAME }, env).stdout);
+      expect(k.settings.env).toEqual(['TZ=Europe/Berlin', 'HOST_OS=Unraid', 'HOST_HOSTNAME=Tower', 'HOST_CONTAINERNAME=web', 'MINE=1']);
+      expect(k.preserved).toEqual([]);
+    }
+  });
+
+  /** The old container for `container_recreate.sh`: the token-prefixed facts, with the Unraid label and variables. */
+  const recreateFake = (lines: string[]) => fake(`
+case "$*" in
+  *'$T :='*) tok=$(printf '%s' "$5" | sed -n 's/.*{{$T := "\\([^"]*\\)"}}.*/\\1/p'); ${['ID ' + ID, 'RUN true', 'IMG nginx:1', ...lines].map((l) => `printf '%s ${l}\\n' "$tok";`).join(' ')} ;;
+  *'State.Running'*) echo 'true false' ;;
+  'inspect --type container --format {{.Id}} web-bosun-old') exit 1 ;;
+  *'RestartPolicy.Name'*) echo "\${FAKE_POLICY:-unless-stopped}" ;;
+esac
+case "$1" in create) echo ${NEW} ;; esac
+exit 0`);
+  const unraidOld = ['LBL net.unraid.docker.managed=dockerman', 'ENV TZ=Europe/Berlin', 'ENV HOST_OS=Unraid', 'ENV HOST_CONTAINERNAME=web', 'ENV MINE=1'];
+  const recreateEnv = (settings: string, env = ur.env) => {
+    run('container_recreate.sh', { name: NAME, settings, allow_risky: 'false' }, env);
+    return (createArgs()).filter((a) => a.startsWith('--env='));
+  };
+
+  it.skipIf(!hasSh)('saving the form with restart "no" still takes the container off the list, and keeping the shown value keeps it', () => {
+    const auto = path.join(home, 'unraid-autostart');
+    recreateFake(unraidOld);
+    fs.writeFileSync(auto, `${NAME} 5\n`);
+    run('container_recreate.sh', { name: NAME, settings: `name=${NAME}\nimage=nginx:1\nrestart=unless-stopped`, allow_risky: 'false' }, ur.env);
+    expect(fs.readFileSync(auto, 'utf8')).toBe(`${NAME} 5\n`);
+    run('container_recreate.sh', { name: NAME, settings: `name=${NAME}\nimage=nginx:1\nrestart=no`, allow_risky: 'false' }, { ...ur.env, FAKE_POLICY: 'no' });   // the fake reports what the container now has
+    expect(fs.readFileSync(auto, 'utf8')).toBe('');
+  });
+
+  it.skipIf(!hasSh)('a recreate carries the Unraid-injected variables over without saving them as settings, and not the user\'s own old ones', () => {
+    recreateFake(unraidOld);
+    expect(recreateEnv(`name=${NAME}\nimage=nginx:1\nenv=NEW=1`)).toEqual(['--env=NEW=1', '--env=TZ=Europe/Berlin', '--env=HOST_OS=Unraid', '--env=HOST_CONTAINERNAME=web']);
+  });
+
+  it.skipIf(!hasSh)('a recreate lets the settings override TZ, and renames HOST_CONTAINERNAME with the container', () => {
+    recreateFake(unraidOld);
+    fs.writeFileSync(log, '');
+    expect(recreateEnv(`name=${NAME}\nimage=nginx:1\nenv=TZ=UTC`)).toEqual(['--env=TZ=UTC', '--env=HOST_OS=Unraid', '--env=HOST_CONTAINERNAME=web']);
+    fs.writeFileSync(log, '');
+    expect(recreateEnv(`name=web2\nimage=nginx:1`)).toContain('--env=HOST_CONTAINERNAME=web2');
+  });
+
+  it.skipIf(!hasSh)('a recreate copies nothing off Unraid, or from a container Unraid does not manage', () => {
+    recreateFake(unraidOld);
+    expect(recreateEnv(`name=${NAME}\nimage=nginx:1`, notUnraid())).toEqual(['--env=TZ=Europe/Berlin', '--env=HOST_OS=Unraid', '--env=HOST_CONTAINERNAME=web']);
+    fs.writeFileSync(log, '');
+    recreateFake(unraidOld.filter((l) => !l.startsWith('LBL')));
+    expect(recreateEnv(`name=${NAME}\nimage=nginx:1`)).toEqual([]);
+  });
+
+  it.skipIf(!hasSh)('does not tell Unraid a tag is up to date while another container still runs an older image of it', () => {
+    fakeCmd('php', 'exit 0');
+    const body = (others: string) => `
+case "$*" in
+  'inspect --type container --format {{.Config.Image}} web') echo nginx:1 ;;
+  'inspect --type container --format {{.Image}} web') echo sha256:cur ;;
+  'inspect --type container --format {{.State.Running}} web') echo true ;;
+  'image inspect --format {{.Id}} nginx:1') echo sha256:cur ;;
+  'image inspect --format {{range .RepoDigests}}'*) echo 'nginx@sha256:abc123' ;;
+  'ps -aq') printf 'c1\\nc2\\nc3\\nc4\\n' ;;
+  'inspect --type container --format {{.Name}} {{.Config.Image}} {{.Image}} c1') echo '/web nginx:1 sha256:cur' ;;
+  'inspect --type container --format {{.Name}} {{.Config.Image}} {{.Image}} c2') echo '/web3 docker.io/library/nginx:1 sha256:cur' ;;
+  'inspect --type container --format {{.Name}} {{.Config.Image}} {{.Image}} c3') echo '/db postgres:16 sha256:other' ;;
+  'inspect --type container --format {{.Name}} {{.Config.Image}} {{.Image}} c4') echo '${others}' ;;
+esac`;
+    // a leftover <name>-bosun-old and containers on other images or already current do not hold it back
+    fake(body('/web-bosun-old nginx:1 sha256:older'));
+    let r = parseScriptOutput(run('container_update.sh', { name: NAME, health_timeout: '0' }, ur.env).stdout);
+    expect(r.done).toBe('already up to date: web');
+    expect(calls().some((c) => c[0] === 'php')).toBe(true);
+
+    fs.writeFileSync(log, '');
+    fake(body('/web2 nginx:1 sha256:older'));
+    r = parseScriptOutput(run('container_update.sh', { name: NAME, health_timeout: '0' }, ur.env).stdout);
+    expect(r.done).toBe('already up to date: web');
+    expect(calls().some((c) => c[0] === 'php')).toBe(false);
+    expect(r.steps.join('\n')).toContain("Left Unraid's update status for nginx:1 as it is: web2 still run an older image");
+  });
+
   it.skipIf(!hasSh)('writes the Unraid template from what Docker reports, without the image\'s own variables and labels', () => {
     fake(unraidDocker());
     run('container_create.sh', { settings: `name=${NAME}\nimage=nginx:1\nport=8080:80`, allow_risky: 'false' }, ur.env);

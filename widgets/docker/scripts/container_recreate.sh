@@ -280,6 +280,7 @@ fmt0='{{$T := "@T@"}}{{$T}} ID {{.Id}}
 {{range $k, $v := .Config.Labels}}{{$T}} LBL {{$k}}={{$v}}
 {{end}}{{range .HostConfig.DeviceCgroupRules}}{{$T}} DCR {{.}}
 {{end}}{{range .HostConfig.Ulimits}}{{$T}} ULI {{.Name}}={{.Soft}}:{{.Hard}}
+{{end}}{{range .Config.Env}}{{$T}} ENV {{.}}
 {{end}}{{$T}} SHM {{.HostConfig.ShmSize}}
 {{range .HostConfig.GroupAdd}}{{$T}} GRP {{.}}
 {{end}}{{$T}} RPN {{.HostConfig.RestartPolicy.Name}} {{.HostConfig.RestartPolicy.MaximumRetryCount}}
@@ -294,7 +295,7 @@ fmt=$(printf '%s' "$fmt0" | sed "s/@T@/$tok/g")
 if ! facts=$($D inspect --type container --format "$fmt" "$OLD" 2>"$errf"); then
   fail "the container $OLD was not found or could not be inspected: $(lastline)"
 fi
-OLDID=''; WASRUN=false; OLDIMG=''
+OLDID=''; WASRUN=false; OLDIMG=''; UNR_MAN=''; UNR_ENV=$nl
 while IFS= read -r line; do
   case "$line" in "$tok "*) ;; *) continue ;; esac
   rest=${line#"$tok "}; t=${rest%% *}; val=${rest#* }
@@ -302,7 +303,11 @@ while IFS= read -r line; do
     ID) OLDID=$val ;;
     RUN) WASRUN=$val ;;
     IMG) OLDIMG=$val ;;
-    LBL) case "$val" in com.docker.compose.*=*) set -- "$@" "--label=$val" ;; esac ;;
+    LBL) case "$val" in
+        com.docker.compose.*=*) set -- "$@" "--label=$val" ;;
+        net.unraid.docker.managed=*) UNR_MAN=${val#*=} ;;
+      esac ;;
+    ENV) UNR_ENV="$UNR_ENV$val$nl" ;;
     DCR) case "$val" in *[![:alnum:]*:[:space:]]*|'') ;; *) set -- "$@" "--device-cgroup-rule=$val" ;; esac ;;
     ULI) case "$val" in *[!A-Za-z0-9=:-]*|'') ;; *) set -- "$@" "--ulimit=$val" ;; esac ;;
     SHM) is_num "$val" && [ "$val" -ne 67108864 ] && [ "$val" -gt 0 ] && set -- "$@" "--shm-size=$val" ;;
@@ -331,6 +336,21 @@ valid_ref "$IMG" || fail 'the image of the container is unknown, give one in the
 if [ -n "$S_RESTART" ]; then
   if [ "$S_RESTART" = on-failure ] && [ "$rpn" = on-failure ] && is_num "$rpc" && [ "$rpc" -gt 0 ]; then S_RESTART="on-failure:$rpc"; fi
   set -- "$@" "--restart=$S_RESTART"
+fi
+# Unraid puts TZ and HOST_* into the containers it manages; carry them over (they are not user settings, so the edit form does not
+# show them as editable), unless the settings name the same variable. HOST_CONTAINERNAME follows a rename.
+if [ "$UNR_MAN" = dockerman ]; then
+  _given=$nl; for _a in "$@"; do case "$_a" in --env=*) _e=${_a#--env=}; _given="$_given${_e%%=*}$nl" ;; esac; done
+  while IFS= read -r _kv; do
+    case "$_kv" in *=*) ;; *) continue ;; esac
+    _k=${_kv%%=*}
+    unraid_injected_env "$_k" || continue
+    case "$_given" in *"$nl$_k$nl"*) continue ;; esac
+    [ "$_k" = HOST_CONTAINERNAME ] && _kv="HOST_CONTAINERNAME=${S_NAME:-$OLD}"
+    set -- "$@" "--env=$_kv"
+  done <<EOS
+$UNR_ENV
+EOS
 fi
 set -- "$@" "--name=$NEWNAME" "$IMG"
 while IFS= read -r c; do
