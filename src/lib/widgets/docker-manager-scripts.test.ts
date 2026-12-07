@@ -3772,6 +3772,26 @@ ${extra}`;
     expect(createArgs().filter((a) => a.includes('net.unraid'))).toEqual(['--label=net.unraid.docker.managed=dockerman']);
   });
 
+  it.skipIf(!hasSh)('turns the neutral app-source labels into Unraid\'s WebUI and icon labels on Unraid only', () => {
+    fake(unraidDocker());
+    const settings = `name=${NAME}\nimage=nginx:1\nport=8080:80\nlabel=bosun.webui=http://[IP]:[PORT:3001]/web\nlabel=bosun.icon=https://x.test/i.png`;
+    run('container_create.sh', { settings, allow_risky: 'false' }, ur.env);
+    const args = createArgs();
+    expect(args.filter((a) => a.includes('docker.webui'))).toEqual(['--label=net.unraid.docker.webui=http://[IP]:[PORT:3001]/web']);
+    expect(args).toContain('--label=net.unraid.docker.icon=https://x.test/i.png');
+    expect(args).toContain('--label=bosun.webui=http://[IP]:[PORT:3001]/web');
+    expect(args).toContain('--label=net.unraid.docker.managed=dockerman');
+
+    // An Unraid label in the settings wins; off Unraid nothing is added.
+    fs.writeFileSync(log, '');
+    run('container_create.sh', { settings: `${settings}\nlabel=net.unraid.docker.webui=http://[IP]:[PORT:1]/\nlabel=net.unraid.docker.icon=https://own.test/o.png`, allow_risky: 'false' }, ur.env);
+    expect(createArgs().filter((a) => a.includes('net.unraid.docker.webui') || a.includes('net.unraid.docker.icon'))).toEqual([
+      '--label=net.unraid.docker.webui=http://[IP]:[PORT:1]/', '--label=net.unraid.docker.icon=https://own.test/o.png']);
+    fs.writeFileSync(log, '');
+    run('container_create.sh', { settings, allow_risky: 'false' }, notUnraid());
+    expect(createArgs().filter((a) => a.includes('net.unraid'))).toEqual([]);
+  });
+
   it.skipIf(!hasSh)('writes the Unraid template from what Docker reports, without the image\'s own variables and labels', () => {
     fake(unraidDocker());
     run('container_create.sh', { settings: `name=${NAME}\nimage=nginx:1\nport=8080:80`, allow_risky: 'false' }, ur.env);

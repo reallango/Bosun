@@ -20,7 +20,21 @@ unraid_adjust_settings() {
   _s=$BOSUN_PARAM_settings; _add=''
   printf '%s\n' "$_s" | grep -q '^label=net\.unraid\.docker\.managed=' || _add="${_add}label=net.unraid.docker.managed=dockerman
 "
-  if ! printf '%s\n' "$_s" | grep -q '^label=net\.unraid\.docker\.webui='; then
+  # The neutral labels an app source (Community Apps, GitHub) leaves in the settings become Unraid's own, so the Docker tab shows the
+  # app's WebUI link and icon. The neutral labels stay (harmless; they are how the same app reads on a host that is not Unraid).
+  _gotw=''
+  _w=$(printf '%s\n' "$_s" | sed -n 's/^label=bosun\.webui=//p' | head -n 1 | tr -d '\r')
+  if [ -n "$_w" ] && ! printf '%s\n' "$_s" | grep -q '^label=net\.unraid\.docker\.webui='; then
+    _add="${_add}label=net.unraid.docker.webui=${_w}
+"
+    _gotw=1
+  fi
+  _i=$(printf '%s\n' "$_s" | sed -n 's/^label=bosun\.icon=//p' | head -n 1 | tr -d '\r')
+  if [ -n "$_i" ] && ! printf '%s\n' "$_s" | grep -q '^label=net\.unraid\.docker\.icon='; then
+    _add="${_add}label=net.unraid.docker.icon=${_i}
+"
+  fi
+  if [ -z "$_gotw" ] && ! printf '%s\n' "$_s" | grep -q '^label=net\.unraid\.docker\.webui='; then
     _p=$(printf '%s\n' "$_s" | sed -n 's/^port=//p' | head -n 1 | tr -d '\r')
     if [ -n "$_p" ]; then
       case "$_p" in */*) _proto=${_p##*/}; _p=${_p%/*} ;; *) _proto=tcp ;; esac
