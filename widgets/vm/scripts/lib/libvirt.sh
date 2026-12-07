@@ -22,6 +22,7 @@ libvirt_detect() {
     vm_count=$(run $virsh_prefix list --all | sed '1d' | grep -v '^[[:space:]]*--' | grep -c . 2>/dev/null || true)
   elif [ "$libvirt_running" = false ]; then
     libvirt_note='libvirt is installed but its daemon is not running'
+    [ -r "${VM_ROOT}/etc/unraid-version" ] && libvirt_note="Unraid's VM service is off; enable it in Settings > VM Manager"
   else
     libvirt_note='libvirt is installed but this account is not in the libvirt group and has no passwordless sudo'
   fi
