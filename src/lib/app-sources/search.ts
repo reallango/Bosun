@@ -25,7 +25,7 @@ function wordScore(app: AppSummary, nameWords: string[], w: string): number {
 export function searchApps(apps: AppSummary[], opts: SearchOptions): { apps: AppSummary[]; total: number } {
   const q = words(opts.query ?? '').slice(0, 8);
   const cat = (opts.category ?? '').trim().toLowerCase();
-  let rows: { app: AppSummary; score: number }[] = [];
+  const rows: { app: AppSummary; score: number }[] = [];
   for (const app of apps) {
     if (cat && !app.categories.some(c => c.toLowerCase() === cat || c.toLowerCase().startsWith(`${cat}:`))) continue;
     let score = 0;
