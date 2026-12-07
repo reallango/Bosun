@@ -13,6 +13,7 @@
 
 const macs = require('./macs');
 const { metricsSection, withSlowMetrics } = require('./metrics-section');
+const { normalizeFsType } = require('./fs-type');
 
 const MARK = '@@BOSUN ';
 
@@ -225,7 +226,7 @@ function parseDf(text) {
   const seen = new Set();
   return text.split('\n').filter(Boolean).map(l => l.trim().split(/\s+/)).filter(p => p.length >= 7)
     .map(p => ({
-      filesystem: p[0], fsType: p[1],
+      filesystem: p[0], fsType: normalizeFsType(p[1]),
       sizeMB: Math.round(num(p[2]) / 1024), usedMB: Math.round(num(p[3]) / 1024), availableMB: Math.round(num(p[4]) / 1024),
       usagePercent: parseInt(String(p[5]).replace('%', ''), 10) || 0,
       mountPoint: p.slice(6).join(' '),

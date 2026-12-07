@@ -13,6 +13,7 @@
  */
 
 const macs = require('../../collect/macs');
+const { normalizeFsType } = require('../../collect/fs-type');
 const { metricsSection, withSlowMetrics } = require('../../collect/metrics-section');
 
 const MARK = '@@BOSUN ';
@@ -243,7 +244,7 @@ function dfRow(d) {
   const usedMB = numOr(d.usedMB, sizeMB - availableMB);
   return {
     filesystem: strOr(d.filesystem, strOr(d.device, strOr(d.mountPoint, ''))),
-    fsType: strOr(d.fsType, ''),
+    fsType: normalizeFsType(d.fsType),
     sizeMB,
     usedMB,
     availableMB,
