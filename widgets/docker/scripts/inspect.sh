@@ -191,6 +191,8 @@ ENVS=''; CMDT=''; EPT=''; LABELS=''; PORTS=''; VOLS=''; TMPFS=''; NETMODE='"brid
 RP=''; RPN=0; HOSTNAME='""'; USERV='""'; WORKDIR='""'; MEM=''; NANO=''; DNS=''; EXTRAH=''; LOGT=''; LOGO=''; STOPSIG='null'; STOPTO=''
 TTY=''; OPEN=''; INIT=''; RO=''; HEALTHJ='null'; HKIND=''; HARGS=''; HINT=''; HTO=''; HRET=''; HSTART=''
 PRIV=''; PIDM=''; IPCM=''; CAPADD=''; CAPDROP=''; DEVICE=''; SECOPT=''; SYSCTL=''; GPU=''
+UNR_MAN=''; UNR_ENV=''
+is_unraid && UNR_MAN=$($D inspect --type container --format '{{index .Config.Labels "net.unraid.docker.managed"}}' "$name" 2>/dev/null)
 PRES=''; COMPOSE=''; SHM=''; OOM=''; CGP=''; RT=''; UNM=''; CPUSHARES=''; PIDSLIM=''; MEMRES=''; UTS=''; USERNS=''
 IP4=''; IP6=''; CMDJ=''; EPJ=''
 j() { printf '%s' "${1:+$1,}$2"; }   # join JSON tokens with a comma
@@ -201,7 +203,10 @@ while IFS= read -r line; do
     NAME) unq "$rest"; NAME="\"${u#/}\"" ;;
     IMAGE) IMAGE=$rest ;;
     STATE) STATE=$rest ;;
-    ENV) case "$I_ENV" in *"$nl$rest$nl"*) ;; *) ENVS=$(j "$ENVS" "$rest") ;; esac ;;
+    ENV) case "$I_ENV" in *"$nl$rest$nl"*) ;; *)
+        unq "$rest"
+        if [ "$UNR_MAN" = dockerman ] && unraid_injected_env "${u%%=*}"; then UNR_ENV=$(j "$UNR_ENV" "\"$u (set by Unraid)\"")
+        else ENVS=$(j "$ENVS" "$rest"); fi ;; esac ;;
     CMDJ) CMDJ=$rest ;;
     EPJ) EPJ=$rest ;;
     CMD) CMDT=$(j "$CMDT" "$rest") ;;
@@ -326,6 +331,9 @@ is_int "$STOPTO" && STOPTO_OUT="\"$STOPTO\"" || STOPTO_OUT='""'
 # restart policy
 unq "$RP"; rpname=$u
 case "$rpname" in ''|no) restart=no ;; on-failure) restart=on-failure ;; always|unless-stopped) restart=$rpname ;; *) restart=no ;; esac
+# On Unraid a container on its autostart list is meant to keep running even when Docker's own policy says "no" (Unraid's own update
+# recreates it that way): show it as kept running, so saving the form does not take it off the list. Choosing "no" still does.
+[ "$restart" = no ] && unraid_autostart_listed "$name" && restart=unless-stopped
 # limits
 memory=''
 if is_int "$MEM" && [ "$MEM" -gt 0 ]; then
@@ -371,6 +379,7 @@ unq "$USERNS"; [ "$u" != host ] || UNM="${UNM:+$UNM, }host user namespace"
 PRES_OUT=''
 [ -z "$COMPOSE" ] || PRES_OUT=$COMPOSE
 [ -z "$PRES" ] || PRES_OUT=$(j "$PRES_OUT" "$PRES")
+[ -z "$UNR_ENV" ] || PRES_OUT=$(j "$PRES_OUT" "$UNR_ENV")
 if [ "$rpname" = on-failure ] && is_int "$RPN" && [ "$RPN" -gt 0 ]; then PRES_OUT=$(j "$PRES_OUT" "\"restart on-failure max retries $RPN\""); fi
 is_int "$SHM" && [ "$SHM" -gt 0 ] && [ "$SHM" -ne 67108864 ] && PRES_OUT=$(j "$PRES_OUT" "\"--shm-size=$SHM\"")
 case "$OOM" in 0|''|*[!0-9-]*) ;; *) PRES_OUT=$(j "$PRES_OUT" "\"--oom-score-adj=$OOM\"") ;; esac
