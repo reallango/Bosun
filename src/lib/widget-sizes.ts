@@ -1,5 +1,5 @@
 import type { GridBreakpoint, GridRect, WidgetLayouts } from '@/types/dashboard';
-import { allows, loosest, readMinSizes, scaleOptions, type MinSize } from '@/lib/widgets/min-sizes';
+import { allows, loosest, nearestAllowed, pixelScaleOptions, readMinSizes, REFERENCE_GEOMETRY, type GridGeometry, type MinSize } from '@/lib/widgets/min-sizes';
 
 // Size presets for widgets on the fine 48-column grid. Two fine columns and one margin equal one old column.
 
@@ -150,6 +150,23 @@ export const GRID_MARGIN: Record<GridBreakpoint, [number, number]> = {
   xxs: [8, 8],
 };
 
+/**
+ * The grid geometry at a breakpoint for a container `width` (the breakpoint's own minimum width when the width is not known).
+ * The width is rounded down to a multiple of 16 px, so floors only change in steps while a window is being resized, and
+ * never come out smaller than the pixels they stand for.
+ */
+export function geometryFor(bp: GridBreakpoint, width?: number): GridGeometry {
+  const known = typeof width === 'number' && Number.isFinite(width) && width > 0;
+  const raw = known ? width : Math.max(GRID_BREAKPOINTS[bp], 320);
+  return {
+    width: bp === 'lg' && !known ? REFERENCE_GEOMETRY.width : Math.max(64, Math.floor(raw / 16) * 16),
+    cols: GRID_COLS[bp],
+    margin: GRID_MARGIN[bp][0],
+    rowHeight: GRID_ROW_HEIGHT[bp],
+    padding: 4,
+  };
+}
+
 /** Breakpoints where widgets are stacked in a single full-width column. */
 export const STACKED_BREAKPOINTS: GridBreakpoint[] = ['xs', 'xxs'];
 
@@ -173,6 +190,8 @@ export interface LayoutSource {
 
 export interface GridItem extends GridRect {
   i: string;
+  /** True when the stored or derived size was below this screen's pixel floor, so the item was made larger to fit. */
+  adjusted?: boolean;
   minW?: number;
   minH?: number;
   /** The scaled alternative footprints; react-grid-layout uses loosest(minSizes) as minW/minH. */
@@ -231,23 +250,39 @@ function fitRect(r: GridRect, cols: number, maxW?: number, maxH?: number): GridR
 }
 
 /**
+ * Make an item at least as large as the nearest of its pixel floors. A size saved on a larger screen, or derived from it by
+ * scaling the columns, can be narrower or shorter in pixels than a widget needs here; it grows to the closest allowed shape
+ * (the dimension that is short first) and keeps to the screen's edge. The grid then moves whatever it now overlaps down.
+ */
+function fitToFloors(item: GridItem, cols: number): GridItem {
+  const options = item.minSizes;
+  if (!options?.length || allows(options, item.w, item.h)) return item;
+  const near = nearestAllowed(options, item.w, item.h, 'w');
+  const w = clamp(near.w, 1, Math.min(cols, item.maxW ?? cols));
+  const h = item.maxH ? Math.min(near.h, item.maxH) : near.h;
+  if (w === item.w && h === item.h) return item;
+  return { ...item, w, h, x: clamp(item.x, 0, cols - w), adjusted: true };
+}
+
+/**
  * Layout for one breakpoint: saved per-breakpoint rect if present, otherwise
  * derived from lg (scaled horizontally; stacked full width on xs/xxs).
  */
-export function layoutForBreakpoint(widgets: LayoutSource[], bp: GridBreakpoint): GridItem[] {
+export function layoutForBreakpoint(widgets: LayoutSource[], bp: GridBreakpoint, width?: number): GridItem[] {
   const cols = GRID_COLS[bp];
+  const geometry = geometryFor(bp, width);
 
   if (bp === 'lg') {
     // An lg layout someone arranged on an lg screen (`layouts.lg`) wins over the base layout, which follows the last edit.
     return widgets.map(w => {
       const options = minOptionsOf(w);
-      const minSizes = options ? scaleOptions(options, cols) : undefined;
+      const minSizes = options ? pixelScaleOptions(options, geometry) : undefined;
       const floor = minSizes ? loosest(minSizes) : null;
       const minW = floor?.w;
       const maxW = scaleMax(w.grid_max_w, cols, minW);
       const maxH = maxHeight(w.grid_max_h);
       const minH = floor ? Math.min(floor.h, maxH ?? Infinity) : undefined;
-      return { i: w.id, ...fitRect(w.layouts?.lg ?? lgRect(w), cols, maxW, maxH), minW, minH, minSizes, maxW, maxH };
+      return fitToFloors({ i: w.id, ...fitRect(w.layouts?.lg ?? lgRect(w), cols, maxW, maxH), minW, minH, minSizes, maxW, maxH }, cols);
     });
   }
 
@@ -262,12 +297,16 @@ export function layoutForBreakpoint(widgets: LayoutSource[], bp: GridBreakpoint)
     return ordered.map(w => {
       const maxH = maxHeight(w.grid_max_h);
       const options = minOptionsOf(w);
-      const minSizes = options ? scaleOptions(options, cols) : undefined;
+      const minSizes = options ? pixelScaleOptions(options, geometry) : undefined;
       // Full width always fits every option, so the floor is the shortest of them.
       const fits = minSizes?.filter(option => option.w <= cols).map(option => option.h) ?? [];
       const minH = fits.length ? Math.min(...fits) : undefined;
       const saved = w.layouts?.[bp];
-      if (saved) return { i: w.id, ...fitRect(saved, cols, undefined, maxH), minH, minSizes, maxH };
+      if (saved) {
+        const rect = fitRect(saved, cols, undefined, maxH);
+        const h = Math.max(rect.h, Math.min(minH ?? 0, maxH ?? Infinity));
+        return { i: w.id, ...rect, h, ...(h !== rect.h ? { adjusted: true } : {}), minH, minSizes, maxH };
+      }
       // A widget may say how tall it wants to be on a phone; the rest keep the 6-24 row clamp.
       const wanted = w.phone_height && w.phone_height > 0
         ? clamp(int(w.phone_height, 6), 1, 96)
@@ -282,14 +321,14 @@ export function layoutForBreakpoint(widgets: LayoutSource[], bp: GridBreakpoint)
   const factor = cols / BASE_COLS;
   return widgets.map(w => {
     const options = minOptionsOf(w);
-    const minSizes = options ? scaleOptions(options, cols) : undefined;
+    const minSizes = options ? pixelScaleOptions(options, geometry) : undefined;
     const floor = minSizes ? loosest(minSizes) : null;
     const minW = floor?.w;
     const maxW = scaleMax(w.grid_max_w, cols, minW);
     const maxH = maxHeight(w.grid_max_h);
     const minH = floor ? Math.min(floor.h, maxH ?? Infinity) : undefined;
     const saved = w.layouts?.[bp];
-    if (saved) return { i: w.id, ...fitRect(saved, cols, maxW, maxH), minW, minH, minSizes, maxW, maxH };
+    if (saved) return fitToFloors({ i: w.id, ...fitRect(saved, cols, maxW, maxH), minW, minH, minSizes, maxW, maxH }, cols);
     const r = lgRect(w);
     // Scale both edges (not x and w separately) so widgets that touch on lg
     // still touch instead of overlapping after rounding, which would make the
@@ -299,7 +338,7 @@ export function layoutForBreakpoint(widgets: LayoutSource[], bp: GridBreakpoint)
     const width = clamp(right - left, Math.min(cols, Math.max(2, minW ?? 0)), Math.min(cols, maxW ?? cols));
     const x = clamp(left, 0, cols - width);
     const h = maxH ? Math.min(r.h, maxH) : r.h;
-    return { i: w.id, x, y: r.y, w: width, h, minW, minH, minSizes, maxW, maxH };
+    return fitToFloors({ i: w.id, x, y: r.y, w: width, h, minW, minH, minSizes, maxW, maxH }, cols);
   });
 }
 
@@ -369,10 +408,11 @@ export const BREAKPOINT_LABELS: Record<GridBreakpoint, string> = {
   xxs: 'Phones',
 };
 
-export function buildResponsiveLayouts(widgets: LayoutSource[]): Record<GridBreakpoint, GridItem[]> {
+/** The layouts of every breakpoint; `width` is the measured container width, used for the breakpoint being shown. */
+export function buildResponsiveLayouts(widgets: LayoutSource[], width?: number, shown?: GridBreakpoint): Record<GridBreakpoint, GridItem[]> {
   const out = {} as Record<GridBreakpoint, GridItem[]>;
   (Object.keys(GRID_COLS) as GridBreakpoint[]).forEach(bp => {
-    out[bp] = layoutForBreakpoint(widgets, bp);
+    out[bp] = layoutForBreakpoint(widgets, bp, bp === shown ? width : undefined);
   });
   return out;
 }

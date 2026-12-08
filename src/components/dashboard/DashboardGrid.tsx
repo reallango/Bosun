@@ -109,20 +109,28 @@ export function DashboardGrid({
     };
   }), [safeWidgets, definitions]);
 
-  // Layouts for every breakpoint: saved per-breakpoint rects, otherwise derived from lg.
-  const derived = useMemo(() => buildResponsiveLayouts(sizedWidgets), [sizedWidgets]);
+  const { ref: containerRef, width } = useContainerWidth(safeWidgets.length > 0);
+  // Sticky: a width that moves a few pixels around a breakpoint (a scrollbar coming and going) keeps the size shown.
+  const shownRef = useRef<GridBreakpoint | null>(null);
+  const breakpoint = width > 0 ? stickyBreakpoint(width, shownRef.current) : breakpointForWidth(width);
+  if (width > 0) shownRef.current = breakpoint;
+
+  // Layouts for every breakpoint: saved per-breakpoint rects, otherwise derived from lg. Floors are pixels, so the size shown
+  // is built for the measured width: a widget that is too small for it here (a layout from a larger screen, or one scaled
+  // down to fewer columns) is made larger, and the grid moves what it now overlaps. Stepped by 16 px, so a window being
+  // dragged does not rebuild the layout on every pixel.
+  const stepWidth = width > 0 ? Math.floor(width / 16) * 16 : 0;
+  const derived = useMemo(
+    () => buildResponsiveLayouts(sizedWidgets, stepWidth || undefined, stepWidth ? breakpoint : undefined),
+    [sizedWidgets, stepWidth, breakpoint],
+  );
   const [layouts, setLayouts] = useState<Layouts>(derived);
   const layoutsRef = useRef(layouts);
   layoutsRef.current = layouts;
   useEffect(() => {
     setLayouts(derived);
   }, [derived]);
-
-  const { ref: containerRef, width } = useContainerWidth(safeWidgets.length > 0);
-  // Sticky: a width that moves a few pixels around a breakpoint (a scrollbar coming and going) keeps the size shown.
-  const shownRef = useRef<GridBreakpoint | null>(null);
-  const breakpoint = width > 0 ? stickyBreakpoint(width, shownRef.current) : breakpointForWidth(width);
-  if (width > 0) shownRef.current = breakpoint;
+  const adjustedCount = (derived[breakpoint] ?? []).filter(item => item.adjusted).length;
   // The grid picks its own size from `breakpoints`: the thresholds around the size chosen here, so both always agree.
   const gridBreakpoints = stickyBreakpoints(width > 0 ? breakpoint : null);
   const breakpointRef = useRef(breakpoint);
@@ -200,6 +208,11 @@ export function DashboardGrid({
   return (
     <div ref={containerRef} className="-mx-1 min-w-0" data-dashboard-id={dashboardId} data-breakpoint={breakpoint}>
       {editable && width > 0 && editBar?.(breakpoint, currentLayout)}
+      {editable && adjustedCount > 0 && (
+        <p className="mb-2 text-xs text-muted-foreground" data-testid="adjusted-note">
+          {adjustedCount === 1 ? '1 widget is' : `${adjustedCount} widgets are`} larger on this screen size so {adjustedCount === 1 ? 'it stays' : 'they stay'} readable. Drag the corner to change a size, or reset this size to start again from the base layout.
+        </p>
+      )}
       {width > 0 && (
       <Responsive
         width={width}

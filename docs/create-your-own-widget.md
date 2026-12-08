@@ -370,6 +370,11 @@ default.
 
 - Sizes in a manifest are in the old 24-column units and may use half steps (`3.5`, level 18). Instances store them
   doubled on a 48-column grid. Allowed values 0.5 to 48 in 0.5 steps.
+- Sizes are measured on the laptop grid (48 columns across a 1200 px wide dashboard, so a column is about 13 px, a gap 12 px and
+  a row 19 px). On other screen sizes the dashboard converts a floor to the columns and rows that give at least the same
+  pixels, so `3.5 x 2.5` is about the same room on a tablet, a laptop and an ultra-wide screen. When the screen size
+  changes, a widget that is smaller than its floor in pixels (a size saved on a larger screen, or scaled down to fewer
+  columns) is made larger to the nearest allowed shape.
 - `min_size` is a floor the dashboard will not let a person resize below. `min_sizes` (1-4 shapes) allows any size
   that reaches one shape in both dimensions (wide and short, or narrow and tall). No shape may be redundant and none
   may exceed `max_size`. `default_size` must satisfy at least one shape.

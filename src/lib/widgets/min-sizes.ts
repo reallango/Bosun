@@ -124,6 +124,59 @@ export function scaleOptions(options: readonly MinSize[], cols: number): MinSize
   })));
 }
 
+// ---------------------------------------------------------------------------
+// Floors in pixels
+//
+// A package states a floor in fine grid units, but what a widget needs is room on screen. The grid has a different number of
+// columns at each screen size, so the same count of units is a very different width: 12 units are about 290 px on a laptop,
+// 540 px on a 2200 px screen and 185 px on a tablet. The units a package declares are therefore anchored to the laptop
+// geometry below (a 1200 px wide grid, 48 columns); at another screen size they are converted to the number of columns and
+// rows that give at least the same pixels.
+// ---------------------------------------------------------------------------
+
+/** What the grid looks like at one width: the columns it has and how big they, the gaps and the rows are, in pixels. */
+export interface GridGeometry {
+  /** The width of the grid container. */
+  width: number;
+  cols: number;
+  margin: number;
+  rowHeight: number;
+  /** The container padding on each side. */
+  padding: number;
+}
+
+/** The laptop grid that a declared floor is measured on. */
+export const REFERENCE_GEOMETRY: GridGeometry = { width: 1200, cols: 48, margin: 12, rowHeight: 19, padding: 4 };
+
+const EPS = 1e-6;
+
+export function columnWidth(g: GridGeometry): number {
+  return (g.width - 2 * g.padding - (g.cols - 1) * g.margin) / g.cols;
+}
+
+/** The pixels a size takes on a geometry: its cells plus the gaps between them. */
+export function sizeInPixels(size: MinSize, g: GridGeometry = REFERENCE_GEOMETRY): MinSize {
+  return {
+    w: size.w * columnWidth(g) + (size.w - 1) * g.margin,
+    h: size.h * g.rowHeight + (size.h - 1) * g.margin,
+  };
+}
+
+/** The fewest columns and rows whose pixels reach `px` on a geometry (at most every column; at least one of each). */
+export function cellsForPixels(px: MinSize, g: GridGeometry): MinSize {
+  const cols = Math.ceil((px.w + g.margin) / (columnWidth(g) + g.margin) - EPS);
+  const rows = Math.ceil((px.h + g.margin) / (g.rowHeight + g.margin) - EPS);
+  return { w: clamp(cols, 1, g.cols), h: Math.max(1, rows) };
+}
+
+/**
+ * Declared floors (fine units on the laptop grid) as the cells that give the same pixels on `g`. On the laptop grid itself
+ * this is the identity.
+ */
+export function pixelScaleOptions(options: readonly MinSize[], g: GridGeometry): MinSize[] {
+  return dedupe(options.map(option => cellsForPixels(sizeInPixels(option), g)));
+}
+
 /** The options that apply to a look, falling back to the widget's own declaration. */
 export function effectiveMinSizes(
   widget: MinSizeDeclaration | null | undefined,
