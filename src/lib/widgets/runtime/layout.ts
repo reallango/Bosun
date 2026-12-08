@@ -232,7 +232,7 @@ const asLines = (v: unknown): string[] => (Array.isArray(v) ? v.map(x => String(
 const isRowsField = (f: EditorField): boolean => f.input === 'rows';
 const isListField = (f: EditorField): boolean => f.input === 'lines' || f.input === 'pairs';
 /** Fields that carry a value into the settings (no headings, no buttons, nothing marked transient). */
-export const carriesValue = (f: EditorField): boolean => f.input !== 'heading' && f.input !== 'button';
+export const carriesValue = (f: EditorField): boolean => f.input !== 'heading' && f.input !== 'button' && f.input !== 'catalog';
 const inSettings = (f: EditorField): boolean => carriesValue(f) && !f.transient;
 
 /** Options of a select field: its own list, or one built from a list in the context (a dataset). */

@@ -27,7 +27,13 @@ case "$network" in none|network=?*|bridge=?*|direct=?*) ;; *) fail 'invalid netw
 [ -r "$iso" ] || fail "the ISO is not readable by this account: $iso"
 lv_ready || exit 1
 have qemu-img || fail 'qemu-img is not installed; run the install action first'
-have virt-install || fail 'virt-install is not installed; run the install action first'
+# Unraid has no virt-install (and no pools): its domain XML is made here, and the VM lives in Unraid's VM folder.
+unraid=false; lv_unraid && unraid=true
+if [ "$unraid" = true ]; then
+  _why=$(lv_unraid_storage_problem) && fail "$_why"
+else
+  have virt-install || fail 'virt-install is not installed; run the install action first'
+fi
 run $virsh_cmd dominfo "$name" >/dev/null 2>&1 && fail "a VM named $name already exists"
 
 case "$ostype" in
@@ -44,6 +50,7 @@ esac
 
 vmdir=$(lv_vm_dir "$name")
 disk="$vmdir/$name.qcow2"
+[ "$unraid" = true ] && disk="$vmdir/vdisk1.qcow2"
 cleanup_failed() {
   $S rm -f "$disk" 2>/dev/null || true
   $S rmdir "$vmdir" 2>/dev/null || true
@@ -53,26 +60,34 @@ cleanup_failed() {
 $S mkdir -p "$vmdir" || fail "cannot create the VM folder $vmdir"
 $S qemu-img create -f qcow2 "$disk" "${disk_gb}G" >/dev/null 2>&1 || { cleanup_failed; fail 'cannot create the disk'; }
 
-set -- $S virt-install --connect qemu:///system --name "$name" --memory "$memory" --vcpus "$vcpus" \
-  --disk "path=$disk,format=qcow2,bus=virtio" --cdrom "$iso" --osinfo "$osinfo" --boot "$boot" \
-  --graphics 'vnc,listen=127.0.0.1' --video "$video" --input 'tablet,bus=usb' \
-  --noautoconsole --print-xml 1
-[ "$ostype" = win11 ] && set -- "$@" --tpm 'backend.type=emulator,model=tpm-crb'
-case "$network" in
-  none) set -- "$@" --network none ;;
-  network=*) set -- "$@" --network "network=${network#network=},model=virtio" ;;
-  bridge=*) set -- "$@" --network "bridge=${network#bridge=},model=virtio" ;;
-  direct=*) set -- "$@" --network "type=direct,source=${network#direct=},source_mode=bridge,model=virtio" ;;
-  *) fail 'a Hyper-V switch is not a libvirt network; pick a libvirt network, a host bridge, a direct NIC or none' ;;
-esac
-err=$(mktemp 2>/dev/null) || { cleanup_failed; fail 'cannot create a temporary file'; }
-xml=$( "$@" 2>"$err" )
-if [ -z "$xml" ]; then
-  _why=$(lv_error_reason "$err")
-  rm -f "$err"; cleanup_failed
-  fail "virt-install could not define the VM: ${_why:-no reason given}"
+if [ "$unraid" = true ]; then
+  uuid=$(cat "${VM_ROOT}/proc/sys/kernel/random/uuid" 2>/dev/null | tr -d '\r\n')
+  case "$uuid" in ????????-????-????-????-????????????) ;; *) cleanup_failed; fail 'cannot make an id for the VM' ;; esac
+  # libvirt writes the NVRAM next to the template copy only when its folder exists; Unraid's own VM Manager makes it first.
+  $S mkdir -p "${VM_ROOT}/etc/libvirt/qemu/nvram" 2>/dev/null || true
+  xml=$(lv_unraid_xml "$name" "$uuid" "$vcpus" "$memory" "$ostype" "$disk" "$iso" "$network")
+else
+  set -- $S virt-install --connect qemu:///system --name "$name" --memory "$memory" --vcpus "$vcpus" \
+    --disk "path=$disk,format=qcow2,bus=virtio" --cdrom "$iso" --osinfo "$osinfo" --boot "$boot" \
+    --graphics 'vnc,listen=127.0.0.1' --video "$video" --input 'tablet,bus=usb' \
+    --noautoconsole --print-xml 1
+  [ "$ostype" = win11 ] && set -- "$@" --tpm 'backend.type=emulator,model=tpm-crb'
+  case "$network" in
+    none) set -- "$@" --network none ;;
+    network=*) set -- "$@" --network "network=${network#network=},model=virtio" ;;
+    bridge=*) set -- "$@" --network "bridge=${network#bridge=},model=virtio" ;;
+    direct=*) set -- "$@" --network "type=direct,source=${network#direct=},source_mode=bridge,model=virtio" ;;
+    *) fail 'a Hyper-V switch is not a libvirt network; pick a libvirt network, a host bridge, a direct NIC or none' ;;
+  esac
+  err=$(mktemp 2>/dev/null) || { cleanup_failed; fail 'cannot create a temporary file'; }
+  xml=$( "$@" 2>"$err" )
+  if [ -z "$xml" ]; then
+    _why=$(lv_error_reason "$err")
+    rm -f "$err"; cleanup_failed
+    fail "virt-install could not define the VM: ${_why:-no reason given}"
+  fi
+  rm -f "$err"
 fi
-rm -f "$err"
 xmlf=$(mktemp 2>/dev/null) || { cleanup_failed; fail 'cannot create a temporary file'; }
 printf '%s\n' "$xml" > "$xmlf"
 err=$(mktemp 2>/dev/null) || { rm -f "$xmlf"; cleanup_failed; fail 'cannot create a temporary file'; }

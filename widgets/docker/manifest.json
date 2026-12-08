@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "docker",
   "name": "Docker Containers",
-  "version": "1.9.0",
+  "version": "1.12.2",
   "description": "Containers on the host with logs, a shell, start, stop and restart; edit a container, create containers and stacks (a compose file, or one from a Git repository), back containers and stacks up with restic (volumes, mapped folders, stack files and the image, with the pinned image version) and restore them, update containers and stacks to newer images with a health check and automatic rollback, a Shell page, a Shell look for a dashboard, and a Manage page for images, volumes, networks and backups.",
   "author": "Bosun",
   "requires": {
-    "api": 26
+    "api": 28
   },
   "permissions": [
     {
@@ -218,6 +218,11 @@
                 "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$",
                 "maxLength": 128
               }
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/unraid.sh"
+              ]
             }
           },
           "images": {
@@ -342,7 +347,8 @@
             },
             "include": {
               "linux": [
-                "scripts/lib/registry_login.sh"
+                "scripts/lib/registry_login.sh",
+                "scripts/lib/unraid.sh"
               ]
             }
           },
@@ -374,7 +380,8 @@
             },
             "include": {
               "linux": [
-                "scripts/lib/registry_login.sh"
+                "scripts/lib/registry_login.sh",
+                "scripts/lib/unraid.sh"
               ]
             }
           },
@@ -398,7 +405,8 @@
             },
             "include": {
               "linux": [
-                "scripts/lib/registry_login.sh"
+                "scripts/lib/registry_login.sh",
+                "scripts/lib/unraid.sh"
               ]
             }
           },
@@ -421,6 +429,11 @@
                 "maxLength": 20,
                 "default": "false"
               }
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/unraid.sh"
+              ]
             }
           },
           "image_pull": {
@@ -4488,6 +4501,22 @@
                 "param": "settings",
                 "fields": [
                   {
+                    "name": "h_catalog",
+                    "label": "Pick an app from a catalogue",
+                    "input": "heading",
+                    "collapsed": true,
+                    "tab": "basics"
+                  },
+                  {
+                    "name": "app_pick",
+                    "label": "App catalogue",
+                    "input": "catalog",
+                    "catalog": "app-sources",
+                    "transient": true,
+                    "help": "Fills in the form from the app's template (image, ports, folders, variables). Nothing is created until you press Create. Elevated options such as the Docker socket are left out unless you tick the box.",
+                    "tab": "basics"
+                  },
+                  {
                     "name": "h_import",
                     "label": "Import from a docker run command or a compose file",
                     "input": "heading",
@@ -5199,6 +5228,15 @@
             "description": "A stack is a Docker Compose project: write the compose file here, or deploy one from a Git repository (GitHub, GitLab, Gitea, your own server).",
             "blocks": [
               {
+                "type": "notice",
+                "level": "warning",
+                "text": "Docker Compose (the docker compose plugin) is not installed on this host, so a stack cannot be deployed from here. Hosts such as Unraid do not ship it; install it first, then open this dialog again.",
+                "when": {
+                  "field": "datasets.system.compose",
+                  "equals": false
+                }
+              },
+              {
                 "type": "editor",
                 "fields": [
                   {
@@ -5484,7 +5522,13 @@
                   "text": "yaml"
                 }
               }
-            ]
+            ],
+            "load": {
+              "system": {
+                "dataset": "system",
+                "args": {}
+              }
+            }
           },
           "stack_edit": {
             "kind": "dialog",
@@ -5497,9 +5541,22 @@
                 "args": {
                   "name": "context.name"
                 }
+              },
+              "system": {
+                "dataset": "system",
+                "args": {}
               }
             },
             "blocks": [
+              {
+                "type": "notice",
+                "level": "warning",
+                "text": "Docker Compose (the docker compose plugin) is not installed on this host, so a stack cannot be deployed from here. Hosts such as Unraid do not ship it; install it first, then open this dialog again.",
+                "when": {
+                  "field": "datasets.system.compose",
+                  "equals": false
+                }
+              },
               {
                 "type": "editor",
                 "fields": [

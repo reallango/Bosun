@@ -316,7 +316,10 @@ EOS
 done
 # The stored compose files of a Bosun-managed stack (never an external one, whose files only docker compose knows).
 if [ "$kind" = stack ] && [ "$stack_files" = true ]; then
-  DIR="$HOME/bosun-stacks/$name"
+# Stack folders. On Unraid $HOME is RAM, so they live on the flash in Compose Manager's projects folder (small files only).
+SDIR=$HOME/bosun-stacks
+if [ -f /etc/unraid-version ] && [ -d /boot/config/plugins ]; then SDIR=/boot/config/plugins/compose.manager/projects; fi
+  DIR="$SDIR/$name"
   if [ -d "$DIR" ]; then
     meta_get() { [ -f "$DIR/bosun.meta" ] || return 0; while IFS= read -r l; do case "$l" in "$1="*) printf '%s' "${l#*=}"; return 0 ;; esac; done < "$DIR/bosun.meta"; }
     mkdir -p "$tmp/stack" || fail 'cannot prepare the stack files'

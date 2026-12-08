@@ -4,6 +4,7 @@
 # shell or eval). Risky options (privileged, host namespaces, extra capabilities, devices, host paths such as /etc or the Docker
 # socket, host networking) are refused unless the parameter allow_risky is true.
 # Parameters: settings (text), allow_risky (true/false).
+unraid_adjust_settings
 # >>> settings parser (the same text in container_create.sh and container_recreate.sh; a test compares them)
 SETTINGS=$BOSUN_PARAM_settings
 nl='
@@ -294,5 +295,7 @@ fi
 echo 'PROGRESS 4/4'
 cname=$($D inspect --format '{{.Name}}' "$id" 2>/dev/null)
 cname=${cname#/}
+[ -z "$cname" ] || unraid_write_template "$cname"
+[ -z "$cname" ] || unraid_sync_autostart "$cname"
 echo "DONE created ${cname:-$id}"
 exit 0

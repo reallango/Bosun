@@ -96,6 +96,7 @@ function blockLevel(b: Obj, widgetDefault: Size | null): number {
         const cols = Array.isArray(f.columns) ? f.columns : [];
         for (const c of cols) if (isObj(c) && ['advanced', 'custom', 'validate'].some(k => given(c, k))) bump(14);
         if (given(f, 'conflict')) bump(14);
+        if (f.input === 'catalog') bump(28);
       }
       const submits = Array.isArray(b.submits) ? b.submits : [];
       for (const s of submits) if (isObj(s) && given(s, 'onlyWhenElevated')) bump(14);
@@ -236,8 +237,8 @@ describe('every bundled package declares the API level it uses', () => {
       const raw = JSON.parse(fs.readFileSync(path.join(widgetsDir(), id, 'manifest.json'), 'utf8')) as Obj;
       const needed = manifestLevel(raw);
       const declared = requiredApiLevel(isObj(raw.requires) ? (raw.requires as never) : undefined);
-      // Derived from the README's history table; 27 is the newest level this build knows.
-      expect(needed).toBeLessThanOrEqual(27);
+      // Derived from the README's history table; 28 is the newest level this build knows.
+      expect(needed).toBeLessThanOrEqual(28);
       expect(declared).toBeGreaterThanOrEqual(needed);
     });
   }

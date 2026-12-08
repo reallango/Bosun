@@ -188,7 +188,10 @@ lastline() { tr -d '\r' < "$errf" | sed '/^$/d' | tail -n 3 | tr '\n' ' ' | cut 
 umask 077
 nl='
 '
-DIR="$HOME/bosun-stacks/$name"
+# Stack folders. On Unraid $HOME is RAM, so they live on the flash in Compose Manager's projects folder (small files only).
+SDIR=$HOME/bosun-stacks
+if [ -f /etc/unraid-version ] && [ -d /boot/config/plugins ]; then SDIR=/boot/config/plugins/compose.manager/projects; fi
+DIR="$SDIR/$name"
 NEWDIR=0; [ -d "$DIR" ] || NEWDIR=1
 mkdir -p "$DIR" || fail 'cannot create the stack folder'
 GITFRESH=0; GITPREV=''

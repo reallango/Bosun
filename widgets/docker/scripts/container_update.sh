@@ -39,6 +39,7 @@ $D pull "$image" >/dev/null 2>"$errf" || { msg=$(lastline); fail "pulling $image
 newid=$($D image inspect --format '{{.Id}}' "$image" 2>"$errf") || fail "the pulled image $image could not be read: $(lastline)"
 case "$newid" in ''|*[!0-9a-zA-Z:]*) fail 'docker image inspect gave an unexpected answer' ;; esac
 if [ "$newid" = "$curid" ]; then
+  unraid_set_update_status "$image" "$name"
   echo 'PROGRESS 6/6'; echo "DONE already up to date: $name"; exit 0
 fi
 echo 'PROGRESS 2/6'; echo "[step] The image changed; reading the settings of $name"
@@ -452,6 +453,7 @@ if [ "$wasrun" = true ]; then
 fi
 $D start "$NEWID" >/dev/null 2>"$errf" || rollback "the new container could not be started: $(lastline)"
 if ! health_ok "$NEWID"; then rollback "$why"; fi
+unraid_set_update_status "$image" "$name"
 echo '[step] Removing the old container (the previous image is kept)'
 if $D rm -f "$BACKUP" >/dev/null 2>"$errf"; then
   echo 'PROGRESS 6/6'; echo "DONE updated $name"
