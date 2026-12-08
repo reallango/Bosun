@@ -15,7 +15,7 @@ import {
 } from '@/components/ui/dialog';
 import { useToast } from '@/components/ui/toast';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
-import { SIZE_PRESETS, SizePreset, sizePresetsFor } from '@/lib/widget-sizes';
+import { SIZE_PRESETS, SizePreset, sizePresetsFor, floorPresetsFor } from '@/lib/widget-sizes';
 import { nearestAllowed } from '@/lib/widgets/min-sizes';
 import { readJson } from '@/lib/api/readJson';
 import { WidgetConfigField } from '@/types/widget';
@@ -55,7 +55,7 @@ export function WidgetSettingsDialog({ widgetId, open, onOpenChange, onSave }: W
   const widgetMinSizes = Array.isArray(data?.widget_min_sizes) && data.widget_min_sizes.length
     ? data.widget_min_sizes
     : data?.widget_min_size ? [data.widget_min_size] : [];
-  const allowedPresets = sizePresetsFor(lookOptions ?? widgetMinSizes);
+  const allowedPresets = [...floorPresetsFor(lookOptions ?? widgetMinSizes), ...sizePresetsFor(lookOptions ?? widgetMinSizes)];
   // Keep a current size that the look no longer allows visible, without offering that preset again.
   const showCurrent = !!selectedSize && !allowedPresets.some(p => p.id === selectedSize.id);
   const sizeValue = selectedSize ? (showCurrent ? 'current' : selectedSize.id) : 'custom';
@@ -225,7 +225,7 @@ export function WidgetSettingsDialog({ widgetId, open, onOpenChange, onSave }: W
                     setSizeTouched(true);
                     if (e.target.value === 'current') return;
                     if (e.target.value === 'custom') { setSelectedSize(null); return; }
-                    const preset = SIZE_PRESETS.find(p => p.id === e.target.value);
+                    const preset = allowedPresets.find(p => p.id === e.target.value) ?? SIZE_PRESETS.find(p => p.id === e.target.value);
                     setSelectedSize(preset || null);
                   }}
                 >

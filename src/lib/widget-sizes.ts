@@ -38,6 +38,17 @@ export function sizePresetsFor(options: readonly MinSize[]): SizePreset[] {
   return SIZE_PRESETS.filter(preset => allows(options, preset.gridW, preset.gridH));
 }
 
+/**
+ * The allowed footprints themselves, for those that are not already a preset, smallest first. The presets start at 6x4, 8x6, 12x8,
+ * 16x10, so a look whose floor is 12x5 or 9x7 would otherwise never be offered its own smallest size in the Size list.
+ */
+export function floorPresetsFor(options: readonly MinSize[]): SizePreset[] {
+  return options
+    .filter(o => !SIZE_PRESETS.some(p => p.gridW === o.w && p.gridH === o.h))
+    .map(o => ({ id: `floor-${o.w}x${o.h}`, name: 'Smallest', gridW: o.w, gridH: o.h, description: `${o.w}x${o.h}` }))
+    .sort((a, b) => a.gridW * a.gridH - b.gridW * b.gridH);
+}
+
 // ---------------------------------------------------------------------------
 // Responsive grid scheme
 //
