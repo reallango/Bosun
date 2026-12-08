@@ -17,6 +17,7 @@
  */
 import { rqlite, rowsToObjects } from './rqlite-client';
 import { runMigrations } from './migrations';
+import { appVersion } from '@/lib/update/version';
 import { scaleWidgetGridRow } from './grid-scale';
 import { invalidateUserStatus } from '@/lib/auth/user-status';
 import { invalidateApiKeyCache } from '@/lib/auth/api-key-auth';
@@ -148,7 +149,7 @@ function buildMeta(
     format,
     formatVersion: BACKUP_FORMAT_VERSION,
     schemaVersion,
-    appVersion: process.env.npm_package_version || '0.1.0',
+    appVersion: appVersion(),
     exportedAt: new Date().toISOString(),
     nodeId: process.env.NODE_NAME || null,
     migrationIds,
