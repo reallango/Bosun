@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { layoutForBreakpoint, GRID_COLS, applyLayoutEdit, applyLayoutEverywhere, resetLayoutAt, toBaseRect, hasOwnLayout, sizePresetsFor, type LayoutSource } from './widget-sizes';
+import { layoutForBreakpoint, GRID_COLS, applyLayoutEdit, applyLayoutEverywhere, resetLayoutAt, toBaseRect, hasOwnLayout, sizePresetsFor, floorPresetsFor, type LayoutSource } from './widget-sizes';
 import type { GridBreakpoint } from '@/types/dashboard';
 
 const row = [0, 16, 32].map((x, i) => ({ id: `w${i}`, grid_x: x, grid_y: 0, grid_w: 16, grid_h: 10, grid_min_w: 4, grid_min_h: 4 }));
@@ -186,5 +186,17 @@ describe('alternative minimum footprints', () => {
   it('falls back to the single floor when a row has no option list', () => {
     expect(layoutForBreakpoint([alternatives({ grid_min_sizes: null, grid_min_w: 4, grid_min_h: 3 })], 'lg')[0])
       .toMatchObject({ minW: 4, minH: 3, minSizes: [{ w: 4, h: 3 }] });
+  });
+});
+
+describe('floorPresetsFor', () => {
+  it('offers each allowed footprint that is not already a preset, smallest first', () => {
+    expect(floorPresetsFor([{ w: 12, h: 5 }, { w: 9, h: 7 }, { w: 6, h: 9 }]).map(p => p.description)).toEqual(['6x9', '12x5', '9x7']);
+    expect(floorPresetsFor([{ w: 12, h: 8 }, { w: 16, h: 10 }])).toEqual([]);
+  });
+
+  it('gives each a unique id and its size, so choosing it sets exactly that size', () => {
+    const [p] = floorPresetsFor([{ w: 12, h: 5 }]);
+    expect(p).toMatchObject({ id: 'floor-12x5', gridW: 12, gridH: 5 });
   });
 });
