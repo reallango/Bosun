@@ -191,7 +191,7 @@ describe('alternative minimum footprints', () => {
 
 describe('floorPresetsFor', () => {
   it('offers each allowed footprint that is not already a preset, smallest first', () => {
-    expect(floorPresetsFor([{ w: 12, h: 5 }, { w: 9, h: 7 }, { w: 6, h: 9 }]).map(p => p.description)).toEqual(['6x9', '9x7', '12x5']);
+    expect(floorPresetsFor([{ w: 12, h: 5 }, { w: 9, h: 7 }, { w: 6, h: 9 }]).map(p => p.description)).toEqual(['6x9', '12x5', '9x7']);
     expect(floorPresetsFor([{ w: 12, h: 8 }, { w: 16, h: 10 }])).toEqual([]);
   });
 
