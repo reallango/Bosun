@@ -7,6 +7,7 @@
  */
 import { rqlite } from '../db/rqlite-client';
 import { getDatabaseHealth, DatabaseHealth } from './db-health';
+import { appVersion, bosunVersion } from '../update/version';
 
 export type ComponentStatus = 'ok' | 'error' | 'unknown';
 
@@ -21,6 +22,8 @@ export interface SystemHealth {
   timestamp: string;
   app: {
     version: string;
+    /** Short commit the image was built from, or "unknown" for a build on the host. */
+    commit: string;
     nodeVersion: string;
     uptimeSec: number;
     nodeId: string | null;
@@ -96,7 +99,8 @@ export async function getSystemHealth(): Promise<SystemHealth> {
     status,
     timestamp: new Date().toISOString(),
     app: {
-      version: process.env.npm_package_version || '0.1.0',
+      version: appVersion(),
+      commit: bosunVersion().short,
       nodeVersion: process.version,
       uptimeSec: Math.round(process.uptime()),
       nodeId: database.nodeId,

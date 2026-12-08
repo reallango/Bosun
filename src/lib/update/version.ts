@@ -21,5 +21,15 @@ export function bosunVersion(): BosunVersion {
   return { commit, short: commit === 'unknown' ? 'unknown' : commit.slice(0, 7), channel, version: validVersion(process.env.BOSUN_VERSION) };
 }
 
+/**
+ * The release version to report in health and backup files: the image's BOSUN_VERSION, else the package version when the process
+ * was started by npm, else "unknown". (The old fallback of "0.1.0" made every container started without npm report that.)
+ */
+export function appVersion(): string {
+  const built = bosunVersion().version;
+  if (built !== 'unknown') return built;
+  return validVersion(process.env.npm_package_version);
+}
+
 /** The image tag the workflow gives a commit. */
 export const commitTag = (commit: string) => `sha-${commit.slice(0, 7)}`;
