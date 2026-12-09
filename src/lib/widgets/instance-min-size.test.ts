@@ -81,9 +81,29 @@ describe('lowering the minimum stored on widget instances', () => {
     // The same instance on a look without a floor follows the package's new minimum.
     const tiles = row({ grid_min_w: 8, grid_min_h: 6, config: JSON.stringify({ look: 'tiles' }) });
     expect(minSizeStatements([tiles], declared(4, 3), looks)).toEqual([update(4, 3, [{ w: 4, h: 3 }])]);
-    // No stored settings (or unreadable ones) fall back to the package's minimum.
+    // No stored settings (or unreadable ones) mean the default look, which here has no floor of its own.
     expect(minSizeStatements([row({ grid_min_w: 8, grid_min_h: 6, config: 'nonsense' })], declared(4, 3), looks)[0].params).toEqual([4, 3, JSON.stringify([{ w: 4, h: 3 }]), 'w1']);
     expect(minSizeStatements([row({ grid_min_w: 8, grid_min_h: 6 })], declared(4, 3), looks)[0].params).toEqual([4, 3, JSON.stringify([{ w: 4, h: 3 }]), 'w1']);
+  });
+
+  it('gives an instance with no look of its own the floors of the package default look', () => {
+    // OS Update Check: the package says 3x2 (6x4 here) but its default "tiles" look needs 12x6 or 6x8. A widget added today
+    // gets those; one added before the look existed (settings `{}`) used to keep the looser 6x4 across every upgrade.
+    const looks = new Map([['cpu_memory', {
+      default: 'tiles',
+      options: [
+        { id: 'tiles', label: 'Tiles', min_sizes: [{ w: 12, h: 6 }, { w: 6, h: 8 }] },
+        { id: 'details', label: 'Details', min_size: { w: 8, h: 4 } },
+      ],
+    }]]);
+    const expected = update(6, 6, [{ w: 12, h: 6 }, { w: 6, h: 8 }]);
+    for (const config of [undefined, '{}', 'nonsense', JSON.stringify({ look: 'gone' }), JSON.stringify({ look: 'tiles' })]) {
+      expect(minSizeStatements([row({ grid_min_w: 6, grid_min_h: 4, config })], declared(6, 4), looks), String(config)).toEqual([expected]);
+    }
+    // An instance on another look keeps that look's floor, and one already on the default look's floors is left alone.
+    expect(minSizeStatements([row({ grid_min_w: 6, grid_min_h: 4, config: JSON.stringify({ look: 'details' }) })], declared(6, 4), looks))
+      .toEqual([update(8, 4, [{ w: 8, h: 4 }])]);
+    expect(minSizeStatements([row({ grid_min_w: 6, grid_min_h: 6, grid_min_sizes: JSON.stringify([{ w: 12, h: 6 }, { w: 6, h: 8 }]), config: '{}' })], declared(6, 4), looks)).toEqual([]);
   });
 
   it('adopts the alternative options of the package, looser or stricter', () => {
