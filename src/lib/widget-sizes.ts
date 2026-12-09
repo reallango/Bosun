@@ -254,8 +254,8 @@ function fitRect(r: GridRect, cols: number, maxW?: number, maxH?: number): GridR
 /**
  * Make an item at least as large as one of its pixel floors. A size saved on a larger screen, or derived from it by scaling
  * the columns, can be narrower or shorter in pixels than a widget needs here. It first grows TALLER inside the columns it
- * already has (a narrower, taller allowed shape), so it keeps its place in the row and nothing around it has to move; only
- * when no allowed shape fits those columns does it widen, to the closest allowed shape.
+ * already has (a narrower, taller allowed shape) when that costs only a few rows, so it keeps its place in the row and nothing
+ * around it has to move; otherwise it widens, to the closest allowed shape.
  */
 function fitToFloors(item: GridItem, cols: number): GridItem {
   const options = item.minSizes;
@@ -264,7 +264,9 @@ function fitToFloors(item: GridItem, cols: number): GridItem {
     .filter(option => option.w <= item.w && (!item.maxH || Math.max(item.h, option.h) <= item.maxH))
     .map(option => Math.max(item.h, option.h))
     .sort((a, b) => a - b)[0];
-  if (tall !== undefined) return { ...item, h: tall, adjusted: true };
+  // Taller only while that is a modest change (a few rows); a widget that would have to double its height widens instead,
+  // and the neighbours it runs into are moved over (settleRows).
+  if (tall !== undefined && tall - item.h <= Math.max(3, Math.ceil(item.h * 0.4))) return { ...item, h: tall, adjusted: true };
   const near = nearestAllowed(options, item.w, item.h, 'w');
   const w = clamp(near.w, 1, Math.min(cols, item.maxW ?? cols));
   const h = item.maxH ? Math.min(near.h, item.maxH) : near.h;

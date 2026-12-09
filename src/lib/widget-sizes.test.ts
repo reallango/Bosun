@@ -326,3 +326,14 @@ describe('two columns on a wide phone', () => {
     expect(items.find(item => item.i === 'a')).toMatchObject({ x: 0, w: 8, h: 10 });
   });
 });
+
+describe('taller only when it is a small change', () => {
+  it('widens a widget instead of nearly tripling its height, and moves the neighbour over', () => {
+    // 16x7 on the base grid with a wide option (16x6) and a very tall one (6x16): the tall one is nine rows more.
+    const gauges: LayoutSource = { id: 'g', grid_x: 8, grid_y: 0, grid_w: 16, grid_h: 7, grid_min_sizes: '[{"w":16,"h":6},{"w":6,"h":16}]' };
+    const side: LayoutSource = { id: 's', grid_x: 24, grid_y: 0, grid_w: 16, grid_h: 7, grid_min_sizes: '[{"w":6,"h":6}]' };
+    const [g, s] = layoutForBreakpoint([gauges, side], 'md', 1104);
+    expect(g.h).toBeLessThanOrEqual(8);
+    expect(g.x + g.w).toBeLessThanOrEqual(s.x);
+  });
+});
