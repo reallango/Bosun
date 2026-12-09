@@ -72,7 +72,12 @@ export function minSizeStatements(
   for (const row of rows) {
     const widgetOptions = declared.get(row.widget_type);
     if (!widgetOptions) continue;
-    const options = lookMinSizes(looks?.get(row.widget_type), selectedLook(row)) ?? widgetOptions;
+    // An instance with no look of its own (or one the package no longer has) is drawn with the package's default look, so
+    // that is the look whose floors it follows, like a widget added today.
+    const spec = looks?.get(row.widget_type);
+    const saved = selectedLook(row);
+    const look = saved && spec?.options.some(option => option.id === saved) ? saved : spec?.default;
+    const options = lookMinSizes(spec, look) ?? widgetOptions;
     const floor = loosest(options);
     if (!floor) continue;
     const stored = row.grid_min_sizes ?? null;
