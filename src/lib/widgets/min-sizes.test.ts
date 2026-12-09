@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   allows, dedupe, dominates, draggedDimension, effectiveMinSizes, loosest, minSizesProblem,
-  nearestAllowed, readMinSizes, scaleOptions,
+  nearestAllowed, readMinSizes, scaleOptions, cellsForPixels, columnWidth, pixelScaleOptions, sizeInPixels, REFERENCE_GEOMETRY,
 } from './min-sizes';
 
 const options = [{ w: 6, h: 4 }, { w: 3, h: 7 }];
@@ -97,5 +97,39 @@ describe('minSizesProblem', () => {
     expect(minSizesProblem([{ w: 6, h: 4 }, { w: 4, h: 4 }])).toMatch(/redundant/);
     expect(minSizesProblem(options, { defaultSize: { w: 3, h: 4 } })).toMatch(/default_size/);
     expect(minSizesProblem(options, { defaultSize: { w: 3, h: 7 } })).toBeNull();
+  });
+});
+
+describe('floors in pixels', () => {
+  const geometry = (width: number, cols: number, margin: number, rowHeight = 19) => ({ width, cols, margin, rowHeight, padding: 4 });
+
+  it('is the identity on the laptop grid the units are declared on', () => {
+    const sizes = [{ w: 12, h: 5 }, { w: 9, h: 7 }, { w: 6, h: 9 }, { w: 1, h: 1 }, { w: 48, h: 30 }];
+    expect(sizes.map(size => cellsForPixels(sizeInPixels(size), REFERENCE_GEOMETRY))).toEqual(sizes);
+  });
+
+  it('needs more columns where the columns are narrower and fewer where they are wider', () => {
+    const [laptop] = pixelScaleOptions([{ w: 12, h: 5 }], REFERENCE_GEOMETRY);
+    const [tablet] = pixelScaleOptions([{ w: 12, h: 5 }], geometry(768, 24, 10));
+    const [wide] = pixelScaleOptions([{ w: 12, h: 5 }], geometry(2200, 72, 16, 20));
+    expect(laptop.w).toBe(12);
+    expect(tablet.w).toBeGreaterThan(laptop.w * 0.75 - 1);   // 24 columns on 768 px: each is 22 px, so 10 of them
+    expect(wide.w).toBeLessThan(laptop.w);                    // 72 columns on 2200 px: each is 15 px, so 10 of them
+  });
+
+  it('keeps the pixels at or above what was asked for, never below', () => {
+    for (const g of [geometry(768, 24, 10), geometry(996, 40, 10), geometry(1600, 60, 14), geometry(2200, 72, 16, 20), geometry(3000, 72, 16, 20)]) {
+      const [cells] = pixelScaleOptions([{ w: 12, h: 5 }], g);
+      const got = sizeInPixels(cells, g);
+      const want = sizeInPixels({ w: 12, h: 5 });
+      expect(got.w).toBeGreaterThanOrEqual(want.w - 0.5);
+      expect(got.h).toBeGreaterThanOrEqual(want.h - 0.5);
+    }
+  });
+
+  it('never asks for more columns than there are, and merges options that become the same', () => {
+    expect(pixelScaleOptions([{ w: 48, h: 5 }], geometry(320, 4, 8, 18))[0].w).toBe(4);
+    expect(columnWidth(REFERENCE_GEOMETRY)).toBeCloseTo(13.08, 1);
+    expect(pixelScaleOptions([{ w: 12, h: 5 }, { w: 12, h: 5 }], REFERENCE_GEOMETRY)).toHaveLength(1);
   });
 });

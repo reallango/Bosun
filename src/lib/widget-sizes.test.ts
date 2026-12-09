@@ -1,4 +1,5 @@
 import { describe, it, expect } from 'vitest';
+import { allows } from '@/lib/widgets/min-sizes';
 import { layoutForBreakpoint, GRID_COLS, applyLayoutEdit, applyLayoutEverywhere, resetLayoutAt, toBaseRect, hasOwnLayout, sizePresetsFor, floorPresetsFor, type LayoutSource } from './widget-sizes';
 import type { GridBreakpoint } from '@/types/dashboard';
 
@@ -162,24 +163,33 @@ describe('alternative minimum footprints', () => {
     grid_min_sizes: JSON.stringify([{ w: 6, h: 4 }, { w: 3, h: 7 }]), ...over,
   });
 
-  it('puts every scaled option on the item and uses the loosest floor for RGL', () => {
+  it('puts every option, converted to the pixels it stands for, on the item and uses the loosest floor for RGL', () => {
+    // The laptop grid is the reference, so it keeps the declared units; other sizes need the columns and rows with the same pixels.
     expect(layoutForBreakpoint([alternatives()], 'lg')[0]).toMatchObject({
       minW: 3, minH: 4, minSizes: [{ w: 6, h: 4 }, { w: 3, h: 7 }],
     });
     expect(layoutForBreakpoint([alternatives()], 'xl')[0]).toMatchObject({
-      minW: 4, minH: 4, minSizes: [{ w: 8, h: 4 }, { w: 4, h: 7 }],
+      minW: 3, minH: 4, minSizes: [{ w: 6, h: 4 }, { w: 3, h: 7 }],
     });
     expect(layoutForBreakpoint([alternatives()], 'md')[0]).toMatchObject({
-      minW: 4, minH: 4, minSizes: [{ w: 6, h: 4 }, { w: 4, h: 7 }],
+      minW: 3, minH: 5, minSizes: [{ w: 6, h: 5 }, { w: 3, h: 8 }],
     });
     expect(layoutForBreakpoint([alternatives()], 'sm')[0]).toMatchObject({
-      minW: 2, minH: 4, minSizes: [{ w: 4, h: 4 }, { w: 2, h: 7 }],
+      minW: 3, minH: 5, minSizes: [{ w: 5, h: 5 }, { w: 3, h: 8 }],
     });
+  });
+
+  it('does not grow a floor with the number of columns: the same pixels on an extra-wide screen are fewer columns', () => {
+    const wide = layoutForBreakpoint([alternatives({ grid_min_sizes: '[{"w":12,"h":5}]', grid_min_w: 12, grid_min_h: 5 })], 'xxl')[0];
+    expect(wide.minSizes).toEqual([{ w: 10, h: 5 }]);
+    // and fewer still as the window gets wider, because each column is wider
+    const wider = layoutForBreakpoint([alternatives({ grid_min_sizes: '[{"w":12,"h":5}]', grid_min_w: 12, grid_min_h: 5 })], 'xxl', 2600)[0];
+    expect(wider.minSizes).toEqual([{ w: 9, h: 5 }]);
   });
 
   it('uses the shortest option as the stacked height floor', () => {
     expect(layoutForBreakpoint([alternatives({ grid_h: 1 })], 'xxs')[0]).toMatchObject({
-      w: GRID_COLS.xxs, minH: 4, minSizes: [{ w: 2, h: 4 }],
+      w: GRID_COLS.xxs, minH: 5, minSizes: [{ w: 2, h: 5 }, { w: 1, h: 9 }],
     });
   });
 
@@ -198,5 +208,44 @@ describe('floorPresetsFor', () => {
   it('gives each a unique id and its size, so choosing it sets exactly that size', () => {
     const [p] = floorPresetsFor([{ w: 12, h: 5 }]);
     expect(p).toMatchObject({ id: 'floor-12x5', gridW: 12, gridH: 5 });
+  });
+});
+
+describe('adjusting to the pixel floors when the screen size changes', () => {
+  const tiles = (over: Partial<LayoutSource> = {}): LayoutSource => ({
+    id: 't', grid_x: 0, grid_y: 0, grid_w: 12, grid_h: 6, grid_min_w: 6, grid_min_h: 5,
+    grid_min_sizes: '[{"w":12,"h":5},{"w":9,"h":7},{"w":6,"h":9}]', ...over,
+  });
+
+  it('leaves a widget that already meets the floor alone', () => {
+    const item = layoutForBreakpoint([tiles()], 'lg')[0];
+    expect(item).toMatchObject({ w: 12, h: 6 });
+    expect(item.adjusted).toBeUndefined();
+  });
+
+  it('makes a widget larger on a smaller screen, where the scaled columns are fewer pixels than it needs', () => {
+    // 12 of 48 columns scale to 6 of 24 on a tablet: about 185 px, below the 290 px the widget needs.
+    const item = layoutForBreakpoint([tiles()], 'sm')[0];
+    expect(item.adjusted).toBe(true);
+    // it grows to the nearest allowed shape (here the narrower, taller one), not necessarily the widest
+    expect(allows(item.minSizes ?? [], item.w, item.h)).toBe(true);
+    expect(item.x + item.w).toBeLessThanOrEqual(GRID_COLS.sm);
+  });
+
+  it('adjusts a size saved for a larger screen to the screen being shown', () => {
+    const item = layoutForBreakpoint([tiles({ layouts: { md: { x: 30, y: 0, w: 4, h: 3 } } })], 'md')[0];
+    expect(item.adjusted).toBe(true);
+    expect(item.x + item.w).toBeLessThanOrEqual(GRID_COLS.md);
+    expect(item.w * 1).toBeGreaterThanOrEqual(6);
+  });
+
+  it('raises a stacked widget that is shorter than its floor', () => {
+    const item = layoutForBreakpoint([tiles({ layouts: { xxs: { x: 0, y: 0, w: 4, h: 2 } } })], 'xxs')[0];
+    expect(item.adjusted).toBe(true);
+    expect(item.h).toBeGreaterThanOrEqual(5);
+  });
+
+  it('flags nothing adjusted on an extra-wide screen, where the same widget has more room than it needs', () => {
+    expect(layoutForBreakpoint([tiles()], 'xxl')[0].adjusted).toBeUndefined();
   });
 });
