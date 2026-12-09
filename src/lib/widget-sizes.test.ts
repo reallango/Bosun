@@ -249,3 +249,91 @@ describe('adjusting to the pixel floors when the screen size changes', () => {
     expect(layoutForBreakpoint([tiles()], 'xxl')[0].adjusted).toBeUndefined();
   });
 });
+
+describe('keeping the order of a row when widgets have to grow', () => {
+  const sizes = '[{"w":12,"h":5},{"w":9,"h":7},{"w":6,"h":9}]';
+  const tile = (id: string, x: number, w: number, y = 0, h = 5): LayoutSource =>
+    ({ id, grid_x: x, grid_y: y, grid_w: w, grid_h: h, grid_min_w: 6, grid_min_h: 5, grid_min_sizes: sizes });
+  const list = (id: string, x: number, w: number, y = 5): LayoutSource =>
+    ({ id, grid_x: x, grid_y: y, grid_w: w, grid_h: 19, grid_min_w: 8, grid_min_h: 6, grid_min_sizes: '[{"w":8,"h":6}]' });
+  // The Docker dashboard: three tiles over three lists, 14 + 14 + 13 of the 48 columns.
+  const docker = [tile('t1', 0, 14), tile('t2', 14, 14), tile('t3', 28, 13), list('l1', 0, 14), list('l2', 14, 14), list('l3', 28, 13)];
+  const overlap = (a: { x: number; y: number; w: number; h: number }, b: { x: number; y: number; w: number; h: number }) =>
+    a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h;
+
+  it('grows a widget taller inside its own columns instead of widening it into its neighbour', () => {
+    const tablet = layoutForBreakpoint(docker, 'sm', 912);
+    const [t1, t2, t3] = ['t1', 't2', 't3'].map(id => tablet.find(item => item.i === id)!);
+    expect(t1.adjusted).toBe(true);
+    expect(t1.h).toBeGreaterThan(5 * 2 - 4);
+    // all three stay side by side in one row, at the top
+    expect([t1.y, t2.y, t3.y]).toEqual([0, 0, 0]);
+    expect(t1.x + t1.w).toBeLessThanOrEqual(t2.x);
+    expect(t2.x + t2.w).toBeLessThanOrEqual(t3.x);
+    for (const item of tablet) expect(allows(item.minSizes ?? [], item.w, item.h)).toBe(true);
+  });
+
+  it('keeps the widgets of a row side by side, so the grid only has to move the row below down', () => {
+    for (const [bp, width] of [['sm', 912], ['md', 1104], ['lg', 1584], ['xl', 1600], ['xxl', 2224]] as const) {
+      const items = layoutForBreakpoint(docker, bp, width);
+      for (const row of [['t1', 't2', 't3'], ['l1', 'l2', 'l3']]) {
+        const cells = row.map(id => items.find(item => item.i === id)!);
+        for (let a = 0; a < cells.length; a++) for (let b = a + 1; b < cells.length; b++) {
+          expect(overlap(cells[a], cells[b]), `${bp}: ${cells[a].i} / ${cells[b].i}`).toBe(false);
+        }
+        expect(new Set(cells.map(cell => cell.y)).size, `${bp}: ${row.join()} start at one height`).toBe(1);
+      }
+    }
+  });
+
+  it('moves the next widget over when one has to widen, and narrows it only as far as its floor allows', () => {
+    // Two 5-column list widgets that cannot be taller than 6 rows; the first needs 8 columns.
+    const widgets: LayoutSource[] = [
+      { id: 'a', grid_x: 0, grid_y: 0, grid_w: 5, grid_h: 6, grid_max_h: 6, grid_min_sizes: '[{"w":16,"h":6}]' },
+      { id: 'b', grid_x: 5, grid_y: 0, grid_w: 5, grid_h: 6, grid_max_h: 6, grid_min_sizes: '[{"w":8,"h":6}]' },
+    ];
+    const [a, b] = layoutForBreakpoint(widgets, 'lg');
+    expect(a.w).toBeGreaterThanOrEqual(16);
+    expect(b.x).toBe(a.x + a.w);
+    expect(overlap(a, b)).toBe(false);
+  });
+});
+
+describe('two columns on a wide phone', () => {
+  const widget = (id: string, y: number): LayoutSource =>
+    ({ id, grid_x: 0, grid_y: y, grid_w: 14, grid_h: 6, grid_min_sizes: '[{"w":12,"h":5},{"w":9,"h":7},{"w":6,"h":9}]' });
+
+  it('puts two widgets side by side when each has an allowed shape that fits half the width', () => {
+    const items = layoutForBreakpoint([widget('a', 0), widget('b', 6), widget('c', 12)], 'xs', 600);
+    const [a, b, c] = items;
+    expect(a).toMatchObject({ x: 0, y: 0, w: GRID_COLS.xs / 2 });
+    expect(b).toMatchObject({ x: GRID_COLS.xs / 2, y: 0, w: GRID_COLS.xs / 2 });
+    expect(b.h).toBe(a.h);
+    // the odd one out is full width underneath
+    expect(c).toMatchObject({ x: 0, w: GRID_COLS.xs, y: a.h });
+    for (const item of items) expect(allows(item.minSizes ?? [], item.w, item.h)).toBe(true);
+  });
+
+  it('keeps a widget that has no shape that narrow full width, and phones stay a single column', () => {
+    const wide: LayoutSource = { id: 'w', grid_x: 0, grid_y: 0, grid_w: 24, grid_h: 6, grid_min_sizes: '[{"w":40,"h":6}]' };
+    expect(layoutForBreakpoint([wide, widget('b', 6)], 'xs', 600).every(item => item.w === GRID_COLS.xs)).toBe(true);
+    expect(layoutForBreakpoint([widget('a', 0), widget('b', 6)], 'xxs', 390).every(item => item.w === GRID_COLS.xxs)).toBe(true);
+  });
+
+  it('does not pair a widget that was given its own phone arrangement', () => {
+    const saved = { ...widget('a', 0), layouts: { xs: { x: 0, y: 0, w: 8, h: 10 } } };
+    const items = layoutForBreakpoint([saved, widget('b', 6)], 'xs', 600);
+    expect(items.find(item => item.i === 'a')).toMatchObject({ x: 0, w: 8, h: 10 });
+  });
+});
+
+describe('taller only when it is a small change', () => {
+  it('widens a widget instead of nearly tripling its height, and moves the neighbour over', () => {
+    // 16x7 on the base grid with a wide option (16x6) and a very tall one (6x16): the tall one is nine rows more.
+    const gauges: LayoutSource = { id: 'g', grid_x: 8, grid_y: 0, grid_w: 16, grid_h: 7, grid_min_sizes: '[{"w":16,"h":6},{"w":6,"h":16}]' };
+    const side: LayoutSource = { id: 's', grid_x: 24, grid_y: 0, grid_w: 16, grid_h: 7, grid_min_sizes: '[{"w":6,"h":6}]' };
+    const [g, s] = layoutForBreakpoint([gauges, side], 'md', 1104);
+    expect(g.h).toBeLessThanOrEqual(8);
+    expect(g.x + g.w).toBeLessThanOrEqual(s.x);
+  });
+});

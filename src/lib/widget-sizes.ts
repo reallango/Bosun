@@ -192,6 +192,8 @@ export interface GridItem extends GridRect {
   i: string;
   /** True when the stored or derived size was below this screen's pixel floor, so the item was made larger to fit. */
   adjusted?: boolean;
+  /** Set when the item had to become wider: the rows it occupied before, so only its own row's neighbours are moved aside. */
+  rowH?: number;
   minW?: number;
   minH?: number;
   /** The scaled alternative footprints; react-grid-layout uses loosest(minSizes) as minW/minH. */
@@ -250,18 +252,64 @@ function fitRect(r: GridRect, cols: number, maxW?: number, maxH?: number): GridR
 }
 
 /**
- * Make an item at least as large as the nearest of its pixel floors. A size saved on a larger screen, or derived from it by
- * scaling the columns, can be narrower or shorter in pixels than a widget needs here; it grows to the closest allowed shape
- * (the dimension that is short first) and keeps to the screen's edge. The grid then moves whatever it now overlaps down.
+ * Make an item at least as large as one of its pixel floors. A size saved on a larger screen, or derived from it by scaling
+ * the columns, can be narrower or shorter in pixels than a widget needs here. It first grows TALLER inside the columns it
+ * already has (a narrower, taller allowed shape) when that costs only a few rows, so it keeps its place in the row and nothing
+ * around it has to move; otherwise it widens, to the closest allowed shape.
  */
 function fitToFloors(item: GridItem, cols: number): GridItem {
   const options = item.minSizes;
   if (!options?.length || allows(options, item.w, item.h)) return item;
+  const tall = options
+    .filter(option => option.w <= item.w && (!item.maxH || Math.max(item.h, option.h) <= item.maxH))
+    .map(option => Math.max(item.h, option.h))
+    .sort((a, b) => a - b)[0];
+  // Taller only while that is a modest change (a few rows); a widget that would have to double its height widens instead,
+  // and the neighbours it runs into are moved over (settleRows).
+  if (tall !== undefined && tall - item.h <= Math.max(3, Math.ceil(item.h * 0.4))) return { ...item, h: tall, adjusted: true };
   const near = nearestAllowed(options, item.w, item.h, 'w');
   const w = clamp(near.w, 1, Math.min(cols, item.maxW ?? cols));
   const h = item.maxH ? Math.min(near.h, item.maxH) : near.h;
   if (w === item.w && h === item.h) return item;
-  return { ...item, w, h, x: clamp(item.x, 0, cols - w), adjusted: true };
+  return { ...item, w, h, x: clamp(item.x, 0, cols - w), adjusted: true, ...(w > item.w ? { rowH: item.h } : {}) };
+}
+
+/**
+ * Where a widget that had to widen now runs into the next one in its row, move that neighbour sideways instead of letting the
+ * grid push it down a row (which turns a row into a staircase): the neighbour starts where the wider widget ends and, when
+ * that leaves too little room before the screen's edge, narrows to the room there if one of its allowed shapes still fits,
+ * or becomes taller (a narrower allowed shape). A neighbour that cannot do either is left for the grid to move.
+ */
+function settleRows(items: GridItem[], cols: number): GridItem[] {
+  const out = items.map(item => ({ ...item }));
+  const order = [...out].sort((a, b) => a.y - b.y || a.x - b.x);
+  for (let index = 0; index < order.length; index++) {
+    const left = order[index];
+    if (left.rowH === undefined) continue;
+    for (const right of order.slice(index + 1)) {
+      // Only what starts to the right of it within the rows it used to occupy; the row below is the grid's to move.
+      if (right.y >= left.y + left.rowH || right.y + right.h <= left.y || right.x <= left.x || right.x >= left.x + left.w) continue;
+      const x = left.x + left.w;
+      const room = cols - x;
+      if (room < 1) continue;
+      const w = Math.min(right.w, room);
+      const options = right.minSizes ?? [];
+      if (allows(options, w, right.h)) {
+        Object.assign(right, { x, w, adjusted: true });
+        continue;
+      }
+      // Narrowing is not allowed, but a little more width is if the screen still has the room.
+      const need = options.filter(option => option.h <= right.h).map(option => option.w).sort((a, b) => a - b)[0];
+      if (need !== undefined && need <= room && (!right.maxW || need <= right.maxW)) {
+        Object.assign(right, { x, w: need, adjusted: true, ...(need > right.w ? { rowH: right.h } : {}) });
+        continue;
+      }
+      const tall = options.filter(option => option.w <= w && (!right.maxH || Math.max(right.h, option.h) <= right.maxH))
+        .map(option => Math.max(right.h, option.h)).sort((a, b) => a - b)[0];
+      if (tall !== undefined) Object.assign(right, { x, w, h: tall, adjusted: true });
+    }
+  }
+  return out;
 }
 
 /**
@@ -274,7 +322,7 @@ export function layoutForBreakpoint(widgets: LayoutSource[], bp: GridBreakpoint,
 
   if (bp === 'lg') {
     // An lg layout someone arranged on an lg screen (`layouts.lg`) wins over the base layout, which follows the last edit.
-    return widgets.map(w => {
+    return settleRows(widgets.map(w => {
       const options = minOptionsOf(w);
       const minSizes = options ? pixelScaleOptions(options, geometry) : undefined;
       const floor = minSizes ? loosest(minSizes) : null;
@@ -283,7 +331,7 @@ export function layoutForBreakpoint(widgets: LayoutSource[], bp: GridBreakpoint,
       const maxH = maxHeight(w.grid_max_h);
       const minH = floor ? Math.min(floor.h, maxH ?? Infinity) : undefined;
       return fitToFloors({ i: w.id, ...fitRect(w.layouts?.lg ?? lgRect(w), cols, maxW, maxH), minW, minH, minSizes, maxW, maxH }, cols);
-    });
+    }), cols);
   }
 
   if (STACKED_BREAKPOINTS.includes(bp)) {
@@ -293,8 +341,8 @@ export function layoutForBreakpoint(widgets: LayoutSource[], bp: GridBreakpoint,
       const rb = lgRect(b);
       return ra.y - rb.y || ra.x - rb.x;
     });
-    let y = 0;
-    return ordered.map(w => {
+    const half = Math.floor(cols / 2);
+    const entries = ordered.map(w => {
       const maxH = maxHeight(w.grid_max_h);
       const options = minOptionsOf(w);
       const minSizes = options ? pixelScaleOptions(options, geometry) : undefined;
@@ -302,24 +350,47 @@ export function layoutForBreakpoint(widgets: LayoutSource[], bp: GridBreakpoint,
       const fits = minSizes?.filter(option => option.w <= cols).map(option => option.h) ?? [];
       const minH = fits.length ? Math.min(...fits) : undefined;
       const saved = w.layouts?.[bp];
-      if (saved) {
-        const rect = fitRect(saved, cols, undefined, maxH);
-        const h = Math.max(rect.h, Math.min(minH ?? 0, maxH ?? Infinity));
-        return { i: w.id, ...rect, h, ...(h !== rect.h ? { adjusted: true } : {}), minH, minSizes, maxH };
-      }
       // A widget may say how tall it wants to be on a phone; the rest keep the 6-24 row clamp.
       const wanted = w.phone_height && w.phone_height > 0
         ? clamp(int(w.phone_height, 6), 1, 96)
         : clamp(lgRect(w).h, Math.max(6, minH || 0), 24);
       const h = maxH ? Math.min(wanted, maxH) : wanted;
-      const item = { i: w.id, x: 0, y, w: cols, h, minH, minSizes, maxH };
-      y += h;
-      return item;
+      // Where the screen is wide enough for two, a widget that has an allowed shape that narrow shares the row (not on a phone).
+      const halfH = !saved && cols >= 8 && half >= 2
+        ? (minSizes ?? []).filter(option => option.w <= half && (!maxH || option.h <= maxH)).map(option => option.h).sort((a, b) => a - b)[0]
+        : undefined;
+      return { w, maxH, minSizes, minH, saved, h, halfH };
     });
+    const out: GridItem[] = [];
+    let y = 0;
+    for (let index = 0; index < entries.length; index++) {
+      const e = entries[index];
+      const { w, maxH, minSizes, minH } = e;
+      if (e.saved) {
+        const rect = fitRect(e.saved, cols, undefined, maxH);
+        const height = Math.max(rect.h, Math.min(minH ?? 0, maxH ?? Infinity));
+        out.push({ i: w.id, ...rect, h: height, ...(height !== rect.h ? { adjusted: true } : {}), minH, minSizes, maxH });
+        continue;
+      }
+      const next = entries[index + 1];
+      if (e.halfH !== undefined && next && !next.saved && next.halfH !== undefined) {
+        const hl = Math.max(e.h, e.halfH);
+        const hr = Math.max(next.h, next.halfH);
+        const height = Math.max(hl, hr);
+        out.push({ i: w.id, x: 0, y, w: half, h: maxH ? Math.min(height, maxH) : height, minH, minSizes, maxH });
+        out.push({ i: next.w.id, x: half, y, w: cols - half, h: next.maxH ? Math.min(height, next.maxH) : height, minH: next.minH, minSizes: next.minSizes, maxH: next.maxH });
+        y += height;
+        index++;
+        continue;
+      }
+      out.push({ i: w.id, x: 0, y, w: cols, h: e.h, minH, minSizes, maxH });
+      y += e.h;
+    }
+    return out;
   }
 
   const factor = cols / BASE_COLS;
-  return widgets.map(w => {
+  return settleRows(widgets.map(w => {
     const options = minOptionsOf(w);
     const minSizes = options ? pixelScaleOptions(options, geometry) : undefined;
     const floor = minSizes ? loosest(minSizes) : null;
@@ -339,7 +410,7 @@ export function layoutForBreakpoint(widgets: LayoutSource[], bp: GridBreakpoint,
     const x = clamp(left, 0, cols - width);
     const h = maxH ? Math.min(r.h, maxH) : r.h;
     return fitToFloors({ i: w.id, x, y: r.y, w: width, h, minW, minH, minSizes, maxW, maxH }, cols);
-  });
+  }), cols);
 }
 
 // ---------------------------------------------------------------------------
