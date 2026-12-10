@@ -552,6 +552,7 @@ export function DeclarativeWidget({ widgetId, widgetType, serverId }: Props) {
     allowed,
     busy,
     onAction: (a, params) => start(a, null, params),
+    onActionWithRow: (a, row, params) => start(a, row as Row | null, params),
     renderView: (v, d, join) => renderV1(v, d, true, join),
     onCancelJob: () => { runner.cancelJob().catch(err => setNotice(`Cancel failed: ${err instanceof Error ? err.message : String(err)}`)); },
     submit: runner.submit,

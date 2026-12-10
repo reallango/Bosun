@@ -13,7 +13,7 @@
  * Nothing here runs package code inside Bosun or the browser: everything a package does to a host is one of its
  * reviewed scripts. Pure (no I/O).
  */
-import type { ActionSpec, Cond, FieldSpec, ParamSpec, RunAs, ViewSpec } from './spec';
+import type { Cond, FieldSpec, ParamSpec, RunAs, ViewSpec } from './spec';
 import { validateHideBelow, validateHideBelowHeight, validateShowBelowHeight, type WidgetSize } from './size';
 import {
   validateBlockSizing, validateDecimals, validateEmphasis, validateGaugeThickness,
@@ -407,6 +407,39 @@ export type Block = (
    * under `terminal.session:<serverId>:<target>` and survives leaving the page.
    */
   | { type: 'terminal'; action: string; path?: string; label?: string; detail?: string; only?: Cond; empty?: string; when?: Cond }
+  /**
+   * Level 29: a generic hierarchical browser over a dataset that lists one directory and takes a path parameter.
+   * Navigation, selection, clipboard, drag and drop, sorting and filtering are core; every row and toolbar action is
+   * one of the widget's own actions (a `download`/`upload` action is a stream action).
+   */
+  | {
+      type: 'files';
+      /** The dataset that lists a folder; it takes the path parameter and answers `{ path, items, truncated, free, total }`. */
+      dataset: string;
+      /** The dataset parameter that names the folder (default `path`). */
+      pathParam?: string;
+      /** A dataset that lists the start folders (bookmarks, mount points) for the sidebar. */
+      roots?: string;
+      startPath?: string;
+      label?: string;
+      upload?: string;
+      open?: string;
+      preview?: string;
+      edit?: string;
+      download?: string;
+      rename?: string;
+      copy?: string;
+      move?: string;
+      delete?: string;
+      newFolder?: string;
+      newFile?: string;
+      actions?: string[];
+      /** Config keys whose values are the starting hidden/sort/look choice. */
+      settings?: { showHidden?: string; sort?: string; look?: string };
+      /** Script/action parameter -> a config key whose value fills it (for example the jail folder). */
+      args?: Record<string, string>;
+      when?: Cond;
+    }
 ) & { hideBelow?: WidgetSize; /** Hidden while the widget body is shorter than that height class (level 25). */ hideBelowHeight?: WidgetSize; /** Shown only while the widget body is shorter than that height class (level 25). */ showBelowHeight?: WidgetSize };
 
 /** What the validators of version 1 give version 2 to work with. */
@@ -1500,6 +1533,73 @@ export function validateLayout(
           });
           break;
         }
+        case 'files': {
+          if (typeof b.dataset !== 'string' || !ID_RE.test(b.dataset)) return fail(`${w}: "dataset" must name the dataset that lists a folder`);
+          if (b.pathParam !== undefined && (typeof b.pathParam !== 'string' || !PARAM_RE.test(b.pathParam))) {
+            return fail(`${w}: "pathParam" must be a parameter name (default "path")`);
+          }
+          if (b.roots !== undefined && (typeof b.roots !== 'string' || !ID_RE.test(b.roots))) {
+            return fail(`${w}: "roots" must name a dataset of the widget`);
+          }
+          const startPath = b.startPath === undefined ? undefined : text(b.startPath, 4096);
+          if (startPath === null) return fail(`${w}: "startPath" must be a path (max 4096 characters)`);
+          const flabel = b.label === undefined ? undefined : text(b.label, 80);
+          if (flabel === null) return fail(`${w}: "label" must be short text`);
+          const slots = ['upload', 'open', 'preview', 'edit', 'download', 'rename', 'copy', 'move', 'delete', 'newFolder', 'newFile'] as const;
+          const picked: Partial<Record<(typeof slots)[number], string>> = {};
+          for (const slot of slots) {
+            if (b[slot] === undefined) continue;
+            if (actionRef(b[slot]) === null) return fail(`${w}: "${slot}" must name an action this widget declares`);
+            picked[slot] = b[slot] as string;
+          }
+          let extra: string[] | undefined;
+          if (b.actions !== undefined) {
+            if (!Array.isArray(b.actions) || b.actions.length < 1 || b.actions.length > 12) {
+              return fail(`${w}: "actions" must list 1-12 action ids`);
+            }
+            extra = [];
+            for (const id of b.actions as unknown[]) {
+              const ref = actionRef(id);
+              if (ref === null) return fail(`${w}: "actions" must list actions this widget declares`);
+              extra.push(ref);
+            }
+          }
+          let settings: { showHidden?: string; sort?: string; look?: string } | undefined;
+          if (b.settings !== undefined) {
+            if (!isObj(b.settings)) return fail(`${w}: "settings" must map showHidden, sort and look to config keys`);
+            settings = {};
+            for (const key of ['showHidden', 'sort', 'look'] as const) {
+              const value = b.settings[key];
+              if (value === undefined) continue;
+              if (typeof value !== 'string' || value.length > 120 || !/^[A-Za-z][A-Za-z0-9_.]*$/.test(value)) {
+                return fail(`${w}: "settings.${key}" must name a config key`);
+              }
+              settings[key] = value;
+            }
+          }
+          let argMap: Record<string, string> | undefined;
+          if (b.args !== undefined) {
+            if (!isObj(b.args)) return fail(`${w}: "args" must map parameters to config keys`);
+            argMap = {};
+            for (const [name, key] of Object.entries(b.args)) {
+              if (!PARAM_RE.test(name)) return fail(`${w}: "args" has an invalid parameter name "${name}"`);
+              if (typeof key !== 'string' || key.length > 120 || !/^[A-Za-z][A-Za-z0-9_.]*$/.test(key)) {
+                return fail(`${w}: "args.${name}" must name a config key`);
+              }
+              argMap[name] = key;
+            }
+          }
+          out.push({
+            type: 'files', dataset: b.dataset,
+            ...(typeof b.pathParam === 'string' ? { pathParam: b.pathParam } : {}),
+            ...(typeof b.roots === 'string' ? { roots: b.roots } : {}),
+            ...(startPath ? { startPath } : {}), ...(flabel ? { label: flabel } : {}),
+            ...picked, ...(extra ? { actions: extra } : {}), ...(settings && Object.keys(settings).length ? { settings } : {}),
+            ...(argMap && Object.keys(argMap).length ? { args: argMap } : {}),
+            ...base,
+          });
+          break;
+        }
         case 'credentials': {
           if (typeof b.kind !== 'string' || !kinds.has(b.kind)) return fail(`${w}: "kind" must name a credential kind this package declares`);
           const title = b.title === undefined ? undefined : text(b.title, 80);
@@ -1519,7 +1619,7 @@ export function validateLayout(
           break;
         }
         default:
-          return fail(`${w}: unknown block type "${b.type}" (section, tabs, kv, stat, gauges, meters, text, code, notice, buttons, form, editor, select, jobProgress, credentials, gates, terminal or view)`);
+          return fail(`${w}: unknown block type "${b.type}" (section, tabs, kv, stat, gauges, meters, text, code, notice, buttons, form, editor, select, jobProgress, credentials, gates, terminal, files or view)`);
       }
     }
     return { ok: true, value: out };
