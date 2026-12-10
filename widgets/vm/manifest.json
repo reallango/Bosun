@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "vm",
   "name": "Virtual Machines",
-  "version": "0.12.0",
+  "version": "0.13.0",
   "description": "Find the VM software on a Linux or Windows host and list its VMs with their state and resources. libvirt/KVM and Hyper-V are supported; other software is only detected. Create a VM from an ISO or cloud image, download an ISO with a checksum, delete or control a VM, take and restore snapshots, install the VM software, open a graphical console, manage everything from a Manage page, and manage host networks: libvirt networks, bridges, VLANs, Hyper-V switches and NAT networks.",
   "author": "Bosun",
   "requires": {
-    "api": 26
+    "api": 29
   },
   "permissions": [
     {
@@ -4381,22 +4381,36 @@
           "vms": {
             "script": "vms",
             "cacheSec": 30,
-            "permission": "vm.view"
+            "permission": "vm.view",
+            "args": {
+              "backends": "config.vm.usable_csv",
+              "access": "config.vm.access"
+            }
           },
           "inventory": {
             "script": "inventory",
             "cacheSec": 0,
-            "permission": "vm.view"
+            "permission": "vm.view",
+            "args": {
+              "access": "config.vm.access"
+            }
           },
           "networks": {
             "script": "networks",
             "cacheSec": 15,
-            "permission": "vm.view"
+            "permission": "vm.view",
+            "args": {
+              "access": "config.vm.access"
+            }
           },
           "snapshots": {
             "script": "snapshots",
             "cacheSec": 0,
-            "permission": "vm.view"
+            "permission": "vm.view",
+            "args": {
+              "backends": "config.vm.usable_csv",
+              "access": "config.vm.access"
+            }
           }
         },
         "looks": {

@@ -77,6 +77,23 @@ function validateOne(name, spec, value) {
 }
 
 /**
+ * Validate one value against a declared parameter. A password is hashed here, so the command line, the logs and the
+ * script see only the hash; an empty value stays empty and an already hashed value is left alone, so validating twice
+ * cannot hash a hash.
+ * @param {Record<string, any>} declared
+ * @param {string} name
+ * @param {unknown} value
+ * @returns {string}
+ */
+function validateParamValue(declared, name, value) {
+  const spec = declared[name];
+  if (!spec) throw new ParamError(`Unknown parameter: ${name}`);
+  let validated = validateOne(name, spec, value);
+  if (spec.hash === 'sha512-crypt' && validated !== '' && !isSha512Crypt(validated)) validated = sha512Crypt(validated);
+  return validated;
+}
+
+/**
  * Validate caller-supplied values against declared parameters ({ name: spec }). Unknown ones are refused; a missing
  * parameter takes its declared default when it has one (null counts as missing) and is refused otherwise. Values come
  * back as strings.
@@ -95,12 +112,7 @@ function validateParamValues(declared, input) {
     const missing = given[name] === undefined || given[name] === null || (given[name] === '' && spec.default !== undefined);
     const value = missing ? spec.default : given[name];
     if (value === undefined) throw new ParamError(`Missing parameter: ${name}`);
-    let validated = validateOne(name, spec, value);
-    // A password never reaches the host: core hashes it here, so the command line, the logs and the script see only
-    // the hash. An empty value stays empty (the script may accept an SSH key instead), and an already hashed value is
-    // left alone, so validating twice cannot hash a hash.
-    if (spec.hash === 'sha512-crypt' && validated !== '' && !isSha512Crypt(validated)) validated = sha512Crypt(validated);
-    out[name] = validated;
+    out[name] = validateParamValue(declared, name, value);
   }
   return out;
 }
@@ -264,4 +276,4 @@ function parseStateOutput(text, fields) {
   return out;
 }
 
-module.exports = { CONTROL_RE, ParamError, validateParamValues, quoteSh, quotePs, buildScriptInvocation, buildCancelInvocation, parseScriptOutput, parseStateOutput, scriptFileFor };
+module.exports = { CONTROL_RE, ParamError, validateParamValue, validateParamValues, quoteSh, quotePs, buildScriptInvocation, buildCancelInvocation, parseScriptOutput, parseStateOutput, scriptFileFor };

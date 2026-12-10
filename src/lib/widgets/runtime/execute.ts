@@ -16,11 +16,12 @@ import { loadShellTarget, assertShellAccountSafe, runOnShellTarget, ShellUnavail
 import { validateWidgetSpec, applyConfigFilters, evalCond, fillTemplate, type ActionSpec, type DataSpec, type RunAs, type WidgetSpec } from '@/lib/widgets/runtime/spec';
 import { commandFor, renderCommand, validateParams } from '@/lib/widgets/runtime/command';
 import { shapeData } from '@/lib/widgets/runtime/data';
-import { buildScriptInvocation, buildCancelInvocation, parseScriptOutput, scriptFileFor, validateParamValues } from '@/lib/widgets/runtime/script-run';
+import { buildScriptInvocation, buildCancelInvocation, parseScriptOutput, scriptFileFor, validateParamValue, validateParamValues } from '@/lib/widgets/runtime/script-run';
 import { typedParams, selectVariant, resolveScriptArgs, type ActionContext } from '@/lib/widgets/runtime/script-action';
 import { getPackageFile } from '@/lib/widgets/materialize-db';
 import { loadLookups } from '@/lib/widgets/runtime/lookups';
 import { dataSectionFor } from '@/lib/widgets/runtime/store-data';
+import { configValue } from '@/lib/collect/package-state';
 import { getPackageSecrets } from '@/lib/widgets/package-secrets';
 import { resolveCredentialUses, CredentialError, type ResolvedCredentials } from '@/lib/widgets/credentials';
 import type { CredentialKindDef } from '@/lib/widgets/credentials-schema';
@@ -228,18 +229,64 @@ export async function runScript(serverId: string, loaded: LoadedSpec, scriptId: 
   return { ...out, stdout, stderr: scrub(out.stderr).slice(0, 64 * 1024), success: out.exitCode === 0 && !out.timedOut, protocol: parseScriptOutput(stdout) };
 }
 
+/**
+ * The stored settings of every widget of a type on a server, oldest first (then by id, so the order is deterministic).
+ * A dataset argument declared as `config.<path>` reads the first instance that has a value for that path.
+ */
+async function storedWidgetConfigs(serverId: string, widgetType: string): Promise<Record<string, unknown>[]> {
+  const rows = rowsToObjects(await rqlite.query(
+    'SELECT config FROM widgets WHERE server_id = ? AND widget_type = ? ORDER BY created_at, id', [serverId, widgetType], { level: 'none' }));
+  const out: Record<string, unknown>[] = [];
+  for (const r of rows) {
+    try {
+      const c = JSON.parse(String(r.config ?? '{}'));
+      if (c && typeof c === 'object' && !Array.isArray(c)) out.push(c as Record<string, unknown>);
+    } catch { /* an unreadable setting is no value */ }
+  }
+  return out;
+}
+
+/**
+ * The values a dataset runs with: the caller's arguments plus, for every parameter the caller left out, the value the
+ * dataset's `args` map names in the stored settings of this widget type on the server (the same `config.<path>` lookup
+ * the collectors use). A stored value is validated like a caller's; one that fails validation is ignored (the script's
+ * default applies), never an error. A value the caller supplied always wins. Only the widget's own settings are read.
+ */
+export async function resolveDatasetArgs(serverId: string, loaded: LoadedSpec, datasetId: string, rawArgs: unknown): Promise<Record<string, unknown>> {
+  const ds = loaded.spec.datasets?.[datasetId];
+  const script = ds ? loaded.spec.scripts?.[ds.script] : undefined;
+  if (!ds || !script) throw new RuntimeError('Unknown dataset', 404, 'NOT_FOUND');
+  const given = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? { ...(rawArgs as Record<string, unknown>) } : {};
+  const declared = ds.args ?? {};
+  const missing = Object.keys(declared).filter(name => given[name] === undefined || given[name] === null);
+  if (missing.length) {
+    const configs = await storedWidgetConfigs(serverId, loaded.type);
+    for (const name of missing) {
+      if (!(name in script.params)) continue;
+      let value: unknown;
+      for (const config of configs) {
+        const raw = configValue(config, declared[name]);
+        if (raw !== undefined && raw !== null && raw !== '') { value = raw; break; }
+      }
+      if (value === undefined) continue;
+      const text = typeof value === 'number' || typeof value === 'boolean' ? String(value) : value;
+      try { given[name] = validateParamValue(script.params, name, text); } catch { /* an invalid setting falls back to the default */ }
+    }
+  }
+  return validateParamValues(script.params, given) as Record<string, unknown>;
+}
 
 /**
  * Load a dataset of a screen: run its (read-only) script and parse the JSON it printed. Results are reused for the dataset's
- * `cacheSec` (per server and arguments), so several people looking at the same screen cost one run. The run goes through the
- * shared connection of the host, like an action; it is started by a person with a screen open, never in the background.
+ * `cacheSec` (per server and arguments), so several people looking at the same screen cost one run. A parameter the caller
+ * leaves out may come from the widget's stored settings (`resolveDatasetArgs`). The run goes through the shared connection
+ * of the host, like an action; it is started by a person with a screen open, never in the background.
  */
 export async function loadDataset(serverId: string, loaded: LoadedSpec, datasetId: string, rawArgs: unknown): Promise<{ data: unknown; collectedAt: string }> {
   const ds = loaded.spec.datasets?.[datasetId];
   const script = ds ? loaded.spec.scripts?.[ds.script] : undefined;
   if (!ds || !script) throw new RuntimeError('Unknown dataset', 404, 'NOT_FOUND');
-  const given = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? { ...(rawArgs as Record<string, unknown>) } : {};
-  const values = validateParamValues(script.params, given);
+  const values = await resolveDatasetArgs(serverId, loaded, datasetId, rawArgs);
   const key = `${serverId}|${loaded.type}|${datasetId}|${JSON.stringify(values)}`;
   const hit = getCachedDataset(key);
   if (ds.cacheSec > 0 && hit && Date.now() - hit.at < ds.cacheSec * 1000) return { data: hit.value, collectedAt: new Date(hit.at).toISOString() };

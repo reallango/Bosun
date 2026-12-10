@@ -121,6 +121,19 @@ describe('screens, datasets and the menu', () => {
     expect(bad(s => { s.datasets.one.cacheSec = 99999; }).ok).toBe(false);
   });
 
+  it('checks a dataset `args` map against the script parameters and the settings path rule', () => {
+    expect(bad(s => { s.datasets.one.args = { name: 'config.pk.name' }; }).ok).toBe(true);
+    expect(bad(s => { s.datasets.one.args = { missing: 'config.pk.name' }; }).ok).toBe(false);
+    expect(bad(s => { s.datasets.one.args = { name: 'pk.name' }; }).ok).toBe(false);
+    expect(bad(s => { s.datasets.one.args = { name: 'config.' }; }).ok).toBe(false);
+    expect(bad(s => { s.datasets.one.args = { name: 'config.pk na me' }; }).ok).toBe(false);
+    expect(bad(s => { s.datasets.one.args = { name: 42 }; }).ok).toBe(false);
+    const many = Object.fromEntries(Array.from({ length: 13 }, (_, i) => [`name${i}`, 'config.pk.name']));
+    const over = bad(s => { s.datasets.one.args = many; });
+    expect(over.ok).toBe(false);
+    expect(over.ok ? '' : over.error).toContain('at most 12');
+  });
+
   it('checks that screens, loads, editors and the menu agree with the rest of the spec', () => {
     expect(bad(s => { s.screens.edit.load.cur.dataset = 'missing'; }).ok).toBe(false);
     expect(bad(s => { s.screens.edit.load.cur.args = {}; }).ok).toBe(false);                    // the dataset's script needs `name`
