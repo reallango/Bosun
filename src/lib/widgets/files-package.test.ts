@@ -56,7 +56,7 @@ describe('the File Manager package', () => {
     expect(download?.stream?.script).toBe('download');
     expect(upload?.stream?.script).toBe('upload');
     for (const s of Object.values(spec.scripts ?? {})) {
-      for (const [platform, file] of Object.entries(s.files ?? {})) expect(platform === 'linux' && !file.endsWith('.ps1')).toBe(true);
+      for (const [platform, file] of Object.entries(s.files ?? {})) expect(['linux', 'freebsd'].includes(platform) && !file.endsWith('.ps1')).toBe(true);
     }
   });
 

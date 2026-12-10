@@ -2,10 +2,11 @@
 # File Manager: the entries of an archive. Parameters: path, jail. Sizes are only available for zip; tar entries are
 # listed by name and kind, which is enough to confirm what an extract will write.
 # >>> common helpers
+# <<< common helpers (JSON, UTF-8 names, jail, stat)
 # <<< common helpers
 setup_jail
 path=${BOSUN_PARAM_path:-}
-check_existing "$path" || die "$ERR"
+check_follow "$path" || die "$ERR"
 src=$CHECKED
 [ -f "$src" ] || die "not a file"
 tmp=$(mktemp) || die "cannot write a temporary file"

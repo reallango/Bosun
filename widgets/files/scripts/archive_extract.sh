@@ -3,14 +3,15 @@
 # every member name (no absolute paths, no "..") and refuses symlink members, then extracts into a temporary folder
 # first and copies the result in, so a broken archive does not leave half a tree behind.
 # >>> common helpers
+# <<< common helpers (JSON, UTF-8 names, jail, stat)
 # <<< common helpers
 setup_jail
 path=${BOSUN_PARAM_path:-}
 to=${BOSUN_PARAM_to:-}
-check_existing "$path" || die "$ERR"
+check_follow "$path" || die "$ERR"
 src=$CHECKED
 [ -f "$src" ] || die "not a file"
-check_existing "$to" || die "$ERR"
+check_follow "$to" || die "$ERR"
 folder=$CHECKED
 [ -d "$folder" ] || die "the destination is not a folder"
 tmp=
@@ -43,7 +44,7 @@ case "$src" in
   *.tar.xz|*.txz) tar -xJf "$src" -C "$tmp" || die "cannot extract the archive" ;;
   *.zip) unzip -q "$src" -d "$tmp" || die "cannot extract the archive" ;;
 esac
-cp -R "$tmp"/. "$folder"/ || die "cannot copy the extracted files"
+cp -R -- "$tmp"/. "$folder"/ || die "cannot copy the extracted files"
 rm -rf "$tmp"
 rm -f "$members"
 trap - 0 1 2 15

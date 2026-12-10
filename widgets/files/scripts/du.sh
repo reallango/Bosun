@@ -1,17 +1,20 @@
 #!/bin/sh
-# File Manager: the size of every item in one folder, largest first. Parameters: path, jail, limit.
+# File Manager: the size of every item in one folder, largest first. Parameters: path, jail, limit. Runs as a job so
+# the person sees progress and can cancel; a symbolic link is measured as a link, never followed.
 # >>> common helpers
+# <<< common helpers (JSON, UTF-8 names, jail, stat)
 # <<< common helpers
 setup_jail
 path=${BOSUN_PARAM_path:-/}
 limit=${BOSUN_PARAM_limit:-200}
 case "$limit" in ''|*[!0-9]*) die "limit must be a number" ;; esac
-if [ "$limit" -lt 1 ] || [ "$limit" -gt 2000 ]; then die "limit must be 1-2000"; fi
-check_existing "$path" || die "$ERR"
+if [ "$limit" -lt 1 ] || [ "$limit" -gt 5000 ]; then die "limit must be 1-5000"; fi
+check_item "$path" || die "$ERR"
 dir=$CHECKED
 [ -d "$dir" ] || die "not a folder"
 tmp=$(mktemp) || die "cannot write a temporary file"
 trap 'rm -f "$tmp"' 0 1 2 15
+printf '[step] Measuring %s\n' "$dir" >&2
 find "$dir" -mindepth 1 -maxdepth 1 -exec sh -c 'for p do du -sk "$p" 2>/dev/null; done' sh {} + > "$tmp"
 tmp2=$(mktemp) || die "cannot write a temporary file"
 trap 'rm -f "$tmp" "$tmp2"' 0 1 2 15

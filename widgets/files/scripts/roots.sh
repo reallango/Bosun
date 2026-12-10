@@ -2,6 +2,7 @@
 # File Manager: the places shown in the browser's sidebar. Parameters: roots (comma separated), jail. A place outside
 # the jail is left out instead of failing the whole listing.
 # >>> common helpers
+# <<< common helpers (JSON, UTF-8 names, jail, stat)
 # <<< common helpers
 setup_jail
 printf '{"roots":['

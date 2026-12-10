@@ -1,6 +1,7 @@
 #!/bin/sh
 # File Manager: create one empty file. Parameters: dir, name, jail.
 # >>> common helpers
+# <<< common helpers (JSON, UTF-8 names, jail, stat)
 # <<< common helpers
 setup_jail
 dir=${BOSUN_PARAM_dir:-}

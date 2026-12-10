@@ -3,6 +3,7 @@
 # line), dir (where the archive goes), name (archive name without or with its extension), format, jail, overwrite. The
 # archive is written to a temporary name and renamed on success.
 # >>> common helpers
+# <<< common helpers (JSON, UTF-8 names, jail, stat)
 # <<< common helpers
 setup_jail
 dir=${BOSUN_PARAM_dir:-}
@@ -12,7 +13,7 @@ overwrite=${BOSUN_PARAM_overwrite:-false}
 case "$format" in tar) ext=.tar ;; tar.gz) ext=.tar.gz ;; zip) ext=.zip ;; *) die "format must be tar, tar.gz or zip" ;; esac
 valid_name "$name" || die "invalid archive name"
 case "$name" in *"$ext") ;; *) name="$name$ext" ;; esac
-check_existing "$dir" || die "$ERR"
+check_item "$dir" || die "$ERR"
 folder=$CHECKED
 [ -d "$folder" ] || die "the destination is not a folder"
 check_dest "$folder/$name" || die "$ERR"
@@ -27,7 +28,7 @@ trap 'rm -f "$list" "$tmp"' 0 1 2 15
 n=0
 while IFS= read -r line; do
   [ -n "$line" ] || continue
-  check_existing "$line" || die "$ERR"
+  check_item "$line" || die "$ERR"
   src=$CHECKED
   sp=$(dirname "$src")
   [ -n "$parent" ] || parent=$sp

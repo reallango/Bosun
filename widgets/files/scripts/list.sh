@@ -3,6 +3,7 @@
 # exact bytes in name_b64; hidden, mount and broken-link flags let the browser explain what it shows. The listing is
 # capped at 5000 entries.
 # >>> common helpers
+# <<< common helpers (JSON, UTF-8 names, jail, stat)
 # <<< common helpers
 setup_jail
 path=${BOSUN_PARAM_path:-/}

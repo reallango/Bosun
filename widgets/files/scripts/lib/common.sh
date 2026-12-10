@@ -3,6 +3,8 @@
 # shellcheck disable=SC2034
 # Shared by every File Manager script. It only uses POSIX sh and tools present in BusyBox (Alpine), Debian and
 # other GNU systems. No helper evals a name; every path is quoted and every operation checks the jail first.
+# Path checks keep the final component: a symlink is an item in its own right for lstat operations (delete, rename,
+# move, copy, chmod), and is followed only where reading its contents is the explicit intent (read/download/stat).
 
 # JSON-escape the bytes on stdin. Valid UTF-8 passes through; control characters become \u00XX.
 json_escape() {
@@ -81,6 +83,33 @@ file_owner() { if [ "$STAT_FMT" = c ]; then stat -c '%U' "$1" 2>/dev/null; else 
 file_group() { if [ "$STAT_FMT" = c ]; then stat -c '%G' "$1" 2>/dev/null; else stat -f '%Sg' "$1" 2>/dev/null; fi; }
 file_dev() { if [ "$STAT_FMT" = c ]; then stat -c '%d' "$1" 2>/dev/null; else stat -f '%d' "$1" 2>/dev/null; fi; }
 
+hash_file() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum -- "$1" 2>/dev/null | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then shasum -a 256 -- "$1" 2>/dev/null | cut -d' ' -f1
+  elif command -v sha256 >/dev/null 2>&1; then sha256 -q -- "$1" 2>/dev/null
+  elif command -v openssl >/dev/null 2>&1; then openssl dgst -sha256 -- "$1" 2>/dev/null | sed 's/.*= //'
+  elif command -v busybox >/dev/null 2>&1; then busybox sha256sum -- "$1" 2>/dev/null | cut -d' ' -f1
+  else return 1
+  fi
+}
+
+# A safe Content-Type from the extension, refined by `file --mime-type` when present. HTML is never served as HTML.
+mime_type() {
+  f=$1
+  case "${f##*.}" in
+    png) t=image/png ;; jpg|jpeg) t=image/jpeg ;; gif) t=image/gif ;; webp) t=image/webp ;; svg) t=image/svg+xml ;;
+    pdf) t=application/pdf ;; txt|log|md|conf|ini|cfg|yml|yaml|json|xml|csv|sh|py|js|ts|css|html|htm) t=text/plain ;;
+    tar) t=application/x-tar ;; gz|tgz) t=application/gzip ;; xz|txz) t=application/x-xz ;; zip) t=application/zip ;;
+    *) t=application/octet-stream ;;
+  esac
+  if command -v file >/dev/null 2>&1; then
+    ft=$(file --mime-type -b -- "$f" 2>/dev/null)
+    case "$ft" in text/html|application/xhtml+xml|image/svg+xml) ft=text/plain ;; esac
+    [ -n "$ft" ] && t=$ft
+  fi
+  printf '%s' "$t"
+}
+
 # Sets $jail from the action's parameter (default /) and makes sure it is a real folder.
 setup_jail() {
   jail=${BOSUN_PARAM_jail:-/}
@@ -98,29 +127,78 @@ jail_ok() {
   return 1
 }
 
-# Sets $CHECKED to the real path of an existing path, or sets $ERR and returns 1.
-check_existing() {
+# Split an absolute path into PARENT (realpath of its parent) and BASE (the final component, kept as-is).
+parent_of() {
   p=$1
   [ -n "$p" ] || { ERR="a path is required"; return 1; }
   case "$p" in /*) ;; *) ERR="the path must be absolute"; return 1 ;; esac
-  rp=$(real_path "$p")
-  [ -n "$rp" ] || { ERR="$p does not exist"; return 1; }
-  jail_ok "$rp" || { ERR="$p is outside the allowed folder"; return 1; }
-  CHECKED=$rp
+  PARENT=$(real_path "$(dirname -- "$p")")
+  BASE=$(basename -- "$p")
+  [ -n "$PARENT" ] || { ERR="the parent folder does not exist"; return 1; }
+  case "$BASE" in ''|.|..) ERR="invalid name"; return 1 ;; esac
+  jail_ok "$PARENT" || { ERR="$p is outside the allowed folder"; return 1; }
   return 0
 }
 
-# Sets $CHECKED to the real parent joined with the new name; the destination itself may not exist yet.
+# Lstat semantics: keep the final component even when it is a symlink. Sets CHECKED and ITEM_LINK.
+check_item() {
+  # The jail root itself has no parent inside the jail; it is a valid item to inspect (destructive guards refuse it).
+  if [ ! -L "$1" ] && [ -d "$1" ] && [ "$(real_path "$1")" = "$jail" ]; then
+    CHECKED=$jail; ITEM_LINK=false; return 0
+  fi
+  parent_of "$1" || return 1
+  CHECKED="$PARENT/$BASE"
+  if [ ! -e "$CHECKED" ] && [ ! -L "$CHECKED" ]; then ERR="$1 does not exist"; return 1; fi
+  ITEM_LINK=false
+  [ -L "$CHECKED" ] && ITEM_LINK=true
+  return 0
+}
+
+# Follow semantics: resolve the final component and jail-check the target. Sets CHECKED.
+check_follow() {
+  # Resolve first: a path may name the jail root itself or use a symlinked prefix (/tmp -> /private/tmp).
+  CHECKED=$(real_path "$1")
+  if [ -n "$CHECKED" ] && jail_ok "$CHECKED"; then
+    [ -e "$CHECKED" ] || { ERR="$1 does not exist"; return 1; }
+    return 0
+  fi
+  parent_of "$1" || return 1
+  candidate="$PARENT/$BASE"
+  [ -e "$candidate" ] || { ERR="$1 does not exist"; return 1; }
+  CHECKED=$(real_path "$candidate")
+  [ -n "$CHECKED" ] || { ERR="$1 cannot be resolved"; return 1; }
+  jail_ok "$CHECKED" || { ERR="$1 is outside the allowed folder"; return 1; }
+  return 0
+}
+
+# Kept as the follow variant for datasets that read a path (list, roots, read, download, archive listing).
+check_existing() { check_follow "$@"; }
+
+# Sets CHECKED to the real parent joined with a new name; the destination itself may not exist yet.
 check_dest() {
+  # A destination that already is the jail root is valid; a new name is checked through its real parent.
+  if [ -d "$1" ] && [ "$(real_path "$1")" = "$jail" ]; then CHECKED=$jail; return 0; fi
+  parent_of "$1" || return 1
+  CHECKED="$PARENT/$BASE"
+  return 0
+}
+
+# Refuse destructive operations on /, the jail root, an ancestor of the jail, a mount point and the account's home
+# when the jail is that home. Call after setup_jail and check_item, with the item path in $1.
+refuse_destructive() {
   p=$1
-  case "$p" in /*) ;; *) ERR="the path must be absolute"; return 1 ;; esac
-  parent=$(dirname "$p")
-  base=$(basename "$p")
-  case "$base" in ''|.|..) ERR="invalid name"; return 1 ;; esac
-  rp=$(real_path "$parent")
-  [ -n "$rp" ] || { ERR="the destination folder does not exist"; return 1; }
-  jail_ok "$rp" || { ERR="$parent is outside the allowed folder"; return 1; }
-  if [ "$rp" = / ]; then CHECKED="/$base"; else CHECKED="$rp/$base"; fi
+  [ "$p" = / ] && { ERR="refusing to change /"; return 1; }
+  [ "$p" = "$jail" ] && { ERR="refusing to change the allowed folder itself"; return 1; }
+  if [ "$jail" != / ]; then
+    case "$jail" in "$p"/*) ERR="refusing to change an ancestor of the allowed folder"; return 1 ;; esac
+  fi
+  if [ -n "${HOME:-}" ] && [ "$p" = "$HOME" ]; then
+    ERR="refusing to change the account's home folder"; return 1
+  fi
+  parent=$(dirname -- "$p")
+  if [ -d "$p" ] && [ ! -L "$p" ] && [ "$(file_dev "$p")" != "$(file_dev "$parent")" ]; then
+    ERR="refusing to change a mount point"; return 1
+  fi
   return 0
 }
 
@@ -130,6 +208,18 @@ valid_name() {
   case "$n" in .|..) return 1 ;; */*) return 1 ;; esac
   [ "${#n}" -le 255 ] || return 1
   return 0
+}
+
+# A free name in $1 for $2, used by the "keep both" conflict choice: "name (1).ext".
+unique_path() {
+  d=$1; n=$2; base=$n; ext=
+  case "$n" in *.*) base=${n%.*}; ext=.${n##*.} ;; esac
+  i=1
+  while [ -e "$d/$n" ] || [ -L "$d/$n" ]; do
+    n="$base ($i)$ext"; i=$((i + 1))
+    [ "$i" -gt 999 ] && return 1
+  done
+  printf '%s' "$n"
 }
 
 # One row of a listing. $p is an existing path; $LIST_DIR is the folder it came from (for the mount check).

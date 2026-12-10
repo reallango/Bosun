@@ -1,28 +1,39 @@
 #!/bin/sh
-# File Manager: copy items into a folder. Parameters: paths (one absolute path per line), to, jail, overwrite. Every
-# source and the destination are checked with realpath; a folder cannot be copied into itself.
+# File Manager: copy items into a folder. Parameters: paths (one absolute path per line), to, jail, overwrite. Sources
+# are handled with lstat semantics and copied with `cp -a`, so a symlink is copied as a link, not its target. A folder
+# cannot be copied into itself and the destination parent must be inside the jail.
 # >>> common helpers
+# <<< common helpers (JSON, UTF-8 names, jail, stat)
 # <<< common helpers
 setup_jail
 to=${BOSUN_PARAM_to:-}
 overwrite=${BOSUN_PARAM_overwrite:-false}
-check_existing "$to" || die "$ERR"
+conflict=${BOSUN_PARAM_conflict:-}
+check_dest "$to" || die "$ERR"
 folder=$CHECKED
-[ -d "$folder" ] || die "the destination is not a folder"
+if [ ! -d "$folder" ] || [ -L "$folder" ]; then die "the destination is not a folder"; fi
 n=0
 while IFS= read -r line; do
   [ -n "$line" ] || continue
-  check_existing "$line" || die "$ERR"
+  check_item "$line" || die "$ERR"
   src=$CHECKED
   check_dest "$folder/${src##*/}" || die "$ERR"
   dest=$CHECKED
   [ "$src" = "$dest" ] && die "an item cannot be copied onto itself"
   case "$dest" in "$src"/*) die "a folder cannot be copied into itself" ;; esac
   if [ -e "$dest" ] || [ -L "$dest" ]; then
-    [ "$overwrite" = true ] || die "exists"
-    rm -rf "$dest" || die "cannot replace the destination"
+    if [ "$conflict" = skip ]; then continue; fi
+    if [ "$conflict" = keepboth ]; then
+      newname=$(unique_path "$folder" "${src##*/}") || die "cannot choose a free name"
+      dest="$folder/$newname"
+    else
+      [ "$overwrite" = true ] || die "exists"
+    fi
+    if [ -d "$dest" ] && [ ! -L "$dest" ]; then rm -rf -- "$dest" || die "cannot replace the destination"
+    else rm -f -- "$dest" || die "cannot replace the destination"
+    fi
   fi
-  cp -R "$src" "$dest" || die "cannot copy $src"
+  cp -a -- "$src" "$dest" || die "cannot copy $src"
   n=$((n + 1))
 done <<EOF
 ${BOSUN_PARAM_paths:-}
