@@ -84,6 +84,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const fileInput = useRef<HTMLInputElement | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
   const lastPath = useRef(state.path);
+  const [pathDraft, setPathDraft] = useState(startPath);
 
   const pathParam = block.pathParam ?? 'path';
   const argMap = useMemo(() => block.args ?? {}, [block.args]);
@@ -150,6 +151,8 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     // The action runner reloads the widget or screen it was started from; a browser's dataset is its own, so look again.
     setTimeout(() => { void load(); }, 900);
   }, [paramsFor, state.path, ui, load]);
+
+  useEffect(() => { setPathDraft(state.path); }, [state.path]);
 
   useEffect(() => { void load(); }, [load]);
 
@@ -394,6 +397,13 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
               <button type="button" className="max-w-[12rem] truncate rounded px-1 py-0.5 hover:bg-muted" onClick={() => navigate(c.path)} title={c.path}>{c.name}</button>
             </span>
           ))}
+          <input
+            className={`${inputClass} w-40 shrink-0`}
+            aria-label="Path"
+            value={pathDraft}
+            onChange={e => setPathDraft(e.target.value)}
+            onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); navigate(normalizePath(pathDraft)); } }}
+          />
         </div>
         <button type="button" className={toolbarButtonClass('small', 'outline')} title="Copy the selection" disabled={!state.selection.length} onClick={() => dispatch({ type: 'setClipboard', names: state.selection, source: state.path, mode: 'copy' })}><Clipboard className="size-3.5" aria-hidden /> Copy</button>
         {block.upload && <button type="button" className={toolbarButtonClass('small', 'outline')} onClick={() => fileInput.current?.click()}><Upload className="size-3.5" aria-hidden /> Upload</button>}
