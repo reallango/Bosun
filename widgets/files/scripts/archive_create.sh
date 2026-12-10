@@ -1,0 +1,60 @@
+#!/bin/sh
+# File Manager: create a tar, tar.gz or zip archive from items in one folder. Parameters: paths (one absolute path per
+# line), dir (where the archive goes), name (archive name without or with its extension), format, jail, overwrite. The
+# archive is written to a temporary name and renamed on success.
+# >>> common helpers
+# <<< common helpers
+setup_jail
+dir=${BOSUN_PARAM_dir:-}
+name=${BOSUN_PARAM_name:-}
+format=${BOSUN_PARAM_format:-tar.gz}
+overwrite=${BOSUN_PARAM_overwrite:-false}
+case "$format" in tar) ext=.tar ;; tar.gz) ext=.tar.gz ;; zip) ext=.zip ;; *) die "format must be tar, tar.gz or zip" ;; esac
+valid_name "$name" || die "invalid archive name"
+case "$name" in *"$ext") ;; *) name="$name$ext" ;; esac
+check_existing "$dir" || die "$ERR"
+folder=$CHECKED
+[ -d "$folder" ] || die "the destination is not a folder"
+check_dest "$folder/$name" || die "$ERR"
+dest=$CHECKED
+if [ -e "$dest" ] || [ -L "$dest" ]; then [ "$overwrite" = true ] || die "exists"; fi
+
+parent=
+tmp=
+list=$(mktemp "$folder/.bosun-list.XXXXXX") || die "cannot write in that folder"
+trap 'rm -f "$list" "$tmp"' 0 1 2 15
+: > "$list"
+n=0
+while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  check_existing "$line" || die "$ERR"
+  src=$CHECKED
+  sp=$(dirname "$src")
+  [ -n "$parent" ] || parent=$sp
+  [ "$parent" = "$sp" ] || die "all items must be in one folder"
+  printf './%s\n' "${src##*/}" >> "$list"
+  n=$((n + 1))
+done <<EOF
+${BOSUN_PARAM_paths:-}
+EOF
+[ "$n" -gt 0 ] || die "choose at least one item"
+[ -n "$parent" ] || die "choose at least one item"
+if [ "$parent" = / ]; then case "$dest" in /*) ;; *) die "the archive must be in the same folder as the items" ;; esac
+else case "$dest" in "$parent"/*) ;; *) die "the archive must be in the same folder as the items" ;; esac
+fi
+
+tmp=$(mktemp "$folder/.bosun-archive.XXXXXX") || die "cannot write in that folder"
+if [ "$format" = zip ]; then
+  command -v zip >/dev/null 2>&1 || die "zip is not installed on the host"
+  ( cd "$parent" && zip -q -r "$tmp" -@ < "$list" ) || die "cannot create the archive"
+else
+  if [ "$format" = tar.gz ]; then
+    tar -C "$parent" -czf "$tmp" -T "$list" || die "cannot create the archive"
+  else
+    tar -C "$parent" -cf "$tmp" -T "$list" || die "cannot create the archive"
+  fi
+fi
+mv -f "$tmp" "$dest" || die "cannot save the archive"
+trap - 0 1 2 15
+rm -f "$list"
+printf '{"ok":true,"path":%s,"size":%s}\n' "$(json_str "$dest")" "$(file_size "$dest")"
