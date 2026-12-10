@@ -163,6 +163,32 @@ function buildScriptInvocation(platform, scriptText, params = {}, opts = {}) {
   return { command: `${env} sh -c ${quoteSh(runner)}`, stdin: secretLines + scriptText };
 }
 
+/** The most script text a stream action may carry on the command line (the host limits a command to about 128 KB). */
+const MAX_STREAM_SCRIPT_BYTES = 60 * 1024;
+
+/**
+ * The command that runs a stream action's script on a POSIX host without using stdin: the script is the launcher's
+ * argument (`sh -c '<launcher>' bosun '<script>'`), so stdin belongs to the upload (or is closed for a download).
+ * Parameters travel as environment variables, never in the script text. The launcher records its process id in the same
+ * file `buildCancelInvocation` reads, so an aborted request can stop the script and its children.
+ */
+function buildStreamInvocation(platform, scriptText, params = {}, opts = {}) {
+  const { getAdapter } = require('../../os/registry');
+  const adapter = getAdapter(platform);
+  if (adapter.family !== 'posix') throw new Error('stream actions run on POSIX hosts only');
+  const jobId = opts.jobId;
+  if (typeof jobId !== 'string' || !JOB_ID_RE.test(jobId)) throw new Error('invalid job id');
+  const names = Object.keys(params);
+  for (const n of names) if (!PARAM_NAME_RE.test(n)) throw new Error(`invalid parameter name "${n}"`);
+  if (Buffer.byteLength(String(scriptText), 'utf8') > MAX_STREAM_SCRIPT_BYTES) {
+    throw new Error(`the stream script is larger than ${MAX_STREAM_SCRIPT_BYTES} bytes and cannot be passed without stdin`);
+  }
+  const json = JSON.stringify(params);
+  const env = [`BOSUN_PARAMS=${quoteSh(json)}`, ...names.map((n) => `BOSUN_PARAM_${n}=${quoteSh(params[n])}`)].join(' ');
+  const runner = `${pidPathSh(jobId)}; (umask 077; echo $$ > "$p"); trap 'rm -f "$p"' EXIT HUP INT TERM; sh -c "$1"; rc=$?; rm -f "$p"; exit $rc`;
+  return { command: `${env} sh -c ${quoteSh(runner)} bosun ${quoteSh(scriptText)}` };
+}
+
 /**
  * The command that stops a running job's script and everything it started (see the `jobId` option above). Best effort:
  * it does nothing when the script has already finished. On Windows `command` is PowerShell text to wrap, as above.
@@ -264,4 +290,4 @@ function parseStateOutput(text, fields) {
   return out;
 }
 
-module.exports = { CONTROL_RE, ParamError, validateParamValues, quoteSh, quotePs, buildScriptInvocation, buildCancelInvocation, parseScriptOutput, parseStateOutput, scriptFileFor };
+module.exports = { CONTROL_RE, ParamError, validateParamValues, quoteSh, quotePs, buildScriptInvocation, buildStreamInvocation, buildCancelInvocation, parseScriptOutput, parseStateOutput, scriptFileFor, MAX_STREAM_SCRIPT_BYTES };

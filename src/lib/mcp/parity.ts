@@ -38,6 +38,15 @@ export const WIDGET_ROUTE_COVERAGE = [
   'POST servers/[serverId]/widget-actions/[widgetType]/[actionId]',
 ];
 
+/**
+ * Routes that are deliberately API only: a widget stream action moves a file's bytes, and an MCP tool result must not
+ * carry a file. They are not gaps in parity, so they are named here with that reason instead of the allow list.
+ */
+export const API_ONLY_ROUTE_COVERAGE = [
+  'GET servers/[serverId]/widget-streams/[widgetType]/[actionId]',
+  'PUT servers/[serverId]/widget-streams/[widgetType]/[actionId]',
+];
+
 export function allowList(): AllowEntry[] {
   return (allowJson as { routes: AllowEntry[] }).routes;
 }
@@ -60,6 +69,11 @@ export function mappedRoutes(tools: CatalogTool[] = allDeclaredTools()): Map<str
   for (const route of WIDGET_ROUTE_COVERAGE) {
     const names = out.get(route) ?? [];
     names.push('generated widget tool');
+    out.set(route, names);
+  }
+  for (const route of API_ONLY_ROUTE_COVERAGE) {
+    const names = out.get(route) ?? [];
+    names.push('api only (no MCP tool)');
     out.set(route, names);
   }
   return out;

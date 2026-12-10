@@ -1,0 +1,187 @@
+import { describe, it, expect } from 'vitest';
+import { spawnSync } from 'child_process';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { DEFAULT_STREAM_MAX_BYTES, MAX_STREAM_BYTES, validateWidgetSpec } from './spec';
+import { buildStreamInvocation } from './script-run';
+import { contentDisposition, nameHint, parseStreamHeader, streamContentType } from './stream';
+
+const perms = ['files.view', 'files.read', 'files.write'];
+
+function spec(stream: Record<string, unknown>, extra: Record<string, unknown> = {}) {
+  return validateWidgetSpec({
+    version: 2,
+    data: { source: 'command', as: 'shell', parse: 'json', script: 'list', permission: 'files.view' },
+    view: { type: 'layout', blocks: [{ type: 'text', text: 'hi' }] },
+    scripts: {
+      download: { as: 'shell', files: { linux: 'scripts/download.sh' }, params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$' } } },
+      upload: { as: 'shell', files: { linux: 'scripts/upload.sh' }, params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$' } } },
+      list: { as: 'shell', files: { linux: 'scripts/list.sh' }, params: {} },
+    },
+    actions: [{
+      id: 'get', label: 'Download', permission: 'files.read', kind: 'download',
+      params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$' } }, stream, ...extra,
+    }],
+  }, perms);
+}
+
+describe('stream action validation', () => {
+  it('accepts a download action with a POSIX script and fills the defaults', () => {
+    const r = spec({ script: 'download' });
+    expect(r.ok, r.ok ? '' : r.error).toBe(true);
+    if (!r.ok) return;
+    const a = r.value.actions[0];
+    expect(a.kind).toBe('download');
+    expect(a.as).toBe('shell');
+    expect(a.stream).toEqual({ script: 'download', maxBytes: DEFAULT_STREAM_MAX_BYTES, timeoutSec: 300 });
+    expect(a.result).toBe('none');
+    expect(a.after).toBe('none');
+  });
+
+  it('accepts an upload action and a content type', () => {
+    const r = validateWidgetSpec({
+      version: 2,
+      data: { source: 'command', as: 'shell', parse: 'json', script: 'list', permission: 'files.view' },
+      view: { type: 'layout', blocks: [{ type: 'text', text: 'hi' }] },
+      scripts: {
+        upload: { as: 'shell', files: { linux: 'scripts/upload.sh' }, params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$' } } },
+        list: { as: 'shell', files: { linux: 'scripts/list.sh' }, params: {} },
+      },
+      actions: [{ id: 'put', label: 'Upload', permission: 'files.write', kind: 'upload', params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$' } }, stream: { script: 'upload', maxBytes: 1024, timeoutSec: 60, type: 'image/png' } }],
+    }, perms);
+    expect(r.ok, r.ok ? '' : r.error).toBe(true);
+    if (!r.ok) return;
+    expect(r.value.actions[0].stream).toEqual({ script: 'upload', maxBytes: 1024, timeoutSec: 60, type: 'image/png' });
+  });
+
+  it('refuses a stream action whose script has a PowerShell file', () => {
+    const r = validateWidgetSpec({
+      version: 2,
+      data: { source: 'command', as: 'shell', parse: 'json', script: 'list', permission: 'files.view' },
+      view: { type: 'layout', blocks: [{ type: 'text', text: 'hi' }] },
+      scripts: {
+        download: { as: 'shell', files: { linux: 'scripts/download.sh', windows: 'scripts/download.ps1' }, params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$' } } },
+        list: { as: 'shell', files: { linux: 'scripts/list.sh' }, params: {} },
+      },
+      actions: [{ id: 'get', label: 'Download', permission: 'files.read', kind: 'download', params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$' } }, stream: { script: 'download' } }],
+    }, perms);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatch(/POSIX only/);
+  });
+
+  it('refuses a multi-line text parameter, which would need stdin', () => {
+    const r = validateWidgetSpec({
+      version: 2,
+      data: { source: 'command', as: 'shell', parse: 'json', script: 'list', permission: 'files.view' },
+      view: { type: 'layout', blocks: [{ type: 'text', text: 'hi' }] },
+      scripts: {
+        download: { as: 'shell', files: { linux: 'scripts/download.sh' }, params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$' } } },
+        list: { as: 'shell', files: { linux: 'scripts/list.sh' }, params: {} },
+      },
+      actions: [{ id: 'get', label: 'Download', permission: 'files.read', kind: 'download', params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$' }, note: { type: 'text', maxLength: 100, maxLines: 2 } }, stream: { script: 'download' } }],
+    }, perms);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatch(/multi-line text/);
+  });
+
+  it('refuses a script parameter the action does not declare', () => {
+    const r = validateWidgetSpec({
+      version: 2,
+      data: { source: 'command', as: 'shell', parse: 'json', script: 'list', permission: 'files.view' },
+      view: { type: 'layout', blocks: [{ type: 'text', text: 'hi' }] },
+      scripts: {
+        download: { as: 'shell', files: { linux: 'scripts/download.sh' }, params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$' }, name: { type: 'string', maxLength: 100, pattern: '^[^\x00]*$' } } },
+        list: { as: 'shell', files: { linux: 'scripts/list.sh' }, params: {} },
+      },
+      actions: [{ id: 'get', label: 'Download', permission: 'files.read', kind: 'download', params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$' } }, stream: { script: 'download' } }],
+    }, perms);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toMatch(/needs the parameter "name"/);
+  });
+
+  it('refuses a job, a stored result, or a command on a stream action', () => {
+    for (const extra of [{ job: true }, { stores: 'data' }, { command: 'cat /etc/passwd' }]) {
+      const r = spec({ script: 'download' }, extra);
+      expect(r.ok, JSON.stringify(extra)).toBe(false);
+    }
+  });
+
+  it('refuses maxBytes above the hard cap and an unknown script', () => {
+    expect(spec({ script: 'download', maxBytes: MAX_STREAM_BYTES + 1 }).ok).toBe(false);
+    expect(spec({ script: 'nope' }).ok).toBe(false);
+  });
+});
+
+describe('the download header and filename', () => {
+  it('parses a header line and ignores anything that is not one', () => {
+    expect(parseStreamHeader('{"name":"a.txt","type":"text/plain","size":12}')).toEqual({ name: 'a.txt', type: 'text/plain', size: 12 });
+    expect(parseStreamHeader('hello')).toBeNull();
+    expect(parseStreamHeader('{}')).toBeNull();
+    expect(parseStreamHeader('{"type":"not a type"}')).toBeNull();
+    expect(parseStreamHeader('{"name":"a\\u0000b"}')).toBeNull();
+  });
+
+  it('builds a Content-Disposition that cannot break the header, even for a hostile name', () => {
+    const hostile = 'a"b\\c\r\nSet-Cookie: x=1 \u00e9\u4e2d.txt';
+    const d = contentDisposition(hostile);
+    expect(d).toMatch(/^attachment; filename="/);
+    expect(d).not.toMatch(/[\r\n]/);
+    expect(d).toContain("filename*=UTF-8''");
+    expect(d).toContain(encodeURIComponent('\u00e9\u4e2d.txt'));
+  });
+
+  it('uses the script header, then the action, then a generic binary type', () => {
+    const action = { stream: { script: 'd', maxBytes: 1, timeoutSec: 30, type: 'application/pdf' } } as never;
+    expect(streamContentType({ type: 'image/png' }, action)).toBe('image/png');
+    expect(streamContentType(null, action)).toBe('application/pdf');
+    expect(streamContentType({ type: 'bad' }, { stream: { script: 'd', maxBytes: 1, timeoutSec: 30 } } as never)).toBe('application/octet-stream');
+  });
+
+  it('suggests a filename from name or the path', () => {
+    expect(nameHint({ name: 'a.txt', path: '/tmp/x' })).toBe('a.txt');
+    expect(nameHint({ path: '/tmp/x/' })).toBe('x');
+    expect(nameHint({})).toBe('download');
+  });
+});
+
+const hasSh = spawnSync('sh', ['-c', 'exit 0']).status === 0;
+
+describe.skipIf(!hasSh)('the launcher keeps stdin free', () => {
+  function run(script: string, params: Record<string, string>, input: string) {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bosun-stream-'));
+    const jobId = '00000000-0000-4000-8000-000000000001';
+    const inv = buildStreamInvocation('linux', script, params, { jobId });
+    const r = spawnSync('sh', ['-c', inv.command], { input, env: { ...process.env, HOME: home }, encoding: 'utf8' });
+    const leftovers = fs.readdirSync(home);
+    return { ...r, home, leftovers };
+  }
+
+  it('writes the upload body to the script, not to the script text', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bosun-stream-out-'));
+    const dest = path.join(home, 'out.bin');
+    const r = run('#!/bin/sh\ncat > "$BOSUN_PARAM_dest"\nprintf \'{"ok":true}\'\\n', { dest }, 'BODY-BYTE');
+    expect(r.status).toBe(0);
+    expect(fs.readFileSync(dest, 'utf8')).toBe('BODY-BYTE');
+    expect(r.stdout).toContain('{"ok":true}');
+    expect(r.leftovers).toEqual([]);
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  it('passes hostile parameter values as data, never as code', () => {
+    const marker = path.join(os.tmpdir(), `bosun-pwn-${process.pid}`);
+    fs.rmSync(marker, { force: true });
+    const value = `$(touch ${marker});\`touch ${marker}\`;-rf`;
+    const r = run('#!/bin/sh\nprintf \'%s\' "$BOSUN_PARAM_name"\n', { name: value }, '');
+    expect(r.status).toBe(0);
+    expect(r.stdout).toBe(value);
+    expect(fs.existsSync(marker)).toBe(false);
+    fs.rmSync(marker, { force: true });
+  });
+
+  it('removes its pid file even when the script fails', () => {
+    const r = run('#!/bin/sh\nexit 7\n', {}, '');
+    expect(r.status).toBe(7);
+    expect(r.leftovers).toEqual([]);
+  });
+});

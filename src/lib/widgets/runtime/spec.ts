@@ -36,7 +36,7 @@ import { validateReachability, type ReachabilitySpec } from './spec-reachability
 export type { ReachabilitySpec, ReachabilityTarget } from './spec-reachability';
 import type { PowerAction } from '@/lib/ssh/power';
 import { mergeCommands, hasCommandFields, withoutCommandFields, actionCommandFields, type ActionCommandAliases, type CommandFields } from './legacy-keys';
-import { isPlatformId, quotingDialect } from './platform-ids';
+import { isPlatformId, quotingDialect, scriptExtensionFor } from './platform-ids';
 
 export const SPEC_VERSION = 1;
 /** Versions the validators accept. Version 2 adds scripts, state, lookups, script actions and layout views (spec-v2.ts). */
@@ -129,9 +129,12 @@ export interface ActionSpec extends ActionCommandAliases {
    * `command` runs a command on the host; `terminal` opens an interactive terminal running a command of the package (see `terminal`);
    * `script` (version 2) runs the first of `variants` whose condition holds; `power` (level 19) runs Bosun's built-in
    * server restart/shutdown; `screen` opens one of the widget's screens; `display` (level 21; level 22 for a snapshot provider) runs a script that prints
-   * a remote display's endpoint, which core opens in a console page and exposes to MCP.
+   * a remote display's endpoint, which core opens in a console page and exposes to MCP; `download`/`upload` (level 29)
+   * stream bytes between the HTTP body and the script over the SSH channel (see `stream`).
    */
-  kind: 'command' | 'terminal' | 'script' | 'screen' | 'power' | 'display';
+  kind: 'command' | 'terminal' | 'script' | 'screen' | 'power' | 'display' | 'download' | 'upload';
+  /** Stream actions only: the script that moves the bytes and its limits. */
+  stream?: StreamSpec;
   /**
    * Display actions only: the package script that prints the endpoint (`protocol=vnc`, `host=`, `port=`, optional
    * `password=`). A `snapshot` provider (level 22) also names the scripts that return a frame and send input; the
@@ -286,6 +289,26 @@ export interface WidgetSpec {
 
 const PLACEHOLDER_RE = /\{\{([a-z][a-zA-Z0-9_]*)\}\}/g;
 export const MAX_COMMAND_LENGTH = 2000;
+
+/** The largest body a stream action may move (a hard cap; a package's own `maxBytes` may be lower). */
+export const MAX_STREAM_BYTES = 8 * 1024 * 1024 * 1024;
+/** Default `maxBytes` of a stream action. */
+export const DEFAULT_STREAM_MAX_BYTES = 2 * 1024 * 1024 * 1024;
+
+/**
+ * A stream action (level 29): its script writes bytes to stdout (`download`) or reads them from stdin (`upload`). Core
+ * connects the HTTP body to the SSH channel; the script never travels on stdin, so stdin is the file's alone.
+ */
+export interface StreamSpec {
+  /** The package script that moves the bytes. It must have a POSIX file and no PowerShell file. */
+  script: string;
+  /** Largest number of bytes one request may move. */
+  maxBytes: number;
+  /** Idle timeout: how long the stream may go without moving a byte. */
+  timeoutSec: number;
+  /** Default `Content-Type` of a download when the script prints no header (images, PDFs). */
+  type?: string;
+}
 
 function fieldMap(raw: unknown, where: string): Validated<Record<string, string> | undefined> {
   if (raw === undefined) return { ok: true, value: undefined };
@@ -771,6 +794,60 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
     };
   }
 
+  if (raw.kind === 'download' || raw.kind === 'upload') {
+    // Level 29: the script's stdout (download) or stdin (upload) is the HTTP body. Core never buffers it and never sees
+    // the file's content in the audit log. POSIX only: a PowerShell script would need the file on stdin too, which is
+    // where a Windows script travels, so a stream action with a .ps1 file is refused until a later level.
+    if (!v2) return fail(`${where}: stream actions need spec version 2`);
+    if (!isObj(raw.stream) || typeof raw.stream.script !== 'string' || !(raw.stream.script in v2.scripts)) {
+      return fail(`${where}: "stream" needs "script": one of the package scripts`);
+    }
+    const script = v2.scripts[raw.stream.script];
+    const files = Object.entries(script.files ?? {});
+    if (files.some(([p, f]) => scriptExtensionFor(p) === '.ps1' || f.endsWith('.ps1'))) {
+      return fail(`${where}: a stream action is POSIX only; the script "${raw.stream.script}" has a PowerShell file`);
+    }
+    if (!files.some(([p, f]) => scriptExtensionFor(p) === '.sh' || f.endsWith('.sh'))) {
+      return fail(`${where}: the stream script "${raw.stream.script}" needs a POSIX file`);
+    }
+    if (hasCommandFields(raw) || raw.variants !== undefined || raw.screen !== undefined || raw.job === true
+      || raw.stores !== undefined || raw.configMap !== undefined || raw.terminal !== undefined
+      || raw.display !== undefined || raw.power !== undefined) {
+      return fail(`${where}: a stream action runs its one script: it has no command, variants, screen, job, stored output, terminal, display or power`);
+    }
+    const sparams = actionParams(raw, where);
+    if (!sparams.ok) return sparams;
+    for (const [n, p] of Object.entries(sparams.value)) {
+      if (p.type === 'text') return fail(`${where}: a stream action cannot have a multi-line text parameter "${n}": stdin carries the file`);
+    }
+    for (const [n, p] of Object.entries(script.params)) {
+      if (!(n in sparams.value) && p.default === undefined) {
+        return fail(`${where}: the stream script "${raw.stream.script}" needs the parameter "${n}": declare an action parameter with that name`);
+      }
+    }
+    const maxBytes = intIn(raw.stream.maxBytes, 1, MAX_STREAM_BYTES, DEFAULT_STREAM_MAX_BYTES);
+    if (maxBytes === null) return fail(`${where}: "stream.maxBytes" must be a whole number of bytes from 1 to ${MAX_STREAM_BYTES}`);
+    const streamTimeout = intIn(raw.stream.timeoutSec, 10, 3600, 300);
+    if (streamTimeout === null) return fail(`${where}: "stream.timeoutSec" must be 10-3600`);
+    const contentType = raw.stream.type === undefined ? undefined : text(raw.stream.type, 120);
+    if (contentType === null) return fail(`${where}: "stream.type" must be short text`);
+    const stail = actionTail(raw, where);
+    if (!stail.ok) return stail;
+    const starget = validateTarget(raw.target, where, Object.keys(sparams.value));
+    if (!starget.ok) return fail(starget.error);
+    return {
+      ok: true,
+      value: {
+        id, label, ...(description ? { description } : {}), ...(raw.icon ? { icon: raw.icon as ActionSpec['icon'] } : {}), permission: raw.permission,
+        kind: raw.kind, stream: { script: raw.stream.script, maxBytes, timeoutSec: streamTimeout, ...(contentType ? { type: contentType } : {}) },
+        as: script.as, command: '', params: sparams.value, timeoutSec: script.timeoutSec,
+        ...stail.value, result: 'none', after: 'none',
+        ...(starget.value ? { target: starget.value } : {}),
+      },
+    };
+  }
+  if (raw.stream !== undefined) return fail(`${where}: "stream" is only for a download or upload action`);
+
   if (raw.kind === 'script') {
     // Version 2: runs the first variant whose condition holds (a script of the package, as the account it declares).
     if (!v2) return fail(`${where}: script actions need spec version 2`);
@@ -811,7 +888,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
       },
     };
   }
-  if (raw.kind !== undefined && raw.kind !== 'command') return fail(`${where}: "kind" must be "command", "script", "screen", "power" or left out`);
+  if (raw.kind !== undefined && raw.kind !== 'command') return fail(`${where}: "kind" must be "command", "script", "screen", "power", "download", "upload" or left out`);
 
   if (raw.as !== 'service' && raw.as !== 'shell') return fail(`${where}: "as" must be "service" (the privileged account) or "shell" (the non-admin account)`);
 
