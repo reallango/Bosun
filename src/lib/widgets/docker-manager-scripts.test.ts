@@ -3043,15 +3043,18 @@ exit 0
 });
 
 describe('image_updates (local list only)', () => {
-  type ImageRow = { cid: string; name: string; ref: string; psRef?: string; stack?: string; service?: string; imageId: string; repoDigests: string; identity?: 'pull' | 'build' };
+  type ImageRow = { cid: string; name: string; ref: string; psRef?: string; stack?: string; service?: string; imageId: string; repoDigests: string; identity?: 'pull' | 'build'; labels?: Record<string, string> };
   // A fake Docker for image_updates.sh and ps.sh. `psRef` is what `docker ps` prints when it differs from
   // `.Config.Image` (a bare id after the tag moved); `tagIds` is the image id each tag points to locally now.
   const imageFake = (list: ImageRow[], tagIds: Record<string, string> = {}) => {
     const lines = (xs: string[]) => xs.join('\\n');
     const ps = lines(list.map((r) => `${r.cid}|${r.name}|${r.psRef ?? r.ref}|${r.stack ?? ''}|${r.service ?? ''}`));
+    const label = (r: ImageRow, key: string) => r.labels?.[key] ?? '';
     const psjson = lines(list.map((r) => JSON.stringify({
       ID: r.cid, Names: r.name, Image: r.psRef ?? r.ref, State: 'running', Status: 'Up 1 minute', Ports: '', CreatedAt: '2026-01-01 00:00:00 +0000 UTC', RunningFor: '1 minute',
       ComposeProject: r.stack ?? '', ComposeService: r.service ?? '',
+      WebUI: label(r, 'bosun.webui'), Icon: label(r, 'bosun.icon'),
+      UnraidWebUI: label(r, 'net.unraid.docker.webui'), UnraidIcon: label(r, 'net.unraid.docker.icon'),
     })));
     const cid = lines(list.map((r) => `${r.cid}|${r.ref}|${r.imageId}`));
     const ident = (r: ImageRow) => (r.identity === 'pull' ? '{"Pull":[{"Repository":"o/app"}]}' : r.identity === 'build' ? '{"Build":[{"Ref":"abc"}]}' : 'null');
@@ -3155,6 +3158,47 @@ esac`);
       { spec: { path: 'datasets.updates', on: { name: 'container', image: 'image' }, as: 'update' }, data: [{ container: 'old', image: 'busybox:latest', update_available: true }], status: 'ready' },
     );
     expect(joined).toMatchObject([{ name: 'old', update: { update_available: true } }]);
+  });
+
+  it.skipIf(!hasSh)('ps.sh prints only validated WebUI/Icon labels, bosun.* first and Unraid\'s as the fallback', () => {
+    imageFake([
+      { cid: 'c1', name: 'both', ref: 'app:1', imageId: 'sha256:i1', repoDigests: '[]', labels: {
+        'bosun.webui': 'http://[IP]:[PORT:8080]/admin', 'net.unraid.docker.webui': 'http://unraid/ignored',
+        'bosun.icon': 'https://icons.example/bosun.png', 'net.unraid.docker.icon': 'https://icons.example/ignored.png',
+      } },
+      { cid: 'c2', name: 'unraid', ref: 'app:2', imageId: 'sha256:i2', repoDigests: '[]', labels: {
+        'net.unraid.docker.webui': 'http://[IP]:[PORT:9090]/', 'net.unraid.docker.icon': 'https://icons.example/unraid.png',
+      } },
+      { cid: 'c3', name: 'fallback', ref: 'app:3', imageId: 'sha256:i3', repoDigests: '[]', labels: {
+        'bosun.webui': 'javascript:alert(1)', 'net.unraid.docker.webui': 'https://ok.example/',
+        'bosun.icon': 'http://user:pass@icons.example/i.png', 'net.unraid.docker.icon': 'data:image/png;base64,AAAA',
+      } },
+      { cid: 'c4', name: 'invalid', ref: 'app:4', imageId: 'sha256:i4', repoDigests: '[]', labels: {
+        'bosun.webui': 'http://space.example/a b', 'bosun.icon': `http://icons.example/${'x'.repeat(300)}`,
+      } },
+      { cid: 'c5', name: 'none', ref: 'app:5', imageId: 'sha256:i5', repoDigests: '[]' },
+    ]);
+    const rows = run('ps.sh').stdout.trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
+    expect(rows.map((r) => ({ name: r.Names, WebUI: r.WebUI, Icon: r.Icon }))).toEqual([
+      { name: 'both', WebUI: 'http://[IP]:[PORT:8080]/admin', Icon: 'https://icons.example/bosun.png' },
+      { name: 'unraid', WebUI: 'http://[IP]:[PORT:9090]/', Icon: 'https://icons.example/unraid.png' },
+      { name: 'fallback', WebUI: 'https://ok.example/', Icon: '' },
+      { name: 'invalid', WebUI: '', Icon: '' },
+      { name: 'none', WebUI: '', Icon: '' },
+    ]);
+    // The raw Unraid fields are internal: they must not reach the browser.
+    expect(rows.every((r) => !('UnraidWebUI' in r) && !('UnraidIcon' in r))).toBe(true);
+    // Exactly the two existing Compose labels and the four WebUI labels are read; no other label, command, mount or
+    // config field is requested.
+    const psCall = dockerCalls().find((c) => c[0] === 'ps' && c.includes('--format'))!;
+    const format = psCall[psCall.length - 1];
+    const labels = Array.from(format.matchAll(/\.Label "([^"]+)"/g)).map((m) => m[1]).sort();
+    expect(labels).toEqual([
+      'bosun.icon', 'bosun.webui',
+      'com.docker.compose.project', 'com.docker.compose.service',
+      'net.unraid.docker.icon', 'net.unraid.docker.webui',
+    ]);
+    expect(format).not.toMatch(/\.Config|\.Mounts|\.Command|\.Args/);
   });
 
   it.skipIf(!hasSh)('says when Docker is not available', () => {
