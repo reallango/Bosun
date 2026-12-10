@@ -220,8 +220,12 @@ export interface ViewSpec {
   summary?: { label: string; where?: Cond; hideBelow?: WidgetSize }[];
   filter?: { fields: string[]; placeholder?: string; hideBelow?: WidgetSize };
   toggles?: { key: string; label: string; default: boolean; hideWhen: Cond; hideBelow?: WidgetSize }[];
-  /** `inline`: how many row actions show as buttons per size class (the rest go into the row's "more" menu); `subtitleHideBelow` hides the subtitle on small widgets. */
-  row?: { dot?: { field: string; colors: Record<string, (typeof DOT_COLORS)[number]> }; title: string; subtitle?: string; badge?: string; actions: string[]; fields?: FieldSpec[]; inline?: InlineActions; subtitleHideBelow?: WidgetSize };
+  /**
+   * `inline`: how many row actions show as buttons per size class (the rest go into the row's "more" menu); `subtitleHideBelow` hides the subtitle on small widgets.
+   * `icon` (level 29) is a template that resolves to an http(s) image URL, drawn before the title; `link` (level 29) is an
+   * external link button in the row, rendered only when its resolved URL is http(s).
+   */
+  row?: { dot?: { field: string; colors: Record<string, (typeof DOT_COLORS)[number]> }; title: string; subtitle?: string; badge?: string; icon?: string; link?: { url: string; label: string }; actions: string[]; fields?: FieldSpec[]; inline?: InlineActions; subtitleHideBelow?: WidgetSize };
   columns?: TableColumn[];
   /** A table can read a second list of the context and add its matching row to each base row (level 19). */
   join?: ViewJoin;
@@ -870,6 +874,12 @@ function validateFields(raw: unknown, where: string): Validated<FieldSpec[]> {
   return { ok: true, value: out };
 }
 
+/** A literal http(s) URL, or a template that can become one at render time (`{webui}`, `https://{host}/icon.png`). */
+function isHttpUrlTemplate(value: string): boolean {
+  // The scheme must be literal http(s), or come from the data as the first token; `javascript:{x}` is neither.
+  return /^https?:\/\//i.test(value) || /^\{[A-Za-z_][A-Za-z0-9_.]*\}/.test(value);
+}
+
 function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false, rowTargetIds?: ReadonlySet<string>, kinds: ReadonlySet<string> = new Set(), allowGates = false): Validated<ViewSpec> {
   if (!isObj(raw)) return fail('"view" is required');
   if (raw.type !== 'list' && raw.type !== 'table' && raw.type !== 'text' && raw.type !== 'fields' && raw.type !== 'chart' && raw.type !== 'layout') {
@@ -969,6 +979,19 @@ function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false, 
         if (!v) return fail(`view.row.${k} must be text`);
         row[k] = v;
       }
+    }
+    if (raw.row.icon !== undefined) {
+      const icon = text(raw.row.icon, 300);
+      if (!icon || !isHttpUrlTemplate(icon)) return fail('view.row.icon must be an http(s) image URL or a template for one');
+      row.icon = icon;
+    }
+    if (raw.row.link !== undefined) {
+      if (!isObj(raw.row.link)) return fail('view.row.link needs "url" and "label"');
+      const url = text(raw.row.link.url, 300);
+      const label = text(raw.row.link.label, 40);
+      if (!url || !label) return fail('view.row.link needs "url" and "label"');
+      if (!isHttpUrlTemplate(url)) return fail('view.row.link.url must be an http(s) URL or a template for one');
+      row.link = { url, label };
     }
     if (raw.row.dot !== undefined) {
       const d = raw.row.dot;

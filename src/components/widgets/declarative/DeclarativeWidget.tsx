@@ -2,7 +2,7 @@
 
 import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
-import { ChevronDown, ChevronUp, Ellipsis, Info, Loader2, Search, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Ellipsis, ExternalLink, Info, Loader2, Search, X } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
 import { useWidgetSize } from '@/components/dashboard/widget-size';
 import { fitsSize, splitActions, splitRowActions } from '@/lib/widgets/runtime/size';
@@ -20,6 +20,7 @@ import { WidgetLoading } from '@/components/widgets/WidgetLoading';
 import { WidgetError } from '@/components/widgets/WidgetError';
 import { useWidgetFrame } from '@/components/dashboard/widget-context';
 import { evalCond, fillTemplate, getPath, type ViewSpec } from '@/lib/widgets/runtime/spec';
+import { resolveWebUiUrl, safeExternalUrl } from '@/lib/widgets/runtime/external-url';
 import type { Block } from '@/lib/widgets/runtime/spec-v2';
 import type { Density } from '@/lib/widgets/runtime/sizing';
 import type { MenuEntry, ScreenSpec } from '@/lib/widgets/runtime/spec-screens';
@@ -31,7 +32,7 @@ import { ExpandLines, ExpandToggle } from './ExpandList';
 import { anyExpandable, expandLines } from '@/lib/widgets/runtime/expand';
 import { WidgetDensityContext, WidgetFillContext } from './fill';
 import { TrendProvider } from './trends';
-import { inputClass, toolbarButtonClass } from './styles';
+import { iconButtonClass, inputClass, toolbarButtonClass } from './styles';
 import { ScreenDialog } from './ScreenDialog';
 import { RowSheet } from './RowSheet';
 import { useActionRunner, paramsFor, type PublicAction } from './useActionRunner';
@@ -81,6 +82,22 @@ export function usePublicSpec(widgetType: string) {
   return { spec, error, retry: () => setAttempt(n => n + 1) };
 }
 
+/**
+ * A row's app icon: a fixed 20px box, so a slow or missing image never shifts the title. `alt=""` because the title is
+ * right beside it; `no-referrer` because the icon comes from a third-party catalogue.
+ */
+function RowIcon({ src }: { src: string }) {
+  const [failed, setFailed] = useState(false);
+  return (
+    <span className="inline-flex size-5 shrink-0 items-center justify-center" aria-hidden>
+      {!failed && (
+        <img src={src} alt="" loading="lazy" referrerPolicy="no-referrer"
+          className="size-5 rounded object-contain" onError={() => setFailed(true)} />
+      )}
+    </span>
+  );
+}
+
 const MENU_ICONS: Record<string, React.ComponentType<{ className?: string }>> = {
   plus: Plus, settings: Settings, 'layout-grid': LayoutGrid, list: List, package: Package, download: ICONS.download, terminal: SquareTerminal, 'refresh-cw': RefreshCw, info: Info,
 };
@@ -123,10 +140,12 @@ export interface V1Props {
   fit?: boolean;
   /** A table's other list (`view.join`), and whether it has arrived yet. */
   join?: JoinInput;
+  /** The address of the widget's server (`server.hostname`), for `[IP]` in a row link's URL. */
+  serverHost?: string;
 }
 
 /** A version 1 view (list, table, fields, text, chart) over some data, with its filter, toggles, summary and row actions. */
-export function V1View({ view, data, widgetId, serverId, widgetType, reachability, actions, allowed, busy, start, run, waitForJob, refresh, notify, page, openRow, settings, fit = false, join }: V1Props) {
+export function V1View({ view, data, widgetId, serverId, widgetType, reachability, actions, allowed, busy, start, run, waitForJob, refresh, notify, page, openRow, settings, fit = false, join, serverHost }: V1Props) {
   const [query, setQuery] = useState('');
   const [gateRow, setGateRow] = useState<Row | null>(null);
   const gates = useGates(serverId, !!reachability);
@@ -280,11 +299,18 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
       const r = view.row;
       return (
         <ul className="min-h-0 flex-1 divide-y divide-border overflow-auto">
-          {rows.map((row, i) => (
+          {rows.map((row, i) => {
+            const iconSrc = r.icon ? safeExternalUrl(fillTemplate(r.icon, row)) : null;
+            const linkUrl = r.link ? resolveWebUiUrl(fillTemplate(r.link.url, row), {
+              host: serverHost,
+              ports: typeof getPath(row, 'ports') === 'string' ? String(getPath(row, 'ports')) : null,
+            }) : null;
+            return (
             <li key={i} {...rowProps(row)} className={`flex items-center gap-2 py-1.5 ${clickable ? 'cursor-pointer hover:bg-muted' : ''}`}>
               {r.dot && <span className={`size-2 shrink-0 rounded-full ${DOT[r.dot.colors[String(getPath(row, r.dot.field) ?? '')]] || 'bg-muted-foreground'}`} aria-hidden />}
               <div className="min-w-0 flex-1">
-                <div className="flex items-baseline gap-2">
+                <div className={`flex gap-2 ${iconSrc ? 'items-center' : 'items-baseline'}`}>
+                  {iconSrc && <RowIcon key={iconSrc} src={iconSrc} />}
                   <span className="truncate font-medium">{fillTemplate(r.title, row)}</span>
                   {r.badge && fillTemplate(r.badge, row) && <span className="hidden truncate whitespace-nowrap rounded bg-muted px-1 text-[10px] text-muted-foreground sm:inline">{fillTemplate(r.badge, row)}</span>}
                   <ReachabilityBadge gate={gates.byResource.get(resourceOf(row))} />
@@ -294,10 +320,17 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
               </div>
               <div className="flex shrink-0 items-center gap-0.5" onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
                 {busy !== null && <Loader2 className="size-4 animate-spin text-muted-foreground motion-reduce:animate-none" aria-label="Working" />}
+                {linkUrl && r.link && (
+                  <a href={linkUrl} target="_blank" rel="noopener noreferrer" aria-label={r.link.label} title={r.link.label}
+                    className={`${iconButtonClass} [&_svg]:size-3.5`}>
+                    <ExternalLink />
+                  </a>
+                )}
                 {rowButtons(row, r.actions ?? [])}
               </div>
             </li>
-          ))}
+            );
+          })}
         </ul>
       );
     }
@@ -543,6 +576,7 @@ export function DeclarativeWidget({ widgetId, widgetType, serverId }: Props) {
   const renderV1 = (v: ViewSpec, d: unknown, inLayout: boolean, join?: JoinInput) => (
     <V1View view={v} data={d} widgetId={widgetId} serverId={serverId} widgetType={widgetType} reachability={spec.reachability} actions={actionsById} allowed={allowed} busy={busy} start={start}
       run={runner.run} waitForJob={runner.waitForJob} refresh={refresh} notify={setNotice} page={false} settings={ctx.config} fit={inLayout} join={join}
+      serverHost={typeof extra.server?.hostname === 'string' ? extra.server.hostname : undefined}
       openRow={(id, row) => { if (spec.screens?.[id]) setDetail({ id, row }); }} />
   );
   const v1 = (v: ViewSpec, d: unknown) => renderV1(v, d, false);

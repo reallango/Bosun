@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "docker",
   "name": "Docker Containers",
-  "version": "1.12.3",
+  "version": "1.13.0",
   "description": "Containers on the host with logs, a shell, start, stop and restart; edit a container, create containers and stacks (a compose file, or one from a Git repository), back containers and stacks up with restic (volumes, mapped folders, stack files and the image, with the pinned image version) and restore them, update containers and stacks to newer images with a health check and automatic rollback, a Shell page, a Shell look for a dashboard, and a Manage page for images, volumes, networks and backups.",
   "author": "Bosun",
   "requires": {
-    "api": 28
+    "api": 29
   },
   "permissions": [
     {
@@ -1091,7 +1091,9 @@
             "status": "Status",
             "ports": "Ports",
             "compose": "ComposeProject",
-            "service": "ComposeService"
+            "service": "ComposeService",
+            "webui": "WebUI",
+            "icon": "Icon"
           },
           "resources": {
             "container": "name",
@@ -1378,6 +1380,11 @@
                   },
                   "title": "{name}",
                   "subtitle": "{image} · {status}",
+                  "icon": "{icon}",
+                  "link": {
+                    "url": "{webui}",
+                    "label": "Open WebUI"
+                  },
                   "actions": [
                     "logs",
                     "shell",

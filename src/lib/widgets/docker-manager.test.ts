@@ -64,7 +64,7 @@ describe('the Docker manager package', () => {
     expect(tab('images').blocks[0]).toMatchObject({ type: 'form', open: 'dialog', label: 'Pull image' });
     expect(tab('volumes').blocks[0]).toMatchObject({ type: 'editor', open: 'dialog', label: 'New volume' });
     expect(tab('networks').blocks[0]).toMatchObject({ type: 'editor', open: 'dialog', label: 'New network' });
-    expect(manifest.requires).toEqual({ api: 28 }); // level 28: the catalog field (app picker); level 26: platform ids (files, commands, supports); level 25: blocks that hide below a height class; level 12: credential kinds; level 14: editor tabs, validation and the review panel; level 15: reachability gates; level 16: the Manage gates tab; level 17: measured look min_sizes; level 18: the terminal (shell view) block; level 19: the joined Containers table and included script fragments; level 26: the `supports` list
+    expect(manifest.requires).toEqual({ api: 29 }); // level 29: row icon and link; level 28: the catalog field (app picker); level 26: platform ids (files, commands, supports); level 25: blocks that hide below a height class; level 12: credential kinds; level 14: editor tabs, validation and the review panel; level 15: reachability gates; level 16: the Manage gates tab; level 17: measured look min_sizes; level 18: the terminal (shell view) block; level 19: the joined Containers table and included script fragments; level 26: the `supports` list
   });
 
   it('the New container form has one app catalogue field that carries no value and is not sent', () => {
