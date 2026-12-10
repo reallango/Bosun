@@ -100,7 +100,7 @@ awk '
     sub(/"$/, "", s)
     return unescape(s)
   }
-  function okurl(v,   rest, slash) {
+  function okurl(v,   rest, slash, host) {
     if (v == "" || length(v) > 300) return 0
     if (v !~ /^https?:\/\//) return 0
     if (v ~ /[[:space:][:cntrl:]]/) return 0
@@ -108,6 +108,10 @@ awk '
     rest = substr(v, index(v, "://") + 3)
     slash = index(rest, "/")
     if (slash > 0) rest = substr(rest, 1, slash - 1)
+    host = rest
+    gsub(/\[IP\]/, "", host)
+    gsub(/\[PORT:[0-9]+\]/, "", host)
+    if (rest == "" || rest ~ /^[?#:]/ || host ~ /[\[\]]/) return 0
     if (index(rest, "@") > 0) return 0
     return 1
   }
