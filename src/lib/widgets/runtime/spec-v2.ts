@@ -425,6 +425,12 @@ export type Block = (
       upload?: string;
       open?: string;
       preview?: string;
+      /** A download action used for the side-sheet image/PDF/text preview (inline disposition). */
+      previewStream?: string;
+      /** A dataset that lists an archive's members, used by the preview sheet for archive files. */
+      archiveList?: string;
+      /** A terminal action to open at the selected folder. */
+      terminal?: string;
       edit?: string;
       download?: string;
       rename?: string;
@@ -434,8 +440,10 @@ export type Block = (
       newFolder?: string;
       newFile?: string;
       actions?: string[];
+      /** Action id -> action id to use while the widget's `account` setting is `service` (an elevated variant). */
+      elevated?: Record<string, string>;
       /** Config keys whose values are the starting hidden/sort/look choice. */
-      settings?: { showHidden?: string; sort?: string; look?: string };
+      settings?: { showHidden?: string; sort?: string; look?: string; bookmarks?: string };
       /** Script/action parameter -> a config key whose value fills it (for example the jail folder). */
       args?: Record<string, string>;
       when?: Cond;
@@ -1541,11 +1549,14 @@ export function validateLayout(
           if (b.roots !== undefined && (typeof b.roots !== 'string' || !ID_RE.test(b.roots))) {
             return fail(`${w}: "roots" must name a dataset of the widget`);
           }
+          if (b.archiveList !== undefined && (typeof b.archiveList !== 'string' || !ID_RE.test(b.archiveList))) {
+            return fail(`${w}: "archiveList" must name a dataset of the widget`);
+          }
           const startPath = b.startPath === undefined ? undefined : text(b.startPath, 4096);
           if (startPath === null) return fail(`${w}: "startPath" must be a path (max 4096 characters)`);
           const flabel = b.label === undefined ? undefined : text(b.label, 80);
           if (flabel === null) return fail(`${w}: "label" must be short text`);
-          const slots = ['upload', 'open', 'preview', 'edit', 'download', 'rename', 'copy', 'move', 'delete', 'newFolder', 'newFile'] as const;
+          const slots = ['upload', 'open', 'preview', 'previewStream', 'terminal', 'edit', 'download', 'rename', 'copy', 'move', 'delete', 'newFolder', 'newFile'] as const;
           const picked: Partial<Record<(typeof slots)[number], string>> = {};
           for (const slot of slots) {
             if (b[slot] === undefined) continue;
@@ -1564,11 +1575,21 @@ export function validateLayout(
               extra.push(ref);
             }
           }
-          let settings: { showHidden?: string; sort?: string; look?: string } | undefined;
+          let elevatedMap: Record<string, string> | undefined;
+          if (b.elevated !== undefined) {
+            if (!isObj(b.elevated) || Object.keys(b.elevated).length > 30) return fail(`${w}: "elevated" must map at most 30 action ids to action ids`);
+            elevatedMap = {};
+            for (const [id, target] of Object.entries(b.elevated)) {
+              const ref = actionRef(target);
+              if (!PARAM_RE.test(id) || ref === null) return fail(`${w}: "elevated" maps action ids to actions this widget declares`);
+              elevatedMap[id] = ref;
+            }
+          }
+          let settings: { showHidden?: string; sort?: string; look?: string; bookmarks?: string } | undefined;
           if (b.settings !== undefined) {
-            if (!isObj(b.settings)) return fail(`${w}: "settings" must map showHidden, sort and look to config keys`);
+            if (!isObj(b.settings)) return fail(`${w}: "settings" must map showHidden, sort, look and bookmarks to config keys`);
             settings = {};
-            for (const key of ['showHidden', 'sort', 'look'] as const) {
+            for (const key of ['showHidden', 'sort', 'look', 'bookmarks'] as const) {
               const value = b.settings[key];
               if (value === undefined) continue;
               if (typeof value !== 'string' || value.length > 120 || !/^[A-Za-z][A-Za-z0-9_.]*$/.test(value)) {
@@ -1593,8 +1614,9 @@ export function validateLayout(
             type: 'files', dataset: b.dataset,
             ...(typeof b.pathParam === 'string' ? { pathParam: b.pathParam } : {}),
             ...(typeof b.roots === 'string' ? { roots: b.roots } : {}),
+            ...(typeof b.archiveList === 'string' ? { archiveList: b.archiveList } : {}),
             ...(startPath ? { startPath } : {}), ...(flabel ? { label: flabel } : {}),
-            ...picked, ...(extra ? { actions: extra } : {}), ...(settings && Object.keys(settings).length ? { settings } : {}),
+            ...picked, ...(extra ? { actions: extra } : {}), ...(elevatedMap && Object.keys(elevatedMap).length ? { elevated: elevatedMap } : {}), ...(settings && Object.keys(settings).length ? { settings } : {}),
             ...(argMap && Object.keys(argMap).length ? { args: argMap } : {}),
             ...base,
           });

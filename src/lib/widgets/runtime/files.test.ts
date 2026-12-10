@@ -160,16 +160,16 @@ describe('the files layout block', () => {
         list: { as: 'shell', files: { linux: 'scripts/list.sh' }, params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$', default: '/' } } },
         act: { as: 'shell', files: { linux: 'scripts/act.sh' }, params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$' } } },
       },
-      datasets: { list: { script: 'list', permission: 'files.view' } },
+      datasets: { list: { script: 'list', permission: 'files.view' }, arch: { script: 'list', permission: 'files.view' } },
       actions: [{ id: 'act', label: 'Act', permission: 'files.write', kind: 'script', variants: [{ script: 'act' }], params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$' } }, script: 'act' }],
     }, ['files.view', 'files.write']);
   }
 
   it('accepts a files block with action slots and settings', () => {
-    const r = spec({ type: 'files', dataset: 'list', pathParam: 'path', startPath: '/srv', upload: 'act', open: 'act', preview: 'act', edit: 'act', download: 'act', rename: 'act', copy: 'act', move: 'act', delete: 'act', newFolder: 'act', newFile: 'act', actions: ['act'], settings: { showHidden: 'showHidden', sort: 'defaultSort', look: 'look' } });
+    const r = spec({ type: 'files', dataset: 'list', pathParam: 'path', startPath: '/srv', upload: 'act', open: 'act', preview: 'act', previewStream: 'act', terminal: 'act', archiveList: 'arch', edit: 'act', download: 'act', rename: 'act', copy: 'act', move: 'act', delete: 'act', newFolder: 'act', newFile: 'act', actions: ['act'], elevated: { act: 'act' }, settings: { showHidden: 'showHidden', sort: 'defaultSort', look: 'look' } });
     expect(r.ok, r.ok ? '' : r.error).toBe(true);
     if (!r.ok) return;
-    expect(r.value.view).toMatchObject({ type: 'layout', blocks: [{ type: 'files', dataset: 'list', upload: 'act', settings: { showHidden: 'showHidden' } }] });
+    expect(r.value.view).toMatchObject({ type: 'layout', blocks: [{ type: 'files', dataset: 'list', upload: 'act', previewStream: 'act', terminal: 'act', archiveList: 'arch', elevated: { act: 'act' }, settings: { showHidden: 'showHidden' } }] });
   });
 
   it('refuses an unknown action, dataset or setting', () => {
@@ -177,5 +177,7 @@ describe('the files layout block', () => {
     expect(spec({ type: 'files', dataset: 'bad name' }).ok).toBe(false);
     expect(spec({ type: 'files', dataset: 'list', settings: { sort: 'not a key' } }).ok).toBe(false);
     expect(spec({ type: 'files', dataset: 'list', actions: [] }).ok).toBe(false);
+    expect(spec({ type: 'files', dataset: 'list', archiveList: 'bad name' }).ok).toBe(false);
+    expect(spec({ type: 'files', dataset: 'list', elevated: { act: 'nope' } }).ok).toBe(false);
   });
 });
