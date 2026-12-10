@@ -128,10 +128,10 @@ export function parseStreamHeader(line: string): StreamHeader | null {
 export const MAX_HEADER_BYTES = 4096;
 
 /** `Content-Disposition` that survives hostile names: an ASCII fallback plus the exact UTF-8 name. */
-export function contentDisposition(name: string): string {
+export function contentDisposition(name: string, disposition: 'attachment' | 'inline' = 'attachment'): string {
   const clean = name.replace(/[\u0000-\u001f\u007f]/g, '_');
   const fallback = clean.replace(/[^\x20-\x7e]/g, '_').replace(/["\\]/g, '_') || 'download';
-  return `attachment; filename="${fallback.slice(0, 180)}"; filename*=UTF-8''${encodeURIComponent(clean).slice(0, 900)}`;
+  return `${disposition}; filename="${fallback.slice(0, 180)}"; filename*=UTF-8''${encodeURIComponent(clean).slice(0, 900)}`;
 }
 
 /** A `Content-Type` from the script or the action, or the generic binary type. Never carries a line break. */

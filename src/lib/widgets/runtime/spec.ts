@@ -308,6 +308,10 @@ export interface StreamSpec {
   timeoutSec: number;
   /** Default `Content-Type` of a download when the script prints no header (images, PDFs). */
   type?: string;
+  /** `inline` lets the browser render an image/PDF preview; downloads keep the default attachment. */
+  disposition?: 'attachment' | 'inline';
+  /** A Content-Security-Policy for an inline preview (for example a sandboxed image/PDF). */
+  csp?: string;
 }
 
 function fieldMap(raw: unknown, where: string): Validated<Record<string, string> | undefined> {
@@ -830,7 +834,12 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
     const streamTimeout = intIn(raw.stream.timeoutSec, 10, 3600, 300);
     if (streamTimeout === null) return fail(`${where}: "stream.timeoutSec" must be 10-3600`);
     const contentType = raw.stream.type === undefined ? undefined : text(raw.stream.type, 120);
-    if (contentType === null) return fail(`${where}: "stream.type" must be short text`);
+    if (contentType === null || (contentType !== undefined && /[\r\n]/.test(contentType))) return fail(`${where}: "stream.type" must be short text`);
+    if (raw.stream.disposition !== undefined && raw.stream.disposition !== 'attachment' && raw.stream.disposition !== 'inline') {
+      return fail(`${where}: "stream.disposition" must be "attachment" or "inline"`);
+    }
+    const streamCsp = raw.stream.csp === undefined ? undefined : text(raw.stream.csp, 300);
+    if (streamCsp === null || (streamCsp !== undefined && /[\r\n]/.test(streamCsp))) return fail(`${where}: "stream.csp" must be short text`);
     const stail = actionTail(raw, where);
     if (!stail.ok) return stail;
     const starget = validateTarget(raw.target, where, Object.keys(sparams.value));
@@ -839,7 +848,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
       ok: true,
       value: {
         id, label, ...(description ? { description } : {}), ...(raw.icon ? { icon: raw.icon as ActionSpec['icon'] } : {}), permission: raw.permission,
-        kind: raw.kind, stream: { script: raw.stream.script, maxBytes, timeoutSec: streamTimeout, ...(contentType ? { type: contentType } : {}) },
+        kind: raw.kind, stream: { script: raw.stream.script, maxBytes, timeoutSec: streamTimeout, ...(contentType ? { type: contentType } : {}), ...(raw.stream.disposition ? { disposition: raw.stream.disposition } : {}), ...(streamCsp ? { csp: streamCsp } : {}) },
         as: script.as, command: '', params: sparams.value, timeoutSec: script.timeoutSec,
         ...stail.value, result: 'none', after: 'none',
         ...(starget.value ? { target: starget.value } : {}),

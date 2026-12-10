@@ -107,6 +107,13 @@ describe('stream action validation', () => {
     }
   });
 
+  it('accepts an inline preview with a CSP and refuses an unknown disposition', () => {
+    const ok = spec({ script: 'download', disposition: 'inline', csp: "default-src 'none'; sandbox" });
+    expect(ok.ok, ok.ok ? '' : ok.error).toBe(true);
+    if (ok.ok) expect(ok.value.actions[0].stream).toMatchObject({ disposition: 'inline', csp: "default-src 'none'; sandbox" });
+    expect(spec({ script: 'download', disposition: 'sideways' }).ok).toBe(false);
+  });
+
   it('refuses maxBytes above the hard cap and an unknown script', () => {
     expect(spec({ script: 'download', maxBytes: MAX_STREAM_BYTES + 1 }).ok).toBe(false);
     expect(spec({ script: 'nope' }).ok).toBe(false);
@@ -126,6 +133,7 @@ describe('the download header and filename', () => {
     const hostile = 'a"b\\c\r\nSet-Cookie: x=1 \u00e9\u4e2d.txt';
     const d = contentDisposition(hostile);
     expect(d).toMatch(/^attachment; filename="/);
+    expect(contentDisposition('a.png', 'inline')).toMatch(/^inline; filename="a.png"/);
     expect(d).not.toMatch(/[\r\n]/);
     expect(d).toContain("filename*=UTF-8''");
     expect(d).toContain(encodeURIComponent('\u00e9\u4e2d.txt'));

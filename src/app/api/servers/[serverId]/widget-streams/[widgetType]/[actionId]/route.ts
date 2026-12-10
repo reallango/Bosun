@@ -190,7 +190,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<Ro
       status: 200,
       headers: {
         'Content-Type': type,
-        'Content-Disposition': contentDisposition(name),
+        'Content-Disposition': contentDisposition(name, prepared!.action.stream?.disposition ?? 'attachment'),
+        ...(prepared!.action.stream?.csp ? { 'Content-Security-Policy': prepared!.action.stream.csp } : {}),
         ...(header?.size !== undefined ? { 'Content-Length': String(header.size) } : {}),
         'Cache-Control': 'no-store, max-age=0',
         'X-Content-Type-Options': 'nosniff',
