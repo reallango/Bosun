@@ -42,8 +42,8 @@ the HTTP body to the SSH exec channel with back-pressure; nothing is buffered in
   temp file removed by trap) and documents it. Posix only in level 29; a powershell file on a stream action is refused
   by validation until PR 2.
 - `Content-Disposition` filename and `Content-Type` come from the script's first stdout line of a small header
-  (`name=...`, `type=...`, `size=...`) or from action parameters; the rest is the body. Downloads honour `Range` is not
-  required in v1.
+  (`name=...`, `type=...`, `size=...`) or from action parameters; the rest is the body. `Range` requests are not
+  supported in v1.
 - Limits in the spec: `maxBytes` (default 2 GiB, hard cap in settings), `timeoutSec` (idle, not total).
   An aborted browser request closes the channel and the script's remote process group is terminated.
 - Upload writes to a temp name in the destination directory and renames on success, so a failed or cancelled upload
