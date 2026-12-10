@@ -1,6 +1,6 @@
 # Creating a widget
 
-Written against widget API level **27**
+Written against widget API level **29**
 (`WIDGET_API_LEVEL` in `src/lib/widgets/api-level.ts`). Everything below was checked against the code, not against the
 old docs. Items marked "not verified live" were checked in the validator and unit tests only, not on a running Bosun.
 
@@ -294,6 +294,9 @@ Control characters are always refused (a `text` parameter may contain newlines a
 - Credentials (`credentials` on a variant or dataset): `BOSUN_CRED_<KIND>_<FIELD>`, `..._ID`, `..._NAME`, Linux only.
   Copy them into your own variables and `unset` the `BOSUN_CRED_*` ones before running anything else.
 - Stdin is closed while the script runs (so a command inside it cannot swallow the script).
+- Stream actions (`download` / `upload`, level 29) need stdin for the file, so their POSIX script is delivered as the
+  launcher's argument (`sh -c '<launcher>' bosun '<script>'`) instead of on stdin. A stream action cannot have a
+  `text` parameter, and a stream script with a PowerShell file is refused by validation.
 - On Windows the script is run by `powershell.exe`; the parameters are set by a short preamble made only of quoted
   values.
 
@@ -323,8 +326,8 @@ new package. Exact rules are in `src/lib/widgets/runtime/spec.ts`, `spec-v2.ts`,
 | Key | What it does | Limits and notes |
 | --- | --- | --- |
 | `data` | Where rows come from. `source: "snapshot"` (a poller section: `cpu_memory`, `disks`, `disk_io`, `gpus`, `system`, `net_rates`, `network`, `network_headline`, `services`, `metrics`; `also`, `server`) or `"command"` (a script via `script` + `args`, or an inline `command`). | `permission` required. Script data: `cacheSec` 5-86400, `timeoutSec` 1-900, `initialDelaySec` 0-3600, `cacheSecFrom: "config.<key>"`. `parse`: json, jsonlines, lines, text. `when` (level 20) skips collection per widget instance. `resources` limits rows to granted stacks/containers. |
-| `view` | `list`, `table`, `fields`, `chart`, `text` or `layout` (v2). | Layout blocks: `section`, `kv`, `stat`, `gauges`, `meters`, `info`, `text`, `notice`, `buttons`, `form`, `select`, `jobProgress`, `view`, `tabs`, `editor`, `code`, `credentials`, `gates`, `terminal`. |
-| `actions` | Up to 64 (40 before level 6). Kinds: `command` (inline), `script` (variants), `terminal`, `screen`, `power`, `display`. | Needs one of your permissions, except `power` (fixed to `power.restart` / `power.shutdown`). Icons for actions are limited to: play, square, rotate-cw, scroll-text, trash-2, download, upload, power, refresh-cw, terminal-square, pause, info, pencil, plus, copy, settings, external-link, layers. `confirm` (`title`, `text`, `destructive`, `requireText`), `result` toast/text/none, `after` refresh/none, `invalidates`, `followUp` (level 24), `target`, `when`. |
+| `view` | `list`, `table`, `fields`, `chart`, `text` or `layout` (v2). | Layout blocks: `section`, `kv`, `stat`, `gauges`, `meters`, `info`, `text`, `notice`, `buttons`, `form`, `select`, `jobProgress`, `view`, `tabs`, `editor`, `code`, `credentials`, `gates`, `terminal`, `files` (level 29). |
+| `actions` | Up to 64 (40 before level 6). Kinds: `command` (inline), `script` (variants), `terminal`, `screen`, `power`, `display`, `download` and `upload` (level 29). | Needs one of your permissions, except `power` (fixed to `power.restart` / `power.shutdown`). Icons for actions are limited to: play, square, rotate-cw, scroll-text, trash-2, download, upload, power, refresh-cw, terminal-square, pause, info, pencil, plus, copy, settings, external-link, layers. `confirm` (`title`, `text`, `destructive`, `requireText`), `result` toast/text/none, `after` refresh/none, `invalidates`, `followUp` (level 24), `target`, `when`. |
 | `scripts` | Host scripts (section 5). | 48 max. |
 | `state` | A probe script run on a timer; its typed `key=value` output is the widget's `state.` context. | Script must have no parameters; `periodSec` 30-86400, `initialDelaySec` 0-3600, `cacheSec` 0-3600, up to 40 fields. |
 | `lookups` | Plain HTTPS GETs of listed hosts, JSON path (and optional one-capture-group `match`). | Up to 8; `https` only, host name only (no IP, port or credentials); `ttlSec` 300-86400; each host must be in the manifest's `network`. |
@@ -392,7 +395,7 @@ default.
 
 `requires.api` is the level your package needs. Bosun refuses a package above its own level (on install, upgrade,
 zip import and in the available list), and in a cluster defers a version until every voting node has the level.
-`GET /api/health` reports `widget_api_level`. The level of this Bosun is 27.
+`GET /api/health` reports `widget_api_level`. The level of this Bosun is 29.
 
 | Level | What it added |
 | --- | --- |
@@ -423,6 +426,8 @@ zip import and in the available list), and in a cluster defers a version until e
 | 25 | `hideBelowHeight` on a layout block, a `kv` field, a `stat` tile or a ring of a `gauges` block (tiles and rings also take `hideBelow`); `showBelowHeight` on a layout block shows it only while the body is shorter than the class: hidden while the widget body is shorter than the height class (`xs` < 90 px, `sm` < 150, `md` < 240, `lg`). |
 | 26 | Platform ids in the spec: `files` on a script (the general form of `linux` / `windows`), `commands` on an action or data source (the general form of `command` / `windowsCommand`), `supports` on a widget entry (the general form of `supports_linux` / `supports_windows`), and `server.family` in a condition. The old keys remain aliases forever. A package that uses any of these, or names a platform id other than `linux` / `windows`, sets `requires.api` to 26. |
 | 27 | `expand` on a `meters` block (`bar` shape, `rows` layout), on a `gauges` block that names a list (`path` + `item`) and on a `table` view: `"expand": { "path": "children", "item": { "label": "{filesystem}", "sub": "{mountPoint}", "value": "{usagePercent}", "unit": "%" } }`. A row that has a list at `path` (the datasets of a ZFS pool) gets a chevron that shows that list under it, in a scrollable box (one list at a time under the rings of a `gauges` block); a row without one gets no chevron. `item` is a meters row template. A package that uses it sets `requires.api` to 27. |
+| 28 | `input: "catalog"` on an editor field, with `catalog` naming a core catalogue (today only `app-sources`): the form shows a search box over that catalogue (`/api/app-sources`, public lists such as Unraid's Community Apps) and picking an entry fills the form from the answer's `fill`, the same shape a button's tool uses. It carries no value of its own and is never sent. A package that uses it sets `requires.api` to 28. |
+| 29 | The `download` and `upload` action kinds: a package script's stdout is the response body (download) or the request body is its stdin (upload), served by `/api/servers/<serverId>/widget-streams/<widgetType>/<actionId>` through the same authentication, permission, scope, parameter validation, rate limit and audit path as an action. Audit records the action and the size, never the content. An aborted request kills the remote process group; a stream action with a PowerShell file is refused by validation. Also the generic `files` layout block: a hierarchical browser with breadcrumbs, sidebar places, selection, clipboard, drag-and-drop, sorting, hidden files, list/grid looks, and `args`/`settings` wiring to the package's own datasets and actions; core has no file-specific operations. A package that uses either sets `requires.api` to 29. |
 
 How to pick `requires.api`: take the highest level of any key you use. The table is the source. For a quick check, the
 repository's `src/lib/widgets/bundled-levels.test.ts` contains a function (`manifestLevel`) that computes the minimum for
