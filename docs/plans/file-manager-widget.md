@@ -33,7 +33,7 @@ A package declares a script that writes bytes to stdout (download) or reads byte
 the HTTP body to the SSH exec channel with back-pressure; nothing is buffered in memory or on Bosun's disk.
 
 - Route: `GET /api/servers/:serverId/widget-streams/:widgetType/:actionId?<params>` (download) and
-  `PUT ...` (upload, body = raw bytes, or `multipart/form-data` for a browser form). Same auth, permission check,
+  `PUT ...` (upload, body = raw bytes; `multipart/form-data` is refused because parsing it would buffer the file, and the browser uploader uses XHR with a raw body). Same auth, permission check,
   parameter validation, rate limit, confirmation rule and audit entry as an ordinary action; the audit entry records
   the path, size and result, never content.
 - Script delivery must leave stdin free for an upload. Today a script is fed on stdin (see `buildScriptInvocation` and
@@ -100,7 +100,7 @@ browser) and `Roots` (a compact list of bookmarks and disk usage that opens the 
 - **Browse:** list a directory (bounded to 5000 entries per call with `truncated`), stat, symlink target and whether it
   is broken, owner/group/mode, hidden flag, mount point marker, free space of the filesystem in the footer.
 - **Preview** (side sheet): text (first 256 KB, syntax-neutral monospace, line numbers), images (served through the
-  download stream with the right type, size-capped), PDF through the browser, archives (listing), binary (hex head of
+  download stream with the right type, size-capped), PDF through a sandboxed inline stream, archives (listing), binary (hex head of
   4 KB). Never executes anything.
 - **Edit** text files up to `maxEditKb`: read with the file's mtime and SHA-256, save with the expected hash; if the
   file changed meanwhile, the save is refused and the person chooses reload, overwrite or save a copy. Keeps mode and
@@ -214,6 +214,27 @@ tests. Windows files are added in PR 2 with `files: { "windows": ... }`; until t
 4. **No trash in v1.** Delete is permanent and confirmed.
 5. **Upload size**: default cap 2 GiB; Cloudflare's 100 MB request limit applies to anyone reaching Bosun through
    the tunnel and is documented rather than worked around.
+
+## Implementation notes (v1 as built)
+
+- **Upload transport.** The browser uploader sends the file as the raw `PUT` body. `multipart/form-data` is refused
+  with 415 because parsing it would buffer the whole file; there is no multipart path in v1.
+- **Stream preview.** `download` and `download_archive` stay attachments. A separate `preview_stream` download action
+  sets `stream.disposition: "inline"` and a sandboxing CSP, so images/PDFs render in the side sheet while HTML is
+  still served as `text/plain`.
+- **Elevated account.** Choosing `service` in settings switches the block to `*_service` action variants (same
+  scripts, `as: "service"`) and asks for confirmation before each change. It needs `files.elevated`; the UI banner is
+  persistent, and sensitive paths get a second confirmation.
+- **Scripts.** The package ships the scripts listed in `widgets/files/scripts/` (list, roots, read, search, du,
+  info, write, mkdir, touch, rename, copy, move, delete, chmod, chown, chgrp, archive_list, archive_create,
+  archive_extract, download, download_archive, upload). `lib/common.sh` is inserted through `include`; scripts on
+  disk do not duplicate it. FreeBSD is declared as a POSIX target alongside Linux; Windows/PowerShell remains out of
+  scope.
+- **Not in v1.** The separate Roots look and Manage page described above, multipart upload, trash, cross-server copy,
+  content search and Windows. Bookmarks and recent folders are in the sidebar; the generic block supplies the rest.
+- **Tests actually run.** `npm ci`, `npx tsc --noEmit`, `npm run lint`, full `npx vitest run`, the shell harness under
+  `sh` and `busybox sh`, and `shellcheck`/`sh -n` on the package scripts. The live browser/SSH pass is left to the
+  test instance.
 
 ## Later
 
