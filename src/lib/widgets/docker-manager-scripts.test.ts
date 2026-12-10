@@ -3176,7 +3176,10 @@ esac`);
       { cid: 'c4', name: 'invalid', ref: 'app:4', imageId: 'sha256:i4', repoDigests: '[]', labels: {
         'bosun.webui': 'http://space.example/a b', 'bosun.icon': `http://icons.example/${'x'.repeat(300)}`,
       } },
-      { cid: 'c5', name: 'none', ref: 'app:5', imageId: 'sha256:i5', repoDigests: '[]' },
+      { cid: 'c5', name: 'no-host', ref: 'app:5', imageId: 'sha256:i5', repoDigests: '[]', labels: {
+        'bosun.webui': 'http://', 'bosun.icon': 'https://',
+      } },
+      { cid: 'c6', name: 'none', ref: 'app:6', imageId: 'sha256:i6', repoDigests: '[]' },
     ]);
     const rows = run('ps.sh').stdout.trim().split('\n').map((line) => JSON.parse(line) as Record<string, unknown>);
     expect(rows.map((r) => ({ name: r.Names, WebUI: r.WebUI, Icon: r.Icon }))).toEqual([
@@ -3184,6 +3187,7 @@ esac`);
       { name: 'unraid', WebUI: 'http://[IP]:[PORT:9090]/', Icon: 'https://icons.example/unraid.png' },
       { name: 'fallback', WebUI: 'https://ok.example/', Icon: '' },
       { name: 'invalid', WebUI: '', Icon: '' },
+      { name: 'no-host', WebUI: '', Icon: '' },
       { name: 'none', WebUI: '', Icon: '' },
     ]);
     // The raw Unraid fields are internal: they must not reach the browser.
