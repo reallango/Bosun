@@ -137,7 +137,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     const names = Object.keys(action.params ?? {});
     const chosen = target ? [target] : selected;
     for (const name of names) {
-      if (name in extra && extra[name] !== undefined) { out[name] = extra[name]; continue; }
+      if (name in extra) { if (extra[name] !== undefined) out[name] = extra[name]; continue; }
       if (name in argMap) {
         const v = config[argMap[name]];
         if (v !== undefined && v !== null && String(v) !== '') { out[name] = String(v); continue; }
@@ -153,11 +153,12 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     return out;
   }, [selected, state.path, argMap, config]);
 
+  const loadDataset = ui.loadDataset;
   const load = useCallback(async () => {
-    if (!ui.loadDataset || !serverId || !widgetType) return;
+    if (!loadDataset || !serverId || !widgetType) return;
     setLoading(true);
     try {
-      const r = await ui.loadDataset(block.dataset, { ...argsFor(), [pathParam]: state.path });
+      const r = await loadDataset(block.dataset, { ...argsFor(), [pathParam]: state.path });
       if (!r.ok) { setError(r.error); setListing(null); return; }
       const data = r.data as FileListing | null;
       if (!data || !Array.isArray(data.items)) { setError('The listing dataset did not answer a list of items.'); setListing(null); return; }
@@ -168,7 +169,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     } finally {
       setLoading(false);
     }
-  }, [ui, serverId, widgetType, block.dataset, pathParam, state.path, argsFor]);
+  }, [loadDataset, serverId, widgetType, block.dataset, pathParam, state.path, argsFor]);
 
   const run = useCallback((action: PublicActionLike, target?: FileItem | null, extra: Record<string, unknown> = {}) => {
     const params = paramsFor(action, target, extra);
@@ -192,17 +193,17 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   useEffect(() => { void load(); }, [load]);
 
   useEffect(() => {
-    if (!block.roots || !ui.loadDataset || !serverId || !widgetType) return;
+    if (!block.roots || !loadDataset || !serverId || !widgetType) return;
     let live = true;
     void (async () => {
-      const r = await ui.loadDataset!(block.roots!, argsFor());
+      const r = await loadDataset(block.roots!, argsFor());
       if (!live || !r.ok) return;
       const data = r.data as { roots?: Root[] } | Root[] | null;
       const list = Array.isArray(data) ? data : data?.roots;
       if (Array.isArray(list)) setRoots(list.filter(x => x && typeof x.path === 'string').slice(0, 20));
     })();
     return () => { live = false; };
-  }, [block.roots, ui, serverId, widgetType, argsFor]);
+  }, [block.roots, loadDataset, serverId, widgetType, argsFor]);
 
   // A page screen keeps the folder in the URL, so a reload or a shared link opens the same folder.
   useEffect(() => {
@@ -226,15 +227,15 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const isPdf = ext === 'pdf';
   const isArchive = ['zip', 'tar', 'gz', 'tgz', 'xz', 'txz'].includes(ext);
   useEffect(() => {
-    if (!sheet || sheet.mode !== 'preview' || !isArchive || !block.archiveList || !ui.loadDataset) { setArchiveItems(null); return; }
+    if (!sheet || sheet.mode !== 'preview' || !isArchive || !block.archiveList || !loadDataset) { setArchiveItems(null); return; }
     let live = true;
-    void ui.loadDataset(block.archiveList, { ...argsFor(), path: joinPath(state.path, sheet.item.name) }).then(r => {
+    void loadDataset(block.archiveList, { ...argsFor(), path: joinPath(state.path, sheet.item.name) }).then(r => {
       if (!live) return;
       const data = r.ok ? (r.data as { items?: { name: string; size?: number; kind?: string }[] }) : null;
       setArchiveItems(data?.items ?? null);
     });
     return () => { live = false; };
-  }, [sheet, isArchive, block.archiveList, ui, argsFor, state.path]);
+  }, [sheet, isArchive, block.archiveList, loadDataset, argsFor, state.path]);
   useEffect(() => {
     if (!sheet || sheet.mode !== 'preview' || !previewUrl || isImage || isPdf) { setSheetText(null); return; }
     const ctrl = new AbortController();
@@ -354,7 +355,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     if (!action) { setNotice(clip.mode === 'cut' ? 'No move action is configured.' : 'No copy action is configured.'); return; }
     const params = paramsFor(action, null, {
       paths: clip.names.map(n => joinPath(clip.source, n)).join('\n'),
-      to: state.path, dir: state.path, overwrite: false,
+      to: state.path, dir: state.path, overwrite: false, path: undefined,
     });
     if (ui.onActionWithRow) ui.onActionWithRow(action, null, params); else ui.onAction(action, params);
     if (clip.mode === 'cut') dispatch({ type: 'clearClipboard' });
@@ -394,8 +395,8 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     const targets = selected.length ? selected : single ? [single] : [];
     if (!targets.length) return;
     const params = paramsFor(action, null, {
-      paths: targets.map(i => joinPath(state.path, i.name)).join('\n'),
-      path: targets.length === 1 ? joinPath(state.path, targets[0].name) : state.path,
+      paths: targets.length === 1 ? undefined : targets.map(i => joinPath(state.path, i.name)).join('\n'),
+      path: targets.length === 1 ? joinPath(state.path, targets[0].name) : undefined,
       name: targets.length === 1 ? targets[0].name : undefined,
       recursive: false,
     });
@@ -418,6 +419,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     else if (prompt.kind === 'chgrp') { extra.group = value; extra.recursive = prompt.recursive === true; extra.path = joinPath(state.path, prompt.item?.name ?? ''); }
     else extra.name = value;
     if (prompt.kind === 'newFolder' || prompt.kind === 'newFile') extra.dir = state.path;
+    if (prompt.kind === 'copy' || prompt.kind === 'move') extra.paths = undefined;
     run(action, prompt.item ?? null, extra);
     setPrompt(null);
   };
@@ -430,7 +432,10 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     const dest = dropDirectory(state, target);
     const names = state.selection.length ? state.selection : [];
     if (!names.length) return;
-    const params = paramsFor(action, null, { paths: names.map(n => joinPath(state.path, n)).join('\n'), to: dest, dir: dest, overwrite: false });
+    const params = paramsFor(action, null, {
+      paths: names.length === 1 ? undefined : names.map(n => joinPath(state.path, n)).join('\n'), to: dest, dir: dest, overwrite: false,
+      path: names.length === 1 ? joinPath(state.path, names[0]) : undefined,
+    });
     if (ui.onActionWithRow) ui.onActionWithRow(action, target ? itemRow(target, state.path) : null, params); else ui.onAction(action, params);
     setDragOver(null);
     setTimeout(() => { void load(); }, 900);
@@ -461,7 +466,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
       else entries.push({ label: a.label, icon: <MoreVertical className="size-3.5" aria-hidden />, run: () => run(a, item) });
     }
     add(block.delete, 'Delete', <Trash2 className="size-3.5 text-destructive" aria-hidden />, a => {
-      const params = paramsFor(a, item, { paths: joinPath(state.path, item.name), path: joinPath(state.path, item.name), name: item.name, recursive: false });
+      const params = paramsFor(a, item, { paths: undefined, path: joinPath(state.path, item.name), name: item.name, recursive: false });
       if (ui.onActionWithRow) ui.onActionWithRow(a, itemRow(item, state.path), params); else ui.onAction(a, params);
       setTimeout(() => { void load(); }, 900);
     });
@@ -507,13 +512,13 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
         <button type="button" className={iconButtonClass} title="Select all" aria-label="Select all" onClick={() => dispatch({ type: 'selectAll', order })}><Check className="size-3.5" aria-hidden /></button>
         <button type="button" className={iconButtonClass} title={state.look === 'list' ? 'Grid' : 'List'} aria-label={state.look === 'list' ? 'Grid' : 'List'} onClick={() => dispatch({ type: 'look', look: state.look === 'list' ? 'grid' : 'list' })}>{state.look === 'list' ? <Grid2X2 className="size-3.5" aria-hidden /> : <List className="size-3.5" aria-hidden />}</button>
       </div>
-      <div className="flex shrink-0 flex-wrap items-center gap-1">
-        <label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={state.showHidden} onChange={() => dispatch({ type: 'toggleHidden' })} /> Hidden</label>
-        <select className={inputClass} value={state.sort} aria-label="Sort by" onChange={e => dispatch({ type: 'sort', sort: e.target.value as 'name' | 'size' | 'modified' | 'type' })}>
+      <div className="flex shrink-0 flex-wrap items-center gap-1 sm:flex-nowrap">
+        <label className="flex shrink-0 items-center gap-1 text-xs"><input type="checkbox" checked={state.showHidden} onChange={() => dispatch({ type: 'toggleHidden' })} /> Hidden</label>
+        <select className={`${inputClass} w-auto shrink-0`} value={state.sort} aria-label="Sort by" onChange={e => dispatch({ type: 'sort', sort: e.target.value as 'name' | 'size' | 'modified' | 'type' })}>
           <option value="name">Name</option><option value="size">Size</option><option value="modified">Modified</option><option value="type">Type</option>
         </select>
-        <label className="flex items-center gap-1 text-xs"><input type="checkbox" checked={state.direction === 'desc'} onChange={() => dispatch({ type: 'sort', sort: state.sort })} /> Desc</label>
-        <input className={`${inputClass} min-w-[8rem] flex-1`} placeholder="Filter…" value={state.filter} onChange={e => dispatch({ type: 'filter', value: e.target.value })} aria-label="Filter by name" />
+        <label className="flex shrink-0 items-center gap-1 text-xs"><input type="checkbox" checked={state.direction === 'desc'} onChange={() => dispatch({ type: 'sort', sort: state.sort })} /> Desc</label>
+        <input className={`${inputClass} w-32 shrink-0 sm:w-44`} placeholder="Filter…" value={state.filter} onChange={e => dispatch({ type: 'filter', value: e.target.value })} aria-label="Filter by name" />
       </div>
       {elevated && <div role="status" className="shrink-0 rounded border border-amber-400 bg-amber-50 px-2 py-1 text-xs font-medium text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200">Elevated: actions run through the service account and ask for confirmation.</div>}
       {state.clipboard && (
@@ -563,6 +568,14 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
           {shown.map(item => {
             const Icon = KIND_ICON[item.kind] ?? File;
             const isSel = state.selection.includes(item.name);
+            const badges = (
+              <>
+                {item.mount && <span className="rounded bg-muted px-1 text-[10px] text-muted-foreground">mount</span>}
+                {item.kind === 'link' && item.broken && <span className="rounded bg-destructive/10 px-1 text-[10px] text-destructive">broken</span>}
+                {item.invalid && <span className="rounded bg-destructive/10 px-1 text-[10px] text-destructive" title="This name is not valid UTF-8. The exact bytes are in name_b64; rename it on the host before using it here.">invalid UTF-8</span>}
+                {item.kind !== 'dir' && item.kind !== 'file' && <span className="rounded bg-muted px-1 text-[10px] text-muted-foreground">{KIND_LABEL[item.kind] ?? item.kind}</span>}
+              </>
+            );
             return (
               <div
                 key={item.name}
@@ -590,16 +603,14 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
               >
                 <Icon className={`size-4 shrink-0 ${item.kind === 'dir' ? 'text-primary' : 'text-muted-foreground'}`} aria-hidden />
                 <span className="min-w-0 flex-1 truncate" title={item.target ? `${item.name} → ${item.target}` : item.name}>{item.name}</span>
-                {state.look === 'list' && (
+                {state.look === 'list' ? (
                   <>
-                    <span className="w-20 shrink-0 text-right text-muted-foreground">{item.kind === 'dir' ? '' : bytes(item.size)}</span>
+                    <span className="hidden w-20 shrink-0 items-center gap-1 overflow-hidden sm:flex">{badges}</span>
+                    <span className="w-20 shrink-0 text-right tabular-nums text-muted-foreground">{item.kind === 'dir' ? '' : bytes(item.size)}</span>
                     <span className="hidden w-36 shrink-0 truncate text-muted-foreground sm:block">{when(item.modified)}</span>
                     <span className="hidden w-24 shrink-0 truncate text-muted-foreground md:block">{item.mode ?? ''}</span>
                   </>
-                )}
-                {item.mount && <span className="rounded bg-muted px-1 text-[10px] text-muted-foreground">mount</span>}
-                {item.kind === 'link' && item.broken && <span className="rounded bg-destructive/10 px-1 text-[10px] text-destructive">broken</span>}
-                {item.kind !== 'dir' && item.kind !== 'file' && <span className="rounded bg-muted px-1 text-[10px] text-muted-foreground">{KIND_LABEL[item.kind] ?? item.kind}</span>}
+                ) : badges}
               </div>
             );
           })}

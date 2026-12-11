@@ -21,6 +21,8 @@ export interface FileItem {
   hidden?: boolean;
   mount?: boolean;
   broken?: boolean;
+  /** The real name is not valid UTF-8; `name` is a display form and the row cannot be acted on safely. */
+  invalid?: boolean;
 }
 
 export interface FileListing {
