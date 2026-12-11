@@ -56,6 +56,14 @@ describe('screen dataset cache', () => {
     expect(h.loadDataset).not.toHaveBeenCalled();
   });
 
+  it('asks the runtime to bypass its cache for a fresh reload', async () => {
+    const res = await POST(new NextRequest('https://bosun.test/api/servers/s1/widget-datasets/docker/containers', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ args: {}, fresh: true }),
+    }), params);
+    expect(res.status).toBe(200);
+    expect(h.loadDataset).toHaveBeenCalledWith('s1', expect.anything(), 'containers', {}, { fresh: true });
+  });
+
   it('stores the unfiltered result, never the caller-filtered copy', async () => {
     const res = await POST(new NextRequest('https://bosun.test/api/servers/s1/widget-datasets/docker/containers', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ args: {} }),

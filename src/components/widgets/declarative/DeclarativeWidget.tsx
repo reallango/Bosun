@@ -533,10 +533,10 @@ export function DeclarativeWidget({ widgetId, widgetType, serverId }: Props) {
 
   // A block on a dashboard may need a dataset of its own (a hierarchical browser loads each level as it moves). It
   // goes through the same dataset endpoint as a screen, so permission, scope and argument checks are unchanged.
-  const loadDataset = useCallback(async (dataset: string, args: Record<string, string>): Promise<{ ok: true; data: unknown } | { ok: false; error: string }> => {
+  const loadDataset = useCallback(async (dataset: string, args: Record<string, string>, opts?: { fresh?: boolean }): Promise<{ ok: true; data: unknown } | { ok: false; error: string }> => {
     try {
       const res = await fetchWithAuth(`/api/servers/${serverId}/widget-datasets/${encodeURIComponent(widgetType)}/${encodeURIComponent(dataset)}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ args }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ args, ...(opts?.fresh ? { fresh: true } : {}) }),
       });
       const json = await readJson<{ data?: { data: unknown }; error?: { message?: string } }>(res);
       if (!res.ok || !json.data) return { ok: false, error: json.error?.message || `HTTP ${res.status}` };

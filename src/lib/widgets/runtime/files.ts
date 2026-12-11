@@ -439,3 +439,46 @@ export function searchFilterArgs(input: {
   if (days > 0) out.modified_since = String(Math.max(0, Math.floor((input.now ?? Date.now()) / 1000) - days * 86400));
   return out;
 }
+
+/** Host tools the archive dialog uses. Unknown means "do not disable it". */
+export interface ArchiveTools { zip?: boolean; tar?: boolean; gzip?: boolean; unzip?: boolean }
+export type ArchiveFormat = 'tar' | 'tar.gz' | 'zip';
+export interface ArchiveFormatOption { value: ArchiveFormat; label: string; available: boolean }
+
+export function archiveFormatOptions(tools: ArchiveTools | null | undefined): ArchiveFormatOption[] {
+  const t = tools ?? {};
+  const option = (value: ArchiveFormat, available: boolean): ArchiveFormatOption => ({
+    value,
+    available,
+    label: available ? value : `${value} (not installed on this host)`,
+  });
+  return [
+    option('tar.gz', t.tar !== false && t.gzip !== false),
+    option('tar', t.tar !== false),
+    option('zip', t.zip !== false),
+  ];
+}
+
+/** The first format the host can actually write; tar.gz remains the default when nothing is known. */
+export function defaultArchiveFormat(tools: ArchiveTools | null | undefined): ArchiveFormat {
+  return archiveFormatOptions(tools).find(option => option.available)?.value ?? 'tar.gz';
+}
+
+export function archiveFormatAvailable(tools: ArchiveTools | null | undefined, format: ArchiveFormat): boolean {
+  return archiveFormatOptions(tools).some(option => option.value === format && option.available);
+}
+
+export interface JobActionLike { id: string; label?: string }
+
+/** A short success notice for a finished job: what changed and where. */
+export function jobSuccessMessage(action: JobActionLike, params: Record<string, unknown>, currentPath: string): string {
+  const id = action.id.replace(/_service$/, '');
+  const paths = typeof params.paths === 'string' ? params.paths.split('\n').filter(Boolean) : [];
+  const count = paths.length || (typeof params.path === 'string' && params.path ? 1 : 0);
+  const items = `${count} item${count === 1 ? '' : 's'}`;
+  if (id === 'copy') return `Copied ${items} to ${String(params.to || currentPath)}`;
+  if (id === 'move') return `Moved ${items} to ${String(params.to || currentPath)}`;
+  if (id === 'archive_create') return `Archive created: ${String(params.name || 'archive')}`;
+  if (id === 'archive_extract') return 'Archive extracted';
+  return `${action.label ?? 'Action'} finished`;
+}

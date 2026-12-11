@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  baseName, breadcrumbs, conflictingNames, createFilesState, deleteConfirmation, isArchiveName, isTypingTarget, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes, isSameOrInside, joinPath,
+  archiveFormatAvailable, archiveFormatOptions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, isArchiveName, isTypingTarget, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes, isSameOrInside, joinPath, jobSuccessMessage,
   normalizePath, parentPath, pathFromSearch, searchFilterArgs, selectedItems, setPathInSearch, sortItems, visibleItems,
   type FileItem,
 } from './files';
@@ -209,16 +209,16 @@ describe('the files layout block', () => {
         list: { as: 'shell', files: { linux: 'scripts/list.sh' }, params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$', default: '/' } } },
         act: { as: 'shell', files: { linux: 'scripts/act.sh' }, params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$' } } },
       },
-      datasets: { list: { script: 'list', permission: 'files.view' }, arch: { script: 'list', permission: 'files.view' } },
+      datasets: { list: { script: 'list', permission: 'files.view' }, arch: { script: 'list', permission: 'files.view' }, caps: { script: 'list', permission: 'files.view' } },
       actions: [{ id: 'act', label: 'Act', permission: 'files.write', kind: 'script', variants: [{ script: 'act' }], params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$' } }, script: 'act' }],
     }, ['files.view', 'files.write']);
   }
 
   it('accepts a files block with action slots and settings', () => {
-    const r = spec({ type: 'files', dataset: 'list', pathParam: 'path', startPath: '/srv', upload: 'act', open: 'act', preview: 'act', previewStream: 'act', terminal: 'act', archiveList: 'arch', edit: 'act', download: 'act', rename: 'act', copy: 'act', move: 'act', delete: 'act', newFolder: 'act', newFile: 'act', actions: ['act'], elevated: { act: 'act' }, settings: { showHidden: 'showHidden', sort: 'defaultSort', look: 'look' } });
+    const r = spec({ type: 'files', dataset: 'list', pathParam: 'path', startPath: '/srv', upload: 'act', open: 'act', preview: 'act', previewStream: 'act', terminal: 'act', archiveList: 'arch', capabilities: 'caps', edit: 'act', download: 'act', rename: 'act', copy: 'act', move: 'act', delete: 'act', newFolder: 'act', newFile: 'act', actions: ['act'], elevated: { act: 'act' }, settings: { showHidden: 'showHidden', sort: 'defaultSort', look: 'look' } });
     expect(r.ok, r.ok ? '' : r.error).toBe(true);
     if (!r.ok) return;
-    expect(r.value.view).toMatchObject({ type: 'layout', blocks: [{ type: 'files', dataset: 'list', upload: 'act', previewStream: 'act', terminal: 'act', archiveList: 'arch', elevated: { act: 'act' }, settings: { showHidden: 'showHidden' } }] });
+    expect(r.value.view).toMatchObject({ type: 'layout', blocks: [{ type: 'files', dataset: 'list', upload: 'act', previewStream: 'act', terminal: 'act', archiveList: 'arch', capabilities: 'caps', elevated: { act: 'act' }, settings: { showHidden: 'showHidden' } }] });
   });
 
   it('refuses an unknown action, dataset or setting', () => {
@@ -227,6 +227,7 @@ describe('the files layout block', () => {
     expect(spec({ type: 'files', dataset: 'list', settings: { sort: 'not a key' } }).ok).toBe(false);
     expect(spec({ type: 'files', dataset: 'list', actions: [] }).ok).toBe(false);
     expect(spec({ type: 'files', dataset: 'list', archiveList: 'bad name' }).ok).toBe(false);
+    expect(spec({ type: 'files', dataset: 'list', capabilities: 'bad name' }).ok).toBe(false);
     expect(spec({ type: 'files', dataset: 'list', elevated: { act: 'nope' } }).ok).toBe(false);
   });
 });
@@ -277,5 +278,25 @@ describe('search filters and keyboard targets', () => {
     expect(isTypingTarget({ tagName: 'DIV', isContentEditable: true })).toBe(true);
     expect(isTypingTarget({ tagName: 'DIV' })).toBe(false);
     expect(isTypingTarget(null)).toBe(false);
+  });
+});
+
+
+describe('archive tools and job notices', () => {
+  it('annotates and disables formats the host does not have', () => {
+    const options = archiveFormatOptions({ zip: false, tar: true, gzip: true });
+    expect(options.find(o => o.value === 'zip')).toMatchObject({ available: false, label: 'zip (not installed on this host)' });
+    expect(options.find(o => o.value === 'tar.gz')?.available).toBe(true);
+    expect(archiveFormatAvailable({ zip: false }, 'zip')).toBe(false);
+    expect(defaultArchiveFormat({ zip: false })).toBe('tar.gz');
+    expect(defaultArchiveFormat({ tar: false, gzip: false, zip: true })).toBe('zip');
+    expect(defaultArchiveFormat(null)).toBe('tar.gz');
+  });
+
+  it('describes a finished copy, move or archive with its count and destination', () => {
+    expect(jobSuccessMessage({ id: 'copy' }, { paths: '/a\n/b\n/c', to: '/dest' }, '/tmp')).toBe('Copied 3 items to /dest');
+    expect(jobSuccessMessage({ id: 'move_service' }, { path: '/a', to: '/dest' }, '/tmp')).toBe('Moved 1 item to /dest');
+    expect(jobSuccessMessage({ id: 'archive_create' }, { name: 'backup.tar.gz' }, '/tmp')).toBe('Archive created: backup.tar.gz');
+    expect(jobSuccessMessage({ id: 'other', label: 'Scan' }, {}, '/tmp')).toBe('Scan finished');
   });
 });

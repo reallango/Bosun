@@ -73,6 +73,8 @@ export function useActionRunner(o: Options) {
   const { job, refresh: refreshJob, cancel } = useWidgetJob(o.serverId, o.widgetType, o.actions.some(a => a.job));
   const settled = useRef(false);
   const lastConfirmError = useRef<string | undefined>(undefined);
+  // A double click or two handlers must not POST the same action twice.
+  const inFlight = useRef(new Set<string>());
 
   // A job (a pull, a stack deploy) changed things on the host when it ends: have the screens and the widget load again.
   const changedRef = useRef(o.changed);
@@ -97,6 +99,10 @@ export function useActionRunner(o: Options) {
 
   /** Runs the action; throws when it fails (a confirmation dialog shows the message). Resolves with the job id for a background job. */
   const run = useCallback(async (action: PublicAction, row: Row | null, override?: Record<string, unknown>, extra?: SubmitExtra): Promise<{ jobId?: string }> => {
+    const body = override ?? paramsFor(action, row);
+    const key = `${action.id}|${JSON.stringify(body)}`;
+    if (inFlight.current.has(key)) return {};
+    inFlight.current.add(key);
     setBusy(action.id);
     // A display action opens its console in a new tab. Open the tab now, while the click's user gesture still counts (a
     // tab opened after the request would be blocked), then point it at the console page once the session exists.
@@ -108,7 +114,7 @@ export function useActionRunner(o: Options) {
         if (displayTab) displayTab.opener = null;
       }
       const d = await apiAction(fetchWithAuth, `/api/servers/${o.serverId}/widget-actions/${encodeURIComponent(o.widgetType)}/${encodeURIComponent(action.id)}`, 'POST', {
-        params: override ?? paramsFor(action, row), ...(needsConfirm(action) ? { confirm: true } : {}), ...(o.version >= 2 ? { widgetId: o.widgetId } : {}),
+        params: body, ...(needsConfirm(action) ? { confirm: true } : {}), ...(o.version >= 2 ? { widgetId: o.widgetId } : {}),
         ...(extra?.origin ? { origin: extra.origin } : {}), ...(extra?.savedFrom ? { savedFrom: extra.savedFrom } : {}),
       }) as { success?: boolean; output?: string; error?: string; exitCode?: number; timedOut?: boolean; message?: string; jobId?: string; display?: { url?: string; warning?: string } };
       // The URL is relative and on this origin, so it keeps a reverse proxy's base path.
@@ -134,6 +140,7 @@ export function useActionRunner(o: Options) {
       return {};
     } finally {
       if (!displayTabUsed && displayTab && !displayTab.closed) displayTab.close();
+      inFlight.current.delete(key);
       setBusy(null);
     }
   }, [o.serverId, o.widgetType, o.widgetId, o.version, o.rowTitle, o.changed, o.templateContext, refreshJob, needsConfirm]);

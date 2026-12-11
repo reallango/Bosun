@@ -242,14 +242,14 @@ export async function runScript(serverId: string, loaded: LoadedSpec, scriptId: 
  * `cacheSec` (per server and arguments), so several people looking at the same screen cost one run. The run goes through the
  * shared connection of the host, like an action; it is started by a person with a screen open, never in the background.
  */
-export async function loadDataset(serverId: string, loaded: LoadedSpec, datasetId: string, rawArgs: unknown): Promise<{ data: unknown; collectedAt: string }> {
+export async function loadDataset(serverId: string, loaded: LoadedSpec, datasetId: string, rawArgs: unknown, opts: { fresh?: boolean } = {}): Promise<{ data: unknown; collectedAt: string }> {
   const ds = loaded.spec.datasets?.[datasetId];
   const script = ds ? loaded.spec.scripts?.[ds.script] : undefined;
   if (!ds || !script) throw new RuntimeError('Unknown dataset', 404, 'NOT_FOUND');
   const given = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? { ...(rawArgs as Record<string, unknown>) } : {};
   const values = validateParamValues(script.params, given);
   const key = `${serverId}|${loaded.type}|${datasetId}|${JSON.stringify(values)}`;
-  const hit = getCachedDataset(key);
+  const hit = opts.fresh ? undefined : getCachedDataset(key);
   if (ds.cacheSec > 0 && hit && Date.now() - hit.at < ds.cacheSec * 1000) return { data: hit.value, collectedAt: new Date(hit.at).toISOString() };
   // A registry check never sends a token to the host: the script only lists what Docker knows locally, and the
   // registry is asked here, in Bosun's process.

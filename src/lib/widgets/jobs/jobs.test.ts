@@ -145,6 +145,14 @@ describe('outcomeOf', () => {
   it('an ERROR line fails even with exit 0', () => expect(outcomeOf(r({ stdout: 'ERROR: disk full\n' }))).toEqual({ status: 'error', message: 'disk full' }));
   it('a non-zero exit fails with the error text', () => expect(outcomeOf(r({ exitCode: 3, stderr: 'boom\n' }))).toEqual({ status: 'error', message: 'boom' }));
   it('a non-zero exit without text', () => expect(outcomeOf(r({ exitCode: 4 }))).toEqual({ status: 'error', message: 'Failed (exit 4)' }));
+  it('a failed copy keeps only the last script error, not every stderr line', () => {
+    const copy = r({
+      exitCode: 1,
+      stdout: '{"ok":false,"error":"cannot copy /tmp/x/a4.txt: Permission denied"}\n',
+      stderr: 'cp: cannot create regular file /root/a4.txt: Permission denied\nERROR: cannot copy /tmp/x/a4.txt: Permission denied\n',
+    });
+    expect(outcomeOf(copy)).toEqual({ status: 'error', message: 'cannot copy /tmp/x/a4.txt: Permission denied' });
+  });
   it('timeouts and aborts', () => {
     expect(outcomeOf(r({ timedOut: true, exitCode: 124 })).status).toBe('error');
     expect(outcomeOf(r({ aborted: true, exitCode: -1 }))).toEqual({ status: 'cancelled', message: 'Cancelled' });

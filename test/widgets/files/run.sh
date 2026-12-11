@@ -45,6 +45,10 @@ check() { # label expected-exit actual-exit
 hash_of() { "$NODE" "$HERE/helpers.js" sha256 "$1"; }
 
 
+# optional archive tools: the dataset reports exactly what command -v finds
+run_sh "$BIN/capabilities.sh" > "$OUT/capabilities.json" 2> "$OUT/capabilities.err"; check capabilities 0 $?
+"$NODE" "$HERE/helpers.js" capabilities "$OUT/capabilities.json" || fail_now 'capabilities'
+
 # list
 BOSUN_PARAM_path="$ROOT"; export BOSUN_PARAM_path
 BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail

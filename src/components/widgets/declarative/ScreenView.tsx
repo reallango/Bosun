@@ -173,10 +173,10 @@ export function ScreenView({ screen, context, serverId, widgetType, ui, onDone, 
     return out;
   }, [screen.load, datasets, errors, loading, loadedAt]);
   const ctx: ViewContext = useMemo(() => ({ ...context, datasets, datasetState }), [context, datasets, datasetState]);
-  const loadDataset = useCallback(async (dataset: string, args: Record<string, string>): Promise<{ ok: true; data: unknown } | { ok: false; error: string }> => {
+  const loadDataset = useCallback(async (dataset: string, args: Record<string, string>, opts?: { fresh?: boolean }): Promise<{ ok: true; data: unknown } | { ok: false; error: string }> => {
     try {
       const res = await fetchWithAuth(`/api/servers/${serverId}/widget-datasets/${encodeURIComponent(widgetType)}/${encodeURIComponent(dataset)}`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ args }),
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ args, ...(opts?.fresh ? { fresh: true } : {}) }),
       });
       const json = await readJson<{ data?: { data: unknown }; error?: { message?: string } }>(res);
       if (!res.ok || !json.data) return { ok: false, error: json.error?.message || `HTTP ${res.status}` };

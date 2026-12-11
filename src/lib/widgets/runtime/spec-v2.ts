@@ -429,6 +429,8 @@ export type Block = (
       previewStream?: string;
       /** A dataset that lists an archive's members, used by the preview sheet for archive files. */
       archiveList?: string;
+      /** A dataset that reports optional host tools (`zip`, `tar`, `gzip`, `unzip`) for the archive dialog. */
+      capabilities?: string;
       /** The action that extracts an archive; the row menu offers it only for archive names. */
       extract?: string;
       /** A dataset that searches below the current folder (`{ items }`, each with an absolute `path`). */
@@ -1558,6 +1560,9 @@ export function validateLayout(
           if (b.archiveList !== undefined && (typeof b.archiveList !== 'string' || !ID_RE.test(b.archiveList))) {
             return fail(`${w}: "archiveList" must name a dataset of the widget`);
           }
+          if (b.capabilities !== undefined && (typeof b.capabilities !== 'string' || !ID_RE.test(b.capabilities))) {
+            return fail(`${w}: "capabilities" must name a dataset of the widget`);
+          }
           for (const slot of ['search', 'folderSize'] as const) {
             if (b[slot] !== undefined && (typeof b[slot] !== 'string' || !ID_RE.test(b[slot]))) {
               return fail(`${w}: "${slot}" must name a dataset of the widget`);
@@ -1626,6 +1631,7 @@ export function validateLayout(
             ...(typeof b.pathParam === 'string' ? { pathParam: b.pathParam } : {}),
             ...(typeof b.roots === 'string' ? { roots: b.roots } : {}),
             ...(typeof b.archiveList === 'string' ? { archiveList: b.archiveList } : {}),
+            ...(typeof b.capabilities === 'string' ? { capabilities: b.capabilities } : {}),
             ...(typeof b.search === 'string' ? { search: b.search } : {}),
             ...(typeof b.folderSize === 'string' ? { folderSize: b.folderSize } : {}),
             ...(startPath ? { startPath } : {}), ...(flabel ? { label: flabel } : {}),

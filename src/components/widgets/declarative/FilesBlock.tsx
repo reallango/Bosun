@@ -3,16 +3,17 @@
 import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
-  ArrowLeft, ArrowRight, ArrowUp, Check, Clipboard, Copy, Download, Eye, File, FilePlus, Folder, Info,
+  Archive, ArrowLeft, ArrowRight, ArrowUp, Check, Clipboard, Copy, Download, Eye, File, FilePlus, Folder, Info,
   FolderPlus, Grid2X2, List, Loader2, MoreVertical, Pencil, RefreshCw, Scissors, Search, Trash2, Upload, X,
 } from 'lucide-react';
 import type { Block } from '@/lib/widgets/runtime/spec-v2';
 import type { ViewContext } from '@/lib/widgets/runtime/layout';
 import type { PublicActionLike } from '@/lib/widgets/runtime/layout';
 import {
-  breadcrumbs, conflictingNames, createFilesState, deleteConfirmation, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes as bytes, isArchiveName, isTypingTarget, joinPath, normalizePath, parentPath, pathFromSearch,
-  searchFilterArgs, selectedItems, setPathInSearch, visibleItems, type FileItem, type FileListing, type FileSort,
+  archiveFormatAvailable, archiveFormatOptions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes as bytes, isArchiveName, isTypingTarget, jobSuccessMessage, joinPath, normalizePath, parentPath, pathFromSearch,
+  searchFilterArgs, selectedItems, setPathInSearch, visibleItems, type ArchiveFormat, type ArchiveTools, type FileItem, type FileListing, type FileSort,
 } from '@/lib/widgets/runtime/files';
+import { humanJobMessage, stripErrorMarkers } from '@/lib/widgets/runtime/job-message';
 import { useWidgetSize } from '@/components/dashboard/widget-size';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { readJson } from '@/lib/api/readJson';
@@ -85,9 +86,19 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const [error, setError] = useState<string | null>(null);
   const [roots, setRoots] = useState<Root[]>([]);
   const [recent, setRecent] = useState<string[]>([]);
-  const [notice, setNotice] = useState<string | null>(null);
-  const [menu, setMenu] = useState<{ x: number; y: number; item: FileItem } | null>(null);
-  const [prompt, setPrompt] = useState<{ kind: 'rename' | 'copy' | 'move' | 'newFolder' | 'newFile' | 'chmod' | 'chown' | 'chgrp'; item?: FileItem; value: string; recursive?: boolean } | null>(null);
+  const [notice, setNoticeState] = useState<string | null>(null);
+  const [noticeDetail, setNoticeDetail] = useState<string | null>(null);
+  const [noticeAuto, setNoticeAuto] = useState(true);
+  const [menu, setMenu] = useState<{ x: number; y: number; item?: FileItem } | null>(null);
+  const [prompt, setPrompt] = useState<{
+    kind: 'rename' | 'copy' | 'move' | 'newFolder' | 'newFile' | 'chmod' | 'chown' | 'chgrp' | 'archive';
+    item?: FileItem;
+    items?: FileItem[];
+    action?: PublicActionLike;
+    value: string;
+    format?: ArchiveFormat;
+    recursive?: boolean;
+  } | null>(null);
   const [uploads, setUploads] = useState<UploadTask[]>([]);
   const [dragOver, setDragOver] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
@@ -109,10 +120,22 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const [searchBusy, setSearchBusy] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [sizeSheet, setSizeSheet] = useState<{ path: string; items: FileItem[] } | null>(null);
-  const [pasteConflict, setPasteConflict] = useState<{ action: PublicActionLike; clip: { names: string[]; source: string; mode: 'copy' | 'cut' }; conflicts: string[] } | null>(null);
+  const [pasteConflict, setPasteConflict] = useState<{ action: PublicActionLike; clip: { names: string[]; source: string; mode: 'copy' | 'cut' }; dest: string; conflicts: string[] } | null>(null);
   const [toolbarMenu, setToolbarMenu] = useState<{ x: number; y: number } | null>(null);
   const [pendingSelect, setPendingSelect] = useState<{ path: string; name: string } | null>(null);
-  const [jobWatch, setJobWatch] = useState<{ actionId: string; label: string; startedAt: number } | null>(null);
+  const [jobWatch, setJobWatch] = useState<{ actionId: string; label: string; startedAt: number; previousId: string | null; success: string } | null>(null);
+  const [capabilities, setCapabilities] = useState<ArchiveTools | null>(null);
+
+  const setNotice = useCallback((text: string | null, detail: string | null = null, auto = true) => {
+    setNoticeState(text);
+    setNoticeDetail(text ? detail : null);
+    setNoticeAuto(auto);
+  }, []);
+  useEffect(() => {
+    if (!notice || !noticeAuto) return;
+    const timer = setTimeout(() => { setNoticeState(null); setNoticeDetail(null); }, 6000);
+    return () => clearTimeout(timer);
+  }, [notice, noticeAuto]);
 
   const pathParam = block.pathParam ?? 'path';
   const argMap = useMemo(() => block.args ?? {}, [block.args]);
@@ -144,45 +167,46 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
 
   const loadDataset = ui.loadDataset;
   const loadSeq = useRef(0);
-  const load = useCallback(async () => {
-    if (!loadDataset || !serverId || !widgetType) return;
+  const fetchListing = useCallback(async (path: string, fresh = false): Promise<FileListing | null> => {
+    if (!loadDataset || !serverId || !widgetType) return null;
+    try {
+      const r = await loadDataset(block.dataset, { ...argsFor(), [pathParam]: path }, fresh ? { fresh: true } : undefined);
+      if (!r.ok) return null;
+      const data = r.data as FileListing | null;
+      return data && Array.isArray(data.items) ? data : null;
+    } catch { return null; }
+  }, [loadDataset, serverId, widgetType, block.dataset, pathParam, argsFor]);
+
+  const load = useCallback(async (fresh = false) => {
+    if (!loadDataset || !serverId || !widgetType) return null;
     const seq = ++loadSeq.current;
     setLoading(true);
-    try {
-      const r = await loadDataset(block.dataset, { ...argsFor(), [pathParam]: state.path });
-      if (seq !== loadSeq.current) return;
-      if (!r.ok) { setError(r.error); setListing(null); return null; }
-      const data = r.data as FileListing | null;
-      if (!data || !Array.isArray(data.items)) { setError('The listing dataset did not answer a list of items.'); setListing(null); return null; }
-      setError(data.error ?? null);
-      setListing(data);
-      // An action may have deleted or moved selected rows while the new listing was loading; do not leave a stale count.
-      dispatch({ type: 'reconcileSelection', names: data.items.map(item => item.name) });
-      return data;
-    } catch (err) {
-      if (seq === loadSeq.current) setError(err instanceof Error ? err.message : String(err));
+    const data = await fetchListing(state.path, fresh);
+    if (seq !== loadSeq.current) return null;
+    if (!data) {
+      setError('The listing dataset did not answer a list of items.');
+      setListing(previous => previous?.path === state.path ? previous : null);
+      setLoading(false);
       return null;
-    } finally {
-      if (seq === loadSeq.current) setLoading(false);
     }
-  }, [loadDataset, serverId, widgetType, block.dataset, pathParam, state.path, argsFor]);
+    setError(data.error ?? null);
+    setListing(data);
+    // An action may have deleted or moved selected rows while the new listing was loading; do not leave a stale count.
+    dispatch({ type: 'reconcileSelection', names: data.items.map(item => item.name) });
+    setLoading(false);
+    return data;
+  }, [loadDataset, serverId, widgetType, fetchListing, state.path]);
 
-  const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const refreshListing = useCallback(() => {
-    if (refreshTimer.current) clearTimeout(refreshTimer.current);
-    void load();
-    let tries = 0;
-    const tick = () => {
-      void load();
-      if (++tries < 6) refreshTimer.current = setTimeout(tick, 400);
-    };
-    refreshTimer.current = setTimeout(tick, 400);
-  }, [load]);
-  useEffect(() => () => { if (refreshTimer.current) clearTimeout(refreshTimer.current); }, []);
+  // An action or job has changed the folder: do not let a cached dataset answer this one look.
+  const refreshListing = useCallback(() => { void load(true); }, [load]);
 
   const run = useCallback((action: PublicActionLike, target?: FileItem | null, extra: Record<string, unknown> = {}) => {
     if (target && !items.some(i => i.name === target.name)) { setNotice('That item is no longer in this folder.'); return; }
-    const params = paramsFor(action, target, extra);
+    // A bulk action with a `paths` list must not also send the current folder as `path`; the script would act on it.
+    const actionExtra = !target && selected.length > 1 && action.params?.paths && !('path' in extra)
+      ? { ...extra, path: undefined }
+      : extra;
+    const params = paramsFor(action, target, actionExtra);
     const isDelete = !!block.delete && (action.id === block.delete || action.id === block.elevated?.[block.delete]);
     if (elevated && !isDelete && !/^files\.(view|read)$/.test(action.permission)) {
       const p = String(params.path ?? params.paths ?? params.dir ?? '');
@@ -192,7 +216,11 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     const row = target ? itemRow(target, state.path) : null;
     // Delete's own `confirm` in the manifest uses these fields: count, names, known size and the folder/service warning.
     const context = isDelete ? { ...(row ?? {}), ...(() => { const c = deleteConfirmation(target ? [target] : selected, { elevated }); return { deleteTitle: c.title, deleteText: c.text }; })() } : row;
-    if (action.job) setJobWatch({ actionId: action.id, label: action.label, startedAt: Date.now() });
+    if (action.job) setJobWatch({
+      actionId: action.id, label: action.label, startedAt: Date.now(),
+      previousId: ui.job?.id ?? null,
+      success: jobSuccessMessage(action, params, state.path),
+    });
     if (ui.onActionWithRow) ui.onActionWithRow(action, context, params);
     else ui.onAction(action, params);
     // The action runner reloads the widget or screen it was started from; a browser's dataset is its own, so look again.
@@ -209,9 +237,13 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   // The action runner clears `busy` when the request finishes (including after a confirmation), so reload exactly then.
   const previousBusy = useRef<string | null>(null);
   useEffect(() => {
-    if (previousBusy.current && !ui.busy) void load();
+    if (previousBusy.current && !ui.busy) void load(true);
     previousBusy.current = ui.busy;
   }, [ui.busy, load]);
+
+  const focusGrid = useCallback(() => {
+    requestAnimationFrame(() => gridRef.current?.focus());
+  }, []);
 
   // A new folder must never act on the old folder's selection or preview.
   const previousPath = useRef(state.path);
@@ -220,7 +252,11 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     previousPath.current = state.path;
     dispatch({ type: 'clearSelection' });
     setSheet(null);
-  }, [state.path]);
+    focusGrid();
+  }, [state.path, focusGrid]);
+
+  // The grid itself owns the shortcuts, so an empty folder can still receive Ctrl+V, Ctrl+A and Escape.
+  useEffect(() => { focusGrid(); }, [focusGrid]);
 
   // A search result opens its folder and then selects the result in that folder's listing.
   useEffect(() => {
@@ -237,33 +273,51 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     }
   }, [pendingSelect, state.path, order, listing, loading]);
 
-  const jobDetail = useCallback(async (id: string): Promise<string> => {
+  const jobDetail = useCallback(async (id: string): Promise<{ message: string; log: string }> => {
     try {
       const res = await fetchWithAuth(`/api/widget-jobs/${encodeURIComponent(id)}`);
       const json = await readJson<{ data?: { task?: { message?: string | null }; log?: string } }>(res);
-      const tail = (json.data?.log ?? '').split('\n').filter(Boolean).slice(-5).join('\n');
-      return [json.data?.task?.message, tail].filter(Boolean).join('\n');
-    } catch { return ''; }
+      return { message: json.data?.task?.message ?? '', log: json.data?.log ?? '' };
+    } catch { return { message: '', log: '' }; }
   }, []);
 
   // The action runner's own notice is outside a screen's body; the browser shows the end of a job it started here.
+  // Match the job id, not a client/server clock: a small clock skew must not make a new job look older than the action.
   useEffect(() => {
     const job = ui.job;
     if (!jobWatch || !job) return;
     if (job.actionId !== jobWatch.actionId) return;
-    if (job.startedAt !== undefined && job.startedAt < jobWatch.startedAt - 1000) return;
+    if (jobWatch.previousId && job.id === jobWatch.previousId) return;
     if (job.status === 'running') return;
     setJobWatch(null);
     if (job.status === 'success') {
-      setNotice(`${jobWatch.label} finished`);
+      setNotice(jobWatch.success);
     } else {
       void jobDetail(job.id).then(detail => {
-        const text = [job.message, detail].filter(Boolean).join('\n').trim();
-        setNotice(`${jobWatch.label} ${job.status === 'cancelled' ? 'was cancelled' : 'failed'}${text ? `: ${text.slice(0, 600)}` : ''}`);
+        const full = stripErrorMarkers([job.message, detail.message, detail.log].filter(Boolean).join('\n'));
+        const text = humanJobMessage([job.message, detail.message, detail.log].filter(Boolean).join('\n'), 'The action failed');
+        setNotice(`${jobWatch.label} ${job.status === 'cancelled' ? 'was cancelled' : 'failed'}: ${text}`, full, false);
       });
     }
-    void load();
-  }, [ui.job, jobWatch, load, jobDetail]);
+    void load(true);
+  }, [ui.job, jobWatch, load, jobDetail, setNotice]);
+
+  useEffect(() => {
+    if (!block.capabilities || !loadDataset) return;
+    let live = true;
+    void loadDataset(block.capabilities, {}).then(r => {
+      if (!live || !r.ok) return;
+      const data = r.data as Partial<ArchiveTools> | null;
+      setCapabilities(data ? { zip: data.zip, tar: data.tar, gzip: data.gzip, unzip: data.unzip } : null);
+    });
+    return () => { live = false; };
+  }, [block.capabilities, loadDataset]);
+
+  useEffect(() => {
+    setPrompt(current => current?.kind === 'archive' && current.format && !archiveFormatAvailable(capabilities, current.format)
+      ? { ...current, format: defaultArchiveFormat(capabilities) }
+      : current);
+  }, [capabilities]);
 
   useEffect(() => {
     if (!block.roots || !loadDataset || !serverId || !widgetType) return;
@@ -432,7 +486,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) {
         setUploads(prev => prev.map(t => t.id === task.id ? { ...t, status: 'done', loaded: task.size, xhr: undefined } : t));
-        void load();
+        void load(true);
       } else {
         let message = `HTTP ${xhr.status}`;
         try { const j = JSON.parse(xhr.responseText) as { error?: { message?: string } }; message = j.error?.message || message; } catch { /* not JSON */ }
@@ -457,40 +511,38 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     for (const task of next) putFile(task, false);
   };
 
-  const pasteWith = (action: PublicActionLike, clip: { names: string[]; source: string; mode: 'copy' | 'cut' }, conflict: '' | 'overwrite' | 'skip' | 'keepboth') => {
-    const params = paramsFor(action, null, {
+  const pasteWith = (action: PublicActionLike, clip: { names: string[]; source: string; mode: 'copy' | 'cut' }, conflict: '' | 'overwrite' | 'skip' | 'keepboth', dest = state.path) => {
+    run(action, null, {
       paths: clip.names.map(n => joinPath(clip.source, n)).join('\n'),
-      to: state.path, dir: state.path, overwrite: conflict === 'overwrite', conflict, path: undefined,
+      to: dest, dir: dest, overwrite: conflict === 'overwrite', conflict, path: undefined,
     });
-    if (ui.onActionWithRow) ui.onActionWithRow(action, null, params); else ui.onAction(action, params);
     if (clip.mode === 'cut') dispatch({ type: 'clearClipboard' });
-    refreshListing();
   };
 
-  const pasteClipboard = async () => {
+  const pasteClipboard = async (dest = state.path) => {
     const clip = state.clipboard;
     if (!clip || !clip.names.length) return;
     const action = actionOf(clip.mode === 'cut' ? block.move : block.copy);
     if (!action) { setNotice(clip.mode === 'cut' ? 'No move action is configured.' : 'No copy action is configured.'); return; }
-    const dest = state.path;
-    // Check the names against the destination as it is now, not a listing left over from the previous folder.
-    const fresh = await load();
-    if (state.path !== dest) return;
+    const origin = state.path;
+    // Check the destination as it is now, without replacing the listing of the folder the person is looking at.
+    const fresh = await fetchListing(dest, true);
+    if (state.path !== origin) return;
     if (!fresh) { setNotice('Could not check the destination folder. Try again.'); return; }
     const conflicts = conflictingNames(clip.names, fresh.items);
-    if (conflicts.length) { setPasteConflict({ action, clip: { ...clip }, conflicts }); return; }
-    pasteWith(action, clip, '');
+    if (conflicts.length) { setPasteConflict({ action, clip: { ...clip }, dest, conflicts }); return; }
+    pasteWith(action, clip, '', dest);
   };
 
   const choosePaste = (conflict: 'overwrite' | 'skip' | 'keepboth') => {
     if (!pasteConflict) return;
-    const { action, clip, conflicts } = pasteConflict;
+    const { action, clip, dest, conflicts } = pasteConflict;
     setPasteConflict(null);
     if (conflict === 'skip' && conflicts.length === clip.names.length) {
       setNotice('Nothing pasted: every name already exists in this folder.');
       return;
     }
-    pasteWith(action, clip, conflict);
+    pasteWith(action, clip, conflict, dest);
   };
 
   const runSearch = async () => {
@@ -561,6 +613,19 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     if (!prompt) return;
     const value = prompt.value.trim();
     if (!value) return;
+    if (prompt.kind === 'archive') {
+      if (!prompt.action) { setPrompt(null); return; }
+      const items = prompt.items ?? [];
+      const format = prompt.format ?? defaultArchiveFormat(capabilities);
+      if (!items.length) { setNotice('Choose at least one item to archive.'); return; }
+      if (!archiveFormatAvailable(capabilities, format)) { setNotice(`${format} is not installed on this host.`); return; }
+      run(prompt.action, items.length === 1 ? items[0] : null, {
+        paths: items.map(item => joinPath(state.path, item.name)).join('\n'), path: undefined,
+        dir: state.path, name: value, format, overwrite: false,
+      });
+      setPrompt(null);
+      return;
+    }
     const action = prompt.kind === 'chmod' ? actionOf('chmod') : prompt.kind === 'chown' ? actionOf('chown') : prompt.kind === 'chgrp' ? actionOf('chgrp') : actionOf(prompt.kind === 'rename' ? block.rename : prompt.kind === 'copy' ? block.copy : prompt.kind === 'move' ? block.move : prompt.kind === 'newFolder' ? block.newFolder : block.newFile);
     if (!action) { setPrompt(null); return; }
     const extra: Record<string, unknown> = {};
@@ -571,8 +636,15 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     else if (prompt.kind === 'chgrp') { extra.group = value; extra.recursive = prompt.recursive === true; extra.path = joinPath(state.path, prompt.item?.name ?? ''); }
     else extra.name = value;
     if (prompt.kind === 'newFolder' || prompt.kind === 'newFile') extra.dir = state.path;
-    if (prompt.kind === 'copy' || prompt.kind === 'move') extra.paths = undefined;
-    run(action, prompt.item ?? null, extra);
+    const target = prompt.items && prompt.items.length > 1 ? null : prompt.item ?? prompt.items?.[0] ?? null;
+    if (prompt.kind === 'copy' || prompt.kind === 'move') {
+      if (target) extra.paths = undefined;
+      else {
+        extra.paths = (prompt.items ?? selected).map(item => joinPath(state.path, item.name)).join('\n');
+        extra.path = undefined;
+      }
+    }
+    run(action, target, extra);
     setPrompt(null);
   };
 
@@ -584,17 +656,37 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     const dest = dropDirectory(state, target);
     const names = state.selection.length ? state.selection : [];
     if (!names.length) return;
-    const params = paramsFor(action, null, {
+    run(action, null, {
       paths: names.length === 1 ? undefined : names.map(n => joinPath(state.path, n)).join('\n'), to: dest, dir: dest, overwrite: false,
       path: names.length === 1 ? joinPath(state.path, names[0]) : undefined,
     });
-    if (ui.onActionWithRow) ui.onActionWithRow(action, target ? itemRow(target, state.path) : null, params); else ui.onAction(action, params);
     setDragOver(null);
-    refreshListing();
   };
 
-  const rowMenu = (item: FileItem) => {
+  const archiveAction = (block.actions ?? []).map(id => actionOf(id)).find(a => a && /archive.*create/i.test(a.id)) ?? actionOf('archive_create');
+
+  const openTransfer = (kind: 'copy' | 'move', targets: FileItem[]) => {
+    const action = actionOf(kind === 'copy' ? block.copy : block.move);
+    if (!action) return;
+    setPrompt({ kind, item: targets.length === 1 ? targets[0] : undefined, items: targets, value: state.path });
+  };
+
+  const openArchivePrompt = (targets: FileItem[]) => {
+    if (!archiveAction) return;
+    const name = targets.length === 1 ? targets[0].name : baseName(state.path) || 'archive';
+    setPrompt({ kind: 'archive', action: archiveAction, items: targets, value: name, format: defaultArchiveFormat(capabilities) });
+  };
+
+  const rowMenu = (item?: FileItem) => {
     const entries: { label: string; icon: React.ReactNode; run: () => void }[] = [];
+    if (!item) {
+      if (state.clipboard?.names.length) entries.push({ label: 'Paste', icon: <Clipboard className="size-3.5" aria-hidden />, run: () => { void pasteClipboard(); } });
+      entries.push({ label: 'Select all', icon: <Check className="size-3.5" aria-hidden />, run: () => dispatch({ type: 'selectAll', order }) });
+      return entries;
+    }
+    const targets = state.selection.includes(item.name) ? selected : [item];
+    const multi = targets.length > 1;
+    const singleTarget = targets.length === 1 ? targets[0] : null;
     const seen = new Set<string>();
     const add = (id: string | undefined, label: string, icon: React.ReactNode, fn: (a: PublicActionLike) => void) => {
       const a = actionOf(id);
@@ -604,34 +696,41 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     };
     const folder = item.kind === 'dir';
     const extractId = actionOf(block.extract)?.id;
-    if (folder) {
-      entries.push({ label: 'Open', icon: <Folder className="size-3.5" aria-hidden />, run: () => openItem(item) });
-    } else {
-      add(block.open, 'Open', <Eye className="size-3.5" aria-hidden />, a => run(a, item));
-      if (block.previewStream) entries.push({ label: 'Quick preview', icon: <Eye className="size-3.5" aria-hidden />, run: () => { setSheet({ item, mode: 'preview' }); setSheetText(null); setSheetHash(null); } });
-      add(block.preview, 'Preview', <Eye className="size-3.5" aria-hidden />, a => run(a, item));
+    if (!multi) {
+      if (folder) {
+        entries.push({ label: 'Open', icon: <Folder className="size-3.5" aria-hidden />, run: () => openItem(item) });
+      } else {
+        add(block.open, 'Open', <Eye className="size-3.5" aria-hidden />, a => run(a, item));
+        if (block.previewStream) entries.push({ label: 'Quick preview', icon: <Eye className="size-3.5" aria-hidden />, run: () => { setSheet({ item, mode: 'preview' }); setSheetText(null); setSheetHash(null); } });
+        add(block.preview, 'Preview', <Eye className="size-3.5" aria-hidden />, a => run(a, item));
+      }
+      entries.push({ label: 'Details', icon: <Info className="size-3.5" aria-hidden />, run: () => { setSheet({ item, mode: 'details' }); setSheetText(null); setSheetHash(null); } });
+      if (folder && block.folderSize) {
+        entries.push({ label: 'Folder size', icon: <MoreVertical className="size-3.5" aria-hidden />, run: () => { void showFolderSize(joinPath(state.path, item.name)); } });
+      }
+      if (!folder) {
+        add(block.edit, 'Edit', <Pencil className="size-3.5" aria-hidden />, a => run(a, item));
+        add(block.download, 'Download', <Download className="size-3.5" aria-hidden />, () => download(item));
+      }
+      add(block.rename, 'Rename', <Pencil className="size-3.5" aria-hidden />, () => setPrompt({ kind: 'rename', item, value: item.name }));
     }
-    entries.push({ label: 'Details', icon: <Info className="size-3.5" aria-hidden />, run: () => { setSheet({ item, mode: 'details' }); setSheetText(null); setSheetHash(null); } });
-    if (folder && block.folderSize) {
-      entries.push({ label: 'Folder size', icon: <MoreVertical className="size-3.5" aria-hidden />, run: () => { void showFolderSize(joinPath(state.path, item.name)); } });
+    if (folder && state.clipboard?.names.length) {
+      entries.push({ label: 'Paste into', icon: <Clipboard className="size-3.5" aria-hidden />, run: () => { void pasteClipboard(joinPath(state.path, item.name)); } });
     }
-    if (!folder) {
-      add(block.edit, 'Edit', <Pencil className="size-3.5" aria-hidden />, a => run(a, item));
-      add(block.download, 'Download', <Download className="size-3.5" aria-hidden />, () => download(item));
-    }
-    add(block.rename, 'Rename', <Pencil className="size-3.5" aria-hidden />, () => setPrompt({ kind: 'rename', item, value: item.name }));
-    add(block.copy, 'Copy to…', <Copy className="size-3.5" aria-hidden />, () => setPrompt({ kind: 'copy', item, value: state.path }));
-    add(block.move, 'Move to…', <ArrowRight className="size-3.5" aria-hidden />, () => setPrompt({ kind: 'move', item, value: state.path }));
+    add(block.copy, 'Copy to…', <Copy className="size-3.5" aria-hidden />, () => openTransfer('copy', targets));
+    add(block.move, 'Move to…', <ArrowRight className="size-3.5" aria-hidden />, () => openTransfer('move', targets));
     for (const id of block.actions ?? []) {
       const a = actionOf(id);
-      if (!a) continue;
+      if (!a || (archiveAction && a.id === archiveAction.id)) continue;
+      if (multi) continue;
       if (extractId && a.id === extractId && (folder || !isArchiveName(item.name))) continue;
       if (id === 'chmod') entries.push({ label: a.label, icon: <MoreVertical className="size-3.5" aria-hidden />, run: () => setPrompt({ kind: 'chmod', item, value: item.mode ?? '644', recursive: false }) });
       else if (id === 'chown') entries.push({ label: a.label, icon: <MoreVertical className="size-3.5" aria-hidden />, run: () => setPrompt({ kind: 'chown', item, value: `${item.owner ?? ''}:${item.group ?? ''}`, recursive: false }) });
       else if (id === 'chgrp') entries.push({ label: a.label, icon: <MoreVertical className="size-3.5" aria-hidden />, run: () => setPrompt({ kind: 'chgrp', item, value: item.group ?? '', recursive: false }) });
       else entries.push({ label: a.label, icon: <MoreVertical className="size-3.5" aria-hidden />, run: () => run(a, item) });
     }
-    add(block.delete, 'Delete', <Trash2 className="size-3.5 text-destructive" aria-hidden />, a => run(a, item, { recursive: true }));
+    if (archiveAction) entries.push({ label: 'Create archive', icon: <Archive className="size-3.5" aria-hidden />, run: () => openArchivePrompt(targets) });
+    add(block.delete, 'Delete', <Trash2 className="size-3.5 text-destructive" aria-hidden />, a => run(a, singleTarget, { recursive: true }));
     return entries;
   };
   if (!ui.loadDataset || !serverId || !widgetType) {
@@ -650,7 +749,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
         <button type="button" className={iconButtonClass} title="Back" aria-label="Back" disabled={state.index <= 0} onClick={() => dispatch({ type: 'back' })}><ArrowLeft className="size-3.5" aria-hidden /></button>
         <button type="button" className={iconButtonClass} title="Forward" aria-label="Forward" disabled={state.index >= state.history.length - 1} onClick={() => dispatch({ type: 'forward' })}><ArrowRight className="size-3.5" aria-hidden /></button>
         <button type="button" className={iconButtonClass} title="Up one folder" aria-label="Up one folder" disabled={state.path === '/'} onClick={() => dispatch({ type: 'up' })}><ArrowUp className="size-3.5" aria-hidden /></button>
-        <button type="button" className={iconButtonClass} title="Reload" aria-label="Reload" onClick={() => void load()} disabled={loading}><RefreshCw className={`size-3.5 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`} aria-hidden /></button>
+        <button type="button" className={iconButtonClass} title="Reload" aria-label="Reload" onClick={() => void load(true)} disabled={loading}><RefreshCw className={`size-3.5 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`} aria-hidden /></button>
         <div className="mx-1 flex w-full min-w-0 flex-wrap items-center gap-1 text-xs @md:w-auto @md:flex-1 @md:flex-nowrap">
           {crumbs.map((c, i) => (
             <span key={c.path} className="flex shrink-0 items-center gap-1">
@@ -667,6 +766,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
           />
         </div>
         <button type="button" className={toolbarButtonClass('small', 'outline')} title="Copy the selection" disabled={!state.selection.length} onClick={() => dispatch({ type: 'setClipboard', names: state.selection, source: state.path, mode: 'copy' })}><Clipboard className="size-3.5" aria-hidden /> Copy</button>
+        <button type="button" className={toolbarButtonClass('small', 'outline')} title="Paste into this folder" disabled={!state.clipboard?.names.length} onClick={() => { void pasteClipboard(); }}><Clipboard className="size-3.5" aria-hidden /> Paste</button>
         {block.upload && <button type="button" className={toolbarButtonClass('small', 'outline')} onClick={() => fileInput.current?.click()}><Upload className="size-3.5" aria-hidden /> Upload</button>}
         {block.newFolder && <button type="button" className={toolbarButtonClass('small', 'outline')} onClick={() => setPrompt({ kind: 'newFolder', value: 'New folder' })}><FolderPlus className="size-3.5" aria-hidden /> Folder</button>}
         {block.newFile && <button type="button" className={toolbarButtonClass('small', 'outline')} onClick={() => setPrompt({ kind: 'newFile', value: 'New file' })}><FilePlus className="size-3.5" aria-hidden /> File</button>}
@@ -686,11 +786,22 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
       {elevated && <div role="status" className="shrink-0 rounded border border-amber-400 bg-amber-50 px-2 py-1 text-xs font-medium text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200">Elevated: actions run through the service account and ask for confirmation.</div>}
       {state.clipboard && (
         <div className="flex shrink-0 items-center gap-2 rounded border border-primary/30 bg-primary/10 px-2 py-1 text-xs text-primary">
-          <Scissors className="size-3" aria-hidden /> {state.clipboard.mode === 'cut' ? 'Cut' : 'Copied'} {state.clipboard.names.length} item(s) from {state.clipboard.source}
+          <Scissors className="size-3" aria-hidden /> {state.clipboard.mode === 'cut' ? 'Cut' : 'Copied'} {state.clipboard.names.length} item{state.clipboard.names.length === 1 ? '' : 's'} from {state.clipboard.source}
           <button type="button" className="ml-auto rounded p-0.5 hover:bg-primary/20" aria-label="Clear clipboard" onClick={() => dispatch({ type: 'clearClipboard' })}><X className="size-3" aria-hidden /></button>
         </div>
       )}
-      {notice && <div role="status" className="shrink-0 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">{notice}<button type="button" className="ml-2 underline" onClick={() => setNotice(null)}>dismiss</button></div>}
+      {notice && (
+        <div role="status" className="shrink-0 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+          <span className="break-words">{notice}</span>
+          <button type="button" className="ml-2 underline" onClick={() => setNotice(null)}>dismiss</button>
+          {noticeDetail && (
+            <details className="mt-1">
+              <summary className="cursor-pointer underline">Details</summary>
+              <pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded bg-amber-100/60 p-1 text-[11px] dark:bg-amber-900/30">{noticeDetail}</pre>
+            </details>
+          )}
+        </div>
+      )}
       {error && <div role="alert" className="shrink-0 rounded border border-destructive/30 bg-destructive/10 px-2 py-1 text-xs text-destructive">{error}</div>}
 
       <div className="flex min-h-0 flex-1 gap-2">
@@ -721,13 +832,26 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
           role={state.look === 'grid' ? 'grid' : 'treegrid'}
           aria-label={block.label ?? 'Files'}
           aria-multiselectable
-          className={`min-h-0 flex-1 overflow-auto rounded border border-border ${state.look === 'grid' ? 'grid grid-cols-2 gap-2 p-2 sm:grid-cols-3 md:grid-cols-4' : ''}`}
+          tabIndex={0}
+          className={`min-h-0 flex-1 overflow-auto rounded border border-border outline-none focus-visible:ring-2 focus-visible:ring-primary ${state.look === 'grid' ? 'grid grid-cols-2 gap-2 p-2 sm:grid-cols-3 md:grid-cols-4' : ''}`}
+          onClick={e => {
+            if ((e.target as HTMLElement).closest('[data-name]')) return;
+            gridRef.current?.focus();
+            dispatch({ type: 'clearSelection' });
+          }}
+          onContextMenu={e => {
+            if ((e.target as HTMLElement).closest('[data-name]')) return;
+            e.preventDefault();
+            gridRef.current?.focus();
+            setMenu({ x: Math.max(8, Math.min(e.clientX, window.innerWidth - 180)), y: Math.max(8, Math.min(e.clientY, window.innerHeight - 360)) });
+          }}
           onDragOver={e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragOver('pane'); } }}
           onDragLeave={() => setDragOver(null)}
           onDrop={e => { if (e.dataTransfer.files?.length) { e.preventDefault(); setDragOver(null); addFiles(e.dataTransfer.files); } }}
         >
-          {loading && !listing && <div className="flex items-center gap-2 p-3 text-xs text-muted-foreground"><Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden /> Loading…</div>}
-          {!loading && !shown.length && !error && <div className="p-3 text-xs text-muted-foreground">This folder is empty.</div>}
+          {!shown.length && !error && (loading || !listing
+            ? <div className="flex items-center gap-2 p-3 text-xs text-muted-foreground"><Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden /> Loading…</div>
+            : <div className="p-3 text-xs text-muted-foreground">This folder is empty.</div>)}
           {shown.map(item => {
             const Icon = KIND_ICON[item.kind] ?? File;
             const isSel = state.selection.includes(item.name);
@@ -755,8 +879,17 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
                 onDragOver={e => { if (item.kind === 'dir') { e.preventDefault(); setDragOver(item.name); } }}
                 onDragLeave={() => setDragOver(null)}
                 onDrop={e => { if (item.kind === 'dir') { e.preventDefault(); e.stopPropagation(); onDropRows(item); } }}
-                onContextMenu={e => { e.preventDefault(); dispatch({ type: 'click', name: item.name, order }); setMenu({ x: Math.max(8, Math.min(e.clientX, window.innerWidth - 180)), y: Math.max(8, Math.min(e.clientY, window.innerHeight - 360)), item }); }}
-                onClick={e => dispatch({ type: 'click', name: item.name, order, shift: e.shiftKey, meta: e.ctrlKey || e.metaKey })}
+                onContextMenu={e => {
+                  e.preventDefault();
+                  e.stopPropagation();
+                  if (!state.selection.includes(item.name)) dispatch({ type: 'click', name: item.name, order });
+                  setMenu({ x: Math.max(8, Math.min(e.clientX, window.innerWidth - 180)), y: Math.max(8, Math.min(e.clientY, window.innerHeight - 360)), item });
+                }}
+                onClick={e => {
+                  e.stopPropagation();
+                  gridRef.current?.focus();
+                  dispatch({ type: 'click', name: item.name, order, shift: e.shiftKey, meta: e.ctrlKey || e.metaKey });
+                }}
                 onDoubleClick={() => openItem(item)}
                 className={
                   state.look === 'grid'
@@ -913,7 +1046,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
             <h3 className="text-sm font-semibold">Some names already exist</h3>
             <p className="mt-1 text-xs text-muted-foreground">
               {pasteConflict.conflicts.slice(0, 5).map(n => `“${n}”`).join(', ')}
-              {pasteConflict.conflicts.length > 5 ? ` and ${pasteConflict.conflicts.length - 5} more` : ''} already exist in {state.path}.
+              {pasteConflict.conflicts.length > 5 ? ` and ${pasteConflict.conflicts.length - 5} more` : ''} already exist in {pasteConflict.dest}.
             </p>
             <div className="mt-3 flex flex-wrap justify-end gap-2">
               <button type="button" className={buttonClass} onClick={() => setPasteConflict(null)}>Cancel</button>
@@ -947,13 +1080,21 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onClick={() => setPrompt(null)}>
           <div className="w-full max-w-sm rounded-lg border border-border bg-card p-4 shadow-xl" onClick={e => e.stopPropagation()}>
             <h3 className="text-sm font-semibold">
-              {prompt.kind === 'rename' ? 'Rename' : prompt.kind === 'copy' ? 'Copy to' : prompt.kind === 'move' ? 'Move to' : prompt.kind === 'newFolder' ? 'New folder' : prompt.kind === 'chmod' ? 'Permissions' : prompt.kind === 'chown' ? 'Owner and group' : prompt.kind === 'chgrp' ? 'Group' : 'New file'}
+              {prompt.kind === 'rename' ? 'Rename' : prompt.kind === 'copy' ? 'Copy to' : prompt.kind === 'move' ? 'Move to' : prompt.kind === 'newFolder' ? 'New folder' : prompt.kind === 'chmod' ? 'Permissions' : prompt.kind === 'chown' ? 'Owner and group' : prompt.kind === 'chgrp' ? 'Group' : prompt.kind === 'archive' ? 'Create archive' : 'New file'}
             </h3>
             <p className="mt-1 text-xs text-muted-foreground">
-              {prompt.kind === 'rename' ? `A new name for ${prompt.item?.name ?? ''}.` : prompt.kind === 'copy' || prompt.kind === 'move' ? 'The destination folder.' : prompt.kind === 'chmod' ? 'Octal mode (for example 644 or 0755).' : prompt.kind === 'chown' ? 'owner:group' : prompt.kind === 'chgrp' ? 'group name' : `In ${state.path}.`}
+              {prompt.kind === 'rename' ? `A new name for ${prompt.item?.name ?? ''}.` : prompt.kind === 'copy' || prompt.kind === 'move' ? 'The destination folder.' : prompt.kind === 'chmod' ? 'Octal mode (for example 644 or 0755).' : prompt.kind === 'chown' ? 'owner:group' : prompt.kind === 'chgrp' ? 'group name' : prompt.kind === 'archive' ? `Archive name for ${prompt.items?.length ?? 0} item${(prompt.items?.length ?? 0) === 1 ? '' : 's'} in ${state.path}.` : `In ${state.path}.`}
             </p>
-            <input autoFocus className={`${inputClass} mt-2 w-full`} value={prompt.value} onChange={e => setPrompt({ ...prompt, value: e.target.value })}
+            <input autoFocus className={`${inputClass} mt-2 w-full`} aria-label={prompt.kind === 'archive' ? 'Archive name' : undefined} value={prompt.value} onChange={e => setPrompt({ ...prompt, value: e.target.value })}
               onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); submitPrompt(); } if (e.key === 'Escape') setPrompt(null); }} />
+            {prompt.kind === 'archive' && (
+              <label className="mt-2 flex items-center gap-2 text-xs">
+                <span className="text-muted-foreground">Format</span>
+                <select className={`${inputClass} !w-auto`} aria-label="Archive format" value={prompt.format ?? defaultArchiveFormat(capabilities)} onChange={e => setPrompt({ ...prompt, format: e.target.value as ArchiveFormat })}>
+                  {archiveFormatOptions(capabilities).map(option => <option key={option.value} value={option.value} disabled={!option.available}>{option.label}</option>)}
+                </select>
+              </label>
+            )}
             {(prompt.kind === 'chmod' || prompt.kind === 'chown' || prompt.kind === 'chgrp') && <label className="mt-2 flex items-center gap-2 text-xs"><input type="checkbox" checked={prompt.recursive === true} onChange={e => setPrompt({ ...prompt, recursive: e.target.checked })} /> Apply to everything inside (recursive)</label>}
             <div className="mt-3 flex justify-end gap-2">
               <button type="button" className={buttonClass} onClick={() => setPrompt(null)}>Cancel</button>

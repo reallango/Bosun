@@ -87,6 +87,16 @@ function checkOk(files) {
   }
 }
 
+function checkCapabilities(file) {
+  const d = readJson(file);
+  if (d.ok !== true) fail(`${file}: ${JSON.stringify(d)}`);
+  for (const name of ['zip', 'tar', 'gzip', 'unzip']) {
+    if (typeof d[name] !== 'boolean') fail(`${file}: ${name} is not a boolean`);
+    const found = spawnSync('sh', ['-c', `command -v ${name} >/dev/null 2>&1`]).status === 0;
+    if (d[name] !== found) fail(`${file}: ${name} is ${d[name]}, command -v says ${found}`);
+  }
+}
+
 function checkSearch(file, mode) {
   const d = readJson(file);
   if (!Array.isArray(d.items)) fail(`${file}: no items array`);
@@ -194,6 +204,7 @@ function archiveStream(file) {
 switch (cmd) {
   case 'fixtures': fixtures(arg(3)); break;
   case 'read-nul': checkReadNul(arg(3)); break;
+  case 'capabilities': checkCapabilities(arg(3)); break;
   case 'ok-json': checkOk(process.argv.slice(3)); break;
   case 'search': checkSearch(arg(3), arg(4)); break;
   case 'perf-fixtures': perfFixtures(arg(3), arg(4)); break;

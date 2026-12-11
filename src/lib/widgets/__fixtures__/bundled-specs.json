@@ -22010,6 +22010,7 @@
               "pathParam": "path",
               "roots": "roots",
               "archiveList": "archive_list",
+              "capabilities": "capabilities",
               "extract": "archive_extract",
               "search": "search",
               "folderSize": "du",
@@ -24932,6 +24933,12 @@
                 "default": "/"
               }
             }
+          },
+          "capabilities": {
+            "as": "shell",
+            "timeoutSec": 10,
+            "linux": "scripts/capabilities.sh",
+            "params": {}
           }
         },
         "datasets": {
@@ -24966,6 +24973,11 @@
             "script": "archive_list",
             "cacheSec": 0,
             "permission": "files.read"
+          },
+          "capabilities": {
+            "script": "capabilities",
+            "cacheSec": 300,
+            "permission": "files.view"
           }
         },
         "screens": {

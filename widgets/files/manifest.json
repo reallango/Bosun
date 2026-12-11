@@ -179,6 +179,7 @@
               "pathParam": "path",
               "roots": "roots",
               "archiveList": "archive_list",
+              "capabilities": "capabilities",
               "extract": "archive_extract",
               "search": "search",
               "folderSize": "du",
@@ -624,11 +625,11 @@
               }
             ],
             "confirm": {
-        "title": "{deleteTitle}",
-        "text": "{deleteText}",
-        "destructive": true
-      },
-      "result": "toast",
+              "title": "{deleteTitle}",
+              "text": "{deleteText}",
+              "destructive": true
+            },
+            "result": "toast",
             "after": "none"
           },
           {
@@ -1378,11 +1379,11 @@
               }
             ],
             "confirm": {
-        "title": "{deleteTitle}",
-        "text": "{deleteText}",
-        "destructive": true
-      },
-      "result": "toast",
+              "title": "{deleteTitle}",
+              "text": "{deleteText}",
+              "destructive": true
+            },
+            "result": "toast",
             "after": "none"
           },
           {
@@ -3209,6 +3210,15 @@
               "linux": "scripts/download.sh",
               "freebsd": "scripts/download.sh"
             }
+          },
+          "capabilities": {
+            "as": "shell",
+            "timeoutSec": 10,
+            "params": {},
+            "files": {
+              "linux": "scripts/capabilities.sh",
+              "freebsd": "scripts/capabilities.sh"
+            }
           }
         },
         "datasets": {
@@ -3247,6 +3257,11 @@
             "script": "archive_list",
             "cacheSec": 0,
             "permission": "files.read"
+          },
+          "capabilities": {
+            "script": "capabilities",
+            "cacheSec": 300,
+            "permission": "files.view"
           }
         },
         "screens": {
