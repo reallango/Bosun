@@ -39,6 +39,15 @@ A Cloudflare tunnel caps request bodies at 100 MB on its free plan; an upload th
 The jail is a guard rail for the browser, not a security boundary. The SSH account can still reach anything its own
 permissions allow. Put the account in a container or a restricted user if the host must be protected from it.
 
+The `service` view runs the `*_service` scripts as the service account. For an operation that needs root, those
+scripts use `sudo -n` (never an interactive prompt); the host's sudoers file must allow the service account to run the
+specific commands. A service run that cannot elevate fails with the script's message instead of hanging.
+
+A listing is capped so its JSON always fits one dataset result. The script keeps the first 6000 entries and marks
+`truncated: true` (with the real `total`) rather than cutting a row in half; narrow the folder with the filter or
+search. Search stops at its `limit` (default 200, at most 5000) for the same reason. If a package sets a larger
+dataset `maxOutputKb`, core passes the byte cap in `BOSUN_MAX_OUTPUT_BYTES`.
+
 ## How it talks to the host
 
 Every script is POSIX `sh` with a shared `scripts/lib/common.sh` fragment (the manifest's `include` inserts it after

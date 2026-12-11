@@ -29,14 +29,15 @@ elif [ -e "$dest" ]; then
     oldmode=$(file_mode "$dest")
   fi
 fi
-tmp=$(mktemp "$folder/.bosun-upload.XXXXXX") || die "cannot write in that folder"
-trap 'rm -f "$tmp"' 0 1 2 15
-cat > "$tmp" || die "the upload was interrupted"
+tmp=$(priv mktemp "$folder/.bosun-upload.XXXXXX") || die "cannot write in that folder"
+trap 'priv rm -f "$tmp"' 0 1 2 15
+# shellcheck disable=SC2016 # the quoted program is run by the remote shell; $1 is its argument
+priv_sh 'cat > "$1"' "$tmp" || die "the upload was interrupted"
 if [ -n "$oldmode" ]; then
-  chmod -- "$oldmode" "$tmp" 2>/dev/null
+  priv chmod -- "$oldmode" "$tmp" 2>/dev/null
 else
-  chmod -- "$(default_file_mode)" "$tmp" || die "cannot set the file mode"
+  priv chmod -- "$(default_file_mode)" "$tmp" || die "cannot set the file mode"
 fi
-mv -f -- "$tmp" "$dest" || die "cannot save the upload"
+priv mv -f -- "$tmp" "$dest" || die "cannot save the upload"
 trap - 0 1 2 15
 printf '{"ok":true,"path":%s,"size":%s,"sha256":%s}\n' "$(json_str "$dest")" "$(file_size "$dest")" "$(json_str "$(hash_file "$dest")")"

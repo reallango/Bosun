@@ -14,13 +14,13 @@ delete_one() {
   src=$CHECKED
   refuse_destructive "$src" || die "$ERR"
   if [ -L "$src" ]; then
-    rm -f -- "$src" || die "cannot delete $src"
+    priv rm -f -- "$src" || die "cannot delete $src"
   elif [ -d "$src" ]; then
-    if [ "$recursive" = true ]; then rm -rf -- "$src" || die "cannot delete $src"
-    else rmdir -- "$src" || die "the folder is not empty"
+    if [ "$recursive" = true ]; then priv rm -rf -- "$src" || die "cannot delete $src"
+    else priv rmdir -- "$src" || die "the folder is not empty"
     fi
   else
-    rm -f -- "$src" || die "cannot delete $src"
+    priv rm -f -- "$src" || die "cannot delete $src"
   fi
   n=$((n + 1))
 }
@@ -34,4 +34,5 @@ else
 ${BOSUN_PARAM_paths:-}
 EOF
 fi
+[ "$n" -gt 0 ] || die "choose at least one item"
 printf '{"ok":true,"count":%s}\n' "$n"

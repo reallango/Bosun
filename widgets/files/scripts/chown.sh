@@ -18,8 +18,8 @@ refuse_destructive "$src" || die "$ERR"
 spec=$owner
 [ -n "$group" ] && spec="$owner:$group"
 if [ "$recursive" = true ]; then
-  chown -R -- "$spec" "$src" || die "cannot change the owner"
+  priv chown -R -- "$spec" "$src" || die "cannot change the owner"
 else
-  chown -- "$spec" "$src" || die "cannot change the owner"
+  priv chown -- "$spec" "$src" || die "cannot change the owner"
 fi
 printf '{"ok":true,"path":%s,"owner":%s,"group":%s}\n' "$(json_str "$src")" "$(json_str "$(file_owner "$src")")" "$(json_str "$(file_group "$src")")"

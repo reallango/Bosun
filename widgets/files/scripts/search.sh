@@ -26,7 +26,9 @@ dir=$CHECKED
 [ -d "$dir" ] || die "not a folder"
 legacy_search_items() {
   tmp=$(mktemp) || die "cannot write a temporary file"
-  trap 'rm -f "$tmp"' 0 1 2 15
+  rowtmp=$(mktemp) || die "cannot write a temporary file"
+  trap 'rm -f "$tmp" "$rowtmp"' 0 1 2 15
+  used=0
   if [ -n "$query" ]; then
     find "$dir" -maxdepth "$depth" -iname "*$query*" -print 2>/dev/null > "$tmp"
   else
@@ -48,13 +50,17 @@ legacy_search_items() {
       m=$(file_mtime "$p"); m=${m:-0}
       [ "$m" -lt "$modified_since" ] && continue
     fi
+    LIST_DIR=$dir emit_item "$p" > "$rowtmp"
+    size=$(wc -c < "$rowtmp" 2>/dev/null); size=${size:-0}
+    if [ $((used + size + (first ? 0 : 1))) -gt "$budget" ]; then legacy_truncated=true; break; fi
     [ "$first" = 1 ] || printf ','
+    used=$((used + size + (first ? 0 : 1)))
     first=0
-    LIST_DIR=$dir emit_item "$p"
+    cat "$rowtmp"
     n=$((n + 1))
-    [ "$n" -ge "$limit" ] && break
+    [ "$n" -ge "$limit" ] && { legacy_truncated=true; break; }
   done < "$tmp"
-  rm -f "$tmp"
+  rm -f "$tmp" "$rowtmp"
   trap - 0 1 2 15
 }
 
@@ -62,6 +68,9 @@ stats=$(mktemp) || die "cannot write a temporary file"
 items=$(mktemp) || die "cannot write a temporary file"
 trap 'rm -f "$stats" "$items"' 0 1 2 15
 parent_dev=$(file_dev "$dir")
+budget=$(output_budget)
+truncated=false
+legacy_truncated=false
 printf '[step] Searching %s\n' "$dir" >&2
 if [ -n "$query" ]; then
   find "$dir" -maxdepth "$depth" -iname "*$query*" -exec stat -c "$LIST_FMT" -- {} + > "$stats" 2>/dev/null
@@ -69,11 +78,20 @@ else
   find "$dir" -maxdepth "$depth" -mindepth 1 -exec stat -c "$LIST_FMT" -- {} + > "$stats" 2>/dev/null
 fi
 printf '{"path":%s,"query":%s,"items":[' "$(json_str "$dir")" "$(json_str "$query")"
-if emit_stat_items "$dir" "$parent_dev" "$kind" "$min_size" "$max_size" "$modified_since" "$limit" search < "$stats" > "$items"; then
+if emit_stat_items "$dir" "$parent_dev" "$kind" "$min_size" "$max_size" "$modified_since" "$limit" search "$budget" < "$stats" > "$items"; then
   cat "$items"
 else
-  legacy_search_items
+  rc=$?
+  if [ "$rc" = 42 ]; then
+    truncated=true
+    cat "$items"
+  else
+    legacy_search_items
+    truncated=$legacy_truncated
+  fi
 fi
-printf ']}\n'
+printf ']'
+[ "$truncated" = true ] && printf ',"truncated":true'
+printf '}\n'
 rm -f "$stats" "$items"
 trap - 0 1 2 15

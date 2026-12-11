@@ -303,7 +303,8 @@
               "conflict": {
                 "type": "string",
                 "maxLength": 10,
-                "pattern": "^(overwrite|skip|keepboth)?$"
+                "pattern": "^(overwrite|skip|keepboth)?$",
+                "default": ""
               }
             },
             "timeoutSec": 3600,
@@ -339,7 +340,8 @@
               "expected_sha256": {
                 "type": "string",
                 "maxLength": 64,
-                "pattern": "^[0-9a-fA-F]{0,64}$"
+                "pattern": "^[0-9a-fA-F]{0,64}$",
+                "default": ""
               }
             },
             "timeoutSec": 30,
@@ -446,7 +448,7 @@
               "to": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": "^[^/\\x00]+$",
                 "allowControl": true
               },
               "jail": {
@@ -478,13 +480,15 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
-                "allowControl": true
+                "pattern": "^$|^/[\\s\\S]*$",
+                "allowControl": true,
+                "default": ""
               },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
-                "maxLines": 2000
+                "maxLines": 2000,
+                "default": ""
               },
               "to": {
                 "type": "string",
@@ -505,7 +509,8 @@
               "conflict": {
                 "type": "string",
                 "maxLength": 10,
-                "pattern": "^(overwrite|skip|keepboth)?$"
+                "pattern": "^(overwrite|skip|keepboth)?$",
+                "default": ""
               }
             },
             "timeoutSec": 30,
@@ -531,13 +536,15 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
-                "allowControl": true
+                "pattern": "^$|^/[\\s\\S]*$",
+                "allowControl": true,
+                "default": ""
               },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
-                "maxLines": 2000
+                "maxLines": 2000,
+                "default": ""
               },
               "to": {
                 "type": "string",
@@ -558,7 +565,8 @@
               "conflict": {
                 "type": "string",
                 "maxLength": 10,
-                "pattern": "^(overwrite|skip|keepboth)?$"
+                "pattern": "^(overwrite|skip|keepboth)?$",
+                "default": ""
               }
             },
             "timeoutSec": 30,
@@ -584,13 +592,15 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
-                "allowControl": true
+                "pattern": "^$|^/[\\s\\S]*$",
+                "allowControl": true,
+                "default": ""
               },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
-                "maxLines": 2000
+                "maxLines": 2000,
+                "default": ""
               },
               "jail": {
                 "type": "string",
@@ -667,13 +677,15 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
-                "allowControl": true
+                "pattern": "^$|^/[\\s\\S]*$",
+                "allowControl": true,
+                "default": ""
               },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
-                "maxLines": 2000
+                "maxLines": 2000,
+                "default": ""
               },
               "dir": {
                 "type": "string",
@@ -811,7 +823,8 @@
               "group": {
                 "type": "string",
                 "maxLength": 64,
-                "pattern": "^[A-Za-z0-9_.-]*$"
+                "pattern": "^$|^[A-Za-z0-9_.-]{1,64}$",
+                "default": ""
               },
               "jail": {
                 "type": "string",
@@ -853,7 +866,8 @@
               "group": {
                 "type": "string",
                 "maxLength": 64,
-                "pattern": "^[A-Za-z0-9_.-]+$"
+                "pattern": "^$|^[A-Za-z0-9_.-]{1,64}$",
+                "default": ""
               },
               "jail": {
                 "type": "string",
@@ -902,7 +916,8 @@
               "query": {
                 "type": "string",
                 "maxLength": 200,
-                "pattern": "^[^\\x00-\\x1f]*$"
+                "pattern": "^[^\\x00-\\x1f]*$",
+                "default": ""
               },
               "limit": {
                 "type": "number",
@@ -973,13 +988,16 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
-                "allowControl": true
+                "pattern": "^$|^/[\\s\\S]*$",
+                "allowControl": true,
+                "default": ""
               },
               "paths": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[^\\x00]*$"
+                "pattern": "^$|^/[^\\x00]*$",
+                "default": "",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -1071,7 +1089,8 @@
               "expected_sha256": {
                 "type": "string",
                 "maxLength": 64,
-                "pattern": "^[0-9a-fA-F]{0,64}$"
+                "pattern": "^[0-9a-fA-F]{0,64}$",
+                "default": ""
               }
             },
             "timeoutSec": 30,
@@ -1178,7 +1197,7 @@
               "to": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": "^[^/\\x00]+$",
                 "allowControl": true
               },
               "jail": {
@@ -1210,13 +1229,15 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
-                "allowControl": true
+                "pattern": "^$|^/[\\s\\S]*$",
+                "allowControl": true,
+                "default": ""
               },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
-                "maxLines": 2000
+                "maxLines": 2000,
+                "default": ""
               },
               "to": {
                 "type": "string",
@@ -1237,7 +1258,8 @@
               "conflict": {
                 "type": "string",
                 "maxLength": 10,
-                "pattern": "^(overwrite|skip|keepboth)?$"
+                "pattern": "^(overwrite|skip|keepboth)?$",
+                "default": ""
               }
             },
             "timeoutSec": 30,
@@ -1263,13 +1285,15 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
-                "allowControl": true
+                "pattern": "^$|^/[\\s\\S]*$",
+                "allowControl": true,
+                "default": ""
               },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
-                "maxLines": 2000
+                "maxLines": 2000,
+                "default": ""
               },
               "to": {
                 "type": "string",
@@ -1290,7 +1314,8 @@
               "conflict": {
                 "type": "string",
                 "maxLength": 10,
-                "pattern": "^(overwrite|skip|keepboth)?$"
+                "pattern": "^(overwrite|skip|keepboth)?$",
+                "default": ""
               }
             },
             "timeoutSec": 30,
@@ -1316,13 +1341,15 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
-                "allowControl": true
+                "pattern": "^$|^/[\\s\\S]*$",
+                "allowControl": true,
+                "default": ""
               },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
-                "maxLines": 2000
+                "maxLines": 2000,
+                "default": ""
               },
               "jail": {
                 "type": "string",
@@ -1410,7 +1437,8 @@
               "group": {
                 "type": "string",
                 "maxLength": 64,
-                "pattern": "^[A-Za-z0-9_.-]*$"
+                "pattern": "^$|^[A-Za-z0-9_.-]{1,64}$",
+                "default": ""
               },
               "jail": {
                 "type": "string",
@@ -1452,7 +1480,8 @@
               "group": {
                 "type": "string",
                 "maxLength": 64,
-                "pattern": "^[A-Za-z0-9_.-]+$"
+                "pattern": "^$|^[A-Za-z0-9_.-]{1,64}$",
+                "default": ""
               },
               "jail": {
                 "type": "string",
@@ -1488,13 +1517,15 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
-                "allowControl": true
+                "pattern": "^$|^/[\\s\\S]*$",
+                "allowControl": true,
+                "default": ""
               },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
-                "maxLines": 2000
+                "maxLines": 2000,
+                "default": ""
               },
               "dir": {
                 "type": "string",
@@ -1620,7 +1651,8 @@
               "conflict": {
                 "type": "string",
                 "maxLength": 10,
-                "pattern": "^(overwrite|skip|keepboth)?$"
+                "pattern": "^(overwrite|skip|keepboth)?$",
+                "default": ""
               }
             },
             "timeoutSec": 3600,
@@ -1824,7 +1856,8 @@
               "query": {
                 "type": "string",
                 "maxLength": 200,
-                "pattern": "^[^\\x00-\\x1f]*$"
+                "pattern": "^[^\\x00-\\x1f]*$",
+                "default": ""
               },
               "limit": {
                 "type": "number",
@@ -1976,7 +2009,8 @@
               "conflict": {
                 "type": "string",
                 "maxLength": 10,
-                "pattern": "^(overwrite|skip|keepboth)?$"
+                "pattern": "^(overwrite|skip|keepboth)?$",
+                "default": ""
               }
             },
             "files": {
@@ -2016,7 +2050,8 @@
               "expected_sha256": {
                 "type": "string",
                 "maxLength": 64,
-                "pattern": "^[0-9a-fA-F]{0,64}$"
+                "pattern": "^[0-9a-fA-F]{0,64}$",
+                "default": ""
               }
             },
             "files": {
@@ -2117,7 +2152,7 @@
               "to": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": "^[^/\\x00]+$",
                 "allowControl": true
               },
               "jail": {
@@ -2147,13 +2182,15 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
-                "allowControl": true
+                "pattern": "^$|^/[\\s\\S]*$",
+                "allowControl": true,
+                "default": ""
               },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
-                "maxLines": 2000
+                "maxLines": 2000,
+                "default": ""
               },
               "to": {
                 "type": "string",
@@ -2174,7 +2211,8 @@
               "conflict": {
                 "type": "string",
                 "maxLength": 10,
-                "pattern": "^(overwrite|skip|keepboth)?$"
+                "pattern": "^(overwrite|skip|keepboth)?$",
+                "default": ""
               }
             },
             "files": {
@@ -2197,13 +2235,15 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
-                "allowControl": true
+                "pattern": "^$|^/[\\s\\S]*$",
+                "allowControl": true,
+                "default": ""
               },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
-                "maxLines": 2000
+                "maxLines": 2000,
+                "default": ""
               },
               "to": {
                 "type": "string",
@@ -2224,7 +2264,8 @@
               "conflict": {
                 "type": "string",
                 "maxLength": 10,
-                "pattern": "^(overwrite|skip|keepboth)?$"
+                "pattern": "^(overwrite|skip|keepboth)?$",
+                "default": ""
               }
             },
             "files": {
@@ -2247,13 +2288,15 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
-                "allowControl": true
+                "pattern": "^$|^/[\\s\\S]*$",
+                "allowControl": true,
+                "default": ""
               },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
-                "maxLines": 2000
+                "maxLines": 2000,
+                "default": ""
               },
               "jail": {
                 "type": "string",
@@ -2325,13 +2368,15 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
-                "allowControl": true
+                "pattern": "^$|^/[\\s\\S]*$",
+                "allowControl": true,
+                "default": ""
               },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
-                "maxLines": 2000
+                "maxLines": 2000,
+                "default": ""
               },
               "dir": {
                 "type": "string",
@@ -2463,7 +2508,8 @@
               "group": {
                 "type": "string",
                 "maxLength": 64,
-                "pattern": "^[A-Za-z0-9_.-]*$"
+                "pattern": "^$|^[A-Za-z0-9_.-]{1,64}$",
+                "default": ""
               },
               "jail": {
                 "type": "string",
@@ -2502,7 +2548,8 @@
               "group": {
                 "type": "string",
                 "maxLength": 64,
-                "pattern": "^[A-Za-z0-9_.-]+$"
+                "pattern": "^$|^[A-Za-z0-9_.-]{1,64}$",
+                "default": ""
               },
               "jail": {
                 "type": "string",
@@ -2535,14 +2582,16 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
-                "allowControl": true
+                "pattern": "^$|^/[\\s\\S]*$",
+                "allowControl": true,
+                "default": ""
               },
               "paths": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[^\\x00]*$",
-                "allowControl": true
+                "pattern": "^$|^/[^\\x00]*$",
+                "allowControl": true,
+                "default": ""
               },
               "jail": {
                 "type": "string",
@@ -2698,7 +2747,7 @@
               "to": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": "^[^/\\x00]+$",
                 "allowControl": true
               },
               "jail": {
@@ -3151,7 +3200,8 @@
           "list": {
             "script": "list",
             "cacheSec": 0,
-            "permission": "files.view"
+            "permission": "files.view",
+            "maxOutputKb": 8192
           },
           "roots": {
             "script": "roots",
@@ -3170,7 +3220,8 @@
           "search": {
             "script": "search",
             "cacheSec": 0,
-            "permission": "files.view"
+            "permission": "files.view",
+            "maxOutputKb": 8192
           },
           "du": {
             "script": "du",

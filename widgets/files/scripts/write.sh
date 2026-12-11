@@ -29,12 +29,13 @@ else
   [ -z "$expected" ] || die "the file does not exist"
 fi
 folder=$(dirname -- "$target")
-tmp=$(mktemp "$folder/.bosun-write.XXXXXX") || die "cannot write in that folder"
-trap 'rm -f "$tmp"' 0 1 2 15
-printf '%s' "${BOSUN_PARAM_content:-}" > "$tmp" || die "cannot write the file"
-[ -n "$mode" ] && chmod -- "$mode" "$tmp" 2>/dev/null
-if [ -n "$owner" ] && [ "$(id -u)" = 0 ]; then chown -- "$owner:$group" "$tmp" 2>/dev/null || true; fi
-mv -f -- "$tmp" "$target" || die "cannot save the file"
+tmp=$(priv mktemp "$folder/.bosun-write.XXXXXX") || die "cannot write in that folder"
+trap 'priv rm -f "$tmp"' 0 1 2 15
+# shellcheck disable=SC2016 # the quoted program is run by the remote shell; $1 is its argument
+printf '%s' "${BOSUN_PARAM_content:-}" | priv_sh 'cat > "$1"' "$tmp" || die "cannot write the file"
+[ -n "$mode" ] && priv chmod -- "$mode" "$tmp" 2>/dev/null
+if [ -n "$owner" ]; then priv chown -- "$owner:$group" "$tmp" 2>/dev/null || true; fi
+priv mv -f -- "$tmp" "$target" || die "cannot save the file"
 trap - 0 1 2 15
 printf '{"ok":true,"path":%s,"size":%s,"modified":%s,"sha256":%s}\n' \
   "$(json_str "$target")" "$(file_size "$target")" "$(file_mtime "$target")" "$(json_str "$(hash_file "$target")")"

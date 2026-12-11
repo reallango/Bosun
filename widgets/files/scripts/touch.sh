@@ -13,5 +13,6 @@ folder=$CHECKED
 check_dest "$folder/$name" || die "$ERR"
 dest=$CHECKED
 if [ -e "$dest" ] || [ -L "$dest" ]; then die "a file or folder with that name exists"; fi
-( set -C; : > "$dest" ) 2>/dev/null || die "cannot create the file"
+# shellcheck disable=SC2016 # the quoted program is run by the remote shell; $1 is its argument
+priv_sh 'set -C; : > "$1"' "$dest" 2>/dev/null || die "cannot create the file"
 printf '{"ok":true,"path":%s}\n' "$(json_str "$dest")"

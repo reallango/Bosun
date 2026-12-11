@@ -15,5 +15,5 @@ check_dest "$(dirname -- "$src")/$to" || die "$ERR"
 dest=$CHECKED
 [ "$src" = "$dest" ] && { printf '{"ok":true,"path":%s}\n' "$(json_str "$dest")"; exit 0; }
 if [ -e "$dest" ] || [ -L "$dest" ]; then die "a file or folder with that name exists"; fi
-mv -- "$src" "$dest" || die "cannot rename the item"
+priv mv -- "$src" "$dest" || die "cannot rename the item"
 printf '{"ok":true,"path":%s}\n' "$(json_str "$dest")"

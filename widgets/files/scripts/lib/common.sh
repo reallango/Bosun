@@ -68,6 +68,41 @@ die() {
   exit 1
 }
 
+# The account this script runs as. `service` is the privileged service account, not root: every operation that
+# needs root goes through `sudo -n`, and a host without passwordless sudo fails with a clear message.
+is_elevated() { [ "${BOSUN_AS:-shell}" = service ]; }
+
+require_sudo() {
+  command -v sudo >/dev/null 2>&1 || die "elevated mode needs sudo, but sudo is not installed on the host"
+  sudo -n true 2>/dev/null || die "elevated mode needs passwordless sudo (sudo -n), which this account does not have"
+}
+
+# Run a command as root in elevated mode, and as the current account otherwise.
+priv() {
+  if is_elevated; then require_sudo; sudo -n "$@"; else "$@"; fi
+}
+
+# Run a small sh command with one argument as root in elevated mode. The command text is fixed here, never built
+# from a file name; the name reaches it as "$1".
+priv_sh() {
+  if is_elevated; then require_sudo; sudo -n sh -c "$1" sh "$2"; else sh -c "$1" sh "$2"; fi
+}
+
+# A byte budget for JSON output. Core passes its stdout cap in BOSUN_MAX_OUTPUT_BYTES; keep a margin so the closing
+# JSON is never clipped by that cap. Scripts called directly fall back to the default 256 KiB cap.
+output_budget() {
+  b=${BOSUN_MAX_OUTPUT_BYTES:-262144}
+  case "$b" in ''|*[!0-9]*) b=262144 ;; esac
+  b=$((b - 4096))
+  [ "$b" -ge 4096 ] || b=4096
+  printf '%s' "$b"
+}
+
+# Count stat records (RS = 0x1f) without being confused by newlines inside a name.
+count_records() {
+  LC_ALL=C awk -v rec="$LIST_REC" -v soh="$LIST_SOH" 'BEGIN { RS = rec } (substr($0, 1, 1) == soh || substr($0, 1, 1) == "\n" && substr($0, 2, 1) == soh) { n++ } END { print n + 0 }' "$1" 2>/dev/null
+}
+
 real_path() {
   if command -v realpath >/dev/null 2>&1; then realpath "$1" 2>/dev/null
   else readlink -f "$1" 2>/dev/null
@@ -398,8 +433,9 @@ function cksumof(s,   cmd,line,a) {
   full = f[1]; raw = full; sub(/^.*\//, "", raw)
   ft = f[7]; kind = "other"
   if (ft == "directory") kind = "dir"
-  else if (ft == "regular file") kind = "file"
+  else if (ft == "regular file" || ft == "regular empty file") kind = "file"
   else if (ft == "symbolic link") kind = "link"
+  else if (ft == "fifo" || ft == "socket" || ft == "character special file" || ft == "block special file") kind = "other"
   if (want_kind != "any" && kind != want_kind) next
   size = (kind == "file") ? (f[2] + 0) : 0
   mtime = f[3] + 0
@@ -408,7 +444,7 @@ function cksumof(s,   cmd,line,a) {
     if (max_size > 0 && size > max_size) next
   }
   if (since > 0 && mtime < since) next
-  if (limit > 0 && emitted >= limit) { if (mode == "list") { more = 1; exit 42 } exit 0 }
+  if (limit > 0 && emitted >= limit) { more = 1; exit 42 }
   disp = raw; invalid = 0
   if (!utf8ok(raw)) { disp = sanitize(raw) "~" cksumof(raw); invalid = 1 }
   target = ""; broken = 0
@@ -419,14 +455,17 @@ function cksumof(s,   cmd,line,a) {
     if (substr(target, length(target), 1) == "'" || substr(target, length(target), 1) == "\"") target = substr(target, 1, length(target) - 1)
     broken = (system("test -e " shq(full)) != 0) ? 1 : 0
   }
+  row = sprintf("{\"name\":%s,\"name_b64\":\"%s\",\"kind\":\"%s\",\"size\":%s,\"modified\":%s,\"mode\":%s,\"owner\":%s,\"group\":%s", jq(disp), b64(raw), kind, size, mtime, jq(f[4]), jq(f[5]), jq(f[6]))
+  if (target != "") row = row sprintf(",\"target\":%s", jq(target))
+  if (substr(raw, 1, 1) == ".") row = row ",\"hidden\":true"
+  if (kind == "dir" && full != dir && f[8] != parent_dev) row = row ",\"mount\":true"
+  if (broken) row = row ",\"broken\":true"
+  if (invalid) row = row ",\"invalid\":true"
+  row = row "}"
+  if (max_bytes > 0 && bytes + length(row) + (emitted ? 1 : 0) > max_bytes) { more = 1; exit 42 }
   if (emitted++) printf ","
-  printf "{\"name\":%s,\"name_b64\":\"%s\",\"kind\":\"%s\",\"size\":%s,\"modified\":%s,\"mode\":%s,\"owner\":%s,\"group\":%s", jq(disp), b64(raw), kind, size, mtime, jq(f[4]), jq(f[5]), jq(f[6])
-  if (target != "") printf ",\"target\":%s", jq(target)
-  if (substr(raw, 1, 1) == ".") printf ",\"hidden\":true"
-  if (kind == "dir" && full != dir && f[8] != parent_dev) printf ",\"mount\":true"
-  if (broken) printf ",\"broken\":true"
-  if (invalid) printf ",\"invalid\":true"
-  printf "}"
+  printf "%s", row
+  bytes += length(row) + (emitted > 1 ? 1 : 0)
   if (mode != "list" && limit > 0 && emitted % 100 == 0) printf "PROGRESS %d/%d\n", emitted, limit > "/dev/stderr"
 }
 END { if (bad) exit 3 }
@@ -438,10 +477,10 @@ fi
 # $4 min size, $5 max size, $6 modified since, $7 limit (0 = none), $8 mode (list or search).
 # Exit 42 means the list hit its limit with more entries waiting; exit 3 means a record could not be parsed.
 emit_stat_items() {
-  dir=$1; parent_dev=$2; want_kind=$3; min_size=$4; max_size=$5; since=$6; limit=$7; mode=$8
+  dir=$1; parent_dev=$2; want_kind=$3; min_size=$4; max_size=$5; since=$6; limit=$7; mode=$8; max_bytes=${9:-0}
   LC_ALL=C awk -v dir="$dir" -v parent_dev="$parent_dev" -v want_kind="$want_kind" \
     -v min_size="$min_size" -v max_size="$max_size" -v since="$since" -v limit="$limit" -v mode="$mode" \
-    -v sep="$LIST_SEP" -v rec="$LIST_REC" -v soh="$LIST_SOH" "$LIST_AWK"
+    -v max_bytes="$max_bytes" -v sep="$LIST_SEP" -v rec="$LIST_REC" -v soh="$LIST_SOH" "$LIST_AWK"
 }
 
 # <<< common helpers (JSON, UTF-8 names, jail, stat)

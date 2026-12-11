@@ -14,8 +14,8 @@ src=$CHECKED
 [ "$ITEM_LINK" = true ] && die "changing the group through a symbolic link is refused"
 refuse_destructive "$src" || die "$ERR"
 if [ "$recursive" = true ]; then
-  chgrp -R -- "$group" "$src" || die "cannot change the group"
+  priv chgrp -R -- "$group" "$src" || die "cannot change the group"
 else
-  chgrp -- "$group" "$src" || die "cannot change the group"
+  priv chgrp -- "$group" "$src" || die "cannot change the group"
 fi
 printf '{"ok":true,"path":%s,"group":%s}\n' "$(json_str "$src")" "$(json_str "$(file_group "$src")")"

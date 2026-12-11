@@ -63,6 +63,15 @@ function fixtures(root) {
   fs.mkdirSync(path.join(root, 'sub'));
   writeTar(path.join(root, 'evil.tar'), '../escaped', Buffer.from('x'));
   fs.writeFileSync(path.join(root, 'nul.bin'), Buffer.from([0x61, 0x00, 0x62]));
+  fs.writeFileSync(path.join(root, 'empty'), '');
+  const fifo = path.join(root, 'fifo');
+  try { fs.unlinkSync(fifo); } catch { /* first run */ }
+  const mk = spawnSync('mkfifo', [fifo]);
+  if (mk.status !== 0) fail('mkfifo is needed for the fixture');
+  const sock = path.join(root, 'socket');
+  try { fs.unlinkSync(sock); } catch { /* first run */ }
+  const sr = spawnSync(process.execPath, ['-e', "const n=require('net');const s=n.createServer();s.listen(process.argv[1],()=>setTimeout(()=>process.exit(0),20))", sock]);
+  if (sr.status !== 0) fail('could not create the socket fixture');
 }
 
 function checkReadNul(file) {
@@ -101,6 +110,29 @@ function countItems(file, expected) {
   const d = readJson(file);
   if (!Array.isArray(d.items)) fail(`${file}: no items array`);
   if (d.items.length !== Number(expected)) fail(`${file}: expected ${expected} items, got ${d.items.length}`);
+}
+
+function checkTruncated(file, expectedTotal) {
+  const d = readJson(file);
+  if (!Array.isArray(d.items)) fail(`${file}: no items array`);
+  if (d.truncated !== true) fail(`${file}: expected truncated:true`);
+  if (Number(d.total) !== Number(expectedTotal)) fail(`${file}: expected total ${expectedTotal}, got ${d.total}`);
+  if (d.items.length >= Number(expectedTotal)) fail(`${file}: expected fewer than ${expectedTotal} items, got ${d.items.length}`);
+}
+
+function checkTruncatedNoTotal(file, maxItems) {
+  const d = readJson(file);
+  if (!Array.isArray(d.items)) fail(`${file}: no items array`);
+  if (d.truncated !== true) fail(`${file}: expected truncated:true`);
+  if (d.items.length >= Number(maxItems)) fail(`${file}: expected fewer than ${maxItems} items, got ${d.items.length}`);
+}
+
+function checkKinds(file) {
+  const d = readJson(file);
+  const by = Object.fromEntries((d.items || []).map((x) => [x.name, x.kind]));
+  if (by.empty !== 'file') fail(`empty regular file was classified ${by.empty}`);
+  if (by.fifo !== 'other') fail(`FIFO was classified ${by.fifo}`);
+  if (by.socket !== 'other') fail(`socket was classified ${by.socket}`);
 }
 
 function shell(spec, script) {
@@ -163,6 +195,9 @@ switch (cmd) {
   case 'search': checkSearch(arg(3), arg(4)); break;
   case 'perf-fixtures': perfFixtures(arg(3), arg(4)); break;
   case 'count-items': countItems(arg(3), arg(4)); break;
+  case 'truncated': checkTruncated(arg(3), arg(4)); break;
+  case 'truncated-no-total': checkTruncatedNoTotal(arg(3), arg(4)); break;
+  case 'kinds': checkKinds(arg(3)); break;
   case 'write-cases': writeCases(arg(3), arg(4), arg(5)); break;
   case 'archive-stream': archiveStream(arg(3)); break;
   case 'sha256': process.stdout.write(crypto.createHash('sha256').update(fs.readFileSync(arg(3))).digest('hex')); break;

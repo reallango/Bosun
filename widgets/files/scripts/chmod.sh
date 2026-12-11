@@ -15,8 +15,8 @@ src=$CHECKED
 [ "$ITEM_LINK" = true ] && die "changing permissions through a symbolic link is refused"
 refuse_destructive "$src" || die "$ERR"
 if [ "$recursive" = true ]; then
-  chmod -R -- "$mode" "$src" || die "cannot change the permissions"
+  priv chmod -R -- "$mode" "$src" || die "cannot change the permissions"
 else
-  chmod -- "$mode" "$src" || die "cannot change the permissions"
+  priv chmod -- "$mode" "$src" || die "cannot change the permissions"
 fi
 printf '{"ok":true,"path":%s,"mode":%s}\n' "$(json_str "$src")" "$(json_str "$(file_mode "$src")")"

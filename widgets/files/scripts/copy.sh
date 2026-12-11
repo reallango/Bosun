@@ -29,11 +29,11 @@ copy_one() {
     else
       [ "$overwrite" = true ] || die "exists"
     fi
-    if [ -d "$dest" ] && [ ! -L "$dest" ]; then rm -rf -- "$dest" || die "cannot replace the destination"
-    else rm -f -- "$dest" || die "cannot replace the destination"
+    if [ -d "$dest" ] && [ ! -L "$dest" ]; then priv rm -rf -- "$dest" || die "cannot replace the destination"
+    else priv rm -f -- "$dest" || die "cannot replace the destination"
     fi
   fi
-  cp -a -- "$src" "$dest" || die "cannot copy $src"
+  priv cp -a -- "$src" "$dest" || die "cannot copy $src"
   n=$((n + 1))
 }
 if single_source_path; then
@@ -46,4 +46,5 @@ else
 ${BOSUN_PARAM_paths:-}
 EOF
 fi
+[ "$n" -gt 0 ] || die "choose at least one item"
 printf '{"ok":true,"count":%s}\n' "$n"

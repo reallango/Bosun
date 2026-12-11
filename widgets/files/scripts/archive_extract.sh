@@ -17,13 +17,13 @@ folder=$CHECKED
 tmp=
 members=
 rawtmp=
-trap 'rm -rf "$tmp"; rm -f "$members" "$rawtmp"' 0 1 2 15
-tmp=$(mktemp -d "$folder/.bosun-extract.XXXXXX") || die "cannot write in that folder"
+trap 'priv rm -rf "$tmp"; rm -f "$members" "$rawtmp"' 0 1 2 15
+tmp=$(priv mktemp -d "$folder/.bosun-extract.XXXXXX") || die "cannot write in that folder"
 members=$(mktemp) || die "cannot write a temporary file"
 case "$src" in
   *.tar.gz|*.tgz)
     rawtmp=$(mktemp) || die "cannot write a temporary file"
-    gzip -dc "$src" > "$rawtmp" || die "cannot read the archive"
+    priv gzip -dc "$src" > "$rawtmp" || die "cannot read the archive"
     tar_member_names "$rawtmp" > "$members" || die "cannot read the archive"
     if tar -tvzf "$src" 2>/dev/null | awk '$1 ~ /^l/ { found = 1 } END { exit found ? 0 : 1 }'; then
       die "the archive contains a symbolic link"
@@ -37,7 +37,7 @@ case "$src" in
     ;;
   *.tar.xz|*.txz)
     rawtmp=$(mktemp) || die "cannot write a temporary file"
-    xz -dc "$src" > "$rawtmp" || die "cannot read the archive"
+    priv xz -dc "$src" > "$rawtmp" || die "cannot read the archive"
     tar_member_names "$rawtmp" > "$members" || die "cannot read the archive"
     if tar -tvJf "$src" 2>/dev/null | awk '$1 ~ /^l/ { found = 1 } END { exit found ? 0 : 1 }'; then
       die "the archive contains a symbolic link"
@@ -56,13 +56,13 @@ while IFS= read -r member; do
   esac
 done < "$members"
 case "$src" in
-  *.tar.gz|*.tgz) tar -xzf "$src" -C "$tmp" || die "cannot extract the archive" ;;
-  *.tar) tar -xf "$src" -C "$tmp" || die "cannot extract the archive" ;;
-  *.tar.xz|*.txz) tar -xJf "$src" -C "$tmp" || die "cannot extract the archive" ;;
-  *.zip) unzip -q "$src" -d "$tmp" || die "cannot extract the archive" ;;
+  *.tar.gz|*.tgz) priv tar -xzf "$src" -C "$tmp" || die "cannot extract the archive" ;;
+  *.tar) priv tar -xf "$src" -C "$tmp" || die "cannot extract the archive" ;;
+  *.tar.xz|*.txz) priv tar -xJf "$src" -C "$tmp" || die "cannot extract the archive" ;;
+  *.zip) priv unzip -q "$src" -d "$tmp" || die "cannot extract the archive" ;;
 esac
-cp -R -- "$tmp"/. "$folder"/ || die "cannot copy the extracted files"
-rm -rf "$tmp"
+priv cp -R -- "$tmp"/. "$folder"/ || die "cannot copy the extracted files"
+priv rm -rf "$tmp"
 rm -f "$members"
 trap - 0 1 2 15
 printf '{"ok":true,"path":%s}\n' "$(json_str "$folder")"

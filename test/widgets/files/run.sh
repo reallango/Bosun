@@ -49,18 +49,37 @@ hash_of() { "$NODE" "$HERE/helpers.js" sha256 "$1"; }
 BOSUN_PARAM_path="$ROOT"; export BOSUN_PARAM_path
 BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
 run_sh "$BIN/list.sh" > "$OUT/list.json" 2> "$OUT/list.err"; check list 0 $?
+"$NODE" "$HERE/helpers.js" kinds "$OUT/list.json" || fail_now 'special file kinds'
 unset BOSUN_PARAM_path BOSUN_PARAM_jail
 
 # a large folder is one stat pass: 3000 entries must not take anywhere near the 20 s dataset timeout
 "$NODE" "$HERE/helpers.js" perf-fixtures "$ROOT/perf" 3000 || fail_now 'perf fixtures'
 BOSUN_PARAM_path="$ROOT/perf"; export BOSUN_PARAM_path
 BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+BOSUN_MAX_OUTPUT_BYTES=8388608; export BOSUN_MAX_OUTPUT_BYTES
 start=$(date +%s)
 run_sh "$BIN/list.sh" > "$OUT/list-perf.json" 2> "$OUT/list-perf.err"; check list-perf 0 $?
 end=$(date +%s)
 [ $((end - start)) -le 8 ] || fail_now "listing 3000 entries took $((end - start))s (limit 8s)"
 "$NODE" "$HERE/helpers.js" count-items "$OUT/list-perf.json" 3000 || fail_now 'perf listing count'
+unset BOSUN_PARAM_path BOSUN_PARAM_jail BOSUN_MAX_OUTPUT_BYTES
+
+# the default cap is 256 KiB: 6000 entries must still produce valid JSON, cut at a whole item
+"$NODE" "$HERE/helpers.js" perf-fixtures "$ROOT/many" 6000 || fail_now 'many fixtures'
+BOSUN_PARAM_path="$ROOT/many"; export BOSUN_PARAM_path
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/list.sh" > "$OUT/list-many.json" 2> "$OUT/list-many.err"; check list-many 0 $?
+"$NODE" "$HERE/helpers.js" truncated "$OUT/list-many.json" 6000 || fail_now 'truncated listing'
 unset BOSUN_PARAM_path BOSUN_PARAM_jail
+
+# search has the same whole-item cap: 6000 matches at limit 5000 still print valid JSON
+BOSUN_PARAM_path="$ROOT/many"; export BOSUN_PARAM_path
+BOSUN_PARAM_query=""; export BOSUN_PARAM_query
+BOSUN_PARAM_limit=5000; export BOSUN_PARAM_limit
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/search.sh" > "$OUT/search-many.json" 2> "$OUT/search-many.err"; check search-many 0 $?
+"$NODE" "$HERE/helpers.js" truncated-no-total "$OUT/search-many.json" 5000 || fail_now 'truncated search'
+unset BOSUN_PARAM_path BOSUN_PARAM_query BOSUN_PARAM_limit BOSUN_PARAM_jail
 
 # roots: /etc is outside the jail and must be left out
 BOSUN_PARAM_roots="$ROOT,$ROOT/sub,/etc"; export BOSUN_PARAM_roots
@@ -116,6 +135,16 @@ BOSUN_PARAM_paths="$ROOT/self"; export BOSUN_PARAM_paths
 BOSUN_PARAM_to="$ROOT/self"; export BOSUN_PARAM_to
 BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
 run_sh "$BIN/copy.sh" > "$OUT/copy-self.json" 2> "$OUT/copy-self.err"; check copy-self 1 $?
+unset BOSUN_PARAM_paths BOSUN_PARAM_to BOSUN_PARAM_jail
+
+# copy, move and delete refuse an empty selection with a sentence
+for act in copy move delete; do
+  BOSUN_PARAM_paths=""; export BOSUN_PARAM_paths
+  BOSUN_PARAM_to="$ROOT/sub"; export BOSUN_PARAM_to
+  BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+  run_sh "$BIN/$act.sh" > "$OUT/empty-$act.json" 2> "$OUT/empty-$act.err"; check "empty-$act" 1 $?
+  grep -q 'choose at least one item' "$OUT/empty-$act.err" || fail_now "empty-$act message"
+done
 unset BOSUN_PARAM_paths BOSUN_PARAM_to BOSUN_PARAM_jail
 
 # copy and move into sub
