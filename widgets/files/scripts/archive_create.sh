@@ -22,9 +22,8 @@ if [ -e "$dest" ] || [ -L "$dest" ]; then [ "$overwrite" = true ] || die "exists
 
 parent=
 tmp=
-list=$(mktemp "$folder/.bosun-list.XXXXXX") || die "cannot write in that folder"
-trap 'rm -f "$list" "$tmp"' 0 1 2 15
-: > "$list"
+trap 'rm -f "$tmp"' 0 1 2 15
+set --
 n=0
 while IFS= read -r line; do
   [ -n "$line" ] || continue
@@ -33,7 +32,7 @@ while IFS= read -r line; do
   sp=$(dirname "$src")
   [ -n "$parent" ] || parent=$sp
   [ "$parent" = "$sp" ] || die "all items must be in one folder"
-  printf './%s\n' "${src##*/}" >> "$list"
+  set -- "$@" "./${src##*/}"
   n=$((n + 1))
 done <<EOF
 ${BOSUN_PARAM_paths:-}
@@ -47,15 +46,14 @@ fi
 tmp=$(mktemp "$folder/.bosun-archive.XXXXXX") || die "cannot write in that folder"
 if [ "$format" = zip ]; then
   command -v zip >/dev/null 2>&1 || die "zip is not installed on the host"
-  ( cd "$parent" && zip -q -r "$tmp" -@ < "$list" ) || die "cannot create the archive"
+  ( cd "$parent" && zip -q -r "$tmp" "$@" ) || die "cannot create the archive"
 else
   if [ "$format" = tar.gz ]; then
-    tar -C "$parent" -czf "$tmp" -T "$list" || die "cannot create the archive"
+    tar -C "$parent" -czf "$tmp" "$@" || die "cannot create the archive"
   else
-    tar -C "$parent" -cf "$tmp" -T "$list" || die "cannot create the archive"
+    tar -C "$parent" -cf "$tmp" "$@" || die "cannot create the archive"
   fi
 fi
 mv -f "$tmp" "$dest" || die "cannot save the archive"
 trap - 0 1 2 15
-rm -f "$list"
 printf '{"ok":true,"path":%s,"size":%s}\n' "$(json_str "$dest")" "$(file_size "$dest")"

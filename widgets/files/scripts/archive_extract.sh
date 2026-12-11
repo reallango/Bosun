@@ -16,13 +16,30 @@ folder=$CHECKED
 [ -d "$folder" ] || die "the destination is not a folder"
 tmp=
 members=
-trap 'rm -rf "$tmp"; rm -f "$members"' 0 1 2 15
+rawtmp=
+trap 'rm -rf "$tmp"; rm -f "$members" "$rawtmp"' 0 1 2 15
 tmp=$(mktemp -d "$folder/.bosun-extract.XXXXXX") || die "cannot write in that folder"
 members=$(mktemp) || die "cannot write a temporary file"
 case "$src" in
-  *.tar.gz|*.tgz|*.tar|*.tar.xz|*.txz)
-    tar -tf "$src" > "$members" || die "cannot read the archive"
+  *.tar.gz|*.tgz)
+    rawtmp=$(mktemp) || die "cannot write a temporary file"
+    gzip -dc "$src" > "$rawtmp" || die "cannot read the archive"
+    tar_member_names "$rawtmp" > "$members" || die "cannot read the archive"
+    if tar -tvzf "$src" 2>/dev/null | awk '$1 ~ /^l/ { found = 1 } END { exit found ? 0 : 1 }'; then
+      die "the archive contains a symbolic link"
+    fi
+    ;;
+  *.tar)
+    tar_member_names "$src" > "$members" || die "cannot read the archive"
     if tar -tvf "$src" 2>/dev/null | awk '$1 ~ /^l/ { found = 1 } END { exit found ? 0 : 1 }'; then
+      die "the archive contains a symbolic link"
+    fi
+    ;;
+  *.tar.xz|*.txz)
+    rawtmp=$(mktemp) || die "cannot write a temporary file"
+    xz -dc "$src" > "$rawtmp" || die "cannot read the archive"
+    tar_member_names "$rawtmp" > "$members" || die "cannot read the archive"
+    if tar -tvJf "$src" 2>/dev/null | awk '$1 ~ /^l/ { found = 1 } END { exit found ? 0 : 1 }'; then
       die "the archive contains a symbolic link"
     fi
     ;;

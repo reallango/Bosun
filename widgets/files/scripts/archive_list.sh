@@ -16,6 +16,12 @@ case "$src" in
     command -v unzip >/dev/null 2>&1 || die "unzip is not installed on the host"
     unzip -Z1 "$src" 2>/dev/null | head -n 2000 > "$tmp"
     ;;
+  *.tar.gz|*.tgz)
+    tar -tzf "$src" 2>/dev/null | head -n 2000 > "$tmp"
+    ;;
+  *.tar.xz|*.txz)
+    tar -tJf "$src" 2>/dev/null | head -n 2000 > "$tmp"
+    ;;
   *)
     tar -tf "$src" 2>/dev/null | head -n 2000 > "$tmp"
     ;;

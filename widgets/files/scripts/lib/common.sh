@@ -74,6 +74,21 @@ real_path() {
   fi
 }
 
+# Member names from an uncompressed tar, read from its 512-byte headers. BusyBox tar strips a leading "../" from its
+# own -t output, so the safety check cannot rely on that output alone; this reads the stored name before tar does.
+tar_member_names() {
+  f=$1
+  n=0
+  while :; do
+    h=$(dd if="$f" bs=1 skip=$((n * 512)) count=100 2>/dev/null | tr '\000' '\n')
+    [ -n "$h" ] || break
+    printf '%s\n' "$h"
+    sz=$(dd if="$f" bs=1 skip=$((n * 512 + 124)) count=12 2>/dev/null | tr -d '\000 ')
+    case "$sz" in ''|*[!0-7]*) break ;; esac
+    n=$((n + 1 + (0$sz + 511) / 512))
+  done
+}
+
 if stat -c '%s' / >/dev/null 2>&1; then STAT_FMT=c; else STAT_FMT=f; fi
 
 file_size() { if [ "$STAT_FMT" = c ]; then stat -c '%s' "$1" 2>/dev/null; else stat -f '%z' "$1" 2>/dev/null; fi; }

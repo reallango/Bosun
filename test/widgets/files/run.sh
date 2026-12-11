@@ -7,6 +7,7 @@ set -u
 HERE=$(cd -- "$(dirname -- "$0")" && pwd)
 PKG=$(cd -- "$HERE/../../../widgets/files" && pwd)
 SH=${SH:-sh}
+NODE=${NODE:-node}
 ROOT=$(mktemp -d "${TMPDIR:-/tmp}/bosun-files-test.XXXXXX") || exit 1
 BIN="$ROOT/bin"
 OUT="$ROOT/out"
@@ -15,7 +16,9 @@ cleanup() { rm -rf "$ROOT"; }
 trap cleanup 0 1 2 15
 
 run_sh() {
-  if [ "$SH" = busybox ]; then busybox sh "$@"; else sh "$@"; fi
+  # SH is a command prefix: "sh" or "busybox sh".
+  # shellcheck disable=SC2086
+  $SH "$@"
 }
 compose() {
   s=$1
@@ -25,26 +28,21 @@ compose() {
 for s in "$PKG"/scripts/*.sh; do compose "$s"; done
 
 # Names that would be dangerous if a script built a command line or evaled them.
-python3 - "$ROOT" <<'PY'
-import os, sys
-root = os.fsencode(sys.argv[1])
-names = [
-    b'$(touch PWNED)', b'`touch PWNED2`', b'semi;colon', b'-leading', b'space name',
-    b'new\nline', b"'single'", b'"double"', b'unicode-\xc3\xa9', b'back\\slash', b'star*',
-]
-for n in names:
-    with open(os.path.join(root, n), 'wb') as f:
-        f.write(b'x')
-with open(os.path.join(root, b'bad-\xff'), 'wb') as f:
-    f.write(b'y')
-os.mkdir(os.path.join(root, b'sub'))
-PY
+"$NODE" "$HERE/helpers.js" fixtures "$ROOT" || { echo 'FAIL fixtures'; exit 1; }
 
-fail=0
-check() { # label expected-exit actual-exit
-  if [ "$2" != "$3" ]; then printf 'FAIL %s: exit %s (wanted %s)\n' "$1" "$3" "$2"; fail=1; fi
+fail_now() {
+  printf 'FAIL %s\n' "$1" >&2
+  for f in "$OUT"/*.err; do
+    [ -s "$f" ] || continue
+    printf -- '--- %s\n' "$f" >&2
+    cat "$f" >&2
+  done
+  exit 1
 }
-hash_of() { sha256sum -- "$1" | cut -d' ' -f1; }
+check() { # label expected-exit actual-exit
+  if [ "$2" != "$3" ]; then fail_now "$1: exit $3 (wanted $2)"; fi
+}
+hash_of() { "$NODE" "$HERE/helpers.js" sha256 "$1"; }
 
 
 # list
@@ -65,7 +63,7 @@ BOSUN_PARAM_to="renamed"; export BOSUN_PARAM_to
 BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
 run_sh "$BIN/rename.sh" > "$OUT/rename.json" 2> "$OUT/rename.err"; check rename 0 $?
 unset BOSUN_PARAM_path BOSUN_PARAM_to BOSUN_PARAM_jail
-[ -e "$ROOT/PWNED" ] && { echo 'FAIL command substitution ran'; fail=1; }
+[ -e "$ROOT/PWNED" ] && fail_now 'command substitution ran'
 
 # newline name
 BOSUN_PARAM_path="$ROOT/new
@@ -133,7 +131,7 @@ BOSUN_PARAM_content="edited text"; export BOSUN_PARAM_content
 BOSUN_PARAM_expected_sha256="$expected"; export BOSUN_PARAM_expected_sha256
 BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
 run_sh "$BIN/write.sh" > "$OUT/write.json" 2> "$OUT/write.err"; check write 0 $?
-[ "$(stat -c '%a' "$ROOT/renamed" 2>/dev/null || stat -f '%Lp' "$ROOT/renamed")" = 640 ] || { echo 'FAIL write did not keep mode'; fail=1; }
+[ "$(stat -c '%a' "$ROOT/renamed" 2>/dev/null || stat -f '%Lp' "$ROOT/renamed")" = 640 ] || fail_now 'write did not keep mode'
 unset BOSUN_PARAM_path BOSUN_PARAM_content BOSUN_PARAM_expected_sha256 BOSUN_PARAM_jail
 
 BOSUN_PARAM_path="$ROOT/renamed"; export BOSUN_PARAM_path
@@ -200,14 +198,6 @@ run_sh "$BIN/list.sh" > "$OUT/jail-link.json" 2> "$OUT/jail-link.err"; check jai
 unset BOSUN_PARAM_path BOSUN_PARAM_jail
 
 # an archive member that walks out of the destination is refused before extraction
-python3 - "$ROOT" <<'PY'
-import io, sys, tarfile
-with tarfile.open(sys.argv[1] + '/evil.tar', 'w') as t:
-    data = b'x'
-    info = tarfile.TarInfo('../escaped')
-    info.size = len(data)
-    t.addfile(info, io.BytesIO(data))
-PY
 mkdir "$ROOT/evil-unpack"
 BOSUN_PARAM_path="$ROOT/evil.tar"; export BOSUN_PARAM_path
 BOSUN_PARAM_to="$ROOT/evil-unpack"; export BOSUN_PARAM_to
@@ -224,10 +214,10 @@ ln -s real/important.txt "$ROOT/linkfile"
 BOSUN_PARAM_paths="$ROOT/linkdir"; export BOSUN_PARAM_paths
 BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
 run_sh "$BIN/delete.sh" > "$OUT/delete-linkdir.json" 2> "$OUT/delete-linkdir.err"; check delete-linkdir 0 $?
-[ ! -L "$ROOT/linkdir" ] && [ -f "$ROOT/real/important.txt" ] || { echo 'FAIL deleting a symlink followed it'; fail=1; }
+if [ -L "$ROOT/linkdir" ] || [ ! -f "$ROOT/real/important.txt" ]; then fail_now 'deleting a symlink followed it'; fi
 BOSUN_PARAM_paths="$ROOT/linkfile"; export BOSUN_PARAM_paths
 run_sh "$BIN/delete.sh" > "$OUT/delete-linkfile.json" 2> "$OUT/delete-linkfile.err"; check delete-linkfile 0 $?
-[ ! -L "$ROOT/linkfile" ] && [ -f "$ROOT/real/important.txt" ] || { echo 'FAIL deleting a file symlink followed it'; fail=1; }
+if [ -L "$ROOT/linkfile" ] || [ ! -f "$ROOT/real/important.txt" ]; then fail_now 'deleting a file symlink followed it'; fi
 unset BOSUN_PARAM_paths BOSUN_PARAM_jail
 
 # the jail root, an ancestor of it, and / are refused
@@ -246,14 +236,14 @@ BOSUN_PARAM_path="$ROOT/renamelink"; export BOSUN_PARAM_path
 BOSUN_PARAM_to="renamelink2"; export BOSUN_PARAM_to
 BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
 run_sh "$BIN/rename.sh" > "$OUT/rename-link.json" 2> "$OUT/rename-link.err"; check rename-link 0 $?
-[ -L "$ROOT/renamelink2" ] || { echo 'FAIL rename did not keep the symlink'; fail=1; }
+[ -L "$ROOT/renamelink2" ] || fail_now 'rename did not keep the symlink'
 BOSUN_PARAM_paths="$ROOT/renamelink2"; export BOSUN_PARAM_paths
 BOSUN_PARAM_to="$ROOT/sub"; export BOSUN_PARAM_to
 run_sh "$BIN/copy.sh" > "$OUT/copy-link.json" 2> "$OUT/copy-link.err"; check copy-link 0 $?
-[ -L "$ROOT/sub/renamelink2" ] || { echo 'FAIL copy did not copy the symlink'; fail=1; }
+[ -L "$ROOT/sub/renamelink2" ] || fail_now 'copy did not copy the symlink'
 BOSUN_PARAM_to="$ROOT/unpack"; export BOSUN_PARAM_to
 run_sh "$BIN/move.sh" > "$OUT/move-link.json" 2> "$OUT/move-link.err"; check move-link 0 $?
-[ -L "$ROOT/unpack/renamelink2" ] || { echo 'FAIL move did not keep the symlink'; fail=1; }
+[ -L "$ROOT/unpack/renamelink2" ] || fail_now 'move did not keep the symlink'
 BOSUN_PARAM_path="$ROOT/renamelink2"; export BOSUN_PARAM_path
 BOSUN_PARAM_mode=600; export BOSUN_PARAM_mode
 run_sh "$BIN/chmod.sh" > "$OUT/chmod-link.json" 2> "$OUT/chmod-link.err"; check chmod-link 1 $?
@@ -266,7 +256,7 @@ BOSUN_PARAM_dir="$ROOT"; export BOSUN_PARAM_dir
 BOSUN_PARAM_name="upload-link"; export BOSUN_PARAM_name
 BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
 printf 'new\n' | run_sh "$BIN/upload.sh" > "$OUT/upload-link.json" 2> "$OUT/upload-link.err"; check upload-link 1 $?
-[ "$(cat "$ROOT/upload-target")" = target ] || { echo 'FAIL upload followed a destination symlink'; fail=1; }
+[ "$(cat "$ROOT/upload-target")" = target ] || fail_now 'upload followed a destination symlink'
 unset BOSUN_PARAM_dir BOSUN_PARAM_name BOSUN_PARAM_jail
 
 # read detects NUL/binary and reports the whole-file SHA-256
@@ -274,39 +264,13 @@ printf 'a\000b' > "$ROOT/nul.bin"
 BOSUN_PARAM_path="$ROOT/nul.bin"; export BOSUN_PARAM_path
 BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
 run_sh "$BIN/read.sh" > "$OUT/read-nul.json" 2> "$OUT/read-nul.err"; check read-nul 0 $?
-python3 - "$OUT/read-nul.json" <<'PY'
-import json, sys
-d=json.load(open(sys.argv[1]))
-assert d['binary'] is True, d
-assert len(d['sha256']) == 64, d
-PY
-[ $? -eq 0 ] || { echo 'FAIL read did not report NUL as binary'; fail=1; }
+"$NODE" "$HERE/helpers.js" read-nul "$OUT/read-nul.json" || fail_now 'read did not report NUL as binary'
+
 unset BOSUN_PARAM_path BOSUN_PARAM_jail
 
 # write preserves trailing newline, no trailing newline and CRLF exactly
-python3 - "$BIN/write.sh" "$ROOT" "$SH" <<'PY'
-import hashlib, os, subprocess, sys
-script, root, sh = sys.argv[1:]
-cmd = [sh, script] if sh != 'busybox' else ['busybox', 'sh', script]
-def run(path, content, expected):
-    env=os.environ.copy()
-    env.update(BOSUN_PARAM_path=path, BOSUN_PARAM_content=content, BOSUN_PARAM_expected_sha256=expected, BOSUN_PARAM_jail=root)
-    return subprocess.run(cmd, env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-for name, content in (('nl.txt', 'a\n'), ('nonl.txt', 'a'), ('crlf.txt', 'a\r\n')):
-    p=os.path.join(root, name)
-    r=run(p, content, '')
-    assert r.returncode == 0, (name, r.stderr)
-    assert open(p,'rb').read() == content.encode(), (name, open(p,'rb').read())
-# stale hash refuses
-p=os.path.join(root, 'nl.txt')
-r=run(p, 'b\n', '0'*64)
-assert r.returncode != 0, 'stale write succeeded'
-# a symlink is refused
-os.symlink(os.path.join(root, 'nl.txt'), os.path.join(root, 'write-link'))
-r=run(os.path.join(root, 'write-link'), 'x', hashlib.sha256(b'a\n').hexdigest())
-assert r.returncode != 0, 'write followed a symlink'
-PY
-[ $? -eq 0 ] || { echo 'FAIL write preservation/conflict tests'; fail=1; }
+"$NODE" "$HERE/helpers.js" write-cases "$BIN/write.sh" "$ROOT" "$SH" || fail_now 'write preservation/conflict tests'
+
 
 # mkdir, touch, info, chown and chgrp
 BOSUN_PARAM_dir="$ROOT"; export BOSUN_PARAM_dir
@@ -322,14 +286,10 @@ BOSUN_PARAM_group="$(id -gn)"; export BOSUN_PARAM_group
 run_sh "$BIN/chown.sh" > "$OUT/chown.json" 2> "$OUT/chown.err"; check chown 0 $?
 BOSUN_PARAM_group="$(id -gn)"; export BOSUN_PARAM_group
 run_sh "$BIN/chgrp.sh" > "$OUT/chgrp.json" 2> "$OUT/chgrp.err"; check chgrp 0 $?
-[ -d "$ROOT/made-dir" ] || { echo 'FAIL mkdir did not create the folder'; fail=1; }
-[ -f "$ROOT/made-file" ] || { echo 'FAIL touch did not create the file'; fail=1; }
-python3 - "$OUT/chown.json" "$OUT/chgrp.json" <<'PY'
-import json, sys
-for p in sys.argv[1:]:
-    d=json.load(open(p)); assert d['ok'] is True, d
-PY
-[ $? -eq 0 ] || { echo 'FAIL chown/chgrp result'; fail=1; }
+[ -d "$ROOT/made-dir" ] || fail_now 'mkdir did not create the folder'
+[ -f "$ROOT/made-file" ] || fail_now 'touch did not create the file'
+"$NODE" "$HERE/helpers.js" ok-json "$OUT/chown.json" "$OUT/chgrp.json" || fail_now 'chown/chgrp result'
+
 unset BOSUN_PARAM_dir BOSUN_PARAM_name BOSUN_PARAM_path BOSUN_PARAM_owner BOSUN_PARAM_group BOSUN_PARAM_jail
 
 # an upload cut mid-stream leaves neither a destination nor a temporary file
@@ -341,35 +301,28 @@ run_sh "$BIN/upload.sh" < "$ROOT/upload-fifo" > "$OUT/upload-cut.json" 2> "$OUT/
 exec 8>"$ROOT/upload-fifo"
 printf 'partial body' >&8
 sleep 0.2
-child=$(ps -o pid= --ppid "$upid" 2>/dev/null | head -1 | tr -d ' ')
-[ -n "$child" ] && kill -TERM "$child" 2>/dev/null
+# Kill the shell itself: its TERM trap removes the temporary file. BusyBox ps has no --ppid, so do not look for cat.
+kill -TERM "$upid" 2>/dev/null
 exec 8>&-
 wait "$upid" 2>/dev/null; ucode=$?
-[ "$ucode" -ne 0 ] || { echo 'FAIL cut upload reported success'; fail=1; }
-[ ! -e "$ROOT/partial-upload" ] || { echo 'FAIL cut upload left the destination'; fail=1; }
-set -- "$ROOT"/.bosun-upload-*; [ "$1" = "$ROOT/.bosun-upload-*" ] || { echo 'FAIL cut upload left a temp file'; fail=1; }
+[ "$ucode" -ne 0 ] || fail_now 'cut upload reported success'
+[ ! -e "$ROOT/partial-upload" ] || fail_now 'cut upload left the destination'
+set -- "$ROOT"/.bosun-upload-*; [ "$1" = "$ROOT/.bosun-upload-*" ] || fail_now 'cut upload left a temp file'
 unset BOSUN_PARAM_dir BOSUN_PARAM_name BOSUN_PARAM_jail
 
 # search filters: an empty query lists all, kind and size narrow it, a future mtime finds nothing
 BOSUN_PARAM_path="$ROOT"; export BOSUN_PARAM_path
 BOSUN_PARAM_query=""; export BOSUN_PARAM_query
-BOSUN_PARAM_kind=file; export BOSUN_PARAM_kind
+BOSUN_PARAM_kind="file"; export BOSUN_PARAM_kind
 BOSUN_PARAM_min_size=1; export BOSUN_PARAM_min_size
 BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
 run_sh "$BIN/search.sh" > "$OUT/search-filter.json" 2> "$OUT/search-filter.err"; check search-filter 0 $?
-python3 - "$OUT/search-filter.json" <<'PY'
-import json, sys
-d=json.load(open(sys.argv[1])); assert d['items'], d
-assert all(i['kind']=='file' for i in d['items']), d['items']
-PY
-[ $? -eq 0 ] || { echo 'FAIL search kind/size filter'; fail=1; }
+"$NODE" "$HERE/helpers.js" search "$OUT/search-filter.json" filter || fail_now 'search kind/size filter'
+
 BOSUN_PARAM_modified_since=9999999999; export BOSUN_PARAM_modified_since
 run_sh "$BIN/search.sh" > "$OUT/search-future.json" 2> "$OUT/search-future.err"; check search-future 0 $?
-python3 - "$OUT/search-future.json" <<'PY'
-import json, sys
-d=json.load(open(sys.argv[1])); assert d['items']==[], d
-PY
-[ $? -eq 0 ] || { echo 'FAIL search mtime filter'; fail=1; }
+"$NODE" "$HERE/helpers.js" search "$OUT/search-future.json" empty || fail_now 'search mtime filter'
+
 unset BOSUN_PARAM_path BOSUN_PARAM_query BOSUN_PARAM_kind BOSUN_PARAM_min_size BOSUN_PARAM_modified_since BOSUN_PARAM_jail
 
 # download-archive streams a tar.gz without a temporary file, including a hostile space name
@@ -377,22 +330,10 @@ BOSUN_PARAM_paths="$ROOT/sub/renamed
 $ROOT/sub/space name"; export BOSUN_PARAM_paths
 BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
 run_sh "$BIN/download_archive.sh" > "$OUT/download-archive.bin" 2> "$OUT/download-archive.err"; check download-archive 0 $?
-python3 - "$OUT/download-archive.bin" <<'PY'
-import io, json, sys, tarfile
-b=open(sys.argv[1],'rb').read(); nl=b.index(b'\n')
-h=json.loads(b[:nl]); assert h['name'].endswith('.tar.gz'), h
-assert b[nl+1:nl+3] == b'\x1f\x8b', b[nl+1:nl+5]
-names=tarfile.open(fileobj=io.BytesIO(b[nl+1:]), mode='r:gz').getnames()
-assert any(n.endswith('space name') for n in names), names
-PY
-[ $? -eq 0 ] || { echo 'FAIL download archive header/body'; fail=1; }
+"$NODE" "$HERE/helpers.js" archive-stream "$OUT/download-archive.bin" || fail_now 'download archive header/body'
+
 unset BOSUN_PARAM_paths BOSUN_PARAM_jail
 
-node "$HERE/check.js" "$OUT" "$ROOT" || fail=1
+"$NODE" "$HERE/check.js" "$OUT" "$ROOT" || fail_now 'final checks'
 
-if [ "$fail" -ne 0 ]; then
-  echo '--- list.err'; cat "$OUT/list.err" 2>/dev/null
-  echo '--- jail.json'; cat "$OUT/jail.json" 2>/dev/null
-  exit 1
-fi
 echo "files shell harness passed with $SH"

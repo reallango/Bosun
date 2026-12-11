@@ -1,0 +1,153 @@
+'use strict';
+// Node helpers for the File Manager shell harness. The harness must run in Alpine's builder image, which has node but
+// no python3, so fixtures, byte-level checks and the write subprocess cases live here.
+const fs = require('fs');
+const path = require('path');
+const zlib = require('zlib');
+const crypto = require('crypto');
+const { spawnSync } = require('child_process');
+
+const cmd = process.argv[2];
+const arg = (n) => process.argv[n];
+
+function fail(msg) {
+  console.error(`FAIL ${msg}`);
+  process.exit(1);
+}
+
+function writeRaw(dir, name, data) {
+  fs.writeFileSync(Buffer.concat([Buffer.from(dir), Buffer.from('/'), Buffer.from(name)]), data);
+}
+
+function octal(buf, off, len, value) {
+  buf.write(`${value.toString(8).padStart(len - 1, '0')}\0`, off, len, 'ascii');
+}
+
+function tarHeader(name, size) {
+  const b = Buffer.alloc(512);
+  b.write(name, 0, 100, 'utf8');
+  octal(b, 100, 8, 0o644);
+  octal(b, 108, 8, 0);
+  octal(b, 116, 8, 0);
+  octal(b, 124, 8, size);
+  octal(b, 136, 8, 0);
+  b.write('        ', 148, 8, 'ascii');
+  b[156] = 0x30; // regular file
+  b.write('ustar\0', 257, 6, 'ascii');
+  b.write('00', 263, 2, 'ascii');
+  let sum = 0;
+  for (const byte of b) sum += byte;
+  b.write(`${sum.toString(8).padStart(6, '0')}\0 `, 148, 8, 'ascii');
+  return b;
+}
+
+function writeTar(file, name, data) {
+  const pad = (512 - (data.length % 512)) % 512;
+  fs.writeFileSync(file, Buffer.concat([tarHeader(name, data.length), data, Buffer.alloc(pad), Buffer.alloc(1024)]));
+}
+
+function readJson(file) {
+  try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
+  catch (err) { fail(`cannot read ${file}: ${err.message}`); }
+}
+
+function fixtures(root) {
+  fs.mkdirSync(root, { recursive: true });
+  const names = [
+    Buffer.from('$(touch PWNED)'), Buffer.from('`touch PWNED2`'), Buffer.from('semi;colon'),
+    Buffer.from('-leading'), Buffer.from('space name'), Buffer.from('new\nline'), Buffer.from("'single'"),
+    Buffer.from('"double"'), Buffer.from('unicode-é'), Buffer.from('back\\slash'), Buffer.from('star*'),
+  ];
+  for (const name of names) writeRaw(root, name, Buffer.from('x'));
+  writeRaw(root, Buffer.from([0x62, 0x61, 0x64, 0x2d, 0xff]), Buffer.from('y')); // bad-\xff
+  fs.mkdirSync(path.join(root, 'sub'));
+  writeTar(path.join(root, 'evil.tar'), '../escaped', Buffer.from('x'));
+  fs.writeFileSync(path.join(root, 'nul.bin'), Buffer.from([0x61, 0x00, 0x62]));
+}
+
+function checkReadNul(file) {
+  const d = readJson(file);
+  if (d.binary !== true) fail(`read did not report NUL as binary: ${JSON.stringify(d)}`);
+  if (typeof d.sha256 !== 'string' || d.sha256.length !== 64) fail(`read did not return a SHA-256: ${JSON.stringify(d)}`);
+}
+
+function checkOk(files) {
+  for (const file of files) {
+    const d = readJson(file);
+    if (d.ok !== true) fail(`${file}: ${JSON.stringify(d)}`);
+  }
+}
+
+function checkSearch(file, mode) {
+  const d = readJson(file);
+  if (!Array.isArray(d.items)) fail(`${file}: no items array`);
+  if (mode === 'empty') {
+    if (d.items.length !== 0) fail(`${file}: expected no items, got ${JSON.stringify(d.items)}`);
+    return;
+  }
+  if (!d.items.length) fail(`${file}: expected matching items`);
+  for (const i of d.items) if (i.kind !== 'file') fail(`${file}: expected only files, got ${JSON.stringify(i)}`);
+}
+
+function shell(spec, script) {
+  const parts = spec.trim().split(/\s+/);
+  const command = parts.shift();
+  return { command, args: [...parts, script] };
+}
+
+function writeCases(script, root, sh) {
+  const { command, args } = shell(sh, script);
+  const run = (file, content, expected) => spawnSync(command, args, {
+    encoding: 'buffer',
+    env: { ...process.env, BOSUN_PARAM_path: file, BOSUN_PARAM_content: content, BOSUN_PARAM_expected_sha256: expected, BOSUN_PARAM_jail: root },
+  });
+  const cases = [['nl.txt', 'a\n'], ['nonl.txt', 'a'], ['crlf.txt', 'a\r\n']];
+  for (const [name, content] of cases) {
+    const file = path.join(root, name);
+    const r = run(file, content, '');
+    if (r.status !== 0) fail(`write ${name}: ${r.stderr.toString()}`);
+    const got = fs.readFileSync(file);
+    if (!got.equals(Buffer.from(content))) fail(`write ${name} changed the bytes: ${JSON.stringify(got)}`);
+  }
+  const nl = path.join(root, 'nl.txt');
+  if (run(nl, 'b\n', '0'.repeat(64)).status === 0) fail('stale write succeeded');
+  const link = path.join(root, 'write-link');
+  try { fs.unlinkSync(link); } catch { /* first run */ }
+  fs.symlinkSync(nl, link);
+  const expected = crypto.createHash('sha256').update('a\n').digest('hex');
+  if (run(link, 'x', expected).status === 0) fail('write followed a symlink');
+}
+
+function archiveStream(file) {
+  const b = fs.readFileSync(file);
+  const nl = b.indexOf(10);
+  if (nl < 0) fail('archive stream has no header line');
+  let header;
+  try { header = JSON.parse(b.subarray(0, nl).toString('utf8')); }
+  catch (err) { fail(`archive header is not JSON: ${err.message}`); }
+  if (!String(header.name).endsWith('.tar.gz')) fail(`archive name is not .tar.gz: ${JSON.stringify(header)}`);
+  if (b[nl + 1] !== 0x1f || b[nl + 2] !== 0x8b) fail('archive body is not gzip');
+  const tar = zlib.gunzipSync(b.subarray(nl + 1));
+  const names = [];
+  let off = 0;
+  while (off + 512 <= tar.length) {
+    const h = tar.subarray(off, off + 512);
+    if (h.every((x) => x === 0)) break;
+    const name = h.subarray(0, 100).toString('utf8').replace(/\0.*$/, '');
+    const size = parseInt(h.subarray(124, 136).toString('ascii').replace(/\0.*$/, '').trim() || '0', 8);
+    if (name) names.push(name);
+    off += 512 + Math.ceil(size / 512) * 512;
+  }
+  if (!names.some((n) => n.endsWith('space name'))) fail(`archive members missing the space name: ${JSON.stringify(names)}`);
+}
+
+switch (cmd) {
+  case 'fixtures': fixtures(arg(3)); break;
+  case 'read-nul': checkReadNul(arg(3)); break;
+  case 'ok-json': checkOk(process.argv.slice(3)); break;
+  case 'search': checkSearch(arg(3), arg(4)); break;
+  case 'write-cases': writeCases(arg(3), arg(4), arg(5)); break;
+  case 'archive-stream': archiveStream(arg(3)); break;
+  case 'sha256': process.stdout.write(crypto.createHash('sha256').update(fs.readFileSync(arg(3))).digest('hex')); break;
+  default: fail(`unknown helper: ${cmd}`);
+}

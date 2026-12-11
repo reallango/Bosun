@@ -10,15 +10,14 @@ format=${BOSUN_PARAM_format:-tar.gz}
 case "$format" in tar.gz|zip) ;; *) die "unknown archive format" ;; esac
 first=
 same=true
-list=$(mktemp) || die "cannot write a temporary file"
-trap 'rm -f "$list"' 0 1 2 15
+set --
 while IFS= read -r line; do
   [ -n "$line" ] || continue
   check_item "$line" || die "$ERR"
   p=$CHECKED
   [ -z "$first" ] && first=$(dirname -- "$p")
   [ "$(dirname -- "$p")" = "$first" ] || same=false
-  printf '%s\n' "${p##*/}" >> "$list"
+  set -- "$@" "./${p##*/}"
 done <<EOF
 ${BOSUN_PARAM_paths:-}
 EOF
@@ -26,17 +25,16 @@ EOF
 if [ "$format" = zip ] && command -v zip >/dev/null 2>&1; then
   printf '{"name":"files.zip","type":"application/zip"}\n'
   if [ "$same" = true ]; then
-    (cd "$first" && zip -q -r -y -@ < "$list")
+    (cd "$first" && zip -q -r -y - "$@")
   else
     die "select items from one folder to download a zip"
   fi
 else
   printf '{"name":"files.tar.gz","type":"application/gzip"}\n'
   if [ "$same" = true ]; then
-    (cd "$first" && tar -czf - -T "$list")
+    (cd "$first" && tar -czf - "$@")
   else
     die "select items from one folder to download an archive"
   fi
 fi
-rm -f "$list"
 trap - 0 1 2 15
