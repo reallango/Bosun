@@ -90,6 +90,12 @@ export function loosest(options: readonly MinSize[]): MinSize | null {
   };
 }
 
+/** The single `min_size` column value that represents a list of alternative floors: the component-wise loosest option,
+ * which is what the dashboard already uses for react-grid-layout; `min_sizes` corrects an invalid shape. */
+export function minSizeColumn(options: readonly MinSize[]): MinSize {
+  return loosest(options) ?? { w: 4, h: 4 };
+}
+
 /** The dimension a resize changed most; ties count as width. */
 export function draggedDimension(oldItem: MinSize, newItem: MinSize): 'w' | 'h' {
   return Math.abs(newItem.w - oldItem.w) >= Math.abs(newItem.h - oldItem.h) ? 'w' : 'h';
