@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "updates",
   "name": "OS Update Check",
-  "version": "1.7.0",
+  "version": "1.8.0",
   "description": "Check for and install operating system updates (apt, dnf and yum on Linux, Unraid OS on Unraid, Windows Update on Windows).",
   "author": "Bosun",
   "requires": {
@@ -79,7 +79,15 @@
               "freebsd": "scripts/install-freebsd.sh",
               "windows": "scripts/install.ps1"
             },
-            "params": {}
+            "params": {
+              "target": {
+                "type": "text",
+                "maxLength": 40,
+                "maxLines": 1,
+                "default": "",
+                "description": "The Unraid OS version the person confirmed (Unraid only)"
+              }
+            }
           }
         },
         "data": {
@@ -331,10 +339,37 @@
             {
               "type": "notice",
               "level": "warning",
+              "text": "Restart required to finish Unraid {data.latestVersion}.",
+              "when": {
+                "all": [
+                  {
+                    "field": "data.rebootRequired",
+                    "equals": true
+                  },
+                  {
+                    "field": "data.manager",
+                    "equals": "unraid"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "notice",
+              "level": "warning",
               "text": "Restart required.",
               "when": {
-                "field": "data.rebootRequired",
-                "equals": true
+                "all": [
+                  {
+                    "field": "data.rebootRequired",
+                    "equals": true
+                  },
+                  {
+                    "not": {
+                      "field": "data.manager",
+                      "equals": "unraid"
+                    }
+                  }
+                ]
               }
             },
             {
@@ -342,6 +377,7 @@
               "actions": [
                 "check_now",
                 "install",
+                "install_unraid",
                 "restart_now"
               ],
               "hideBelowHeight": "sm"
@@ -466,6 +502,61 @@
                   "not": {
                     "field": "data.manager",
                     "equals": "unraid"
+                  }
+                }
+              ]
+            }
+          },
+          {
+            "id": "install_unraid",
+            "label": "Install Unraid update",
+            "description": "Install the offered Unraid OS release on the USB flash drive; restart afterwards to finish",
+            "permission": "updates.install",
+            "icon": "download",
+            "kind": "script",
+            "job": true,
+            "after": "refresh",
+            "params": {},
+            "confirm": {
+              "title": "Install Unraid {data.latestVersion} on {server.name}?",
+              "text": "This writes the new Unraid release to the USB flash drive. It does NOT stop the array or restart the server; the system stays on {data.osVersion} until you restart. The previous release stays in /boot/previous for rollback. The array must be healthy with no parity check running. Keep a flash backup (Main > Flash). Docker containers and VMs stop when the server restarts. This action is logged.",
+              "destructive": true,
+              "requireText": "{server.name}"
+            },
+            "variants": [
+              {
+                "script": "install",
+                "args": {
+                  "target": "data.latestVersion"
+                }
+              }
+            ],
+            "when": {
+              "all": [
+                {
+                  "field": "data.manager",
+                  "equals": "unraid"
+                },
+                {
+                  "field": "data.updatesAvailable",
+                  "gt": 0
+                },
+                {
+                  "not": {
+                    "field": "data.eligible",
+                    "equals": false
+                  }
+                },
+                {
+                  "not": {
+                    "field": "data.rebootRequired",
+                    "equals": true
+                  }
+                },
+                {
+                  "not": {
+                    "field": "data.supported",
+                    "equals": false
                   }
                 }
               ]

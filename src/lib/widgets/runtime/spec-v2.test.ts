@@ -77,7 +77,7 @@ describe('the three ported packages (Ollama, OS Update Check, Custom Command)', 
     const blocks = spec.view.blocks ?? [];
     const notice = blocks.findIndex(b => b.type === 'notice' && (b as { text?: string }).text === 'Restart required.');
     expect(notice).toBeGreaterThanOrEqual(0);
-    expect(blocks[notice + 1]).toMatchObject({ type: 'buttons', actions: ['check_now', 'install', 'restart_now'] });
+    expect(blocks[notice + 1]).toMatchObject({ type: 'buttons', actions: ['check_now', 'install', 'install_unraid', 'restart_now'] });
   });
 
   it('a manifest cannot reach a host it did not declare, nor require a permission it does not have', () => {
