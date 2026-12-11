@@ -2,8 +2,8 @@
   "schema": 1,
   "id": "updates",
   "name": "OS Update Check",
-  "version": "1.6.0",
-  "description": "Check for and install operating system updates (apt, dnf and yum on Linux, Windows Update on Windows).",
+  "version": "1.7.0",
+  "description": "Check for and install operating system updates (apt, dnf and yum on Linux, Unraid OS on Unraid, Windows Update on Windows).",
   "author": "Bosun",
   "requires": {
     "api": 26
@@ -64,6 +64,7 @@
             "timeoutSec": 600,
             "files": {
               "linux": "scripts/check.sh",
+              "unraid": "scripts/check-unraid.sh",
               "freebsd": "scripts/check-freebsd.sh",
               "windows": "scripts/check.ps1"
             },
@@ -74,6 +75,7 @@
             "timeoutSec": 3600,
             "files": {
               "linux": "scripts/install.sh",
+              "unraid": "scripts/install-unraid.sh",
               "freebsd": "scripts/install-freebsd.sh",
               "windows": "scripts/install.ps1"
             },
@@ -137,6 +139,15 @@
               }
             },
             {
+              "type": "notice",
+              "level": "warning",
+              "text": "Updates cannot be checked on this system: {data.note}",
+              "when": {
+                "field": "data.supported",
+                "equals": false
+              }
+            },
+            {
               "type": "stat",
               "when": {
                 "field": "config.look",
@@ -150,7 +161,24 @@
                   "thresholds": {
                     "warning": 1
                   },
-                  "sub": "pending"
+                  "sub": "pending",
+                  "when": {
+                    "not": {
+                      "field": "data.supported",
+                      "equals": false
+                    }
+                  },
+                  "alternatives": [
+                    {
+                      "label": "Updates",
+                      "value": "—",
+                      "sub": "not supported",
+                      "when": {
+                        "field": "data.supported",
+                        "equals": false
+                      }
+                    }
+                  ]
                 },
                 {
                   "label": "Security",
@@ -158,7 +186,24 @@
                   "thresholds": {
                     "danger": 1
                   },
-                  "sub": "security updates"
+                  "sub": "security updates",
+                  "when": {
+                    "not": {
+                      "field": "data.supported",
+                      "equals": false
+                    }
+                  },
+                  "alternatives": [
+                    {
+                      "label": "Security",
+                      "value": "—",
+                      "sub": "not supported",
+                      "when": {
+                        "field": "data.supported",
+                        "equals": false
+                      }
+                    }
+                  ]
                 }
               ]
             },
@@ -202,6 +247,12 @@
                       "field": "data.error",
                       "exists": true
                     }
+                  },
+                  {
+                    "not": {
+                      "field": "data.supported",
+                      "equals": false
+                    }
                   }
                 ]
               }
@@ -219,6 +270,27 @@
                   {
                     "field": "data.updatesAvailable",
                     "gt": 0
+                  }
+                ]
+              }
+            },
+            {
+              "type": "notice",
+              "level": "info",
+              "text": "Release notes: {data.changelog}",
+              "when": {
+                "all": [
+                  {
+                    "field": "config.look",
+                    "equals": "details"
+                  },
+                  {
+                    "field": "data.updatesAvailable",
+                    "gt": 0
+                  },
+                  {
+                    "field": "data.changelog",
+                    "exists": true
                   }
                 ]
               }
@@ -371,8 +443,24 @@
               }
             ],
             "when": {
-              "field": "data.updatesAvailable",
-              "gt": 0
+              "all": [
+                {
+                  "field": "data.updatesAvailable",
+                  "gt": 0
+                },
+                {
+                  "not": {
+                    "field": "data.supported",
+                    "equals": false
+                  }
+                },
+                {
+                  "not": {
+                    "field": "data.manager",
+                    "equals": "unraid"
+                  }
+                }
+              ]
             }
           },
           {
