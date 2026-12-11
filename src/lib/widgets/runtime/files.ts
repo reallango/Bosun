@@ -410,3 +410,32 @@ export function setPathInSearch(search: string, path: string, dropRoot = false):
   const s = params.toString();
   return s ? `?${s}` : '';
 }
+
+/** Is an event target a text field, select or editable element? List shortcuts must not fire there. */
+export function isTypingTarget(target: { tagName?: string; isContentEditable?: boolean } | null | undefined): boolean {
+  const tag = (target?.tagName ?? '').toLowerCase();
+  return tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable === true;
+}
+
+/**
+ * The search dataset arguments for the search sheet. Empty or non-positive filter boxes are omitted, so the script's
+ * own defaults (0 = no filter) apply; `any` is the script's neutral kind.
+ */
+export function searchFilterArgs(input: {
+  query?: string; kind?: string; minKb?: string; maxKb?: string; days?: string; now?: number;
+}): Record<string, string> {
+  const out: Record<string, string> = {};
+  const positive = (v: string | undefined): number => {
+    const n = Number(v ?? '');
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+  if (input.query) out.query = input.query;
+  if (input.kind && input.kind !== 'any') out.kind = input.kind;
+  const min = positive(input.minKb);
+  if (min > 0) out.min_size = String(Math.round(min * 1024));
+  const max = positive(input.maxKb);
+  if (max > 0) out.max_size = String(Math.round(max * 1024));
+  const days = positive(input.days);
+  if (days > 0) out.modified_since = String(Math.max(0, Math.floor((input.now ?? Date.now()) / 1000) - days * 86400));
+  return out;
+}

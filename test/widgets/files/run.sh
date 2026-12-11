@@ -461,6 +461,69 @@ run_sh "$BIN/download_archive.sh" > "$OUT/download-archive-single.bin" 2> "$OUT/
 single" || fail_now 'download archive single header/body'
 unset BOSUN_PARAM_path BOSUN_PARAM_jail
 
+# a cancelled archive removes its temporary file at once (TERM trap), and a later listing removes a temp left by a
+# job whose pid is gone. The fake tar keeps the archive running long enough to cancel it.
+mkdir -p "$ROOT/fakebin" "$ROOT/home"
+cat > "$ROOT/fakebin/tar" <<'EOF'
+#!/bin/sh
+trap 'exit 143' HUP INT TERM
+sleep 2
+exit 0
+EOF
+chmod +x "$ROOT/fakebin/tar"
+old_path=$PATH
+PATH="$ROOT/fakebin:$PATH"; export PATH
+cancel_job=11111111-1111-4111-8111-111111111111
+BOSUN_JOB_ID=$cancel_job; export BOSUN_JOB_ID
+printf 'cancel me\n' > "$ROOT/cancel-me.txt"
+BOSUN_PARAM_path="$ROOT/cancel-me.txt"; export BOSUN_PARAM_path
+BOSUN_PARAM_dir="$ROOT"; export BOSUN_PARAM_dir
+BOSUN_PARAM_name="cancelled-archive"; export BOSUN_PARAM_name
+BOSUN_PARAM_format=tar; export BOSUN_PARAM_format
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/archive_create.sh" > "$OUT/archive-cancel.json" 2> "$OUT/archive-cancel.err" & apid=$!
+n=0
+while [ "$n" -lt 100 ]; do
+  set -- "$ROOT"/.bosun-archive."$cancel_job".??????
+  [ -e "$1" ] && break
+  n=$((n + 1)); sleep 0.05
+done
+set -- "$ROOT"/.bosun-archive."$cancel_job".??????
+[ -e "$1" ] || fail_now 'archive-cancel did not create a temporary file'
+kill -TERM "$apid" 2>/dev/null
+wait "$apid" 2>/dev/null || true
+n=0
+while [ "$n" -lt 60 ]; do
+  set -- "$ROOT"/.bosun-archive.*
+  [ "$1" = "$ROOT/.bosun-archive.*" ] && break
+  n=$((n + 1)); sleep 0.1
+done
+set -- "$ROOT"/.bosun-archive.*
+[ "$1" = "$ROOT/.bosun-archive.*" ] || fail_now 'cancelled archive left a temporary file'
+unset BOSUN_JOB_ID BOSUN_PARAM_path BOSUN_PARAM_dir BOSUN_PARAM_name BOSUN_PARAM_format BOSUN_PARAM_jail
+PATH=$old_path; export PATH
+rm -rf "$ROOT/fakebin"
+
+# a temp whose job pid is dead is removed by list; a live job's temp is kept.
+live_job=22222222-2222-4222-8222-222222222222
+dead_job=33333333-3333-4333-8333-333333333333
+printf '%s
+' "$$" > "$ROOT/home/.bosun-job-$live_job.pid"
+printf '999999
+' > "$ROOT/home/.bosun-job-$dead_job.pid"
+: > "$ROOT/.bosun-archive.$live_job.ABC123"
+: > "$ROOT/.bosun-archive.$dead_job.DEF456"
+old_home=$HOME
+HOME="$ROOT/home"; export HOME
+BOSUN_PARAM_path="$ROOT"; export BOSUN_PARAM_path
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/list.sh" > "$OUT/list-job-reap.json" 2> "$OUT/list-job-reap.err"; check list-job-reap 0 $?
+[ -e "$ROOT/.bosun-archive.$live_job.ABC123" ] || fail_now 'list reaped a running job temp'
+[ ! -e "$ROOT/.bosun-archive.$dead_job.DEF456" ] || fail_now 'list kept a dead job temp'
+unset BOSUN_PARAM_path BOSUN_PARAM_jail
+HOME=$old_home; export HOME
+rm -f "$ROOT/.bosun-archive.$live_job.ABC123" "$ROOT/home/.bosun-job-$live_job.pid" "$ROOT/home/.bosun-job-$dead_job.pid"
+
 "$NODE" "$HERE/check.js" "$OUT" "$ROOT" || fail_now 'final checks'
 
 echo "files shell harness passed with $SH"

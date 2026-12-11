@@ -158,7 +158,7 @@ function buildScriptInvocation(platform, scriptText, params = {}, opts = {}) {
     return { command: `${lines.join('\n')}\n${scriptText}` };
   }
   const outputEnv = opts.maxOutput ? `BOSUN_MAX_OUTPUT_BYTES=${quoteSh(String(opts.maxOutput))}` : '';
-  const env = [`BOSUN_AS=${quoteSh(opts.account || 'shell')}`, ...(outputEnv ? [outputEnv] : []), `BOSUN_PARAMS=${quoteSh(json)}`, ...inlineNames.map((n) => `BOSUN_PARAM_${n}=${quoteSh(params[n])}`)].join(' ');
+  const env = [`BOSUN_AS=${quoteSh(opts.account || 'shell')}`, ...(outputEnv ? [outputEnv] : []), ...(jobId ? [`BOSUN_JOB_ID=${quoteSh(jobId)}`] : []), `BOSUN_PARAMS=${quoteSh(json)}`, ...inlineNames.map((n) => `BOSUN_PARAM_${n}=${quoteSh(params[n])}`)].join(' ');
   // A job records the process id of its script so that a cancel can stop it and everything it started.
   const runner = jobId
     ? `f=$(mktemp) || exit 1; ${pidPathSh(jobId)}; cat > "$f"; sh -c 'rm -f "$1"; (umask 077; echo $$ > "$1"); exec sh "$2" < /dev/null' bosun "$p" "$f"; rc=$?; rm -f "$f" "$p"; exit $rc`

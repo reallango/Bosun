@@ -568,6 +568,7 @@ export function DeclarativeWidget({ widgetId, widgetType, serverId }: Props) {
     actions: actionsById,
     allowed,
     busy,
+    job,
     onAction: (a, params) => start(a, null, params),
     onActionWithRow: (a, row, params) => start(a, row as Row | null, params),
     renderView: (v, d, join) => renderV1(v, d, true, join),

@@ -126,6 +126,7 @@ describe('jobs and cancelling', () => {
   it('a job records its process id; the cancel command is built for the same id', () => {
     const inv = buildScriptInvocation('linux', 'sleep 1\n', {}, { jobId: id });
     expect(inv.command).toContain(`/.bosun-job-${id}.pid`);
+    expect(inv.command).toContain(`BOSUN_JOB_ID='${id}'`);
     expect(buildCancelInvocation('linux', id).command).toContain(`/.bosun-job-${id}.pid`);
     // The cancel only kills a plain process id read from a file of its own account.
     expect(buildCancelInvocation('linux', id).command).toContain('*[!0-9]*');

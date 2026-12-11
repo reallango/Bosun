@@ -57,7 +57,7 @@ if [ "$parent" = / ]; then case "$dest" in /*) ;; *) die "the archive must be in
 else case "$dest" in "$parent"/*) ;; *) die "the archive must be in the same folder as the items" ;; esac
 fi
 
-tmp=$(priv mktemp "$folder/.bosun-archive.XXXXXX") || die "cannot write in that folder"
+tmp=$(priv mktemp "$folder/.bosun-archive$(job_suffix).XXXXXX") || die "cannot write in that folder"
 if [ "$format" = zip ]; then
   command -v zip >/dev/null 2>&1 || die "zip is not installed on the host"
   ( cd "$parent" && priv zip -q -r "$tmp" "$@" ) || die "cannot create the archive"

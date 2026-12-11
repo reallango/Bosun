@@ -24638,13 +24638,15 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
-                "allowControl": true
+                "pattern": "^$|^/[\\s\\S]*$",
+                "allowControl": true,
+                "default": ""
               },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
-                "maxLines": 2000
+                "maxLines": 2000,
+                "default": ""
               },
               "jail": {
                 "type": "string",

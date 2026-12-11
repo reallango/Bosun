@@ -193,4 +193,52 @@ describe('the File Manager manifest contract', () => {
     expect(validateParamValues(action.params ?? {}, { paths: '/tmp/a\n/tmp/b' }).paths).toBe('/tmp/a\n/tmp/b');
     expect(() => validateParamValues(action.params ?? {}, {})).not.toThrow();
   });
+
+  it('delete and delete_service accept path, paths, both, and refuse neither', () => {
+    const base = fs.mkdtempSync(path.join(os.tmpdir(), 'bosun-files-delete-'));
+    const bin = path.join(base, 'bin');
+    fakeSudo(bin);
+    const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH ?? ''}` };
+    try {
+      for (const actionId of ['delete', 'delete_service']) {
+        const action = actions.find(a => a.id === actionId)!;
+        expect(action, actionId).toBeTruthy();
+        const run = (raw: Record<string, unknown>) => {
+          const { scriptId, values } = validateAction(action, raw);
+          return runScript(scriptId, values, env);
+        };
+
+        const pathRoot = fs.mkdtempSync(path.join(base, `${actionId}-path-`));
+        setupTree(pathRoot);
+        const alpha = path.join(pathRoot, 'alpha.txt');
+        let r = run({ path: alpha, paths: '', jail: pathRoot, recursive: false });
+        expect(r.status, `${actionId} path only\n${r.stdout?.toString()}\n${r.stderr?.toString()}`).toBe(0);
+        expect(fs.existsSync(alpha)).toBe(false);
+
+        const pathsRoot = fs.mkdtempSync(path.join(base, `${actionId}-paths-`));
+        setupTree(pathsRoot);
+        const pathsTarget = path.join(pathsRoot, 'alpha.txt');
+        r = run({ path: '', paths: pathsTarget, jail: pathsRoot, recursive: false });
+        expect(r.status, `${actionId} paths only\n${r.stdout?.toString()}\n${r.stderr?.toString()}`).toBe(0);
+        expect(fs.existsSync(pathsTarget)).toBe(false);
+
+        const noneRoot = fs.mkdtempSync(path.join(base, `${actionId}-none-`));
+        setupTree(noneRoot);
+        r = run({ path: '', paths: '', jail: noneRoot, recursive: false });
+        expect(r.status, `${actionId} neither`).not.toBe(0);
+        expect(`${r.stdout?.toString() ?? ''}${r.stderr?.toString() ?? ''}`).toContain('choose at least one item');
+
+        const bothRoot = fs.mkdtempSync(path.join(base, `${actionId}-both-`));
+        setupTree(bothRoot);
+        const bothAlpha = path.join(bothRoot, 'alpha.txt');
+        const bothEmpty = path.join(bothRoot, 'empty');
+        r = run({ path: bothAlpha, paths: `${bothAlpha}\n${bothEmpty}`, jail: bothRoot, recursive: false });
+        expect(r.status, `${actionId} both\n${r.stdout?.toString()}\n${r.stderr?.toString()}`).toBe(0);
+        expect(fs.existsSync(bothAlpha)).toBe(false);
+        expect(fs.existsSync(bothEmpty)).toBe(false);
+      }
+    } finally {
+      fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
 });

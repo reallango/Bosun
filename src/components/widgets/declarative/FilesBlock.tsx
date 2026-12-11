@@ -10,10 +10,12 @@ import type { Block } from '@/lib/widgets/runtime/spec-v2';
 import type { ViewContext } from '@/lib/widgets/runtime/layout';
 import type { PublicActionLike } from '@/lib/widgets/runtime/layout';
 import {
-  breadcrumbs, conflictingNames, createFilesState, deleteConfirmation, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes as bytes, isArchiveName, joinPath, normalizePath, parentPath, pathFromSearch,
-  selectedItems, setPathInSearch, visibleItems, type FileItem, type FileListing, type FileSort,
+  breadcrumbs, conflictingNames, createFilesState, deleteConfirmation, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes as bytes, isArchiveName, isTypingTarget, joinPath, normalizePath, parentPath, pathFromSearch,
+  searchFilterArgs, selectedItems, setPathInSearch, visibleItems, type FileItem, type FileListing, type FileSort,
 } from '@/lib/widgets/runtime/files';
 import { useWidgetSize } from '@/components/dashboard/widget-size';
+import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
+import { readJson } from '@/lib/api/readJson';
 import { useWidgetFill } from './fill';
 import type { LayoutUi } from './LayoutView';
 import { buttonClass, iconButtonClass, inputClass, toolbarButtonClass } from './styles';
@@ -109,6 +111,8 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const [sizeSheet, setSizeSheet] = useState<{ path: string; items: FileItem[] } | null>(null);
   const [pasteConflict, setPasteConflict] = useState<{ action: PublicActionLike; clip: { names: string[]; source: string; mode: 'copy' | 'cut' }; conflicts: string[] } | null>(null);
   const [toolbarMenu, setToolbarMenu] = useState<{ x: number; y: number } | null>(null);
+  const [pendingSelect, setPendingSelect] = useState<{ path: string; name: string } | null>(null);
+  const [jobWatch, setJobWatch] = useState<{ actionId: string; label: string; startedAt: number } | null>(null);
 
   const pathParam = block.pathParam ?? 'path';
   const argMap = useMemo(() => block.args ?? {}, [block.args]);
@@ -147,15 +151,17 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     try {
       const r = await loadDataset(block.dataset, { ...argsFor(), [pathParam]: state.path });
       if (seq !== loadSeq.current) return;
-      if (!r.ok) { setError(r.error); setListing(null); return; }
+      if (!r.ok) { setError(r.error); setListing(null); return null; }
       const data = r.data as FileListing | null;
-      if (!data || !Array.isArray(data.items)) { setError('The listing dataset did not answer a list of items.'); setListing(null); return; }
+      if (!data || !Array.isArray(data.items)) { setError('The listing dataset did not answer a list of items.'); setListing(null); return null; }
       setError(data.error ?? null);
       setListing(data);
       // An action may have deleted or moved selected rows while the new listing was loading; do not leave a stale count.
       dispatch({ type: 'reconcileSelection', names: data.items.map(item => item.name) });
+      return data;
     } catch (err) {
       if (seq === loadSeq.current) setError(err instanceof Error ? err.message : String(err));
+      return null;
     } finally {
       if (seq === loadSeq.current) setLoading(false);
     }
@@ -164,16 +170,18 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const refreshListing = useCallback(() => {
     if (refreshTimer.current) clearTimeout(refreshTimer.current);
+    void load();
     let tries = 0;
     const tick = () => {
       void load();
-      if (++tries < 8) refreshTimer.current = setTimeout(tick, 1000);
+      if (++tries < 6) refreshTimer.current = setTimeout(tick, 400);
     };
-    refreshTimer.current = setTimeout(tick, 250);
+    refreshTimer.current = setTimeout(tick, 400);
   }, [load]);
   useEffect(() => () => { if (refreshTimer.current) clearTimeout(refreshTimer.current); }, []);
 
   const run = useCallback((action: PublicActionLike, target?: FileItem | null, extra: Record<string, unknown> = {}) => {
+    if (target && !items.some(i => i.name === target.name)) { setNotice('That item is no longer in this folder.'); return; }
     const params = paramsFor(action, target, extra);
     const isDelete = !!block.delete && (action.id === block.delete || action.id === block.elevated?.[block.delete]);
     if (elevated && !isDelete && !/^files\.(view|read)$/.test(action.permission)) {
@@ -184,11 +192,12 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     const row = target ? itemRow(target, state.path) : null;
     // Delete's own `confirm` in the manifest uses these fields: count, names, known size and the folder/service warning.
     const context = isDelete ? { ...(row ?? {}), ...(() => { const c = deleteConfirmation(target ? [target] : selected, { elevated }); return { deleteTitle: c.title, deleteText: c.text }; })() } : row;
+    if (action.job) setJobWatch({ actionId: action.id, label: action.label, startedAt: Date.now() });
     if (ui.onActionWithRow) ui.onActionWithRow(action, context, params);
     else ui.onAction(action, params);
     // The action runner reloads the widget or screen it was started from; a browser's dataset is its own, so look again.
     refreshListing();
-  }, [paramsFor, state.path, ui, refreshListing, block.delete, block.elevated, elevated, selected]);
+  }, [items, paramsFor, state.path, ui, refreshListing, block.delete, block.elevated, elevated, selected]);
 
   useEffect(() => { setPathDraft(state.path); }, [state.path]);
   useEffect(() => {
@@ -196,6 +205,65 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   }, [widgetType]);
 
   useEffect(() => { void load(); }, [load]);
+
+  // The action runner clears `busy` when the request finishes (including after a confirmation), so reload exactly then.
+  const previousBusy = useRef<string | null>(null);
+  useEffect(() => {
+    if (previousBusy.current && !ui.busy) void load();
+    previousBusy.current = ui.busy;
+  }, [ui.busy, load]);
+
+  // A new folder must never act on the old folder's selection or preview.
+  const previousPath = useRef(state.path);
+  useEffect(() => {
+    if (previousPath.current === state.path) return;
+    previousPath.current = state.path;
+    dispatch({ type: 'clearSelection' });
+    setSheet(null);
+  }, [state.path]);
+
+  // A search result opens its folder and then selects the result in that folder's listing.
+  useEffect(() => {
+    if (!pendingSelect || pendingSelect.path !== state.path || listing?.path !== state.path) return;
+    if (order.includes(pendingSelect.name)) {
+      dispatch({ type: 'click', name: pendingSelect.name, order });
+      setPendingSelect(null);
+      requestAnimationFrame(() => {
+        const el = gridRef.current?.querySelector<HTMLElement>(`[data-name="${CSS.escape(pendingSelect.name)}"]`);
+        el?.focus();
+      });
+    } else if (listing?.path === state.path && !loading) {
+      setPendingSelect(null);
+    }
+  }, [pendingSelect, state.path, order, listing, loading]);
+
+  const jobDetail = useCallback(async (id: string): Promise<string> => {
+    try {
+      const res = await fetchWithAuth(`/api/widget-jobs/${encodeURIComponent(id)}`);
+      const json = await readJson<{ data?: { task?: { message?: string | null }; log?: string } }>(res);
+      const tail = (json.data?.log ?? '').split('\n').filter(Boolean).slice(-5).join('\n');
+      return [json.data?.task?.message, tail].filter(Boolean).join('\n');
+    } catch { return ''; }
+  }, []);
+
+  // The action runner's own notice is outside a screen's body; the browser shows the end of a job it started here.
+  useEffect(() => {
+    const job = ui.job;
+    if (!jobWatch || !job) return;
+    if (job.actionId !== jobWatch.actionId) return;
+    if (job.startedAt !== undefined && job.startedAt < jobWatch.startedAt - 1000) return;
+    if (job.status === 'running') return;
+    setJobWatch(null);
+    if (job.status === 'success') {
+      setNotice(`${jobWatch.label} finished`);
+    } else {
+      void jobDetail(job.id).then(detail => {
+        const text = [job.message, detail].filter(Boolean).join('\n').trim();
+        setNotice(`${jobWatch.label} ${job.status === 'cancelled' ? 'was cancelled' : 'failed'}${text ? `: ${text.slice(0, 600)}` : ''}`);
+      });
+    }
+    void load();
+  }, [ui.job, jobWatch, load, jobDetail]);
 
   useEffect(() => {
     if (!block.roots || !loadDataset || !serverId || !widgetType) return;
@@ -246,7 +314,15 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     const ctrl = new AbortController();
     setSheetBusy(true);
     void fetch(previewUrl, { signal: ctrl.signal })
-      .then(r => r.arrayBuffer())
+      .then(async r => {
+        if (r.ok) return r.arrayBuffer();
+        let message = `HTTP ${r.status}`;
+        try {
+          const body = await r.json() as { error?: string | { message?: string } };
+          message = typeof body.error === 'string' ? body.error : body.error?.message || message;
+        } catch { /* not JSON */ }
+        throw new Error(message);
+      })
       .then(buf => {
         const bytes = new Uint8Array(buf.slice(0, 256 * 1024));
         if (isArchive) {
@@ -258,7 +334,11 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
           setSheetText(new TextDecoder().decode(bytes));
         }
       })
-      .catch(err => { if ((err as Error).name !== 'AbortError') setSheetText(String(err)); })
+      .catch(err => {
+        if ((err as Error).name === 'AbortError') return;
+        const message = err instanceof Error ? err.message : String(err);
+        setSheetText(/not found|does not exist|no such file|HTTP 404/i.test(message) ? 'File no longer exists.' : message);
+      })
       .finally(() => setSheetBusy(false));
     return () => ctrl.abort();
   }, [sheet, previewUrl, isImage, isPdf, isArchive]);
@@ -303,6 +383,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     });
   };
   const openItem = (item: FileItem) => {
+    if (!items.some(i => i.name === item.name)) { setNotice('That item is no longer in this folder.'); return; }
     if (item.kind === 'dir') { navigate(joinPath(state.path, item.name)); return; }
     if (block.previewStream) { setSheet({ item, mode: 'preview' }); setSheetText(null); setSheetHash(null); return; }
     const open = actionOf(block.open);
@@ -386,12 +467,17 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     refreshListing();
   };
 
-  const pasteClipboard = () => {
+  const pasteClipboard = async () => {
     const clip = state.clipboard;
     if (!clip || !clip.names.length) return;
     const action = actionOf(clip.mode === 'cut' ? block.move : block.copy);
     if (!action) { setNotice(clip.mode === 'cut' ? 'No move action is configured.' : 'No copy action is configured.'); return; }
-    const conflicts = conflictingNames(clip.names, items);
+    const dest = state.path;
+    // Check the names against the destination as it is now, not a listing left over from the previous folder.
+    const fresh = await load();
+    if (state.path !== dest) return;
+    if (!fresh) { setNotice('Could not check the destination folder. Try again.'); return; }
+    const conflicts = conflictingNames(clip.names, fresh.items);
     if (conflicts.length) { setPasteConflict({ action, clip: { ...clip }, conflicts }); return; }
     pasteWith(action, clip, '');
   };
@@ -412,12 +498,9 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     setSearchBusy(true);
     setSearchError(null);
     setSearchResults(null);
-    const positive = (v: string) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : 0; };
-    const kb = (v: string) => String(Math.round(positive(v) * 1024));
-    const since = String(Math.max(0, Math.floor(Date.now() / 1000) - positive(searchDays) * 86400));
     const r = await loadDataset(block.search, {
-      ...argsFor(), path: state.path, query: searchQuery, kind: searchKind, limit: '200',
-      min_size: kb(searchMinKb), max_size: kb(searchMaxKb), modified_since: since,
+      ...argsFor(), path: state.path, limit: '200',
+      ...searchFilterArgs({ query: searchQuery, kind: searchKind, minKb: searchMinKb, maxKb: searchMaxKb, days: searchDays }),
     });
     if (!r.ok) setSearchError(r.error);
     else {
@@ -438,11 +521,13 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
+    const target = e.target as HTMLElement | null;
+    if (isTypingTarget(target ? { tagName: target.tagName, isContentEditable: target.isContentEditable } : null)) return;
     const meta = e.ctrlKey || e.metaKey;
     if (meta && e.key.toLowerCase() === 'a') { e.preventDefault(); dispatch({ type: 'selectAll', order }); return; }
     if (meta && e.key.toLowerCase() === 'c') { if (state.selection.length) { e.preventDefault(); dispatch({ type: 'setClipboard', names: state.selection, source: state.path, mode: 'copy' }); } return; }
     if (meta && e.key.toLowerCase() === 'x') { if (state.selection.length) { e.preventDefault(); dispatch({ type: 'setClipboard', names: state.selection, source: state.path, mode: 'cut' }); } return; }
-    if (meta && e.key.toLowerCase() === 'v') { e.preventDefault(); pasteClipboard(); return; }
+    if (meta && e.key.toLowerCase() === 'v') { e.preventDefault(); void pasteClipboard(); return; }
     if (e.key === 'Backspace') { e.preventDefault(); dispatch({ type: 'up' }); return; }
     if (e.key === 'Enter' && single) { e.preventDefault(); openItem(single); return; }
     if (e.key === 'F2' && single && block.rename) { e.preventDefault(); setPrompt({ kind: 'rename', item: single, value: single.name }); return; }
@@ -578,7 +663,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
             aria-label="Path"
             value={pathDraft}
             onChange={e => setPathDraft(e.target.value)}
-            onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); navigate(normalizePath(pathDraft)); } }}
+            onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); navigate(normalizePath(pathDraft)); } }}
           />
         </div>
         <button type="button" className={toolbarButtonClass('small', 'outline')} title="Copy the selection" disabled={!state.selection.length} onClick={() => dispatch({ type: 'setClipboard', names: state.selection, source: state.path, mode: 'copy' })}><Clipboard className="size-3.5" aria-hidden /> Copy</button>
@@ -770,8 +855,8 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
               <button type="button" className={iconButtonClass} aria-label="Close search" onClick={() => setSearchOpen(false)}><X className="size-4" aria-hidden /></button>
             </div>
             <div className="mt-2 flex flex-wrap items-center gap-1">
-              <input autoFocus className={`${inputClass} min-w-0 flex-1`} placeholder="Search names…" value={searchQuery} onChange={e => setSearchQuery(e.target.value)}
-                onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); void runSearch(); } }} aria-label="Search names" />
+              <input autoFocus className={`${inputClass} min-w-[12rem] flex-1`} placeholder="Search names…" value={searchQuery} onChange={e => setSearchQuery(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); void runSearch(); } }} aria-label="Search names" />
               <select className={`${inputClass} !w-auto`} value={searchKind} onChange={e => setSearchKind(e.target.value as 'any' | 'file' | 'dir' | 'link')} aria-label="Search kind">
                 <option value="any">Any kind</option><option value="file">Files</option><option value="dir">Folders</option><option value="link">Links</option>
               </select>
@@ -792,7 +877,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
               {!searchBusy && searchResults && !searchResults.length && <p className="p-3 text-xs text-muted-foreground">No matches.</p>}
               {!searchBusy && searchResults?.map((r, i) => (
                 <button key={r.path ?? `${r.name}-${i}`} type="button" className="flex w-full items-center gap-2 border-b border-border px-2 py-1 text-left text-xs last:border-0 hover:bg-muted"
-                  onClick={() => { const p = r.path ?? joinPath(state.path, r.name); navigate(parentPath(p)); setSearchOpen(false); }}>
+                  onClick={() => { const p = r.path ?? joinPath(state.path, r.name); setPendingSelect({ path: parentPath(p), name: r.name }); navigate(parentPath(p)); setSearchOpen(false); }}>
                   {r.kind === 'dir' ? <Folder className="size-3.5 shrink-0 text-primary" aria-hidden /> : <File className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />}
                   <span className="min-w-0 flex-1 truncate" title={r.path ?? r.name}>{r.name}</span>
                   <span className="max-w-[45%] truncate text-muted-foreground" title={r.path ?? ''}>{r.path ? parentPath(r.path) : ''}</span>

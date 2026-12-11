@@ -102,6 +102,41 @@ reap_stale_temps() {
   done || true
 }
 
+# A job's temporary name carries its id, so a later listing can remove it when that job is no longer running. The job's
+# pid file is written by core; a missing or dead pid means a SIGKILLed script left the temp behind.
+job_suffix() {
+  case "${BOSUN_JOB_ID:-}" in
+    ''|*[!A-Za-z0-9-]*) printf '' ;;
+    *) printf '.%s' "$BOSUN_JOB_ID" ;;
+  esac
+}
+
+reap_dead_job_temps() {
+  dir=$1
+  kind=$2
+  owner=$(id -u)
+  if is_elevated; then owner=0; fi
+  find "$dir" -maxdepth 1 -name ".bosun-$kind.*.??????" -user "$owner" -print 2>/dev/null | while IFS= read -r stale; do
+    base=${stale##*/}
+    job=${base#.bosun-$kind.}
+    job=${job%.??????}
+    case "$job" in
+      ????????-????-????-????-????????????) ;;
+      *) continue ;;
+    esac
+    pidfile="$HOME/.bosun-job-$job.pid"
+    [ -f "$pidfile" ] || pidfile="/tmp/bosun-job-$job.pid"
+    if [ -f "$pidfile" ]; then
+      pid=$(cat "$pidfile" 2>/dev/null)
+      case "$pid" in
+        ''|*[!0-9]*|0*) ;;
+        *) if kill -0 "$pid" 2>/dev/null; then continue; fi ;;
+      esac
+    fi
+    priv rm -rf -- "$stale"
+  done || true
+}
+
 # A byte budget for JSON output. Core passes its stdout cap in BOSUN_MAX_OUTPUT_BYTES; keep a margin so the closing
 # JSON is never clipped by that cap. Scripts called directly fall back to the default 256 KiB cap.
 output_budget() {

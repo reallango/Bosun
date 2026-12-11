@@ -121,7 +121,7 @@ function Inner({ widget, screenId }: { widget: WidgetRow; screenId: string }) {
     // A `gates` block opens the widget's reachability dialog, so the page passes the spec's reachability down.
     reachability: spec?.reachability,
     actions: new Map((spec?.actions ?? []).map(a => [a.id, a])),
-    allowed: runner.allowed, busy: runner.busy,
+    allowed: runner.allowed, busy: runner.busy, job: runner.job,
     onAction: (a, params) => runner.start(a, null, params),
     onActionWithRow: (a, row, params) => runner.start(a, row as Record<string, unknown> | null, params),
     renderView: (v, d, join) => <V1View view={v} data={d} widgetId={widget.id} serverId={widget.server_id} widgetType={widget.widget_type} reachability={spec?.reachability} actions={new Map((spec?.actions ?? []).map(a => [a.id, a]))} allowed={runner.allowed} busy={runner.busy} start={runner.start}
@@ -132,7 +132,7 @@ function Inner({ widget, screenId }: { widget: WidgetRow; screenId: string }) {
     widgetId: widget.id,
     refresh: reloadScreen,
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [spec, runner.allowed, runner.busy, runner.start, runner.run, runner.setNotice, runner.submit, runner.cancelJob, reloadScreen]);
+  }), [spec, runner.allowed, runner.busy, runner.job, runner.start, runner.run, runner.setNotice, runner.submit, runner.cancelJob, reloadScreen]);
 
   const title = screen ? fillTemplate(screen.title, full) : 'Widget';
   const dashboardName = currentInstance?.dashboard_name ?? 'Dashboard';

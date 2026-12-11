@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
-  baseName, breadcrumbs, conflictingNames, createFilesState, deleteConfirmation, isArchiveName, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes, isSameOrInside, joinPath,
-  normalizePath, parentPath, pathFromSearch, selectedItems, setPathInSearch, sortItems, visibleItems,
+  baseName, breadcrumbs, conflictingNames, createFilesState, deleteConfirmation, isArchiveName, isTypingTarget, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes, isSameOrInside, joinPath,
+  normalizePath, parentPath, pathFromSearch, searchFilterArgs, selectedItems, setPathInSearch, sortItems, visibleItems,
   type FileItem,
 } from './files';
 import { validateWidgetSpec } from './spec';
@@ -253,5 +253,29 @@ describe('the parameters the block sends an action', () => {
     const params = filesActionParams({ params: { paths: {}, to: {}, dir: {} } }, { path: '/srv', selected: many, extra: { to: '/srv/dest' } });
     expect(String(params.paths).split('\n')).toHaveLength(20);
     expect(params).toMatchObject({ to: '/srv/dest', dir: '/srv' });
+  });
+});
+
+
+describe('search filters and keyboard targets', () => {
+  it('sends no size or age filter when the boxes are blank or neutral', () => {
+    expect(searchFilterArgs({ query: '', kind: 'any', minKb: '', maxKb: '', days: '' })).toEqual({});
+    expect(searchFilterArgs({ query: 'log', kind: 'any', minKb: '', maxKb: '', days: '' })).toEqual({ query: 'log' });
+  });
+
+  it('sends only the positive filters and keeps the script neutral values out', () => {
+    expect(searchFilterArgs({ query: 'x', kind: 'file', minKb: '2', maxKb: '', days: '7', now: 1_700_000_000_000 })).toEqual({
+      query: 'x', kind: 'file', min_size: '2048', modified_since: '1699395200',
+    });
+    expect(searchFilterArgs({ minKb: '0', maxKb: '-1', days: 'nope' })).toEqual({});
+  });
+
+  it('ignores list shortcuts inside a text field, select or contenteditable', () => {
+    expect(isTypingTarget({ tagName: 'INPUT' })).toBe(true);
+    expect(isTypingTarget({ tagName: 'textarea' })).toBe(true);
+    expect(isTypingTarget({ tagName: 'SELECT' })).toBe(true);
+    expect(isTypingTarget({ tagName: 'DIV', isContentEditable: true })).toBe(true);
+    expect(isTypingTarget({ tagName: 'DIV' })).toBe(false);
+    expect(isTypingTarget(null)).toBe(false);
   });
 });

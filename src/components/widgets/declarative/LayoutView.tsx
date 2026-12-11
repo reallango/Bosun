@@ -65,6 +65,8 @@ export interface LayoutUi {
   /** May the person use this action (its permission, and for a terminal also the role)? */
   allowed: (action: PublicActionLike) => boolean;
   busy: string | null;
+  /** The newest job of this widget, so a block can report the end of a job it started. */
+  job?: JobState | null;
   /** Start an action with these parameters (asks for confirmation first when the action does). */
   onAction: (action: PublicActionLike, params: Record<string, unknown>) => void;
   /** Start an action with a row as its context (a screen opened from a browser row, such as a preview). */
