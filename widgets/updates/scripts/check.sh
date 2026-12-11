@@ -32,4 +32,8 @@ NF >= 4 && $1 != "" {
     items = items (items == "" ? "" : ",") item
   }
 }
-END { printf "{\"manager\":\"%s\",\"updatesAvailable\":%d,\"securityUpdates\":%d,\"rebootRequired\":%s,\"packages\":[%s]}\n", mgr, n + 0, s + 0, reboot, items }'
+END {
+  supported = (mgr != "none")
+  note = supported ? "" : ",\"note\":\"No supported package manager was found (apt, dnf or yum).\""
+  printf "{\"manager\":\"%s\",\"updatesAvailable\":%d,\"securityUpdates\":%d,\"rebootRequired\":%s,\"supported\":%s%s,\"packages\":[%s]}\n", mgr, n + 0, s + 0, reboot, supported ? "true" : "false", note, items
+}'
