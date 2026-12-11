@@ -287,6 +287,9 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<Ro
     if (end.exitCode !== 0) {
       const message = (result && typeof result === 'object' && 'error' in result ? String((result as { error: unknown }).error) : '')
         || stdout.trim().split('\n').pop() || 'The upload failed';
+      if (end.exitCode === found.action.stream?.conflictExitCode) {
+        return fail(message.slice(0, 300), 409, 'CONFLICT');
+      }
       return fail(message.slice(0, 300), 502, 'STREAM_FAILED');
     }
     return ok({ success: true, bytes, result });

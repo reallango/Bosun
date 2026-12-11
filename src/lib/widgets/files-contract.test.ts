@@ -17,6 +17,22 @@ const spec = parsed.value.widgets[0].spec!;
 const actions = spec.actions;
 const scripts = spec.scripts ?? {};
 
+function allFilesBlocks(): Array<Record<string, unknown>> {
+  const out: Array<Record<string, unknown>> = [];
+  const visit = (blocks: unknown) => {
+    if (!Array.isArray(blocks)) return;
+    for (const raw of blocks) {
+      if (!raw || typeof raw !== 'object') continue;
+      const block = raw as Record<string, unknown>;
+      if (block.type === 'files') out.push(block);
+      visit(block.blocks);
+    }
+  };
+  visit((spec.view as { blocks?: unknown } | undefined)?.blocks);
+  for (const screen of Object.values(spec.screens ?? {})) visit(screen.blocks);
+  return out;
+}
+
 const hostile = 'hostile $(x); `y` -z "q" space\nline é';
 const renamed = `renamed ${hostile}`;
 
@@ -239,6 +255,18 @@ describe('the File Manager manifest contract', () => {
       }
     } finally {
       fs.rmSync(base, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('files block contract', () => {
+  it('gives every block that offers archive creation the capabilities dataset', () => {
+    const blocks = allFilesBlocks();
+    expect(blocks.length).toBeGreaterThan(0);
+    expect(spec.datasets?.capabilities).toBeTruthy();
+    for (const block of blocks) {
+      const offered = Array.isArray(block.actions) && block.actions.includes('archive_create');
+      if (offered) expect(block.capabilities, JSON.stringify(block)).toBe('capabilities');
     }
   });
 });

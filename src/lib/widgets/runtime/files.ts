@@ -482,3 +482,19 @@ export function jobSuccessMessage(action: JobActionLike, params: Record<string, 
   if (id === 'archive_extract') return 'Archive extracted';
   return `${action.label ?? 'Action'} finished`;
 }
+
+export interface MenuPlacement { left: number; top: number }
+
+/** Place a fixed context menu inside the viewport; flip above the pointer when the room below is too small. */
+export function placeMenu(
+  anchorX: number, anchorY: number, width: number, height: number,
+  viewportWidth: number, viewportHeight: number, margin = 8,
+): MenuPlacement {
+  const maxLeft = Math.max(margin, viewportWidth - margin - width);
+  const left = Math.min(Math.max(anchorX, margin), maxLeft);
+  let top = anchorY;
+  if (top + height > viewportHeight - margin) top = anchorY - height;
+  const maxTop = Math.max(margin, viewportHeight - margin - height);
+  top = Math.min(Math.max(top, margin), maxTop);
+  return { left, top };
+}

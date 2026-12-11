@@ -166,7 +166,7 @@ export function buildOpenApi(widgets: OpenApiWidget[], serverUrl = '/'): Json {
           parameters: [serverIdParam, ...streamParams, ...(a.confirm ? [{ name: 'confirm', in: 'query', required: true, schema: { type: 'string', enum: ['1'] }, description: 'Must be 1: this action asks for confirmation in the widget' }] : [])],
           responses: a.kind === 'download'
             ? { '200': { description: 'The file bytes. The script may prefix one JSON header line (name, type, size); Content-Disposition and Content-Type describe the file.', content: { 'application/octet-stream': { schema: { type: 'string', format: 'binary' } } } }, '413': { description: 'Larger than the action\'s maxBytes' }, ...errorResponses }
-            : { '200': { description: 'success, bytes, result (the JSON line the script printed)' }, '413': { description: 'Larger than the action\'s maxBytes' }, ...errorResponses },
+            : { '200': { description: 'success, bytes, result (the JSON line the script printed)' }, '413': { description: 'Larger than the action\'s maxBytes' }, ...errorResponses, ...(a.stream?.conflictExitCode ? { '409': { description: `The destination exists (the script exited ${a.stream.conflictExitCode}); no bytes were saved` } } : {}) },
           'x-bosun-permission': a.permission,
           'x-bosun-runs-as': a.as,
           'x-bosun-stream': a.kind,

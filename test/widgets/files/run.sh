@@ -195,6 +195,10 @@ BOSUN_PARAM_overwrite=true; export BOSUN_PARAM_overwrite
 run_sh "$BIN/upload.sh" < "$OUT/upload.body" > "$OUT/upload-overwrite.json" 2> "$OUT/upload-overwrite.err"; check upload-overwrite 0 $?
 overwrite_mode=$(stat -c '%a' "$ROOT/uploaded.txt" 2>/dev/null || stat -f '%Lp' "$ROOT/uploaded.txt")
 [ "$overwrite_mode" = 640 ] || fail_now "overwrite changed the mode to $overwrite_mode"
+BOSUN_PARAM_name=uploaded.txt; export BOSUN_PARAM_name
+BOSUN_PARAM_overwrite=false; export BOSUN_PARAM_overwrite
+run_sh "$BIN/upload.sh" < "$OUT/upload.body" > "$OUT/upload-conflict.json" 2> "$OUT/upload-conflict.err"; check upload-conflict 17 $?
+grep -q '"error":"exists"' "$OUT/upload-conflict.json" || fail_now 'upload conflict did not print the exists marker'
 unset BOSUN_PARAM_overwrite BOSUN_PARAM_dir BOSUN_PARAM_name BOSUN_PARAM_jail
 
 BOSUN_PARAM_path="$ROOT/uploaded.txt"; export BOSUN_PARAM_path

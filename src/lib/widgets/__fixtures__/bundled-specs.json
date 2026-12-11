@@ -22108,6 +22108,7 @@
               "script": "upload",
               "maxBytes": 2147483648,
               "timeoutSec": 3600,
+              "conflictExitCode": 17,
               "type": "application/octet-stream"
             },
             "as": "shell",
@@ -25127,6 +25128,7 @@
                 "pathParam": "path",
                 "roots": "roots",
                 "archiveList": "archive_list",
+                "capabilities": "capabilities",
                 "extract": "archive_extract",
                 "search": "search",
                 "folderSize": "du",

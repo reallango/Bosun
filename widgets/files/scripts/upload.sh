@@ -25,7 +25,7 @@ elif [ -e "$dest" ]; then
     newname=$(unique_path "$folder" "$name") || die "cannot choose a free name"
     dest="$folder/$newname"
   else
-    [ "$overwrite" = true ] || die "exists"
+    [ "$overwrite" = true ] || die_code 17 "exists"
     [ -f "$dest" ] || die "a folder with that name exists"
     oldmode=$(file_mode "$dest")
   fi

@@ -308,6 +308,8 @@ export interface StreamSpec {
   maxBytes: number;
   /** Idle timeout: how long the stream may go without moving a byte. */
   timeoutSec: number;
+  /** Upload only: this script exit code means the destination exists (HTTP 409 CONFLICT), not a real failure. */
+  conflictExitCode?: number;
   /** Default `Content-Type` of a download when the script prints no header (images, PDFs). */
   type?: string;
   /** `inline` lets the browser render an image/PDF preview; downloads keep the default attachment. */
@@ -847,6 +849,10 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
     if (maxBytes === null) return fail(`${where}: "stream.maxBytes" must be a whole number of bytes from 1 to ${MAX_STREAM_BYTES}`);
     const streamTimeout = intIn(raw.stream.timeoutSec, 10, 3600, 300);
     if (streamTimeout === null) return fail(`${where}: "stream.timeoutSec" must be 10-3600`);
+    const conflictExitCode = raw.stream.conflictExitCode === undefined ? undefined : intIn(raw.stream.conflictExitCode, 1, 125, 0);
+    if (conflictExitCode === null) {
+      return fail(`${where}: "stream.conflictExitCode" must be a script exit code from 1 to 125`);
+    }
     const contentType = raw.stream.type === undefined ? undefined : text(raw.stream.type, 120);
     if (contentType === null || (contentType !== undefined && /[\r\n]/.test(contentType))) return fail(`${where}: "stream.type" must be short text`);
     if (raw.stream.disposition !== undefined && raw.stream.disposition !== 'attachment' && raw.stream.disposition !== 'inline') {
@@ -862,7 +868,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
       ok: true,
       value: {
         id, label, ...(description ? { description } : {}), ...(raw.icon ? { icon: raw.icon as ActionSpec['icon'] } : {}), permission: raw.permission,
-        kind: raw.kind, stream: { script: raw.stream.script, maxBytes, timeoutSec: streamTimeout, ...(contentType ? { type: contentType } : {}), ...(raw.stream.disposition ? { disposition: raw.stream.disposition } : {}), ...(streamCsp ? { csp: streamCsp } : {}) },
+        kind: raw.kind, stream: { script: raw.stream.script, maxBytes, timeoutSec: streamTimeout, ...(conflictExitCode !== undefined ? { conflictExitCode } : {}), ...(contentType ? { type: contentType } : {}), ...(raw.stream.disposition ? { disposition: raw.stream.disposition } : {}), ...(streamCsp ? { csp: streamCsp } : {}) },
         as: script.as, command: '', params: sparams.value, timeoutSec: script.timeoutSec,
         ...stail.value, result: 'none', after: 'none',
         ...(starget.value ? { target: starget.value } : {}),

@@ -7,7 +7,7 @@ package runs POSIX `sh` scripts with the tools a normal Linux system (and BusyBo
 
 - Browse folders with sizes, modes, owners, hidden files and broken links; switch between a list and a grid.
 - Preview text, images and PDFs in a side sheet (a sandboxed inline stream); archives show their member list; binary files show a hex head. Edit text with a save that refuses a file changed since it was opened.
-- Upload (streamed to a temporary name, then renamed, with overwrite/skip/keep-both choices), download a file or stream a `tar.gz`/`zip` of a folder or selection, copy, move, rename, delete, and change mode/owner/group (recursively when asked).
+- Upload (streamed to a temporary name, then renamed; a name conflict exits 17, which core maps to HTTP 409 and the sheet offers overwrite/skip/keep both), download a file or stream a `tar.gz`/`zip` of a folder or selection, copy, move, rename, delete, and change mode/owner/group (recursively when asked).
 - Create `tar`, `tar.gz` and `zip` archives, extract `tar`, `tar.gz`, `tar.xz` and `zip` archives, search with kind/size/mtime filters, and measure folder sizes as cancellable jobs. The archive dialog disables a format this host cannot write and defaults to `tar.gz`; the `capabilities` dataset reports `zip`, `tar`, `gzip` and `unzip` with cheap `command -v` checks (cached for the view).
 - Open a terminal at the selected folder (`files.terminal`), copy a path, and inspect a file's details and SHA-256.
 - Bookmark folders in settings and revisit recent folders from the sidebar. Choose the `service` account for an elevated view: it shows a persistent banner and asks for confirmation before every change.

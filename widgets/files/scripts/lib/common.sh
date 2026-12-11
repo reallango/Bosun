@@ -61,11 +61,16 @@ b64() {
   fi
 }
 
-die() {
-  msg=$1
+die_code() {
+  code=$1
+  msg=$2
   printf '{"error":%s}\n' "$(json_str "$msg")"
   printf 'ERROR: %s\n' "$msg" >&2
-  exit 1
+  exit "$code"
+}
+
+die() {
+  die_code 1 "$1"
 }
 
 # The account this script runs as. `service` is the privileged service account, not root: every operation that

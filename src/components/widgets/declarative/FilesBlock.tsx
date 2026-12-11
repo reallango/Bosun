@@ -15,6 +15,8 @@ import {
 } from '@/lib/widgets/runtime/files';
 import { humanJobMessage, stripErrorMarkers } from '@/lib/widgets/runtime/job-message';
 import { useWidgetSize } from '@/components/dashboard/widget-size';
+import { FilesContextMenu } from './FilesContextMenu';
+import { PdfPreviewHint } from './PdfPreviewHint';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { readJson } from '@/lib/api/readJson';
 import { useWidgetFill } from './fill';
@@ -120,6 +122,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const [searchBusy, setSearchBusy] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
   const [sizeSheet, setSizeSheet] = useState<{ path: string; items: FileItem[] } | null>(null);
+  const [pdfError, setPdfError] = useState(false);
   const [pasteConflict, setPasteConflict] = useState<{ action: PublicActionLike; clip: { names: string[]; source: string; mode: 'copy' | 'cut' }; dest: string; conflicts: string[] } | null>(null);
   const [toolbarMenu, setToolbarMenu] = useState<{ x: number; y: number } | null>(null);
   const [pendingSelect, setPendingSelect] = useState<{ path: string; name: string } | null>(null);
@@ -353,6 +356,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const isImage = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(ext);
   const isPdf = ext === 'pdf';
   const isArchive = isArchiveName(sheet?.item.name ?? '');
+  useEffect(() => { setPdfError(false); }, [sheet?.item.name, sheet?.mode]);
   useEffect(() => {
     if (!sheet || sheet.mode !== 'preview' || !isArchive || !block.archiveList || !loadDataset) { setArchiveItems(null); return; }
     let live = true;
@@ -746,15 +750,15 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     <div className="@container flex min-h-0 flex-1 flex-col gap-2" onKeyDown={onKeyDown} tabIndex={-1}>
       {/* Toolbar: navigation, path, sort/filter, hidden, look and the actions this person may use. */}
       <div className="flex shrink-0 flex-wrap items-center gap-1">
-        <button type="button" className={iconButtonClass} title="Back" aria-label="Back" disabled={state.index <= 0} onClick={() => dispatch({ type: 'back' })}><ArrowLeft className="size-3.5" aria-hidden /></button>
-        <button type="button" className={iconButtonClass} title="Forward" aria-label="Forward" disabled={state.index >= state.history.length - 1} onClick={() => dispatch({ type: 'forward' })}><ArrowRight className="size-3.5" aria-hidden /></button>
-        <button type="button" className={iconButtonClass} title="Up one folder" aria-label="Up one folder" disabled={state.path === '/'} onClick={() => dispatch({ type: 'up' })}><ArrowUp className="size-3.5" aria-hidden /></button>
-        <button type="button" className={iconButtonClass} title="Reload" aria-label="Reload" onClick={() => void load(true)} disabled={loading}><RefreshCw className={`size-3.5 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`} aria-hidden /></button>
-        <div className="mx-1 flex w-full min-w-0 flex-wrap items-center gap-1 text-xs @md:w-auto @md:flex-1 @md:flex-nowrap">
+        <button type="button" className={`${iconButtonClass} shrink-0`} title="Back" aria-label="Back" disabled={state.index <= 0} onClick={() => dispatch({ type: 'back' })}><ArrowLeft className="size-3.5" aria-hidden /></button>
+        <button type="button" className={`${iconButtonClass} shrink-0`} title="Forward" aria-label="Forward" disabled={state.index >= state.history.length - 1} onClick={() => dispatch({ type: 'forward' })}><ArrowRight className="size-3.5" aria-hidden /></button>
+        <button type="button" className={`${iconButtonClass} shrink-0`} title="Up one folder" aria-label="Up one folder" disabled={state.path === '/'} onClick={() => dispatch({ type: 'up' })}><ArrowUp className="size-3.5" aria-hidden /></button>
+        <button type="button" className={`${iconButtonClass} shrink-0`} title="Reload" aria-label="Reload" onClick={() => void load(true)} disabled={loading}><RefreshCw className={`size-3.5 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`} aria-hidden /></button>
+        <div className="mx-1 flex w-full min-w-0 flex-wrap items-center gap-1 text-xs @md:w-auto @md:flex-1 @md:basis-56 @md:flex-nowrap">
           {crumbs.map((c, i) => (
-            <span key={c.path} className="flex shrink-0 items-center gap-1">
+            <span key={c.path} className="flex min-w-0 shrink items-center gap-1">
               {i > 0 && <span className="text-muted-foreground">/</span>}
-              <button type="button" className="max-w-[12rem] truncate rounded px-1 py-0.5 hover:bg-muted" onClick={() => navigate(c.path)} title={c.path}>{c.name}</button>
+              <button type="button" className="min-w-0 max-w-[12rem] truncate rounded px-1 py-0.5 hover:bg-muted" onClick={() => navigate(c.path)} title={c.path}>{c.name}</button>
             </span>
           ))}
           <input
@@ -765,15 +769,15 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
             onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); e.stopPropagation(); navigate(normalizePath(pathDraft)); } }}
           />
         </div>
-        <button type="button" className={toolbarButtonClass('small', 'outline')} title="Copy the selection" disabled={!state.selection.length} onClick={() => dispatch({ type: 'setClipboard', names: state.selection, source: state.path, mode: 'copy' })}><Clipboard className="size-3.5" aria-hidden /> Copy</button>
-        <button type="button" className={toolbarButtonClass('small', 'outline')} title="Paste into this folder" disabled={!state.clipboard?.names.length} onClick={() => { void pasteClipboard(); }}><Clipboard className="size-3.5" aria-hidden /> Paste</button>
-        {block.upload && <button type="button" className={toolbarButtonClass('small', 'outline')} onClick={() => fileInput.current?.click()}><Upload className="size-3.5" aria-hidden /> Upload</button>}
-        {block.newFolder && <button type="button" className={toolbarButtonClass('small', 'outline')} onClick={() => setPrompt({ kind: 'newFolder', value: 'New folder' })}><FolderPlus className="size-3.5" aria-hidden /> Folder</button>}
-        {block.newFile && <button type="button" className={toolbarButtonClass('small', 'outline')} onClick={() => setPrompt({ kind: 'newFile', value: 'New file' })}><FilePlus className="size-3.5" aria-hidden /> File</button>}
-        {block.search && <button type="button" className={toolbarButtonClass('small', 'outline')} onClick={() => setSearchOpen(true)}><Search className="size-3.5" aria-hidden /> Search</button>}
-        <button type="button" className={iconButtonClass} title="Select all" aria-label="Select all" onClick={() => dispatch({ type: 'selectAll', order })}><Check className="size-3.5" aria-hidden /></button>
-        <button type="button" className={iconButtonClass} title={state.look === 'list' ? 'Grid' : 'List'} aria-label={state.look === 'list' ? 'Grid' : 'List'} onClick={() => dispatch({ type: 'look', look: state.look === 'list' ? 'grid' : 'list' })}>{state.look === 'list' ? <Grid2X2 className="size-3.5" aria-hidden /> : <List className="size-3.5" aria-hidden />}</button>
-        {block.folderSize && <button type="button" className={iconButtonClass} title="More actions" aria-label="More actions" onClick={e => setToolbarMenu({ x: e.clientX, y: e.clientY })}><MoreVertical className="size-3.5" aria-hidden /></button>}
+        <button type="button" className={`${toolbarButtonClass('small', 'outline')} shrink-0`} title="Copy the selection" aria-label="Copy the selection" disabled={!state.selection.length} onClick={() => dispatch({ type: 'setClipboard', names: state.selection, source: state.path, mode: 'copy' })}><Clipboard className="size-3.5" aria-hidden /><span className="hidden @[36rem]:inline">Copy</span></button>
+        <button type="button" className={`${toolbarButtonClass('small', 'outline')} shrink-0`} title="Paste into this folder" aria-label="Paste into this folder" disabled={!state.clipboard?.names.length} onClick={() => { void pasteClipboard(); }}><Clipboard className="size-3.5" aria-hidden /><span className="hidden @[36rem]:inline">Paste</span></button>
+        {block.upload && <button type="button" className={`${toolbarButtonClass('small', 'outline')} shrink-0`} onClick={() => fileInput.current?.click()}><Upload className="size-3.5" aria-hidden /> Upload</button>}
+        {block.newFolder && <button type="button" className={`${toolbarButtonClass('small', 'outline')} shrink-0`} onClick={() => setPrompt({ kind: 'newFolder', value: 'New folder' })}><FolderPlus className="size-3.5" aria-hidden /> Folder</button>}
+        {block.newFile && <button type="button" className={`${toolbarButtonClass('small', 'outline')} shrink-0`} onClick={() => setPrompt({ kind: 'newFile', value: 'New file' })}><FilePlus className="size-3.5" aria-hidden /> File</button>}
+        {block.search && <button type="button" className={`${toolbarButtonClass('small', 'outline')} shrink-0`} onClick={() => setSearchOpen(true)}><Search className="size-3.5" aria-hidden /> Search</button>}
+        <button type="button" className={`${iconButtonClass} shrink-0`} title="Select all" aria-label="Select all" onClick={() => dispatch({ type: 'selectAll', order })}><Check className="size-3.5" aria-hidden /></button>
+        <button type="button" className={`${iconButtonClass} shrink-0`} title={state.look === 'list' ? 'Grid' : 'List'} aria-label={state.look === 'list' ? 'Grid' : 'List'} onClick={() => dispatch({ type: 'look', look: state.look === 'list' ? 'grid' : 'list' })}>{state.look === 'list' ? <Grid2X2 className="size-3.5" aria-hidden /> : <List className="size-3.5" aria-hidden />}</button>
+        {block.folderSize && <button type="button" className={`${iconButtonClass} shrink-0`} title="More actions" aria-label="More actions" onClick={e => setToolbarMenu({ x: e.clientX, y: e.clientY })}><MoreVertical className="size-3.5" aria-hidden /></button>}
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-1 md:flex-nowrap">
         <label className="flex shrink-0 items-center gap-1 text-xs"><input type="checkbox" checked={state.showHidden} onChange={() => dispatch({ type: 'toggleHidden' })} /> Hidden</label>
@@ -959,7 +963,12 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
               <div className="min-h-0 flex-1 overflow-auto rounded border border-border p-2">
                 {!previewAction && <p className="text-xs text-muted-foreground">No preview action is configured.</p>}
                 {previewAction && isImage && previewUrl && <img src={previewUrl} alt={sheet.item.name} className="max-h-[70vh] max-w-full object-contain" />}
-                {previewAction && isPdf && previewUrl && <iframe src={previewUrl} title={sheet.item.name} className="h-[70vh] w-full" />}
+                {previewAction && isPdf && previewUrl && (
+                  <>
+                    <iframe src={previewUrl} title={sheet.item.name} className="h-[70vh] w-full" onError={() => setPdfError(true)} />
+                    <PdfPreviewHint failed={pdfError} />
+                  </>
+                )}
                 {previewAction && isArchive && archiveItems && <ul className="space-y-0.5 text-xs">{archiveItems.map(x => <li key={x.name} className="flex gap-2"><span className="min-w-0 flex-1 truncate">{x.name}</span><span className="text-muted-foreground">{bytes(x.size)}</span></li>)}</ul>}
                 {previewAction && !isImage && !isPdf && !isArchive && (sheetBusy ? <p className="text-xs text-muted-foreground">Loading…</p> : <pre className="whitespace-pre-wrap break-words text-xs">{sheetText ?? ''}</pre>)}
               </div>
@@ -1066,15 +1075,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
         </div>
       )}
 
-      {menu && (
-        <div role="menu" className="fixed z-50 min-w-[10rem] overflow-y-auto rounded-md border border-border bg-card p-1 text-xs shadow-lg" style={{ left: menu.x, top: menu.y, maxHeight: 'calc(100vh - 1rem)' }} onClick={e => e.stopPropagation()}>
-          {rowMenu(menu.item).map((entry, i) => (
-            <button key={i} type="button" role="menuitem" className="flex w-full items-center gap-2 rounded px-2 py-1 text-left hover:bg-muted" onClick={() => { entry.run(); setMenu(null); }}>
-              {entry.icon}{entry.label}
-            </button>
-          ))}
-        </div>
-      )}
+      {menu && <FilesContextMenu x={menu.x} y={menu.y} entries={rowMenu(menu.item)} onClose={() => setMenu(null)} />}
 
       {prompt && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onClick={() => setPrompt(null)}>

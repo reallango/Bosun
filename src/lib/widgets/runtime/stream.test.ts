@@ -107,6 +107,14 @@ describe('stream action validation', () => {
     }
   });
 
+  it('accepts a declared upload conflict exit code and refuses an out-of-range one', () => {
+    const ok = spec({ script: 'download', conflictExitCode: 17 });
+    expect(ok.ok, ok.ok ? '' : ok.error).toBe(true);
+    if (ok.ok) expect(ok.value.actions[0].stream).toMatchObject({ conflictExitCode: 17 });
+    expect(spec({ script: 'download', conflictExitCode: 0 }).ok).toBe(false);
+    expect(spec({ script: 'download', conflictExitCode: 126 }).ok).toBe(false);
+  });
+
   it('accepts an inline preview with a CSP and refuses an unknown disposition', () => {
     const ok = spec({ script: 'download', disposition: 'inline', csp: "default-src 'none'; sandbox" });
     expect(ok.ok, ok.ok ? '' : ok.error).toBe(true);
