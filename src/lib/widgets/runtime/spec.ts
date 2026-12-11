@@ -113,7 +113,7 @@ export const PARAM_HASHES = ['sha512-crypt'] as const;
 export type ParamHash = (typeof PARAM_HASHES)[number];
 
 export type ParamSpec =
-  | { type: 'string'; pattern?: string; values?: string[]; maxLength: number; from?: string; default?: string; description?: string; hash?: ParamHash }
+  | { type: 'string'; pattern?: string; values?: string[]; maxLength: number; from?: string; default?: string; description?: string; hash?: ParamHash; allowControl?: boolean }
   | { type: 'number'; min: number; max: number; integer: boolean; from?: string; default?: number; description?: string }
   | { type: 'boolean'; from?: string; default?: boolean; description?: string }
   /** Several lines of text (a settings blob, a compose file) for script actions; newlines are allowed, every other control character is not. */

@@ -55,6 +55,13 @@ describe('validating parameter values', () => {
   it('validates the default with the same rules as any value', () => {
     expect(() => validateParamValues({ bad: { type: 'number', min: 1, max: 2, integer: true, default: 5 } }, {})).toThrow(/between 1 and 2/);
   });
+
+  it('lets a string parameter opt in to control characters, but never NUL', () => {
+    const path = { type: 'string', pattern: '^/[\\s\\S]*$', maxLength: 100, allowControl: true } as const;
+    expect(validateParamValues({ path }, { path: '/tmp/new\nline' })).toEqual({ path: '/tmp/new\nline' });
+    expect(validateParamValues({ path }, { path: '/tmp/tab\there' })).toEqual({ path: '/tmp/tab\there' });
+    expect(() => validateParamValues({ path }, { path: '/tmp/bad\x00name' })).toThrow(/control characters/);
+  });
 });
 
 describe('building a script invocation', () => {

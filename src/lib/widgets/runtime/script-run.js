@@ -70,7 +70,8 @@ function validateOne(name, spec, value) {
   }
   if (typeof value !== 'string') throw new ParamError(`${name} must be text`);
   if (value.length === 0 || value.length > spec.maxLength) throw new ParamError(`${name} must be 1-${spec.maxLength} characters`);
-  if (CONTROL_RE.test(value)) throw new ParamError(`${name} contains control characters`);
+  // A path may opt in to newlines and other control characters; NUL can never reach an environment variable.
+  if (spec.allowControl ? value.includes('\x00') : CONTROL_RE.test(value)) throw new ParamError(`${name} contains control characters`);
   if (spec.values && !spec.values.includes(value)) throw new ParamError(`${name} must be one of: ${spec.values.join(', ')}`);
   if (spec.pattern && !new RegExp(spec.pattern).test(value)) throw new ParamError(`${name} has an invalid format`);
   return value;

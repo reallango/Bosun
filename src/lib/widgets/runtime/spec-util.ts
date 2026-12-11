@@ -133,6 +133,7 @@ export function validateParam(name: string, raw: unknown, where: string): Valida
   const description = raw.description === undefined ? undefined : text(raw.description, 200);
   if (description === null) return fail(`${where}: parameter "${name}": description is too long`);
   const common = { ...(from ? { from } : {}), ...(description ? { description } : {}) };
+  if (raw.allowControl !== undefined && raw.type !== 'string') return fail(`${where}: "allowControl" is only for string parameters`);
   // `hash` transforms the validated value before a script receives it (a password becomes its $6$ hash in core).
   let hash: 'sha512-crypt' | undefined;
   if (raw.hash !== undefined) {
@@ -175,8 +176,16 @@ export function validateParam(name: string, raw: unknown, where: string): Valida
       pattern = raw.pattern;
     }
     if (!pattern && !values) return fail(`${where}: string parameter "${name}" needs an anchored "pattern" or a list of "values"`);
+    // Level 29: a path parameter may opt out of the default control-character refusal. It still cannot carry NUL,
+    // and the package must state an explicit pattern so the opt-in is visible at review time.
+    let allowControl: boolean | undefined;
+    if (raw.allowControl !== undefined) {
+      if (typeof raw.allowControl !== 'boolean') return fail(`${where}: "allowControl" of "${name}" must be true or false`);
+      if (raw.allowControl && !pattern) return fail(`${where}: "allowControl" of "${name}" needs an explicit "pattern"`);
+      allowControl = raw.allowControl;
+    }
     if (dflt !== undefined && (typeof dflt !== 'string' || dflt.length === 0 || dflt.length > maxLength || (pattern && !new RegExp(pattern).test(dflt)) || (values && !values.includes(dflt)))) return fail(`${where}: default of "${name}" does not satisfy its own rules`);
-    return { ok: true, value: { type: 'string', maxLength, ...(pattern ? { pattern } : {}), ...(values ? { values } : {}), ...common, ...(hash ? { hash } : {}), ...(dflt !== undefined ? { default: dflt as string } : {}) } };
+    return { ok: true, value: { type: 'string', maxLength, ...(pattern ? { pattern } : {}), ...(values ? { values } : {}), ...common, ...(hash ? { hash } : {}), ...(allowControl ? { allowControl: true } : {}), ...(dflt !== undefined ? { default: dflt as string } : {}) } };
   }
   if (raw.type === 'text') {
     const maxLength = intIn(raw.maxLength, 1, 65536, 8000);
