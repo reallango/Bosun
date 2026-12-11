@@ -317,7 +317,8 @@ describe('OS Update Check, Unraid spec and view', () => {
   });
 
   it('shows the unsupported warning and never "System up to date"', () => {
-    expect(evalCond(unsupported.when, { data: { supported: false, note: 'No supported package manager was found' } })).toBe(true);
+    expect(evalCond(unsupported.when, { data: { supported: false, note: 'No supported package manager was found' }, config: { look: 'details' } })).toBe(true);
+    expect(evalCond(unsupported.when, { data: { supported: false, note: 'No supported package manager was found' }, config: { look: 'tiles' } })).toBe(false);
     expect(evalCond(upToDate.when, { data: { supported: false, updatesAvailable: 0 }, config: { look: 'details' } })).toBe(false);
     expect(evalCond(upToDate.when, { data: { supported: true, updatesAvailable: 0 }, config: { look: 'details' } })).toBe(true);
     expect(evalCond(upToDate.when, { data: { updatesAvailable: 0 }, config: { look: 'details' } })).toBe(true);
