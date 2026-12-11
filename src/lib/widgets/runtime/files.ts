@@ -31,6 +31,8 @@ export interface FileListing {
   truncated?: boolean;
   /** Free and total bytes of the filesystem, for the footer. */
   free?: number;
+  fsTotal?: number;
+  /** The number of entries in the folder when the host could count them (even if the listing was cut short). */
   total?: number;
   error?: string;
 }
@@ -108,6 +110,54 @@ export function parentPath(path: string): string {
   if (p === '/') return '/';
   const cut = p.lastIndexOf('/');
   return cut <= 0 ? '/' : p.slice(0, cut);
+}
+
+/** The action shape this helper reads: only the parameter names matter. */
+export interface FilesActionLike {
+  params?: Record<string, unknown>;
+}
+
+export interface FilesParamsInput {
+  /** The folder shown in the browser. */
+  path: string;
+  selected: FileItem[];
+  target?: FileItem | null;
+  /** Values the caller fills in (a new name, a destination folder, a mode ...). An explicit undefined skips the convention. */
+  extra?: Record<string, unknown>;
+  /** Action parameter -> instance setting key. */
+  argMap?: Record<string, string>;
+  config?: Record<string, unknown>;
+}
+
+/**
+ * The parameters the files block sends an action, from its conventions: `path`, `name`, `paths`, `to`, `dir`,
+ * `recursive` and `overwrite`. Kept here (not inside the React component) so the manifest contract test can call the
+ * same function with the same values the browser sends.
+ */
+export function filesActionParams(action: FilesActionLike, input: FilesParamsInput): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const extra = input.extra ?? {};
+  const argMap = input.argMap ?? {};
+  const config = input.config ?? {};
+  const chosen = input.target ? [input.target] : input.selected;
+  for (const name of Object.keys(action.params ?? {})) {
+    if (name in extra) {
+      if (extra[name] !== undefined) out[name] = extra[name];
+      continue;
+    }
+    if (name in argMap) {
+      const v = config[argMap[name]];
+      if (v !== undefined && v !== null && String(v) !== '') { out[name] = String(v); continue; }
+    }
+    if (name === 'path') out[name] = input.target ? joinPath(input.path, input.target.name) : input.path;
+    else if (name === 'name') out[name] = input.target ? input.target.name : chosen[0]?.name;
+    else if (name === 'paths') out[name] = (chosen.length ? chosen : input.target ? [input.target] : []).map(i => joinPath(input.path, i.name)).join('\n');
+    else if (name === 'to') out[name] = input.path;
+    else if (name === 'dir') out[name] = input.path;
+    else if (name === 'recursive') out[name] = false;
+    else if (name === 'overwrite') out[name] = false;
+  }
+  return out;
 }
 
 export function joinPath(dir: string, name: string): string {

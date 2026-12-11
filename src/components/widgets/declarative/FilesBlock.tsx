@@ -10,7 +10,7 @@ import type { Block } from '@/lib/widgets/runtime/spec-v2';
 import type { ViewContext } from '@/lib/widgets/runtime/layout';
 import type { PublicActionLike } from '@/lib/widgets/runtime/layout';
 import {
-  breadcrumbs, createFilesState, dropDirectory, dropProblem, filesReducer, joinPath, normalizePath, pathFromSearch,
+  breadcrumbs, createFilesState, dropDirectory, dropProblem, filesActionParams, filesReducer, joinPath, normalizePath, pathFromSearch,
   selectedItems, setPathInSearch, visibleItems, type FileItem, type FileListing, type FileSort,
 } from '@/lib/widgets/runtime/files';
 import { useWidgetSize } from '@/components/dashboard/widget-size';
@@ -132,26 +132,9 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   }, [ui.actions, elevated, block.elevated]);
 
   /** The parameters an action declares, filled from the browser's conventions (path, name, paths, to, dir). */
-  const paramsFor = useCallback((action: PublicActionLike, target?: FileItem | null, extra: Record<string, unknown> = {}): Record<string, unknown> => {
-    const out: Record<string, unknown> = {};
-    const names = Object.keys(action.params ?? {});
-    const chosen = target ? [target] : selected;
-    for (const name of names) {
-      if (name in extra) { if (extra[name] !== undefined) out[name] = extra[name]; continue; }
-      if (name in argMap) {
-        const v = config[argMap[name]];
-        if (v !== undefined && v !== null && String(v) !== '') { out[name] = String(v); continue; }
-      }
-      if (name === 'path') out[name] = target ? joinPath(state.path, target.name) : state.path;
-      else if (name === 'name') out[name] = target ? target.name : chosen[0]?.name;
-      else if (name === 'paths') out[name] = (chosen.length ? chosen : target ? [target] : []).map(i => joinPath(state.path, i.name)).join('\n');
-      else if (name === 'to') out[name] = state.path;
-      else if (name === 'dir') out[name] = state.path;
-      else if (name === 'recursive') out[name] = false;
-      else if (name === 'overwrite') out[name] = false;
-    }
-    return out;
-  }, [selected, state.path, argMap, config]);
+  const paramsFor = useCallback((action: PublicActionLike, target?: FileItem | null, extra: Record<string, unknown> = {}): Record<string, unknown> =>
+    filesActionParams(action, { path: state.path, selected, target, extra, argMap, config }),
+  [selected, state.path, argMap, config]);
 
   const loadDataset = ui.loadDataset;
   const load = useCallback(async () => {
@@ -443,13 +426,16 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
 
   const rowMenu = (item: FileItem) => {
     const entries: { label: string; icon: React.ReactNode; run: () => void }[] = [];
+    const seen = new Set<string>();
     const add = (id: string | undefined, label: string, icon: React.ReactNode, fn: (a: PublicActionLike) => void) => {
       const a = actionOf(id);
-      if (a) entries.push({ label, icon, run: () => fn(a) });
+      if (!a || seen.has(a.id)) return;
+      seen.add(a.id);
+      entries.push({ label, icon, run: () => fn(a) });
     };
     if (item.kind === 'dir') entries.push({ label: 'Open', icon: <Folder className="size-3.5" aria-hidden />, run: () => openItem(item) });
     add(block.open, 'Open', <Eye className="size-3.5" aria-hidden />, a => run(a, item));
-    if (block.previewStream) entries.push({ label: 'Preview', icon: <Eye className="size-3.5" aria-hidden />, run: () => { setSheet({ item, mode: 'preview' }); setSheetText(null); setSheetHash(null); } });
+    if (block.previewStream) entries.push({ label: 'Quick preview', icon: <Eye className="size-3.5" aria-hidden />, run: () => { setSheet({ item, mode: 'preview' }); setSheetText(null); setSheetHash(null); } });
     add(block.preview, 'Preview', <Eye className="size-3.5" aria-hidden />, a => run(a, item));
     entries.push({ label: 'Details', icon: <Info className="size-3.5" aria-hidden />, run: () => { setSheet({ item, mode: 'details' }); setSheetText(null); setSheetHash(null); } });
     add(block.edit, 'Edit', <Pencil className="size-3.5" aria-hidden />, a => run(a, item));
@@ -483,14 +469,14 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const anyUpload = uploads.some(u => u.status === 'uploading' || u.status === 'queued');
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col gap-2" onKeyDown={onKeyDown} tabIndex={-1}>
+    <div className="@container flex min-h-0 flex-1 flex-col gap-2" onKeyDown={onKeyDown} tabIndex={-1}>
       {/* Toolbar: navigation, path, sort/filter, hidden, look and the actions this person may use. */}
       <div className="flex shrink-0 flex-wrap items-center gap-1">
         <button type="button" className={iconButtonClass} title="Back" aria-label="Back" disabled={state.index <= 0} onClick={() => dispatch({ type: 'back' })}><ArrowLeft className="size-3.5" aria-hidden /></button>
         <button type="button" className={iconButtonClass} title="Forward" aria-label="Forward" disabled={state.index >= state.history.length - 1} onClick={() => dispatch({ type: 'forward' })}><ArrowRight className="size-3.5" aria-hidden /></button>
         <button type="button" className={iconButtonClass} title="Up one folder" aria-label="Up one folder" disabled={state.path === '/'} onClick={() => dispatch({ type: 'up' })}><ArrowUp className="size-3.5" aria-hidden /></button>
         <button type="button" className={iconButtonClass} title="Reload" aria-label="Reload" onClick={() => void load()} disabled={loading}><RefreshCw className={`size-3.5 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`} aria-hidden /></button>
-        <div className="mx-1 flex min-w-0 flex-1 items-center gap-1 overflow-x-auto text-xs">
+        <div className="mx-1 flex w-full min-w-0 items-center gap-1 overflow-x-auto text-xs @md:w-auto @md:flex-1">
           {crumbs.map((c, i) => (
             <span key={c.path} className="flex shrink-0 items-center gap-1">
               {i > 0 && <span className="text-muted-foreground">/</span>}
@@ -512,13 +498,13 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
         <button type="button" className={iconButtonClass} title="Select all" aria-label="Select all" onClick={() => dispatch({ type: 'selectAll', order })}><Check className="size-3.5" aria-hidden /></button>
         <button type="button" className={iconButtonClass} title={state.look === 'list' ? 'Grid' : 'List'} aria-label={state.look === 'list' ? 'Grid' : 'List'} onClick={() => dispatch({ type: 'look', look: state.look === 'list' ? 'grid' : 'list' })}>{state.look === 'list' ? <Grid2X2 className="size-3.5" aria-hidden /> : <List className="size-3.5" aria-hidden />}</button>
       </div>
-      <div className="flex shrink-0 flex-wrap items-center gap-1 sm:flex-nowrap">
+      <div className="flex shrink-0 flex-wrap items-center gap-1">
         <label className="flex shrink-0 items-center gap-1 text-xs"><input type="checkbox" checked={state.showHidden} onChange={() => dispatch({ type: 'toggleHidden' })} /> Hidden</label>
         <select className={`${inputClass} w-auto shrink-0`} value={state.sort} aria-label="Sort by" onChange={e => dispatch({ type: 'sort', sort: e.target.value as 'name' | 'size' | 'modified' | 'type' })}>
           <option value="name">Name</option><option value="size">Size</option><option value="modified">Modified</option><option value="type">Type</option>
         </select>
         <label className="flex shrink-0 items-center gap-1 text-xs"><input type="checkbox" checked={state.direction === 'desc'} onChange={() => dispatch({ type: 'sort', sort: state.sort })} /> Desc</label>
-        <input className={`${inputClass} w-32 shrink-0 sm:w-44`} placeholder="Filter…" value={state.filter} onChange={e => dispatch({ type: 'filter', value: e.target.value })} aria-label="Filter by name" />
+        <input className={`${inputClass} min-w-[8rem] flex-1 @sm:max-w-xs`} placeholder="Filter…" value={state.filter} onChange={e => dispatch({ type: 'filter', value: e.target.value })} aria-label="Filter by name" />
       </div>
       {elevated && <div role="status" className="shrink-0 rounded border border-amber-400 bg-amber-50 px-2 py-1 text-xs font-medium text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200">Elevated: actions run through the service account and ask for confirmation.</div>}
       {state.clipboard && (
@@ -592,7 +578,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
                 onDragOver={e => { if (item.kind === 'dir') { e.preventDefault(); setDragOver(item.name); } }}
                 onDragLeave={() => setDragOver(null)}
                 onDrop={e => { if (item.kind === 'dir') { e.preventDefault(); e.stopPropagation(); onDropRows(item); } }}
-                onContextMenu={e => { e.preventDefault(); dispatch({ type: 'click', name: item.name, order }); setMenu({ x: e.clientX, y: e.clientY, item }); }}
+                onContextMenu={e => { e.preventDefault(); dispatch({ type: 'click', name: item.name, order }); setMenu({ x: Math.max(8, Math.min(e.clientX, window.innerWidth - 180)), y: Math.max(8, Math.min(e.clientY, window.innerHeight - 360)), item }); }}
                 onClick={e => dispatch({ type: 'click', name: item.name, order, shift: e.shiftKey, meta: e.ctrlKey || e.metaKey })}
                 onDoubleClick={() => openItem(item)}
                 className={
@@ -602,13 +588,13 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
                 }
               >
                 <Icon className={`size-4 shrink-0 ${item.kind === 'dir' ? 'text-primary' : 'text-muted-foreground'}`} aria-hidden />
-                <span className="min-w-0 flex-1 truncate" title={item.target ? `${item.name} → ${item.target}` : item.name}>{item.name}</span>
+                <span className="min-w-[6rem] flex-1 truncate" title={item.target ? `${item.name} → ${item.target}` : item.name}>{item.name}</span>
                 {state.look === 'list' ? (
                   <>
-                    <span className="hidden w-20 shrink-0 items-center gap-1 overflow-hidden sm:flex">{badges}</span>
+                    <span className="hidden w-20 shrink-0 items-center gap-1 overflow-hidden @md:flex">{badges}</span>
                     <span className="w-20 shrink-0 text-right tabular-nums text-muted-foreground">{item.kind === 'dir' ? '' : bytes(item.size)}</span>
-                    <span className="hidden w-36 shrink-0 truncate text-muted-foreground sm:block">{when(item.modified)}</span>
-                    <span className="hidden w-24 shrink-0 truncate text-muted-foreground md:block">{item.mode ?? ''}</span>
+                    <span className="hidden w-36 shrink-0 truncate text-muted-foreground @xl:block">{when(item.modified)}</span>
+                    <span className="hidden w-24 shrink-0 truncate text-muted-foreground @2xl:block">{item.mode ?? ''}</span>
                   </>
                 ) : badges}
               </div>
@@ -621,7 +607,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
       {/* Footer: selection count and free space. */}
       <div className="flex shrink-0 flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
         <span>{state.selection.length ? `${state.selection.length} selected` : `${shown.length} item${shown.length === 1 ? '' : 's'}`}</span>
-        {listing?.free !== undefined && listing.total !== undefined && <span>· {bytes(listing.free)} free of {bytes(listing.total)}</span>}
+        {listing?.free !== undefined && listing.fsTotal !== undefined && <span>· {bytes(listing.free)} free of {bytes(listing.fsTotal)}</span>}
         {single && <span className="truncate">· {single.kind === 'dir' ? 'folder' : bytes(single.size)}{single.owner ? ` · ${single.owner}` : ''}</span>}
         {anyUpload && <span className="flex items-center gap-1"><Loader2 className="size-3 animate-spin motion-reduce:animate-none" aria-hidden /> uploading</span>}
       </div>
@@ -683,7 +669,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
       )}
 
       {menu && (
-        <div role="menu" className="fixed z-50 min-w-[10rem] rounded-md border border-border bg-card p-1 text-xs shadow-lg" style={{ left: menu.x, top: menu.y }} onClick={e => e.stopPropagation()}>
+        <div role="menu" className="fixed z-50 min-w-[10rem] overflow-y-auto rounded-md border border-border bg-card p-1 text-xs shadow-lg" style={{ left: menu.x, top: menu.y, maxHeight: 'calc(100vh - 1rem)' }} onClick={e => e.stopPropagation()}>
           {rowMenu(menu.item).map((entry, i) => (
             <button key={i} type="button" role="menuitem" className="flex w-full items-center gap-2 rounded px-2 py-1 text-left hover:bg-muted" onClick={() => { entry.run(); setMenu(null); }}>
               {entry.icon}{entry.label}

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  baseName, breadcrumbs, createFilesState, dropDirectory, dropProblem, filesReducer, isSameOrInside, joinPath,
+  baseName, breadcrumbs, createFilesState, dropDirectory, dropProblem, filesActionParams, filesReducer, isSameOrInside, joinPath,
   normalizePath, parentPath, pathFromSearch, selectedItems, setPathInSearch, sortItems, visibleItems,
   type FileItem,
 } from './files';
@@ -179,5 +179,24 @@ describe('the files layout block', () => {
     expect(spec({ type: 'files', dataset: 'list', actions: [] }).ok).toBe(false);
     expect(spec({ type: 'files', dataset: 'list', archiveList: 'bad name' }).ok).toBe(false);
     expect(spec({ type: 'files', dataset: 'list', elevated: { act: 'nope' } }).ok).toBe(false);
+  });
+});
+
+
+describe('the parameters the block sends an action', () => {
+  const action = { params: { path: {}, name: {}, paths: {}, to: {}, dir: {}, recursive: {}, overwrite: {} } };
+  it('fills a row action from the target and a bulk action from the selection', () => {
+    expect(filesActionParams(action, { path: '/srv', selected: [], target: { name: 'a.txt', kind: 'file' } }))
+      .toMatchObject({ path: '/srv/a.txt', name: 'a.txt', paths: '/srv/a.txt', to: '/srv', dir: '/srv', recursive: false, overwrite: false });
+    expect(filesActionParams(action, { path: '/srv', selected: items.slice(0, 2) }))
+      .toMatchObject({ path: '/srv', name: 'b.txt', paths: '/srv/b.txt\n/srv/a', to: '/srv', dir: '/srv' });
+  });
+  it('lets the caller override a convention and skip one with an explicit undefined', () => {
+    expect(filesActionParams(action, { path: '/srv', selected: [], target: { name: 'a.txt', kind: 'file' }, extra: { to: '/srv/sub', paths: undefined } }))
+      .toEqual({ path: '/srv/a.txt', name: 'a.txt', to: '/srv/sub', dir: '/srv', recursive: false, overwrite: false });
+    expect(filesActionParams({ params: { group: {} } }, { path: '/srv', selected: [], extra: { group: '' } })).toEqual({ group: '' });
+  });
+  it('takes an argument from the instance setting when one is mapped', () => {
+    expect(filesActionParams({ params: { jail: {} } }, { path: '/srv', selected: [], argMap: { jail: 'root' }, config: { root: '/data' } })).toEqual({ jail: '/data' });
   });
 });
