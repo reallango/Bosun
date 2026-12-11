@@ -131,7 +131,7 @@ esac
 [ "$free" -ge 3221225472 ] || fail "Only $free bytes are free on $BOOT; at least 3 GiB is needed"
 
 if command -v pgrep >/dev/null 2>&1; then
-  if pgrep -f 'scripts/plugin' >/dev/null 2>&1 || pgrep -f 'unRAIDServer' >/dev/null 2>&1; then
+  if pgrep -f 'dynamix.plugin.manager/scripts/plugin' >/dev/null 2>&1 || pgrep -f 'unzip .*unRAIDServer' >/dev/null 2>&1; then
     fail "Another Unraid plugin operation is running; wait for it to finish"
   fi
 fi

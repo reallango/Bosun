@@ -391,7 +391,12 @@ esac
   const setup = () => {
     resetState();
     fake('id', 'printf "0\\n"');
-    fake('pgrep', 'exit 1');
+    fake('pgrep', `printf '%s\\n' "$*" >> "$BOSUN_FAKE_CALLS"
+case "$*" in
+  *"dynamix.plugin.manager/scripts/plugin"*) exit "\${BOSUN_FAKE_PGREP_PLUGIN:-1}" ;;
+  *"unzip .*unRAIDServer"*) exit "\${BOSUN_FAKE_PGREP_UNZIP:-1}" ;;
+  *) exit 1 ;;
+esac`);
     fake('df', `printf 'Filesystem 1B-blocks Used Available Capacity Mounted on\\n/dev/sda1 99999999999 0 %s 100 /boot\\n' "\${BOSUN_FAKE_FREE:-99999999999}"`);
     fake('curl', curlBody);
     fake('plugin', pluginBody);
@@ -477,9 +482,11 @@ esac
   });
 
   it.skipIf(!hasSh)('refuses while another plugin operation is running or an interrupted run left its folder', () => {
-    fake('pgrep', 'exit 0');
-    expectRefusal(run({ target }), /Another Unraid plugin operation is running/);
-    fake('pgrep', 'exit 1');
+    expectRefusal(run({ target }, { BOSUN_FAKE_PGREP_UNZIP: '0' }), /Another Unraid plugin operation is running/);
+    expect(calls()).toMatch(/^-f dynamix\.plugin\.manager\/scripts\/plugin$/m);
+    expect(calls()).toMatch(/^-f unzip \.\*unRAIDServer$/m);
+    const clean = run({ target }, { BOSUN_UNRAID_DRY_RUN: '1' });
+    expect(lines(clean.stdout).at(-1)).toMatch(/^DONE Dry run finished/);
     fs.mkdirSync(path.join(boot, 'unRAIDServer'));
     expectRefusal(run({ target }), /unRAIDServer exists from an interrupted update/);
   });
