@@ -65,18 +65,24 @@ describe('platform switch on the first poll', () => {
   const platformStmt = (opts?: { switchPlatform?: string | null }) =>
     buildPollStatements('srv', snap, NOW, undefined, opts).filter((x: { sql: string }) => /SET platform/.test(x.sql));
 
-  it('moves a host with no OS yet to the package the system section names, before the OS fields are written', () => {
+  it('moves a host still on the default platform to the package the system section names, before the OS fields are written', () => {
     const all = buildPollStatements('srv', snap, NOW, undefined, { switchPlatform: 'freebsd' });
     const i = all.findIndex((x: { sql: string }) => /SET platform/.test(x.sql));
     const j = all.findIndex((x: { sql: string }) => /os_type = \?/.test(x.sql));
     expect(i).toBeGreaterThanOrEqual(0);
     expect(i).toBeLessThan(j);
-    expect(all[i].sql).toMatch(/os_type IS NULL/);
-    expect(all[i].params).toEqual(['freebsd', 'srv', 'freebsd']);
+    // Existing Unraid hosts are `linux` with an os_type already set, so the rule must not require os_type IS NULL.
+    expect(all[i].sql).not.toMatch(/os_type IS NULL/);
+    expect(all[i].sql).toMatch(/COALESCE\(platform, 'linux'\) = 'linux'/);
+    expect(all[i].params).toEqual(['freebsd', 'srv']);
   });
 
   it('writes nothing about the platform when no other package is named', () => {
     expect(platformStmt()).toEqual([]);
     expect(platformStmt({ switchPlatform: null })).toEqual([]);
+  });
+
+  it('never moves a host to the default linux package', () => {
+    expect(platformStmt({ switchPlatform: 'linux' })).toEqual([]);
   });
 });

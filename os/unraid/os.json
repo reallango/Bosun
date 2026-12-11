@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "id": "unraid",
+  "name": "Unraid",
+  "version": "1.0.0",
+  "requires": { "api": 4 },
+  "extends": "linux",
+  "family": "posix",
+  "label": "Unraid",
+  "icon": "terminal"
+}

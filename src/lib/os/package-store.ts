@@ -12,7 +12,7 @@
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import type { OsManifest } from './adapter';
 import { osApiLevelProblem } from './api-level';
-import { compareVersions, filesReader, hashPackageContent, loadImageOsPackages, validateOsManifest } from './loader';
+import { compareVersions, extendedFilesReader, hashPackageContent, loadImageOsPackages, loadOsPackages, validateOsManifest } from './loader';
 import { osHistoryStatements, type OsPackageSource } from './package-history';
 import { clearAdapterCache } from './registry';
 import { refreshOsPackagesNow } from './web-source';
@@ -66,7 +66,7 @@ function toInstalled(row: Record<string, unknown>): InstalledOsPackage | null {
   let raw: unknown;
   try { raw = JSON.parse(String(row.manifest)); } catch { return null; }
   const source: OsPackageSource = row.source === 'bundled' ? 'bundled' : row.source === 'github' ? 'github' : 'upload';
-  const checked = validateOsManifest(raw, { source, checkApi: false });
+  const checked = validateOsManifest(raw, { source, checkApi: false, resolved: true });
   if (!checked.ok) return null;
   return {
     id: String(row.id), name: String(row.name), version: String(row.version),
@@ -143,7 +143,11 @@ export async function installOsPackage(opts: OsInstallOptions): Promise<OsInstal
   const { manifest, files } = opts;
   const apiProblem = osApiLevelProblem(manifest.requires);
   if (apiProblem) throw new OsPackageError(apiProblem, 422, 'NEWER_BOSUN_REQUIRED');
-  const checked = validateOsManifest(manifest, { source: opts.source, readFile: filesReader(files) });
+  const checked = validateOsManifest(manifest, {
+    source: opts.source,
+    readFile: extendedFilesReader(files, manifest),
+    resolveParent: (id) => loadOsPackages().find(p => p.id === id)?.manifest ?? null,
+  });
   if (!checked.ok) throw new OsPackageError(checked.error, 400, 'INVALID_MANIFEST');
 
   const floorProblem = uploadFloorProblem(imageFloorVersion(manifest.id), manifest.version, opts.source);

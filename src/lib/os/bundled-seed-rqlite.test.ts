@@ -81,15 +81,21 @@ beforeEach(() => {
 
 describe('seedBundledOsPackages against rqlite', () => {
   it('installs every built-in into an empty database as protected bundled packages', async () => {
-    db.cluster.minimum = 3;
+    db.cluster.minimum = 4;
     await seedBundledOsPackages();
-    expect(Array.from(db.rows.keys()).sort()).toEqual(['freebsd', 'linux', 'windows']);
+    expect(Array.from(db.rows.keys()).sort()).toEqual(['freebsd', 'linux', 'unraid', 'windows']);
     for (const row of Array.from(db.rows.values())) {
       expect(row.source).toBe('bundled');
       expect(row.protected).toBe(1);
-      expect(row.version).toBe(row.id === 'freebsd' ? '1.3.2' : '1.1.0');
+      expect(row.version).toBe(row.id === 'freebsd' ? '1.3.2' : row.id === 'unraid' ? '1.0.0' : '1.1.0');
     }
-    expect(db.batches).toHaveLength(3);
+    expect(db.batches).toHaveLength(4);
+  });
+
+  it('defers the extends package while the cluster is at OS level 3', async () => {
+    db.cluster.minimum = 3;
+    await seedBundledOsPackages();
+    expect(Array.from(db.rows.keys()).sort()).toEqual(['freebsd', 'linux', 'windows']);
   });
 
   it('upgrades an older bundled package and records the replaced version', async () => {

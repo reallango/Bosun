@@ -5,7 +5,7 @@ import { requirePermission } from '@/lib/permissions/authorize';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { readZip, ZipError } from '@/lib/widgets/zip';
 import { validateFiles } from '@/lib/widgets/package-manifest';
-import { validateOsManifest } from '@/lib/os/loader';
+import { loadOsPackages, readOsFile, validateOsManifest } from '@/lib/os/loader';
 import { installOsPackage, getInstalledOsPackage } from '@/lib/os/package-store';
 import { buildOsImportReview, createReviewToken, verifyReviewToken, zipHash } from '@/lib/os/import-review';
 
@@ -54,6 +54,27 @@ function zipReader(files: Record<string, Buffer>): (relPath: string) => string {
   };
 }
 
+/** The zip's own files first, then the installed parent's when the package `extends` another. */
+function extendedZipReader(files: Record<string, Buffer>, raw: unknown): (relPath: string) => string {
+  const own = zipReader(files);
+  const parent = raw && typeof raw === 'object' && typeof (raw as { extends?: unknown }).extends === 'string'
+    ? String((raw as { extends: string }).extends)
+    : null;
+  return (relPath) => {
+    try {
+      return own(relPath);
+    } catch (err) {
+      if (!parent) throw err;
+      return readOsFile(parent, relPath);
+    }
+  };
+}
+
+/** The installed or bundled parent manifest of an `extends` package, or null. */
+function resolveOsParent(id: string): object | null {
+  return loadOsPackages().find(p => p.id === id)?.manifest ?? null;
+}
+
 export async function POST(request: NextRequest) {
   const auth = await requireUserOrFullKey(request, 'admin');
   if (auth instanceof NextResponse) return auth;
@@ -70,7 +91,7 @@ export async function POST(request: NextRequest) {
     if ('error' in parsed) return fail(parsed.error, parsed.status, parsed.code);
 
     // Structure first (without the source rules, so the review can warn about a normalizer an import may not use).
-    const structure = validateOsManifest(parsed.raw, { readFile: zipReader(parsed.files) });
+    const structure = validateOsManifest(parsed.raw, { readFile: extendedZipReader(parsed.files, parsed.raw), resolveParent: resolveOsParent });
     if (!structure.ok) return fail(structure.error, 422, 'INVALID_MANIFEST');
     const files = validateFiles(parsed.files);
     if (!files.ok) return fail(files.error, 422, 'INVALID_FILES');
@@ -92,7 +113,7 @@ export async function POST(request: NextRequest) {
       return fail('The zip does not match what was reviewed. Review it again.', 409, 'REVIEW_MISMATCH');
     }
     // Full validation, including the source rules (only the canonical normalizer for an import).
-    const checked = validateOsManifest(parsed.raw, { source: 'upload', readFile: zipReader(parsed.files) });
+    const checked = validateOsManifest(parsed.raw, { source: 'upload', readFile: extendedZipReader(parsed.files, parsed.raw), resolveParent: resolveOsParent });
     if (!checked.ok) return fail(checked.error, 422, 'INVALID_MANIFEST');
 
     const result = await installOsPackage({ manifest: checked.value, files: files.value, source: 'upload', userId: auth.userId });
