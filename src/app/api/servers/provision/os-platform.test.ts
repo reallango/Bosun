@@ -25,7 +25,7 @@ describe('provision platform validation', () => {
     const res = await provision({ hostname: 'bsd.test', admin_username: 'root', admin_password: 'secret', platform: 'openbsd' });
     expect(res.status).toBe(400);
     expect((await res.json()).error).toEqual({
-      message: 'Unknown platform "openbsd" (available: freebsd, linux, windows)', code: 'VALIDATION_ERROR',
+      message: 'Unknown platform "openbsd" (available: freebsd, linux, unraid, windows)', code: 'VALIDATION_ERROR',
     });
   });
 
@@ -33,7 +33,7 @@ describe('provision platform validation', () => {
     const res = await provision({ server_id: 's1', admin_username: 'root', admin_password: 'secret' });
     expect(res.status).toBe(409);
     expect((await res.json()).error).toEqual({
-      message: 'Unknown platform "openbsd" (available: freebsd, linux, windows)', code: 'UNKNOWN_PLATFORM',
+      message: 'Unknown platform "openbsd" (available: freebsd, linux, unraid, windows)', code: 'UNKNOWN_PLATFORM',
     });
   });
 });

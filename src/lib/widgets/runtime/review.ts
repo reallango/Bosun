@@ -7,6 +7,8 @@ import crypto from 'crypto';
 import type { PackageManifest, PackageFiles } from '@/lib/widgets/package-manifest';
 import type { ScriptSpec } from '@/lib/widgets/runtime/spec-v2';
 import { includePathsFor } from '@/lib/widgets/runtime/script-compose';
+import { scriptFileFor } from '@/lib/widgets/runtime/legacy-keys';
+import { listAdapters } from '@/lib/os/registry';
 
 export interface ReviewCommand {
   /** What triggers it: "data" (runs when the widget refreshes) or the action label. */
@@ -69,10 +71,20 @@ function fileEntry(platform: string, file: string, files?: PackageFiles): Review
 
 function scriptFiles(s: ScriptSpec, files?: PackageFiles): ReviewScriptFile[] {
   const out: ReviewScriptFile[] = [];
-  for (const [platform, file] of Object.entries(s.files ?? {})) {
-    if (!file) continue;
-    for (const fragment of includePathsFor(s, platform)) out.push(fileEntry(platform, fragment, files));
+  const seen = new Set<string>();
+  const add = (platform: string, file: string) => {
+    const key = `${platform}\0${file}`;
+    if (seen.has(key)) return;
+    seen.add(key);
     out.push(fileEntry(platform, file, files));
+  };
+  // A platform that inherits another's file (Unraid -> Linux) runs it too, so the review lists it under both ids.
+  const platforms = new Set([...Object.keys(s.files ?? {}), ...listAdapters().map(a => a.id)]);
+  for (const platform of Array.from(platforms)) {
+    const file = scriptFileFor(s, platform);
+    if (!file) continue;
+    for (const fragment of includePathsFor(s, platform)) add(platform, fragment);
+    add(platform, file);
   }
   return out;
 }

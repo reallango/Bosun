@@ -120,6 +120,9 @@ describe('included fragments in a package', () => {
     expect(review.widgets[0].scripts[0].files.map(f => [f.platform, f.file])).toEqual([
       ['linux', 'scripts/lib/shared.sh'],
       ['linux', 'scripts/run.sh'],
+      // Unraid inherits the Linux package, so the same file runs there through the platform chain.
+      ['unraid', 'scripts/lib/shared.sh'],
+      ['unraid', 'scripts/run.sh'],
     ]);
     expect(review.widgets[0].scripts[0].files[0].sha256).toBeDefined();
     expect(review.widgets[0].scripts[0].files[0].text).toBe('# fragment\n');

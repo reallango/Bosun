@@ -12,7 +12,7 @@ describe('GET /api/os-packages', () => {
     const res = await GET(new NextRequest('https://bosun.test/api/os-packages'));
     expect(res.status).toBe(200);
     const body = await res.json();
-    expect(body.data.map((p: { id: string }) => p.id)).toEqual(['freebsd', 'linux', 'windows']);
+    expect(body.data.map((p: { id: string }) => p.id)).toEqual(['freebsd', 'linux', 'unraid', 'windows']);
     expect(body.data.find((p: { id: string }) => p.id === 'linux')).toMatchObject({
       name: 'Linux', label: 'Linux', family: 'posix', adminUser: 'root', adminHint: 'root, or a user with sudo',
     });

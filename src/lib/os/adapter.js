@@ -16,6 +16,7 @@ const { WINDOWS_SHELL_VERIFY_COMMAND, parseWindowsShellVerification } = require(
 const { quoteSh, quotePs } = require('../widgets/runtime/script-run');
 const { loadOsPackages, readOsFile, setAdapterCacheClearer, getInstalledGeneration } = require('./loader');
 const { getNormalizer } = require('./normalizers');
+const { setPlatformParents } = require('../widgets/runtime/platform-chain');
 
 /** Probe names that may reach a collector shell; the same rule for every package. */
 const SAFE_PROBE_RE = /^[A-Za-z0-9_.-]+$/;
@@ -165,6 +166,7 @@ function adaptersById() {
   if (adapters && adaptersGeneration === generation) return adapters;
   adaptersGeneration = generation;
   adapters = new Map();
+  const parents = new Map();
   for (const pkg of loadOsPackages()) {
     const adapter = buildAdapter(pkg.manifest);
     adapter.source = pkg.source;
@@ -172,7 +174,9 @@ function adaptersById() {
     adapter.installed = !!pkg.installed;
     adapter.fallbackReason = pkg.fallbackReason ?? null;
     adapters.set(pkg.id, adapter);
+    if (typeof pkg.manifest.extends === 'string') parents.set(pkg.id, pkg.manifest.extends);
   }
+  setPlatformParents(parents);
   return adapters;
 }
 

@@ -25,15 +25,19 @@ afterEach(() => {
 });
 
 describe('OS packages load from the image', () => {
-  it('loads and validates both built-in manifests', () => {
+  it('loads and validates every built-in manifest', () => {
     const packages = loadOsPackages(repoOsDir);
-    expect(packages.map(p => p.id)).toEqual(['freebsd', 'linux', 'windows']);
+    expect(packages.map(p => p.id)).toEqual(['freebsd', 'linux', 'unraid', 'windows']);
     for (const pkg of packages) {
-      const checked = validateOsManifest(pkg.manifest);
+      // The image copy is already merged, so the stored-row path validates it without a parent lookup.
+      const checked = validateOsManifest(pkg.manifest, { resolved: true });
       expect(checked.ok).toBe(true);
       // FreeBSD is bundled too (1.3.2, needs OS API level 3 for the elevation list); Linux and Windows are 1.1.0 / level 1.
-      expect(pkg.manifest.version).toBe(pkg.id === 'freebsd' ? '1.3.2' : '1.1.0');
-      expect(pkg.manifest.requires.api).toBe(pkg.id === 'freebsd' ? 3 : 1);
+      // Unraid extends Linux and needs level 4, the level that introduced `extends`.
+      const expectedVersion = pkg.id === 'freebsd' ? '1.3.2' : pkg.id === 'unraid' ? '1.0.0' : '1.1.0';
+      const expectedApi = pkg.id === 'freebsd' ? 3 : pkg.id === 'unraid' ? 4 : 1;
+      expect(pkg.manifest.version).toBe(expectedVersion);
+      expect(pkg.manifest.requires.api).toBe(expectedApi);
       expect(pkg.manifest.collector.tiers.length).toBeGreaterThan(0);
       expect(pkg.manifest.terminal.banner).toContain('Connected to server');
     }
@@ -50,7 +54,7 @@ describe('OS packages load from the image', () => {
   });
 
   it('rejects a package that needs a newer OS API level', () => {
-    const dir = tempPackage('freebsd', { ...baseManifest(), id: 'freebsd', family: 'posix', requires: { api: 4 } });
+    const dir = tempPackage('freebsd', { ...baseManifest(), id: 'freebsd', family: 'posix', requires: { api: 5 } });
     expect(() => loadOsPackages(dir)).toThrow(/needs a newer Bosun/);
   });
 
@@ -106,7 +110,7 @@ describe('the adapter registry', () => {
     expect(hasAdapter('windows')).toBe(true);
   });
 
-  it('lists both built-in adapters', () => {
-    expect(listAdapters().map(a => a.id)).toEqual(['freebsd', 'linux', 'windows']);
+  it('lists every built-in adapter', () => {
+    expect(listAdapters().map(a => a.id)).toEqual(['freebsd', 'linux', 'unraid', 'windows']);
   });
 });

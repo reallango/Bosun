@@ -22,6 +22,30 @@ const PROBES = ['stat', 'mem', 'load', 'temp', 'netdev', 'diskstats', 'gpu', 'df
 
 const SCRIPT = String.raw`
 export LC_ALL=C
+ROOT=$BOSUN_FS_ROOT
+os_type_value() {
+  unraid=''
+  if [ -r "$ROOT/etc/unraid-version" ]; then unraid=$(cat "$ROOT/etc/unraid-version" 2>/dev/null); fi
+  if [ -n "$(printf '%s' "$unraid" | tr -d '[:space:]')" ]; then printf 'unraid'; return; fi
+  id=''
+  if [ -r "$ROOT/etc/os-release" ]; then
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in *=*) ;; *) continue ;; esac
+      key=$(printf '%s\n' "$line" | sed 's/=.*//' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+      [ "$key" = "ID" ] || continue
+      value=$(printf '%s\n' "$line" | sed 's/^[^=]*=//')
+      value=$(printf '%s' "$value" | tr -d '"')
+      id=$(printf '%s' "$value" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+    done < "$ROOT/etc/os-release"
+  fi
+  id=$(printf '%s' "$id" | tr '[:upper:]' '[:lower:]')
+  case "$id" in
+    ubuntu|pop|linuxmint) printf 'ubuntu' ;;
+    debian|raspbian) printf 'debian' ;;
+    '') printf 'generic' ;;
+    *) printf '%s' "$id" ;;
+  esac
+}
 m() { printf '\n@@BOSUN %s\n' "$1"; }
 have() { command -v "$1" >/dev/null 2>&1; }
 for p in "$@"; do
@@ -60,9 +84,11 @@ services) m services
   if have systemctl; then systemctl list-units --type=service --all --no-pager --plain --no-legend 2>/dev/null | head -n 400
   else echo NONE; fi ;;
 system) m system
-  cat /etc/os-release 2>/dev/null; echo "@@KERNEL $(uname -r)"; echo "@@ARCH $(uname -m)"; echo "@@HOST $(hostname 2>/dev/null || cat /etc/hostname)"
-  echo "@@CPUS $(grep -c ^processor /proc/cpuinfo)"; echo "@@MODEL $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2-)"
-  echo "@@CORES $(grep -m1 'cpu cores' /proc/cpuinfo | cut -d: -f2-)" ;;
+  if [ -r "$ROOT/etc/os-release" ]; then cat "$ROOT/etc/os-release"; fi
+  echo "@@OSTYPE $(os_type_value)"
+  echo "@@KERNEL $(uname -r)"; echo "@@ARCH $(uname -m)"; echo "@@HOST $(hostname 2>/dev/null || cat "$ROOT/etc/hostname")"
+  echo "@@CPUS $(grep -c ^processor "$ROOT/proc/cpuinfo")"; echo "@@MODEL $(grep -m1 'model name' "$ROOT/proc/cpuinfo" | cut -d: -f2-)"
+  echo "@@CORES $(grep -m1 'cpu cores' "$ROOT/proc/cpuinfo" | cut -d: -f2-)" ;;
 esac
 done
 m end
@@ -298,7 +324,7 @@ function parseSystem(text) {
   }
   const threads = num(meta.CPUS, 1);
   return {
-    name: kv.NAME || 'Linux', id: kv.ID || 'linux', version: kv.VERSION_ID || '', codename: kv.VERSION_CODENAME || '',
+    name: kv.NAME || 'Linux', id: meta.OSTYPE || kv.ID || 'linux', version: kv.VERSION_ID || '', codename: kv.VERSION_CODENAME || '',
     prettyName: kv.PRETTY_NAME || kv.NAME || 'Linux',
     kernel: meta.KERNEL || '', architecture: meta.ARCH || '', hostname: meta.HOST || '',
     cpuModel: (meta.MODEL || 'Unknown').trim(), cpuThreads: threads, cpuCores: num(meta.CORES, threads) || threads,

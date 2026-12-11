@@ -27,7 +27,9 @@ function hashOf(data) {
  * @param {number} nowMs
  * @param {Map<string,string>} hashes  section -> last written hash (mutated)
  * @param {{switchPlatform?: string|null}} [opts]  switchPlatform: the id of an installed OS package other than the host's own that
- *   the system section names (FreeBSD answers `freebsd`); a host that has no os_type yet moves to it, as the Detect button does
+ *   the system section names (FreeBSD answers `freebsd`, Unraid answers `unraid`). A host still on the default
+ *   `linux` platform moves to it, also when os_type is already set (existing Unraid hosts); a host a person put on a
+ *   non-default platform is never moved.
  */
 /** Raw sample plus rollup upserts for a set of { metric: number } at one moment. */
 function metricStatements(serverId, metrics, nowMs) {
@@ -75,11 +77,12 @@ function metricStatements(serverId, metrics, nowMs) {
   if (sys) {
     const mem = snap.sections.cpu_memory && snap.sections.cpu_memory.memory;
     // A new server starts on the default platform (linux), so the first poll only learns the OS from that package's
-    // probes. Move it to the package the answer names, once (only while os_type is still empty, so a platform the person
-    // set is never overridden later); the agent sees the change and collects with the right package from the next poll.
+    // probes. Move it to the package the answer names while it is still on the default; a platform the person set
+    // (anything other than linux) is never overridden. Existing Unraid hosts are already `linux` with an os_type, so
+    // the rule must not depend on os_type being NULL.
     const target = opts && opts.switchPlatform;
-    if (target) {
-      stmts.push({ sql: "UPDATE servers SET platform = ? WHERE id = ? AND os_type IS NULL AND COALESCE(platform, 'linux') <> ?", params: [target, serverId, target] });
+    if (target && target !== 'linux') {
+      stmts.push({ sql: "UPDATE servers SET platform = ? WHERE id = ? AND COALESCE(platform, 'linux') = 'linux'", params: [target, serverId] });
     }
     stmts.push({
       sql: 'UPDATE servers SET is_online = 1, last_seen = CURRENT_TIMESTAMP, last_error = NULL, os_type = ?, os_version = ?, os_codename = ?, ' +
