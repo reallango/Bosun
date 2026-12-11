@@ -1,0 +1,304 @@
+import { NextRequest, NextResponse } from 'next/server';
+import { once } from 'events';
+import { clientIp, requireAuth } from '@/lib/auth/middleware';
+import { requirePermission } from '@/lib/permissions/authorize';
+import { consumeActionRateLimit } from '@/lib/utils/rate-limiter';
+import { fail, failFrom, ok } from '@/lib/api/response';
+import { logAudit, AuditActions } from '@/lib/audit/logger';
+import { loadWidgetSpec, RuntimeError, type LoadedSpec } from '@/lib/widgets/runtime/execute';
+import { widgetTypeApiProblem } from '@/lib/widgets/package-api-level';
+import { resolveTarget, TargetError } from '@/lib/widgets/runtime/resource-check';
+import {
+  contentDisposition, MAX_HEADER_BYTES, parseStreamHeader, prepareStreamAction, streamContentType,
+  StreamError, type PreparedStream,
+} from '@/lib/widgets/runtime/stream';
+import { openStreamSession, type StreamSession } from '@/lib/ssh/stream';
+import type { ActionSpec } from '@/lib/widgets/runtime/spec';
+import type { TokenPayload } from '@/lib/auth/jwt';
+
+/**
+ * Stream actions (widget API level 29): GET downloads the script's stdout, PUT uploads the request body to its stdin.
+ * The route applies the same rules as POST /widget-actions: authentication, the action's permission (with the resource
+ * scope when it names a target), parameter validation, the rate limit, the confirmation rule and an audit entry. The
+ * audit entry records the path, the size and the result, never the file's content. Stream actions are API only: no MCP
+ * tool is generated for them.
+ */
+export const runtime = 'nodejs';
+export const dynamic = 'force-dynamic';
+
+interface RouteParams { serverId: string; widgetType: string; actionId: string }
+
+async function loadStreamAction(
+  request: NextRequest, auth: TokenPayload, p: RouteParams, kind: 'download' | 'upload',
+): Promise<{ loaded: LoadedSpec; action: ActionSpec; params: Record<string, string> } | NextResponse> {
+  const loaded = await loadWidgetSpec(p.widgetType);
+  if (!loaded) {
+    const newer = await widgetTypeApiProblem(p.widgetType);
+    return newer ? fail(newer, 422, 'NEWER_BOSUN_REQUIRED') : fail('Unknown widget action', 404, 'NOT_FOUND');
+  }
+  const action = loaded.spec.actions.find(a => a.id === p.actionId);
+  if (!action || action.kind !== kind) return fail('Unknown widget action', 404, 'NOT_FOUND');
+
+  // Parameters travel in the query string, so an upload body is exactly the file's bytes.
+  const params: Record<string, string> = {};
+  for (const name of Object.keys(action.params)) {
+    const v = request.nextUrl.searchParams.get(name);
+    if (v !== null) params[name] = v;
+  }
+
+  if (!action.target) {
+    const denied = await requirePermission(auth, action.permission, p.serverId);
+    if (denied) return denied;
+  } else {
+    const value = params[action.target.param];
+    const kindValue = 'byKind' in action.target ? (params[action.target.byKind] ?? (action.params[action.target.byKind]?.default as string | undefined)) : undefined;
+    let resource;
+    try { resource = await resolveTarget(p.serverId, loaded, action.target, value, kindValue); } catch (e) {
+      if (e instanceof TargetError) return fail(e.message, e.status, e.code);
+      throw e;
+    }
+    const denied = await requirePermission(auth, action.permission, p.serverId, resource);
+    if (denied) return denied;
+  }
+
+  if (action.confirm && request.nextUrl.searchParams.get('confirm') !== '1') {
+    return fail('Confirmation required: repeat the request with confirm=1', 400, 'CONFIRM_REQUIRED');
+  }
+  const limit = consumeActionRateLimit(auth.userId);
+  if (!limit.allowed) return fail('Too many actions, slow down', 429, 'RATE_LIMITED');
+  return { loaded, action, params };
+}
+
+function auditDetails(p: RouteParams, prepared: PreparedStream, extra: Record<string, unknown>): string {
+  return JSON.stringify({
+    widget: p.widgetType, action: p.actionId, stream: prepared.action.kind, as: prepared.action.as,
+    path: prepared.values.path ?? prepared.values.dir ?? undefined,
+    name: prepared.values.name ?? prepared.name,
+    ...extra,
+  }).slice(0, 900);
+}
+
+/** Wait for the SSH channel to accept more bytes (or for it to end, which ends the upload). */
+async function waitForDrain(session: StreamSession): Promise<boolean> {
+  const drained = once(session.stream, 'drain').then(() => true);
+  const ended = session.done.then(() => false);
+  return Promise.race([drained, ended]);
+}
+
+export async function GET(request: NextRequest, { params }: { params: Promise<RouteParams> }) {
+  const auth = await requireAuth(request);
+  if (auth instanceof NextResponse) return auth;
+  const p = await params;
+  const started = Date.now();
+  let prepared: PreparedStream | null = null;
+  try {
+    const found = await loadStreamAction(request, auth, p, 'download');
+    if (found instanceof NextResponse) return found;
+    prepared = await prepareStreamAction(p.serverId, found.loaded, found.action, found.params);
+    const session = await openStreamSession(p.serverId, prepared.action.as, prepared.command, {
+      platform: prepared.platform, idleTimeoutMs: prepared.idleTimeoutMs, jobId: prepared.jobId, signal: request.signal,
+    });
+
+    // The script may print one small header line first (`{"name":...,"type":...,"size":...}`); everything else is body.
+    const pending: Buffer[] = [];
+    let pendingBytes = 0;
+    let ended = false;
+    let streamError: Error | null = null;
+    let wake: (() => void) | null = null;
+    const notify = () => { const w = wake; wake = null; w?.(); };
+    const HIGH_WATER = 1024 * 1024;
+    session.stream.on('data', (d: Buffer) => {
+      pending.push(d);
+      pendingBytes += d.length;
+      session.touch();
+      if (pendingBytes > HIGH_WATER) session.stream.pause();
+      notify();
+    });
+    session.stream.on('close', () => { ended = true; notify(); });
+    session.stream.on('error', (err: Error) => { streamError = err; ended = true; notify(); });
+
+    const wait = () => new Promise<void>(resolve => { wake = resolve; });
+    const take = (n: number): Buffer => {
+      const out: Buffer[] = [];
+      let left = n;
+      while (left > 0 && pending.length) {
+        const head = pending[0];
+        if (head.length <= left) { out.push(head); pending.shift(); left -= head.length; pendingBytes -= head.length; }
+        else { out.push(head.subarray(0, left)); pending[0] = head.subarray(left); pendingBytes -= left; left = 0; }
+      }
+      return Buffer.concat(out);
+    };
+    const takeUntilNewline = async (max: number): Promise<Buffer> => {
+      for (;;) {
+        const acc = Buffer.concat(pending);
+        const nl = acc.indexOf(0x0a);
+        if (nl >= 0) {
+          const head = take(nl);
+          take(1); // the newline
+          return head;
+        }
+        if (acc.length > max || ended) return take(acc.length);
+        await wait();
+      }
+    };
+
+    const head = await takeUntilNewline(MAX_HEADER_BYTES);
+    const header = parseStreamHeader(head.toString('utf8'));
+    const prefix = header ? Buffer.alloc(0) : head;
+    const name = header?.name || prepared.name;
+    const type = streamContentType(header, prepared.action);
+    let bytes = 0;
+
+    void session.done.then(end => {
+      const success = end.exitCode === 0 && !end.timedOut && !end.aborted;
+      void logAudit({
+        userId: auth.userId, serverId: p.serverId, action: AuditActions.WIDGET_STREAM,
+        status: success ? 'success' : 'failure',
+        details: auditDetails(p, prepared!, { bytes, exitCode: end.exitCode, timedOut: end.timedOut, aborted: end.aborted }),
+        durationMs: Date.now() - started, ipAddress: clientIp(request) ?? undefined,
+      });
+    });
+
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        if (prefix.length) { bytes += prefix.length; controller.enqueue(new Uint8Array(prefix)); }
+      },
+      async pull(controller) {
+        for (;;) {
+          if (pending.length) {
+            const chunk = pending.shift()!;
+            pendingBytes -= chunk.length;
+            if (pendingBytes < HIGH_WATER / 2) session.stream.resume();
+            bytes += chunk.length;
+            if (bytes > prepared!.maxBytes) {
+              void session.kill();
+              controller.error(new StreamError(`The download is larger than the ${prepared!.maxBytes} byte limit of this action`, 413, 'STREAM_TOO_LARGE'));
+              return;
+            }
+            controller.enqueue(new Uint8Array(chunk));
+            return;
+          }
+          if (streamError) { controller.error(streamError); return; }
+          if (ended) { controller.close(); return; }
+          await wait();
+        }
+      },
+      cancel() { void session.kill(); },
+    });
+
+    return new NextResponse(body, {
+      status: 200,
+      headers: {
+        'Content-Type': type,
+        'Content-Disposition': contentDisposition(name, prepared!.action.stream?.disposition ?? 'attachment'),
+        ...(prepared!.action.stream?.csp ? { 'Content-Security-Policy': prepared!.action.stream.csp } : {}),
+        ...(header?.size !== undefined ? { 'Content-Length': String(header.size) } : {}),
+        'Cache-Control': 'no-store, max-age=0',
+        'X-Content-Type-Options': 'nosniff',
+      },
+    });
+  } catch (error) {
+    if (prepared) {
+      void logAudit({
+        userId: auth.userId, serverId: p.serverId, action: AuditActions.WIDGET_STREAM, status: 'failure',
+        details: auditDetails(p, prepared, { error: String(error).slice(0, 300) }), durationMs: Date.now() - started,
+        ipAddress: clientIp(request) ?? undefined,
+      });
+    }
+    if (error instanceof StreamError) return fail(error.message, error.status, error.code);
+    if (error instanceof RuntimeError) return fail(error.message, error.status, error.code);
+    return failFrom(error);
+  }
+}
+
+export async function PUT(request: NextRequest, { params }: { params: Promise<RouteParams> }) {
+  const auth = await requireAuth(request);
+  if (auth instanceof NextResponse) return auth;
+  const p = await params;
+  const started = Date.now();
+  let prepared: PreparedStream | null = null;
+  try {
+    const found = await loadStreamAction(request, auth, p, 'upload');
+    if (found instanceof NextResponse) return found;
+    const contentType = request.headers.get('content-type') || '';
+    if (contentType.toLowerCase().startsWith('multipart/form-data')) {
+      return fail('Send the file as the raw request body (Content-Type: application/octet-stream), not as a multipart form.', 415, 'STREAM_RAW_BODY_REQUIRED');
+    }
+    prepared = await prepareStreamAction(p.serverId, found.loaded, found.action, found.params);
+    const declared = Number(request.headers.get('content-length') || '0');
+    if (Number.isFinite(declared) && declared > prepared.maxBytes) {
+      return fail(`The upload is larger than the ${prepared.maxBytes} byte limit of this action`, 413, 'STREAM_TOO_LARGE');
+    }
+
+    const session = await openStreamSession(p.serverId, prepared.action.as, prepared.command, {
+      platform: prepared.platform, idleTimeoutMs: prepared.idleTimeoutMs, jobId: prepared.jobId, signal: request.signal,
+    });
+    let stdout = '';
+    session.stream.on('data', (d: Buffer) => {
+      session.touch();
+      if (stdout.length < 64 * 1024) stdout += d.toString('utf8');
+    });
+
+    let bytes = 0;
+    let tooLarge = false;
+    const reader = request.body?.getReader();
+    if (reader) {
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        if (!value || !value.length) continue;
+        bytes += value.length;
+        if (bytes > prepared.maxBytes) { tooLarge = true; break; }
+        session.touch();
+        const accepted = session.stream.write(Buffer.from(value));
+        if (!accepted) {
+          const more = await waitForDrain(session);
+          if (!more) break;
+        }
+      }
+      try { await reader.cancel(); } catch { /* already closed */ }
+    }
+    if (tooLarge) {
+      await session.kill();
+      await session.done;
+      void logAudit({
+        userId: auth.userId, serverId: p.serverId, action: AuditActions.WIDGET_STREAM, status: 'failure',
+        details: auditDetails(p, prepared, { bytes, error: 'too large' }), durationMs: Date.now() - started,
+        ipAddress: clientIp(request) ?? undefined,
+      });
+      return fail(`The upload is larger than the ${prepared.maxBytes} byte limit of this action`, 413, 'STREAM_TOO_LARGE');
+    }
+    session.stream.end();
+    const end = await session.done;
+
+    // The script prints one JSON line with what it did (the final path, the size); it never contains the file's bytes.
+    let result: unknown = null;
+    const last = stdout.trim().split('\n').reverse().find(l => l.trim().startsWith('{'));
+    if (last) { try { result = JSON.parse(last); } catch { result = null; } }
+    const success = end.exitCode === 0 && !end.timedOut && !end.aborted;
+    void logAudit({
+      userId: auth.userId, serverId: p.serverId, action: AuditActions.WIDGET_STREAM, status: success ? 'success' : 'failure',
+      details: auditDetails(p, prepared, { bytes, exitCode: end.exitCode, timedOut: end.timedOut, aborted: end.aborted }),
+      durationMs: Date.now() - started, ipAddress: clientIp(request) ?? undefined,
+    });
+    if (end.timedOut) return fail('The upload stalled: the host stopped answering', 504, 'STREAM_TIMEOUT');
+    if (end.aborted) return fail('The upload was cancelled', 408, 'STREAM_ABORTED');
+    if (end.exitCode !== 0) {
+      const message = (result && typeof result === 'object' && 'error' in result ? String((result as { error: unknown }).error) : '')
+        || stdout.trim().split('\n').pop() || 'The upload failed';
+      return fail(message.slice(0, 300), 502, 'STREAM_FAILED');
+    }
+    return ok({ success: true, bytes, result });
+  } catch (error) {
+    if (prepared) {
+      void logAudit({
+        userId: auth.userId, serverId: p.serverId, action: AuditActions.WIDGET_STREAM, status: 'failure',
+        details: auditDetails(p, prepared, { error: String(error).slice(0, 300) }), durationMs: Date.now() - started,
+        ipAddress: clientIp(request) ?? undefined,
+      });
+    }
+    if (error instanceof StreamError) return fail(error.message, error.status, error.code);
+    if (error instanceof RuntimeError) return fail(error.message, error.status, error.code);
+    return failFrom(error);
+  }
+}

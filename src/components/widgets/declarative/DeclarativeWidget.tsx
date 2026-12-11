@@ -1,6 +1,6 @@
 'use client';
 
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { ChevronDown, ChevronUp, Ellipsis, Info, Loader2, Search, X } from 'lucide-react';
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '@/components/ui/dropdown-menu';
@@ -531,6 +531,21 @@ export function DeclarativeWidget({ widgetId, widgetType, serverId }: Props) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [frame, menuKey, can, serverId, widgetId]);
 
+  // A block on a dashboard may need a dataset of its own (a hierarchical browser loads each level as it moves). It
+  // goes through the same dataset endpoint as a screen, so permission, scope and argument checks are unchanged.
+  const loadDataset = useCallback(async (dataset: string, args: Record<string, string>): Promise<{ ok: true; data: unknown } | { ok: false; error: string }> => {
+    try {
+      const res = await fetchWithAuth(`/api/servers/${serverId}/widget-datasets/${encodeURIComponent(widgetType)}/${encodeURIComponent(dataset)}`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ args }),
+      });
+      const json = await readJson<{ data?: { data: unknown }; error?: { message?: string } }>(res);
+      if (!res.ok || !json.data) return { ok: false, error: json.error?.message || `HTTP ${res.status}` };
+      return { ok: true, data: json.data.data };
+    } catch (err) {
+      return { ok: false, error: err instanceof Error ? err.message : String(err) };
+    }
+  }, [serverId, widgetType]);
+
   if (specError) return <WidgetError error={specError} onRetry={retrySpec} serverId={serverId} />;
   if (!spec || !view) return <WidgetLoading />;
   if (isLoading && data === null) return <WidgetLoading />;
@@ -552,9 +567,11 @@ export function DeclarativeWidget({ widgetId, widgetType, serverId }: Props) {
     allowed,
     busy,
     onAction: (a, params) => start(a, null, params),
+    onActionWithRow: (a, row, params) => start(a, row as Row | null, params),
     renderView: (v, d, join) => renderV1(v, d, true, join),
     onCancelJob: () => { runner.cancelJob().catch(err => setNotice(`Cancel failed: ${err instanceof Error ? err.message : String(err)}`)); },
     submit: runner.submit,
+    loadDataset,
     serverId,
     widgetType,
     widgetId,

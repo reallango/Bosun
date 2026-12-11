@@ -1,0 +1,50 @@
+#!/bin/sh
+# File Manager: move items into a folder. Parameters: paths (one absolute path per line), to, jail, overwrite. Every
+# source is handled with lstat semantics, so a symlink moves as a link; a folder cannot be moved into itself and
+# destructive guards refuse /, the jail root, an ancestor of the jail, a mount point and the account's home.
+# >>> common helpers
+# <<< common helpers (JSON, UTF-8 names, jail, stat)
+# <<< common helpers
+setup_jail
+to=${BOSUN_PARAM_to:-}
+overwrite=${BOSUN_PARAM_overwrite:-false}
+conflict=${BOSUN_PARAM_conflict:-}
+check_dest "$to" || die "$ERR"
+folder=$CHECKED
+if [ ! -d "$folder" ] || [ -L "$folder" ]; then die "the destination is not a folder"; fi
+n=0
+move_one() {
+  line=$1
+  check_item "$line" || die "$ERR"
+  src=$CHECKED
+  refuse_destructive "$src" || die "$ERR"
+  check_dest "$folder/${src##*/}" || die "$ERR"
+  dest=$CHECKED
+  [ "$src" = "$dest" ] && return 0
+  case "$dest" in "$src"/*) die "a folder cannot be moved into itself" ;; esac
+  if [ -e "$dest" ] || [ -L "$dest" ]; then
+    if [ "$conflict" = skip ]; then return 0; fi
+    if [ "$conflict" = keepboth ]; then
+      newname=$(unique_path "$folder" "${src##*/}") || die "cannot choose a free name"
+      dest="$folder/$newname"
+    else
+      [ "$overwrite" = true ] || die "exists"
+    fi
+    if [ -d "$dest" ] && [ ! -L "$dest" ]; then rm -rf -- "$dest" || die "cannot replace the destination"
+    else rm -f -- "$dest" || die "cannot replace the destination"
+    fi
+  fi
+  mv -- "$src" "$dest" || die "cannot move $src"
+  n=$((n + 1))
+}
+if single_source_path; then
+  move_one "${BOSUN_PARAM_path:-}"
+else
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    move_one "$line"
+  done <<EOF
+${BOSUN_PARAM_paths:-}
+EOF
+fi
+printf '{"ok":true,"count":%s}\n' "$n"

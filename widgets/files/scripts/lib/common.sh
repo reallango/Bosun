@@ -1,0 +1,447 @@
+# shellcheck shell=sh
+# >>> common helpers (JSON, UTF-8 names, jail, stat)
+# shellcheck disable=SC2034
+# Shared by every File Manager script. It only uses POSIX sh and tools present in BusyBox (Alpine), Debian and
+# other GNU systems. No helper evals a name; every path is quoted and every operation checks the jail first.
+# Path checks keep the final component: a symlink is an item in its own right for lstat operations (delete, rename,
+# move, copy, chmod), and is followed only where reading its contents is the explicit intent (read/download/stat).
+
+# JSON-escape the bytes on stdin. Valid UTF-8 passes through; control characters become \u00XX.
+json_escape() {
+  od -An -v -tx1 | LC_ALL=C awk '
+    BEGIN { for (i = 0; i < 256; i++) h[sprintf("%02x", i)] = i }
+    { for (i = 1; i <= NF; i++) b[++n] = h[$i] }
+    END {
+      for (i = 1; i <= n; i++) {
+        c = b[i]
+        if (c == 34) printf "\\\""
+        else if (c == 92) printf "\\\\"
+        else if (c == 8) printf "\\b"
+        else if (c == 9) printf "\\t"
+        else if (c == 10) printf "\\n"
+        else if (c == 12) printf "\\f"
+        else if (c == 13) printf "\\r"
+        else if (c < 32 || c == 127) printf "\\u%04x", c
+        else printf "%c", c
+      }
+    }'
+}
+
+# A JSON string (with the quotes) for one argument.
+json_str() { printf '"%s"' "$(printf '%s' "$1" | json_escape)"; }
+
+# Replace bytes that are not valid UTF-8 with "?", so a hostile name cannot break the JSON.
+utf8_sanitize() {
+  od -An -v -tx1 | LC_ALL=C awk '
+    BEGIN { for (i = 0; i < 256; i++) h[sprintf("%02x", i)] = i }
+    { for (i = 1; i <= NF; i++) b[++n] = h[$i] }
+    END {
+      i = 1
+      while (i <= n) {
+        c = b[i]
+        if (c < 128) { printf "%c", c; i++; continue }
+        need = 0
+        if (c >= 194 && c <= 223) need = 1
+        else if (c >= 224 && c <= 239) need = 2
+        else if (c >= 240 && c <= 244) need = 3
+        if (need == 0) { printf "?"; i++; continue }
+        ok = 1
+        for (j = 1; j <= need; j++) if (i + j > n || b[i + j] < 128 || b[i + j] > 191) ok = 0
+        if (ok && need == 2) { if (c == 224 && b[i + 1] < 160) ok = 0; if (c == 237 && b[i + 1] >= 160) ok = 0 }
+        if (ok && need == 3) { if (c == 240 && b[i + 1] < 144) ok = 0; if (c == 244 && b[i + 1] >= 144) ok = 0 }
+        if (ok) { for (j = 0; j <= need; j++) printf "%c", b[i + j]; i += need + 1 }
+        else { printf "?"; i++ }
+      }
+    }'
+}
+
+b64() {
+  if command -v base64 >/dev/null 2>&1; then printf '%s' "$1" | base64 | tr -d '\n'
+  else printf '%s' "$1" | openssl base64 -A
+  fi
+}
+
+die() {
+  msg=$1
+  printf '{"error":%s}\n' "$(json_str "$msg")"
+  printf 'ERROR: %s\n' "$msg" >&2
+  exit 1
+}
+
+real_path() {
+  if command -v realpath >/dev/null 2>&1; then realpath "$1" 2>/dev/null
+  else readlink -f "$1" 2>/dev/null
+  fi
+}
+
+# Member names from an uncompressed tar, read from its 512-byte headers. BusyBox tar strips a leading "../" from its
+# own -t output, so the safety check cannot rely on that output alone; this reads the stored name before tar does.
+tar_member_names() {
+  f=$1
+  n=0
+  while :; do
+    h=$(dd if="$f" bs=1 skip=$((n * 512)) count=100 2>/dev/null | tr '\000' '\n')
+    [ -n "$h" ] || break
+    printf '%s\n' "$h"
+    sz=$(dd if="$f" bs=1 skip=$((n * 512 + 124)) count=12 2>/dev/null | tr -d '\000 ')
+    case "$sz" in ''|*[!0-7]*) break ;; esac
+    n=$((n + 1 + (0$sz + 511) / 512))
+  done
+}
+
+if stat -c '%s' / >/dev/null 2>&1; then STAT_FMT=c; else STAT_FMT=f; fi
+
+file_size() { if [ "$STAT_FMT" = c ]; then stat -c '%s' "$1" 2>/dev/null; else stat -f '%z' "$1" 2>/dev/null; fi; }
+file_mtime() { if [ "$STAT_FMT" = c ]; then stat -c '%Y' "$1" 2>/dev/null; else stat -f '%m' "$1" 2>/dev/null; fi; }
+file_mode() { if [ "$STAT_FMT" = c ]; then stat -c '%a' "$1" 2>/dev/null; else stat -f '%Lp' "$1" 2>/dev/null; fi; }
+file_owner() { if [ "$STAT_FMT" = c ]; then stat -c '%U' "$1" 2>/dev/null; else stat -f '%Su' "$1" 2>/dev/null; fi; }
+file_group() { if [ "$STAT_FMT" = c ]; then stat -c '%G' "$1" 2>/dev/null; else stat -f '%Sg' "$1" 2>/dev/null; fi; }
+file_dev() { if [ "$STAT_FMT" = c ]; then stat -c '%d' "$1" 2>/dev/null; else stat -f '%d' "$1" 2>/dev/null; fi; }
+
+# The mode a newly created file gets: 0666 with the process umask applied (usually 644). An overwritten file keeps
+# its old mode instead; upload.sh chooses between the two.
+default_file_mode() {
+  u=$(umask)
+  case "$u" in ''|*[!0-7]*) printf '644' ;; *) printf '%03o' $(( 0666 & ~0$u )) ;; esac
+}
+
+hash_file() {
+  if command -v sha256sum >/dev/null 2>&1; then sha256sum -- "$1" 2>/dev/null | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then shasum -a 256 -- "$1" 2>/dev/null | cut -d' ' -f1
+  elif command -v sha256 >/dev/null 2>&1; then sha256 -q -- "$1" 2>/dev/null
+  elif command -v openssl >/dev/null 2>&1; then openssl dgst -sha256 -- "$1" 2>/dev/null | sed 's/.*= //'
+  elif command -v busybox >/dev/null 2>&1; then busybox sha256sum -- "$1" 2>/dev/null | cut -d' ' -f1
+  else return 1
+  fi
+}
+
+# A safe Content-Type from the extension, refined by `file --mime-type` when present. HTML is never served as HTML.
+mime_type() {
+  f=$1
+  case "${f##*.}" in
+    png) t=image/png ;; jpg|jpeg) t=image/jpeg ;; gif) t=image/gif ;; webp) t=image/webp ;; svg) t=image/svg+xml ;;
+    pdf) t=application/pdf ;; txt|log|md|conf|ini|cfg|yml|yaml|json|xml|csv|sh|py|js|ts|css|html|htm) t=text/plain ;;
+    tar) t=application/x-tar ;; gz|tgz) t=application/gzip ;; xz|txz) t=application/x-xz ;; zip) t=application/zip ;;
+    *) t=application/octet-stream ;;
+  esac
+  if command -v file >/dev/null 2>&1; then
+    ft=$(file --mime-type -b -- "$f" 2>/dev/null)
+    case "$ft" in text/html|application/xhtml+xml|image/svg+xml) ft=text/plain ;; esac
+    [ -n "$ft" ] && t=$ft
+  fi
+  printf '%s' "$t"
+}
+
+# Sets $jail from the action's parameter (default /) and makes sure it is a real folder.
+setup_jail() {
+  jail=${BOSUN_PARAM_jail:-/}
+  case "$jail" in /*) ;; *) die "the allowed folder must be an absolute path" ;; esac
+  j=$(real_path "$jail")
+  [ -n "$j" ] || die "the allowed folder does not exist"
+  [ -d "$j" ] || die "the allowed folder is not a folder"
+  jail=$j
+}
+
+jail_ok() {
+  _jp=$1
+  if [ "$jail" = / ]; then case "$_jp" in /*) return 0 ;; esac; return 1; fi
+  case "$_jp" in "$jail"|"$jail"/*) return 0 ;; esac
+  return 1
+}
+
+# Split an absolute path into PARENT (realpath of its parent) and BASE (the final component, kept as-is).
+parent_of() {
+  p=$1
+  [ -n "$p" ] || { ERR="a path is required"; return 1; }
+  case "$p" in /*) ;; *) ERR="the path must be absolute"; return 1 ;; esac
+  PARENT=$(real_path "$(dirname -- "$p")")
+  BASE=$(basename -- "$p")
+  [ -n "$PARENT" ] || { ERR="the parent folder does not exist"; return 1; }
+  case "$BASE" in ''|.|..) ERR="invalid name"; return 1 ;; esac
+  jail_ok "$PARENT" || { ERR="$p is outside the allowed folder"; return 1; }
+  return 0
+}
+
+# Lstat semantics: keep the final component even when it is a symlink. Sets CHECKED and ITEM_LINK.
+check_item() {
+  # The jail root itself has no parent inside the jail; it is a valid item to inspect (destructive guards refuse it).
+  if [ ! -L "$1" ] && [ -d "$1" ] && [ "$(real_path "$1")" = "$jail" ]; then
+    CHECKED=$jail; ITEM_LINK=false; return 0
+  fi
+  parent_of "$1" || return 1
+  CHECKED="$PARENT/$BASE"
+  if [ ! -e "$CHECKED" ] && [ ! -L "$CHECKED" ]; then ERR="$1 does not exist"; return 1; fi
+  ITEM_LINK=false
+  [ -L "$CHECKED" ] && ITEM_LINK=true
+  return 0
+}
+
+# Follow semantics: resolve the final component and jail-check the target. Sets CHECKED.
+check_follow() {
+  # Resolve first: a path may name the jail root itself or use a symlinked prefix (/tmp -> /private/tmp).
+  CHECKED=$(real_path "$1")
+  if [ -n "$CHECKED" ] && jail_ok "$CHECKED"; then
+    [ -e "$CHECKED" ] || { ERR="$1 does not exist"; return 1; }
+    return 0
+  fi
+  parent_of "$1" || return 1
+  candidate="$PARENT/$BASE"
+  [ -e "$candidate" ] || { ERR="$1 does not exist"; return 1; }
+  CHECKED=$(real_path "$candidate")
+  [ -n "$CHECKED" ] || { ERR="$1 cannot be resolved"; return 1; }
+  jail_ok "$CHECKED" || { ERR="$1 is outside the allowed folder"; return 1; }
+  return 0
+}
+
+# Kept as the follow variant for datasets that read a path (list, roots, read, download, archive listing).
+check_existing() { check_follow "$@"; }
+
+# Sets CHECKED to the real parent joined with a new name; the destination itself may not exist yet.
+check_dest() {
+  # A destination that already is the jail root is valid; a new name is checked through its real parent.
+  if [ -d "$1" ] && [ "$(real_path "$1")" = "$jail" ]; then CHECKED=$jail; return 0; fi
+  parent_of "$1" || return 1
+  CHECKED="$PARENT/$BASE"
+  return 0
+}
+
+# Refuse destructive operations on /, the jail root, an ancestor of the jail, a mount point and the account's home
+# when the jail is that home. Call after setup_jail and check_item, with the item path in $1.
+refuse_destructive() {
+  p=$1
+  [ "$p" = / ] && { ERR="refusing to change /"; return 1; }
+  [ "$p" = "$jail" ] && { ERR="refusing to change the allowed folder itself"; return 1; }
+  if [ "$jail" != / ]; then
+    case "$jail" in "$p"/*) ERR="refusing to change an ancestor of the allowed folder"; return 1 ;; esac
+  fi
+  if [ -n "${HOME:-}" ] && [ "$p" = "$HOME" ]; then
+    ERR="refusing to change the account's home folder"; return 1
+  fi
+  parent=$(dirname -- "$p")
+  if [ -d "$p" ] && [ ! -L "$p" ] && [ "$(file_dev "$p")" != "$(file_dev "$parent")" ]; then
+    ERR="refusing to change a mount point"; return 1
+  fi
+  return 0
+}
+
+# True when the caller sent one source path (`path`), rather than the newline-separated `paths` list. A single path may
+# contain a newline itself, so the scripts use this instead of trying to split `paths`.
+single_source_path() {
+  [ -n "${BOSUN_PARAM_path:-}" ] || return 1
+  [ -z "${BOSUN_PARAM_paths:-}" ] && return 0
+  [ "$BOSUN_PARAM_path" = "$BOSUN_PARAM_paths" ]
+}
+
+valid_name() {
+  n=$1
+  [ -n "$n" ] || return 1
+  case "$n" in .|..) return 1 ;; */*) return 1 ;; esac
+  [ "${#n}" -le 255 ] || return 1
+  return 0
+}
+
+# A free name in $1 for $2, used by the "keep both" conflict choice: "name (1).ext".
+unique_path() {
+  d=$1; n=$2; base=$n; ext=
+  case "$n" in *.*) base=${n%.*}; ext=.${n##*.} ;; esac
+  i=1
+  while [ -e "$d/$n" ] || [ -L "$d/$n" ]; do
+    n="$base ($i)$ext"; i=$((i + 1))
+    [ "$i" -gt 999 ] && return 1
+  done
+  printf '%s' "$n"
+}
+
+# One row of a listing. $p is an existing path; $LIST_DIR is the folder it came from (for the mount check).
+emit_item() {
+  p=$1
+  raw=${p##*/}
+  name=$(printf '%s' "$raw" | utf8_sanitize)
+  invalid=false
+  [ "$name" = "$raw" ] || invalid=true
+  if [ "$invalid" = true ]; then name="$name~$(printf '%s' "$raw" | cksum | cut -d' ' -f1)"; fi
+  if [ -L "$p" ]; then
+    kind="link"; target=$(readlink "$p" 2>/dev/null); broken=false; [ -e "$p" ] || broken=true
+  elif [ -d "$p" ]; then kind="dir"; target=; broken=false
+  elif [ -f "$p" ]; then kind="file"; target=; broken=false
+  else kind="other"; target=; broken=false
+  fi
+  hidden=false; case "$raw" in .*) hidden=true ;; esac
+  mount=false
+  if [ "$kind" = dir ] && [ -n "$LIST_DIR" ] && [ "$p" != "$LIST_DIR" ]; then
+    [ "$(file_dev "$p")" != "$(file_dev "$LIST_DIR")" ] && mount=true
+  fi
+  size=0; [ "$kind" = file ] && size=$(file_size "$p")
+  mtime=$(file_mtime "$p"); mode=$(file_mode "$p"); owner=$(file_owner "$p"); group=$(file_group "$p")
+  printf '{"name":%s,"name_b64":"%s","kind":"%s","size":%s,"modified":%s,"mode":%s,"owner":%s,"group":%s' \
+    "$(json_str "$name")" "$(b64 "$raw")" "$kind" "${size:-0}" "${mtime:-0}" \
+    "$(json_str "${mode:-}")" "$(json_str "${owner:-}")" "$(json_str "${group:-}")"
+  [ -n "$target" ] && printf ',"target":%s' "$(json_str "$target")"
+  [ "$hidden" = true ] && printf ',"hidden":true'
+  [ "$mount" = true ] && printf ',"mount":true'
+  [ "$broken" = true ] && printf ',"broken":true'
+  [ "$invalid" = true ] && printf ',"invalid":true'
+  printf '}\n'
+}
+
+# A listing is one stat pass over the folder and one awk pass over its records. The stat fields are separated by
+# US (0x1f) and records by RS (0x1e), so a name with a newline stays inside one record; a name that contains either
+# byte makes awk fail and the caller falls back to the older per-item path. The awk program does the JSON escape,
+# UTF-8 check, base64, link target and mount check in the same pass.
+LIST_SEP=$(printf '\036')
+LIST_REC=$(printf '\037')
+LIST_SOH=$(printf '\001')
+LIST_FMT="${LIST_SOH}%n${LIST_SEP}%s${LIST_SEP}%Y${LIST_SEP}%a${LIST_SEP}%U${LIST_SEP}%G${LIST_SEP}%F${LIST_SEP}%d${LIST_SEP}%N${LIST_REC}"
+
+if [ -z "${LIST_AWK:-}" ]; then
+  LIST_AWK=$(cat <<'BOSUN_LIST_AWK'
+BEGIN {
+  RS = rec
+  for (i = 1; i < 256; i++) ord[sprintf("%c", i)] = i
+  b64chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+}
+function b64(s,   n,i,a,b,c,out) {
+  n = length(s); out = ""
+  for (i = 1; i <= n; i += 3) {
+    a = ord[substr(s, i, 1)]
+    b = (i + 1 <= n) ? ord[substr(s, i + 1, 1)] : 0
+    c = (i + 2 <= n) ? ord[substr(s, i + 2, 1)] : 0
+    out = out substr(b64chars, int(a / 4) + 1, 1) substr(b64chars, (a % 4) * 16 + int(b / 16) + 1, 1)
+    out = out ((i + 1 <= n) ? substr(b64chars, (b % 16) * 4 + int(c / 64) + 1, 1) : "=")
+    out = out ((i + 2 <= n) ? substr(b64chars, c % 64 + 1, 1) : "=")
+  }
+  return out
+}
+function utf8ok(s,   i,n,c,need,j,v,ok) {
+  n = length(s); i = 1
+  while (i <= n) {
+    c = ord[substr(s, i, 1)]
+    if (c < 128) { i++; continue }
+    need = 0
+    if (c >= 194 && c <= 223) need = 1
+    else if (c >= 224 && c <= 239) need = 2
+    else if (c >= 240 && c <= 244) need = 3
+    if (need == 0) return 0
+    ok = 1
+    for (j = 1; j <= need; j++) {
+      if (i + j > n) { ok = 0; break }
+      v = ord[substr(s, i + j, 1)]
+      if (v < 128 || v > 191) { ok = 0; break }
+    }
+    if (ok && need == 2) {
+      v = ord[substr(s, i + 1, 1)]
+      if ((c == 224 && v < 160) || (c == 237 && v >= 160)) ok = 0
+    }
+    if (ok && need == 3) {
+      v = ord[substr(s, i + 1, 1)]
+      if ((c == 240 && v < 144) || (c == 244 && v >= 144)) ok = 0
+    }
+    if (!ok) return 0
+    i += need + 1
+  }
+  return 1
+}
+function sanitize(s,   i,n,c,need,j,v,ok,out) {
+  n = length(s); i = 1; out = ""
+  while (i <= n) {
+    c = ord[substr(s, i, 1)]
+    if (c < 128) { out = out substr(s, i, 1); i++; continue }
+    need = 0
+    if (c >= 194 && c <= 223) need = 1
+    else if (c >= 224 && c <= 239) need = 2
+    else if (c >= 240 && c <= 244) need = 3
+    ok = need > 0
+    if (ok) for (j = 1; j <= need; j++) {
+      if (i + j > n) { ok = 0; break }
+      v = ord[substr(s, i + j, 1)]
+      if (v < 128 || v > 191) { ok = 0; break }
+    }
+    if (ok && need == 2) { v = ord[substr(s, i + 1, 1)]; if ((c == 224 && v < 160) || (c == 237 && v >= 160)) ok = 0 }
+    if (ok && need == 3) { v = ord[substr(s, i + 1, 1)]; if ((c == 240 && v < 144) || (c == 244 && v >= 144)) ok = 0 }
+    if (ok) { for (j = 0; j <= need; j++) out = out substr(s, i + j, 1); i += need + 1 }
+    else { out = out "?"; i++ }
+  }
+  return out
+}
+function jesc(s,   i,n,c,out) {
+  n = length(s); out = ""
+  for (i = 1; i <= n; i++) {
+    c = ord[substr(s, i, 1)]
+    if (c == 34) out = out "\\\""
+    else if (c == 92) out = out "\\\\"
+    else if (c == 8) out = out "\\b"
+    else if (c == 9) out = out "\\t"
+    else if (c == 10) out = out "\\n"
+    else if (c == 12) out = out "\\f"
+    else if (c == 13) out = out "\\r"
+    else if (c < 32 || c == 127) out = out sprintf("\\u%04x", c)
+    else out = out substr(s, i, 1)
+  }
+  return out
+}
+function jq(s) { return "\"" jesc(s) "\"" }
+function shq(s) { gsub(/'/, "'\\''", s); return "'" s "'" }
+function cksumof(s,   cmd,line,a) {
+  cmd = "printf '%s' " shq(s) " | cksum"
+  if ((cmd | getline line) <= 0) { close(cmd); return "0" }
+  close(cmd); split(line, a, " "); return a[1]
+}
+{
+  rec = $0
+  if (substr(rec, 1, 1) == "\n") rec = substr(rec, 2)
+  # stat writes one newline after the last record; RS leaves it as an empty final record.
+  if (rec == "") next
+  if (substr(rec, 1, 1) != soh) { bad = 1; exit 3 }
+  rec = substr(rec, 2)
+  nf = split(rec, f, sep)
+  if (nf != 9) { bad = 1; exit 3 }
+  full = f[1]; raw = full; sub(/^.*\//, "", raw)
+  ft = f[7]; kind = "other"
+  if (ft == "directory") kind = "dir"
+  else if (ft == "regular file") kind = "file"
+  else if (ft == "symbolic link") kind = "link"
+  if (want_kind != "any" && kind != want_kind) next
+  size = (kind == "file") ? (f[2] + 0) : 0
+  mtime = f[3] + 0
+  if (kind == "file") {
+    if (min_size > 0 && size < min_size) next
+    if (max_size > 0 && size > max_size) next
+  }
+  if (since > 0 && mtime < since) next
+  if (limit > 0 && emitted >= limit) { if (mode == "list") { more = 1; exit 42 } exit 0 }
+  disp = raw; invalid = 0
+  if (!utf8ok(raw)) { disp = sanitize(raw) "~" cksumof(raw); invalid = 1 }
+  target = ""; broken = 0
+  if (kind == "link") {
+    target = f[9]
+    sub(/^.* -> /, "", target)
+    if (substr(target, 1, 1) == "'" || substr(target, 1, 1) == "\"") target = substr(target, 2)
+    if (substr(target, length(target), 1) == "'" || substr(target, length(target), 1) == "\"") target = substr(target, 1, length(target) - 1)
+    broken = (system("test -e " shq(full)) != 0) ? 1 : 0
+  }
+  if (emitted++) printf ","
+  printf "{\"name\":%s,\"name_b64\":\"%s\",\"kind\":\"%s\",\"size\":%s,\"modified\":%s,\"mode\":%s,\"owner\":%s,\"group\":%s", jq(disp), b64(raw), kind, size, mtime, jq(f[4]), jq(f[5]), jq(f[6])
+  if (target != "") printf ",\"target\":%s", jq(target)
+  if (substr(raw, 1, 1) == ".") printf ",\"hidden\":true"
+  if (kind == "dir" && full != dir && f[8] != parent_dev) printf ",\"mount\":true"
+  if (broken) printf ",\"broken\":true"
+  if (invalid) printf ",\"invalid\":true"
+  printf "}"
+  if (mode != "list" && limit > 0 && emitted % 100 == 0) printf "PROGRESS %d/%d\n", emitted, limit > "/dev/stderr"
+}
+END { if (bad) exit 3 }
+BOSUN_LIST_AWK
+)
+fi
+
+# Emit comma-separated JSON items from stat records on stdin. $1 dir, $2 parent device, $3 kind filter (any/file/dir/link),
+# $4 min size, $5 max size, $6 modified since, $7 limit (0 = none), $8 mode (list or search).
+# Exit 42 means the list hit its limit with more entries waiting; exit 3 means a record could not be parsed.
+emit_stat_items() {
+  dir=$1; parent_dev=$2; want_kind=$3; min_size=$4; max_size=$5; since=$6; limit=$7; mode=$8
+  LC_ALL=C awk -v dir="$dir" -v parent_dev="$parent_dev" -v want_kind="$want_kind" \
+    -v min_size="$min_size" -v max_size="$max_size" -v since="$since" -v limit="$limit" -v mode="$mode" \
+    -v sep="$LIST_SEP" -v rec="$LIST_REC" -v soh="$LIST_SOH" "$LIST_AWK"
+}
+
+# <<< common helpers (JSON, UTF-8 names, jail, stat)

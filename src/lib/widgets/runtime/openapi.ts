@@ -155,6 +155,28 @@ export function buildOpenApi(widgets: OpenApiWidget[], serverUrl = '/'): Json {
     };
     for (const a of w.spec.actions) {
       if (a.kind === 'screen') continue;   // opens a screen in the web UI; nothing to call
+      if (a.kind === 'download' || a.kind === 'upload') {
+        // Level 29: the body is the file. Parameters travel in the query string so an upload body stays raw bytes.
+        const streamParams = Object.entries(a.params).map(([name, p]) => ({
+          name, in: 'query', required: p.default === undefined, schema: paramSchema(p), description: p.description,
+        }));
+        const permission = w.permissionLabels[a.permission] ?? CATALOG.find(d => d.id === a.permission)?.label ?? a.permission;
+        const op = {
+          tags: [tag],
+          parameters: [serverIdParam, ...streamParams, ...(a.confirm ? [{ name: 'confirm', in: 'query', required: true, schema: { type: 'string', enum: ['1'] }, description: 'Must be 1: this action asks for confirmation in the widget' }] : [])],
+          responses: a.kind === 'download'
+            ? { '200': { description: 'The file bytes. The script may prefix one JSON header line (name, type, size); Content-Disposition and Content-Type describe the file.', content: { 'application/octet-stream': { schema: { type: 'string', format: 'binary' } } } }, '413': { description: 'Larger than the action\'s maxBytes' }, ...errorResponses }
+            : { '200': { description: 'success, bytes, result (the JSON line the script printed)' }, '413': { description: 'Larger than the action\'s maxBytes' }, ...errorResponses },
+          'x-bosun-permission': a.permission,
+          'x-bosun-runs-as': a.as,
+          'x-bosun-stream': a.kind,
+          'x-bosun-api-only': true,
+        };
+        paths[`/api/servers/{serverId}/widget-streams/${w.type}/${a.id}`] = a.kind === 'download'
+          ? { get: { operationId: `widgetDownload_${w.type}_${a.id}`, summary: `${a.label} (download)`, description: `Streams the script's stdout as the response body. Needs the "${permission}" permission. API only (no MCP tool): a tool result must not carry a file. The audit log records the path and the size, never the content.`, ...op } }
+          : { put: { operationId: `widgetUpload_${w.type}_${a.id}`, summary: `${a.label} (upload)`, description: `Streams the request body to the script's stdin. Needs the "${permission}" permission. Send the file as the raw body (Content-Type: application/octet-stream); multipart forms are refused. API only (no MCP tool). The audit log records the path and the size, never the content.`, requestBody: { required: true, content: { 'application/octet-stream': { schema: { type: 'string', format: 'binary' } } } }, ...op } };
+        continue;
+      }
       if (a.kind === 'terminal') {
         // For API keys a terminal action hands out the token for an API terminal that runs the package's command.
         paths[`/api/servers/{serverId}/widget-actions/${w.type}/${a.id}`] = {

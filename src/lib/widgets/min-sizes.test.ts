@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  allows, dedupe, dominates, draggedDimension, effectiveMinSizes, loosest, minSizesProblem,
+  allows, dedupe, dominates, draggedDimension, effectiveMinSizes, loosest, minSizeColumn, minSizesProblem,
   nearestAllowed, readMinSizes, scaleOptions, cellsForPixels, columnWidth, pixelScaleOptions, sizeInPixels, REFERENCE_GEOMETRY,
 } from './min-sizes';
 
@@ -19,6 +19,8 @@ describe('allows and loosest', () => {
   it('uses the component-wise minimum as the grid floor', () => {
     expect(loosest(options)).toEqual({ w: 3, h: 4 });
     expect(loosest([])).toBeNull();
+    expect(minSizeColumn(options)).toEqual({ w: 3, h: 4 });
+    expect(minSizeColumn([])).toEqual({ w: 4, h: 4 });
   });
 });
 

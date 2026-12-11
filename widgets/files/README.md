@@ -1,0 +1,74 @@
+# File Manager
+
+Browse and manage a server's files over the SSH connection Bosun already has. Nothing is installed on the host: the
+package runs POSIX `sh` scripts with the tools a normal Linux system (and BusyBox on Alpine) already ships.
+
+## What it does
+
+- Browse folders with sizes, modes, owners, hidden files and broken links; switch between a list and a grid.
+- Preview text, images and PDFs in a side sheet (a sandboxed inline stream); archives show their member list; binary files show a hex head. Edit text with a save that refuses a file changed since it was opened.
+- Upload (streamed to a temporary name, then renamed, with overwrite/skip/keep-both choices), download a file or stream a `tar.gz`/`zip` of a folder or selection, copy, move, rename, delete, and change mode/owner/group (recursively when asked).
+- Create `tar`, `tar.gz` and `zip` archives, extract `tar`, `tar.gz`, `tar.xz` and `zip` archives, search with kind/size/mtime filters, and measure folder sizes as cancellable jobs.
+- Open a terminal at the selected folder (`files.terminal`), copy a path, and inspect a file's details and SHA-256.
+- Bookmark folders in settings and revisit recent folders from the sidebar. Choose the `service` account for an elevated view: it shows a persistent banner and asks for confirmation before every change.
+
+All file knowledge lives here. Core only gained two generic pieces: the `download`/`upload` stream action kinds and
+the `files` layout block.
+
+## Permissions
+
+| Permission | Default | What it allows |
+| --- | --- | --- |
+| `files.view` | operator | Browse folders, see names, sizes and modes, search, measure folders. Listing names is already a disclosure, so this is the one package permission that defaults to operator instead of viewer. |
+| `files.read` | operator | Preview, open and download file contents. |
+| `files.write` | operator | Upload, edit, create, rename, copy, move, change permissions, create and extract archives. |
+| `files.delete` | admin | Delete files and folders. |
+| `files.admin` | admin | Change permissions and ownership. |
+| `files.elevated` | admin | Use the `service` account for a privileged view. |
+
+## Settings
+
+- `jail`: the folder every path must stay inside. Default `/`.
+- `roots`: comma separated places in the sidebar. A place outside the jail is left out.
+- `showHidden`, `defaultSort` (`name`, `size`, `modified`, `type`), `look` (`list`, `grid`) and `bookmarks` (comma separated folders).
+- `maxEditKb`: the largest file the editor opens; larger files are read-only.
+- `account`: `shell` (default) or `service`. The service view requires `files.elevated`; it runs the package's `*_service` action variants and confirms sensitive paths twice.
+
+A Cloudflare tunnel caps request bodies at 100 MB on its free plan; an upload through it must stay under that even though Bosun and nginx accept more. There is no chunked upload in v1.
+
+The jail is a guard rail for the browser, not a security boundary. The SSH account can still reach anything its own
+permissions allow. Put the account in a container or a restricted user if the host must be protected from it.
+
+## How it talks to the host
+
+Every script is POSIX `sh` with a shared `scripts/lib/common.sh` fragment (the manifest's `include` inserts it after
+the shebang). Names are untrusted: listings send a UTF-8 display name plus the exact bytes in `name_b64`, JSON is
+escaped by one helper, names are always quoted, `--` comes before names in tools that take options, and nothing is
+evaluated. A name that is not valid UTF-8 is marked `invalid` and shown with a short hash.
+
+Downloads and uploads are stream actions, so stdin stays free for upload bytes. The route
+`/api/servers/:serverId/widget-streams/:widgetType/:actionId` runs the same authentication, permission, scope,
+parameter validation, rate limit and audit path as a normal action; audit records the action and the size, never the
+content. An aborted request kills the remote process group. Uploads use a raw request body and write to a temporary
+file in the destination folder, renaming only after the whole body arrived; an overwrite keeps the old mode. A
+`multipart/form-data` upload is refused with 415 rather than buffered. Preview uses a separate inline stream with a
+sandboxing CSP; ordinary downloads are attachments, and HTML is served as `text/plain`. Stream actions with a
+PowerShell file are refused by spec validation, because Windows has no POSIX stdin/exit contract here.
+
+Every source and destination is checked with `realpath` before it is touched, so a symbolic link cannot walk out of
+the jail. Destructive operations keep the final component (a symlink is deleted/renamed/moved as a link, never its
+target); reads and extraction follow a link only after the resolved target passes the jail check. Scripts avoid
+GNU-only flags where BusyBox differs; `od`, `cksum`, `sha256sum`/`shasum`, `base64`, `stat`, `mktemp`, `find`, `du`,
+`tar` and `cp -R` are the tools used. Listing and search take one `stat` pass over the folder and parse the records in
+one `awk` pass (a 3000-entry folder lists in well under a second); if a name contains the record separators, or a host
+cannot answer the batch format, the old per-item path runs instead. Single-item copy, move and delete also accept a
+`path` parameter, so a name with a newline works even though the multi-select `paths` list is newline-separated.
+
+## Tests
+
+`test/widgets/files/run.sh` composes the scripts and exercises listing, hostile names (`$(x)`, backticks, `;`, a
+leading `-`, spaces, newlines, quotes, unicode, invalid UTF-8), jail escapes, rename, copy, move, delete, upload
+(including a cut stream that must leave no destination or temp file), download, download-archive, write (trailing
+newline/CRLF, stale hash, create-only), chmod/chown/chgrp, mkdir/touch/info, archives, search filters and `du` in a
+temporary folder. Run it with `sh` and, when installed, `busybox sh`. The Vitest wrapper is
+`src/lib/widgets/files-scripts.test.ts`.

@@ -1,0 +1,3404 @@
+{
+  "schema": 1,
+  "id": "files",
+  "name": "File Manager",
+  "version": "1.0.0",
+  "description": "Browse, preview, edit, upload, download, copy, move, rename, delete and archive files on a server over its SSH connection, with a folder jail and a permission for every change.",
+  "author": "Bosun",
+  "requires": {
+    "api": 29
+  },
+  "permissions": [
+    {
+      "id": "files.view",
+      "label": "See files and folders",
+      "description": "Browse folders, see names, sizes, modes and owners, search and measure folders.",
+      "group": "Files",
+      "defaultLevel": "operator",
+      "risk": "low",
+      "scope": "server"
+    },
+    {
+      "id": "files.read",
+      "label": "Read file contents",
+      "description": "Preview, open and download files.",
+      "group": "Files",
+      "defaultLevel": "operator",
+      "risk": "medium",
+      "scope": "server"
+    },
+    {
+      "id": "files.write",
+      "label": "Change files",
+      "description": "Upload, edit, create, rename, copy, move, change permissions, and create or extract archives.",
+      "group": "Files",
+      "defaultLevel": "operator",
+      "risk": "medium",
+      "scope": "server"
+    },
+    {
+      "id": "files.delete",
+      "label": "Delete files",
+      "description": "Delete files and folders.",
+      "group": "Files",
+      "defaultLevel": "admin",
+      "risk": "high",
+      "scope": "server"
+    },
+    {
+      "id": "files.admin",
+      "label": "Change ownership and permissions",
+      "description": "Change the mode, owner and group of files.",
+      "group": "Files",
+      "defaultLevel": "admin",
+      "risk": "high",
+      "scope": "server"
+    },
+    {
+      "id": "files.elevated",
+      "label": "Use the service account",
+      "description": "Browse and change files through the privileged service account.",
+      "group": "Files",
+      "defaultLevel": "admin",
+      "risk": "high",
+      "scope": "server"
+    },
+    {
+      "id": "files.terminal",
+      "label": "Open a terminal here",
+      "description": "Open an SSH terminal at a folder.",
+      "group": "Files",
+      "defaultLevel": "operator",
+      "risk": "medium",
+      "scope": "server"
+    }
+  ],
+  "widgets": [
+    {
+      "type": "files",
+      "supports": [
+        "linux",
+        "freebsd"
+      ],
+      "display_name": "File Manager",
+      "description": "Browse, preview, edit, upload, download, copy, move, rename, delete and archive the files of a server over its SSH connection.",
+      "icon": "folder-open",
+      "category": "system",
+      "default_size": {
+        "w": 12,
+        "h": 8
+      },
+      "refresh_interval": 60,
+      "config_schema": [
+        {
+          "key": "jail",
+          "label": "Allowed folder",
+          "type": "string",
+          "default": "/",
+          "description": "Every path must stay inside this folder. It is a guard rail for the browser, not a security boundary: the account can still reach anything its own permissions allow."
+        },
+        {
+          "key": "roots",
+          "label": "Places",
+          "type": "string",
+          "default": "/,/home,/srv,/var/log,/tmp",
+          "description": "Comma separated folders shown in the sidebar; places outside the allowed folder are left out."
+        },
+        {
+          "key": "bookmarks",
+          "label": "Bookmarks",
+          "type": "string",
+          "default": "",
+          "description": "Comma separated folders pinned above Recent in the sidebar."
+        },
+        {
+          "key": "showHidden",
+          "label": "Show hidden files",
+          "type": "boolean",
+          "default": false
+        },
+        {
+          "key": "defaultSort",
+          "label": "Start sorted by",
+          "type": "select",
+          "options": [
+            "name",
+            "size",
+            "modified",
+            "type"
+          ],
+          "default": "name"
+        },
+        {
+          "key": "look",
+          "label": "Look",
+          "type": "select",
+          "options": [
+            "list",
+            "grid"
+          ],
+          "default": "list"
+        },
+        {
+          "key": "maxEditKb",
+          "label": "Largest editable file (KB)",
+          "type": "number",
+          "default": 64,
+          "description": "Larger files open read-only; the preview shows the first part."
+        },
+        {
+          "key": "account",
+          "label": "Account",
+          "type": "select",
+          "options": [
+            "shell",
+            "service"
+          ],
+          "default": "shell",
+          "description": "Use the service account for an elevated view. Needs files.elevated and shows a persistent banner."
+        }
+      ],
+      "spec": {
+        "version": 2,
+        "data": {
+          "source": "command",
+          "as": "shell",
+          "command": "",
+          "script": "info",
+          "parse": "json",
+          "cacheSec": 30,
+          "timeoutSec": 20,
+          "permission": "files.view"
+        },
+        "view": {
+          "type": "layout",
+          "blocks": [
+            {
+              "type": "files",
+              "dataset": "list",
+              "pathParam": "path",
+              "roots": "roots",
+              "archiveList": "archive_list",
+              "startPath": "/",
+              "label": "Files",
+              "upload": "upload",
+              "open": "preview",
+              "preview": "preview",
+              "previewStream": "preview_stream",
+              "terminal": "terminal",
+              "edit": "edit",
+              "download": "download",
+              "rename": "rename",
+              "copy": "copy",
+              "move": "move",
+              "delete": "delete",
+              "newFolder": "mkdir",
+              "newFile": "touch",
+              "actions": [
+                "archive_create",
+                "archive_extract",
+                "chmod",
+                "chown",
+                "chgrp"
+              ],
+              "elevated": {
+                "write": "write_service",
+                "mkdir": "mkdir_service",
+                "touch": "touch_service",
+                "rename": "rename_service",
+                "copy": "copy_service",
+                "move": "move_service",
+                "delete": "delete_service",
+                "chmod": "chmod_service",
+                "chown": "chown_service",
+                "chgrp": "chgrp_service",
+                "archive_create": "archive_create_service",
+                "archive_extract": "archive_extract_service",
+                "upload": "upload_service"
+              },
+              "settings": {
+                "showHidden": "showHidden",
+                "sort": "defaultSort",
+                "look": "look",
+                "bookmarks": "bookmarks"
+              },
+              "args": {
+                "jail": "jail"
+              }
+            }
+          ]
+        },
+        "actions": [
+          {
+            "id": "download",
+            "label": "Download",
+            "description": "Download the file to this computer.",
+            "icon": "download",
+            "permission": "files.read",
+            "kind": "download",
+            "stream": {
+              "script": "download",
+              "maxBytes": 2147483648,
+              "timeoutSec": 3600,
+              "type": "application/octet-stream"
+            },
+            "as": "shell",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "timeoutSec": 3600,
+            "result": "none",
+            "after": "none"
+          },
+          {
+            "id": "upload",
+            "label": "Upload",
+            "description": "Upload a file into the folder.",
+            "icon": "upload",
+            "permission": "files.write",
+            "kind": "upload",
+            "stream": {
+              "script": "upload",
+              "maxBytes": 2147483648,
+              "timeoutSec": 3600,
+              "type": "application/octet-stream"
+            },
+            "as": "shell",
+            "command": "",
+            "params": {
+              "dir": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 255,
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "overwrite": {
+                "type": "boolean",
+                "default": false
+              },
+              "conflict": {
+                "type": "string",
+                "maxLength": 10,
+                "pattern": "^(overwrite|skip|keepboth)?$"
+              }
+            },
+            "timeoutSec": 3600,
+            "result": "none",
+            "after": "none"
+          },
+          {
+            "id": "write",
+            "label": "Save",
+            "icon": "pencil",
+            "permission": "files.write",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "content": {
+                "type": "text",
+                "maxLength": 65536,
+                "maxLines": 2000
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "expected_sha256": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^[0-9a-fA-F]{0,64}$"
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "write",
+                "args": {}
+              }
+            ],
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "mkdir",
+            "label": "New folder",
+            "icon": "plus",
+            "permission": "files.write",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {
+              "dir": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 255,
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "mkdir",
+                "args": {}
+              }
+            ],
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "touch",
+            "label": "New file",
+            "icon": "plus",
+            "permission": "files.write",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {
+              "dir": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 255,
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "touch",
+                "args": {}
+              }
+            ],
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "rename",
+            "label": "Rename",
+            "icon": "pencil",
+            "permission": "files.write",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "to": {
+                "type": "string",
+                "maxLength": 255,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "rename",
+                "args": {}
+              }
+            ],
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "copy",
+            "label": "Copy here",
+            "icon": "copy",
+            "permission": "files.write",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "paths": {
+                "type": "text",
+                "maxLength": 65536,
+                "maxLines": 2000
+              },
+              "to": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "overwrite": {
+                "type": "boolean",
+                "default": false
+              },
+              "conflict": {
+                "type": "string",
+                "maxLength": 10,
+                "pattern": "^(overwrite|skip|keepboth)?$"
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "copy",
+                "args": {}
+              }
+            ],
+            "job": true,
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "move",
+            "label": "Move here",
+            "icon": "layers",
+            "permission": "files.write",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "paths": {
+                "type": "text",
+                "maxLength": 65536,
+                "maxLines": 2000
+              },
+              "to": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "overwrite": {
+                "type": "boolean",
+                "default": false
+              },
+              "conflict": {
+                "type": "string",
+                "maxLength": 10,
+                "pattern": "^(overwrite|skip|keepboth)?$"
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "move",
+                "args": {}
+              }
+            ],
+            "job": true,
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "delete",
+            "label": "Delete",
+            "icon": "trash-2",
+            "permission": "files.delete",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "paths": {
+                "type": "text",
+                "maxLength": 65536,
+                "maxLines": 2000
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": true
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "delete",
+                "args": {}
+              }
+            ],
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "chmod",
+            "label": "Permissions",
+            "icon": "settings",
+            "permission": "files.admin",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "mode": {
+                "type": "string",
+                "maxLength": 4,
+                "pattern": "^[0-7]{3,4}$"
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "chmod",
+                "args": {}
+              }
+            ],
+            "job": true,
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "archive_create",
+            "label": "Create archive",
+            "icon": "layers",
+            "permission": "files.write",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "paths": {
+                "type": "text",
+                "maxLength": 65536,
+                "maxLines": 2000
+              },
+              "dir": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 255,
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
+              },
+              "format": {
+                "type": "string",
+                "maxLength": 8,
+                "values": [
+                  "tar",
+                  "tar.gz",
+                  "zip"
+                ],
+                "default": "tar.gz"
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "overwrite": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "archive_create",
+                "args": {}
+              }
+            ],
+            "job": true,
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "archive_extract",
+            "label": "Extract here",
+            "icon": "external-link",
+            "permission": "files.write",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "to": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "archive_extract",
+                "args": {}
+              }
+            ],
+            "job": true,
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "preview",
+            "label": "Preview",
+            "description": "Look at the file without changing it.",
+            "icon": "scroll-text",
+            "permission": "files.read",
+            "kind": "screen",
+            "screen": "preview",
+            "as": "service",
+            "command": "",
+            "params": {},
+            "timeoutSec": 30,
+            "result": "none",
+            "after": "none"
+          },
+          {
+            "id": "edit",
+            "label": "Edit",
+            "description": "Change the text of the file.",
+            "icon": "pencil",
+            "permission": "files.write",
+            "kind": "screen",
+            "screen": "edit",
+            "as": "service",
+            "command": "",
+            "params": {},
+            "timeoutSec": 30,
+            "result": "none",
+            "after": "none"
+          },
+          {
+            "id": "chown",
+            "label": "Owner",
+            "icon": "settings",
+            "permission": "files.admin",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "owner": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_.-]+$"
+              },
+              "group": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_.-]*$"
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "chown",
+                "args": {}
+              }
+            ],
+            "job": true,
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "chgrp",
+            "label": "Group",
+            "icon": "settings",
+            "permission": "files.admin",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "group": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_.-]+$"
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "chgrp",
+                "args": {}
+              }
+            ],
+            "job": true,
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "search",
+            "label": "Search",
+            "icon": "scroll-text",
+            "permission": "files.view",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "default": "/",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "query": {
+                "type": "string",
+                "maxLength": 200,
+                "pattern": "^[^\\x00-\\x1f]*$"
+              },
+              "limit": {
+                "type": "number",
+                "min": 1,
+                "max": 2000,
+                "integer": true,
+                "default": 200
+              },
+              "kind": {
+                "type": "string",
+                "maxLength": 200,
+                "values": [
+                  "any",
+                  "file",
+                  "dir",
+                  "link"
+                ],
+                "default": "any"
+              },
+              "min_size": {
+                "type": "number",
+                "min": 0,
+                "max": 1099511627776,
+                "integer": true,
+                "default": 0
+              },
+              "max_size": {
+                "type": "number",
+                "min": 0,
+                "max": 1099511627776,
+                "integer": true,
+                "default": 0
+              },
+              "modified_since": {
+                "type": "number",
+                "min": 0,
+                "max": 9999999999,
+                "integer": true,
+                "default": 0
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "search",
+                "args": {}
+              }
+            ],
+            "job": true,
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "download_archive",
+            "label": "Download archive",
+            "icon": "download",
+            "permission": "files.read",
+            "kind": "download",
+            "stream": {
+              "script": "download_archive",
+              "maxBytes": 2147483648,
+              "timeoutSec": 3600,
+              "type": "application/octet-stream"
+            },
+            "as": "shell",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "paths": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[^\\x00]*$"
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "format": {
+                "type": "string",
+                "maxLength": 8,
+                "values": [
+                  "tar.gz",
+                  "zip"
+                ],
+                "default": "tar.gz"
+              }
+            },
+            "timeoutSec": 3600,
+            "result": "none",
+            "after": "none"
+          },
+          {
+            "id": "du",
+            "label": "Folder size",
+            "icon": "layers",
+            "permission": "files.view",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "default": "/",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "limit": {
+                "type": "number",
+                "min": 1,
+                "max": 5000,
+                "integer": true,
+                "default": 200
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "du",
+                "args": {}
+              }
+            ],
+            "job": true,
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "write_service",
+            "label": "Save",
+            "icon": "pencil",
+            "permission": "files.elevated",
+            "kind": "script",
+            "as": "service",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "content": {
+                "type": "text",
+                "maxLength": 65536,
+                "maxLines": 2000
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "expected_sha256": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^[0-9a-fA-F]{0,64}$"
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "write_service",
+                "args": {}
+              }
+            ],
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "mkdir_service",
+            "label": "New folder",
+            "icon": "plus",
+            "permission": "files.elevated",
+            "kind": "script",
+            "as": "service",
+            "command": "",
+            "params": {
+              "dir": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 255,
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "mkdir_service",
+                "args": {}
+              }
+            ],
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "touch_service",
+            "label": "New file",
+            "icon": "plus",
+            "permission": "files.elevated",
+            "kind": "script",
+            "as": "service",
+            "command": "",
+            "params": {
+              "dir": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 255,
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "touch_service",
+                "args": {}
+              }
+            ],
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "rename_service",
+            "label": "Rename",
+            "icon": "pencil",
+            "permission": "files.elevated",
+            "kind": "script",
+            "as": "service",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "to": {
+                "type": "string",
+                "maxLength": 255,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "rename_service",
+                "args": {}
+              }
+            ],
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "copy_service",
+            "label": "Copy here",
+            "icon": "copy",
+            "permission": "files.elevated",
+            "kind": "script",
+            "as": "service",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "paths": {
+                "type": "text",
+                "maxLength": 65536,
+                "maxLines": 2000
+              },
+              "to": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "overwrite": {
+                "type": "boolean",
+                "default": false
+              },
+              "conflict": {
+                "type": "string",
+                "maxLength": 10,
+                "pattern": "^(overwrite|skip|keepboth)?$"
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "copy_service",
+                "args": {}
+              }
+            ],
+            "job": true,
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "move_service",
+            "label": "Move here",
+            "icon": "layers",
+            "permission": "files.elevated",
+            "kind": "script",
+            "as": "service",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "paths": {
+                "type": "text",
+                "maxLength": 65536,
+                "maxLines": 2000
+              },
+              "to": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "overwrite": {
+                "type": "boolean",
+                "default": false
+              },
+              "conflict": {
+                "type": "string",
+                "maxLength": 10,
+                "pattern": "^(overwrite|skip|keepboth)?$"
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "move_service",
+                "args": {}
+              }
+            ],
+            "job": true,
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "delete_service",
+            "label": "Delete",
+            "icon": "trash-2",
+            "permission": "files.elevated",
+            "kind": "script",
+            "as": "service",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "paths": {
+                "type": "text",
+                "maxLength": 65536,
+                "maxLines": 2000
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": true
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "delete_service",
+                "args": {}
+              }
+            ],
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "chmod_service",
+            "label": "Permissions",
+            "icon": "settings",
+            "permission": "files.elevated",
+            "kind": "script",
+            "as": "service",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "mode": {
+                "type": "string",
+                "maxLength": 4,
+                "pattern": "^[0-7]{3,4}$"
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "chmod_service",
+                "args": {}
+              }
+            ],
+            "job": true,
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "chown_service",
+            "label": "Owner",
+            "icon": "settings",
+            "permission": "files.elevated",
+            "kind": "script",
+            "as": "service",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "owner": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_.-]+$"
+              },
+              "group": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_.-]*$"
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "chown_service",
+                "args": {}
+              }
+            ],
+            "job": true,
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "chgrp_service",
+            "label": "Group",
+            "icon": "settings",
+            "permission": "files.elevated",
+            "kind": "script",
+            "as": "service",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "group": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_.-]+$"
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "chgrp_service",
+                "args": {}
+              }
+            ],
+            "job": true,
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "archive_create_service",
+            "label": "Create archive",
+            "icon": "layers",
+            "permission": "files.elevated",
+            "kind": "script",
+            "as": "service",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "paths": {
+                "type": "text",
+                "maxLength": 65536,
+                "maxLines": 2000
+              },
+              "dir": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 255,
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
+              },
+              "format": {
+                "type": "string",
+                "maxLength": 8,
+                "values": [
+                  "tar",
+                  "tar.gz",
+                  "zip"
+                ],
+                "default": "tar.gz"
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "overwrite": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "archive_create_service",
+                "args": {}
+              }
+            ],
+            "job": true,
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "archive_extract_service",
+            "label": "Extract here",
+            "icon": "external-link",
+            "permission": "files.elevated",
+            "kind": "script",
+            "as": "service",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "to": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "archive_extract_service",
+                "args": {}
+              }
+            ],
+            "job": true,
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "upload_service",
+            "label": "Upload",
+            "description": "Upload a file into the folder.",
+            "icon": "upload",
+            "permission": "files.elevated",
+            "kind": "upload",
+            "stream": {
+              "script": "upload_service",
+              "maxBytes": 2147483648,
+              "timeoutSec": 3600,
+              "type": "application/octet-stream"
+            },
+            "as": "service",
+            "command": "",
+            "params": {
+              "dir": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 255,
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "overwrite": {
+                "type": "boolean",
+                "default": false
+              },
+              "conflict": {
+                "type": "string",
+                "maxLength": 10,
+                "pattern": "^(overwrite|skip|keepboth)?$"
+              }
+            },
+            "timeoutSec": 3600,
+            "result": "none",
+            "after": "none"
+          },
+          {
+            "id": "preview_stream",
+            "label": "Preview",
+            "icon": "scroll-text",
+            "permission": "files.read",
+            "kind": "download",
+            "stream": {
+              "script": "preview_stream",
+              "maxBytes": 268435456,
+              "timeoutSec": 300,
+              "type": "application/octet-stream",
+              "disposition": "inline",
+              "csp": "default-src 'none'; sandbox"
+            },
+            "as": "shell",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "timeoutSec": 3600,
+            "result": "none",
+            "after": "none"
+          },
+          {
+            "id": "terminal",
+            "label": "Open in terminal here",
+            "icon": "terminal-square",
+            "permission": "files.terminal",
+            "kind": "terminal",
+            "terminal": {
+              "ref": "path",
+              "refPattern": "^/.*$",
+              "command": "cd {{ref}} && exec ${SHELL:-sh}"
+            },
+            "as": "service",
+            "command": "",
+            "params": {},
+            "timeoutSec": 30,
+            "result": "none",
+            "after": "none"
+          }
+        ],
+        "scripts": {
+          "info": {
+            "as": "shell",
+            "timeoutSec": 15,
+            "params": {},
+            "files": {
+              "linux": "scripts/info.sh",
+              "freebsd": "scripts/info.sh"
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            }
+          },
+          "list": {
+            "as": "shell",
+            "timeoutSec": 30,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "default": "/",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "files": {
+              "linux": "scripts/list.sh",
+              "freebsd": "scripts/list.sh"
+            }
+          },
+          "roots": {
+            "as": "shell",
+            "timeoutSec": 15,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "roots": {
+                "type": "text",
+                "maxLength": 4096,
+                "maxLines": 20,
+                "default": "/,/home,/srv,/var/log,/tmp"
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "files": {
+              "linux": "scripts/roots.sh",
+              "freebsd": "scripts/roots.sh"
+            }
+          },
+          "read": {
+            "as": "shell",
+            "timeoutSec": 30,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "maxKb": {
+                "type": "number",
+                "min": 1,
+                "max": 4096,
+                "integer": true,
+                "default": 256
+              }
+            },
+            "files": {
+              "linux": "scripts/read.sh",
+              "freebsd": "scripts/read.sh"
+            }
+          },
+          "search": {
+            "as": "shell",
+            "timeoutSec": 120,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "default": "/",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "query": {
+                "type": "string",
+                "maxLength": 200,
+                "pattern": "^[^\\x00-\\x1f]*$"
+              },
+              "limit": {
+                "type": "number",
+                "min": 1,
+                "max": 2000,
+                "integer": true,
+                "default": 200
+              },
+              "kind": {
+                "type": "string",
+                "maxLength": 200,
+                "values": [
+                  "any",
+                  "file",
+                  "dir",
+                  "link"
+                ],
+                "default": "any"
+              },
+              "min_size": {
+                "type": "number",
+                "min": 0,
+                "max": 1099511627776,
+                "integer": true,
+                "default": 0
+              },
+              "max_size": {
+                "type": "number",
+                "min": 0,
+                "max": 1099511627776,
+                "integer": true,
+                "default": 0
+              },
+              "modified_since": {
+                "type": "number",
+                "min": 0,
+                "max": 9999999999,
+                "integer": true,
+                "default": 0
+              }
+            },
+            "files": {
+              "linux": "scripts/search.sh",
+              "freebsd": "scripts/search.sh"
+            }
+          },
+          "du": {
+            "as": "shell",
+            "timeoutSec": 300,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "default": "/",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "limit": {
+                "type": "number",
+                "min": 1,
+                "max": 5000,
+                "integer": true,
+                "default": 200
+              }
+            },
+            "files": {
+              "linux": "scripts/du.sh",
+              "freebsd": "scripts/du.sh"
+            }
+          },
+          "download": {
+            "as": "shell",
+            "timeoutSec": 3600,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "files": {
+              "linux": "scripts/download.sh",
+              "freebsd": "scripts/download.sh"
+            }
+          },
+          "upload": {
+            "as": "shell",
+            "timeoutSec": 3600,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "dir": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 255,
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "overwrite": {
+                "type": "boolean",
+                "default": false
+              },
+              "conflict": {
+                "type": "string",
+                "maxLength": 10,
+                "pattern": "^(overwrite|skip|keepboth)?$"
+              }
+            },
+            "files": {
+              "linux": "scripts/upload.sh",
+              "freebsd": "scripts/upload.sh"
+            }
+          },
+          "write": {
+            "as": "shell",
+            "timeoutSec": 60,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "content": {
+                "type": "text",
+                "maxLength": 65536,
+                "maxLines": 2000
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "expected_sha256": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^[0-9a-fA-F]{0,64}$"
+              }
+            },
+            "files": {
+              "linux": "scripts/write.sh",
+              "freebsd": "scripts/write.sh"
+            }
+          },
+          "mkdir": {
+            "as": "shell",
+            "timeoutSec": 30,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "dir": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 255,
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "files": {
+              "linux": "scripts/mkdir.sh",
+              "freebsd": "scripts/mkdir.sh"
+            }
+          },
+          "touch": {
+            "as": "shell",
+            "timeoutSec": 30,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "dir": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 255,
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "files": {
+              "linux": "scripts/touch.sh",
+              "freebsd": "scripts/touch.sh"
+            }
+          },
+          "rename": {
+            "as": "shell",
+            "timeoutSec": 30,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "to": {
+                "type": "string",
+                "maxLength": 255,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "files": {
+              "linux": "scripts/rename.sh",
+              "freebsd": "scripts/rename.sh"
+            }
+          },
+          "copy": {
+            "as": "shell",
+            "timeoutSec": 600,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "paths": {
+                "type": "text",
+                "maxLength": 65536,
+                "maxLines": 2000
+              },
+              "to": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "overwrite": {
+                "type": "boolean",
+                "default": false
+              },
+              "conflict": {
+                "type": "string",
+                "maxLength": 10,
+                "pattern": "^(overwrite|skip|keepboth)?$"
+              }
+            },
+            "files": {
+              "linux": "scripts/copy.sh",
+              "freebsd": "scripts/copy.sh"
+            }
+          },
+          "move": {
+            "as": "shell",
+            "timeoutSec": 600,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "paths": {
+                "type": "text",
+                "maxLength": 65536,
+                "maxLines": 2000
+              },
+              "to": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "overwrite": {
+                "type": "boolean",
+                "default": false
+              },
+              "conflict": {
+                "type": "string",
+                "maxLength": 10,
+                "pattern": "^(overwrite|skip|keepboth)?$"
+              }
+            },
+            "files": {
+              "linux": "scripts/move.sh",
+              "freebsd": "scripts/move.sh"
+            }
+          },
+          "delete": {
+            "as": "shell",
+            "timeoutSec": 600,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "paths": {
+                "type": "text",
+                "maxLength": 65536,
+                "maxLines": 2000
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": true
+              }
+            },
+            "files": {
+              "linux": "scripts/delete.sh",
+              "freebsd": "scripts/delete.sh"
+            }
+          },
+          "chmod": {
+            "as": "shell",
+            "timeoutSec": 30,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "mode": {
+                "type": "string",
+                "maxLength": 4,
+                "pattern": "^[0-7]{3,4}$"
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "files": {
+              "linux": "scripts/chmod.sh",
+              "freebsd": "scripts/chmod.sh"
+            }
+          },
+          "archive_create": {
+            "as": "shell",
+            "timeoutSec": 1800,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "paths": {
+                "type": "text",
+                "maxLength": 65536,
+                "maxLines": 2000
+              },
+              "dir": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 255,
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
+              },
+              "format": {
+                "type": "string",
+                "maxLength": 8,
+                "values": [
+                  "tar",
+                  "tar.gz",
+                  "zip"
+                ],
+                "default": "tar.gz"
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "overwrite": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "files": {
+              "linux": "scripts/archive_create.sh",
+              "freebsd": "scripts/archive_create.sh"
+            }
+          },
+          "archive_extract": {
+            "as": "shell",
+            "timeoutSec": 1800,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "to": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "files": {
+              "linux": "scripts/archive_extract.sh",
+              "freebsd": "scripts/archive_extract.sh"
+            }
+          },
+          "archive_list": {
+            "as": "shell",
+            "timeoutSec": 60,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "files": {
+              "linux": "scripts/archive_list.sh",
+              "freebsd": "scripts/archive_list.sh"
+            }
+          },
+          "chown": {
+            "as": "shell",
+            "timeoutSec": 120,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "owner": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_.-]+$"
+              },
+              "group": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_.-]*$"
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "files": {
+              "linux": "scripts/chown.sh",
+              "freebsd": "scripts/chown.sh"
+            }
+          },
+          "chgrp": {
+            "as": "shell",
+            "timeoutSec": 120,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "group": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_.-]+$"
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "files": {
+              "linux": "scripts/chgrp.sh",
+              "freebsd": "scripts/chgrp.sh"
+            }
+          },
+          "download_archive": {
+            "as": "shell",
+            "timeoutSec": 3600,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "paths": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[^\\x00]*$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "format": {
+                "type": "string",
+                "maxLength": 8,
+                "values": [
+                  "tar.gz",
+                  "zip"
+                ],
+                "default": "tar.gz"
+              }
+            },
+            "files": {
+              "linux": "scripts/download_archive.sh",
+              "freebsd": "scripts/download_archive.sh"
+            }
+          },
+          "write_service": {
+            "as": "service",
+            "timeoutSec": 60,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "content": {
+                "type": "text",
+                "maxLength": 65536,
+                "maxLines": 2000
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "expected_sha256": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^[0-9a-fA-F]{0,64}$"
+              }
+            },
+            "files": {
+              "linux": "scripts/write.sh",
+              "freebsd": "scripts/write.sh"
+            }
+          },
+          "mkdir_service": {
+            "as": "service",
+            "timeoutSec": 30,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "dir": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 255,
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "files": {
+              "linux": "scripts/mkdir.sh",
+              "freebsd": "scripts/mkdir.sh"
+            }
+          },
+          "touch_service": {
+            "as": "service",
+            "timeoutSec": 30,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "dir": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 255,
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "files": {
+              "linux": "scripts/touch.sh",
+              "freebsd": "scripts/touch.sh"
+            }
+          },
+          "rename_service": {
+            "as": "service",
+            "timeoutSec": 30,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "to": {
+                "type": "string",
+                "maxLength": 255,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "files": {
+              "linux": "scripts/rename.sh",
+              "freebsd": "scripts/rename.sh"
+            }
+          },
+          "copy_service": {
+            "as": "service",
+            "timeoutSec": 600,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "paths": {
+                "type": "text",
+                "maxLength": 65536,
+                "maxLines": 2000
+              },
+              "to": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "overwrite": {
+                "type": "boolean",
+                "default": false
+              },
+              "conflict": {
+                "type": "string",
+                "maxLength": 10,
+                "pattern": "^(overwrite|skip|keepboth)?$"
+              }
+            },
+            "files": {
+              "linux": "scripts/copy.sh",
+              "freebsd": "scripts/copy.sh"
+            }
+          },
+          "move_service": {
+            "as": "service",
+            "timeoutSec": 600,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "paths": {
+                "type": "text",
+                "maxLength": 65536,
+                "maxLines": 2000
+              },
+              "to": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "overwrite": {
+                "type": "boolean",
+                "default": false
+              },
+              "conflict": {
+                "type": "string",
+                "maxLength": 10,
+                "pattern": "^(overwrite|skip|keepboth)?$"
+              }
+            },
+            "files": {
+              "linux": "scripts/move.sh",
+              "freebsd": "scripts/move.sh"
+            }
+          },
+          "delete_service": {
+            "as": "service",
+            "timeoutSec": 600,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "paths": {
+                "type": "text",
+                "maxLength": 65536,
+                "maxLines": 2000
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": true
+              }
+            },
+            "files": {
+              "linux": "scripts/delete.sh",
+              "freebsd": "scripts/delete.sh"
+            }
+          },
+          "chmod_service": {
+            "as": "service",
+            "timeoutSec": 30,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "mode": {
+                "type": "string",
+                "maxLength": 4,
+                "pattern": "^[0-7]{3,4}$"
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "files": {
+              "linux": "scripts/chmod.sh",
+              "freebsd": "scripts/chmod.sh"
+            }
+          },
+          "chown_service": {
+            "as": "service",
+            "timeoutSec": 120,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "owner": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_.-]+$"
+              },
+              "group": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_.-]*$"
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "files": {
+              "linux": "scripts/chown.sh",
+              "freebsd": "scripts/chown.sh"
+            }
+          },
+          "chgrp_service": {
+            "as": "service",
+            "timeoutSec": 120,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "group": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^[A-Za-z0-9_.-]+$"
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "files": {
+              "linux": "scripts/chgrp.sh",
+              "freebsd": "scripts/chgrp.sh"
+            }
+          },
+          "archive_create_service": {
+            "as": "service",
+            "timeoutSec": 1800,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "paths": {
+                "type": "text",
+                "maxLength": 65536,
+                "maxLines": 2000
+              },
+              "dir": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 255,
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
+              },
+              "format": {
+                "type": "string",
+                "maxLength": 8,
+                "values": [
+                  "tar",
+                  "tar.gz",
+                  "zip"
+                ],
+                "default": "tar.gz"
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "overwrite": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "files": {
+              "linux": "scripts/archive_create.sh",
+              "freebsd": "scripts/archive_create.sh"
+            }
+          },
+          "archive_extract_service": {
+            "as": "service",
+            "timeoutSec": 1800,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "to": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "files": {
+              "linux": "scripts/archive_extract.sh",
+              "freebsd": "scripts/archive_extract.sh"
+            }
+          },
+          "upload_service": {
+            "as": "service",
+            "timeoutSec": 3600,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "dir": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "name": {
+                "type": "string",
+                "maxLength": 255,
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "overwrite": {
+                "type": "boolean",
+                "default": false
+              },
+              "conflict": {
+                "type": "string",
+                "maxLength": 10,
+                "pattern": "^(overwrite|skip|keepboth)?$"
+              }
+            },
+            "files": {
+              "linux": "scripts/upload.sh",
+              "freebsd": "scripts/upload.sh"
+            }
+          },
+          "preview_stream": {
+            "as": "shell",
+            "timeoutSec": 3600,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "files": {
+              "linux": "scripts/download.sh",
+              "freebsd": "scripts/download.sh"
+            }
+          }
+        },
+        "datasets": {
+          "list": {
+            "script": "list",
+            "cacheSec": 0,
+            "permission": "files.view"
+          },
+          "roots": {
+            "script": "roots",
+            "cacheSec": 60,
+            "permission": "files.view",
+            "args": {
+              "roots": "roots",
+              "jail": "jail"
+            }
+          },
+          "read": {
+            "script": "read",
+            "cacheSec": 0,
+            "permission": "files.read"
+          },
+          "search": {
+            "script": "search",
+            "cacheSec": 0,
+            "permission": "files.view"
+          },
+          "du": {
+            "script": "du",
+            "cacheSec": 0,
+            "permission": "files.view"
+          },
+          "archive_list": {
+            "script": "archive_list",
+            "cacheSec": 0,
+            "permission": "files.read"
+          }
+        },
+        "screens": {
+          "preview": {
+            "kind": "dialog",
+            "title": "{context.name}",
+            "description": "A read-only look at the file.",
+            "size": "lg",
+            "load": {
+              "file": {
+                "dataset": "read",
+                "args": {
+                  "path": "context.path",
+                  "jail": "config.jail",
+                  "maxKb": "literal:256"
+                }
+              }
+            },
+            "blocks": [
+              {
+                "type": "notice",
+                "level": "warning",
+                "text": "This file looks binary or is not valid UTF-8, so it is not shown here.",
+                "when": {
+                  "field": "datasets.file.binary",
+                  "equals": true
+                }
+              },
+              {
+                "type": "notice",
+                "level": "warning",
+                "text": "Only the first {datasets.file.size} bytes are shown.",
+                "when": {
+                  "field": "datasets.file.truncated",
+                  "equals": true
+                }
+              },
+              {
+                "type": "kv",
+                "items": [
+                  {
+                    "label": "Path",
+                    "value": "datasets.file.path",
+                    "format": "text"
+                  },
+                  {
+                    "label": "Size",
+                    "value": "datasets.file.size",
+                    "format": "bytes"
+                  },
+                  {
+                    "label": "Changed",
+                    "value": "datasets.file.modified",
+                    "format": "ago"
+                  },
+                  {
+                    "label": "Mode",
+                    "value": "datasets.file.mode",
+                    "format": "text"
+                  }
+                ]
+              },
+              {
+                "type": "code",
+                "value": "datasets.file.content",
+                "when": {
+                  "field": "datasets.file.binary",
+                  "equals": false
+                }
+              }
+            ],
+            "keepOpenAfterSubmit": false
+          },
+          "edit": {
+            "kind": "dialog",
+            "title": "Edit {context.name}",
+            "description": "Save writes the whole file; a change made by someone else since it was opened is refused.",
+            "size": "lg",
+            "load": {
+              "file": {
+                "dataset": "read",
+                "args": {
+                  "path": "context.path",
+                  "jail": "config.jail",
+                  "maxKb": "literal:256"
+                }
+              }
+            },
+            "blocks": [
+              {
+                "type": "notice",
+                "level": "warning",
+                "text": "This file looks binary or is not valid UTF-8, so it cannot be edited here.",
+                "when": {
+                  "field": "datasets.file.binary",
+                  "equals": true
+                }
+              },
+              {
+                "type": "editor",
+                "fields": [
+                  {
+                    "name": "content",
+                    "label": "Content",
+                    "input": "textarea",
+                    "value": "datasets.file.content",
+                    "height": 18
+                  },
+                  {
+                    "name": "jail",
+                    "label": "Allowed folder",
+                    "input": "text",
+                    "value": "config.jail",
+                    "help": "Every path must stay inside this folder."
+                  }
+                ],
+                "submits": [
+                  {
+                    "action": "write",
+                    "label": "Save",
+                    "style": "primary",
+                    "params": {
+                      "path": "context.path",
+                      "content": "values.content",
+                      "jail": "values.jail",
+                      "expected_sha256": "datasets.file.sha256"
+                    }
+                  }
+                ],
+                "when": {
+                  "field": "datasets.file.binary",
+                  "equals": false
+                }
+              }
+            ],
+            "keepOpenAfterSubmit": false
+          },
+          "manage": {
+            "kind": "page",
+            "title": "Files on {server.name}",
+            "load": {},
+            "blocks": [
+              {
+                "type": "files",
+                "dataset": "list",
+                "pathParam": "path",
+                "roots": "roots",
+                "archiveList": "archive_list",
+                "startPath": "/",
+                "label": "Files",
+                "upload": "upload",
+                "open": "preview",
+                "preview": "preview",
+                "previewStream": "preview_stream",
+                "terminal": "terminal",
+                "edit": "edit",
+                "download": "download",
+                "rename": "rename",
+                "copy": "copy",
+                "move": "move",
+                "delete": "delete",
+                "newFolder": "mkdir",
+                "newFile": "touch",
+                "actions": [
+                  "archive_create",
+                  "archive_extract",
+                  "chmod",
+                  "chown",
+                  "chgrp"
+                ],
+                "elevated": {
+                  "write": "write_service",
+                  "mkdir": "mkdir_service",
+                  "touch": "touch_service",
+                  "rename": "rename_service",
+                  "copy": "copy_service",
+                  "move": "move_service",
+                  "delete": "delete_service",
+                  "chmod": "chmod_service",
+                  "chown": "chown_service",
+                  "chgrp": "chgrp_service",
+                  "archive_create": "archive_create_service",
+                  "archive_extract": "archive_extract_service",
+                  "upload": "upload_service"
+                },
+                "settings": {
+                  "showHidden": "showHidden",
+                  "sort": "defaultSort",
+                  "look": "look",
+                  "bookmarks": "bookmarks"
+                },
+                "args": {
+                  "jail": "jail"
+                }
+              }
+            ]
+          }
+        },
+        "menu": [
+          {
+            "id": "manage",
+            "label": "Manage files",
+            "icon": "list",
+            "screen": "manage",
+            "permission": "files.view"
+          }
+        ]
+      },
+      "min_sizes": [
+        {
+          "w": 6,
+          "h": 5
+        },
+        {
+          "w": 4,
+          "h": 8
+        }
+      ]
+    }
+  ]
+}

@@ -33,6 +33,7 @@ import { shortCardFromOuter, tileLayout, type TileParts } from '@/lib/widgets/ru
 import { CredentialsBlock } from './CredentialsBlock';
 import { GatesBlock } from './GatesBlock';
 import { TerminalBlock } from './TerminalBlock';
+import { FilesBlock } from './FilesBlock';
 import type { ReachabilitySpec } from '@/lib/widgets/runtime/spec-reachability';
 import {
   buttonClass, DIALOG_CONTENT, DIALOG_FOOTER, DIALOG_HEADER, DIALOG_OVERLAY, DIALOG_TITLE, DIALOG_WIDTH, FILL_CARD, FILL_CARD_COMPACT, FILL_GAUGE_CARD,
@@ -66,6 +67,8 @@ export interface LayoutUi {
   busy: string | null;
   /** Start an action with these parameters (asks for confirmation first when the action does). */
   onAction: (action: PublicActionLike, params: Record<string, unknown>) => void;
+  /** Start an action with a row as its context (a screen opened from a browser row, such as a preview). */
+  onActionWithRow?: (action: PublicActionLike, row: Record<string, unknown> | null, params: Record<string, unknown>) => void;
   /** A version 1 view over a part of the data (a `view` block), with the joined list when the view names one. */
   renderView: (view: ViewSpec, data: unknown, join?: JoinInput) => React.ReactNode;
   onCancelJob: () => void;
@@ -192,6 +195,7 @@ function BlockView({ block, ctx, ui, toolbar }: { block: Block; ctx: ViewContext
     case 'jobProgress': return <JobProgress job={ctx.job ?? null} ui={ui} />;
     case 'credentials': return <CredentialsBlock block={block} ui={ui} />;
     case 'terminal': return <TerminalBlock block={block} ctx={ctx} ui={ui} />;
+    case 'files': return <FilesBlock block={block} ctx={ctx} ui={ui} />;
     case 'gates': return ui.serverId && ui.widgetType
       ? <GatesBlock serverId={ui.serverId} widgetType={ui.widgetType} reachability={ui.reachability} empty={block.empty} />
       : null;

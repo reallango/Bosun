@@ -1,0 +1,183 @@
+import { describe, it, expect } from 'vitest';
+import {
+  baseName, breadcrumbs, createFilesState, dropDirectory, dropProblem, filesReducer, isSameOrInside, joinPath,
+  normalizePath, parentPath, pathFromSearch, selectedItems, setPathInSearch, sortItems, visibleItems,
+  type FileItem,
+} from './files';
+import { validateWidgetSpec } from './spec';
+
+const items: FileItem[] = [
+  { name: 'b.txt', kind: 'file', size: 20, modified: 200 },
+  { name: 'a', kind: 'dir', size: 0, modified: 100 },
+  { name: '.hidden', kind: 'file', size: 1 },
+  { name: 'c10', kind: 'file', size: 5 },
+  { name: 'c2', kind: 'file', size: 50 },
+  { name: 'link', kind: 'link', target: '/a', size: 0 },
+];
+
+describe('paths', () => {
+  it('normalizes absolute and relative paths', () => {
+    expect(normalizePath('/')).toBe('/');
+    expect(normalizePath('/a/b/')).toBe('/a/b');
+    expect(normalizePath('a//b/../c')).toBe('/a/c');
+    expect(normalizePath('/../../x')).toBe('/x');
+    expect(parentPath('/')).toBe('/');
+    expect(parentPath('/a/b')).toBe('/a');
+    expect(joinPath('/', 'x')).toBe('/x');
+    expect(joinPath('/a/', 'x')).toBe('/a/x');
+    expect(baseName('/a/b')).toBe('b');
+    expect(baseName('/')).toBe('');
+  });
+
+  it('builds breadcrumbs from the root', () => {
+    expect(breadcrumbs('/a/b')).toEqual([{ name: '/', path: '/' }, { name: 'a', path: '/a' }, { name: 'b', path: '/a/b' }]);
+    expect(breadcrumbs('/')).toEqual([{ name: '/', path: '/' }]);
+  });
+
+  it('knows when a destination is inside a source', () => {
+    expect(isSameOrInside('/a', '/a')).toBe(true);
+    expect(isSameOrInside('/a/b', '/a')).toBe(true);
+    expect(isSameOrInside('/ab', '/a')).toBe(false);
+    expect(isSameOrInside('/a', '/a/b')).toBe(false);
+    expect(isSameOrInside('/x', '/')).toBe(true);
+  });
+
+  it('reads and writes the path in a page query string', () => {
+    expect(pathFromSearch('?path=%2Fetc%2Fnginx&x=1')).toBe('/etc/nginx');
+    expect(pathFromSearch('?x=1')).toBeNull();
+    expect(setPathInSearch('?x=1', '/etc/nginx')).toBe('?x=1&path=%2Fetc%2Fnginx');
+    expect(setPathInSearch('?path=%2Fa', '/')).toBe('?path=%2F');
+    expect(setPathInSearch('?path=%2Fa', '/', true)).toBe('');
+  });
+});
+
+describe('listing order', () => {
+  const base = { filter: '', showHidden: false, sort: 'name' as const, direction: 'asc' as const, foldersFirst: true };
+
+  it('hides dotfiles unless asked, and filters by name', () => {
+    expect(visibleItems(items, base).map(i => i.name)).toEqual(['a', 'link', 'b.txt', 'c2', 'c10']);
+    expect(visibleItems(items, { ...base, showHidden: true }).map(i => i.name)).toContain('.hidden');
+    expect(visibleItems(items, { ...base, filter: 'C' }).map(i => i.name)).toEqual(['c2', 'c10']);
+  });
+
+  it('keeps folders first and sorts names naturally', () => {
+    expect(sortItems(items, { sort: 'name', direction: 'asc', foldersFirst: true }).map(i => i.name))
+      .toEqual(['a', 'link', '.hidden', 'b.txt', 'c2', 'c10']);
+    expect(sortItems(items, { sort: 'name', direction: 'desc', foldersFirst: true }).map(i => i.name))
+      .toEqual(['a', 'link', 'c10', 'c2', 'b.txt', '.hidden']);
+  });
+
+  it('sorts by size, modified and type', () => {
+    expect(sortItems(items, { sort: 'size', direction: 'asc', foldersFirst: false }).map(i => i.size))
+      .toEqual([0, 0, 1, 5, 20, 50]);
+    expect(sortItems(items, { sort: 'modified', direction: 'desc', foldersFirst: false }).map(i => i.name).slice(0, 2))
+      .toEqual(['b.txt', 'a']);
+    expect(sortItems(items, { sort: 'type', direction: 'asc', foldersFirst: false }).map(i => i.kind))
+      .toEqual(['dir', 'file', 'file', 'file', 'file', 'link']);
+  });
+});
+
+describe('the browser reducer', () => {
+  it('navigates, goes back and forward, and drops the forward trail after a new turn', () => {
+    let s = createFilesState({ path: '/a' });
+    s = filesReducer(s, { type: 'navigate', path: '/a/b' });
+    s = filesReducer(s, { type: 'navigate', path: '/a/c' });
+    expect(s.history).toEqual(['/a', '/a/b', '/a/c']);
+    s = filesReducer(s, { type: 'back' });
+    expect(s.path).toBe('/a/b');
+    s = filesReducer(s, { type: 'forward' });
+    expect(s.path).toBe('/a/c');
+    s = filesReducer(s, { type: 'back' });
+    s = filesReducer(s, { type: 'navigate', path: '/a/d' });
+    expect(s.history).toEqual(['/a', '/a/b', '/a/d']);
+    expect(filesReducer(s, { type: 'forward' })).toBe(s);
+  });
+
+  it('selects one, toggles with meta and extends a range with shift', () => {
+    let s = createFilesState({ path: '/' });
+    const order = ['a', 'b', 'c', 'd'];
+    s = filesReducer(s, { type: 'click', name: 'b', order });
+    expect(s.selection).toEqual(['b']);
+    s = filesReducer(s, { type: 'click', name: 'd', order, shift: true });
+    expect(s.selection).toEqual(['b', 'c', 'd']);
+    s = filesReducer(s, { type: 'click', name: 'c', order, meta: true });
+    expect(s.selection).toEqual(['b', 'd']);
+    s = filesReducer(s, { type: 'click', name: 'b', order, meta: true });
+    expect(s.selection).toEqual(['d']);
+    s = filesReducer(s, { type: 'selectAll', order });
+    expect(s.selection).toEqual(order);
+    s = filesReducer(s, { type: 'clearSelection' });
+    expect(s.selection).toEqual([]);
+  });
+
+  it('clears the selection when the folder changes and keeps the clipboard', () => {
+    let s = createFilesState({ path: '/a' });
+    s = filesReducer(s, { type: 'click', name: 'x', order: ['x'] });
+    s = filesReducer(s, { type: 'setClipboard', names: ['x'], source: '/a', mode: 'cut' });
+    s = filesReducer(s, { type: 'navigate', path: '/b' });
+    expect(s.selection).toEqual([]);
+    expect(s.clipboard).toEqual({ names: ['x'], source: '/a', mode: 'cut' });
+    s = filesReducer(s, { type: 'clearClipboard' });
+    expect(s.clipboard).toBeNull();
+  });
+
+  it('toggles the direction only when the same column is chosen', () => {
+    let s = createFilesState();
+    s = filesReducer(s, { type: 'sort', sort: 'name' });
+    expect(s.direction).toBe('desc');
+    s = filesReducer(s, { type: 'sort', sort: 'size' });
+    expect(s).toMatchObject({ sort: 'size', direction: 'asc' });
+  });
+
+  it('reports the selected items in listing order', () => {
+    expect(selectedItems(items, ['c2', 'a']).map(i => i.name)).toEqual(['a', 'c2']);
+  });
+});
+
+describe('drag targets', () => {
+  it('drops into a folder row, or into the current folder for empty space', () => {
+    expect(dropDirectory({ path: '/a' }, { name: 'b', kind: 'dir' })).toBe('/a/b');
+    expect(dropDirectory({ path: '/a' }, { name: 'b', kind: 'file' })).toBe('/a');
+    expect(dropDirectory({ path: '/a' }, null)).toBe('/a');
+  });
+
+  it('refuses a folder into itself or into its own child', () => {
+    const state = { path: '/a', selection: ['b'] };
+    expect(dropProblem(state, null)).toMatch(/Drop onto a folder/);
+    expect(dropProblem(state, { name: 'b', kind: 'dir' })).toMatch(/cannot be moved into itself/);
+    expect(dropProblem({ path: '/a', selection: ['b'] }, { name: 'c', kind: 'dir' })).toBeNull();
+  });
+});
+
+describe('the files layout block', () => {
+  function spec(block: Record<string, unknown>) {
+    return validateWidgetSpec({
+      version: 2,
+      data: { source: 'command', as: 'shell', parse: 'json', script: 'info', permission: 'files.view' },
+      view: { type: 'layout', blocks: [block] },
+      scripts: {
+        info: { as: 'shell', files: { linux: 'scripts/info.sh' }, params: {} },
+        list: { as: 'shell', files: { linux: 'scripts/list.sh' }, params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$', default: '/' } } },
+        act: { as: 'shell', files: { linux: 'scripts/act.sh' }, params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$' } } },
+      },
+      datasets: { list: { script: 'list', permission: 'files.view' }, arch: { script: 'list', permission: 'files.view' } },
+      actions: [{ id: 'act', label: 'Act', permission: 'files.write', kind: 'script', variants: [{ script: 'act' }], params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$' } }, script: 'act' }],
+    }, ['files.view', 'files.write']);
+  }
+
+  it('accepts a files block with action slots and settings', () => {
+    const r = spec({ type: 'files', dataset: 'list', pathParam: 'path', startPath: '/srv', upload: 'act', open: 'act', preview: 'act', previewStream: 'act', terminal: 'act', archiveList: 'arch', edit: 'act', download: 'act', rename: 'act', copy: 'act', move: 'act', delete: 'act', newFolder: 'act', newFile: 'act', actions: ['act'], elevated: { act: 'act' }, settings: { showHidden: 'showHidden', sort: 'defaultSort', look: 'look' } });
+    expect(r.ok, r.ok ? '' : r.error).toBe(true);
+    if (!r.ok) return;
+    expect(r.value.view).toMatchObject({ type: 'layout', blocks: [{ type: 'files', dataset: 'list', upload: 'act', previewStream: 'act', terminal: 'act', archiveList: 'arch', elevated: { act: 'act' }, settings: { showHidden: 'showHidden' } }] });
+  });
+
+  it('refuses an unknown action, dataset or setting', () => {
+    expect(spec({ type: 'files', dataset: 'list', upload: 'nope' }).ok).toBe(false);
+    expect(spec({ type: 'files', dataset: 'bad name' }).ok).toBe(false);
+    expect(spec({ type: 'files', dataset: 'list', settings: { sort: 'not a key' } }).ok).toBe(false);
+    expect(spec({ type: 'files', dataset: 'list', actions: [] }).ok).toBe(false);
+    expect(spec({ type: 'files', dataset: 'list', archiveList: 'bad name' }).ok).toBe(false);
+    expect(spec({ type: 'files', dataset: 'list', elevated: { act: 'nope' } }).ok).toBe(false);
+  });
+});

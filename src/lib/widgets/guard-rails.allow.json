@@ -116,6 +116,55 @@
         "docker"
       ],
       "reason": "A folder name searched for in a GitHub repository (repositories keep their compose files in a folder called docker); not the Docker package id."
+    },
+    {
+      "file": "src/components/widgets/declarative/FilesBlock.tsx",
+      "names": [
+        "files"
+      ],
+      "reason": "The generic \"files\" layout block (level 29) has the same word as the File Manager package id and widget type. Core knows only the block: navigation, selection, clipboard and drag-and-drop over a dataset that lists one folder. It performs no file operation and names no package script."
+    },
+    {
+      "file": "src/components/widgets/declarative/LayoutView.tsx",
+      "names": [
+        "files"
+      ],
+      "reason": "The generic \"files\" layout block (level 29) has the same word as the File Manager package id and widget type. Core knows only the block: navigation, selection, clipboard and drag-and-drop over a dataset that lists one folder. It performs no file operation and names no package script."
+    },
+    {
+      "file": "src/components/widgets/declarative/layout-body.ts",
+      "names": [
+        "files"
+      ],
+      "reason": "The generic \"files\" layout block (level 29) has the same word as the File Manager package id and widget type. Core knows only the block: navigation, selection, clipboard and drag-and-drop over a dataset that lists one folder. It performs no file operation and names no package script."
+    },
+    {
+      "file": "src/lib/widgets/runtime/files.ts",
+      "names": [
+        "files"
+      ],
+      "reason": "The generic \"files\" layout block (level 29) has the same word as the File Manager package id and widget type. Core knows only the block: navigation, selection, clipboard and drag-and-drop over a dataset that lists one folder. It performs no file operation and names no package script."
+    },
+    {
+      "file": "src/lib/widgets/runtime/spec-v2.ts",
+      "names": [
+        "files"
+      ],
+      "reason": "The generic \"files\" layout block type and the \"files\" key of a script platform map. Neither is the File Manager package."
+    },
+    {
+      "file": "src/lib/widgets/runtime/legacy-keys.js",
+      "names": [
+        "files"
+      ],
+      "reason": "The \"files\" key of a script platform map (the general form of linux/windows), not the File Manager package."
+    },
+    {
+      "file": "src/lib/widgets/package-manifest.ts",
+      "names": [
+        "files"
+      ],
+      "reason": "A validation message names the script \"files\" platform map, not the File Manager package."
     }
   ]
 }

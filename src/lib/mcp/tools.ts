@@ -123,7 +123,8 @@ export function buildWidgetTools(sources: WidgetToolSource[], canUse: CanUse, bl
     }
 
     for (const a of w.spec.actions) {
-      if (a.kind === 'screen') continue;
+      // Stream actions are API only: an agent must not stream gigabytes through a tool result (level 29).
+      if (a.kind === 'screen' || a.kind === 'download' || a.kind === 'upload') continue;
       const wholeServerOnly = !a.target;
       const access = accessOf(canUse(a.permission, { wholeServerOnly }));
       if (access.denied) continue;

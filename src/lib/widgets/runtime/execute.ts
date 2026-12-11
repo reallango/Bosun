@@ -181,7 +181,7 @@ export interface ScriptResult extends ActionResult {
 }
 
 /** The text a script is run from: its package file with its included fragments prepended, in order. */
-async function loadScriptText(packageId: string, script: ScriptSpec, platform: PlatformId): Promise<string> {
+export async function loadScriptText(packageId: string, script: ScriptSpec, platform: PlatformId): Promise<string> {
   const adapter = findAdapter(platform);
   if (!adapter) throw platformUnsupported(platform);
   const file = scriptFileFor(script, platform);

@@ -1,0 +1,49 @@
+#!/bin/sh
+# File Manager: copy items into a folder. Parameters: paths (one absolute path per line), to, jail, overwrite. Sources
+# are handled with lstat semantics and copied with `cp -a`, so a symlink is copied as a link, not its target. A folder
+# cannot be copied into itself and the destination parent must be inside the jail.
+# >>> common helpers
+# <<< common helpers (JSON, UTF-8 names, jail, stat)
+# <<< common helpers
+setup_jail
+to=${BOSUN_PARAM_to:-}
+overwrite=${BOSUN_PARAM_overwrite:-false}
+conflict=${BOSUN_PARAM_conflict:-}
+check_dest "$to" || die "$ERR"
+folder=$CHECKED
+if [ ! -d "$folder" ] || [ -L "$folder" ]; then die "the destination is not a folder"; fi
+n=0
+copy_one() {
+  line=$1
+  check_item "$line" || die "$ERR"
+  src=$CHECKED
+  check_dest "$folder/${src##*/}" || die "$ERR"
+  dest=$CHECKED
+  [ "$src" = "$dest" ] && die "an item cannot be copied onto itself"
+  case "$dest" in "$src"/*) die "a folder cannot be copied into itself" ;; esac
+  if [ -e "$dest" ] || [ -L "$dest" ]; then
+    if [ "$conflict" = skip ]; then return 0; fi
+    if [ "$conflict" = keepboth ]; then
+      newname=$(unique_path "$folder" "${src##*/}") || die "cannot choose a free name"
+      dest="$folder/$newname"
+    else
+      [ "$overwrite" = true ] || die "exists"
+    fi
+    if [ -d "$dest" ] && [ ! -L "$dest" ]; then rm -rf -- "$dest" || die "cannot replace the destination"
+    else rm -f -- "$dest" || die "cannot replace the destination"
+    fi
+  fi
+  cp -a -- "$src" "$dest" || die "cannot copy $src"
+  n=$((n + 1))
+}
+if single_source_path; then
+  copy_one "${BOSUN_PARAM_path:-}"
+else
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    copy_one "$line"
+  done <<EOF
+${BOSUN_PARAM_paths:-}
+EOF
+fi
+printf '{"ok":true,"count":%s}\n' "$n"
