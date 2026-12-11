@@ -59,7 +59,10 @@ Every source and destination is checked with `realpath` before it is touched, so
 the jail. Destructive operations keep the final component (a symlink is deleted/renamed/moved as a link, never its
 target); reads and extraction follow a link only after the resolved target passes the jail check. Scripts avoid
 GNU-only flags where BusyBox differs; `od`, `cksum`, `sha256sum`/`shasum`, `base64`, `stat`, `mktemp`, `find`, `du`,
-`tar` and `cp -R` are the tools used.
+`tar` and `cp -R` are the tools used. Listing and search take one `stat` pass over the folder and parse the records in
+one `awk` pass (a 3000-entry folder lists in well under a second); if a name contains the record separators, or a host
+cannot answer the batch format, the old per-item path runs instead. Single-item copy, move and delete also accept a
+`path` parameter, so a name with a newline works even though the multi-select `paths` list is newline-separated.
 
 ## Tests
 

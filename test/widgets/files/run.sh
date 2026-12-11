@@ -51,6 +51,17 @@ BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
 run_sh "$BIN/list.sh" > "$OUT/list.json" 2> "$OUT/list.err"; check list 0 $?
 unset BOSUN_PARAM_path BOSUN_PARAM_jail
 
+# a large folder is one stat pass: 3000 entries must not take anywhere near the 20 s dataset timeout
+"$NODE" "$HERE/helpers.js" perf-fixtures "$ROOT/perf" 3000 || fail_now 'perf fixtures'
+BOSUN_PARAM_path="$ROOT/perf"; export BOSUN_PARAM_path
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+start=$(date +%s)
+run_sh "$BIN/list.sh" > "$OUT/list-perf.json" 2> "$OUT/list-perf.err"; check list-perf 0 $?
+end=$(date +%s)
+[ $((end - start)) -le 8 ] || fail_now "listing 3000 entries took $((end - start))s (limit 8s)"
+"$NODE" "$HERE/helpers.js" count-items "$OUT/list-perf.json" 3000 || fail_now 'perf listing count'
+unset BOSUN_PARAM_path BOSUN_PARAM_jail
+
 # roots: /etc is outside the jail and must be left out
 BOSUN_PARAM_roots="$ROOT,$ROOT/sub,/etc"; export BOSUN_PARAM_roots
 BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
@@ -71,6 +82,23 @@ line"; export BOSUN_PARAM_path
 BOSUN_PARAM_to="newline-renamed"; export BOSUN_PARAM_to
 BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
 run_sh "$BIN/rename.sh" > "$OUT/rename-newline.json" 2> "$OUT/rename-newline.err"; check rename-newline 0 $?
+unset BOSUN_PARAM_path BOSUN_PARAM_to BOSUN_PARAM_jail
+
+# a newline in a single path survives copy and delete through the path parameter
+printf 'copy me\n' > "$ROOT/copy
+me"
+BOSUN_PARAM_path="$ROOT/copy
+me"; export BOSUN_PARAM_path
+BOSUN_PARAM_to="$ROOT/sub"; export BOSUN_PARAM_to
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/copy.sh" > "$OUT/copy-newline.json" 2> "$OUT/copy-newline.err"; check copy-newline 0 $?
+[ -f "$ROOT/sub/copy
+me" ] || fail_now 'newline name was not copied'
+BOSUN_PARAM_path="$ROOT/copy
+me"; export BOSUN_PARAM_path
+run_sh "$BIN/delete.sh" > "$OUT/delete-newline.json" 2> "$OUT/delete-newline.err"; check delete-newline 0 $?
+[ ! -e "$ROOT/copy
+me" ] || fail_now 'newline name was not deleted'
 unset BOSUN_PARAM_path BOSUN_PARAM_to BOSUN_PARAM_jail
 
 
@@ -116,7 +144,24 @@ BOSUN_PARAM_dir="$ROOT"; export BOSUN_PARAM_dir
 BOSUN_PARAM_name="uploaded.txt"; export BOSUN_PARAM_name
 BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
 run_sh "$BIN/upload.sh" < "$OUT/upload.body" > "$OUT/upload.json" 2> "$OUT/upload.err"; check upload 0 $?
-unset BOSUN_PARAM_dir BOSUN_PARAM_name BOSUN_PARAM_jail
+upload_mode=$(stat -c '%a' "$ROOT/uploaded.txt" 2>/dev/null || stat -f '%Lp' "$ROOT/uploaded.txt")
+umask_now=$(umask)
+expected_mode=$(printf '%03o' $(( 0666 & ~0$umask_now )))
+[ "$upload_mode" = "$expected_mode" ] || fail_now "new upload mode $upload_mode, wanted $expected_mode"
+# a new file follows the umask, not mktemp's 600
+BOSUN_PARAM_name=upload-umask.txt; export BOSUN_PARAM_name
+(umask 0027; printf 'umask body\n' | run_sh "$BIN/upload.sh") > "$OUT/upload-umask.json" 2> "$OUT/upload-umask.err"
+check upload-umask 0 $?
+umask_mode=$(stat -c '%a' "$ROOT/upload-umask.txt" 2>/dev/null || stat -f '%Lp' "$ROOT/upload-umask.txt")
+[ "$umask_mode" = 640 ] || fail_now "upload under umask 0027 got mode $umask_mode, wanted 640"
+# an overwritten file keeps its old mode
+BOSUN_PARAM_name=uploaded.txt; export BOSUN_PARAM_name
+chmod 640 "$ROOT/uploaded.txt"
+BOSUN_PARAM_overwrite=true; export BOSUN_PARAM_overwrite
+run_sh "$BIN/upload.sh" < "$OUT/upload.body" > "$OUT/upload-overwrite.json" 2> "$OUT/upload-overwrite.err"; check upload-overwrite 0 $?
+overwrite_mode=$(stat -c '%a' "$ROOT/uploaded.txt" 2>/dev/null || stat -f '%Lp' "$ROOT/uploaded.txt")
+[ "$overwrite_mode" = 640 ] || fail_now "overwrite changed the mode to $overwrite_mode"
+unset BOSUN_PARAM_overwrite BOSUN_PARAM_dir BOSUN_PARAM_name BOSUN_PARAM_jail
 
 BOSUN_PARAM_path="$ROOT/uploaded.txt"; export BOSUN_PARAM_path
 BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
@@ -165,6 +210,19 @@ BOSUN_PARAM_format="tar.gz"; export BOSUN_PARAM_format
 BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
 run_sh "$BIN/archive_create.sh" > "$OUT/archive.json" 2> "$OUT/archive.err"; check archive-create 0 $?
 unset BOSUN_PARAM_paths BOSUN_PARAM_dir BOSUN_PARAM_name BOSUN_PARAM_format BOSUN_PARAM_jail
+
+# one item with a newline in its name goes through the single `path` parameter
+printf 'archive single\n' > "$ROOT/archive
+single"
+BOSUN_PARAM_path="$ROOT/archive
+single"; export BOSUN_PARAM_path
+BOSUN_PARAM_dir="$ROOT"; export BOSUN_PARAM_dir
+BOSUN_PARAM_name="single"; export BOSUN_PARAM_name
+BOSUN_PARAM_format="tar"; export BOSUN_PARAM_format
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/archive_create.sh" > "$OUT/archive-single.json" 2> "$OUT/archive-single.err"; check archive-single 0 $?
+[ -f "$ROOT/single.tar" ] || fail_now 'archive-single did not write single.tar'
+unset BOSUN_PARAM_path BOSUN_PARAM_dir BOSUN_PARAM_name BOSUN_PARAM_format BOSUN_PARAM_jail
 
 mkdir "$ROOT/unpack"
 BOSUN_PARAM_path="$ROOT/bundle.tar.gz"; export BOSUN_PARAM_path
@@ -333,6 +391,15 @@ run_sh "$BIN/download_archive.sh" > "$OUT/download-archive.bin" 2> "$OUT/downloa
 "$NODE" "$HERE/helpers.js" archive-stream "$OUT/download-archive.bin" || fail_now 'download archive header/body'
 
 unset BOSUN_PARAM_paths BOSUN_PARAM_jail
+
+# and the single path form of download-archive
+BOSUN_PARAM_path="$ROOT/archive
+single"; export BOSUN_PARAM_path
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/download_archive.sh" > "$OUT/download-archive-single.bin" 2> "$OUT/download-archive-single.err"; check download-archive-single 0 $?
+"$NODE" "$HERE/helpers.js" archive-stream "$OUT/download-archive-single.bin" "archive
+single" || fail_now 'download archive single header/body'
+unset BOSUN_PARAM_path BOSUN_PARAM_jail
 
 "$NODE" "$HERE/check.js" "$OUT" "$ROOT" || fail_now 'final checks'
 

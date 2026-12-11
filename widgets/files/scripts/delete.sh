@@ -8,8 +8,8 @@
 setup_jail
 recursive=${BOSUN_PARAM_recursive:-true}
 n=0
-while IFS= read -r line; do
-  [ -n "$line" ] || continue
+delete_one() {
+  line=$1
   check_item "$line" || die "$ERR"
   src=$CHECKED
   refuse_destructive "$src" || die "$ERR"
@@ -23,7 +23,15 @@ while IFS= read -r line; do
     rm -f -- "$src" || die "cannot delete $src"
   fi
   n=$((n + 1))
-done <<EOF
+}
+if single_source_path; then
+  delete_one "${BOSUN_PARAM_path:-}"
+else
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    delete_one "$line"
+  done <<EOF
 ${BOSUN_PARAM_paths:-}
 EOF
+fi
 printf '{"ok":true,"count":%s}\n' "$n"

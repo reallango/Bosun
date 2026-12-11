@@ -24,38 +24,56 @@ case "$kind" in any|file|dir|link) ;; *) die "kind must be any, file, dir or lin
 check_follow "$path" || die "$ERR"
 dir=$CHECKED
 [ -d "$dir" ] || die "not a folder"
-tmp=$(mktemp) || die "cannot write a temporary file"
-trap 'rm -f "$tmp"' 0 1 2 15
+legacy_search_items() {
+  tmp=$(mktemp) || die "cannot write a temporary file"
+  trap 'rm -f "$tmp"' 0 1 2 15
+  if [ -n "$query" ]; then
+    find "$dir" -maxdepth "$depth" -iname "*$query*" -print 2>/dev/null > "$tmp"
+  else
+    find "$dir" -maxdepth "$depth" -mindepth 1 -print 2>/dev/null > "$tmp"
+  fi
+  first=1
+  n=0
+  while IFS= read -r p; do
+    [ -e "$p" ] || [ -L "$p" ] || continue
+    if [ "$kind" = file ] && { [ ! -f "$p" ] || [ -L "$p" ]; }; then continue; fi
+    if [ "$kind" = dir ] && { [ ! -d "$p" ] || [ -L "$p" ]; }; then continue; fi
+    if [ "$kind" = link ] && [ ! -L "$p" ]; then continue; fi
+    if [ -f "$p" ] && [ ! -L "$p" ]; then
+      size=$(file_size "$p"); size=${size:-0}
+      [ "$min_size" -gt 0 ] && [ "$size" -lt "$min_size" ] && continue
+      [ "$max_size" -gt 0 ] && [ "$size" -gt "$max_size" ] && continue
+    fi
+    if [ "$modified_since" -gt 0 ]; then
+      m=$(file_mtime "$p"); m=${m:-0}
+      [ "$m" -lt "$modified_since" ] && continue
+    fi
+    [ "$first" = 1 ] || printf ','
+    first=0
+    LIST_DIR=$dir emit_item "$p"
+    n=$((n + 1))
+    [ "$n" -ge "$limit" ] && break
+  done < "$tmp"
+  rm -f "$tmp"
+  trap - 0 1 2 15
+}
+
+stats=$(mktemp) || die "cannot write a temporary file"
+items=$(mktemp) || die "cannot write a temporary file"
+trap 'rm -f "$stats" "$items"' 0 1 2 15
+parent_dev=$(file_dev "$dir")
 printf '[step] Searching %s\n' "$dir" >&2
 if [ -n "$query" ]; then
-  find "$dir" -maxdepth "$depth" -iname "*$query*" -print 2>/dev/null > "$tmp"
+  find "$dir" -maxdepth "$depth" -iname "*$query*" -exec stat -c "$LIST_FMT" -- {} + > "$stats" 2>/dev/null
 else
-  find "$dir" -maxdepth "$depth" -mindepth 1 -print 2>/dev/null > "$tmp"
+  find "$dir" -maxdepth "$depth" -mindepth 1 -exec stat -c "$LIST_FMT" -- {} + > "$stats" 2>/dev/null
 fi
 printf '{"path":%s,"query":%s,"items":[' "$(json_str "$dir")" "$(json_str "$query")"
-first=1
-n=0
-while IFS= read -r p; do
-  [ -e "$p" ] || [ -L "$p" ] || continue
-  if [ "$kind" = file ] && { [ ! -f "$p" ] || [ -L "$p" ]; }; then continue; fi
-  if [ "$kind" = dir ] && { [ ! -d "$p" ] || [ -L "$p" ]; }; then continue; fi
-  if [ "$kind" = link ] && [ ! -L "$p" ]; then continue; fi
-  if [ -f "$p" ] && [ ! -L "$p" ]; then
-    size=$(file_size "$p"); size=${size:-0}
-    [ "$min_size" -gt 0 ] && [ "$size" -lt "$min_size" ] && continue
-    [ "$max_size" -gt 0 ] && [ "$size" -gt "$max_size" ] && continue
-  fi
-  if [ "$modified_since" -gt 0 ]; then
-    m=$(file_mtime "$p"); m=${m:-0}
-    [ "$m" -lt "$modified_since" ] && continue
-  fi
-  [ "$first" = 1 ] || printf ','
-  first=0
-  LIST_DIR=$dir emit_item "$p"
-  n=$((n + 1))
-  [ "$n" -ge "$limit" ] && break
-  [ $((n % 100)) -eq 0 ] && printf 'PROGRESS %s/%s\n' "$n" "$limit" >&2
-done < "$tmp"
-rm -f "$tmp"
-trap - 0 1 2 15
+if emit_stat_items "$dir" "$parent_dev" "$kind" "$min_size" "$max_size" "$modified_since" "$limit" search < "$stats" > "$items"; then
+  cat "$items"
+else
+  legacy_search_items
+fi
 printf ']}\n'
+rm -f "$stats" "$items"
+trap - 0 1 2 15

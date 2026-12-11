@@ -11,16 +11,23 @@ case "$format" in tar.gz|zip) ;; *) die "unknown archive format" ;; esac
 first=
 same=true
 set --
-while IFS= read -r line; do
-  [ -n "$line" ] || continue
-  check_item "$line" || die "$ERR"
+if single_source_path; then
+  check_item "${BOSUN_PARAM_path:-}" || die "$ERR"
   p=$CHECKED
-  [ -z "$first" ] && first=$(dirname -- "$p")
-  [ "$(dirname -- "$p")" = "$first" ] || same=false
-  set -- "$@" "./${p##*/}"
-done <<EOF
+  first=$(dirname -- "$p")
+  set -- "./${p##*/}"
+else
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    check_item "$line" || die "$ERR"
+    p=$CHECKED
+    [ -z "$first" ] && first=$(dirname -- "$p")
+    [ "$(dirname -- "$p")" = "$first" ] || same=false
+    set -- "$@" "./${p##*/}"
+  done <<EOF
 ${BOSUN_PARAM_paths:-}
 EOF
+fi
 [ -n "$first" ] || die "select at least one item"
 if [ "$format" = zip ] && command -v zip >/dev/null 2>&1; then
   printf '{"name":"files.zip","type":"application/zip"}\n'

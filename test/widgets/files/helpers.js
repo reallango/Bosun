@@ -86,7 +86,21 @@ function checkSearch(file, mode) {
     return;
   }
   if (!d.items.length) fail(`${file}: expected matching items`);
-  for (const i of d.items) if (i.kind !== 'file') fail(`${file}: expected only files, got ${JSON.stringify(i)}`);
+  const want = mode === 'dir' ? 'dir' : 'file';
+  for (const i of d.items) if (i.kind !== want) fail(`${file}: expected only ${want}s, got ${JSON.stringify(i)}`);
+}
+
+function perfFixtures(dir, count) {
+  fs.mkdirSync(dir, { recursive: true });
+  const n = Number(count);
+  if (!Number.isInteger(n) || n < 1) fail('perf fixture count must be a positive number');
+  for (let i = 0; i < n; i++) fs.writeFileSync(path.join(dir, `f${i}`), '');
+}
+
+function countItems(file, expected) {
+  const d = readJson(file);
+  if (!Array.isArray(d.items)) fail(`${file}: no items array`);
+  if (d.items.length !== Number(expected)) fail(`${file}: expected ${expected} items, got ${d.items.length}`);
 }
 
 function shell(spec, script) {
@@ -138,7 +152,8 @@ function archiveStream(file) {
     if (name) names.push(name);
     off += 512 + Math.ceil(size / 512) * 512;
   }
-  if (!names.some((n) => n.endsWith('space name'))) fail(`archive members missing the space name: ${JSON.stringify(names)}`);
+  const wanted = arg(4) || 'space name';
+  if (!names.some((n) => n.endsWith(wanted))) fail(`archive members missing ${JSON.stringify(wanted)}: ${JSON.stringify(names)}`);
 }
 
 switch (cmd) {
@@ -146,6 +161,8 @@ switch (cmd) {
   case 'read-nul': checkReadNul(arg(3)); break;
   case 'ok-json': checkOk(process.argv.slice(3)); break;
   case 'search': checkSearch(arg(3), arg(4)); break;
+  case 'perf-fixtures': perfFixtures(arg(3), arg(4)); break;
+  case 'count-items': countItems(arg(3), arg(4)); break;
   case 'write-cases': writeCases(arg(3), arg(4), arg(5)); break;
   case 'archive-stream': archiveStream(arg(3)); break;
   case 'sha256': process.stdout.write(crypto.createHash('sha256').update(fs.readFileSync(arg(3))).digest('hex')); break;

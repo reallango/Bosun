@@ -13,8 +13,8 @@ check_dest "$to" || die "$ERR"
 folder=$CHECKED
 if [ ! -d "$folder" ] || [ -L "$folder" ]; then die "the destination is not a folder"; fi
 n=0
-while IFS= read -r line; do
-  [ -n "$line" ] || continue
+copy_one() {
+  line=$1
   check_item "$line" || die "$ERR"
   src=$CHECKED
   check_dest "$folder/${src##*/}" || die "$ERR"
@@ -22,7 +22,7 @@ while IFS= read -r line; do
   [ "$src" = "$dest" ] && die "an item cannot be copied onto itself"
   case "$dest" in "$src"/*) die "a folder cannot be copied into itself" ;; esac
   if [ -e "$dest" ] || [ -L "$dest" ]; then
-    if [ "$conflict" = skip ]; then continue; fi
+    if [ "$conflict" = skip ]; then return 0; fi
     if [ "$conflict" = keepboth ]; then
       newname=$(unique_path "$folder" "${src##*/}") || die "cannot choose a free name"
       dest="$folder/$newname"
@@ -35,7 +35,15 @@ while IFS= read -r line; do
   fi
   cp -a -- "$src" "$dest" || die "cannot copy $src"
   n=$((n + 1))
-done <<EOF
+}
+if single_source_path; then
+  copy_one "${BOSUN_PARAM_path:-}"
+else
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    copy_one "$line"
+  done <<EOF
 ${BOSUN_PARAM_paths:-}
 EOF
+fi
 printf '{"ok":true,"count":%s}\n' "$n"

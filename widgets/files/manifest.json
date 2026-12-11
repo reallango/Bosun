@@ -248,7 +248,8 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -280,12 +281,14 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/]+$"
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -319,7 +322,8 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "content": {
                 "type": "text",
@@ -360,12 +364,14 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/]+$"
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -396,12 +402,14 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/]+$"
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -432,12 +440,14 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "to": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/]+$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -465,6 +475,12 @@
             "as": "shell",
             "command": "",
             "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
@@ -473,7 +489,8 @@
               "to": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -511,6 +528,12 @@
             "as": "shell",
             "command": "",
             "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
@@ -519,7 +542,8 @@
               "to": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -557,6 +581,12 @@
             "as": "shell",
             "command": "",
             "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
@@ -595,7 +625,8 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "mode": {
                 "type": "string",
@@ -633,6 +664,12 @@
             "as": "shell",
             "command": "",
             "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
@@ -641,12 +678,14 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/]+$"
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
               },
               "format": {
                 "type": "string",
@@ -692,12 +731,14 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "to": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -759,7 +800,8 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "owner": {
                 "type": "string",
@@ -805,7 +847,8 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "group": {
                 "type": "string",
@@ -846,8 +889,9 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
-                "default": "/"
+                "pattern": "^/[\\s\\S]*$",
+                "default": "/",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -926,6 +970,12 @@
             "as": "shell",
             "command": "",
             "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
               "paths": {
                 "type": "string",
                 "maxLength": 4096,
@@ -963,8 +1013,9 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
-                "default": "/"
+                "pattern": "^/[\\s\\S]*$",
+                "default": "/",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -1003,7 +1054,8 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "content": {
                 "type": "text",
@@ -1044,12 +1096,14 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/]+$"
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -1080,12 +1134,14 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/]+$"
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -1116,12 +1172,14 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "to": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/]+$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -1149,6 +1207,12 @@
             "as": "service",
             "command": "",
             "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
@@ -1157,7 +1221,8 @@
               "to": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -1195,6 +1260,12 @@
             "as": "service",
             "command": "",
             "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
@@ -1203,7 +1274,8 @@
               "to": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -1241,6 +1313,12 @@
             "as": "service",
             "command": "",
             "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
@@ -1279,7 +1357,8 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "mode": {
                 "type": "string",
@@ -1320,7 +1399,8 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "owner": {
                 "type": "string",
@@ -1366,7 +1446,8 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "group": {
                 "type": "string",
@@ -1404,6 +1485,12 @@
             "as": "service",
             "command": "",
             "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
@@ -1412,12 +1499,14 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/]+$"
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
               },
               "format": {
                 "type": "string",
@@ -1463,12 +1552,14 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "to": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -1507,12 +1598,14 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/]+$"
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -1554,7 +1647,8 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -1619,8 +1713,9 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
-                "default": "/"
+                "pattern": "^/[\\s\\S]*$",
+                "default": "/",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -1679,7 +1774,8 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -1715,8 +1811,9 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
-                "default": "/"
+                "pattern": "^/[\\s\\S]*$",
+                "default": "/",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -1789,8 +1886,9 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
-                "default": "/"
+                "pattern": "^/[\\s\\S]*$",
+                "default": "/",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -1826,7 +1924,8 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -1855,12 +1954,14 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/]+$"
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -1898,7 +1999,8 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "content": {
                 "type": "text",
@@ -1937,12 +2039,14 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/]+$"
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -1971,12 +2075,14 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/]+$"
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -2005,12 +2111,14 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "to": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/]+$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -2036,6 +2144,12 @@
               ]
             },
             "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
@@ -2044,7 +2158,8 @@
               "to": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -2079,6 +2194,12 @@
               ]
             },
             "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
@@ -2087,7 +2208,8 @@
               "to": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -2122,6 +2244,12 @@
               ]
             },
             "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
@@ -2158,7 +2286,8 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "mode": {
                 "type": "string",
@@ -2193,6 +2322,12 @@
               ]
             },
             "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
@@ -2201,12 +2336,14 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/]+$"
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
               },
               "format": {
                 "type": "string",
@@ -2249,12 +2386,14 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "to": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -2283,7 +2422,8 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -2312,7 +2452,8 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "owner": {
                 "type": "string",
@@ -2355,7 +2496,8 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "group": {
                 "type": "string",
@@ -2390,10 +2532,17 @@
               ]
             },
             "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
               "paths": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[^\\x00]*$"
+                "pattern": "^/[^\\x00]*$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -2431,7 +2580,8 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "content": {
                 "type": "text",
@@ -2470,12 +2620,14 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/]+$"
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -2504,12 +2656,14 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/]+$"
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -2538,12 +2692,14 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "to": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/]+$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -2569,6 +2725,12 @@
               ]
             },
             "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
@@ -2577,7 +2739,8 @@
               "to": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -2612,6 +2775,12 @@
               ]
             },
             "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
@@ -2620,7 +2789,8 @@
               "to": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -2655,6 +2825,12 @@
               ]
             },
             "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
@@ -2691,7 +2867,8 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "mode": {
                 "type": "string",
@@ -2729,7 +2906,8 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "owner": {
                 "type": "string",
@@ -2772,7 +2950,8 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "group": {
                 "type": "string",
@@ -2807,6 +2986,12 @@
               ]
             },
             "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
@@ -2815,12 +3000,14 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/]+$"
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
               },
               "format": {
                 "type": "string",
@@ -2863,12 +3050,14 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "to": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -2897,12 +3086,14 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/]+$"
+                "pattern": "^[^/\\x00]+$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -2940,7 +3131,8 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$"
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
               },
               "jail": {
                 "type": "string",
@@ -3125,8 +3317,77 @@
               }
             ],
             "keepOpenAfterSubmit": false
+          },
+          "manage": {
+            "kind": "page",
+            "title": "Files on {server.name}",
+            "load": {},
+            "blocks": [
+              {
+                "type": "files",
+                "dataset": "list",
+                "pathParam": "path",
+                "roots": "roots",
+                "archiveList": "archive_list",
+                "startPath": "/",
+                "label": "Files",
+                "upload": "upload",
+                "open": "preview",
+                "preview": "preview",
+                "previewStream": "preview_stream",
+                "terminal": "terminal",
+                "edit": "edit",
+                "download": "download",
+                "rename": "rename",
+                "copy": "copy",
+                "move": "move",
+                "delete": "delete",
+                "newFolder": "mkdir",
+                "newFile": "touch",
+                "actions": [
+                  "archive_create",
+                  "archive_extract",
+                  "chmod",
+                  "chown",
+                  "chgrp"
+                ],
+                "elevated": {
+                  "write": "write_service",
+                  "mkdir": "mkdir_service",
+                  "touch": "touch_service",
+                  "rename": "rename_service",
+                  "copy": "copy_service",
+                  "move": "move_service",
+                  "delete": "delete_service",
+                  "chmod": "chmod_service",
+                  "chown": "chown_service",
+                  "chgrp": "chgrp_service",
+                  "archive_create": "archive_create_service",
+                  "archive_extract": "archive_extract_service",
+                  "upload": "upload_service"
+                },
+                "settings": {
+                  "showHidden": "showHidden",
+                  "sort": "defaultSort",
+                  "look": "look",
+                  "bookmarks": "bookmarks"
+                },
+                "args": {
+                  "jail": "jail"
+                }
+              }
+            ]
           }
-        }
+        },
+        "menu": [
+          {
+            "id": "manage",
+            "label": "Manage files",
+            "icon": "list",
+            "screen": "manage",
+            "permission": "files.view"
+          }
+        ]
       },
       "min_sizes": [
         {

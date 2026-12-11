@@ -32,7 +32,11 @@ fi
 tmp=$(mktemp "$folder/.bosun-upload.XXXXXX") || die "cannot write in that folder"
 trap 'rm -f "$tmp"' 0 1 2 15
 cat > "$tmp" || die "the upload was interrupted"
-[ -n "$oldmode" ] && chmod -- "$oldmode" "$tmp" 2>/dev/null
+if [ -n "$oldmode" ]; then
+  chmod -- "$oldmode" "$tmp" 2>/dev/null
+else
+  chmod -- "$(default_file_mode)" "$tmp" || die "cannot set the file mode"
+fi
 mv -f -- "$tmp" "$dest" || die "cannot save the upload"
 trap - 0 1 2 15
 printf '{"ok":true,"path":%s,"size":%s,"sha256":%s}\n' "$(json_str "$dest")" "$(file_size "$dest")" "$(json_str "$(hash_file "$dest")")"

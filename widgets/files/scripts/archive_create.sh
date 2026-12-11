@@ -25,18 +25,26 @@ tmp=
 trap 'rm -f "$tmp"' 0 1 2 15
 set --
 n=0
-while IFS= read -r line; do
-  [ -n "$line" ] || continue
-  check_item "$line" || die "$ERR"
+if single_source_path; then
+  check_item "${BOSUN_PARAM_path:-}" || die "$ERR"
   src=$CHECKED
-  sp=$(dirname "$src")
-  [ -n "$parent" ] || parent=$sp
-  [ "$parent" = "$sp" ] || die "all items must be in one folder"
-  set -- "$@" "./${src##*/}"
-  n=$((n + 1))
-done <<EOF
+  parent=$(dirname "$src")
+  set -- "./${src##*/}"
+  n=1
+else
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    check_item "$line" || die "$ERR"
+    src=$CHECKED
+    sp=$(dirname "$src")
+    [ -n "$parent" ] || parent=$sp
+    [ "$parent" = "$sp" ] || die "all items must be in one folder"
+    set -- "$@" "./${src##*/}"
+    n=$((n + 1))
+  done <<EOF
 ${BOSUN_PARAM_paths:-}
 EOF
+fi
 [ "$n" -gt 0 ] || die "choose at least one item"
 [ -n "$parent" ] || die "choose at least one item"
 if [ "$parent" = / ]; then case "$dest" in /*) ;; *) die "the archive must be in the same folder as the items" ;; esac

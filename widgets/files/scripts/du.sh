@@ -15,7 +15,7 @@ dir=$CHECKED
 tmp=$(mktemp) || die "cannot write a temporary file"
 trap 'rm -f "$tmp"' 0 1 2 15
 printf '[step] Measuring %s\n' "$dir" >&2
-find "$dir" -mindepth 1 -maxdepth 1 -exec sh -c 'for p do du -sk "$p" 2>/dev/null; done' sh {} + > "$tmp"
+find "$dir" -mindepth 1 -maxdepth 1 -exec du -sk -- {} + > "$tmp" 2>/dev/null
 tmp2=$(mktemp) || die "cannot write a temporary file"
 trap 'rm -f "$tmp" "$tmp2"' 0 1 2 15
 sort -rn "$tmp" | head -n "$limit" > "$tmp2"
