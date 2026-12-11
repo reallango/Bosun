@@ -125,13 +125,14 @@ function Inner({ widget, screenId }: { widget: WidgetRow; screenId: string }) {
     onAction: (a, params) => runner.start(a, null, params),
     renderView: (v, d, join) => <V1View view={v} data={d} widgetId={widget.id} serverId={widget.server_id} widgetType={widget.widget_type} reachability={spec?.reachability} actions={new Map((spec?.actions ?? []).map(a => [a.id, a]))} allowed={runner.allowed} busy={runner.busy} start={runner.start}
       run={runner.run} waitForJob={runner.waitForJob} refresh={reloadScreen} notify={runner.setNotice} page join={join}
+      serverHost={typeof ctx.server?.hostname === 'string' ? ctx.server.hostname : undefined}
       openRow={(id, row) => { if (spec?.screens?.[id]) setDetail({ id, row }); }} />,
     onCancelJob: () => { void runner.cancelJob(); },
     submit: runner.submit,
     widgetId: widget.id,
     refresh: reloadScreen,
   // eslint-disable-next-line react-hooks/exhaustive-deps
-  }), [spec, runner.allowed, runner.busy, runner.start, runner.run, runner.setNotice, runner.submit, runner.cancelJob, reloadScreen]);
+  }), [spec, runner.allowed, runner.busy, runner.start, runner.run, runner.setNotice, runner.submit, runner.cancelJob, reloadScreen, ctx.server?.hostname]);
 
   const title = screen ? fillTemplate(screen.title, full) : 'Widget';
   const dashboardName = currentInstance?.dashboard_name ?? 'Dashboard';

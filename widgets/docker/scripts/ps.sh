@@ -3,7 +3,10 @@
 # with is in the docker group or can use sudo for docker; if neither works the widget says that Docker is not available.
 # Only the fields the list shows are printed. Everyone with "See containers" gets this data (API keys too), so
 # never add the start command, the labels, mounts or anything else that can carry secrets: those stay behind
-# "Create and change containers" (the inspect script).
+# "Create and change containers" (the inspect script). The one exception is the two WebUI labels: `bosun.webui` /
+# `bosun.icon` and Unraid's `net.unraid.docker.webui` / `net.unraid.docker.icon`. Each is read into its own field,
+# validated as an http(s) URL (300 characters, no whitespace/control characters, no userinfo) and printed only as the
+# final `WebUI` / `Icon` value; no other label is requested or printed.
 # `docker ps` prints a bare image id when the tag the container was created from now points at another image.
 # Read the configured reference (`.Config.Image`) for those containers, so the Image column and the update join
 # keep working; `ImageId` carries the actual image id they run.
@@ -11,7 +14,7 @@ D=docker; $D ps >/dev/null 2>&1 || { command -v sudo >/dev/null 2>&1 && sudo -n 
 if ! $D ps >/dev/null 2>&1; then echo 'Docker is not available to this account (not installed, not running, or no access)' >&2; exit 3; fi
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
-$D ps -a --no-trunc --format '{"ID":{{json .ID}},"Names":{{json .Names}},"Image":{{json .Image}},"State":{{json .State}},"Status":{{json .Status}},"Ports":{{json .Ports}},"CreatedAt":{{json .CreatedAt}},"RunningFor":{{json .RunningFor}},"ComposeProject":{{json (.Label "com.docker.compose.project")}},"ComposeService":{{json (.Label "com.docker.compose.service")}}}' > "$tmp/rows"
+$D ps -a --no-trunc --format '{"ID":{{json .ID}},"Names":{{json .Names}},"Image":{{json .Image}},"State":{{json .State}},"Status":{{json .Status}},"Ports":{{json .Ports}},"CreatedAt":{{json .CreatedAt}},"RunningFor":{{json .RunningFor}},"ComposeProject":{{json (.Label "com.docker.compose.project")}},"ComposeService":{{json (.Label "com.docker.compose.service")}},"WebUI":{{json (.Label "bosun.webui")}},"Icon":{{json (.Label "bosun.icon")}},"UnraidWebUI":{{json (.Label "net.unraid.docker.webui")}},"UnraidIcon":{{json (.Label "net.unraid.docker.icon")}}}' > "$tmp/rows"
 
 # The ids of the rows whose image is a bare id (a 64-character id, or its short form).
 awk '
@@ -24,27 +27,120 @@ awk '
   }
 ' "$tmp/rows" | sort -u > "$tmp/bare"
 
-if [ ! -s "$tmp/bare" ]; then cat "$tmp/rows"; exit 0; fi
+if [ -s "$tmp/bare" ]; then
+  set -f; set -- $(cat "$tmp/bare"); set +f
+  $D inspect --type container --format '{{.Id}}|{{.Config.Image}}|{{.Image}}' "$@" > "$tmp/facts" 2>/dev/null
 
-set -f; set -- $(cat "$tmp/bare"); set +f
-$D inspect --type container --format '{{.Id}}|{{.Config.Image}}|{{.Image}}' "$@" > "$tmp/facts" 2>/dev/null
+  awk -F '|' -v factsF="$tmp/facts" '
+    function esc(s,   o, n, k, c) {
+      o = ""; n = length(s)
+      for (k = 1; k <= n; k++) { c = substr(s, k, 1); if (c == "\\") o = o "\\\\"; else if (c == "\"") o = o "\\\""; else if (c < " " || c == "\177") o = o ""; else o = o c }
+      return o
+    }
+    BEGIN {
+      while ((getline l < factsF) > 0) { split(l, a, FS); cfg[a[1]] = a[2]; iid[a[1]] = a[3] }
+    }
+    {
+      line = $0; id = ""
+      if (match(line, /"ID":"[^"]*"/)) { id = substr(line, RSTART, RLENGTH); sub(/^"ID":"/, "", id); sub(/"$/, "", id) }
+      if (id in cfg && cfg[id] != "" && match(line, /"Image":"[^"]*"/)) {
+        line = substr(line, 1, RSTART - 1) "\"Image\":\"" esc(cfg[id]) "\"" substr(line, RSTART + RLENGTH)
+        if (iid[id] != "") line = substr(line, 1, length(line) - 1) ",\"ImageId\":\"" esc(iid[id]) "\"}"
+      }
+      print line
+    }
+  ' "$tmp/rows" > "$tmp/fixed"
+else
+  cat "$tmp/rows" > "$tmp/fixed"
+fi
 
-awk -F '|' -v factsF="$tmp/facts" '
-  function esc(s,   o, n, k, c) {
-    o = ""; n = length(s)
-    for (k = 1; k <= n; k++) { c = substr(s, k, 1); if (c == "\\") o = o "\\\\"; else if (c == "\"") o = o "\\\""; else if (c < " " || c == "\177") o = o ""; else o = o c }
-    return o
+# Pick the WebUI/Icon value (bosun.* first, then Unraid's), validate it, and print only the two final fields.
+awk '
+  function jstr(key) { return "\"" key "\":\"([^\"\\\\]|\\\\.)*\"" }
+  function hexval(h,   i, v, d) {
+    v = 0
+    for (i = 1; i <= length(h); i++) {
+      d = index("0123456789abcdef", tolower(substr(h, i, 1))) - 1
+      if (d < 0) return -1
+      v = v * 16 + d
+    }
+    return v
   }
-  BEGIN {
-    while ((getline l < factsF) > 0) { split(l, a, FS); cfg[a[1]] = a[2]; iid[a[1]] = a[3] }
+  # The docker {{json}} template escapes <, > and & (and quotes/backslashes): decode the escapes before validating, so a
+  # URL with a query string is kept and a control character or quote is still refused.
+  function unescape(s,   out, i, c, v) {
+    out = ""
+    while ((i = index(s, "\\")) > 0) {
+      out = out substr(s, 1, i - 1)
+      c = substr(s, i + 1, 1)
+      if (c == "\"") out = out "\""
+      else if (c == "\\") out = out "\\"
+      else if (c == "/") out = out "/"
+      else if (c == "b") out = out sprintf("%c", 8)
+      else if (c == "f") out = out sprintf("%c", 12)
+      else if (c == "n") out = out "\n"
+      else if (c == "r") out = out "\r"
+      else if (c == "t") out = out "\t"
+      else if (c == "u" && length(s) >= i + 5) {
+        v = hexval(substr(s, i + 2, 4))
+        if (v >= 0 && v <= 127) out = out sprintf("%c", v)
+        else out = out "\\u" substr(s, i + 2, 4)
+        s = substr(s, i + 6)
+        continue
+      } else out = out "\\" c
+      s = substr(s, i + 2)
+    }
+    return out s
+  }
+  function getstr(line, key,   re, s) {
+    re = jstr(key)
+    if (!match(line, re)) return ""
+    s = substr(line, RSTART, RLENGTH)
+    sub("^\"" key "\":\"", "", s)
+    sub(/"$/, "", s)
+    return unescape(s)
+  }
+  function okurl(v,   rest, slash, host) {
+    if (v == "" || length(v) > 300) return 0
+    if (v !~ /^https?:\/\//) return 0
+    if (v ~ /[[:space:][:cntrl:]]/) return 0
+    if (v ~ /["\\]/) return 0
+    rest = substr(v, index(v, "://") + 3)
+    slash = index(rest, "/")
+    if (slash > 0) rest = substr(rest, 1, slash - 1)
+    host = rest
+    gsub(/\[IP\]/, "", host)
+    gsub(/\[PORT:[0-9]+\]/, "", host)
+    if (rest == "" || rest ~ /^[?#:]/ || host ~ /[\[\]]/) return 0
+    if (index(rest, "@") > 0) return 0
+    return 1
+  }
+  function setstr(line, key, val,   re, pre, post) {
+    re = jstr(key)
+    if (!match(line, re)) return line
+    pre = substr(line, 1, RSTART - 1)
+    post = substr(line, RSTART + RLENGTH)
+    return pre "\"" key "\":\"" val "\"" post
+  }
+  function delkey(line, key,   re, pre, post) {
+    re = "," jstr(key)
+    if (!match(line, re)) return line
+    pre = substr(line, 1, RSTART - 1)
+    post = substr(line, RSTART + RLENGTH)
+    return pre post
   }
   {
-    line = $0; id = ""
-    if (match(line, /"ID":"[^"]*"/)) { id = substr(line, RSTART, RLENGTH); sub(/^"ID":"/, "", id); sub(/"$/, "", id) }
-    if (id in cfg && cfg[id] != "" && match(line, /"Image":"[^"]*"/)) {
-      line = substr(line, 1, RSTART - 1) "\"Image\":\"" esc(cfg[id]) "\"" substr(line, RSTART + RLENGTH)
-      if (iid[id] != "") line = substr(line, 1, length(line) - 1) ",\"ImageId\":\"" esc(iid[id]) "\"}"
-    }
+    line = $0
+    w = getstr(line, "WebUI")
+    if (!okurl(w)) w = getstr(line, "UnraidWebUI")
+    if (!okurl(w)) w = ""
+    i = getstr(line, "Icon")
+    if (!okurl(i)) i = getstr(line, "UnraidIcon")
+    if (!okurl(i)) i = ""
+    line = setstr(line, "WebUI", w)
+    line = setstr(line, "Icon", i)
+    line = delkey(line, "UnraidWebUI")
+    line = delkey(line, "UnraidIcon")
     print line
   }
-' "$tmp/rows"
+' "$tmp/fixed"
