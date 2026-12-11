@@ -80,9 +80,15 @@ export function useActionRunner(o: Options) {
   const lastStatus = useRef<string | undefined>(undefined);
   useEffect(() => {
     const s = job?.status;
-    if (lastStatus.current === 'running' && s && s !== 'running') changedRef.current();
+    if (lastStatus.current === 'running' && s && s !== 'running') {
+      changedRef.current();
+      if (s === 'error' || s === 'lost') {
+        const label = o.actions.find(a => a.id === job?.actionId)?.label ?? job?.actionId ?? 'Task';
+        setNotice(`${label} failed: ${job?.message || (s === 'lost' ? 'the job was lost' : 'the job failed')}`);
+      }
+    }
     lastStatus.current = s;
-  }, [job?.status]);
+  }, [job?.status, job?.actionId, job?.message]);
 
   // A web terminal asks for the person's own login and is only available to Full access; the action's permission still applies.
   const allowed = useCallback((a: PublicAction) => can(a.permission, o.serverId) && (a.kind !== 'terminal' || hasRole(user?.role, 'admin')), [can, o.serverId, user?.role]);

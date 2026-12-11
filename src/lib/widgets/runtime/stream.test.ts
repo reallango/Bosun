@@ -5,7 +5,7 @@ import os from 'os';
 import path from 'path';
 import { DEFAULT_STREAM_MAX_BYTES, MAX_STREAM_BYTES, validateWidgetSpec } from './spec';
 import { buildStreamInvocation } from './script-run';
-import { contentDisposition, nameHint, parseStreamHeader, streamContentType } from './stream';
+import { contentDisposition, nameHint, parseStreamHeader, streamContentType, streamCsp } from './stream';
 
 const perms = ['files.view', 'files.read', 'files.write'];
 
@@ -144,6 +144,13 @@ describe('the download header and filename', () => {
     expect(streamContentType({ type: 'image/png' }, action)).toBe('image/png');
     expect(streamContentType(null, action)).toBe('application/pdf');
     expect(streamContentType({ type: 'bad' }, { stream: { script: 'd', maxBytes: 1, timeoutSec: 30 } } as never)).toBe('application/octet-stream');
+  });
+
+  it('drops a sandbox CSP for PDF only', () => {
+    expect(streamCsp('application/pdf', "default-src 'none'; sandbox")).toBeUndefined();
+    expect(streamCsp('APPLICATION/PDF; charset=binary', "default-src 'none'; sandbox")).toBeUndefined();
+    expect(streamCsp('text/html', "default-src 'none'; sandbox")).toBe("default-src 'none'; sandbox");
+    expect(streamCsp('text/html', undefined)).toBeUndefined();
   });
 
   it('suggests a filename from name or the path', () => {

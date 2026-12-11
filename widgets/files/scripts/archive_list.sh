@@ -9,6 +9,7 @@ path=${BOSUN_PARAM_path:-}
 check_follow "$path" || die "$ERR"
 src=$CHECKED
 [ -f "$src" ] || die "not a file"
+for stale in '.bosun-archive.??????' '.bosun-extract.??????'; do reap_stale_temps "$(dirname -- "$src")" "$stale"; done
 tmp=$(mktemp) || die "cannot write a temporary file"
 trap 'rm -f "$tmp"' 0 1 2 15
 case "$src" in

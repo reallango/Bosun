@@ -232,6 +232,10 @@ BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
 run_sh "$BIN/chmod.sh" > "$OUT/chmod.json" 2> "$OUT/chmod.err"; check chmod 0 $?
 unset BOSUN_PARAM_path BOSUN_PARAM_mode BOSUN_PARAM_jail
 
+# a cancelled archive can leave a temp name; the next archive/list reaps an old one owned by us
+mkdir -p "$ROOT"
+: > "$ROOT/.bosun-archive.STALE1"
+touch -t 202001010000 "$ROOT/.bosun-archive.STALE1"
 # archive create, list, extract
 BOSUN_PARAM_paths="$ROOT/renamed"; export BOSUN_PARAM_paths
 BOSUN_PARAM_dir="$ROOT"; export BOSUN_PARAM_dir
@@ -240,6 +244,7 @@ BOSUN_PARAM_format="tar.gz"; export BOSUN_PARAM_format
 BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
 run_sh "$BIN/archive_create.sh" > "$OUT/archive.json" 2> "$OUT/archive.err"; check archive-create 0 $?
 [ -f "$ROOT/bundle.tar.gz" ] || fail_now 'archive-create did not write bundle.tar.gz'
+[ ! -e "$ROOT/.bosun-archive.STALE1" ] || fail_now 'archive-create did not reap a stale temp file'
 # a name that already ends in .tgz is a tar.gz, not sub.tgz.tar.gz
 BOSUN_PARAM_name="bundle.tgz"; export BOSUN_PARAM_name
 run_sh "$BIN/archive_create.sh" > "$OUT/archive-tgz.json" 2> "$OUT/archive-tgz.err"; check archive-tgz 0 $?
@@ -270,6 +275,17 @@ mkdir "$ROOT/unpack"
 BOSUN_PARAM_path="$ROOT/bundle.tar.gz"; export BOSUN_PARAM_path
 BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
 run_sh "$BIN/archive_list.sh" > "$OUT/archive-list.json" 2> "$OUT/archive-list.err"; check archive-list 0 $?
+: > "$ROOT/.bosun-upload.STALE1"
+touch -t 202001010000 "$ROOT/.bosun-upload.STALE1"
+BOSUN_PARAM_path="$ROOT"; export BOSUN_PARAM_path
+: > "$ROOT/.bosun-upload.FRESH1"
+: > "$ROOT/.bosun-upload.USERFILE"
+run_sh "$BIN/list.sh" > "$OUT/list-reap.json" 2> "$OUT/list-reap.err"; check list-reap 0 $?
+[ ! -e "$ROOT/.bosun-upload.STALE1" ] || fail_now 'list did not reap a stale upload temp file'
+[ -e "$ROOT/.bosun-upload.FRESH1" ] || fail_now 'list reaped a fresh temp file'
+[ -e "$ROOT/.bosun-upload.USERFILE" ] || fail_now 'list reaped a name that is not ours'
+rm -f "$ROOT/.bosun-upload.FRESH1" "$ROOT/.bosun-upload.USERFILE"
+BOSUN_PARAM_path="$ROOT/bundle.tar.gz"; export BOSUN_PARAM_path
 BOSUN_PARAM_to="$ROOT/unpack"; export BOSUN_PARAM_to
 run_sh "$BIN/archive_extract.sh" > "$OUT/archive-extract.json" 2> "$OUT/archive-extract.err"; check archive-extract 0 $?
 unset BOSUN_PARAM_path BOSUN_PARAM_to BOSUN_PARAM_jail

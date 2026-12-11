@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  baseName, breadcrumbs, createFilesState, deleteConfirmation, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes, isSameOrInside, joinPath,
+  baseName, breadcrumbs, conflictingNames, createFilesState, deleteConfirmation, isArchiveName, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes, isSameOrInside, joinPath,
   normalizePath, parentPath, pathFromSearch, selectedItems, setPathInSearch, sortItems, visibleItems,
   type FileItem,
 } from './files';
@@ -48,6 +48,25 @@ describe('paths', () => {
     expect(setPathInSearch('?x=1', '/etc/nginx')).toBe('?x=1&path=%2Fetc%2Fnginx');
     expect(setPathInSearch('?path=%2Fa', '/')).toBe('?path=%2F');
     expect(setPathInSearch('?path=%2Fa', '/', true)).toBe('');
+  });
+});
+
+describe('archive names', () => {
+  it('recognises the extensions the menu extracts', () => {
+    expect(isArchiveName('a.zip')).toBe(true);
+    expect(isArchiveName('a.tar')).toBe(true);
+    expect(isArchiveName('a.tar.gz')).toBe(true);
+    expect(isArchiveName('a.TGZ')).toBe(true);
+    expect(isArchiveName('a.tar.xz')).toBe(true);
+    expect(isArchiveName('a.txt')).toBe(false);
+    expect(isArchiveName('archive')).toBe(false);
+  });
+});
+describe('paste conflicts', () => {
+  it('reports only names already in the folder, exactly', () => {
+    expect(conflictingNames(['a', 'b.txt', 'missing'], items)).toEqual(['a', 'b.txt']);
+    expect(conflictingNames(['A'], items)).toEqual([]);
+    expect(conflictingNames([], items)).toEqual([]);
   });
 });
 

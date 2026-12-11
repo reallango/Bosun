@@ -12,6 +12,7 @@ valid_name "$name" || die "invalid file name"
 check_dest "$dir" || die "$ERR"
 folder=$CHECKED
 if [ ! -d "$folder" ] || [ -L "$folder" ]; then die "the destination is not a folder"; fi
+reap_stale_temps "$folder" '.bosun-upload.??????'
 check_dest "$folder/$name" || die "$ERR"
 dest=$CHECKED
 overwrite=${BOSUN_PARAM_overwrite:-false}

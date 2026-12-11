@@ -21,6 +21,7 @@ esac
 check_item "$dir" || die "$ERR"
 folder=$CHECKED
 [ -d "$folder" ] || die "the destination is not a folder"
+reap_stale_temps "$folder" '.bosun-archive.??????'
 check_dest "$folder/$name" || die "$ERR"
 dest=$CHECKED
 if [ -e "$dest" ] || [ -L "$dest" ]; then [ "$overwrite" = true ] || die "exists"; fi

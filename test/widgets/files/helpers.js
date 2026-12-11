@@ -96,7 +96,10 @@ function checkSearch(file, mode) {
   }
   if (!d.items.length) fail(`${file}: expected matching items`);
   const want = mode === 'dir' ? 'dir' : 'file';
-  for (const i of d.items) if (i.kind !== want) fail(`${file}: expected only ${want}s, got ${JSON.stringify(i)}`);
+  for (const i of d.items) {
+    if (i.kind !== want) fail(`${file}: expected only ${want}s, got ${JSON.stringify(i)}`);
+    if (!i.invalid && (typeof i.path !== 'string' || !i.path.startsWith('/'))) fail(`${file}: search item has no absolute path: ${JSON.stringify(i)}`);
+  }
 }
 
 function perfFixtures(dir, count) {

@@ -4,13 +4,13 @@ import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'r
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   ArrowLeft, ArrowRight, ArrowUp, Check, Clipboard, Copy, Download, Eye, File, FilePlus, Folder, Info,
-  FolderPlus, Grid2X2, List, Loader2, MoreVertical, Pencil, RefreshCw, Scissors, Trash2, Upload, X,
+  FolderPlus, Grid2X2, List, Loader2, MoreVertical, Pencil, RefreshCw, Scissors, Search, Trash2, Upload, X,
 } from 'lucide-react';
 import type { Block } from '@/lib/widgets/runtime/spec-v2';
 import type { ViewContext } from '@/lib/widgets/runtime/layout';
 import type { PublicActionLike } from '@/lib/widgets/runtime/layout';
 import {
-  breadcrumbs, createFilesState, deleteConfirmation, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes as bytes, joinPath, normalizePath, pathFromSearch,
+  breadcrumbs, conflictingNames, createFilesState, deleteConfirmation, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes as bytes, isArchiveName, joinPath, normalizePath, parentPath, pathFromSearch,
   selectedItems, setPathInSearch, visibleItems, type FileItem, type FileListing, type FileSort,
 } from '@/lib/widgets/runtime/files';
 import { useWidgetSize } from '@/components/dashboard/widget-size';
@@ -97,6 +97,15 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const [sheetHash, setSheetHash] = useState<string | null>(null);
   const [sheetBusy, setSheetBusy] = useState(false);
   const [archiveItems, setArchiveItems] = useState<{ name: string; size?: number; kind?: string }[] | null>(null);
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [searchKind, setSearchKind] = useState<'any' | 'file' | 'dir' | 'link'>('any');
+  const [searchResults, setSearchResults] = useState<FileItem[] | null>(null);
+  const [searchBusy, setSearchBusy] = useState(false);
+  const [searchError, setSearchError] = useState<string | null>(null);
+  const [sizeSheet, setSizeSheet] = useState<{ path: string; items: FileItem[] } | null>(null);
+  const [pasteConflict, setPasteConflict] = useState<{ action: PublicActionLike; clip: { names: string[]; source: string; mode: 'copy' | 'cut' }; conflicts: string[] } | null>(null);
+  const [toolbarMenu, setToolbarMenu] = useState<{ x: number; y: number } | null>(null);
 
   const pathParam = block.pathParam ?? 'path';
   const argMap = useMemo(() => block.args ?? {}, [block.args]);
@@ -127,11 +136,14 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   [selected, state.path, argMap, config]);
 
   const loadDataset = ui.loadDataset;
+  const loadSeq = useRef(0);
   const load = useCallback(async () => {
     if (!loadDataset || !serverId || !widgetType) return;
+    const seq = ++loadSeq.current;
     setLoading(true);
     try {
       const r = await loadDataset(block.dataset, { ...argsFor(), [pathParam]: state.path });
+      if (seq !== loadSeq.current) return;
       if (!r.ok) { setError(r.error); setListing(null); return; }
       const data = r.data as FileListing | null;
       if (!data || !Array.isArray(data.items)) { setError('The listing dataset did not answer a list of items.'); setListing(null); return; }
@@ -140,11 +152,23 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
       // An action may have deleted or moved selected rows while the new listing was loading; do not leave a stale count.
       dispatch({ type: 'reconcileSelection', names: data.items.map(item => item.name) });
     } catch (err) {
-      setError(err instanceof Error ? err.message : String(err));
+      if (seq === loadSeq.current) setError(err instanceof Error ? err.message : String(err));
     } finally {
-      setLoading(false);
+      if (seq === loadSeq.current) setLoading(false);
     }
   }, [loadDataset, serverId, widgetType, block.dataset, pathParam, state.path, argsFor]);
+
+  const refreshTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const refreshListing = useCallback(() => {
+    if (refreshTimer.current) clearTimeout(refreshTimer.current);
+    let tries = 0;
+    const tick = () => {
+      void load();
+      if (++tries < 8) refreshTimer.current = setTimeout(tick, 1000);
+    };
+    refreshTimer.current = setTimeout(tick, 250);
+  }, [load]);
+  useEffect(() => () => { if (refreshTimer.current) clearTimeout(refreshTimer.current); }, []);
 
   const run = useCallback((action: PublicActionLike, target?: FileItem | null, extra: Record<string, unknown> = {}) => {
     const params = paramsFor(action, target, extra);
@@ -160,8 +184,8 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     if (ui.onActionWithRow) ui.onActionWithRow(action, context, params);
     else ui.onAction(action, params);
     // The action runner reloads the widget or screen it was started from; a browser's dataset is its own, so look again.
-    setTimeout(() => { void load(); }, 900);
-  }, [paramsFor, state.path, ui, load, block.delete, block.elevated, elevated, selected]);
+    refreshListing();
+  }, [paramsFor, state.path, ui, refreshListing, block.delete, block.elevated, elevated, selected]);
 
   useEffect(() => { setPathDraft(state.path); }, [state.path]);
   useEffect(() => {
@@ -203,7 +227,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const ext = sheet ? (sheet.item.name.split('.').pop() ?? '').toLowerCase() : '';
   const isImage = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(ext);
   const isPdf = ext === 'pdf';
-  const isArchive = ['zip', 'tar', 'gz', 'tgz', 'xz', 'txz'].includes(ext);
+  const isArchive = isArchiveName(sheet?.item.name ?? '');
   useEffect(() => {
     if (!sheet || sheet.mode !== 'preview' || !isArchive || !block.archiveList || !loadDataset) { setArchiveItems(null); return; }
     let live = true;
@@ -242,6 +266,29 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     window.addEventListener('scroll', close, true);
     return () => { window.removeEventListener('click', close); window.removeEventListener('scroll', close, true); };
   }, [menu]);
+
+  useEffect(() => {
+    if (!toolbarMenu) return;
+    const close = () => setToolbarMenu(null);
+    window.addEventListener('click', close);
+    window.addEventListener('scroll', close, true);
+    return () => { window.removeEventListener('click', close); window.removeEventListener('scroll', close, true); };
+  }, [toolbarMenu]);
+
+  useEffect(() => {
+    const onEscape = (e: KeyboardEvent) => {
+      if (e.key !== 'Escape') return;
+      if (sheet) { e.preventDefault(); setSheet(null); }
+      else if (sizeSheet) { e.preventDefault(); setSizeSheet(null); }
+      else if (searchOpen) { e.preventDefault(); setSearchOpen(false); }
+      else if (pasteConflict) { e.preventDefault(); setPasteConflict(null); }
+      else if (toolbarMenu) { e.preventDefault(); setToolbarMenu(null); }
+      else if (menu) { e.preventDefault(); setMenu(null); }
+      else if (prompt) { e.preventDefault(); setPrompt(null); }
+    };
+    document.addEventListener('keydown', onEscape);
+    return () => document.removeEventListener('keydown', onEscape);
+  }, [sheet, sizeSheet, searchOpen, pasteConflict, toolbarMenu, menu, prompt]);
 
   const navigate = (path: string) => {
     dispatch({ type: 'navigate', path });
@@ -326,18 +373,59 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     for (const task of next) putFile(task, false);
   };
 
+  const pasteWith = (action: PublicActionLike, clip: { names: string[]; source: string; mode: 'copy' | 'cut' }, conflict: '' | 'overwrite' | 'skip' | 'keepboth') => {
+    const params = paramsFor(action, null, {
+      paths: clip.names.map(n => joinPath(clip.source, n)).join('\n'),
+      to: state.path, dir: state.path, overwrite: conflict === 'overwrite', conflict, path: undefined,
+    });
+    if (ui.onActionWithRow) ui.onActionWithRow(action, null, params); else ui.onAction(action, params);
+    if (clip.mode === 'cut') dispatch({ type: 'clearClipboard' });
+    refreshListing();
+  };
+
   const pasteClipboard = () => {
     const clip = state.clipboard;
     if (!clip || !clip.names.length) return;
     const action = actionOf(clip.mode === 'cut' ? block.move : block.copy);
     if (!action) { setNotice(clip.mode === 'cut' ? 'No move action is configured.' : 'No copy action is configured.'); return; }
-    const params = paramsFor(action, null, {
-      paths: clip.names.map(n => joinPath(clip.source, n)).join('\n'),
-      to: state.path, dir: state.path, overwrite: false, path: undefined,
-    });
-    if (ui.onActionWithRow) ui.onActionWithRow(action, null, params); else ui.onAction(action, params);
-    if (clip.mode === 'cut') dispatch({ type: 'clearClipboard' });
-    setTimeout(() => { void load(); }, 900);
+    const conflicts = conflictingNames(clip.names, items);
+    if (conflicts.length) { setPasteConflict({ action, clip: { ...clip }, conflicts }); return; }
+    pasteWith(action, clip, '');
+  };
+
+  const choosePaste = (conflict: 'overwrite' | 'skip' | 'keepboth') => {
+    if (!pasteConflict) return;
+    const { action, clip, conflicts } = pasteConflict;
+    setPasteConflict(null);
+    if (conflict === 'skip' && conflicts.length === clip.names.length) {
+      setNotice('Nothing pasted: every name already exists in this folder.');
+      return;
+    }
+    pasteWith(action, clip, conflict);
+  };
+
+  const runSearch = async () => {
+    if (!block.search || !loadDataset) { setSearchError('No search dataset is configured.'); return; }
+    setSearchBusy(true);
+    setSearchError(null);
+    setSearchResults(null);
+    const r = await loadDataset(block.search, { ...argsFor(), path: state.path, query: searchQuery, kind: searchKind, limit: '200' });
+    if (!r.ok) setSearchError(r.error);
+    else {
+      const data = r.data as { items?: FileItem[]; error?: string } | null;
+      setSearchResults(data?.items ?? []);
+      if (data?.error) setSearchError(data.error);
+    }
+    setSearchBusy(false);
+  };
+
+  const showFolderSize = async (path: string) => {
+    if (!block.folderSize || !loadDataset) { setNotice('No folder-size dataset is configured.'); return; }
+    const r = await loadDataset(block.folderSize, { ...argsFor(), path, limit: '200' });
+    if (!r.ok) { setNotice(r.error); return; }
+    const data = r.data as { items?: FileItem[]; error?: string } | null;
+    if (data?.error) { setNotice(data.error); return; }
+    setSizeSheet({ path, items: data?.items ?? [] });
   };
 
   const onKeyDown = (e: React.KeyboardEvent) => {
@@ -408,7 +496,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     });
     if (ui.onActionWithRow) ui.onActionWithRow(action, target ? itemRow(target, state.path) : null, params); else ui.onAction(action, params);
     setDragOver(null);
-    setTimeout(() => { void load(); }, 900);
+    refreshListing();
   };
 
   const rowMenu = (item: FileItem) => {
@@ -420,19 +508,30 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
       seen.add(a.id);
       entries.push({ label, icon, run: () => fn(a) });
     };
-    if (item.kind === 'dir') entries.push({ label: 'Open', icon: <Folder className="size-3.5" aria-hidden />, run: () => openItem(item) });
-    add(block.open, 'Open', <Eye className="size-3.5" aria-hidden />, a => run(a, item));
-    if (block.previewStream) entries.push({ label: 'Quick preview', icon: <Eye className="size-3.5" aria-hidden />, run: () => { setSheet({ item, mode: 'preview' }); setSheetText(null); setSheetHash(null); } });
-    add(block.preview, 'Preview', <Eye className="size-3.5" aria-hidden />, a => run(a, item));
+    const folder = item.kind === 'dir';
+    const extractId = actionOf(block.extract)?.id;
+    if (folder) {
+      entries.push({ label: 'Open', icon: <Folder className="size-3.5" aria-hidden />, run: () => openItem(item) });
+    } else {
+      add(block.open, 'Open', <Eye className="size-3.5" aria-hidden />, a => run(a, item));
+      if (block.previewStream) entries.push({ label: 'Quick preview', icon: <Eye className="size-3.5" aria-hidden />, run: () => { setSheet({ item, mode: 'preview' }); setSheetText(null); setSheetHash(null); } });
+      add(block.preview, 'Preview', <Eye className="size-3.5" aria-hidden />, a => run(a, item));
+    }
     entries.push({ label: 'Details', icon: <Info className="size-3.5" aria-hidden />, run: () => { setSheet({ item, mode: 'details' }); setSheetText(null); setSheetHash(null); } });
-    add(block.edit, 'Edit', <Pencil className="size-3.5" aria-hidden />, a => run(a, item));
-    add(block.download, 'Download', <Download className="size-3.5" aria-hidden />, () => download(item));
+    if (folder && block.folderSize) {
+      entries.push({ label: 'Folder size', icon: <MoreVertical className="size-3.5" aria-hidden />, run: () => { void showFolderSize(joinPath(state.path, item.name)); } });
+    }
+    if (!folder) {
+      add(block.edit, 'Edit', <Pencil className="size-3.5" aria-hidden />, a => run(a, item));
+      add(block.download, 'Download', <Download className="size-3.5" aria-hidden />, () => download(item));
+    }
     add(block.rename, 'Rename', <Pencil className="size-3.5" aria-hidden />, () => setPrompt({ kind: 'rename', item, value: item.name }));
     add(block.copy, 'Copy to…', <Copy className="size-3.5" aria-hidden />, () => setPrompt({ kind: 'copy', item, value: state.path }));
     add(block.move, 'Move to…', <ArrowRight className="size-3.5" aria-hidden />, () => setPrompt({ kind: 'move', item, value: state.path }));
     for (const id of block.actions ?? []) {
       const a = actionOf(id);
       if (!a) continue;
+      if (extractId && a.id === extractId && (folder || !isArchiveName(item.name))) continue;
       if (id === 'chmod') entries.push({ label: a.label, icon: <MoreVertical className="size-3.5" aria-hidden />, run: () => setPrompt({ kind: 'chmod', item, value: item.mode ?? '644', recursive: false }) });
       else if (id === 'chown') entries.push({ label: a.label, icon: <MoreVertical className="size-3.5" aria-hidden />, run: () => setPrompt({ kind: 'chown', item, value: `${item.owner ?? ''}:${item.group ?? ''}`, recursive: false }) });
       else if (id === 'chgrp') entries.push({ label: a.label, icon: <MoreVertical className="size-3.5" aria-hidden />, run: () => setPrompt({ kind: 'chgrp', item, value: item.group ?? '', recursive: false }) });
@@ -441,7 +540,6 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     add(block.delete, 'Delete', <Trash2 className="size-3.5 text-destructive" aria-hidden />, a => run(a, item, { recursive: true }));
     return entries;
   };
-
   if (!ui.loadDataset || !serverId || !widgetType) {
     return <div className="p-2 text-xs text-muted-foreground">This browser needs a widget on a server.</div>;
   }
@@ -459,7 +557,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
         <button type="button" className={iconButtonClass} title="Forward" aria-label="Forward" disabled={state.index >= state.history.length - 1} onClick={() => dispatch({ type: 'forward' })}><ArrowRight className="size-3.5" aria-hidden /></button>
         <button type="button" className={iconButtonClass} title="Up one folder" aria-label="Up one folder" disabled={state.path === '/'} onClick={() => dispatch({ type: 'up' })}><ArrowUp className="size-3.5" aria-hidden /></button>
         <button type="button" className={iconButtonClass} title="Reload" aria-label="Reload" onClick={() => void load()} disabled={loading}><RefreshCw className={`size-3.5 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`} aria-hidden /></button>
-        <div className="mx-1 flex w-full min-w-0 items-center gap-1 overflow-x-auto text-xs @md:w-auto @md:flex-1">
+        <div className="mx-1 flex w-full min-w-0 flex-wrap items-center gap-1 text-xs @md:w-auto @md:flex-1 @md:flex-nowrap">
           {crumbs.map((c, i) => (
             <span key={c.path} className="flex shrink-0 items-center gap-1">
               {i > 0 && <span className="text-muted-foreground">/</span>}
@@ -467,7 +565,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
             </span>
           ))}
           <input
-            className={`${inputClass} w-40 shrink-0`}
+            className={`${inputClass} min-w-0 flex-1 basis-28 @md:!w-40 @md:flex-none`}
             aria-label="Path"
             value={pathDraft}
             onChange={e => setPathDraft(e.target.value)}
@@ -478,8 +576,10 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
         {block.upload && <button type="button" className={toolbarButtonClass('small', 'outline')} onClick={() => fileInput.current?.click()}><Upload className="size-3.5" aria-hidden /> Upload</button>}
         {block.newFolder && <button type="button" className={toolbarButtonClass('small', 'outline')} onClick={() => setPrompt({ kind: 'newFolder', value: 'New folder' })}><FolderPlus className="size-3.5" aria-hidden /> Folder</button>}
         {block.newFile && <button type="button" className={toolbarButtonClass('small', 'outline')} onClick={() => setPrompt({ kind: 'newFile', value: 'New file' })}><FilePlus className="size-3.5" aria-hidden /> File</button>}
+        {block.search && <button type="button" className={toolbarButtonClass('small', 'outline')} onClick={() => setSearchOpen(true)}><Search className="size-3.5" aria-hidden /> Search</button>}
         <button type="button" className={iconButtonClass} title="Select all" aria-label="Select all" onClick={() => dispatch({ type: 'selectAll', order })}><Check className="size-3.5" aria-hidden /></button>
         <button type="button" className={iconButtonClass} title={state.look === 'list' ? 'Grid' : 'List'} aria-label={state.look === 'list' ? 'Grid' : 'List'} onClick={() => dispatch({ type: 'look', look: state.look === 'list' ? 'grid' : 'list' })}>{state.look === 'list' ? <Grid2X2 className="size-3.5" aria-hidden /> : <List className="size-3.5" aria-hidden />}</button>
+        {block.folderSize && <button type="button" className={iconButtonClass} title="More actions" aria-label="More actions" onClick={e => setToolbarMenu({ x: e.clientX, y: e.clientY })}><MoreVertical className="size-3.5" aria-hidden /></button>}
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-1 md:flex-nowrap">
         <label className="flex shrink-0 items-center gap-1 text-xs"><input type="checkbox" checked={state.showHidden} onChange={() => dispatch({ type: 'toggleHidden' })} /> Hidden</label>
@@ -624,13 +724,15 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
               <button type="button" className={buttonClass} onClick={() => setSheet({ ...sheet, mode: 'preview' })}>Preview</button>
               <button type="button" className={buttonClass} onClick={() => setSheet({ ...sheet, mode: 'details' })}>Details</button>
               <button type="button" className={buttonClass} onClick={() => void navigator.clipboard?.writeText(joinPath(state.path, sheet.item.name))}>Copy path</button>
+              {previewAction && previewUrl && <a href={previewUrl} target="_blank" rel="noopener noreferrer" className={buttonClass}>Open in new tab</a>}
+              {block.download && <button type="button" className={buttonClass} onClick={() => download(sheet.item)}>Download</button>}
               {block.terminal && <button type="button" className={buttonClass} onClick={() => { const a = actionOf(block.terminal); if (a) run(a, sheet.item); }}>Open terminal here</button>}
             </div>
             {sheet.mode === 'preview' ? (
               <div className="min-h-0 flex-1 overflow-auto rounded border border-border p-2">
                 {!previewAction && <p className="text-xs text-muted-foreground">No preview action is configured.</p>}
                 {previewAction && isImage && previewUrl && <img src={previewUrl} alt={sheet.item.name} className="max-h-[70vh] max-w-full object-contain" />}
-                {previewAction && isPdf && previewUrl && <iframe src={previewUrl} title={sheet.item.name} className="h-[70vh] w-full" sandbox="" />}
+                {previewAction && isPdf && previewUrl && <iframe src={previewUrl} title={sheet.item.name} className="h-[70vh] w-full" />}
                 {previewAction && isArchive && archiveItems && <ul className="space-y-0.5 text-xs">{archiveItems.map(x => <li key={x.name} className="flex gap-2"><span className="min-w-0 flex-1 truncate">{x.name}</span><span className="text-muted-foreground">{bytes(x.size)}</span></li>)}</ul>}
                 {previewAction && !isImage && !isPdf && !isArchive && (sheetBusy ? <p className="text-xs text-muted-foreground">Loading…</p> : <pre className="whitespace-pre-wrap break-words text-xs">{sheetText ?? ''}</pre>)}
               </div>
@@ -648,6 +750,83 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
               </dl>
             )}
           </aside>
+        </div>
+      )}
+
+      {searchOpen && (
+        <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/30 p-4" onClick={() => setSearchOpen(false)}>
+          <div className="mt-10 w-full max-w-2xl rounded-lg border border-border bg-card p-4 shadow-xl" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center gap-2">
+              <h3 className="min-w-0 flex-1 truncate text-sm font-semibold">Search below {state.path}</h3>
+              <button type="button" className={iconButtonClass} aria-label="Close search" onClick={() => setSearchOpen(false)}><X className="size-4" aria-hidden /></button>
+            </div>
+            <div className="mt-2 flex flex-wrap items-center gap-1">
+              <input autoFocus className={`${inputClass} min-w-0 flex-1`} placeholder="Search names…" value={searchQuery} onChange={e => setSearchQuery(e.target.value)}
+                onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); void runSearch(); } }} aria-label="Search names" />
+              <select className={`${inputClass} !w-auto`} value={searchKind} onChange={e => setSearchKind(e.target.value as 'any' | 'file' | 'dir' | 'link')} aria-label="Search kind">
+                <option value="any">Any kind</option><option value="file">Files</option><option value="dir">Folders</option><option value="link">Links</option>
+              </select>
+              <button type="button" className={buttonClass} onClick={() => void runSearch()} disabled={searchBusy}>{searchBusy ? 'Searching…' : 'Search'}</button>
+            </div>
+            {searchError && <div role="alert" className="mt-2 rounded border border-destructive/30 bg-destructive/10 px-2 py-1 text-xs text-destructive">{searchError}</div>}
+            <div className="mt-3 max-h-[60vh] overflow-auto rounded border border-border">
+              {searchBusy && <p className="p-3 text-xs text-muted-foreground">Searching…</p>}
+              {!searchBusy && searchResults && !searchResults.length && <p className="p-3 text-xs text-muted-foreground">No matches.</p>}
+              {!searchBusy && searchResults?.map((r, i) => (
+                <button key={r.path ?? `${r.name}-${i}`} type="button" className="flex w-full items-center gap-2 border-b border-border px-2 py-1 text-left text-xs last:border-0 hover:bg-muted"
+                  onClick={() => { const p = r.path ?? joinPath(state.path, r.name); navigate(parentPath(p)); setSearchOpen(false); }}>
+                  {r.kind === 'dir' ? <Folder className="size-3.5 shrink-0 text-primary" aria-hidden /> : <File className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />}
+                  <span className="min-w-0 flex-1 truncate" title={r.path ?? r.name}>{r.name}</span>
+                  <span className="max-w-[45%] truncate text-muted-foreground" title={r.path ?? ''}>{r.path ? parentPath(r.path) : ''}</span>
+                </button>
+              ))}
+            </div>
+            <p className="mt-2 text-[11px] text-muted-foreground">Search matches names below this folder. Choosing a result opens its containing folder.</p>
+          </div>
+        </div>
+      )}
+
+      {sizeSheet && (
+        <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/30 p-4" onClick={() => setSizeSheet(null)}>
+          <div className="mt-10 w-full max-w-xl rounded-lg border border-border bg-card p-4 shadow-xl" onClick={e => e.stopPropagation()}>
+            <div className="flex items-center gap-2">
+              <h3 className="min-w-0 flex-1 truncate text-sm font-semibold">Folder size: {sizeSheet.path}</h3>
+              <button type="button" className={iconButtonClass} aria-label="Close folder size" onClick={() => setSizeSheet(null)}><X className="size-4" aria-hidden /></button>
+            </div>
+            <p className="mt-1 text-xs text-muted-foreground">Total {bytes(sizeSheet.items.reduce((n, i) => n + (i.size ?? 0), 0))} in the items shown.</p>
+            <ul className="mt-3 max-h-[60vh] space-y-0.5 overflow-auto rounded border border-border p-2 text-xs">
+              {sizeSheet.items.map(i => (
+                <li key={i.path ?? i.name} className="flex gap-2"><span className="min-w-0 flex-1 truncate" title={i.path ?? i.name}>{i.name}</span><span className="text-muted-foreground">{bytes(i.size)}</span></li>
+              ))}
+              {!sizeSheet.items.length && <li className="text-muted-foreground">No items.</li>}
+            </ul>
+          </div>
+        </div>
+      )}
+
+      {pasteConflict && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onClick={() => setPasteConflict(null)}>
+          <div className="w-full max-w-sm rounded-lg border border-border bg-card p-4 shadow-xl" onClick={e => e.stopPropagation()}>
+            <h3 className="text-sm font-semibold">Some names already exist</h3>
+            <p className="mt-1 text-xs text-muted-foreground">
+              {pasteConflict.conflicts.slice(0, 5).map(n => `“${n}”`).join(', ')}
+              {pasteConflict.conflicts.length > 5 ? ` and ${pasteConflict.conflicts.length - 5} more` : ''} already exist in {state.path}.
+            </p>
+            <div className="mt-3 flex flex-wrap justify-end gap-2">
+              <button type="button" className={buttonClass} onClick={() => setPasteConflict(null)}>Cancel</button>
+              <button type="button" className={buttonClass} onClick={() => choosePaste('skip')}>Skip</button>
+              <button type="button" className={buttonClass} onClick={() => choosePaste('keepboth')}>Keep both</button>
+              <button type="button" className={buttonClass} onClick={() => choosePaste('overwrite')}>Overwrite</button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {toolbarMenu && (
+        <div role="menu" className="fixed z-50 min-w-[10rem] rounded-md border border-border bg-card p-1 text-xs shadow-lg" style={{ left: toolbarMenu.x, top: toolbarMenu.y }} onClick={e => e.stopPropagation()}>
+          <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded px-2 py-1 text-left hover:bg-muted" onClick={() => { setToolbarMenu(null); void showFolderSize(state.path); }}>
+            <MoreVertical className="size-3.5" aria-hidden /> Folder size
+          </button>
         </div>
       )}
 

@@ -50,7 +50,7 @@ legacy_search_items() {
       m=$(file_mtime "$p"); m=${m:-0}
       [ "$m" -lt "$modified_since" ] && continue
     fi
-    LIST_DIR=$dir emit_item "$p" > "$rowtmp"
+    LIST_DIR=$dir LIST_PATH=$p emit_item "$p" > "$rowtmp"
     size=$(wc -c < "$rowtmp" 2>/dev/null); size=${size:-0}
     if [ $((used + size + (first ? 0 : 1))) -gt "$budget" ]; then legacy_truncated=true; break; fi
     [ "$first" = 1 ] || printf ','

@@ -429,6 +429,12 @@ export type Block = (
       previewStream?: string;
       /** A dataset that lists an archive's members, used by the preview sheet for archive files. */
       archiveList?: string;
+      /** The action that extracts an archive; the row menu offers it only for archive names. */
+      extract?: string;
+      /** A dataset that searches below the current folder (`{ items }`, each with an absolute `path`). */
+      search?: string;
+      /** A dataset that measures the items in one folder (`{ items: [{ name, path, size }] }`). */
+      folderSize?: string;
       /** A terminal action to open at the selected folder. */
       terminal?: string;
       edit?: string;
@@ -1552,11 +1558,16 @@ export function validateLayout(
           if (b.archiveList !== undefined && (typeof b.archiveList !== 'string' || !ID_RE.test(b.archiveList))) {
             return fail(`${w}: "archiveList" must name a dataset of the widget`);
           }
+          for (const slot of ['search', 'folderSize'] as const) {
+            if (b[slot] !== undefined && (typeof b[slot] !== 'string' || !ID_RE.test(b[slot]))) {
+              return fail(`${w}: "${slot}" must name a dataset of the widget`);
+            }
+          }
           const startPath = b.startPath === undefined ? undefined : text(b.startPath, 4096);
           if (startPath === null) return fail(`${w}: "startPath" must be a path (max 4096 characters)`);
           const flabel = b.label === undefined ? undefined : text(b.label, 80);
           if (flabel === null) return fail(`${w}: "label" must be short text`);
-          const slots = ['upload', 'open', 'preview', 'previewStream', 'terminal', 'edit', 'download', 'rename', 'copy', 'move', 'delete', 'newFolder', 'newFile'] as const;
+          const slots = ['upload', 'open', 'preview', 'previewStream', 'terminal', 'edit', 'download', 'rename', 'copy', 'move', 'delete', 'newFolder', 'newFile', 'extract'] as const;
           const picked: Partial<Record<(typeof slots)[number], string>> = {};
           for (const slot of slots) {
             if (b[slot] === undefined) continue;
@@ -1615,6 +1626,8 @@ export function validateLayout(
             ...(typeof b.pathParam === 'string' ? { pathParam: b.pathParam } : {}),
             ...(typeof b.roots === 'string' ? { roots: b.roots } : {}),
             ...(typeof b.archiveList === 'string' ? { archiveList: b.archiveList } : {}),
+            ...(typeof b.search === 'string' ? { search: b.search } : {}),
+            ...(typeof b.folderSize === 'string' ? { folderSize: b.folderSize } : {}),
             ...(startPath ? { startPath } : {}), ...(flabel ? { label: flabel } : {}),
             ...picked, ...(extra ? { actions: extra } : {}), ...(elevatedMap && Object.keys(elevatedMap).length ? { elevated: elevatedMap } : {}), ...(settings && Object.keys(settings).length ? { settings } : {}),
             ...(argMap && Object.keys(argMap).length ? { args: argMap } : {}),

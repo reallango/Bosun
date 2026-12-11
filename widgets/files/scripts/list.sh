@@ -10,6 +10,7 @@ path=${BOSUN_PARAM_path:-/}
 check_existing "$path" || die "$ERR"
 dir=$CHECKED
 [ -d "$dir" ] || die "not a folder"
+for stale in '.bosun-archive.??????' '.bosun-extract.??????' '.bosun-upload.??????' '.bosun-write.??????'; do reap_stale_temps "$dir" "$stale"; done
 
 # The old per-item path is kept for a name that contains one of the stat record separators, or a host whose stat
 # cannot answer the batch format. It is slower but rare, and it keeps every hostile name working. It uses the same

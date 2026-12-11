@@ -48,7 +48,9 @@ export function resolveScriptArgs(variant: ActionVariant, script: ScriptSpec, ct
     if (path === undefined) value = ctx.param?.[name];
     else if (path.startsWith('literal:')) value = path.slice(8);
     else value = getPath(ctx, path);
-    if (value === undefined || value === null || value === '') value = spec.default;
+    // An empty value takes the script default when it has one; otherwise it stays empty and the script's own
+    // validation decides (a text parameter may accept "", a path pattern may not).
+    if (value === undefined || value === null || (value === '' && spec.default !== undefined)) value = spec.default;
     if (spec.type === 'string' && (typeof value === 'number' || typeof value === 'boolean')) value = String(value);
     if (value !== undefined) out[name] = value;
   }

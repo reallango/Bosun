@@ -10,6 +10,8 @@ export type FileKind = 'dir' | 'file' | 'link' | 'other';
 export interface FileItem {
   name: string;
   name_b64?: string;
+  /** An absolute path, when the dataset is a search result rather than one folder. */
+  path?: string;
   kind: FileKind;
   size?: number;
   modified?: number | string;
@@ -74,6 +76,18 @@ export function deleteConfirmation(items: readonly FileItem[], opts: { elevated?
     + (folder ? ' The selection includes a folder, so everything inside it is deleted.' : '')
     + (opts.elevated ? ' This runs through the service account with elevated permissions.' : '');
   return { title, text };
+}
+
+/** A name with an archive extension the preview and extract menu understand. */
+export function isArchiveName(name: string): boolean {
+  const ext = (name.split('.').pop() ?? '').toLowerCase();
+  return ['zip', 'tar', 'gz', 'tgz', 'xz', 'txz'].includes(ext);
+}
+
+/** Clipboard names that already exist in the folder shown now; the paste dialog asks how to resolve them. */
+export function conflictingNames(names: readonly string[], items: readonly FileItem[]): string[] {
+  const present = new Set(items.map(i => i.name));
+  return names.filter(n => present.has(n));
 }
 
 export type FileSort = 'name' | 'size' | 'modified' | 'type';

@@ -139,3 +139,12 @@ export function streamContentType(header: StreamHeader | null, action: ActionSpe
   const candidate = header?.type || action.stream?.type || 'application/octet-stream';
   return /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i.test(candidate) ? candidate : 'application/octet-stream';
 }
+
+/**
+ * The CSP a download may send. Chromium's built-in PDF viewer does not start inside a sandboxed document, so a PDF
+ * gets no CSP here (the frame also drops its `sandbox` attribute); every other type keeps the package's policy.
+ */
+export function streamCsp(type: string, csp: string | undefined): string | undefined {
+  if (!csp) return undefined;
+  return type.split(';')[0].trim().toLowerCase() === 'application/pdf' ? undefined : csp;
+}

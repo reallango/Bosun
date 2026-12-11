@@ -14,6 +14,7 @@ src=$CHECKED
 check_follow "$to" || die "$ERR"
 folder=$CHECKED
 [ -d "$folder" ] || die "the destination is not a folder"
+reap_stale_temps "$folder" '.bosun-extract.??????'
 tmp=
 members=
 rawtmp=

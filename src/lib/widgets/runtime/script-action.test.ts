@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { typedParams, selectVariant, resolveScriptArgs } from './script-action';
+import { validateParamValues } from './script-run';
 import type { ActionVariant, ScriptSpec } from './spec-v2';
 
 const script: ScriptSpec = {
@@ -54,6 +55,19 @@ describe('resolveScriptArgs', () => {
   it('falls back to the script default, and leaves a required value out when nothing supplies it', () => {
     const out = resolveScriptArgs(v({ args: { name: 'state.missing' } }), script, {});
     expect(out).toEqual({ port: 80 });
+  });
+  it('keeps an empty optional action value when the script parameter has no default', () => {
+    const s: ScriptSpec = {
+      ...script,
+      params: {
+        path: { type: 'string', pattern: '^$|^/[\s\S]*$', maxLength: 4096, default: '' },
+        paths: { type: 'text', maxLength: 100, maxLines: 10 },
+      },
+    };
+    const actionParams = { path: { type: 'string' as const, maxLength: 4096, default: '' }, paths: { type: 'text' as const, maxLength: 100, maxLines: 10 } };
+    expect(validateParamValues(actionParams, { path: '/tmp/x', paths: '' })).toEqual({ path: '/tmp/x', paths: '' });
+    expect(resolveScriptArgs(v({ args: {} }), s, { param: validateParamValues(actionParams, { path: '/tmp/x', paths: '' }) }))
+      .toEqual({ path: '/tmp/x', paths: '' });
   });
   it('turns a number or boolean from the context into text for a text parameter', () => {
     const s: ScriptSpec = { ...script, params: { name: { type: 'string', pattern: '^.*$', maxLength: 9 } } };

@@ -88,6 +88,20 @@ priv_sh() {
   if is_elevated; then require_sudo; sudo -n sh -c "$1" sh "$2"; else sh -c "$1" sh "$2"; fi
 }
 
+# Remove a temporary file or folder a killed job left behind. Only names made by mktemp (six random characters),
+# owned by this account (root in elevated mode), and older than the age limit are touched. A cancel can SIGKILL a
+# script before its EXIT trap runs, so the next listing/archive/write/upload in the folder reaps it.
+reap_stale_temps() {
+  dir=$1
+  pattern=$2
+  minutes=${3:-60}
+  owner=$(id -u)
+  if is_elevated; then owner=0; fi
+  find "$dir" -maxdepth 1 -name "$pattern" -user "$owner" -mmin +"$minutes" -print 2>/dev/null | while IFS= read -r stale; do
+    priv rm -rf -- "$stale"
+  done || true
+}
+
 # A byte budget for JSON output. Core passes its stdout cap in BOSUN_MAX_OUTPUT_BYTES; keep a margin so the closing
 # JSON is never clipped by that cap. Scripts called directly fall back to the default 256 KiB cap.
 output_budget() {
@@ -316,6 +330,7 @@ emit_item() {
   [ "$mount" = true ] && printf ',"mount":true'
   [ "$broken" = true ] && printf ',"broken":true'
   [ "$invalid" = true ] && printf ',"invalid":true'
+  [ -n "${LIST_PATH:-}" ] && [ "$invalid" = false ] && printf ',"path":%s' "$(json_str "$LIST_PATH")"
   printf '}\n'
 }
 
@@ -456,6 +471,7 @@ function cksumof(s,   cmd,line,a) {
     broken = (system("test -e " shq(full)) != 0) ? 1 : 0
   }
   row = sprintf("{\"name\":%s,\"name_b64\":\"%s\",\"kind\":\"%s\",\"size\":%s,\"modified\":%s,\"mode\":%s,\"owner\":%s,\"group\":%s", jq(disp), b64(raw), kind, size, mtime, jq(f[4]), jq(f[5]), jq(f[6]))
+  if (mode == "search" && utf8ok(full)) row = row sprintf(",\"path\":%s", jq(full))
   if (target != "") row = row sprintf(",\"target\":%s", jq(target))
   if (substr(raw, 1, 1) == ".") row = row ",\"hidden\":true"
   if (kind == "dir" && full != dir && f[8] != parent_dev) row = row ",\"mount\":true"

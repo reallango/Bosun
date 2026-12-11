@@ -9,7 +9,7 @@ import { loadWidgetSpec, RuntimeError, type LoadedSpec } from '@/lib/widgets/run
 import { widgetTypeApiProblem } from '@/lib/widgets/package-api-level';
 import { resolveTarget, TargetError } from '@/lib/widgets/runtime/resource-check';
 import {
-  contentDisposition, MAX_HEADER_BYTES, parseStreamHeader, prepareStreamAction, streamContentType,
+  contentDisposition, MAX_HEADER_BYTES, parseStreamHeader, prepareStreamAction, streamContentType, streamCsp,
   StreamError, type PreparedStream,
 } from '@/lib/widgets/runtime/stream';
 import { openStreamSession, type StreamSession } from '@/lib/ssh/stream';
@@ -186,12 +186,13 @@ export async function GET(request: NextRequest, { params }: { params: Promise<Ro
       cancel() { void session.kill(); },
     });
 
+    const csp = streamCsp(type, prepared!.action.stream?.csp);
     return new NextResponse(body, {
       status: 200,
       headers: {
         'Content-Type': type,
         'Content-Disposition': contentDisposition(name, prepared!.action.stream?.disposition ?? 'attachment'),
-        ...(prepared!.action.stream?.csp ? { 'Content-Security-Policy': prepared!.action.stream.csp } : {}),
+        ...(csp ? { 'Content-Security-Policy': csp } : {}),
         ...(header?.size !== undefined ? { 'Content-Length': String(header.size) } : {}),
         'Cache-Control': 'no-store, max-age=0',
         'X-Content-Type-Options': 'nosniff',
