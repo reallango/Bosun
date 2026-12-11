@@ -30,9 +30,10 @@ export async function detectServerOs(
   let { os, platform } = await getWebAdapter(server.platform).detect(serverId, sshConfig);
 
   // The stored platform picks the package whose script runs, and a new server starts on the default (linux). When the
-  // answer names another installed OS package (FreeBSD says `freebsd`), switch to it and detect again with that
-  // package's own script, so the CPU and memory come from the right probes and the poller collects with the right ones.
-  // An os_type that is not a package id (ubuntu, unraid, debian) is a Linux flavour and leaves the platform alone.
+  // answer names another installed OS package (FreeBSD says `freebsd`, Unraid says `unraid`), switch to it and detect
+  // again with that package's own script, so the CPU and memory come from the right probes and the poller collects
+  // with the right ones. An os_type that is not a package id (ubuntu, debian, alpine) is a Linux flavour and leaves
+  // the platform alone.
   if (platform === null) {
     const target = findAdapter(os.os_type);
     const current = server.platform || 'linux';

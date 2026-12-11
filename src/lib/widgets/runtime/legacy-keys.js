@@ -16,6 +16,8 @@ const LEGACY_PLATFORM_IDS = ['linux', 'windows'];
 const SUPPORT_COLUMNS = ['supports_linux', 'supports_windows'];
 const SUPPORT_COLUMNS_SQL = SUPPORT_COLUMNS.join(', ');
 
+const { platformChain } = require('./platform-chain');
+
 const isObject = (v) => !!v && typeof v === 'object' && !Array.isArray(v);
 
 /**
@@ -52,12 +54,15 @@ function legacyFileFields(files) {
 
 /**
  * The package file a script uses on a platform, or null. Only an explicit `files.<id>` (or the old field for that
- * same id) counts: a Linux file is never used for another platform.
+ * same id) counts. An OS package that extends another (`unraid` -> `linux`) resolves through that chain, so a
+ * widget that ships `files.linux` also runs on Unraid; the child's own file wins when it has one.
  */
 function scriptFileFor(script, platform) {
   if (!script || typeof script !== 'object') return null;
-  if (isObject(script.files) && typeof script.files[platform] === 'string' && script.files[platform]) return script.files[platform];
-  if (LEGACY_PLATFORM_IDS.includes(platform) && typeof script[platform] === 'string' && script[platform]) return script[platform];
+  for (const id of platformChain(platform)) {
+    if (isObject(script.files) && typeof script.files[id] === 'string' && script.files[id]) return script.files[id];
+    if (LEGACY_PLATFORM_IDS.includes(id) && typeof script[id] === 'string' && script[id]) return script[id];
+  }
   return null;
 }
 
@@ -118,9 +123,11 @@ function collectorCommandFields(commands) {
 /** The command an action, collector or dataset runs on a platform, or null when it has none for it. */
 function commandFor(action, platform) {
   if (!action || typeof action !== 'object') return null;
-  if (isObject(action.commands) && typeof action.commands[platform] === 'string' && action.commands[platform]) return action.commands[platform];
-  if (platform === 'linux' && typeof action.command === 'string' && action.command) return action.command;
-  if (platform === 'windows' && typeof action.windowsCommand === 'string' && action.windowsCommand) return action.windowsCommand;
+  for (const id of platformChain(platform)) {
+    if (isObject(action.commands) && typeof action.commands[id] === 'string' && action.commands[id]) return action.commands[id];
+    if (id === 'linux' && typeof action.command === 'string' && action.command) return action.command;
+    if (id === 'windows' && typeof action.windowsCommand === 'string' && action.windowsCommand) return action.windowsCommand;
+  }
   return null;
 }
 
@@ -161,7 +168,8 @@ function isSupportsEntry(value) {
 /** Does a supports list cover a platform? `family` is the platform's transport family (null when not known). */
 function supportsCovers(supports, platformId, family) {
   if (!Array.isArray(supports)) return true;
-  return supports.includes(platformId) || (!!family && supports.includes('family:' + family));
+  if (!!family && supports.includes('family:' + family)) return true;
+  return platformChain(platformId).some(id => supports.includes(id));
 }
 
 /** The values of the two old supports columns for a supports list (absent means both). */

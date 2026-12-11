@@ -4,6 +4,7 @@ import os from 'os';
 import path from 'path';
 import { execFileSync, spawnSync } from 'child_process';
 import { parseDetectOutput } from './detect-output';
+import * as linux from '@/lib/collect/linux';
 
 /**
  * Runs the Linux package's detection script against fixture roots (BOSUN_FS_ROOT is a test hook only) and compares
@@ -194,6 +195,15 @@ const FIXTURES: Fixture[] = [
     files: { 'proc/meminfo': MEMINFO },
   },
   {
+    name: 'unraid 7 (ID="unraid-os")',
+    files: {
+      'etc/unraid-version': 'NAME="Unraid"\nversion="7.4.1"\n',
+      'etc/os-release': 'NAME="Unraid"\nID="unraid-os"\nID_LIKE="slackware"\nVERSION_ID="7.4.1"\n',
+      'proc/cpuinfo': CPUINFO,
+      'proc/meminfo': MEMINFO,
+    },
+  },
+  {
     name: 'empty files',
     files: { 'etc/os-release': '', 'proc/cpuinfo': '', 'proc/meminfo': '' },
   },
@@ -230,5 +240,58 @@ describe('os/linux/detect.sh', () => {
       cpu_cores: 1,
       total_ram_mb: 0,
     });
+  });
+});
+
+const PROBES = path.join(process.cwd(), 'os', 'linux', 'collect', 'probes.sh');
+
+/** Run the package `system` probe against a fixture root and parse it with the first-party normalizer. */
+function runSystemProbe(fixture: Fixture) {
+  const root = writeFixture(fixture);
+  const res = spawnSync('sh', [PROBES, 'system'], {
+    encoding: 'utf8',
+    env: { ...process.env, BOSUN_FS_ROOT: root },
+  });
+  expect(res.status, res.stderr).toBe(0);
+  const raw = linux.splitSections(res.stdout);
+  const snapshot = linux.buildSnapshot(raw, {}, 0);
+  return { raw, system: (snapshot.sections as Record<string, unknown>).system as { id?: string } };
+}
+
+/** Run the legacy Linux collector script (the default collection mode) against a fixture root. */
+function runLegacySystemProbe(fixture: Fixture) {
+  const root = writeFixture(fixture);
+  const res = spawnSync('sh', ['-s', 'system'], {
+    input: linux.SCRIPT,
+    encoding: 'utf8',
+    env: { ...process.env, BOSUN_FS_ROOT: root },
+  });
+  expect(res.status, res.stderr).toBe(0);
+  const raw = linux.splitSections(res.stdout);
+  const snapshot = linux.buildSnapshot(raw, {}, 0);
+  return { raw, system: (snapshot.sections as Record<string, unknown>).system as { id?: string } };
+}
+
+describe('the poller system probe reports the same os_type as detect.sh', () => {
+  it.each(FIXTURES)('agrees with detect.sh: $name', fixture => {
+    const detected = run(fixture).parsed.os_type;
+    expect(runSystemProbe(fixture).system.id).toBe(detected);
+    expect(runLegacySystemProbe(fixture).system.id).toBe(detected);
+  });
+
+  it('reports unraid, not the os-release id unraid-os', () => {
+    const fixture = FIXTURES.find(f => f.name.includes('unraid 7'))!;
+    for (const probe of [runSystemProbe, runLegacySystemProbe]) {
+      const { raw, system } = probe(fixture);
+      expect((raw as Record<string, string>).system).toContain('@@OSTYPE unraid');
+      expect(system.id).toBe('unraid');
+    }
+  });
+
+  it('falls back to the os-release ID when an older probe file prints no @@OSTYPE', () => {
+    const snapshot = linux.buildSnapshot({ system: 'ID="pop"\n@@KERNEL 6.1\n' }, {}, 0);
+    expect((snapshot.sections.system as { id?: string }).id).toBe('pop');
+    const unraid = linux.buildSnapshot({ system: 'ID="unraid-os"\n@@KERNEL 6.1\n' }, {}, 0);
+    expect((unraid.sections.system as { id?: string }).id).toBe('unraid-os');
   });
 });
