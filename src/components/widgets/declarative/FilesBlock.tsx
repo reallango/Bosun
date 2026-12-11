@@ -100,6 +100,9 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchKind, setSearchKind] = useState<'any' | 'file' | 'dir' | 'link'>('any');
+  const [searchMinKb, setSearchMinKb] = useState('');
+  const [searchMaxKb, setSearchMaxKb] = useState('');
+  const [searchDays, setSearchDays] = useState('');
   const [searchResults, setSearchResults] = useState<FileItem[] | null>(null);
   const [searchBusy, setSearchBusy] = useState(false);
   const [searchError, setSearchError] = useState<string | null>(null);
@@ -409,7 +412,13 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     setSearchBusy(true);
     setSearchError(null);
     setSearchResults(null);
-    const r = await loadDataset(block.search, { ...argsFor(), path: state.path, query: searchQuery, kind: searchKind, limit: '200' });
+    const positive = (v: string) => { const n = Number(v); return Number.isFinite(n) && n > 0 ? n : 0; };
+    const kb = (v: string) => String(Math.round(positive(v) * 1024));
+    const since = String(Math.max(0, Math.floor(Date.now() / 1000) - positive(searchDays) * 86400));
+    const r = await loadDataset(block.search, {
+      ...argsFor(), path: state.path, query: searchQuery, kind: searchKind, limit: '200',
+      min_size: kb(searchMinKb), max_size: kb(searchMaxKb), modified_since: since,
+    });
     if (!r.ok) setSearchError(r.error);
     else {
       const data = r.data as { items?: FileItem[]; error?: string } | null;
@@ -766,6 +775,15 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
               <select className={`${inputClass} !w-auto`} value={searchKind} onChange={e => setSearchKind(e.target.value as 'any' | 'file' | 'dir' | 'link')} aria-label="Search kind">
                 <option value="any">Any kind</option><option value="file">Files</option><option value="dir">Folders</option><option value="link">Links</option>
               </select>
+              <label className="flex items-center gap-1 text-[11px] text-muted-foreground">Min KB
+                <input className={`${inputClass} !w-20`} type="number" min="0" step="1" value={searchMinKb} onChange={e => setSearchMinKb(e.target.value)} aria-label="Minimum size in KB" />
+              </label>
+              <label className="flex items-center gap-1 text-[11px] text-muted-foreground">Max KB
+                <input className={`${inputClass} !w-20`} type="number" min="0" step="1" value={searchMaxKb} onChange={e => setSearchMaxKb(e.target.value)} aria-label="Maximum size in KB" />
+              </label>
+              <label className="flex items-center gap-1 text-[11px] text-muted-foreground">Newer than
+                <input className={`${inputClass} !w-20`} type="number" min="0" step="1" value={searchDays} onChange={e => setSearchDays(e.target.value)} aria-label="Modified within days" /> days
+              </label>
               <button type="button" className={buttonClass} onClick={() => void runSearch()} disabled={searchBusy}>{searchBusy ? 'Searching…' : 'Search'}</button>
             </div>
             {searchError && <div role="alert" className="mt-2 rounded border border-destructive/30 bg-destructive/10 px-2 py-1 text-xs text-destructive">{searchError}</div>}
