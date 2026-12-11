@@ -19,7 +19,7 @@ find "$dir" -mindepth 1 -maxdepth 1 -exec du -sk -- {} + > "$tmp" 2>/dev/null
 tmp2=$(mktemp) || die "cannot write a temporary file"
 trap 'rm -f "$tmp" "$tmp2"' 0 1 2 15
 sort -rn "$tmp" | head -n "$limit" > "$tmp2"
-printf '{"path":%s,"items":[' "$(json_str "$dir")"
+printf '{"ok":true,"path":%s,"items":[' "$(json_str "$dir")"
 first=1
 tab=$(printf '\t')
 while IFS="$tab" read -r size name; do
@@ -28,6 +28,6 @@ while IFS="$tab" read -r size name; do
   first=0
   printf '{"name":%s,"path":%s,"size":%s}' "$(json_str "${name##*/}")" "$(json_str "$name")" "$(( ${size:-0} * 1024 ))"
 done < "$tmp2"
-printf ']}\n'
+printf '],"message":%s}\n' "$(json_str "Folder sizes ready")"
 rm -f "$tmp" "$tmp2"
 trap - 0 1 2 15

@@ -65,4 +65,4 @@ priv cp -R -- "$tmp"/. "$folder"/ || die "cannot copy the extracted files"
 priv rm -rf "$tmp"
 rm -f "$members"
 trap - 0 1 2 15
-printf '{"ok":true,"path":%s}\n' "$(json_str "$folder")"
+printf '{"ok":true,"path":%s,"message":%s}\n' "$(json_str "$folder")" "$(json_str "Extracted to ${folder##*/}")"

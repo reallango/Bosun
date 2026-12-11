@@ -48,4 +48,5 @@ ${BOSUN_PARAM_paths:-}
 EOF
 fi
 [ "$n" -gt 0 ] || die "choose at least one item"
-printf '{"ok":true,"count":%s}\n' "$n"
+if [ "$n" = 1 ]; then msg="Moved 1 item"; else msg="Moved $n items"; fi
+printf '{"ok":true,"count":%s,"message":%s}\n' "$n" "$(json_str "$msg")"

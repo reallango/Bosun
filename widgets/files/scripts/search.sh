@@ -77,7 +77,7 @@ if [ -n "$query" ]; then
 else
   find "$dir" -maxdepth "$depth" -mindepth 1 -exec stat -c "$LIST_FMT" -- {} + > "$stats" 2>/dev/null
 fi
-printf '{"path":%s,"query":%s,"items":[' "$(json_str "$dir")" "$(json_str "$query")"
+printf '{"ok":true,"path":%s,"query":%s,"items":[' "$(json_str "$dir")" "$(json_str "$query")"
 if emit_stat_items "$dir" "$parent_dev" "$kind" "$min_size" "$max_size" "$modified_since" "$limit" search "$budget" < "$stats" > "$items"; then
   cat "$items"
 else
@@ -92,6 +92,6 @@ else
 fi
 printf ']'
 [ "$truncated" = true ] && printf ',"truncated":true'
-printf '}\n'
+printf ',"message":%s}\n' "$(json_str "Search finished")"
 rm -f "$stats" "$items"
 trap - 0 1 2 15

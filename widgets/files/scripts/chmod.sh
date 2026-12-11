@@ -19,4 +19,5 @@ if [ "$recursive" = true ]; then
 else
   priv chmod -- "$mode" "$src" || die "cannot change the permissions"
 fi
-printf '{"ok":true,"path":%s,"mode":%s}\n' "$(json_str "$src")" "$(json_str "$(file_mode "$src")")"
+mode_now=$(file_mode "$src")
+printf '{"ok":true,"path":%s,"mode":%s,"message":%s}\n' "$(json_str "$src")" "$(json_str "$mode_now")" "$(json_str "Changed mode to $mode_now")"

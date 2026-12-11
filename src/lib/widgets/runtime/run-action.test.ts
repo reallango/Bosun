@@ -23,4 +23,16 @@ describe('actionResultMessage', () => {
     expect(actionResultMessage({ success: false, protocol: { done: null, error: 'permission denied' } }, 'This needs sudo'))
       .toBe('This needs sudo');
   });
+
+  it('reads the human message from a JSON result instead of showing the JSON', () => {
+    expect(actionResultMessage({ success: true, protocol: { done: null, error: null }, stdout: '{"ok":true,"count":3,"message":"Deleted 3 items"}\n' }))
+      .toBe('Deleted 3 items');
+    expect(actionResultMessage({ success: false, protocol: { done: null, error: null }, stdout: '{"ok":false,"error":"The file changed since you opened it"}\n' }))
+      .toBe('The file changed since you opened it');
+  });
+
+  it('keeps the DONE/ERROR protocol ahead of a JSON message', () => {
+    expect(actionResultMessage({ success: true, protocol: { done: 'DONE text', error: null }, stdout: '{"message":"json text"}' })).toBe('DONE text');
+    expect(actionResultMessage({ success: false, protocol: { done: null, error: 'ERROR text' }, stdout: '{"error":"json text"}' })).toBe('ERROR text');
+  });
 });

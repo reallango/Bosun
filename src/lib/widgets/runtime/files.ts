@@ -37,6 +37,45 @@ export interface FileListing {
   error?: string;
 }
 
+/** A byte count for a footer or a confirmation; undefined is an unknown size, not zero. */
+export function formatBytes(n: number | undefined): string {
+  if (n === undefined || !Number.isFinite(n)) return '';
+  if (n < 1024) return `${n} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let v = n / 1024;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return `${v >= 10 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
+}
+
+export interface DeleteConfirmation { title: string; text: string }
+
+/**
+ * What the existing action-confirmation dialog says before a delete. The block passes it as the action's row context,
+ * so the spec's `confirm.title`/`confirm.text` templates can show the count, up to five names, a known total size, and
+ * the stronger warning for a folder or the service account. No file content is involved.
+ */
+export function deleteConfirmation(items: readonly FileItem[], opts: { elevated?: boolean } = {}): DeleteConfirmation {
+  const count = items.length;
+  if (count === 0) return { title: 'Delete items?', text: 'Choose at least one item.' };
+  const names = items.slice(0, 5).map(i => i.name.length > 80 ? `${i.name.slice(0, 77)}…` : i.name);
+  const more = count - names.length;
+  const listed = names.map(n => `“${n}”`).join(', ') + (more > 0 ? ` and ${more} more` : '');
+  const folder = items.some(i => i.kind === 'dir');
+  const files = items.filter(i => i.kind === 'file' && typeof i.size === 'number');
+  const total = files.reduce((sum, i) => sum + (i.size ?? 0), 0);
+  const size = files.length === 0 ? '' : files.length === count
+    ? `Total size ${formatBytes(total)}. `
+    : `Known file size ${formatBytes(total)} (folders are not measured). `;
+  const title = count === 1
+    ? `Delete ${folder ? 'folder' : 'item'} “${names[0]}”?`
+    : `Delete ${count} items?`;
+  const text = `This will permanently delete ${listed}. ${size}This is permanent; Bosun has no trash.`
+    + (folder ? ' The selection includes a folder, so everything inside it is deleted.' : '')
+    + (opts.elevated ? ' This runs through the service account with elevated permissions.' : '');
+  return { title, text };
+}
+
 export type FileSort = 'name' | 'size' | 'modified' | 'type';
 export type FileLook = 'list' | 'grid';
 export type ClipboardMode = 'copy' | 'cut';
@@ -250,6 +289,7 @@ export type FilesAction =
   | { type: 'clearSelection' }
   | { type: 'setClipboard'; names: string[]; source: string; mode: ClipboardMode }
   | { type: 'clearClipboard' }
+  | { type: 'reconcileSelection'; names: readonly string[] }
   | { type: 'reload' };
 
 export function filesReducer(state: FilesState, action: FilesAction): FilesState {
@@ -303,6 +343,13 @@ export function filesReducer(state: FilesState, action: FilesAction): FilesState
     case 'clearSelection': return { ...state, selection: [], anchor: null };
     case 'setClipboard': return { ...state, clipboard: { names: [...action.names], source: normalizePath(action.source), mode: action.mode } };
     case 'clearClipboard': return { ...state, clipboard: null };
+    case 'reconcileSelection': {
+      const names = new Set(action.names);
+      const selection = state.selection.filter(n => names.has(n));
+      const anchor = state.anchor && names.has(state.anchor) ? state.anchor : selection[0] ?? null;
+      if (selection.length === state.selection.length && anchor === state.anchor) return state;
+      return { ...state, selection, anchor };
+    }
     case 'reload': return { ...state };
   }
 }

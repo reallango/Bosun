@@ -14,4 +14,5 @@ check_dest "$folder/$name" || die "$ERR"
 dest=$CHECKED
 if [ -e "$dest" ] || [ -L "$dest" ]; then die "a file or folder with that name exists"; fi
 priv mkdir "$dest" || die "cannot create the folder"
-printf '{"ok":true,"path":%s}\n' "$(json_str "$dest")"
+msg="Created folder ${dest##*/}"
+printf '{"ok":true,"path":%s,"message":%s}\n' "$(json_str "$dest")" "$(json_str "$msg")"

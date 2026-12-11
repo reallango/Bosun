@@ -22451,6 +22451,11 @@
                 "args": {}
               }
             ],
+            "confirm": {
+              "title": "{deleteTitle}",
+              "text": "{deleteText}",
+              "destructive": true
+            },
             "result": "toast",
             "after": "none"
           },
@@ -23200,6 +23205,11 @@
                 "args": {}
               }
             ],
+            "confirm": {
+              "title": "{deleteTitle}",
+              "text": "{deleteText}",
+              "destructive": true
+            },
             "result": "toast",
             "after": "none"
           },

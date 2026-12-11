@@ -165,6 +165,7 @@ BOSUN_PARAM_paths="$ROOT/semi;colon
 $ROOT/-leading"; export BOSUN_PARAM_paths
 BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
 run_sh "$BIN/delete.sh" > "$OUT/delete.json" 2> "$OUT/delete.err"; check delete 0 $?
+grep -q 'Deleted 2 items' "$OUT/delete.json" || fail_now 'delete message'
 unset BOSUN_PARAM_paths BOSUN_PARAM_jail
 
 # upload, then download the uploaded bytes
@@ -238,6 +239,18 @@ BOSUN_PARAM_name="bundle"; export BOSUN_PARAM_name
 BOSUN_PARAM_format="tar.gz"; export BOSUN_PARAM_format
 BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
 run_sh "$BIN/archive_create.sh" > "$OUT/archive.json" 2> "$OUT/archive.err"; check archive-create 0 $?
+[ -f "$ROOT/bundle.tar.gz" ] || fail_now 'archive-create did not write bundle.tar.gz'
+# a name that already ends in .tgz is a tar.gz, not sub.tgz.tar.gz
+BOSUN_PARAM_name="bundle.tgz"; export BOSUN_PARAM_name
+run_sh "$BIN/archive_create.sh" > "$OUT/archive-tgz.json" 2> "$OUT/archive-tgz.err"; check archive-tgz 0 $?
+[ -f "$ROOT/bundle.tgz" ] || fail_now 'archive-tgz did not write bundle.tgz'
+[ ! -e "$ROOT/bundle.tgz.tar.gz" ] || fail_now 'archive-tgz appended .tar.gz to .tgz'
+# a created archive follows 0666 & ~umask, not mktemp's 600
+umask_now=$(umask)
+archive_mode=$(stat -c '%a' "$ROOT/bundle.tgz" 2>/dev/null || stat -f '%Lp' "$ROOT/bundle.tgz")
+archive_expected=$(printf '%03o' $(( 0666 & ~0$umask_now )))
+[ "$archive_mode" = "$archive_expected" ] || fail_now "archive mode $archive_mode, wanted $archive_expected"
+grep -q 'Created archive bundle.tgz' "$OUT/archive-tgz.json" || fail_now 'archive message'
 unset BOSUN_PARAM_paths BOSUN_PARAM_dir BOSUN_PARAM_name BOSUN_PARAM_format BOSUN_PARAM_jail
 
 # one item with a newline in its name goes through the single `path` parameter
@@ -266,8 +279,10 @@ BOSUN_PARAM_path="$ROOT"; export BOSUN_PARAM_path
 BOSUN_PARAM_query="renamed"; export BOSUN_PARAM_query
 BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
 run_sh "$BIN/search.sh" > "$OUT/search.json" 2> "$OUT/search.err"; check search 0 $?
+"$NODE" "$HERE/helpers.js" ok-json "$OUT/search.json" || fail_now 'search JSON/message'
 BOSUN_PARAM_limit=50; export BOSUN_PARAM_limit
 run_sh "$BIN/du.sh" > "$OUT/du.json" 2> "$OUT/du.err"; check du 0 $?
+"$NODE" "$HERE/helpers.js" ok-json "$OUT/du.json" || fail_now 'du JSON/message'
 unset BOSUN_PARAM_path BOSUN_PARAM_query BOSUN_PARAM_limit BOSUN_PARAM_jail
 
 # jail: a path outside the allowed folder is refused

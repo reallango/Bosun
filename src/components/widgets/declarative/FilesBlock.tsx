@@ -10,7 +10,7 @@ import type { Block } from '@/lib/widgets/runtime/spec-v2';
 import type { ViewContext } from '@/lib/widgets/runtime/layout';
 import type { PublicActionLike } from '@/lib/widgets/runtime/layout';
 import {
-  breadcrumbs, createFilesState, dropDirectory, dropProblem, filesActionParams, filesReducer, joinPath, normalizePath, pathFromSearch,
+  breadcrumbs, createFilesState, deleteConfirmation, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes as bytes, joinPath, normalizePath, pathFromSearch,
   selectedItems, setPathInSearch, visibleItems, type FileItem, type FileListing, type FileSort,
 } from '@/lib/widgets/runtime/files';
 import { useWidgetSize } from '@/components/dashboard/widget-size';
@@ -25,16 +25,6 @@ interface UploadTask { id: string; name: string; size: number; loaded: number; s
 
 const KIND_ICON = { dir: Folder, file: File, link: File, other: File } as const;
 const KIND_LABEL: Record<string, string> = { dir: 'folder', file: 'file', link: 'link', other: 'other' };
-
-function bytes(n: number | undefined): string {
-  if (n === undefined || !Number.isFinite(n)) return '';
-  if (n < 1024) return `${n} B`;
-  const units = ['KB', 'MB', 'GB', 'TB'];
-  let v = n / 1024;
-  let i = 0;
-  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
-  return `${v >= 10 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
-}
 
 function mimeGuess(name: string): string {
   const ext = (name.split('.').pop() ?? '').toLowerCase();
@@ -147,6 +137,8 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
       if (!data || !Array.isArray(data.items)) { setError('The listing dataset did not answer a list of items.'); setListing(null); return; }
       setError(data.error ?? null);
       setListing(data);
+      // An action may have deleted or moved selected rows while the new listing was loading; do not leave a stale count.
+      dispatch({ type: 'reconcileSelection', names: data.items.map(item => item.name) });
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err));
     } finally {
@@ -156,17 +148,20 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
 
   const run = useCallback((action: PublicActionLike, target?: FileItem | null, extra: Record<string, unknown> = {}) => {
     const params = paramsFor(action, target, extra);
-    if (elevated && !/^files\.(view|read)$/.test(action.permission)) {
+    const isDelete = !!block.delete && (action.id === block.delete || action.id === block.elevated?.[block.delete]);
+    if (elevated && !isDelete && !/^files\.(view|read)$/.test(action.permission)) {
       const p = String(params.path ?? params.paths ?? params.dir ?? '');
       if (!window.confirm(`This changes files through the service account. Continue with ${action.label}?`)) return;
       if (/(^|\/)(etc\/(shadow|sudoers)|\.[^/]*\/\.ssh)(\/|$)/.test(p) && !window.confirm('This touches a sensitive account or system file. Continue?')) return;
     }
     const row = target ? itemRow(target, state.path) : null;
-    if (ui.onActionWithRow) ui.onActionWithRow(action, row, params);
+    // Delete's own `confirm` in the manifest uses these fields: count, names, known size and the folder/service warning.
+    const context = isDelete ? { ...(row ?? {}), ...(() => { const c = deleteConfirmation(target ? [target] : selected, { elevated }); return { deleteTitle: c.title, deleteText: c.text }; })() } : row;
+    if (ui.onActionWithRow) ui.onActionWithRow(action, context, params);
     else ui.onAction(action, params);
     // The action runner reloads the widget or screen it was started from; a browser's dataset is its own, so look again.
     setTimeout(() => { void load(); }, 900);
-  }, [paramsFor, state.path, ui, load]);
+  }, [paramsFor, state.path, ui, load, block.delete, block.elevated, elevated, selected]);
 
   useEffect(() => { setPathDraft(state.path); }, [state.path]);
   useEffect(() => {
@@ -377,15 +372,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     if (!action) return;
     const targets = selected.length ? selected : single ? [single] : [];
     if (!targets.length) return;
-    const params = paramsFor(action, null, {
-      paths: targets.length === 1 ? undefined : targets.map(i => joinPath(state.path, i.name)).join('\n'),
-      path: targets.length === 1 ? joinPath(state.path, targets[0].name) : undefined,
-      name: targets.length === 1 ? targets[0].name : undefined,
-      recursive: false,
-    });
-    if (ui.onActionWithRow) ui.onActionWithRow(action, targets.length === 1 ? itemRow(targets[0], state.path) : null, params);
-    else ui.onAction(action, params);
-    setTimeout(() => { void load(); }, 900);
+    run(action, targets.length === 1 ? targets[0] : null, { recursive: true });
   };
 
   const submitPrompt = () => {
@@ -451,11 +438,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
       else if (id === 'chgrp') entries.push({ label: a.label, icon: <MoreVertical className="size-3.5" aria-hidden />, run: () => setPrompt({ kind: 'chgrp', item, value: item.group ?? '', recursive: false }) });
       else entries.push({ label: a.label, icon: <MoreVertical className="size-3.5" aria-hidden />, run: () => run(a, item) });
     }
-    add(block.delete, 'Delete', <Trash2 className="size-3.5 text-destructive" aria-hidden />, a => {
-      const params = paramsFor(a, item, { paths: undefined, path: joinPath(state.path, item.name), name: item.name, recursive: false });
-      if (ui.onActionWithRow) ui.onActionWithRow(a, itemRow(item, state.path), params); else ui.onAction(a, params);
-      setTimeout(() => { void load(); }, 900);
-    });
+    add(block.delete, 'Delete', <Trash2 className="size-3.5 text-destructive" aria-hidden />, a => run(a, item, { recursive: true }));
     return entries;
   };
 
@@ -498,13 +481,13 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
         <button type="button" className={iconButtonClass} title="Select all" aria-label="Select all" onClick={() => dispatch({ type: 'selectAll', order })}><Check className="size-3.5" aria-hidden /></button>
         <button type="button" className={iconButtonClass} title={state.look === 'list' ? 'Grid' : 'List'} aria-label={state.look === 'list' ? 'Grid' : 'List'} onClick={() => dispatch({ type: 'look', look: state.look === 'list' ? 'grid' : 'list' })}>{state.look === 'list' ? <Grid2X2 className="size-3.5" aria-hidden /> : <List className="size-3.5" aria-hidden />}</button>
       </div>
-      <div className="flex shrink-0 flex-wrap items-center gap-1">
+      <div className="flex shrink-0 flex-wrap items-center gap-1 md:flex-nowrap">
         <label className="flex shrink-0 items-center gap-1 text-xs"><input type="checkbox" checked={state.showHidden} onChange={() => dispatch({ type: 'toggleHidden' })} /> Hidden</label>
-        <select className={`${inputClass} w-auto shrink-0`} value={state.sort} aria-label="Sort by" onChange={e => dispatch({ type: 'sort', sort: e.target.value as 'name' | 'size' | 'modified' | 'type' })}>
+        <select className={`${inputClass} !w-auto shrink-0`} value={state.sort} aria-label="Sort by" onChange={e => dispatch({ type: 'sort', sort: e.target.value as 'name' | 'size' | 'modified' | 'type' })}>
           <option value="name">Name</option><option value="size">Size</option><option value="modified">Modified</option><option value="type">Type</option>
         </select>
         <label className="flex shrink-0 items-center gap-1 text-xs"><input type="checkbox" checked={state.direction === 'desc'} onChange={() => dispatch({ type: 'sort', sort: state.sort })} /> Desc</label>
-        <input className={`${inputClass} min-w-[8rem] flex-1 @sm:max-w-xs`} placeholder="Filter…" value={state.filter} onChange={e => dispatch({ type: 'filter', value: e.target.value })} aria-label="Filter by name" />
+        <input className={`${inputClass} min-w-[8rem] flex-1 md:!w-44 md:flex-none`} placeholder="Filter…" value={state.filter} onChange={e => dispatch({ type: 'filter', value: e.target.value })} aria-label="Filter by name" />
       </div>
       {elevated && <div role="status" className="shrink-0 rounded border border-amber-400 bg-amber-50 px-2 py-1 text-xs font-medium text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200">Elevated: actions run through the service account and ask for confirmation.</div>}
       {state.clipboard && (

@@ -19,7 +19,7 @@ conflict=${BOSUN_PARAM_conflict:-}
 oldmode=
 if [ -L "$dest" ]; then die "the destination is a symbolic link"
 elif [ -e "$dest" ]; then
-  if [ "$conflict" = skip ]; then printf '{"ok":true,"skipped":true,"path":%s}\n' "$(json_str "$dest")"; exit 0; fi
+  if [ "$conflict" = skip ]; then printf '{"ok":true,"skipped":true,"path":%s,"message":%s}\n' "$(json_str "$dest")" "$(json_str "Skipped ${dest##*/} (already exists)")"; exit 0; fi
   if [ "$conflict" = keepboth ]; then
     newname=$(unique_path "$folder" "$name") || die "cannot choose a free name"
     dest="$folder/$newname"
@@ -40,4 +40,4 @@ else
 fi
 priv mv -f -- "$tmp" "$dest" || die "cannot save the upload"
 trap - 0 1 2 15
-printf '{"ok":true,"path":%s,"size":%s,"sha256":%s}\n' "$(json_str "$dest")" "$(file_size "$dest")" "$(json_str "$(hash_file "$dest")")"
+printf '{"ok":true,"path":%s,"size":%s,"sha256":%s,"message":%s}\n' "$(json_str "$dest")" "$(file_size "$dest")" "$(json_str "$(hash_file "$dest")")" "$(json_str "Uploaded ${dest##*/}")"

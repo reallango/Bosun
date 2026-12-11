@@ -30,11 +30,21 @@ import { connectTtlSec, createDisplaySession, idleTimeoutMs } from '@/lib/displa
  * caller falls back to the output and the exit code. Generic: every package's scripts use the same protocol.
  */
 export function actionResultMessage(
-  result: { success: boolean; protocol: { done: string | null; error: string | null } },
+  result: { success: boolean; protocol: { done: string | null; error: string | null }; stdout?: string },
   explained?: string | null,
 ): string | null {
   if (result.protocol.error) return explained ?? result.protocol.error;
-  return result.success ? result.protocol.done : null;
+  if (result.success && result.protocol.done) return result.protocol.done;
+  // A package may answer with one JSON object instead of the DONE/ERROR protocol (the File Manager does). Read its
+  // human `message`/`error`, never the JSON itself, so a toast never shows `{"ok":true,...}`.
+  for (const line of String(result.stdout ?? '').trim().split(/\r?\n/).reverse()) {
+    try {
+      const body = JSON.parse(line) as { message?: unknown; error?: unknown };
+      const text = result.success ? body.message : body.error;
+      if (typeof text === 'string' && text.trim()) return text.trim();
+    } catch { /* not a JSON result line */ }
+  }
+  return null;
 }
 
 /**
@@ -251,7 +261,7 @@ export async function runWidgetAction(
         // The action changed something on the host: have the poller look again now (state and data), not at its next period.
         if (ran && action.after === 'refresh') await rqlite.execute('UPDATE servers SET poll_requested_at = ? WHERE id = ?', [Date.now(), serverId]).catch(() => undefined);
         const explained = r.protocol.error ? await explainElevatedFor(r.protocol.error, action, loaded.spec.actions) : null;
-        let message = actionResultMessage({ success: ran, protocol: r.protocol }, explained);
+        let message = actionResultMessage({ success: ran, protocol: r.protocol, stdout: r.stdout }, explained);
         // A follow-up runs as a separate action, so it is a new command on the host (the pool reconnects when the
         // connection the first action used is gone). This is how a risky network change is confirmed from outside the
         // session that made it; when it fails, the detached rollback timer restores the old configuration.

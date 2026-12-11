@@ -37,5 +37,5 @@ printf '%s' "${BOSUN_PARAM_content:-}" | priv_sh 'cat > "$1"' "$tmp" || die "can
 if [ -n "$owner" ]; then priv chown -- "$owner:$group" "$tmp" 2>/dev/null || true; fi
 priv mv -f -- "$tmp" "$target" || die "cannot save the file"
 trap - 0 1 2 15
-printf '{"ok":true,"path":%s,"size":%s,"modified":%s,"sha256":%s}\n' \
-  "$(json_str "$target")" "$(file_size "$target")" "$(file_mtime "$target")" "$(json_str "$(hash_file "$target")")"
+printf '{"ok":true,"path":%s,"size":%s,"modified":%s,"sha256":%s,"message":%s}\n' \
+  "$(json_str "$target")" "$(file_size "$target")" "$(file_mtime "$target")" "$(json_str "$(hash_file "$target")")" "$(json_str "Saved ${target##*/}")"

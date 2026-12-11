@@ -620,7 +620,12 @@
                 "args": {}
               }
             ],
-            "result": "toast",
+            "confirm": {
+        "title": "{deleteTitle}",
+        "text": "{deleteText}",
+        "destructive": true
+      },
+      "result": "toast",
             "after": "none"
           },
           {
@@ -1369,7 +1374,12 @@
                 "args": {}
               }
             ],
-            "result": "toast",
+            "confirm": {
+        "title": "{deleteTitle}",
+        "text": "{deleteText}",
+        "destructive": true
+      },
+      "result": "toast",
             "after": "none"
           },
           {

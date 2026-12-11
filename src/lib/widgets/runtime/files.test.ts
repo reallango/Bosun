@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  baseName, breadcrumbs, createFilesState, dropDirectory, dropProblem, filesActionParams, filesReducer, isSameOrInside, joinPath,
+  baseName, breadcrumbs, createFilesState, deleteConfirmation, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes, isSameOrInside, joinPath,
   normalizePath, parentPath, pathFromSearch, selectedItems, setPathInSearch, sortItems, visibleItems,
   type FileItem,
 } from './files';
@@ -132,6 +132,36 @@ describe('the browser reducer', () => {
   it('reports the selected items in listing order', () => {
     expect(selectedItems(items, ['c2', 'a']).map(i => i.name)).toEqual(['a', 'c2']);
   });
+
+  it('drops selected names that are no longer in the reloaded listing', () => {
+    let s = createFilesState({ path: '/' });
+    s = filesReducer(s, { type: 'selectAll', order: ['a', 'b', 'c'] });
+    s = filesReducer(s, { type: 'reconcileSelection', names: ['b', 'c', 'd'] });
+    expect(s.selection).toEqual(['b', 'c']);
+    expect(s.anchor).toBe('b');
+    s = filesReducer(s, { type: 'reconcileSelection', names: ['d'] });
+    expect(s.selection).toEqual([]);
+    expect(s.anchor).toBeNull();
+  });
+});
+
+describe('delete confirmation', () => {
+  it('lists the count and up to five names, with a known total size', () => {
+    const c = deleteConfirmation(items.slice(0, 5));
+    expect(c.title).toBe('Delete 5 items?');
+    expect(c.text).toContain('“b.txt”, “a”, “.hidden”, “c10”, “c2”');
+    expect(c.text).toContain('Known file size 76 B');
+    expect(c.text).toContain('permanent; Bosun has no trash');
+    expect(c.text).toContain('includes a folder');
+  });
+
+  it('uses a folder title and stronger service-account wording', () => {
+    const c = deleteConfirmation([{ name: 'dir', kind: 'dir' }], { elevated: true });
+    expect(c.title).toBe('Delete folder “dir”?');
+    expect(c.text).toContain('everything inside it is deleted');
+    expect(c.text).toContain('service account with elevated permissions');
+    expect(formatBytes(1536)).toBe('1.5 KB');
+  });
 });
 
 describe('drag targets', () => {
@@ -198,5 +228,11 @@ describe('the parameters the block sends an action', () => {
   });
   it('takes an argument from the instance setting when one is mapped', () => {
     expect(filesActionParams({ params: { jail: {} } }, { path: '/srv', selected: [], argMap: { jail: 'root' }, config: { root: '/data' } })).toEqual({ jail: '/data' });
+  });
+  it('sends a 20-item paste or bulk action as one paths value, not one request per item', () => {
+    const many = Array.from({ length: 20 }, (_, i) => ({ name: `file ${i}`, kind: 'file' as const }));
+    const params = filesActionParams({ params: { paths: {}, to: {}, dir: {} } }, { path: '/srv', selected: many, extra: { to: '/srv/dest' } });
+    expect(String(params.paths).split('\n')).toHaveLength(20);
+    expect(params).toMatchObject({ to: '/srv/dest', dir: '/srv' });
   });
 });

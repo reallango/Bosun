@@ -548,7 +548,9 @@ export function DeclarativeWidget({ widgetId, widgetType, serverId }: Props) {
 
   if (specError) return <WidgetError error={specError} onRetry={retrySpec} serverId={serverId} />;
   if (!spec || !view) return <WidgetLoading />;
-  if (isLoading && data === null) return <WidgetLoading />;
+  // A layout may load its own datasets (the files block loads the folder it shows). Do not hold the whole layout behind
+  // the poller's first widget-data answer; blocks that need that data render their empty/loading state inside.
+  if (isLoading && data === null && !isLayout) return <WidgetLoading />;
   if (error) return <WidgetError error={error} onRetry={refresh} serverId={serverId} />;
   if (unavailable) return <div className="p-2 text-sm text-muted-foreground">{unavailable}</div>;
 

@@ -12,7 +12,12 @@ format=${BOSUN_PARAM_format:-tar.gz}
 overwrite=${BOSUN_PARAM_overwrite:-false}
 case "$format" in tar) ext=.tar ;; tar.gz) ext=.tar.gz ;; zip) ext=.zip ;; *) die "format must be tar, tar.gz or zip" ;; esac
 valid_name "$name" || die "invalid archive name"
-case "$name" in *"$ext") ;; *) name="$name$ext" ;; esac
+case "$format:$name" in
+  tar.gz:*.tgz|tar.gz:*.tar.gz) ;;
+  tar:*.tar) ;;
+  zip:*.zip) ;;
+  *) name="$name$ext" ;;
+esac
 check_item "$dir" || die "$ERR"
 folder=$CHECKED
 [ -d "$folder" ] || die "the destination is not a folder"
@@ -63,5 +68,6 @@ else
   fi
 fi
 priv mv -f "$tmp" "$dest" || die "cannot save the archive"
+priv chmod -- "$(default_file_mode)" "$dest" || die "cannot set the archive mode"
 trap - 0 1 2 15
-printf '{"ok":true,"path":%s,"size":%s}\n' "$(json_str "$dest")" "$(file_size "$dest")"
+printf '{"ok":true,"path":%s,"size":%s,"message":%s}\n' "$(json_str "$dest")" "$(file_size "$dest")" "$(json_str "Created archive ${dest##*/}")"
