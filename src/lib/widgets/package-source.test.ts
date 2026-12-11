@@ -75,7 +75,7 @@ describe('listRemotePackages', () => {
     const future = r.packages.find(p => p.id === 'future');
     expect(future?.installable).toBe(false);
     expect(future?.requiresApi).toBe(99);
-    expect(future?.blockedReason).toBe('This widget needs a newer Bosun (widget API level 99; this Bosun has 29). Update Bosun first.');
+    expect(future?.blockedReason).toBe('This widget needs a newer Bosun (widget API level 99; this Bosun has 30). Update Bosun first.');
     expect(r.packages.find(p => p.id === 'current')).toMatchObject({ requiresApi: 3, installable: true, blockedReason: null });
     expect(r.packages.find(p => p.id === 'plain')).toMatchObject({ requiresApi: 1, installable: true, blockedReason: null });
   });
@@ -97,7 +97,7 @@ describe('listRemotePackages', () => {
     expect(r.skipped).toEqual([]);
     expect(r.packages[0]).toMatchObject({
       id: 'future', requiresApi: 99, installable: false,
-      blockedReason: 'This widget needs a newer Bosun (widget API level 99; this Bosun has 29). Update Bosun first.',
+      blockedReason: 'This widget needs a newer Bosun (widget API level 99; this Bosun has 30). Update Bosun first.',
     });
     expect(r.packages[0].manifest.name).toBe('FUTURE');
   });
@@ -127,7 +127,7 @@ describe('fetchRemotePackage', () => {
   it('refuses a package that needs a newer Bosun, and fetches one this Bosun can honour', async () => {
     const future = fakeGithub({ 'widgets/future/manifest.json': manifest('future', { requires: { api: 99 } }) });
     await expect(fetchRemotePackage('main', 'future', future.f)).rejects.toThrow(
-      'This widget needs a newer Bosun (widget API level 99; this Bosun has 29). Update Bosun first.',
+      'This widget needs a newer Bosun (widget API level 99; this Bosun has 30). Update Bosun first.',
     );
     const current = fakeGithub({ 'widgets/current/manifest.json': manifest('current', { requires: { api: 3 } }) });
     const p = await fetchRemotePackage('main', 'current', current.f);
@@ -143,7 +143,7 @@ describe('fetchRemotePackage', () => {
       }),
     });
     await expect(fetchRemotePackage('main', 'future', f)).rejects.toThrow(
-      'This widget needs a newer Bosun (widget API level 99; this Bosun has 29). Update Bosun first.',
+      'This widget needs a newer Bosun (widget API level 99; this Bosun has 30). Update Bosun first.',
     );
   });
 

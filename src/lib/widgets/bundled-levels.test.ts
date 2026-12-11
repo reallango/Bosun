@@ -125,6 +125,7 @@ function viewLevel(view: Obj, widgetDefault: Size | null): number {
     }
     if (isObj(v.row)) {
       if (given(v.row, 'inline') || given(v.row, 'subtitleHideBelow')) bump(3);
+      if (given(v.row, 'icon') || given(v.row, 'link')) bump(30);
     }
     if (Array.isArray(v.columns)) for (const c of v.columns) if (isObj(c)) { if (given(c, 'sort')) bump(4); if (given(c, 'tones')) bump(19); }
     if (Array.isArray(v.fields)) for (const f of v.fields) if (isObj(f)) { if (given(f, 'hideBelowHeight')) bump(25); if (given(f, 'trend')) bump(7); if (v.format === 'rate' || f.format === 'rate') bump(10); }
@@ -239,8 +240,8 @@ describe('every bundled package declares the API level it uses', () => {
       const raw = JSON.parse(fs.readFileSync(path.join(widgetsDir(), id, 'manifest.json'), 'utf8')) as Obj;
       const needed = manifestLevel(raw);
       const declared = requiredApiLevel(isObj(raw.requires) ? (raw.requires as never) : undefined);
-      // Derived from the README's history table; 29 is the newest level this build knows.
-      expect(needed).toBeLessThanOrEqual(29);
+      // Derived from the README's history table; 30 is the newest level this build knows.
+      expect(needed).toBeLessThanOrEqual(30);
       expect(declared).toBeGreaterThanOrEqual(needed);
     });
   }
@@ -252,6 +253,13 @@ describe('every bundled package declares the API level it uses', () => {
     expect(manifestLevel(field)).toBe(25);
     const ring = { widgets: [{ type: 'sample', spec: { version: 2, view: { type: 'fields', blocks: [{ type: 'gauges', items: [{ label: 'A', value: '{a}', hideBelow: 'sm' }] }] } } }] };
     expect(manifestLevel(ring)).toBe(25);
+  });
+
+  it('asks for level 30 for a list row icon or link', () => {
+    const icon = { widgets: [{ type: 'sample', spec: { version: 1, view: { type: 'list', row: { title: '{name}', icon: '{icon}', actions: [] } } } }] };
+    expect(manifestLevel(icon)).toBe(30);
+    const link = { widgets: [{ type: 'sample', spec: { version: 1, view: { type: 'list', row: { title: '{name}', link: { url: '{webui}', label: 'Open WebUI' }, actions: [] } } } }] };
+    expect(manifestLevel(link)).toBe(30);
   });
 
   it('asks for level 19 for an included script fragment', () => {
