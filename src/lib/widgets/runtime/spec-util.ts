@@ -184,7 +184,7 @@ export function validateParam(name: string, raw: unknown, where: string): Valida
       if (raw.allowControl && !pattern) return fail(`${where}: "allowControl" of "${name}" needs an explicit "pattern"`);
       allowControl = raw.allowControl;
     }
-    if (dflt !== undefined && (typeof dflt !== 'string' || dflt.length === 0 || dflt.length > maxLength || (pattern && !new RegExp(pattern).test(dflt)) || (values && !values.includes(dflt)))) return fail(`${where}: default of "${name}" does not satisfy its own rules`);
+    if (dflt !== undefined && (typeof dflt !== 'string' || dflt.length > maxLength || (pattern && !new RegExp(pattern).test(dflt)) || (values && !values.includes(dflt)))) return fail(`${where}: default of "${name}" does not satisfy its own rules`);
     return { ok: true, value: { type: 'string', maxLength, ...(pattern ? { pattern } : {}), ...(values ? { values } : {}), ...common, ...(hash ? { hash } : {}), ...(allowControl ? { allowControl: true } : {}), ...(dflt !== undefined ? { default: dflt as string } : {}) } };
   }
   if (raw.type === 'text') {

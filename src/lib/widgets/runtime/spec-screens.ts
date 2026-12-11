@@ -39,7 +39,12 @@ export interface DatasetSpec {
   credentials?: CredentialUse[];
   /** The script lists local data only; Bosun asks the registry itself with the shared digest cache (`registry`). */
   runtime?: 'registry';
+  /** Level 29: a larger stdout cap for this dataset (1-8192 KiB; default 256 KiB). */
+  maxOutputKb?: number;
 }
+
+/** The hard cap for a dataset's stdout (8 MiB). */
+export const MAX_DATASET_OUTPUT_KB = 8192;
 
 export interface ScreenLoad {
   dataset: string;
@@ -92,7 +97,9 @@ export function validateDatasets(raw: unknown, scripts: Record<string, ScriptSpe
     if (!credentials.ok) return fail(credentials.error);
     if (d.runtime !== undefined && d.runtime !== 'registry') return fail(`${where}: "runtime" must be "registry"`);
     const runtime = d.runtime === 'registry' ? 'registry' as const : undefined;
-    out[id] = { script: d.script, cacheSec, permission: d.permission, ...(target.value ? { target: target.value } : {}), ...(resources.value ? { resources: resources.value } : {}), ...(credentials.value ? { credentials: credentials.value } : {}), ...(runtime ? { runtime } : {}) };
+    const maxOutputKb = d.maxOutputKb === undefined ? undefined : intIn(d.maxOutputKb, 1, MAX_DATASET_OUTPUT_KB, 256);
+    if (maxOutputKb === null) return fail(`${where}: maxOutputKb must be a whole number from 1 to ${MAX_DATASET_OUTPUT_KB}`);
+    out[id] = { script: d.script, cacheSec, permission: d.permission, ...(target.value ? { target: target.value } : {}), ...(resources.value ? { resources: resources.value } : {}), ...(credentials.value ? { credentials: credentials.value } : {}), ...(runtime ? { runtime } : {}), ...(maxOutputKb !== undefined ? { maxOutputKb } : {}) };
   }
   return { ok: true, value: out };
 }

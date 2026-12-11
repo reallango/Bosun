@@ -49,9 +49,11 @@ describe('a default the run itself would refuse', () => {
     expect(runsWithoutTheParam({ type: 'text', maxLength: 100, maxLines: 3, default: 'a\n\nb' })).toBe(true);
   });
 
-  it('is refused for an empty string, which the run never accepts', () => {
-    expect(accepts({ type: 'string', maxLength: 20, pattern: '^[a-z]*$', default: '' })).toBe(false);
-    expect(runsWithoutTheParam({ type: 'string', maxLength: 20, values: ['', 'a'], default: '' })).toBe(false);
+  it('accepts an empty default only when the parameter itself allows an empty value', () => {
+    expect(accepts({ type: 'string', maxLength: 20, pattern: '^[a-z]*$', default: '' })).toBe(true);
+    expect(runsWithoutTheParam({ type: 'string', maxLength: 20, pattern: '^[a-z]*$', default: '' })).toBe(true);
+    expect(runsWithoutTheParam({ type: 'string', maxLength: 20, values: ['', 'a'], default: '' })).toBe(true);
+    expect(runsWithoutTheParam({ type: 'string', maxLength: 20, pattern: '^[a-z]+$', default: '' })).toBe(false);
   });
 
   it('keeps accepting the defaults the bundled packages declare', () => {

@@ -152,6 +152,14 @@ export interface ActionResult extends CommandOutput {
 
 export const MAX_OUTPUT = 256 * 1024;
 
+/** Clip a script's stdout to the cap that applies to this run. The default is unchanged; a dataset may opt in to more. */
+export function clipOutput(stdout: string, maxOutput?: number): string {
+  const limit = maxOutput ?? MAX_OUTPUT;
+  if (stdout.length <= limit) return stdout;
+  const note = `\n[output truncated at ${limit} bytes]`;
+  return stdout.slice(0, Math.max(0, limit - note.length)) + note;
+}
+
 /** Validate the parameters, render the command for the host's platform and run it. */
 export async function runAction(serverId: string, action: ActionSpec, params: unknown): Promise<ActionResult> {
   if (action.kind === 'screen') throw new RuntimeError('This action only opens a screen in the web UI', 400, 'NOT_RUNNABLE');
@@ -172,7 +180,7 @@ export async function runAction(serverId: string, action: ActionSpec, params: un
   const values = validateParams(action, params);
   const command = renderCommand(template, values, server.platform);
   const out = await runAs(server, action.as, command, action.timeoutSec);
-  return { ...out, stdout: out.stdout.slice(0, MAX_OUTPUT), stderr: out.stderr.slice(0, 64 * 1024), success: out.exitCode === 0 && !out.timedOut };
+  return { ...out, stdout: clipOutput(out.stdout), stderr: out.stderr.slice(0, 64 * 1024), success: out.exitCode === 0 && !out.timedOut };
 }
 
 export interface ScriptResult extends ActionResult {
@@ -218,13 +226,13 @@ export async function runScript(serverId: string, loaded: LoadedSpec, scriptId: 
   const values = validateParamValues(script.params, args);
   const secrets = { ...(script.secrets?.length ? await getPackageSecrets(loaded.packageId, script.secrets) : {}), ...(ext.secrets ?? {}) };
   const stdinParams = Object.entries(script.params).filter(([, p]) => p.type === 'text').map(([n]) => n);
-  const inv = buildScriptInvocation(server.platform, text, values, { jobId: ext.jobId, secrets, credentials: ext.credentials?.env, stdinParams });
+  const inv = buildScriptInvocation(server.platform, text, values, { jobId: ext.jobId, secrets, credentials: ext.credentials?.env, stdinParams, account: script.as, maxOutput: ext.maxOutput });
   // Whatever a script prints, a secret or credential it was given never leaves it (live output included).
   const secretValues = [...Object.values(secrets), ...(ext.credentials?.secrets ?? [])].filter(v => v.length >= 4);
   const scrub = (s: string) => secretValues.reduce((acc, v) => acc.split(v).join('***'), s);
   const onData = ext.onData && secretValues.length ? (t: string, isErr: boolean) => ext.onData!(scrub(t), isErr) : ext.onData;
   const out = await runAs(server, script.as, inv.command, script.timeoutSec, inv.stdin, { onData, signal: ext.signal });
-  const stdout = scrub(out.stdout).slice(0, ext.maxOutput ?? MAX_OUTPUT);
+  const stdout = clipOutput(scrub(out.stdout), ext.maxOutput);
   return { ...out, stdout, stderr: scrub(out.stderr).slice(0, 64 * 1024), success: out.exitCode === 0 && !out.timedOut, protocol: parseScriptOutput(stdout) };
 }
 
@@ -255,7 +263,8 @@ export async function loadDataset(serverId: string, loaded: LoadedSpec, datasetI
       throw e;
     }
   }
-  const r = await runScript(serverId, loaded, ds.script, values, { credentials });
+  const maxOutput = ds.maxOutputKb ? ds.maxOutputKb * 1024 : undefined;
+  const r = await runScript(serverId, loaded, ds.script, values, { credentials, maxOutput });
   if (r.protocol.error) throw new RuntimeError(r.protocol.error, 502, 'DATASET_FAILED');
   if (r.timedOut) throw new RuntimeError('The host took too long to answer', 504, 'DATASET_TIMEOUT');
   let data: unknown;

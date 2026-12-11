@@ -94,7 +94,7 @@ export async function prepareStreamAction(
   const jobId = crypto.randomUUID();
   let command: string;
   try {
-    command = buildStreamInvocation(platform, text, values, { jobId }).command;
+    command = buildStreamInvocation(platform, text, values, { jobId, account: script.as }).command;
   } catch (err) {
     throw new StreamError(err instanceof Error ? err.message : 'The stream script could not be prepared', 500, 'STREAM_PREPARE_FAILED');
   }

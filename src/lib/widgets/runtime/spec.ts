@@ -105,6 +105,8 @@ export type DataSpec =
   | ({
       /** Version 2: `script` names a package script that produces the data instead of an inline `command` (then empty); `args` gives its parameters from instance settings, `cacheSecFrom` takes the interval from one. */
       source: 'command'; as: RunAs; command: string; script?: string; args?: Record<string, string>; cacheSecFrom?: string; initialDelaySec?: number; commands?: Record<string, string>; parse: (typeof PARSERS)[number];
+      /** Level 29: a larger stdout cap for a dataset that must carry many rows (1-8192 KiB; default 256 KiB). */
+      maxOutputKb?: number;
       path?: string; map?: Record<string, string>; cacheSec: number; timeoutSec: number; permission: string;
     } & DataCommon);
 
@@ -541,6 +543,12 @@ function validateData(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { script
     const timeoutSec = intIn(raw.timeoutSec, 1, 900, 20);
     const initialDelaySec = intIn(raw.initialDelaySec, 0, 3600, 0);
     if (cacheSec === null || timeoutSec === null || initialDelaySec === null) return fail('data.cacheSec must be 5-86400, data.timeoutSec 1-900 and data.initialDelaySec 0-3600');
+    let maxOutputKb: number | undefined;
+    if (raw.maxOutputKb !== undefined) {
+      const n = intIn(raw.maxOutputKb, 1, 8192, 0);
+      if (n === null) return fail('data.maxOutputKb must be 1-8192');
+      maxOutputKb = n;
+    }
     let cacheSecFrom: string | undefined;
     if (raw.cacheSecFrom !== undefined) {
       // The interval can be an instance setting (seconds), clamped by the poller to 5..86400 (the range of cacheSec);
@@ -552,7 +560,7 @@ function validateData(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { script
       ok: true,
       value: {
         source: 'command', as: script.as, command: '', script: raw.script, ...(Object.keys(args).length ? { args } : {}), parse: raw.parse as (typeof PARSERS)[number],
-        cacheSec, timeoutSec, ...(initialDelaySec ? { initialDelaySec } : {}), ...(cacheSecFrom ? { cacheSecFrom } : {}), ...base,
+        cacheSec, timeoutSec, ...(initialDelaySec ? { initialDelaySec } : {}), ...(maxOutputKb ? { maxOutputKb } : {}), ...(cacheSecFrom ? { cacheSecFrom } : {}), ...base,
       },
     };
   }
@@ -564,9 +572,15 @@ function validateData(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { script
     const cacheSec = intIn(raw.cacheSec, 5, 300, 10);
     const timeoutSec = intIn(raw.timeoutSec, 1, 60, 20);
     if (cacheSec === null || timeoutSec === null) return fail('data.cacheSec must be 5-300 and data.timeoutSec 1-60');
+    let maxOutputKb: number | undefined;
+    if (raw.maxOutputKb !== undefined) {
+      const n = intIn(raw.maxOutputKb, 1, 8192, 0);
+      if (n === null) return fail('data.maxOutputKb must be 1-8192');
+      maxOutputKb = n;
+    }
     return {
       ok: true,
-      value: { source: 'command', as: raw.as, ...command.value, command: command.value.command, parse: raw.parse as (typeof PARSERS)[number], cacheSec, timeoutSec, ...base },
+      value: { source: 'command', as: raw.as, ...command.value, command: command.value.command, parse: raw.parse as (typeof PARSERS)[number], cacheSec, timeoutSec, ...(maxOutputKb ? { maxOutputKb } : {}), ...base },
     };
   }
   return fail('data.source must be "snapshot" or "command"');

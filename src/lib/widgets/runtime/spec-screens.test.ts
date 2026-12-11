@@ -198,3 +198,16 @@ describe('the editor', () => {
     expect(screenArgs({ name: 'context.missing' }, ctx)).toEqual({});
   });
 });
+
+describe('a dataset output cap', () => {
+  it('accepts maxOutputKb 1-8192 and keeps it', () => {
+    const yes = bad(s => { s.datasets.one.maxOutputKb = 8192; });
+    expect(yes.ok, yes.ok ? '' : yes.error).toBe(true);
+    if (yes.ok) expect(yes.value.datasets?.one.maxOutputKb).toBe(8192);
+  });
+  it('rejects zero, too large and non-numbers', () => {
+    expect(bad(s => { s.datasets.one.maxOutputKb = 0; }).ok).toBe(false);
+    expect(bad(s => { s.datasets.one.maxOutputKb = 8193; }).ok).toBe(false);
+    expect(bad(s => { s.datasets.one.maxOutputKb = 'big'; }).ok).toBe(false);
+  });
+});
