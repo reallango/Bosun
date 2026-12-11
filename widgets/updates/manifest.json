@@ -143,8 +143,16 @@
               "level": "warning",
               "text": "Updates cannot be checked on this system: {data.note}",
               "when": {
-                "field": "data.supported",
-                "equals": false
+                "all": [
+                  {
+                    "field": "config.look",
+                    "equals": "details"
+                  },
+                  {
+                    "field": "data.supported",
+                    "equals": false
+                  }
+                ]
               }
             },
             {
