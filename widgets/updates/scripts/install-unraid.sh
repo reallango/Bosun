@@ -193,17 +193,33 @@ changes=''
 
 found=0
 bad=''
+bad_why=''
 for f in "$BOOT"/bz*.sha256; do
   [ -e "$f" ] || continue
   found=1
   name=${f##*/}
-  if ! ( cd "$BOOT" && sha256sum -c "$name" ) >/dev/null 2>&1; then
+  file=${f%.sha256}
+  if [ ! -f "$file" ]; then
     bad=$name
+    bad_why="has no data file $file"
+    break
+  fi
+  # Unraid writes only the bare hash and a newline, not the "hash  name" format sha256sum -c expects.
+  expect=$(cat "$f" 2>/dev/null | cut -c1-64)
+  actual=$(sha256sum "$file" 2>/dev/null | cut -c1-64)
+  if [ -z "$actual" ]; then
+    bad=$name
+    bad_why='could not be read'
+    break
+  fi
+  if [ "$expect" != "$actual" ]; then
+    bad=$name
+    bad_why="does not match $file"
     break
   fi
 done
 [ "$found" -eq 1 ] || fail "the update did not finish cleanly: no $BOOT/bz*.sha256 files were found. Do not reboot until this is checked on Unraid's Update OS page."
-[ -z "$bad" ] || fail "the update did not finish cleanly: $bad does not match its file. Do not reboot until this is checked on Unraid's Update OS page."
+[ -z "$bad" ] || fail "the update did not finish cleanly: $bad $bad_why. Do not reboot until this is checked on Unraid's Update OS page."
 
 echo "DONE Unraid $target is installed on the flash drive. Restart the server to finish; the running system is still $version."
 exit 0

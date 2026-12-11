@@ -303,12 +303,14 @@ case "$1" in
       if [ "\${BOSUN_FAKE_NO_CHANGES:-0}" != 1 ]; then printf '# Version %s 2026-12-11\\n' "\${BOSUN_FAKE_CHANGES_VERSION:-$t}" > "$BOSUN_FAKE_CHANGES"; fi
       if [ "\${BOSUN_FAKE_NO_PREVIOUS:-0}" != 1 ]; then mkdir -p "$BOSUN_FAKE_BOOT/previous"; printf 'old\\n' > "$BOSUN_FAKE_BOOT/previous/bzroot"; fi
       if [ "\${BOSUN_FAKE_NO_SHA:-0}" != 1 ]; then
-        printf 'new\\n' > "$BOSUN_FAKE_BOOT/bzroot"
+        if [ "\${BOSUN_FAKE_NO_DATA:-0}" != 1 ]; then printf 'new\\n' > "$BOSUN_FAKE_BOOT/bzroot"; fi
         if [ "\${BOSUN_FAKE_BAD_SHA:-0}" = 1 ]; then
-          printf '0000000000000000000000000000000000000000000000000000000000000000  bzroot\\n' > "$BOSUN_FAKE_BOOT/bzroot.sha256"
+          printf '0000000000000000000000000000000000000000000000000000000000000000\\n' > "$BOSUN_FAKE_BOOT/bzroot.sha256"
+        elif [ "\${BOSUN_FAKE_NO_DATA:-0}" = 1 ]; then
+          printf '1111111111111111111111111111111111111111111111111111111111111111\\n' > "$BOSUN_FAKE_BOOT/bzroot.sha256"
         else
           s=$(sha256sum "$BOSUN_FAKE_BOOT/bzroot" | awk '{print $1}')
-          printf '%s  bzroot\\n' "$s" > "$BOSUN_FAKE_BOOT/bzroot.sha256"
+          printf '%s\\n' "$s" > "$BOSUN_FAKE_BOOT/bzroot.sha256"
         fi
       fi
     fi
@@ -509,6 +511,7 @@ esac
     expect(calls()).toMatch(/^update unRAIDServer\.plg 7\.4\.2$/m);
     expect(fs.readFileSync(path.join(home, 'readme'), 'utf8').split('\n')[0]).toBe('**REBOOT REQUIRED');
     expect(fs.existsSync(path.join(boot, 'previous', 'bzroot'))).toBe(true);
+    expect(fs.readFileSync(path.join(boot, 'bzroot.sha256'), 'utf8')).toMatch(/^[0-9a-f]{64}\n$/);
   });
 
   it.skipIf(!hasSh)('reports an update that did not finish cleanly', () => {
@@ -524,6 +527,8 @@ esac
     expectCleanFailure(run({ target }, { BOSUN_FAKE_NO_SHA: '1' }), /no .*bz\*\.sha256 files were found/);
     resetState();
     expectCleanFailure(run({ target }, { BOSUN_FAKE_BAD_SHA: '1' }), /bzroot\.sha256 does not match/);
+    resetState();
+    expectCleanFailure(run({ target }, { BOSUN_FAKE_NO_DATA: '1' }), /bzroot\.sha256 has no data file/);
   });
 
   it.skipIf(!hasSh)('reports a failing plugin update and changes nothing in /boot itself', () => {
