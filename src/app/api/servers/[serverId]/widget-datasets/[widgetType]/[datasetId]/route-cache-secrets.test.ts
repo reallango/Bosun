@@ -25,6 +25,7 @@ vi.mock('@/lib/widgets/runtime/execute', () => ({
     },
   }),
   loadDataset: h.loadDataset,
+  resolveDatasetArgs: async (_serverId: string, _loaded: unknown, _datasetId: string, args: unknown) => args,
   RuntimeError: class RuntimeError extends Error {},
 }));
 vi.mock('@/lib/widgets/runtime/resource-check', () => ({

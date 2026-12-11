@@ -191,6 +191,8 @@ function widgetLevel(w: Obj): number {
   }
   for (const ds of isObj(spec.datasets) ? Object.values(spec.datasets) : []) {
     if (isObj(ds) && isObj(ds.target) && given(ds.target, 'byKind')) bump(9);
+    // Level 29: a dataset fills a script parameter from the widget's stored settings.
+    if (isObj(ds) && isObj(ds.args) && Object.keys(ds.args).length) bump(29);
     if (isObj(ds) && isObj(ds.params)) for (const p of Object.values(ds.params)) if (isObj(p) && p.format === 'rate') bump(10);
   }
   for (const s of isObj(spec.scripts) ? Object.values(spec.scripts) : []) {
@@ -237,8 +239,8 @@ describe('every bundled package declares the API level it uses', () => {
       const raw = JSON.parse(fs.readFileSync(path.join(widgetsDir(), id, 'manifest.json'), 'utf8')) as Obj;
       const needed = manifestLevel(raw);
       const declared = requiredApiLevel(isObj(raw.requires) ? (raw.requires as never) : undefined);
-      // Derived from the README's history table; 28 is the newest level this build knows.
-      expect(needed).toBeLessThanOrEqual(28);
+      // Derived from the README's history table; 29 is the newest level this build knows.
+      expect(needed).toBeLessThanOrEqual(29);
       expect(declared).toBeGreaterThanOrEqual(needed);
     });
   }
@@ -258,6 +260,15 @@ describe('every bundled package declares the API level it uses', () => {
       scripts: { run: { as: 'service', linux: 'scripts/run.sh', include: { linux: ['scripts/lib/shared.sh'] } } },
     } }] };
     expect(manifestLevel(included)).toBe(19);
+  });
+
+  it('asks for level 29 for a dataset that fills its arguments from settings', () => {
+    const fromSettings = { widgets: [{ type: 'sample', spec: {
+      version: 2,
+      scripts: { list: { as: 'service', linux: 'scripts/list.sh', params: { backends: { type: 'string', maxLength: 20, pattern: '^[a-z,]*$', default: 'none' } } } },
+      datasets: { items: { script: 'list', permission: 'sample.view', cacheSec: 0, args: { backends: 'config.sample.backends' } } },
+    } }] };
+    expect(manifestLevel(fromSettings)).toBe(29);
   });
 
   it('asks for level 18 for a terminal (shell view) block', () => {

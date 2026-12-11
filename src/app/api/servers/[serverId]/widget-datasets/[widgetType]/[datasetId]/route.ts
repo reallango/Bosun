@@ -3,9 +3,8 @@ import { requireAuth } from '@/lib/auth/middleware';
 import { serverVisible } from '@/lib/permissions/effective';
 import { ok, fail, failFrom } from '@/lib/api/response';
 import { serverTiming } from '@/lib/api/server-timing';
-import { loadWidgetSpec, loadDataset, RuntimeError } from '@/lib/widgets/runtime/execute';
+import { loadWidgetSpec, loadDataset, resolveDatasetArgs, RuntimeError } from '@/lib/widgets/runtime/execute';
 import { ParamError } from '@/lib/widgets/runtime/command';
-import { validateParamValues } from '@/lib/widgets/runtime/script-run';
 import { takeReveal, revealAllowed, sealForViewer, targetName } from '@/lib/widgets/runtime/dataset-secrets';
 import { viewDatasetResult } from '@/lib/widgets/runtime/dataset-view';
 import { datasetCacheKey, readStoredDataset, storeDataset, type StoredDatasetResult } from '@/lib/widgets/runtime/dataset-cache';
@@ -39,7 +38,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     try { body = await request.json(); } catch { body = {}; }
     const { args: dsArgs, reveal } = takeReveal(body.args);
     if (reveal && !revealAllowed(found.ds.permission)) return timing.apply(fail('Hidden values cannot be shown for this data', 403, 'REVEAL_NOT_ALLOWED'));
-    const values = validateArgs(found, dsArgs);
+    const values = await resolveDatasetArgs(serverId, found.loaded, datasetId, dsArgs);
     return timing.apply(await respondWithDataset(auth, request, serverId, widgetType, datasetId, found.loaded, found.ds, values, reveal, false, timing));
   } catch (error) {
     return timing.apply(datasetError(error));
@@ -62,7 +61,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     }
     const { args: dsArgs, reveal } = takeReveal(parsed);
     if (reveal && !revealAllowed(found.ds.permission)) return timing.apply(fail('Hidden values cannot be shown for this data', 403, 'REVEAL_NOT_ALLOWED'));
-    const values = validateArgs(found, dsArgs);
+    const values = await resolveDatasetArgs(serverId, found.loaded, datasetId, dsArgs);
     return timing.apply(await respondWithDataset(auth, request, serverId, widgetType, datasetId, found.loaded, found.ds, values, reveal, true, timing));
   } catch (error) {
     if (error instanceof CacheMiss) return timing.apply(fail('No stored result', 404, 'NOT_CACHED'));
@@ -76,12 +75,6 @@ async function findDataset(serverId: string, widgetType: string, datasetId: stri
   if (!loaded || !ds) return fail('Unknown dataset', 404, 'NOT_FOUND');
   if (!(await serverVisible(auth, serverId))) return fail('Server not found', 404, 'NOT_FOUND');
   return { loaded, ds };
-}
-
-function validateArgs(found: { loaded: LoadedWidget; ds: DatasetSpec }, raw: unknown): Record<string, unknown> {
-  const script = found.loaded.spec.scripts?.[found.ds.script];
-  if (!script) throw new RuntimeError('Unknown dataset', 404, 'NOT_FOUND');
-  return validateParamValues(script.params, raw) as Record<string, unknown>;
 }
 
 async function respondWithDataset(

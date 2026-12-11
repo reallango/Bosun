@@ -1,6 +1,6 @@
 # Creating a widget
 
-Written against widget API level **27**
+Written against widget API level **29**
 (`WIDGET_API_LEVEL` in `src/lib/widgets/api-level.ts`). Everything below was checked against the code, not against the
 old docs. Items marked "not verified live" were checked in the validator and unit tests only, not on a running Bosun.
 
@@ -328,7 +328,7 @@ new package. Exact rules are in `src/lib/widgets/runtime/spec.ts`, `spec-v2.ts`,
 | `scripts` | Host scripts (section 5). | 48 max. |
 | `state` | A probe script run on a timer; its typed `key=value` output is the widget's `state.` context. | Script must have no parameters; `periodSec` 30-86400, `initialDelaySec` 0-3600, `cacheSec` 0-3600, up to 40 fields. |
 | `lookups` | Plain HTTPS GETs of listed hosts, JSON path (and optional one-capture-group `match`). | Up to 8; `https` only, host name only (no IP, port or credentials); `ttlSec` 300-86400; each host must be in the manifest's `network`. |
-| `datasets` | Read-only scripts a screen loads when opened. | Up to 20; need `script`, `cacheSec` 0-3600, `permission`; optional `target`, `resources`, `credentials`. |
+| `datasets` | Read-only scripts a screen loads when opened, and the MCP tools and REST route load for any caller. | Up to 20; need `script`, `cacheSec` 0-3600, `permission`; optional `target`, `resources`, `credentials`, `args` (level 29: fill a script parameter from the widget's stored settings). |
 | `screens` | `dialog` or `page` (`size` md/lg/xl) with `load` (up to 8 datasets) and `blocks`. A page opens at `/widgets/<widget instance id>/<screen id>`. | Up to 16. |
 | `menu` | Entries of the widget's three-dot menu that open a screen. | Up to 6; icons plus, settings, layout-grid, list, package, download, terminal, refresh-cw, info. |
 | `looks` | Named ways to draw the main numbers; adds a "Look" setting, read as `config.look`. | 1-6 looks; each may carry its own `min_size` / `min_sizes` / `default_size`. |
@@ -337,6 +337,15 @@ new package. Exact rules are in `src/lib/widgets/runtime/spec.ts`, `spec-v2.ts`,
 | `stacks`, `setup` | Compose stack import and "install software on this server" entries. | Level 2-3. |
 | `reachability` | Run a resource only while a URL answers. | Level 15; see `spec-reachability.ts` header (the old docs point at a README section that does not exist). |
 | `density` | Widget-level density of stat tiles and gauges. | Level 8. |
+
+Dataset `args` (level 29): a dataset whose script needs values a scan stored in the widget's settings declares them,
+for example `"args": { "backends": "config.vm.usable_csv", "access": "config.vm.access" }`. A caller that leaves
+that parameter out gets the value from the stored settings of the first widget instance of that type on the server
+(oldest first), so an MCP tool or the REST dataset route returns the same rows as the screen without repeating the
+scan arguments. An explicit argument always wins, a missing setting falls back to the script's default, and a stored
+value that fails the parameter's own validation is ignored. Use it when a dataset cannot return useful rows without a
+scan result and clients other than the screens must get the same data. Only `config.<dotted path>` is read, never
+anything outside the widget's own stored settings.
 
 Inline commands: `command` is the POSIX/Linux command and `windowsCommand` its old Windows alias. Level 26 adds
 `commands: { "<platformId>": "..." }`; the two old fields are aliases of `commands.linux` / `commands.windows` and may
@@ -392,7 +401,7 @@ default.
 
 `requires.api` is the level your package needs. Bosun refuses a package above its own level (on install, upgrade,
 zip import and in the available list), and in a cluster defers a version until every voting node has the level.
-`GET /api/health` reports `widget_api_level`. The level of this Bosun is 27.
+`GET /api/health` reports `widget_api_level`. The level of this Bosun is 29.
 
 | Level | What it added |
 | --- | --- |
@@ -423,6 +432,8 @@ zip import and in the available list), and in a cluster defers a version until e
 | 25 | `hideBelowHeight` on a layout block, a `kv` field, a `stat` tile or a ring of a `gauges` block (tiles and rings also take `hideBelow`); `showBelowHeight` on a layout block shows it only while the body is shorter than the class: hidden while the widget body is shorter than the height class (`xs` < 90 px, `sm` < 150, `md` < 240, `lg`). |
 | 26 | Platform ids in the spec: `files` on a script (the general form of `linux` / `windows`), `commands` on an action or data source (the general form of `command` / `windowsCommand`), `supports` on a widget entry (the general form of `supports_linux` / `supports_windows`), and `server.family` in a condition. The old keys remain aliases forever. A package that uses any of these, or names a platform id other than `linux` / `windows`, sets `requires.api` to 26. |
 | 27 | `expand` on a `meters` block (`bar` shape, `rows` layout), on a `gauges` block that names a list (`path` + `item`) and on a `table` view: `"expand": { "path": "children", "item": { "label": "{filesystem}", "sub": "{mountPoint}", "value": "{usagePercent}", "unit": "%" } }`. A row that has a list at `path` (the datasets of a ZFS pool) gets a chevron that shows that list under it, in a scrollable box (one list at a time under the rings of a `gauges` block); a row without one gets no chevron. `item` is a meters row template. A package that uses it sets `requires.api` to 27. |
+| 28 | `input: "catalog"` on an editor field, with `catalog` naming a core catalogue (today only `app-sources`): the form shows a search box over that catalogue and picking an entry fills the form from the answer. A package that uses it sets `requires.api` to 28. |
+| 29 | `args` on a dataset: `"args": { "backends": "config.vm.usable_csv" }` fills a script parameter the caller left out from the stored settings of the widget instance, so the MCP tools and the REST dataset route return the same rows as the screens. A package that uses it sets `requires.api` to 29. |
 
 How to pick `requires.api`: take the highest level of any key you use. The table is the source. For a quick check, the
 repository's `src/lib/widgets/bundled-levels.test.ts` contains a function (`manifestLevel`) that computes the minimum for
