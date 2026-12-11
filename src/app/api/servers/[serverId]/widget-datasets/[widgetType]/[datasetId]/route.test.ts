@@ -16,6 +16,7 @@ vi.mock('@/lib/widgets/runtime/execute', () => ({
     spec: { version: 2, data: {}, scripts: { list: { params: {} } }, datasets: { containers: { script: 'list', cacheSec: 0, permission: 'docker.containers.view', resources: { container: 'container' } } } },
   }),
   loadDataset: h.loadDataset,
+  resolveDatasetArgs: async (_serverId: string, _loaded: unknown, _datasetId: string, args: unknown) => args,
   RuntimeError: class RuntimeError extends Error {},
 }));
 vi.mock('@/lib/widgets/runtime/script-run', () => ({ validateParamValues: (_params: unknown, args: unknown) => args }));
