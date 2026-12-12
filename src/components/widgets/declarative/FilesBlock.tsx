@@ -17,6 +17,8 @@ import { humanJobMessage, stripErrorMarkers } from '@/lib/widgets/runtime/job-me
 import { useWidgetSize } from '@/components/dashboard/widget-size';
 import { FilesContextMenu } from './FilesContextMenu';
 import { PdfPreviewHint } from './PdfPreviewHint';
+import { FilesPortal } from './FilesPortal';
+import { FilesToolbarMenu } from './FilesToolbarMenu';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { readJson } from '@/lib/api/readJson';
 import { useWidgetFill } from './fill';
@@ -400,22 +402,6 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
       .finally(() => setSheetBusy(false));
     return () => ctrl.abort();
   }, [sheet, previewUrl, isImage, isPdf, isArchive]);
-  useEffect(() => {
-    if (!menu) return;
-    const close = () => setMenu(null);
-    window.addEventListener('click', close);
-    window.addEventListener('scroll', close, true);
-    return () => { window.removeEventListener('click', close); window.removeEventListener('scroll', close, true); };
-  }, [menu]);
-
-  useEffect(() => {
-    if (!toolbarMenu) return;
-    const close = () => setToolbarMenu(null);
-    window.addEventListener('click', close);
-    window.addEventListener('scroll', close, true);
-    return () => { window.removeEventListener('click', close); window.removeEventListener('scroll', close, true); };
-  }, [toolbarMenu]);
-
   useEffect(() => {
     const onEscape = (e: KeyboardEvent) => {
       if (e.key !== 'Escape') return;
@@ -945,6 +931,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
       <input ref={fileInput} type="file" multiple className="hidden" onChange={e => { if (e.target.files?.length) addFiles(e.target.files); e.target.value = ''; }} />
 
       {sheet && (
+        <FilesPortal>
         <div className="fixed inset-0 z-40 flex justify-end bg-black/20" onClick={() => setSheet(null)}>
           <aside className="flex h-full w-full max-w-xl flex-col gap-2 overflow-y-auto border-l border-border bg-card p-4 shadow-xl" onClick={e => e.stopPropagation()}>
             <div className="flex items-center gap-2">
@@ -987,9 +974,11 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
             )}
           </aside>
         </div>
+        </FilesPortal>
       )}
 
       {searchOpen && (
+        <FilesPortal>
         <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/30 p-4" onClick={() => setSearchOpen(false)}>
           <div className="mt-10 w-full max-w-2xl rounded-lg border border-border bg-card p-4 shadow-xl" onClick={e => e.stopPropagation()}>
             <div className="flex items-center gap-2">
@@ -1029,9 +1018,11 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
             <p className="mt-2 text-[11px] text-muted-foreground">Search matches names below this folder. Choosing a result opens its containing folder.</p>
           </div>
         </div>
+        </FilesPortal>
       )}
 
       {sizeSheet && (
+        <FilesPortal>
         <div className="fixed inset-0 z-50 flex items-start justify-center bg-black/30 p-4" onClick={() => setSizeSheet(null)}>
           <div className="mt-10 w-full max-w-xl rounded-lg border border-border bg-card p-4 shadow-xl" onClick={e => e.stopPropagation()}>
             <div className="flex items-center gap-2">
@@ -1047,9 +1038,11 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
             </ul>
           </div>
         </div>
+        </FilesPortal>
       )}
 
       {pasteConflict && (
+        <FilesPortal>
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onClick={() => setPasteConflict(null)}>
           <div className="w-full max-w-sm rounded-lg border border-border bg-card p-4 shadow-xl" onClick={e => e.stopPropagation()}>
             <h3 className="text-sm font-semibold">Some names already exist</h3>
@@ -1065,19 +1058,20 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
             </div>
           </div>
         </div>
+        </FilesPortal>
       )}
 
       {toolbarMenu && (
-        <div role="menu" className="fixed z-50 min-w-[10rem] rounded-md border border-border bg-card p-1 text-xs shadow-lg" style={{ left: toolbarMenu.x, top: toolbarMenu.y }} onClick={e => e.stopPropagation()}>
-          <button type="button" role="menuitem" className="flex w-full items-center gap-2 rounded px-2 py-1 text-left hover:bg-muted" onClick={() => { setToolbarMenu(null); void showFolderSize(state.path); }}>
-            <MoreVertical className="size-3.5" aria-hidden /> Folder size
-          </button>
-        </div>
+        <FilesToolbarMenu
+          x={toolbarMenu.x} y={toolbarMenu.y} onClose={() => setToolbarMenu(null)}
+          onFolderSize={() => { void showFolderSize(state.path); }}
+        />
       )}
 
       {menu && <FilesContextMenu x={menu.x} y={menu.y} entries={rowMenu(menu.item)} onClose={() => setMenu(null)} />}
 
       {prompt && (
+        <FilesPortal>
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onClick={() => setPrompt(null)}>
           <div className="w-full max-w-sm rounded-lg border border-border bg-card p-4 shadow-xl" onClick={e => e.stopPropagation()}>
             <h3 className="text-sm font-semibold">
@@ -1103,6 +1097,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
             </div>
           </div>
         </div>
+        </FilesPortal>
       )}
     </div>
   );

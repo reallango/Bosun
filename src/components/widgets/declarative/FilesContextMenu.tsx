@@ -2,10 +2,11 @@
 
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 import { placeMenu } from '@/lib/widgets/runtime/files';
+import { FilesPortal } from './FilesPortal';
 
 export interface FilesMenuEntry { label: string; icon: ReactNode; run: () => void }
 
-/** A row/empty-area menu that measures itself and stays inside the viewport. */
+/** A fixed-position menu that measures itself and stays inside the viewport. */
 export function FilesContextMenu({ x, y, entries, onClose }: {
   x: number; y: number; entries: FilesMenuEntry[]; onClose: () => void;
 }) {
@@ -23,19 +24,28 @@ export function FilesContextMenu({ x, y, entries, onClose }: {
   }, [x, y, signature]);
 
   useEffect(() => {
+    const inside = (event: Event) => ref.current?.contains(event.target as Node);
+    const onPointer = (event: MouseEvent) => { if (!inside(event)) onClose(); };
+    const onScroll = (event: Event) => { if (!inside(event)) onClose(); };
     const onResize = () => onClose();
-    const onScroll = (event: Event) => {
-      if (!ref.current?.contains(event.target as Node)) onClose();
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      onClose();
     };
+    document.addEventListener('mousedown', onPointer, true);
+    document.addEventListener('scroll', onScroll, true);
     window.addEventListener('resize', onResize);
-    window.addEventListener('scroll', onScroll, true);
+    document.addEventListener('keydown', onKey);
     return () => {
+      document.removeEventListener('mousedown', onPointer, true);
+      document.removeEventListener('scroll', onScroll, true);
       window.removeEventListener('resize', onResize);
-      window.removeEventListener('scroll', onScroll, true);
+      document.removeEventListener('keydown', onKey);
     };
   }, [onClose]);
 
-  return (
+  const menu = (
     <div
       ref={ref}
       role="menu"
@@ -50,4 +60,5 @@ export function FilesContextMenu({ x, y, entries, onClose }: {
       ))}
     </div>
   );
+  return <FilesPortal>{menu}</FilesPortal>;
 }
