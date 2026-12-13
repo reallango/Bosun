@@ -357,6 +357,11 @@ describe('PDF preview mode', () => {
     expect(shouldReclaimFocus({ activeIsFrame: true, msSinceOpen: -1, windowMs: 2_000, userInteracted: false })).toBe(false);
   });
 
+  it('still reclaims when the pointer only entered the frame and did not press', () => {
+    // Pointer entry/hover must not set userInteracted; only a real press does.
+    expect(shouldReclaimFocus({ activeIsFrame: true, msSinceOpen: 700, windowMs: 2_000, userInteracted: false })).toBe(true);
+  });
+
   it('recognises the empty HTML shell WebKit shows when it has no PDF viewer', () => {
     expect(pdfFrameLooksBlank({ contentType: 'text/html', bodyChildCount: 0, hasEmbed: false })).toBe(true);
     expect(pdfFrameLooksBlank({ contentType: 'text/html; charset=utf-8', bodyChildCount: 0 })).toBe(true);
