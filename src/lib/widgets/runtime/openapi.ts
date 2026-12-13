@@ -156,7 +156,7 @@ export function buildOpenApi(widgets: OpenApiWidget[], serverUrl = '/'): Json {
     for (const a of w.spec.actions) {
       if (a.kind === 'screen') continue;   // opens a screen in the web UI; nothing to call
       if (a.kind === 'download' || a.kind === 'upload') {
-        // Level 29: the body is the file. Parameters travel in the query string so an upload body stays raw bytes.
+        // Level 30: the body is the file. Parameters travel in the query string so an upload body stays raw bytes.
         const streamParams = Object.entries(a.params).map(([name, p]) => ({
           name, in: 'query', required: p.default === undefined, schema: paramSchema(p), description: p.description,
         }));

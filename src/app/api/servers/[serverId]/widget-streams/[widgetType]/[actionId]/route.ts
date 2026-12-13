@@ -17,7 +17,7 @@ import type { ActionSpec } from '@/lib/widgets/runtime/spec';
 import type { TokenPayload } from '@/lib/auth/jwt';
 
 /**
- * Stream actions (widget API level 29): GET downloads the script's stdout, PUT uploads the request body to its stdin.
+ * Stream actions (widget API level 30): GET downloads the script's stdout, PUT uploads the request body to its stdin.
  * The route applies the same rules as POST /widget-actions: authentication, the action's permission (with the resource
  * scope when it names a target), parameter validation, the rate limit, the confirmation rule and an audit entry. The
  * audit entry records the path, the size and the result, never the file's content. Stream actions are API only: no MCP

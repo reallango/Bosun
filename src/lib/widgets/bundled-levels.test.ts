@@ -125,6 +125,7 @@ function viewLevel(view: Obj, widgetDefault: Size | null): number {
     }
     if (isObj(v.row)) {
       if (given(v.row, 'inline') || given(v.row, 'subtitleHideBelow')) bump(3);
+      if (given(v.row, 'icon') || given(v.row, 'link')) bump(30);
     }
     if (Array.isArray(v.columns)) for (const c of v.columns) if (isObj(c)) { if (given(c, 'sort')) bump(4); if (given(c, 'tones')) bump(19); }
     if (Array.isArray(v.fields)) for (const f of v.fields) if (isObj(f)) { if (given(f, 'hideBelowHeight')) bump(25); if (given(f, 'trend')) bump(7); if (v.format === 'rate' || f.format === 'rate') bump(10); }
@@ -191,6 +192,8 @@ function widgetLevel(w: Obj): number {
   }
   for (const ds of isObj(spec.datasets) ? Object.values(spec.datasets) : []) {
     if (isObj(ds) && isObj(ds.target) && given(ds.target, 'byKind')) bump(9);
+    // Level 29: a dataset fills a script parameter from the widget's stored settings.
+    if (isObj(ds) && isObj(ds.args) && Object.keys(ds.args).length) bump(29);
     if (isObj(ds) && isObj(ds.params)) for (const p of Object.values(ds.params)) if (isObj(p) && p.format === 'rate') bump(10);
   }
   for (const s of isObj(spec.scripts) ? Object.values(spec.scripts) : []) {
@@ -237,8 +240,8 @@ describe('every bundled package declares the API level it uses', () => {
       const raw = JSON.parse(fs.readFileSync(path.join(widgetsDir(), id, 'manifest.json'), 'utf8')) as Obj;
       const needed = manifestLevel(raw);
       const declared = requiredApiLevel(isObj(raw.requires) ? (raw.requires as never) : undefined);
-      // Derived from the README's history table; 28 is the newest level this build knows.
-      expect(needed).toBeLessThanOrEqual(28);
+      // Derived from the README's history table; 30 is the newest level this build knows.
+      expect(needed).toBeLessThanOrEqual(30);
       expect(declared).toBeGreaterThanOrEqual(needed);
     });
   }
@@ -252,12 +255,28 @@ describe('every bundled package declares the API level it uses', () => {
     expect(manifestLevel(ring)).toBe(25);
   });
 
+  it('asks for level 30 for a list row icon or link', () => {
+    const icon = { widgets: [{ type: 'sample', spec: { version: 1, view: { type: 'list', row: { title: '{name}', icon: '{icon}', actions: [] } } } }] };
+    expect(manifestLevel(icon)).toBe(30);
+    const link = { widgets: [{ type: 'sample', spec: { version: 1, view: { type: 'list', row: { title: '{name}', link: { url: '{webui}', label: 'Open WebUI' }, actions: [] } } } }] };
+    expect(manifestLevel(link)).toBe(30);
+  });
+
   it('asks for level 19 for an included script fragment', () => {
     const included = { widgets: [{ type: 'sample', spec: {
       version: 2,
       scripts: { run: { as: 'service', linux: 'scripts/run.sh', include: { linux: ['scripts/lib/shared.sh'] } } },
     } }] };
     expect(manifestLevel(included)).toBe(19);
+  });
+
+  it('asks for level 29 for a dataset that fills its arguments from settings', () => {
+    const fromSettings = { widgets: [{ type: 'sample', spec: {
+      version: 2,
+      scripts: { list: { as: 'service', linux: 'scripts/list.sh', params: { backends: { type: 'string', maxLength: 20, pattern: '^[a-z,]*$', default: 'none' } } } },
+      datasets: { items: { script: 'list', permission: 'sample.view', cacheSec: 0, args: { backends: 'config.sample.backends' } } },
+    } }] };
+    expect(manifestLevel(fromSettings)).toBe(29);
   });
 
   it('asks for level 18 for a terminal (shell view) block', () => {

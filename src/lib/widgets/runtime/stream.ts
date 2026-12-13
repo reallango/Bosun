@@ -1,5 +1,5 @@
 /**
- * Stream actions (widget API level 29): a package script whose stdout (download) or stdin (upload) is the HTTP body.
+ * Stream actions (widget API level 30): a package script whose stdout (download) or stdin (upload) is the HTTP body.
  * This module prepares one run exactly like an ordinary script action (the same parameter validation and the same
  * composed package script), but with the script passed as the launcher's argument so stdin is free for the file.
  * Nothing here knows what a file is: the header line and the filename come from the script or the action.

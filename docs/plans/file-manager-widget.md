@@ -11,7 +11,7 @@ when they are generic (no file-specific code in core) and useful to other packag
 
 Work lands on `dev` through PRs from `feat/file-manager`.
 
-1. **PR 1 (this plan): core API level 29 plus the POSIX package.** Everything below except "Later".
+1. **PR 1 (this plan): core API level 30 plus the POSIX package.** Everything below except "Later".
 2. **PR 2: Windows (PowerShell) backend**, same screens, scripts per platform id (level 26 `files`).
 3. **PR 3 (optional): cross-server copy, trash, favourites sync.**
 
@@ -25,7 +25,7 @@ It cannot move file bytes. Scripts are composed and fed to the host as text, res
 at 16 MB, and nothing streams. Navigation (breadcrumbs, selection, drag and drop, clipboard) is also not expressible
 with the current layout blocks. So core needs two generic additions.
 
-## Core additions (widget API level 29)
+## Core additions (widget API level 30)
 
 ### 1. Stream actions (`kind: "download"` and `kind: "upload"`)
 
@@ -39,7 +39,7 @@ the HTTP body to the SSH exec channel with back-pressure; nothing is buffered in
 - Script delivery must leave stdin free for an upload. Today a script is fed on stdin (see `buildScriptInvocation` and
   the Windows note in `ssh/admin-exec.ts`). Implementation chooses a delivery that does not use stdin for stream
   actions on posix (for example the composed script passed as the `sh -c` argument, size-bounded, or a short-lived
-  temp file removed by trap) and documents it. Posix only in level 29; a powershell file on a stream action is refused
+  temp file removed by trap) and documents it. Posix only in level 30; a powershell file on a stream action is refused
   by validation until PR 2.
 - `Content-Disposition` filename and `Content-Type` come from the script's first stdout line of a small header
   (`name=...`, `type=...`, `size=...`) or from action parameters; the rest is the body. `Range` requests are not
@@ -75,8 +75,8 @@ beyond the item shape (`name`, `kind` = `dir|file|link|other`, optional `size`, 
 - Before building a block, the implementer confirms that table + `open` + `state` really cannot do this; the plan
   assumes they cannot (no path state, no drag and drop, no clipboard).
 
-New spec keys are listed in `widgets/README.md` under level 29 and `WIDGET_API_LEVEL` becomes 29. Packages that do not
-use them are unaffected; a package that does sets `requires.api` to 29.
+New spec keys are listed in `widgets/README.md` under level 30 and `WIDGET_API_LEVEL` becomes 30. Packages that do not
+use them are unaffected; a package that does sets `requires.api` to 30.
 
 ## Package: `widgets/files`
 
@@ -191,7 +191,7 @@ tests. Windows files are added in PR 2 with `files: { "windows": ... }`; until t
 ## Tests
 
 - Core (vitest): stream route auth, permission and scope checks, validation (stream kind needs posix file, `maxBytes`),
-  back-pressure and abort kill the remote process, nginx conf contains the stream location, `WIDGET_API_LEVEL` 29,
+  back-pressure and abort kill the remote process, nginx conf contains the stream location, `WIDGET_API_LEVEL` 30,
   OpenAPI lists the stream routes, manifest validator accepts the new keys and rejects bad ones, level gate refuses
   the package on a Bosun with level 28.
 - Package scripts: a shell test harness under `test/widgets/files/` runs each script in a temp tree (in CI, `sh`

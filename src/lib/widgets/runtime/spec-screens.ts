@@ -21,6 +21,8 @@ import { validateResourceFields, validateTarget, type ResourceFields, type Resou
 export const MAX_DATASETS = 20;
 export const MAX_SCREENS = 16;
 export const MAX_MENU = 6;
+/** A dataset fills its script's parameters from at most the 12 parameters a script may declare. */
+export const MAX_DATASET_ARGS = 12;
 export const SCREEN_SIZES = ['md', 'lg', 'xl'] as const;
 export const MENU_ICONS = ['plus', 'settings', 'layout-grid', 'list', 'package', 'download', 'terminal', 'refresh-cw', 'info'] as const;
 
@@ -39,7 +41,13 @@ export interface DatasetSpec {
   credentials?: CredentialUse[];
   /** The script lists local data only; Bosun asks the registry itself with the shared digest cache (`registry`). */
   runtime?: 'registry';
-  /** Level 29: a larger stdout cap for this dataset (1-8192 KiB; default 256 KiB). */
+  /**
+   * Script parameter -> a path into the widget's stored settings (`config.vm.usable_csv`). A caller that leaves the
+   * parameter out gets the value of the first widget instance of this type on the server (by creation), so the MCP
+   * tools and the REST route return the same rows as the screens. An explicit argument always wins.
+   */
+  args?: Record<string, string>;
+  /** Level 30: a larger stdout cap for this dataset (1-8192 KiB; default 256 KiB). */
   maxOutputKb?: number;
 }
 
@@ -95,11 +103,23 @@ export function validateDatasets(raw: unknown, scripts: Record<string, ScriptSpe
     if (!resources.ok) return fail(resources.error);
     const credentials = validateCredentialUses(d.credentials, where, kinds, new Set(Object.keys(scripts[d.script].params)));
     if (!credentials.ok) return fail(credentials.error);
+    let args: Record<string, string> | undefined;
+    if (d.args !== undefined) {
+      if (!isObj(d.args)) return fail(`${where}: "args" must map script parameters to settings`);
+      const argEntries = Object.entries(d.args);
+      if (argEntries.length > MAX_DATASET_ARGS) return fail(`${where}: "args" may map at most ${MAX_DATASET_ARGS} parameters`);
+      args = {};
+      for (const [name, path] of argEntries) {
+        if (!(name in scripts[d.script].params)) return fail(`${where}: the script "${d.script}" has no parameter "${name}"`);
+        if (typeof path !== 'string' || !path.startsWith('config.') || !FIELD_RE.test(path)) return fail(`${where}: args.${name} must be a setting such as "config.vm.usable_csv"`);
+        args[name] = path;
+      }
+    }
     if (d.runtime !== undefined && d.runtime !== 'registry') return fail(`${where}: "runtime" must be "registry"`);
     const runtime = d.runtime === 'registry' ? 'registry' as const : undefined;
     const maxOutputKb = d.maxOutputKb === undefined ? undefined : intIn(d.maxOutputKb, 1, MAX_DATASET_OUTPUT_KB, 256);
     if (maxOutputKb === null) return fail(`${where}: maxOutputKb must be a whole number from 1 to ${MAX_DATASET_OUTPUT_KB}`);
-    out[id] = { script: d.script, cacheSec, permission: d.permission, ...(target.value ? { target: target.value } : {}), ...(resources.value ? { resources: resources.value } : {}), ...(credentials.value ? { credentials: credentials.value } : {}), ...(runtime ? { runtime } : {}), ...(maxOutputKb !== undefined ? { maxOutputKb } : {}) };
+    out[id] = { script: d.script, cacheSec, permission: d.permission, ...(target.value ? { target: target.value } : {}), ...(resources.value ? { resources: resources.value } : {}), ...(credentials.value ? { credentials: credentials.value } : {}), ...(runtime ? { runtime } : {}), ...(args && Object.keys(args).length ? { args } : {}), ...(maxOutputKb !== undefined ? { maxOutputKb } : {}) };
   }
   return { ok: true, value: out };
 }

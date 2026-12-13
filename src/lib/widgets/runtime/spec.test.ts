@@ -206,6 +206,26 @@ describe('validateWidgetSpec', () => {
     expect(bad(s => { s.view = { type: 'text' }; }).ok).toBe(false);
   });
 
+  it('accepts a list row icon and link, and refuses ones that cannot become http(s)', () => {
+    expect(bad(s => { s.view.row.icon = '{icon}'; s.view.row.link = { url: '{webui}', label: 'Open WebUI' }; }).ok).toBe(true);
+    expect(bad(s => { s.view.row.icon = 'https://{host}/i.png'; s.view.row.link = { url: 'https://example.com/ui', label: 'Open' }; }).ok).toBe(true);
+    expect(bad(s => { s.view.row.icon = 'https://example.com/i.png'; }).ok).toBe(true);
+    for (const icon of ['javascript:alert(1)', 'javascript:{icon}', 'data:image/png;base64,AAAA', '//evil.example/i.png', '//evil.example/{icon}', 'icon.png', 'x'.repeat(301)]) {
+      expect(bad(s => { s.view.row.icon = icon; }).ok, icon).toBe(false);
+    }
+    for (const link of [
+      { url: 'javascript:alert(1)', label: 'Open' },
+      { url: 'javascript:{webui}', label: 'Open' },
+      { url: 'data:text/html,x', label: 'Open' },
+      { url: '//evil.example/x', label: 'Open' },
+      { url: '{webui}' },
+      { url: '{webui}', label: '' },
+      { url: `https://example.com/${'x'.repeat(300)}`, label: 'Open' },
+    ]) {
+      expect(bad(s => { s.view.row.link = link; }).ok, JSON.stringify(link)).toBe(false);
+    }
+  });
+
   it('sorts a table by raw column fields and opens a screen from a row', () => {
     const good = bad(s => {
       s.view = {

@@ -41,7 +41,7 @@ describe('Docker package scripts', () => {
     expect(r.stderr).toMatch(/Docker is not available/);
   });
 
-  it('ps prints only the listed fields, never the start command, labels or mounts (they can hold secrets)', () => {
+  it('ps prints only the listed fields and the six named labels, never the start command, other labels or mounts', () => {
     const fmt = script('ps.sh').match(/--format '([^']*)'/)?.[1] ?? '';
     expect(fmt).not.toBe('');
     expect(fmt).not.toMatch(/\{\{\s*json\s+\.\s*\}\}/);
@@ -49,8 +49,11 @@ describe('Docker package scripts', () => {
     expect(fields.length).toBeGreaterThan(0);
     for (const f of fields) expect(['ID', 'Names', 'Image', 'State', 'Status', 'Ports', 'CreatedAt', 'RunningFor']).toContain(f);
     expect(fmt).not.toMatch(/Command|Labels|Mounts|Networks/);
-    // Only the compose project and service labels, by name.
-    expect(Array.from(fmt.matchAll(/\.Label "([^"]+)"/g), m => m[1])).toEqual(['com.docker.compose.project', 'com.docker.compose.service']);
+    // Only the compose project/service labels and the WebUI/icon pairs, by name.
+    expect(Array.from(fmt.matchAll(/\.Label "([^"]+)"/g), m => m[1])).toEqual([
+      'com.docker.compose.project', 'com.docker.compose.service',
+      'bosun.webui', 'bosun.icon', 'net.unraid.docker.webui', 'net.unraid.docker.icon',
+    ]);
   });
 
   it.skipIf(!hasSh)('logs asks for the number of lines of the named container', () => {

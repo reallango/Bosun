@@ -157,7 +157,7 @@ export function validateParam(name: string, raw: unknown, where: string): Valida
     return { ok: true, value: { type: 'number', min: raw.min, max: raw.max, integer: raw.integer !== false, ...common, ...(dflt !== undefined ? { default: dflt as number } : {}) } };
   }
   if (raw.type === 'string') {
-    // Level 29: a string parameter may be a path, so the cap grew from 2000 to 4096 (the path cap the file manager uses).
+    // Level 30: a string parameter may be a path, so the cap grew from 2000 to 4096 (the path cap the file manager uses).
     const maxLength = intIn(raw.maxLength, 1, 4096, 200);
     if (maxLength === null) return fail(`${where}: "maxLength" of "${name}" must be 1-4096`);
     let values: string[] | undefined;
@@ -176,7 +176,7 @@ export function validateParam(name: string, raw: unknown, where: string): Valida
       pattern = raw.pattern;
     }
     if (!pattern && !values) return fail(`${where}: string parameter "${name}" needs an anchored "pattern" or a list of "values"`);
-    // Level 29: a path parameter may opt out of the default control-character refusal. It still cannot carry NUL,
+    // Level 30: a path parameter may opt out of the default control-character refusal. It still cannot carry NUL,
     // and the package must state an explicit pattern so the opt-in is visible at review time.
     let allowControl: boolean | undefined;
     if (raw.allowControl !== undefined) {

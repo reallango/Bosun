@@ -408,7 +408,7 @@ export type Block = (
    */
   | { type: 'terminal'; action: string; path?: string; label?: string; detail?: string; only?: Cond; empty?: string; when?: Cond }
   /**
-   * Level 29: a generic hierarchical browser over a dataset that lists one directory and takes a path parameter.
+   * Level 30: a generic hierarchical browser over a dataset that lists one directory and takes a path parameter.
    * Navigation, selection, clipboard, drag and drop, sorting and filtering are core; every row and toolbar action is
    * one of the widget's own actions (a `download`/`upload` action is a stream action).
    */

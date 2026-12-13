@@ -105,7 +105,7 @@ export type DataSpec =
   | ({
       /** Version 2: `script` names a package script that produces the data instead of an inline `command` (then empty); `args` gives its parameters from instance settings, `cacheSecFrom` takes the interval from one. */
       source: 'command'; as: RunAs; command: string; script?: string; args?: Record<string, string>; cacheSecFrom?: string; initialDelaySec?: number; commands?: Record<string, string>; parse: (typeof PARSERS)[number];
-      /** Level 29: a larger stdout cap for a dataset that must carry many rows (1-8192 KiB; default 256 KiB). */
+      /** Level 30: a larger stdout cap for a dataset that must carry many rows (1-8192 KiB; default 256 KiB). */
       maxOutputKb?: number;
       path?: string; map?: Record<string, string>; cacheSec: number; timeoutSec: number; permission: string;
     } & DataCommon);
@@ -131,7 +131,7 @@ export interface ActionSpec extends ActionCommandAliases {
    * `command` runs a command on the host; `terminal` opens an interactive terminal running a command of the package (see `terminal`);
    * `script` (version 2) runs the first of `variants` whose condition holds; `power` (level 19) runs Bosun's built-in
    * server restart/shutdown; `screen` opens one of the widget's screens; `display` (level 21; level 22 for a snapshot provider) runs a script that prints
-   * a remote display's endpoint, which core opens in a console page and exposes to MCP; `download`/`upload` (level 29)
+   * a remote display's endpoint, which core opens in a console page and exposes to MCP; `download`/`upload` (level 30)
    * stream bytes between the HTTP body and the script over the SSH channel (see `stream`).
    */
   kind: 'command' | 'terminal' | 'script' | 'screen' | 'power' | 'display' | 'download' | 'upload';
@@ -225,8 +225,12 @@ export interface ViewSpec {
   summary?: { label: string; where?: Cond; hideBelow?: WidgetSize }[];
   filter?: { fields: string[]; placeholder?: string; hideBelow?: WidgetSize };
   toggles?: { key: string; label: string; default: boolean; hideWhen: Cond; hideBelow?: WidgetSize }[];
-  /** `inline`: how many row actions show as buttons per size class (the rest go into the row's "more" menu); `subtitleHideBelow` hides the subtitle on small widgets. */
-  row?: { dot?: { field: string; colors: Record<string, (typeof DOT_COLORS)[number]> }; title: string; subtitle?: string; badge?: string; actions: string[]; fields?: FieldSpec[]; inline?: InlineActions; subtitleHideBelow?: WidgetSize };
+  /**
+   * `inline`: how many row actions show as buttons per size class (the rest go into the row's "more" menu); `subtitleHideBelow` hides the subtitle on small widgets.
+   * `icon` (level 30) is a template that resolves to an http(s) image URL, drawn before the title; `link` (level 30) is an
+   * external link button in the row, rendered only when its resolved URL is http(s).
+   */
+  row?: { dot?: { field: string; colors: Record<string, (typeof DOT_COLORS)[number]> }; title: string; subtitle?: string; badge?: string; icon?: string; link?: { url: string; label: string }; actions: string[]; fields?: FieldSpec[]; inline?: InlineActions; subtitleHideBelow?: WidgetSize };
   columns?: TableColumn[];
   /** A table can read a second list of the context and add its matching row to each base row (level 19). */
   join?: ViewJoin;
@@ -298,7 +302,7 @@ export const MAX_STREAM_BYTES = 8 * 1024 * 1024 * 1024;
 export const DEFAULT_STREAM_MAX_BYTES = 2 * 1024 * 1024 * 1024;
 
 /**
- * A stream action (level 29): its script writes bytes to stdout (`download`) or reads them from stdin (`upload`). Core
+ * A stream action (level 30): its script writes bytes to stdout (`download`) or reads them from stdin (`upload`). Core
  * connects the HTTP body to the SSH channel; the script never travels on stdin, so stdin is the file's alone.
  */
 export interface StreamSpec {
@@ -815,7 +819,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
   }
 
   if (raw.kind === 'download' || raw.kind === 'upload') {
-    // Level 29: the script's stdout (download) or stdin (upload) is the HTTP body. Core never buffers it and never sees
+    // Level 30: the script's stdout (download) or stdin (upload) is the HTTP body. Core never buffers it and never sees
     // the file's content in the audit log. POSIX only: a PowerShell script would need the file on stdin too, which is
     // where a Windows script travels, so a stream action with a .ps1 file is refused until a later level.
     if (!v2) return fail(`${where}: stream actions need spec version 2`);
@@ -976,6 +980,12 @@ function validateFields(raw: unknown, where: string): Validated<FieldSpec[]> {
   return { ok: true, value: out };
 }
 
+/** A literal http(s) URL, or a template that can become one at render time (`{webui}`, `https://{host}/icon.png`). */
+function isHttpUrlTemplate(value: string): boolean {
+  // The scheme must be literal http(s), or come from the data as the first token; `javascript:{x}` is neither.
+  return /^https?:\/\//i.test(value) || /^\{[A-Za-z_][A-Za-z0-9_.]*\}/.test(value);
+}
+
 function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false, rowTargetIds?: ReadonlySet<string>, kinds: ReadonlySet<string> = new Set(), allowGates = false): Validated<ViewSpec> {
   if (!isObj(raw)) return fail('"view" is required');
   if (raw.type !== 'list' && raw.type !== 'table' && raw.type !== 'text' && raw.type !== 'fields' && raw.type !== 'chart' && raw.type !== 'layout') {
@@ -1075,6 +1085,19 @@ function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false, 
         if (!v) return fail(`view.row.${k} must be text`);
         row[k] = v;
       }
+    }
+    if (raw.row.icon !== undefined) {
+      const icon = text(raw.row.icon, 300);
+      if (!icon || !isHttpUrlTemplate(icon)) return fail('view.row.icon must be an http(s) image URL or a template for one');
+      row.icon = icon;
+    }
+    if (raw.row.link !== undefined) {
+      if (!isObj(raw.row.link)) return fail('view.row.link needs "url" and "label"');
+      const url = text(raw.row.link.url, 300);
+      const label = text(raw.row.link.label, 40);
+      if (!url || !label) return fail('view.row.link needs "url" and "label"');
+      if (!isHttpUrlTemplate(url)) return fail('view.row.link.url must be an http(s) URL or a template for one');
+      row.link = { url, label };
     }
     if (raw.row.dot !== undefined) {
       const d = raw.row.dot;

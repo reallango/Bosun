@@ -19,11 +19,11 @@ function filesIn(folder: string, base = folder): Record<string, string> {
 
 describe('the File Manager package', () => {
   const m = validateManifest(raw);
-  it('has a valid manifest at widget API level 29', () => {
+  it('has a valid manifest at widget API level 30', () => {
     expect(m.ok, m.ok ? '' : m.error).toBe(true);
     if (!m.ok) return;
     expect(m.value.id).toBe('files');
-    expect(m.value.requires?.api).toBe(29);
+    expect(m.value.requires?.api).toBe(30);
   });
 
   it('ships every script and fragment it names', () => {

@@ -1,5 +1,5 @@
 /**
- * The generic hierarchical browser behind the `files` layout block (level 29). Pure: navigation history, selection,
+ * The generic hierarchical browser behind the `files` layout block (level 30). Pure: navigation history, selection,
  * clipboard, sorting, filtering and drag-target resolution. Nothing here knows what a file is beyond the item shape,
  * so another package can browse any tree (a container's layers, a bucket) with the same block.
  */

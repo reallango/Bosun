@@ -122,28 +122,28 @@
       "names": [
         "files"
       ],
-      "reason": "The generic \"files\" layout block (level 29) has the same word as the File Manager package id and widget type. Core knows only the block: navigation, selection, clipboard and drag-and-drop over a dataset that lists one folder. It performs no file operation and names no package script."
+      "reason": "The generic \"files\" layout block (level 30) has the same word as the File Manager package id and widget type. Core knows only the block: navigation, selection, clipboard and drag-and-drop over a dataset that lists one folder. It performs no file operation and names no package script."
     },
     {
       "file": "src/components/widgets/declarative/LayoutView.tsx",
       "names": [
         "files"
       ],
-      "reason": "The generic \"files\" layout block (level 29) has the same word as the File Manager package id and widget type. Core knows only the block: navigation, selection, clipboard and drag-and-drop over a dataset that lists one folder. It performs no file operation and names no package script."
+      "reason": "The generic \"files\" layout block (level 30) has the same word as the File Manager package id and widget type. Core knows only the block: navigation, selection, clipboard and drag-and-drop over a dataset that lists one folder. It performs no file operation and names no package script."
     },
     {
       "file": "src/components/widgets/declarative/layout-body.ts",
       "names": [
         "files"
       ],
-      "reason": "The generic \"files\" layout block (level 29) has the same word as the File Manager package id and widget type. Core knows only the block: navigation, selection, clipboard and drag-and-drop over a dataset that lists one folder. It performs no file operation and names no package script."
+      "reason": "The generic \"files\" layout block (level 30) has the same word as the File Manager package id and widget type. Core knows only the block: navigation, selection, clipboard and drag-and-drop over a dataset that lists one folder. It performs no file operation and names no package script."
     },
     {
       "file": "src/lib/widgets/runtime/files.ts",
       "names": [
         "files"
       ],
-      "reason": "The generic \"files\" layout block (level 29) has the same word as the File Manager package id and widget type. Core knows only the block: navigation, selection, clipboard and drag-and-drop over a dataset that lists one folder. It performs no file operation and names no package script."
+      "reason": "The generic \"files\" layout block (level 30) has the same word as the File Manager package id and widget type. Core knows only the block: navigation, selection, clipboard and drag-and-drop over a dataset that lists one folder. It performs no file operation and names no package script."
     },
     {
       "file": "src/lib/widgets/runtime/spec-v2.ts",
