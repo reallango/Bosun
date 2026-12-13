@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   archiveFormatAvailable, archiveFormatOptions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, isArchiveName, isTypingTarget, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes, isSameOrInside, joinPath, jobSuccessMessage,
-  normalizePath, parentPath, pathFromSearch, searchFilterArgs, selectedItems, setPathInSearch, sortItems, visibleItems,
+  gridIndex, normalizePath, parentPath, pathFromSearch, searchFilterArgs, selectedItems, setPathInSearch, sortItems, visibleItems,
   type FileItem,
 } from './files';
 import { validateWidgetSpec } from './spec';
@@ -298,5 +298,32 @@ describe('archive tools and job notices', () => {
     expect(jobSuccessMessage({ id: 'move_service' }, { path: '/a', to: '/dest' }, '/tmp')).toBe('Moved 1 item to /dest');
     expect(jobSuccessMessage({ id: 'archive_create' }, { name: 'backup.tar.gz' }, '/tmp')).toBe('Archive created: backup.tar.gz');
     expect(jobSuccessMessage({ id: 'other', label: 'Scan' }, {}, '/tmp')).toBe('Scan finished');
+  });
+});
+
+describe('grid keyboard movement', () => {
+  it('moves by one cell and wraps only at the edges', () => {
+    expect(gridIndex(4, 'ArrowLeft', 7, 3)).toBe(3);
+    expect(gridIndex(4, 'ArrowRight', 7, 3)).toBe(5);
+    expect(gridIndex(0, 'ArrowLeft', 7, 3)).toBe(0);
+    expect(gridIndex(6, 'ArrowRight', 7, 3)).toBe(6);
+  });
+
+  it('moves by a row and clamps a partial last row', () => {
+    expect(gridIndex(4, 'ArrowUp', 7, 3)).toBe(1);
+    expect(gridIndex(1, 'ArrowDown', 7, 3)).toBe(4);
+    expect(gridIndex(4, 'ArrowDown', 7, 3)).toBe(6);
+    expect(gridIndex(6, 'ArrowDown', 7, 3)).toBe(6);
+    expect(gridIndex(1, 'ArrowUp', 7, 3)).toBe(0);
+  });
+
+  it('handles one column, Home/End, empty lists and an unset cursor', () => {
+    expect(gridIndex(3, 'ArrowDown', 7, 1)).toBe(4);
+    expect(gridIndex(3, 'ArrowUp', 7, 1)).toBe(2);
+    expect(gridIndex(4, 'Home', 7, 3)).toBe(0);
+    expect(gridIndex(4, 'End', 7, 3)).toBe(6);
+    expect(gridIndex(-1, 'ArrowDown', 7, 3)).toBe(0);
+    expect(gridIndex(0, 'ArrowDown', 0, 3)).toBe(-1);
+    expect(gridIndex(0, 'ArrowDown', 7, 0)).toBe(1);
   });
 });

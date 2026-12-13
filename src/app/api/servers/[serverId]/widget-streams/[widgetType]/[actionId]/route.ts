@@ -9,7 +9,7 @@ import { loadWidgetSpec, RuntimeError, type LoadedSpec } from '@/lib/widgets/run
 import { widgetTypeApiProblem } from '@/lib/widgets/package-api-level';
 import { resolveTarget, TargetError } from '@/lib/widgets/runtime/resource-check';
 import {
-  contentDisposition, MAX_HEADER_BYTES, parseStreamHeader, prepareStreamAction, streamContentType, streamCsp,
+  contentDisposition, MAX_HEADER_BYTES, parseStreamError, parseStreamHeader, prepareStreamAction, streamContentType, streamCsp, streamErrorStatus,
   StreamError, type PreparedStream,
 } from '@/lib/widgets/runtime/stream';
 import { openStreamSession, type StreamSession } from '@/lib/ssh/stream';
@@ -143,7 +143,14 @@ export async function GET(request: NextRequest, { params }: { params: Promise<Ro
     };
 
     const head = await takeUntilNewline(MAX_HEADER_BYTES);
-    const header = parseStreamHeader(head.toString('utf8'));
+    const firstLine = head.toString('utf8');
+    const scriptError = parseStreamError(firstLine);
+    if (scriptError) {
+      void session.kill();
+      const { status, code } = streamErrorStatus(scriptError);
+      throw new StreamError(scriptError.slice(0, 300), status, code);
+    }
+    const header = parseStreamHeader(firstLine);
     const prefix = header ? Buffer.alloc(0) : head;
     const name = header?.name || prepared.name;
     const type = streamContentType(header, prepared.action);

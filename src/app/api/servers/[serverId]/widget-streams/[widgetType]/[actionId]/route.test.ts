@@ -5,6 +5,7 @@ import { NextRequest } from 'next/server';
 const h = vi.hoisted(() => ({
   exitCode: 17,
   stdout: '{"error":"exists"}\n',
+  auto: false,
   session: null as unknown,
 }));
 
@@ -22,6 +23,18 @@ vi.mock('@/lib/widgets/runtime/execute', () => ({
         id: 'upload', kind: 'upload', permission: 'files.write', as: 'shell', command: '', timeoutSec: 60,
         params: {}, result: 'none', after: 'none',
         stream: { script: 'upload', maxBytes: 1024, timeoutSec: 60, conflictExitCode: 17 },
+      }, {
+        id: 'download', kind: 'download', permission: 'files.read', as: 'shell', command: '', timeoutSec: 60,
+        params: {}, result: 'none', after: 'none',
+        stream: { script: 'download', maxBytes: 1024, timeoutSec: 60 },
+      }, {
+        id: 'preview_stream', kind: 'download', permission: 'files.read', as: 'shell', command: '', timeoutSec: 60,
+        params: {}, result: 'none', after: 'none',
+        stream: { script: 'download', maxBytes: 1024, timeoutSec: 60 },
+      }, {
+        id: 'download_archive', kind: 'download', permission: 'files.read', as: 'shell', command: '', timeoutSec: 60,
+        params: {}, result: 'none', after: 'none',
+        stream: { script: 'download', maxBytes: 1024, timeoutSec: 60 },
       }],
       scripts: {},
     },
@@ -43,9 +56,10 @@ vi.mock('@/lib/ssh/stream', () => ({
   openStreamSession: async () => h.session,
 }));
 
-import { PUT } from './route';
+import { GET, PUT } from './route';
 
 const params = { params: Promise.resolve({ serverId: 's1', widgetType: 'files', actionId: 'upload' }) };
+const downloadParams = { params: Promise.resolve({ serverId: 's1', widgetType: 'files', actionId: 'download' }) };
 
 function session() {
   const stream = new EventEmitter() as EventEmitter & {
@@ -60,12 +74,14 @@ function session() {
     if (h.stdout) stream.emit('data', Buffer.from(h.stdout));
     finish({ exitCode: h.exitCode, timedOut: false, aborted: false });
   };
+  if (h.auto) setTimeout(() => { if (h.stdout) stream.emit('data', Buffer.from(h.stdout)); }, 0);
   return { stream, done, touch: () => undefined, kill: async () => undefined };
 }
 
 beforeEach(() => {
   h.exitCode = 17;
   h.stdout = '{"error":"exists"}\n';
+  h.auto = false;
   h.session = session();
 });
 
@@ -88,5 +104,34 @@ describe('widget stream upload result', () => {
     const res = await PUT(req, params);
     expect(res.status).toBe(502);
     expect(await res.json()).toEqual({ error: { message: 'cannot save the upload', code: 'STREAM_FAILED' } });
+  });
+});
+
+describe('widget stream download errors', () => {
+  it('fails a missing file before sending download headers for download, preview_stream and download_archive', async () => {
+    for (const actionId of ['download', 'preview_stream', 'download_archive']) {
+      h.auto = true;
+      h.exitCode = 1;
+      h.session = session();
+      h.stdout = '{"error":"/tmp/fmt/missing.txt does not exist"}\n';
+      const res = await GET(
+        new NextRequest(`https://bosun.test/api/servers/s1/widget-streams/files/${actionId}?path=%2Ftmp%2Fmissing.txt`),
+        { params: Promise.resolve({ serverId: 's1', widgetType: 'files', actionId }) },
+      );
+      expect(res.status).toBe(404);
+      expect(res.headers.get('content-disposition')).toBeNull();
+      expect(await res.json()).toEqual({ error: { message: '/tmp/fmt/missing.txt does not exist', code: 'NOT_FOUND' } });
+    }
+  });
+
+  it('fails a path outside the jail with 403 before sending download headers', async () => {
+    h.auto = true;
+    h.exitCode = 1;
+    h.session = session();
+    h.stdout = '{"error":"/tmp/outside/secret.txt is outside the allowed folder"}\n';
+    const res = await GET(new NextRequest('https://bosun.test/api/servers/s1/widget-streams/files/download?path=%2Ftmp%2Foutside%2Fsecret.txt'), downloadParams);
+    expect(res.status).toBe(403);
+    expect(res.headers.get('content-disposition')).toBeNull();
+    expect(await res.json()).toEqual({ error: { message: '/tmp/outside/secret.txt is outside the allowed folder', code: 'FORBIDDEN' } });
   });
 });

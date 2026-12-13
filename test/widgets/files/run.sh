@@ -43,6 +43,7 @@ check() { # label expected-exit actual-exit
   if [ "$2" != "$3" ]; then fail_now "$1: exit $3 (wanted $2)"; fi
 }
 hash_of() { "$NODE" "$HERE/helpers.js" sha256 "$1"; }
+is_busybox() { case "${SH:-sh}" in *busybox*) return 0 ;; *) return 1 ;; esac; }
 
 
 # optional archive tools: the dataset reports exactly what command -v finds
@@ -171,6 +172,72 @@ BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
 run_sh "$BIN/delete.sh" > "$OUT/delete.json" 2> "$OUT/delete.err"; check delete 0 $?
 grep -q 'Deleted 2 items' "$OUT/delete.json" || fail_now 'delete message'
 unset BOSUN_PARAM_paths BOSUN_PARAM_jail
+
+# delete is non-recursive by default: empty folders go, non-empty folders need recursive
+mkdir "$ROOT/delete-empty" "$ROOT/delete-nonempty"
+printf 'keep\n' > "$ROOT/delete-nonempty/child"
+BOSUN_PARAM_path="$ROOT/delete-empty"; export BOSUN_PARAM_path
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/delete.sh" > "$OUT/delete-empty.json" 2> "$OUT/delete-empty.err"; check delete-empty 0 $?
+[ ! -e "$ROOT/delete-empty" ] || fail_now 'empty folder was not deleted'
+BOSUN_PARAM_path="$ROOT/delete-nonempty"; export BOSUN_PARAM_path
+run_sh "$BIN/delete.sh" > "$OUT/delete-nonempty.json" 2> "$OUT/delete-nonempty.err"; check delete-nonempty 1 $?
+grep -q 'not empty; delete it recursively' "$OUT/delete-nonempty.err" || fail_now 'non-empty delete message'
+[ -f "$ROOT/delete-nonempty/child" ] || fail_now 'non-recursive delete removed a non-empty folder'
+BOSUN_PARAM_recursive=true; export BOSUN_PARAM_recursive
+run_sh "$BIN/delete.sh" > "$OUT/delete-recursive.json" 2> "$OUT/delete-recursive.err"; check delete-recursive 0 $?
+[ ! -e "$ROOT/delete-nonempty" ] || fail_now 'recursive delete left the folder'
+unset BOSUN_PARAM_path BOSUN_PARAM_recursive BOSUN_PARAM_jail
+
+# multi-path delete continues past a missing path and reports it
+printf 'gone\n' > "$ROOT/delete-present"
+BOSUN_PARAM_paths="$ROOT/delete-present
+$ROOT/delete-missing"; export BOSUN_PARAM_paths
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/delete.sh" > "$OUT/delete-missing.json" 2> "$OUT/delete-missing.err"; check delete-missing 0 $?
+grep -q 'Deleted 1 item, 1 not found' "$OUT/delete-missing.json" || fail_now 'multi delete missing message'
+[ ! -e "$ROOT/delete-present" ] || fail_now 'multi delete skipped the existing item'
+BOSUN_PARAM_paths="$ROOT/delete-missing"; export BOSUN_PARAM_paths
+run_sh "$BIN/delete.sh" > "$OUT/delete-all-missing.json" 2> "$OUT/delete-all-missing.err"; check delete-all-missing 1 $?
+grep -q 'does not exist' "$OUT/delete-all-missing.err" || fail_now 'all-missing delete message'
+unset BOSUN_PARAM_paths BOSUN_PARAM_jail
+
+# copy and move: conflict=skip with every item skipped succeeds with a message
+mkdir "$ROOT/skip-copy" "$ROOT/skip-move"
+printf 'copy source\n' > "$ROOT/skip-copy/a"
+printf 'move source\n' > "$ROOT/skip-move/a"
+printf 'existing\n' > "$ROOT/sub/a"
+BOSUN_PARAM_paths="$ROOT/skip-copy/a"; export BOSUN_PARAM_paths
+BOSUN_PARAM_to="$ROOT/sub"; export BOSUN_PARAM_to
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+BOSUN_PARAM_conflict=skip; export BOSUN_PARAM_conflict
+BOSUN_PARAM_overwrite=false; export BOSUN_PARAM_overwrite
+run_sh "$BIN/copy.sh" > "$OUT/copy-skip-all.json" 2> "$OUT/copy-skip-all.err"; check copy-skip-all 0 $?
+grep -q 'Nothing to copy: every name already exists in the destination' "$OUT/copy-skip-all.json" || fail_now 'copy skip-all message'
+[ -f "$ROOT/skip-copy/a" ] || fail_now 'copy skip-all removed the source'
+BOSUN_PARAM_paths="$ROOT/skip-move/a"; export BOSUN_PARAM_paths
+run_sh "$BIN/move.sh" > "$OUT/move-skip-all.json" 2> "$OUT/move-skip-all.err"; check move-skip-all 0 $?
+grep -q 'Nothing to move: every name already exists in the destination' "$OUT/move-skip-all.json" || fail_now 'move skip-all message'
+[ -f "$ROOT/skip-move/a" ] || fail_now 'move skip-all removed the source'
+
+# skip-some copies/moves the free name and reports one item
+mkdir "$ROOT/skip-copy-some" "$ROOT/skip-move-some" "$ROOT/skip-dest" "$ROOT/skip-dest-move"
+printf 'a\n' > "$ROOT/skip-copy-some/a"; printf 'b\n' > "$ROOT/skip-copy-some/b"
+printf 'a\n' > "$ROOT/skip-move-some/a"; printf 'b\n' > "$ROOT/skip-move-some/b"
+printf 'existing\n' > "$ROOT/skip-dest/a"; printf 'existing\n' > "$ROOT/skip-dest-move/a"
+BOSUN_PARAM_paths="$ROOT/skip-copy-some/a
+$ROOT/skip-copy-some/b"; export BOSUN_PARAM_paths
+BOSUN_PARAM_to="$ROOT/skip-dest"; export BOSUN_PARAM_to
+run_sh "$BIN/copy.sh" > "$OUT/copy-skip-some.json" 2> "$OUT/copy-skip-some.err"; check copy-skip-some 0 $?
+grep -q 'Copied 1 item' "$OUT/copy-skip-some.json" || fail_now 'copy skip-some message'
+[ -f "$ROOT/skip-dest/b" ] || fail_now 'copy skip-some did not copy the free name'
+BOSUN_PARAM_paths="$ROOT/skip-move-some/a
+$ROOT/skip-move-some/b"; export BOSUN_PARAM_paths
+BOSUN_PARAM_to="$ROOT/skip-dest-move"; export BOSUN_PARAM_to
+run_sh "$BIN/move.sh" > "$OUT/move-skip-some.json" 2> "$OUT/move-skip-some.err"; check move-skip-some 0 $?
+grep -q 'Moved 1 item' "$OUT/move-skip-some.json" || fail_now 'move skip-some message'
+[ -f "$ROOT/skip-dest-move/b" ] || fail_now 'move skip-some did not move the free name'
+unset BOSUN_PARAM_paths BOSUN_PARAM_to BOSUN_PARAM_jail BOSUN_PARAM_conflict BOSUN_PARAM_overwrite
 
 # upload, then download the uploaded bytes
 printf 'uploaded body\n' > "$OUT/upload.body"
@@ -470,8 +537,11 @@ single" || fail_now 'download archive single header/body'
 unset BOSUN_PARAM_path BOSUN_PARAM_jail
 
 # a cancelled archive removes its temporary file at once (TERM trap), and a later listing removes a temp left by a
-# job whose pid is gone. The fake tar keeps the archive running long enough to cancel it.
-mkdir -p "$ROOT/fakebin" "$ROOT/home"
+# job whose pid is gone. The fake tar keeps the archive running long enough to cancel it. BusyBox always runs its
+# built-in tar applet, even with a fake tar first in PATH, so this fake-process test is for the system shell only.
+mkdir -p "$ROOT/home"
+if ! is_busybox; then
+mkdir -p "$ROOT/fakebin"
 cat > "$ROOT/fakebin/tar" <<'EOF'
 #!/bin/sh
 trap 'exit 143' HUP INT TERM
@@ -511,6 +581,7 @@ set -- "$ROOT"/.bosun-archive.*
 unset BOSUN_JOB_ID BOSUN_PARAM_path BOSUN_PARAM_dir BOSUN_PARAM_name BOSUN_PARAM_format BOSUN_PARAM_jail
 PATH=$old_path; export PATH
 rm -rf "$ROOT/fakebin"
+fi
 
 # a temp whose job pid is dead is removed by list; a live job's temp is kept.
 live_job=22222222-2222-4222-8222-222222222222

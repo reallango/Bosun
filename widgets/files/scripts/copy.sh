@@ -13,8 +13,10 @@ check_dest "$to" || die "$ERR"
 folder=$CHECKED
 if [ ! -d "$folder" ] || [ -L "$folder" ]; then die "the destination is not a folder"; fi
 n=0
+seen=0
 copy_one() {
   line=$1
+  seen=$((seen + 1))
   check_item "$line" || die "$ERR"
   src=$CHECKED
   check_dest "$folder/${src##*/}" || die "$ERR"
@@ -46,6 +48,11 @@ else
 ${BOSUN_PARAM_paths:-}
 EOF
 fi
-[ "$n" -gt 0 ] || die "choose at least one item"
+[ "$seen" -gt 0 ] || die "choose at least one item"
+if [ "$n" = 0 ]; then
+  msg="Nothing to copy: every name already exists in the destination"
+  printf '{"ok":true,"count":0,"message":%s}\n' "$(json_str "$msg")"
+  exit 0
+fi
 if [ "$n" = 1 ]; then msg="Copied 1 item"; else msg="Copied $n items"; fi
 printf '{"ok":true,"count":%s,"message":%s}\n' "$n" "$(json_str "$msg")"

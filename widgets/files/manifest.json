@@ -615,7 +615,7 @@
               },
               "recursive": {
                 "type": "boolean",
-                "default": true
+                "default": false
               }
             },
             "timeoutSec": 30,
@@ -1369,7 +1369,7 @@
               },
               "recursive": {
                 "type": "boolean",
-                "default": true
+                "default": false
               }
             },
             "timeoutSec": 30,
@@ -2321,7 +2321,7 @@
               },
               "recursive": {
                 "type": "boolean",
-                "default": true
+                "default": false
               }
             },
             "files": {
@@ -2910,7 +2910,7 @@
               },
               "recursive": {
                 "type": "boolean",
-                "default": true
+                "default": false
               }
             },
             "files": {

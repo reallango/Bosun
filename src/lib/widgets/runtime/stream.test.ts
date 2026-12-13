@@ -5,7 +5,7 @@ import os from 'os';
 import path from 'path';
 import { DEFAULT_STREAM_MAX_BYTES, MAX_STREAM_BYTES, validateWidgetSpec } from './spec';
 import { buildStreamInvocation } from './script-run';
-import { contentDisposition, nameHint, parseStreamHeader, streamContentType, streamCsp } from './stream';
+import { contentDisposition, nameHint, parseStreamError, parseStreamHeader, streamContentType, streamCsp, streamErrorStatus } from './stream';
 
 const perms = ['files.view', 'files.read', 'files.write'];
 
@@ -206,5 +206,21 @@ describe.skipIf(!hasSh)('the launcher keeps stdin free', () => {
     const r = run('#!/bin/sh\nexit 7\n', {}, '');
     expect(r.status).toBe(7);
     expect(r.leftovers).toEqual([]);
+  });
+});
+
+describe('stream error lines', () => {
+  it('recognizes a JSON error line but not a header or arbitrary text', () => {
+    expect(parseStreamError('{"error":"/tmp/x does not exist"}')).toBe('/tmp/x does not exist');
+    expect(parseStreamError('{"error":"nope","name":"x"}')).toBeNull();
+    expect(parseStreamError('{"name":"x.txt"}')).toBeNull();
+    expect(parseStreamError('plain body')).toBeNull();
+    expect(parseStreamError('{"error":42}')).toBeNull();
+  });
+
+  it('maps missing and out-of-jail messages to the right HTTP answer', () => {
+    expect(streamErrorStatus('/tmp/x does not exist')).toEqual({ status: 404, code: 'NOT_FOUND' });
+    expect(streamErrorStatus('/tmp/x is outside the allowed folder')).toEqual({ status: 403, code: 'FORBIDDEN' });
+    expect(streamErrorStatus('cannot read the file')).toEqual({ status: 400, code: 'STREAM_FAILED' });
   });
 });

@@ -369,6 +369,22 @@ export function filesReducer(state: FilesState, action: FilesAction): FilesState
 }
 
 /** The selected items of a listing, in listing order. */
+/** Move a grid cursor by one cell. `columns` is the measured grid width; the result is always a valid index. */
+export type GridMoveKey = 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown' | 'Home' | 'End';
+
+export function gridIndex(current: number, key: GridMoveKey, length: number, columns: number): number {
+  if (length <= 0) return -1;
+  const cols = Math.max(1, Math.floor(columns) || 1);
+  const at = current >= 0 && current < length ? current : -1;
+  if (key === 'Home') return 0;
+  if (key === 'End') return length - 1;
+  if (at < 0) return 0;
+  if (key === 'ArrowLeft') return Math.max(0, at - 1);
+  if (key === 'ArrowRight') return Math.min(length - 1, at + 1);
+  if (key === 'ArrowUp') return Math.max(0, at - cols);
+  return Math.min(length - 1, at + cols);
+}
+
 export function selectedItems(items: readonly FileItem[], selection: readonly string[]): FileItem[] {
   const set = new Set(selection);
   return items.filter(item => set.has(item.name));

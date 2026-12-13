@@ -10,7 +10,7 @@ import type { Block } from '@/lib/widgets/runtime/spec-v2';
 import type { ViewContext } from '@/lib/widgets/runtime/layout';
 import type { PublicActionLike } from '@/lib/widgets/runtime/layout';
 import {
-  archiveFormatAvailable, archiveFormatOptions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes as bytes, isArchiveName, isTypingTarget, jobSuccessMessage, joinPath, normalizePath, parentPath, pathFromSearch,
+  archiveFormatAvailable, archiveFormatOptions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes as bytes, gridIndex, isArchiveName, isTypingTarget, jobSuccessMessage, joinPath, normalizePath, parentPath, pathFromSearch, type GridMoveKey,
   searchFilterArgs, selectedItems, setPathInSearch, visibleItems, type ArchiveFormat, type ArchiveTools, type FileItem, type FileListing, type FileSort,
 } from '@/lib/widgets/runtime/files';
 import { humanJobMessage, stripErrorMarkers } from '@/lib/widgets/runtime/job-message';
@@ -125,6 +125,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const [searchError, setSearchError] = useState<string | null>(null);
   const [sizeSheet, setSizeSheet] = useState<{ path: string; items: FileItem[] } | null>(null);
   const [pdfError, setPdfError] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
   const [pasteConflict, setPasteConflict] = useState<{ action: PublicActionLike; clip: { names: string[]; source: string; mode: 'copy' | 'cut' }; dest: string; conflicts: string[] } | null>(null);
   const [toolbarMenu, setToolbarMenu] = useState<{ x: number; y: number } | null>(null);
   const [pendingSelect, setPendingSelect] = useState<{ path: string; name: string } | null>(null);
@@ -358,7 +359,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const isImage = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(ext);
   const isPdf = ext === 'pdf';
   const isArchive = isArchiveName(sheet?.item.name ?? '');
-  useEffect(() => { setPdfError(false); }, [sheet?.item.name, sheet?.mode]);
+  useEffect(() => { setPdfError(false); setPreviewError(null); }, [sheet?.item.name, sheet?.mode]);
   useEffect(() => {
     if (!sheet || sheet.mode !== 'preview' || !isArchive || !block.archiveList || !loadDataset) { setArchiveItems(null); return; }
     let live = true;
@@ -373,15 +374,10 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     if (!sheet || sheet.mode !== 'preview' || !previewUrl || isImage || isPdf) { setSheetText(null); return; }
     const ctrl = new AbortController();
     setSheetBusy(true);
-    void fetch(previewUrl, { signal: ctrl.signal })
+    void fetchWithAuth(previewUrl, { signal: ctrl.signal })
       .then(async r => {
         if (r.ok) return r.arrayBuffer();
-        let message = `HTTP ${r.status}`;
-        try {
-          const body = await r.json() as { error?: string | { message?: string } };
-          message = typeof body.error === 'string' ? body.error : body.error?.message || message;
-        } catch { /* not JSON */ }
-        throw new Error(message);
+        throw new Error(await streamErrorMessage(r));
       })
       .then(buf => {
         const bytes = new Uint8Array(buf.slice(0, 256 * 1024));
@@ -438,17 +434,52 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     }
   };
 
-  const download = (item?: FileItem | null) => {
+  const streamErrorMessage = async (res: Response): Promise<string> => {
+    let message = `HTTP ${res.status}`;
+    try {
+      const body = await res.json() as { error?: string | { message?: string } };
+      message = typeof body.error === 'string' ? body.error : body.error?.message || message;
+    } catch { /* not JSON */ }
+    return message;
+  };
+
+  const downloadName = (res: Response, fallback: string): string => {
+    const header = res.headers.get('Content-Disposition') ?? '';
+    const encoded = /filename\*=UTF-8''([^;]+)/i.exec(header);
+    if (encoded) { try { return decodeURIComponent(encoded[1]); } catch { /* use fallback */ } }
+    const plain = /filename="([^"]*)"/i.exec(header);
+    return plain?.[1] || fallback;
+  };
+
+  const download = async (item?: FileItem | null) => {
     const action = actionOf(block.download);
     if (!action || !serverId || !widgetType) { setNotice('No download action is configured.'); return; }
     const target = item ?? (single ?? null);
     const url = streamUrl(action, target);
-    const a = document.createElement('a');
-    a.href = url;
-    a.rel = 'noopener';
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
+    try {
+      const res = await fetchWithAuth(url);
+      if (!res.ok) { setNotice(await streamErrorMessage(res)); return; }
+      const objectUrl = URL.createObjectURL(await res.blob());
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = downloadName(res, target?.name ?? 'download');
+      a.rel = 'noopener';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'The download failed');
+    }
+  };
+
+  const explainPreviewFailure = async (url: string) => {
+    try {
+      const res = await fetchWithAuth(url);
+      setPreviewError(res.ok ? 'Could not preview this file.' : await streamErrorMessage(res));
+    } catch {
+      setPreviewError('Could not preview this file.');
+    }
   };
 
   const uploadUrl = (action: PublicActionLike, file: File, overwrite: boolean, conflict = ''): string => {
@@ -562,6 +593,18 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     setSizeSheet({ path, items: data?.items ?? [] });
   };
 
+  const gridColumns = (): number => {
+    const rows = gridRef.current?.querySelectorAll<HTMLElement>('[data-name]');
+    if (!rows?.length) return 1;
+    const top = rows[0].offsetTop;
+    let columns = 0;
+    for (const row of Array.from(rows)) {
+      if (row.offsetTop !== top) break;
+      columns += 1;
+    }
+    return Math.max(1, columns || rows.length);
+  };
+
   const onKeyDown = (e: React.KeyboardEvent) => {
     const target = e.target as HTMLElement | null;
     if (isTypingTarget(target ? { tagName: target.tagName, isContentEditable: target.isContentEditable } : null)) return;
@@ -574,13 +617,23 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     if (e.key === 'Enter' && single) { e.preventDefault(); openItem(single); return; }
     if (e.key === 'F2' && single && block.rename) { e.preventDefault(); setPrompt({ kind: 'rename', item: single, value: single.name }); return; }
     if (e.key === 'Delete' && state.selection.length && block.delete) { e.preventDefault(); promptDelete(); return; }
+    const gridKey = e.key as GridMoveKey;
+    if (state.look === 'grid' && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(gridKey)) {
+      if (!order.length) return;
+      e.preventDefault();
+      const at = single ? order.indexOf(single.name) : -1;
+      const next = gridIndex(at, gridKey, order.length, gridColumns());
+      const item = shown[next];
+      if (item) { dispatch({ type: 'click', name: item.name, order, shift: e.shiftKey }); focusRow(item.name); }
+      return;
+    }
     if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
       if (!order.length) return;
       e.preventDefault();
       const at = single ? order.indexOf(single.name) : -1;
       const next = e.key === 'ArrowDown' ? Math.min(order.length - 1, at + 1) : Math.max(0, at - 1);
       const item = shown[next];
-      if (item) { dispatch({ type: 'click', name: item.name, order }); focusRow(item.name); }
+      if (item) { dispatch({ type: 'click', name: item.name, order, shift: e.shiftKey }); focusRow(item.name); }
     }
   };
 
@@ -588,6 +641,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     requestAnimationFrame(() => {
       const el = gridRef.current?.querySelector<HTMLElement>(`[data-name="${CSS.escape(name)}"]`);
       el?.focus();
+      el?.scrollIntoView?.({ block: 'nearest', inline: 'nearest' });
     });
   };
 
@@ -700,7 +754,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
       }
       if (!folder) {
         add(block.edit, 'Edit', <Pencil className="size-3.5" aria-hidden />, a => run(a, item));
-        add(block.download, 'Download', <Download className="size-3.5" aria-hidden />, () => download(item));
+        add(block.download, 'Download', <Download className="size-3.5" aria-hidden />, () => { void download(item); });
       }
       add(block.rename, 'Rename', <Pencil className="size-3.5" aria-hidden />, () => setPrompt({ kind: 'rename', item, value: item.name }));
     }
@@ -943,16 +997,17 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
               <button type="button" className={buttonClass} onClick={() => setSheet({ ...sheet, mode: 'details' })}>Details</button>
               <button type="button" className={buttonClass} onClick={() => void navigator.clipboard?.writeText(joinPath(state.path, sheet.item.name))}>Copy path</button>
               {previewAction && previewUrl && <a href={previewUrl} target="_blank" rel="noopener noreferrer" className={buttonClass}>Open in new tab</a>}
-              {block.download && <button type="button" className={buttonClass} onClick={() => download(sheet.item)}>Download</button>}
+              {block.download && <button type="button" className={buttonClass} onClick={() => { void download(sheet.item); }}>Download</button>}
               {block.terminal && <button type="button" className={buttonClass} onClick={() => { const a = actionOf(block.terminal); if (a) run(a, sheet.item); }}>Open terminal here</button>}
             </div>
             {sheet.mode === 'preview' ? (
               <div className="min-h-0 flex-1 overflow-auto rounded border border-border p-2">
                 {!previewAction && <p className="text-xs text-muted-foreground">No preview action is configured.</p>}
-                {previewAction && isImage && previewUrl && <img src={previewUrl} alt={sheet.item.name} className="max-h-[70vh] max-w-full object-contain" />}
-                {previewAction && isPdf && previewUrl && (
+                {previewError && <p role="alert" className="rounded border border-destructive/30 bg-destructive/10 px-2 py-1 text-xs text-destructive">{previewError}</p>}
+                {previewAction && isImage && previewUrl && !previewError && <img src={previewUrl} alt={sheet.item.name} className="max-h-[70vh] max-w-full object-contain" onError={() => void explainPreviewFailure(previewUrl)} />}
+                {previewAction && isPdf && previewUrl && !previewError && (
                   <>
-                    <iframe src={previewUrl} title={sheet.item.name} className="h-[70vh] w-full" onError={() => setPdfError(true)} />
+                    <iframe src={previewUrl} title={sheet.item.name} className="h-[70vh] w-full" onError={() => { setPdfError(true); void explainPreviewFailure(previewUrl); }} />
                     <PdfPreviewHint failed={pdfError} />
                   </>
                 )}

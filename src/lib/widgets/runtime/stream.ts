@@ -124,6 +124,26 @@ export function parseStreamHeader(line: string): StreamHeader | null {
   }
 }
 
+/** A failed script prints one JSON line (`{"error":"..."}`) before it exits; that is an error, never file content. */
+export function parseStreamError(line: string): string | null {
+  const text = line.trim();
+  if (!text.startsWith('{')) return null;
+  try {
+    const raw = JSON.parse(text) as Record<string, unknown>;
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw) || raw.name !== undefined) return null;
+    return typeof raw.error === 'string' && raw.error.trim() ? raw.error : null;
+  } catch {
+    return null;
+  }
+}
+
+/** The HTTP answer for a script error line, before any download headers or body bytes are sent. */
+export function streamErrorStatus(message: string): { status: number; code: string } {
+  if (/does not exist|not found/i.test(message)) return { status: 404, code: 'NOT_FOUND' };
+  if (/outside the allowed folder|outside the jail/i.test(message)) return { status: 403, code: 'FORBIDDEN' };
+  return { status: 400, code: 'STREAM_FAILED' };
+}
+
 /** A header line is small; anything longer than this is body, not a header. */
 export const MAX_HEADER_BYTES = 4096;
 

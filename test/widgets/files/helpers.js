@@ -90,9 +90,10 @@ function checkOk(files) {
 function checkCapabilities(file) {
   const d = readJson(file);
   if (d.ok !== true) fail(`${file}: ${JSON.stringify(d)}`);
+  const shell = (process.env.SH || 'sh').trim().split(/\s+/);
   for (const name of ['zip', 'tar', 'gzip', 'unzip']) {
     if (typeof d[name] !== 'boolean') fail(`${file}: ${name} is not a boolean`);
-    const found = spawnSync('sh', ['-c', `command -v ${name} >/dev/null 2>&1`]).status === 0;
+    const found = spawnSync(shell[0], [...shell.slice(1), '-c', `command -v ${name} >/dev/null 2>&1`]).status === 0;
     if (d[name] !== found) fail(`${file}: ${name} is ${d[name]}, command -v says ${found}`);
   }
 }
