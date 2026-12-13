@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useMemo, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   Archive, ArrowLeft, ArrowRight, ArrowUp, Check, Clipboard, Copy, Download, Eye, File, FilePlus, Folder, Info,
@@ -14,6 +14,7 @@ import {
   searchFilterArgs, selectedItems, setPathInSearch, visibleItems, type ArchiveFormat, type ArchiveTools, type FileItem, type FileListing, type FileSort,
 } from '@/lib/widgets/runtime/files';
 import { humanJobMessage, stripErrorMarkers } from '@/lib/widgets/runtime/job-message';
+import { claimActiveFilesBlock, isActiveFilesBlock, releaseFilesBlock } from '@/lib/widgets/runtime/files-active-block';
 import { useWidgetSize } from '@/components/dashboard/widget-size';
 import { FilesContextMenu } from './FilesContextMenu';
 import { PdfPreviewFallback, PdfPreviewHint } from './PdfPreviewHint';
@@ -65,6 +66,8 @@ function itemRow(item: FileItem, path: string): Record<string, unknown> {
  * tree of containers or buckets with the same block.
  */
 export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: ViewContext; ui: LayoutUi }) {
+  const blockId = useId();
+  const promptTitleId = `${blockId}-prompt-title`;
   const serverId = ui.serverId ?? '';
   const widgetType = ui.widgetType ?? '';
   const fill = useWidgetFill();
@@ -109,8 +112,38 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const gridRef = useRef<HTMLDivElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const pdfFrameRef = useRef<HTMLIFrameElement | null>(null);
-  const pdfCheckTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pdfCheckTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
+  const pdfOpenedAt = useRef(0);
+  const returnFocus = useRef<HTMLElement | null>(null);
   const lastPath = useRef(state.path);
+  const promptWasOpen = useRef(false);
+
+  useEffect(() => {
+    const onFocusIn = (event: FocusEvent) => {
+      const target = event.target as HTMLElement | null;
+      if (!target || !rootRef.current?.contains(target) || target.closest('[role="dialog"]')) return;
+      returnFocus.current = target;
+    };
+    document.addEventListener('focusin', onFocusIn, true);
+    return () => document.removeEventListener('focusin', onFocusIn, true);
+  }, []);
+
+  useEffect(() => {
+    if (state.selection.length) claimActiveFilesBlock(blockId);
+    else releaseFilesBlock(blockId);
+  }, [blockId, state.selection.length]);
+
+  useEffect(() => () => releaseFilesBlock(blockId), [blockId]);
+
+  useEffect(() => {
+    if (prompt) { promptWasOpen.current = true; return; }
+    if (!promptWasOpen.current) return;
+    promptWasOpen.current = false;
+    const target = returnFocus.current;
+    if (target?.isConnected) requestAnimationFrame(() => target.focus());
+    else gridRef.current?.focus();
+  }, [prompt]);
+
   const [pathDraft, setPathDraft] = useState(startPath);
   const [sheet, setSheet] = useState<{ item: FileItem; mode: 'preview' | 'details' } | null>(null);
   const [sheetText, setSheetText] = useState<string | null>(null);
@@ -381,15 +414,11 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
         hasEmbed: !!doc.querySelector('embed, object, canvas'),
       });
     } catch { return; }
-    if (blank) { setPdfError(true); setPdfMode('fallback'); }
+    // An early load event can catch the shell before the viewer inserts its embed. Only decide after the checks below.
+    if (blank && Date.now() - pdfOpenedAt.current >= 1_000) { setPdfError(true); setPdfMode('fallback'); return; }
+    if (!blank) setPdfLoaded(true);
   }, []);
-  const onPdfFrameLoad = () => {
-    setPdfLoaded(true);
-    checkPdfFrame();
-    if (pdfCheckTimer.current) clearTimeout(pdfCheckTimer.current);
-    // WebKit's empty PDF shell is still an HTML document at load time; look again after it has had a moment to fill.
-    pdfCheckTimer.current = setTimeout(checkPdfFrame, 1_500);
-  };
+  const onPdfFrameLoad = () => checkPdfFrame();
   const ext = sheet ? (sheet.item.name.split('.').pop() ?? '').toLowerCase() : '';
   const isImage = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(ext);
   const isPdf = ext === 'pdf';
@@ -402,7 +431,17 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     setPdfBlobUrl(null);
     setPdfLoaded(false);
   }, [sheet?.item.name, sheet?.mode, isPdf]);
-  useEffect(() => () => { if (pdfCheckTimer.current) clearTimeout(pdfCheckTimer.current); }, []);
+  useEffect(() => {
+    if (!pdfBlobUrl) return;
+    pdfOpenedAt.current = Date.now();
+    setPdfLoaded(false);
+    const timers = [setTimeout(checkPdfFrame, 1_200), setTimeout(checkPdfFrame, 2_500)];
+    pdfCheckTimers.current = timers;
+    return () => {
+      for (const timer of timers) clearTimeout(timer);
+      if (pdfCheckTimers.current === timers) pdfCheckTimers.current = [];
+    };
+  }, [pdfBlobUrl, checkPdfFrame]);
   useEffect(() => {
     if (!sheet || sheet.mode !== 'preview' || !isArchive || !block.archiveList || !loadDataset) { setArchiveItems(null); return; }
     let live = true;
@@ -539,7 +578,10 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
       .then(async r => {
         if (!r.ok) throw new Error(await streamErrorMessage(r));
         const body = await r.arrayBuffer();
-        if (live) setPdfBlobUrl(URL.createObjectURL(new Blob([body], { type: 'application/pdf' })));
+        if (live) {
+          pdfOpenedAt.current = Date.now();
+          setPdfBlobUrl(URL.createObjectURL(new Blob([body], { type: 'application/pdf' })));
+        }
       })
       .catch(err => {
         if (!live || (err as Error).name === 'AbortError') return;
@@ -553,10 +595,10 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     return () => URL.revokeObjectURL(pdfBlobUrl);
   }, [pdfBlobUrl]);
   useEffect(() => {
-    if (!pdfBlobUrl || pdfLoaded) return;
+    if (!pdfBlobUrl || pdfLoaded || pdfMode !== 'inline') return;
     const timer = setTimeout(() => { setPdfMode('fallback'); setPdfError(true); }, 5_000);
     return () => clearTimeout(timer);
-  }, [pdfBlobUrl, pdfLoaded]);
+  }, [pdfBlobUrl, pdfLoaded, pdfMode]);
 
   const uploadUrl = (action: PublicActionLike, file: File, overwrite: boolean, conflict = ''): string => {
     const qs = new URLSearchParams();
@@ -817,7 +859,8 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   // so handle it at the document when focus is outside this block; the block's own keydown handles the focused case.
   useEffect(() => {
     const onDocumentKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.key !== 'Delete' || !state.selection.length || !block.delete) return;
+      if (event.defaultPrevented || event.key !== 'Delete' || !isActiveFilesBlock(blockId)) return;
+      if (prompt || !state.selection.length || !block.delete) return;
       const target = event.target as HTMLElement | null;
       if (rootRef.current?.contains(target)) return;
       const owner = target?.closest?.('[data-files-block]');
@@ -829,7 +872,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     };
     document.addEventListener('keydown', onDocumentKey);
     return () => document.removeEventListener('keydown', onDocumentKey);
-  }, [state.selection.length, block.delete, promptDelete]);
+  }, [blockId, prompt, state.selection.length, block.delete, promptDelete]);
 
   const openTransfer = (kind: 'copy' | 'move', targets: FileItem[]) => {
     if (!canUse(kind)) { setNotice(`You do not have permission to ${kind} files here.`); return; }
@@ -912,7 +955,15 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const anyUpload = uploads.some(u => u.status === 'uploading' || u.status === 'queued');
 
   return (
-    <div ref={rootRef} data-files-block="" className="@container flex min-h-0 flex-1 flex-col gap-2" onKeyDown={onKeyDown} tabIndex={-1}>
+    <div
+      ref={rootRef}
+      data-files-block=""
+      className="@container flex min-h-0 flex-1 flex-col gap-2"
+      onPointerDownCapture={() => claimActiveFilesBlock(blockId)}
+      onFocusCapture={() => claimActiveFilesBlock(blockId)}
+      onKeyDown={onKeyDown}
+      tabIndex={-1}
+    >
       {/* Toolbar: navigation, path, sort/filter, hidden, look and the actions this person may use. */}
       <div className="flex shrink-0 flex-wrap items-center gap-1">
         <button type="button" className={`${iconButtonClass} shrink-0`} title="Back" aria-label="Back" disabled={state.index <= 0} onClick={() => dispatch({ type: 'back' })}><ArrowLeft className="size-3.5" aria-hidden /></button>
@@ -1140,17 +1191,20 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
                         openHref={previewUrl}
                         onDownload={block.download && canUse('download') ? () => { void download(sheet.item); } : undefined}
                       />
-                    ) : pdfBlobUrl ? (
-                      <iframe
-                        ref={pdfFrameRef}
-                        src={pdfBlobUrl}
-                        title={sheet.item.name}
-                        className="h-[70vh] w-full"
-                        onLoad={onPdfFrameLoad}
-                        onError={() => { setPdfError(true); setPdfMode('fallback'); }}
-                      />
                     ) : (
-                      <p className="text-xs text-muted-foreground">Loading PDF…</p>
+                      <>
+                        {!pdfLoaded && <p role="status" className="mb-1 text-xs text-muted-foreground">Loading PDF…</p>}
+                        {pdfBlobUrl && (
+                          <iframe
+                            ref={pdfFrameRef}
+                            src={pdfBlobUrl}
+                            title={sheet.item.name}
+                            className="h-[70vh] w-full"
+                            onLoad={onPdfFrameLoad}
+                            onError={() => { setPdfError(true); setPdfMode('fallback'); }}
+                          />
+                        )}
+                      </>
                     )}
                     <PdfPreviewHint failed={pdfError} />
                   </>
@@ -1271,15 +1325,15 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
 
       {prompt && (
         <FilesPortal>
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onClick={() => setPrompt(null)}>
+        <div role="dialog" aria-modal="true" aria-labelledby={promptTitleId} className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onClick={() => setPrompt(null)}>
           <div className="w-full max-w-sm rounded-lg border border-border bg-card p-4 shadow-xl" onClick={e => e.stopPropagation()}>
-            <h3 className="text-sm font-semibold">
+            <h3 id={promptTitleId} className="text-sm font-semibold">
               {prompt.kind === 'rename' ? 'Rename' : prompt.kind === 'copy' ? 'Copy to' : prompt.kind === 'move' ? 'Move to' : prompt.kind === 'newFolder' ? 'New folder' : prompt.kind === 'chmod' ? 'Permissions' : prompt.kind === 'chown' ? 'Owner and group' : prompt.kind === 'chgrp' ? 'Group' : prompt.kind === 'archive' ? 'Create archive' : 'New file'}
             </h3>
             <p className="mt-1 text-xs text-muted-foreground">
               {prompt.kind === 'rename' ? `A new name for ${prompt.item?.name ?? ''}.` : prompt.kind === 'copy' || prompt.kind === 'move' ? 'The destination folder.' : prompt.kind === 'chmod' ? 'Octal mode (for example 644 or 0755).' : prompt.kind === 'chown' ? 'owner:group' : prompt.kind === 'chgrp' ? 'group name' : prompt.kind === 'archive' ? `Archive name for ${prompt.items?.length ?? 0} item${(prompt.items?.length ?? 0) === 1 ? '' : 's'} in ${state.path}.` : `In ${state.path}.`}
             </p>
-            <input autoFocus className={`${inputClass} mt-2 w-full`} aria-label={prompt.kind === 'archive' ? 'Archive name' : undefined} value={prompt.value} onChange={e => setPrompt({ ...prompt, value: e.target.value })}
+            <input autoFocus type="text" className={`${inputClass} mt-2 w-full`} aria-label={prompt.kind === 'archive' ? 'Archive name' : undefined} value={prompt.value} onChange={e => setPrompt({ ...prompt, value: e.target.value })}
               onKeyDown={e => { if (e.key === 'Enter') { e.preventDefault(); submitPrompt(); } if (e.key === 'Escape') setPrompt(null); }} />
             {prompt.kind === 'archive' && (
               <label className="mt-2 flex items-center gap-2 text-xs">
