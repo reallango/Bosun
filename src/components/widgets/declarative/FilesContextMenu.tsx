@@ -11,6 +11,7 @@ export function FilesContextMenu({ x, y, entries, onClose }: {
   x: number; y: number; entries: FilesMenuEntry[]; onClose: () => void;
 }) {
   const ref = useRef<HTMLDivElement | null>(null);
+  const openedAt = useRef(Date.now());
   const [pos, setPos] = useState({ left: x, top: y });
   const signature = entries.map(entry => entry.label).join('\u0000');
 
@@ -26,7 +27,8 @@ export function FilesContextMenu({ x, y, entries, onClose }: {
   useEffect(() => {
     const inside = (event: Event) => ref.current?.contains(event.target as Node);
     const onPointer = (event: MouseEvent) => { if (!inside(event)) onClose(); };
-    const onScroll = (event: Event) => { if (!inside(event)) onClose(); };
+    // Opening a menu on a dashboard card can scroll the card under the pointer. That scroll is not the user moving away.
+    const onScroll = (event: Event) => { if (Date.now() - openedAt.current > 250 && !inside(event)) onClose(); };
     const onResize = () => onClose();
     const onKey = (event: KeyboardEvent) => {
       if (event.key !== 'Escape') return;
