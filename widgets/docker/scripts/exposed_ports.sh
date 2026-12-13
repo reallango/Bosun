@@ -51,6 +51,9 @@ if [ -n "$ids" ]; then
 fi
 seed=$(od -An -N4 -tu4 /dev/urandom 2>/dev/null | tr -d ' \n')
 case "$seed" in ''|*[!0-9]*) seed=$(( $(date +%s) % 100000 * 7919 + $$ )) ;; esac
+# mawk (the Debian/Ubuntu awk) clamps any srand seed of 2^31 or more to one value, which made half of all runs return the
+# same "random" ports. Keep the seed in 31 bits.
+seed=$(( seed % 2147483647 ))
 
 # the answer: the declared ports in numeric order, each with a random free host port
 awk -v seed="$seed" -v checked="$checked" -v ref="$ref" '
