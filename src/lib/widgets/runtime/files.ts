@@ -410,6 +410,14 @@ export function pdfPreviewMode(nav: { pdfViewerEnabled?: boolean } | null | unde
   return nav?.pdfViewerEnabled === true ? 'inline' : 'fallback';
 }
 
+/**
+ * A same-origin frame that claims to be an HTML page with no body and no embed is the empty shell WebKit renders when
+ * it has no PDF viewer. The panel is the only useful thing to show then.
+ */
+export function pdfFrameLooksBlank(frame: { contentType?: string; bodyChildCount?: number; hasEmbed?: boolean }): boolean {
+  return (frame.contentType ?? '').toLowerCase().startsWith('text/html') && (frame.bodyChildCount ?? 0) === 0 && !frame.hasEmbed;
+}
+
 /** The selected items of a listing, in listing order. */
 export function selectedItems(items: readonly FileItem[], selection: readonly string[]): FileItem[] {
   const set = new Set(selection);

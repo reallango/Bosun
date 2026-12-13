@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   archiveFormatAvailable, archiveFormatOptions, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, isArchiveName, isTypingTarget, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes, isSameOrInside, joinPath, jobSuccessMessage,
-  gridIndex, normalizePath, parentPath, pathFromSearch, pdfPreviewMode, searchFilterArgs, selectedItems, setPathInSearch, sortItems, visibleItems,
+  gridIndex, normalizePath, parentPath, pathFromSearch, pdfFrameLooksBlank, pdfPreviewMode, searchFilterArgs, selectedItems, setPathInSearch, sortItems, visibleItems,
   type FileItem,
 } from './files';
 import { validateWidgetSpec } from './spec';
@@ -334,6 +334,15 @@ describe('PDF preview mode', () => {
     expect(pdfPreviewMode({ pdfViewerEnabled: false })).toBe('fallback');
     expect(pdfPreviewMode({})).toBe('fallback');
     expect(pdfPreviewMode(null)).toBe('fallback');
+  });
+
+  it('recognises the empty HTML shell WebKit shows when it has no PDF viewer', () => {
+    expect(pdfFrameLooksBlank({ contentType: 'text/html', bodyChildCount: 0, hasEmbed: false })).toBe(true);
+    expect(pdfFrameLooksBlank({ contentType: 'text/html; charset=utf-8', bodyChildCount: 0 })).toBe(true);
+    expect(pdfFrameLooksBlank({ contentType: 'text/html', bodyChildCount: 1, hasEmbed: false })).toBe(false);
+    expect(pdfFrameLooksBlank({ contentType: 'text/html', bodyChildCount: 0, hasEmbed: true })).toBe(false);
+    expect(pdfFrameLooksBlank({ contentType: 'application/pdf', bodyChildCount: 0, hasEmbed: false })).toBe(false);
+    expect(pdfFrameLooksBlank({})).toBe(false);
   });
 });
 
