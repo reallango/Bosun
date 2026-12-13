@@ -279,7 +279,19 @@ describe('OS Update Check, Unraid install script', () => {
   let home = '';
   let boot = '';
   const target = '7.4.2';
-  const healthyVar = 'mdState="STARTED"\nmdNumDisabled="0"\nmdNumInvalid="0"\nmdNumMissing="0"\nmdResync="0"\nfsProgress=""\n';
+  // A real array without parity: the two empty parity slots make mdNumDisabled and mdNumInvalid read 2.
+  const healthyVar = 'mdState="STARTED"\nmdNumDisabled="2"\nmdNumInvalid="2"\nmdNumMissing="0"\nmdResync="0"\nfsProgress=""\n';
+
+  const disk = (idx: number, name: string, type: string, device: string, status: string) =>
+    `["${name}"]\nidx="${idx}"\nname="${name}"\ndevice="${device}"\nid="${device ? 'ID' + idx : ''}"\nstatus="${status}"\ntype="${type}"\n`;
+  const healthyDisks = [
+    disk(0, 'parity', 'Parity', '', 'DISK_NP_DSBL'),
+    disk(1, 'disk1', 'Data', 'vdb', 'DISK_OK'),
+    disk(2, 'disk2', 'Data', 'vdc', 'DISK_OK'),
+    disk(29, 'parity2', 'Parity', '', 'DISK_NP_DSBL'),
+    disk(30, 'flash', 'Flash', 'sda', 'DISK_OK'),
+  ].join('');
+
 
   const curlBody = `for a in "$@"; do
   case "$a" in http*) printf '%s' "$a" > "$BOSUN_FAKE_URL_FILE" ;; esac
@@ -340,6 +352,7 @@ esac
     BOSUN_UNRAID_RELEASES_URL: 'https://releases.unraid.net/os',
     BOSUN_UNRAID_PLUGIN_BIN: 'plugin',
     BOSUN_UNRAID_VAR_INI: path.join(home, 'var.ini'),
+    BOSUN_UNRAID_DISKS_INI: path.join(home, 'disks.ini'),
     BOSUN_UNRAID_STAGED_PLG: path.join(home, 'staged.plg'),
     BOSUN_UNRAID_BOOT: boot,
     BOSUN_UNRAID_MOUNTS: path.join(home, 'mounts'),
@@ -381,6 +394,7 @@ esac
     write('readme', '**Unraid OS**\n');
     write('changes', '# Version 7.4.1 2026-11-20\n');
     write('var.ini', healthyVar);
+    write('disks.ini', healthyDisks);
     write('mounts', `/dev/sda1 ${boot} ext4 rw,relatime 0 0\n`);
     setResponse({ version: target, isNewer: true, isEligible: true });
     fs.rmSync(boot, { recursive: true, force: true });
@@ -460,11 +474,22 @@ esac`);
     expectRefusal(run({ target }), /restart is already pending/);
   });
 
-  it.skipIf(!hasSh)('refuses disabled, invalid or missing array disks', () => {
-    for (const [key, value] of [['mdNumDisabled', '2'], ['mdNumInvalid', '1'], ['mdNumMissing', '1']]) {
-      write('var.ini', healthyVar.replace(`${key}="0"`, `${key}="${value}"`));
-      expectRefusal(run({ target }), new RegExp(key));
-    }
+  it.skipIf(!hasSh)('accepts an array with no parity even though mdNumDisabled and mdNumInvalid read 2', () => {
+    const r = run({ target }, { BOSUN_UNRAID_DRY_RUN: '1' });
+    expect(`${r.stdout}${r.stderr}`).not.toMatch(/array/i);
+  });
+
+  it.skipIf(!hasSh)('refuses an unhealthy or missing array disk', () => {
+    write('disks.ini', healthyDisks.replace('status="DISK_OK"', 'status="DISK_DSBL"'));
+    expectRefusal(run({ target }), /array disk is not healthy \(disk1=DISK_DSBL\)/);
+    write('disks.ini', healthyDisks.replace('device="vdc"\nid="ID2"\nstatus="DISK_OK"', 'device="vdc"\nid="ID2"\nstatus="DISK_NP_MISSING"'));
+    expectRefusal(run({ target }), /disk2=DISK_NP_MISSING/);
+    write('var.ini', healthyVar.replace('mdNumMissing="0"', 'mdNumMissing="1"'));
+    write('disks.ini', healthyDisks);
+    expectRefusal(run({ target }), /mdNumMissing=1/);
+    write('var.ini', healthyVar);
+    fs.rmSync(path.join(home, 'disks.ini'));
+    expectRefusal(run({ target }), /Could not read .*disks\.ini/);
   });
 
   it.skipIf(!hasSh)('refuses while a parity operation or a disk format is running', () => {

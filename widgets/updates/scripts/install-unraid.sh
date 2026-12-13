@@ -11,6 +11,7 @@ PLG=${BOSUN_UNRAID_PLG:-/var/log/plugins/unRAIDServer.plg}
 RELEASES=${BOSUN_UNRAID_RELEASES_URL:-https://releases.unraid.net/os}
 PLUGIN=${BOSUN_UNRAID_PLUGIN_BIN:-plugin}
 VAR_INI=${BOSUN_UNRAID_VAR_INI:-/usr/local/emhttp/state/var.ini}
+DISKS_INI=${BOSUN_UNRAID_DISKS_INI:-/usr/local/emhttp/state/disks.ini}
 STAGED=${BOSUN_UNRAID_STAGED_PLG:-/tmp/plugins/unRAIDServer.plg}
 BOOT=${BOSUN_UNRAID_BOOT:-/boot}
 MOUNTS=${BOSUN_UNRAID_MOUNTS:-/proc/mounts}
@@ -106,13 +107,25 @@ case "$mdstate" in
   STARTED|STOPPED) ;;
   *) fail "The array state is '${mdstate:-unknown}', not STARTED or STOPPED" ;;
 esac
-for key in mdNumDisabled mdNumInvalid mdNumMissing; do
-  value=$(ini "$key")
-  case "$value" in
-    ''|0) ;;
-    *) fail "The array has $key=$value; repair the array before installing an update" ;;
-  esac
-done
+# mdNumDisabled/mdNumInvalid also count the empty parity slots, so an array with no parity always reads 2/2.
+# Judge each configured disk from disks.ini instead: an empty slot (no device, no id) is fine, any other status but DISK_OK is not.
+missing=$(ini mdNumMissing)
+case "$missing" in
+  ''|0) ;;
+  *) fail "The array has mdNumMissing=$missing; repair the array before installing an update" ;;
+esac
+[ -r "$DISKS_INI" ] || fail "Could not read $DISKS_INI to check the array disks"
+baddisk=$(awk '
+  function flush() { if (name != "" && (type == "Data" || type == "Parity" || type == "Cache") && status != "DISK_OK" && !(device == "" && id == "")) print name "=" status }
+  /^\[/ { flush(); name=""; type=""; status=""; device=""; id=""; next }
+  /^name=/ { v=$0; sub(/^name="?/, "", v); sub(/"$/, "", v); name=v }
+  /^type=/ { v=$0; sub(/^type="?/, "", v); sub(/"$/, "", v); type=v }
+  /^status=/ { v=$0; sub(/^status="?/, "", v); sub(/"$/, "", v); status=v }
+  /^device=/ { v=$0; sub(/^device="?/, "", v); sub(/"$/, "", v); device=v }
+  /^id=/ { v=$0; sub(/^id="?/, "", v); sub(/"$/, "", v); id=v }
+  END { flush() }
+' "$DISKS_INI" 2>/dev/null | tr -d '\r' | head -n 3 | paste -sd' ' -)
+[ -z "$baddisk" ] || fail "An array disk is not healthy ($baddisk); repair the array before installing an update"
 resync=$(ini mdResync)
 case "$resync" in
   ''|0) ;;
