@@ -2737,6 +2737,19 @@ exit 0`);
     expect(seen.size).toBeGreaterThan(1);
   });
 
+  it.skipIf(!hasSh)('seeds from the full 32-bit range: different high seeds (2^31 and up) give different ports (mawk clamps such seeds to one value)', () => {
+    portsFake({ exposed: ['80/tcp'] });
+    const first = (seed: number) => {
+      fakeCmd('od', `echo "  ${seed}"`);                      // the script reads its seed from od -An -N4 -tu4 /dev/urandom
+      return ports().fill.port[0];
+    };
+    const highs = [3000000000, 3500000000, 4000000000, 4294967295 - 7];
+    const answers = highs.map(first);
+    expect(new Set(answers).size).toBe(highs.length);        // before the fix every one of these gave the same port under mawk
+    expect(first(3000000000)).toBe(answers[0]);              // and one seed is repeatable
+    for (const a of answers) { const h = Number(a.split(':')[0]); expect(h).toBeGreaterThanOrEqual(49152); expect(h).toBeLessThanOrEqual(65535); }
+  });
+
   it.skipIf(!hasSh)('avoids ports that are listening on the host and ports that containers publish', () => {
     const published = ['65152', '65153', '65154', '65155', '65156', '65157', '65158', '65159', '65160', '65161'];
     portsFake({ exposed: ['1/tcp', '2/tcp', '3/tcp', '4/tcp', '5/tcp'], listening: [49152, 65151], published });   // 49152..65151 listen, 65152..65161 are published
