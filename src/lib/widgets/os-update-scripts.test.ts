@@ -378,9 +378,15 @@ case "$1" in
     if [ "\${BOSUN_FAKE_NO_SUCCESS:-0}" != 1 ]; then printf 'Update successful - PLEASE REBOOT YOUR SERVER\\n'; fi
     ;;
   install)
+    printf '%s\\n' "\${2##*/}" > "$BOSUN_FAKE_INSTALL_NAME"
+    if [ -n "\${BOSUN_FAKE_PLUGINS_DIR:-}" ]; then
+      mkdir -p "$BOSUN_FAKE_PLUGINS_DIR"
+      printf 'plg\\n' > "$BOSUN_FAKE_PLUGINS_DIR/unRAIDServer.plg"
+      if [ -n "\${BOSUN_FAKE_STRAY_PLG:-}" ]; then printf 'stray\\n' > "$BOSUN_FAKE_PLUGINS_DIR/\${BOSUN_FAKE_STRAY_PLG}"; fi
+    fi
     writes "$BOSUN_FAKE_TARGET"
     if [ "\${BOSUN_FAKE_INSTALL_EXIT:-0}" != 0 ]; then printf 'plugin: not installing older version\\n'; exit "\${BOSUN_FAKE_INSTALL_EXIT}"; fi
-    if [ "\${BOSUN_FAKE_INSTALL_NO_SUCCESS:-0}" != 1 ]; then printf 'Update successful - PLEASE REBOOT YOUR SERVER\\nplugin: unRAIDServer.plg updated\\n'; fi
+    if [ "\${BOSUN_FAKE_INSTALL_NO_SUCCESS:-0}" != 1 ]; then printf 'Update successful - PLEASE REBOOT YOUR SERVER\\nplugin: unRAIDServer.plg installed\\n'; fi
     ;;
 esac
 `;
@@ -406,7 +412,8 @@ esac
     BOSUN_UNRAID_PLG: path.join(home, 'unRAIDServer.plg'),
     BOSUN_UNRAID_RELEASES_URL: 'https://releases.unraid.net/os',
     BOSUN_UNRAID_RELEASES_JSON_URL: 'https://releases.unraid.net/json?includePublic=1',
-    BOSUN_UNRAID_FALLBACK_PLG: path.join(home, 'fallback.plg'),
+    BOSUN_UNRAID_FALLBACK_DIR: path.join(home, 'fallback'),
+    BOSUN_UNRAID_PLUGINS_DIR: path.join(home, 'plugins'),
     BOSUN_UNRAID_PLUGIN_BIN: 'plugin',
     BOSUN_UNRAID_VAR_INI: path.join(home, 'var.ini'),
     BOSUN_UNRAID_DISKS_INI: path.join(home, 'disks.ini'),
@@ -423,6 +430,8 @@ esac
     BOSUN_FAKE_BOOT: boot,
     BOSUN_FAKE_README: path.join(home, 'readme'),
     BOSUN_FAKE_CHANGES: path.join(home, 'changes'),
+    BOSUN_FAKE_INSTALL_NAME: path.join(home, 'install-name'),
+    BOSUN_FAKE_PLUGINS_DIR: path.join(home, 'plugins'),
     BOSUN_FAKE_FORBIDDEN: path.join(home, 'forbidden'),
   });
   const run = (params: Record<string, string> = {}, env: Record<string, string> = {}) => {
@@ -458,9 +467,10 @@ esac
     setResponse({ version: target, isNewer: true, isEligible: true });
     fs.rmSync(boot, { recursive: true, force: true });
     fs.mkdirSync(boot, { recursive: true });
-    for (const f of ['calls', 'url', 'forbidden', 'releases.json', 'download.plg', 'fallback.plg']) {
+    for (const f of ['calls', 'url', 'forbidden', 'releases.json', 'download.plg', 'install-name']) {
       fs.rmSync(path.join(home, f), { force: true });
     }
+    for (const d of ['fallback', 'plugins']) fs.rmSync(path.join(home, d), { recursive: true, force: true });
   };
 
   const setup = () => {
@@ -629,9 +639,10 @@ esac`);
     expect(out.at(-1)).toBe(
       `DONE Unraid ${target} is installed on the flash drive. Restart the server to finish; the running system is still 7.4.1.`,
     );
-    expect(calls()).toMatch(/^install \/.*\/fallback\.plg$/m);
+    expect(calls()).toMatch(/^install \/.*\/fallback\/unRAIDServer\.plg$/m);
     expect(calls()).not.toMatch(/^update /m);
-    expect(fs.existsSync(path.join(home, 'fallback.plg'))).toBe(false);
+    expect(fs.readFileSync(path.join(home, 'install-name'), 'utf8').trim()).toBe('unRAIDServer.plg');
+    expect(fs.existsSync(path.join(home, 'fallback'))).toBe(false);
   });
 
   it.skipIf(!hasSh)('refuses the versioned plugin file when its sha256 does not match', () => {
@@ -639,7 +650,7 @@ esac`);
     setReleases([releaseEntry({ version: target, plugin_sha256: 'b'.repeat(64) })]);
     expectRefusal(run({ target }, { BOSUN_FAKE_PLG_VERSION: '7.0.1' }), /failed its sha256 check/);
     expect(calls()).not.toMatch(/^install /m);
-    expect(fs.existsSync(path.join(home, 'fallback.plg'))).toBe(false);
+    expect(fs.existsSync(path.join(home, 'fallback'))).toBe(false);
   });
 
   it.skipIf(!hasSh)('refuses a release-list plugin URL outside Limetech\'s https hosts', () => {
@@ -668,7 +679,7 @@ esac`);
       /redirected to an untrusted URL/,
     );
     expect(calls()).not.toMatch(/^install /m);
-    expect(fs.existsSync(path.join(home, 'fallback.plg'))).toBe(false);
+    expect(fs.existsSync(path.join(home, 'fallback'))).toBe(false);
   });
 
   it.skipIf(!hasSh)('refuses when the release list is missing, invalid or lacks the target', () => {
@@ -710,18 +721,23 @@ esac`);
   it.skipIf(!hasSh)('reports a failing or refused plugin install and claims nothing', () => {
     setDownload(plgText(target));
     setReleases([releaseEntry()]);
-    const failed = run({ target }, { BOSUN_FAKE_PLG_VERSION: '7.0.1', BOSUN_FAKE_NO_WRITES: '1', BOSUN_FAKE_INSTALL_EXIT: '1' });
+    const failed = run({ target }, {
+      BOSUN_FAKE_PLG_VERSION: '7.0.1', BOSUN_FAKE_NO_WRITES: '1', BOSUN_FAKE_INSTALL_EXIT: '1',
+      BOSUN_FAKE_STRAY_PLG: 'bosun-unraid-7.4.2.plg',
+    });
     expect(lines(failed.stdout).at(-1)).toMatch(/^ERROR: Unraid's plugin install failed \(exit 1\)/);
     expect(lines(failed.stdout).join('\n')).toContain('not installing older version');
     expect(calls()).toMatch(/^install /m);
-    expect(fs.existsSync(path.join(home, 'fallback.plg'))).toBe(false);
+    expect(fs.readFileSync(path.join(home, 'install-name'), 'utf8').trim()).toBe('unRAIDServer.plg');
+    expect(fs.existsSync(path.join(home, 'plugins', 'bosun-unraid-7.4.2.plg'))).toBe(false);
+    expect(fs.existsSync(path.join(home, 'fallback'))).toBe(false);
 
     setup();
     setDownload(plgText(target));
     setReleases([releaseEntry()]);
     const noSuccess = run({ target }, { BOSUN_FAKE_PLG_VERSION: '7.0.1', BOSUN_FAKE_NO_WRITES: '1', BOSUN_FAKE_INSTALL_NO_SUCCESS: '1' });
     expect(lines(noSuccess.stdout).at(-1)).toMatch(/^ERROR: Unraid's plugin install did not report success/);
-    expect(fs.existsSync(path.join(home, 'fallback.plg'))).toBe(false);
+    expect(fs.existsSync(path.join(home, 'fallback'))).toBe(false);
   });
 
   it.skipIf(!hasSh)('dry-run on the fallback path prints the plan and downloads nothing', () => {
@@ -730,11 +746,24 @@ esac`);
     const r = run({ target }, { BOSUN_FAKE_PLG_VERSION: '7.0.1', BOSUN_UNRAID_DRY_RUN: '1' });
     expect(r.status).toBe(0);
     const out = lines(r.stdout);
-    expect(out.join('\n')).toContain(`would run: plugin install ${path.join(home, 'fallback.plg')}`);
+    expect(out.join('\n')).toContain(`would run: plugin install ${path.join(home, 'fallback', 'unRAIDServer.plg')}`);
     expect(out.at(-1)).toMatch(/^DONE Dry run finished/);
     expect(calls()).not.toMatch(/^install /m);
     expect(calls()).not.toMatch(/^update /m);
-    expect(fs.existsSync(path.join(home, 'fallback.plg'))).toBe(false);
+    expect(fs.existsSync(path.join(home, 'fallback'))).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('removes a stray plugin file Unraid registered under the wrong name', () => {
+    fs.mkdirSync(path.join(home, 'plugins'), { recursive: true });
+    setDownload(plgText(target));
+    setReleases([releaseEntry()]);
+    const r = run({ target }, { BOSUN_FAKE_PLG_VERSION: '7.0.1', BOSUN_FAKE_STRAY_PLG: 'bosun-unraid-7.4.2.plg' });
+    const stray = path.join(home, 'plugins', 'bosun-unraid-7.4.2.plg');
+    expect(lines(r.stdout).join('\n')).toContain(`[step] Removed ${stray}:`);
+    expect(fs.existsSync(stray)).toBe(false);
+    expect(fs.existsSync(path.join(home, 'plugins', 'unRAIDServer.plg'))).toBe(true);
+    expect(fs.readFileSync(path.join(home, 'install-name'), 'utf8').trim()).toBe('unRAIDServer.plg');
+    expect(fs.existsSync(path.join(home, 'fallback'))).toBe(false);
   });
 
   it.skipIf(!hasSh)('reports an update that did not finish cleanly', () => {

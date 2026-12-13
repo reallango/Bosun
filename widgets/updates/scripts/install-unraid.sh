@@ -21,9 +21,18 @@ MOUNTS=${BOSUN_UNRAID_MOUNTS:-/proc/mounts}
 DRY_RUN=${BOSUN_UNRAID_DRY_RUN:-0}
 
 target=${BOSUN_PARAM_target:-}
-FALLBACK_PLG=${BOSUN_UNRAID_FALLBACK_PLG:-/tmp/bosun-unraid-${target}.plg}
+PLUGINS_DIR=${BOSUN_UNRAID_PLUGINS_DIR:-/boot/config/plugins}
+FALLBACK_DIR=${BOSUN_UNRAID_FALLBACK_DIR:-}
+plugins_before=''
+plugins_snapshot=''
 
-fail() { printf 'ERROR: %s\n' "$1"; exit 0; }
+fail() {
+  if [ -n "$plugins_snapshot" ]; then
+    remove_stray_plugins
+    plugins_snapshot=''
+  fi
+  printf 'ERROR: %s\n' "$1"; exit 0
+}
 
 # The value of `key="value"` (or `key=value`) in var.ini.
 ini() {
@@ -99,6 +108,35 @@ apply_plugin() {
   case "$apply_out" in
     *"Update successful"*) ;;
     *) fail "Unraid's $label did not report success. Last output: $last Unraid's /boot/previous and the running system are unchanged unless the output above says otherwise." ;;
+  esac
+}
+
+# The .plg names currently in Unraid's plugin folder.
+list_plgs() {
+  [ -d "$PLUGINS_DIR" ] || return 0
+  for f in "$PLUGINS_DIR"/*.plg; do
+    [ -e "$f" ] && printf '%s\n' "${f##*/}"
+  done | sort
+}
+
+# Unraid's plugin tool names a plugin after the file it installs. Remove any new file that is not unRAIDServer.plg,
+# which is the only name rc.local clears at boot.
+remove_stray_plugins() {
+  [ -d "$PLUGINS_DIR" ] || return 0
+  for f in "$PLUGINS_DIR"/*.plg; do
+    [ -e "$f" ] || continue
+    n=${f##*/}
+    [ "$n" = unRAIDServer.plg ] && continue
+    if printf '%s\n' "$plugins_before" | grep -Fxq "$n"; then continue; fi
+    rm -f "$f" && echo "[step] Removed $f: Unraid registered the update under the wrong file name"
+  done
+}
+
+cleanup_fallback() {
+  if [ -n "$plugins_snapshot" ]; then remove_stray_plugins; fi
+  case "$FALLBACK_DIR" in
+    ''|/|/tmp) ;;
+    *) rm -rf "$FALLBACK_DIR" ;;
   esac
 }
 
@@ -284,6 +322,15 @@ else
   esac
   [ "${#plugin_sha}" -eq 64 ] || fail "${stale}nothing was installed (the release list's plugin checksum is not a sha256)"
 
+  # A private directory keeps the exact file name Unraid needs: it names the plugin after the file it installs.
+  if [ -z "$FALLBACK_DIR" ]; then
+    FALLBACK_DIR=$(mktemp -d /tmp/bosun-unraid-XXXXXX) || fail "${stale}nothing was installed (could not make a temporary directory)"
+  else
+    mkdir -p "$FALLBACK_DIR" || fail "${stale}nothing was installed (could not make $FALLBACK_DIR)"
+  fi
+  FALLBACK_PLG="$FALLBACK_DIR/unRAIDServer.plg"
+  trap cleanup_fallback 0
+
   if [ "$DRY_RUN" = 1 ]; then
     echo "[step] Dry run: would run: $PLUGIN install $FALLBACK_PLG"
     echo "DONE Dry run finished; nothing was installed."
@@ -294,12 +341,7 @@ else
   command -v curl >/dev/null 2>&1 || fail "${stale}nothing was installed (curl is needed to download the versioned plugin file)"
   final=$(curl -fsSL -m 120 --proto-redir =https -o "$FALLBACK_PLG" -w '%{url_effective}' "$plugin_url" 2>/dev/null)
   dl_rc=$?
-  if [ "$dl_rc" -ne 0 ]; then
-    rm -f "$FALLBACK_PLG"
-    fail "${stale}nothing was installed (could not download the versioned plugin file)"
-  fi
-  TMP_PLG=$FALLBACK_PLG
-  trap 'rm -f "$TMP_PLG"' 0
+  [ "$dl_rc" -eq 0 ] || fail "${stale}nothing was installed (could not download the versioned plugin file)"
   valid_plugin_url "$final" || fail "${stale}nothing was installed (the plugin file redirected to an untrusted URL)"
 
   actual=$(sha256sum "$FALLBACK_PLG" 2>/dev/null | awk '{print $1}' | tr 'A-F' 'a-f')
@@ -312,9 +354,13 @@ else
   [ "$dl_version" = "$target" ] || fail "${stale}nothing was installed (the downloaded plugin file names ${dl_version:-no version}, not $target)"
   [ "$dl_category" = "$branch" ] || fail "${stale}nothing was installed (the downloaded plugin file is for the ${dl_category:-unknown} branch, not $branch)"
 
+  plugins_before=$(list_plgs)
+  plugins_snapshot=1
   apply_plugin "plugin install" install "$FALLBACK_PLG"
-  rm -f "$FALLBACK_PLG"
-  TMP_PLG=''
+  remove_stray_plugins
+  rm -rf "$FALLBACK_DIR"
+  FALLBACK_DIR=''
+  plugins_snapshot=''
 fi
 
 # ---- D. Verify (read-only) -----------------------------------------------------------------------------------------
