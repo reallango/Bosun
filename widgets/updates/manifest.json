@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "updates",
   "name": "OS Update Check",
-  "version": "1.8.0",
+  "version": "1.8.1",
   "description": "Check for and install operating system updates (apt, dnf and yum on Linux, Unraid OS on Unraid, Windows Update on Windows).",
   "author": "Bosun",
   "requires": {

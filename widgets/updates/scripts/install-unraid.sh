@@ -1,14 +1,17 @@
 #!/bin/sh
-# OS Update Check (Unraid): installs the release the person confirmed by handing the work to Unraid's own plugin tool.
-# It never downloads a release itself, never stops the array, never reboots and never rolls back. It checks, stages the
-# plugin file, applies it once, then verifies the flash drive. The person restarts the server with Bosun's Restart now
-# action, which finishes the update.
+# OS Update Check (Unraid): installs the release the person confirmed through Unraid's own plugin tool.
+# It prefers Unraid's own path: it checks, stages the plugin file and applies it once. When that staged file names
+# another version (Limetech sometimes serves a stale pluginURL), it fetches the versioned plugin file the release list
+# publishes for the confirmed version, checks its sha256 and applies it with the same tool. It never stops the array,
+# never reboots and never rolls back. It verifies the flash drive afterwards. The person restarts the server with
+# Bosun's Restart now action, which finishes the update.
 
 VERSION_FILE=${BOSUN_UNRAID_VERSION_FILE:-/etc/unraid-version}
 README=${BOSUN_UNRAID_README:-/usr/local/emhttp/plugins/unRAIDServer/README.md}
 CHANGES=${BOSUN_UNRAID_CHANGES:-/boot/changes.txt}
 PLG=${BOSUN_UNRAID_PLG:-/var/log/plugins/unRAIDServer.plg}
 RELEASES=${BOSUN_UNRAID_RELEASES_URL:-https://releases.unraid.net/os}
+RELEASES_JSON=${BOSUN_UNRAID_RELEASES_JSON_URL:-https://releases.unraid.net/json?includePublic=1}
 PLUGIN=${BOSUN_UNRAID_PLUGIN_BIN:-plugin}
 VAR_INI=${BOSUN_UNRAID_VAR_INI:-/usr/local/emhttp/state/var.ini}
 DISKS_INI=${BOSUN_UNRAID_DISKS_INI:-/usr/local/emhttp/state/disks.ini}
@@ -18,6 +21,7 @@ MOUNTS=${BOSUN_UNRAID_MOUNTS:-/proc/mounts}
 DRY_RUN=${BOSUN_UNRAID_DRY_RUN:-0}
 
 target=${BOSUN_PARAM_target:-}
+FALLBACK_PLG=${BOSUN_UNRAID_FALLBACK_PLG:-/tmp/bosun-unraid-${target}.plg}
 
 fail() { printf 'ERROR: %s\n' "$1"; exit 0; }
 
@@ -42,6 +46,60 @@ json_str() {
 
 json_bool() {
   printf '%s' "$1" | sed -n 's/.*"'"$2"'"[[:space:]]*:[[:space:]]*\(true\|false\).*/\1/p' | head -n 1
+}
+
+# Each top-level object of the flattened release array, one per line. The array holds only flat objects.
+release_entries() {
+  printf '%s' "$1" | awk '
+    BEGIN { d = 0; buf = "" }
+    {
+      n = length($0)
+      for (i = 1; i <= n; i++) {
+        c = substr($0, i, 1)
+        if (c == "{") { d++; if (d == 1) buf = "{"; else buf = buf c; continue }
+        if (d >= 1) buf = buf c
+        if (c == "}") { if (d == 1) { print buf; buf = "" } d-- }
+      }
+    }'
+}
+
+# Only an https URL on Limetech's own hosts, with no userinfo or port, whose path ends in /unRAIDServer.plg.
+valid_plugin_url() {
+  case "$1" in https://*) ;; *) return 1 ;; esac
+  rest=${1#https://}
+  case "$rest" in *'#'*) return 1 ;; esac
+  case "$rest" in
+    */*) authority=${rest%%/*}; tail=${rest#*/} ;;
+    *) return 1 ;;
+  esac
+  case "$authority" in
+    releases.unraid.net|stable.dl.unraid.net) ;;
+    *) return 1 ;;
+  esac
+  path=${tail%%\?*}
+  case "$path" in
+    */unRAIDServer.plg) ;;
+    *) return 1 ;;
+  esac
+  return 0
+}
+
+# Runs Unraid's plugin tool once and judges its output the same way for both the staged and the fetched plugin file.
+apply_plugin() {
+  label=$1
+  shift
+  echo "[step] Installing Unraid $target with Unraid's plugin tool"
+  apply_out=$("$PLUGIN" "$@" 2>&1)
+  apply_rc=$?
+  printf '%s\n' "$apply_out" | while IFS= read -r line; do [ -n "$line" ] && printf '%s\n' "$line"; done
+  last=$(printf '%s\n' "$apply_out" | tail -n 5 | tr '\n' ' ')
+  if [ "$apply_rc" -ne 0 ]; then
+    fail "Unraid's $label failed (exit $apply_rc). Last output: $last Unraid's /boot/previous and the running system are unchanged unless the output above says otherwise."
+  fi
+  case "$apply_out" in
+    *"Update successful"*) ;;
+    *) fail "Unraid's $label did not report success. Last output: $last Unraid's /boot/previous and the running system are unchanged unless the output above says otherwise." ;;
+  esac
 }
 
 # ---- A. Preflight (read-only) -------------------------------------------------------------------------------------
@@ -152,41 +210,112 @@ fi
 
 echo "[step] Note: Docker containers and VMs stop when the server restarts; keep a recent flash backup"
 
-# ---- B. Stage ------------------------------------------------------------------------------------------------------
+# ---- B. Stage or fetch the plugin file -----------------------------------------------------------------------------
 
 echo "[step] Asking Unraid to fetch its plugin file"
 stage_out=$("$PLUGIN" check unRAIDServer.plg 2>&1)
 stage_rc=$?
 printf '%s\n' "$stage_out" | while IFS= read -r line; do [ -n "$line" ] && printf '%s\n' "$line"; done
-[ "$stage_rc" -eq 0 ] || fail "Unraid's plugin check failed (exit $stage_rc); nothing was installed"
-[ -r "$STAGED" ] || fail "Unraid's plugin check did not stage $STAGED; nothing was installed"
 
-plg_version=$(entity version "$STAGED")
-plg_category=$(entity category "$STAGED")
-[ -n "$plg_version" ] || fail "Unraid's plugin file at $STAGED does not name a version; nothing was installed"
-[ "$plg_version" = "$target" ] || fail "Unraid's plugin file names $plg_version, not $target; nothing was installed"
-[ "$plg_category" = "$branch" ] || fail "Unraid's plugin file is for the ${plg_category:-unknown} branch, not $branch; nothing was installed"
-
-if [ "$DRY_RUN" = 1 ]; then
-  echo "[step] Dry run: would run: $PLUGIN update unRAIDServer.plg $target"
-  echo "DONE Dry run finished; nothing was installed."
-  exit 0
+plg_version=''
+plg_category=''
+if [ "$stage_rc" -eq 0 ] && [ -r "$STAGED" ]; then
+  plg_version=$(entity version "$STAGED")
+  plg_category=$(entity category "$STAGED")
 fi
 
-# ---- C. Apply ------------------------------------------------------------------------------------------------------
+if [ -n "$plg_version" ] && [ "$plg_version" = "$target" ]; then
+  [ "$plg_category" = "$branch" ] || fail "Unraid's plugin file is for the ${plg_category:-unknown} branch, not $branch; nothing was installed"
 
-echo "[step] Installing Unraid $target with Unraid's plugin tool"
-apply_out=$("$PLUGIN" update unRAIDServer.plg "$target" 2>&1)
-apply_rc=$?
-printf '%s\n' "$apply_out" | while IFS= read -r line; do [ -n "$line" ] && printf '%s\n' "$line"; done
-last=$(printf '%s\n' "$apply_out" | tail -n 5 | tr '\n' ' ')
-if [ "$apply_rc" -ne 0 ]; then
-  fail "Unraid's plugin update failed (exit $apply_rc). Last output: $last Unraid's /boot/previous and the running system are unchanged unless the output above says otherwise."
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "[step] Dry run: would run: $PLUGIN update unRAIDServer.plg $target"
+    echo "DONE Dry run finished; nothing was installed."
+    exit 0
+  fi
+
+  apply_plugin "plugin update" update unRAIDServer.plg "$target"
+else
+  # Unraid's installed pluginURL is stale or self-pointing: use the versioned plugin file the release list publishes.
+  stale=''
+  if [ -n "$plg_version" ]; then
+    stale="Unraid's plugin file names $plg_version, not $target; "
+    echo "[step] Unraid's installed plugin file points at a stale URL (names $plg_version); using the versioned plugin file Limetech publishes for $target (sha256 checked)"
+  else
+    echo "[step] Unraid's plugin check did not stage a usable plugin file; using the versioned plugin file Limetech publishes for $target (sha256 checked)"
+  fi
+
+  echo "[step] Reading the Unraid release list"
+  if command -v curl >/dev/null 2>&1; then
+    releases_json=$(curl -fsS -m 20 "$RELEASES_JSON" 2>/dev/null)
+  else
+    releases_json=$(wget -T 20 -qO- "$RELEASES_JSON" 2>/dev/null)
+  fi
+  [ -n "$releases_json" ] || fail "${stale}nothing was installed (could not fetch the release list from releases.unraid.net)"
+
+  releases_flat=$(printf '%s' "$releases_json" | tr -d '\r\n')
+  entries=$(release_entries "$releases_flat")
+  plugin_url=''
+  plugin_sha=''
+  found=''
+  old_ifs=$IFS
+  IFS='
+'
+  for entry in $entries; do
+    v=$(json_str "$entry" version)
+    [ "$v" = "$target" ] || continue
+    pub=$(json_bool "$entry" public)
+    if [ "$pub" = false ]; then continue; fi
+    pubbed=$(json_bool "$entry" published)
+    if [ "$pubbed" = false ]; then continue; fi
+    plugin_url=$(json_str "$entry" plugin_url)
+    plugin_sha=$(json_str "$entry" plugin_sha256)
+    found=1
+    break
+  done
+  IFS=$old_ifs
+
+  [ -n "$found" ] || fail "${stale}nothing was installed (the release list does not offer Unraid $target)"
+  [ -n "$plugin_url" ] || fail "${stale}nothing was installed (the release list has no plugin file for Unraid $target)"
+  [ -n "$plugin_sha" ] || fail "${stale}nothing was installed (the release list has no plugin checksum for Unraid $target)"
+
+  valid_plugin_url "$plugin_url" || fail "${stale}nothing was installed (the release list's plugin URL is not an https URL on releases.unraid.net)"
+  case "$plugin_sha" in
+    *[!0-9A-Fa-f]*) fail "${stale}nothing was installed (the release list's plugin checksum is not a sha256)" ;;
+  esac
+  [ "${#plugin_sha}" -eq 64 ] || fail "${stale}nothing was installed (the release list's plugin checksum is not a sha256)"
+
+  if [ "$DRY_RUN" = 1 ]; then
+    echo "[step] Dry run: would run: $PLUGIN install $FALLBACK_PLG"
+    echo "DONE Dry run finished; nothing was installed."
+    exit 0
+  fi
+
+  echo "[step] Downloading the versioned plugin file from releases.unraid.net"
+  command -v curl >/dev/null 2>&1 || fail "${stale}nothing was installed (curl is needed to download the versioned plugin file)"
+  final=$(curl -fsSL -m 120 --proto-redir =https -o "$FALLBACK_PLG" -w '%{url_effective}' "$plugin_url" 2>/dev/null)
+  dl_rc=$?
+  if [ "$dl_rc" -ne 0 ]; then
+    rm -f "$FALLBACK_PLG"
+    fail "${stale}nothing was installed (could not download the versioned plugin file)"
+  fi
+  TMP_PLG=$FALLBACK_PLG
+  trap 'rm -f "$TMP_PLG"' 0
+  valid_plugin_url "$final" || fail "${stale}nothing was installed (the plugin file redirected to an untrusted URL)"
+
+  actual=$(sha256sum "$FALLBACK_PLG" 2>/dev/null | awk '{print $1}' | tr 'A-F' 'a-f')
+  want=$(printf '%s' "$plugin_sha" | tr 'A-F' 'a-f')
+  [ -n "$actual" ] || fail "${stale}nothing was installed (could not read the downloaded plugin file)"
+  [ "$actual" = "$want" ] || fail "${stale}nothing was installed (the downloaded plugin file failed its sha256 check)"
+
+  dl_version=$(entity version "$FALLBACK_PLG")
+  dl_category=$(entity category "$FALLBACK_PLG")
+  [ "$dl_version" = "$target" ] || fail "${stale}nothing was installed (the downloaded plugin file names ${dl_version:-no version}, not $target)"
+  [ "$dl_category" = "$branch" ] || fail "${stale}nothing was installed (the downloaded plugin file is for the ${dl_category:-unknown} branch, not $branch)"
+
+  apply_plugin "plugin install" install "$FALLBACK_PLG"
+  rm -f "$FALLBACK_PLG"
+  TMP_PLG=''
 fi
-case "$apply_out" in
-  *"Update successful"*) ;;
-  *) fail "Unraid's plugin update did not report success. Last output: $last Unraid's /boot/previous and the running system are unchanged unless the output above says otherwise." ;;
-esac
 
 # ---- D. Verify (read-only) -----------------------------------------------------------------------------------------
 
