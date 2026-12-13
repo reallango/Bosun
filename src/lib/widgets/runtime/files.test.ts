@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   archiveFormatAvailable, archiveFormatOptions, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, isArchiveName, isTypingTarget, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes, isSameOrInside, joinPath, jobSuccessMessage,
-  gridIndex, normalizePath, parentPath, pathFromSearch, pdfFrameLooksBlank, pdfPreviewMode, pdfPreviewStart, searchFilterArgs, shouldCloseOnKey, selectedItems, setPathInSearch, sortItems, visibleItems,
+  gridIndex, normalizePath, parentPath, pathFromSearch, pdfFrameLooksBlank, pdfPreviewMode, pdfPreviewStart, searchFilterArgs, shouldCloseOnKey, shouldReclaimFocus, selectedItems, setPathInSearch, sortItems, visibleItems,
   type FileItem,
 } from './files';
 import { validateWidgetSpec } from './spec';
@@ -346,6 +346,15 @@ describe('PDF preview mode', () => {
     expect(shouldCloseOnKey('Escape')).toBe(true);
     expect(shouldCloseOnKey('Esc')).toBe(false);
     expect(shouldCloseOnKey('Enter')).toBe(false);
+  });
+
+  it('reclaims focus from the PDF frame only briefly and before the person uses it', () => {
+    expect(shouldReclaimFocus({ activeIsFrame: true, msSinceOpen: 700, windowMs: 2_000, userInteracted: false })).toBe(true);
+    expect(shouldReclaimFocus({ activeIsFrame: true, msSinceOpen: 2_000, windowMs: 2_000, userInteracted: false })).toBe(true);
+    expect(shouldReclaimFocus({ activeIsFrame: true, msSinceOpen: 2_001, windowMs: 2_000, userInteracted: false })).toBe(false);
+    expect(shouldReclaimFocus({ activeIsFrame: true, msSinceOpen: 700, windowMs: 2_000, userInteracted: true })).toBe(false);
+    expect(shouldReclaimFocus({ activeIsFrame: false, msSinceOpen: 700, windowMs: 2_000, userInteracted: false })).toBe(false);
+    expect(shouldReclaimFocus({ activeIsFrame: true, msSinceOpen: -1, windowMs: 2_000, userInteracted: false })).toBe(false);
   });
 
   it('recognises the empty HTML shell WebKit shows when it has no PDF viewer', () => {

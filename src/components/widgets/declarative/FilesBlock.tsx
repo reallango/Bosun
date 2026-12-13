@@ -10,7 +10,7 @@ import type { Block } from '@/lib/widgets/runtime/spec-v2';
 import type { ViewContext } from '@/lib/widgets/runtime/layout';
 import type { PublicActionLike } from '@/lib/widgets/runtime/layout';
 import {
-  archiveFormatAvailable, archiveFormatOptions, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes as bytes, gridIndex, isArchiveName, isTypingTarget, jobSuccessMessage, joinPath, normalizePath, parentPath, pathFromSearch, pdfFrameLooksBlank, pdfPreviewStart, shouldCloseOnKey, type FileActionChoice, type GridMoveKey, type PdfPreviewMode,
+  archiveFormatAvailable, archiveFormatOptions, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes as bytes, gridIndex, isArchiveName, isTypingTarget, jobSuccessMessage, joinPath, normalizePath, parentPath, pathFromSearch, pdfFrameLooksBlank, pdfPreviewStart, shouldCloseOnKey, shouldReclaimFocus, type FileActionChoice, type GridMoveKey, type PdfPreviewMode,
   searchFilterArgs, selectedItems, setPathInSearch, visibleItems, type ArchiveFormat, type ArchiveTools, type FileItem, type FileListing, type FileSort,
 } from '@/lib/widgets/runtime/files';
 import { humanJobMessage, stripErrorMarkers } from '@/lib/widgets/runtime/job-message';
@@ -121,6 +121,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const pdfFrameRef = useRef<HTMLIFrameElement | null>(null);
   const previewCloseRef = useRef<HTMLButtonElement | null>(null);
   const pdfFrameKeyCleanup = useRef<(() => void) | null>(null);
+  const pdfFrameInteracted = useRef(false);
   const pdfCheckTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const pdfOpenedAt = useRef(0);
   const returnFocus = useRef<HTMLElement | null>(null);
@@ -451,8 +452,13 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
       event.preventDefault();
       setSheet(null);
     };
+    const onPointer = () => { pdfFrameInteracted.current = true; };
     doc.addEventListener('keydown', onKey);
-    pdfFrameKeyCleanup.current = () => doc.removeEventListener('keydown', onKey);
+    doc.addEventListener('pointerdown', onPointer, true);
+    pdfFrameKeyCleanup.current = () => {
+      doc.removeEventListener('keydown', onKey);
+      doc.removeEventListener('pointerdown', onPointer, true);
+    };
   }, []);
   const onPdfFrameLoad = () => {
     checkPdfFrame();
@@ -494,6 +500,25 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
       if (pdfCheckTimers.current === timers) pdfCheckTimers.current = [];
     };
   }, [pdfBlobUrl, checkPdfFrame]);
+  useEffect(() => {
+    if (!pdfBlobUrl) return;
+    pdfFrameInteracted.current = false;
+    const started = Date.now();
+    const windowMs = 2_000;
+    const tick = () => {
+      const frame = pdfFrameRef.current;
+      if (!frame) return;
+      if (shouldReclaimFocus({
+        activeIsFrame: document.activeElement === frame,
+        msSinceOpen: Date.now() - started,
+        windowMs,
+        userInteracted: pdfFrameInteracted.current,
+      })) previewCloseRef.current?.focus();
+    };
+    const timer = setInterval(tick, 100);
+    const stop = setTimeout(() => clearInterval(timer), windowMs + 100);
+    return () => { clearInterval(timer); clearTimeout(stop); };
+  }, [pdfBlobUrl]);
   useEffect(() => {
     if (!sheet || sheet.mode !== 'preview' || !isArchive || !block.archiveList || !loadDataset) { setArchiveItems(null); return; }
     let live = true;
@@ -1265,6 +1290,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
                             title={sheet.item.name}
                             className="h-[70vh] w-full"
                             onLoad={onPdfFrameLoad}
+                            onPointerDown={() => { pdfFrameInteracted.current = true; }}
                             onError={() => { setPdfError(true); setPdfMode('fallback'); }}
                           />
                         )}

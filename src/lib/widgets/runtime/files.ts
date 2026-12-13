@@ -422,6 +422,18 @@ export function shouldCloseOnKey(key: string): boolean {
   return key === 'Escape';
 }
 
+export interface ReclaimFocusInput {
+  activeIsFrame: boolean;
+  msSinceOpen: number;
+  windowMs: number;
+  userInteracted: boolean;
+}
+
+/** Chromium's PDF plugin takes focus after load; pull it back briefly unless the person has used the frame. */
+export function shouldReclaimFocus({ activeIsFrame, msSinceOpen, windowMs, userInteracted }: ReclaimFocusInput): boolean {
+  return activeIsFrame && !userInteracted && msSinceOpen >= 0 && msSinceOpen <= windowMs;
+}
+
 /**
  * A same-origin frame that claims to be an HTML page with no body and no embed is the empty shell WebKit renders when
  * it has no PDF viewer. The panel is the only useful thing to show then.
