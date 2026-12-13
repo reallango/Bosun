@@ -182,7 +182,8 @@ run_sh "$BIN/delete.sh" > "$OUT/delete-empty.json" 2> "$OUT/delete-empty.err"; c
 [ ! -e "$ROOT/delete-empty" ] || fail_now 'empty folder was not deleted'
 BOSUN_PARAM_path="$ROOT/delete-nonempty"; export BOSUN_PARAM_path
 run_sh "$BIN/delete.sh" > "$OUT/delete-nonempty.json" 2> "$OUT/delete-nonempty.err"; check delete-nonempty 1 $?
-grep -q 'not empty; delete it recursively' "$OUT/delete-nonempty.err" || fail_now 'non-empty delete message'
+grep -q 'Folder "delete-nonempty" is not empty. Delete it with its contents to remove it.' "$OUT/delete-nonempty.err" || fail_now 'non-empty delete message'
+grep -q '^rmdir:' "$OUT/delete-nonempty.err" && fail_now 'non-empty delete leaked raw rmdir detail'
 [ -f "$ROOT/delete-nonempty/child" ] || fail_now 'non-recursive delete removed a non-empty folder'
 BOSUN_PARAM_recursive=true; export BOSUN_PARAM_recursive
 run_sh "$BIN/delete.sh" > "$OUT/delete-recursive.json" 2> "$OUT/delete-recursive.err"; check delete-recursive 0 $?

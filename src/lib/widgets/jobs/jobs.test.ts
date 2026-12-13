@@ -153,6 +153,18 @@ describe('outcomeOf', () => {
     });
     expect(outcomeOf(copy)).toEqual({ status: 'error', message: 'cannot copy /tmp/x/a4.txt: Permission denied' });
   });
+  it('a refused non-empty delete shows the clean folder message, not rmdir stderr', () => {
+    const refused = r({
+      exitCode: 1,
+      stdout: '{"error":"Folder \\"x\\" is not empty. Delete it with its contents to remove it."}\n',
+      stderr: "rmdir: failed to remove '/tmp/x': Directory not empty\nERROR: Folder \"x\" is not empty. Delete it with its contents to remove it.\n",
+    });
+    expect(outcomeOf(refused)).toEqual({
+      status: 'error',
+      message: 'Folder "x" is not empty. Delete it with its contents to remove it.',
+    });
+  });
+
   it('timeouts and aborts', () => {
     expect(outcomeOf(r({ timedOut: true, exitCode: 124 })).status).toBe('error');
     expect(outcomeOf(r({ aborted: true, exitCode: -1 }))).toEqual({ status: 'cancelled', message: 'Cancelled' });

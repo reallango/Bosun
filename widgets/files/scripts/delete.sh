@@ -20,7 +20,17 @@ delete_one() {
     priv rm -f -- "$src" || die "cannot delete $src"
   elif [ -d "$src" ]; then
     if [ "$recursive" = true ]; then priv rm -rf -- "$src" || die "cannot delete $src"
-    else priv rmdir -- "$src" || die "$src is not empty; delete it recursively"
+    else
+      err=$(priv rmdir -- "$src" 2>&1)
+      rc=$?
+      if [ "$rc" -ne 0 ]; then
+        case "$err" in
+          *"not empty"*)
+            name=${src##*/}
+            die "Folder \"$name\" is not empty. Delete it with its contents to remove it." ;;
+          *) die "cannot delete $src${err:+: $err}" ;;
+        esac
+      fi
     fi
   else
     priv rm -f -- "$src" || die "cannot delete $src"

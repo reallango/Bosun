@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState } from 'react';
+import { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   Archive, ArrowLeft, ArrowRight, ArrowUp, Check, Clipboard, Copy, Download, Eye, File, FilePlus, Folder, Info,
@@ -15,6 +15,7 @@ import {
 } from '@/lib/widgets/runtime/files';
 import { humanJobMessage, stripErrorMarkers } from '@/lib/widgets/runtime/job-message';
 import { claimActiveFilesBlock, isActiveFilesBlock, releaseFilesBlock } from '@/lib/widgets/runtime/files-active-block';
+import { nextFocusIndex } from '@/lib/widgets/runtime/focus-cycle';
 import { useWidgetSize } from '@/components/dashboard/widget-size';
 import { FilesContextMenu } from './FilesContextMenu';
 import { PdfPreviewFallback, PdfPreviewHint } from './PdfPreviewHint';
@@ -57,6 +58,12 @@ function when(ms: number | string | undefined): string {
 
 function itemRow(item: FileItem, path: string): Record<string, unknown> {
   return { ...item, path: joinPath(path, item.name), fullPath: joinPath(path, item.name) };
+}
+
+function focusableIn(dialog: HTMLElement): HTMLElement[] {
+  return Array.from(dialog.querySelectorAll<HTMLElement>(
+    'a[href], button, input, select, textarea, [tabindex]:not([tabindex="-1"])',
+  )).filter(el => !el.hasAttribute('disabled') && el.getClientRects().length > 0);
 }
 
 /**
@@ -115,6 +122,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const pdfCheckTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const pdfOpenedAt = useRef(0);
   const returnFocus = useRef<HTMLElement | null>(null);
+  const promptRef = useRef<HTMLDivElement | null>(null);
   const lastPath = useRef(state.path);
   const promptWasOpen = useRef(false);
 
@@ -142,6 +150,18 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     const target = returnFocus.current;
     if (target?.isConnected) requestAnimationFrame(() => target.focus());
     else gridRef.current?.focus();
+  }, [prompt]);
+
+  useEffect(() => {
+    if (!prompt) return;
+    const onFocusIn = (event: FocusEvent) => {
+      const dialog = promptRef.current;
+      const target = event.target as Node | null;
+      if (!dialog || (target && dialog.contains(target))) return;
+      (focusableIn(dialog)[0] ?? dialog).focus();
+    };
+    document.addEventListener('focusin', onFocusIn, true);
+    return () => document.removeEventListener('focusin', onFocusIn, true);
   }, [prompt]);
 
   const [pathDraft, setPathDraft] = useState(startPath);
@@ -855,6 +875,18 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     run(action, targets.length === 1 ? targets[0] : null, { recursive: true });
   }, [canUse, actionOf, block.delete, selected, single, run, setNotice]);
 
+  const onPromptKeyDown = (event: ReactKeyboardEvent<HTMLDivElement>) => {
+    if (event.key !== 'Tab') return;
+    const dialog = promptRef.current;
+    if (!dialog) return;
+    const focusables = focusableIn(dialog);
+    if (!focusables.length) { event.preventDefault(); dialog.focus(); return; }
+    const current = focusables.indexOf(document.activeElement as HTMLElement);
+    const next = nextFocusIndex(current, focusables.length, event.shiftKey);
+    event.preventDefault();
+    focusables[next]?.focus();
+  };
+
   // A dashboard card does not always hold focus after a row is selected. Delete still belongs to the visible selection,
   // so handle it at the document when focus is outside this block; the block's own keydown handles the focused case.
   useEffect(() => {
@@ -1325,7 +1357,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
 
       {prompt && (
         <FilesPortal>
-        <div role="dialog" aria-modal="true" aria-labelledby={promptTitleId} className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onClick={() => setPrompt(null)}>
+        <div ref={promptRef} role="dialog" aria-modal="true" aria-labelledby={promptTitleId} tabIndex={-1} onKeyDown={onPromptKeyDown} className="fixed inset-0 z-50 flex items-center justify-center bg-black/30 p-4" onClick={() => setPrompt(null)}>
           <div className="w-full max-w-sm rounded-lg border border-border bg-card p-4 shadow-xl" onClick={e => e.stopPropagation()}>
             <h3 id={promptTitleId} className="text-sm font-semibold">
               {prompt.kind === 'rename' ? 'Rename' : prompt.kind === 'copy' ? 'Copy to' : prompt.kind === 'move' ? 'Move to' : prompt.kind === 'newFolder' ? 'New folder' : prompt.kind === 'chmod' ? 'Permissions' : prompt.kind === 'chown' ? 'Owner and group' : prompt.kind === 'chgrp' ? 'Group' : prompt.kind === 'archive' ? 'Create archive' : 'New file'}
