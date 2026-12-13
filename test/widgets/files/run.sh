@@ -1,0 +1,616 @@
+#!/bin/sh
+# File Manager shell harness. Run with `sh test/widgets/files/run.sh` or, when BusyBox is installed,
+# `busybox sh test/widgets/files/run.sh`. It composes every script with its common fragment, then exercises the
+# listing, hostile names, jail, rename, copy, move, delete, upload, download, write, chmod, archive, search and du
+# against a temporary folder. It never touches a real host path.
+set -u
+HERE=$(cd -- "$(dirname -- "$0")" && pwd)
+PKG=$(cd -- "$HERE/../../../widgets/files" && pwd)
+SH=${SH:-sh}
+NODE=${NODE:-node}
+ROOT=$(mktemp -d "${TMPDIR:-/tmp}/bosun-files-test.XXXXXX") || exit 1
+BIN="$ROOT/bin"
+OUT="$ROOT/out"
+mkdir -p "$BIN" "$OUT" || exit 1
+cleanup() { rm -rf "$ROOT"; }
+trap cleanup 0 1 2 15
+
+run_sh() {
+  # SH is a command prefix: "sh" or "busybox sh".
+  # shellcheck disable=SC2086
+  $SH "$@"
+}
+compose() {
+  s=$1
+  name=${s##*/}
+  { head -n 1 "$s"; cat "$PKG/scripts/lib/common.sh"; tail -n +2 "$s"; } > "$BIN/$name" || exit 1
+}
+for s in "$PKG"/scripts/*.sh; do compose "$s"; done
+
+# Names that would be dangerous if a script built a command line or evaled them.
+"$NODE" "$HERE/helpers.js" fixtures "$ROOT" || { echo 'FAIL fixtures'; exit 1; }
+
+fail_now() {
+  printf 'FAIL %s\n' "$1" >&2
+  for f in "$OUT"/*.err; do
+    [ -s "$f" ] || continue
+    printf -- '--- %s\n' "$f" >&2
+    cat "$f" >&2
+  done
+  exit 1
+}
+check() { # label expected-exit actual-exit
+  if [ "$2" != "$3" ]; then fail_now "$1: exit $3 (wanted $2)"; fi
+}
+hash_of() { "$NODE" "$HERE/helpers.js" sha256 "$1"; }
+is_busybox() { case "${SH:-sh}" in *busybox*) return 0 ;; *) return 1 ;; esac; }
+
+
+# optional archive tools: the dataset reports exactly what command -v finds
+run_sh "$BIN/capabilities.sh" > "$OUT/capabilities.json" 2> "$OUT/capabilities.err"; check capabilities 0 $?
+"$NODE" "$HERE/helpers.js" capabilities "$OUT/capabilities.json" || fail_now 'capabilities'
+
+# list
+BOSUN_PARAM_path="$ROOT"; export BOSUN_PARAM_path
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/list.sh" > "$OUT/list.json" 2> "$OUT/list.err"; check list 0 $?
+"$NODE" "$HERE/helpers.js" kinds "$OUT/list.json" || fail_now 'special file kinds'
+unset BOSUN_PARAM_path BOSUN_PARAM_jail
+
+# a large folder is one stat pass: 3000 entries must not take anywhere near the 20 s dataset timeout
+"$NODE" "$HERE/helpers.js" perf-fixtures "$ROOT/perf" 3000 || fail_now 'perf fixtures'
+BOSUN_PARAM_path="$ROOT/perf"; export BOSUN_PARAM_path
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+BOSUN_MAX_OUTPUT_BYTES=8388608; export BOSUN_MAX_OUTPUT_BYTES
+start=$(date +%s)
+run_sh "$BIN/list.sh" > "$OUT/list-perf.json" 2> "$OUT/list-perf.err"; check list-perf 0 $?
+end=$(date +%s)
+[ $((end - start)) -le 8 ] || fail_now "listing 3000 entries took $((end - start))s (limit 8s)"
+"$NODE" "$HERE/helpers.js" count-items "$OUT/list-perf.json" 3000 || fail_now 'perf listing count'
+unset BOSUN_PARAM_path BOSUN_PARAM_jail BOSUN_MAX_OUTPUT_BYTES
+
+# the default cap is 256 KiB: 6000 entries must still produce valid JSON, cut at a whole item
+"$NODE" "$HERE/helpers.js" perf-fixtures "$ROOT/many" 6000 || fail_now 'many fixtures'
+BOSUN_PARAM_path="$ROOT/many"; export BOSUN_PARAM_path
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/list.sh" > "$OUT/list-many.json" 2> "$OUT/list-many.err"; check list-many 0 $?
+"$NODE" "$HERE/helpers.js" truncated "$OUT/list-many.json" 6000 || fail_now 'truncated listing'
+unset BOSUN_PARAM_path BOSUN_PARAM_jail
+
+# search has the same whole-item cap: 6000 matches at limit 5000 still print valid JSON
+BOSUN_PARAM_path="$ROOT/many"; export BOSUN_PARAM_path
+BOSUN_PARAM_query=""; export BOSUN_PARAM_query
+BOSUN_PARAM_limit=5000; export BOSUN_PARAM_limit
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/search.sh" > "$OUT/search-many.json" 2> "$OUT/search-many.err"; check search-many 0 $?
+"$NODE" "$HERE/helpers.js" truncated-no-total "$OUT/search-many.json" 5000 || fail_now 'truncated search'
+unset BOSUN_PARAM_path BOSUN_PARAM_query BOSUN_PARAM_limit BOSUN_PARAM_jail
+
+# roots: /etc is outside the jail and must be left out
+BOSUN_PARAM_roots="$ROOT,$ROOT/sub,/etc"; export BOSUN_PARAM_roots
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/roots.sh" > "$OUT/roots.json" 2> "$OUT/roots.err"; check roots 0 $?
+unset BOSUN_PARAM_roots BOSUN_PARAM_jail
+
+# rename a command-substitution name; the marker must never appear
+BOSUN_PARAM_path="$ROOT/\$(touch PWNED)"; export BOSUN_PARAM_path
+BOSUN_PARAM_to="renamed"; export BOSUN_PARAM_to
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/rename.sh" > "$OUT/rename.json" 2> "$OUT/rename.err"; check rename 0 $?
+unset BOSUN_PARAM_path BOSUN_PARAM_to BOSUN_PARAM_jail
+[ -e "$ROOT/PWNED" ] && fail_now 'command substitution ran'
+
+# newline name
+BOSUN_PARAM_path="$ROOT/new
+line"; export BOSUN_PARAM_path
+BOSUN_PARAM_to="newline-renamed"; export BOSUN_PARAM_to
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/rename.sh" > "$OUT/rename-newline.json" 2> "$OUT/rename-newline.err"; check rename-newline 0 $?
+unset BOSUN_PARAM_path BOSUN_PARAM_to BOSUN_PARAM_jail
+
+# a newline in a single path survives copy and delete through the path parameter
+printf 'copy me\n' > "$ROOT/copy
+me"
+BOSUN_PARAM_path="$ROOT/copy
+me"; export BOSUN_PARAM_path
+BOSUN_PARAM_to="$ROOT/sub"; export BOSUN_PARAM_to
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/copy.sh" > "$OUT/copy-newline.json" 2> "$OUT/copy-newline.err"; check copy-newline 0 $?
+[ -f "$ROOT/sub/copy
+me" ] || fail_now 'newline name was not copied'
+BOSUN_PARAM_path="$ROOT/copy
+me"; export BOSUN_PARAM_path
+run_sh "$BIN/delete.sh" > "$OUT/delete-newline.json" 2> "$OUT/delete-newline.err"; check delete-newline 0 $?
+[ ! -e "$ROOT/copy
+me" ] || fail_now 'newline name was not deleted'
+unset BOSUN_PARAM_path BOSUN_PARAM_to BOSUN_PARAM_jail
+
+
+# rename must not overwrite an existing name
+printf 'keep\n' > "$ROOT/keep"
+BOSUN_PARAM_path="$ROOT/renamed"; export BOSUN_PARAM_path
+BOSUN_PARAM_to="keep"; export BOSUN_PARAM_to
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/rename.sh" > "$OUT/rename-exists.json" 2> "$OUT/rename-exists.err"; check rename-exists 1 $?
+unset BOSUN_PARAM_path BOSUN_PARAM_to BOSUN_PARAM_jail
+
+# a folder cannot be copied into itself
+mkdir "$ROOT/self"
+BOSUN_PARAM_paths="$ROOT/self"; export BOSUN_PARAM_paths
+BOSUN_PARAM_to="$ROOT/self"; export BOSUN_PARAM_to
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/copy.sh" > "$OUT/copy-self.json" 2> "$OUT/copy-self.err"; check copy-self 1 $?
+unset BOSUN_PARAM_paths BOSUN_PARAM_to BOSUN_PARAM_jail
+
+# copy, move and delete refuse an empty selection with a sentence
+for act in copy move delete; do
+  BOSUN_PARAM_paths=""; export BOSUN_PARAM_paths
+  BOSUN_PARAM_to="$ROOT/sub"; export BOSUN_PARAM_to
+  BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+  run_sh "$BIN/$act.sh" > "$OUT/empty-$act.json" 2> "$OUT/empty-$act.err"; check "empty-$act" 1 $?
+  grep -q 'choose at least one item' "$OUT/empty-$act.err" || fail_now "empty-$act message"
+done
+unset BOSUN_PARAM_paths BOSUN_PARAM_to BOSUN_PARAM_jail
+
+# copy and move into sub
+BOSUN_PARAM_paths="$ROOT/renamed"; export BOSUN_PARAM_paths
+BOSUN_PARAM_to="$ROOT/sub"; export BOSUN_PARAM_to
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/copy.sh" > "$OUT/copy.json" 2> "$OUT/copy.err"; check copy 0 $?
+unset BOSUN_PARAM_paths BOSUN_PARAM_to BOSUN_PARAM_jail
+
+BOSUN_PARAM_paths="$ROOT/space name"; export BOSUN_PARAM_paths
+BOSUN_PARAM_to="$ROOT/sub"; export BOSUN_PARAM_to
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/move.sh" > "$OUT/move.json" 2> "$OUT/move.err"; check move 0 $?
+unset BOSUN_PARAM_paths BOSUN_PARAM_to BOSUN_PARAM_jail
+
+# delete two hostile names
+BOSUN_PARAM_paths="$ROOT/semi;colon
+$ROOT/-leading"; export BOSUN_PARAM_paths
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/delete.sh" > "$OUT/delete.json" 2> "$OUT/delete.err"; check delete 0 $?
+grep -q 'Deleted 2 items' "$OUT/delete.json" || fail_now 'delete message'
+unset BOSUN_PARAM_paths BOSUN_PARAM_jail
+
+# delete is non-recursive by default: empty folders go, non-empty folders need recursive
+mkdir "$ROOT/delete-empty" "$ROOT/delete-nonempty"
+printf 'keep\n' > "$ROOT/delete-nonempty/child"
+BOSUN_PARAM_path="$ROOT/delete-empty"; export BOSUN_PARAM_path
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/delete.sh" > "$OUT/delete-empty.json" 2> "$OUT/delete-empty.err"; check delete-empty 0 $?
+[ ! -e "$ROOT/delete-empty" ] || fail_now 'empty folder was not deleted'
+BOSUN_PARAM_path="$ROOT/delete-nonempty"; export BOSUN_PARAM_path
+run_sh "$BIN/delete.sh" > "$OUT/delete-nonempty.json" 2> "$OUT/delete-nonempty.err"; check delete-nonempty 1 $?
+grep -q 'Folder "delete-nonempty" is not empty. Delete it with its contents to remove it.' "$OUT/delete-nonempty.err" || fail_now 'non-empty delete message'
+grep -q '^rmdir:' "$OUT/delete-nonempty.err" && fail_now 'non-empty delete leaked raw rmdir detail'
+[ -f "$ROOT/delete-nonempty/child" ] || fail_now 'non-recursive delete removed a non-empty folder'
+BOSUN_PARAM_recursive=true; export BOSUN_PARAM_recursive
+run_sh "$BIN/delete.sh" > "$OUT/delete-recursive.json" 2> "$OUT/delete-recursive.err"; check delete-recursive 0 $?
+[ ! -e "$ROOT/delete-nonempty" ] || fail_now 'recursive delete left the folder'
+unset BOSUN_PARAM_path BOSUN_PARAM_recursive BOSUN_PARAM_jail
+
+# multi-path delete continues past a missing path and reports it
+printf 'gone\n' > "$ROOT/delete-present"
+BOSUN_PARAM_paths="$ROOT/delete-present
+$ROOT/delete-missing"; export BOSUN_PARAM_paths
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/delete.sh" > "$OUT/delete-missing.json" 2> "$OUT/delete-missing.err"; check delete-missing 0 $?
+grep -q 'Deleted 1 item, 1 not found' "$OUT/delete-missing.json" || fail_now 'multi delete missing message'
+[ ! -e "$ROOT/delete-present" ] || fail_now 'multi delete skipped the existing item'
+BOSUN_PARAM_paths="$ROOT/delete-missing"; export BOSUN_PARAM_paths
+run_sh "$BIN/delete.sh" > "$OUT/delete-all-missing.json" 2> "$OUT/delete-all-missing.err"; check delete-all-missing 1 $?
+grep -q 'does not exist' "$OUT/delete-all-missing.err" || fail_now 'all-missing delete message'
+unset BOSUN_PARAM_paths BOSUN_PARAM_jail
+
+# copy and move: conflict=skip with every item skipped succeeds with a message
+mkdir "$ROOT/skip-copy" "$ROOT/skip-move"
+printf 'copy source\n' > "$ROOT/skip-copy/a"
+printf 'move source\n' > "$ROOT/skip-move/a"
+printf 'existing\n' > "$ROOT/sub/a"
+BOSUN_PARAM_paths="$ROOT/skip-copy/a"; export BOSUN_PARAM_paths
+BOSUN_PARAM_to="$ROOT/sub"; export BOSUN_PARAM_to
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+BOSUN_PARAM_conflict=skip; export BOSUN_PARAM_conflict
+BOSUN_PARAM_overwrite=false; export BOSUN_PARAM_overwrite
+run_sh "$BIN/copy.sh" > "$OUT/copy-skip-all.json" 2> "$OUT/copy-skip-all.err"; check copy-skip-all 0 $?
+grep -q 'Nothing to copy: every name already exists in the destination' "$OUT/copy-skip-all.json" || fail_now 'copy skip-all message'
+grep -q '^DONE Nothing to copy' "$OUT/copy-skip-all.json" || fail_now 'copy skip-all DONE line'
+[ -f "$ROOT/skip-copy/a" ] || fail_now 'copy skip-all removed the source'
+BOSUN_PARAM_paths="$ROOT/skip-move/a"; export BOSUN_PARAM_paths
+run_sh "$BIN/move.sh" > "$OUT/move-skip-all.json" 2> "$OUT/move-skip-all.err"; check move-skip-all 0 $?
+grep -q 'Nothing to move: every name already exists in the destination' "$OUT/move-skip-all.json" || fail_now 'move skip-all message'
+grep -q '^DONE Nothing to move' "$OUT/move-skip-all.json" || fail_now 'move skip-all DONE line'
+[ -f "$ROOT/skip-move/a" ] || fail_now 'move skip-all removed the source'
+
+# skip-some copies/moves the free name and reports one item
+mkdir "$ROOT/skip-copy-some" "$ROOT/skip-move-some" "$ROOT/skip-dest" "$ROOT/skip-dest-move"
+printf 'a\n' > "$ROOT/skip-copy-some/a"; printf 'b\n' > "$ROOT/skip-copy-some/b"
+printf 'a\n' > "$ROOT/skip-move-some/a"; printf 'b\n' > "$ROOT/skip-move-some/b"
+printf 'existing\n' > "$ROOT/skip-dest/a"; printf 'existing\n' > "$ROOT/skip-dest-move/a"
+BOSUN_PARAM_paths="$ROOT/skip-copy-some/a
+$ROOT/skip-copy-some/b"; export BOSUN_PARAM_paths
+BOSUN_PARAM_to="$ROOT/skip-dest"; export BOSUN_PARAM_to
+run_sh "$BIN/copy.sh" > "$OUT/copy-skip-some.json" 2> "$OUT/copy-skip-some.err"; check copy-skip-some 0 $?
+grep -q 'Copied 1 item' "$OUT/copy-skip-some.json" || fail_now 'copy skip-some message'
+[ -f "$ROOT/skip-dest/b" ] || fail_now 'copy skip-some did not copy the free name'
+BOSUN_PARAM_paths="$ROOT/skip-move-some/a
+$ROOT/skip-move-some/b"; export BOSUN_PARAM_paths
+BOSUN_PARAM_to="$ROOT/skip-dest-move"; export BOSUN_PARAM_to
+run_sh "$BIN/move.sh" > "$OUT/move-skip-some.json" 2> "$OUT/move-skip-some.err"; check move-skip-some 0 $?
+grep -q 'Moved 1 item' "$OUT/move-skip-some.json" || fail_now 'move skip-some message'
+[ -f "$ROOT/skip-dest-move/b" ] || fail_now 'move skip-some did not move the free name'
+unset BOSUN_PARAM_paths BOSUN_PARAM_to BOSUN_PARAM_jail BOSUN_PARAM_conflict BOSUN_PARAM_overwrite
+
+# upload, then download the uploaded bytes
+printf 'uploaded body\n' > "$OUT/upload.body"
+BOSUN_PARAM_dir="$ROOT"; export BOSUN_PARAM_dir
+BOSUN_PARAM_name="uploaded.txt"; export BOSUN_PARAM_name
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/upload.sh" < "$OUT/upload.body" > "$OUT/upload.json" 2> "$OUT/upload.err"; check upload 0 $?
+upload_mode=$(stat -c '%a' "$ROOT/uploaded.txt" 2>/dev/null || stat -f '%Lp' "$ROOT/uploaded.txt")
+umask_now=$(umask)
+expected_mode=$(printf '%03o' $(( 0666 & ~0$umask_now )))
+[ "$upload_mode" = "$expected_mode" ] || fail_now "new upload mode $upload_mode, wanted $expected_mode"
+# a new file follows the umask, not mktemp's 600
+BOSUN_PARAM_name=upload-umask.txt; export BOSUN_PARAM_name
+(umask 0027; printf 'umask body\n' | run_sh "$BIN/upload.sh") > "$OUT/upload-umask.json" 2> "$OUT/upload-umask.err"
+check upload-umask 0 $?
+umask_mode=$(stat -c '%a' "$ROOT/upload-umask.txt" 2>/dev/null || stat -f '%Lp' "$ROOT/upload-umask.txt")
+[ "$umask_mode" = 640 ] || fail_now "upload under umask 0027 got mode $umask_mode, wanted 640"
+# an overwritten file keeps its old mode
+BOSUN_PARAM_name=uploaded.txt; export BOSUN_PARAM_name
+chmod 640 "$ROOT/uploaded.txt"
+BOSUN_PARAM_overwrite=true; export BOSUN_PARAM_overwrite
+run_sh "$BIN/upload.sh" < "$OUT/upload.body" > "$OUT/upload-overwrite.json" 2> "$OUT/upload-overwrite.err"; check upload-overwrite 0 $?
+overwrite_mode=$(stat -c '%a' "$ROOT/uploaded.txt" 2>/dev/null || stat -f '%Lp' "$ROOT/uploaded.txt")
+[ "$overwrite_mode" = 640 ] || fail_now "overwrite changed the mode to $overwrite_mode"
+BOSUN_PARAM_name=uploaded.txt; export BOSUN_PARAM_name
+BOSUN_PARAM_overwrite=false; export BOSUN_PARAM_overwrite
+run_sh "$BIN/upload.sh" < "$OUT/upload.body" > "$OUT/upload-conflict.json" 2> "$OUT/upload-conflict.err"; check upload-conflict 17 $?
+grep -q '"error":"exists"' "$OUT/upload-conflict.json" || fail_now 'upload conflict did not print the exists marker'
+unset BOSUN_PARAM_overwrite BOSUN_PARAM_dir BOSUN_PARAM_name BOSUN_PARAM_jail
+
+BOSUN_PARAM_path="$ROOT/uploaded.txt"; export BOSUN_PARAM_path
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/download.sh" > "$OUT/download.bin" 2> "$OUT/download.err"; check download 0 $?
+unset BOSUN_PARAM_path BOSUN_PARAM_jail
+
+# write with the SHA-256 read returned, then refuse a stale hash
+chmod 640 "$ROOT/renamed"
+expected=$(hash_of "$ROOT/renamed")
+BOSUN_PARAM_path="$ROOT/renamed"; export BOSUN_PARAM_path
+BOSUN_PARAM_content="edited text"; export BOSUN_PARAM_content
+BOSUN_PARAM_expected_sha256="$expected"; export BOSUN_PARAM_expected_sha256
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/write.sh" > "$OUT/write.json" 2> "$OUT/write.err"; check write 0 $?
+[ "$(stat -c '%a' "$ROOT/renamed" 2>/dev/null || stat -f '%Lp' "$ROOT/renamed")" = 640 ] || fail_now 'write did not keep mode'
+unset BOSUN_PARAM_path BOSUN_PARAM_content BOSUN_PARAM_expected_sha256 BOSUN_PARAM_jail
+
+BOSUN_PARAM_path="$ROOT/renamed"; export BOSUN_PARAM_path
+BOSUN_PARAM_content="stale"; export BOSUN_PARAM_content
+BOSUN_PARAM_expected_sha256="0000000000000000000000000000000000000000000000000000000000000000"; export BOSUN_PARAM_expected_sha256
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/write.sh" > "$OUT/write-stale.json" 2> "$OUT/write-stale.err"; check write-stale 1 $?
+unset BOSUN_PARAM_path BOSUN_PARAM_content BOSUN_PARAM_expected_sha256 BOSUN_PARAM_jail
+
+# create a new file only with an empty expected hash; refuse to create over an existing file
+BOSUN_PARAM_path="$ROOT/new-file"; export BOSUN_PARAM_path
+BOSUN_PARAM_content="new"; export BOSUN_PARAM_content
+BOSUN_PARAM_expected_sha256=""; export BOSUN_PARAM_expected_sha256
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/write.sh" > "$OUT/write-new.json" 2> "$OUT/write-new.err"; check write-new 0 $?
+run_sh "$BIN/write.sh" > "$OUT/write-new-exists.json" 2> "$OUT/write-new-exists.err"; check write-new-exists 1 $?
+unset BOSUN_PARAM_path BOSUN_PARAM_content BOSUN_PARAM_expected_sha256 BOSUN_PARAM_jail
+
+# chmod
+BOSUN_PARAM_path="$ROOT/renamed"; export BOSUN_PARAM_path
+BOSUN_PARAM_mode=600; export BOSUN_PARAM_mode
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/chmod.sh" > "$OUT/chmod.json" 2> "$OUT/chmod.err"; check chmod 0 $?
+grep -q '^DONE Changed mode' "$OUT/chmod.json" || fail_now 'chmod DONE line'
+unset BOSUN_PARAM_path BOSUN_PARAM_mode BOSUN_PARAM_jail
+
+# a cancelled archive can leave a temp name; the next archive/list reaps an old one owned by us
+mkdir -p "$ROOT"
+: > "$ROOT/.bosun-archive.STALE1"
+touch -t 202001010000 "$ROOT/.bosun-archive.STALE1"
+# archive create, list, extract
+BOSUN_PARAM_paths="$ROOT/renamed"; export BOSUN_PARAM_paths
+BOSUN_PARAM_dir="$ROOT"; export BOSUN_PARAM_dir
+BOSUN_PARAM_name="bundle"; export BOSUN_PARAM_name
+BOSUN_PARAM_format="tar.gz"; export BOSUN_PARAM_format
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/archive_create.sh" > "$OUT/archive.json" 2> "$OUT/archive.err"; check archive-create 0 $?
+grep -q '^DONE Created archive' "$OUT/archive.json" || fail_now 'archive-create DONE line'
+[ -f "$ROOT/bundle.tar.gz" ] || fail_now 'archive-create did not write bundle.tar.gz'
+[ ! -e "$ROOT/.bosun-archive.STALE1" ] || fail_now 'archive-create did not reap a stale temp file'
+# a name that already ends in .tgz is a tar.gz, not sub.tgz.tar.gz
+BOSUN_PARAM_name="bundle.tgz"; export BOSUN_PARAM_name
+run_sh "$BIN/archive_create.sh" > "$OUT/archive-tgz.json" 2> "$OUT/archive-tgz.err"; check archive-tgz 0 $?
+[ -f "$ROOT/bundle.tgz" ] || fail_now 'archive-tgz did not write bundle.tgz'
+[ ! -e "$ROOT/bundle.tgz.tar.gz" ] || fail_now 'archive-tgz appended .tar.gz to .tgz'
+# a created archive follows 0666 & ~umask, not mktemp's 600
+umask_now=$(umask)
+archive_mode=$(stat -c '%a' "$ROOT/bundle.tgz" 2>/dev/null || stat -f '%Lp' "$ROOT/bundle.tgz")
+archive_expected=$(printf '%03o' $(( 0666 & ~0$umask_now )))
+[ "$archive_mode" = "$archive_expected" ] || fail_now "archive mode $archive_mode, wanted $archive_expected"
+grep -q 'Created archive bundle.tgz' "$OUT/archive-tgz.json" || fail_now 'archive message'
+unset BOSUN_PARAM_paths BOSUN_PARAM_dir BOSUN_PARAM_name BOSUN_PARAM_format BOSUN_PARAM_jail
+
+# one item with a newline in its name goes through the single `path` parameter
+printf 'archive single\n' > "$ROOT/archive
+single"
+BOSUN_PARAM_path="$ROOT/archive
+single"; export BOSUN_PARAM_path
+BOSUN_PARAM_dir="$ROOT"; export BOSUN_PARAM_dir
+BOSUN_PARAM_name="single"; export BOSUN_PARAM_name
+BOSUN_PARAM_format="tar"; export BOSUN_PARAM_format
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/archive_create.sh" > "$OUT/archive-single.json" 2> "$OUT/archive-single.err"; check archive-single 0 $?
+[ -f "$ROOT/single.tar" ] || fail_now 'archive-single did not write single.tar'
+unset BOSUN_PARAM_path BOSUN_PARAM_dir BOSUN_PARAM_name BOSUN_PARAM_format BOSUN_PARAM_jail
+
+mkdir "$ROOT/unpack"
+BOSUN_PARAM_path="$ROOT/bundle.tar.gz"; export BOSUN_PARAM_path
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/archive_list.sh" > "$OUT/archive-list.json" 2> "$OUT/archive-list.err"; check archive-list 0 $?
+: > "$ROOT/.bosun-upload.STALE1"
+touch -t 202001010000 "$ROOT/.bosun-upload.STALE1"
+BOSUN_PARAM_path="$ROOT"; export BOSUN_PARAM_path
+: > "$ROOT/.bosun-upload.FRESH1"
+: > "$ROOT/.bosun-upload.USERFILE"
+run_sh "$BIN/list.sh" > "$OUT/list-reap.json" 2> "$OUT/list-reap.err"; check list-reap 0 $?
+[ ! -e "$ROOT/.bosun-upload.STALE1" ] || fail_now 'list did not reap a stale upload temp file'
+[ -e "$ROOT/.bosun-upload.FRESH1" ] || fail_now 'list reaped a fresh temp file'
+[ -e "$ROOT/.bosun-upload.USERFILE" ] || fail_now 'list reaped a name that is not ours'
+rm -f "$ROOT/.bosun-upload.FRESH1" "$ROOT/.bosun-upload.USERFILE"
+BOSUN_PARAM_path="$ROOT/bundle.tar.gz"; export BOSUN_PARAM_path
+BOSUN_PARAM_to="$ROOT/unpack"; export BOSUN_PARAM_to
+run_sh "$BIN/archive_extract.sh" > "$OUT/archive-extract.json" 2> "$OUT/archive-extract.err"; check archive-extract 0 $?
+grep -q '^DONE Extracted to' "$OUT/archive-extract.json" || fail_now 'archive-extract DONE line'
+unset BOSUN_PARAM_path BOSUN_PARAM_to BOSUN_PARAM_jail
+
+# search and du
+BOSUN_PARAM_path="$ROOT"; export BOSUN_PARAM_path
+BOSUN_PARAM_query="renamed"; export BOSUN_PARAM_query
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/search.sh" > "$OUT/search.json" 2> "$OUT/search.err"; check search 0 $?
+"$NODE" "$HERE/helpers.js" ok-json "$OUT/search.json" || fail_now 'search JSON/message'
+BOSUN_PARAM_limit=50; export BOSUN_PARAM_limit
+run_sh "$BIN/du.sh" > "$OUT/du.json" 2> "$OUT/du.err"; check du 0 $?
+"$NODE" "$HERE/helpers.js" ok-json "$OUT/du.json" || fail_now 'du JSON/message'
+unset BOSUN_PARAM_path BOSUN_PARAM_query BOSUN_PARAM_limit BOSUN_PARAM_jail
+
+# jail: a path outside the allowed folder is refused
+BOSUN_PARAM_path=/etc/passwd; export BOSUN_PARAM_path
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/list.sh" > "$OUT/jail.json" 2> "$OUT/jail.err"; check jail 1 $?
+unset BOSUN_PARAM_path BOSUN_PARAM_jail
+
+
+# a symlink inside the jail that points outside must not be followed
+ln -s /etc "$ROOT/escape"
+BOSUN_PARAM_path="$ROOT/escape/passwd"; export BOSUN_PARAM_path
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/list.sh" > "$OUT/jail-link.json" 2> "$OUT/jail-link.err"; check jail-link 1 $?
+unset BOSUN_PARAM_path BOSUN_PARAM_jail
+
+# an archive member that walks out of the destination is refused before extraction
+mkdir "$ROOT/evil-unpack"
+BOSUN_PARAM_path="$ROOT/evil.tar"; export BOSUN_PARAM_path
+BOSUN_PARAM_to="$ROOT/evil-unpack"; export BOSUN_PARAM_to
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/archive_extract.sh" > "$OUT/extract-evil.json" 2> "$OUT/extract-evil.err"; check extract-evil 1 $?
+unset BOSUN_PARAM_path BOSUN_PARAM_to BOSUN_PARAM_jail
+
+
+# --- regression tests for destructive symlink handling and the jail guards ---
+mkdir -p "$ROOT/real"
+printf 'important\n' > "$ROOT/real/important.txt"
+ln -s real "$ROOT/linkdir"
+ln -s real/important.txt "$ROOT/linkfile"
+BOSUN_PARAM_paths="$ROOT/linkdir"; export BOSUN_PARAM_paths
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/delete.sh" > "$OUT/delete-linkdir.json" 2> "$OUT/delete-linkdir.err"; check delete-linkdir 0 $?
+if [ -L "$ROOT/linkdir" ] || [ ! -f "$ROOT/real/important.txt" ]; then fail_now 'deleting a symlink followed it'; fi
+BOSUN_PARAM_paths="$ROOT/linkfile"; export BOSUN_PARAM_paths
+run_sh "$BIN/delete.sh" > "$OUT/delete-linkfile.json" 2> "$OUT/delete-linkfile.err"; check delete-linkfile 0 $?
+if [ -L "$ROOT/linkfile" ] || [ ! -f "$ROOT/real/important.txt" ]; then fail_now 'deleting a file symlink followed it'; fi
+unset BOSUN_PARAM_paths BOSUN_PARAM_jail
+
+# the jail root, an ancestor of it, and / are refused
+BOSUN_PARAM_paths="$ROOT"; export BOSUN_PARAM_paths
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/delete.sh" > "$OUT/delete-root.json" 2> "$OUT/delete-root.err"; check delete-root 1 $?
+BOSUN_PARAM_paths=/; export BOSUN_PARAM_paths
+run_sh "$BIN/delete.sh" > "$OUT/delete-slash.json" 2> "$OUT/delete-slash.err"; check delete-slash 1 $?
+BOSUN_PARAM_paths="$(dirname -- "$ROOT")"; export BOSUN_PARAM_paths
+run_sh "$BIN/delete.sh" > "$OUT/delete-ancestor.json" 2> "$OUT/delete-ancestor.err"; check delete-ancestor 1 $?
+unset BOSUN_PARAM_paths BOSUN_PARAM_jail
+
+# rename, copy and move keep a symlink a link; chmod refuses a symlink
+ln -s real/important.txt "$ROOT/renamelink"
+BOSUN_PARAM_path="$ROOT/renamelink"; export BOSUN_PARAM_path
+BOSUN_PARAM_to="renamelink2"; export BOSUN_PARAM_to
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/rename.sh" > "$OUT/rename-link.json" 2> "$OUT/rename-link.err"; check rename-link 0 $?
+[ -L "$ROOT/renamelink2" ] || fail_now 'rename did not keep the symlink'
+BOSUN_PARAM_paths="$ROOT/renamelink2"; export BOSUN_PARAM_paths
+BOSUN_PARAM_to="$ROOT/sub"; export BOSUN_PARAM_to
+run_sh "$BIN/copy.sh" > "$OUT/copy-link.json" 2> "$OUT/copy-link.err"; check copy-link 0 $?
+[ -L "$ROOT/sub/renamelink2" ] || fail_now 'copy did not copy the symlink'
+BOSUN_PARAM_to="$ROOT/unpack"; export BOSUN_PARAM_to
+run_sh "$BIN/move.sh" > "$OUT/move-link.json" 2> "$OUT/move-link.err"; check move-link 0 $?
+[ -L "$ROOT/unpack/renamelink2" ] || fail_now 'move did not keep the symlink'
+BOSUN_PARAM_path="$ROOT/renamelink2"; export BOSUN_PARAM_path
+BOSUN_PARAM_mode=600; export BOSUN_PARAM_mode
+run_sh "$BIN/chmod.sh" > "$OUT/chmod-link.json" 2> "$OUT/chmod-link.err"; check chmod-link 1 $?
+unset BOSUN_PARAM_path BOSUN_PARAM_paths BOSUN_PARAM_to BOSUN_PARAM_mode BOSUN_PARAM_jail
+
+# upload refuses a destination symlink, and a cut stream leaves no temp file or destination
+printf 'target\n' > "$ROOT/upload-target"
+ln -s upload-target "$ROOT/upload-link"
+BOSUN_PARAM_dir="$ROOT"; export BOSUN_PARAM_dir
+BOSUN_PARAM_name="upload-link"; export BOSUN_PARAM_name
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+printf 'new\n' | run_sh "$BIN/upload.sh" > "$OUT/upload-link.json" 2> "$OUT/upload-link.err"; check upload-link 1 $?
+[ "$(cat "$ROOT/upload-target")" = target ] || fail_now 'upload followed a destination symlink'
+unset BOSUN_PARAM_dir BOSUN_PARAM_name BOSUN_PARAM_jail
+
+# read detects NUL/binary and reports the whole-file SHA-256
+printf 'a\000b' > "$ROOT/nul.bin"
+BOSUN_PARAM_path="$ROOT/nul.bin"; export BOSUN_PARAM_path
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/read.sh" > "$OUT/read-nul.json" 2> "$OUT/read-nul.err"; check read-nul 0 $?
+"$NODE" "$HERE/helpers.js" read-nul "$OUT/read-nul.json" || fail_now 'read did not report NUL as binary'
+
+unset BOSUN_PARAM_path BOSUN_PARAM_jail
+
+# write preserves trailing newline, no trailing newline and CRLF exactly
+"$NODE" "$HERE/helpers.js" write-cases "$BIN/write.sh" "$ROOT" "$SH" || fail_now 'write preservation/conflict tests'
+
+
+# mkdir, touch, info, chown and chgrp
+BOSUN_PARAM_dir="$ROOT"; export BOSUN_PARAM_dir
+BOSUN_PARAM_name="made-dir"; export BOSUN_PARAM_name
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/mkdir.sh" > "$OUT/mkdir.json" 2> "$OUT/mkdir.err"; check mkdir 0 $?
+BOSUN_PARAM_name="made-file"; export BOSUN_PARAM_name
+run_sh "$BIN/touch.sh" > "$OUT/touch.json" 2> "$OUT/touch.err"; check touch 0 $?
+run_sh "$BIN/info.sh" > "$OUT/info.json" 2> "$OUT/info.err"; check info 0 $?
+BOSUN_PARAM_path="$ROOT/made-file"; export BOSUN_PARAM_path
+BOSUN_PARAM_owner="$(id -un)"; export BOSUN_PARAM_owner
+BOSUN_PARAM_group="$(id -gn)"; export BOSUN_PARAM_group
+run_sh "$BIN/chown.sh" > "$OUT/chown.json" 2> "$OUT/chown.err"; check chown 0 $?
+grep -q '^DONE Changed owner' "$OUT/chown.json" || fail_now 'chown DONE line'
+BOSUN_PARAM_group="$(id -gn)"; export BOSUN_PARAM_group
+run_sh "$BIN/chgrp.sh" > "$OUT/chgrp.json" 2> "$OUT/chgrp.err"; check chgrp 0 $?
+grep -q '^DONE Changed group' "$OUT/chgrp.json" || fail_now 'chgrp DONE line'
+[ -d "$ROOT/made-dir" ] || fail_now 'mkdir did not create the folder'
+[ -f "$ROOT/made-file" ] || fail_now 'touch did not create the file'
+"$NODE" "$HERE/helpers.js" ok-json "$OUT/chown.json" "$OUT/chgrp.json" || fail_now 'chown/chgrp result'
+
+unset BOSUN_PARAM_dir BOSUN_PARAM_name BOSUN_PARAM_path BOSUN_PARAM_owner BOSUN_PARAM_group BOSUN_PARAM_jail
+
+# an upload cut mid-stream leaves neither a destination nor a temporary file
+mkfifo "$ROOT/upload-fifo"
+BOSUN_PARAM_dir="$ROOT"; export BOSUN_PARAM_dir
+BOSUN_PARAM_name="partial-upload"; export BOSUN_PARAM_name
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/upload.sh" < "$ROOT/upload-fifo" > "$OUT/upload-cut.json" 2> "$OUT/upload-cut.err" & upid=$!
+exec 8>"$ROOT/upload-fifo"
+printf 'partial body' >&8
+sleep 0.2
+# Kill the shell itself: its TERM trap removes the temporary file. BusyBox ps has no --ppid, so do not look for cat.
+kill -TERM "$upid" 2>/dev/null
+exec 8>&-
+wait "$upid" 2>/dev/null; ucode=$?
+[ "$ucode" -ne 0 ] || fail_now 'cut upload reported success'
+[ ! -e "$ROOT/partial-upload" ] || fail_now 'cut upload left the destination'
+set -- "$ROOT"/.bosun-upload-*; [ "$1" = "$ROOT/.bosun-upload-*" ] || fail_now 'cut upload left a temp file'
+unset BOSUN_PARAM_dir BOSUN_PARAM_name BOSUN_PARAM_jail
+
+# search filters: an empty query lists all, kind and size narrow it, a future mtime finds nothing
+BOSUN_PARAM_path="$ROOT"; export BOSUN_PARAM_path
+BOSUN_PARAM_query=""; export BOSUN_PARAM_query
+BOSUN_PARAM_kind="file"; export BOSUN_PARAM_kind
+BOSUN_PARAM_min_size=1; export BOSUN_PARAM_min_size
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/search.sh" > "$OUT/search-filter.json" 2> "$OUT/search-filter.err"; check search-filter 0 $?
+"$NODE" "$HERE/helpers.js" search "$OUT/search-filter.json" filter || fail_now 'search kind/size filter'
+
+BOSUN_PARAM_modified_since=9999999999; export BOSUN_PARAM_modified_since
+run_sh "$BIN/search.sh" > "$OUT/search-future.json" 2> "$OUT/search-future.err"; check search-future 0 $?
+"$NODE" "$HERE/helpers.js" search "$OUT/search-future.json" empty || fail_now 'search mtime filter'
+
+unset BOSUN_PARAM_path BOSUN_PARAM_query BOSUN_PARAM_kind BOSUN_PARAM_min_size BOSUN_PARAM_modified_since BOSUN_PARAM_jail
+
+# download-archive streams a tar.gz without a temporary file, including a hostile space name
+BOSUN_PARAM_paths="$ROOT/sub/renamed
+$ROOT/sub/space name"; export BOSUN_PARAM_paths
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/download_archive.sh" > "$OUT/download-archive.bin" 2> "$OUT/download-archive.err"; check download-archive 0 $?
+"$NODE" "$HERE/helpers.js" archive-stream "$OUT/download-archive.bin" || fail_now 'download archive header/body'
+
+unset BOSUN_PARAM_paths BOSUN_PARAM_jail
+
+# and the single path form of download-archive
+BOSUN_PARAM_path="$ROOT/archive
+single"; export BOSUN_PARAM_path
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/download_archive.sh" > "$OUT/download-archive-single.bin" 2> "$OUT/download-archive-single.err"; check download-archive-single 0 $?
+"$NODE" "$HERE/helpers.js" archive-stream "$OUT/download-archive-single.bin" "archive
+single" || fail_now 'download archive single header/body'
+unset BOSUN_PARAM_path BOSUN_PARAM_jail
+
+# a cancelled archive removes its temporary file at once (TERM trap), and a later listing removes a temp left by a
+# job whose pid is gone. The fake tar keeps the archive running long enough to cancel it. BusyBox always runs its
+# built-in tar applet, even with a fake tar first in PATH, so this fake-process test is for the system shell only.
+mkdir -p "$ROOT/home"
+if ! is_busybox; then
+mkdir -p "$ROOT/fakebin"
+cat > "$ROOT/fakebin/tar" <<'EOF'
+#!/bin/sh
+trap 'exit 143' HUP INT TERM
+sleep 2
+exit 0
+EOF
+chmod +x "$ROOT/fakebin/tar"
+old_path=$PATH
+PATH="$ROOT/fakebin:$PATH"; export PATH
+cancel_job=11111111-1111-4111-8111-111111111111
+BOSUN_JOB_ID=$cancel_job; export BOSUN_JOB_ID
+printf 'cancel me\n' > "$ROOT/cancel-me.txt"
+BOSUN_PARAM_path="$ROOT/cancel-me.txt"; export BOSUN_PARAM_path
+BOSUN_PARAM_dir="$ROOT"; export BOSUN_PARAM_dir
+BOSUN_PARAM_name="cancelled-archive"; export BOSUN_PARAM_name
+BOSUN_PARAM_format=tar; export BOSUN_PARAM_format
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/archive_create.sh" > "$OUT/archive-cancel.json" 2> "$OUT/archive-cancel.err" & apid=$!
+n=0
+while [ "$n" -lt 100 ]; do
+  set -- "$ROOT"/.bosun-archive."$cancel_job".??????
+  [ -e "$1" ] && break
+  n=$((n + 1)); sleep 0.05
+done
+set -- "$ROOT"/.bosun-archive."$cancel_job".??????
+[ -e "$1" ] || fail_now 'archive-cancel did not create a temporary file'
+kill -TERM "$apid" 2>/dev/null
+wait "$apid" 2>/dev/null || true
+n=0
+while [ "$n" -lt 60 ]; do
+  set -- "$ROOT"/.bosun-archive.*
+  [ "$1" = "$ROOT/.bosun-archive.*" ] && break
+  n=$((n + 1)); sleep 0.1
+done
+set -- "$ROOT"/.bosun-archive.*
+[ "$1" = "$ROOT/.bosun-archive.*" ] || fail_now 'cancelled archive left a temporary file'
+unset BOSUN_JOB_ID BOSUN_PARAM_path BOSUN_PARAM_dir BOSUN_PARAM_name BOSUN_PARAM_format BOSUN_PARAM_jail
+PATH=$old_path; export PATH
+rm -rf "$ROOT/fakebin"
+fi
+
+# a temp whose job pid is dead is removed by list; a live job's temp is kept.
+live_job=22222222-2222-4222-8222-222222222222
+dead_job=33333333-3333-4333-8333-333333333333
+printf '%s
+' "$$" > "$ROOT/home/.bosun-job-$live_job.pid"
+printf '999999
+' > "$ROOT/home/.bosun-job-$dead_job.pid"
+: > "$ROOT/.bosun-archive.$live_job.ABC123"
+: > "$ROOT/.bosun-archive.$dead_job.DEF456"
+old_home=$HOME
+HOME="$ROOT/home"; export HOME
+BOSUN_PARAM_path="$ROOT"; export BOSUN_PARAM_path
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/list.sh" > "$OUT/list-job-reap.json" 2> "$OUT/list-job-reap.err"; check list-job-reap 0 $?
+[ -e "$ROOT/.bosun-archive.$live_job.ABC123" ] || fail_now 'list reaped a running job temp'
+[ ! -e "$ROOT/.bosun-archive.$dead_job.DEF456" ] || fail_now 'list kept a dead job temp'
+unset BOSUN_PARAM_path BOSUN_PARAM_jail
+HOME=$old_home; export HOME
+rm -f "$ROOT/.bosun-archive.$live_job.ABC123" "$ROOT/home/.bosun-job-$live_job.pid" "$ROOT/home/.bosun-job-$dead_job.pid"
+
+"$NODE" "$HERE/check.js" "$OUT" "$ROOT" || fail_now 'final checks'
+
+echo "files shell harness passed with $SH"

@@ -1,0 +1,24 @@
+#!/bin/sh
+# File Manager: change permission bits. Parameters: path, mode (three or four octal digits), jail, recursive. A symlink
+# is refused: changing the mode of a link can reach a target outside the jail.
+# >>> common helpers
+# <<< common helpers (JSON, UTF-8 names, jail, stat)
+# <<< common helpers
+setup_jail
+path=${BOSUN_PARAM_path:-}
+mode=${BOSUN_PARAM_mode:-}
+recursive=${BOSUN_PARAM_recursive:-false}
+case "$mode" in ''|*[!0-7]*) die "mode must be octal digits" ;; esac
+if [ "${#mode}" -lt 3 ] || [ "${#mode}" -gt 4 ]; then die "mode must be three or four digits"; fi
+check_item "$path" || die "$ERR"
+src=$CHECKED
+[ "$ITEM_LINK" = true ] && die "changing permissions through a symbolic link is refused"
+refuse_destructive "$src" || die "$ERR"
+if [ "$recursive" = true ]; then
+  priv chmod -R -- "$mode" "$src" || die "cannot change the permissions"
+else
+  priv chmod -- "$mode" "$src" || die "cannot change the permissions"
+fi
+mode_now=$(file_mode "$src")
+printf '{"ok":true,"path":%s,"mode":%s,"message":%s}\n' "$(json_str "$src")" "$(json_str "$mode_now")" "$(json_str "Changed mode to $mode_now")"
+printf 'DONE Changed mode to %s\n' "$mode_now"

@@ -5,7 +5,7 @@
  */
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
-import { minSizesProblem, readMinSize, readMinSizes, type MinSize } from '@/lib/widgets/min-sizes';
+import { minSizeColumn, minSizesProblem, readMinSize, readMinSizes, type MinSize } from '@/lib/widgets/min-sizes';
 import { isPlatformId } from '@/lib/widgets/runtime/platform-ids';
 import { SUPPORT_COLUMNS, supportColumnValues, isSupportsEntry } from '@/lib/widgets/runtime/legacy-keys';
 
@@ -60,7 +60,6 @@ export function sanitizeCustomWidget(body: any, creating: boolean): { values: Cu
     return { error: 'min_size and min_sizes cannot both be set' };
   }
   if (!creating && body?.min_size !== undefined) values.min_sizes = null;
-  if (!creating && body?.min_sizes !== undefined) values.min_size = null;
   const sizes: Partial<Record<'default_size' | 'min_size' | 'max_size', { w: number; h: number }>> = {};
   let minList: MinSize[] | null = null;
   for (const key of ['default_size', 'min_size', 'max_size'] as const) {
@@ -76,6 +75,8 @@ export function sanitizeCustomWidget(body: any, creating: boolean): { values: Cu
     if (!list) return { error: 'min_sizes must list 1-4 footprints of {w, h} between 0.5 and 48 in half steps' };
     minList = list;
     values.min_sizes = JSON.stringify(list);
+    // The column is NOT NULL and old readers only know one floor; store its loosest option alongside the list.
+    values.min_size = JSON.stringify(minSizeColumn(list));
   }
   // A manifest may leave a size out; the installer then uses 8x6 / 4x4, so validate against those.
   const defaultSize = sizes.default_size ?? (creating ? { w: 8, h: 6 } : undefined);

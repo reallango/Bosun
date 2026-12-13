@@ -69,8 +69,11 @@ function validateOne(name, spec, value) {
     return v;
   }
   if (typeof value !== 'string') throw new ParamError(`${name} must be text`);
-  if (value.length === 0 || value.length > spec.maxLength) throw new ParamError(`${name} must be 1-${spec.maxLength} characters`);
-  if (CONTROL_RE.test(value)) throw new ParamError(`${name} contains control characters`);
+  // An empty value is allowed when the parameter's own pattern (or value list) accepts it: an optional path or group.
+  const emptyOk = value.length === 0 && ((spec.pattern && new RegExp(spec.pattern).test('')) || (spec.values && spec.values.includes('')));
+  if ((!emptyOk && value.length === 0) || value.length > spec.maxLength) throw new ParamError(`${name} must be 1-${spec.maxLength} characters`);
+  // A path may opt in to newlines and other control characters; NUL can never reach an environment variable.
+  if (spec.allowControl ? value.includes('\x00') : CONTROL_RE.test(value)) throw new ParamError(`${name} contains control characters`);
   if (spec.values && !spec.values.includes(value)) throw new ParamError(`${name} must be one of: ${spec.values.join(', ')}`);
   if (spec.pattern && !new RegExp(spec.pattern).test(value)) throw new ParamError(`${name} has an invalid format`);
   return value;
@@ -161,18 +164,45 @@ function buildScriptInvocation(platform, scriptText, params = {}, opts = {}) {
   for (const n of credentialNames) if (!CRED_NAME_RE.test(n)) throw new Error(`invalid credential variable "${n}"`);
   if (powershell && (secretNames.length || credentialNames.length)) throw new Error(`Secrets and credentials are not available to scripts on ${adapter.manifest.name} hosts`);
   if (powershell) {
-    const lines = [`$env:BOSUN_PARAMS = ${quotePs(json)}`];
+    const lines = [`$env:BOSUN_PARAMS = ${quotePs(json)}`, `$env:BOSUN_AS = ${quotePs(opts.account || 'shell')}`];
     if (jobId) lines.push(`Set-Content -Path (Join-Path $env:TEMP 'bosun-job-${jobId}.pid') -Value $PID`);
     for (const n of inlineNames) lines.push(`$env:BOSUN_PARAM_${n} = ${quotePs(params[n])}`);
     return { command: `${lines.join('\n')}\n${scriptText}` };
   }
-  const env = [`BOSUN_PARAMS=${quoteSh(json)}`, ...inlineNames.map((n) => `BOSUN_PARAM_${n}=${quoteSh(params[n])}`)].join(' ');
+  const outputEnv = opts.maxOutput ? `BOSUN_MAX_OUTPUT_BYTES=${quoteSh(String(opts.maxOutput))}` : '';
+  const env = [`BOSUN_AS=${quoteSh(opts.account || 'shell')}`, ...(outputEnv ? [outputEnv] : []), ...(jobId ? [`BOSUN_JOB_ID=${quoteSh(jobId)}`] : []), `BOSUN_PARAMS=${quoteSh(json)}`, ...inlineNames.map((n) => `BOSUN_PARAM_${n}=${quoteSh(params[n])}`)].join(' ');
   // A job records the process id of its script so that a cancel can stop it and everything it started.
   const runner = jobId
     ? `f=$(mktemp) || exit 1; ${pidPathSh(jobId)}; cat > "$f"; sh -c 'rm -f "$1"; (umask 077; echo $$ > "$1"); exec sh "$2" < /dev/null' bosun "$p" "$f"; rc=$?; rm -f "$f" "$p"; exit $rc`
     : 'f=$(mktemp) || exit 1; cat > "$f"; sh "$f" < /dev/null; rc=$?; rm -f "$f"; exit $rc';
   const secretLines = stdinNames.map((n) => `export BOSUN_PARAM_${n}=${quoteSh(params[n])}\n`).join('') + secretNames.map((n) => `export BOSUN_SECRET_${n}=${quoteSh(secrets[n])}\n`).join('') + credentialNames.map((n) => `export ${n}=${quoteSh(credentials[n])}\n`).join('');
   return { command: `${env} sh -c ${quoteSh(runner)}`, stdin: secretLines + scriptText };
+}
+
+/** The most script text a stream action may carry on the command line (the host limits a command to about 128 KB). */
+const MAX_STREAM_SCRIPT_BYTES = 60 * 1024;
+
+/**
+ * The command that runs a stream action's script on a POSIX host without using stdin: the script is the launcher's
+ * argument (`sh -c '<launcher>' bosun '<script>'`), so stdin belongs to the upload (or is closed for a download).
+ * Parameters travel as environment variables, never in the script text. The launcher records its process id in the same
+ * file `buildCancelInvocation` reads, so an aborted request can stop the script and its children.
+ */
+function buildStreamInvocation(platform, scriptText, params = {}, opts = {}) {
+  const { getAdapter } = require('../../os/registry');
+  const adapter = getAdapter(platform);
+  if (adapter.family !== 'posix') throw new Error('stream actions run on POSIX hosts only');
+  const jobId = opts.jobId;
+  if (typeof jobId !== 'string' || !JOB_ID_RE.test(jobId)) throw new Error('invalid job id');
+  const names = Object.keys(params);
+  for (const n of names) if (!PARAM_NAME_RE.test(n)) throw new Error(`invalid parameter name "${n}"`);
+  if (Buffer.byteLength(String(scriptText), 'utf8') > MAX_STREAM_SCRIPT_BYTES) {
+    throw new Error(`the stream script is larger than ${MAX_STREAM_SCRIPT_BYTES} bytes and cannot be passed without stdin`);
+  }
+  const json = JSON.stringify(params);
+  const env = [`BOSUN_AS=${quoteSh(opts.account || 'shell')}`, `BOSUN_PARAMS=${quoteSh(json)}`, ...names.map((n) => `BOSUN_PARAM_${n}=${quoteSh(params[n])}`)].join(' ');
+  const runner = `${pidPathSh(jobId)}; (umask 077; echo $$ > "$p"); trap 'rm -f "$p"' EXIT HUP INT TERM; sh -c "$1"; rc=$?; rm -f "$p"; exit $rc`;
+  return { command: `${env} sh -c ${quoteSh(runner)} bosun ${quoteSh(scriptText)}` };
 }
 
 /**
@@ -276,4 +306,4 @@ function parseStateOutput(text, fields) {
   return out;
 }
 
-module.exports = { CONTROL_RE, ParamError, validateParamValue, validateParamValues, quoteSh, quotePs, buildScriptInvocation, buildCancelInvocation, parseScriptOutput, parseStateOutput, scriptFileFor };
+module.exports = { CONTROL_RE, ParamError, validateParamValue, validateParamValues, quoteSh, quotePs, buildScriptInvocation, buildStreamInvocation, buildCancelInvocation, parseScriptOutput, parseStateOutput, scriptFileFor, MAX_STREAM_SCRIPT_BYTES };

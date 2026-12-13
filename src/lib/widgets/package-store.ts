@@ -20,7 +20,7 @@ import { historyStatements } from '@/lib/widgets/package-history';
 import { cancelJob } from '@/lib/widgets/jobs/runtime';
 import { finishJob, getJob } from '@/lib/widgets/jobs/store';
 import { minSizeStatements, parseMinSize, parseStoredMinSizes, type MinSizeRow } from '@/lib/widgets/instance-min-size';
-import { toGridSizes } from '@/lib/widgets/min-sizes';
+import { minSizeColumn, toGridSizes } from '@/lib/widgets/min-sizes';
 import { looksInGridUnits } from '@/lib/widgets/runtime/looks';
 import { BUILTIN_REPO, packageRepository } from '@/lib/widgets/package-repository';
 import { SUPPORT_COLUMNS, supportColumnValues } from '@/lib/widgets/runtime/legacy-keys';
@@ -247,7 +247,7 @@ export async function installPackage(opts: InstallOptions): Promise<InstallResul
               refresh_interval = excluded.refresh_interval, ${supportUpdates}, config_schema = excluded.config_schema,
               package_id = excluded.package_id, builtin = 0, spec = excluded.spec, updated_at = CURRENT_TIMESTAMP`,
       params: [`pkg-${manifest.id}-${w.type}`, w.type, c.display_name, c.description ?? '', c.icon ?? 'puzzle', c.category ?? 'custom',
-        c.default_size ?? '{"w":8,"h":6}', c.min_size ?? (c.min_sizes ? null : '{"w":4,"h":4}'), c.min_sizes ?? null,
+        c.default_size ?? '{"w":8,"h":6}', c.min_size ?? JSON.stringify(minSizeColumn(parseStoredMinSizes(c.min_sizes) ?? [])), c.min_sizes ?? null,
         c.max_size ?? null, c.phone_height ?? null, c.refresh_interval ?? 30,
         ...supportColumnValues(w.supports), c.config_schema ?? '[]', manifest.id, w.spec ? JSON.stringify(w.spec) : null],
     });

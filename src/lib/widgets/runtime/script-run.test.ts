@@ -55,6 +55,13 @@ describe('validating parameter values', () => {
   it('validates the default with the same rules as any value', () => {
     expect(() => validateParamValues({ bad: { type: 'number', min: 1, max: 2, integer: true, default: 5 } }, {})).toThrow(/between 1 and 2/);
   });
+
+  it('lets a string parameter opt in to control characters, but never NUL', () => {
+    const path = { type: 'string', pattern: '^/[\\s\\S]*$', maxLength: 100, allowControl: true } as const;
+    expect(validateParamValues({ path }, { path: '/tmp/new\nline' })).toEqual({ path: '/tmp/new\nline' });
+    expect(validateParamValues({ path }, { path: '/tmp/tab\there' })).toEqual({ path: '/tmp/tab\there' });
+    expect(() => validateParamValues({ path }, { path: '/tmp/bad\x00name' })).toThrow(/control characters/);
+  });
 });
 
 describe('building a script invocation', () => {
@@ -71,16 +78,16 @@ describe('building a script invocation', () => {
     expect(inv.stdin).toBeUndefined();
     const lines = inv.command.split('\n');
     expect(lines[0]).toMatch(/^\$env:BOSUN_PARAMS = '/);
-    expect(lines[1]).toBe("$env:BOSUN_PARAM_name = 'a’’; calc'");
-    expect(lines[2]).toBe('Write-Output $env:BOSUN_PARAM_name');
+    expect(lines.find(l => l.startsWith('$env:BOSUN_PARAM_name'))).toBe("$env:BOSUN_PARAM_name = 'a’’; calc'");
+    expect(lines[lines.length - 1]).toBe('Write-Output $env:BOSUN_PARAM_name');
   });
 
   it('keeps spaces, quotes and unicode in a Windows display text parameter', () => {
     const text = 'VM "Café" — l’écran 你好';
     const inv = buildScriptInvocation('windows', 'Write-Output $env:BOSUN_PARAM_text', { text });
     const lines = inv.command.split('\n');
-    expect(lines[1]).toBe(`$env:BOSUN_PARAM_text = 'VM "Café" — l’’écran 你好'`);
-    expect(lines[2]).toBe('Write-Output $env:BOSUN_PARAM_text');
+    expect(lines.find(l => l.startsWith('$env:BOSUN_PARAM_text'))).toBe(`$env:BOSUN_PARAM_text = 'VM "Café" — l’’écran 你好'`);
+    expect(lines[lines.length - 1]).toBe('Write-Output $env:BOSUN_PARAM_text');
   });
 
   it('refuses an unsafe parameter name', () => {
@@ -119,6 +126,7 @@ describe('jobs and cancelling', () => {
   it('a job records its process id; the cancel command is built for the same id', () => {
     const inv = buildScriptInvocation('linux', 'sleep 1\n', {}, { jobId: id });
     expect(inv.command).toContain(`/.bosun-job-${id}.pid`);
+    expect(inv.command).toContain(`BOSUN_JOB_ID='${id}'`);
     expect(buildCancelInvocation('linux', id).command).toContain(`/.bosun-job-${id}.pid`);
     // The cancel only kills a plain process id read from a file of its own account.
     expect(buildCancelInvocation('linux', id).command).toContain('*[!0-9]*');

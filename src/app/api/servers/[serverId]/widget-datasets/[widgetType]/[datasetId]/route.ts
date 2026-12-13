@@ -34,12 +34,12 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   try {
     const found = await findDataset(serverId, widgetType, datasetId, auth);
     if (found instanceof NextResponse) return timing.apply(found);
-    let body: { args?: unknown };
+    let body: { args?: unknown; fresh?: unknown };
     try { body = await request.json(); } catch { body = {}; }
     const { args: dsArgs, reveal } = takeReveal(body.args);
     if (reveal && !revealAllowed(found.ds.permission)) return timing.apply(fail('Hidden values cannot be shown for this data', 403, 'REVEAL_NOT_ALLOWED'));
     const values = await resolveDatasetArgs(serverId, found.loaded, datasetId, dsArgs);
-    return timing.apply(await respondWithDataset(auth, request, serverId, widgetType, datasetId, found.loaded, found.ds, values, reveal, false, timing));
+    return timing.apply(await respondWithDataset(auth, request, serverId, widgetType, datasetId, found.loaded, found.ds, values, reveal, false, body.fresh === true, timing));
   } catch (error) {
     return timing.apply(datasetError(error));
   }
@@ -62,7 +62,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
     const { args: dsArgs, reveal } = takeReveal(parsed);
     if (reveal && !revealAllowed(found.ds.permission)) return timing.apply(fail('Hidden values cannot be shown for this data', 403, 'REVEAL_NOT_ALLOWED'));
     const values = await resolveDatasetArgs(serverId, found.loaded, datasetId, dsArgs);
-    return timing.apply(await respondWithDataset(auth, request, serverId, widgetType, datasetId, found.loaded, found.ds, values, reveal, true, timing));
+    return timing.apply(await respondWithDataset(auth, request, serverId, widgetType, datasetId, found.loaded, found.ds, values, reveal, true, false, timing));
   } catch (error) {
     if (error instanceof CacheMiss) return timing.apply(fail('No stored result', 404, 'NOT_CACHED'));
     return timing.apply(datasetError(error));
@@ -79,7 +79,7 @@ async function findDataset(serverId: string, widgetType: string, datasetId: stri
 
 async function respondWithDataset(
   auth: AuthUser, request: NextRequest, serverId: string, widgetType: string, datasetId: string,
-  loaded: LoadedWidget, ds: DatasetSpec, args: Record<string, unknown>, reveal: boolean, cached: boolean,
+  loaded: LoadedWidget, ds: DatasetSpec, args: Record<string, unknown>, reveal: boolean, cached: boolean, fresh: boolean,
   timing: ReturnType<typeof serverTiming>,
 ): Promise<NextResponse> {
   const target = targetName(ds, args);
@@ -92,7 +92,7 @@ async function respondWithDataset(
       if (!hit) throw new CacheMiss();
       return hit;
     }
-    const r = await loadDataset(serverId, loaded, datasetId, args);
+    const r = await loadDataset(serverId, loaded, datasetId, args, { fresh });
     // A live load collects from the host (SSH); it is not a database read.
     timing.mark('host');
     // Store the sealed copy, never the raw one: a secret value must not reach the cache, an export or a backup.

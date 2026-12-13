@@ -33,9 +33,17 @@ describe('sanitizeCustomWidget', () => {
     }, true);
     expect(r).toEqual({ values: {
       display_name: 'Chart', default_size: '{"w":8,"h":6}',
+      min_size: '{"w":3,"h":4}',
       min_sizes: '[{"w":6,"h":4},{"w":3,"h":7}]',
     } });
   });
+  it('keeps the NOT NULL min_size when an update writes min_sizes, and clears min_sizes for min_size', () => {
+    const alternatives = sanitizeCustomWidget({ min_sizes: [{ w: 6, h: 4 }, { w: 3, h: 7 }] }, false);
+    expect(alternatives).toMatchObject({ values: { min_size: '{"w":3,"h":4}' } });
+    const single = sanitizeCustomWidget({ min_size: { w: 5, h: 5 } }, false);
+    expect(single).toEqual({ values: { min_size: '{"w":5,"h":5}', min_sizes: null } });
+  });
+
   it('rejects a single and alternative minimum together, redundant shapes, a bad cap and an unreachable default', () => {
     expect(sanitizeCustomWidget({ min_size: { w: 4, h: 4 }, min_sizes: [{ w: 6, h: 4 }] }, false)).toEqual({ error: expect.stringMatching(/cannot both be set/) });
     expect(sanitizeCustomWidget({ min_sizes: [{ w: 6, h: 4 }, { w: 4, h: 4 }] }, false)).toEqual({ error: expect.stringMatching(/redundant/) });

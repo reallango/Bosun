@@ -12,7 +12,9 @@ for (const id of fs.readdirSync(dir)) {
   const f = path.join(dir, id, 'manifest.json');
   if (id.startsWith('_') || !fs.existsSync(f)) continue;
   for (const w of JSON.parse(fs.readFileSync(f, 'utf8')).widgets ?? []) {
-    widgets.push({ id, type: w.type, def: w.default_size, min: w.min_size ?? { w: 1, h: 1 }, view: w.spec?.view?.type ?? '', blocks: w.spec?.view?.blocks?.length ?? 0 });
+    const shapes = Array.isArray(w.min_sizes) && w.min_sizes.length ? w.min_sizes : null;
+    const min = w.min_size ?? (shapes ? { w: Math.min(...shapes.map((s: { w: number }) => s.w)), h: Math.min(...shapes.map((s: { h: number }) => s.h)) } : { w: 1, h: 1 });
+    widgets.push({ id, type: w.type, def: w.default_size, min, view: w.spec?.view?.type ?? '', blocks: w.spec?.view?.blocks?.length ?? 0 });
   }
 }
 

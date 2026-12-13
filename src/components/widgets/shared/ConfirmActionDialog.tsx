@@ -95,7 +95,7 @@ export function ConfirmActionDialog({
           </DialogBody>
         )}
         <DialogFooter>
-          <Button variant="outline" onClick={() => onOpenChange(false)} disabled={working}>Cancel</Button>
+          <Button variant="outline" autoFocus={!requireText} onClick={() => onOpenChange(false)} disabled={working}>Cancel</Button>
           <Button
             variant={destructive ? 'destructive' : 'default'}
             onClick={run}

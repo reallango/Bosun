@@ -1,0 +1,412 @@
+import { describe, it, expect } from 'vitest';
+import {
+  archiveFormatAvailable, archiveFormatOptions, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, isArchiveName, isTypingTarget, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes, isSameOrInside, joinPath, jobSuccessMessage,
+  gridIndex, normalizePath, parentPath, pathFromSearch, pdfFrameLooksBlank, pdfPreviewMode, pdfPreviewStart, searchFilterArgs, shouldCloseOnKey, shouldReclaimFocus, selectedItems, setPathInSearch, sortItems, visibleItems,
+  type FileItem,
+} from './files';
+import { validateWidgetSpec } from './spec';
+
+const items: FileItem[] = [
+  { name: 'b.txt', kind: 'file', size: 20, modified: 200 },
+  { name: 'a', kind: 'dir', size: 0, modified: 100 },
+  { name: '.hidden', kind: 'file', size: 1 },
+  { name: 'c10', kind: 'file', size: 5 },
+  { name: 'c2', kind: 'file', size: 50 },
+  { name: 'link', kind: 'link', target: '/a', size: 0 },
+];
+
+describe('paths', () => {
+  it('normalizes absolute and relative paths', () => {
+    expect(normalizePath('/')).toBe('/');
+    expect(normalizePath('/a/b/')).toBe('/a/b');
+    expect(normalizePath('a//b/../c')).toBe('/a/c');
+    expect(normalizePath('/../../x')).toBe('/x');
+    expect(parentPath('/')).toBe('/');
+    expect(parentPath('/a/b')).toBe('/a');
+    expect(joinPath('/', 'x')).toBe('/x');
+    expect(joinPath('/a/', 'x')).toBe('/a/x');
+    expect(baseName('/a/b')).toBe('b');
+    expect(baseName('/')).toBe('');
+  });
+
+  it('builds breadcrumbs from the root', () => {
+    expect(breadcrumbs('/a/b')).toEqual([{ name: '/', path: '/' }, { name: 'a', path: '/a' }, { name: 'b', path: '/a/b' }]);
+    expect(breadcrumbs('/')).toEqual([{ name: '/', path: '/' }]);
+  });
+
+  it('knows when a destination is inside a source', () => {
+    expect(isSameOrInside('/a', '/a')).toBe(true);
+    expect(isSameOrInside('/a/b', '/a')).toBe(true);
+    expect(isSameOrInside('/ab', '/a')).toBe(false);
+    expect(isSameOrInside('/a', '/a/b')).toBe(false);
+    expect(isSameOrInside('/x', '/')).toBe(true);
+  });
+
+  it('reads and writes the path in a page query string', () => {
+    expect(pathFromSearch('?path=%2Fetc%2Fnginx&x=1')).toBe('/etc/nginx');
+    expect(pathFromSearch('?x=1')).toBeNull();
+    expect(setPathInSearch('?x=1', '/etc/nginx')).toBe('?x=1&path=%2Fetc%2Fnginx');
+    expect(setPathInSearch('?path=%2Fa', '/')).toBe('?path=%2F');
+    expect(setPathInSearch('?path=%2Fa', '/', true)).toBe('');
+  });
+});
+
+describe('archive names', () => {
+  it('recognises the extensions the menu extracts', () => {
+    expect(isArchiveName('a.zip')).toBe(true);
+    expect(isArchiveName('a.tar')).toBe(true);
+    expect(isArchiveName('a.tar.gz')).toBe(true);
+    expect(isArchiveName('a.TGZ')).toBe(true);
+    expect(isArchiveName('a.tar.xz')).toBe(true);
+    expect(isArchiveName('a.txt')).toBe(false);
+    expect(isArchiveName('archive')).toBe(false);
+  });
+});
+describe('paste conflicts', () => {
+  it('reports only names already in the folder, exactly', () => {
+    expect(conflictingNames(['a', 'b.txt', 'missing'], items)).toEqual(['a', 'b.txt']);
+    expect(conflictingNames(['A'], items)).toEqual([]);
+    expect(conflictingNames([], items)).toEqual([]);
+  });
+});
+
+describe('listing order', () => {
+  const base = { filter: '', showHidden: false, sort: 'name' as const, direction: 'asc' as const, foldersFirst: true };
+
+  it('hides dotfiles unless asked, and filters by name', () => {
+    expect(visibleItems(items, base).map(i => i.name)).toEqual(['a', 'link', 'b.txt', 'c2', 'c10']);
+    expect(visibleItems(items, { ...base, showHidden: true }).map(i => i.name)).toContain('.hidden');
+    expect(visibleItems(items, { ...base, filter: 'C' }).map(i => i.name)).toEqual(['c2', 'c10']);
+  });
+
+  it('keeps folders first and sorts names naturally', () => {
+    expect(sortItems(items, { sort: 'name', direction: 'asc', foldersFirst: true }).map(i => i.name))
+      .toEqual(['a', 'link', '.hidden', 'b.txt', 'c2', 'c10']);
+    expect(sortItems(items, { sort: 'name', direction: 'desc', foldersFirst: true }).map(i => i.name))
+      .toEqual(['a', 'link', 'c10', 'c2', 'b.txt', '.hidden']);
+  });
+
+  it('sorts by size, modified and type', () => {
+    expect(sortItems(items, { sort: 'size', direction: 'asc', foldersFirst: false }).map(i => i.size))
+      .toEqual([0, 0, 1, 5, 20, 50]);
+    expect(sortItems(items, { sort: 'modified', direction: 'desc', foldersFirst: false }).map(i => i.name).slice(0, 2))
+      .toEqual(['b.txt', 'a']);
+    expect(sortItems(items, { sort: 'type', direction: 'asc', foldersFirst: false }).map(i => i.kind))
+      .toEqual(['dir', 'file', 'file', 'file', 'file', 'link']);
+  });
+});
+
+describe('the browser reducer', () => {
+  it('navigates, goes back and forward, and drops the forward trail after a new turn', () => {
+    let s = createFilesState({ path: '/a' });
+    s = filesReducer(s, { type: 'navigate', path: '/a/b' });
+    s = filesReducer(s, { type: 'navigate', path: '/a/c' });
+    expect(s.history).toEqual(['/a', '/a/b', '/a/c']);
+    s = filesReducer(s, { type: 'back' });
+    expect(s.path).toBe('/a/b');
+    s = filesReducer(s, { type: 'forward' });
+    expect(s.path).toBe('/a/c');
+    s = filesReducer(s, { type: 'back' });
+    s = filesReducer(s, { type: 'navigate', path: '/a/d' });
+    expect(s.history).toEqual(['/a', '/a/b', '/a/d']);
+    expect(filesReducer(s, { type: 'forward' })).toBe(s);
+  });
+
+  it('selects one, toggles with meta and extends a range with shift', () => {
+    let s = createFilesState({ path: '/' });
+    const order = ['a', 'b', 'c', 'd'];
+    s = filesReducer(s, { type: 'click', name: 'b', order });
+    expect(s.selection).toEqual(['b']);
+    s = filesReducer(s, { type: 'click', name: 'd', order, shift: true });
+    expect(s.selection).toEqual(['b', 'c', 'd']);
+    s = filesReducer(s, { type: 'click', name: 'c', order, meta: true });
+    expect(s.selection).toEqual(['b', 'd']);
+    s = filesReducer(s, { type: 'click', name: 'b', order, meta: true });
+    expect(s.selection).toEqual(['d']);
+    s = filesReducer(s, { type: 'selectAll', order });
+    expect(s.selection).toEqual(order);
+    s = filesReducer(s, { type: 'clearSelection' });
+    expect(s.selection).toEqual([]);
+  });
+
+  it('clears the selection when the folder changes and keeps the clipboard', () => {
+    let s = createFilesState({ path: '/a' });
+    s = filesReducer(s, { type: 'click', name: 'x', order: ['x'] });
+    s = filesReducer(s, { type: 'setClipboard', names: ['x'], source: '/a', mode: 'cut' });
+    s = filesReducer(s, { type: 'navigate', path: '/b' });
+    expect(s.selection).toEqual([]);
+    expect(s.clipboard).toEqual({ names: ['x'], source: '/a', mode: 'cut' });
+    s = filesReducer(s, { type: 'clearClipboard' });
+    expect(s.clipboard).toBeNull();
+  });
+
+  it('toggles the direction only when the same column is chosen', () => {
+    let s = createFilesState();
+    s = filesReducer(s, { type: 'sort', sort: 'name' });
+    expect(s.direction).toBe('desc');
+    s = filesReducer(s, { type: 'sort', sort: 'size' });
+    expect(s).toMatchObject({ sort: 'size', direction: 'asc' });
+  });
+
+  it('reports the selected items in listing order', () => {
+    expect(selectedItems(items, ['c2', 'a']).map(i => i.name)).toEqual(['a', 'c2']);
+  });
+
+  it('drops selected names that are no longer in the reloaded listing', () => {
+    let s = createFilesState({ path: '/' });
+    s = filesReducer(s, { type: 'selectAll', order: ['a', 'b', 'c'] });
+    s = filesReducer(s, { type: 'reconcileSelection', names: ['b', 'c', 'd'] });
+    expect(s.selection).toEqual(['b', 'c']);
+    expect(s.anchor).toBe('b');
+    s = filesReducer(s, { type: 'reconcileSelection', names: ['d'] });
+    expect(s.selection).toEqual([]);
+    expect(s.anchor).toBeNull();
+  });
+});
+
+describe('delete confirmation', () => {
+  it('lists the count and up to five names, with a known total size', () => {
+    const c = deleteConfirmation(items.slice(0, 5));
+    expect(c.title).toBe('Delete 5 items?');
+    expect(c.text).toContain('“b.txt”, “a”, “.hidden”, “c10”, “c2”');
+    expect(c.text).toContain('Known file size 76 B');
+    expect(c.text).toContain('permanent; Bosun has no trash');
+    expect(c.text).toContain('includes a folder');
+  });
+
+  it('uses a folder title and stronger service-account wording', () => {
+    const c = deleteConfirmation([{ name: 'dir', kind: 'dir' }], { elevated: true });
+    expect(c.title).toBe('Delete folder “dir”?');
+    expect(c.text).toContain('everything inside it is deleted');
+    expect(c.text).toContain('service account with elevated permissions');
+    expect(formatBytes(1536)).toBe('1.5 KB');
+  });
+});
+
+describe('drag targets', () => {
+  it('drops into a folder row, or into the current folder for empty space', () => {
+    expect(dropDirectory({ path: '/a' }, { name: 'b', kind: 'dir' })).toBe('/a/b');
+    expect(dropDirectory({ path: '/a' }, { name: 'b', kind: 'file' })).toBe('/a');
+    expect(dropDirectory({ path: '/a' }, null)).toBe('/a');
+  });
+
+  it('refuses a folder into itself or into its own child', () => {
+    const state = { path: '/a', selection: ['b'] };
+    expect(dropProblem(state, null)).toMatch(/Drop onto a folder/);
+    expect(dropProblem(state, { name: 'b', kind: 'dir' })).toMatch(/cannot be moved into itself/);
+    expect(dropProblem({ path: '/a', selection: ['b'] }, { name: 'c', kind: 'dir' })).toBeNull();
+  });
+});
+
+describe('the files layout block', () => {
+  function spec(block: Record<string, unknown>) {
+    return validateWidgetSpec({
+      version: 2,
+      data: { source: 'command', as: 'shell', parse: 'json', script: 'info', permission: 'files.view' },
+      view: { type: 'layout', blocks: [block] },
+      scripts: {
+        info: { as: 'shell', files: { linux: 'scripts/info.sh' }, params: {} },
+        list: { as: 'shell', files: { linux: 'scripts/list.sh' }, params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$', default: '/' } } },
+        act: { as: 'shell', files: { linux: 'scripts/act.sh' }, params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$' } } },
+      },
+      datasets: { list: { script: 'list', permission: 'files.view' }, arch: { script: 'list', permission: 'files.view' }, caps: { script: 'list', permission: 'files.view' } },
+      actions: [{ id: 'act', label: 'Act', permission: 'files.write', kind: 'script', variants: [{ script: 'act' }], params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$' } }, script: 'act' }],
+    }, ['files.view', 'files.write']);
+  }
+
+  it('accepts a files block with action slots and settings', () => {
+    const r = spec({ type: 'files', dataset: 'list', pathParam: 'path', startPath: '/srv', upload: 'act', open: 'act', preview: 'act', previewStream: 'act', terminal: 'act', archiveList: 'arch', capabilities: 'caps', edit: 'act', download: 'act', rename: 'act', copy: 'act', move: 'act', delete: 'act', newFolder: 'act', newFile: 'act', actions: ['act'], elevated: { act: 'act' }, settings: { showHidden: 'showHidden', sort: 'defaultSort', look: 'look' } });
+    expect(r.ok, r.ok ? '' : r.error).toBe(true);
+    if (!r.ok) return;
+    expect(r.value.view).toMatchObject({ type: 'layout', blocks: [{ type: 'files', dataset: 'list', upload: 'act', previewStream: 'act', terminal: 'act', archiveList: 'arch', capabilities: 'caps', elevated: { act: 'act' }, settings: { showHidden: 'showHidden' } }] });
+  });
+
+  it('refuses an unknown action, dataset or setting', () => {
+    expect(spec({ type: 'files', dataset: 'list', upload: 'nope' }).ok).toBe(false);
+    expect(spec({ type: 'files', dataset: 'bad name' }).ok).toBe(false);
+    expect(spec({ type: 'files', dataset: 'list', settings: { sort: 'not a key' } }).ok).toBe(false);
+    expect(spec({ type: 'files', dataset: 'list', actions: [] }).ok).toBe(false);
+    expect(spec({ type: 'files', dataset: 'list', archiveList: 'bad name' }).ok).toBe(false);
+    expect(spec({ type: 'files', dataset: 'list', capabilities: 'bad name' }).ok).toBe(false);
+    expect(spec({ type: 'files', dataset: 'list', elevated: { act: 'nope' } }).ok).toBe(false);
+  });
+});
+
+
+describe('the parameters the block sends an action', () => {
+  const action = { params: { path: {}, name: {}, paths: {}, to: {}, dir: {}, recursive: {}, overwrite: {} } };
+  it('fills a row action from the target and a bulk action from the selection', () => {
+    expect(filesActionParams(action, { path: '/srv', selected: [], target: { name: 'a.txt', kind: 'file' } }))
+      .toMatchObject({ path: '/srv/a.txt', name: 'a.txt', paths: '/srv/a.txt', to: '/srv', dir: '/srv', recursive: false, overwrite: false });
+    expect(filesActionParams(action, { path: '/srv', selected: items.slice(0, 2) }))
+      .toMatchObject({ path: '/srv', name: 'b.txt', paths: '/srv/b.txt\n/srv/a', to: '/srv', dir: '/srv' });
+  });
+  it('lets the caller override a convention and skip one with an explicit undefined', () => {
+    expect(filesActionParams(action, { path: '/srv', selected: [], target: { name: 'a.txt', kind: 'file' }, extra: { to: '/srv/sub', paths: undefined } }))
+      .toEqual({ path: '/srv/a.txt', name: 'a.txt', to: '/srv/sub', dir: '/srv', recursive: false, overwrite: false });
+    expect(filesActionParams({ params: { group: {} } }, { path: '/srv', selected: [], extra: { group: '' } })).toEqual({ group: '' });
+  });
+  it('takes an argument from the instance setting when one is mapped', () => {
+    expect(filesActionParams({ params: { jail: {} } }, { path: '/srv', selected: [], argMap: { jail: 'root' }, config: { root: '/data' } })).toEqual({ jail: '/data' });
+  });
+  it('sends a 20-item paste or bulk action as one paths value, not one request per item', () => {
+    const many = Array.from({ length: 20 }, (_, i) => ({ name: `file ${i}`, kind: 'file' as const }));
+    const params = filesActionParams({ params: { paths: {}, to: {}, dir: {} } }, { path: '/srv', selected: many, extra: { to: '/srv/dest' } });
+    expect(String(params.paths).split('\n')).toHaveLength(20);
+    expect(params).toMatchObject({ to: '/srv/dest', dir: '/srv' });
+  });
+});
+
+
+describe('search filters and keyboard targets', () => {
+  it('sends no size or age filter when the boxes are blank or neutral', () => {
+    expect(searchFilterArgs({ query: '', kind: 'any', minKb: '', maxKb: '', days: '' })).toEqual({});
+    expect(searchFilterArgs({ query: 'log', kind: 'any', minKb: '', maxKb: '', days: '' })).toEqual({ query: 'log' });
+  });
+
+  it('sends only the positive filters and keeps the script neutral values out', () => {
+    expect(searchFilterArgs({ query: 'x', kind: 'file', minKb: '2', maxKb: '', days: '7', now: 1_700_000_000_000 })).toEqual({
+      query: 'x', kind: 'file', min_size: '2048', modified_since: '1699395200',
+    });
+    expect(searchFilterArgs({ minKb: '0', maxKb: '-1', days: 'nope' })).toEqual({});
+  });
+
+  it('ignores list shortcuts inside a text field, select or contenteditable', () => {
+    expect(isTypingTarget({ tagName: 'INPUT' })).toBe(true);
+    expect(isTypingTarget({ tagName: 'textarea' })).toBe(true);
+    expect(isTypingTarget({ tagName: 'SELECT' })).toBe(true);
+    expect(isTypingTarget({ tagName: 'DIV', isContentEditable: true })).toBe(true);
+    expect(isTypingTarget({ tagName: 'DIV' })).toBe(false);
+    expect(isTypingTarget(null)).toBe(false);
+  });
+});
+
+
+describe('archive tools and job notices', () => {
+  it('annotates and disables formats the host does not have', () => {
+    const options = archiveFormatOptions({ zip: false, tar: true, gzip: true });
+    expect(options.find(o => o.value === 'zip')).toMatchObject({ available: false, label: 'zip (not installed on this host)' });
+    expect(options.find(o => o.value === 'tar.gz')?.available).toBe(true);
+    expect(archiveFormatAvailable({ zip: false }, 'zip')).toBe(false);
+    expect(defaultArchiveFormat({ zip: false })).toBe('tar.gz');
+    expect(defaultArchiveFormat({ tar: false, gzip: false, zip: true })).toBe('zip');
+    expect(defaultArchiveFormat(null)).toBe('tar.gz');
+  });
+
+  it('describes a finished copy, move or archive with its count and destination', () => {
+    expect(jobSuccessMessage({ id: 'copy' }, { paths: '/a\n/b\n/c', to: '/dest' }, '/tmp')).toBe('Copied 3 items to /dest');
+    expect(jobSuccessMessage({ id: 'move_service' }, { path: '/a', to: '/dest' }, '/tmp')).toBe('Moved 1 item to /dest');
+    expect(jobSuccessMessage({ id: 'archive_create' }, { name: 'backup.tar.gz' }, '/tmp')).toBe('Archive created: backup.tar.gz');
+    expect(jobSuccessMessage({ id: 'other', label: 'Scan' }, {}, '/tmp')).toBe('Scan finished');
+  });
+});
+
+describe('grid keyboard movement', () => {
+  it('moves by one cell and wraps only at the edges', () => {
+    expect(gridIndex(4, 'ArrowLeft', 7, 3)).toBe(3);
+    expect(gridIndex(4, 'ArrowRight', 7, 3)).toBe(5);
+    expect(gridIndex(0, 'ArrowLeft', 7, 3)).toBe(0);
+    expect(gridIndex(6, 'ArrowRight', 7, 3)).toBe(6);
+  });
+
+  it('moves by a row and clamps a partial last row', () => {
+    expect(gridIndex(4, 'ArrowUp', 7, 3)).toBe(1);
+    expect(gridIndex(1, 'ArrowDown', 7, 3)).toBe(4);
+    expect(gridIndex(4, 'ArrowDown', 7, 3)).toBe(6);
+    expect(gridIndex(6, 'ArrowDown', 7, 3)).toBe(6);
+    expect(gridIndex(1, 'ArrowUp', 7, 3)).toBe(0);
+  });
+
+  it('handles one column, Home/End, empty lists and an unset cursor', () => {
+    expect(gridIndex(3, 'ArrowDown', 7, 1)).toBe(4);
+    expect(gridIndex(3, 'ArrowUp', 7, 1)).toBe(2);
+    expect(gridIndex(4, 'Home', 7, 3)).toBe(0);
+    expect(gridIndex(4, 'End', 7, 3)).toBe(6);
+    expect(gridIndex(-1, 'ArrowDown', 7, 3)).toBe(0);
+    expect(gridIndex(0, 'ArrowDown', 0, 3)).toBe(-1);
+    expect(gridIndex(0, 'ArrowDown', 7, 0)).toBe(1);
+  });
+});
+
+describe('PDF preview mode', () => {
+  it('uses the inline viewer only when the browser reports one', () => {
+    expect(pdfPreviewMode({ pdfViewerEnabled: true })).toBe('inline');
+    expect(pdfPreviewMode({ pdfViewerEnabled: false })).toBe('fallback');
+    expect(pdfPreviewMode({})).toBe('fallback');
+    expect(pdfPreviewMode(null)).toBe('fallback');
+  });
+
+  it('starts a preview without the previous file state', () => {
+    expect(pdfPreviewStart({ pdfViewerEnabled: true })).toEqual({ mode: 'inline', error: false, loaded: false });
+    expect(pdfPreviewStart({ pdfViewerEnabled: false })).toEqual({ mode: 'fallback', error: false, loaded: false });
+    expect(pdfPreviewStart(null)).toEqual({ mode: 'fallback', error: false, loaded: false });
+  });
+
+  it('closes a preview only on Escape', () => {
+    expect(shouldCloseOnKey('Escape')).toBe(true);
+    expect(shouldCloseOnKey('Esc')).toBe(false);
+    expect(shouldCloseOnKey('Enter')).toBe(false);
+  });
+
+  it('reclaims focus from the PDF frame only briefly and before the person uses it', () => {
+    expect(shouldReclaimFocus({ activeIsFrame: true, msSinceOpen: 700, windowMs: 2_000, userInteracted: false })).toBe(true);
+    expect(shouldReclaimFocus({ activeIsFrame: true, msSinceOpen: 2_000, windowMs: 2_000, userInteracted: false })).toBe(true);
+    expect(shouldReclaimFocus({ activeIsFrame: true, msSinceOpen: 2_001, windowMs: 2_000, userInteracted: false })).toBe(false);
+    expect(shouldReclaimFocus({ activeIsFrame: true, msSinceOpen: 700, windowMs: 2_000, userInteracted: true })).toBe(false);
+    expect(shouldReclaimFocus({ activeIsFrame: false, msSinceOpen: 700, windowMs: 2_000, userInteracted: false })).toBe(false);
+    expect(shouldReclaimFocus({ activeIsFrame: true, msSinceOpen: -1, windowMs: 2_000, userInteracted: false })).toBe(false);
+  });
+
+  it('still reclaims when the pointer only entered the frame and did not press', () => {
+    // Pointer entry/hover must not set userInteracted; only a real press does.
+    expect(shouldReclaimFocus({ activeIsFrame: true, msSinceOpen: 700, windowMs: 2_000, userInteracted: false })).toBe(true);
+  });
+
+  it('recognises the empty HTML shell WebKit shows when it has no PDF viewer', () => {
+    expect(pdfFrameLooksBlank({ contentType: 'text/html', bodyChildCount: 0, hasEmbed: false })).toBe(true);
+    expect(pdfFrameLooksBlank({ contentType: 'text/html; charset=utf-8', bodyChildCount: 0 })).toBe(true);
+    expect(pdfFrameLooksBlank({ contentType: 'text/html', bodyChildCount: 1, hasEmbed: false })).toBe(false);
+    expect(pdfFrameLooksBlank({ contentType: 'text/html', bodyChildCount: 0, hasEmbed: true })).toBe(false);
+    expect(pdfFrameLooksBlank({ contentType: 'application/pdf', bodyChildCount: 0, hasEmbed: false })).toBe(false);
+    expect(pdfFrameLooksBlank({})).toBe(false);
+  });
+});
+
+describe('available file actions', () => {
+  const choices = [
+    { key: 'open', actionId: 'open' },
+    { key: 'download', actionId: 'download' },
+    { key: 'upload', actionId: 'upload' },
+    { key: 'delete', actionId: 'delete' },
+    { key: 'chmod', actionId: 'chmod' },
+    { key: 'delete_service', actionId: 'delete_service' },
+    { key: 'upload_service', actionId: 'upload_service' },
+  ];
+  const all = new Set(choices.map(c => c.actionId!));
+  const operator = new Set(['open', 'download', 'upload', 'chmod', 'delete_service', 'upload_service']);
+  const viewer = new Set(['open', 'download']);
+  const serviceWithoutElevated = new Set(['open', 'download', 'upload', 'delete', 'chmod']);
+
+  it('shows every configured action to an admin', () => {
+    expect(Array.from(availableFileActions(choices, all))).toEqual(['open', 'download', 'upload', 'delete', 'chmod', 'delete_service', 'upload_service']);
+  });
+
+  it('hides delete and elevated entries from an operator without those grants', () => {
+    const allowed = availableFileActions(choices, operator);
+    expect(allowed.has('delete')).toBe(false);
+    expect(allowed.has('chmod')).toBe(true);
+    expect(allowed.has('delete_service')).toBe(true);
+    expect(allowed.has('upload_service')).toBe(true);
+  });
+
+  it('hides every write action from a viewer', () => {
+    expect(Array.from(availableFileActions(choices, viewer))).toEqual(['open', 'download']);
+  });
+
+  it('hides a service action when its own permission was not granted', () => {
+    const allowed = availableFileActions(choices, serviceWithoutElevated);
+    expect(allowed.has('delete')).toBe(true);
+    expect(allowed.has('delete_service')).toBe(false);
+    expect(allowed.has('upload_service')).toBe(false);
+  });
+});

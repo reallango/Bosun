@@ -1,0 +1,574 @@
+/**
+ * The generic hierarchical browser behind the `files` layout block (level 30). Pure: navigation history, selection,
+ * clipboard, sorting, filtering and drag-target resolution. Nothing here knows what a file is beyond the item shape,
+ * so another package can browse any tree (a container's layers, a bucket) with the same block.
+ */
+
+export type FileKind = 'dir' | 'file' | 'link' | 'other';
+
+/** One row of the listing dataset. `name` is the display name; `name_b64` carries a name that is not valid UTF-8. */
+export interface FileItem {
+  name: string;
+  name_b64?: string;
+  /** An absolute path, when the dataset is a search result rather than one folder. */
+  path?: string;
+  kind: FileKind;
+  size?: number;
+  modified?: number | string;
+  mode?: string;
+  owner?: string;
+  group?: string;
+  /** A symlink's target. */
+  target?: string;
+  hidden?: boolean;
+  mount?: boolean;
+  broken?: boolean;
+  /** The real name is not valid UTF-8; `name` is a display form and the row cannot be acted on safely. */
+  invalid?: boolean;
+}
+
+export interface FileListing {
+  path: string;
+  items: FileItem[];
+  truncated?: boolean;
+  /** Free and total bytes of the filesystem, for the footer. */
+  free?: number;
+  fsTotal?: number;
+  /** The number of entries in the folder when the host could count them (even if the listing was cut short). */
+  total?: number;
+  error?: string;
+}
+
+/** A byte count for a footer or a confirmation; undefined is an unknown size, not zero. */
+export function formatBytes(n: number | undefined): string {
+  if (n === undefined || !Number.isFinite(n)) return '';
+  if (n < 1024) return `${n} B`;
+  const units = ['KB', 'MB', 'GB', 'TB'];
+  let v = n / 1024;
+  let i = 0;
+  while (v >= 1024 && i < units.length - 1) { v /= 1024; i++; }
+  return `${v >= 10 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
+}
+
+export interface DeleteConfirmation { title: string; text: string }
+
+/**
+ * What the existing action-confirmation dialog says before a delete. The block passes it as the action's row context,
+ * so the spec's `confirm.title`/`confirm.text` templates can show the count, up to five names, a known total size, and
+ * the stronger warning for a folder or the service account. No file content is involved.
+ */
+export function deleteConfirmation(items: readonly FileItem[], opts: { elevated?: boolean } = {}): DeleteConfirmation {
+  const count = items.length;
+  if (count === 0) return { title: 'Delete items?', text: 'Choose at least one item.' };
+  const names = items.slice(0, 5).map(i => i.name.length > 80 ? `${i.name.slice(0, 77)}…` : i.name);
+  const more = count - names.length;
+  const listed = names.map(n => `“${n}”`).join(', ') + (more > 0 ? ` and ${more} more` : '');
+  const folder = items.some(i => i.kind === 'dir');
+  const files = items.filter(i => i.kind === 'file' && typeof i.size === 'number');
+  const total = files.reduce((sum, i) => sum + (i.size ?? 0), 0);
+  const size = files.length === 0 ? '' : files.length === count
+    ? `Total size ${formatBytes(total)}. `
+    : `Known file size ${formatBytes(total)} (folders are not measured). `;
+  const title = count === 1
+    ? `Delete ${folder ? 'folder' : 'item'} “${names[0]}”?`
+    : `Delete ${count} items?`;
+  const text = `This will permanently delete ${listed}. ${size}This is permanent; Bosun has no trash.`
+    + (folder ? ' The selection includes a folder, so everything inside it is deleted.' : '')
+    + (opts.elevated ? ' This runs through the service account with elevated permissions.' : '');
+  return { title, text };
+}
+
+/** A name with an archive extension the preview and extract menu understand. */
+export function isArchiveName(name: string): boolean {
+  const ext = (name.split('.').pop() ?? '').toLowerCase();
+  return ['zip', 'tar', 'gz', 'tgz', 'xz', 'txz'].includes(ext);
+}
+
+/** Clipboard names that already exist in the folder shown now; the paste dialog asks how to resolve them. */
+export function conflictingNames(names: readonly string[], items: readonly FileItem[]): string[] {
+  const present = new Set(items.map(i => i.name));
+  return names.filter(n => present.has(n));
+}
+
+export type FileSort = 'name' | 'size' | 'modified' | 'type';
+export type FileLook = 'list' | 'grid';
+export type ClipboardMode = 'copy' | 'cut';
+
+export interface FileClipboard {
+  names: string[];
+  source: string;
+  mode: ClipboardMode;
+}
+
+export interface FilesState {
+  path: string;
+  /** The visited paths; `index` points at the current one. Back/forward move the index. */
+  history: string[];
+  index: number;
+  /** Selected names in the current directory (names, not paths, so a reload keeps them). */
+  selection: string[];
+  /** The row a shift-click extends from. */
+  anchor: string | null;
+  sort: FileSort;
+  direction: 'asc' | 'desc';
+  filter: string;
+  showHidden: boolean;
+  look: FileLook;
+  foldersFirst: boolean;
+  clipboard: FileClipboard | null;
+}
+
+export interface FilesDefaults {
+  path?: string;
+  sort?: FileSort;
+  direction?: 'asc' | 'desc';
+  showHidden?: boolean;
+  look?: FileLook;
+  foldersFirst?: boolean;
+}
+
+export function createFilesState(defaults: FilesDefaults = {}): FilesState {
+  const path = normalizePath(defaults.path ?? '/');
+  return {
+    path,
+    history: [path],
+    index: 0,
+    selection: [],
+    anchor: null,
+    sort: defaults.sort ?? 'name',
+    direction: defaults.direction ?? 'asc',
+    filter: '',
+    showHidden: defaults.showHidden ?? false,
+    look: defaults.look ?? 'list',
+    foldersFirst: defaults.foldersFirst ?? true,
+    clipboard: null,
+  };
+}
+
+/** An absolute path with `.`/`..` resolved and no trailing slash (except the root). */
+export function normalizePath(input: string): string {
+  const raw = String(input ?? '').trim();
+  const absolute = raw.startsWith('/') ? raw : `/${raw}`;
+  const parts: string[] = [];
+  for (const part of absolute.split('/')) {
+    if (!part || part === '.') continue;
+    if (part === '..') { parts.pop(); continue; }
+    parts.push(part);
+  }
+  return `/${parts.join('/')}`;
+}
+
+export function parentPath(path: string): string {
+  const p = normalizePath(path);
+  if (p === '/') return '/';
+  const cut = p.lastIndexOf('/');
+  return cut <= 0 ? '/' : p.slice(0, cut);
+}
+
+/** The action shape this helper reads: only the parameter names matter. */
+export interface FilesActionLike {
+  params?: Record<string, unknown>;
+}
+
+export interface FilesParamsInput {
+  /** The folder shown in the browser. */
+  path: string;
+  selected: FileItem[];
+  target?: FileItem | null;
+  /** Values the caller fills in (a new name, a destination folder, a mode ...). An explicit undefined skips the convention. */
+  extra?: Record<string, unknown>;
+  /** Action parameter -> instance setting key. */
+  argMap?: Record<string, string>;
+  config?: Record<string, unknown>;
+}
+
+/**
+ * The parameters the files block sends an action, from its conventions: `path`, `name`, `paths`, `to`, `dir`,
+ * `recursive` and `overwrite`. Kept here (not inside the React component) so the manifest contract test can call the
+ * same function with the same values the browser sends.
+ */
+export function filesActionParams(action: FilesActionLike, input: FilesParamsInput): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  const extra = input.extra ?? {};
+  const argMap = input.argMap ?? {};
+  const config = input.config ?? {};
+  const chosen = input.target ? [input.target] : input.selected;
+  for (const name of Object.keys(action.params ?? {})) {
+    if (name in extra) {
+      if (extra[name] !== undefined) out[name] = extra[name];
+      continue;
+    }
+    if (name in argMap) {
+      const v = config[argMap[name]];
+      if (v !== undefined && v !== null && String(v) !== '') { out[name] = String(v); continue; }
+    }
+    if (name === 'path') out[name] = input.target ? joinPath(input.path, input.target.name) : input.path;
+    else if (name === 'name') out[name] = input.target ? input.target.name : chosen[0]?.name;
+    else if (name === 'paths') out[name] = (chosen.length ? chosen : input.target ? [input.target] : []).map(i => joinPath(input.path, i.name)).join('\n');
+    else if (name === 'to') out[name] = input.path;
+    else if (name === 'dir') out[name] = input.path;
+    else if (name === 'recursive') out[name] = false;
+    else if (name === 'overwrite') out[name] = false;
+  }
+  return out;
+}
+
+export function joinPath(dir: string, name: string): string {
+  const base = normalizePath(dir);
+  return base === '/' ? `/${name}` : `${base}/${name}`;
+}
+
+/** The base name of a path (`/` has none). */
+export function baseName(path: string): string {
+  const p = normalizePath(path);
+  return p === '/' ? '' : p.slice(p.lastIndexOf('/') + 1);
+}
+
+export interface Crumb { name: string; path: string }
+
+/** The breadcrumbs of a path, starting at the root. */
+export function breadcrumbs(path: string): Crumb[] {
+  const p = normalizePath(path);
+  const out: Crumb[] = [{ name: '/', path: '/' }];
+  let cur = '';
+  for (const part of p.split('/').filter(Boolean)) {
+    cur += `/${part}`;
+    out.push({ name: part, path: cur });
+  }
+  return out;
+}
+
+/** Is `candidate` the same as `base` or inside it? Used to refuse copying a folder into itself. */
+export function isSameOrInside(candidate: string, base: string): boolean {
+  const c = normalizePath(candidate);
+  const b = normalizePath(base);
+  return c === b || c.startsWith(b === '/' ? '/' : `${b}/`);
+}
+
+export function visibleItems(items: readonly FileItem[], state: Pick<FilesState, 'filter' | 'showHidden' | 'sort' | 'direction' | 'foldersFirst'>): FileItem[] {
+  const needle = state.filter.trim().toLowerCase();
+  const filtered = items.filter(item => {
+    if (!state.showHidden && (item.hidden || item.name.startsWith('.'))) return false;
+    if (needle && !item.name.toLowerCase().includes(needle)) return false;
+    return true;
+  });
+  return sortItems(filtered, state);
+}
+
+function kindRank(item: FileItem): number {
+  return item.kind === 'dir' ? 0 : item.kind === 'link' ? 1 : item.kind === 'file' ? 2 : 3;
+}
+
+function compare(a: FileItem, b: FileItem, sort: FileSort): number {
+  if (sort === 'size') return (a.size ?? -1) - (b.size ?? -1);
+  if (sort === 'modified') {
+    const av = typeof a.modified === 'number' ? a.modified : Date.parse(String(a.modified ?? '')) || 0;
+    const bv = typeof b.modified === 'number' ? b.modified : Date.parse(String(b.modified ?? '')) || 0;
+    return av - bv;
+  }
+  if (sort === 'type') {
+    const ak = a.kind === 'link' ? `link:${a.target ?? ''}` : a.kind;
+    const bk = b.kind === 'link' ? `link:${b.target ?? ''}` : b.kind;
+    return ak.localeCompare(bk);
+  }
+  return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+}
+
+export function sortItems(items: readonly FileItem[], state: Pick<FilesState, 'sort' | 'direction' | 'foldersFirst'>): FileItem[] {
+  const out = [...items];
+  out.sort((a, b) => {
+    if (state.foldersFirst) {
+      const rank = kindRank(a) - kindRank(b);
+      if (rank !== 0) return rank;
+    }
+    const c = compare(a, b, state.sort);
+    if (c !== 0) return state.direction === 'asc' ? c : -c;
+    return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+  });
+  return out;
+}
+
+export type FilesAction =
+  | { type: 'navigate'; path: string }
+  | { type: 'back' }
+  | { type: 'forward' }
+  | { type: 'up' }
+  | { type: 'sort'; sort: FileSort }
+  | { type: 'filter'; value: string }
+  | { type: 'toggleHidden' }
+  | { type: 'look'; look: FileLook }
+  | { type: 'foldersFirst'; value: boolean }
+  | { type: 'click'; name: string; order: readonly string[]; shift?: boolean; meta?: boolean }
+  | { type: 'selectAll'; order: readonly string[] }
+  | { type: 'clearSelection' }
+  | { type: 'setClipboard'; names: string[]; source: string; mode: ClipboardMode }
+  | { type: 'clearClipboard' }
+  | { type: 'reconcileSelection'; names: readonly string[] }
+  | { type: 'reload' };
+
+export function filesReducer(state: FilesState, action: FilesAction): FilesState {
+  switch (action.type) {
+    case 'navigate': {
+      const path = normalizePath(action.path);
+      if (path === state.path) return { ...state, selection: [], anchor: null };
+      const history = [...state.history.slice(0, state.index + 1), path];
+      return { ...state, path, history, index: history.length - 1, selection: [], anchor: null };
+    }
+    case 'back': {
+      if (state.index <= 0) return state;
+      const index = state.index - 1;
+      return { ...state, index, path: state.history[index], selection: [], anchor: null };
+    }
+    case 'forward': {
+      if (state.index >= state.history.length - 1) return state;
+      const index = state.index + 1;
+      return { ...state, index, path: state.history[index], selection: [], anchor: null };
+    }
+    case 'up': return filesReducer(state, { type: 'navigate', path: parentPath(state.path) });
+    case 'sort':
+      return action.sort === state.sort
+        ? { ...state, direction: state.direction === 'asc' ? 'desc' : 'asc' }
+        : { ...state, sort: action.sort, direction: 'asc' };
+    case 'filter': return { ...state, filter: action.value, selection: [], anchor: null };
+    case 'toggleHidden': return { ...state, showHidden: !state.showHidden };
+    case 'look': return { ...state, look: action.look };
+    case 'foldersFirst': return { ...state, foldersFirst: action.value };
+    case 'click': {
+      const { name, order, shift, meta } = action;
+      if (shift && state.anchor) {
+        const a = order.indexOf(state.anchor);
+        const b = order.indexOf(name);
+        if (a >= 0 && b >= 0) {
+          const [from, to] = a <= b ? [a, b] : [b, a];
+          return { ...state, selection: order.slice(from, to + 1) };
+        }
+      }
+      if (meta) {
+        const has = state.selection.includes(name);
+        return {
+          ...state,
+          selection: has ? state.selection.filter(n => n !== name) : [...state.selection, name],
+          anchor: name,
+        };
+      }
+      return { ...state, selection: [name], anchor: name };
+    }
+    case 'selectAll': return { ...state, selection: [...action.order], anchor: action.order[0] ?? null };
+    case 'clearSelection': return { ...state, selection: [], anchor: null };
+    case 'setClipboard': return { ...state, clipboard: { names: [...action.names], source: normalizePath(action.source), mode: action.mode } };
+    case 'clearClipboard': return { ...state, clipboard: null };
+    case 'reconcileSelection': {
+      const names = new Set(action.names);
+      const selection = state.selection.filter(n => names.has(n));
+      const anchor = state.anchor && names.has(state.anchor) ? state.anchor : selection[0] ?? null;
+      if (selection.length === state.selection.length && anchor === state.anchor) return state;
+      return { ...state, selection, anchor };
+    }
+    case 'reload': return { ...state };
+  }
+}
+
+/** Move a grid cursor by one cell. `columns` is the measured grid width; the result is always a valid index. */
+export type GridMoveKey = 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown' | 'Home' | 'End';
+
+export function gridIndex(current: number, key: GridMoveKey, length: number, columns: number): number {
+  if (length <= 0) return -1;
+  const cols = Math.max(1, Math.floor(columns) || 1);
+  const at = current >= 0 && current < length ? current : -1;
+  if (key === 'Home') return 0;
+  if (key === 'End') return length - 1;
+  if (at < 0) return 0;
+  if (key === 'ArrowLeft') return Math.max(0, at - 1);
+  if (key === 'ArrowRight') return Math.min(length - 1, at + 1);
+  if (key === 'ArrowUp') return Math.max(0, at - cols);
+  return Math.min(length - 1, at + cols);
+}
+
+/** One action the files block could show, and the action id that would run. */
+export interface FileActionChoice {
+  key: string;
+  actionId?: string;
+}
+
+/** The keys whose backing action the caller may run. */
+export function availableFileActions(
+  choices: readonly FileActionChoice[],
+  allowedActionIds: ReadonlySet<string>,
+): Set<string> {
+  const out = new Set<string>();
+  for (const choice of choices) {
+    if (choice.actionId && allowedActionIds.has(choice.actionId)) out.add(choice.key);
+  }
+  return out;
+}
+
+/** How a PDF preview can be shown: the browser's viewer, or the app's fallback panel. */
+export type PdfPreviewMode = 'inline' | 'fallback';
+
+/** Only a browser that explicitly reports its PDF viewer gets an inline frame; WebKit without one gets the panel. */
+export function pdfPreviewMode(nav: { pdfViewerEnabled?: boolean } | null | undefined): PdfPreviewMode {
+  return nav?.pdfViewerEnabled === true ? 'inline' : 'fallback';
+}
+
+export interface PdfPreviewStart { mode: PdfPreviewMode; error: boolean; loaded: boolean }
+
+/** A fresh PDF preview: choose the viewer, and do not carry the previous file's fallback, error or loaded state. */
+export function pdfPreviewStart(nav: { pdfViewerEnabled?: boolean } | null | undefined): PdfPreviewStart {
+  return { mode: pdfPreviewMode(nav), error: false, loaded: false };
+}
+
+/** Escape closes a preview from either the page or the same-origin PDF frame. */
+export function shouldCloseOnKey(key: string): boolean {
+  return key === 'Escape';
+}
+
+export interface ReclaimFocusInput {
+  activeIsFrame: boolean;
+  msSinceOpen: number;
+  windowMs: number;
+  userInteracted: boolean;
+}
+
+/** Chromium's PDF plugin takes focus after load; pull it back briefly unless the person has used the frame. */
+export function shouldReclaimFocus({ activeIsFrame, msSinceOpen, windowMs, userInteracted }: ReclaimFocusInput): boolean {
+  return activeIsFrame && !userInteracted && msSinceOpen >= 0 && msSinceOpen <= windowMs;
+}
+
+/**
+ * A same-origin frame that claims to be an HTML page with no body and no embed is the empty shell WebKit renders when
+ * it has no PDF viewer. The panel is the only useful thing to show then.
+ */
+export function pdfFrameLooksBlank(frame: { contentType?: string; bodyChildCount?: number; hasEmbed?: boolean }): boolean {
+  return (frame.contentType ?? '').toLowerCase().startsWith('text/html') && (frame.bodyChildCount ?? 0) === 0 && !frame.hasEmbed;
+}
+
+/** The selected items of a listing, in listing order. */
+export function selectedItems(items: readonly FileItem[], selection: readonly string[]): FileItem[] {
+  const set = new Set(selection);
+  return items.filter(item => set.has(item.name));
+}
+
+/** The full path of each selected name. */
+export function selectedPaths(state: FilesState): string[] {
+  return state.selection.map(name => joinPath(state.path, name));
+}
+
+/** The directory a drag of `target` lands in: the folder row itself, or the current folder. */
+export function dropDirectory(state: Pick<FilesState, 'path'>, target: { name: string; kind: FileKind } | null): string {
+  return target && target.kind === 'dir' ? joinPath(state.path, target.name) : normalizePath(state.path);
+}
+
+/** Why dropping the selection onto `target` is refused, or null when it is allowed. */
+export function dropProblem(state: Pick<FilesState, 'path' | 'selection'>, target: { name: string; kind: FileKind } | null): string | null {
+  const dest = dropDirectory(state, target);
+  if (dest === normalizePath(state.path)) return 'Drop onto a folder to move the selection there';
+  for (const name of state.selection) {
+    const source = joinPath(state.path, name);
+    if (isSameOrInside(dest, source)) return 'A folder cannot be moved into itself';
+  }
+  return null;
+}
+
+/** The `?path=` value of a page screen, or null when there is none. */
+export function pathFromSearch(search: string): string | null {
+  const value = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search).get('path');
+  return value ? normalizePath(value) : null;
+}
+
+/** The query string with `path` set (or removed for the root when `dropRoot` is true). */
+export function setPathInSearch(search: string, path: string, dropRoot = false): string {
+  const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
+  const p = normalizePath(path);
+  if (dropRoot && p === '/') params.delete('path');
+  else params.set('path', p);
+  const s = params.toString();
+  return s ? `?${s}` : '';
+}
+
+/** Is an event target a text field, select or editable element? List shortcuts must not fire there. */
+export function isTypingTarget(target: { tagName?: string; isContentEditable?: boolean } | null | undefined): boolean {
+  const tag = (target?.tagName ?? '').toLowerCase();
+  return tag === 'input' || tag === 'textarea' || tag === 'select' || target?.isContentEditable === true;
+}
+
+/**
+ * The search dataset arguments for the search sheet. Empty or non-positive filter boxes are omitted, so the script's
+ * own defaults (0 = no filter) apply; `any` is the script's neutral kind.
+ */
+export function searchFilterArgs(input: {
+  query?: string; kind?: string; minKb?: string; maxKb?: string; days?: string; now?: number;
+}): Record<string, string> {
+  const out: Record<string, string> = {};
+  const positive = (v: string | undefined): number => {
+    const n = Number(v ?? '');
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  };
+  if (input.query) out.query = input.query;
+  if (input.kind && input.kind !== 'any') out.kind = input.kind;
+  const min = positive(input.minKb);
+  if (min > 0) out.min_size = String(Math.round(min * 1024));
+  const max = positive(input.maxKb);
+  if (max > 0) out.max_size = String(Math.round(max * 1024));
+  const days = positive(input.days);
+  if (days > 0) out.modified_since = String(Math.max(0, Math.floor((input.now ?? Date.now()) / 1000) - days * 86400));
+  return out;
+}
+
+/** Host tools the archive dialog uses. Unknown means "do not disable it". */
+export interface ArchiveTools { zip?: boolean; tar?: boolean; gzip?: boolean; unzip?: boolean }
+export type ArchiveFormat = 'tar' | 'tar.gz' | 'zip';
+export interface ArchiveFormatOption { value: ArchiveFormat; label: string; available: boolean }
+
+export function archiveFormatOptions(tools: ArchiveTools | null | undefined): ArchiveFormatOption[] {
+  const t = tools ?? {};
+  const option = (value: ArchiveFormat, available: boolean): ArchiveFormatOption => ({
+    value,
+    available,
+    label: available ? value : `${value} (not installed on this host)`,
+  });
+  return [
+    option('tar.gz', t.tar !== false && t.gzip !== false),
+    option('tar', t.tar !== false),
+    option('zip', t.zip !== false),
+  ];
+}
+
+/** The first format the host can actually write; tar.gz remains the default when nothing is known. */
+export function defaultArchiveFormat(tools: ArchiveTools | null | undefined): ArchiveFormat {
+  return archiveFormatOptions(tools).find(option => option.available)?.value ?? 'tar.gz';
+}
+
+export function archiveFormatAvailable(tools: ArchiveTools | null | undefined, format: ArchiveFormat): boolean {
+  return archiveFormatOptions(tools).some(option => option.value === format && option.available);
+}
+
+export interface JobActionLike { id: string; label?: string }
+
+/** A short success notice for a finished job: what changed and where. */
+export function jobSuccessMessage(action: JobActionLike, params: Record<string, unknown>, currentPath: string): string {
+  const id = action.id.replace(/_service$/, '');
+  const paths = typeof params.paths === 'string' ? params.paths.split('\n').filter(Boolean) : [];
+  const count = paths.length || (typeof params.path === 'string' && params.path ? 1 : 0);
+  const items = `${count} item${count === 1 ? '' : 's'}`;
+  if (id === 'copy') return `Copied ${items} to ${String(params.to || currentPath)}`;
+  if (id === 'move') return `Moved ${items} to ${String(params.to || currentPath)}`;
+  if (id === 'archive_create') return `Archive created: ${String(params.name || 'archive')}`;
+  if (id === 'archive_extract') return 'Archive extracted';
+  return `${action.label ?? 'Action'} finished`;
+}
+
+export interface MenuPlacement { left: number; top: number }
+
+/** Place a fixed context menu inside the viewport; flip above the pointer when the room below is too small. */
+export function placeMenu(
+  anchorX: number, anchorY: number, width: number, height: number,
+  viewportWidth: number, viewportHeight: number, margin = 8,
+): MenuPlacement {
+  const maxLeft = Math.max(margin, viewportWidth - margin - width);
+  const left = Math.min(Math.max(anchorX, margin), maxLeft);
+  let top = anchorY;
+  if (top + height > viewportHeight - margin) top = anchorY - height;
+  const maxTop = Math.max(margin, viewportHeight - margin - height);
+  top = Math.min(Math.max(top, margin), maxTop);
+  return { left, top };
+}

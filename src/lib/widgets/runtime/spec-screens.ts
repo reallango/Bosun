@@ -47,7 +47,12 @@ export interface DatasetSpec {
    * tools and the REST route return the same rows as the screens. An explicit argument always wins.
    */
   args?: Record<string, string>;
+  /** Level 30: a larger stdout cap for this dataset (1-8192 KiB; default 256 KiB). */
+  maxOutputKb?: number;
 }
+
+/** The hard cap for a dataset's stdout (8 MiB). */
+export const MAX_DATASET_OUTPUT_KB = 8192;
 
 export interface ScreenLoad {
   dataset: string;
@@ -112,7 +117,9 @@ export function validateDatasets(raw: unknown, scripts: Record<string, ScriptSpe
     }
     if (d.runtime !== undefined && d.runtime !== 'registry') return fail(`${where}: "runtime" must be "registry"`);
     const runtime = d.runtime === 'registry' ? 'registry' as const : undefined;
-    out[id] = { script: d.script, cacheSec, permission: d.permission, ...(target.value ? { target: target.value } : {}), ...(resources.value ? { resources: resources.value } : {}), ...(credentials.value ? { credentials: credentials.value } : {}), ...(runtime ? { runtime } : {}), ...(args && Object.keys(args).length ? { args } : {}) };
+    const maxOutputKb = d.maxOutputKb === undefined ? undefined : intIn(d.maxOutputKb, 1, MAX_DATASET_OUTPUT_KB, 256);
+    if (maxOutputKb === null) return fail(`${where}: maxOutputKb must be a whole number from 1 to ${MAX_DATASET_OUTPUT_KB}`);
+    out[id] = { script: d.script, cacheSec, permission: d.permission, ...(target.value ? { target: target.value } : {}), ...(resources.value ? { resources: resources.value } : {}), ...(credentials.value ? { credentials: credentials.value } : {}), ...(runtime ? { runtime } : {}), ...(args && Object.keys(args).length ? { args } : {}), ...(maxOutputKb !== undefined ? { maxOutputKb } : {}) };
   }
   return { ok: true, value: out };
 }

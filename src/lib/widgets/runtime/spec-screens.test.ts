@@ -88,6 +88,21 @@ describe('an action that invalidates datasets', () => {
   });
 });
 
+describe('a string parameter that allows control characters', () => {
+  const save = (s: any) => s.actions.find((a: any) => a.id === 'save');
+  it('accepts allowControl on a string with an explicit pattern', () => {
+    const r = bad(s => { save(s).params.name.allowControl = true; });
+    expect(r.ok).toBe(true);
+    if (r.ok) expect(r.value.actions.find(a => a.id === 'save')!.params.name).toMatchObject({ allowControl: true });
+  });
+  it('rejects allowControl without a pattern, on a non-string, or as a non-boolean', () => {
+    expect(bad(s => { delete save(s).params.name.pattern; save(s).params.name.values = ['x']; save(s).params.name.allowControl = true; }).ok).toBe(false);
+    expect(bad(s => { save(s).params.name.allowControl = 'yes'; }).ok).toBe(false);
+    const n = base(); n.actions[1].params.count = { type: 'number', min: 0, max: 2, integer: true, allowControl: true };
+    expect(validateWidgetSpec(n, PERMS, 'pk').ok).toBe(false);
+  });
+});
+
 describe('the text parameter', () => {
   const declared = { s: { type: 'text', maxLength: 50, maxLines: 3, linePattern: '^[a-z]+=.*$' } };
   it('allows several lines, tidies line ends, and checks each line', () => {
@@ -194,5 +209,18 @@ describe('the editor', () => {
   it('works out the arguments of a dataset from the context', () => {
     expect(screenArgs({ name: 'context.name', kind: 'literal:all' }, ctx)).toEqual({ name: 'web', kind: 'all' });
     expect(screenArgs({ name: 'context.missing' }, ctx)).toEqual({});
+  });
+});
+
+describe('a dataset output cap', () => {
+  it('accepts maxOutputKb 1-8192 and keeps it', () => {
+    const yes = bad(s => { s.datasets.one.maxOutputKb = 8192; });
+    expect(yes.ok, yes.ok ? '' : yes.error).toBe(true);
+    if (yes.ok) expect(yes.value.datasets?.one.maxOutputKb).toBe(8192);
+  });
+  it('rejects zero, too large and non-numbers', () => {
+    expect(bad(s => { s.datasets.one.maxOutputKb = 0; }).ok).toBe(false);
+    expect(bad(s => { s.datasets.one.maxOutputKb = 8193; }).ok).toBe(false);
+    expect(bad(s => { s.datasets.one.maxOutputKb = 'big'; }).ok).toBe(false);
   });
 });

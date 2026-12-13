@@ -16,6 +16,7 @@ import type { ActionSpec } from '@/lib/widgets/runtime/spec';
 import { createJob, finishJob, getJob, JobConflictError, reportProgress, requestCancel, type JobRecord, type JobStatus } from '@/lib/widgets/jobs/store';
 import { explainElevatedFor } from '@/lib/widgets/runtime/elevated';
 import { invalidateActionDatasets } from '@/lib/widgets/runtime/invalidate';
+import { humanJobMessage } from '@/lib/widgets/runtime/job-message';
 
 /** How often a running job reports its progress (changed by tests only). */
 export const timing = { flushMs: 1500 };
@@ -48,8 +49,8 @@ export function outcomeOf(r: { exitCode: number; timedOut: boolean; aborted?: bo
   if (r.aborted) return { status: 'cancelled', message: 'Cancelled' };
   if (r.timedOut) return { status: 'error', message: 'It took too long and was stopped' };
   if (r.exitCode === 0 && !p.error) return { status: 'success', message: p.done || 'Done' };
-  const tail = (r.stderr.trim() || p.lines.slice(-3).join(' ')).slice(0, 300);
-  return { status: 'error', message: p.error || tail || `Failed (exit ${r.exitCode})` };
+  const detail = [r.stderr, p.lines.slice(-3).join('\n')].filter(Boolean).join('\n');
+  return { status: 'error', message: humanJobMessage([p.error, detail].filter(Boolean).join('\n'), `Failed (exit ${r.exitCode})`) };
 }
 
 /** What a successful job does besides finishing: store its output as the widget's data, and/or ask for a fresh collection. */
