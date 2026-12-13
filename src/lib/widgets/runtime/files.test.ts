@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   archiveFormatAvailable, archiveFormatOptions, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, isArchiveName, isTypingTarget, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes, isSameOrInside, joinPath, jobSuccessMessage,
-  gridIndex, normalizePath, parentPath, pathFromSearch, pdfFrameLooksBlank, pdfPreviewMode, searchFilterArgs, selectedItems, setPathInSearch, sortItems, visibleItems,
+  gridIndex, normalizePath, parentPath, pathFromSearch, pdfFrameLooksBlank, pdfPreviewMode, pdfPreviewStart, searchFilterArgs, shouldCloseOnKey, selectedItems, setPathInSearch, sortItems, visibleItems,
   type FileItem,
 } from './files';
 import { validateWidgetSpec } from './spec';
@@ -334,6 +334,18 @@ describe('PDF preview mode', () => {
     expect(pdfPreviewMode({ pdfViewerEnabled: false })).toBe('fallback');
     expect(pdfPreviewMode({})).toBe('fallback');
     expect(pdfPreviewMode(null)).toBe('fallback');
+  });
+
+  it('starts a preview without the previous file state', () => {
+    expect(pdfPreviewStart({ pdfViewerEnabled: true })).toEqual({ mode: 'inline', error: false, loaded: false });
+    expect(pdfPreviewStart({ pdfViewerEnabled: false })).toEqual({ mode: 'fallback', error: false, loaded: false });
+    expect(pdfPreviewStart(null)).toEqual({ mode: 'fallback', error: false, loaded: false });
+  });
+
+  it('closes a preview only on Escape', () => {
+    expect(shouldCloseOnKey('Escape')).toBe(true);
+    expect(shouldCloseOnKey('Esc')).toBe(false);
+    expect(shouldCloseOnKey('Enter')).toBe(false);
   });
 
   it('recognises the empty HTML shell WebKit shows when it has no PDF viewer', () => {

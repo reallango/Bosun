@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useId, useMemo, useReducer, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   Archive, ArrowLeft, ArrowRight, ArrowUp, Check, Clipboard, Copy, Download, Eye, File, FilePlus, Folder, Info,
@@ -10,7 +10,7 @@ import type { Block } from '@/lib/widgets/runtime/spec-v2';
 import type { ViewContext } from '@/lib/widgets/runtime/layout';
 import type { PublicActionLike } from '@/lib/widgets/runtime/layout';
 import {
-  archiveFormatAvailable, archiveFormatOptions, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes as bytes, gridIndex, isArchiveName, isTypingTarget, jobSuccessMessage, joinPath, normalizePath, parentPath, pathFromSearch, pdfFrameLooksBlank, pdfPreviewMode, type FileActionChoice, type GridMoveKey, type PdfPreviewMode,
+  archiveFormatAvailable, archiveFormatOptions, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes as bytes, gridIndex, isArchiveName, isTypingTarget, jobSuccessMessage, joinPath, normalizePath, parentPath, pathFromSearch, pdfFrameLooksBlank, pdfPreviewStart, shouldCloseOnKey, type FileActionChoice, type GridMoveKey, type PdfPreviewMode,
   searchFilterArgs, selectedItems, setPathInSearch, visibleItems, type ArchiveFormat, type ArchiveTools, type FileItem, type FileListing, type FileSort,
 } from '@/lib/widgets/runtime/files';
 import { humanJobMessage, stripErrorMarkers } from '@/lib/widgets/runtime/job-message';
@@ -119,6 +119,8 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const gridRef = useRef<HTMLDivElement | null>(null);
   const rootRef = useRef<HTMLDivElement | null>(null);
   const pdfFrameRef = useRef<HTMLIFrameElement | null>(null);
+  const previewCloseRef = useRef<HTMLButtonElement | null>(null);
+  const pdfFrameKeyCleanup = useRef<(() => void) | null>(null);
   const pdfCheckTimers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const pdfOpenedAt = useRef(0);
   const returnFocus = useRef<HTMLElement | null>(null);
@@ -435,22 +437,52 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
       });
     } catch { return; }
     // An early load event can catch the shell before the viewer inserts its embed. Only decide after the checks below.
-    if (blank && Date.now() - pdfOpenedAt.current >= 1_000) { setPdfError(true); setPdfMode('fallback'); return; }
+    if (blank && pdfOpenedAt.current > 0 && Date.now() - pdfOpenedAt.current >= 1_000) { setPdfError(true); setPdfMode('fallback'); return; }
     if (!blank) setPdfLoaded(true);
   }, []);
-  const onPdfFrameLoad = () => checkPdfFrame();
+  const attachPdfFrameKey = useCallback(() => {
+    pdfFrameKeyCleanup.current?.();
+    pdfFrameKeyCleanup.current = null;
+    let doc: Document | null = null;
+    try { doc = pdfFrameRef.current?.contentDocument ?? null; } catch { return; }
+    if (!doc) return;
+    const onKey = (event: KeyboardEvent) => {
+      if (!shouldCloseOnKey(event.key)) return;
+      event.preventDefault();
+      setSheet(null);
+    };
+    doc.addEventListener('keydown', onKey);
+    pdfFrameKeyCleanup.current = () => doc.removeEventListener('keydown', onKey);
+  }, []);
+  const onPdfFrameLoad = () => {
+    checkPdfFrame();
+    attachPdfFrameKey();
+    const frame = pdfFrameRef.current;
+    if (frame && document.activeElement === frame) previewCloseRef.current?.focus();
+  };
   const ext = sheet ? (sheet.item.name.split('.').pop() ?? '').toLowerCase() : '';
   const isImage = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(ext);
   const isPdf = ext === 'pdf';
   const isArchive = isArchiveName(sheet?.item.name ?? '');
-  useEffect(() => { setPdfError(false); setPreviewError(null); }, [sheet?.item.name, sheet?.mode]);
-  useEffect(() => {
-    if (!sheet || sheet.mode !== 'preview' || !isPdf) { setPdfMode('fallback'); setPdfBlobUrl(null); return; }
+  useLayoutEffect(() => {
     const nav = typeof navigator === 'undefined' ? null : navigator as Navigator & { pdfViewerEnabled?: boolean };
-    setPdfMode(pdfPreviewMode(nav));
+    const start = pdfPreviewStart(nav);
+    for (const timer of pdfCheckTimers.current) clearTimeout(timer);
+    pdfCheckTimers.current = [];
+    pdfOpenedAt.current = 0;
+    setPdfError(start.error);
+    setPdfLoaded(start.loaded);
     setPdfBlobUrl(null);
-    setPdfLoaded(false);
-  }, [sheet?.item.name, sheet?.mode, isPdf]);
+    setPreviewError(null);
+    setPdfMode(sheet && sheet.mode === 'preview' && isPdf ? start.mode : 'fallback');
+  }, [sheet, sheet?.item.name, sheet?.mode, isPdf]);
+  useEffect(() => {
+    attachPdfFrameKey();
+    return () => {
+      pdfFrameKeyCleanup.current?.();
+      pdfFrameKeyCleanup.current = null;
+    };
+  }, [pdfBlobUrl, attachPdfFrameKey]);
   useEffect(() => {
     if (!pdfBlobUrl) return;
     pdfOpenedAt.current = Date.now();
@@ -1199,7 +1231,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
           <aside className="flex h-full w-full max-w-xl flex-col gap-2 overflow-y-auto border-l border-border bg-card p-4 shadow-xl" onClick={e => e.stopPropagation()}>
             <div className="flex items-center gap-2">
               <h3 className="min-w-0 flex-1 truncate text-sm font-semibold">{sheet.item.name}</h3>
-              <button type="button" className={iconButtonClass} aria-label="Close preview" onClick={() => setSheet(null)}><X className="size-4" aria-hidden /></button>
+              <button ref={previewCloseRef} type="button" className={iconButtonClass} aria-label="Close preview" onClick={() => setSheet(null)}><X className="size-4" aria-hidden /></button>
             </div>
             <div className="flex flex-wrap gap-1 text-xs">
               {previewAction && canUse('previewStream') && <button type="button" className={buttonClass} onClick={() => setSheet({ ...sheet, mode: 'preview' })}>Preview</button>}

@@ -297,7 +297,8 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<Ro
       if (end.exitCode === found.action.stream?.conflictExitCode) {
         return fail(message.slice(0, 300), 409, 'CONFLICT');
       }
-      return fail(message.slice(0, 300), 502, 'STREAM_FAILED');
+      const { status, code } = streamErrorStatus(message);
+      return fail(message.slice(0, 300), status, code);
     }
     return ok({ success: true, bytes, result });
   } catch (error) {

@@ -410,6 +410,18 @@ export function pdfPreviewMode(nav: { pdfViewerEnabled?: boolean } | null | unde
   return nav?.pdfViewerEnabled === true ? 'inline' : 'fallback';
 }
 
+export interface PdfPreviewStart { mode: PdfPreviewMode; error: boolean; loaded: boolean }
+
+/** A fresh PDF preview: choose the viewer, and do not carry the previous file's fallback, error or loaded state. */
+export function pdfPreviewStart(nav: { pdfViewerEnabled?: boolean } | null | undefined): PdfPreviewStart {
+  return { mode: pdfPreviewMode(nav), error: false, loaded: false };
+}
+
+/** Escape closes a preview from either the page or the same-origin PDF frame. */
+export function shouldCloseOnKey(key: string): boolean {
+  return key === 'Escape';
+}
+
 /**
  * A same-origin frame that claims to be an HTML page with no body and no embed is the empty shell WebKit renders when
  * it has no PDF viewer. The panel is the only useful thing to show then.

@@ -140,7 +140,9 @@ export function parseStreamError(line: string): string | null {
 /** The HTTP answer for a script error line, before any download headers or body bytes are sent. */
 export function streamErrorStatus(message: string): { status: number; code: string } {
   if (/does not exist|not found/i.test(message)) return { status: 404, code: 'NOT_FOUND' };
-  if (/outside the allowed folder|outside the jail/i.test(message)) return { status: 403, code: 'FORBIDDEN' };
+  if (/outside the allowed folder|outside the jail|permission denied|operation not permitted|read-only file system|cannot write in that folder|cannot write the file|cannot set the file mode/i.test(message)) {
+    return { status: 403, code: 'FORBIDDEN' };
+  }
   return { status: 400, code: 'STREAM_FAILED' };
 }
 

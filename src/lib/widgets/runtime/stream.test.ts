@@ -231,6 +231,9 @@ describe('stream error lines', () => {
   it('maps missing and out-of-jail messages to the right HTTP answer', () => {
     expect(streamErrorStatus('/tmp/x does not exist')).toEqual({ status: 404, code: 'NOT_FOUND' });
     expect(streamErrorStatus('/tmp/x is outside the allowed folder')).toEqual({ status: 403, code: 'FORBIDDEN' });
+    expect(streamErrorStatus('cannot write in that folder')).toEqual({ status: 403, code: 'FORBIDDEN' });
+    expect(streamErrorStatus('cannot write the file')).toEqual({ status: 403, code: 'FORBIDDEN' });
+    expect(streamErrorStatus('cannot set the file mode')).toEqual({ status: 403, code: 'FORBIDDEN' });
     expect(streamErrorStatus('cannot read the file')).toEqual({ status: 400, code: 'STREAM_FAILED' });
   });
 });

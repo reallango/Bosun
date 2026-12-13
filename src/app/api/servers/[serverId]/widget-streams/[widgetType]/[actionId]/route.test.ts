@@ -95,14 +95,25 @@ describe('widget stream upload result', () => {
     expect(await res.json()).toEqual({ error: { message: 'exists', code: 'CONFLICT' } });
   });
 
-  it('keeps a genuine script failure at 502 STREAM_FAILED', async () => {
+  it('maps a write-permission refusal to 403 FORBIDDEN', async () => {
+    h.exitCode = 1;
+    h.stdout = '{"error":"cannot write in that folder"}\n';
+    const req = new NextRequest('https://bosun.test/api/servers/s1/widget-streams/files/upload?dir=%2Froot&name=a', {
+      method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: 'abc',
+    });
+    const res = await PUT(req, params);
+    expect(res.status).toBe(403);
+    expect(await res.json()).toEqual({ error: { message: 'cannot write in that folder', code: 'FORBIDDEN' } });
+  });
+
+  it('maps a genuine script failure to 400 STREAM_FAILED', async () => {
     h.exitCode = 1;
     h.stdout = '{"error":"cannot save the upload"}\n';
     const req = new NextRequest('https://bosun.test/api/servers/s1/widget-streams/files/upload?dir=%2Ftmp&name=a', {
       method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: 'abc',
     });
     const res = await PUT(req, params);
-    expect(res.status).toBe(502);
+    expect(res.status).toBe(400);
     expect(await res.json()).toEqual({ error: { message: 'cannot save the upload', code: 'STREAM_FAILED' } });
   });
 });
