@@ -1290,6 +1290,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
                             title={sheet.item.name}
                             className="h-[70vh] w-full"
                             onLoad={onPdfFrameLoad}
+                            onPointerEnter={() => { pdfFrameInteracted.current = true; }}
                             onPointerDown={() => { pdfFrameInteracted.current = true; }}
                             onError={() => { setPdfError(true); setPdfMode('fallback'); }}
                           />
