@@ -93,5 +93,6 @@ fi
 printf ']'
 [ "$truncated" = true ] && printf ',"truncated":true'
 printf ',"message":%s}\n' "$(json_str "Search finished")"
+printf 'DONE Search finished\n'
 rm -f "$stats" "$items"
 trap - 0 1 2 15

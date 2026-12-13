@@ -29,5 +29,6 @@ while IFS="$tab" read -r size name; do
   printf '{"name":%s,"path":%s,"size":%s}' "$(json_str "${name##*/}")" "$(json_str "$name")" "$(( ${size:-0} * 1024 ))"
 done < "$tmp2"
 printf '],"message":%s}\n' "$(json_str "Folder sizes ready")"
+printf 'DONE Folder sizes ready\n'
 rm -f "$tmp" "$tmp2"
 trap - 0 1 2 15

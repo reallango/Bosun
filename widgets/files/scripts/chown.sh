@@ -24,3 +24,4 @@ else
 fi
 owner_now=$(file_owner "$src"); group_now=$(file_group "$src")
 printf '{"ok":true,"path":%s,"owner":%s,"group":%s,"message":%s}\n' "$(json_str "$src")" "$(json_str "$owner_now")" "$(json_str "$group_now")" "$(json_str "Changed owner to $owner_now:$group_now")"
+printf 'DONE Changed owner to %s:%s\n' "$owner_now" "$group_now"

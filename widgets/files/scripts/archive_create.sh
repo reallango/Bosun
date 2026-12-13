@@ -72,3 +72,4 @@ priv mv -f "$tmp" "$dest" || die "cannot save the archive"
 priv chmod -- "$(default_file_mode)" "$dest" || die "cannot set the archive mode"
 trap - 0 1 2 15
 printf '{"ok":true,"path":%s,"size":%s,"message":%s}\n' "$(json_str "$dest")" "$(file_size "$dest")" "$(json_str "Created archive ${dest##*/}")"
+printf 'DONE Created archive %s\n' "${dest##*/}"

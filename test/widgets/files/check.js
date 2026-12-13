@@ -4,7 +4,7 @@ const path = require('path');
 
 const out = process.argv[2];
 const root = process.argv[3];
-const read = (name) => JSON.parse(fs.readFileSync(path.join(out, name), 'utf8'));
+const read = (name) => JSON.parse(fs.readFileSync(path.join(out, name), 'utf8').split(/\r?\n/).filter(line => !line.startsWith('DONE ')).join('\n'));
 const has = (p) => fs.existsSync(p);
 let bad = 0;
 function ok(cond, what) {

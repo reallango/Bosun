@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
-  archiveFormatAvailable, archiveFormatOptions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, isArchiveName, isTypingTarget, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes, isSameOrInside, joinPath, jobSuccessMessage,
-  gridIndex, normalizePath, parentPath, pathFromSearch, searchFilterArgs, selectedItems, setPathInSearch, sortItems, visibleItems,
+  archiveFormatAvailable, archiveFormatOptions, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, isArchiveName, isTypingTarget, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes, isSameOrInside, joinPath, jobSuccessMessage,
+  gridIndex, normalizePath, parentPath, pathFromSearch, pdfPreviewMode, searchFilterArgs, selectedItems, setPathInSearch, sortItems, visibleItems,
   type FileItem,
 } from './files';
 import { validateWidgetSpec } from './spec';
@@ -325,5 +325,53 @@ describe('grid keyboard movement', () => {
     expect(gridIndex(-1, 'ArrowDown', 7, 3)).toBe(0);
     expect(gridIndex(0, 'ArrowDown', 0, 3)).toBe(-1);
     expect(gridIndex(0, 'ArrowDown', 7, 0)).toBe(1);
+  });
+});
+
+describe('PDF preview mode', () => {
+  it('uses the inline viewer only when the browser reports one', () => {
+    expect(pdfPreviewMode({ pdfViewerEnabled: true })).toBe('inline');
+    expect(pdfPreviewMode({ pdfViewerEnabled: false })).toBe('fallback');
+    expect(pdfPreviewMode({})).toBe('fallback');
+    expect(pdfPreviewMode(null)).toBe('fallback');
+  });
+});
+
+describe('available file actions', () => {
+  const choices = [
+    { key: 'open', actionId: 'open' },
+    { key: 'download', actionId: 'download' },
+    { key: 'upload', actionId: 'upload' },
+    { key: 'delete', actionId: 'delete' },
+    { key: 'chmod', actionId: 'chmod' },
+    { key: 'delete_service', actionId: 'delete_service' },
+    { key: 'upload_service', actionId: 'upload_service' },
+  ];
+  const all = new Set(choices.map(c => c.actionId!));
+  const operator = new Set(['open', 'download', 'upload', 'chmod', 'delete_service', 'upload_service']);
+  const viewer = new Set(['open', 'download']);
+  const serviceWithoutElevated = new Set(['open', 'download', 'upload', 'delete', 'chmod']);
+
+  it('shows every configured action to an admin', () => {
+    expect(Array.from(availableFileActions(choices, all))).toEqual(['open', 'download', 'upload', 'delete', 'chmod', 'delete_service', 'upload_service']);
+  });
+
+  it('hides delete and elevated entries from an operator without those grants', () => {
+    const allowed = availableFileActions(choices, operator);
+    expect(allowed.has('delete')).toBe(false);
+    expect(allowed.has('chmod')).toBe(true);
+    expect(allowed.has('delete_service')).toBe(true);
+    expect(allowed.has('upload_service')).toBe(true);
+  });
+
+  it('hides every write action from a viewer', () => {
+    expect(Array.from(availableFileActions(choices, viewer))).toEqual(['open', 'download']);
+  });
+
+  it('hides a service action when its own permission was not granted', () => {
+    const allowed = availableFileActions(choices, serviceWithoutElevated);
+    expect(allowed.has('delete')).toBe(true);
+    expect(allowed.has('delete_service')).toBe(false);
+    expect(allowed.has('upload_service')).toBe(false);
   });
 });

@@ -52,7 +52,9 @@ fi
 if [ "$n" = 0 ]; then
   msg="Nothing to copy: every name already exists in the destination"
   printf '{"ok":true,"count":0,"message":%s}\n' "$(json_str "$msg")"
+  printf 'DONE %s\n' "$msg"
   exit 0
 fi
 if [ "$n" = 1 ]; then msg="Copied 1 item"; else msg="Copied $n items"; fi
 printf '{"ok":true,"count":%s,"message":%s}\n' "$n" "$(json_str "$msg")"
+printf 'DONE %s\n' "$msg"

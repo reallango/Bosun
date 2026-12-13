@@ -35,4 +35,12 @@ describe('actionResultMessage', () => {
     expect(actionResultMessage({ success: true, protocol: { done: 'DONE text', error: null }, stdout: '{"message":"json text"}' })).toBe('DONE text');
     expect(actionResultMessage({ success: false, protocol: { done: null, error: 'ERROR text' }, stdout: '{"error":"json text"}' })).toBe('ERROR text');
   });
+
+  it('shows the DONE message a files job prints after its JSON result', () => {
+    expect(actionResultMessage({
+      success: true,
+      protocol: { done: 'Copied 1 item', error: null },
+      stdout: '{"ok":true,"count":1,"message":"Copied 1 item"}\nDONE Copied 1 item\n',
+    })).toBe('Copied 1 item');
+  });
 });

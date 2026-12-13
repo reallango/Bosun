@@ -20,3 +20,4 @@ else
 fi
 group_now=$(file_group "$src")
 printf '{"ok":true,"path":%s,"group":%s,"message":%s}\n' "$(json_str "$src")" "$(json_str "$group_now")" "$(json_str "Changed group to $group_now")"
+printf 'DONE Changed group to %s\n' "$group_now"

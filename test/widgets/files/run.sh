@@ -214,10 +214,12 @@ BOSUN_PARAM_conflict=skip; export BOSUN_PARAM_conflict
 BOSUN_PARAM_overwrite=false; export BOSUN_PARAM_overwrite
 run_sh "$BIN/copy.sh" > "$OUT/copy-skip-all.json" 2> "$OUT/copy-skip-all.err"; check copy-skip-all 0 $?
 grep -q 'Nothing to copy: every name already exists in the destination' "$OUT/copy-skip-all.json" || fail_now 'copy skip-all message'
+grep -q '^DONE Nothing to copy' "$OUT/copy-skip-all.json" || fail_now 'copy skip-all DONE line'
 [ -f "$ROOT/skip-copy/a" ] || fail_now 'copy skip-all removed the source'
 BOSUN_PARAM_paths="$ROOT/skip-move/a"; export BOSUN_PARAM_paths
 run_sh "$BIN/move.sh" > "$OUT/move-skip-all.json" 2> "$OUT/move-skip-all.err"; check move-skip-all 0 $?
 grep -q 'Nothing to move: every name already exists in the destination' "$OUT/move-skip-all.json" || fail_now 'move skip-all message'
+grep -q '^DONE Nothing to move' "$OUT/move-skip-all.json" || fail_now 'move skip-all DONE line'
 [ -f "$ROOT/skip-move/a" ] || fail_now 'move skip-all removed the source'
 
 # skip-some copies/moves the free name and reports one item
@@ -305,6 +307,7 @@ BOSUN_PARAM_path="$ROOT/renamed"; export BOSUN_PARAM_path
 BOSUN_PARAM_mode=600; export BOSUN_PARAM_mode
 BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
 run_sh "$BIN/chmod.sh" > "$OUT/chmod.json" 2> "$OUT/chmod.err"; check chmod 0 $?
+grep -q '^DONE Changed mode' "$OUT/chmod.json" || fail_now 'chmod DONE line'
 unset BOSUN_PARAM_path BOSUN_PARAM_mode BOSUN_PARAM_jail
 
 # a cancelled archive can leave a temp name; the next archive/list reaps an old one owned by us
@@ -318,6 +321,7 @@ BOSUN_PARAM_name="bundle"; export BOSUN_PARAM_name
 BOSUN_PARAM_format="tar.gz"; export BOSUN_PARAM_format
 BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
 run_sh "$BIN/archive_create.sh" > "$OUT/archive.json" 2> "$OUT/archive.err"; check archive-create 0 $?
+grep -q '^DONE Created archive' "$OUT/archive.json" || fail_now 'archive-create DONE line'
 [ -f "$ROOT/bundle.tar.gz" ] || fail_now 'archive-create did not write bundle.tar.gz'
 [ ! -e "$ROOT/.bosun-archive.STALE1" ] || fail_now 'archive-create did not reap a stale temp file'
 # a name that already ends in .tgz is a tar.gz, not sub.tgz.tar.gz
@@ -363,6 +367,7 @@ rm -f "$ROOT/.bosun-upload.FRESH1" "$ROOT/.bosun-upload.USERFILE"
 BOSUN_PARAM_path="$ROOT/bundle.tar.gz"; export BOSUN_PARAM_path
 BOSUN_PARAM_to="$ROOT/unpack"; export BOSUN_PARAM_to
 run_sh "$BIN/archive_extract.sh" > "$OUT/archive-extract.json" 2> "$OUT/archive-extract.err"; check archive-extract 0 $?
+grep -q '^DONE Extracted to' "$OUT/archive-extract.json" || fail_now 'archive-extract DONE line'
 unset BOSUN_PARAM_path BOSUN_PARAM_to BOSUN_PARAM_jail
 
 # search and du
@@ -477,8 +482,10 @@ BOSUN_PARAM_path="$ROOT/made-file"; export BOSUN_PARAM_path
 BOSUN_PARAM_owner="$(id -un)"; export BOSUN_PARAM_owner
 BOSUN_PARAM_group="$(id -gn)"; export BOSUN_PARAM_group
 run_sh "$BIN/chown.sh" > "$OUT/chown.json" 2> "$OUT/chown.err"; check chown 0 $?
+grep -q '^DONE Changed owner' "$OUT/chown.json" || fail_now 'chown DONE line'
 BOSUN_PARAM_group="$(id -gn)"; export BOSUN_PARAM_group
 run_sh "$BIN/chgrp.sh" > "$OUT/chgrp.json" 2> "$OUT/chgrp.err"; check chgrp 0 $?
+grep -q '^DONE Changed group' "$OUT/chgrp.json" || fail_now 'chgrp DONE line'
 [ -d "$ROOT/made-dir" ] || fail_now 'mkdir did not create the folder'
 [ -f "$ROOT/made-file" ] || fail_now 'touch did not create the file'
 "$NODE" "$HERE/helpers.js" ok-json "$OUT/chown.json" "$OUT/chgrp.json" || fail_now 'chown/chgrp result'

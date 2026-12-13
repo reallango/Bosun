@@ -368,7 +368,6 @@ export function filesReducer(state: FilesState, action: FilesAction): FilesState
   }
 }
 
-/** The selected items of a listing, in listing order. */
 /** Move a grid cursor by one cell. `columns` is the measured grid width; the result is always a valid index. */
 export type GridMoveKey = 'ArrowLeft' | 'ArrowRight' | 'ArrowUp' | 'ArrowDown' | 'Home' | 'End';
 
@@ -385,6 +384,33 @@ export function gridIndex(current: number, key: GridMoveKey, length: number, col
   return Math.min(length - 1, at + cols);
 }
 
+/** One action the files block could show, and the action id that would run. */
+export interface FileActionChoice {
+  key: string;
+  actionId?: string;
+}
+
+/** The keys whose backing action the caller may run. */
+export function availableFileActions(
+  choices: readonly FileActionChoice[],
+  allowedActionIds: ReadonlySet<string>,
+): Set<string> {
+  const out = new Set<string>();
+  for (const choice of choices) {
+    if (choice.actionId && allowedActionIds.has(choice.actionId)) out.add(choice.key);
+  }
+  return out;
+}
+
+/** How a PDF preview can be shown: the browser's viewer, or the app's fallback panel. */
+export type PdfPreviewMode = 'inline' | 'fallback';
+
+/** Only a browser that explicitly reports its PDF viewer gets an inline frame; WebKit without one gets the panel. */
+export function pdfPreviewMode(nav: { pdfViewerEnabled?: boolean } | null | undefined): PdfPreviewMode {
+  return nav?.pdfViewerEnabled === true ? 'inline' : 'fallback';
+}
+
+/** The selected items of a listing, in listing order. */
 export function selectedItems(items: readonly FileItem[], selection: readonly string[]): FileItem[] {
   const set = new Set(selection);
   return items.filter(item => set.has(item.name));

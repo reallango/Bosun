@@ -47,8 +47,10 @@ function writeTar(file, name, data) {
 }
 
 function readJson(file) {
-  try { return JSON.parse(fs.readFileSync(file, 'utf8')); }
-  catch (err) { fail(`cannot read ${file}: ${err.message}`); }
+  try {
+    const text = fs.readFileSync(file, 'utf8').split(/\r?\n/).filter(line => !line.startsWith('DONE ')).join('\n');
+    return JSON.parse(text);
+  } catch (err) { fail(`cannot read ${file}: ${err.message}`); }
 }
 
 function fixtures(root) {

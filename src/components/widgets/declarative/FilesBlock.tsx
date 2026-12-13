@@ -10,13 +10,13 @@ import type { Block } from '@/lib/widgets/runtime/spec-v2';
 import type { ViewContext } from '@/lib/widgets/runtime/layout';
 import type { PublicActionLike } from '@/lib/widgets/runtime/layout';
 import {
-  archiveFormatAvailable, archiveFormatOptions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes as bytes, gridIndex, isArchiveName, isTypingTarget, jobSuccessMessage, joinPath, normalizePath, parentPath, pathFromSearch, type GridMoveKey,
+  archiveFormatAvailable, archiveFormatOptions, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes as bytes, gridIndex, isArchiveName, isTypingTarget, jobSuccessMessage, joinPath, normalizePath, parentPath, pathFromSearch, pdfPreviewMode, type FileActionChoice, type GridMoveKey, type PdfPreviewMode,
   searchFilterArgs, selectedItems, setPathInSearch, visibleItems, type ArchiveFormat, type ArchiveTools, type FileItem, type FileListing, type FileSort,
 } from '@/lib/widgets/runtime/files';
 import { humanJobMessage, stripErrorMarkers } from '@/lib/widgets/runtime/job-message';
 import { useWidgetSize } from '@/components/dashboard/widget-size';
 import { FilesContextMenu } from './FilesContextMenu';
-import { PdfPreviewHint } from './PdfPreviewHint';
+import { PdfPreviewFallback, PdfPreviewHint } from './PdfPreviewHint';
 import { FilesPortal } from './FilesPortal';
 import { FilesToolbarMenu } from './FilesToolbarMenu';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
@@ -125,6 +125,9 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const [searchError, setSearchError] = useState<string | null>(null);
   const [sizeSheet, setSizeSheet] = useState<{ path: string; items: FileItem[] } | null>(null);
   const [pdfError, setPdfError] = useState(false);
+  const [pdfMode, setPdfMode] = useState<PdfPreviewMode>('fallback');
+  const [pdfBlobUrl, setPdfBlobUrl] = useState<string | null>(null);
+  const [pdfLoaded, setPdfLoaded] = useState(false);
   const [previewError, setPreviewError] = useState<string | null>(null);
   const [pasteConflict, setPasteConflict] = useState<{ action: PublicActionLike; clip: { names: string[]; source: string; mode: 'copy' | 'cut' }; dest: string; conflicts: string[] } | null>(null);
   const [toolbarMenu, setToolbarMenu] = useState<{ x: number; y: number } | null>(null);
@@ -159,12 +162,20 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const selected = useMemo(() => selectedItems(items, state.selection), [items, state.selection]);
   const single = selected.length === 1 ? selected[0] : null;
 
-  const elevated = String(config.account ?? '') === 'service';
+  const serviceAccount = String(config.account ?? '') === 'service';
+  // A service variant is usable only when the caller may run one; its own permission is the elevated grant.
+  const serviceMappings = Object.keys(block.elevated ?? {});
+  const serviceAllowed = serviceAccount && (serviceMappings.length === 0 || serviceMappings.some(id => {
+    const action = ui.actions.get(block.elevated![id]);
+    return !!action && ui.allowed(action);
+  }));
+  const elevated = serviceAccount && serviceAllowed;
   const actionOf = useCallback((id: string | undefined): PublicActionLike | undefined => {
     if (!id) return undefined;
     const ref = elevated ? block.elevated?.[id] : undefined;
     return ui.actions.get(ref ?? id);
   }, [ui.actions, elevated, block.elevated]);
+  const archiveAction = (block.actions ?? []).map(id => actionOf(id)).find(a => a && /archive.*create/i.test(a.id)) ?? actionOf('archive_create');
 
   /** The parameters an action declares, filled from the browser's conventions (path, name, paths, to, dir). */
   const paramsFor = useCallback((action: PublicActionLike, target?: FileItem | null, extra: Record<string, unknown> = {}): Record<string, unknown> =>
@@ -361,6 +372,13 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const isArchive = isArchiveName(sheet?.item.name ?? '');
   useEffect(() => { setPdfError(false); setPreviewError(null); }, [sheet?.item.name, sheet?.mode]);
   useEffect(() => {
+    if (!sheet || sheet.mode !== 'preview' || !isPdf) { setPdfMode('fallback'); setPdfBlobUrl(null); return; }
+    const nav = typeof navigator === 'undefined' ? null : navigator as Navigator & { pdfViewerEnabled?: boolean };
+    setPdfMode(pdfPreviewMode(nav));
+    setPdfBlobUrl(null);
+    setPdfLoaded(false);
+  }, [sheet?.item.name, sheet?.mode, isPdf]);
+  useEffect(() => {
     if (!sheet || sheet.mode !== 'preview' || !isArchive || !block.archiveList || !loadDataset) { setArchiveItems(null); return; }
     let live = true;
     void loadDataset(block.archiveList, { ...argsFor(), path: joinPath(state.path, sheet.item.name) }).then(r => {
@@ -425,12 +443,16 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const openItem = (item: FileItem) => {
     if (!items.some(i => i.name === item.name)) { setNotice('That item is no longer in this folder.'); return; }
     if (item.kind === 'dir') { navigate(joinPath(state.path, item.name)); return; }
-    if (block.previewStream) { setSheet({ item, mode: 'preview' }); setSheetText(null); setSheetHash(null); return; }
-    const open = actionOf(block.open);
+    if (block.previewStream) {
+      if (!canUse('previewStream')) { setNotice('You do not have permission to preview files here.'); return; }
+      setSheet({ item, mode: 'preview' }); setSheetText(null); setSheetHash(null); return;
+    }
+    const open = canUse('open') ? actionOf(block.open) : undefined;
     if (open) run(open, item);
     else {
-      const preview = actionOf(block.preview);
+      const preview = canUse('preview') ? actionOf(block.preview) : undefined;
       if (preview) run(preview, item);
+      else if (block.open || block.preview) setNotice('You do not have permission to open this file here.');
     }
   };
 
@@ -452,6 +474,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   };
 
   const download = async (item?: FileItem | null) => {
+    if (!canUse('download')) { setNotice('You do not have permission to download files here.'); return; }
     const action = actionOf(block.download);
     if (!action || !serverId || !widgetType) { setNotice('No download action is configured.'); return; }
     const target = item ?? (single ?? null);
@@ -482,6 +505,34 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     }
   };
 
+  useEffect(() => {
+    if (!sheet || sheet.mode !== 'preview' || !isPdf || pdfMode !== 'inline' || !previewUrl) { setPdfBlobUrl(null); return; }
+    let live = true;
+    const ctrl = new AbortController();
+    setPdfBlobUrl(null);
+    void fetchWithAuth(previewUrl, { signal: ctrl.signal })
+      .then(async r => {
+        if (!r.ok) throw new Error(await streamErrorMessage(r));
+        const body = await r.arrayBuffer();
+        if (live) setPdfBlobUrl(URL.createObjectURL(new Blob([body], { type: 'application/pdf' })));
+      })
+      .catch(err => {
+        if (!live || (err as Error).name === 'AbortError') return;
+        setPdfMode('fallback');
+        setPdfError(true);
+      });
+    return () => { live = false; ctrl.abort(); };
+  }, [sheet?.item.name, sheet?.mode, isPdf, pdfMode, previewUrl]);
+  useEffect(() => {
+    if (!pdfBlobUrl) return;
+    return () => URL.revokeObjectURL(pdfBlobUrl);
+  }, [pdfBlobUrl]);
+  useEffect(() => {
+    if (!pdfBlobUrl || pdfLoaded) return;
+    const timer = setTimeout(() => { setPdfMode('fallback'); setPdfError(true); }, 5_000);
+    return () => clearTimeout(timer);
+  }, [pdfBlobUrl, pdfLoaded]);
+
   const uploadUrl = (action: PublicActionLike, file: File, overwrite: boolean, conflict = ''): string => {
     const qs = new URLSearchParams();
     for (const name of Object.keys(action.params ?? {})) {
@@ -495,6 +546,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   };
 
   const putFile = (task: UploadTask, overwrite: boolean, conflict = '') => {
+    if (!canUse('upload')) return;
     const action = actionOf(block.upload);
     if (!action || !task.file) return;
     if (elevated && !window.confirm(`Upload ${task.name} through the service account?`)) return;
@@ -523,6 +575,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
 
   const addFiles = (files: FileList | File[]) => {
     if (!block.upload) { setNotice('No upload action is configured.'); return; }
+    if (!canUse('upload')) { setNotice('You do not have permission to upload files here.'); return; }
     const action = actionOf(block.upload);
     if (!action) { setNotice('No upload action is configured.'); return; }
     const next: UploadTask[] = Array.from(files).map((file, i) => ({
@@ -543,6 +596,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const pasteClipboard = async (dest = state.path) => {
     const clip = state.clipboard;
     if (!clip || !clip.names.length) return;
+    if (!canUse(clip.mode === 'cut' ? 'move' : 'copy')) { setNotice(clip.mode === 'cut' ? 'You do not have permission to move files here.' : 'You do not have permission to copy files here.'); return; }
     const action = actionOf(clip.mode === 'cut' ? block.move : block.copy);
     if (!action) { setNotice(clip.mode === 'cut' ? 'No move action is configured.' : 'No copy action is configured.'); return; }
     const origin = state.path;
@@ -612,11 +666,11 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     if (meta && e.key.toLowerCase() === 'a') { e.preventDefault(); dispatch({ type: 'selectAll', order }); return; }
     if (meta && e.key.toLowerCase() === 'c') { if (state.selection.length) { e.preventDefault(); dispatch({ type: 'setClipboard', names: state.selection, source: state.path, mode: 'copy' }); } return; }
     if (meta && e.key.toLowerCase() === 'x') { if (state.selection.length) { e.preventDefault(); dispatch({ type: 'setClipboard', names: state.selection, source: state.path, mode: 'cut' }); } return; }
-    if (meta && e.key.toLowerCase() === 'v') { e.preventDefault(); void pasteClipboard(); return; }
+    if (meta && e.key.toLowerCase() === 'v') { if (!canPaste) return; e.preventDefault(); void pasteClipboard(); return; }
     if (e.key === 'Backspace') { e.preventDefault(); dispatch({ type: 'up' }); return; }
     if (e.key === 'Enter' && single) { e.preventDefault(); openItem(single); return; }
-    if (e.key === 'F2' && single && block.rename) { e.preventDefault(); setPrompt({ kind: 'rename', item: single, value: single.name }); return; }
-    if (e.key === 'Delete' && state.selection.length && block.delete) { e.preventDefault(); promptDelete(); return; }
+    if (e.key === 'F2' && single && block.rename) { if (!canUse('rename')) { setNotice('You do not have permission to rename files here.'); return; } e.preventDefault(); setPrompt({ kind: 'rename', item: single, value: single.name }); return; }
+    if (e.key === 'Delete' && state.selection.length && block.delete) { if (!canUse('delete')) { setNotice('You do not have permission to delete files here.'); return; } e.preventDefault(); promptDelete(); return; }
     const gridKey = e.key as GridMoveKey;
     if (state.look === 'grid' && ['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End'].includes(gridKey)) {
       if (!order.length) return;
@@ -646,6 +700,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   };
 
   const promptDelete = () => {
+    if (!canUse('delete')) { setNotice('You do not have permission to delete files here.'); return; }
     const action = actionOf(block.delete);
     if (!action) return;
     const targets = selected.length ? selected : single ? [single] : [];
@@ -658,6 +713,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     const value = prompt.value.trim();
     if (!value) return;
     if (prompt.kind === 'archive') {
+      if (!canUse('archive')) { setPrompt(null); setNotice('You do not have permission to create archives here.'); return; }
       if (!prompt.action) { setPrompt(null); return; }
       const items = prompt.items ?? [];
       const format = prompt.format ?? defaultArchiveFormat(capabilities);
@@ -670,6 +726,8 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
       setPrompt(null);
       return;
     }
+    const actionKey = prompt.kind === 'rename' ? 'rename' : prompt.kind === 'copy' ? 'copy' : prompt.kind === 'move' ? 'move' : prompt.kind === 'newFolder' ? 'newFolder' : prompt.kind === 'newFile' ? 'newFile' : prompt.kind;
+    if (!canUse(actionKey)) { setPrompt(null); setNotice('You do not have permission to do that here.'); return; }
     const action = prompt.kind === 'chmod' ? actionOf('chmod') : prompt.kind === 'chown' ? actionOf('chown') : prompt.kind === 'chgrp' ? actionOf('chgrp') : actionOf(prompt.kind === 'rename' ? block.rename : prompt.kind === 'copy' ? block.copy : prompt.kind === 'move' ? block.move : prompt.kind === 'newFolder' ? block.newFolder : block.newFile);
     if (!action) { setPrompt(null); return; }
     const extra: Record<string, unknown> = {};
@@ -695,6 +753,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const onDropRows = (target: FileItem | null) => {
     const problem = dropProblem(state, target);
     if (problem) { setNotice(problem); setDragOver(null); return; }
+    if (!canUse('move')) { setNotice('You do not have permission to move files here.'); return; }
     const action = actionOf(block.move);
     if (!action) { setNotice('No move action is configured.'); return; }
     const dest = dropDirectory(state, target);
@@ -707,16 +766,37 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     setDragOver(null);
   };
 
-  const archiveAction = (block.actions ?? []).map(id => actionOf(id)).find(a => a && /archive.*create/i.test(a.id)) ?? actionOf('archive_create');
+  const allowedActionIds = useMemo(() => {
+    const ids = new Set<string>();
+    ui.actions.forEach(action => { if (ui.allowed(action)) ids.add(action.id); });
+    return ids;
+  }, [ui]);
+  const actionChoices = useMemo<FileActionChoice[]>(() => {
+    const choice = (key: string, id: string | undefined): FileActionChoice => ({ key, actionId: actionOf(id)?.id });
+    const out = [
+      choice('open', block.open), choice('preview', block.preview), choice('previewStream', block.previewStream),
+      choice('edit', block.edit), choice('download', block.download), choice('rename', block.rename),
+      choice('copy', block.copy), choice('move', block.move), choice('delete', block.delete),
+      choice('upload', block.upload), choice('newFolder', block.newFolder), choice('newFile', block.newFile),
+      choice('extract', block.extract), choice('terminal', block.terminal),
+    ];
+    if (archiveAction) out.push({ key: 'archive', actionId: archiveAction.id });
+    for (const id of block.actions ?? []) out.push(choice(id, id));
+    return out;
+  }, [actionOf, block, archiveAction]);
+  const available = useMemo(() => availableFileActions(actionChoices, allowedActionIds), [actionChoices, allowedActionIds]);
+  const canUse = useCallback((key: string) => available.has(key), [available]);
+  const canPaste = !!state.clipboard && canUse(state.clipboard.mode === 'cut' ? 'move' : 'copy');
 
   const openTransfer = (kind: 'copy' | 'move', targets: FileItem[]) => {
+    if (!canUse(kind)) { setNotice(`You do not have permission to ${kind} files here.`); return; }
     const action = actionOf(kind === 'copy' ? block.copy : block.move);
     if (!action) return;
     setPrompt({ kind, item: targets.length === 1 ? targets[0] : undefined, items: targets, value: state.path });
   };
 
   const openArchivePrompt = (targets: FileItem[]) => {
-    if (!archiveAction) return;
+    if (!canUse('archive') || !archiveAction) { setNotice('You do not have permission to create archives here.'); return; }
     const name = targets.length === 1 ? targets[0].name : baseName(state.path) || 'archive';
     setPrompt({ kind: 'archive', action: archiveAction, items: targets, value: name, format: defaultArchiveFormat(capabilities) });
   };
@@ -724,7 +804,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const rowMenu = (item?: FileItem) => {
     const entries: { label: string; icon: React.ReactNode; run: () => void }[] = [];
     if (!item) {
-      if (state.clipboard?.names.length) entries.push({ label: 'Paste', icon: <Clipboard className="size-3.5" aria-hidden />, run: () => { void pasteClipboard(); } });
+      if (state.clipboard?.names.length && canPaste) entries.push({ label: 'Paste', icon: <Clipboard className="size-3.5" aria-hidden />, run: () => { void pasteClipboard(); } });
       entries.push({ label: 'Select all', icon: <Check className="size-3.5" aria-hidden />, run: () => dispatch({ type: 'selectAll', order }) });
       return entries;
     }
@@ -733,6 +813,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     const singleTarget = targets.length === 1 ? targets[0] : null;
     const seen = new Set<string>();
     const add = (id: string | undefined, label: string, icon: React.ReactNode, fn: (a: PublicActionLike) => void) => {
+      if (!id || !canUse(id)) return;
       const a = actionOf(id);
       if (!a || seen.has(a.id)) return;
       seen.add(a.id);
@@ -745,7 +826,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
         entries.push({ label: 'Open', icon: <Folder className="size-3.5" aria-hidden />, run: () => openItem(item) });
       } else {
         add(block.open, 'Open', <Eye className="size-3.5" aria-hidden />, a => run(a, item));
-        if (block.previewStream) entries.push({ label: 'Quick preview', icon: <Eye className="size-3.5" aria-hidden />, run: () => { setSheet({ item, mode: 'preview' }); setSheetText(null); setSheetHash(null); } });
+        if (block.previewStream && canUse('previewStream')) entries.push({ label: 'Quick preview', icon: <Eye className="size-3.5" aria-hidden />, run: () => { setSheet({ item, mode: 'preview' }); setSheetText(null); setSheetHash(null); } });
         add(block.preview, 'Preview', <Eye className="size-3.5" aria-hidden />, a => run(a, item));
       }
       entries.push({ label: 'Details', icon: <Info className="size-3.5" aria-hidden />, run: () => { setSheet({ item, mode: 'details' }); setSheetText(null); setSheetHash(null); } });
@@ -758,12 +839,13 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
       }
       add(block.rename, 'Rename', <Pencil className="size-3.5" aria-hidden />, () => setPrompt({ kind: 'rename', item, value: item.name }));
     }
-    if (folder && state.clipboard?.names.length) {
+    if (folder && state.clipboard?.names.length && canPaste) {
       entries.push({ label: 'Paste into', icon: <Clipboard className="size-3.5" aria-hidden />, run: () => { void pasteClipboard(joinPath(state.path, item.name)); } });
     }
     add(block.copy, 'Copy to…', <Copy className="size-3.5" aria-hidden />, () => openTransfer('copy', targets));
     add(block.move, 'Move to…', <ArrowRight className="size-3.5" aria-hidden />, () => openTransfer('move', targets));
     for (const id of block.actions ?? []) {
+      if (!canUse(id)) continue;
       const a = actionOf(id);
       if (!a || (archiveAction && a.id === archiveAction.id)) continue;
       if (multi) continue;
@@ -773,7 +855,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
       else if (id === 'chgrp') entries.push({ label: a.label, icon: <MoreVertical className="size-3.5" aria-hidden />, run: () => setPrompt({ kind: 'chgrp', item, value: item.group ?? '', recursive: false }) });
       else entries.push({ label: a.label, icon: <MoreVertical className="size-3.5" aria-hidden />, run: () => run(a, item) });
     }
-    if (archiveAction) entries.push({ label: 'Create archive', icon: <Archive className="size-3.5" aria-hidden />, run: () => openArchivePrompt(targets) });
+    if (archiveAction && canUse('archive')) entries.push({ label: 'Create archive', icon: <Archive className="size-3.5" aria-hidden />, run: () => openArchivePrompt(targets) });
     add(block.delete, 'Delete', <Trash2 className="size-3.5 text-destructive" aria-hidden />, a => run(a, singleTarget, { recursive: true }));
     return entries;
   };
@@ -810,10 +892,10 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
           />
         </div>
         <button type="button" className={`${toolbarButtonClass('small', 'outline')} shrink-0`} title="Copy the selection" aria-label="Copy the selection" disabled={!state.selection.length} onClick={() => dispatch({ type: 'setClipboard', names: state.selection, source: state.path, mode: 'copy' })}><Clipboard className="size-3.5" aria-hidden /><span className="hidden @[36rem]:inline">Copy</span></button>
-        <button type="button" className={`${toolbarButtonClass('small', 'outline')} shrink-0`} title="Paste into this folder" aria-label="Paste into this folder" disabled={!state.clipboard?.names.length} onClick={() => { void pasteClipboard(); }}><Clipboard className="size-3.5" aria-hidden /><span className="hidden @[36rem]:inline">Paste</span></button>
-        {block.upload && <button type="button" className={`${toolbarButtonClass('small', 'outline')} shrink-0`} onClick={() => fileInput.current?.click()}><Upload className="size-3.5" aria-hidden /> Upload</button>}
-        {block.newFolder && <button type="button" className={`${toolbarButtonClass('small', 'outline')} shrink-0`} onClick={() => setPrompt({ kind: 'newFolder', value: 'New folder' })}><FolderPlus className="size-3.5" aria-hidden /> Folder</button>}
-        {block.newFile && <button type="button" className={`${toolbarButtonClass('small', 'outline')} shrink-0`} onClick={() => setPrompt({ kind: 'newFile', value: 'New file' })}><FilePlus className="size-3.5" aria-hidden /> File</button>}
+        {(canUse('copy') || canUse('move')) && <button type="button" className={`${toolbarButtonClass('small', 'outline')} shrink-0`} title="Paste into this folder" aria-label="Paste into this folder" disabled={!canPaste} onClick={() => { void pasteClipboard(); }}><Clipboard className="size-3.5" aria-hidden /><span className="hidden @[36rem]:inline">Paste</span></button>}
+        {block.upload && canUse('upload') && <button type="button" className={`${toolbarButtonClass('small', 'outline')} shrink-0`} onClick={() => fileInput.current?.click()}><Upload className="size-3.5" aria-hidden /> Upload</button>}
+        {block.newFolder && canUse('newFolder') && <button type="button" className={`${toolbarButtonClass('small', 'outline')} shrink-0`} onClick={() => setPrompt({ kind: 'newFolder', value: 'New folder' })}><FolderPlus className="size-3.5" aria-hidden /> Folder</button>}
+        {block.newFile && canUse('newFile') && <button type="button" className={`${toolbarButtonClass('small', 'outline')} shrink-0`} onClick={() => setPrompt({ kind: 'newFile', value: 'New file' })}><FilePlus className="size-3.5" aria-hidden /> File</button>}
         {block.search && <button type="button" className={`${toolbarButtonClass('small', 'outline')} shrink-0`} onClick={() => setSearchOpen(true)}><Search className="size-3.5" aria-hidden /> Search</button>}
         <button type="button" className={`${iconButtonClass} shrink-0`} title="Select all" aria-label="Select all" onClick={() => dispatch({ type: 'selectAll', order })}><Check className="size-3.5" aria-hidden /></button>
         <button type="button" className={`${iconButtonClass} shrink-0`} title={state.look === 'list' ? 'Grid' : 'List'} aria-label={state.look === 'list' ? 'Grid' : 'List'} onClick={() => dispatch({ type: 'look', look: state.look === 'list' ? 'grid' : 'list' })}>{state.look === 'list' ? <Grid2X2 className="size-3.5" aria-hidden /> : <List className="size-3.5" aria-hidden />}</button>
@@ -889,9 +971,9 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
             gridRef.current?.focus();
             setMenu({ x: Math.max(8, Math.min(e.clientX, window.innerWidth - 180)), y: Math.max(8, Math.min(e.clientY, window.innerHeight - 360)) });
           }}
-          onDragOver={e => { if (e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragOver('pane'); } }}
+          onDragOver={e => { if (canUse('upload') && e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragOver('pane'); } }}
           onDragLeave={() => setDragOver(null)}
-          onDrop={e => { if (e.dataTransfer.files?.length) { e.preventDefault(); setDragOver(null); addFiles(e.dataTransfer.files); } }}
+          onDrop={e => { if (e.dataTransfer.files?.length) { e.preventDefault(); if (!canUse('upload')) { setNotice('You do not have permission to upload files here.'); return; } setDragOver(null); addFiles(e.dataTransfer.files); } }}
         >
           {!shown.length && !error && (loading || !listing
             ? <div className="flex items-center gap-2 p-3 text-xs text-muted-foreground"><Loader2 className="size-3.5 animate-spin motion-reduce:animate-none" aria-hidden /> Loading…</div>
@@ -914,13 +996,14 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
                 role="row"
                 aria-selected={isSel}
                 tabIndex={isSel || (!state.selection.length && item === shown[0]) ? 0 : -1}
-                draggable
+                draggable={canUse('move')}
                 onDragStart={e => {
+                  if (!canUse('move')) { e.preventDefault(); return; }
                   if (!state.selection.includes(item.name)) dispatch({ type: 'click', name: item.name, order });
                   e.dataTransfer.setData('application/x-bosun-files', item.name);
                   e.dataTransfer.effectAllowed = 'move';
                 }}
-                onDragOver={e => { if (item.kind === 'dir') { e.preventDefault(); setDragOver(item.name); } }}
+                onDragOver={e => { if (canUse('move') && item.kind === 'dir') { e.preventDefault(); setDragOver(item.name); } }}
                 onDragLeave={() => setDragOver(null)}
                 onDrop={e => { if (item.kind === 'dir') { e.preventDefault(); e.stopPropagation(); onDropRows(item); } }}
                 onContextMenu={e => {
@@ -993,26 +1076,43 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
               <button type="button" className={iconButtonClass} aria-label="Close preview" onClick={() => setSheet(null)}><X className="size-4" aria-hidden /></button>
             </div>
             <div className="flex flex-wrap gap-1 text-xs">
-              <button type="button" className={buttonClass} onClick={() => setSheet({ ...sheet, mode: 'preview' })}>Preview</button>
+              {previewAction && canUse('previewStream') && <button type="button" className={buttonClass} onClick={() => setSheet({ ...sheet, mode: 'preview' })}>Preview</button>}
               <button type="button" className={buttonClass} onClick={() => setSheet({ ...sheet, mode: 'details' })}>Details</button>
               <button type="button" className={buttonClass} onClick={() => void navigator.clipboard?.writeText(joinPath(state.path, sheet.item.name))}>Copy path</button>
-              {previewAction && previewUrl && <a href={previewUrl} target="_blank" rel="noopener noreferrer" className={buttonClass}>Open in new tab</a>}
-              {block.download && <button type="button" className={buttonClass} onClick={() => { void download(sheet.item); }}>Download</button>}
-              {block.terminal && <button type="button" className={buttonClass} onClick={() => { const a = actionOf(block.terminal); if (a) run(a, sheet.item); }}>Open terminal here</button>}
+              {previewAction && previewUrl && canUse('previewStream') && <a href={previewUrl} target="_blank" rel="noopener noreferrer" className={buttonClass}>Open in new tab</a>}
+              {block.download && canUse('download') && <button type="button" className={buttonClass} onClick={() => { void download(sheet.item); }}>Download</button>}
+              {block.terminal && canUse('terminal') && <button type="button" className={buttonClass} onClick={() => { const a = actionOf(block.terminal); if (a) run(a, sheet.item); }}>Open terminal here</button>}
             </div>
             {sheet.mode === 'preview' ? (
               <div className="min-h-0 flex-1 overflow-auto rounded border border-border p-2">
                 {!previewAction && <p className="text-xs text-muted-foreground">No preview action is configured.</p>}
                 {previewError && <p role="alert" className="rounded border border-destructive/30 bg-destructive/10 px-2 py-1 text-xs text-destructive">{previewError}</p>}
-                {previewAction && isImage && previewUrl && !previewError && <img src={previewUrl} alt={sheet.item.name} className="max-h-[70vh] max-w-full object-contain" onError={() => void explainPreviewFailure(previewUrl)} />}
-                {previewAction && isPdf && previewUrl && !previewError && (
+                {previewAction && canUse('previewStream') && isImage && previewUrl && !previewError && <img src={previewUrl} alt={sheet.item.name} className="max-h-[70vh] max-w-full object-contain" onError={() => void explainPreviewFailure(previewUrl)} />}
+                {previewAction && canUse('previewStream') && isPdf && previewUrl && !previewError && (
                   <>
-                    <iframe src={previewUrl} title={sheet.item.name} className="h-[70vh] w-full" onError={() => { setPdfError(true); void explainPreviewFailure(previewUrl); }} />
+                    {pdfMode === 'fallback' ? (
+                      <PdfPreviewFallback
+                        name={sheet.item.name}
+                        size={sheet.item.size}
+                        openHref={previewUrl}
+                        onDownload={block.download && canUse('download') ? () => { void download(sheet.item); } : undefined}
+                      />
+                    ) : pdfBlobUrl ? (
+                      <iframe
+                        src={pdfBlobUrl}
+                        title={sheet.item.name}
+                        className="h-[70vh] w-full"
+                        onLoad={() => setPdfLoaded(true)}
+                        onError={() => { setPdfError(true); setPdfMode('fallback'); }}
+                      />
+                    ) : (
+                      <p className="text-xs text-muted-foreground">Loading PDF…</p>
+                    )}
                     <PdfPreviewHint failed={pdfError} />
                   </>
                 )}
-                {previewAction && isArchive && archiveItems && <ul className="space-y-0.5 text-xs">{archiveItems.map(x => <li key={x.name} className="flex gap-2"><span className="min-w-0 flex-1 truncate">{x.name}</span><span className="text-muted-foreground">{bytes(x.size)}</span></li>)}</ul>}
-                {previewAction && !isImage && !isPdf && !isArchive && (sheetBusy ? <p className="text-xs text-muted-foreground">Loading…</p> : <pre className="whitespace-pre-wrap break-words text-xs">{sheetText ?? ''}</pre>)}
+                {previewAction && canUse('previewStream') && isArchive && archiveItems && <ul className="space-y-0.5 text-xs">{archiveItems.map(x => <li key={x.name} className="flex gap-2"><span className="min-w-0 flex-1 truncate">{x.name}</span><span className="text-muted-foreground">{bytes(x.size)}</span></li>)}</ul>}
+                {previewAction && canUse('previewStream') && !isImage && !isPdf && !isArchive && (sheetBusy ? <p className="text-xs text-muted-foreground">Loading…</p> : <pre className="whitespace-pre-wrap break-words text-xs">{sheetText ?? ''}</pre>)}
               </div>
             ) : (
               <dl className="grid grid-cols-[8rem_1fr] gap-1 text-xs">

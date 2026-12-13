@@ -161,6 +161,16 @@ describe('the download header and filename', () => {
     expect(streamCsp('text/html', undefined)).toBeUndefined();
   });
 
+  it('keeps a PDF preview inline with no sandbox CSP while ordinary downloads stay attachments', () => {
+    const csp = "default-src 'none'; sandbox";
+    const action = { stream: { script: 'download', maxBytes: 1, timeoutSec: 30, disposition: 'inline', csp } } as never;
+    const type = streamContentType({ type: 'application/pdf' }, action);
+    expect(type).toBe('application/pdf');
+    expect(contentDisposition('report.pdf', 'inline')).toMatch(/^inline; filename="report.pdf"/);
+    expect(streamCsp(type, csp)).toBeUndefined();
+    expect(contentDisposition('report.pdf')).toMatch(/^attachment; filename="report.pdf"/);
+  });
+
   it('suggests a filename from name or the path', () => {
     expect(nameHint({ name: 'a.txt', path: '/tmp/x' })).toBe('a.txt');
     expect(nameHint({ path: '/tmp/x/' })).toBe('x');

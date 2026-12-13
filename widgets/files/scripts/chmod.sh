@@ -21,3 +21,4 @@ else
 fi
 mode_now=$(file_mode "$src")
 printf '{"ok":true,"path":%s,"mode":%s,"message":%s}\n' "$(json_str "$src")" "$(json_str "$mode_now")" "$(json_str "Changed mode to $mode_now")"
+printf 'DONE Changed mode to %s\n' "$mode_now"
