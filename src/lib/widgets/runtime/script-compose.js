@@ -8,11 +8,14 @@
  * order they are listed, right after the shebang (or the first comment line when there is none), and are never nested.
  */
 
+const { platformChain } = require('./platform-chain');
+
 /** The most files one platform of one script may include. */
 const MAX_INCLUDES = 8;
 
 /**
- * The files a script includes on a platform id, in order.
+ * The files a script includes on a platform id, in order. An OS package that extends another resolves through that
+ * chain; the first id with an `include` entry wins (an explicit empty list disables the parent's fragments).
  * @param {{ include?: Record<string, string[]> }} script
  * @param {string} platform
  * @returns {string[]}
@@ -20,8 +23,11 @@ const MAX_INCLUDES = 8;
 function includePathsFor(script, platform) {
   const inc = script && script.include;
   if (!inc || typeof inc !== 'object') return [];
-  const list = inc[platform];
-  return Array.isArray(list) ? list.filter((p) => typeof p === 'string') : [];
+  for (const id of platformChain(platform)) {
+    const list = inc[id];
+    if (Array.isArray(list)) return list.filter((p) => typeof p === 'string');
+  }
+  return [];
 }
 
 /** Where the fragments go: after the shebang, else after the first comment line, else at the start. */

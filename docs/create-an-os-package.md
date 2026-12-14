@@ -1,6 +1,6 @@
 # Creating an OS package
 
-Written against OS API level **3** (`OS_API_LEVEL` in `src/lib/os/api-level.js`). A Bosun OS package is a folder with
+Written against OS API level **4** (`OS_API_LEVEL` in `src/lib/os/api-level.js`). A Bosun OS package is a folder with
 an `os.json` and the scripts it runs. Adding a supported operating system is importing that folder, not changing
 Bosun's code. Linux, Windows and FreeBSD are ordinary packages in `os/linux/`, `os/windows/` and `os/freebsd/`; the FreeBSD one
 (written as a third-party package first) uses exactly the interface a package you write gets.
@@ -261,6 +261,32 @@ Core parses the fixed verdict format; a package cannot skip the check or change 
 `keyPrune` and `keyRemove` have `outcomes`, optional `onSuccess` and `exceptionText`. Their scripts print
 `BOSUN_REMOVED=<n>`; the outcomes match `removedAtLeast` and the text can use `removedCount` and `removedWord`.
 
+### 3.8 Extending another package
+
+An OS package may inherit from one installed package of the same family instead of copying it:
+
+```json
+{
+  "id": "unraid", "name": "Unraid", "version": "1.0.0", "requires": { "api": 4 },
+  "extends": "linux", "family": "posix", "label": "Unraid", "icon": "terminal"
+}
+```
+
+`extends` is one level only: the parent must not itself extend another package (a chain or a cycle is refused), and it
+must be installed or bundled. Every section the child does not define comes from the parent (`collector`, `terminal`,
+`provisioning`, `power`, `wol`, `detect`, `shellVerifyTimeoutMs`, and the admin hints); `name`, `label`, `icon` and
+`version` stay the child's. A file path inside the package (a probe file, the detect script, a provisioning script)
+is read from the child's folder first, then from the parent's, so a child can override one file without copying the
+rest. A child inherits its parent's family, so `adapter.linux` is true for a POSIX child.
+
+Widget packages need no change: a spec that names `files.linux`, `commands.linux` or `include.linux` runs on an
+Unraid host through the chain `unraid -> linux`. A child's own `files.unraid` wins when the package ships one; a
+widget that lists only `freebsd` is still refused on Unraid. `requires.api` must be at least **4**, the level that
+introduced `extends`, so an older Bosun refuses the package instead of misreading it.
+
+The bundled Unraid package is the example: `os/unraid/os.json` is identity only and inherits everything from
+`os/linux`.
+
 ## 4. Script contracts
 
 ### 4.1 Detection (`detect.script`)
@@ -431,8 +457,8 @@ verdict. It can only provide the files and data described here.
 
 ## 8. API level and clusters
 
-`requires.api` is the OS package API level, separate from the widget API level. This Bosun is level **3**
-(`OS_API_LEVEL` in `src/lib/os/api-level.js`). Level 1 is the original format; level 2 adds the canonical `load` section; level 3 adds `provisioning.elevation`. A package that needs a higher level is refused at import with a clear
+`requires.api` is the OS package API level, separate from the widget API level. This Bosun is level **4**
+(`OS_API_LEVEL` in `src/lib/os/api-level.js`). Level 1 is the original format; level 2 adds the canonical `load` section; level 3 adds `provisioning.elevation`; level 4 adds `extends`. A package that needs a higher level is refused at import with a clear
 "update Bosun first" message. The image's built-ins are validated against the same level.
 
 On a cluster, the seed and install compare the package's `requires.api` with the **lowest voter's** reported OS API

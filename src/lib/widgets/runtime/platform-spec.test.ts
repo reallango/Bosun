@@ -49,6 +49,13 @@ function fakeOsDir(): string {
     fs.cpSync(path.join(repoOsDir, 'linux'), folder, { recursive: true });
     fs.writeFileSync(path.join(folder, 'os.json'), JSON.stringify({ ...linux, id, family, name, label: name }));
   }
+  // Unraid extends Linux and ships no files of its own: every section and file comes from the parent.
+  const unraid = path.join(dir, 'unraid');
+  fs.mkdirSync(unraid);
+  fs.writeFileSync(path.join(unraid, 'os.json'), JSON.stringify({
+    schema: 1, id: 'unraid', name: 'Unraid', version: '1.0.0', requires: { api: 4 }, extends: 'linux',
+    family: 'posix', label: 'Unraid', icon: 'terminal',
+  }));
   return dir;
 }
 
@@ -243,6 +250,34 @@ describe('running a package script', () => {
     state.files['scripts/run.sh'] = 'echo hi';
     await expect(runScript('s1', loaded({ linux: 'scripts/run.sh' }), 'run', {})).rejects.toMatchObject({
       status: 409, code: 'PLATFORM_UNSUPPORTED', message: 'This script is not available on Ubuntu hosts',
+    });
+    expect(state.runs).toEqual([]);
+  });
+
+  it('runs the linux file on an unraid host through the platform chain', async () => {
+    state.platform = 'unraid';
+    state.files['scripts/run.sh'] = 'echo linux';
+    const r = await runScript('s1', loaded({ linux: 'scripts/run.sh' }), 'run', {});
+    expect(r.success).toBe(true);
+    const [, , opts] = state.runs[0] as [string, string, { stdin?: string }];
+    expect(opts.stdin).toBe('echo linux');
+  });
+
+  it('prefers the unraid file when the widget ships one', async () => {
+    state.platform = 'unraid';
+    state.files['scripts/run.sh'] = 'echo linux';
+    state.files['scripts/unraid.sh'] = 'echo unraid';
+    const r = await runScript('s1', loaded({ linux: 'scripts/run.sh', unraid: 'scripts/unraid.sh' }), 'run', {});
+    expect(r.success).toBe(true);
+    const [, , opts] = state.runs[0] as [string, string, { stdin?: string }];
+    expect(opts.stdin).toBe('echo unraid');
+  });
+
+  it('still refuses a freebsd-only file on unraid', async () => {
+    state.platform = 'unraid';
+    state.files['scripts/run.sh'] = 'echo bsd';
+    await expect(runScript('s1', loaded({ freebsd: 'scripts/run.sh' }), 'run', {})).rejects.toMatchObject({
+      status: 409, code: 'PLATFORM_UNSUPPORTED', message: 'This script is not available on Unraid hosts',
     });
     expect(state.runs).toEqual([]);
   });

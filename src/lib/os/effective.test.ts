@@ -72,7 +72,7 @@ describe('effective OS packages', () => {
   });
 
   it('shows a third-party id only while the DB row is present', () => {
-    expect(loadOsPackages().map(p => p.id)).toEqual(['freebsd', 'linux', 'windows']);
+    expect(loadOsPackages().map(p => p.id)).toEqual(['freebsd', 'linux', 'unraid', 'windows']);
     const base = linuxManifest() as { collector: object };
     // A third-party package may only name the canonical normalizer (phase 4).
     const manifest = { ...base, id: 'openbsd', name: 'OpenBSD', version: '2.0.0', collector: { ...base.collector, normalizer: 'canonical' } };
@@ -82,7 +82,7 @@ describe('effective OS packages', () => {
     expect(pkg.protected).toBe(false);
     expect(pkg.fallbackReason).toBeNull();
     clearInstalledSource();
-    expect(loadOsPackages().map(p => p.id)).toEqual(['freebsd', 'linux', 'windows']);
+    expect(loadOsPackages().map(p => p.id)).toEqual(['freebsd', 'linux', 'unraid', 'windows']);
   });
 
   it('reads files from the installed copy, not the image folder', () => {

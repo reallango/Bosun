@@ -30,6 +30,15 @@ const FAMILIES = ['posix', 'powershell'];
 const FILE_NAME_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
 const TERMINAL_MODES = ['login-shell', 'exec'];
 
+/** OS API level 4 introduced `extends`; a package that uses it must say so in `requires.api`. */
+const EXTENDS_API_LEVEL = 4;
+
+/** Sections a package inherits from its parent when it does not define them. */
+const INHERITED_SECTIONS = ['collector', 'terminal', 'provisioning', 'power', 'wol', 'detect'];
+
+/** Scalars and hints a package inherits from its parent when it does not define them. */
+const INHERITED_FIELDS = ['shellVerifyTimeoutMs', 'adminUser', 'adminHint', 'adminKeyNote', 'provisionNote', 'transportNote'];
+
 /** The rows the database source reads. Kept here so every process asks the same question. */
 const INSTALLED_SQL = 'SELECT id, version, source, manifest, files, protected FROM os_packages';
 
@@ -65,8 +74,13 @@ function compareVersions(a, b) {
  *
  * `opts.source` applies the source-dependent rules (`manifest-source-rules.js`); `opts.checkApi === false`
  * skips the API-level check so the loader can report "needs OS API level N" separately from a broken manifest.
+ *
+ * `opts.resolveParent(id)` returns the parent manifest of an `extends` package, or null. `opts.resolved` says the
+ * manifest is already merged (a stored row) and skips the parent lookup. `opts.readFile` reads a package file, so a
+ * child may inherit one from its parent.
  * @param {unknown} raw
- * @param {{ source?: string, checkApi?: boolean, readFile?: (relPath: string) => string }} [opts]
+ * @param {{ source?: string, checkApi?: boolean, readFile?: (relPath: string) => string,
+ *   resolveParent?: (id: string) => object | null | undefined, resolved?: boolean }} [opts]
  * @returns {{ ok: true, value: object } | { ok: false, error: string }}
  */
 function validateOsManifest(raw, opts = {}) {
@@ -82,11 +96,49 @@ function validateOsManifest(raw, opts = {}) {
     const apiProblem = osApiLevelProblem(raw.requires);
     if (apiProblem) return fail(apiProblem);
   }
-  const sourceProblem = manifestSourceProblem(raw, opts.source);
-  if (sourceProblem) return fail(sourceProblem);
   if (!FAMILIES.includes(raw.family)) return fail('family must be posix or powershell');
   if (typeof raw.label !== 'string' || !raw.label.trim()) return fail('label is required');
   if (typeof raw.icon !== 'string' || !raw.icon.trim()) return fail('icon is required');
+
+  if (raw.extends === undefined) return validateResolvedManifest(raw, opts);
+  if (typeof raw.extends !== 'string' || !OS_ID_RE.test(raw.extends)) return fail('extends must be an OS package id');
+  if (raw.extends === raw.id) return fail('a package cannot extend itself');
+  if (!(raw.requires.api >= EXTENDS_API_LEVEL)) {
+    return fail(`"extends" needs "requires": { "api": ${EXTENDS_API_LEVEL} } (OS API level ${EXTENDS_API_LEVEL} added it)`);
+  }
+  if (opts.resolved) return validateResolvedManifest(raw, opts);
+
+  if (typeof opts.resolveParent !== 'function') {
+    return fail(`"extends" needs the parent package "${raw.extends}" to be installed`);
+  }
+  const parent = opts.resolveParent(raw.extends);
+  if (!isObject(parent)) return fail(`"extends": the parent package "${raw.extends}" is not installed`);
+  if (parent.extends !== undefined) {
+    return fail(`"extends": the parent package "${raw.extends}" itself extends another package (only one level is allowed)`);
+  }
+  if (parent.family !== raw.family) {
+    return fail(`"extends": the parent package "${raw.extends}" is family "${parent.family}", not "${raw.family}"`);
+  }
+  return validateResolvedManifest(inheritManifest(raw, parent), opts);
+}
+
+/** The child's manifest with every section it does not define taken from its parent. */
+function inheritManifest(child, parent) {
+  const merged = { ...parent, ...child };
+  for (const key of INHERITED_SECTIONS) {
+    if (child[key] === undefined) merged[key] = parent[key];
+  }
+  for (const key of INHERITED_FIELDS) {
+    if (child[key] === undefined) merged[key] = parent[key];
+  }
+  merged.extends = child.extends;
+  return merged;
+}
+
+/** The full manifest rules, for a manifest whose inherited sections are already in place. */
+function validateResolvedManifest(raw, opts) {
+  const sourceProblem = manifestSourceProblem(raw, opts.source);
+  if (sourceProblem) return fail(sourceProblem);
   if (typeof raw.adminUser !== 'string' || !raw.adminUser.trim()) return fail('adminUser is required');
   if (typeof raw.adminHint !== 'string' || !raw.adminHint.trim()) return fail('adminHint is required');
   if (typeof raw.adminKeyNote !== 'string') return fail('adminKeyNote must be a string');
@@ -143,7 +195,7 @@ function loadImageOsPackages(dir = osDir()) {
   const hit = imageCache.get(key);
   if (hit) return hit;
 
-  const packages = [];
+  const raws = [];
   let entries;
   try {
     entries = fs.readdirSync(key, { withFileTypes: true });
@@ -163,7 +215,18 @@ function loadImageOsPackages(dir = osDir()) {
     if (raw && typeof raw.id === 'string' && OS_ID_RE.test(raw.id) && raw.id !== entry.name) {
       throw new Error(`OS package "${entry.name}": the manifest id is "${raw.id}"`);
     }
-    const checked = validateOsManifest(raw, { readFile: (relPath) => readPackageFile(folder, relPath) });
+    raws.push({ entry, folder, raw });
+  }
+  const byId = new Map(raws.filter(item => isObject(item.raw) && typeof item.raw.id === 'string').map(item => [item.raw.id, item]));
+
+  const packages = [];
+  for (const item of raws) {
+    const { entry, folder, raw } = item;
+    const parentFolder = isObject(raw) && typeof raw.extends === 'string' ? byId.get(raw.extends)?.folder ?? null : null;
+    const checked = validateOsManifest(raw, {
+      readFile: (relPath) => readPackageFileFollowing(folder, parentFolder, relPath),
+      resolveParent: (id) => byId.get(id)?.raw ?? null,
+    });
     if (!checked.ok) throw new Error(`OS package "${entry.name}": ${checked.error}`);
     if (checked.value.id !== entry.name) {
       throw new Error(`OS package "${entry.name}": the manifest id is "${checked.value.id}"`);
@@ -236,7 +299,7 @@ function setInstalledSource(rows) {
     const norm = normalizeInstalledRow(row);
     if (!norm) continue;
     const checked = norm.manifest
-      ? validateOsManifest(norm.manifest, { source: norm.source, checkApi: false })
+      ? validateOsManifest(norm.manifest, { source: norm.source, checkApi: false, resolved: true })
       : { ok: false, error: 'the manifest is not an object' };
     if (checked.ok) {
       const good = { ...norm, manifest: checked.value };
@@ -317,7 +380,7 @@ function resolveEffectivePackages(dir) {
   for (const row of shared.installedRows.values()) {
     const imagePkg = imageById.get(row.id);
     const checked = row.manifest
-      ? validateOsManifest(row.manifest, { source: row.source, checkApi: false })
+      ? validateOsManifest(row.manifest, { source: row.source, checkApi: false, resolved: true })
       : { ok: false, error: 'the manifest is not an object' };
     if (!checked.ok) {
       if (imagePkg) {
@@ -383,16 +446,37 @@ function checkRelPath(relPath) {
 /**
  * Read a file from the effective package. The path is held to the package: no absolute paths, no `..`, and the
  * same file-name rules as widget packages. Database packages read the stored text; image packages read the folder.
- * Throws on anything unsafe or missing.
+ * A package that extends another reads its own copy first, then the parent's. Throws on anything unsafe or missing.
  * @param {string} id
  * @param {string} relPath
  * @param {string} [dir]
  * @returns {string}
  */
 function readOsFile(id, relPath, dir = osDir()) {
-  const pkg = loadOsPackages(dir).find(p => p.id === id);
+  const packages = loadOsPackages(dir);
+  const pkg = packages.find(p => p.id === id);
   if (!pkg) throw new Error(`OS package "${id}" is not installed`);
   checkRelPath(relPath);
+  const chain = [pkg];
+  if (typeof pkg.manifest.extends === 'string') {
+    const parent = packages.find(p => p.id === pkg.manifest.extends);
+    if (!parent) throw new Error(`OS package "${id}" extends "${pkg.manifest.extends}", which is not installed`);
+    chain.push(parent);
+  }
+  let missing = null;
+  for (const candidate of chain) {
+    try {
+      return readOsFileFrom(candidate, relPath);
+    } catch (err) {
+      if (err && err.code !== 'ENOENT') throw err;
+      missing = err;
+    }
+  }
+  throw missing || new Error(`the OS package "${id}" does not contain "${relPath}"`);
+}
+
+/** Read one file from one effective package (no inheritance). Missing files throw with code ENOENT. */
+function readOsFileFrom(pkg, relPath) {
   const cacheKey = `${pkg.id}\0${pkg.contentHash}\0${relPath}`;
   const hit = shared.fileCache.get(cacheKey);
   if (hit !== undefined) return hit;
@@ -400,7 +484,11 @@ function readOsFile(id, relPath, dir = osDir()) {
   let text;
   if (pkg.source === 'db') {
     const value = pkg.files ? pkg.files[relPath] : undefined;
-    if (typeof value !== 'string') throw new Error(`the OS package "${id}" does not contain "${relPath}"`);
+    if (typeof value !== 'string') {
+      const err = new Error(`the OS package "${pkg.id}" does not contain "${relPath}"`);
+      err.code = 'ENOENT';
+      throw err;
+    }
     text = value;
   } else {
     const full = path.resolve(pkg.dir, relPath);
@@ -443,6 +531,16 @@ function readPackageFile(dir, relPath) {
   return fs.readFileSync(full, 'utf8');
 }
 
+/** Read a file from a child package folder, then from its parent's folder when the child does not have it. */
+function readPackageFileFollowing(dir, parentDir, relPath) {
+  try {
+    return readPackageFile(dir, relPath);
+  } catch (err) {
+    if (!parentDir || !err || err.code !== 'ENOENT') throw err;
+    return readPackageFile(parentDir, relPath);
+  }
+}
+
 /**
  * A `readFile` for validating a package whose files are already in memory (a database row or an uploaded zip), so
  * the manifest check can confirm the scripts it names exist. Throws for a file the package does not contain.
@@ -457,9 +555,30 @@ function filesReader(files) {
   };
 }
 
+/**
+ * A `readFile` for a package that may inherit files: its own in-memory files first, then the installed parent's.
+ * @param {Record<string, string> | null | undefined} files
+ * @param {{ extends?: string } | null | undefined} manifest
+ * @param {string} [dir]
+ * @returns {(relPath: string) => string}
+ */
+function extendedFilesReader(files, manifest, dir = osDir()) {
+  const own = filesReader(files);
+  return (relPath) => {
+    try {
+      return own(relPath);
+    } catch (err) {
+      const parent = manifest && typeof manifest.extends === 'string' ? manifest.extends : null;
+      if (!parent) throw err;
+      return readOsFile(parent, relPath, dir);
+    }
+  };
+}
+
 module.exports = {
-  filesReader,
+  filesReader, extendedFilesReader,
   OS_ID_RE, FAMILIES, FILE_NAME_RE, INSTALLED_SQL, osDir, compareVersions, validateOsManifest,
+  EXTENDS_API_LEVEL, INHERITED_SECTIONS, INHERITED_FIELDS,
   loadImageOsPackages, loadOsPackages, clearOsPackagesCache, readOsFile, readOsPackageFiles,
   hashPackageContent,
   setInstalledSource, clearInstalledSource, refreshInstalled, setAdapterCacheClearer,

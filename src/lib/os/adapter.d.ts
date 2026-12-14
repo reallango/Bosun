@@ -56,6 +56,8 @@ export interface OsManifest {
   name: string;
   version: string;
   requires: { api: number };
+  /** The package this one inherits its sections and files from (one level only, OS API level 4). */
+  extends?: string;
   family: 'posix' | 'powershell';
   label: string;
   icon: string;

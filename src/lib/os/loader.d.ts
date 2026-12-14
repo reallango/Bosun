@@ -29,13 +29,31 @@ export const OS_ID_RE: RegExp;
 export const FAMILIES: string[];
 export const FILE_NAME_RE: RegExp;
 export const INSTALLED_SQL: string;
+/** The OS API level at which `extends` was added. */
+export const EXTENDS_API_LEVEL: number;
+/** Manifest sections and fields a package inherits from its parent when it does not define them. */
+export const INHERITED_SECTIONS: string[];
+export const INHERITED_FIELDS: string[];
 export function osDir(): string;
 export function compareVersions(a: string, b: string): number;
 export function validateOsManifest(
   raw: unknown,
-  opts?: { source?: string; checkApi?: boolean; readFile?: (relPath: string) => string },
+  opts?: {
+    source?: string;
+    checkApi?: boolean;
+    readFile?: (relPath: string) => string;
+    resolveParent?: (id: string) => object | null | undefined;
+    /** The manifest is already merged (a stored row); skip the parent lookup. */
+    resolved?: boolean;
+  },
 ): { ok: true; value: OsManifest } | { ok: false; error: string };
 export function filesReader(files: Record<string, string> | null | undefined): (relPath: string) => string;
+/** A reader for a package that may inherit files from its installed parent. */
+export function extendedFilesReader(
+  files: Record<string, string> | null | undefined,
+  manifest: { extends?: string } | null | undefined,
+  dir?: string,
+): (relPath: string) => string;
 export function loadImageOsPackages(dir?: string): ImageOsPackage[];
 export function loadOsPackages(dir?: string): EffectiveOsPackage[];
 export function clearOsPackagesCache(): void;

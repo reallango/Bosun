@@ -4,7 +4,7 @@ const h = vi.hoisted(() => ({
   runs: [] as string[],
   executes: [] as Array<{ sql: string; params: unknown[] }>,
   results: {} as Record<string, { os: Record<string, unknown>; platform: string | null }>,
-  installed: new Set(['linux', 'freebsd', 'windows']),
+  installed: new Set(['linux', 'freebsd', 'unraid', 'windows']),
 }));
 
 vi.mock('../db/rqlite-client', () => ({ rqlite: { execute: async (sql: string, params: unknown[]) => { h.executes.push({ sql, params }); return {}; } } }));
@@ -42,7 +42,16 @@ describe('detectServerOs', () => {
     expect(stored()[0]).toBe('freebsd');
   });
 
-  it.each(['ubuntu', 'unraid', 'debian', 'generic', ''])('keeps a %s host on linux (a flavour, not a package)', async type => {
+  it('switches a new server that is really Unraid to the unraid package and detects again with its script', async () => {
+    h.results.linux = { os: os('unraid'), platform: null };
+    h.results.unraid = { os: os('unraid', { cpu_model: 'AMD', cpu_cores: 4 }), platform: null };
+    const r = await detectServerOs('s1', { platform: 'linux' }, {} as never);
+    expect(h.runs).toEqual(['linux', 'unraid']);
+    expect(r.cpu_cores).toBe(4);
+    expect(stored().slice(0, 2)).toEqual(['unraid', 'unraid']);
+  });
+
+  it.each(['ubuntu', 'debian', 'generic', ''])('keeps a %s host on linux (a flavour, not a package)', async type => {
     h.results.linux = { os: os(type), platform: null };
     await detectServerOs('s1', { platform: 'linux' }, {} as never);
     expect(h.runs).toEqual(['linux']);
