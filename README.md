@@ -282,7 +282,11 @@ For example, Custom Command's command and Services' filter work this way.
 
 **OS Update Check** shows the poller's package check: count, security updates, pending
 reboot and versions. "Check for updates" makes the poller run the check right away
-instead of waiting for the 6-hour schedule.
+instead of waiting for the 6-hour schedule. On Unraid it can also install the offered
+release through Unraid's own plugin tool, after checking the array, the flash drive and
+that the plugin file names the version you confirmed. It writes the release to the USB
+flash drive, keeps the previous one in `/boot/previous`, and asks you to restart
+afterwards; it never stops the array, restarts the server or rolls back by itself.
 
 ## Clustering
 

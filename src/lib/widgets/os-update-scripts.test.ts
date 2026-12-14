@@ -1,4 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest';
+import crypto from 'crypto';
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
@@ -272,12 +273,544 @@ cat "$BOSUN_FAKE_RESPONSE"`;
     expect(new URL(fs.readFileSync(path.join(home, 'url'), 'utf8')).searchParams.get('branch')).toBe('stable');
   });
 
-  it.skipIf(!hasSh)('refuses to install Unraid OS updates and runs no package tool', () => {
-    const marker = path.join(home, 'apt-ran');
-    fake('apt-get', `printf x > '${marker}'`);
-    const out = runWith(bin, read('install-unraid.sh')).stdout.split('\n').filter(Boolean);
-    expect(out).toEqual(["ERROR: Installing Unraid OS updates from Bosun is not supported. Use Unraid's Update OS page."]);
-    expect(fs.existsSync(marker)).toBe(false);
+});
+
+describe('OS Update Check, Unraid install script', () => {
+  let bin = '';
+  let home = '';
+  let boot = '';
+  const target = '7.4.2';
+  // A real array without parity: the two empty parity slots make mdNumDisabled and mdNumInvalid read 2.
+  const healthyVar = 'mdState="STARTED"\nmdNumDisabled="2"\nmdNumInvalid="2"\nmdNumMissing="0"\nmdResync="0"\nfsProgress=""\n';
+
+  const disk = (idx: number, name: string, type: string, device: string, status: string) =>
+    `["${name}"]\nidx="${idx}"\nname="${name}"\ndevice="${device}"\nid="${device ? 'ID' + idx : ''}"\nstatus="${status}"\ntype="${type}"\n`;
+  const healthyDisks = [
+    disk(0, 'parity', 'Parity', '', 'DISK_NP_DSBL'),
+    disk(1, 'disk1', 'Data', 'vdb', 'DISK_OK'),
+    disk(2, 'disk2', 'Data', 'vdc', 'DISK_OK'),
+    disk(29, 'parity2', 'Parity', '', 'DISK_NP_DSBL'),
+    disk(30, 'flash', 'Flash', 'sda', 'DISK_OK'),
+  ].join('');
+
+
+  const plgText = (version: string, category = 'stable') =>
+    `<!ENTITY version "${version}">\n<!ENTITY category "${category}">\n`;
+  const sha256 = (text: string) => crypto.createHash('sha256').update(text).digest('hex');
+  // A real entry from https://releases.unraid.net/json?includePublic=1, with the same field names and shapes.
+  const releaseEntry = (over: Record<string, unknown> = {}) => {
+    const version = String(over.version ?? target);
+    return {
+      version,
+      name: `Unraid ${version}`,
+      basefile: `unRAIDServer-${version}-x86_64.zip`,
+      date: '2026-12-01',
+      url: `https://releases.unraid.net/dl/stable/${version}/abc/unRAIDServer-${version}-x86_64.zip?utm_source=docs`,
+      md5: 'd41d8cd98f00b204e9800998ecf8427e',
+      size: '1261159679',
+      sha256: 'a'.repeat(64),
+      plugin_url: `https://releases.unraid.net/dl/stable/${version}/abc/unRAIDServer.plg?utm_source=docs`,
+      plugin_sha256: sha256(plgText(version)),
+      public: true,
+      published: true,
+      tags: ['featured'],
+      ...over,
+    };
+  };
+
+  const curlBody = `url=''
+out=''
+fmt=''
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    -w) fmt="$2"; shift 2 ;;
+    -m|--max-time|--proto-redir) shift 2 ;;
+    -*) shift ;;
+    http*) url="$1"; shift ;;
+    *) shift ;;
+  esac
+done
+printf '%s' "$url" > "$BOSUN_FAKE_URL_FILE"
+case "$url" in
+  *"/json"*)
+    if [ "\${BOSUN_FAKE_RELEASES_MISSING:-0}" = 1 ]; then exit 22; fi
+    cat "$BOSUN_FAKE_RELEASES" ;;
+  *"/os"*)
+    cat "$BOSUN_FAKE_RESPONSE" ;;
+  *)
+    if [ "\${BOSUN_FAKE_PLG_DOWNLOAD_MISSING:-0}" = 1 ]; then exit 22; fi
+    if [ -n "$out" ]; then cat "$BOSUN_FAKE_PLG_DOWNLOAD" > "$out"; else cat "$BOSUN_FAKE_PLG_DOWNLOAD"; fi
+    if [ -n "$fmt" ]; then printf '%s' "\${BOSUN_FAKE_EFFECTIVE_URL:-$url}"; fi ;;
+esac`;
+
+  const pluginBody = `
+printf '%s\\n' "$*" >> "$BOSUN_FAKE_CALLS"
+writes() {
+  t="$1"
+  if [ "\${BOSUN_FAKE_NO_WRITES:-0}" = 1 ]; then return 0; fi
+  if [ "\${BOSUN_FAKE_NO_MARKER:-0}" != 1 ]; then printf '**REBOOT REQUIRED\\n' > "$BOSUN_FAKE_README"; fi
+  if [ "\${BOSUN_FAKE_NO_CHANGES:-0}" != 1 ]; then printf '# Version %s 2026-12-11\\n' "\${BOSUN_FAKE_CHANGES_VERSION:-$t}" > "$BOSUN_FAKE_CHANGES"; fi
+  if [ "\${BOSUN_FAKE_NO_PREVIOUS:-0}" != 1 ]; then mkdir -p "$BOSUN_FAKE_BOOT/previous"; printf 'old\\n' > "$BOSUN_FAKE_BOOT/previous/bzroot"; fi
+  if [ "\${BOSUN_FAKE_NO_SHA:-0}" != 1 ]; then
+    if [ "\${BOSUN_FAKE_NO_DATA:-0}" != 1 ]; then printf 'new\\n' > "$BOSUN_FAKE_BOOT/bzroot"; fi
+    if [ "\${BOSUN_FAKE_BAD_SHA:-0}" = 1 ]; then
+      printf '0000000000000000000000000000000000000000000000000000000000000000\\n' > "$BOSUN_FAKE_BOOT/bzroot.sha256"
+    elif [ "\${BOSUN_FAKE_NO_DATA:-0}" = 1 ]; then
+      printf '1111111111111111111111111111111111111111111111111111111111111111\\n' > "$BOSUN_FAKE_BOOT/bzroot.sha256"
+    else
+      s=$(sha256sum "$BOSUN_FAKE_BOOT/bzroot" | awk '{print $1}')
+      printf '%s\\n' "$s" > "$BOSUN_FAKE_BOOT/bzroot.sha256"
+    fi
+  fi
+}
+case "$1" in
+  category)
+    printf '%s\\n' "\${BOSUN_FAKE_BRANCH:-stable}"
+    ;;
+  check)
+    mkdir -p "$(dirname "$BOSUN_FAKE_STAGED")" 2>/dev/null || true
+    printf '<!ENTITY version "%s">\\n<!ENTITY category "%s">\\n' "\${BOSUN_FAKE_PLG_VERSION:-\${BOSUN_FAKE_TARGET}}" "\${BOSUN_FAKE_PLG_CATEGORY:-stable}" > "$BOSUN_FAKE_STAGED"
+    ;;
+  update)
+    writes "$3"
+    if [ "\${BOSUN_FAKE_UPDATE_EXIT:-0}" != 0 ]; then printf 'plugin: update failed\\n'; exit "\${BOSUN_FAKE_UPDATE_EXIT}"; fi
+    if [ "\${BOSUN_FAKE_NO_SUCCESS:-0}" != 1 ]; then printf 'Update successful - PLEASE REBOOT YOUR SERVER\\n'; fi
+    ;;
+  install)
+    printf '%s\\n' "\${2##*/}" > "$BOSUN_FAKE_INSTALL_NAME"
+    if [ -n "\${BOSUN_FAKE_PLUGINS_DIR:-}" ]; then
+      mkdir -p "$BOSUN_FAKE_PLUGINS_DIR"
+      printf 'plg\\n' > "$BOSUN_FAKE_PLUGINS_DIR/unRAIDServer.plg"
+      if [ -n "\${BOSUN_FAKE_STRAY_PLG:-}" ]; then printf 'stray\\n' > "$BOSUN_FAKE_PLUGINS_DIR/\${BOSUN_FAKE_STRAY_PLG}"; fi
+    fi
+    writes "$BOSUN_FAKE_TARGET"
+    if [ "\${BOSUN_FAKE_INSTALL_EXIT:-0}" != 0 ]; then printf 'plugin: not installing older version\\n'; exit "\${BOSUN_FAKE_INSTALL_EXIT}"; fi
+    if [ "\${BOSUN_FAKE_INSTALL_NO_SUCCESS:-0}" != 1 ]; then printf 'Update successful - PLEASE REBOOT YOUR SERVER\\nplugin: unRAIDServer.plg installed\\n'; fi
+    ;;
+esac
+`;
+
+  const fake = (name: string, body: string) => { fs.writeFileSync(path.join(bin, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 }); };
+  const clearBin = () => { for (const f of fs.readdirSync(bin)) fs.rmSync(path.join(bin, f)); };
+  const write = (name: string, text: string) => fs.writeFileSync(path.join(home, name), text);
+  const setResponse = (json: unknown) => fs.writeFileSync(path.join(home, 'response.json'), JSON.stringify(json));
+  const setReleases = (json: unknown) => fs.writeFileSync(path.join(home, 'releases.json'), JSON.stringify(json));
+  const setDownload = (text: string) => fs.writeFileSync(path.join(home, 'download.plg'), text);
+  const calls = () => {
+    const f = path.join(home, 'calls');
+    return fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '';
+  };
+  const forbidden = () => {
+    const f = path.join(home, 'forbidden');
+    return fs.existsSync(f) ? fs.readFileSync(f, 'utf8') : '';
+  };
+  const defaults = () => ({
+    BOSUN_UNRAID_VERSION_FILE: path.join(home, 'version'),
+    BOSUN_UNRAID_README: path.join(home, 'readme'),
+    BOSUN_UNRAID_CHANGES: path.join(home, 'changes'),
+    BOSUN_UNRAID_PLG: path.join(home, 'unRAIDServer.plg'),
+    BOSUN_UNRAID_RELEASES_URL: 'https://releases.unraid.net/os',
+    BOSUN_UNRAID_RELEASES_JSON_URL: 'https://releases.unraid.net/json?includePublic=1',
+    BOSUN_UNRAID_FALLBACK_DIR: path.join(home, 'fallback'),
+    BOSUN_UNRAID_PLUGINS_DIR: path.join(home, 'plugins'),
+    BOSUN_UNRAID_PLUGIN_BIN: 'plugin',
+    BOSUN_UNRAID_VAR_INI: path.join(home, 'var.ini'),
+    BOSUN_UNRAID_DISKS_INI: path.join(home, 'disks.ini'),
+    BOSUN_UNRAID_STAGED_PLG: path.join(home, 'staged.plg'),
+    BOSUN_UNRAID_BOOT: boot,
+    BOSUN_UNRAID_MOUNTS: path.join(home, 'mounts'),
+    BOSUN_FAKE_RESPONSE: path.join(home, 'response.json'),
+    BOSUN_FAKE_RELEASES: path.join(home, 'releases.json'),
+    BOSUN_FAKE_PLG_DOWNLOAD: path.join(home, 'download.plg'),
+    BOSUN_FAKE_URL_FILE: path.join(home, 'url'),
+    BOSUN_FAKE_BRANCH: 'stable',
+    BOSUN_FAKE_CALLS: path.join(home, 'calls'),
+    BOSUN_FAKE_STAGED: path.join(home, 'staged.plg'),
+    BOSUN_FAKE_BOOT: boot,
+    BOSUN_FAKE_README: path.join(home, 'readme'),
+    BOSUN_FAKE_CHANGES: path.join(home, 'changes'),
+    BOSUN_FAKE_INSTALL_NAME: path.join(home, 'install-name'),
+    BOSUN_FAKE_PLUGINS_DIR: path.join(home, 'plugins'),
+    BOSUN_FAKE_FORBIDDEN: path.join(home, 'forbidden'),
+  });
+  const run = (params: Record<string, string> = {}, env: Record<string, string> = {}) => {
+    const inv = buildScriptInvocation('unraid', read('install-unraid.sh'), params);
+    const shell = spawnSync('sh', ['-c', 'command -v sh'], { encoding: 'utf8' }).stdout.trim() || 'sh';
+    const withPath = `PATH='${bin.replace(/\\/g, '/')}':"$PATH" ${inv.command}`;
+    return spawnSync(shell, ['-c', withPath], {
+      input: inv.stdin, encoding: 'utf8',
+      env: { ...process.env, ...defaults(), BOSUN_FAKE_TARGET: params.target ?? '', ...env },
+    });
+  };
+  const lines = (out: string) => out.split('\n').map((l) => l.trimEnd()).filter(Boolean);
+  const errorLine = (r: { stdout: string }) => lines(r.stdout).find((l) => l.startsWith('ERROR:'));
+  const expectRefusal = (r: { stdout: string }, re: RegExp) => {
+    const line = errorLine(r);
+    expect(line, r.stdout).toBeTruthy();
+    expect(line).toMatch(re);
+    expect(calls()).not.toMatch(/^update /m);
+  };
+  const expectCleanFailure = (r: { stdout: string }, re: RegExp) => {
+    const last = lines(r.stdout).at(-1) ?? '';
+    expect(last).toMatch(/^ERROR: the update did not finish cleanly/);
+    expect(last).toMatch(re);
+  };
+
+  const resetState = () => {
+    write('version', 'version="7.4.1"\n');
+    write('readme', '**Unraid OS**\n');
+    write('changes', '# Version 7.4.1 2026-11-20\n');
+    write('var.ini', healthyVar);
+    write('disks.ini', healthyDisks);
+    write('mounts', `/dev/sda1 ${boot} ext4 rw,relatime 0 0\n`);
+    setResponse({ version: target, isNewer: true, isEligible: true });
+    fs.rmSync(boot, { recursive: true, force: true });
+    fs.mkdirSync(boot, { recursive: true });
+    for (const f of ['calls', 'url', 'forbidden', 'releases.json', 'download.plg', 'install-name']) {
+      fs.rmSync(path.join(home, f), { force: true });
+    }
+    for (const d of ['fallback', 'plugins']) fs.rmSync(path.join(home, d), { recursive: true, force: true });
+  };
+
+  const setup = () => {
+    resetState();
+    fake('id', 'printf "0\\n"');
+    fake('pgrep', `printf '%s\\n' "$*" >> "$BOSUN_FAKE_CALLS"
+case "$*" in
+  *"dynamix.plugin.manager/scripts/plugin"*) exit "\${BOSUN_FAKE_PGREP_PLUGIN:-1}" ;;
+  *"unzip .*unRAIDServer"*) exit "\${BOSUN_FAKE_PGREP_UNZIP:-1}" ;;
+  *) exit 1 ;;
+esac`);
+    fake('df', `printf 'Filesystem 1B-blocks Used Available Capacity Mounted on\\n/dev/sda1 99999999999 0 %s 100 /boot\\n' "\${BOSUN_FAKE_FREE:-99999999999}"`);
+    fake('curl', curlBody);
+    fake('plugin', pluginBody);
+    for (const name of ['reboot', 'shutdown', 'mdcmd', 'emcmd', 'docker']) {
+      fake(name, 'printf "%s\\n" "$0 $*" >> "$BOSUN_FAKE_FORBIDDEN"');
+    }
+  };
+
+  beforeAll(() => {
+    bin = fs.mkdtempSync(path.join(os.tmpdir(), 'bosun-unraid-install-bin-'));
+    home = fs.mkdtempSync(path.join(os.tmpdir(), 'bosun-unraid-install-'));
+    boot = path.join(home, 'boot');
+    getAdapter('unraid');
+  });
+  afterAll(() => {
+    fs.rmSync(bin, { recursive: true, force: true });
+    fs.rmSync(home, { recursive: true, force: true });
+    clearAdapterCache();
+    clearOsPackagesCache();
+  });
+  beforeEach(() => {
+    clearBin();
+    for (const f of ['calls', 'url', 'forbidden']) fs.rmSync(path.join(home, f), { force: true });
+    fs.rmSync(boot, { recursive: true, force: true });
+    fs.mkdirSync(boot, { recursive: true });
+    setup();
+  });
+
+  it.skipIf(!hasSh)('dry-run prints the command it would run and never calls plugin update', () => {
+    const r = run({ target }, { BOSUN_UNRAID_DRY_RUN: '1' });
+    expect(r.status).toBe(0);
+    const out = lines(r.stdout);
+    expect(out.join('\n')).toContain(`would run: plugin update unRAIDServer.plg ${target}`);
+    expect(out.at(-1)).toMatch(/^DONE Dry run finished/);
+    expect(calls()).toMatch(/^check /m);
+    expect(calls()).not.toMatch(/^update /m);
+  });
+
+  it.skipIf(!hasSh)('refuses a missing or invalid target', () => {
+    expectRefusal(run({}), /target version is missing or invalid/);
+    expectRefusal(run({ target: 'latest' }), /target version is missing or invalid/);
+  });
+
+  it.skipIf(!hasSh)('refuses when the endpoint no longer says the release is newer', () => {
+    setResponse({ version: target, isNewer: false, isEligible: true });
+    expectRefusal(run({ target }), /no longer offers a newer release/);
+  });
+
+  it.skipIf(!hasSh)('refuses when the licence does not cover the release', () => {
+    setResponse({ version: target, isNewer: true, isEligible: false });
+    expectRefusal(run({ target }), /licence does not cover/);
+  });
+
+  it.skipIf(!hasSh)('refuses when the endpoint now offers another version', () => {
+    setResponse({ version: '7.4.3', isNewer: true, isEligible: true });
+    expectRefusal(run({ target }), /now offers 7\.4\.3, not 7\.4\.2/);
+  });
+
+  it.skipIf(!hasSh)('refuses when a restart is already pending', () => {
+    write('readme', '**REBOOT REQUIRED\n');
+    expectRefusal(run({ target }), /restart is already pending/);
+  });
+
+  it.skipIf(!hasSh)('accepts an array with no parity even though mdNumDisabled and mdNumInvalid read 2', () => {
+    const r = run({ target }, { BOSUN_UNRAID_DRY_RUN: '1' });
+    expect(`${r.stdout}${r.stderr}`).not.toMatch(/array/i);
+  });
+
+  it.skipIf(!hasSh)('refuses an unhealthy or missing array disk', () => {
+    write('disks.ini', healthyDisks.replace('status="DISK_OK"', 'status="DISK_DSBL"'));
+    expectRefusal(run({ target }), /array disk is not healthy \(disk1=DISK_DSBL\)/);
+    write('disks.ini', healthyDisks.replace('device="vdc"\nid="ID2"\nstatus="DISK_OK"', 'device="vdc"\nid="ID2"\nstatus="DISK_NP_MISSING"'));
+    expectRefusal(run({ target }), /disk2=DISK_NP_MISSING/);
+    write('var.ini', healthyVar.replace('mdNumMissing="0"', 'mdNumMissing="1"'));
+    write('disks.ini', healthyDisks);
+    expectRefusal(run({ target }), /mdNumMissing=1/);
+    write('var.ini', healthyVar);
+    fs.rmSync(path.join(home, 'disks.ini'));
+    expectRefusal(run({ target }), /Could not read .*disks\.ini/);
+  });
+
+  it.skipIf(!hasSh)('refuses while a parity operation or a disk format is running', () => {
+    write('var.ini', healthyVar.replace('mdResync="0"', 'mdResync="1"'));
+    expectRefusal(run({ target }), /parity operation is running \(mdResync=1\)/);
+    write('var.ini', healthyVar.replace('fsProgress=""', 'fsProgress="format"'));
+    expectRefusal(run({ target }), /formatted or cleared \(fsProgress=format\)/);
+  });
+
+  it.skipIf(!hasSh)('refuses a flash drive that is not mounted read-write or has too little space', () => {
+    write('mounts', `/dev/sda1 ${boot} ext4 ro,relatime 0 0\n`);
+    expectRefusal(run({ target }), /not mounted read-write/);
+    write('mounts', `/dev/sda1 ${boot} ext4 rw,relatime 0 0\n`);
+    expectRefusal(run({ target }, { BOSUN_FAKE_FREE: '1000' }), /Only 1000 bytes are free/);
+  });
+
+  it.skipIf(!hasSh)('refuses while another plugin operation is running or an interrupted run left its folder', () => {
+    expectRefusal(run({ target }, { BOSUN_FAKE_PGREP_UNZIP: '0' }), /Another Unraid plugin operation is running/);
+    expect(calls()).toMatch(/^-f dynamix\.plugin\.manager\/scripts\/plugin$/m);
+    expect(calls()).toMatch(/^-f unzip \.\*unRAIDServer$/m);
+    const clean = run({ target }, { BOSUN_UNRAID_DRY_RUN: '1' });
+    expect(lines(clean.stdout).at(-1)).toMatch(/^DONE Dry run finished/);
+    fs.mkdirSync(path.join(boot, 'unRAIDServer'));
+    expectRefusal(run({ target }), /unRAIDServer exists from an interrupted update/);
+  });
+
+  it.skipIf(!hasSh)('refuses without root, an Unraid version file or the plugin tool', () => {
+    fake('id', 'printf "1000\\n"');
+    expectRefusal(run({ target }), /must run as root/);
+    fake('id', 'printf "0\\n"');
+    expectRefusal(run({ target }, { BOSUN_UNRAID_VERSION_FILE: path.join(home, 'missing') }), /Could not read/);
+    expectRefusal(run({ target }, { BOSUN_UNRAID_PLUGIN_BIN: 'no-such-plugin' }), /plugin tool was not found/);
+  });
+
+  it.skipIf(!hasSh)('refuses a stale staged plugin file when the release list cannot supply the target', () => {
+    const r = run({ target }, { BOSUN_FAKE_PLG_VERSION: '7.0.1' });
+    expectRefusal(r, /names 7\.0\.1, not 7\.4\.2; nothing was installed/);
+    expect(calls()).toMatch(/^check /m);
+    expect(calls()).not.toMatch(/^install /m);
+  });
+
+  it.skipIf(!hasSh)('stops when the staged plugin file is for another branch', () => {
+    expectRefusal(run({ target }, { BOSUN_FAKE_PLG_CATEGORY: 'next' }), /for the next branch, not stable/);
+  });
+
+  it.skipIf(!hasSh)('installs the confirmed release and verifies the flash drive', () => {
+    const r = run({ target });
+    expect(r.status).toBe(0);
+    expect(lines(r.stdout).at(-1)).toBe(
+      `DONE Unraid ${target} is installed on the flash drive. Restart the server to finish; the running system is still 7.4.1.`,
+    );
+    expect(calls()).toMatch(/^update unRAIDServer\.plg 7\.4\.2$/m);
+    expect(fs.readFileSync(path.join(home, 'readme'), 'utf8').split('\n')[0]).toBe('**REBOOT REQUIRED');
+    expect(fs.existsSync(path.join(boot, 'previous', 'bzroot'))).toBe(true);
+    expect(fs.readFileSync(path.join(boot, 'bzroot.sha256'), 'utf8')).toMatch(/^[0-9a-f]{64}\n$/);
+  });
+
+  it.skipIf(!hasSh)('leaves the primary path alone and never fetches the release list when the staged file names the target', () => {
+    const r = run({ target }, { BOSUN_FAKE_RELEASES_MISSING: '1' });
+    expect(lines(r.stdout).at(-1)).toMatch(/^DONE Unraid/);
+    expect(calls()).toMatch(/^update unRAIDServer\.plg 7\.4\.2$/m);
+    expect(calls()).not.toMatch(/^install /m);
+    expect(fs.readFileSync(path.join(home, 'url'), 'utf8')).toContain('/os');
+  });
+
+  it.skipIf(!hasSh)('uses the versioned plugin file when Unraid stages a stale version', () => {
+    const plg = plgText(target);
+    setDownload(plg);
+    setReleases([releaseEntry({ version: '7.0.1' }), releaseEntry({ version: target, plugin_sha256: sha256(plg) })]);
+    const r = run({ target }, { BOSUN_FAKE_PLG_VERSION: '7.0.1' });
+    expect(r.status).toBe(0);
+    const out = lines(r.stdout);
+    expect(out.join('\n')).toContain(
+      `[step] Unraid's installed plugin file points at a stale URL (names 7.0.1); using the versioned plugin file Limetech publishes for ${target} (sha256 checked)`,
+    );
+    expect(out.at(-1)).toBe(
+      `DONE Unraid ${target} is installed on the flash drive. Restart the server to finish; the running system is still 7.4.1.`,
+    );
+    expect(calls()).toMatch(/^install \/.*\/fallback\/unRAIDServer\.plg$/m);
+    expect(calls()).not.toMatch(/^update /m);
+    expect(fs.readFileSync(path.join(home, 'install-name'), 'utf8').trim()).toBe('unRAIDServer.plg');
+    expect(fs.existsSync(path.join(home, 'fallback'))).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('refuses the versioned plugin file when its sha256 does not match', () => {
+    setDownload(plgText(target));
+    setReleases([releaseEntry({ version: target, plugin_sha256: 'b'.repeat(64) })]);
+    expectRefusal(run({ target }, { BOSUN_FAKE_PLG_VERSION: '7.0.1' }), /failed its sha256 check/);
+    expect(calls()).not.toMatch(/^install /m);
+    expect(fs.existsSync(path.join(home, 'fallback'))).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('refuses a release-list plugin URL outside Limetech\'s https hosts', () => {
+    const bad = [
+      'http://releases.unraid.net/dl/stable/7.4.2/abc/unRAIDServer.plg',
+      'https://evil.example.com/dl/stable/7.4.2/abc/unRAIDServer.plg',
+      'https://releases.unraid.net:8443/dl/stable/7.4.2/abc/unRAIDServer.plg',
+      'https://user@releases.unraid.net/dl/stable/7.4.2/abc/unRAIDServer.plg',
+      'https://releases.unraid.net/dl/stable/7.4.2/abc/unRAIDServer.zip',
+      'https://releases.unraid.net.evil.com/dl/stable/7.4.2/abc/unRAIDServer.plg',
+    ];
+    for (const plugin_url of bad) {
+      setup();
+      setDownload(plgText(target));
+      setReleases([releaseEntry({ version: target, plugin_url })]);
+      expectRefusal(run({ target }, { BOSUN_FAKE_PLG_VERSION: '7.0.1' }), /plugin URL is not an https URL on releases\.unraid\.net/);
+      expect(calls()).not.toMatch(/^install /m);
+    }
+  });
+
+  it.skipIf(!hasSh)('refuses when the download redirects away from the allowed hosts', () => {
+    setDownload(plgText(target));
+    setReleases([releaseEntry()]);
+    expectRefusal(
+      run({ target }, { BOSUN_FAKE_PLG_VERSION: '7.0.1', BOSUN_FAKE_EFFECTIVE_URL: 'https://evil.example.com/x/unRAIDServer.plg' }),
+      /redirected to an untrusted URL/,
+    );
+    expect(calls()).not.toMatch(/^install /m);
+    expect(fs.existsSync(path.join(home, 'fallback'))).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('refuses when the release list is missing, invalid or lacks the target', () => {
+    expectRefusal(
+      run({ target }, { BOSUN_FAKE_PLG_VERSION: '7.0.1', BOSUN_FAKE_RELEASES_MISSING: '1' }),
+      /could not fetch the release list/,
+    );
+
+    setup();
+    setReleases([releaseEntry({ version: '7.0.1' })]);
+    expectRefusal(run({ target }, { BOSUN_FAKE_PLG_VERSION: '7.0.1' }), /does not offer Unraid 7\.4\.2/);
+
+    setup();
+    write('releases.json', 'not json');
+    expectRefusal(run({ target }, { BOSUN_FAKE_PLG_VERSION: '7.0.1' }), /does not offer Unraid 7\.4\.2/);
+
+    setup();
+    setReleases([releaseEntry({ version: target, public: false })]);
+    expectRefusal(run({ target }, { BOSUN_FAKE_PLG_VERSION: '7.0.1' }), /does not offer Unraid 7\.4\.2/);
+
+    setup();
+    setReleases([releaseEntry({ version: target, published: false })]);
+    expectRefusal(run({ target }, { BOSUN_FAKE_PLG_VERSION: '7.0.1' }), /does not offer Unraid 7\.4\.2/);
+  });
+
+  it.skipIf(!hasSh)('refuses a downloaded plugin file that names another version or branch', () => {
+    setDownload(plgText('7.0.1'));
+    setReleases([releaseEntry({ version: target, plugin_sha256: sha256(plgText('7.0.1')) })]);
+    expectRefusal(run({ target }, { BOSUN_FAKE_PLG_VERSION: '7.0.1' }), /downloaded plugin file names 7\.0\.1, not 7\.4\.2/);
+    expect(calls()).not.toMatch(/^install /m);
+
+    setup();
+    setDownload(plgText(target, 'next'));
+    setReleases([releaseEntry({ version: target, plugin_sha256: sha256(plgText(target, 'next')) })]);
+    expectRefusal(run({ target }, { BOSUN_FAKE_PLG_VERSION: '7.0.1' }), /downloaded plugin file is for the next branch, not stable/);
+    expect(calls()).not.toMatch(/^install /m);
+  });
+
+  it.skipIf(!hasSh)('reports a failing or refused plugin install and claims nothing', () => {
+    setDownload(plgText(target));
+    setReleases([releaseEntry()]);
+    const failed = run({ target }, {
+      BOSUN_FAKE_PLG_VERSION: '7.0.1', BOSUN_FAKE_NO_WRITES: '1', BOSUN_FAKE_INSTALL_EXIT: '1',
+      BOSUN_FAKE_STRAY_PLG: 'bosun-unraid-7.4.2.plg',
+    });
+    expect(lines(failed.stdout).at(-1)).toMatch(/^ERROR: Unraid's plugin install failed \(exit 1\)/);
+    expect(lines(failed.stdout).join('\n')).toContain('not installing older version');
+    expect(calls()).toMatch(/^install /m);
+    expect(fs.readFileSync(path.join(home, 'install-name'), 'utf8').trim()).toBe('unRAIDServer.plg');
+    expect(fs.existsSync(path.join(home, 'plugins', 'bosun-unraid-7.4.2.plg'))).toBe(false);
+    expect(fs.existsSync(path.join(home, 'fallback'))).toBe(false);
+
+    setup();
+    setDownload(plgText(target));
+    setReleases([releaseEntry()]);
+    const noSuccess = run({ target }, { BOSUN_FAKE_PLG_VERSION: '7.0.1', BOSUN_FAKE_NO_WRITES: '1', BOSUN_FAKE_INSTALL_NO_SUCCESS: '1' });
+    expect(lines(noSuccess.stdout).at(-1)).toMatch(/^ERROR: Unraid's plugin install did not report success/);
+    expect(fs.existsSync(path.join(home, 'fallback'))).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('dry-run on the fallback path prints the plan and downloads nothing', () => {
+    setDownload(plgText(target));
+    setReleases([releaseEntry()]);
+    const r = run({ target }, { BOSUN_FAKE_PLG_VERSION: '7.0.1', BOSUN_UNRAID_DRY_RUN: '1' });
+    expect(r.status).toBe(0);
+    const out = lines(r.stdout);
+    expect(out.join('\n')).toContain(`would run: plugin install ${path.join(home, 'fallback', 'unRAIDServer.plg')}`);
+    expect(out.at(-1)).toMatch(/^DONE Dry run finished/);
+    expect(calls()).not.toMatch(/^install /m);
+    expect(calls()).not.toMatch(/^update /m);
+    expect(fs.existsSync(path.join(home, 'fallback'))).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('removes a stray plugin file Unraid registered under the wrong name', () => {
+    fs.mkdirSync(path.join(home, 'plugins'), { recursive: true });
+    setDownload(plgText(target));
+    setReleases([releaseEntry()]);
+    const r = run({ target }, { BOSUN_FAKE_PLG_VERSION: '7.0.1', BOSUN_FAKE_STRAY_PLG: 'bosun-unraid-7.4.2.plg' });
+    const stray = path.join(home, 'plugins', 'bosun-unraid-7.4.2.plg');
+    expect(lines(r.stdout).join('\n')).toContain(`[step] Removed ${stray}:`);
+    expect(fs.existsSync(stray)).toBe(false);
+    expect(fs.existsSync(path.join(home, 'plugins', 'unRAIDServer.plg'))).toBe(true);
+    expect(fs.readFileSync(path.join(home, 'install-name'), 'utf8').trim()).toBe('unRAIDServer.plg');
+    expect(fs.existsSync(path.join(home, 'fallback'))).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('reports an update that did not finish cleanly', () => {
+    expectCleanFailure(run({ target }, { BOSUN_FAKE_NO_MARKER: '1' }), /reboot marker is missing/);
+    resetState();
+    fs.rmSync(path.join(home, 'changes'), { force: true });
+    expectCleanFailure(run({ target }, { BOSUN_FAKE_NO_CHANGES: '1' }), /names no version, not 7\.4\.2/);
+    resetState();
+    expectCleanFailure(run({ target }, { BOSUN_FAKE_CHANGES_VERSION: '7.4.0' }), /names 7\.4\.0, not 7\.4\.2/);
+    resetState();
+    expectCleanFailure(run({ target }, { BOSUN_FAKE_NO_PREVIOUS: '1' }), /previous\/bzroot is missing/);
+    resetState();
+    expectCleanFailure(run({ target }, { BOSUN_FAKE_NO_SHA: '1' }), /no .*bz\*\.sha256 files were found/);
+    resetState();
+    expectCleanFailure(run({ target }, { BOSUN_FAKE_BAD_SHA: '1' }), /bzroot\.sha256 does not match/);
+    resetState();
+    expectCleanFailure(run({ target }, { BOSUN_FAKE_NO_DATA: '1' }), /bzroot\.sha256 has no data file/);
+  });
+
+  it.skipIf(!hasSh)('reports a failing plugin update and changes nothing in /boot itself', () => {
+    const before = fs.readdirSync(boot).sort();
+    const failed = run({ target }, { BOSUN_FAKE_NO_WRITES: '1', BOSUN_FAKE_UPDATE_EXIT: '1' });
+    expect(lines(failed.stdout).at(-1)).toMatch(/^ERROR: Unraid's plugin update failed \(exit 1\)/);
+    expect(fs.readdirSync(boot).sort()).toEqual(before);
+
+    const noSuccess = run({ target }, { BOSUN_FAKE_NO_WRITES: '1', BOSUN_FAKE_NO_SUCCESS: '1' });
+    expect(lines(noSuccess.stdout).at(-1)).toMatch(/^ERROR: Unraid's plugin update did not report success/);
+    expect(fs.readdirSync(boot).sort()).toEqual(before);
+  });
+
+  it.skipIf(!hasSh)('never reboots, stops the array or touches Docker', () => {
+    const r = run({ target });
+    expect(lines(r.stdout).at(-1)).toMatch(/^DONE Unraid/);
+    expect(forbidden()).toBe('');
+  });
+
+  it.skipIf(!hasSh)('asks the release endpoint with the same URL as the check', () => {
+    const inv = buildScriptInvocation('unraid', read('check-unraid.sh'), {});
+    const shell = spawnSync('sh', ['-c', 'command -v sh'], { encoding: 'utf8' }).stdout.trim() || 'sh';
+    const env = { ...process.env, ...defaults() };
+    spawnSync(shell, ['-c', `PATH='${bin.replace(/\\/g, '/')}':"$PATH" ${inv.command}`], { input: inv.stdin, encoding: 'utf8', env });
+    const checkUrl = fs.readFileSync(path.join(home, 'url'), 'utf8');
+    fs.rmSync(path.join(home, 'url'), { force: true });
+    run({ target }, { BOSUN_UNRAID_DRY_RUN: '1' });
+    const installUrl = fs.readFileSync(path.join(home, 'url'), 'utf8');
+    expect(installUrl).toBe(checkUrl);
+    expect(Array.from(new URL(installUrl).searchParams.keys()).sort()).toEqual(['branch', 'current_version']);
   });
 });
 
@@ -294,6 +827,9 @@ describe('OS Update Check, Unraid spec and view', () => {
   const upToDate = blocks.find((b) => b.type === 'notice' && b.text === 'System up to date')!;
   const unsupported = blocks.find((b) => b.type === 'notice' && String(b.text).includes('cannot be checked'))!;
   const install = spec.actions.find((a: any) => a.id === 'install');
+  const installUnraid = spec.actions.find((a: any) => a.id === 'install_unraid');
+  const restartNotice = blocks.find((b) => b.type === 'notice' && b.text === 'Restart required.')!;
+  const unraidNotice = blocks.find((b) => b.type === 'notice' && String(b.text).includes('Restart required to finish Unraid'))!;
 
   afterAll(() => { clearAdapterCache(); clearOsPackagesCache(); });
 
@@ -330,6 +866,40 @@ describe('OS Update Check, Unraid spec and view', () => {
     expect(evalCond(install.when, ctx({ updatesAvailable: 1, supported: false, manager: 'none' }))).toBe(false);
     expect(evalCond(install.when, ctx({ updatesAvailable: 1, supported: true, manager: 'apt' }))).toBe(true);
     expect(evalCond(install.when, ctx({ updatesAvailable: 0, supported: true, manager: 'apt' }))).toBe(false);
+  });
+
+  it('offers the Unraid install action only on Unraid with an eligible update and no pending restart', () => {
+    const ctx = (data: Record<string, unknown>) => ({ data });
+    const base = { manager: 'unraid', updatesAvailable: 1, eligible: true, rebootRequired: false, supported: true };
+    expect(evalCond(installUnraid.when, ctx(base))).toBe(true);
+    expect(evalCond(installUnraid.when, ctx({ ...base, manager: 'apt' }))).toBe(false);
+    expect(evalCond(installUnraid.when, ctx({ ...base, updatesAvailable: 0 }))).toBe(false);
+    expect(evalCond(installUnraid.when, ctx({ ...base, eligible: false }))).toBe(false);
+    expect(evalCond(installUnraid.when, ctx({ ...base, rebootRequired: true }))).toBe(false);
+    expect(evalCond(installUnraid.when, ctx({ ...base, supported: false }))).toBe(false);
+  });
+
+  it('marks the Unraid install action destructive, needs a typed confirmation and passes the confirmed version', () => {
+    expect(installUnraid.confirm).toMatchObject({ destructive: true });
+    expect(installUnraid.confirm.requireText).toBeTruthy();
+    expect(installUnraid.variants[0]).toMatchObject({ script: 'install', args: { target: 'data.latestVersion' } });
+    expect(installUnraid.job).toBe(true);
+    expect(installUnraid.after).toBe('refresh');
+    expect(spec.scripts.install.params.target).toBeTruthy();
+  });
+
+  it('says which Unraid release the restart will finish', () => {
+    expect(unraidNotice).toBeTruthy();
+    expect(evalCond(unraidNotice.when, { data: { rebootRequired: true, manager: 'unraid' } })).toBe(true);
+    expect(evalCond(unraidNotice.when, { data: { rebootRequired: true, manager: 'apt' } })).toBe(false);
+    expect(evalCond(restartNotice.when, { data: { rebootRequired: true, manager: 'unraid' } })).toBe(false);
+    expect(evalCond(restartNotice.when, { data: { rebootRequired: true, manager: 'apt' } })).toBe(true);
+  });
+
+  it('documents the Unraid install path', () => {
+    const readme = fs.readFileSync(path.join(process.cwd(), 'README.md'), 'utf8');
+    expect(readme).toMatch(/On Unraid it can also install/);
+    expect(readme).toMatch(/plugin tool/);
   });
 });
 
