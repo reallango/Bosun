@@ -111,9 +111,9 @@ export default function EditServerPage() {
         setBusy('test');
         try {
             const r = await fetchWithAuth(`/api/servers/${serverId}/test`, { method: 'POST' });
-            const d = await r.json();
-            if (d.data?.success) toast('Connection OK', { variant: 'success', description: `Latency: ${d.data.latencyMs}ms` });
-            else toast('Connection failed', { variant: 'error', description: d.error?.message });
+            const d = await r.json().catch(() => null);
+            if (d?.data?.success) toast('Connection OK', { variant: 'success', description: `Latency: ${d.data.latencyMs}ms` });
+            else toast('Connection failed', { variant: 'error', description: d?.error?.message || `The server answered HTTP ${r.status}` });
         } catch {
             toast('Connection failed', { variant: 'error', description: 'Network error' });
         } finally {
@@ -125,8 +125,8 @@ export default function EditServerPage() {
         setBusy('detect');
         try {
             const r = await fetchWithAuth(`/api/servers/${serverId}/detect`, { method: 'POST' });
-            const d = await r.json();
-            if (d.data) {
+            const d = await r.json().catch(() => null);
+            if (d?.data) {
                 toast('OS detected', {
                     variant: 'success',
                     duration: 10000,
@@ -136,7 +136,7 @@ CPU: ${d.data.cpu_model} (${d.data.cpu_cores} cores)
 RAM: ${d.data.total_ram_mb} MB`,
                 });
             } else {
-                toast('Detection failed', { variant: 'error', description: d.error?.message });
+                toast('Detection failed', { variant: 'error', description: d?.error?.message || `The server answered HTTP ${r.status}` });
             }
         } catch {
             toast('Detection failed', { variant: 'error', description: 'Network error' });

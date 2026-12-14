@@ -1,11 +1,12 @@
 import { getMasterKey } from '@/lib/secrets';
-import { failFrom, internalError } from '@/lib/api/response';
+import { fail, failFrom, internalError } from '@/lib/api/response';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireLevel } from '@/lib/auth/middleware';
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { decrypt } from '@/lib/crypto/keys';
 import { SSHConnectionConfig } from '@/lib/ssh/connection-pool';
 import { detectServerOs } from '@/lib/ssh/detect';
+import { sshFailureMessage } from '@/lib/ssh/errors';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
 
 export async function POST(request: NextRequest, { params }: { params: { serverId: string } }) {
@@ -22,11 +23,19 @@ export async function POST(request: NextRequest, { params }: { params: { serverI
     const pk = decrypt(keyR.values[0][0] as string, getMasterKey());
     const cfg: SSHConnectionConfig = { host: s.hostname, port: s.ssh_port || 22, username: s.ssh_user, privateKey: pk };
 
-    const data = await detectServerOs(serverId, s, cfg);
+    let data;
+    try {
+      data = await detectServerOs(serverId, s, cfg);
+    } catch (error) {
+      if ((error as { code?: unknown })?.code === 'UNKNOWN_PLATFORM') return failFrom(error);
+      const reason = sshFailureMessage(error, cfg);
+      if (!reason) throw error;
+      await logAudit({ userId: payload.userId, serverId, action: AuditActions.SERVER_DETECT, status: 'failure', details: reason });
+      return fail(reason, 502, 'SSH_FAILED');
+    }
     await logAudit({ userId: payload.userId, serverId, action: AuditActions.SERVER_DETECT, status: 'success', details: `${data.os_type} ${data.os_version}` });
     return NextResponse.json({ data });
   } catch (error) {
-    if ((error as { code?: unknown })?.code === 'UNKNOWN_PLATFORM') return failFrom(error);
     console.error('OS detect error:', error);
     return internalError(error);
   }
