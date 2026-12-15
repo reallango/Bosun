@@ -112,6 +112,9 @@ echo "userdel $*" >> "$BOSUN_ROOT/log/calls"
 grep -v "^$name:" "$BOSUN_ROOT/etc/passwd" > "$BOSUN_ROOT/etc/passwd.new" && mv "$BOSUN_ROOT/etc/passwd.new" "$BOSUN_ROOT/etc/passwd"`,
 };
 
+/** The shell the script picks: /bin/bash when it exists, /bin/sh otherwise. */
+const shellPath = () => (fs.existsSync('/bin/bash') ? '/bin/bash' : '/bin/sh');
+
 interface Sandbox {
   root: string;
   env: NodeJS.ProcessEnv;
@@ -198,16 +201,16 @@ describe('Unraid shell account: fresh host', () => {
     expect(r.stdout).toContain('BOSUN_UNRAID_PERSISTED');
 
     // The account: first free uid from 1001, bash, home in RAM, in the shares group, no password.
-    expect(passwdLine(sb, ACCOUNT)).toBe(`${ACCOUNT}:x:1001:100::${homeOf(sb)}:/bin/bash`);
+    expect(passwdLine(sb, ACCOUNT)).toBe(`${ACCOUNT}:x:1001:100::${homeOf(sb)}:${shellPath()}`);
     expect(sb.file('log/calls')).toContain(`usermod ${ACCOUNT}`);
-    expect(sb.file('log/calls')).toContain(`useradd ${ACCOUNT} uid=1001 grp=users home=${homeOf(sb)} shell=/bin/bash`);
+    expect(sb.file('log/calls')).toContain(`useradd ${ACCOUNT} uid=1001 grp=users home=${homeOf(sb)} shell=${shellPath()}`);
     expect(sb.file(`home/${ACCOUNT}/.ssh/authorized_keys`)).toBe(`${KEY}\n`);
     expect(fs.statSync(path.join(sb.root, `home/${ACCOUNT}/.ssh/authorized_keys`)).mode & 0o777).toBe(0o600);
     expect(fs.statSync(path.join(sb.root, `home/${ACCOUNT}/.ssh`)).mode & 0o777).toBe(0o700);
 
     // The record on the flash.
     expect(sb.file(`boot/config/bosun/shell-account/${ACCOUNT}.conf`))
-      .toBe(`user=${ACCOUNT}\nuid=1001\ngroup=users\nshell=/bin/bash\n`);
+      .toBe(`user=${ACCOUNT}\nuid=1001\ngroup=users\nshell=${shellPath()}\n`);
     expect(sb.file(`boot/config/bosun/shell-account/${ACCOUNT}.authorized_keys`)).toBe(`${KEY}\n`);
     expect(sb.file('boot/config/bosun/restore-accounts.sh')).toContain('bosun_restore_main');
 
@@ -251,7 +254,7 @@ describe('Unraid shell account: fresh host', () => {
     expect(sb.file('boot/config/bosun/go.orig')).toBe(first.backup);
     expect(lines(sb.file('etc/ssh/sshd_config')).filter(l => l.startsWith('AllowUsers '))).toHaveLength(1);
     expect(lines(sb.file('boot/config/go')).filter(l => l === '# BOSUN-ACCOUNTS-BEGIN')).toHaveLength(1);
-    expect(passwdLine(sb, ACCOUNT)).toBe(`${ACCOUNT}:x:1001:100::${homeOf(sb)}:/bin/bash`);
+    expect(passwdLine(sb, ACCOUNT)).toBe(`${ACCOUNT}:x:1001:100::${homeOf(sb)}:${shellPath()}`);
   });
 
   it('replaces the key with replaceKeys and adds it without', () => {
@@ -270,7 +273,7 @@ describe('Unraid shell account: fresh host', () => {
       passwd: 'root:x:0:0:root:/root:/bin/bash\nbosun-user:x:1005:100::/home/bosun-user:/bin/sh\n',
     });
     expect(run(sb, shellAccountScript()).status).toBe(0);
-    expect(passwdLine(sb, ACCOUNT)).toBe(`${ACCOUNT}:x:1005:100::${homeOf(sb)}:/bin/bash`);
+    expect(passwdLine(sb, ACCOUNT)).toBe(`${ACCOUNT}:x:1005:100::${homeOf(sb)}:${shellPath()}`);
     expect(sb.file('log/calls')).not.toContain('useradd');
     expect(sb.file(`boot/config/bosun/shell-account/${ACCOUNT}.conf`)).toContain('uid=1005');
     expect(sb.file(`home/${ACCOUNT}/.ssh/authorized_keys`)).toBe(`${KEY}\n`);
@@ -290,12 +293,22 @@ describe('Unraid shell account: fresh host', () => {
   });
 });
 
-describe('Unraid shell account: both shells', () => {
-  const hasBash = spawnSync('bash', ['-c', 'true']).status === 0;
-
-  it.skipIf(!hasBash)('runs under bash (Unraid\'s /bin/sh) as well as sh', () => {
+describe('Unraid shell account: the account shell', () => {
+  it('falls back to /bin/sh when bash is not installed', () => {
     const sb = makeSandbox();
-    const r = spawnSync('bash', ['-c', shellAccountScript()], {
+    const r = run(sb, shellAccountScript(), { BOSUN_ACCOUNT_SHELL: '/bin/sh' });
+    expect(r.status).toBe(0);
+    expect(passwdLine(sb, ACCOUNT)).toBe(`${ACCOUNT}:x:1001:100::${homeOf(sb)}:/bin/sh`);
+    expect(sb.file(`boot/config/bosun/shell-account/${ACCOUNT}.conf`)).toContain('shell=/bin/sh\n');
+    expect(sb.file('log/calls')).toContain('shell=/bin/sh');
+  });
+});
+
+describe('Unraid shell account: both shells', () => {
+  // Unraid's /bin/sh is bash; the image that builds Bosun ships BusyBox sh only, so this is skipped there.
+  it.skipIf(!fs.existsSync('/bin/bash'))('runs under bash (Unraid\'s /bin/sh) as well as sh', () => {
+    const sb = makeSandbox();
+    const r = spawnSync('/bin/bash', ['-c', shellAccountScript()], {
       env: { ...sb.env, BOSUN_SSHD_RELOAD: '' } as NodeJS.ProcessEnv,
       encoding: 'utf8',
       timeout: 60000,
@@ -304,7 +317,7 @@ describe('Unraid shell account: both shells', () => {
     expect(r.status).toBe(0);
     expect(r.stdout).toContain('BOSUN_SHELL_OK');
     expect(r.stdout).toContain('BOSUN_UNRAID_PERSISTED');
-    expect(passwdLine(sb, ACCOUNT)).toBe(`${ACCOUNT}:x:1001:100::${homeOf(sb)}:/bin/bash`);
+    expect(passwdLine(sb, ACCOUNT)).toBe(`${ACCOUNT}:x:1001:100::${homeOf(sb)}:${shellPath()}`);
     expect(sb.file('etc/ssh/sshd_config')).toContain('AllowUsers root bosun-user\n');
     expect(sb.file('boot/config/go')).toContain('# BOSUN-ACCOUNTS-BEGIN');
   });
@@ -409,7 +422,7 @@ describe('Unraid shell account: the restore script', () => {
 
     const r = run(sb, '/bin/sh "$BOSUN_ROOT/boot/config/bosun/restore-accounts.sh"');
     expect(r.status).toBe(0);
-    expect(passwdLine(sb, ACCOUNT)).toBe(`${ACCOUNT}:x:1001:100::${homeOf(sb)}:/bin/bash`);
+    expect(passwdLine(sb, ACCOUNT)).toBe(`${ACCOUNT}:x:1001:100::${homeOf(sb)}:${shellPath()}`);
     expect(sb.file(`home/${ACCOUNT}/.ssh/authorized_keys`)).toBe(`${KEY}\n`);
     expect(fs.statSync(path.join(sb.root, `home/${ACCOUNT}/.ssh/authorized_keys`)).mode & 0o777).toBe(0o600);
     expect(sb.file('etc/ssh/sshd_config')).toContain('AllowUsers root bosun-user\n');
@@ -419,7 +432,7 @@ describe('Unraid shell account: the restore script', () => {
 
     const second = run(sb, '/bin/sh "$BOSUN_ROOT/boot/config/bosun/restore-accounts.sh"');
     expect(second.status).toBe(0);
-    expect(passwdLine(sb, ACCOUNT)).toBe(`${ACCOUNT}:x:1001:100::${homeOf(sb)}:/bin/bash`);
+    expect(passwdLine(sb, ACCOUNT)).toBe(`${ACCOUNT}:x:1001:100::${homeOf(sb)}:${shellPath()}`);
     expect(lines(sb.file('etc/ssh/sshd_config')).filter(l => l.startsWith('AllowUsers '))).toHaveLength(1);
     expect(lines(sb.file('etc/ssh/sshd_config')).filter(l => l === `Match User ${ACCOUNT}`)).toHaveLength(1);
   });

@@ -189,8 +189,9 @@ ordinary folders under `BOSUN_ROOT`, and `useradd`, `usermod`, `gpasswd`, `geten
 sshd reload command are shell stubs on `PATH`. It covers a fresh host, a second run, key replacement, a `go` file
 with a manual block and one without `emhttp`, a failing `sshd -t` (full rollback), a simulated reboot (empty
 `/etc/passwd`) rebuilt by the restore script, an existing account and an existing admin group. It runs the script
-with both `sh` and `bash` (Unraid's `/bin/sh` is bash). `BOSUN_ROOT` and `BOSUN_SSHD_RELOAD` exist for those tests
-only; on a host the script uses the real paths.
+with both `sh` and `bash` (Unraid's `/bin/sh` is bash; the image that builds Bosun ships BusyBox `sh` only, so the
+bash run is skipped there). `BOSUN_ROOT`, `BOSUN_SSHD_RELOAD` and `BOSUN_ACCOUNT_SHELL` exist for those tests only; on
+a host the script uses the real paths and picks `/bin/bash` when it exists, `/bin/sh` otherwise.
 
 **Not yet run on a real Unraid host.** Everything above was verified against the sandbox and against the files read
 from a live 7.4.1 host (the sshd configuration, the `go` file, the `/root/.ssh` symlink); the first real run must be

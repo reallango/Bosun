@@ -195,7 +195,8 @@ chmod 755 "$RESTORE" 2>/dev/null
 BOSUN_ACCOUNTS_LIB=1; export BOSUN_ACCOUNTS_LIB
 . "$RESTORE" || die 15 "could not load $RESTORE"
 
-sh_path=/bin/sh; [ -x /bin/bash ] && sh_path=/bin/bash
+sh_path=${BOSUN_ACCOUNT_SHELL:-}
+if [ -z "$sh_path" ]; then sh_path=/bin/sh; [ -x /bin/bash ] && sh_path=/bin/bash; fi
 uid=$(id -u "$U" 2>/dev/null)
 if [ -z "$uid" ]; then
   uid=$(bosun_conf "$STATE/$U.conf" uid)
