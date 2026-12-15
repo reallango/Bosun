@@ -1,0 +1,214 @@
+/**
+ * The Unraid package as provisioning uses it: the child files win over Linux's, Linux itself is untouched, the
+ * service side logs in as root (no bosun-svc), and every script the manifest names renders with the real renderer
+ * and runs with `sh` against a sandbox whose `getent`, `id`, `chown` and `sshd` are stubs.
+ *
+ * NOT verified on a real Unraid host.
+ */
+import { afterEach, describe, expect, it } from 'vitest';
+import fs from 'fs';
+import os from 'os';
+import path from 'path';
+import { spawnSync } from 'child_process';
+import { loadImageOsPackages, readOsFile } from './loader';
+import { renderScript } from './provision-render';
+import { packageOnlyProvisioning } from './provisioning-mode';
+
+const KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBosunTestKey000000000000000000000000 bosun-test';
+const tempDirs: string[] = [];
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true });
+});
+
+const unraid = () => loadImageOsPackages().find(p => p.id === 'unraid')!;
+const linux = () => loadImageOsPackages().find(p => p.id === 'linux')!;
+
+interface Steps {
+  api: number;
+  serviceAccount: { adminAccount?: boolean; actions: { id: string }[] };
+  connectTest: unknown;
+  serviceKeyTest: unknown;
+  shellAccount: { file: string };
+  shellVerify: unknown;
+  keyPrune: { file: string };
+  keyRemove: { file: string };
+}
+
+const stepsOf = (manifest: unknown) => (manifest as { provisioning: Steps }).provisioning;
+
+describe('the Unraid package overrides the Linux provisioning files', () => {
+  it('reads the Unraid file first and leaves the Linux one unchanged', () => {
+    const shell = readOsFile('unraid', 'provision/shell-account.sh');
+    expect(shell).toContain('BOSUN_UNRAID_PERSISTED');
+    expect(shell).toContain('BOSUN_ROOT');
+    expect(shell).not.toBe(readOsFile('linux', 'provision/shell-account.sh'));
+    const linuxShell = readOsFile('linux', 'provision/shell-account.sh');
+    expect(linuxShell).toContain('BOSUN_SSHD_NOINCLUDE');
+    expect(linuxShell).not.toContain('BOSUN_ROOT');
+    for (const file of ['provision/key-prune.sh', 'provision/key-remove.sh', 'provision/service-install-key.sh']) {
+      expect(readOsFile('unraid', file), file).not.toBe(readOsFile('linux', file));
+      expect(readOsFile('linux', file), file).toContain('/home/{{account}}');
+    }
+  });
+
+  it('keeps the Linux steps it does not override and merges its own service account step', () => {
+    const manifest = unraid().manifest;
+    expect(manifest.extends).toBe('linux');
+    expect(manifest.version).toBe('1.1.0');
+    expect(manifest.requires.api).toBe(5);
+    const p = stepsOf(manifest);
+    const parent = stepsOf(linux().manifest);
+    expect(p.api).toBe(1);
+    expect(p.serviceAccount.adminAccount).toBe(true);
+    expect(p.serviceAccount.actions.map(a => a.id)).toEqual(['admin-login', 'install-key']);
+    // Everything the child did not name comes from Linux, step by step.
+    expect(p.connectTest).toEqual(parent.connectTest);
+    expect(p.serviceKeyTest).toEqual(parent.serviceKeyTest);
+    expect(p.shellAccount).toEqual(parent.shellAccount);
+    expect(p.shellAccount.file).toBe('provision/shell-account.sh');
+    expect(p.shellVerify).toEqual(parent.shellVerify);
+    expect(p.keyPrune.file).toBe('provision/key-prune.sh');
+    expect(p.keyRemove.file).toBe('provision/key-remove.sh');
+    expect(parent.serviceAccount.adminAccount).toBeUndefined();
+  });
+
+  it('only Unraid needs the package provisioning path', () => {
+    expect(packageOnlyProvisioning('unraid')).toBe(true);
+    expect(packageOnlyProvisioning('linux')).toBe(false);
+    expect(packageOnlyProvisioning(null)).toBe(false);
+  });
+
+  it('ships every file the manifest names', () => {
+    const named: string[] = [];
+    const walk = (value: unknown) => {
+      if (Array.isArray(value)) return value.forEach(walk);
+      if (value && typeof value === 'object') {
+        const spec = value as { file?: unknown };
+        if (typeof spec.file === 'string') named.push(spec.file);
+        for (const child of Object.values(value as Record<string, unknown>)) walk(child);
+      }
+    };
+    walk(stepsOf(unraid().manifest));
+    expect(named).toEqual(expect.arrayContaining([
+      'provision/connect-test.sh', 'provision/service-key-test.sh', 'provision/service-admin-login.sh',
+      'provision/service-install-key.sh', 'provision/shell-account.sh', 'provision/shell-verify.sh',
+      'provision/key-prune.sh', 'provision/key-remove.sh',
+    ]));
+    for (const file of named) expect(() => readOsFile('unraid', file), file).not.toThrow();
+  });
+
+  it('renders every Unraid provisioning script with the real renderer', () => {
+    const values = {
+      shellAccount: 'bosun-user', privilegedAccount: 'root', account: 'root', publicKey: KEY,
+      publicKeyBody: 'AAAAC3NzaC1lZDI1NTE5AAAAIBosunTestKey000000000000000000000000',
+      bodies: ['AAAAOldKey'], replaceKeys: true, requireKeep: true, label: 'host-root', accountSuffix: '-root',
+      adminUser: 'root', hostname: 'host', port: 22,
+    };
+    for (const file of [
+      'provision/shell-account.sh', 'provision/service-admin-login.sh', 'provision/service-install-key.sh',
+      'provision/key-prune.sh', 'provision/key-remove.sh',
+    ]) {
+      const text = renderScript(readOsFile('unraid', file), values);
+      expect(text, file).not.toContain('{{');
+      expect(text, file).not.toContain('}}');
+    }
+  });
+});
+
+/** A sandbox where `getent passwd` reports root's home as a symlink into a fake /boot. */
+function sandbox(): { root: string; env: NodeJS.ProcessEnv; file(rel: string): string; exists(rel: string): boolean; write(rel: string, text: string): void } {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'bosun-unraid-service-'));
+  tempDirs.push(root);
+  const write = (rel: string, text: string) => {
+    const full = path.join(root, rel);
+    fs.mkdirSync(path.dirname(full), { recursive: true });
+    fs.writeFileSync(full, text);
+  };
+  fs.mkdirSync(path.join(root, 'bin'), { recursive: true });
+  write('etc/passwd', `root:x:0:0:root:${root}/root:/bin/bash\n`);
+  write('etc/group', 'root:x:0:\nusers:x:100:\n');
+  write('bin/getent', `#!/bin/sh
+db=$BOSUN_ROOT/etc/$1
+[ -f "$db" ] || exit 2
+if [ -n "$2" ]; then grep "^$2:" "$db"; else cat "$db"; fi`);
+  write('bin/id', `#!/bin/sh
+case "$1" in
+  -u) if [ -z "$2" ]; then echo 0; exit 0; fi
+      grep "^$2:" "$BOSUN_ROOT/etc/passwd" >/dev/null || exit 1
+      grep "^$2:" "$BOSUN_ROOT/etc/passwd" | cut -d: -f3 ;;
+  -gn) echo root ;;
+  *) grep -q "^$1:" "$BOSUN_ROOT/etc/passwd" || exit 1; echo "$1" ;;
+esac`);
+  write('bin/chown', '#!/bin/sh\nexit 0\n');
+  for (const name of ['getent', 'id', 'chown']) fs.chmodSync(path.join(root, 'bin', name), 0o755);
+  return {
+    root,
+    env: { ...process.env, BOSUN_ROOT: root, PATH: `${path.join(root, 'bin')}:${process.env.PATH}` },
+    file: (rel) => fs.readFileSync(path.join(root, rel), 'utf8'),
+    exists: (rel) => fs.existsSync(path.join(root, rel)),
+    write,
+  };
+}
+
+const run = (sb: { env: NodeJS.ProcessEnv }, script: string) =>
+  spawnSync('sh', ['-c', script], { env: sb.env, encoding: 'utf8', timeout: 60000 });
+
+describe('the service side logs in as root', () => {
+  it('writes the key through the /root/.ssh symlink into /boot/config/ssh/root', () => {
+    const sb = sandbox();
+    fs.mkdirSync(path.join(sb.root, 'root'), { recursive: true });
+    sb.write('boot/config/ssh/root/authorized_keys', 'ssh-ed25519 AAAAExisting existing\n');
+    fs.symlinkSync(path.join(sb.root, 'boot/config/ssh/root'), path.join(sb.root, 'root/.ssh'));
+    const script = renderScript(readOsFile('unraid', 'provision/service-install-key.sh'), { account: 'root', publicKey: KEY });
+    const r = run(sb, script);
+    expect(r.stderr).toBe('');
+    expect(r.status).toBe(0);
+    expect(fs.lstatSync(path.join(sb.root, 'root/.ssh')).isSymbolicLink()).toBe(true);
+    expect(sb.file('boot/config/ssh/root/authorized_keys')).toBe(`ssh-ed25519 AAAAExisting existing\n${KEY}\n`);
+    // Idempotent: a second run does not add the key twice.
+    expect(run(sb, script).status).toBe(0);
+    expect(sb.file('boot/config/ssh/root/authorized_keys')).toBe(`ssh-ed25519 AAAAExisting existing\n${KEY}\n`);
+  });
+
+  it('accepts root and refuses any other login', () => {
+    const script = fs.readFileSync(path.join(process.cwd(), 'os/unraid/provision/service-admin-login.sh'), 'utf8');
+    const sb = sandbox();
+    expect(run(sb, script).status).toBe(0);
+    const other = run(sb, `id() { echo 1000; }\n${script}`);
+    expect(other.status).toBe(1);
+    expect(other.stderr).toContain('not 0');
+  });
+
+  it('prunes and removes keys in root\'s authorized_keys through the symlink', () => {
+    const sb = sandbox();
+    fs.mkdirSync(path.join(sb.root, 'root'), { recursive: true });
+    fs.mkdirSync(path.join(sb.root, 'boot/config/ssh/root'), { recursive: true });
+    fs.symlinkSync(path.join(sb.root, 'boot/config/ssh/root'), path.join(sb.root, 'root/.ssh'));
+    const body = 'AAAAC3NzaC1lZDI1NTE5AAAAIBosunTestKey000000000000000000000000';
+    sb.write('boot/config/ssh/root/authorized_keys', [
+      `ssh-ed25519 ${body} host-root`,
+      'ssh-ed25519 AAAAOldKey000000000000000000000000000000000000000 host-root',
+      'ssh-ed25519 AAAAOldKey000000000000000000000000000000000000000 older-host-root',
+      '',
+    ].join('\n'));
+
+    const prune = renderScript(readOsFile('unraid', 'provision/key-prune.sh'), {
+      account: 'root', publicKeyBody: body, label: 'host-root', accountSuffix: '-root',
+    });
+    const r = run(sb, prune);
+    expect(r.status).toBe(0);
+    expect(r.stdout).toContain('BOSUN_REMOVED=1');
+    expect(r.stdout).toContain('BOSUN_CAND AAAAOldKey000000000000000000000000000000000000000 older-host-root');
+    expect(sb.file('boot/config/ssh/root/authorized_keys'))
+      .toBe(`ssh-ed25519 ${body} host-root\nssh-ed25519 AAAAOldKey000000000000000000000000000000000000000 older-host-root\n`);
+
+    const remove = renderScript(readOsFile('unraid', 'provision/key-remove.sh'), {
+      account: 'root', publicKeyBody: body, bodies: ['AAAAOldKey000000000000000000000000000000000000000'], requireKeep: true,
+    });
+    const r2 = run(sb, remove);
+    expect(r2.status).toBe(0);
+    expect(r2.stdout).toContain('BOSUN_REMOVED=1');
+    expect(sb.file('boot/config/ssh/root/authorized_keys')).toBe(`ssh-ed25519 ${body} host-root\n`);
+  });
+});

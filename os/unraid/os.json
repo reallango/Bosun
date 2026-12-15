@@ -2,10 +2,57 @@
   "schema": 1,
   "id": "unraid",
   "name": "Unraid",
-  "version": "1.0.0",
-  "requires": { "api": 4 },
+  "version": "1.1.0",
+  "requires": { "api": 5 },
   "extends": "linux",
   "family": "posix",
   "label": "Unraid",
-  "icon": "terminal"
+  "icon": "terminal",
+  "adminHint": "root (Unraid's only admin login)",
+  "provisionNote": "Unraid hosts are provisioned over SSH as root: the Bosun key goes into /boot/config/ssh/root, and the non-admin shell account is rebuilt at every boot from /boot/config/bosun.",
+  "provisioning": {
+    "api": 1,
+    "serviceAccount": {
+      "adminAccount": true,
+      "removeAccountHint": "Unraid has no separate service account any more (Bosun logs in as {{adminUser}}): delete it with userdel -r {{previousAccount}} and remove its key from /home/{{previousAccount}}/.ssh/authorized_keys. {{adminUser}}'s own keys are in /boot/config/ssh/root/authorized_keys.",
+      "actions": [
+        {
+          "id": "admin-login",
+          "file": "provision/service-admin-login.sh",
+          "as": "none",
+          "timeoutMs": 30000,
+          "outcomes": [
+            {
+              "when": { "exitCode": 0 },
+              "level": "step",
+              "text": "Using the administrator login {{adminUser}} as the privileged account (Unraid has no separate service account)"
+            },
+            {
+              "level": "fatal",
+              "code": "ADMIN_ACCOUNT_NOT_ROOT",
+              "text": "{{adminUser}} is not root on this host ({{stderrOrStdoutOrExit}}). Unraid allows only root to log in over SSH, so add the host with admin_username root."
+            }
+          ]
+        },
+        {
+          "id": "install-key",
+          "file": "provision/service-install-key.sh",
+          "as": "root",
+          "timeoutMs": 120000,
+          "outcomes": [
+            {
+              "when": { "exitCode": 0 },
+              "level": "step",
+              "text": "Public key installed for {{account}} (it persists in /boot/config/ssh/root)"
+            },
+            {
+              "level": "fatal",
+              "code": "KEY_INSTALL_FAILED",
+              "text": "Failed to install key: {{stderrSudo}}"
+            }
+          ]
+        }
+      ]
+    }
+  }
 }
