@@ -18,7 +18,7 @@ reap_stale_temps "$folder" '.bosun-extract.??????'
 tmp=
 members=
 rawtmp=
-trap 'priv rm -rf "$tmp"; rm -f "$members" "$rawtmp"' 0 1 2 15
+trap 'priv rm -rf "$tmp"; rm -f "$members" "$rawtmp"' 0; trap 'exit 143' 1 2 15
 tmp=$(priv mktemp -d "$folder/.bosun-extract$(job_suffix).XXXXXX") || die "cannot write in that folder"
 members=$(mktemp) || die "cannot write a temporary file"
 case "$src" in
