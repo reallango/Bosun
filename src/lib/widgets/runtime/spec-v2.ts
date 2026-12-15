@@ -450,6 +450,12 @@ export type Block = (
       actions?: string[];
       /** Action id -> action id to use while the widget's `account` setting is `service` (an elevated variant). */
       elevated?: Record<string, string>;
+      /**
+       * Read-only access to the Unraid flash drive (/boot). The setting must be true and the caller must hold
+       * the boot permission (and the ordinary read permission); only then is Flash (/boot) offered and the boot
+       * variants used.
+       */
+      boot?: { setting?: string; list?: string; info?: string; preview?: string; download?: string };
       /** Config keys whose values are the starting hidden/sort/look choice. */
       settings?: { showHidden?: string; sort?: string; look?: string; bookmarks?: string };
       /** Script/action parameter -> a config key whose value fills it (for example the jail folder). */
@@ -1614,6 +1620,23 @@ export function validateLayout(
               settings[key] = value;
             }
           }
+          let bootMap: { setting?: string; list?: string; info?: string; preview?: string; download?: string } | undefined;
+          if (b.boot !== undefined) {
+            if (!isObj(b.boot)) return fail(`${w}: "boot" must be an object`);
+            bootMap = {};
+            if (b.boot.setting !== undefined) {
+              if (typeof b.boot.setting !== 'string' || b.boot.setting.length > 120 || !/^[A-Za-z][A-Za-z0-9_.]*$/.test(b.boot.setting)) {
+                return fail(`${w}: "boot.setting" must name a config key`);
+              }
+              bootMap.setting = b.boot.setting;
+            }
+            for (const key of ['list', 'info', 'preview', 'download'] as const) {
+              const value = b.boot[key];
+              if (value === undefined) continue;
+              if (typeof value !== 'string' || !PARAM_RE.test(value)) return fail(`${w}: "boot.${key}" must name a dataset or action`);
+              bootMap[key] = value;
+            }
+          }
           let argMap: Record<string, string> | undefined;
           if (b.args !== undefined) {
             if (!isObj(b.args)) return fail(`${w}: "args" must map parameters to config keys`);
@@ -1635,7 +1658,7 @@ export function validateLayout(
             ...(typeof b.search === 'string' ? { search: b.search } : {}),
             ...(typeof b.folderSize === 'string' ? { folderSize: b.folderSize } : {}),
             ...(startPath ? { startPath } : {}), ...(flabel ? { label: flabel } : {}),
-            ...picked, ...(extra ? { actions: extra } : {}), ...(elevatedMap && Object.keys(elevatedMap).length ? { elevated: elevatedMap } : {}), ...(settings && Object.keys(settings).length ? { settings } : {}),
+            ...picked, ...(extra ? { actions: extra } : {}), ...(elevatedMap && Object.keys(elevatedMap).length ? { elevated: elevatedMap } : {}), ...(bootMap && Object.keys(bootMap).length ? { boot: bootMap } : {}), ...(settings && Object.keys(settings).length ? { settings } : {}),
             ...(argMap && Object.keys(argMap).length ? { args: argMap } : {}),
             ...base,
           });

@@ -150,6 +150,10 @@ describe('the File Manager manifest contract', () => {
         }
         const root = fs.mkdtempSync(path.join(base, 'tree-'));
         setupTree(root);
+        const unraidVersion = path.join(base, 'unraid-version');
+        fs.writeFileSync(unraidVersion, 'version="7.4.1"\n');
+        env.BOSUN_UNRAID_VERSION_FILE = unraidVersion;
+        env.BOSUN_BOOT_DIR = action.id.endsWith('_boot') ? root : path.join(base, 'not-boot');
         const scenario = scenarioFor(action.id, root);
         const target = scenario.target ? item(scenario.target, scenario.target === 'sub' ? 'dir' : 'file') : null;
         const selected = (scenario.selected ?? []).map(n => item(n));
@@ -183,6 +187,10 @@ describe('the File Manager manifest contract', () => {
       const root = path.join(base, 'tree');
       fs.mkdirSync(root);
       setupTree(root);
+      const unraidVersion = path.join(base, 'unraid-version');
+      fs.writeFileSync(unraidVersion, 'version="7.4.1"\n');
+      env.BOSUN_UNRAID_VERSION_FILE = unraidVersion;
+      env.BOSUN_BOOT_DIR = path.join(base, 'not-boot');
       const args: Record<string, Record<string, unknown>> = {
         list: { path: root, jail: root },
         roots: { roots: root, jail: root },
@@ -190,10 +198,14 @@ describe('the File Manager manifest contract', () => {
         search: { path: root, jail: root, query: 'alpha', limit: 200, kind: 'any', min_size: 0, max_size: 0, modified_since: 0 },
         du: { path: root, jail: root, limit: 200 },
         archive_list: { path: path.join(root, 'bundle.tar.gz'), jail: root },
+        list_boot: { path: root, jail: root },
+        info_boot: { path: path.join(root, 'alpha.txt'), jail: root },
+        read_boot: { path: path.join(root, 'alpha.txt'), jail: root, maxKb: 256 },
       };
       for (const [id, ds] of Object.entries(spec.datasets ?? {})) {
         const script = scripts[ds.script];
         const values = validateParamValues(script.params, args[id] ?? {});
+        env.BOSUN_BOOT_DIR = ds.script.endsWith('_boot') ? root : path.join(base, 'not-boot');
         const r = runScript(ds.script, values, env);
         expect(r.status, `${id} (${ds.script})\n${r.stdout?.toString()}\n${r.stderr?.toString()}`).toBe(0);
       }

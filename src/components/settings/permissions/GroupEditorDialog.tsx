@@ -176,7 +176,10 @@ export function GroupEditorDialog({
                           </label>
                           <p className="text-xs text-muted-foreground">{def.description}</p>
                           <p className="text-[11px] text-muted-foreground">
-                            {def.defaultLevel === 'viewer' ? 'Everyone has this by default; deny it to take it away.' : def.defaultLevel === 'operator' ? 'Already included in Read + actions.' : 'Only included in Full access.'}
+                            {def.defaultLevel === 'viewer' ? 'Everyone has this by default; deny it to take it away.'
+                              : def.defaultLevel === 'operator' ? 'Already included in Read + actions.'
+                              : def.defaultLevel === 'explicit' ? 'No access level holds this, not even Full access: grant it here or through an access request.'
+                              : 'Only included in Full access.'}
                             {(def.implies?.length ?? 0) > 0 && ` Also allows: ${def.implies!.map(labelOf).join(', ')}.`}
                           </p>
                         </div>

@@ -11,7 +11,7 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('@/lib/secrets', () => ({ getMasterKey: () => 'test-master-key' }));
-vi.mock('@/lib/auth/middleware', () => ({ requireAuth: async () => ({ userId: 'u1', username: 'u', role: 'operator' }) }));
+vi.mock('@/lib/auth/middleware', () => ({ requireAuth: async () => ({ userId: 'u1', username: 'u', role: 'operator' }), clientIp: () => '127.0.0.1' }));
 vi.mock('@/lib/permissions/authorize', () => ({ requirePermission: async () => null, hasPermission: async () => true }));
 vi.mock('@/lib/permissions/effective', () => ({ serverVisible: async () => true }));
 vi.mock('@/lib/audit/logger', () => ({ logAudit: vi.fn(), AuditActions: { WIDGET_SECRETS_REVEAL: 'widget.secrets.reveal' } }));

@@ -59,6 +59,10 @@ for r in $roots; do
   [ -n "$r" ] || continue
   rp=$(real_path "$r")
   [ -n "$rp" ] || continue
+  if unraid_host; then
+    br=${BOSUN_BOOT_DIR:-/boot}
+    case "$rp" in "$br"|"$br"/*) continue ;; esac
+  fi
   jail_ok "$rp" || continue
   [ -d "$rp" ] || continue
   label=${rp##*/}

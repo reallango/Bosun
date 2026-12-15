@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "files",
   "name": "File Manager",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "description": "Browse, preview, edit, upload, download, copy, move, rename, delete and archive files on a server over its SSH connection, with a folder jail and a permission for every change.",
   "author": "Bosun",
   "requires": {
-    "api": 30
+    "api": 31
   },
   "permissions": [
     {
@@ -70,6 +70,15 @@
       "group": "Files",
       "defaultLevel": "operator",
       "risk": "medium",
+      "scope": "server"
+    },
+    {
+      "id": "files.boot",
+      "label": "Read the Unraid flash drive (/boot)",
+      "description": "Read the Unraid flash drive through the service account: list, preview and download files under /boot, read-only, with sensitive files blocked and every access logged.",
+      "group": "Files",
+      "defaultLevel": "explicit",
+      "risk": "high",
       "scope": "server"
     }
   ],
@@ -156,6 +165,13 @@
           ],
           "default": "shell",
           "description": "Use the service account for an elevated view. Needs files.elevated and shows a persistent banner."
+        },
+        {
+          "key": "bootAccess",
+          "label": "Allow reading the Unraid flash drive for users with that permission",
+          "type": "boolean",
+          "default": false,
+          "description": "On Unraid, show Flash (/boot) to users who hold files.boot and files.read. Reading runs through the service account (sudo -n), is read-only, is logged, and blocks sensitive files. Off by default."
         }
       ],
       "spec": {
@@ -245,6 +261,13 @@
               },
               "args": {
                 "jail": "jail"
+              },
+              "boot": {
+                "setting": "bootAccess",
+                "list": "list_boot",
+                "info": "info_boot",
+                "preview": "preview_boot",
+                "download": "download_boot"
               }
             }
           ]
@@ -264,6 +287,39 @@
               "type": "application/octet-stream"
             },
             "as": "shell",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "timeoutSec": 3600,
+            "result": "none",
+            "after": "none"
+          },
+          {
+            "id": "download_boot",
+            "label": "Download from the flash drive",
+            "description": "Download a file from the Unraid flash drive, read-only and through the service account.",
+            "icon": "download",
+            "permission": "files.boot",
+            "kind": "download",
+            "stream": {
+              "script": "download_boot",
+              "maxBytes": 2147483648,
+              "timeoutSec": 3600,
+              "type": "application/octet-stream"
+            },
+            "as": "service",
             "command": "",
             "params": {
               "path": {
@@ -805,6 +861,21 @@
             "permission": "files.read",
             "kind": "screen",
             "screen": "preview",
+            "as": "service",
+            "command": "",
+            "params": {},
+            "timeoutSec": 30,
+            "result": "none",
+            "after": "none"
+          },
+          {
+            "id": "preview_boot",
+            "label": "Preview on the flash drive",
+            "description": "Look at a file on the Unraid flash drive without changing it.",
+            "icon": "scroll-text",
+            "permission": "files.boot",
+            "kind": "screen",
+            "screen": "preview_boot",
             "as": "service",
             "command": "",
             "params": {},
@@ -3245,6 +3316,137 @@
                 "scripts/lib/common.sh"
               ]
             }
+          },
+          "list_boot": {
+            "as": "service",
+            "timeoutSec": 60,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true,
+                "default": "/boot"
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "files": {
+              "linux": "scripts/list_boot.sh",
+              "freebsd": "scripts/list_boot.sh"
+            }
+          },
+          "info_boot": {
+            "as": "service",
+            "timeoutSec": 30,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true,
+                "default": "/boot"
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "files": {
+              "linux": "scripts/info_boot.sh",
+              "freebsd": "scripts/info_boot.sh"
+            }
+          },
+          "read_boot": {
+            "as": "service",
+            "timeoutSec": 30,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true,
+                "default": "/boot"
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              },
+              "maxKb": {
+                "type": "number",
+                "min": 1,
+                "max": 4096,
+                "integer": true,
+                "default": 256
+              }
+            },
+            "files": {
+              "linux": "scripts/read_boot.sh",
+              "freebsd": "scripts/read_boot.sh"
+            }
+          },
+          "download_boot": {
+            "as": "service",
+            "timeoutSec": 3600,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true,
+                "default": "/boot"
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "files": {
+              "linux": "scripts/download_boot.sh",
+              "freebsd": "scripts/download_boot.sh"
+            }
           }
         },
         "datasets": {
@@ -3288,6 +3490,22 @@
             "script": "capabilities",
             "cacheSec": 300,
             "permission": "files.view"
+          },
+          "list_boot": {
+            "script": "list_boot",
+            "cacheSec": 0,
+            "permission": "files.boot",
+            "maxOutputKb": 8192
+          },
+          "info_boot": {
+            "script": "info_boot",
+            "cacheSec": 0,
+            "permission": "files.boot"
+          },
+          "read_boot": {
+            "script": "read_boot",
+            "cacheSec": 0,
+            "permission": "files.boot"
           }
         },
         "screens": {
@@ -3502,9 +3720,86 @@
                 },
                 "args": {
                   "jail": "jail"
+                },
+                "boot": {
+                  "setting": "bootAccess",
+                  "list": "list_boot",
+                  "info": "info_boot",
+                  "preview": "preview_boot",
+                  "download": "download_boot"
                 }
               }
             ]
+          },
+          "preview_boot": {
+            "kind": "dialog",
+            "title": "{context.name}",
+            "description": "A read-only look at a file on the Unraid flash drive. Sensitive files are blocked.",
+            "size": "lg",
+            "load": {
+              "file": {
+                "dataset": "read_boot",
+                "args": {
+                  "path": "context.path",
+                  "jail": "config.jail",
+                  "maxKb": "literal:256"
+                }
+              }
+            },
+            "blocks": [
+              {
+                "type": "notice",
+                "level": "warning",
+                "text": "This file looks binary or is not valid UTF-8, so it is not shown here.",
+                "when": {
+                  "field": "datasets.file.binary",
+                  "equals": true
+                }
+              },
+              {
+                "type": "notice",
+                "level": "warning",
+                "text": "Only the first {datasets.file.size} bytes are shown.",
+                "when": {
+                  "field": "datasets.file.truncated",
+                  "equals": true
+                }
+              },
+              {
+                "type": "kv",
+                "items": [
+                  {
+                    "label": "Path",
+                    "value": "datasets.file.path",
+                    "format": "text"
+                  },
+                  {
+                    "label": "Size",
+                    "value": "datasets.file.size",
+                    "format": "bytes"
+                  },
+                  {
+                    "label": "Changed",
+                    "value": "datasets.file.modified",
+                    "format": "ago"
+                  },
+                  {
+                    "label": "Mode",
+                    "value": "datasets.file.mode",
+                    "format": "text"
+                  }
+                ]
+              },
+              {
+                "type": "code",
+                "value": "datasets.file.content",
+                "when": {
+                  "field": "datasets.file.binary",
+                  "equals": false
+                }
+              }
+            ],
+            "keepOpenAfterSubmit": false
           }
         },
         "menu": [

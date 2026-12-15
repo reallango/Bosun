@@ -3,6 +3,8 @@ import { clientIp, requireAuth } from '@/lib/auth/middleware';
 import { requirePermission } from '@/lib/permissions/authorize';
 import { consumeActionRateLimit } from '@/lib/utils/rate-limiter';
 import { fail, failFrom } from '@/lib/api/response';
+import { logAudit, AuditActions } from '@/lib/audit/logger';
+import { isBootAction } from '@/lib/widgets/runtime/boot-access';
 import { loadWidgetSpec, RuntimeError } from '@/lib/widgets/runtime/execute';
 import { openTerminalAction } from '@/lib/widgets/runtime/terminal-action';
 import { resolveTarget, TargetError } from '@/lib/widgets/runtime/resource-check';
@@ -29,12 +31,28 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     }
     const action = loaded.spec.actions.find(a => a.id === actionId);
     if (!action) return fail('Unknown widget action', 404, 'NOT_FOUND');
+    const auditBootDenied = async (error: string) => {
+      if (!isBootAction(widgetType, actionId)) return;
+      // The permission check runs before the body is parsed; read a small body only to record the path.
+      let path: string | undefined;
+      if (Number(request.headers.get('content-length') ?? 0) <= 16_384) {
+        try {
+          const body = await request.clone().json() as { params?: { path?: unknown } };
+          if (typeof body?.params?.path === 'string') path = body.params.path;
+        } catch { /* no body, or not JSON: the audit still records the action */ }
+      }
+      void logAudit({
+        userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: 'failure',
+        details: JSON.stringify({ widget: widgetType, action: actionId, ...(path ? { path } : {}), error }).slice(0, 900),
+        ipAddress: clientIp(request) ?? undefined,
+      });
+    };
     // An action that names its stack or container (action.target) is checked against that exact one once the request
     // has been read, so a grant limited to some stacks or containers works; any other action needs the permission for
     // the whole server.
     if (!action.target) {
       const denied = await requirePermission(auth, action.permission, serverId);
-      if (denied) return denied;
+      if (denied) { await auditBootDenied(`requires ${action.permission}`); return denied; }
     }
 
     let body: ActionBody;
@@ -49,7 +67,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
         throw e;
       }
       const denied = await requirePermission(auth, action.permission, serverId, resource);
-      if (denied) return denied;
+      if (denied) { await auditBootDenied(`requires ${action.permission}`); return denied; }
     }
     // A terminal action runs one command the package declared in an interactive terminal: API keys get a token for an
     // API terminal (after the action's check), a signed-in Full access user a token for the web terminal. The target is

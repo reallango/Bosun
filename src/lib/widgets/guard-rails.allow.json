@@ -165,6 +165,16 @@
         "files"
       ],
       "reason": "A validation message names the script \"files\" platform map, not the File Manager package."
+    },
+    {
+      "file": "src/lib/widgets/runtime/boot-access.ts",
+      "names": [
+        "files",
+        "files.boot",
+        "files.view",
+        "files.read"
+      ],
+      "reason": "A boot dataset or action declares one permission; core must require the boot permission and the ordinary listing/reading permission together. The table is the single core place that names them, so the rest of core stays package-agnostic."
     }
   ]
 }

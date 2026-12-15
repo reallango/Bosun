@@ -89,6 +89,23 @@ function checkOk(files) {
   }
 }
 
+function checkBootListing(file, blocked, allowed) {
+  const d = readJson(file);
+  if (d.boot !== true || d.read_only !== true) fail('boot listing flags');
+  const by = Object.fromEntries(d.items.map(i => [i.name, i]));
+  for (const name of blocked.split(',').filter(Boolean)) if (!by[name] || by[name].blocked !== true) fail(`boot listing did not mark ${name} blocked`);
+  for (const name of allowed.split(',').filter(Boolean)) if (!by[name] || by[name].blocked) fail(`boot listing wrongly blocked ${name}`);
+}
+
+function checkBootRead(file, truncated) {
+  const d = readJson(file);
+  if (d.boot !== true || d.read_only !== true) fail('boot read flags');
+  if (truncated === 'truncated' && d.truncated !== true) fail('boot read was not truncated');
+  if (d.binary) fail('boot read marked a text file binary');
+  if (!d.content) fail('boot read content');
+  if (truncated !== 'truncated' && !d.content.includes('go')) fail('boot read content');
+}
+
 function checkCapabilities(file) {
   const d = readJson(file);
   if (d.ok !== true) fail(`${file}: ${JSON.stringify(d)}`);
@@ -208,6 +225,8 @@ switch (cmd) {
   case 'fixtures': fixtures(arg(3)); break;
   case 'read-nul': checkReadNul(arg(3)); break;
   case 'capabilities': checkCapabilities(arg(3)); break;
+  case 'boot-listing': checkBootListing(arg(3), arg(4), arg(5)); break;
+  case 'boot-read': checkBootRead(arg(3), arg(4)); break;
   case 'ok-json': checkOk(process.argv.slice(3)); break;
   case 'search': checkSearch(arg(3), arg(4)); break;
   case 'perf-fixtures': perfFixtures(arg(3), arg(4)); break;

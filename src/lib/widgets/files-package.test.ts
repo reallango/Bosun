@@ -19,12 +19,12 @@ function filesIn(folder: string, base = folder): Record<string, string> {
 
 describe('the File Manager package', () => {
   const m = validateManifest(raw);
-  it('has a valid manifest at widget API level 30', () => {
+  it('has a valid manifest at widget API level 31', () => {
     expect(m.ok, m.ok ? '' : m.error).toBe(true);
     if (!m.ok) return;
     expect(m.value.id).toBe('files');
-    expect(m.value.version).toBe('1.1.0');
-    expect(m.value.requires?.api).toBe(30);
+    expect(m.value.version).toBe('1.2.0');
+    expect(m.value.requires?.api).toBe(31);
   });
 
   it('warns in the view and the manage page when the Unraid array is stopped', () => {
@@ -55,7 +55,7 @@ describe('the File Manager package', () => {
     expect(scripts.ok, scripts.ok ? '' : scripts.error).toBe(true);
   });
 
-  it('keeps the six permissions at the levels the plan asks for', () => {
+  it('keeps the seven permissions at the levels the plan asks for', () => {
     if (!m.ok) return;
     const byId = Object.fromEntries(m.value.permissions.map(p => [p.id, p]));
     expect(byId['files.view'].defaultLevel).toBe('operator');
@@ -64,6 +64,43 @@ describe('the File Manager package', () => {
     expect(byId['files.delete'].defaultLevel).toBe('admin');
     expect(byId['files.admin'].defaultLevel).toBe('admin');
     expect(byId['files.elevated'].defaultLevel).toBe('admin');
+    expect(byId['files.boot'].defaultLevel).toBe('explicit');
+    expect(byId['files.boot'].risk).toBe('high');
+    expect(byId['files.boot'].scope).toBe('server');
+  });
+
+  it('offers read-only boot variants and a setting that must also be on', () => {
+    if (!m.ok) return;
+    const spec = m.value.widgets[0].spec!;
+    for (const id of ['list_boot', 'info_boot', 'read_boot']) {
+      expect(spec.datasets?.[id], id).toBeTruthy();
+      expect(spec.datasets?.[id].permission).toBe('files.boot');
+      expect(spec.datasets?.[id].cacheSec).toBe(0);
+    }
+    const download = spec.actions.find(a => a.id === 'download_boot');
+    expect(download?.kind).toBe('download');
+    expect(download?.permission).toBe('files.boot');
+    expect(download?.as).toBe('service');
+    expect(download?.stream?.script).toBe('download_boot');
+    const preview = spec.actions.find(a => a.id === 'preview_boot');
+    expect(preview?.kind).toBe('screen');
+    expect(preview?.permission).toBe('files.boot');
+    expect(preview?.screen).toBe('preview_boot');
+    expect(spec.screens?.preview_boot?.load?.file?.dataset).toBe('read_boot');
+    for (const id of ['list_boot', 'info_boot', 'read_boot', 'download_boot']) {
+      expect(spec.scripts?.[id]?.as, id).toBe('service');
+    }
+    const setting = (raw.widgets[0].config_schema as Array<Record<string, unknown>>).find(c => c.key === 'bootAccess');
+    expect(setting).toMatchObject({ type: 'boolean', default: false });
+  });
+
+  it('does not expose write operations on the flash drive', () => {
+    if (!m.ok) return;
+    const spec = m.value.widgets[0].spec!;
+    for (const id of ['upload_boot', 'write_boot', 'delete_boot', 'rename_boot', 'copy_boot', 'move_boot', 'chmod_boot', 'archive_create_boot', 'search_boot', 'du_boot']) {
+      expect(spec.actions.find(a => a.id === id), id).toBeUndefined();
+      expect(spec.datasets?.[id], id).toBeUndefined();
+    }
   });
 
   it('has a download and an upload stream action and no PowerShell script', () => {

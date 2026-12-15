@@ -5,10 +5,12 @@
  *   if (auth instanceof NextResponse) return auth;
  *
  * A principal (signed-in user or API key) may do something when
- *  - it has Full access (admin level), which holds every permission, or
  *  - its access level grants it by default (Read + actions holds the operator
- *    permissions, exactly as before), or
+ *    permissions, exactly as before; Full access holds every permission except
+ *    the explicit-only ones), or
  *  - one of its permission groups grants it for that server (or for all servers).
+ * An explicit-only permission (`defaultLevel: "explicit"`) is never held by a
+ * level, so even Full access needs a group grant or an approved access request.
  *
  * Reading is not gated here: every principal has at least Read only access.
  */
@@ -17,8 +19,8 @@ import { requireAuth, requireUserSession } from '@/lib/auth/middleware';
 import type { TokenPayload } from '@/lib/auth/jwt';
 import { fullCatalog, permissionDef, type PermissionDef } from './catalog';
 import { allowedResources, allowedServerIds, grantsAllow, requestableGrantResource, type GrantResource, type ResourceContext, type ServerContext } from './evaluate';
-import { allServerContexts, registeredPermissionDefs, serverContext } from './store';
-import { effectiveGrants, serverVisible } from './effective';
+import { allServerContexts, loadGroupGrants, registeredPermissionDefs, serverContext } from './store';
+import { effectiveGrants, principalOf, serverVisible } from './effective';
 
 export { effectiveGrants };
 
@@ -28,8 +30,13 @@ export { effectiveGrants };
  * Group grants that cannot be read make this throw rather than ignore a deny.
  */
 export async function hasPermission(payload: TokenPayload, permission: string, serverId?: string | null, resource?: ResourceContext | null): Promise<boolean> {
-  if (payload.role === 'admin') return true;
   const extra = await registeredPermissionDefs();
+  if (payload.role === 'admin') {
+    const def = permissionDef(permission, extra);
+    // An unknown permission is never granted, and an explicit-only one needs a real grant.
+    if (!def) return false;
+    if (def.defaultLevel !== 'explicit') return true;
+  }
   const server: ServerContext | null = serverId ? await serverContext(serverId) /* no catch: an unreadable server group must not skip a group-scoped deny */ : null;
   const grants = await effectiveGrants(payload, extra, true);
   if (server && permission !== 'servers.view' && !grantsAllow(grants, 'servers.view', server, extra)) return false;
@@ -71,7 +78,20 @@ export { serverVisible };
 export async function permissionMap(payload: TokenPayload): Promise<Record<string, '*' | string[]>> {
   const extra = await registeredPermissionDefs();
   const defs = fullCatalog(extra);
-  if (payload.role === 'admin') return Object.fromEntries(defs.map(d => [d.id, '*' as const]));
+  if (payload.role === 'admin') {
+    const out: Record<string, '*' | string[]> = Object.fromEntries(
+      defs.filter(d => d.defaultLevel !== 'explicit').map(d => [d.id, '*' as const]),
+    );
+    const explicit = defs.filter(d => d.defaultLevel === 'explicit');
+    if (!explicit.length) return out;
+    const grants = await loadGroupGrants(principalOf(payload)).catch(() => []);
+    const servers = await allServerContexts();
+    for (const d of explicit) {
+      const where = allowedServerIds(grants, d.id, servers, extra);
+      if (where === '*' || where.length) out[d.id] = where;
+    }
+    return out;
+  }
   const grants = await effectiveGrants(payload, extra, true);
   const servers = await allServerContexts();
   const out: Record<string, '*' | string[]> = {};

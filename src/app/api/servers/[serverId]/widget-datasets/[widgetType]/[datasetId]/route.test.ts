@@ -7,7 +7,7 @@ const h = vi.hoisted(() => ({
   storeDataset: vi.fn(async () => undefined),
 }));
 
-vi.mock('@/lib/auth/middleware', () => ({ requireAuth: async () => ({ userId: 'u1', username: 'u', role: 'operator' }) }));
+vi.mock('@/lib/auth/middleware', () => ({ requireAuth: async () => ({ userId: 'u1', username: 'u', role: 'operator' }), clientIp: () => '127.0.0.1' }));
 vi.mock('@/lib/permissions/authorize', () => ({ requirePermission: async () => null }));
 vi.mock('@/lib/permissions/effective', () => ({ serverVisible: async () => true }));
 vi.mock('@/lib/widgets/runtime/execute', () => ({

@@ -7,6 +7,7 @@ import type { TokenPayload } from '@/lib/auth/jwt';
 import { hasPermission } from '@/lib/permissions/authorize';
 import { filterRows, resolveTarget, TargetError, viewFilter } from './resource-check';
 import { auditReveal, revealAllowed, sealForViewer, targetName } from './dataset-secrets';
+import { extraBootPermissions } from './boot-access';
 import type { LoadedSpec } from './execute';
 import type { DatasetSpec } from './spec-screens';
 import type { StoredDatasetResult } from './dataset-cache';
@@ -15,9 +16,19 @@ export type DatasetOutcome =
   | { ok: true; result: StoredDatasetResult }
   | { ok: false; status: number; code?: string; message: string };
 
-const forbidden = (ds: DatasetSpec): DatasetOutcome => ({
-  ok: false, status: 403, code: 'FORBIDDEN', message: `Not permitted: requires the "${ds.permission}" permission`,
+const forbidden = (ds: DatasetSpec): DatasetOutcome => forbiddenPermission(ds.permission);
+
+const forbiddenPermission = (permission: string): DatasetOutcome => ({
+  ok: false, status: 403, code: 'FORBIDDEN', message: `Not permitted: requires the "${permission}" permission`,
 });
+
+/** A boot dataset also needs the ordinary listing/read permission of the operation it replaces. */
+async function bootExtrasHeld(auth: TokenPayload, serverId: string, widgetType: string, datasetId: string): Promise<DatasetOutcome | null> {
+  for (const permission of extraBootPermissions(widgetType, 'dataset', datasetId)) {
+    if (!(await hasPermission(auth, permission, serverId))) return forbiddenPermission(permission);
+  }
+  return null;
+}
 
 export interface ViewDatasetInput {
   auth: TokenPayload;
@@ -56,12 +67,16 @@ export async function viewDatasetResult(o: ViewDatasetInput): Promise<DatasetOut
       throw e;
     }
     if (!(await hasPermission(auth, ds.permission, serverId, resource))) return forbidden(ds);
+    const extra = await bootExtrasHeld(auth, serverId, widgetType, datasetId);
+    if (extra) return extra;
     return present(await o.load());
   }
 
   // A list (ds.resources) is filtered for a view limited to some stacks/containers; anything else needs the whole server.
   const view = await viewFilter(auth, ds.permission, serverId, ds.resources);
   if (!view) return forbidden(ds);
+  const extra = await bootExtrasHeld(auth, serverId, widgetType, datasetId);
+  if (extra) return extra;
   const result = await o.load();
   // Server-wide manage data (a conversion of text the caller pasted): the caller can already do anything there, nothing to seal.
   if (view === 'all' && revealAllowed(ds.permission)) return { ok: true, result };

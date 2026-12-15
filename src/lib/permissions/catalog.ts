@@ -5,10 +5,12 @@
  * least Read only access, which already covers viewing servers, dashboards and
  * data. Permissions are for ACTIONS, and each one has a `defaultLevel`: the
  * built-in access levels grant exactly the permissions at or below their own
- * level (Read + actions = the operator ones, Full access = everything), so a
- * user who has only a level behaves exactly as before. Permission groups add
- * individual permissions on top of a level, optionally for one server or a
- * server group only.
+ * level (Read + actions = the operator ones, Full access = everything except
+ * the explicit-only ones), so a user who has only a level behaves exactly as
+ * before. Permission groups add individual permissions on top of a level,
+ * optionally for one server or a server group only. `explicit` is for a
+ * permission no level holds: it is only ever granted by a permission group or
+ * an approved access request, not even by Full access.
  *
  * System widgets and core features are declared here. Widget packages will add
  * theirs to the database (`permission_definitions`) when installed; the readers
@@ -20,8 +22,11 @@
 
 export type PermissionRisk = 'low' | 'medium' | 'high';
 
-/** The legacy access level at which the built-in levels grant a permission (viewer = everyone). */
-export type DefaultLevel = 'viewer' | 'operator' | 'admin';
+/**
+ * The legacy access level at which the built-in levels grant a permission (viewer = everyone).
+ * `explicit` means no level grants it: it needs its own grant, even for Full access.
+ */
+export type DefaultLevel = 'viewer' | 'operator' | 'admin' | 'explicit';
 
 export interface PermissionDef {
   /** Stable id, `<area>.<action>`, e.g. `power.restart`. */
@@ -99,10 +104,13 @@ export function fullCatalog(extra: readonly PermissionDef[] = []): PermissionDef
   return [...CATALOG, ...extra.filter(p => !seen.has(p.id))];
 }
 
-/** Permissions a legacy access level holds by default. `admin` holds everything, including future ones. */
+/**
+ * Permissions a legacy access level holds by default. `admin` holds everything except the
+ * explicit-only ones (including permissions registered later).
+ */
 export function permissionsForLevel(level: string, extra: readonly PermissionDef[] = []): PermissionDef[] {
   const all = fullCatalog(extra);
-  if (level === 'admin') return all;
+  if (level === 'admin') return all.filter(p => p.defaultLevel !== 'explicit');
   if (level === 'operator') return all.filter(p => p.defaultLevel === 'operator' || p.defaultLevel === 'viewer');
   if (level === 'viewer') return all.filter(p => p.defaultLevel === 'viewer');
   return [];

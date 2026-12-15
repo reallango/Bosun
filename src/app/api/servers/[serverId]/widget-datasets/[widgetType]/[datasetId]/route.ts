@@ -1,12 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
-import { requireAuth } from '@/lib/auth/middleware';
+import { clientIp, requireAuth } from '@/lib/auth/middleware';
 import { serverVisible } from '@/lib/permissions/effective';
 import { ok, fail, failFrom } from '@/lib/api/response';
 import { serverTiming } from '@/lib/api/server-timing';
+import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { loadWidgetSpec, loadDataset, resolveDatasetArgs, RuntimeError } from '@/lib/widgets/runtime/execute';
 import { ParamError } from '@/lib/widgets/runtime/command';
 import { takeReveal, revealAllowed, sealForViewer, targetName } from '@/lib/widgets/runtime/dataset-secrets';
 import { viewDatasetResult } from '@/lib/widgets/runtime/dataset-view';
+import { isBootDataset } from '@/lib/widgets/runtime/boot-access';
 import { datasetCacheKey, readStoredDataset, storeDataset, type StoredDatasetResult } from '@/lib/widgets/runtime/dataset-cache';
 import type { DatasetSpec } from '@/lib/widgets/runtime/spec-screens';
 
@@ -32,7 +34,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
   if (auth instanceof NextResponse) return timing.apply(auth);
   const { serverId, widgetType, datasetId } = await params;
   try {
-    const found = await findDataset(serverId, widgetType, datasetId, auth);
+    const found = await findDataset(serverId, widgetType, datasetId, auth, clientIp(request));
     if (found instanceof NextResponse) return timing.apply(found);
     let body: { args?: unknown; fresh?: unknown };
     try { body = await request.json(); } catch { body = {}; }
@@ -52,7 +54,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   if (auth instanceof NextResponse) return timing.apply(auth);
   const { serverId, widgetType, datasetId } = await params;
   try {
-    const found = await findDataset(serverId, widgetType, datasetId, auth);
+    const found = await findDataset(serverId, widgetType, datasetId, auth, clientIp(request));
     if (found instanceof NextResponse) return timing.apply(found);
     const raw = new URL(request.url).searchParams.get('args');
     let parsed: unknown = {};
@@ -69,12 +71,35 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
   }
 }
 
-async function findDataset(serverId: string, widgetType: string, datasetId: string, auth: AuthUser): Promise<NextResponse | { loaded: LoadedWidget; ds: DatasetSpec }> {
+async function findDataset(serverId: string, widgetType: string, datasetId: string, auth: AuthUser, ip?: string | null): Promise<NextResponse | { loaded: LoadedWidget; ds: DatasetSpec }> {
   const loaded = await loadWidgetSpec(widgetType);
   const ds = loaded?.spec.datasets?.[datasetId];
   if (!loaded || !ds) return fail('Unknown dataset', 404, 'NOT_FOUND');
-  if (!(await serverVisible(auth, serverId))) return fail('Server not found', 404, 'NOT_FOUND');
+  if (!(await serverVisible(auth, serverId))) {
+    if (isBootDataset(widgetType, datasetId)) auditBootDataset(auth, serverId, widgetType, datasetId, undefined, 'failure', 'Server not found', ip);
+    return fail('Server not found', 404, 'NOT_FOUND');
+  }
   return { loaded, ds };
+}
+
+/**
+ * Every read of the Unraid flash drive is logged: the user, the server, the dataset and the path, never the content.
+ * The audit entry is written for a success and for every refusal (blocked file, outside /boot, not Unraid, permission).
+ */
+function auditBootDataset(
+  auth: AuthUser, serverId: string, widgetType: string, datasetId: string, args: Record<string, unknown> | undefined,
+  status: 'success' | 'failure', error?: string, ip?: string | null,
+): void {
+  const path = typeof args?.path === 'string' ? args.path : undefined;
+  void logAudit({
+    userId: auth.userId, serverId, action: AuditActions.WIDGET_DATASET, status,
+    details: JSON.stringify({
+      widget: widgetType, dataset: datasetId,
+      ...(path ? { path } : {}),
+      ...(error ? { error: error.slice(0, 300) } : {}),
+    }).slice(0, 900),
+    ipAddress: ip ?? undefined,
+  });
 }
 
 async function respondWithDataset(
@@ -108,13 +133,25 @@ async function respondWithDataset(
     return r;
   };
 
-  const outcome = await viewDatasetResult({
-    auth, serverId, widgetType, datasetId, loaded, ds, args, reveal,
-    // The spec load and the permission checks before the load are database reads.
-    load: async () => { timing.mark('db'); return raw(); },
-    ip: request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || undefined,
-  });
-  if (!outcome.ok) return fail(outcome.message, outcome.status, outcome.code);
+  const boot = isBootDataset(widgetType, datasetId);
+  const ip = clientIp(request) ?? undefined;
+  let outcome;
+  try {
+    outcome = await viewDatasetResult({
+      auth, serverId, widgetType, datasetId, loaded, ds, args, reveal,
+      // The spec load and the permission checks before the load are database reads.
+      load: async () => { timing.mark('db'); return raw(); },
+      ip: request.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || undefined,
+    });
+  } catch (error) {
+    if (boot) auditBootDataset(auth, serverId, widgetType, datasetId, args, 'failure', error instanceof Error ? error.message : String(error), ip);
+    throw error;
+  }
+  if (!outcome.ok) {
+    if (boot) auditBootDataset(auth, serverId, widgetType, datasetId, args, 'failure', outcome.message, ip);
+    return fail(outcome.message, outcome.status, outcome.code);
+  }
+  if (boot) auditBootDataset(auth, serverId, widgetType, datasetId, args, 'success', undefined, ip);
   timing.mark('seal');
   return ok(outcome.result, { headers: { 'Cache-Control': 'no-store' } });
 }

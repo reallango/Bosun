@@ -44,7 +44,7 @@ export interface PackagePermission {
   label: string;
   description: string;
   group: string;
-  defaultLevel: 'viewer' | 'operator' | 'admin';
+  defaultLevel: 'viewer' | 'operator' | 'admin' | 'explicit';
   risk: 'low' | 'medium' | 'high';
   scope: 'server' | 'global';
   implies: string[];
@@ -186,7 +186,9 @@ export function validateManifest(
       const desc = str(p.description, 400);
       const group = str(p.group, 60);
       if (!label || !desc || !group) return fail(`permission "${pid}" needs a label, description and group`);
-      if (p.defaultLevel !== 'viewer' && p.defaultLevel !== 'operator' && p.defaultLevel !== 'admin') return fail(`permission "${pid}": defaultLevel must be "viewer" (everyone), "operator" or "admin"`);
+      if (p.defaultLevel !== 'viewer' && p.defaultLevel !== 'operator' && p.defaultLevel !== 'admin' && p.defaultLevel !== 'explicit') {
+        return fail(`permission "${pid}": defaultLevel must be "viewer" (everyone), "operator", "admin" or "explicit" (no level holds it)`);
+      }
       if (p.risk !== 'low' && p.risk !== 'medium' && p.risk !== 'high') return fail(`permission "${pid}": risk must be low, medium or high`);
       if (p.scope !== 'server' && p.scope !== 'global') return fail(`permission "${pid}": scope must be "server" or "global"`);
       const implies = p.implies === undefined ? [] : p.implies;
@@ -195,7 +197,11 @@ export function validateManifest(
       ownPermissions.add(pid);
       permissions.push({ id: pid, label, description: desc, group, defaultLevel: p.defaultLevel, risk: p.risk, scope: p.scope, implies: implies as string[] });
     }
-    const levelRank = { viewer: 0, operator: 1, admin: 2 } as const;
+    if (permissions.some(p => p.defaultLevel === 'explicit') && (requires?.api ?? 1) < 31) {
+      return fail(`permission "${permissions.find(p => p.defaultLevel === 'explicit')!.id}": "explicit" needs "requires.api" 31 or higher`);
+    }
+    // explicit is the strongest: a permission that implies it would hand it out without the explicit grant.
+    const levelRank = { viewer: 0, operator: 1, admin: 2, explicit: 3 } as const;
     for (const p of permissions) {
       for (const i of p.implies) {
         // A package must not hand out a built-in permission through "implies": whoever holds the package's permission

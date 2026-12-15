@@ -12,7 +12,8 @@ import { MAX_DURATION_HOURS, REQUEST_TTL_HOURS } from './validate';
 export async function accessView(auth: TokenPayload) {
   const defs = await registeredPermissionDefs();
   const held = await permissionMap(auth);
-  const grants = auth.role === 'admin' ? [] : await loadGroupGrants(principalOf(auth)).catch(() => []);
+  // Full access holds its level's permissions, but an explicit-only one needs a group grant, so read them too.
+  const grants = await loadGroupGrants(principalOf(auth)).catch(() => []);
   const visible = await visibleServerIds(auth);
   const servers = rowsToObjects(await rqlite.query('SELECT id, name, platform FROM servers ORDER BY name COLLATE NOCASE'))
     .filter(s => visible === '*' || visible.has(String(s.id)))

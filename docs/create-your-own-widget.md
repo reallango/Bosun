@@ -81,7 +81,7 @@ so it needs 11.
 ```
 
 Ids must start with `<package id>.`. Each needs `label` (100), `description` (400), `group` (60), `defaultLevel`
-(`viewer` | `operator` | `admin`), `risk` (`low` | `medium` | `high`) and `scope` (`server` | `global`). The data
+(`viewer` | `operator` | `admin` | `explicit`), `risk` (`low` | `medium` | `high`) and `scope` (`server` | `global`). The data
 permission is the one that decides who sees the widget at all: make it `viewer` if Read only users should keep it.
 
 ### Step 3: the widget entry and its settings
@@ -221,7 +221,7 @@ Prefer this to raising `min_size`.
 | --- | --- |
 | `id` | `^<package id>\.[a-z][a-z0-9_.]{0,40}$`; unique; must not already exist in Bosun's catalog. |
 | `label`, `description`, `group` | Required text (100, 400, 60 characters). |
-| `defaultLevel` | `viewer` (everybody, including Read only), `operator`, `admin`. |
+| `defaultLevel` | `viewer` (everybody, including Read only), `operator`, `admin`, `explicit` (no access level holds it, not even Full access: only a permission group grant or an approved access request does). |
 | `risk` | `low`, `medium`, `high`. Shown in the install review and MCP annotations (high marks an action destructive). |
 | `scope` | `server` or `global`. |
 | `implies` | Optional list of **your own** permission ids. May not imply a built-in permission or one with a higher default level. |
@@ -379,7 +379,7 @@ default.
 - A package cannot imply a built-in permission and cannot set the permission of a `power` action.
 - Grants can be limited to stacks or containers when an action or dataset declares `target` or `resources`.
 - Package management (import, install, secrets) is Full access only; an API key must be Full access.
-- `defaultLevel`: viewer is everybody including Read only, operator is "Read + actions", admin is Full access.
+- `defaultLevel`: viewer is everybody including Read only, operator is "Read + actions", admin is Full access, explicit means no level holds it (a group grant or an approved access request is required).
 - Install review: the admin sees every script (with SHA-256 and text), the account it runs as, the permissions and the
   `network` hosts, and must confirm. Anything running as `service` is flagged.
 
@@ -443,6 +443,7 @@ zip import and in the available list), and in a cluster defers a version until e
 | 28 | `input: "catalog"` on an editor field, with `catalog` naming a core catalogue (today only `app-sources`): the form shows a search box over that catalogue and picking an entry fills the form from the answer. A package that uses it sets `requires.api` to 28. |
 | 29 | `args` on a dataset: `"args": { "backends": "config.vm.usable_csv" }` fills a script parameter the caller left out from the stored settings of the widget instance, so the MCP tools and the REST dataset route return the same rows as the screens. A package that uses it sets `requires.api` to 29. |
 | 30 | `icon` and `link` on a list `row`: `"icon": "{icon}"` is a template that must resolve to an http(s) image URL, drawn as a 20px rounded image before the title (lazy, no referrer, hidden when it fails); `"link": { "url": "{webui}", "label": "Open WebUI" }` adds an external-link button that opens the URL in a new tab. Only http(s) URLs are rendered: `javascript:`, `data:`, userinfo, unresolved placeholders and anything else render nothing. `[IP]` in a link URL becomes the server's configured address and `[PORT:n]` the host port published for container port n, read from the row's `ports` field; an unpublished port leaves the link out. A package that uses either key sets `requires.api` to 30. Also the `download` and `upload` action kinds: a package script's stdout is the response body (download) or the request body is its stdin (upload), served by `/api/servers/<serverId>/widget-streams/<widgetType>/<actionId>` through the same authentication, permission, scope, parameter validation, rate limit and audit path as an action. Audit records the action and the size, never the content. An aborted request kills the remote process group; a stream action with a PowerShell file is refused by validation. A download whose script prints `{"error":"..."}` as its first line is returned as a JSON error (404 for a missing path, 403 outside the jail, 400 otherwise) before any file headers or bytes; previews and archive downloads use the same path. An upload may declare `stream.conflictExitCode` (1-125): that script exit code becomes HTTP 409 `CONFLICT` (the message is the script's `error`), so an expected name conflict is not a 502; every other non-zero exit stays `STREAM_FAILED`. Also the generic `files` layout block: a hierarchical browser with breadcrumbs, sidebar places (including bookmarks and recent folders), selection, clipboard, drag-and-drop, sorting, hidden files, list/grid looks, a preview/details side sheet (`previewStream`, `archiveList`), an optional `terminal` action, and `args`/`settings`/`elevated` wiring to the package's own datasets and actions; core has no file-specific operations. A stream action may set `stream.disposition: "inline"` and `stream.csp` for a sandboxed image/PDF preview; downloads stay attachments. A files block may name a `capabilities` dataset (`{ zip, tar, gzip, unzip }`) for the archive dialog. A string parameter may set `allowControl: true` with an explicit `pattern` for a path that can contain a newline; NUL is still refused. A dataset may set `maxOutputKb` (1-8192; default 256) when it must carry many rows; the script is told the cap in `BOSUN_MAX_OUTPUT_BYTES` so it can stop before the JSON is clipped. A package that uses any of these sets `requires.api` to 30. |
+| 31 | The `boot` mapping on a `files` layout block and `defaultLevel: "explicit"` on a package permission. `boot` names the widget setting and the read-only dataset/action variants used for the Unraid flash drive (`{ "setting": "bootAccess", "list": "list_boot", "info": "info_boot", "preview": "preview_boot", "download": "download_boot" }`); the UI offers Flash (/boot) only when the setting is true and the caller holds the permission, and core still checks both on every dataset and action. `explicit` means no access level holds the permission, not even Full access: it needs a permission group grant or an approved access request. A package that uses either sets `requires.api` to 31. |
 
 How to pick `requires.api`: take the highest level of any key you use. The table is the source. For a quick check, the
 repository's `src/lib/widgets/bundled-levels.test.ts` contains a function (`manifestLevel`) that computes the minimum for
