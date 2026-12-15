@@ -496,7 +496,8 @@ export async function provisionFromPackages(request: NextRequest, parsedBody?: R
       platform = recordPlatform.id;
       const provisioned = !!(row[3] && row[5] === `${row[0]}-${row[3]}`);
       if (provisioned) previousAccount = String(row[3]);
-      if (provisioned && body.service_account === undefined) service_account = String(row[3]);
+      // A host Bosun used to reach as root is migrated to the service account: root is never a service account name.
+      if (provisioned && String(row[3]) !== 'root' && body.service_account === undefined) service_account = String(row[3]);
       if (body.shell_account === undefined) shell_account = row[4] ? String(row[4]) : DEFAULT_SHELL_ACCOUNT;
     }
 
@@ -505,9 +506,7 @@ export async function provisionFromPackages(request: NextRequest, parsedBody?: R
     }
 
     const { adapter, section } = getProvisioningSection(platform);
-    // A package that declares `serviceAccount.adminAccount` has no separate service account: the privileged account
-    // is the administrator login itself (Unraid), so every step and the server record use that login.
-    const privilegedAccount = section.serviceAccount.adminAccount ? admin_username : service_account;
+    const privilegedAccount = service_account;
     if (!SERVICE_ACCOUNT_RE.test(privilegedAccount)) {
       return fail('service_account must be 1-20 characters (letters, digits, dot, dash, underscore)', 'VALIDATION_ERROR', 400);
     }
@@ -676,7 +675,8 @@ export async function provisionFromPackages(request: NextRequest, parsedBody?: R
       }
     }
 
-    if (testSuccess && targetServerId && previousAccount && previousAccount !== privilegedAccount) {
+    // A host Bosun used to reach as root is migrated silently: the admin login is never a "service account" to delete.
+    if (testSuccess && targetServerId && previousAccount && previousAccount !== privilegedAccount && previousAccount !== 'root') {
       const how = renderText(section.serviceAccount.removeAccountHint, baseValues({
         sshConfig, serviceAccount: privilegedAccount, shellAccount: DEFAULT_SHELL_ACCOUNT, hostname, port,
         extra: { previousAccount },
@@ -739,8 +739,7 @@ export async function provisionKeysFromPackages(request: NextRequest, parsedBody
 
   try {
     const { adapter, section } = getProvisioningSection(platform);
-    // Unraid has no separate service account: the keys live in the administrator login's authorized_keys.
-    const account = section.serviceAccount.adminAccount ? adminUser : parsed.value.serviceAccount;
+    const account = parsed.value.serviceAccount;
     const label = `${hostname}-${account}`;
     const row = await rqlite.query('SELECT public_key FROM ssh_keys WHERE id = ? AND name = ?', [keepKeyId, label]);
     const publicKey = row.values?.[0]?.[0] as string | undefined;

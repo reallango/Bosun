@@ -11,7 +11,7 @@ type Call = {
   text?: string;
   timeoutMs?: number;
   sql?: string;
-  /** The login a key-based command used (Unraid logs in as root). */
+  /** The login a key-based command used. */
   user?: string;
 };
 
@@ -21,7 +21,7 @@ interface HostOptions {
   prune?: 'ok' | 'fail' | 'restore';
   windowsDropped?: boolean;
   passwordAuth?: 'ok' | 'fail';
-  adminLogin?: 'ok' | 'fail';
+  adminGroup?: 'sudo' | 'wheel';
 }
 
 const h = vi.hoisted(() => ({
@@ -66,10 +66,11 @@ vi.mock('@/lib/ssh/admin-exec', async (importOriginal) => {
     sshExec: async (_config: unknown, command: unknown, opts?: { timeoutMs?: number }) => {
       const text = flatten(command);
       h.calls.push({ kind: 'exec', text, timeoutMs: opts?.timeoutMs });
-      if (text.includes('BOSUN_ADMIN_ROOT')) {
-        return h.options.adminLogin === 'fail'
-          ? { stdout: '', stderr: 'this login is uid 1000, not 0', exitCode: 1 }
-          : { stdout: 'BOSUN_ADMIN_ROOT\n', stderr: '', exitCode: 0 };
+      if (text.includes('BOSUN_KEY_INSTALLED')) {
+        return { stdout: 'BOSUN_UNRAID_PERSISTED=/boot/config/bosun\nBOSUN_SSHD_ADDED\nBOSUN_KEY_INSTALLED=/home/bosun-svc/.ssh/authorized_keys\n', stderr: '', exitCode: 0 };
+      }
+      if (text.includes('BOSUN_SUDOERS_PERSISTED')) {
+        return { stdout: 'BOSUN_SUDOERS_PERSISTED=/boot/config/bosun/service-account/bosun-svc.sudoers\n', stderr: '', exitCode: 0 };
       }
       if (text.includes('BOSUN_SHELL_OK')) {
         if (h.options.windowsDropped && text.includes('Bosun non-admin shell account')) {
@@ -89,7 +90,7 @@ vi.mock('@/lib/ssh/admin-exec', async (importOriginal) => {
         return h.options.passwordAuth === 'fail' ? { stdout: '', stderr: '', exitCode: 0 } : { stdout: 'OK\n', stderr: '', exitCode: 0 };
       }
       if (text.includes('$drop = @(')) return { stdout: 'BOSUN_REMOVED=1\n', stderr: '', exitCode: 0 };
-      if (text.includes('getent group sudo')) return { stdout: 'sudo\n', stderr: '', exitCode: 0 };
+      if (text.includes('getent group sudo')) return { stdout: `${h.options.adminGroup || 'sudo'}\n`, stderr: '', exitCode: 0 };
       if (text.includes('id bosun-svc')) return { stdout: 'MISSING\n', stderr: '', exitCode: 0 };
       return { stdout: '', stderr: '', exitCode: 0 };
     },
@@ -206,7 +207,7 @@ interface Recorded {
 
 async function run(mode: 'legacy' | 'package', requestBody: Record<string, unknown>, options: HostOptions = {}): Promise<Recorded> {
   const platform = typeof requestBody.platform === 'string' ? requestBody.platform : 'linux';
-  resetHost(platform === 'unraid' ? 'root' : 'bosun-svc', platform);
+  resetHost('bosun-svc', platform);
   h.mode = mode;
   h.options = options;
   const res = await provision(requestBody);
@@ -227,7 +228,7 @@ const keysBody = () => ({
 
 async function runKeys(mode: 'legacy' | 'package', requestBody: Record<string, unknown>): Promise<Recorded> {
   const platform = typeof requestBody.platform === 'string' ? requestBody.platform : 'linux';
-  resetHost(platform === 'unraid' ? 'root' : 'bosun-svc', platform);
+  resetHost('bosun-svc', platform);
   h.mode = mode;
   const res = await cleanKeys(requestBody);
   const json = await res.json();
@@ -401,11 +402,11 @@ describe('package provisioning matches the legacy path', () => {
 });
 
 /**
- * Unraid: the admin login is root and it IS the privileged account. The package says so with
- * `serviceAccount.adminAccount`, so the route must take the package path even while the stored mode is legacy, and
- * no separate service account may be created.
+ * Unraid: the same non-root service account as Linux (bosun-svc with passwordless sudo and the docker group), but the
+ * package forces the package path with `provisioning.mode: "package"` because its accounts must be rebuilt from the
+ * flash at every boot. A host Bosun used to reach as root is migrated: its old key is retired from root's file.
  */
-describe('Unraid provisioning uses the admin login as the privileged account', () => {
+describe('Unraid provisioning uses a non-root service account', () => {
   const unraidBody = (extra: Record<string, unknown> = {}) => ({
     server_id: 'srv1',
     admin_username: 'root',
@@ -414,58 +415,67 @@ describe('Unraid provisioning uses the admin login as the privileged account', (
     ...extra,
   });
 
-  it('runs the package sequence as root while the stored mode is legacy', async () => {
-    const out = await run('legacy', unraidBody({ create_shell_account: true }));
+  it('runs the package sequence for bosun-svc while the stored mode is legacy', async () => {
+    const out = await run('legacy', unraidBody({ create_shell_account: true }), { adminGroup: 'wheel' });
 
     expect(out.data.error).toBeUndefined();
     expect(out.data.test_success).toBe(true);
-    expect(out.data.service_account).toBe('root');
+    expect(out.data.service_account).toBe('bosun-svc');
     expect(out.data.shell_user).toBe('bosun-user');
-    expect(h.servers[0].ssh_user).toBe('root');
-    expect(h.sshKeys.some(key => key.name === 'host1.test-root')).toBe(true);
-    expect(h.sshKeys.some(key => key.name === 'host1.test-bosun-svc')).toBe(false);
+    expect(h.servers[0].ssh_user).toBe('bosun-svc');
+    expect(h.sshKeys.some(key => key.name === 'host1.test-bosun-svc')).toBe(true);
+    expect(h.sshKeys.some(key => key.name === 'host1.test-root')).toBe(false);
 
     const steps: string[] = out.data.steps;
     expect(steps).toContain('Admin SSH connection OK');
-    expect(steps).toContain('Using the administrator login root as the privileged account (Unraid has no separate service account)');
-    expect(steps).toContain('Public key installed for root (it persists in /boot/config/ssh/root)');
+    expect(steps).toContain('Created service account: bosun-svc');
+    expect(steps).toContain('Added service account to docker group');
+    expect(steps).toContain('Enabled passwordless sudo for the service account (checked with sudo -n)');
+    expect(steps).toContain('Public key installed');
     expect(steps).toContain('Key-based connection OK');
     expect(steps).toContain('Created the non-admin shell account bosun-user: no sudo, no Docker group, no password, key-only (verified by logging in as it)');
     expect(steps).toContain('Blocked port, agent, X11 and tunnel forwarding for bosun-user in sshd');
-    expect(steps.join('\n')).not.toMatch(/bosun-svc|service account bosun-svc/i);
-    // Order: admin login, key, key test, then the shell account.
-    expect(steps.indexOf('Public key installed for root (it persists in /boot/config/ssh/root)'))
-      .toBeLessThan(steps.indexOf('Key-based connection OK'));
-    expect(steps.indexOf('Key-based connection OK'))
-      .toBeLessThan(steps.indexOf('Created the non-admin shell account bosun-user: no sudo, no Docker group, no password, key-only (verified by logging in as it)'));
+    // The two Unraid-only messages: the flash record + boot hook, and the sshd AllowUsers edit.
+    expect(steps.join('\n')).toContain('installed the boot hook in /boot/config/go');
+    expect(steps.join('\n')).toContain('Added bosun-svc to the sshd AllowUsers line and reloaded sshd');
+    expect(steps.join('\n')).toContain('Saved the sudo rule to /boot/config/bosun/service-account');
 
     const text = h.calls.map(call => call.text || '').join('\n');
-    // The Unraid overrides ran, not the Linux files.
+    // The Unraid overrides ran, not the Linux files, and root keeps no Bosun key.
     expect(text).toContain('BOSUN_UNRAID_PERSISTED');
-    expect(text).toContain('BOSUN_KEY_INSTALLED');
-    expect(text).toContain('readlink -f "$d"');
+    expect(text).toContain('BOSUN_SUDOERS_PERSISTED');
+    expect(text).toContain('zz-bosun-');
+    expect(text).toContain('wheel');
     expect(text).not.toContain('BOSUN_SSHD_NOINCLUDE');
-    expect(text).toContain('getent passwd');
 
-    // The privileged login is root; only the shell verification uses the non-admin account.
+    // Root is the admin login only: no key-based command ever logs in as it.
     const logins = h.calls.filter(call => call.kind === 'execWithKey').map(call => call.user);
-    expect(logins).toContain('root');
+    expect(logins).toContain('bosun-svc');
     expect(logins).toContain('bosun-user');
-    expect(logins.filter(user => user !== 'root' && user !== 'bosun-user')).toEqual([]);
-    const keyTest = h.calls.filter(call => call.kind === 'execWithKey' && call.user === 'root');
-    expect(keyTest.length).toBeGreaterThan(0);
+    expect(logins).not.toContain('root');
   });
 
-  it('stops with ADMIN_ACCOUNT_NOT_ROOT when the admin login is not root', async () => {
-    const out = await run('legacy', unraidBody({ create_shell_account: true }), { adminLogin: 'fail' });
-    expect(out.data.code).toBe('ADMIN_ACCOUNT_NOT_ROOT');
-    expect(out.data.message).toContain('is not root on this host');
-    // The key this run generated is dropped; the host's earlier key row is untouched.
-    expect(h.sshKeys).toHaveLength(1);
-    expect(h.sshKeys[0].id).toBe('oldkey');
+  it('migrates a host Bosun used to reach as root: the old key leaves root\'s file', async () => {
+    resetHost('root', 'unraid');
+    h.mode = 'legacy';
+    const res = await provision(unraidBody({ create_shell_account: false }));
+    const json = await res.json();
+    const steps: string[] = json.data.steps;
+
+    // The old key was labeled <host>-root, so the record counts as Bosun-provisioned and is migrated.
+    expect(json.data.service_account).toBe('bosun-svc');
+    expect(h.servers[0].ssh_user).toBe('bosun-svc');
+    expect(steps.join('\n')).toContain('Retired the previous Bosun key for root on this host');
+    // Root is never reported as an old service account to delete.
+    expect(steps.join('\n')).not.toContain('The old service account "root"');
+    // The key is retired from root's home, resolved through getent (/root, not /home/root).
+    const remove = h.calls.filter(call => (call.text || '').includes('KEEP=')).map(call => call.text || '');
+    expect(remove).toHaveLength(1);
+    expect(remove[0]).toContain('getent passwd');
+    expect(remove[0]).not.toContain('/home/root');
   });
 
-  it('cleans up keys in root\'s authorized_keys in legacy mode', async () => {
+  it('retires the old key in the account\'s own file in the keys flow', async () => {
     const out = await runKeys('legacy', {
       ...keysBody(),
       platform: 'unraid',
@@ -474,7 +484,7 @@ describe('Unraid provisioning uses the admin login as the privileged account', (
     expect(out.data.removed).toBe(1);
     const text = h.calls.map(call => call.text || '').join('\n');
     expect(text).toContain('getent passwd');
-    expect(text).toContain('host1.test-root');
+    expect(text).toContain('host1.test-bosun-svc');
     expect(text).not.toContain('/home/root');
   });
 });

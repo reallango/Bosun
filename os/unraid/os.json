@@ -2,35 +2,162 @@
   "schema": 1,
   "id": "unraid",
   "name": "Unraid",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "requires": { "api": 5 },
   "extends": "linux",
   "family": "posix",
   "label": "Unraid",
   "icon": "terminal",
   "adminHint": "root (Unraid's only admin login)",
-  "provisionNote": "Unraid hosts are provisioned over SSH as root: the Bosun key goes into /boot/config/ssh/root, and the non-admin shell account is rebuilt at every boot from /boot/config/bosun.",
+  "provisionNote": "Unraid hosts are provisioned over SSH as root, but Bosun does not use root: it creates the same non-root service account as on the other platforms (sudo through wheel, plus the docker group) and a non-admin shell account. Unraid runs from RAM, so both accounts are recorded in /boot/config/bosun and rebuilt at every boot by /boot/config/bosun/restore-accounts.sh (installed in /boot/config/go).",
   "provisioning": {
     "api": 1,
+    "mode": "package",
     "serviceAccount": {
-      "adminAccount": true,
-      "removeAccountHint": "Unraid has no separate service account any more (Bosun logs in as {{adminUser}}): delete it with userdel -r {{previousAccount}} and remove its key from /home/{{previousAccount}}/.ssh/authorized_keys. {{adminUser}}'s own keys are in /boot/config/ssh/root/authorized_keys.",
+      "removeAccountHint": "on the host, run userdel -r {{previousAccount}}, delete /etc/sudoers.d/zz-bosun-{{previousAccount:safe}}, and remove {{previousAccount}} from the AllowUsers line of /etc/ssh/sshd_config; on the flash delete /boot/config/bosun/service-account/{{previousAccount}}.conf, {{previousAccount}}.authorized_keys and {{previousAccount}}.sudoers, and if no other account is recorded there, also the BOSUN-ACCOUNTS block in /boot/config/go",
       "actions": [
         {
-          "id": "admin-login",
-          "file": "provision/service-admin-login.sh",
+          "id": "admin-group",
+          "file": "provision/service-admin-group.sh",
           "as": "none",
-          "timeoutMs": 30000,
+          "timeoutMs": 120000,
+          "capture": {
+            "name": "adminGroup",
+            "regex": "^(sudo|wheel)$"
+          },
+          "derive": {
+            "groupFlag": "-G {{adminGroup}} "
+          }
+        },
+        {
+          "id": "account-check",
+          "file": "provision/service-account-check.sh",
+          "as": "none",
+          "timeoutMs": 120000,
           "outcomes": [
             {
-              "when": { "exitCode": 0 },
+              "when": {
+                "stdoutIncludes": "EXISTS"
+              },
               "level": "step",
-              "text": "Using the administrator login {{adminUser}} as the privileged account (Unraid has no separate service account)"
+              "text": "Service account exists: {{serviceAccount}}"
+            }
+          ]
+        },
+        {
+          "id": "create",
+          "file": "provision/service-create.sh",
+          "as": "none",
+          "timeoutMs": 120000,
+          "when": {
+            "from": "account-check",
+            "stdoutNotIncludes": "EXISTS"
+          },
+          "outcomes": [
+            {
+              "when": {
+                "exitCode": 0
+              },
+              "level": "step",
+              "text": "Created service account: {{serviceAccount}}"
+            },
+            {
+              "when": {
+                "stderrIncludes": "already exists"
+              },
+              "level": "step",
+              "text": "Created service account: {{serviceAccount}}"
             },
             {
               "level": "fatal",
-              "code": "ADMIN_ACCOUNT_NOT_ROOT",
-              "text": "{{adminUser}} is not root on this host ({{stderrOrStdoutOrExit}}). Unraid allows only root to log in over SSH, so add the host with admin_username root."
+              "code": "ACCOUNT_CREATE_FAILED",
+              "text": "Failed to create account: {{stderrSudo}}"
+            }
+          ]
+        },
+        {
+          "id": "unlock",
+          "file": "provision/service-unlock.sh",
+          "as": "root",
+          "timeoutMs": 120000,
+          "outcomes": [
+            {
+              "when": {
+                "exitCode": 0
+              },
+              "level": "silent"
+            },
+            {
+              "level": "warning",
+              "text": "Could not unlock the service account for key login ({{stderrSudoOrExit}})"
+            }
+          ]
+        },
+        {
+          "id": "docker-group",
+          "file": "provision/service-docker-group.sh",
+          "as": "root",
+          "timeoutMs": 120000,
+          "outcomes": [
+            {
+              "when": {
+                "exitCode": 0
+              },
+              "level": "step",
+              "text": "Added service account to docker group"
+            },
+            {
+              "when": {
+                "exitCode": 3
+              },
+              "level": "warning",
+              "text": "Docker is not set up on this host (no docker group), so the service account was not added to it. Docker widgets will not work until Docker is installed; run Provision again afterwards."
+            },
+            {
+              "level": "warning",
+              "text": "Could not add the service account to the docker group ({{stderrSudoOrExit}}). Docker widgets may not work."
+            }
+          ]
+        },
+        {
+          "id": "sudoers",
+          "file": "provision/service-sudoers.sh",
+          "as": "root",
+          "timeoutMs": 120000,
+          "outcomes": [
+            {
+              "when": {
+                "exitCode": 0
+              },
+              "level": "step",
+              "text": "Enabled passwordless sudo for the service account (checked with sudo -n)"
+            },
+            {
+              "when": {
+                "exitCode": 4
+              },
+              "level": "warning",
+              "text": "Installed the sudo rule, but sudo -n still asks the service account for a password (another rule in /etc/sudoers or /etc/sudoers.d wins); restart, shut down and OS updates need it"
+            },
+            {
+              "level": "warning",
+              "text": "Could not enable passwordless sudo ({{stderrSudoOrExit}}); restart, shut down and OS updates need it"
+            }
+          ],
+          "onSuccess": [
+            {
+              "when": {
+                "stdoutIncludes": "BOSUN_SUDOERS_PERSISTED"
+              },
+              "level": "step",
+              "text": "Saved the sudo rule to /boot/config/bosun/service-account so it is reinstalled after a reboot (only after visudo accepts it)"
+            },
+            {
+              "when": {
+                "stdoutIncludes": "BOSUN_SUDOERS_NOT_PERSISTED"
+              },
+              "level": "warning",
+              "text": "Could not save the sudo rule to /boot, so passwordless sudo is gone after the next reboot until Provision runs again ({{stderrTrim}})"
             }
           ]
         },
@@ -41,14 +168,46 @@
           "timeoutMs": 120000,
           "outcomes": [
             {
-              "when": { "exitCode": 0 },
+              "when": {
+                "exitCode": 0
+              },
               "level": "step",
-              "text": "Public key installed for {{account}} (it persists in /boot/config/ssh/root)"
+              "text": "Public key installed"
             },
             {
               "level": "fatal",
               "code": "KEY_INSTALL_FAILED",
               "text": "Failed to install key: {{stderrSudo}}"
+            }
+          ],
+          "onSuccess": [
+            {
+              "when": {
+                "stdoutIncludes": "BOSUN_UNRAID_PERSISTED"
+              },
+              "level": "step",
+              "text": "Recorded {{serviceAccount}} in /boot/config/bosun and installed the boot hook in /boot/config/go: the service account and the shell account are rebuilt after every reboot"
+            },
+            {
+              "when": {
+                "stdoutIncludes": "BOSUN_UNRAID_NO_HOOK"
+              },
+              "level": "warning",
+              "text": "Could not install the boot hook in /boot/config/go ({{stderrTrim}}), so both accounts are gone after the next reboot until Provision runs again"
+            },
+            {
+              "when": {
+                "stdoutIncludes": "BOSUN_SSHD_ADDED"
+              },
+              "level": "step",
+              "text": "Added {{serviceAccount}} to the sshd AllowUsers line and reloaded sshd"
+            },
+            {
+              "when": {
+                "stdoutIncludes": "BOSUN_SSHD_UNCHANGED"
+              },
+              "level": "warning",
+              "text": "sshd was not changed for {{serviceAccount}} (the new sshd_config did not validate, so the file was restored); Unraid lists AllowUsers, so the key login fails until the account is named there"
             }
           ]
         }

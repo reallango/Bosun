@@ -89,8 +89,8 @@ describe('OS package validation: extends', () => {
   it('merges provisioning step by step instead of replacing the parent section', () => {
     const childProvisioning = {
       api: 1,
+      mode: 'package',
       serviceAccount: {
-        adminAccount: true,
         removeAccountHint: 'nothing to remove',
         actions: [{ id: 'only', command: 'true', timeoutMs: 1000 }],
       },
@@ -101,10 +101,11 @@ describe('OS package validation: extends', () => {
     expect(merged.connectTest).toEqual(linuxManifest.provisioning.connectTest);
     expect(merged.shellAccount).toEqual(linuxManifest.provisioning.shellAccount);
     expect(merged.keyRemove).toEqual(linuxManifest.provisioning.keyRemove);
-    expect(merged.serviceAccount.adminAccount).toBe(true);
+    expect(merged.serviceAccount.removeAccountHint).toBe('nothing to remove');
     expect(merged.serviceAccount.actions.map((a: { id: string }) => a.id)).toEqual(['only']);
-    // The parent's own section is untouched.
-    expect(linuxManifest.provisioning.serviceAccount.adminAccount).toBeUndefined();
+    // A section the child does not touch comes from the parent, and the parent itself is untouched.
+    expect(merged.keyPrune).toEqual(linuxManifest.provisioning.keyPrune);
+    expect((linuxManifest.provisioning as { mode?: string }).mode).toBeUndefined();
   });
 
   it('keeps a section the child defines itself', () => {
@@ -201,7 +202,8 @@ describe('the adapter inherits from its parent', () => {
       if (key === 'serviceAccount') continue;
       expect(mergedSteps[key], key).toEqual(parentSteps[key]);
     }
-    expect((mergedSteps.serviceAccount as { adminAccount?: boolean }).adminAccount).toBe(true);
+    expect((mergedSteps.serviceAccount as { actions: unknown[] }).actions).toHaveLength(7);
+    expect((mergedSteps as { mode?: string }).mode).toBe('package');
     expect(unraidManifest.power).toEqual(linuxManifestValue.power);
     expect(unraidManifest.wol).toEqual(linuxManifestValue.wol);
     expect(unraidManifest.detect).toEqual(linuxManifestValue.detect);

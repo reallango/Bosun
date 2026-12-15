@@ -11,8 +11,9 @@
  *  2  the canonical `load` probe section (1, 5 and 15 minute load average), so an imported OS can report load.
  *  3  `provisioning.elevation`: how a non-root admin becomes root during provisioning (sudo, doas, ...).
  *  4  `extends`: an OS package inherits sections and files from one parent package (one level only).
- *  5  `provisioning.serviceAccount.adminAccount`: the privileged account is the admin login, so no separate
- *     service account is created (Unraid); `provisioning` merges step by step with the parent's section.
+ *  5  `provisioning.mode: "package"`: the platform can only be provisioned by the package path, whatever
+ *     `os.provisioning_mode` says (Unraid rebuilds its accounts from the flash at every boot); `provisioning`
+ *     also merges step by step with the parent's section.
  */
 
 /** The OS package API level of this Bosun. */

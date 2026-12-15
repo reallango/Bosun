@@ -1,7 +1,7 @@
 /**
- * The Unraid package as provisioning uses it: the child files win over Linux's, Linux itself is untouched, the
- * service side logs in as root (no bosun-svc), and every script the manifest names renders with the real renderer
- * and runs with `sh` against a sandbox whose `getent`, `id`, `chown` and `sshd` are stubs.
+ * The Unraid package as provisioning uses it: the same non-root service account as Linux, the child files that make it
+ * survive a reboot win over Linux's, Linux itself is untouched, and every script the manifest names renders with the
+ * real renderer.
  *
  * NOT verified on a real Unraid host.
  */
@@ -26,11 +26,12 @@ const linux = () => loadImageOsPackages().find(p => p.id === 'linux')!;
 
 interface Steps {
   api: number;
-  serviceAccount: { adminAccount?: boolean; actions: { id: string }[] };
-  connectTest: unknown;
-  serviceKeyTest: unknown;
+  mode?: string;
+  serviceAccount: { removeAccountHint: string; actions: { id: string; file?: string }[] };
+  connectTest: { file: string };
+  serviceKeyTest: { file: string };
   shellAccount: { file: string };
-  shellVerify: unknown;
+  shellVerify: { file: string };
   keyPrune: { file: string };
   keyRemove: { file: string };
 }
@@ -46,23 +47,32 @@ describe('the Unraid package overrides the Linux provisioning files', () => {
     const linuxShell = readOsFile('linux', 'provision/shell-account.sh');
     expect(linuxShell).toContain('BOSUN_SSHD_NOINCLUDE');
     expect(linuxShell).not.toContain('BOSUN_ROOT');
-    for (const file of ['provision/key-prune.sh', 'provision/key-remove.sh', 'provision/service-install-key.sh']) {
+    for (const file of [
+      'provision/key-prune.sh', 'provision/key-remove.sh', 'provision/service-install-key.sh',
+      'provision/service-sudoers.sh',
+    ]) {
       expect(readOsFile('unraid', file), file).not.toBe(readOsFile('linux', file));
+    }
+    // The key scripts resolve the home through getent, so they also work for root (/root, a symlink into /boot).
+    for (const file of ['provision/key-prune.sh', 'provision/key-remove.sh']) {
+      expect(readOsFile('unraid', file), file).toContain('getent passwd');
       expect(readOsFile('linux', file), file).toContain('/home/{{account}}');
     }
   });
 
-  it('keeps the Linux steps it does not override and merges its own service account step', () => {
+  it('creates the same non-root service account as Linux and forces the package path', () => {
     const manifest = unraid().manifest;
     expect(manifest.extends).toBe('linux');
-    expect(manifest.version).toBe('1.1.0');
+    expect(manifest.version).toBe('1.2.0');
     expect(manifest.requires.api).toBe(5);
     const p = stepsOf(manifest);
     const parent = stepsOf(linux().manifest);
     expect(p.api).toBe(1);
-    expect(p.serviceAccount.adminAccount).toBe(true);
-    expect(p.serviceAccount.actions.map(a => a.id)).toEqual(['admin-login', 'install-key']);
-    // Everything the child did not name comes from Linux, step by step.
+    expect(p.mode).toBe('package');
+    // The Linux steps in the Linux order: nothing about the account model changes, only where it is kept.
+    expect(p.serviceAccount.actions.map(a => a.id)).toEqual(parent.serviceAccount.actions.map(a => a.id));
+    expect(p.serviceAccount.actions.map(a => a.file)).toEqual(parent.serviceAccount.actions.map(a => a.file));
+    // The steps the child does not name come from Linux.
     expect(p.connectTest).toEqual(parent.connectTest);
     expect(p.serviceKeyTest).toEqual(parent.serviceKeyTest);
     expect(p.shellAccount).toEqual(parent.shellAccount);
@@ -70,16 +80,21 @@ describe('the Unraid package overrides the Linux provisioning files', () => {
     expect(p.shellVerify).toEqual(parent.shellVerify);
     expect(p.keyPrune.file).toBe('provision/key-prune.sh');
     expect(p.keyRemove.file).toBe('provision/key-remove.sh');
-    expect(parent.serviceAccount.adminAccount).toBeUndefined();
+    // Only the removal hint is Unraid's, and it names the flash records too.
+    expect(p.serviceAccount.removeAccountHint).not.toBe(parent.serviceAccount.removeAccountHint);
+    expect(p.serviceAccount.removeAccountHint).toContain('/boot/config/bosun/service-account/');
+    expect(p.serviceAccount.removeAccountHint).toContain('zz-bosun-');
+    expect((parent as { mode?: string }).mode).toBeUndefined();
   });
 
   it('only Unraid needs the package provisioning path', () => {
     expect(packageOnlyProvisioning('unraid')).toBe(true);
     expect(packageOnlyProvisioning('linux')).toBe(false);
+    expect(packageOnlyProvisioning('windows')).toBe(false);
     expect(packageOnlyProvisioning(null)).toBe(false);
   });
 
-  it('ships every file the manifest names', () => {
+  it('ships every file the manifest names, in the package or in the parent', () => {
     const named: string[] = [];
     const walk = (value: unknown) => {
       if (Array.isArray(value)) return value.forEach(walk);
@@ -91,22 +106,27 @@ describe('the Unraid package overrides the Linux provisioning files', () => {
     };
     walk(stepsOf(unraid().manifest));
     expect(named).toEqual(expect.arrayContaining([
-      'provision/connect-test.sh', 'provision/service-key-test.sh', 'provision/service-admin-login.sh',
-      'provision/service-install-key.sh', 'provision/shell-account.sh', 'provision/shell-verify.sh',
-      'provision/key-prune.sh', 'provision/key-remove.sh',
+      'provision/connect-test.sh', 'provision/service-key-test.sh', 'provision/service-admin-group.sh',
+      'provision/service-account-check.sh', 'provision/service-create.sh', 'provision/service-unlock.sh',
+      'provision/service-docker-group.sh', 'provision/service-sudoers.sh', 'provision/service-install-key.sh',
+      'provision/shell-account.sh', 'provision/shell-verify.sh', 'provision/key-prune.sh', 'provision/key-remove.sh',
     ]));
     for (const file of named) expect(() => readOsFile('unraid', file), file).not.toThrow();
+    // The Unraid-only scripts exist in the child; the rest come from Linux unchanged.
+    for (const file of ['provision/service-sudoers.sh', 'provision/service-install-key.sh']) {
+      expect(() => fs.accessSync(path.join(process.cwd(), 'os/unraid', file)), file).not.toThrow();
+    }
   });
 
   it('renders every Unraid provisioning script with the real renderer', () => {
     const values = {
-      shellAccount: 'bosun-user', privilegedAccount: 'root', account: 'root', publicKey: KEY,
+      shellAccount: 'bosun-user', privilegedAccount: 'bosun-svc', account: 'bosun-svc', publicKey: KEY,
       publicKeyBody: 'AAAAC3NzaC1lZDI1NTE5AAAAIBosunTestKey000000000000000000000000',
-      bodies: ['AAAAOldKey'], replaceKeys: true, requireKeep: true, label: 'host-root', accountSuffix: '-root',
+      bodies: ['AAAAOldKey'], replaceKeys: true, requireKeep: true, label: 'host-bosun-svc', accountSuffix: '-bosun-svc',
       adminUser: 'root', hostname: 'host', port: 22,
     };
     for (const file of [
-      'provision/shell-account.sh', 'provision/service-admin-login.sh', 'provision/service-install-key.sh',
+      'provision/shell-account.sh', 'provision/service-sudoers.sh', 'provision/service-install-key.sh',
       'provision/key-prune.sh', 'provision/key-remove.sh',
     ]) {
       const text = renderScript(readOsFile('unraid', file), values);
@@ -154,36 +174,11 @@ esac`);
 const run = (sb: { env: NodeJS.ProcessEnv }, script: string) =>
   spawnSync('sh', ['-c', script], { env: sb.env, encoding: 'utf8', timeout: 60000 });
 
-describe('the service side logs in as root', () => {
-  it('writes the key through the /root/.ssh symlink into /boot/config/ssh/root', () => {
+describe('the migration retires the old key from root\'s file', () => {
+  it('writes through the /root/.ssh symlink into /boot/config/ssh/root', () => {
     const sb = sandbox();
     fs.mkdirSync(path.join(sb.root, 'root'), { recursive: true });
     sb.write('boot/config/ssh/root/authorized_keys', 'ssh-ed25519 AAAAExisting existing\n');
-    fs.symlinkSync(path.join(sb.root, 'boot/config/ssh/root'), path.join(sb.root, 'root/.ssh'));
-    const script = renderScript(readOsFile('unraid', 'provision/service-install-key.sh'), { account: 'root', publicKey: KEY });
-    const r = run(sb, script);
-    expect(r.stderr).toBe('');
-    expect(r.status).toBe(0);
-    expect(fs.lstatSync(path.join(sb.root, 'root/.ssh')).isSymbolicLink()).toBe(true);
-    expect(sb.file('boot/config/ssh/root/authorized_keys')).toBe(`ssh-ed25519 AAAAExisting existing\n${KEY}\n`);
-    // Idempotent: a second run does not add the key twice.
-    expect(run(sb, script).status).toBe(0);
-    expect(sb.file('boot/config/ssh/root/authorized_keys')).toBe(`ssh-ed25519 AAAAExisting existing\n${KEY}\n`);
-  });
-
-  it('accepts root and refuses any other login', () => {
-    const script = fs.readFileSync(path.join(process.cwd(), 'os/unraid/provision/service-admin-login.sh'), 'utf8');
-    const sb = sandbox();
-    expect(run(sb, script).status).toBe(0);
-    const other = run(sb, `id() { echo 1000; }\n${script}`);
-    expect(other.status).toBe(1);
-    expect(other.stderr).toContain('not 0');
-  });
-
-  it('prunes and removes keys in root\'s authorized_keys through the symlink', () => {
-    const sb = sandbox();
-    fs.mkdirSync(path.join(sb.root, 'root'), { recursive: true });
-    fs.mkdirSync(path.join(sb.root, 'boot/config/ssh/root'), { recursive: true });
     fs.symlinkSync(path.join(sb.root, 'boot/config/ssh/root'), path.join(sb.root, 'root/.ssh'));
     const body = 'AAAAC3NzaC1lZDI1NTE5AAAAIBosunTestKey000000000000000000000000';
     sb.write('boot/config/ssh/root/authorized_keys', [
@@ -210,5 +205,7 @@ describe('the service side logs in as root', () => {
     expect(r2.status).toBe(0);
     expect(r2.stdout).toContain('BOSUN_REMOVED=1');
     expect(sb.file('boot/config/ssh/root/authorized_keys')).toBe(`ssh-ed25519 ${body} host-root\n`);
+    // The retired key is kept next to the file, like on Linux.
+    expect(sb.file('boot/config/ssh/root/authorized_keys.bosun-bak')).toContain('AAAAOldKey000000000000000000000000000000000000000');
   });
 });

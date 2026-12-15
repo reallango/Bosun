@@ -240,13 +240,11 @@ Both forms are templates (section 4.5). `timeoutMs` is positive and at most 6000
 optional `when`, an optional `capture`, an optional `derive`, optional `outcomes` and optional `onSuccess`. The core
 example uses `admin-group`, `account-check`, `create`, `unlock`, `docker-group`, `sudoers` and `install-key`.
 
-`serviceAccount.adminAccount` (optional, `true`/`false`, OS API level 5) says the privileged account **is** the
-administrator login: core then runs every privileged step as `{{privilegedAccount}}` = the admin user, records that
-login as the server's `ssh_user`, and labels the key `<host>-<admin>`. No separate service account is created, so the
-`actions` list only has to prove the login is usable and install the key. The non-admin shell account
-(`shellAccount`) is still created. Unraid is the example (`os/unraid/os.json`): its sshd allows only `root`. A
-package that sets the flag is always provisioned by the package path, whatever `os.provisioning_mode` says, because
-the legacy path can only create a separate service account.
+`provisioning.mode` (optional, only the value `"package"`, OS API level 5) says the legacy generators cannot
+provision this platform at all, so the package path is always used, whatever `os.provisioning_mode` says. Unraid is
+the example (`os/unraid/os.json`): it runs from RAM, so its accounts have to be recorded on the flash and rebuilt at
+every boot by a script the package installs in `/boot/config/go`, which the legacy generators cannot express. The
+account model itself does not change: the service account and the non-admin shell account are the same as on Linux.
 
 - `when` conditions: `from` (a previous action id), `exitCode`, `exitCodeNot`, `stdoutIncludes`,
   `stdoutNotIncludes`, `stdoutMatches`, `stderrIncludes`, `connectionLost`, `removedAtLeast`, `lookalikeAtLeast`,
@@ -469,9 +467,8 @@ verdict. It can only provide the files and data described here.
 
 `requires.api` is the OS package API level, separate from the widget API level. This Bosun is level **5**
 (`OS_API_LEVEL` in `src/lib/os/api-level.js`). Level 1 is the original format; level 2 adds the canonical `load`
-section; level 3 adds `provisioning.elevation`; level 4 adds `extends`; level 5 adds
-`provisioning.serviceAccount.adminAccount` and the step-by-step merge of `provisioning` between a child and its
-parent. A package that needs a higher level is refused at import with a clear
+section; level 3 adds `provisioning.elevation`; level 4 adds `extends`; level 5 adds `provisioning.mode` and the
+step-by-step merge of `provisioning` between a child and its parent. A package that needs a higher level is refused at import with a clear
 "update Bosun first" message. The image's built-ins are validated against the same level.
 
 On a cluster, the seed and install compare the package's `requires.api` with the **lowest voter's** reported OS API

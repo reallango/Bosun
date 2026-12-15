@@ -13,6 +13,11 @@ die() { echo "$2" >&2; exit "$1"; }
 case "$U" in ''|*[!a-z0-9_-]*) die 20 "refusing to create an account with an unsafe name" ;; esac
 mkdir -p "$CONF" "$STATE" || die 15 "could not create $STATE (is /boot writable?)"
 
+if [ -s "$RESTORE" ]; then
+  # The service-account step writes the same script with a branch for its own kind; reuse it instead of overwriting.
+  BOSUN_ACCOUNTS_LIB=1; export BOSUN_ACCOUNTS_LIB
+  . "$RESTORE" || die 15 "could not load $RESTORE"
+else
 cat > "$RESTORE" <<'BOSUN_RESTORE_EOF'
 #!/bin/sh
 # Bosun: rebuild the non-admin shell accounts recorded in /boot/config/bosun/shell-account on this Unraid host.
@@ -40,17 +45,10 @@ bosun_have_group() {
   else grep -q "^$1:" "$ETC/group" 2>/dev/null; fi
 }
 
-bosun_pick_uid() {
-  _u=1001
-  while [ "$_u" -le 60000 ]; do
-    if ! bosun_uid_taken "$_u" && ! grep -qxs "uid=$_u" "$STATE"/*.conf 2>/dev/null; then echo "$_u"; return 0; fi
-    _u=$((_u + 1))
-  done
-  return 1
-}
 
+# $5 is 1 for the shell account, which must never keep an admin-like group.
 bosun_account_create() {
-  _u=$1; _uid=$2; _grp=$3; _shl=$4
+  _u=$1; _uid=$2; _grp=$3; _shl=$4; _strip=$5
   [ -n "$_shl" ] || _shl=/bin/sh
   [ -x "$_shl" ] || _shl=/bin/sh
   _home=$HOME_ROOT/$_u
@@ -62,9 +60,11 @@ bosun_account_create() {
     if [ -n "$_grp" ] && bosun_have_group "$_grp"; then set -- "$@" -g "$_grp"; fi
     useradd "$@" "$_u" || return 11
   fi
-  for _g in $ADMIN_GROUPS; do
-    if bosun_have_group "$_g"; then gpasswd -d "$_u" "$_g" >/dev/null 2>&1; fi
-  done
+  if [ "$_strip" = 1 ]; then
+    for _g in $ADMIN_GROUPS; do
+      if bosun_have_group "$_g"; then gpasswd -d "$_u" "$_g" >/dev/null 2>&1; fi
+    done
+  fi
   usermod -p '*' "$_u" || return 12
   mkdir -p "$_home/.ssh" || return 13
   chmod 755 "$_home" 2>/dev/null
@@ -75,7 +75,7 @@ bosun_account_create() {
 }
 
 bosun_install_keys() {
-  _u=$1; _home=$HOME_ROOT/$_u; _ak=$_home/.ssh/authorized_keys; _src=$STATE/$_u.authorized_keys
+  _u=$1; _state=$2; _home=$HOME_ROOT/$_u; _ak=$_home/.ssh/authorized_keys; _src=$_state/$_u.authorized_keys
   mkdir -p "$_home/.ssh" || return 14
   if [ -f "$_src" ]; then cat "$_src" > "$_ak" || return 14; else : > "$_ak" || return 14; fi
   chmod 700 "$_home/.ssh" 2>/dev/null
@@ -88,8 +88,8 @@ bosun_install_keys() {
 bosun_account_apply() {
   _u=$1; _c=$STATE/$_u.conf
   [ -f "$_c" ] || return 10
-  bosun_account_create "$_u" "$(bosun_conf "$_c" uid)" "$(bosun_conf "$_c" group)" "$(bosun_conf "$_c" shell)" || return $?
-  bosun_install_keys "$_u" || return $?
+  bosun_account_create "$_u" "$(bosun_conf "$_c" uid)" "$(bosun_conf "$_c" group)" "$(bosun_conf "$_c" shell)" 1 || return $?
+  bosun_install_keys "$_u" "$STATE" || return $?
   return 0
 }
 
@@ -194,6 +194,16 @@ BOSUN_RESTORE_EOF
 chmod 755 "$RESTORE" 2>/dev/null
 BOSUN_ACCOUNTS_LIB=1; export BOSUN_ACCOUNTS_LIB
 . "$RESTORE" || die 15 "could not load $RESTORE"
+fi
+
+bosun_pick_uid() {
+  _u=1001
+  while [ "$_u" -le 60000 ]; do
+    if ! bosun_uid_taken "$_u" && ! grep -qxs "uid=$_u" "$STATE"/*.conf "$CONF/service-account"/*.conf 2>/dev/null; then echo "$_u"; return 0; fi
+    _u=$((_u + 1))
+  done
+  return 1
+}
 
 sh_path=${BOSUN_ACCOUNT_SHELL:-}
 if [ -z "$sh_path" ]; then sh_path=/bin/sh; [ -x /bin/bash ] && sh_path=/bin/bash; fi
@@ -222,7 +232,7 @@ awk -v b="$MARK_BEGIN" -v e="$MARK_END" '$0==b {s=1; next} s && $0==e {s=0; next
 pos=$(awk '/emhttp/ {n=NR} END {print n+0}' "$t1")
 write_block() {
   printf '%s\n' "$MARK_BEGIN"
-  printf '%s\n' '# Recreate the Bosun non-admin shell account(s) recorded in /boot/config/bosun/shell-account.'
+  printf '%s\n' '# Recreate the Bosun accounts recorded in /boot/config/bosun (shell-account and service-account).'
   printf '%s\n' 'if [ -f /boot/config/bosun/restore-accounts.sh ]; then /bin/sh /boot/config/bosun/restore-accounts.sh >/dev/null 2>&1; fi'
   printf '%s\n' "$MARK_END"
 }
@@ -239,7 +249,7 @@ write_block() {
 cat "$t2" > "$GO" || { rm -f "$t1" "$t2"; die 16 "could not write $GO"; }
 rm -f "$t1" "$t2"
 
-rc=0; bosun_account_create "$U" "$uid" "$grp" "$sh_path" || rc=$?
+rc=0; bosun_account_create "$U" "$uid" "$grp" "$sh_path" 1 || rc=$?
 case "$rc" in
   0) : ;;
   11) die 11 "useradd failed for $U" ;;

@@ -81,7 +81,7 @@ describe('the provisioning manifest validator', () => {
     expect(validateProvisioningSection(manifest)).toBeNull();
   });
 
-  it('accepts the Unraid manifest (child files, merged steps) and checks adminAccount', () => {
+  it('accepts the Unraid manifest (child files, merged steps) and checks provisioning.mode', () => {
     const manifest = JSON.parse(readOsFile('unraid', 'os.json'));
     const merged = {
       ...JSON.parse(readOsFile('linux', 'os.json')),
@@ -90,8 +90,8 @@ describe('the provisioning manifest validator', () => {
     };
     expect(validateProvisioningSection(merged, { readFile: (rel: string) => readOsFile('unraid', rel) })).toBeNull();
     const bad = JSON.parse(JSON.stringify(merged));
-    bad.provisioning.serviceAccount.adminAccount = 'yes';
-    expect(validateProvisioningSection(bad)).toMatch(/adminAccount must be true or false/);
+    bad.provisioning.mode = 'legacy';
+    expect(validateProvisioningSection(bad)).toMatch(/provisioning\.mode must be "package" when set/);
   });
 
   it('rejects a missing script file', () => {

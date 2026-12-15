@@ -31,12 +31,12 @@ export async function getProvisioningMode(): Promise<ProvisioningMode> {
 
 /**
  * Whether the OS package for a platform can only be provisioned by the package path: it declares
- * `provisioning.serviceAccount.adminAccount`, so the privileged account is the administrator login itself and the
- * legacy path (which creates a separate service account) would do the wrong thing on that host.
+ * `provisioning.mode: "package"` because the legacy generators cannot express it (Unraid rebuilds its accounts from
+ * the flash at every boot, so only the package's own scripts know how).
  */
 export function packageOnlyProvisioning(platform: string | null | undefined): boolean {
   const manifest = findAdapter(platform)?.manifest as { provisioning?: ProvisioningManifest } | undefined;
-  return manifest?.provisioning?.serviceAccount?.adminAccount === true;
+  return manifest?.provisioning?.mode === 'package';
 }
 
 /**
