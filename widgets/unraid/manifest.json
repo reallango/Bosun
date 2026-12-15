@@ -1,0 +1,799 @@
+{
+  "schema": 1,
+  "id": "unraid",
+  "name": "Unraid",
+  "version": "1.0.0",
+  "description": "What Bosun is blind to on an Unraid host: array state, disks, parity, shares and the UPS, read from Unraid's RAM state files and the flash parity log.",
+  "author": "Bosun",
+  "requires": {
+    "api": 26
+  },
+  "permissions": [
+    {
+      "id": "unraid.view",
+      "label": "See the Unraid array",
+      "description": "See the Unraid widget: array state, disks, parity, shares and UPS. It reads Unraid's state files and never wakes a disk.",
+      "group": "Unraid",
+      "defaultLevel": "viewer",
+      "risk": "low",
+      "scope": "server"
+    }
+  ],
+  "widgets": [
+    {
+      "type": "unraid",
+      "display_name": "Unraid",
+      "description": "Array state, disks, parity, shares and UPS of an Unraid host",
+      "icon": "hard-drive",
+      "category": "system",
+      "default_size": {
+        "w": 8,
+        "h": 4
+      },
+      "min_size": {
+        "w": 3,
+        "h": 3
+      },
+      "max_size": {
+        "w": 12,
+        "h": 10
+      },
+      "phone_height": 6,
+      "refresh_interval": 60,
+      "supports": [
+        "unraid"
+      ],
+      "spec": {
+        "version": 2,
+        "scripts": {
+          "overview": {
+            "as": "service",
+            "timeoutSec": 30,
+            "files": {
+              "unraid": "scripts/overview.sh"
+            },
+            "include": {
+              "unraid": [
+                "scripts/lib/common.sh"
+              ]
+            }
+          },
+          "summary": {
+            "as": "service",
+            "timeoutSec": 30,
+            "files": {
+              "unraid": "scripts/summary.sh"
+            },
+            "include": {
+              "unraid": [
+                "scripts/lib/common.sh"
+              ]
+            }
+          }
+        },
+        "data": {
+          "source": "command",
+          "as": "service",
+          "command": "",
+          "script": "overview",
+          "parse": "json",
+          "cacheSec": 60,
+          "timeoutSec": 30,
+          "permission": "unraid.view",
+          "unavailable": {
+            "when": {
+              "field": "available",
+              "equals": false
+            },
+            "message": "{notice}"
+          }
+        },
+        "datasets": {
+          "summary": {
+            "script": "summary",
+            "cacheSec": 60,
+            "permission": "unraid.view"
+          }
+        },
+        "looks": {
+          "default": "array",
+          "options": [
+            {
+              "id": "array",
+              "label": "Array",
+              "min_sizes": [
+                {
+                  "w": 6,
+                  "h": 3
+                },
+                {
+                  "w": 3,
+                  "h": 5
+                }
+              ]
+            },
+            {
+              "id": "disks",
+              "label": "Disks",
+              "min_sizes": [
+                {
+                  "w": 6,
+                  "h": 4
+                }
+              ]
+            },
+            {
+              "id": "parity",
+              "label": "Parity",
+              "min_sizes": [
+                {
+                  "w": 6,
+                  "h": 4
+                }
+              ]
+            },
+            {
+              "id": "shares",
+              "label": "Shares",
+              "min_sizes": [
+                {
+                  "w": 6,
+                  "h": 4
+                }
+              ]
+            },
+            {
+              "id": "ups",
+              "label": "UPS",
+              "min_sizes": [
+                {
+                  "w": 4,
+                  "h": 3
+                }
+              ]
+            }
+          ]
+        },
+        "view": {
+          "type": "layout",
+          "blocks": [
+            {
+              "type": "notice",
+              "level": "warning",
+              "text": "{data.notice}",
+              "when": {
+                "field": "data.started",
+                "equals": false
+              }
+            },
+            {
+              "type": "stat",
+              "when": {
+                "field": "config.look",
+                "equals": "array"
+              },
+              "items": [
+                {
+                  "label": "State",
+                  "value": "{data.stateLabel}",
+                  "sub": "{data.name}",
+                  "tone": {
+                    "danger": {
+                      "field": "data.started",
+                      "equals": false
+                    }
+                  }
+                },
+                {
+                  "label": "Data disks",
+                  "value": "{data.summary.disks}",
+                  "sub": "{data.array.presentDisks} present"
+                },
+                {
+                  "label": "Parity",
+                  "value": "{data.parity.status}",
+                  "tone": {
+                    "danger": {
+                      "field": "data.parity.status",
+                      "equals": "invalid"
+                    },
+                    "warning": {
+                      "field": "data.parity.status",
+                      "equals": "none"
+                    }
+                  }
+                },
+                {
+                  "label": "Errors",
+                  "value": "{data.summary.errors}",
+                  "sub": "sync + disk",
+                  "tone": {
+                    "danger": {
+                      "field": "data.summary.errors",
+                      "gt": 0
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "type": "view",
+              "when": {
+                "field": "config.look",
+                "equals": "array"
+              },
+              "path": "data.disks",
+              "view": {
+                "type": "table",
+                "empty": "No disks found.",
+                "columns": [
+                  {
+                    "title": "Disk",
+                    "value": "{name}",
+                    "format": "text"
+                  },
+                  {
+                    "title": "Status",
+                    "value": "{statusLabel}",
+                    "format": "badge",
+                    "tones": {
+                      "ok": "success",
+                      "invalid": "danger",
+                      "disabled": "danger",
+                      "wrong": "danger",
+                      "no disk": "warning",
+                      "not installed": "warning"
+                    }
+                  },
+                  {
+                    "title": "Size",
+                    "value": "{sizeBytes}",
+                    "format": "bytes"
+                  },
+                  {
+                    "title": "Used",
+                    "value": "{usedPercent}",
+                    "format": "percent"
+                  },
+                  {
+                    "title": "Temp",
+                    "value": "{tempC}",
+                    "format": "temp"
+                  },
+                  {
+                    "title": "Spin",
+                    "value": "{spinLabel}",
+                    "format": "text",
+                    "hideBelow": "md"
+                  },
+                  {
+                    "title": "Errors",
+                    "value": "{errors}",
+                    "format": "text"
+                  }
+                ]
+              },
+              "hideBelowHeight": "sm"
+            },
+            {
+              "type": "info",
+              "when": {
+                "field": "config.look",
+                "equals": "array"
+              },
+              "items": [
+                {
+                  "label": "Parity",
+                  "value": "{data.parity.status}",
+                  "format": "text"
+                },
+                {
+                  "label": "Sync errors",
+                  "value": "{data.parity.syncErrors}",
+                  "format": "text"
+                },
+                {
+                  "label": "Last sync",
+                  "value": "{data.array.sbSynced}",
+                  "format": "text"
+                },
+                {
+                  "label": "Mover",
+                  "value": "{data.array.moverActive}",
+                  "format": "yesno"
+                },
+                {
+                  "label": "Unraid",
+                  "value": "{data.version}",
+                  "format": "text"
+                }
+              ],
+              "hideBelowHeight": "sm"
+            },
+            {
+              "type": "view",
+              "when": {
+                "field": "config.look",
+                "equals": "disks"
+              },
+              "path": "data.disks",
+              "view": {
+                "type": "table",
+                "empty": "No disks found.",
+                "columns": [
+                  {
+                    "title": "Disk",
+                    "value": "{name}",
+                    "format": "text"
+                  },
+                  {
+                    "title": "Type",
+                    "value": "{type}",
+                    "format": "text",
+                    "hideBelow": "md"
+                  },
+                  {
+                    "title": "Device",
+                    "value": "{device}",
+                    "format": "text",
+                    "hideBelow": "md"
+                  },
+                  {
+                    "title": "Status",
+                    "value": "{statusLabel}",
+                    "format": "badge",
+                    "tones": {
+                      "ok": "success",
+                      "invalid": "danger",
+                      "disabled": "danger",
+                      "wrong": "danger",
+                      "no disk": "warning",
+                      "not installed": "warning"
+                    }
+                  },
+                  {
+                    "title": "Size",
+                    "value": "{sizeBytes}",
+                    "format": "bytes"
+                  },
+                  {
+                    "title": "Used",
+                    "value": "{usedPercent}",
+                    "format": "percent"
+                  },
+                  {
+                    "title": "Temp",
+                    "value": "{tempC}",
+                    "format": "temp"
+                  },
+                  {
+                    "title": "Spin",
+                    "value": "{spinLabel}",
+                    "format": "text",
+                    "hideBelow": "sm"
+                  },
+                  {
+                    "title": "Errors",
+                    "value": "{errors}",
+                    "format": "text"
+                  },
+                  {
+                    "title": "FS",
+                    "value": "{fsType}",
+                    "format": "text",
+                    "hideBelow": "lg"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "info",
+              "when": {
+                "field": "config.look",
+                "equals": "disks"
+              },
+              "items": [
+                {
+                  "label": "Data disks",
+                  "value": "{data.array.dataDisks}",
+                  "format": "text"
+                },
+                {
+                  "label": "Present",
+                  "value": "{data.array.presentDisks}",
+                  "format": "text"
+                },
+                {
+                  "label": "Disk errors",
+                  "value": "{data.summary.errors}",
+                  "format": "text"
+                },
+                {
+                  "label": "Parity",
+                  "value": "{data.parity.status}",
+                  "format": "text"
+                }
+              ],
+              "hideBelowHeight": "sm"
+            },
+            {
+              "type": "notice",
+              "level": "info",
+              "text": "No parity disk is assigned to this array, so there is no parity check to show.",
+              "when": {
+                "all": [
+                  {
+                    "field": "config.look",
+                    "equals": "parity"
+                  },
+                  {
+                    "field": "data.started",
+                    "equals": true
+                  },
+                  {
+                    "field": "data.parity.present",
+                    "equals": false
+                  }
+                ]
+              }
+            },
+            {
+              "type": "stat",
+              "when": {
+                "field": "config.look",
+                "equals": "parity"
+              },
+              "items": [
+                {
+                  "label": "Parity",
+                  "value": "{data.parity.status}",
+                  "tone": {
+                    "danger": {
+                      "field": "data.parity.status",
+                      "equals": "invalid"
+                    },
+                    "warning": {
+                      "field": "data.parity.status",
+                      "equals": "none"
+                    }
+                  }
+                },
+                {
+                  "label": "Check",
+                  "value": "{data.parity.actionLabel}",
+                  "when": {
+                    "field": "data.parity.running",
+                    "equals": true
+                  },
+                  "alternatives": [
+                    {
+                      "label": "Check",
+                      "value": "Idle"
+                    }
+                  ]
+                },
+                {
+                  "label": "Progress",
+                  "value": "{data.parity.progressPercent}",
+                  "unit": "%",
+                  "bar": "{data.parity.progressPercent}",
+                  "when": {
+                    "field": "data.parity.running",
+                    "equals": true
+                  }
+                },
+                {
+                  "label": "Speed",
+                  "value": "{data.parity.speedBytesPerSec}",
+                  "format": "rate",
+                  "when": {
+                    "field": "data.parity.running",
+                    "equals": true
+                  }
+                },
+                {
+                  "label": "ETA",
+                  "value": "{data.parity.etaSec}",
+                  "format": "duration",
+                  "when": {
+                    "field": "data.parity.running",
+                    "equals": true
+                  }
+                },
+                {
+                  "label": "Sync errors",
+                  "value": "{data.parity.syncErrors}",
+                  "tone": {
+                    "danger": {
+                      "field": "data.parity.syncErrors",
+                      "gt": 0
+                    }
+                  }
+                }
+              ]
+            },
+            {
+              "type": "notice",
+              "level": "warning",
+              "text": "The running check is correcting parity (mdResyncCorr=1).",
+              "when": {
+                "all": [
+                  {
+                    "field": "config.look",
+                    "equals": "parity"
+                  },
+                  {
+                    "field": "data.parity.running",
+                    "equals": true
+                  },
+                  {
+                    "field": "data.parity.correcting",
+                    "equals": true
+                  }
+                ]
+              }
+            },
+            {
+              "type": "view",
+              "when": {
+                "field": "config.look",
+                "equals": "parity"
+              },
+              "path": "data.parity.history",
+              "view": {
+                "type": "table",
+                "empty": "No parity checks recorded yet.",
+                "columns": [
+                  {
+                    "title": "Date",
+                    "value": "{date}",
+                    "format": "text"
+                  },
+                  {
+                    "title": "Duration",
+                    "value": "{durationSec}",
+                    "format": "duration"
+                  },
+                  {
+                    "title": "Speed",
+                    "value": "{speed}",
+                    "format": "text"
+                  },
+                  {
+                    "title": "Errors",
+                    "value": "{errors}",
+                    "format": "text"
+                  }
+                ]
+              },
+              "hideBelowHeight": "sm"
+            },
+            {
+              "type": "info",
+              "when": {
+                "field": "config.look",
+                "equals": "parity"
+              },
+              "items": [
+                {
+                  "label": "Parity disk",
+                  "value": "{data.parity.present}",
+                  "format": "yesno"
+                },
+                {
+                  "label": "Last sync",
+                  "value": "{data.array.sbSynced}",
+                  "format": "text"
+                },
+                {
+                  "label": "Correcting",
+                  "value": "{data.parity.correcting}",
+                  "format": "yesno"
+                },
+                {
+                  "label": "Action",
+                  "value": "{data.parity.action}",
+                  "format": "text"
+                }
+              ],
+              "hideBelowHeight": "sm"
+            },
+            {
+              "type": "view",
+              "when": {
+                "field": "config.look",
+                "equals": "shares"
+              },
+              "path": "data.shares",
+              "view": {
+                "type": "table",
+                "empty": "No shares are defined.",
+                "columns": [
+                  {
+                    "title": "Share",
+                    "value": "{name}",
+                    "format": "text"
+                  },
+                  {
+                    "title": "Used",
+                    "value": "{usedBytes}",
+                    "format": "bytes"
+                  },
+                  {
+                    "title": "Free",
+                    "value": "{freeBytes}",
+                    "format": "bytes",
+                    "hideBelow": "sm"
+                  },
+                  {
+                    "title": "Used %",
+                    "value": "{usedPercent}",
+                    "format": "percent"
+                  },
+                  {
+                    "title": "Cache",
+                    "value": "{cacheLabel}",
+                    "format": "text"
+                  },
+                  {
+                    "title": "Pool",
+                    "value": "{pool}",
+                    "format": "text",
+                    "hideBelow": "md"
+                  },
+                  {
+                    "title": "Allocator",
+                    "value": "{allocator}",
+                    "format": "text",
+                    "hideBelow": "lg"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "info",
+              "when": {
+                "field": "config.look",
+                "equals": "shares"
+              },
+              "items": [
+                {
+                  "label": "Shares",
+                  "value": "{data.array.shareCount}",
+                  "format": "text"
+                },
+                {
+                  "label": "Mover",
+                  "value": "{data.array.moverActive}",
+                  "format": "yesno"
+                }
+              ],
+              "hideBelowHeight": "sm"
+            },
+            {
+              "type": "notice",
+              "level": "info",
+              "text": "The APC UPS service is not running on this server.",
+              "when": {
+                "all": [
+                  {
+                    "field": "config.look",
+                    "equals": "ups"
+                  },
+                  {
+                    "field": "data.ups.service",
+                    "notEquals": "running"
+                  }
+                ]
+              }
+            },
+            {
+              "type": "notice",
+              "level": "warning",
+              "text": "apcaccess could not read the UPS: {data.ups.note}",
+              "when": {
+                "all": [
+                  {
+                    "field": "config.look",
+                    "equals": "ups"
+                  },
+                  {
+                    "field": "data.ups.service",
+                    "equals": "running"
+                  },
+                  {
+                    "field": "data.ups.available",
+                    "equals": false
+                  }
+                ]
+              }
+            },
+            {
+              "type": "stat",
+              "when": {
+                "all": [
+                  {
+                    "field": "config.look",
+                    "equals": "ups"
+                  },
+                  {
+                    "field": "data.ups.available",
+                    "equals": true
+                  }
+                ]
+              },
+              "items": [
+                {
+                  "label": "Battery",
+                  "value": "{data.ups.batteryPercent}",
+                  "unit": "%",
+                  "bar": "{data.ups.batteryPercent}",
+                  "thresholds": {
+                    "below": {
+                      "warning": 50,
+                      "danger": 20
+                    }
+                  }
+                },
+                {
+                  "label": "Load",
+                  "value": "{data.ups.loadPercent}",
+                  "unit": "%",
+                  "bar": "{data.ups.loadPercent}",
+                  "thresholds": {
+                    "warning": 80,
+                    "danger": 95
+                  }
+                },
+                {
+                  "label": "Runtime",
+                  "value": "{data.ups.runtimeSec}",
+                  "format": "duration"
+                }
+              ]
+            },
+            {
+              "type": "kv",
+              "when": {
+                "all": [
+                  {
+                    "field": "config.look",
+                    "equals": "ups"
+                  },
+                  {
+                    "field": "data.ups.available",
+                    "equals": true
+                  }
+                ]
+              },
+              "items": [
+                {
+                  "label": "Status",
+                  "value": "{data.ups.status}",
+                  "format": "text"
+                },
+                {
+                  "label": "Model",
+                  "value": "{data.ups.model}",
+                  "format": "text"
+                },
+                {
+                  "label": "Line voltage",
+                  "value": "{data.ups.lineVoltage}",
+                  "format": "text",
+                  "hideBelowHeight": "sm"
+                },
+                {
+                  "label": "Nominal power",
+                  "value": "{data.ups.nominalPower}",
+                  "format": "text",
+                  "hideBelowHeight": "sm"
+                }
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ]
+}
