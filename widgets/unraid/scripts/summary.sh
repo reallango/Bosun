@@ -20,20 +20,9 @@ case "$mdstate" in
   '') [ "$fsstate" = "Started" ] && started=true ;;
 esac
 
-case "$mdstate" in
-  STARTED) statelabel="Started" ;;
-  STOPPED) statelabel="Stopped" ;;
-  NEW_ARRAY) statelabel="New array" ;;
-  RECON_DISK) statelabel="Reconstructing" ;;
-  '') statelabel="$fsstate" ;;
-  *) statelabel="$mdstate" ;;
-esac
-[ -n "$statelabel" ] || statelabel="Unknown"
-
+statelabel=$(unraid_state_label "$mdstate" "$fsstate")
 notice=""
-if [ "$started" != "true" ]; then
-  notice="The Unraid array is stopped. Start it in the Unraid web UI; shares and filesystem figures are not available until then."
-fi
+[ "$started" = true ] || notice=$(unraid_array_notice "$mdstate" "$fsstate")
 
 hasparity=$(unraid_parity_present)
 paritystatus=none
@@ -60,7 +49,7 @@ esac
 
 totals=$(unraid_disks_totals)
 datadisks=$(printf '%s\n' "$totals" | sed -n '1p')
-diskerrors=$(printf '%s\n' "$totals" | sed -n '3p')
+diskerrors=$(printf '%s\n' "$totals" | sed -n '5p')
 case "$sbsyncerrs" in
   ''|*[!0-9]*) syncerrors=0 ;;
   *) syncerrors=$sbsyncerrs ;;

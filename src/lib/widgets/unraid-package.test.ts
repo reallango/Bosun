@@ -6,6 +6,8 @@ import { spawnSync } from 'child_process';
 import { validateFiles, validateManifest, validateScriptFiles } from './package-manifest';
 import { buildScriptInvocation } from './runtime/script-run';
 import { composeScript, includePathsFor } from './runtime/script-compose';
+import { evalCond, getPath } from './runtime/spec';
+import type { Block } from './runtime/spec-v2';
 import { WIDGET_API_LEVEL } from './api-level';
 import { supportsPlatform } from '@/components/widgets/registry-loader';
 import type { WidgetDefinition } from '@/types/widget';
@@ -46,6 +48,7 @@ afterEach(() => { fs.rmSync(dir, { recursive: true, force: true }); });
 
 interface Setup {
   varIni?: string;
+  varIniText?: string;
   disksIni?: string;
   shares?: boolean;
   history?: boolean | string;
@@ -61,6 +64,7 @@ function setup(opts: Setup = {}) {
   fs.mkdirSync(path.join(boot, 'config'), { recursive: true });
   fs.mkdirSync(bin, { recursive: true });
   fs.copyFileSync(path.join(fixtures, opts.varIni ?? 'var.ini'), path.join(state, 'var.ini'));
+  if (opts.varIniText !== undefined) fs.writeFileSync(path.join(state, 'var.ini'), opts.varIniText);
   fs.copyFileSync(path.join(fixtures, opts.disksIni ?? 'disks.ini'), path.join(state, 'disks.ini'));
   if (opts.shares !== false) fs.copyFileSync(path.join(fixtures, 'shares.ini'), path.join(state, 'shares.ini'));
   if (opts.history !== false) {
@@ -171,7 +175,8 @@ describe.skipIf(!hasSh)('the Unraid scripts on a fake host', () => {
     expect(d.name).toBe('Tower');
     expect(d.array).toMatchObject({
       mdNumDisks: 2, mdNumDisabled: 2, mdNumInvalid: 2, mdNumMissing: 0,
-      dataDisks: 1, presentDisks: 2, shareCount: 7, moverActive: false, sbClean: true, sbSyncErrs: 0,
+      dataDisks: 1, parityDisks: 0, poolDisks: 0, presentDisks: 1,
+      shareCount: 7, moverActive: false, sbClean: true, sbSyncErrs: 0,
     });
     expect(d.parity).toMatchObject({ present: false, status: 'none', valid: null, running: false, syncErrors: 0 });
     expect(d.parity.history).toHaveLength(5);
@@ -235,7 +240,41 @@ describe.skipIf(!hasSh)('the Unraid scripts on a fake host', () => {
     const d = overview(setup({ disksIni: 'disks-pool.ini' }).env);
     const cache = d.disks.find((x: { name: string }) => x.name === 'cache');
     expect(cache).toMatchObject({ type: 'Cache', present: true, statusLabel: 'ok', tempC: 41, fsType: 'btrfs', usedPercent: 48.8 });
-    expect(d.array.presentDisks).toBe(4);
+    expect(d.array).toMatchObject({ dataDisks: 1, parityDisks: 1, poolDisks: 1, presentDisks: 3 });
+  });
+
+  it('reads an errored array as an error that needs its disk assignments fixed, not as a plain stop', () => {
+    const d = overview(setup({ varIni: 'var-error.ini', disksIni: 'disks-degraded.ini' }).env);
+    expect(d.started).toBe(false);
+    expect(d.state).toBe('ERROR:TOO_MANY_MISSING_DISKS');
+    expect(d.stateLabel).toBe('Error: too many missing disks');
+    expect(d.notice).toContain('The Unraid array is in an error state');
+    expect(d.notice).toContain('disk assignments');
+    expect(d.notice).not.toContain('The Unraid array is stopped');
+    expect(d.shares).toEqual([]);
+    expect(d.summary).toMatchObject({ state: 'Error: too many missing disks', started: false });
+
+    const compact = summary(setup({ varIni: 'var-error.ini', disksIni: 'disks-degraded.ini' }).env);
+    expect(compact).toMatchObject({
+      state: 'ERROR:TOO_MANY_MISSING_DISKS', stateLabel: 'Error: too many missing disks', started: false,
+      notice: expect.stringContaining('disk assignments'),
+    });
+  });
+
+  it('turns every ERROR:* state into a readable label', () => {
+    const base = fs.readFileSync(path.join(fixtures, 'var.ini'), 'utf8');
+    const cases: [string, string][] = [
+      ['ERROR:NO_DEVICES', 'Error: no devices'],
+      ['ERROR:INVALID_EXPANSION', 'Error: invalid expansion'],
+      ['ERROR:NEW_DISK_PRESENT', 'Error: new disk present'],
+      ['ERROR:WRONG_DISK', 'Error: wrong disk'],
+    ];
+    for (const [state, label] of cases) {
+      const d = overview(setup({ varIniText: base.replace('mdState="STARTED"', `mdState="${state}"`) }).env);
+      expect(d.stateLabel, state).toBe(label);
+      expect(d.started, state).toBe(false);
+      expect(d.notice, state).toContain('error state');
+    }
   });
 
   it('does not call apcaccess when the APC service is not running', () => {
@@ -275,6 +314,52 @@ describe.skipIf(!hasSh)('the Unraid scripts on a fake host', () => {
     });
     expect(Array.isArray(compact.disks)).toBe(false);
   });
+});
+
+describe.skipIf(!hasSh)('the Unraid spec renders from the real data', () => {
+  const validated = validateManifest(raw);
+  if (!validated.ok) throw new Error(validated.error);
+  const spec = validated.value.widgets[0].spec;
+  const view = spec?.view;
+  if (!view) throw new Error('the Unraid spec has no view');
+  const blocks = (view.blocks ?? []) as Block[];
+  const looks = ['array', 'disks', 'parity', 'shares', 'ups'];
+  const CONTEXT_PATH_RE = /^(datasets|context|config|state|server|lookups|collect)\./;
+  const pathIn = (ctx: { data?: unknown; config?: Record<string, unknown> }, p: string) =>
+    CONTEXT_PATH_RE.test(p) ? getPath(ctx, p) : getPath(ctx.data, p);
+
+  const cases: { name: string; opts: Setup; emptyTables?: string[] }[] = [
+    { name: 'live', opts: {} },
+    { name: 'degraded', opts: { disksIni: 'disks-degraded.ini' } },
+    { name: 'pool', opts: { disksIni: 'disks-pool.ini' } },
+    { name: 'stopped', opts: { varIni: 'var-stopped.ini', disksIni: 'disks-stopped.ini' }, emptyTables: ['shares'] },
+    { name: 'parity running', opts: { varIni: 'var-parity-running.ini', disksIni: 'disks-pool.ini' } },
+  ];
+
+  for (const c of cases) {
+    it(`resolves every visible path and fills the tables (${c.name})`, () => {
+      const data = overview(setup(c.opts).env);
+      for (const look of looks) {
+        const ctx = { data, config: { look } };
+        let tables = 0;
+        for (const block of blocks) {
+          if (block.when && !evalCond(block.when, ctx)) continue;
+          const p = (block as { path?: unknown }).path;
+          if (typeof p === 'string') {
+            expect(pathIn(ctx, p), `${c.name}/${look}: ${block.type} path ${p}`).not.toBeUndefined();
+          }
+          if (block.type === 'view' && block.view.type === 'table') {
+            tables += 1;
+            const rows = pathIn(ctx, (block as { path: string }).path);
+            expect(Array.isArray(rows), `${c.name}/${look}: table path`).toBe(true);
+            if (c.emptyTables?.includes(look)) expect(rows).toEqual([]);
+            else expect((rows as unknown[]).length, `${c.name}/${look}: table rows`).toBeGreaterThan(0);
+          }
+        }
+        if (look !== 'ups') expect(tables, `${c.name}/${look}: table blocks`).toBeGreaterThan(0);
+      }
+    });
+  }
 });
 
 describe('the Unraid scripts are read-only', () => {

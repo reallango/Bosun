@@ -113,6 +113,35 @@ unraid_status_label() {
   esac
 }
 
+# A readable label for mdState; error states become "Error: too many missing disks".
+unraid_state_label() {
+  case $1 in
+    STARTED) printf 'Started' ;;
+    STOPPED) printf 'Stopped' ;;
+    NEW_ARRAY) printf 'New array' ;;
+    RECON_DISK) printf 'Reconstructing' ;;
+    ERROR:*)
+      _detail=$(printf '%s' "${1#ERROR:}" | tr 'A-Z_' 'a-z ')
+      [ -n "$_detail" ] || _detail=unknown
+      printf 'Error: %s' "$_detail"
+      ;;
+    '') printf '%s' "${2:-Unknown}" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# The notice for an array that is not started: an error state needs its disk assignments fixed, not just a start.
+unraid_array_notice() {
+  case $1 in
+    ERROR:*)
+      printf 'The Unraid array is in an error state (%s). Check the disk assignments in the Unraid web UI; shares and filesystem figures are not available until it starts.' "$(unraid_state_label "$1" "$2")"
+      ;;
+    *)
+      printf 'The Unraid array is stopped. Start it in the Unraid web UI; shares and filesystem figures are not available until then.'
+      ;;
+  esac
+}
+
 # Whether a parity or parity2 disk is assigned.
 unraid_parity_present() {
   if [ -n "$(unraid_section_get "$UNRAID_STATE_DIR/disks.ini" parity device)" ]; then printf 'yes'; return; fi
@@ -170,16 +199,17 @@ unraid_disks_json() {
   ' "$UNRAID_STATE_DIR/disks.ini"
 }
 
-# Disks, cache pools and flash: present data disks, present disks of every kind, and the sum of numErrors.
-# Prints three lines: data disks, present disks, errors.
+# Present array and pool disks (flash is never counted), plus the sum of numErrors.
+# Prints five lines: data disks, parity disks, pool disks, all of them, errors.
 unraid_disks_totals() {
-  if [ ! -f "$UNRAID_STATE_DIR/disks.ini" ]; then printf '0\n0\n0\n'; return; fi
+  if [ ! -f "$UNRAID_STATE_DIR/disks.ini" ]; then printf '0\n0\n0\n0\n0\n'; return; fi
   awk '
     function emit() {
       if (a["name"] == "") return
       if (a["device"] != "") {
-        present++
         if (a["type"] == "Data") data++
+        else if (a["type"] == "Parity") parity++
+        else if (a["type"] == "Cache") pool++
       }
       if (a["numErrors"] ~ /^[0-9]+$/) errors += a["numErrors"]
     }
@@ -194,7 +224,7 @@ unraid_disks_totals() {
       if (val ~ /^".*"$/) val = substr(val, 2, length(val) - 2)
       a[key] = val
     }
-    END { emit(); print data + 0; print present + 0; print errors + 0 }
+    END { emit(); print data + 0; print parity + 0; print pool + 0; print data + parity + pool; print errors + 0 }
   ' "$UNRAID_STATE_DIR/disks.ini"
 }
 

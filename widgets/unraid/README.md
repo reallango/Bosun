@@ -32,14 +32,16 @@ on the host.
 
 | Look | What it shows |
 | --- | --- |
-| Array (default) | state, data disk count, parity status, sync + disk errors, the disk table and an info line |
+| Array (default) | state, data/parity/pool disk counts, parity status, sync + disk errors, the disk table and an info line |
 | Disks | every disk with type, device, status, size, used %, temperature, spin state, errors and filesystem |
 | Parity | parity present/valid, a running check's progress, speed, ETA and correcting flag, and the last five records |
 | Shares | each share's used/free space, used %, cache setting, pool and allocator |
 | UPS | battery, load, runtime, status, model and line voltage when `apcupsd` is running |
 
 When the array is stopped (`mdState` is not `STARTED`, or `fsState` is `Stopped`) every look shows a notice, and the
-share and filesystem figures are left out: Unraid has none while the array is down.
+share and filesystem figures are left out: Unraid has none while the array is down. An `ERROR:*` state (for example
+`ERROR:TOO_MANY_MISSING_DISKS`) is labelled "Error: too many missing disks" and the notice asks for the disk assignments
+to be checked in the Unraid web UI, because that array cannot simply be started.
 
 ## Settings and permissions
 

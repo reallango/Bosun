@@ -37,20 +37,9 @@ case "$mdstate" in
   '') [ "$fsstate" = "Started" ] && started=true ;;
 esac
 
-case "$mdstate" in
-  STARTED) statelabel="Started" ;;
-  STOPPED) statelabel="Stopped" ;;
-  NEW_ARRAY) statelabel="New array" ;;
-  RECON_DISK) statelabel="Reconstructing" ;;
-  '') statelabel="$fsstate" ;;
-  *) statelabel="$mdstate" ;;
-esac
-[ -n "$statelabel" ] || statelabel="Unknown"
-
+statelabel=$(unraid_state_label "$mdstate" "$fsstate")
 notice=""
-if [ "$started" != "true" ]; then
-  notice="The Unraid array is stopped. Start it in the Unraid web UI; shares and filesystem figures are not available until then."
-fi
+[ "$started" = true ] || notice=$(unraid_array_notice "$mdstate" "$fsstate")
 
 hasparity=$(unraid_parity_present)
 hasparityjson=$(unraid_truthy "$hasparity")
@@ -107,8 +96,10 @@ esac
 
 totals=$(unraid_disks_totals)
 datadisks=$(printf '%s\n' "$totals" | sed -n '1p')
-presentdisks=$(printf '%s\n' "$totals" | sed -n '2p')
-diskerrors=$(printf '%s\n' "$totals" | sed -n '3p')
+paritydisks=$(printf '%s\n' "$totals" | sed -n '2p')
+pooldisks=$(printf '%s\n' "$totals" | sed -n '3p')
+presentdisks=$(printf '%s\n' "$totals" | sed -n '4p')
+diskerrors=$(printf '%s\n' "$totals" | sed -n '5p')
 
 case "$sbsyncerrs" in
   ''|*[!0-9]*) syncerrors=0 ;;
@@ -129,7 +120,7 @@ upservice=$(unraid_ups_service)
 summaryparity=$paritystatus
 [ "$resyncrunning" = true ] && summaryparity=checking
 
-printf '{"available":true,"notice":%s,"state":%s,"stateLabel":%s,"started":%s,"version":%s,"name":%s,"startMode":%s,"safeMode":%s,"configValid":%s,"array":{"mdNumDisks":%s,"mdNumDisabled":%s,"mdNumInvalid":%s,"mdNumMissing":%s,"dataDisks":%s,"presentDisks":%s,"shareCount":%s,"moverActive":%s,"sbClean":%s,"sbSynced":%s,"sbSyncErrs":%s},"parity":{"present":%s,"status":%s,"valid":%s,"running":%s,"action":%s,"actionLabel":%s,"progressPercent":%s,"speedBytesPerSec":%s,"etaSec":%s,"correcting":%s,"syncErrors":%s,"sbSynced":%s,"history":%s},"disks":%s,"shares":%s,"ups":%s,"summary":{"state":%s,"started":%s,"disks":%s,"parity":%s,"errors":%s,"shares":%s,"ups":%s}}\n' \
+printf '{"available":true,"notice":%s,"state":%s,"stateLabel":%s,"started":%s,"version":%s,"name":%s,"startMode":%s,"safeMode":%s,"configValid":%s,"array":{"mdNumDisks":%s,"mdNumDisabled":%s,"mdNumInvalid":%s,"mdNumMissing":%s,"dataDisks":%s,"parityDisks":%s,"poolDisks":%s,"presentDisks":%s,"shareCount":%s,"moverActive":%s,"sbClean":%s,"sbSynced":%s,"sbSyncErrs":%s},"parity":{"present":%s,"status":%s,"valid":%s,"running":%s,"action":%s,"actionLabel":%s,"progressPercent":%s,"speedBytesPerSec":%s,"etaSec":%s,"correcting":%s,"syncErrors":%s,"sbSynced":%s,"history":%s},"disks":%s,"shares":%s,"ups":%s,"summary":{"state":%s,"started":%s,"disks":%s,"parity":%s,"errors":%s,"shares":%s,"ups":%s}}\n' \
   "$(unraid_json_str "$notice")" \
   "$(unraid_json_str "$mdstate")" \
   "$(unraid_json_str "$statelabel")" \
@@ -144,6 +135,8 @@ printf '{"available":true,"notice":%s,"state":%s,"stateLabel":%s,"started":%s,"v
   "$(unraid_number "$mdnuminvalid")" \
   "$(unraid_number "$mdnummissing")" \
   "$datadisks" \
+  "$paritydisks" \
+  "$pooldisks" \
   "$presentdisks" \
   "$sharecount" \
   "$(unraid_truthy "$moveractive")" \

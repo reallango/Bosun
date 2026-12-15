@@ -187,7 +187,7 @@
                 {
                   "label": "Data disks",
                   "value": "{data.summary.disks}",
-                  "sub": "{data.array.presentDisks} present"
+                  "sub": "present"
                 },
                 {
                   "label": "Parity",
@@ -222,7 +222,7 @@
                 "field": "config.look",
                 "equals": "array"
               },
-              "path": "data.disks",
+              "path": "disks",
               "view": {
                 "type": "table",
                 "empty": "No disks found.",
@@ -316,7 +316,7 @@
                 "field": "config.look",
                 "equals": "disks"
               },
-              "path": "data.disks",
+              "path": "disks",
               "view": {
                 "type": "table",
                 "empty": "No disks found.",
@@ -399,8 +399,13 @@
                   "format": "text"
                 },
                 {
-                  "label": "Present",
-                  "value": "{data.array.presentDisks}",
+                  "label": "Parity disks",
+                  "value": "{data.array.parityDisks}",
+                  "format": "text"
+                },
+                {
+                  "label": "Pool disks",
+                  "value": "{data.array.poolDisks}",
                   "format": "text"
                 },
                 {
@@ -539,7 +544,7 @@
                 "field": "config.look",
                 "equals": "parity"
               },
-              "path": "data.parity.history",
+              "path": "parity.history",
               "view": {
                 "type": "table",
                 "empty": "No parity checks recorded yet.",
@@ -604,7 +609,7 @@
                 "field": "config.look",
                 "equals": "shares"
               },
-              "path": "data.shares",
+              "path": "shares",
               "view": {
                 "type": "table",
                 "empty": "No shares are defined.",
