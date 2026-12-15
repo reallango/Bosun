@@ -498,7 +498,10 @@ mkfifo "$ROOT/upload-fifo"
 BOSUN_PARAM_dir="$ROOT"; export BOSUN_PARAM_dir
 BOSUN_PARAM_name="partial-upload"; export BOSUN_PARAM_name
 BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
-run_sh "$BIN/upload.sh" < "$ROOT/upload-fifo" > "$OUT/upload-cut.json" 2> "$OUT/upload-cut.err" & upid=$!
+# Start the shell as the background job itself, not through run_sh: a function call is a subshell, so $! would be the
+# subshell, TERM would kill only it, and upload.sh would keep running, see EOF and finish the upload after wait returned.
+# shellcheck disable=SC2086
+$SH "$BIN/upload.sh" < "$ROOT/upload-fifo" > "$OUT/upload-cut.json" 2> "$OUT/upload-cut.err" & upid=$!
 exec 8>"$ROOT/upload-fifo"
 printf 'partial body' >&8
 sleep 0.2
