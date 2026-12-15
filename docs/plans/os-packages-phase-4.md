@@ -135,7 +135,9 @@ Same rules as `netdev`; loop and virtual devices should be filtered by the probe
 ```
 
 `mountPoint` is required; `usagePercent` defaults to `usedMB / sizeMB × 100`. The root mount and the highest
-non-virtual mount become `metrics.disk.root_used_pct` / `metrics.disk.max_used_pct`.
+non-virtual mount become `metrics.disk.root_used_pct` / `metrics.disk.max_used_pct`. The bundled Linux collector
+marks Unraid's `fuse.shfs` merged user-share rows `informational: true` with a `role` and leaves them out of those
+metrics.
 
 ### `ip` — addresses and links
 
@@ -177,6 +179,7 @@ non-virtual mount become `metrics.disk.root_used_pct` / `metrics.disk.max_used_p
 ```
 
 All keys optional; missing values become empty strings / 0. `cpuThreads`/`cpuCores` fall back to the `stat` values.
+The bundled Linux collector also sets `unraid_array` (`started`/`stopped`/`unknown`) on Unraid only.
 
 ### `temp` — CPU temperature
 
