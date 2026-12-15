@@ -50,6 +50,33 @@ export function formatBytes(n: number | undefined): string {
   return `${v >= 10 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
 }
 
+/** A byte limit as people read it: "2 GB", not "2.0 GB". */
+export function formatLimit(n: number): string {
+  return formatBytes(n).replace(/\.0 /, ' ');
+}
+
+/**
+ * Splits chosen files into those the upload action accepts and those over its `maxBytes`. The server refuses an
+ * oversized body only after the whole file has been sent, so the browser checks first. No limit means no check.
+ */
+export function splitUploadsBySize<T extends { name: string; size: number }>(files: T[], maxBytes: number | undefined): { accepted: T[]; tooLarge: T[] } {
+  if (!maxBytes || !Number.isFinite(maxBytes) || maxBytes <= 0) return { accepted: files, tooLarge: [] };
+  return { accepted: files.filter(f => f.size <= maxBytes), tooLarge: files.filter(f => f.size > maxBytes) };
+}
+
+/** What an upload row says for a file that is over the limit (short: the row truncates). */
+export function oversizeRowMessage(file: { size: number }, maxBytes: number): string {
+  return `Not uploaded: ${formatBytes(file.size)} is over the ${formatLimit(maxBytes)} limit`;
+}
+
+/** The notice shown when files were skipped for size: the limit, and which files. */
+export function oversizeNotice(files: { name: string; size: number }[], maxBytes: number): string {
+  const limit = formatLimit(maxBytes);
+  if (files.length === 1) return `"${files[0].name}" was not uploaded: it is ${formatBytes(files[0].size)}, and uploads are limited to ${limit} per file.`;
+  const names = files.slice(0, 3).map(f => `"${f.name}"`).join(', ') + (files.length > 3 ? `, and ${files.length - 3} more` : '');
+  return `${files.length} files were not uploaded because uploads are limited to ${limit} per file: ${names}.`;
+}
+
 export interface DeleteConfirmation { title: string; text: string }
 
 /**

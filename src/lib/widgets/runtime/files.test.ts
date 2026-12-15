@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  archiveFormatAvailable, archiveFormatOptions, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, isArchiveName, isTypingTarget, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes, isSameOrInside, joinPath, jobSuccessMessage,
+  archiveFormatAvailable, archiveFormatOptions, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, isArchiveName, isTypingTarget, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes, formatLimit, isSameOrInside, oversizeNotice, oversizeRowMessage, splitUploadsBySize, joinPath, jobSuccessMessage,
   gridIndex, normalizePath, parentPath, pathFromSearch, pdfFrameLooksBlank, pdfPreviewMode, pdfPreviewStart, searchFilterArgs, shouldCloseOnKey, shouldReclaimFocus, selectedItems, setPathInSearch, sortItems, visibleItems,
   type FileItem,
 } from './files';
@@ -408,5 +408,34 @@ describe('available file actions', () => {
     expect(allowed.has('delete')).toBe(true);
     expect(allowed.has('delete_service')).toBe(false);
     expect(allowed.has('upload_service')).toBe(false);
+  });
+});
+
+describe('upload size limit', () => {
+  const GiB = 1024 ** 3;
+  it('writes a limit without a trailing .0', () => {
+    expect(formatLimit(2 * GiB)).toBe('2 GB');
+    expect(formatLimit(256 * 1024 * 1024)).toBe('256 MB');
+    expect(formatLimit(1.5 * GiB)).toBe('1.5 GB');
+  });
+  it('accepts a file of exactly the limit and skips anything over it', () => {
+    const files = [{ name: 'a', size: 5 }, { name: 'b', size: 2 * GiB }, { name: 'c', size: 2 * GiB + 1 }];
+    const r = splitUploadsBySize(files, 2 * GiB);
+    expect(r.accepted.map(f => f.name)).toEqual(['a', 'b']);
+    expect(r.tooLarge.map(f => f.name)).toEqual(['c']);
+  });
+  it('does not check when the action declares no limit', () => {
+    const files = [{ name: 'huge', size: 10 * GiB }];
+    expect(splitUploadsBySize(files, undefined)).toEqual({ accepted: files, tooLarge: [] });
+    expect(splitUploadsBySize(files, 0)).toEqual({ accepted: files, tooLarge: [] });
+  });
+  it('names the file, its size and the limit', () => {
+    expect(oversizeRowMessage({ size: 2.1 * GiB }, 2 * GiB)).toBe('Not uploaded: 2.1 GB is over the 2 GB limit');
+    expect(oversizeNotice([{ name: 'x.iso', size: 3 * GiB }], 2 * GiB)).toBe('"x.iso" was not uploaded: it is 3.0 GB, and uploads are limited to 2 GB per file.');
+  });
+  it('summarises several skipped files', () => {
+    const f = (n: string) => ({ name: n, size: 3 * GiB });
+    expect(oversizeNotice([f('a'), f('b')], 2 * GiB)).toBe('2 files were not uploaded because uploads are limited to 2 GB per file: "a", "b".');
+    expect(oversizeNotice([f('a'), f('b'), f('c'), f('d'), f('e')], 2 * GiB)).toContain('"a", "b", "c", and 2 more');
   });
 });
