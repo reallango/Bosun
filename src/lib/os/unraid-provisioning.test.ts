@@ -49,10 +49,13 @@ describe('the Unraid package overrides the Linux provisioning files', () => {
     expect(linuxShell).not.toContain('BOSUN_ROOT');
     for (const file of [
       'provision/key-prune.sh', 'provision/key-remove.sh', 'provision/service-install-key.sh',
-      'provision/service-sudoers.sh',
+      'provision/service-sudoers.sh', 'provision/service-create.sh',
     ]) {
       expect(readOsFile('unraid', file), file).not.toBe(readOsFile('linux', file));
     }
+    // Linux hard-codes /bin/bash for the service account; Unraid falls back to /bin/sh when bash is not installed.
+    expect(readOsFile('linux', 'provision/service-create.sh')).toContain('-s /bin/bash');
+    expect(readOsFile('unraid', 'provision/service-create.sh')).toContain('[ -x /bin/bash ] && sh_path=/bin/bash');
     // The key scripts resolve the home through getent, so they also work for root (/root, a symlink into /boot).
     for (const file of ['provision/key-prune.sh', 'provision/key-remove.sh']) {
       expect(readOsFile('unraid', file), file).toContain('getent passwd');
@@ -113,7 +116,9 @@ describe('the Unraid package overrides the Linux provisioning files', () => {
     ]));
     for (const file of named) expect(() => readOsFile('unraid', file), file).not.toThrow();
     // The Unraid-only scripts exist in the child; the rest come from Linux unchanged.
-    for (const file of ['provision/service-sudoers.sh', 'provision/service-install-key.sh']) {
+    for (const file of [
+      'provision/service-create.sh', 'provision/service-sudoers.sh', 'provision/service-install-key.sh',
+    ]) {
       expect(() => fs.accessSync(path.join(process.cwd(), 'os/unraid', file)), file).not.toThrow();
     }
   });
@@ -123,15 +128,34 @@ describe('the Unraid package overrides the Linux provisioning files', () => {
       shellAccount: 'bosun-user', privilegedAccount: 'bosun-svc', account: 'bosun-svc', publicKey: KEY,
       publicKeyBody: 'AAAAC3NzaC1lZDI1NTE5AAAAIBosunTestKey000000000000000000000000',
       bodies: ['AAAAOldKey'], replaceKeys: true, requireKeep: true, label: 'host-bosun-svc', accountSuffix: '-bosun-svc',
-      adminUser: 'root', hostname: 'host', port: 22,
+      adminUser: 'root', hostname: 'host', port: 22, adminIsRoot: true, adminPassword: 'pw', adminGroup: 'wheel',
+      groupFlag: '-G wheel ',
     };
     for (const file of [
-      'provision/shell-account.sh', 'provision/service-sudoers.sh', 'provision/service-install-key.sh',
-      'provision/key-prune.sh', 'provision/key-remove.sh',
+      'provision/shell-account.sh', 'provision/service-create.sh', 'provision/service-sudoers.sh',
+      'provision/service-install-key.sh', 'provision/key-prune.sh', 'provision/key-remove.sh',
     ]) {
       const text = renderScript(readOsFile('unraid', file), values);
       expect(text, file).not.toContain('{{');
       expect(text, file).not.toContain('}}');
+    }
+  });
+});
+
+describe('the Unraid service-create step picks a shell the host has', () => {
+  const render = (adminIsRoot: boolean) => renderScript(readOsFile('unraid', 'provision/service-create.sh'), {
+    account: 'bosun-svc', serviceAccount: 'bosun-svc', privilegedAccount: 'bosun-svc', shellAccount: 'bosun-user',
+    publicKey: KEY, publicKeyBody: 'AAAA', adminUser: 'root', adminPassword: 'pw', adminGroup: 'wheel',
+    groupFlag: '-G wheel ', replaceKeys: true, adminIsRoot,
+  });
+
+  it('uses bash when it exists and /bin/sh otherwise, as root and through sudo', () => {
+    for (const adminIsRoot of [true, false]) {
+      const text = render(adminIsRoot);
+      expect(text).not.toContain('{{');
+      expect(text).toContain('sh_path=/bin/sh; [ -x /bin/bash ] && sh_path=/bin/bash');
+      expect(text).toContain('useradd -m -s "$sh_path" -G wheel bosun-svc');
+      expect(text.includes('sudo -S useradd')).toBe(!adminIsRoot);
     }
   });
 });

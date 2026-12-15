@@ -197,6 +197,7 @@ unraid/
   provision/
       shell-account.sh               the non-admin shell account: RAM account, /boot record, sshd, boot hook
       shell-account-remove.sh        manual removal of the shell account (not wired into os.json)
+      service-create.sh              the Linux step, with bash only when the host has it
       service-sudoers.sh             the sudo rule + its copy on the flash (visudo first)
       service-install-key.sh         the key, the /boot record, AllowUsers, the boot hook and the restore script
       service-account-remove.sh      manual removal of either account (not wired into os.json)
@@ -207,6 +208,10 @@ unraid/
 `key-prune.sh` and `key-remove.sh` resolve the home with `getent passwd` instead of assuming `/home/<account>`, so the
 migration step can retire an old key from root's home (`/root`, a symlink into `/boot`) as well as from
 `/home/bosun-svc`.
+
+`service-create.sh` is the Linux step with one change: the account's shell is `/bin/bash` when the host has it and
+`/bin/sh` otherwise, the same rule `shell-account.sh` uses. Unraid always has bash, so this only matters on a host
+without it - and it keeps the sandbox tests independent of the machine that runs them.
 
 `shell-account.sh` keeps the contract of the Linux script: the same template values (`{{shellAccount}}`,
 `{{privilegedAccount}}`, `{{publicKey}}`, `replaceKeys`), `BOSUN_SHELL_OK` on success and the same
