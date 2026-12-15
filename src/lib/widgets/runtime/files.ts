@@ -516,7 +516,26 @@ export function searchFilterArgs(input: {
 
 /** Host tools the archive dialog uses. Unknown means "do not disable it". */
 export interface ArchiveTools { zip?: boolean; tar?: boolean; gzip?: boolean; unzip?: boolean }
+/** What the capabilities dataset adds on an Unraid host. */
+export interface FilesCapabilities extends ArchiveTools { unraid?: boolean; unraid_array?: 'started' | 'stopped' | 'unknown' }
 export type ArchiveFormat = 'tar' | 'tar.gz' | 'zip';
+
+export type UnraidPathKind = 'user' | 'array' | 'boot' | 'other';
+
+/**
+ * Which Unraid storage a path names: the merged user shares (`/mnt/user`, `/mnt/user0`), an array disk or pool
+ * (`/mnt/diskN`, `/mnt/cache`), the flash drive (`/boot`), or something else. Only meaningful on an Unraid host.
+ */
+export function unraidPathKind(raw: string): UnraidPathKind {
+  const p = raw.replace(/\/+$/, '') || '/';
+  if (p === '/boot' || p.startsWith('/boot/')) return 'boot';
+  if (p === '/mnt/user' || p.startsWith('/mnt/user/') || p === '/mnt/user0' || p.startsWith('/mnt/user0/')) return 'user';
+  if (p.startsWith('/mnt/')) {
+    const first = p.slice('/mnt/'.length).split('/')[0];
+    if (first && !['user', 'user0', 'disks', 'remotes', 'addons', 'rootshare'].includes(first)) return 'array';
+  }
+  return 'other';
+}
 export interface ArchiveFormatOption { value: ArchiveFormat; label: string; available: boolean }
 
 export function archiveFormatOptions(tools: ArchiveTools | null | undefined): ArchiveFormatOption[] {

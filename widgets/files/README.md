@@ -49,6 +49,16 @@ The browser reads the `capabilities` dataset once for the archive dialog. A list
 search. Search stops at its `limit` (default 200, at most 5000) for the same reason. If a package sets a larger
 dataset `maxOutputKb`, core passes the byte cap in `BOSUN_MAX_OUTPUT_BYTES`.
 
+## On Unraid
+
+Unraid runs from RAM and keeps only the flash drive (`/boot`, FAT32) across a reboot. The default `roots` become
+`/mnt/user`, the array disks `/mnt/disk1..N`, the mounted pools under `/mnt` (for example `/mnt/cache`), then
+`/home`, `/var/log` and `/tmp`; a customised `roots` is used unchanged. The view warns when the array is stopped,
+when a folder is on an individual array disk (listing it spins the disk up) and on `/boot` (permissions cannot be
+changed, files over 4 GB do not fit, and editing its config can stop the server from booting). Reading `/boot` needs
+the administrator account, so the shell account gets "permission denied". A copy or move that mixes `/mnt/user` and
+`/mnt/diskN` is refused, because Unraid can lose data when one file is reached through both views.
+
 ## How it talks to the host
 
 Every script is POSIX `sh` with a shared `scripts/lib/common.sh` fragment (the manifest's `include` inserts it after

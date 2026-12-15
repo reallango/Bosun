@@ -275,7 +275,10 @@ check_follow() {
   fi
   parent_of "$1" || return 1
   candidate="$PARENT/$BASE"
-  [ -e "$candidate" ] || { ERR="$1 does not exist"; return 1; }
+  [ -e "$candidate" ] || {
+    if [ -d "$PARENT" ] && [ ! -x "$PARENT" ]; then ERR="permission denied"; else ERR="$1 does not exist"; fi
+    return 1
+  }
   CHECKED=$(real_path "$candidate")
   [ -n "$CHECKED" ] || { ERR="$1 cannot be resolved"; return 1; }
   jail_ok "$CHECKED" || { ERR="$1 is outside the allowed folder"; return 1; }
@@ -537,6 +540,75 @@ emit_stat_items() {
   LC_ALL=C awk -v dir="$dir" -v parent_dev="$parent_dev" -v want_kind="$want_kind" \
     -v min_size="$min_size" -v max_size="$max_size" -v since="$since" -v limit="$limit" -v mode="$mode" \
     -v max_bytes="$max_bytes" -v sep="$LIST_SEP" -v rec="$LIST_REC" -v soh="$LIST_SOH" "$LIST_AWK"
+}
+
+# ---- Unraid ----------------------------------------------------------------------------------------------------
+# Unraid runs from RAM and installs /etc/unraid-version; the flash drive is the only persistent disk. Tests point
+# BOSUN_UNRAID_VERSION_FILE, BOSUN_UNRAID_STATE_DIR and BOSUN_UNRAID_MNT at a fake tree.
+unraid_host() { [ -f "${BOSUN_UNRAID_VERSION_FILE:-/etc/unraid-version}" ]; }
+
+# started | stopped | unknown, from var.ini. mdState is STARTED while the array runs and fsState is Started once
+# its filesystems are mounted; an unreadable state file leaves the answer unknown.
+unraid_array_state() {
+  if [ -n "${BOSUN_UNRAID_STATE_DIR:-}" ]; then
+    ini=$BOSUN_UNRAID_STATE_DIR/var.ini
+  else
+    ini=/usr/local/emhttp/state/var.ini
+    [ -r "$ini" ] || ini=/var/local/emhttp/var.ini
+  fi
+  [ -r "$ini" ] || { printf 'unknown'; return 0; }
+  md=$(sed -n 's/^[[:space:]]*mdState="\([^"]*\)".*/\1/p' "$ini" 2>/dev/null | head -n 1)
+  fs=$(sed -n 's/^[[:space:]]*fsState="\([^"]*\)".*/\1/p' "$ini" 2>/dev/null | head -n 1)
+  [ -n "$md" ] || { printf 'unknown'; return 0; }
+  if [ "$md" = STARTED ] && [ "$fs" = Started ]; then printf 'started'; else printf 'stopped'; fi
+}
+
+# The Unraid view a path belongs to: user (/mnt/user, /mnt/user0), array (/mnt/diskN or a pool mount), or other.
+unraid_view() {
+  mnt=${BOSUN_UNRAID_MNT:-/mnt}
+  case "$1" in
+    "$mnt"/user|"$mnt"/user/*|"$mnt"/user0|"$mnt"/user0/*) printf 'user'; return 0 ;;
+  esac
+  case "$1" in
+    "$mnt"/*) ;;
+    *) printf 'other'; return 0 ;;
+  esac
+  rest=${1#"$mnt"/}
+  first=${rest%%/*}
+  case "$first" in
+    ''|disks|remotes|addons|rootshare) printf 'other'; return 0 ;;
+  esac
+  printf 'array'
+}
+
+# A copy or move that reaches one file through /mnt/user and /mnt/diskN at the same time is the Unraid data-loss trap.
+refuse_mixed_views() {
+  unraid_host || return 0
+  _sv=$(unraid_view "$1"); _dv=$(unraid_view "$2")
+  if { [ "$_sv" = user ] && [ "$_dv" = array ]; } || { [ "$_sv" = array ] && [ "$_dv" = user ]; }; then
+    ERR="Do not mix /mnt/user and /mnt/diskN paths in one copy or move: Unraid can lose data when the same file is reached through both."
+    return 1
+  fi
+  return 0
+}
+
+# Is the folder a mount point? Tests list the folders they want treated as mounts in BOSUN_UNRAID_MOUNTS.
+is_mount_point() {
+  if [ -n "${BOSUN_UNRAID_MOUNTS:-}" ]; then
+    _old_ifs=$IFS; IFS='
+'
+    for _mp in $BOSUN_UNRAID_MOUNTS; do
+      if [ "$_mp" = "$1" ]; then IFS=$_old_ifs; return 0; fi
+    done
+    IFS=$_old_ifs
+    return 1
+  fi
+  if command -v mountpoint >/dev/null 2>&1; then
+    mountpoint -q "$1" >/dev/null 2>&1 && return 0
+    return 1
+  fi
+  _dev=$(file_dev "$1"); _parent_dev=$(file_dev "$(dirname -- "$1")")
+  [ -n "$_dev" ] && [ -n "$_parent_dev" ] && [ "$_dev" != "$_parent_dev" ]
 }
 
 # <<< common helpers (JSON, UTF-8 names, jail, stat)

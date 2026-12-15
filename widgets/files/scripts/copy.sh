@@ -22,6 +22,7 @@ copy_one() {
   check_dest "$folder/${src##*/}" || die "$ERR"
   dest=$CHECKED
   [ "$src" = "$dest" ] && die "an item cannot be copied onto itself"
+  refuse_mixed_views "$src" "$dest" || die "$ERR"
   case "$dest" in "$src"/*) die "a folder cannot be copied into itself" ;; esac
   if [ -e "$dest" ] || [ -L "$dest" ]; then
     if [ "$conflict" = skip ]; then return 0; fi

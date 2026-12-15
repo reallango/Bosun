@@ -23,7 +23,27 @@ describe('the File Manager package', () => {
     expect(m.ok, m.ok ? '' : m.error).toBe(true);
     if (!m.ok) return;
     expect(m.value.id).toBe('files');
+    expect(m.value.version).toBe('1.1.0');
     expect(m.value.requires?.api).toBe(30);
+  });
+
+  it('warns in the view and the manage page when the Unraid array is stopped', () => {
+    if (!m.ok) return;
+    const spec = m.value.widgets[0].spec!;
+    const wanted = {
+      type: 'notice',
+      level: 'info',
+      text: 'The Unraid array is stopped, so /mnt/user and the array disks are not available.',
+      when: {
+        all: [
+          { field: 'data.unraid', equals: true },
+          { field: 'data.unraid_array', equals: 'stopped' },
+        ],
+      },
+    };
+    const view = spec.view as { blocks?: unknown[] } | undefined;
+    expect(view?.blocks).toContainEqual(wanted);
+    expect(spec.screens?.manage?.blocks).toContainEqual(wanted);
   });
 
   it('ships every script and fragment it names', () => {

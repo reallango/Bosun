@@ -23,6 +23,7 @@ move_one() {
   check_dest "$folder/${src##*/}" || die "$ERR"
   dest=$CHECKED
   [ "$src" = "$dest" ] && return 0
+  refuse_mixed_views "$src" "$dest" || die "$ERR"
   case "$dest" in "$src"/*) die "a folder cannot be moved into itself" ;; esac
   if [ -e "$dest" ] || [ -L "$dest" ]; then
     if [ "$conflict" = skip ]; then return 0; fi

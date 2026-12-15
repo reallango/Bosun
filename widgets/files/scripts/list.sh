@@ -10,6 +10,8 @@ path=${BOSUN_PARAM_path:-/}
 check_existing "$path" || die "$ERR"
 dir=$CHECKED
 [ -d "$dir" ] || die "not a folder"
+# Without read and search permission find prints nothing and the folder would look empty; say so instead.
+{ [ -r "$dir" ] && [ -x "$dir" ]; } || die "permission denied"
 for stale in '.bosun-archive.??????' '.bosun-extract.??????' '.bosun-upload.??????' '.bosun-write.??????'; do reap_stale_temps "$dir" "$stale"; done
 reap_dead_job_temps "$dir" archive
 reap_dead_job_temps "$dir" extract
