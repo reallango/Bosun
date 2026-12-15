@@ -208,6 +208,27 @@
               },
               "level": "warning",
               "text": "sshd was not changed for {{serviceAccount}} (the new sshd_config did not validate, so the file was restored); Unraid lists AllowUsers, so the key login fails until the account is named there"
+            },
+            {
+              "when": {
+                "stdoutIncludes": "BOSUN_REMOVED="
+              },
+              "level": "step",
+              "text": "Removed {{removedCount}} earlier Bosun root {{removedWord}} for {{hostname}}-root from root's authorized_keys (a backup was saved next to the file as .bosun-bak): Bosun no longer logs in as root on this host"
+            },
+            {
+              "when": {
+                "stdoutIncludes": "BOSUN_ROOT_KEYS_DEFERRED"
+              },
+              "level": "warning",
+              "text": "Left the earlier Bosun key for root in root's authorized_keys: sshd does not accept {{serviceAccount}} yet, so that key is the way back in. The next Provision removes it once sshd accepts the account"
+            },
+            {
+              "when": {
+                "stdoutIncludes": "BOSUN_ROOT_KEYS_FAILED"
+              },
+              "level": "warning",
+              "text": "Could not check root's authorized_keys for an earlier Bosun root key ({{stderrTrim}}); it may still allow a root login"
             }
           ]
         }

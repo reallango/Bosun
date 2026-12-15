@@ -62,11 +62,18 @@ them:
 
 - `provision/service-sudoers.sh` - the same rule and the same `sudo -n` check as Linux, plus a copy of the rule on the
   flash (only after `visudo` accepts it) so the boot restore can reinstall it;
-- `provision/service-install-key.sh` - the key, the record on the flash, the `AllowUsers` entry and the boot hook.
+- `provision/service-install-key.sh` - the key, the record on the flash, the `AllowUsers` entry, the boot hook, and
+  the retirement of the earlier root key.
 
-A host Bosun used to reach as root is migrated on the next Provision: its old key (`<host>-root`) is retired from
-`/root/.ssh/authorized_keys`, `servers.ssh_user` becomes `bosun-svc`, and `root` is never reported as an old service
-account to delete.
+A host Bosun used to reach as root is migrated on the next Provision: `servers.ssh_user` becomes `bosun-svc`, `root` is
+never reported as an old service account to delete, and the key Bosun installed for root is retired from
+`/root/.ssh/authorized_keys` (on the flash, `/boot/config/ssh/root/authorized_keys`). Bosun matches that key by the
+comment it generated for this host and the root account, `<host>-root`, exactly: every other key - another host's
+`<other>-root`, an administrator's `admin-key`, anything without that exact comment - is left untouched, and a copy of
+the file is kept as `authorized_keys.bosun-bak` before it is rewritten. This does not depend on Bosun's database (the
+old key row is usually already gone) and it happens with `replace_keys` on or off, because a root key is not an
+"earlier key of the service account". It waits until sshd accepts `bosun-svc` (see the safeguards below): while the
+`AllowUsers` edit is not in effect, that root key is the way back in.
 
 ## Why the Linux scripts are not enough
 
@@ -137,6 +144,13 @@ A manual setup that already lives in `go` (for example a `# BOSUN-BEGIN` / `# BO
 hand-written script) is left alone: only the marked `BOSUN-ACCOUNTS` block is ours, and the file's other lines, its
 order and its mode are preserved.
 
+## The uid of the account
+
+`service-create.sh` does not pass `-u`, so `useradd` takes the next free uid from `/etc/login.defs` (1000 on Unraid)
+and skips every uid already in `/etc/passwd`; it is never reused. The account's uid is then recorded in its `.conf` on
+the flash and the boot restore recreates the account with that same uid, so file ownership survives a reboot. The
+non-admin shell account picks the first free uid from 1001 the same way.
+
 ## The root-lockout safeguards
 
 Editing `sshd_config` can lock everyone out, so the scripts are paranoid:
@@ -154,7 +168,10 @@ Editing `sshd_config` can lock everyone out, so the scripts are paranoid:
 - sshd is reloaded with `/etc/rc.d/rc.sshd reload`, then `kill -HUP $(cat /var/run/sshd.pid)`, and only if both are
   missing is the reload skipped (the edit is already on disk and a reboot applies it);
 - the account is created **before** the sshd edit and the boot hook is installed **before** the account is recreated,
-  so a failure never leaves a half-recorded account.
+  so a failure never leaves a half-recorded account;
+- the earlier root key is retired **after** `sshd -t` accepted the `AllowUsers` edit for `bosun-svc`. While that edit is
+  not in effect (`BOSUN_SSHD_UNCHANGED`) the key stays and the step prints `BOSUN_ROOT_KEYS_DEFERRED`, because it is
+  the way back in; the next Provision removes it once sshd accepts the account.
 
 ## Removing an account
 

@@ -90,6 +90,19 @@ describe('the Unraid package overrides the Linux provisioning files', () => {
     expect((parent as { mode?: string }).mode).toBeUndefined();
   });
 
+  it('retires the earlier root key after the service account works, and says why when it does not', () => {
+    const p = stepsOf(unraid().manifest);
+    const installKey = p.serviceAccount.actions.find(a => a.id === 'install-key')!;
+    const texts = (installKey as unknown as { onSuccess: { when?: { stdoutIncludes?: string }; text?: string }[] })
+      .onSuccess.map(o => `${o.when?.stdoutIncludes ?? ''} ${o.text ?? ''}`);
+    // Removed N earlier Bosun root key(s): the count comes from the same BOSUN_REMOVED= token the prune step uses.
+    expect(texts.some(t => t.includes('BOSUN_REMOVED=') && t.includes('Removed {{removedCount}} earlier Bosun root')
+      && t.includes('{{hostname}}-root'))).toBe(true);
+    // Deferred (sshd did not accept the account) and failed are warnings, never silent.
+    expect(texts.some(t => t.includes('BOSUN_ROOT_KEYS_DEFERRED') && t.includes('Left the earlier Bosun key for root'))).toBe(true);
+    expect(texts.some(t => t.includes('BOSUN_ROOT_KEYS_FAILED'))).toBe(true);
+  });
+
   it('only Unraid needs the package provisioning path', () => {
     expect(packageOnlyProvisioning('unraid')).toBe(true);
     expect(packageOnlyProvisioning('linux')).toBe(false);

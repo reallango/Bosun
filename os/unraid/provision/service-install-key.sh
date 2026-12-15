@@ -301,9 +301,36 @@ chmod 755 "$RESTORE" 2>/dev/null
 BOSUN_ACCOUNTS_LIB=1; export BOSUN_ACCOUNTS_LIB
 . "$RESTORE" || { echo "could not load $RESTORE" >&2; exit 1; }
 
+# The key Bosun installed when this host was added as root is labelled "<host>-root". On Unraid it lives in /root/.ssh,
+# a symlink into /boot/config/ssh/root, so it outlives the record Bosun keeps: the host keeps a root login long after
+# the account is no longer used. Only that exact comment is removed, and only once sshd accepts the service account.
+ROOT_LABEL={{hostname:shq}}
+ROOT_LABEL="$ROOT_LABEL-root"
+bosun_root_key_prune() {
+  BOSUN_ROOT_REMOVED=0
+  _rh=$(getent passwd root 2>/dev/null | cut -d: -f6)
+  [ -n "$_rh" ] || return 0
+  _rd=$_rh/.ssh
+  if [ -L "$_rd" ]; then _rd=$(readlink -f "$_rd" 2>/dev/null); [ -n "$_rd" ] || return 0; fi
+  _rak=$_rd/authorized_keys
+  [ -f "$_rak" ] || return 0
+  _t=$(mktemp) || return 1
+  awk -v l="$ROOT_LABEL" 'NF >= 3 && $NF == l { next } { print }' "$_rak" > "$_t" || { rm -f "$_t"; return 1; }
+  _before=$(grep -c . "$_rak"); _after=$(grep -c . "$_t")
+  BOSUN_ROOT_REMOVED=$(( _before - _after ))
+  if [ "$BOSUN_ROOT_REMOVED" -gt 0 ]; then
+    if ! cp -p "$_rak" "$_rak.bosun-bak"; then rm -f "$_t"; BOSUN_ROOT_REMOVED=0; return 1; fi
+    # Keep a missing final newline missing, and keep the file's trailing newline when it has one.
+    if [ -n "$(tail -c 1 "$_rak" 2>/dev/null)" ]; then printf '%s' "$(cat "$_t")" > "$_rak" || { rm -f "$_t"; return 1; }
+    else cat "$_t" > "$_rak" || { rm -f "$_t"; return 1; }; fi
+  fi
+  rm -f "$_t"
+  return 0
+}
+
 if bosun_install_hook; then echo "BOSUN_UNRAID_PERSISTED=$CONF"; else echo "could not install the boot hook in $GO" >&2; echo "BOSUN_UNRAID_NO_HOOK=$GO"; fi
 
-BOSUN_NO_ALLOWUSERS=''
+BOSUN_NO_ALLOWUSERS=''; BOSUN_SSHD_OK=0
 if [ ! -f "$SSHD_CONFIG" ]; then
   echo "no sshd_config at $SSHD_CONFIG; left unchanged" >&2; echo BOSUN_SSHD_UNCHANGED
 elif bosun_sshd_snapshot && bosun_sshd_allow_user "$U"; then
@@ -312,11 +339,23 @@ elif bosun_sshd_snapshot && bosun_sshd_allow_user "$U"; then
   elif bosun_sshd_validate; then
     rm -f "$BOSUN_SSHD_BAK"; BOSUN_SSHD_BAK=''
     bosun_sshd_reload
+    BOSUN_SSHD_OK=1
     echo BOSUN_SSHD_ADDED
   else
     bosun_sshd_restore; echo BOSUN_SSHD_UNCHANGED
   fi
 else
   bosun_sshd_restore; echo BOSUN_SSHD_UNCHANGED
+fi
+
+if [ "$BOSUN_SSHD_OK" = 1 ]; then
+  if bosun_root_key_prune; then
+    echo "BOSUN_ROOT_KEYS=$BOSUN_ROOT_REMOVED"
+    if [ "$BOSUN_ROOT_REMOVED" -gt 0 ]; then echo "BOSUN_REMOVED=$BOSUN_ROOT_REMOVED"; fi
+  else
+    echo BOSUN_ROOT_KEYS_FAILED
+  fi
+else
+  echo BOSUN_ROOT_KEYS_DEFERRED
 fi
 echo "BOSUN_KEY_INSTALLED=$ak"

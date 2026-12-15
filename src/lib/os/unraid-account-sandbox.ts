@@ -153,7 +153,18 @@ export function makeSandbox(opts: { passwd?: string; group?: string; sshd?: stri
     fs.mkdirSync(path.dirname(full), { recursive: true });
     fs.writeFileSync(full, text);
   };
-  write('etc/passwd', opts.passwd ?? 'root:x:0:0:root:/root:/bin/bash\nnobody:x:99:99::/:/bin/false\n');
+  // Root's home is rewritten into the sandbox whatever the caller passes: a script that resolves it with
+  // `getent passwd root` must never reach the real /root of the machine running the tests.
+  const rootHome = path.join(root, 'root');
+  write('etc/passwd', (opts.passwd ?? 'root:x:0:0:root:/root:/bin/bash\nnobody:x:99:99::/:/bin/false\n')
+    .split('\n')
+    .map(line => {
+      if (!line.startsWith('root:')) return line;
+      const f = line.split(':');
+      f[5] = rootHome;
+      return f.join(':');
+    })
+    .join('\n'));
   write('etc/group', opts.group ?? 'root:x:0:\nusers:x:100:\ndocker:x:281:\nsudo:x:10:\nwheel:x:10:\n');
   write('etc/shadow', 'root:*:19000:0:99999:7:::\n');
   write('etc/ssh/sshd_config', opts.sshd ?? UNRAID_SSHD);
@@ -193,3 +204,5 @@ export const passwdLine = (sandbox: Sandbox, account: string) =>
   lines(sandbox.file('etc/passwd')).find(l => l.startsWith(`${account}:`)) ?? '';
 /** The home the sandbox records: BOSUN_ROOT prefixes /home, so the file holds the sandbox path. */
 export const homeOf = (sandbox: Sandbox, account = 'bosun-user') => `${sandbox.root}/home/${account}`;
+/** Root's home inside the sandbox (Unraid's /root is a symlink into /boot/config/ssh/root). */
+export const rootHomeOf = (sandbox: Sandbox) => `${sandbox.root}/root`;

@@ -13,7 +13,8 @@ import path from 'path';
 import { readOsFile } from './loader';
 import { renderScript } from './provision-render';
 import {
-  UNRAID_GO, UNRAID_SSHD, cleanupSandboxes, homeOf, lines, makeSandbox, passwdLine, run, shellPath, type Sandbox,
+  UNRAID_GO, UNRAID_SSHD, cleanupSandboxes, homeOf, lines, makeSandbox, passwdLine, rootHomeOf, run, shellPath,
+  type Sandbox,
 } from './unraid-account-sandbox';
 
 const KEY = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBosunSvcKey0000000000000000000000000 bosun-test';
@@ -41,12 +42,12 @@ exit 0`);
 }
 
 /** Every service-account script, rendered with the values core passes for that step. */
-function serviceScripts(publicKey = KEY) {
+function serviceScripts(publicKey = KEY, replaceKeys = true) {
   const values = {
     account: SVC, serviceAccount: SVC, privilegedAccount: SVC, shellAccount: SHELL,
     publicKey, publicKeyBody: KEY_BODY, adminUser: 'root', adminIsRoot: true, adminPassword: 'pw',
     adminGroup: 'wheel', groupFlag: '-G wheel ', hostname: 'host', port: 22,
-    replaceKeys: true, requireKeep: true, label: `host-${SVC}`, accountSuffix: `-${SVC}`,
+    replaceKeys, requireKeep: true, label: `host-${SVC}`, accountSuffix: `-${SVC}`,
   };
   const render = (file: string) => renderScript(readOsFile('unraid', file), values);
   return {
@@ -207,6 +208,117 @@ describe('Unraid service account: sshd', () => {
     // Still one Match Group root block, still before the appended ones.
     expect(lines(sshd).filter(l => l === 'Match Group root')).toHaveLength(1);
     expect(sshd.indexOf('Match Group root')).toBeLessThan(sshd.indexOf(`Match User ${SHELL}`));
+  });
+});
+
+describe('Unraid service account: the earlier root key', () => {
+  const OLD = 'AAAAOldRootKey000000000000000000000000000000000';
+  const rootKeyFile = (sb: Sandbox) => path.join(rootHomeOf(sb), '.ssh/authorized_keys');
+
+  it('removes only the exact <host>-root key, keeps a backup and reports it', () => {
+    const sb = makeSandbox();
+    addSudoStubs(sb);
+    const before = [
+      'ssh-ed25519 AAAAAdminKey admin-key',
+      `ssh-ed25519 ${OLD} host-root`,
+      'ssh-ed25519 AAAAOtherHost other-host-root',
+      'ssh-ed25519 AAAAFinal final-key',
+      'ssh-ed25519 AAAAL27 l27-key',
+      '',
+    ].join('\n');
+    sb.write('root/.ssh/authorized_keys', before);
+
+    const r = provisionService(sb);
+    expect(r.key.status).toBe(0);
+    // Only the line whose comment is exactly this host's root label is gone; other hosts and other people's keys stay.
+    expect(fs.readFileSync(rootKeyFile(sb), 'utf8')).toBe([
+      'ssh-ed25519 AAAAAdminKey admin-key',
+      'ssh-ed25519 AAAAOtherHost other-host-root',
+      'ssh-ed25519 AAAAFinal final-key',
+      'ssh-ed25519 AAAAL27 l27-key',
+      '',
+    ].join('\n'));
+    expect(fs.readFileSync(`${rootKeyFile(sb)}.bosun-bak`, 'utf8')).toBe(before);
+    expect(r.key.stdout).toContain('BOSUN_ROOT_KEYS=1');
+    expect(r.key.stdout).toContain('BOSUN_REMOVED=1');
+  });
+
+  it('leaves a file with no such key byte-identical and writes no backup', () => {
+    const sb = makeSandbox();
+    addSudoStubs(sb);
+    const before = 'ssh-ed25519 AAAAAdminKey admin-key\nssh-ed25519 AAAAOther other-host-root\n';
+    sb.write('root/.ssh/authorized_keys', before);
+
+    const r = provisionService(sb);
+    expect(r.key.stdout).toContain('BOSUN_ROOT_KEYS=0');
+    expect(r.key.stdout).not.toContain('BOSUN_REMOVED=');
+    expect(fs.readFileSync(rootKeyFile(sb), 'utf8')).toBe(before);
+    expect(fs.existsSync(`${rootKeyFile(sb)}.bosun-bak`)).toBe(false);
+  });
+
+  it('is idempotent: the second run finds nothing and touches nothing', () => {
+    const sb = makeSandbox();
+    addSudoStubs(sb);
+    sb.write('root/.ssh/authorized_keys', `ssh-ed25519 ${OLD} host-root\nssh-ed25519 AAAAFinal final-key\n`);
+    provisionService(sb);
+    const after = fs.readFileSync(rootKeyFile(sb), 'utf8');
+    const bak = fs.readFileSync(`${rootKeyFile(sb)}.bosun-bak`, 'utf8');
+
+    const second = provisionService(sb);
+    expect(second.key.stdout).toContain('BOSUN_ROOT_KEYS=0');
+    expect(fs.readFileSync(rootKeyFile(sb), 'utf8')).toBe(after);
+    expect(fs.readFileSync(`${rootKeyFile(sb)}.bosun-bak`, 'utf8')).toBe(bak);
+  });
+
+  it('removes it through the /root/.ssh symlink into /boot, like the real host', () => {
+    const sb = makeSandbox();
+    addSudoStubs(sb);
+    sb.write('boot/config/ssh/root/authorized_keys', `ssh-ed25519 ${OLD} host-root\nssh-ed25519 AAAAFinal final-key\n`);
+    fs.mkdirSync(rootHomeOf(sb), { recursive: true });
+    fs.symlinkSync(path.join(sb.root, 'boot/config/ssh/root'), path.join(rootHomeOf(sb), '.ssh'));
+
+    const r = provisionService(sb);
+    expect(r.key.stdout).toContain('BOSUN_ROOT_KEYS=1');
+    expect(sb.file('boot/config/ssh/root/authorized_keys')).toBe('ssh-ed25519 AAAAFinal final-key\n');
+    expect(sb.file('boot/config/ssh/root/authorized_keys.bosun-bak')).toContain('host-root');
+    expect(fs.lstatSync(path.join(rootHomeOf(sb), '.ssh')).isSymbolicLink()).toBe(true);
+  });
+
+  it('keeps the key when sshd does not accept the service account: it is the way back in', () => {
+    const sb = makeSandbox();
+    addSudoStubs(sb);
+    const before = `ssh-ed25519 ${OLD} host-root\n`;
+    sb.write('root/.ssh/authorized_keys', before);
+    sb.write('sshd-fail', '');
+
+    const r = provisionService(sb);
+    expect(r.key.stdout).toContain('BOSUN_SSHD_UNCHANGED');
+    expect(r.key.stdout).toContain('BOSUN_ROOT_KEYS_DEFERRED');
+    expect(r.key.stdout).not.toContain('BOSUN_REMOVED=');
+    expect(fs.readFileSync(rootKeyFile(sb), 'utf8')).toBe(before);
+  });
+
+  it('retires it with replace_keys off too: a root key is not an earlier key of the service account', () => {
+    const sb = makeSandbox();
+    addSudoStubs(sb);
+    sb.write('root/.ssh/authorized_keys', `ssh-ed25519 ${OLD} host-root\nssh-ed25519 AAAAFinal final-key\n`);
+
+    const scripts = serviceScripts(KEY, false);
+    const results = Object.entries(scripts).map(([name, script]) => [name, run(sb, script)] as const);
+    for (const [name, r] of results) expect(r.status, name).toBe(0);
+    expect(results.find(([name]) => name === 'key')![1].stdout).toContain('BOSUN_ROOT_KEYS=1');
+    expect(fs.readFileSync(rootKeyFile(sb), 'utf8')).toBe('ssh-ed25519 AAAAFinal final-key\n');
+    expect(fs.readFileSync(`${rootKeyFile(sb)}.bosun-bak`, 'utf8')).toContain('host-root');
+  });
+
+  it('keeps a missing final newline missing', () => {
+    const sb = makeSandbox();
+    addSudoStubs(sb);
+    sb.write('root/.ssh/authorized_keys', `ssh-ed25519 ${OLD} host-root\nssh-ed25519 AAAAFinal final-key`);
+
+    const r = provisionService(sb);
+    expect(r.key.stdout).toContain('BOSUN_ROOT_KEYS=1');
+    expect(fs.readFileSync(rootKeyFile(sb), 'utf8')).toBe('ssh-ed25519 AAAAFinal final-key');
   });
 });
 
