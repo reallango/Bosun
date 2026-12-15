@@ -81,13 +81,13 @@ beforeEach(() => {
 
 describe('seedBundledOsPackages against rqlite', () => {
   it('installs every built-in into an empty database as protected bundled packages', async () => {
-    db.cluster.minimum = 4;
+    db.cluster.minimum = 5;
     await seedBundledOsPackages();
     expect(Array.from(db.rows.keys()).sort()).toEqual(['freebsd', 'linux', 'unraid', 'windows']);
     for (const row of Array.from(db.rows.values())) {
       expect(row.source).toBe('bundled');
       expect(row.protected).toBe(1);
-      expect(row.version).toBe(row.id === 'freebsd' ? '1.3.2' : row.id === 'unraid' ? '1.0.0' : '1.1.0');
+      expect(row.version).toBe(row.id === 'freebsd' ? '1.3.2' : row.id === 'unraid' ? '1.1.0' : '1.1.0');
     }
     expect(db.batches).toHaveLength(4);
   });

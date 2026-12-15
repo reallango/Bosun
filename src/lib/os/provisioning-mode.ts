@@ -6,6 +6,8 @@
  * legacy so a bad write can never change how a host is provisioned by accident.
  */
 import { getConfig, setConfig } from '@/lib/db/migrations';
+import { findAdapter } from './registry';
+import type { ProvisioningManifest } from './provision-render';
 
 export type ProvisioningMode = 'legacy' | 'package';
 
@@ -25,6 +27,25 @@ export async function getProvisioningMode(): Promise<ProvisioningMode> {
   } catch {
     return DEFAULT_PROVISIONING_MODE;
   }
+}
+
+/**
+ * Whether the OS package for a platform can only be provisioned by the package path: it declares
+ * `provisioning.serviceAccount.adminAccount`, so the privileged account is the administrator login itself and the
+ * legacy path (which creates a separate service account) would do the wrong thing on that host.
+ */
+export function packageOnlyProvisioning(platform: string | null | undefined): boolean {
+  const manifest = findAdapter(platform)?.manifest as { provisioning?: ProvisioningManifest } | undefined;
+  return manifest?.provisioning?.serviceAccount?.adminAccount === true;
+}
+
+/**
+ * The mode a request for this platform uses: `package` when the administrator chose it, or when the platform's
+ * package cannot be provisioned any other way. Every other platform follows the stored mode exactly as before.
+ */
+export async function provisioningModeFor(platform: string | null | undefined): Promise<ProvisioningMode> {
+  if (packageOnlyProvisioning(platform)) return 'package';
+  return getProvisioningMode();
 }
 
 export async function setProvisioningMode(mode: ProvisioningMode): Promise<void> {

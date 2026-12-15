@@ -13,7 +13,7 @@ import crypto from 'crypto';
 import { getWebAdapter, type ProvisionAdapter } from '@/lib/os/web';
 import { findAdapter } from '@/lib/os/registry';
 import { unknownPlatformMessage, validatePlatformInput } from '@/lib/os/platforms';
-import { getProvisioningMode } from '@/lib/os/provisioning-mode';
+import { getProvisioningMode, provisioningModeFor } from '@/lib/os/provisioning-mode';
 import { provisionFromPackages } from '@/lib/os/provision-run';
 
 /** Setup steps that start with this are shown as warnings, not successes. */
@@ -105,6 +105,9 @@ async function setupShellAccount(args: {
 /**
  * The flag decides which implementation runs. `legacy` is the default and is kept exactly as it was; the
  * package path lives in `provision-run.ts`. Both implementations enforce the admin role themselves.
+ *
+ * The platform can override the flag: a package whose privileged account is the administrator login (Unraid)
+ * cannot be provisioned by the legacy path, which would create a separate service account instead.
  */
 export async function POST(request: NextRequest) {
     if (await getProvisioningMode() === 'package') return provisionFromPackages(request);
@@ -160,6 +163,11 @@ async function legacyProvision(request: NextRequest) {
             if (provisioned && body.service_account === undefined) service_account = String(row[3]);
             if (body.shell_account === undefined) shell_account = row[4] ? String(row[4]) : DEFAULT_SHELL_ACCOUNT;
         }
+
+        // Unraid (any package that declares provisioning.serviceAccount.adminAccount) is provisioned by the package
+        // path whatever the stored mode says: its privileged account is the admin login, and the legacy path below
+        // would create a separate bosun-svc account that cannot log in and would not survive a reboot.
+        if (await provisioningModeFor(platform) === 'package') return provisionFromPackages(request, body);
 
         if (!hostname || !admin_username || !admin_password) {
             return NextResponse.json({

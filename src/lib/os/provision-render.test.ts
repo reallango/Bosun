@@ -81,6 +81,19 @@ describe('the provisioning manifest validator', () => {
     expect(validateProvisioningSection(manifest)).toBeNull();
   });
 
+  it('accepts the Unraid manifest (child files, merged steps) and checks adminAccount', () => {
+    const manifest = JSON.parse(readOsFile('unraid', 'os.json'));
+    const merged = {
+      ...JSON.parse(readOsFile('linux', 'os.json')),
+      ...manifest,
+      provisioning: { ...JSON.parse(readOsFile('linux', 'os.json')).provisioning, ...manifest.provisioning },
+    };
+    expect(validateProvisioningSection(merged, { readFile: (rel: string) => readOsFile('unraid', rel) })).toBeNull();
+    const bad = JSON.parse(JSON.stringify(merged));
+    bad.provisioning.serviceAccount.adminAccount = 'yes';
+    expect(validateProvisioningSection(bad)).toMatch(/adminAccount must be true or false/);
+  });
+
   it('rejects a missing script file', () => {
     const manifest = linuxManifest();
     manifest.provisioning.connectTest.file = 'provision/does-not-exist.sh';

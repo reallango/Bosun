@@ -460,14 +460,14 @@ export async function runKeyRemoveStep(args: {
 }
 
 /** Full provisioning flow in package mode. Mirrors the legacy route's order and response shape. */
-export async function provisionFromPackages(request: NextRequest): Promise<NextResponse> {
+export async function provisionFromPackages(request: NextRequest, parsedBody?: Record<string, unknown>): Promise<NextResponse> {
   const auth = await requireAuth(request);
   if (auth instanceof NextResponse) return auth;
   const roleCheck = requireRole(auth as any, 'admin');
   if (roleCheck) return roleCheck;
 
   try {
-    const body = await request.json();
+    const body = parsedBody ?? await request.json();
     let {
       hostname,
       port = 22,
@@ -503,14 +503,18 @@ export async function provisionFromPackages(request: NextRequest): Promise<NextR
     if (!hostname || !admin_username || !admin_password) {
       return fail('hostname, admin_username, and admin_password required', 'VALIDATION_ERROR', 400);
     }
-    if (!SERVICE_ACCOUNT_RE.test(service_account)) {
+
+    const { adapter, section } = getProvisioningSection(platform);
+    // A package that declares `serviceAccount.adminAccount` has no separate service account: the privileged account
+    // is the administrator login itself (Unraid), so every step and the server record use that login.
+    const privilegedAccount = section.serviceAccount.adminAccount ? admin_username : service_account;
+    if (!SERVICE_ACCOUNT_RE.test(privilegedAccount)) {
       return fail('service_account must be 1-20 characters (letters, digits, dot, dash, underscore)', 'VALIDATION_ERROR', 400);
     }
-    if (create_shell_account !== false && (typeof shell_account !== 'string' || !SHELL_ACCOUNT_RE.test(shell_account) || shell_account === service_account)) {
+    if (create_shell_account !== false && (typeof shell_account !== 'string' || !SHELL_ACCOUNT_RE.test(shell_account) || shell_account === privilegedAccount)) {
       return fail('shell_account must be a lowercase unix account name (1-20 characters: letters, digits, dash, underscore) different from the service account', 'VALIDATION_ERROR', 400);
     }
 
-    const { adapter, section } = getProvisioningSection(platform);
     const sshConfig: SshAuth = {
       host: hostname, port, username: admin_username, password: admin_password,
       hostKey: await pinnedHostKey({ serverId: targetServerId, host: hostname, port }),
@@ -518,7 +522,7 @@ export async function provisionFromPackages(request: NextRequest): Promise<NextR
 
     try {
       await sshExec(sshConfig, commandFor(adapter, section.connectTest, baseValues({
-        sshConfig, serviceAccount: service_account, shellAccount: DEFAULT_SHELL_ACCOUNT, hostname, port,
+        sshConfig, serviceAccount: privilegedAccount, shellAccount: DEFAULT_SHELL_ACCOUNT, hostname, port,
       }), sshConfig, admin_password), { timeoutMs: section.connectTest.timeoutMs });
     } catch (err) {
       return fail(`Cannot connect: ${String(err)}`, 'SSH_CONNECT_FAILED', 400);
@@ -536,7 +540,7 @@ export async function provisionFromPackages(request: NextRequest): Promise<NextR
     );
     const previousServiceKeys: string[] = (previous.values || []).map(v => String(v[0])).filter(Boolean);
 
-    const keyName = `${hostname}-${service_account}`;
+    const keyName = `${hostname}-${privilegedAccount}`;
     const { privateKey, publicKey, fingerprint } = generateSSHKeyPair(keyName, 'ed25519');
     const encryptedPrivateKey = encrypt(privateKey, getMasterKey());
 
@@ -551,7 +555,7 @@ export async function provisionFromPackages(request: NextRequest): Promise<NextR
     try {
       setupSteps = [];
       await runServiceAccountStep({
-        adapter, section, sshConfig, adminPassword: admin_password, serviceAccount: service_account, publicKey, steps: setupSteps,
+        adapter, section, sshConfig, adminPassword: admin_password, serviceAccount: privilegedAccount, publicKey, steps: setupSteps,
       });
     } catch (err) {
       if (err instanceof ProvisioningFatalError) {
@@ -568,9 +572,9 @@ export async function provisionFromPackages(request: NextRequest): Promise<NextR
     let testSuccess = false;
     try {
       const check = await sshExecWithKey(
-        { host: hostname, port, username: service_account, privateKey },
+        { host: hostname, port, username: privilegedAccount, privateKey },
         commandFor(adapter, section.serviceKeyTest, baseValues({
-          sshConfig, serviceAccount: service_account, shellAccount: DEFAULT_SHELL_ACCOUNT, hostname, port, publicKey,
+          sshConfig, serviceAccount: privilegedAccount, shellAccount: DEFAULT_SHELL_ACCOUNT, hostname, port, publicKey,
         }), sshConfig, admin_password),
         sshConfig,
         { timeoutMs: section.serviceKeyTest.timeoutMs },
@@ -606,7 +610,7 @@ export async function provisionFromPackages(request: NextRequest): Promise<NextR
       const row = found.values?.[0] as (string | null)[] | undefined;
       if (row) {
         const [existingId, existingName, oldKeyId, oldShellKeyId] = row as string[];
-        await rqlite.execute('UPDATE servers SET ssh_key_id = ?, ssh_user = ?, updated_at = ? WHERE id = ?', [keyId, service_account, now, existingId]);
+        await rqlite.execute('UPDATE servers SET ssh_key_id = ?, ssh_user = ?, updated_at = ? WHERE id = ?', [keyId, privilegedAccount, now, existingId]);
         if (sshConfig.hostKey) {
           await rqlite.execute('UPDATE servers SET host_key_fingerprint = ? WHERE id = ? AND host_key_fingerprint IS NULL', [sshConfig.hostKey, existingId]);
         }
@@ -624,7 +628,7 @@ export async function provisionFromPackages(request: NextRequest): Promise<NextR
       } else {
         try {
           const pruned = await runKeyPruneStep({
-            adapter, section, sshConfig, adminPassword: admin_password, serviceAccount: service_account,
+            adapter, section, sshConfig, adminPassword: admin_password, serviceAccount: privilegedAccount,
             keyName, publicKey, steps,
           });
           keysRemoved = pruned.keysRemoved;
@@ -643,7 +647,7 @@ export async function provisionFromPackages(request: NextRequest): Promise<NextR
         try {
           shell = await runShellAccountStep({
             adapter, section, sshConfig, adminPassword: admin_password, hostname, port,
-            privilegedAccount: service_account, shellAccount: shell_account, replaceKeys: replace_keys !== false, steps,
+            privilegedAccount, shellAccount: shell_account, replaceKeys: replace_keys !== false, steps,
           });
         } catch (err) {
           steps.push(`Warning: Could not set up the non-admin shell account (${String(err).slice(0, 200)}); API terminals and shell commands are not enabled for this host.`);
@@ -658,13 +662,13 @@ export async function provisionFromPackages(request: NextRequest): Promise<NextR
     let previousKeysRemoved = 0;
     if (testSuccess && replace_keys !== false) {
       const newBody = keyBody(publicKey);
-      const oldFileAccount = previousAccount && previousAccount !== service_account ? previousAccount : service_account;
+      const oldFileAccount = previousAccount && previousAccount !== privilegedAccount ? previousAccount : privilegedAccount;
       const bodies = previousServiceKeys.map(keyBody).filter(b => b && b !== newBody);
       if (bodies.length) {
         try {
           previousKeysRemoved = await runKeyRemoveStep({
             adapter, section, sshConfig, adminPassword: admin_password, account: oldFileAccount,
-            publicKey, bodies, requireKeep: oldFileAccount === service_account, steps,
+            publicKey, bodies, requireKeep: oldFileAccount === privilegedAccount, steps,
           });
         } catch (err) {
           steps.push(`Warning: Could not remove the previous Bosun key (${String(err).slice(0, 160)}); it may still be authorized.`);
@@ -672,9 +676,9 @@ export async function provisionFromPackages(request: NextRequest): Promise<NextR
       }
     }
 
-    if (testSuccess && targetServerId && previousAccount && previousAccount !== service_account) {
+    if (testSuccess && targetServerId && previousAccount && previousAccount !== privilegedAccount) {
       const how = renderText(section.serviceAccount.removeAccountHint, baseValues({
-        sshConfig, serviceAccount: service_account, shellAccount: DEFAULT_SHELL_ACCOUNT, hostname, port,
+        sshConfig, serviceAccount: privilegedAccount, shellAccount: DEFAULT_SHELL_ACCOUNT, hostname, port,
         extra: { previousAccount },
       }));
       steps.push(`Warning: The old service account "${previousAccount}" still exists on this host (its Bosun key was ${replace_keys !== false ? 'retired' : 'not removed'}). It is not deleted automatically: ${how} if nothing else uses it.`);
@@ -691,14 +695,14 @@ export async function provisionFromPackages(request: NextRequest): Promise<NextR
 
     await rqlite.execute(
       'INSERT INTO audit_log (id, user_id, action, category, details, created_at) VALUES (?, ?, ?, ?, ?, ?)',
-      [crypto.randomUUID(), (auth as any).userId, 'server.provision', 'server', JSON.stringify({ steps, service_account, platform, replace_keys: replace_keys !== false, keys_removed: keysRemoved, previous_keys_removed: previousKeysRemoved, reprovision: !!targetServerId, existing_server: existingServer?.id ?? null }), now],
+      [crypto.randomUUID(), (auth as any).userId, 'server.provision', 'server', JSON.stringify({ steps, service_account: privilegedAccount, platform, replace_keys: replace_keys !== false, keys_removed: keysRemoved, previous_keys_removed: previousKeysRemoved, reprovision: !!targetServerId, existing_server: existingServer?.id ?? null }), now],
     );
 
     return NextResponse.json({
       data: {
         ssh_key_id: keyId,
         ssh_key_name: keyName,
-        service_account,
+        service_account: privilegedAccount,
         platform,
         public_key: publicKey,
         test_success: testSuccess,
@@ -720,7 +724,7 @@ export async function provisionFromPackages(request: NextRequest): Promise<NextR
 }
 
 /** The leftover-key cleanup flow in package mode. */
-export async function provisionKeysFromPackages(request: NextRequest): Promise<NextResponse> {
+export async function provisionKeysFromPackages(request: NextRequest, parsedBody?: Record<string, unknown>): Promise<NextResponse> {
   const auth = await requireAuth(request);
   if (auth instanceof NextResponse) return auth;
   const roleCheck = requireRole(auth, 'admin');
@@ -728,18 +732,20 @@ export async function provisionKeysFromPackages(request: NextRequest): Promise<N
 
   const bad = (message: string, status = 400, code = 'VALIDATION_ERROR') => fail(message, code, status);
   let body: Record<string, unknown>;
-  try { body = await request.json(); } catch { return bad('Invalid JSON body'); }
+  try { body = parsedBody ?? await request.json(); } catch { return bad('Invalid JSON body'); }
   const parsed = parseProvisionKeysInput(body);
   if (!parsed.ok) return bad(parsed.message);
-  const { hostname, port, adminUser, adminPassword, platform, serviceAccount: account, keepKeyId, fingerprints } = parsed.value;
+  const { hostname, port, adminUser, adminPassword, platform, keepKeyId, fingerprints } = parsed.value;
 
   try {
+    const { adapter, section } = getProvisioningSection(platform);
+    // Unraid has no separate service account: the keys live in the administrator login's authorized_keys.
+    const account = section.serviceAccount.adminAccount ? adminUser : parsed.value.serviceAccount;
     const label = `${hostname}-${account}`;
     const row = await rqlite.query('SELECT public_key FROM ssh_keys WHERE id = ? AND name = ?', [keepKeyId, label]);
     const publicKey = row.values?.[0]?.[0] as string | undefined;
     if (!publicKey || !keyBody(publicKey)) return bad('The host\'s Bosun key was not found', 404, 'NOT_FOUND');
 
-    const { adapter, section } = getProvisioningSection(platform);
     const ssh: SshAuth = { host: hostname, port, username: adminUser, password: adminPassword, hostKey: await pinnedHostKey({ host: hostname, port }) };
     try {
       const connectSpec = section.keysConnectTest || section.connectTest;

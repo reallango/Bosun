@@ -92,7 +92,12 @@ export interface ProvisioningManifest {
   connectTest: ProvisionCommandSpec;
   keysConnectTest?: ProvisionCommandSpec;
   serviceKeyTest: ProvisionCommandSpec;
-  serviceAccount: { removeAccountHint: string; actions: ProvisionAction[] };
+  serviceAccount: {
+    /** The privileged account is the administrator login itself: no separate service account is created. */
+    adminAccount?: boolean;
+    removeAccountHint: string;
+    actions: ProvisionAction[];
+  };
   shellAccount: ProvisionShellAccount;
   shellVerify: ProvisionShellVerify;
   keyPrune: ProvisionKeyStep;
