@@ -6,7 +6,7 @@ import { parseCandidates, keyBody } from '@/lib/ssh/key-cleanup';
 import { sshExec, stripSudo, pinnedHostKey, type SshAuth } from '@/lib/ssh/admin-exec';
 import { parseProvisionKeysInput } from '@/lib/ssh/provision-keys-input';
 import { getWebAdapter } from '@/lib/os/web';
-import { getProvisioningMode } from '@/lib/os/provisioning-mode';
+import { getProvisioningMode, provisioningModeFor } from '@/lib/os/provisioning-mode';
 import { provisionKeysFromPackages } from '@/lib/os/provision-run';
 
 /**
@@ -37,6 +37,10 @@ async function legacyProvisionKeys(request: NextRequest) {
   const parsed = parseProvisionKeysInput(body);
   if (!parsed.ok) return bad(parsed.message);
   const { hostname, port, adminUser, adminPassword, platform, serviceAccount: account, keepKeyId, fingerprints } = parsed.value;
+
+  // A package whose privileged account is the admin login (Unraid) is handled by the package path even in legacy
+  // mode: there is no separate service account to look keys up for.
+  if (await provisioningModeFor(platform) === 'package') return provisionKeysFromPackages(request, body);
 
   try {
     // The key Bosun keeps: the one it generated for this host. Its label must match, so this cannot be

@@ -13,7 +13,7 @@ import crypto from 'crypto';
 import { getWebAdapter, type ProvisionAdapter } from '@/lib/os/web';
 import { findAdapter } from '@/lib/os/registry';
 import { unknownPlatformMessage, validatePlatformInput } from '@/lib/os/platforms';
-import { getProvisioningMode } from '@/lib/os/provisioning-mode';
+import { getProvisioningMode, provisioningModeFor } from '@/lib/os/provisioning-mode';
 import { provisionFromPackages } from '@/lib/os/provision-run';
 
 /** Setup steps that start with this are shown as warnings, not successes. */
@@ -105,6 +105,9 @@ async function setupShellAccount(args: {
 /**
  * The flag decides which implementation runs. `legacy` is the default and is kept exactly as it was; the
  * package path lives in `provision-run.ts`. Both implementations enforce the admin role themselves.
+ *
+ * The platform can override the flag: a package whose privileged account is the administrator login (Unraid)
+ * cannot be provisioned by the legacy path, which would create a separate service account instead.
  */
 export async function POST(request: NextRequest) {
     if (await getProvisioningMode() === 'package') return provisionFromPackages(request);
@@ -157,9 +160,14 @@ async function legacyProvision(request: NextRequest) {
             // An explicit name in the request (changing the account's name) wins over the record's.
             const provisioned = !!(row[3] && row[5] === `${row[0]}-${row[3]}`);
             if (provisioned) previousAccount = String(row[3]);
-            if (provisioned && body.service_account === undefined) service_account = String(row[3]);
+            // A host Bosun used to reach as root is migrated to the service account: root is never a service account.
+            if (provisioned && String(row[3]) !== 'root' && body.service_account === undefined) service_account = String(row[3]);
             if (body.shell_account === undefined) shell_account = row[4] ? String(row[4]) : DEFAULT_SHELL_ACCOUNT;
         }
+
+        // A package that declares provisioning.mode "package" (Unraid) is always provisioned by the package path: the
+        // legacy generators below would create an account that cannot log in and would not survive a reboot.
+        if (await provisioningModeFor(platform) === 'package') return provisionFromPackages(request, body);
 
         if (!hostname || !admin_username || !admin_password) {
             return NextResponse.json({

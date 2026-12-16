@@ -240,6 +240,12 @@ Both forms are templates (section 4.5). `timeoutMs` is positive and at most 6000
 optional `when`, an optional `capture`, an optional `derive`, optional `outcomes` and optional `onSuccess`. The core
 example uses `admin-group`, `account-check`, `create`, `unlock`, `docker-group`, `sudoers` and `install-key`.
 
+`provisioning.mode` (optional, only the value `"package"`, OS API level 5) says the legacy generators cannot
+provision this platform at all, so the package path is always used, whatever `os.provisioning_mode` says. Unraid is
+the example (`os/unraid/os.json`): it runs from RAM, so its accounts have to be recorded on the flash and rebuilt at
+every boot by a script the package installs in `/boot/config/go`, which the legacy generators cannot express. The
+account model itself does not change: the service account and the non-admin shell account are the same as on Linux.
+
 - `when` conditions: `from` (a previous action id), `exitCode`, `exitCodeNot`, `stdoutIncludes`,
   `stdoutNotIncludes`, `stdoutMatches`, `stderrIncludes`, `connectionLost`, `removedAtLeast`, `lookalikeAtLeast`,
   `leftoverAtLeast`, `adminIsRoot`, `replaceKeys`.
@@ -275,7 +281,9 @@ An OS package may inherit from one installed package of the same family instead 
 `extends` is one level only: the parent must not itself extend another package (a chain or a cycle is refused), and it
 must be installed or bundled. Every section the child does not define comes from the parent (`collector`, `terminal`,
 `provisioning`, `power`, `wol`, `detect`, `shellVerifyTimeoutMs`, and the admin hints); `name`, `label`, `icon` and
-`version` stay the child's. A file path inside the package (a probe file, the detect script, a provisioning script)
+`version` stay the child's. `provisioning` merges **step by step**: a child that names `serviceAccount` keeps the
+parent's `connectTest`, `serviceKeyTest`, `shellAccount`, `shellVerify`, `keyPrune` and `keyRemove`, so it overrides
+one step without copying the rest. Any other section the child defines replaces the parent's. A file path inside the package (a probe file, the detect script, a provisioning script)
 is read from the child's folder first, then from the parent's, so a child can override one file without copying the
 rest. A child inherits its parent's family, so `adapter.linux` is true for a POSIX child.
 
@@ -457,8 +465,10 @@ verdict. It can only provide the files and data described here.
 
 ## 8. API level and clusters
 
-`requires.api` is the OS package API level, separate from the widget API level. This Bosun is level **4**
-(`OS_API_LEVEL` in `src/lib/os/api-level.js`). Level 1 is the original format; level 2 adds the canonical `load` section; level 3 adds `provisioning.elevation`; level 4 adds `extends`. A package that needs a higher level is refused at import with a clear
+`requires.api` is the OS package API level, separate from the widget API level. This Bosun is level **5**
+(`OS_API_LEVEL` in `src/lib/os/api-level.js`). Level 1 is the original format; level 2 adds the canonical `load`
+section; level 3 adds `provisioning.elevation`; level 4 adds `extends`; level 5 adds `provisioning.mode` and the
+step-by-step merge of `provisioning` between a child and its parent. A package that needs a higher level is refused at import with a clear
 "update Bosun first" message. The image's built-ins are validated against the same level.
 
 On a cluster, the seed and install compare the package's `requires.api` with the **lowest voter's** reported OS API

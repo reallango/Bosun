@@ -86,6 +86,28 @@ describe('OS package validation: extends', () => {
     expect(value.extends).toBe('linux');
   });
 
+  it('merges provisioning step by step instead of replacing the parent section', () => {
+    const childProvisioning = {
+      api: 1,
+      mode: 'package',
+      serviceAccount: {
+        removeAccountHint: 'nothing to remove',
+        actions: [{ id: 'only', command: 'true', timeoutMs: 1000 }],
+      },
+    };
+    const checked = validateOsManifest(childManifest({ provisioning: childProvisioning }), { resolveParent });
+    if (!checked.ok) throw new Error(checked.error);
+    const merged = (checked.value as unknown as { provisioning: Record<string, any> }).provisioning;
+    expect(merged.connectTest).toEqual(linuxManifest.provisioning.connectTest);
+    expect(merged.shellAccount).toEqual(linuxManifest.provisioning.shellAccount);
+    expect(merged.keyRemove).toEqual(linuxManifest.provisioning.keyRemove);
+    expect(merged.serviceAccount.removeAccountHint).toBe('nothing to remove');
+    expect(merged.serviceAccount.actions.map((a: { id: string }) => a.id)).toEqual(['only']);
+    // A section the child does not touch comes from the parent, and the parent itself is untouched.
+    expect(merged.keyPrune).toEqual(linuxManifest.provisioning.keyPrune);
+    expect((linuxManifest.provisioning as { mode?: string }).mode).toBeUndefined();
+  });
+
   it('keeps a section the child defines itself', () => {
     const terminal = { ...linuxManifest.terminal, banner: 'child banner' };
     const checked = validateOsManifest(childManifest({ terminal, shellVerifyTimeoutMs: 7 }), { resolveParent });
@@ -173,7 +195,15 @@ describe('the adapter inherits from its parent', () => {
     const unraidManifest = unraid.manifest as unknown as Record<string, unknown>;
     const linuxManifestValue = linux.manifest as unknown as Record<string, unknown>;
     expect(unraidManifest.terminal).toEqual(linuxManifestValue.terminal);
-    expect(unraidManifest.provisioning).toEqual(linuxManifestValue.provisioning);
+    // Provisioning merges step by step: the child overrides serviceAccount and keeps every other step.
+    const parentSteps = linuxManifestValue.provisioning as Record<string, unknown>;
+    const mergedSteps = unraidManifest.provisioning as Record<string, unknown>;
+    for (const key of Object.keys(parentSteps)) {
+      if (key === 'serviceAccount') continue;
+      expect(mergedSteps[key], key).toEqual(parentSteps[key]);
+    }
+    expect((mergedSteps.serviceAccount as { actions: unknown[] }).actions).toHaveLength(7);
+    expect((mergedSteps as { mode?: string }).mode).toBe('package');
     expect(unraidManifest.power).toEqual(linuxManifestValue.power);
     expect(unraidManifest.wol).toEqual(linuxManifestValue.wol);
     expect(unraidManifest.detect).toEqual(linuxManifestValue.detect);
