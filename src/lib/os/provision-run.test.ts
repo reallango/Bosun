@@ -11,6 +11,8 @@ type Call = {
   text?: string;
   timeoutMs?: number;
   sql?: string;
+  /** The login a key-based command used. */
+  user?: string;
 };
 
 interface HostOptions {
@@ -19,6 +21,7 @@ interface HostOptions {
   prune?: 'ok' | 'fail' | 'restore';
   windowsDropped?: boolean;
   passwordAuth?: 'ok' | 'fail';
+  adminGroup?: 'sudo' | 'wheel';
 }
 
 const h = vi.hoisted(() => ({
@@ -63,6 +66,12 @@ vi.mock('@/lib/ssh/admin-exec', async (importOriginal) => {
     sshExec: async (_config: unknown, command: unknown, opts?: { timeoutMs?: number }) => {
       const text = flatten(command);
       h.calls.push({ kind: 'exec', text, timeoutMs: opts?.timeoutMs });
+      if (text.includes('BOSUN_KEY_INSTALLED')) {
+        return { stdout: 'BOSUN_UNRAID_PERSISTED=/boot/config/bosun\nBOSUN_SSHD_ADDED\nBOSUN_KEY_INSTALLED=/home/bosun-svc/.ssh/authorized_keys\n', stderr: '', exitCode: 0 };
+      }
+      if (text.includes('BOSUN_SUDOERS_PERSISTED')) {
+        return { stdout: 'BOSUN_SUDOERS_PERSISTED=/boot/config/bosun/service-account/bosun-svc.sudoers\n', stderr: '', exitCode: 0 };
+      }
       if (text.includes('BOSUN_SHELL_OK')) {
         if (h.options.windowsDropped && text.includes('Bosun non-admin shell account')) {
           return { stdout: 'BOSUN_SHELL_OK\nBOSUN_SSHD_RESTRICTED\n', stderr: 'connection lost', exitCode: -1, connectionLost: true };
@@ -81,13 +90,13 @@ vi.mock('@/lib/ssh/admin-exec', async (importOriginal) => {
         return h.options.passwordAuth === 'fail' ? { stdout: '', stderr: '', exitCode: 0 } : { stdout: 'OK\n', stderr: '', exitCode: 0 };
       }
       if (text.includes('$drop = @(')) return { stdout: 'BOSUN_REMOVED=1\n', stderr: '', exitCode: 0 };
-      if (text.includes('getent group sudo')) return { stdout: 'sudo\n', stderr: '', exitCode: 0 };
+      if (text.includes('getent group sudo')) return { stdout: `${h.options.adminGroup || 'sudo'}\n`, stderr: '', exitCode: 0 };
       if (text.includes('id bosun-svc')) return { stdout: 'MISSING\n', stderr: '', exitCode: 0 };
       return { stdout: '', stderr: '', exitCode: 0 };
     },
-    sshExecWithKey: async (_target: unknown, command: unknown, _pin: unknown, opts?: { timeoutMs?: number }) => {
+    sshExecWithKey: async (target: unknown, command: unknown, _pin: unknown, opts?: { timeoutMs?: number }) => {
       const text = flatten(command);
-      h.calls.push({ kind: 'execWithKey', text, timeoutMs: opts?.timeoutMs });
+      h.calls.push({ kind: 'execWithKey', text, timeoutMs: opts?.timeoutMs, user: (target as { username?: string })?.username });
       if (text.includes('WHOAMI')) {
         h.shellAttempts++;
         if (h.shellAttempts <= (h.options.shellFailures || 0)) throw new Error('login not ready');
@@ -168,15 +177,15 @@ const cleanKeys = (requestBody: Record<string, unknown>) => keysPOST(new NextReq
   body: JSON.stringify(requestBody),
 }));
 
-const resetHost = () => {
+const resetHost = (serviceUser = 'bosun-svc', platform = 'linux') => {
   h.calls = [];
   h.shellAttempts = 0;
   h.options = {};
   h.servers = [{
-    id: 'srv1', name: 'host1', hostname: 'host1.test', ssh_port: 22, platform: 'linux',
-    ssh_user: 'bosun-svc', shell_user: null, ssh_key_id: 'oldkey', shell_key_id: null, host_key_fingerprint: null,
+    id: 'srv1', name: 'host1', hostname: 'host1.test', ssh_port: 22, platform,
+    ssh_user: serviceUser, shell_user: null, ssh_key_id: 'oldkey', shell_key_id: null, host_key_fingerprint: null,
   }];
-  h.sshKeys = [{ id: 'oldkey', name: 'host1.test-bosun-svc', public_key: 'ssh-ed25519 AAAADLDKEYBODY0123456789 host1.test-bosun-svc' }];
+  h.sshKeys = [{ id: 'oldkey', name: `host1.test-${serviceUser}`, public_key: `ssh-ed25519 AAAADLDKEYBODY0123456789 host1.test-${serviceUser}` }];
 };
 
 const body = (extra: Record<string, unknown> = {}) => ({
@@ -197,8 +206,8 @@ interface Recorded {
 }
 
 async function run(mode: 'legacy' | 'package', requestBody: Record<string, unknown>, options: HostOptions = {}): Promise<Recorded> {
-  resetHost();
-  if (typeof requestBody.platform === 'string') h.servers[0].platform = requestBody.platform;
+  const platform = typeof requestBody.platform === 'string' ? requestBody.platform : 'linux';
+  resetHost('bosun-svc', platform);
   h.mode = mode;
   h.options = options;
   const res = await provision(requestBody);
@@ -218,7 +227,8 @@ const keysBody = () => ({
 });
 
 async function runKeys(mode: 'legacy' | 'package', requestBody: Record<string, unknown>): Promise<Recorded> {
-  resetHost();
+  const platform = typeof requestBody.platform === 'string' ? requestBody.platform : 'linux';
+  resetHost('bosun-svc', platform);
   h.mode = mode;
   const res = await cleanKeys(requestBody);
   const json = await res.json();
@@ -388,5 +398,93 @@ describe('package provisioning matches the legacy path', () => {
     expect(packagedDelays).toEqual(legacyDelays);
     expect(packagedDelays).toContain(2500);
     expect(packaged.data.steps).toEqual(legacy.data.steps);
+  });
+});
+
+/**
+ * Unraid: the same non-root service account as Linux (bosun-svc with passwordless sudo and the docker group), but the
+ * package forces the package path with `provisioning.mode: "package"` because its accounts must be rebuilt from the
+ * flash at every boot. A host Bosun used to reach as root is migrated: its old key is retired from root's file.
+ */
+describe('Unraid provisioning uses a non-root service account', () => {
+  const unraidBody = (extra: Record<string, unknown> = {}) => ({
+    server_id: 'srv1',
+    admin_username: 'root',
+    admin_password: 'secret',
+    platform: 'unraid',
+    ...extra,
+  });
+
+  it('runs the package sequence for bosun-svc while the stored mode is legacy', async () => {
+    const out = await run('legacy', unraidBody({ create_shell_account: true }), { adminGroup: 'wheel' });
+
+    expect(out.data.error).toBeUndefined();
+    expect(out.data.test_success).toBe(true);
+    expect(out.data.service_account).toBe('bosun-svc');
+    expect(out.data.shell_user).toBe('bosun-user');
+    expect(h.servers[0].ssh_user).toBe('bosun-svc');
+    expect(h.sshKeys.some(key => key.name === 'host1.test-bosun-svc')).toBe(true);
+    expect(h.sshKeys.some(key => key.name === 'host1.test-root')).toBe(false);
+
+    const steps: string[] = out.data.steps;
+    expect(steps).toContain('Admin SSH connection OK');
+    expect(steps).toContain('Created service account: bosun-svc');
+    expect(steps).toContain('Added service account to docker group');
+    expect(steps).toContain('Enabled passwordless sudo for the service account (checked with sudo -n)');
+    expect(steps).toContain('Public key installed');
+    expect(steps).toContain('Key-based connection OK');
+    expect(steps).toContain('Created the non-admin shell account bosun-user: no sudo, no Docker group, no password, key-only (verified by logging in as it)');
+    expect(steps).toContain('Blocked port, agent, X11 and tunnel forwarding for bosun-user in sshd');
+    // The two Unraid-only messages: the flash record + boot hook, and the sshd AllowUsers edit.
+    expect(steps.join('\n')).toContain('installed the boot hook in /boot/config/go');
+    expect(steps.join('\n')).toContain('Added bosun-svc to the sshd AllowUsers line and reloaded sshd');
+    expect(steps.join('\n')).toContain('Saved the sudo rule to /boot/config/bosun/service-account');
+
+    const text = h.calls.map(call => call.text || '').join('\n');
+    // The Unraid overrides ran, not the Linux files, and root keeps no Bosun key.
+    expect(text).toContain('BOSUN_UNRAID_PERSISTED');
+    expect(text).toContain('BOSUN_SUDOERS_PERSISTED');
+    expect(text).toContain('zz-bosun-');
+    expect(text).toContain('wheel');
+    expect(text).not.toContain('BOSUN_SSHD_NOINCLUDE');
+
+    // Root is the admin login only: no key-based command ever logs in as it.
+    const logins = h.calls.filter(call => call.kind === 'execWithKey').map(call => call.user);
+    expect(logins).toContain('bosun-svc');
+    expect(logins).toContain('bosun-user');
+    expect(logins).not.toContain('root');
+  });
+
+  it('migrates a host Bosun used to reach as root: the old key leaves root\'s file', async () => {
+    resetHost('root', 'unraid');
+    h.mode = 'legacy';
+    const res = await provision(unraidBody({ create_shell_account: false }));
+    const json = await res.json();
+    const steps: string[] = json.data.steps;
+
+    // The old key was labeled <host>-root, so the record counts as Bosun-provisioned and is migrated.
+    expect(json.data.service_account).toBe('bosun-svc');
+    expect(h.servers[0].ssh_user).toBe('bosun-svc');
+    expect(steps.join('\n')).toContain('Retired the previous Bosun key for root on this host');
+    // Root is never reported as an old service account to delete.
+    expect(steps.join('\n')).not.toContain('The old service account "root"');
+    // The key is retired from root's home, resolved through getent (/root, not /home/root).
+    const remove = h.calls.filter(call => (call.text || '').includes('KEEP=')).map(call => call.text || '');
+    expect(remove).toHaveLength(1);
+    expect(remove[0]).toContain('getent passwd');
+    expect(remove[0]).not.toContain('/home/root');
+  });
+
+  it('retires the old key in the account\'s own file in the keys flow', async () => {
+    const out = await runKeys('legacy', {
+      ...keysBody(),
+      platform: 'unraid',
+    });
+    expect(out.data.error).toBeUndefined();
+    expect(out.data.removed).toBe(1);
+    const text = h.calls.map(call => call.text || '').join('\n');
+    expect(text).toContain('getent passwd');
+    expect(text).toContain('host1.test-bosun-svc');
+    expect(text).not.toContain('/home/root');
   });
 });

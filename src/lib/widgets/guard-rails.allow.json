@@ -175,6 +175,55 @@
         "files.read"
       ],
       "reason": "A boot dataset or action declares one permission; core must require the boot permission and the ordinary listing/reading permission together. The table is the single core place that names them, so the rest of core stays package-agnostic."
+    },
+    {
+      "file": "src/app/api/app-sources/[source]/app/route.ts",
+      "names": [
+        "unraid"
+      ],
+      "reason": "The `?unraid=1` query flag of the app-sources endpoint says the target host is Unraid; it is not the Unraid widget package."
+    },
+    {
+      "file": "src/lib/app-sources/github.ts",
+      "names": [
+        "unraid"
+      ],
+      "reason": "The folder name `unraid` searched for Unraid templates in an app repository; it is not the Unraid widget package."
+    },
+    {
+      "file": "src/lib/collect/linux.js",
+      "names": [
+        "unraid"
+      ],
+      "reason": "The Linux collector prints the OS platform id `unraid` when /etc/unraid-version exists (Unraid is an OS package that extends linux); it is not the widget package."
+    },
+    {
+      "file": "src/lib/collect/store.js",
+      "names": [
+        "unraid"
+      ],
+      "reason": "A comment names the OS platform id `unraid` among the system section names; it is not the widget package."
+    },
+    {
+      "file": "src/lib/mcp/rest-tools.ts",
+      "names": [
+        "unraid"
+      ],
+      "reason": "The REST query parameter `unraid` of the app-sources endpoint (\"the target host is Unraid\"); it is not the Unraid widget package."
+    },
+    {
+      "file": "src/lib/ssh/detect.ts",
+      "names": [
+        "unraid"
+      ],
+      "reason": "A comment names the OS platform id `unraid` that the detect script can answer; it is not the widget package."
+    },
+    {
+      "file": "src/lib/widgets/runtime/legacy-keys.js",
+      "names": [
+        "unraid"
+      ],
+      "reason": "A comment names the `unraid` OS package that extends `linux` in the platform chain; it is not the widget package."
     }
   ]
 }

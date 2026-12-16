@@ -18,7 +18,8 @@ vi.mock('@/lib/db/migrations', () => ({
 }));
 
 import {
-  DEFAULT_PROVISIONING_MODE, PROVISIONING_MODE_KEY, getProvisioningMode, provisioningModeFromConfig, setProvisioningMode,
+  DEFAULT_PROVISIONING_MODE, PROVISIONING_MODE_KEY, getProvisioningMode, packageOnlyProvisioning,
+  provisioningModeFor, provisioningModeFromConfig, setProvisioningMode,
 } from './provisioning-mode';
 
 beforeEach(() => {
@@ -51,5 +52,32 @@ describe('the provisioning mode flag', () => {
     await setProvisioningMode('package');
     expect(h.writes).toEqual([[PROVISIONING_MODE_KEY, 'package']]);
     expect(await getProvisioningMode()).toBe('package');
+  });
+});
+
+describe('the platform can force the package path', () => {
+  it('only marks a package whose privileged account is the admin login', () => {
+    expect(packageOnlyProvisioning('unraid')).toBe(true);
+    expect(packageOnlyProvisioning('linux')).toBe(false);
+    expect(packageOnlyProvisioning('freebsd')).toBe(false);
+    expect(packageOnlyProvisioning('windows')).toBe(false);
+    expect(packageOnlyProvisioning(null)).toBe(false);
+    expect(packageOnlyProvisioning('not-a-platform')).toBe(false);
+  });
+
+  it('uses the package path for Unraid whatever the stored mode says', async () => {
+    expect(await provisioningModeFor('unraid')).toBe('package');
+    h.config[PROVISIONING_MODE_KEY] = 'legacy';
+    expect(await provisioningModeFor('unraid')).toBe('package');
+    h.fail = true;
+    expect(await provisioningModeFor('unraid')).toBe('package');
+  });
+
+  it('leaves every other platform on the stored mode', async () => {
+    expect(await provisioningModeFor('linux')).toBe('legacy');
+    expect(await provisioningModeFor(undefined)).toBe('legacy');
+    h.config[PROVISIONING_MODE_KEY] = 'package';
+    expect(await provisioningModeFor('linux')).toBe('package');
+    expect(await provisioningModeFor('freebsd')).toBe('package');
   });
 });

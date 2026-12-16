@@ -35,6 +35,25 @@ const IP = JSON.stringify([
   { ifname: 'eth1', operstate: 'DOWN', mtu: 1500, address: 'aa:bb:cc:dd:ee:00', addr_info: [] },
 ]);
 
+/** `df -T` as an Unraid 7.4.1 host prints it: the merged user-share view (shfs) repeats the array disks. */
+const UNRAID_DF = [
+  'rootfs rootfs 2973060 226980 2746080 8% /',
+  'overlay overlay 2973060 226980 2746080 8% /usr',
+  'overlay overlay 2973060 226980 2746080 8% /lib/firmware',
+  '/dev/sda1 vfat 15093328 4080568 11012760 28% /boot',
+  '/dev/md1p1 xfs 5177312 4535448 641864 88% /mnt/disk1',
+  '/dev/md2p1 xfs 5177312 2417236 2760076 47% /mnt/disk2',
+  'shfs fuse.shfs 10354624 6952684 3401940 68% /mnt/user0',
+  'shfs fuse.shfs 10354624 6952684 3401940 68% /mnt/user',
+  '/dev/loop2 btrfs 4194304 818660 3375644 22% /var/lib/docker',
+  '/dev/loop3 btrfs 1048576 6576 1042000 1% /etc/libvirt',
+].join('\n');
+
+const SYSTEM = (os: string, unraidArray?: string) => [
+  'NAME="Fixture"', `@@OSTYPE ${os}`, '@@CPUS 8', '@@CORES 8',
+  ...(unraidArray ? [`@@UNRAID_ARRAY ${unraidArray}`] : []),
+].join('\n');
+
 function output(stat: string, rx: number, tx: number, opts: { busy?: number; idle?: number; read?: number; write?: number } = {}) {
   return [
     '', '@@BOSUN stat', stat, CORES(opts.busy ?? 25, opts.idle ?? 100),
@@ -119,6 +138,41 @@ describe('linux collector', () => {
     // the next disk probe replaces them (a disk that is gone does not linger)
     const c = linux.buildSnapshot(linux.splitSections(output('cpu 200 0 200 1000 0 0 0 0', 12000, 5000)), b.state, t0 + 20_000);
     expect(c.sections.metrics.disk.root_used_pct).toBe(50);
+  });
+
+  it('marks the Unraid user-share view informational and leaves it out of the disk metrics', () => {
+    const snap = linux.buildSnapshot({ df: UNRAID_DF, system: SYSTEM('unraid', 'started') }, null, 0);
+    const disks = snap.sections.disks as Array<Record<string, unknown>>;
+    // /mnt/user and /mnt/user0 are one filesystem; parseDf keeps one row. It is flagged, labelled and sorted last.
+    const shfs = disks.filter(d => d.fsType === 'fuse.shfs');
+    expect(shfs).toHaveLength(1);
+    expect(shfs[0]).toMatchObject({ mountPoint: '/mnt/user0', informational: true, role: 'User shares (merged view)' });
+    expect(disks[disks.length - 1]).toBe(shfs[0]);
+    // the array disks, /boot and the VM loop stay
+    expect(disks.map(d => d.mountPoint)).toEqual(['/', '/boot', '/mnt/disk1', '/mnt/disk2', '/etc/libvirt', '/mnt/user0']);
+    expect(snap.metrics['disk.root_used_pct']).toBe(8);
+    expect(snap.metrics['disk.max_used_pct']).toBe(88); // disk1, not the 68% merged view
+    // the flag, not the number, is what keeps it out: a fuller merged view still leaves max at disk1's 88%
+    const high = UNRAID_DF.replace('68% /mnt/user0', '99% /mnt/user0');
+    expect(linux.buildSnapshot({ df: high, system: SYSTEM('unraid') }, null, 0).metrics['disk.max_used_pct']).toBe(88);
+  });
+
+  it('leaves a same-looking fuse mount alone on plain Linux', () => {
+    const snap = linux.buildSnapshot({ df: UNRAID_DF, system: SYSTEM('ubuntu') }, null, 0);
+    const disks = snap.sections.disks as Array<Record<string, unknown>>;
+    expect(disks.map(d => d.mountPoint)).toEqual(['/', '/boot', '/mnt/user0', '/mnt/disk1', '/mnt/disk2', '/etc/libvirt']);
+    expect(disks.every(d => !('informational' in d) && !('role' in d))).toBe(true);
+    expect(snap.metrics['disk.max_used_pct']).toBe(88);
+    // the same row is a real disk here, so it can drive the fullest-disk metric
+    const high = UNRAID_DF.replace('68% /mnt/user0', '99% /mnt/user0');
+    expect(linux.buildSnapshot({ df: high, system: SYSTEM('ubuntu') }, null, 0).metrics['disk.max_used_pct']).toBe(99);
+  });
+
+  it('reports the Unraid array state in the system section, and only on Unraid', () => {
+    const unraid = linux.buildSnapshot({ system: SYSTEM('unraid', 'stopped') }, null, 0);
+    expect((unraid.sections.system as Record<string, unknown>).unraid_array).toBe('stopped');
+    const linuxSnap = linux.buildSnapshot({ system: SYSTEM('ubuntu') }, null, 0);
+    expect('unraid_array' in (linuxSnap.sections.system as Record<string, unknown>)).toBe(false);
   });
 
   it('derives per-disk throughput from diskstats and maps it onto mounts', () => {

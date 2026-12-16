@@ -383,6 +383,12 @@
                 "maxLength": 10,
                 "pattern": "^(overwrite|skip|keepboth)?$",
                 "default": ""
+              },
+              "expected_bytes": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[0-9]*$",
+                "default": ""
               }
             },
             "timeoutSec": 3600,
@@ -1756,6 +1762,12 @@
                 "maxLength": 10,
                 "pattern": "^(overwrite|skip|keepboth)?$",
                 "default": ""
+              },
+              "expected_bytes": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[0-9]*$",
+                "default": ""
               }
             },
             "timeoutSec": 3600,
@@ -2113,6 +2125,12 @@
                 "type": "string",
                 "maxLength": 10,
                 "pattern": "^(overwrite|skip|keepboth)?$",
+                "default": ""
+              },
+              "expected_bytes": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[0-9]*$",
                 "default": ""
               }
             },
@@ -3263,6 +3281,12 @@
                 "type": "string",
                 "maxLength": 10,
                 "pattern": "^(overwrite|skip|keepboth)?$"
+              },
+              "expected_bytes": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[0-9]*$",
+                "default": ""
               }
             },
             "files": {

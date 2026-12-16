@@ -11,7 +11,7 @@ src=$CHECKED
 [ -f "$src" ] || die "not a file"
 for stale in '.bosun-archive.??????' '.bosun-extract.??????'; do reap_stale_temps "$(dirname -- "$src")" "$stale"; done
 tmp=$(mktemp) || die "cannot write a temporary file"
-trap 'rm -f "$tmp"' 0 1 2 15
+trap 'rm -f "$tmp"' 0; trap 'exit 143' 1 2 15
 case "$src" in
   *.zip)
     command -v unzip >/dev/null 2>&1 || die "unzip is not installed on the host"

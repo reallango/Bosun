@@ -814,6 +814,23 @@ grep -q '^DONE Changed group' "$OUT/chgrp.json" || fail_now 'chgrp DONE line'
 
 unset BOSUN_PARAM_dir BOSUN_PARAM_name BOSUN_PARAM_path BOSUN_PARAM_owner BOSUN_PARAM_group BOSUN_PARAM_jail
 
+# a body that ends before the declared size is refused: nothing is saved and no temporary file stays
+BOSUN_PARAM_dir="$ROOT"; export BOSUN_PARAM_dir
+BOSUN_PARAM_name="short-upload"; export BOSUN_PARAM_name
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+BOSUN_PARAM_expected_bytes=100; export BOSUN_PARAM_expected_bytes
+printf 'only a few bytes' | run_sh "$BIN/upload.sh" > "$OUT/upload-short.json" 2> "$OUT/upload-short.err"; ucode=$?
+[ "$ucode" -ne 0 ] || fail_now 'a short upload reported success'
+[ ! -e "$ROOT/short-upload" ] || fail_now 'a short upload was saved'
+grep -q 'incomplete' "$OUT/upload-short.json" || fail_now 'a short upload gave no "incomplete" message'
+set -- "$ROOT"/.bosun-upload.??????; [ "$1" = "$ROOT/.bosun-upload.??????" ] || fail_now 'a short upload left a temp file'
+# the exact size is accepted
+BOSUN_PARAM_name="exact-upload"; export BOSUN_PARAM_name
+BOSUN_PARAM_expected_bytes=16; export BOSUN_PARAM_expected_bytes
+printf 'only a few bytes' | run_sh "$BIN/upload.sh" > "$OUT/upload-exact.json" 2> "$OUT/upload-exact.err"; check upload-exact 0 $?
+[ -f "$ROOT/exact-upload" ] || fail_now 'an upload of the declared size was not saved'
+unset BOSUN_PARAM_expected_bytes BOSUN_PARAM_dir BOSUN_PARAM_name BOSUN_PARAM_jail
+
 # an upload cut mid-stream leaves neither a destination nor a temporary file
 mkfifo "$ROOT/upload-fifo"
 BOSUN_PARAM_dir="$ROOT"; export BOSUN_PARAM_dir
@@ -924,6 +941,8 @@ printf '999999
 ' > "$ROOT/home/.bosun-job-$dead_job.pid"
 : > "$ROOT/.bosun-archive.$live_job.ABC123"
 : > "$ROOT/.bosun-archive.$dead_job.DEF456"
+: > "$ROOT/.bosun-upload.$live_job.ABC123"
+: > "$ROOT/.bosun-upload.$dead_job.DEF456"
 old_home=$HOME
 HOME="$ROOT/home"; export HOME
 BOSUN_PARAM_path="$ROOT"; export BOSUN_PARAM_path
@@ -931,9 +950,11 @@ BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
 run_sh "$BIN/list.sh" > "$OUT/list-job-reap.json" 2> "$OUT/list-job-reap.err"; check list-job-reap 0 $?
 [ -e "$ROOT/.bosun-archive.$live_job.ABC123" ] || fail_now 'list reaped a running job temp'
 [ ! -e "$ROOT/.bosun-archive.$dead_job.DEF456" ] || fail_now 'list kept a dead job temp'
+[ -e "$ROOT/.bosun-upload.$live_job.ABC123" ] || fail_now 'list reaped a running upload temp'
+[ ! -e "$ROOT/.bosun-upload.$dead_job.DEF456" ] || fail_now 'list kept a dead upload temp'
 unset BOSUN_PARAM_path BOSUN_PARAM_jail
 HOME=$old_home; export HOME
-rm -f "$ROOT/.bosun-archive.$live_job.ABC123" "$ROOT/home/.bosun-job-$live_job.pid" "$ROOT/home/.bosun-job-$dead_job.pid"
+rm -f "$ROOT/.bosun-archive.$live_job.ABC123" "$ROOT/.bosun-upload.$live_job.ABC123" "$ROOT/home/.bosun-job-$live_job.pid" "$ROOT/home/.bosun-job-$dead_job.pid"
 
 "$NODE" "$HERE/check.js" "$OUT" "$ROOT" || fail_now 'final checks'
 

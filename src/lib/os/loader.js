@@ -36,6 +36,12 @@ const EXTENDS_API_LEVEL = 4;
 /** Sections a package inherits from its parent when it does not define them. */
 const INHERITED_SECTIONS = ['collector', 'terminal', 'provisioning', 'power', 'wol', 'detect'];
 
+/**
+ * Sections a child merges with its parent's instead of replacing: a package that changes one step of
+ * `provisioning` keeps the parent's other steps, so it does not have to copy them.
+ */
+const DEEP_MERGED_SECTIONS = ['provisioning'];
+
 /** Scalars and hints a package inherits from its parent when it does not define them. */
 const INHERITED_FIELDS = ['shellVerifyTimeoutMs', 'adminUser', 'adminHint', 'adminKeyNote', 'provisionNote', 'transportNote'];
 
@@ -127,6 +133,9 @@ function inheritManifest(child, parent) {
   const merged = { ...parent, ...child };
   for (const key of INHERITED_SECTIONS) {
     if (child[key] === undefined) merged[key] = parent[key];
+    else if (DEEP_MERGED_SECTIONS.includes(key) && isObject(child[key]) && isObject(parent[key])) {
+      merged[key] = { ...parent[key], ...child[key] };
+    }
   }
   for (const key of INHERITED_FIELDS) {
     if (child[key] === undefined) merged[key] = parent[key];
