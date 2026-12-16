@@ -192,7 +192,7 @@ unset BOSUN_UNRAID_MNT BOSUN_UNRAID_STATE_DIR BOSUN_UNRAID_MOUNTS
 # sensitive names and inodes blocked. A fake sudo stands in for passwordless sudo; the fake tree is owned by the test
 # account, so the reads work without root.
 BOOT="$ROOT/boot"
-mkdir -p "$BOOT/config/ssh" "$BOOT/config/wireguard" "$BOOT/config/ssl" "$BOOT/config/plugins/dynamix.my.servers" "$BOOT/config/rclone" "$BOOT/config/token" "$BOOT/syslinux" "$BOOT/plugins"
+mkdir -p "$BOOT/config/ssh" "$BOOT/config/wireguard" "$BOOT/config/ssl" "$BOOT/config/plugins/dynamix.my.servers" "$BOOT/config/plugins/dockerMan/templates-user" "$BOOT/config/plugins/compose.manager/projects/stack" "$BOOT/config/rclone" "$BOOT/config/token" "$BOOT/config/modprobe.d" "$BOOT/syslinux" "$BOOT/plugins"
 printf 'go\n' > "$BOOT/config/go"
 printf 'root:x:0:0:root:/root:/bin/sh\n' > "$BOOT/config/shadow"
 printf 'root:x:0:0:root:/root:/bin/sh\n' > "$BOOT/config/passwd"
@@ -207,10 +207,21 @@ printf 'LICENCE\n' > "$BOOT/config/Pro.key"
 printf 'TDB\n' > "$BOOT/config/secrets.tdb"
 printf 'TOKEN\n' > "$BOOT/config/token.txt"
 printf 'TOKEN\n' > "$BOOT/config/token/file.txt"
+printf 'PASSWORD\n' > "$BOOT/config/plugins/dockerMan/templates-user/app.xml"
+printf 'PASSWORD\n' > "$BOOT/config/plugins/compose.manager/projects/stack/.env"
+printf 'PASSWORD\n' > "$BOOT/config/plugins/compose.manager/projects/stack/compose.yaml"
+printf 'PASSWORD\n' > "$BOOT/config/stack.env"
+printf 'PASSWORD\n' > "$BOOT/config/.env"
+printf 'PASSWORD\n' > "$BOOT/config/apikey.txt"
+printf 'PASSWORD\n' > "$BOOT/config/api_key.txt"
+printf 'PASSWORD\n' > "$BOOT/config/private.txt"
 printf 'cfg\n' > "$BOOT/config/disk.cfg"
 printf 'cfg\n' > "$BOOT/config/docker.cfg"
 printf 'cfg\n' > "$BOOT/config/network.cfg"
 printf 'cfg\n' > "$BOOT/config/ident.cfg"
+printf 'cfg\n' > "$BOOT/config/foo.cfg"
+printf 'cfg\n' > "$BOOT/config/smb-extra.conf"
+printf 'cfg\n' > "$BOOT/config/modprobe.d/blacklist.conf"
 printf 'cfg\n' > "$BOOT/syslinux/syslinux.cfg"
 printf 'changes\n' > "$BOOT/changes.txt"
 printf 'plg\n' > "$BOOT/plugins/foo.plg"
@@ -236,6 +247,10 @@ BOSUN_AS=service; export BOSUN_AS
 BOSUN_BOOT_DIR="$BOOT"; export BOSUN_BOOT_DIR
 BOSUN_UNRAID_VERSION_FILE="$UROOT/unraid-version"; export BOSUN_UNRAID_VERSION_FILE
 BOSUN_PARAM_jail=/; export BOSUN_PARAM_jail
+BOSUN_PARAM_dir="$BOOT"; BOSUN_PARAM_name=newdir; export BOSUN_PARAM_dir BOSUN_PARAM_name
+run_sh "$BIN/mkdir.sh" > "$OUT/boot-service-mkdir.json" 2> "$OUT/boot-service-mkdir.err"; check boot-service-mkdir 1 $?
+grep -q 'only available through the read-only flash drive view' "$OUT/boot-service-mkdir.err" || fail_now 'elevated service write reached /boot'
+unset BOSUN_PARAM_dir BOSUN_PARAM_name
 
 # The ordinary browser (and its elevated service variant) must not reach /boot at all: only the boot scripts may.
 BOSUN_PARAM_path="$BOOT/config"; export BOSUN_PARAM_path
@@ -252,15 +267,22 @@ run_sh "$BIN/list_boot.sh" > "$OUT/list-boot-root.json" 2> "$OUT/list-boot-root.
 BOSUN_PARAM_path="$BOOT/config"; export BOSUN_PARAM_path
 run_sh "$BIN/list_boot.sh" > "$OUT/list-boot-config.json" 2> "$OUT/list-boot-config.err"; check list-boot-config 0 $?
 "$NODE" "$HERE/helpers.js" boot-listing "$OUT/list-boot-config.json" \
-  "shadow,SHADOW,SSH_HO~1,innocent,id_rsa,Pro.key,secrets.tdb,token.txt,token,ssh_host_ed25519_key,ssh,wireguard,ssl,rclone" \
-  "go,disk.cfg,docker.cfg,network.cfg,ident.cfg,big" || fail_now 'boot config listing'
+  "shadow,SHADOW,SSH_HO~1,innocent,id_rsa,Pro.key,secrets.tdb,token.txt,token,ssh_host_ed25519_key,ssh,wireguard,ssl,rclone,stack.env,.env,apikey.txt,api_key.txt,private.txt" \
+  "go,disk.cfg,docker.cfg,network.cfg,ident.cfg,foo.cfg,smb-extra.conf,modprobe.d,big" || fail_now 'boot config listing'
 BOSUN_PARAM_path="$BOOT/config/plugins"; export BOSUN_PARAM_path
 run_sh "$BIN/list_boot.sh" > "$OUT/list-boot-plugins.json" 2> "$OUT/list-boot-plugins.err"; check list-boot-plugins 0 $?
-"$NODE" "$HERE/helpers.js" boot-listing "$OUT/list-boot-plugins.json" "dynamix.my.servers" "" || fail_now 'boot plugins listing'
+"$NODE" "$HERE/helpers.js" boot-listing "$OUT/list-boot-plugins.json" "dynamix.my.servers,compose.manager" "dockerMan" || fail_now 'boot plugins listing'
+BOSUN_PARAM_path="$BOOT/config/plugins/dockerMan"; export BOSUN_PARAM_path
+run_sh "$BIN/list_boot.sh" > "$OUT/list-boot-dockerman.json" 2> "$OUT/list-boot-dockerman.err"; check list-boot-dockerman 0 $?
+"$NODE" "$HERE/helpers.js" boot-listing "$OUT/list-boot-dockerman.json" "templates-user" "" || fail_now 'boot dockerMan listing'
 
 BOSUN_PARAM_path="$BOOT/config/go"; export BOSUN_PARAM_path
 run_sh "$BIN/read_boot.sh" > "$OUT/read-boot-go.json" 2> "$OUT/read-boot-go.err"; check read-boot-go 0 $?
 "$NODE" "$HERE/helpers.js" boot-read "$OUT/read-boot-go.json" ok || fail_now 'boot read go'
+for p in config/foo.cfg config/smb-extra.conf config/modprobe.d/blacklist.conf; do
+  BOSUN_PARAM_path="$BOOT/$p"; export BOSUN_PARAM_path
+  run_sh "$BIN/read_boot.sh" > "$OUT/read-boot-ok.json" 2> "$OUT/read-boot-ok.err"; check "read $p" 0 $?
+done
 BOSUN_PARAM_maxKb=1; export BOSUN_PARAM_maxKb
 BOSUN_PARAM_path="$BOOT/config/big"; export BOSUN_PARAM_path
 run_sh "$BIN/read_boot.sh" > "$OUT/read-boot-big.json" 2> "$OUT/read-boot-big.err"; check read-boot-big 0 $?
@@ -269,7 +291,7 @@ unset BOSUN_PARAM_maxKb
 
 for p in config/shadow config/SHADOW config/SSH_HO~1 config/innocent config/ssh/authorized_keys config/wireguard/wg0.conf \
          config/ssl/server.pem config/Pro.key config/secrets.tdb config/plugins/dynamix.my.servers/myservers.cfg \
-         config/rclone/rclone.conf config/token.txt config/token/file.txt config/id_rsa config/ssh_host_ed25519_key config/link-shadow; do
+         config/rclone/rclone.conf config/token.txt config/token/file.txt config/plugins/dockerMan/templates-user/app.xml config/plugins/compose.manager/projects/stack/.env config/plugins/compose.manager/projects/stack/compose.yaml config/stack.env config/.env config/apikey.txt config/api_key.txt config/private.txt config/id_rsa config/ssh_host_ed25519_key config/link-shadow; do
   BOSUN_PARAM_path="$BOOT/$p"; export BOSUN_PARAM_path
   run_sh "$BIN/read_boot.sh" > "$OUT/boot-blocked.json" 2> "$OUT/boot-blocked.err"; check "read $p" 1 $?
   grep -q 'blocked: sensitive file' "$OUT/boot-blocked.err" || fail_now "read $p did not say blocked"

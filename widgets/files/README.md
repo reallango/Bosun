@@ -60,7 +60,10 @@ Unraid (`/etc/unraid-version` exists), the widget setting `bootAccess` is on, th
 hold the ordinary `files.view`/`files.read` permission of the operation. The only operations are `list_boot`,
 `info_boot`, `read_boot` (preview/read) and `download_boot`; there is no search, measure, archive, edit, write, rename,
 copy, move, chmod, upload or delete on `/boot`. The ordinary browser, including the elevated `service` view, refuses
-every path under `/boot`; only these four read-only scripts may reach it.
+every path under `/boot`; only these four read-only scripts may reach it. This is deliberate: reads on `/boot` are
+limited to the four boot scripts, and writes to `/boot` (mkdir, touch, write, edit, rename, copy, move, chmod, chown,
+chgrp, archive, upload, delete) are refused in shell and service mode alike. Existing service-mode edits to `go` or
+`syslinux` therefore no longer work; use another tool for those.
 
 While browsing `/boot` the view shows a persistent banner: reading as the administrator, read-only, access is logged,
 sensitive files are blocked. The Flash (/boot) place is only shown when the permission and the setting are both on, and
@@ -75,23 +78,32 @@ a listing, marked `blocked`, with no content and no download):
 
 - account files: `config/shadow`, `config/passwd`, `config/smbpasswd`, `config/group`;
 - SSH: the whole `config/ssh/` tree (host and user private keys);
+- container templates: `config/plugins/dockerMan/templates-user/` (environment variables with database passwords and
+  API keys);
+- compose projects: the whole `config/plugins/compose.manager/` tree (compose files and `.env` files, including the
+  stacks Bosun stores there);
 - licence keys: `config/*.key` (`Pro.key`, `Plus.key`, `Basic.key`, `Trial.key`, `Starter.key`, `Unleashed.key`,
   `Lifetime.key`);
 - `config/secrets.tdb` and any `*.tdb`;
 - WireGuard (`config/wireguard/`), TLS (`config/ssl/`) and any `*.pem`, `*.key`, `*.crt`, `*.p12`, `*.pfx` under `/boot`;
 - Unraid Connect and API tokens (`config/plugins/dynamix.my.servers/**`, any `myservers.cfg`);
 - `config/rclone/rclone.conf`;
-- any name containing `password`, `passwd`, `secret`, `token` or `credential` (case-insensitive), and `id_rsa`,
-  `id_ed25519`, `id_ecdsa`, `id_dsa` style names.
+- `.env` and any `*.env` file;
+- any name containing `password`, `passwd`, `secret`, `token`, `credential`, `apikey`, `api_key` or `private`
+  (case-insensitive), and `id_rsa`, `id_ed25519`, `id_ecdsa`, `id_dsa` style names.
+
+This list is best effort. A flash drive can hold secrets under arbitrary names that no name-based list can know about;
+that is why `files.boot` is explicit-only, why every access is audited, and why the view is read-only. `*.cfg` is not
+blanket-blocked: ordinary files such as `config/go`, `config/disk.cfg`, `config/docker.cfg`, `config/network.cfg`,
+`config/ident.cfg`, `config/smb-extra.conf`, `config/modprobe.d/*`, `config/pools/*.cfg`, `syslinux/*`, `changes.txt`
+and `plugins/*.plg` stay readable.
 
 The list lives in one array in `scripts/lib/common.sh` and is unit tested. vfat is case-insensitive and resolves 8.3
 short-name aliases (`SSH_HO~1` for `ssh_host_ed25519_key`, `SHADOW` for `shadow`), so a name check alone is bypassable.
 Each blocked path that exists is resolved to its device and inode (`stat -c '%d:%i'`); a requested file is refused when
 its own inode, or the inode of any directory above it, matches a blocked file or directory. Trailing dots and spaces
 and repeated `/` are normalised, `..` is refused, and a symlink is resolved before the check (a link out of `/boot` or
-to a blocked file is refused). A normal file such as `config/go`, `config/disk.cfg`, `config/docker.cfg`,
-`config/network.cfg`, `config/ident.cfg`, `syslinux/*`, `changes.txt` or `plugins/*.plg` stays readable. Preview is
-capped like the ordinary preview.
+to a blocked file is refused). Preview is capped like the ordinary preview.
 
 ## On Unraid
 

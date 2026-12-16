@@ -717,6 +717,8 @@ d:config/ssh
 d:config/wireguard
 d:config/ssl
 d:config/plugins/dynamix.my.servers
+d:config/plugins/dockerman/templates-user
+d:config/plugins/compose.manager
 d:config/rclone
 g:*.key
 g:*.tdb
@@ -724,6 +726,8 @@ g:*.pem
 g:*.crt
 g:*.p12
 g:*.pfx
+g:*.env
+g:.env
 g:myservers.cfg
 g:id_rsa*
 g:id_ed25519*
@@ -734,7 +738,10 @@ n:password
 n:passwd
 n:secret
 n:token
-n:credential'
+n:credential
+n:apikey
+n:api_key
+n:private'
 
 boot_root_path() {
   b=${BOSUN_BOOT_DIR:-/boot}
