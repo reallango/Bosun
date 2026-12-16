@@ -49,6 +49,7 @@ Two fields exist only on an Unraid host (plain Linux output is unchanged):
   view)"`, sorted last, and left out of `disk.root_used_pct`, `disk.max_used_pct`, thresholds and alerts. The
   Disk Usage widget shows it in a muted "User shares (merged view)" section (and labels it in the table) instead of
   counting it twice. `df` lists both mounts for one `shfs` filesystem, so `parseDf` keeps a single row.
+
 ## Provisioning: the same non-root accounts as everywhere else
 
 Bosun does **not** use root on an Unraid host. It creates the same two accounts it creates on Linux:
