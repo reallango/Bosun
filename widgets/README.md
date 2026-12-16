@@ -193,7 +193,7 @@ Each action is also an API endpoint, `POST /api/servers/:serverId/widget-actions
 
 `bundled.json` lists the package ids that every Bosun image installs on start (Docker Containers, Disk Usage,
 System Services, Network, OS Info, CPU/Memory, GPU Monitoring, Server Summary, Metrics History,
-OS Update Check and Custom Command). They are ordinary packages: an admin can remove them (a removed one is not
+OS Update Check, Custom Command and Unraid). They are ordinary packages: an admin can remove them (a removed one is not
 brought back at the next start, only by installing it again) and upgrade them from GitHub. A newer bundled
 version replaces an older one that came from the image or from this repository — both are the same repository, so
 the package's secrets are kept; a zip upload or a package from another repository is different code and needs an
@@ -1077,3 +1077,13 @@ compose service, `stack` and `service` are the service's values), and
 `{ "params": { "name": "<stack>", "health_timeout": 180 }, "confirm": true }`. For the backup-first actions use
 `container_update_backup` and `stack_update_images_backup` with the same parameters plus `settings` (the backup
 settings blob).
+
+## Unraid
+
+The Unraid package (1.0.0) is offered on Unraid hosts only (`supports: ["unraid"]`; a plain Linux host is not offered
+it) and shows what Bosun's generic collectors cannot see: array state, disks and their status, parity (present, valid, a
+running check's progress, speed and ETA, and the last five records of `/boot/config/parity-checks.log`), shares and the
+APC UPS. It reads Unraid's RAM state files (`/usr/local/emhttp/state`, or `/var/local/emhttp` on older releases) and the
+flash log; it never runs `smartctl`, `du`, `ls` or `find` on an array path, never wakes a spun-down disk and never writes
+anything. When the array is stopped every look says so instead of showing empty tables. One `viewer` permission
+(`unraid.view`); no actions. See `widgets/unraid/README.md`.
