@@ -206,7 +206,7 @@ hash_file() {
 
 # A safe Content-Type from the extension, refined by `file --mime-type` when present. HTML is never served as HTML.
 mime_type() {
-  f=$1
+  f=$1; as_root=${2:-}
   case "${f##*.}" in
     png) t=image/png ;; jpg|jpeg) t=image/jpeg ;; gif) t=image/gif ;; webp) t=image/webp ;; svg) t=image/svg+xml ;;
     pdf) t=application/pdf ;; txt|log|md|conf|ini|cfg|yml|yaml|json|xml|csv|sh|py|js|ts|css|html|htm) t=text/plain ;;
@@ -214,7 +214,9 @@ mime_type() {
     *) t=application/octet-stream ;;
   esac
   if command -v file >/dev/null 2>&1; then
-    ft=$(file --mime-type -b -- "$f" 2>/dev/null)
+    if [ -n "$as_root" ]; then ft=$(priv file --mime-type -b -- "$f" 2>/dev/null)
+    else ft=$(file --mime-type -b -- "$f" 2>/dev/null)
+    fi
     case "$ft" in text/html|application/xhtml+xml|image/svg+xml) ft=text/plain ;; esac
     [ -n "$ft" ] && t=$ft
   fi
@@ -743,10 +745,15 @@ n:apikey
 n:api_key
 n:private'
 
+# Resolve a path as the service account: /boot is root-only, so even readlink -f must run through sudo -n.
+boot_real_path() {
+  priv_sh 'if command -v realpath >/dev/null 2>&1; then realpath "$1" 2>/dev/null; else readlink -f "$1" 2>/dev/null; fi' "$1"
+}
+
 boot_root_path() {
   b=${BOSUN_BOOT_DIR:-/boot}
-  b=$(real_path "$b") || return 1
-  [ -n "$b" ] && [ -d "$b" ] || return 1
+  b=$(boot_real_path "$b") || return 1
+  [ -n "$b" ] && boot_is_dir "$b" || return 1
   printf '%s' "$b"
 }
 
@@ -878,12 +885,18 @@ boot_check_path() {
   raw=$1
   boot_norm "$raw" || return 1
   norm=$BOOT_NORM
-  canon=$(real_path "$norm") || { ERR="$raw does not exist"; return 1; }
+  # Check the requested name before touching the filesystem: a blocked name must answer the same whether the file
+  # exists or not, and the service account may not even be able to stat it.
+  req_rel=$(boot_rel "$norm" 2>/dev/null) || { ERR="$raw is outside /boot"; return 1; }
+  if [ -n "$req_rel" ] && boot_name_blocked "$req_rel"; then
+    ERR="blocked: sensitive file"
+    return 1
+  fi
+  canon=$(boot_real_path "$norm") || { ERR="$raw does not exist"; return 1; }
   [ -n "$canon" ] || { ERR="$raw does not exist"; return 1; }
   boot_under "$canon" || { ERR="$raw is outside /boot"; return 1; }
   rel=$(boot_rel "$canon") || { ERR="$raw is outside /boot"; return 1; }
-  req_rel=$(boot_rel "$norm" 2>/dev/null) || req_rel=''
-  if { [ -n "$req_rel" ] && boot_name_blocked "$req_rel"; } || boot_name_blocked "$rel"; then
+  if boot_name_blocked "$rel"; then
     ERR="blocked: sensitive file"
     return 1
   fi

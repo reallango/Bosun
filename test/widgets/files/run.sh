@@ -200,6 +200,8 @@ printf 'root:0:0:root:/root:/bin/sh\n' > "$BOOT/config/smbpasswd"
 printf 'root:x:0:\n' > "$BOOT/config/group"
 printf 'PRIVATE HOST KEY\n' > "$BOOT/config/ssh_host_ed25519_key"
 printf 'ssh-rsa AAAA\n' > "$BOOT/config/ssh/authorized_keys"
+printf 'PRIVATE RSA HOST KEY\n' > "$BOOT/config/ssh/ssh_host_rsa_key"
+printf 'LICENCE\n' > "$BOOT/config/Trial.key"
 printf 'PRIVATE\n' > "$BOOT/config/id_rsa"
 printf '[Interface]\nPrivateKey = x\n' > "$BOOT/config/wireguard/wg0.conf"
 printf 'CERT\n' > "$BOOT/config/ssl/server.pem"
@@ -231,6 +233,8 @@ printf 'rclone\n' > "$BOOT/config/rclone/rclone.conf"
 ln "$BOOT/config/shadow" "$BOOT/config/innocent" || fail_now 'hard link for the inode test'
 ln "$BOOT/config/shadow" "$BOOT/config/SHADOW" || fail_now 'hard link for the case test'
 ln "$BOOT/config/ssh_host_ed25519_key" "$BOOT/config/SSH_HO~1" || fail_now 'hard link for the short-name test'
+ln "$BOOT/config/ssh/ssh_host_rsa_key" "$BOOT/config/ssh/SSH_HO~1" || fail_now 'hard link for the nested short-name test'
+ln "$BOOT/config/Trial.key" "$BOOT/config/TRIAL~1" || fail_now 'hard link for the key short-name test'
 printf 'outside\n' > "$ROOT/outside"
 ln -s "$ROOT/outside" "$BOOT/config/link-out"
 ln -s "$BOOT/config/shadow" "$BOOT/config/link-shadow"
@@ -239,7 +243,12 @@ dd if=/dev/zero bs=1024 count=2048 2>/dev/null | tr '\0' 'g' > "$BOOT/config/big
 cat > "$BIN/sudo" <<'EOS'
 #!/bin/sh
 [ "${1:-}" = "-n" ] && shift
-exec "$@"
+# In the unreadable-flash mode the test account owns the fake /boot but cannot traverse it until this wrapper
+# restores access for the command, then removes it again.
+if [ -n "${BOSUN_TEST_BOOT:-}" ]; then chmod 700 "$BOSUN_TEST_BOOT" 2>/dev/null; fi
+"$@"; rc=$?
+if [ -n "${BOSUN_TEST_BOOT:-}" ]; then chmod 000 "$BOSUN_TEST_BOOT" 2>/dev/null; fi
+exit $rc
 EOS
 chmod +x "$BIN/sudo"
 PATH="$BIN:$PATH"; export PATH
@@ -338,6 +347,48 @@ BOSUN_PARAM_path="$BOOT"; export BOSUN_PARAM_path
 run_sh "$BIN/list_boot.sh" > "$OUT/boot-not-unraid.json" 2> "$OUT/boot-not-unraid.err"; check boot-not-unraid 1 $?
 grep -q 'not an Unraid host' "$OUT/boot-not-unraid.err" || fail_now 'not Unraid message'
 BOSUN_UNRAID_VERSION_FILE="$UROOT/unraid-version"; export BOSUN_UNRAID_VERSION_FILE
+
+# The same tests with /boot unreadable to the unprivileged account, as on a real Unraid flash drive. The fake sudo
+# wrapper restores access only for the command it runs; every probe outside priv must fail.
+chmod 000 "$BOOT"
+[ -r "$BOOT/config/go" ] && fail_now 'fake /boot is still readable to the test account'
+BOSUN_TEST_BOOT="$BOOT"; export BOSUN_TEST_BOOT
+BOSUN_PARAM_path="$BOOT"; export BOSUN_PARAM_path
+run_sh "$BIN/list_boot.sh" > "$OUT/boot-locked-root.json" 2> "$OUT/boot-locked-root.err"; check boot-locked-root 0 $?
+grep -q '"name":"config"' "$OUT/boot-locked-root.json" || fail_now 'locked boot root listing'
+BOSUN_PARAM_path="$BOOT/config"; export BOSUN_PARAM_path
+run_sh "$BIN/list_boot.sh" > "$OUT/boot-locked-config.json" 2> "$OUT/boot-locked-config.err"; check boot-locked-config 0 $?
+grep -q '"name":"go"' "$OUT/boot-locked-config.json" || fail_now 'locked boot config listing'
+BOSUN_PARAM_path="$BOOT/config/go"; export BOSUN_PARAM_path
+run_sh "$BIN/read_boot.sh" > "$OUT/boot-locked-go.json" 2> "$OUT/boot-locked-go.err"; check boot-locked-go 0 $?
+"$NODE" "$HERE/helpers.js" boot-read "$OUT/boot-locked-go.json" ok || fail_now 'locked boot read go'
+BOSUN_PARAM_path="$BOOT/config/go"; export BOSUN_PARAM_path
+run_sh "$BIN/info_boot.sh" > "$OUT/boot-locked-info.json" 2> "$OUT/boot-locked-info.err"; check boot-locked-info 0 $?
+grep -q '"kind":"file"' "$OUT/boot-locked-info.json" || fail_now 'locked boot info'
+BOSUN_PARAM_path="$BOOT/config/go"; export BOSUN_PARAM_path
+run_sh "$BIN/download_boot.sh" > "$OUT/boot-locked-download.bin" 2> "$OUT/boot-locked-download.err"; check boot-locked-download 0 $?
+[ "$(tail -n +2 "$OUT/boot-locked-download.bin")" = "go" ] || fail_now 'locked boot download'
+for p in config/shadow config/ssh/ssh_host_rsa_key config/Trial.key config/secrets.tdb config/ssl/server.pem config/wireguard/wg0.conf config/SHADOW config/SSH_HO~1 config/ssh/SSH_HO~1 config/TRIAL~1; do
+  BOSUN_PARAM_path="$BOOT/$p"; export BOSUN_PARAM_path
+  run_sh "$BIN/read_boot.sh" > "$OUT/boot-locked-blocked.json" 2> "$OUT/boot-locked-blocked.err"; check "locked read $p" 1 $?
+  grep -q 'blocked: sensitive file' "$OUT/boot-locked-blocked.err" || fail_now "locked read $p did not say blocked"
+done
+for p in config/missing.key config/ssh/does-not-exist; do
+  BOSUN_PARAM_path="$BOOT/$p"; export BOSUN_PARAM_path
+  run_sh "$BIN/read_boot.sh" > "$OUT/boot-locked-missing.json" 2> "$OUT/boot-locked-missing.err"; check "locked missing $p" 1 $?
+  grep -q 'blocked: sensitive file' "$OUT/boot-locked-missing.err" || fail_now "locked missing $p leaked existence"
+done
+BOSUN_PARAM_path="$BOOT/config/shadow. "; export BOSUN_PARAM_path
+run_sh "$BIN/read_boot.sh" > "$OUT/boot-locked-dot.json" 2> "$OUT/boot-locked-dot.err"; check boot-locked-dot 1 $?
+grep -q 'blocked: sensitive file' "$OUT/boot-locked-dot.err" || fail_now 'locked trailing dot'
+BOSUN_PARAM_path="$BOOT/config/../config/go"; export BOSUN_PARAM_path
+run_sh "$BIN/read_boot.sh" > "$OUT/boot-locked-dotdot.json" 2> "$OUT/boot-locked-dotdot.err"; check boot-locked-dotdot 1 $?
+grep -q 'outside /boot' "$OUT/boot-locked-dotdot.err" || fail_now 'locked .. traversal'
+BOSUN_PARAM_path="$BOOT/config/link-out"; export BOSUN_PARAM_path
+run_sh "$BIN/read_boot.sh" > "$OUT/boot-locked-link.json" 2> "$OUT/boot-locked-link.err"; check boot-locked-link 1 $?
+grep -q 'outside /boot' "$OUT/boot-locked-link.err" || fail_now 'locked symlink out'
+unset BOSUN_TEST_BOOT
+chmod 700 "$BOOT"
 unset BOSUN_PARAM_path BOSUN_PARAM_jail BOSUN_AS BOSUN_BOOT_DIR
 
 # rename a command-substitution name; the marker must never appear

@@ -55,7 +55,9 @@ dataset `maxOutputKb`, core passes the byte cap in `BOSUN_MAX_OUTPUT_BYTES`.
 
 On Unraid the flash drive is mounted at `/boot` as vfat with `fmask=0177 dmask=0077`: the `bosun-user` shell account
 cannot read it. An administrator may let a specific person read it, read-only, through the `bosun-svc` service account
-(`sudo -n`, passwordless on Unraid; no root SSH and no new account). All of the following must be true: the host is
+(`sudo -n`, passwordless on Unraid; no root SSH and no new account). Because `/boot` is `drwx------ root:root` on
+vfat, every path probe runs through `sudo -n` as well: `realpath`/`readlink -f`, `stat`, `find`, reads, hashes and
+MIME detection. The `bosun-svc` account itself cannot traverse `/boot`. All of the following must be true: the host is
 Unraid (`/etc/unraid-version` exists), the widget setting `bootAccess` is on, the person holds `files.boot`, and they
 hold the ordinary `files.view`/`files.read` permission of the operation. The only operations are `list_boot`,
 `info_boot`, `read_boot` (preview/read) and `download_boot`; there is no search, measure, archive, edit, write, rename,

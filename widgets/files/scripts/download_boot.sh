@@ -13,6 +13,6 @@ f=$BOOT_PATH
 boot_is_file "$f" || die "not a file"
 name=$(printf '%s' "${f##*/}" | utf8_sanitize)
 size=$(boot_stat '%s' "$f")
-printf '{"name":%s,"size":%s,"type":%s}\n' "$(json_str "$name")" "${size:-0}" "$(json_str "$(mime_type "$f")")"
+printf '{"name":%s,"size":%s,"type":%s}\n' "$(json_str "$name")" "${size:-0}" "$(json_str "$(mime_type "$f" root)")"
 priv cat -- "$f"
 trap - 0 1 2 15
