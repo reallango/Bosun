@@ -188,6 +188,231 @@ run_sh "$BIN/copy.sh" > "$OUT/copy-mixed-linux.json" 2> "$OUT/copy-mixed-linux.e
 unset BOSUN_PARAM_paths BOSUN_PARAM_to BOSUN_PARAM_jail
 unset BOSUN_UNRAID_MNT BOSUN_UNRAID_STATE_DIR BOSUN_UNRAID_MOUNTS
 
+# The Unraid flash drive (/boot): read-only through the service account, only under /boot, only on Unraid, with the
+# sensitive names and inodes blocked. A fake sudo stands in for passwordless sudo; the fake tree is owned by the test
+# account, so the reads work without root.
+BOOT="$ROOT/boot"
+mkdir -p "$BOOT/config/ssh" "$BOOT/config/wireguard" "$BOOT/config/ssl" "$BOOT/config/plugins/dynamix.my.servers" "$BOOT/config/plugins/dockerMan/templates-user" "$BOOT/config/plugins/compose.manager/projects/stack" "$BOOT/config/rclone" "$BOOT/config/token" "$BOOT/config/modprobe.d" "$BOOT/syslinux" "$BOOT/plugins"
+printf 'go\n' > "$BOOT/config/go"
+printf 'root:x:0:0:root:/root:/bin/sh\n' > "$BOOT/config/shadow"
+printf 'root:x:0:0:root:/root:/bin/sh\n' > "$BOOT/config/passwd"
+printf 'root:0:0:root:/root:/bin/sh\n' > "$BOOT/config/smbpasswd"
+printf 'root:x:0:\n' > "$BOOT/config/group"
+printf 'PRIVATE HOST KEY\n' > "$BOOT/config/ssh_host_ed25519_key"
+printf 'ssh-rsa AAAA\n' > "$BOOT/config/ssh/authorized_keys"
+printf 'PRIVATE RSA HOST KEY\n' > "$BOOT/config/ssh/ssh_host_rsa_key"
+printf 'LICENCE\n' > "$BOOT/config/Trial.key"
+printf 'PRIVATE\n' > "$BOOT/config/id_rsa"
+printf '[Interface]\nPrivateKey = x\n' > "$BOOT/config/wireguard/wg0.conf"
+printf 'CERT\n' > "$BOOT/config/ssl/server.pem"
+printf 'LICENCE\n' > "$BOOT/config/Pro.key"
+printf 'TDB\n' > "$BOOT/config/secrets.tdb"
+printf 'TOKEN\n' > "$BOOT/config/token.txt"
+printf 'TOKEN\n' > "$BOOT/config/token/file.txt"
+printf 'PASSWORD\n' > "$BOOT/config/plugins/dockerMan/templates-user/app.xml"
+printf 'PASSWORD\n' > "$BOOT/config/plugins/compose.manager/projects/stack/.env"
+printf 'PASSWORD\n' > "$BOOT/config/plugins/compose.manager/projects/stack/compose.yaml"
+printf 'PASSWORD\n' > "$BOOT/config/stack.env"
+printf 'PASSWORD\n' > "$BOOT/config/.env"
+printf 'PASSWORD\n' > "$BOOT/config/apikey.txt"
+printf 'PASSWORD\n' > "$BOOT/config/api_key.txt"
+printf 'PASSWORD\n' > "$BOOT/config/private.txt"
+printf 'cfg\n' > "$BOOT/config/disk.cfg"
+printf 'cfg\n' > "$BOOT/config/docker.cfg"
+printf 'cfg\n' > "$BOOT/config/network.cfg"
+printf 'cfg\n' > "$BOOT/config/ident.cfg"
+printf 'cfg\n' > "$BOOT/config/foo.cfg"
+printf 'cfg\n' > "$BOOT/config/smb-extra.conf"
+printf 'cfg\n' > "$BOOT/config/modprobe.d/blacklist.conf"
+printf 'cfg\n' > "$BOOT/syslinux/syslinux.cfg"
+printf 'changes\n' > "$BOOT/changes.txt"
+printf 'plg\n' > "$BOOT/plugins/foo.plg"
+printf 'myservers\n' > "$BOOT/config/plugins/dynamix.my.servers/myservers.cfg"
+printf 'rclone\n' > "$BOOT/config/rclone/rclone.conf"
+# A vfat short-name alias is another name for the same inode: a hard link is the closest a normal filesystem gets.
+ln "$BOOT/config/shadow" "$BOOT/config/innocent" || fail_now 'hard link for the inode test'
+ln "$BOOT/config/shadow" "$BOOT/config/SHADOW" || fail_now 'hard link for the case test'
+ln "$BOOT/config/ssh_host_ed25519_key" "$BOOT/config/SSH_HO~1" || fail_now 'hard link for the short-name test'
+ln "$BOOT/config/ssh/ssh_host_rsa_key" "$BOOT/config/ssh/SSH_HO~1" || fail_now 'hard link for the nested short-name test'
+ln "$BOOT/config/Trial.key" "$BOOT/config/TRIAL~1" || fail_now 'hard link for the key short-name test'
+printf 'outside\n' > "$ROOT/outside"
+ln -s "$ROOT/outside" "$BOOT/config/link-out"
+ln -s "$BOOT/config/shadow" "$BOOT/config/link-shadow"
+dd if=/dev/zero bs=1024 count=2048 2>/dev/null | tr '\0' 'g' > "$BOOT/config/big"
+
+cat > "$BIN/sudo" <<'EOS'
+#!/bin/sh
+[ "${1:-}" = "-n" ] && shift
+# In the unreadable-flash mode the test account owns the fake /boot but cannot traverse it until this wrapper
+# restores access for the command, then removes it again.
+if [ -n "${BOSUN_TEST_BOOT:-}" ]; then chmod 700 "$BOSUN_TEST_BOOT" 2>/dev/null; fi
+"$@"; rc=$?
+if [ -n "${BOSUN_TEST_BOOT:-}" ]; then chmod 000 "$BOSUN_TEST_BOOT" 2>/dev/null; fi
+exit $rc
+EOS
+chmod +x "$BIN/sudo"
+PATH="$BIN:$PATH"; export PATH
+BOSUN_AS=service; export BOSUN_AS
+BOSUN_BOOT_DIR="$BOOT"; export BOSUN_BOOT_DIR
+BOSUN_UNRAID_VERSION_FILE="$UROOT/unraid-version"; export BOSUN_UNRAID_VERSION_FILE
+BOSUN_PARAM_jail=/; export BOSUN_PARAM_jail
+BOSUN_PARAM_dir="$BOOT"; BOSUN_PARAM_name=newdir; export BOSUN_PARAM_dir BOSUN_PARAM_name
+run_sh "$BIN/mkdir.sh" > "$OUT/boot-service-mkdir.json" 2> "$OUT/boot-service-mkdir.err"; check boot-service-mkdir 1 $?
+grep -q 'only available through the read-only flash drive view' "$OUT/boot-service-mkdir.err" || fail_now 'elevated service write reached /boot'
+unset BOSUN_PARAM_dir BOSUN_PARAM_name
+
+# The ordinary browser (and its elevated service variant) must not reach /boot at all: only the boot scripts may.
+BOSUN_PARAM_path="$BOOT/config"; export BOSUN_PARAM_path
+run_sh "$BIN/list.sh" > "$OUT/boot-normal-list.json" 2> "$OUT/boot-normal-list.err"; check boot-normal-list 1 $?
+grep -q 'only available through the read-only flash drive view' "$OUT/boot-normal-list.err" || fail_now 'normal list reached /boot'
+BOSUN_PARAM_roots="$BOOT,$ROOT"; export BOSUN_PARAM_roots
+run_sh "$BIN/roots.sh" > "$OUT/boot-roots.json" 2> "$OUT/boot-roots.err"; check boot-roots 0 $?
+grep -q '"name":"boot"' "$OUT/boot-roots.json" && fail_now 'roots leaked /boot'
+unset BOSUN_PARAM_roots
+
+BOSUN_PARAM_path="$BOOT"; export BOSUN_PARAM_path
+run_sh "$BIN/list_boot.sh" > "$OUT/list-boot-root.json" 2> "$OUT/list-boot-root.err"; check list-boot-root 0 $?
+"$NODE" "$HERE/helpers.js" boot-listing "$OUT/list-boot-root.json" "" "config,syslinux,changes.txt,plugins" || fail_now 'boot root listing'
+BOSUN_PARAM_path="$BOOT/config"; export BOSUN_PARAM_path
+run_sh "$BIN/list_boot.sh" > "$OUT/list-boot-config.json" 2> "$OUT/list-boot-config.err"; check list-boot-config 0 $?
+"$NODE" "$HERE/helpers.js" boot-listing "$OUT/list-boot-config.json" \
+  "shadow,SHADOW,SSH_HO~1,innocent,id_rsa,Pro.key,secrets.tdb,token.txt,token,ssh_host_ed25519_key,ssh,wireguard,ssl,rclone,stack.env,.env,apikey.txt,api_key.txt,private.txt" \
+  "go,disk.cfg,docker.cfg,network.cfg,ident.cfg,foo.cfg,smb-extra.conf,modprobe.d,big" || fail_now 'boot config listing'
+BOSUN_PARAM_path="$BOOT/config/plugins"; export BOSUN_PARAM_path
+run_sh "$BIN/list_boot.sh" > "$OUT/list-boot-plugins.json" 2> "$OUT/list-boot-plugins.err"; check list-boot-plugins 0 $?
+"$NODE" "$HERE/helpers.js" boot-listing "$OUT/list-boot-plugins.json" "dynamix.my.servers,compose.manager" "dockerMan" || fail_now 'boot plugins listing'
+BOSUN_PARAM_path="$BOOT/config/plugins/dockerMan"; export BOSUN_PARAM_path
+run_sh "$BIN/list_boot.sh" > "$OUT/list-boot-dockerman.json" 2> "$OUT/list-boot-dockerman.err"; check list-boot-dockerman 0 $?
+"$NODE" "$HERE/helpers.js" boot-listing "$OUT/list-boot-dockerman.json" "templates-user" "" || fail_now 'boot dockerMan listing'
+
+BOSUN_PARAM_path="$BOOT/config/go"; export BOSUN_PARAM_path
+run_sh "$BIN/read_boot.sh" > "$OUT/read-boot-go.json" 2> "$OUT/read-boot-go.err"; check read-boot-go 0 $?
+"$NODE" "$HERE/helpers.js" boot-read "$OUT/read-boot-go.json" ok || fail_now 'boot read go'
+for p in config/foo.cfg config/smb-extra.conf config/modprobe.d/blacklist.conf; do
+  BOSUN_PARAM_path="$BOOT/$p"; export BOSUN_PARAM_path
+  run_sh "$BIN/read_boot.sh" > "$OUT/read-boot-ok.json" 2> "$OUT/read-boot-ok.err"; check "read $p" 0 $?
+done
+BOSUN_PARAM_maxKb=1; export BOSUN_PARAM_maxKb
+BOSUN_PARAM_path="$BOOT/config/big"; export BOSUN_PARAM_path
+run_sh "$BIN/read_boot.sh" > "$OUT/read-boot-big.json" 2> "$OUT/read-boot-big.err"; check read-boot-big 0 $?
+"$NODE" "$HERE/helpers.js" boot-read "$OUT/read-boot-big.json" truncated || fail_now 'boot read big'
+unset BOSUN_PARAM_maxKb
+
+for p in config/shadow config/SHADOW config/SSH_HO~1 config/innocent config/ssh/authorized_keys config/wireguard/wg0.conf \
+         config/ssl/server.pem config/Pro.key config/secrets.tdb config/plugins/dynamix.my.servers/myservers.cfg \
+         config/rclone/rclone.conf config/token.txt config/token/file.txt config/plugins/dockerMan/templates-user/app.xml config/plugins/compose.manager/projects/stack/.env config/plugins/compose.manager/projects/stack/compose.yaml config/stack.env config/.env config/apikey.txt config/api_key.txt config/private.txt config/id_rsa config/ssh_host_ed25519_key config/link-shadow; do
+  BOSUN_PARAM_path="$BOOT/$p"; export BOSUN_PARAM_path
+  run_sh "$BIN/read_boot.sh" > "$OUT/boot-blocked.json" 2> "$OUT/boot-blocked.err"; check "read $p" 1 $?
+  grep -q 'blocked: sensitive file' "$OUT/boot-blocked.err" || fail_now "read $p did not say blocked"
+  grep -Eq 'root:x|PRIVATE|TOKEN|LICENCE' "$OUT/boot-blocked.json" && fail_now "read $p leaked content"
+done
+
+for p in "config/shadow. " "config//shadow" "config/ssh./authorized_keys"; do
+  BOSUN_PARAM_path="$BOOT/$p"; export BOSUN_PARAM_path
+  run_sh "$BIN/read_boot.sh" > "$OUT/boot-norm.json" 2> "$OUT/boot-norm.err"; check "read $p" 1 $?
+  grep -q 'blocked: sensitive file' "$OUT/boot-norm.err" || fail_now "normalised $p was not blocked"
+done
+
+BOSUN_PARAM_path="$BOOT/config/link-out"; export BOSUN_PARAM_path
+run_sh "$BIN/read_boot.sh" > "$OUT/boot-link-out.json" 2> "$OUT/boot-link-out.err"; check boot-link-out 1 $?
+grep -q 'outside /boot' "$OUT/boot-link-out.err" || fail_now 'symlink out of /boot'
+BOSUN_PARAM_path="$ROOT/outside"; export BOSUN_PARAM_path
+run_sh "$BIN/read_boot.sh" > "$OUT/boot-outside.json" 2> "$OUT/boot-outside.err"; check boot-outside 1 $?
+grep -q 'outside /boot' "$OUT/boot-outside.err" || fail_now 'path outside /boot'
+BOSUN_PARAM_path="$BOOT/config/../config/go"; export BOSUN_PARAM_path
+run_sh "$BIN/read_boot.sh" > "$OUT/boot-dotdot.json" 2> "$OUT/boot-dotdot.err"; check boot-dotdot 1 $?
+grep -q 'outside /boot' "$OUT/boot-dotdot.err" || fail_now '.. traversal'
+BOSUN_PARAM_path="$BOOT/config"; export BOSUN_PARAM_path
+run_sh "$BIN/read_boot.sh" > "$OUT/boot-dir.json" 2> "$OUT/boot-dir.err"; check boot-dir 1 $?
+grep -q 'not a file' "$OUT/boot-dir.err" || fail_now 'read a folder'
+
+BOSUN_PARAM_path="$BOOT/config/go"; export BOSUN_PARAM_path
+run_sh "$BIN/info_boot.sh" > "$OUT/info-boot-go.json" 2> "$OUT/info-boot-go.err"; check info-boot-go 0 $?
+grep -q '"kind":"file"' "$OUT/info-boot-go.json" || fail_now 'boot info kind'
+BOSUN_PARAM_path="$BOOT/config/shadow"; export BOSUN_PARAM_path
+run_sh "$BIN/info_boot.sh" > "$OUT/info-boot-shadow.json" 2> "$OUT/info-boot-shadow.err"; check info-boot-shadow 1 $?
+grep -q 'blocked: sensitive file' "$OUT/info-boot-shadow.err" || fail_now 'boot info blocked'
+
+BOSUN_PARAM_path="$BOOT/config/go"; export BOSUN_PARAM_path
+run_sh "$BIN/download_boot.sh" > "$OUT/download-boot-go.bin" 2> "$OUT/download-boot-go.err"; check download-boot-go 0 $?
+head -n 1 "$OUT/download-boot-go.bin" | grep -q '"name":"go"' || fail_now 'boot download header'
+[ "$(tail -n +2 "$OUT/download-boot-go.bin")" = "go" ] || fail_now 'boot download content'
+BOSUN_PARAM_path="$BOOT/config/shadow"; export BOSUN_PARAM_path
+run_sh "$BIN/download_boot.sh" > "$OUT/download-boot-shadow.bin" 2> "$OUT/download-boot-shadow.err"; check download-boot-shadow 1 $?
+grep -q 'blocked: sensitive file' "$OUT/download-boot-shadow.err" || fail_now 'boot download blocked'
+grep -q 'root:x' "$OUT/download-boot-shadow.bin" && fail_now 'boot download leaked content'
+
+unset BOSUN_UNRAID_VERSION_FILE
+BOSUN_PARAM_path="$BOOT"; export BOSUN_PARAM_path
+run_sh "$BIN/list_boot.sh" > "$OUT/boot-not-unraid.json" 2> "$OUT/boot-not-unraid.err"; check boot-not-unraid 1 $?
+grep -q 'not an Unraid host' "$OUT/boot-not-unraid.err" || fail_now 'not Unraid message'
+BOSUN_UNRAID_VERSION_FILE="$UROOT/unraid-version"; export BOSUN_UNRAID_VERSION_FILE
+
+# The same tests with /boot unreadable to the unprivileged account, as on a real Unraid flash drive. The fake sudo
+# wrapper restores access only for the command it runs; every probe outside priv must fail.
+chmod 000 "$BOOT"
+if [ "$(id -u)" = 0 ]; then
+  # CI builds the image as root, where mode 000 does not stop the test account. Keep every functional assertion
+  # below, but drop privileges for the precondition when setpriv is available.
+  printf 'SKIP fake /boot unreadable to the test account: running as root\n'
+  if command -v setpriv >/dev/null 2>&1; then
+    root_mode=$(stat -c '%a' "$ROOT")
+    chmod 755 "$ROOT"
+    if setpriv --reuid=65534 --regid=65534 --clear-groups sh -c 'exit 0' 2>/dev/null; then
+      if setpriv --reuid=65534 --regid=65534 --clear-groups sh -c '[ -r "$1" ]' sh "$BOOT/config/go" 2>/dev/null; then
+        printf 'SKIP fake /boot unreadable check: setpriv still has root capabilities\n'
+      else
+        printf 'ok fake /boot is unreadable after dropping to nobody\n'
+      fi
+    else
+      printf 'SKIP fake /boot unreadable check: setpriv cannot drop privileges\n'
+    fi
+    chmod "$root_mode" "$ROOT"
+  else
+    printf 'SKIP fake /boot unreadable check: setpriv is not installed\n'
+  fi
+else
+  [ -r "$BOOT/config/go" ] && fail_now 'fake /boot is still readable to the test account'
+fi
+BOSUN_TEST_BOOT="$BOOT"; export BOSUN_TEST_BOOT
+BOSUN_PARAM_path="$BOOT"; export BOSUN_PARAM_path
+run_sh "$BIN/list_boot.sh" > "$OUT/boot-locked-root.json" 2> "$OUT/boot-locked-root.err"; check boot-locked-root 0 $?
+grep -q '"name":"config"' "$OUT/boot-locked-root.json" || fail_now 'locked boot root listing'
+BOSUN_PARAM_path="$BOOT/config"; export BOSUN_PARAM_path
+run_sh "$BIN/list_boot.sh" > "$OUT/boot-locked-config.json" 2> "$OUT/boot-locked-config.err"; check boot-locked-config 0 $?
+grep -q '"name":"go"' "$OUT/boot-locked-config.json" || fail_now 'locked boot config listing'
+BOSUN_PARAM_path="$BOOT/config/go"; export BOSUN_PARAM_path
+run_sh "$BIN/read_boot.sh" > "$OUT/boot-locked-go.json" 2> "$OUT/boot-locked-go.err"; check boot-locked-go 0 $?
+"$NODE" "$HERE/helpers.js" boot-read "$OUT/boot-locked-go.json" ok || fail_now 'locked boot read go'
+BOSUN_PARAM_path="$BOOT/config/go"; export BOSUN_PARAM_path
+run_sh "$BIN/info_boot.sh" > "$OUT/boot-locked-info.json" 2> "$OUT/boot-locked-info.err"; check boot-locked-info 0 $?
+grep -q '"kind":"file"' "$OUT/boot-locked-info.json" || fail_now 'locked boot info'
+BOSUN_PARAM_path="$BOOT/config/go"; export BOSUN_PARAM_path
+run_sh "$BIN/download_boot.sh" > "$OUT/boot-locked-download.bin" 2> "$OUT/boot-locked-download.err"; check boot-locked-download 0 $?
+[ "$(tail -n +2 "$OUT/boot-locked-download.bin")" = "go" ] || fail_now 'locked boot download'
+for p in config/shadow config/ssh/ssh_host_rsa_key config/Trial.key config/secrets.tdb config/ssl/server.pem config/wireguard/wg0.conf config/SHADOW config/SSH_HO~1 config/ssh/SSH_HO~1 config/TRIAL~1; do
+  BOSUN_PARAM_path="$BOOT/$p"; export BOSUN_PARAM_path
+  run_sh "$BIN/read_boot.sh" > "$OUT/boot-locked-blocked.json" 2> "$OUT/boot-locked-blocked.err"; check "locked read $p" 1 $?
+  grep -q 'blocked: sensitive file' "$OUT/boot-locked-blocked.err" || fail_now "locked read $p did not say blocked"
+done
+for p in config/missing.key config/ssh/does-not-exist; do
+  BOSUN_PARAM_path="$BOOT/$p"; export BOSUN_PARAM_path
+  run_sh "$BIN/read_boot.sh" > "$OUT/boot-locked-missing.json" 2> "$OUT/boot-locked-missing.err"; check "locked missing $p" 1 $?
+  grep -q 'blocked: sensitive file' "$OUT/boot-locked-missing.err" || fail_now "locked missing $p leaked existence"
+done
+BOSUN_PARAM_path="$BOOT/config/shadow. "; export BOSUN_PARAM_path
+run_sh "$BIN/read_boot.sh" > "$OUT/boot-locked-dot.json" 2> "$OUT/boot-locked-dot.err"; check boot-locked-dot 1 $?
+grep -q 'blocked: sensitive file' "$OUT/boot-locked-dot.err" || fail_now 'locked trailing dot'
+BOSUN_PARAM_path="$BOOT/config/../config/go"; export BOSUN_PARAM_path
+run_sh "$BIN/read_boot.sh" > "$OUT/boot-locked-dotdot.json" 2> "$OUT/boot-locked-dotdot.err"; check boot-locked-dotdot 1 $?
+grep -q 'outside /boot' "$OUT/boot-locked-dotdot.err" || fail_now 'locked .. traversal'
+BOSUN_PARAM_path="$BOOT/config/link-out"; export BOSUN_PARAM_path
+run_sh "$BIN/read_boot.sh" > "$OUT/boot-locked-link.json" 2> "$OUT/boot-locked-link.err"; check boot-locked-link 1 $?
+grep -q 'outside /boot' "$OUT/boot-locked-link.err" || fail_now 'locked symlink out'
+unset BOSUN_TEST_BOOT
+chmod 700 "$BOOT"
+unset BOSUN_PARAM_path BOSUN_PARAM_jail BOSUN_AS BOSUN_BOOT_DIR
+
 # rename a command-substitution name; the marker must never appear
 BOSUN_PARAM_path="$ROOT/\$(touch PWNED)"; export BOSUN_PARAM_path
 BOSUN_PARAM_to="renamed"; export BOSUN_PARAM_to

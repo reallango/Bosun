@@ -116,9 +116,9 @@ export function validateRequestInput(body: unknown, defs: readonly PermissionDef
   return { ok: false, error: 'kind must be "grant", "one_time", "command" or "terminal"' };
 }
 
-/** Who may see a request in the bell: Full access for high-risk or admin-level permissions, otherwise Read + actions and up. */
+/** Who may see a request in the bell: Full access for high-risk, admin-level or explicit-only permissions, otherwise Read + actions and up. */
 export function audienceFor(def: PermissionDef): 'admin' | 'operator' {
-  return def.risk === 'high' || def.defaultLevel === 'admin' ? 'admin' : 'operator';
+  return def.risk === 'high' || def.defaultLevel === 'admin' || def.defaultLevel === 'explicit' ? 'admin' : 'operator';
 }
 
 /** A one-line description of what is asked, for the bell and the audit log. */

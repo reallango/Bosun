@@ -1,13 +1,14 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { once } from 'events';
 import { clientIp, requireAuth } from '@/lib/auth/middleware';
-import { requirePermission } from '@/lib/permissions/authorize';
+import { hasPermission, requirePermission } from '@/lib/permissions/authorize';
 import { consumeActionRateLimit } from '@/lib/utils/rate-limiter';
 import { fail, failFrom, ok } from '@/lib/api/response';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { loadWidgetSpec, RuntimeError, type LoadedSpec } from '@/lib/widgets/runtime/execute';
 import { widgetTypeApiProblem } from '@/lib/widgets/package-api-level';
 import { resolveTarget, TargetError } from '@/lib/widgets/runtime/resource-check';
+import { extraBootPermissions, isBootAction } from '@/lib/widgets/runtime/boot-access';
 import {
   contentDisposition, MAX_HEADER_BYTES, parseStreamError, parseStreamHeader, prepareStreamAction, streamContentType, streamCsp, streamErrorStatus,
   StreamError, type PreparedStream,
@@ -46,9 +47,18 @@ async function loadStreamAction(
     if (v !== null) params[name] = v;
   }
 
+  const auditDenied = (error: string) => {
+    if (!isBootAction(p.widgetType, p.actionId)) return;
+    void logAudit({
+      userId: auth.userId, serverId: p.serverId, action: AuditActions.WIDGET_STREAM, status: 'failure',
+      details: JSON.stringify({ widget: p.widgetType, action: p.actionId, path: params.path, error }).slice(0, 900),
+      ipAddress: clientIp(request) ?? undefined,
+    });
+  };
+
   if (!action.target) {
     const denied = await requirePermission(auth, action.permission, p.serverId);
-    if (denied) return denied;
+    if (denied) { auditDenied(`requires ${action.permission}`); return denied; }
   } else {
     const value = params[action.target.param];
     const kindValue = 'byKind' in action.target ? (params[action.target.byKind] ?? (action.params[action.target.byKind]?.default as string | undefined)) : undefined;
@@ -58,7 +68,14 @@ async function loadStreamAction(
       throw e;
     }
     const denied = await requirePermission(auth, action.permission, p.serverId, resource);
-    if (denied) return denied;
+    if (denied) { auditDenied(`requires ${action.permission}`); return denied; }
+  }
+  // A boot stream also needs the ordinary read permission of the operation it replaces.
+  for (const permission of extraBootPermissions(p.widgetType, 'action', p.actionId)) {
+    if (!(await hasPermission(auth, permission, p.serverId))) {
+      auditDenied(`requires ${permission}`);
+      return fail(`Not permitted: requires the "${permission}" permission`, 403, 'FORBIDDEN');
+    }
   }
 
   if (action.confirm && request.nextUrl.searchParams.get('confirm') !== '1') {

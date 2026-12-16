@@ -20,6 +20,8 @@ import { explainElevatedFor } from '@/lib/widgets/runtime/elevated';
 import { unsealParams } from '@/lib/widgets/runtime/dataset-secrets';
 import { targetName } from '@/lib/widgets/runtime/sealed-secrets';
 import { invalidateActionDatasets, invalidateServerPackageData } from '@/lib/widgets/runtime/invalidate';
+import { extraBootPermissions } from '@/lib/widgets/runtime/boot-access';
+import { hasPermission } from '@/lib/permissions/authorize';
 import { performServerPower } from '@/lib/servers/power';
 import { endpointForDisplay, parseDisplayEndpoint } from '@/lib/display/endpoint';
 import { connectTtlSec, createDisplaySession, idleTimeoutMs } from '@/lib/display/session';
@@ -83,6 +85,19 @@ export async function runWidgetAction(
 ): Promise<NextResponse> {
   const widgetType = loaded.type;
   const actionId = action.id;
+  // A boot action also needs the ordinary read permission of the operation it replaces.
+  for (const permission of extraBootPermissions(widgetType, 'action', actionId)) {
+    if (!(await hasPermission(auth, permission, serverId))) {
+      const path = body.params && typeof body.params === 'object' && typeof (body.params as Record<string, unknown>).path === 'string'
+        ? (body.params as Record<string, unknown>).path as string : undefined;
+      await logAudit({
+        userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: 'failure',
+        details: JSON.stringify({ widget: widgetType, action: actionId, ...(path ? { path } : {}), error: `requires ${permission}` }).slice(0, 900),
+        ipAddress: opts.ip,
+      });
+      return fail(`Not permitted: requires the "${permission}" permission`, 403, 'FORBIDDEN');
+    }
+  }
   const started = Date.now();
     // What the audit log records: before saved secrets are put back, with text and secret-looking values masked.
     const auditParams = redactParams(body.params);

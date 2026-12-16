@@ -71,8 +71,15 @@ export function widgetAccess(
 }
 
 async function permissionChecker(auth: TokenPayload): Promise<CanUse> {
-  if (auth.role === 'admin') return () => ({ held: true, denied: false });
   const extra = await registeredPermissionDefs();
+  if (auth.role === 'admin') {
+    const explicit = new Set([...CATALOG, ...extra].filter(d => d.defaultLevel === 'explicit').map(d => d.id));
+    if (!explicit.size) return () => ({ held: true, denied: false });
+    const grants = await effectiveGrants(auth, extra, true);
+    const servers = await allServerContexts();
+    const check = (permission: string, use: ToolUse) => widgetAccess(grants, servers, [...CATALOG, ...extra], permission, use);
+    return (permission, use) => explicit.has(permission) ? check(permission, use) : { held: true, denied: false };
+  }
   const grants = await effectiveGrants(auth, extra, true);
   const servers = await allServerContexts();
   return (permission, use) => widgetAccess(grants, servers, [...CATALOG, ...extra], permission, use);

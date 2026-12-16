@@ -41,6 +41,8 @@ function blockLevel(b: Obj, widgetDefault: Size | null): number {
   };
   // Level 27: a row of a meters, gauges or table block can expand to a list of its own.
   if (given(b, 'expand')) bump(27);
+  // Level 31: a files block may map its boot (Unraid flash drive) dataset and action variants.
+  if (given(b, 'boot')) bump(31);
   // Level 25: a block or one of its fields can hide below a height class.
   if (given(b, 'hideBelowHeight') || given(b, 'showBelowHeight')) bump(25);
   for (const it of items(b.items)) if (given(it, 'hideBelowHeight') || ((b.type === 'gauges' || b.type === 'stat') && given(it, 'hideBelow'))) bump(25);
@@ -225,6 +227,8 @@ function manifestLevel(raw: Obj): number {
     if (isObj(w)) level = Math.max(level, widgetLevel(w));
   }
   if (given(raw, 'credentials')) level = Math.max(level, 12);
+  // Level 31: a permission no access level holds needs an explicit grant.
+  if (Array.isArray(raw.permissions) && raw.permissions.some(p => isObj(p) && p.defaultLevel === 'explicit')) level = Math.max(level, 31);
   return level;
 }
 
@@ -240,8 +244,8 @@ describe('every bundled package declares the API level it uses', () => {
       const raw = JSON.parse(fs.readFileSync(path.join(widgetsDir(), id, 'manifest.json'), 'utf8')) as Obj;
       const needed = manifestLevel(raw);
       const declared = requiredApiLevel(isObj(raw.requires) ? (raw.requires as never) : undefined);
-      // Derived from the README's history table; 30 is the newest level this build knows.
-      expect(needed).toBeLessThanOrEqual(30);
+      // Derived from the README's history table; 31 is the newest level this build knows.
+      expect(needed).toBeLessThanOrEqual(31);
       expect(declared).toBeGreaterThanOrEqual(needed);
     });
   }
@@ -260,6 +264,13 @@ describe('every bundled package declares the API level it uses', () => {
     expect(manifestLevel(icon)).toBe(30);
     const link = { widgets: [{ type: 'sample', spec: { version: 1, view: { type: 'list', row: { title: '{name}', link: { url: '{webui}', label: 'Open WebUI' }, actions: [] } } } }] };
     expect(manifestLevel(link)).toBe(30);
+  });
+
+  it('asks for level 31 for a boot mapping or an explicit-only permission', () => {
+    const boot = { widgets: [{ type: 'sample', spec: { version: 2, view: { blocks: [{ type: 'files', dataset: 'list', boot: { list: 'list_boot' } }] } } }] };
+    expect(manifestLevel(boot)).toBe(31);
+    const explicit = { permissions: [{ id: 'sample.boot', defaultLevel: 'explicit' }], widgets: [{ type: 'sample', spec: { version: 2 } }] };
+    expect(manifestLevel(explicit)).toBe(31);
   });
 
   it('asks for level 19 for an included script fragment', () => {

@@ -26,6 +26,7 @@ the `files` layout block.
 | `files.delete` | admin | Delete files and folders. |
 | `files.admin` | admin | Change permissions and ownership. |
 | `files.elevated` | admin | Use the `service` account for a privileged view. |
+| `files.boot` | explicit | Read the Unraid flash drive (`/boot`) through the service account. No access level holds it, not even Full access: it needs a permission group grant or an approved access request, and `files.view`/`files.read` still apply. |
 
 ## Settings
 
@@ -34,6 +35,7 @@ the `files` layout block.
 - `showHidden`, `defaultSort` (`name`, `size`, `modified`, `type`), `look` (`list`, `grid`) and `bookmarks` (comma separated folders).
 - `maxEditKb`: the largest file the editor opens; larger files are read-only.
 - `account`: `shell` (default) or `service`. The service view requires `files.elevated`; it runs the package's `*_service` action variants and confirms sensitive paths twice.
+- `bootAccess`: `false` (default). Also allow reading the Unraid flash drive for users who hold `files.boot`; the setting and the permission are both required.
 
 Each uploaded file is limited to 2 GiB (the upload actions' `maxBytes`); the File Manager skips a larger file before sending it and says so, and nginx and the server refuse one that gets that far. A Cloudflare tunnel caps request bodies at 100 MB on its free plan; an upload through it must stay under that even though Bosun and nginx accept more. There is no chunked upload in v1.
 
@@ -48,6 +50,62 @@ The browser reads the `capabilities` dataset once for the archive dialog. A list
 `truncated: true` (with the real `total`) rather than cutting a row in half; narrow the folder with the filter or
 search. Search stops at its `limit` (default 200, at most 5000) for the same reason. If a package sets a larger
 dataset `maxOutputKb`, core passes the byte cap in `BOSUN_MAX_OUTPUT_BYTES`.
+
+## Reading the Unraid flash drive
+
+On Unraid the flash drive is mounted at `/boot` as vfat with `fmask=0177 dmask=0077`: the `bosun-user` shell account
+cannot read it. An administrator may let a specific person read it, read-only, through the `bosun-svc` service account
+(`sudo -n`, passwordless on Unraid; no root SSH and no new account). Because `/boot` is `drwx------ root:root` on
+vfat, every path probe runs through `sudo -n` as well: `realpath`/`readlink -f`, `stat`, `find`, reads, hashes and
+MIME detection. The `bosun-svc` account itself cannot traverse `/boot`. All of the following must be true: the host is
+Unraid (`/etc/unraid-version` exists), the widget setting `bootAccess` is on, the person holds `files.boot`, and they
+hold the ordinary `files.view`/`files.read` permission of the operation. The only operations are `list_boot`,
+`info_boot`, `read_boot` (preview/read) and `download_boot`; there is no search, measure, archive, edit, write, rename,
+copy, move, chmod, upload or delete on `/boot`. The ordinary browser, including the elevated `service` view, refuses
+every path under `/boot`; only these four read-only scripts may reach it. This is deliberate: reads on `/boot` are
+limited to the four boot scripts, and writes to `/boot` (mkdir, touch, write, edit, rename, copy, move, chmod, chown,
+chgrp, archive, upload, delete) are refused in shell and service mode alike. Existing service-mode edits to `go` or
+`syslinux` therefore no longer work; use another tool for those.
+
+While browsing `/boot` the view shows a persistent banner: reading as the administrator, read-only, access is logged,
+sensitive files are blocked. The Flash (/boot) place is only shown when the permission and the setting are both on, and
+the server checks both again: a request for a boot dataset or action without `files.boot` returns 403. Every boot read
+and every refusal (blocked file, outside `/boot`, not an Unraid host, missing permission) is written to the audit log
+with the user, server, action and path, never the file content.
+
+### Threat model and block list
+
+The access is read-only but the flash drive holds the keys to the host. These are blocked (the name may still appear in
+a listing, marked `blocked`, with no content and no download):
+
+- account files: `config/shadow`, `config/passwd`, `config/smbpasswd`, `config/group`;
+- SSH: the whole `config/ssh/` tree (host and user private keys);
+- container templates: `config/plugins/dockerMan/templates-user/` (environment variables with database passwords and
+  API keys);
+- compose projects: the whole `config/plugins/compose.manager/` tree (compose files and `.env` files, including the
+  stacks Bosun stores there);
+- licence keys: `config/*.key` (`Pro.key`, `Plus.key`, `Basic.key`, `Trial.key`, `Starter.key`, `Unleashed.key`,
+  `Lifetime.key`);
+- `config/secrets.tdb` and any `*.tdb`;
+- WireGuard (`config/wireguard/`), TLS (`config/ssl/`) and any `*.pem`, `*.key`, `*.crt`, `*.p12`, `*.pfx` under `/boot`;
+- Unraid Connect and API tokens (`config/plugins/dynamix.my.servers/**`, any `myservers.cfg`);
+- `config/rclone/rclone.conf`;
+- `.env` and any `*.env` file;
+- any name containing `password`, `passwd`, `secret`, `token`, `credential`, `apikey`, `api_key` or `private`
+  (case-insensitive), and `id_rsa`, `id_ed25519`, `id_ecdsa`, `id_dsa` style names.
+
+This list is best effort. A flash drive can hold secrets under arbitrary names that no name-based list can know about;
+that is why `files.boot` is explicit-only, why every access is audited, and why the view is read-only. `*.cfg` is not
+blanket-blocked: ordinary files such as `config/go`, `config/disk.cfg`, `config/docker.cfg`, `config/network.cfg`,
+`config/ident.cfg`, `config/smb-extra.conf`, `config/modprobe.d/*`, `config/pools/*.cfg`, `syslinux/*`, `changes.txt`
+and `plugins/*.plg` stay readable.
+
+The list lives in one array in `scripts/lib/common.sh` and is unit tested. vfat is case-insensitive and resolves 8.3
+short-name aliases (`SSH_HO~1` for `ssh_host_ed25519_key`, `SHADOW` for `shadow`), so a name check alone is bypassable.
+Each blocked path that exists is resolved to its device and inode (`stat -c '%d:%i'`); a requested file is refused when
+its own inode, or the inode of any directory above it, matches a blocked file or directory. Trailing dots and spaces
+and repeated `/` are normalised, `..` is refused, and a symlink is resolved before the check (a link out of `/boot` or
+to a blocked file is refused). Preview is capped like the ordinary preview.
 
 ## On Unraid
 
@@ -90,5 +148,7 @@ cannot answer the batch format, the old per-item path runs instead. Single-item 
 leading `-`, spaces, newlines, quotes, unicode, invalid UTF-8), jail escapes, rename, copy, move, delete, upload
 (including a cut stream that must leave no destination or temp file), download, download-archive, write (trailing
 newline/CRLF, stale hash, create-only), chmod/chown/chgrp, mkdir/touch/info, archives, search filters and `du` in a
-temporary folder. Run it with `sh` and, when installed, `busybox sh`. The Vitest wrapper is
+temporary folder. It also fakes an Unraid host and exercises the boot listing and read: blocked names, case variants,
+8.3 short-name aliases (hard links share an inode in the sandbox), a blocked directory component, `..`, a symlink out
+of `/boot`, a missing `/etc/unraid-version`, and normal files that must stay readable. Run it with `sh` and, when installed, `busybox sh`. The Vitest wrapper is
 `src/lib/widgets/files-scripts.test.ts`.

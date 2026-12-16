@@ -9,7 +9,7 @@ export interface PermissionDef {
   label: string;
   description: string;
   group: string;
-  defaultLevel: 'viewer' | 'operator' | 'admin';
+  defaultLevel: 'viewer' | 'operator' | 'admin' | 'explicit';
   risk: 'low' | 'medium' | 'high';
   scope: 'server' | 'global';
   implies?: string[];

@@ -1209,6 +1209,29 @@ const V40_OS_PACKAGES: string[] = [
     `CREATE INDEX IF NOT EXISTS idx_os_package_history_package ON os_package_history(package_id, replaced_at)`,
 ];
 
+// ---- Version 41: a permission no access level holds ----
+// permission_definitions.default_level gains 'explicit': not even Full access holds such a permission, only an
+// explicit group grant or an approved access request. The File Manager's Unraid flash drive permission uses it.
+// SQLite cannot change a CHECK in place, so the table is rebuilt.
+const V41_EXPLICIT_DEFAULT_LEVEL: string[] = [
+    `CREATE TABLE permission_definitions_v41 (
+        id TEXT PRIMARY KEY,
+        source TEXT NOT NULL,
+        label TEXT NOT NULL,
+        description TEXT NOT NULL,
+        group_name TEXT NOT NULL,
+        default_level TEXT NOT NULL CHECK (default_level IN ('viewer', 'operator', 'admin', 'explicit')),
+        risk TEXT NOT NULL CHECK (risk IN ('low', 'medium', 'high')),
+        scope TEXT NOT NULL CHECK (scope IN ('server', 'global')),
+        implies TEXT NOT NULL DEFAULT '[]',
+        registered_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    )`,
+    `INSERT INTO permission_definitions_v41 (id, source, label, description, group_name, default_level, risk, scope, implies, registered_at)
+        SELECT id, source, label, description, group_name, default_level, risk, scope, implies, registered_at FROM permission_definitions`,
+    `DROP TABLE permission_definitions`,
+    `ALTER TABLE permission_definitions_v41 RENAME TO permission_definitions`,
+];
+
 export const MIGRATIONS: Migration[] = [
     {
         version: 1,
@@ -1258,6 +1281,7 @@ export const MIGRATIONS: Migration[] = [
     { version: 38, name: 'secret_expiry', statements: V38_SECRET_EXPIRY },
     { version: 39, name: 'phone_notifications', statements: V39_PHONE_NOTIFICATIONS },
     { version: 40, name: 'os_packages', statements: V40_OS_PACKAGES },
+    { version: 41, name: 'explicit_default_level', statements: V41_EXPLICIT_DEFAULT_LEVEL },
 ];
 
 /** The schema version this build expects. */

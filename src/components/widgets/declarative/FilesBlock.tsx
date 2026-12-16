@@ -16,6 +16,7 @@ import {
 import { humanJobMessage, stripErrorMarkers } from '@/lib/widgets/runtime/job-message';
 import { claimActiveFilesBlock, isActiveFilesBlock, releaseFilesBlock } from '@/lib/widgets/runtime/files-active-block';
 import { nextFocusIndex } from '@/lib/widgets/runtime/focus-cycle';
+import { BOOT_BANNER } from '@/lib/widgets/runtime/boot-access';
 import { useWidgetSize } from '@/components/dashboard/widget-size';
 import { FilesContextMenu } from './FilesContextMenu';
 import { PdfPreviewFallback, PdfPreviewHint } from './PdfPreviewHint';
@@ -233,11 +234,25 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     return !!action && ui.allowed(action);
   }));
   const elevated = serviceAccount && serviceAllowed;
+  // The flash drive is offered only when the widget setting is on and the caller holds the boot permission; the
+  // server checks it again, and the boot datasets also need the ordinary listing/reading permission.
+  const boot = block.boot;
+  const bootMode = useMemo(() => {
+    if (!boot || !capabilities?.unraid) return false;
+    if (String(configured(boot.setting ?? 'bootAccess') ?? '') !== 'true') return false;
+    const preview = boot.preview ? ui.actions.get(boot.preview) : undefined;
+    return !!preview && ui.allowed(preview);
+  }, [boot, capabilities?.unraid, config, ui]);
+  const bootPath = bootMode && (state.path === '/boot' || state.path.startsWith('/boot/'));
   const actionOf = useCallback((id: string | undefined): PublicActionLike | undefined => {
     if (!id) return undefined;
+    if (bootPath && boot) {
+      if (id === block.open || id === block.preview) return boot.preview ? ui.actions.get(boot.preview) : undefined;
+      if (id === block.download) return boot.download ? ui.actions.get(boot.download) : undefined;
+    }
     const ref = elevated ? block.elevated?.[id] : undefined;
     return (ref ? ui.actions.get(ref) : undefined) ?? ui.actions.get(id);
-  }, [ui.actions, elevated, block.elevated]);
+  }, [ui.actions, elevated, block.elevated, boot, bootPath, block.open, block.preview, block.download]);
   const archiveAction = (block.actions ?? []).map(id => actionOf(id)).find(a => a && /archive.*create/i.test(a.id)) ?? actionOf('archive_create');
 
   /** The parameters an action declares, filled from the browser's conventions (path, name, paths, to, dir). */
@@ -249,13 +264,14 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const loadSeq = useRef(0);
   const fetchListing = useCallback(async (path: string, fresh = false): Promise<FileListing | null> => {
     if (!loadDataset || !serverId || !widgetType) return null;
+    const dataset = bootPath && boot?.list ? boot.list : block.dataset;
     try {
-      const r = await loadDataset(block.dataset, { ...argsFor(), [pathParam]: path }, fresh ? { fresh: true } : undefined);
+      const r = await loadDataset(dataset, { ...argsFor(), [pathParam]: path }, fresh ? { fresh: true } : undefined);
       if (!r.ok) return null;
       const data = r.data as FileListing | null;
       return data && Array.isArray(data.items) ? data : null;
     } catch { return null; }
-  }, [loadDataset, serverId, widgetType, block.dataset, pathParam, argsFor]);
+  }, [loadDataset, serverId, widgetType, block.dataset, bootPath, boot, pathParam, argsFor]);
 
   const load = useCallback(async (fresh = false) => {
     if (!loadDataset || !serverId || !widgetType) return null;
@@ -430,7 +446,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null) qs.set(k, String(v));
     return `/api/servers/${encodeURIComponent(serverId)}/widget-streams/${encodeURIComponent(widgetType)}/${encodeURIComponent(action.id)}?${qs.toString()}`;
   };
-  const previewAction = actionOf(block.previewStream);
+  const previewAction = bootPath ? undefined : actionOf(block.previewStream);
   const previewUrl = sheet && sheet.mode === 'preview' && previewAction ? streamUrl(previewAction, sheet.item) : null;
   const checkPdfFrame = useCallback(() => {
     let doc: Document | null = null;
@@ -592,6 +608,12 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const openItem = (item: FileItem) => {
     if (!items.some(i => i.name === item.name)) { setNotice('That item is no longer in this folder.'); return; }
     if (item.kind === 'dir') { navigate(joinPath(state.path, item.name)); return; }
+    if (bootPath && boot?.preview) {
+      const preview = ui.actions.get(boot.preview);
+      if (preview && ui.allowed(preview)) { run(preview, item); return; }
+      setNotice('You do not have permission to preview files on the flash drive.');
+      return;
+    }
     if (block.previewStream) {
       if (!canUse('previewStream')) { setNotice('You do not have permission to preview files here.'); return; }
       setSheet({ item, mode: 'preview' }); setSheetText(null); setSheetHash(null); return;
@@ -937,7 +959,11 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     return out;
   }, [actionOf, block, archiveAction]);
   const available = useMemo(() => availableFileActions(actionChoices, allowedActionIds), [actionChoices, allowedActionIds]);
-  const canUse = useCallback((key: string) => available.has(key), [available]);
+  // The flash drive is read-only: no search, measure, upload, edit, rename, copy, move, delete, chmod or archive.
+  const canUse = useCallback((key: string) => {
+    if (bootPath && !['open', 'preview', 'download'].includes(key)) return false;
+    return available.has(key);
+  }, [available, bootPath]);
   const canPaste = !!state.clipboard && canUse(state.clipboard.mode === 'cut' ? 'move' : 'copy');
 
   const promptDelete = useCallback(() => {
@@ -1110,12 +1136,13 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
         <input className={`${inputClass} min-w-[8rem] flex-1 md:!w-44 md:flex-none`} placeholder="Filter…" value={state.filter} onChange={e => dispatch({ type: 'filter', value: e.target.value })} aria-label="Filter by name" />
       </div>
       {elevated && <div role="status" className="shrink-0 rounded border border-amber-400 bg-amber-50 px-2 py-1 text-xs font-medium text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200">Elevated: actions run through the service account and ask for confirmation.</div>}
+      {bootPath && <div role="status" className="shrink-0 rounded border border-amber-400 bg-amber-50 px-2 py-1 text-xs font-medium text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200">{BOOT_BANNER}</div>}
       {unraidKind === 'array' && (
         <div role="status" className="shrink-0 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
           Listing or searching an individual array disk spins it up.
         </div>
       )}
-      {unraidKind === 'boot' && (
+      {unraidKind === 'boot' && !bootPath && (
         <div role="status" className="shrink-0 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
           This is the Unraid flash drive (FAT32): permissions and ownership cannot be changed, files over 4 GB do not fit, and editing config files can make the server fail to boot. Reading it needs the administrator account.
         </div>
@@ -1144,6 +1171,11 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
         {showSidebar && (
           <aside className="hidden w-40 shrink-0 flex-col gap-1 overflow-y-auto border-r border-border pr-2 text-xs md:flex">
             <div className="px-1 font-medium text-muted-foreground">Places</div>
+            {bootMode && capabilities?.unraid && (
+              <button type="button" className={`flex items-center gap-1 rounded px-1 py-0.5 text-left hover:bg-muted ${state.path === '/boot' ? 'bg-muted font-medium' : ''}`} onClick={() => navigate('/boot')} title="/boot">
+                <Folder className="size-3.5 shrink-0" aria-hidden /><span className="truncate">Flash (/boot)</span>
+              </button>
+            )}
             {bookmarks.map(path => (
               <button key={path} type="button" className={`flex items-center gap-1 rounded px-1 py-0.5 text-left hover:bg-muted ${normalizePath(path) === state.path ? 'bg-muted font-medium' : ''}`} onClick={() => navigate(path)} title={path}>
                 <Folder className="size-3.5 shrink-0" aria-hidden /><span className="truncate">{path}</span>

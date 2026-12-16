@@ -23,7 +23,7 @@ describe('permission catalog', () => {
       expect(p.label.length).toBeGreaterThan(3);
       expect(p.description.length).toBeGreaterThan(10);
       expect(p.group.length).toBeGreaterThan(0);
-      expect(['viewer', 'operator', 'admin']).toContain(p.defaultLevel);
+      expect(['viewer', 'operator', 'admin', 'explicit']).toContain(p.defaultLevel);
       expect(['low', 'medium', 'high']).toContain(p.risk);
       expect(['server', 'global']).toContain(p.scope);
     }
@@ -73,6 +73,18 @@ describe('access levels map onto permissions exactly as before', () => {
     const g = levelGrants('operator');
     expect(g.length).toBeGreaterThan(5);
     expect(g.every(x => x.scope.type === 'all')).toBe(true);
+  });
+
+  it('no level holds an explicit-only permission; only its own grant does', () => {
+    const boot: PermissionDef = { id: 'files.boot', label: 'Read the Unraid flash drive', description: 'Reads the flash drive.',
+      group: 'Files', source: 'package:files', defaultLevel: 'explicit', risk: 'high', scope: 'server' };
+    for (const level of ['viewer', 'operator', 'admin']) {
+      expect(permissionsForLevel(level, [boot]).map(p => p.id), level).not.toContain('files.boot');
+      expect(grantsAllow(levelGrants(level, [boot]), 'files.boot', srv('s1'), [boot]), level).toBe(false);
+    }
+    expect(grantsAllow([...levelGrants('admin', [boot]), all('files.boot')], 'files.boot', srv('s1'), [boot])).toBe(true);
+    expect(grantsAllow([...levelGrants('admin', [boot]), onServer('files.boot', 's1')], 'files.boot', srv('s1'), [boot])).toBe(true);
+    expect(grantsAllow([...levelGrants('admin', [boot]), onServer('files.boot', 's1')], 'files.boot', srv('s2'), [boot])).toBe(false);
   });
 });
 

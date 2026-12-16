@@ -206,7 +206,7 @@ hash_file() {
 
 # A safe Content-Type from the extension, refined by `file --mime-type` when present. HTML is never served as HTML.
 mime_type() {
-  f=$1
+  f=$1; as_root=${2:-}
   case "${f##*.}" in
     png) t=image/png ;; jpg|jpeg) t=image/jpeg ;; gif) t=image/gif ;; webp) t=image/webp ;; svg) t=image/svg+xml ;;
     pdf) t=application/pdf ;; txt|log|md|conf|ini|cfg|yml|yaml|json|xml|csv|sh|py|js|ts|css|html|htm) t=text/plain ;;
@@ -214,11 +214,23 @@ mime_type() {
     *) t=application/octet-stream ;;
   esac
   if command -v file >/dev/null 2>&1; then
-    ft=$(file --mime-type -b -- "$f" 2>/dev/null)
+    if [ -n "$as_root" ]; then ft=$(priv file --mime-type -b -- "$f" 2>/dev/null)
+    else ft=$(file --mime-type -b -- "$f" 2>/dev/null)
+    fi
     case "$ft" in text/html|application/xhtml+xml|image/svg+xml) ft=text/plain ;; esac
     [ -n "$ft" ] && t=$ft
   fi
   printf '%s' "$t"
+}
+
+# /boot is the Unraid flash drive. The ordinary file operations run as the shell account (or the service account for
+# an elevated view) and must not reach it: only the read-only boot scripts (list_boot, info_boot, read_boot,
+# download_boot) may, and core gates those on files.boot.
+refuse_boot_view() {
+  unraid_host || return 0
+  br=${BOSUN_BOOT_DIR:-/boot}
+  case "$1" in "$br"|"$br"/*) ERR="the Unraid flash drive (/boot) is only available through the read-only flash drive view"; return 1 ;; esac
+  return 0
 }
 
 # Sets $jail from the action's parameter (default /) and makes sure it is a real folder.
@@ -229,6 +241,7 @@ setup_jail() {
   [ -n "$j" ] || die "the allowed folder does not exist"
   [ -d "$j" ] || die "the allowed folder is not a folder"
   jail=$j
+  refuse_boot_view "$jail" || die "$ERR"
 }
 
 jail_ok() {
@@ -247,6 +260,8 @@ parent_of() {
   BASE=$(basename -- "$p")
   [ -n "$PARENT" ] || { ERR="the parent folder does not exist"; return 1; }
   case "$BASE" in ''|.|..) ERR="invalid name"; return 1 ;; esac
+  refuse_boot_view "$PARENT" || return 1
+  refuse_boot_view "$PARENT/$BASE" || return 1
   jail_ok "$PARENT" || { ERR="$p is outside the allowed folder"; return 1; }
   return 0
 }
@@ -270,6 +285,7 @@ check_follow() {
   # Resolve first: a path may name the jail root itself or use a symlinked prefix (/tmp -> /private/tmp).
   CHECKED=$(real_path "$1")
   if [ -n "$CHECKED" ] && jail_ok "$CHECKED"; then
+    refuse_boot_view "$CHECKED" || return 1
     [ -e "$CHECKED" ] || { ERR="$1 does not exist"; return 1; }
     return 0
   fi
@@ -281,6 +297,7 @@ check_follow() {
   }
   CHECKED=$(real_path "$candidate")
   [ -n "$CHECKED" ] || { ERR="$1 cannot be resolved"; return 1; }
+  refuse_boot_view "$CHECKED" || return 1
   jail_ok "$CHECKED" || { ERR="$1 is outside the allowed folder"; return 1; }
   return 0
 }
@@ -294,6 +311,10 @@ check_dest() {
   if [ -d "$1" ] && [ "$(real_path "$1")" = "$jail" ]; then CHECKED=$jail; return 0; fi
   parent_of "$1" || return 1
   CHECKED="$PARENT/$BASE"
+  if [ -e "$CHECKED" ] || [ -L "$CHECKED" ]; then
+    _rp=$(real_path "$CHECKED")
+    [ -n "$_rp" ] && { refuse_boot_view "$_rp" || return 1; }
+  fi
   return 0
 }
 
@@ -392,6 +413,57 @@ BEGIN {
   RS = rec
   for (i = 1; i < 256; i++) ord[sprintf("%c", i)] = i
   b64chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+  if (blocked_inodes != "") {
+    # RS is the record marker (\\036) for the listing; read the inode file by newline instead.
+    saved_rs = RS; RS = "\n"
+    while ((getline line < blocked_inodes) > 0) { sub(/\r$/, "", line); if (line != "") blocked[line] = 1 }
+    close(blocked_inodes); RS = saved_rs
+  }
+  if (block_specs != "") nspec = split(block_specs, specarr, "\n")
+}
+# A shell glob with only * and ? (the block list uses no character classes).
+function fnmatch(p, s,   i,j,star,mark) {
+  i = 1; j = 1; star = 0; mark = 0
+  while (j <= length(s)) {
+    if (i <= length(p) && (substr(p, i, 1) == "?" || substr(p, i, 1) == substr(s, j, 1))) { i++; j++; continue }
+    if (i <= length(p) && substr(p, i, 1) == "*") { star = i; mark = j; i++; continue }
+    if (star) { i = star + 1; mark++; j = mark; continue }
+    return 0
+  }
+  while (i <= length(p) && substr(p, i, 1) == "*") i++
+  return i > length(p)
+}
+function glob_match(pat, r,   pd,pb,rd,rb) {
+  if (index(pat, "/") > 0) {
+    pd = pat; sub(/\/[^\/]*$/, "", pd); pb = pat; sub(/^.*\//, "", pb)
+    rd = r; sub(/\/[^\/]*$/, "", rd); rb = r; sub(/^.*\//, "", rb)
+    if (rd != pd) return 0
+    return fnmatch(pb, rb)
+  }
+  rb = r; sub(/^.*\//, "", rb)
+  return fnmatch(pat, rb)
+}
+# The same rules as boot_name_blocked in the shell, for the listing: vfat is case-insensitive, so lower-case first.
+function boot_blocked_name(rel,   r,base,rest,i,spec,kind,pat) {
+  r = tolower(rel)
+  for (i = 1; i <= nspec; i++) {
+    spec = specarr[i]
+    if (spec == "") continue
+    kind = substr(spec, 1, 1); pat = substr(spec, 3)
+    if (kind == "f") { if (r == pat) return 1 }
+    else if (kind == "d") { if (r == pat || index(r, pat "/") == 1) return 1 }
+    else if (kind == "g") { if (glob_match(pat, r)) return 1 }
+    else if (kind == "n") {
+      rest = r
+      while (rest != "") {
+        base = rest; sub(/\/.*/, "", base)
+        if (index(base, pat) > 0) return 1
+        if (index(rest, "/") == 0) break
+        sub(/^[^\/]*\//, "", rest)
+      }
+    }
+  }
+  return 0
 }
 function b64(s,   n,i,a,b,c,out) {
   n = length(s); out = ""
@@ -487,7 +559,7 @@ function cksumof(s,   cmd,line,a) {
   if (substr(rec, 1, 1) != soh) { bad = 1; exit 3 }
   rec = substr(rec, 2)
   nf = split(rec, f, sep)
-  if (nf != 9) { bad = 1; exit 3 }
+  if (nf != target_field) { bad = 1; exit 3 }
   full = f[1]; raw = full; sub(/^.*\//, "", raw)
   ft = f[7]; kind = "other"
   if (ft == "directory") kind = "dir"
@@ -507,7 +579,7 @@ function cksumof(s,   cmd,line,a) {
   if (!utf8ok(raw)) { disp = sanitize(raw) "~" cksumof(raw); invalid = 1 }
   target = ""; broken = 0
   if (kind == "link") {
-    target = f[9]
+    target = f[target_field]
     sub(/^.* -> /, "", target)
     if (substr(target, 1, 1) == "'" || substr(target, 1, 1) == "\"") target = substr(target, 2)
     if (substr(target, length(target), 1) == "'" || substr(target, length(target), 1) == "\"") target = substr(target, 1, length(target) - 1)
@@ -520,6 +592,11 @@ function cksumof(s,   cmd,line,a) {
   if (kind == "dir" && full != dir && f[8] != parent_dev) row = row ",\"mount\":true"
   if (broken) row = row ",\"broken\":true"
   if (invalid) row = row ",\"invalid\":true"
+  if (inode_field > 0) {
+    rel = full
+    if (boot_root != "" && substr(rel, 1, length(boot_root) + 1) == boot_root "/") rel = substr(rel, length(boot_root) + 2)
+    if (boot_blocked_name(rel) || (f[inode_field] in blocked)) row = row ",\"blocked\":true"
+  }
   row = row "}"
   if (max_bytes > 0 && bytes + length(row) + (emitted ? 1 : 0) > max_bytes) { more = 1; exit 42 }
   if (emitted++) printf ","
@@ -539,7 +616,22 @@ emit_stat_items() {
   dir=$1; parent_dev=$2; want_kind=$3; min_size=$4; max_size=$5; since=$6; limit=$7; mode=$8; max_bytes=${9:-0}
   LC_ALL=C awk -v dir="$dir" -v parent_dev="$parent_dev" -v want_kind="$want_kind" \
     -v min_size="$min_size" -v max_size="$max_size" -v since="$since" -v limit="$limit" -v mode="$mode" \
-    -v max_bytes="$max_bytes" -v sep="$LIST_SEP" -v rec="$LIST_REC" -v soh="$LIST_SOH" "$LIST_AWK"
+    -v max_bytes="$max_bytes" -v sep="$LIST_SEP" -v rec="$LIST_REC" -v soh="$LIST_SOH" \
+    -v target_field=9 -v inode_field=0 "$LIST_AWK"
+}
+
+# The flash drive listing adds the device and inode (%d:%i) before the link target, so the same awk can mark a
+# blocked name or a blocked inode (a vfat short-name alias resolves to the same inode).
+BOOT_LIST_FMT="${LIST_SOH}%n${LIST_SEP}%s${LIST_SEP}%Y${LIST_SEP}%a${LIST_SEP}%U${LIST_SEP}%G${LIST_SEP}%F${LIST_SEP}%d${LIST_SEP}%d:%i${LIST_SEP}%N${LIST_REC}"
+
+# $1 dir, $2 parent device, $3 limit, $4 max bytes. BOOT_ROOT, BOOT_BLOCKED_INODES and BOOT_BLOCKED must be set.
+emit_boot_stat_items() {
+  dir=$1; parent_dev=$2; limit=$3; max_bytes=$4
+  LC_ALL=C awk -v dir="$dir" -v parent_dev="$parent_dev" -v want_kind=any \
+    -v min_size=0 -v max_size=0 -v since=0 -v limit="$limit" -v mode=list \
+    -v max_bytes="$max_bytes" -v sep="$LIST_SEP" -v rec="$LIST_REC" -v soh="$LIST_SOH" \
+    -v target_field=10 -v inode_field=9 -v boot_root="$BOOT_ROOT" \
+    -v blocked_inodes="$BOOT_BLOCKED_INODES" -v block_specs="$BOOT_BLOCKED" "$LIST_AWK"
 }
 
 # ---- Unraid ----------------------------------------------------------------------------------------------------
@@ -609,6 +701,228 @@ is_mount_point() {
   fi
   _dev=$(file_dev "$1"); _parent_dev=$(file_dev "$(dirname -- "$1")")
   [ -n "$_dev" ] && [ -n "$_parent_dev" ] && [ "$_dev" != "$_parent_dev" ]
+}
+
+# ---- Unraid flash drive (/boot) ---------------------------------------------------------------------------------
+# The flash drive is vfat: root-only, case-insensitive, and it resolves 8.3 short-name aliases. A name check alone
+# is bypassable, so every blocked path that exists is also recorded by device and inode, and a request is refused
+# when its canonical target (or any directory above it) has one of those inodes. Every read goes through `priv`
+# (`sudo -n` in the service account), never through a root SSH login. Names only: content is never logged.
+#
+# One list, in one place: f = exact file, d = directory tree, g = glob (anywhere, or a path with a folder), n = a
+# case-insensitive substring of the file name. Matching is case-insensitive because vfat is.
+BOOT_BLOCKED='f:config/shadow
+f:config/passwd
+f:config/smbpasswd
+f:config/group
+d:config/ssh
+d:config/wireguard
+d:config/ssl
+d:config/plugins/dynamix.my.servers
+d:config/plugins/dockerman/templates-user
+d:config/plugins/compose.manager
+d:config/rclone
+g:*.key
+g:*.tdb
+g:*.pem
+g:*.crt
+g:*.p12
+g:*.pfx
+g:*.env
+g:.env
+g:myservers.cfg
+g:id_rsa*
+g:id_ed25519*
+g:id_ecdsa*
+g:id_dsa*
+g:ssh_host_*
+n:password
+n:passwd
+n:secret
+n:token
+n:credential
+n:apikey
+n:api_key
+n:private'
+
+# Resolve a path as the service account: /boot is root-only, so even readlink -f must run through sudo -n.
+boot_real_path() {
+  priv_sh 'if command -v realpath >/dev/null 2>&1; then realpath "$1" 2>/dev/null; else readlink -f "$1" 2>/dev/null; fi' "$1"
+}
+
+boot_root_path() {
+  b=${BOSUN_BOOT_DIR:-/boot}
+  b=$(boot_real_path "$b") || return 1
+  [ -n "$b" ] && boot_is_dir "$b" || return 1
+  printf '%s' "$b"
+}
+
+# Refuse anything that is not an Unraid host, then record the inodes of the blocked paths that exist.
+boot_setup() {
+  is_elevated || die "reading /boot needs the service account"
+  unraid_host || die "not an Unraid host: /boot is the Unraid flash drive"
+  BOOT_ROOT=$(boot_root_path) || die "/boot is not available on this host"
+  boot_prepare
+}
+
+# vfat ignores trailing dots and spaces and collapses //; strip them before comparing, and refuse any .. component.
+boot_norm() {
+  p=$1
+  [ -n "$p" ] || { ERR="a path is required"; return 1; }
+  case "$p" in /*) ;; *) ERR="the path must be absolute"; return 1 ;; esac
+  case "/$p/" in */../*) ERR="$p is outside /boot"; return 1 ;; esac
+  p=$(printf '%s' "$p" | sed -e 's/[. ]\{1,\}\([/]\)/\1/g' -e 's/[. ]\{1,\}$//' -e 's#//*#/#g')
+  [ -n "$p" ] || p=/
+  case "/$p/" in */../*) ERR="$p is outside /boot"; return 1 ;; esac
+  BOOT_NORM=$p
+  return 0
+}
+
+boot_under() { [ "$1" = "$BOOT_ROOT" ] && return 0; case "$1" in "$BOOT_ROOT"/*) return 0 ;; esac; return 1; }
+boot_rel() { case "$1" in "$BOOT_ROOT") printf '' ;; "$BOOT_ROOT"/*) printf '%s' "${1#"$BOOT_ROOT"/}" ;; *) return 1 ;; esac; }
+boot_lower() { printf '%s' "$1" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz'; }
+
+boot_glob() {
+  pat=$1; r=$2
+  case "$pat" in
+    */*) pd=${pat%/*}; pb=${pat##*/}; rd=${r%/*}; rb=${r##*/}
+         [ "$rd" = "$pd" ] || return 1
+         case "$rb" in $pb) return 0 ;; esac ;;
+    *) case "${r##*/}" in $pat) return 0 ;; esac ;;
+  esac
+  return 1
+}
+
+boot_name_blocked() {
+  r=$(boot_lower "$1")
+  rest=$r
+  while IFS= read -r spec; do
+    [ -n "$spec" ] || continue
+    kind=${spec%%:*}; pat=${spec#*:}
+    case "$kind" in
+      f) [ "$r" = "$pat" ] && return 0 ;;
+      d) case "$r" in "$pat"|"$pat"/*) return 0 ;; esac ;;
+      g) boot_glob "$pat" "$r" && return 0 ;;
+      n)
+        # A sensitive word anywhere in a component blocks it and everything under it (a token/ folder).
+        rest=$r
+        while [ -n "$rest" ]; do
+          base=${rest%%/*}
+          case "$base" in *"$pat"*) return 0 ;; esac
+          case "$rest" in */*) rest=${rest#*/} ;; *) rest= ;; esac
+        done ;;
+    esac
+  done <<EOF
+$BOOT_BLOCKED
+EOF
+  return 1
+}
+
+# One root pass records every blocked inode that exists, including glob matches anywhere under /boot.
+boot_prepare() {
+  BOOT_BLOCKED_INODES=$(mktemp 2>/dev/null) || die "cannot write a temporary file"
+  trap 'rm -f "$BOOT_BLOCKED_INODES"' 0 1 2 15
+  # The list holds globs; keep the shell from expanding them while it splits the lines into arguments.
+  set -f
+  priv sh -c '
+    root=$1; shift
+    for spec in "$@"; do
+      kind=${spec%%:*}; pat=${spec#*:}
+      case "$kind" in
+        f|d)
+          p=$root/$pat
+          if [ -e "$p" ] || [ -L "$p" ]; then stat -c "%d:%i" -- "$p" 2>/dev/null; fi ;;
+        g)
+          case "$pat" in
+            */*)
+              for p in "$root"/$pat; do
+                if [ -e "$p" ] || [ -L "$p" ]; then stat -c "%d:%i" -- "$p" 2>/dev/null; fi
+              done ;;
+            *)
+              find "$root" -name "$pat" -print 2>/dev/null | while IFS= read -r p; do
+                stat -c "%d:%i" -- "$p" 2>/dev/null
+              done ;;
+          esac ;;
+        n)
+          # Record a component whose name contains the word, so its short 8.3 alias resolves to the same inode.
+          find "$root" -print 2>/dev/null | while IFS= read -r p; do
+            b=${p##*/}
+            b=$(printf '%s' "$b" | tr 'ABCDEFGHIJKLMNOPQRSTUVWXYZ' 'abcdefghijklmnopqrstuvwxyz')
+            case "$b" in *"$pat"*) stat -c "%d:%i" -- "$p" 2>/dev/null ;; esac
+          done ;;
+      esac
+    done
+  ' sh "$BOOT_ROOT" $BOOT_BLOCKED > "$BOOT_BLOCKED_INODES" || true
+  set +f
+}
+
+boot_inode_blocked() {
+  [ -n "$1" ] || return 1
+  [ -s "$BOOT_BLOCKED_INODES" ] || return 1
+  LC_ALL=C grep -qxF "$1" "$BOOT_BLOCKED_INODES" 2>/dev/null
+}
+
+boot_stat_ino() { priv stat -c '%d:%i' -- "$1" 2>/dev/null; }
+boot_stat() { priv stat -c "$1" -- "$2" 2>/dev/null; }
+boot_is_file() { priv sh -c '[ -f "$1" ]' sh "$1"; }
+boot_is_dir() { priv sh -c '[ -d "$1" ]' sh "$1"; }
+boot_can_list() { priv sh -c '[ -r "$1" ] && [ -x "$1" ]' sh "$1"; }
+
+# A blocked directory is matched by its own inode; a file inside it by the inode of any directory above it.
+boot_ancestor_blocked() {
+  p=$1
+  while [ "$p" != "$BOOT_ROOT" ] && [ "$p" != / ]; do
+    p=$(dirname -- "$p")
+    ino=$(boot_stat_ino "$p") || continue
+    boot_inode_blocked "$ino" && return 0
+  done
+  return 1
+}
+
+# Canonicalise, stay under /boot, then check the requested name, the resolved name, the target inode and every
+# directory above it. Sets BOOT_PATH on success.
+boot_check_path() {
+  raw=$1
+  boot_norm "$raw" || return 1
+  norm=$BOOT_NORM
+  # Check the requested name before touching the filesystem: a blocked name must answer the same whether the file
+  # exists or not, and the service account may not even be able to stat it.
+  req_rel=$(boot_rel "$norm" 2>/dev/null) || { ERR="$raw is outside /boot"; return 1; }
+  if [ -n "$req_rel" ] && boot_name_blocked "$req_rel"; then
+    ERR="blocked: sensitive file"
+    return 1
+  fi
+  canon=$(boot_real_path "$norm") || { ERR="$raw does not exist"; return 1; }
+  [ -n "$canon" ] || { ERR="$raw does not exist"; return 1; }
+  boot_under "$canon" || { ERR="$raw is outside /boot"; return 1; }
+  rel=$(boot_rel "$canon") || { ERR="$raw is outside /boot"; return 1; }
+  if boot_name_blocked "$rel"; then
+    ERR="blocked: sensitive file"
+    return 1
+  fi
+  ino=$(boot_stat_ino "$canon") || { ERR="$raw does not exist"; return 1; }
+  if boot_inode_blocked "$ino" || boot_ancestor_blocked "$canon"; then
+    ERR="blocked: sensitive file"
+    return 1
+  fi
+  BOOT_PATH=$canon
+  return 0
+}
+
+boot_hash_file() {
+  f=$1
+  if command -v sha256sum >/dev/null 2>&1; then priv sha256sum -- "$f" 2>/dev/null | cut -d' ' -f1
+  elif command -v shasum >/dev/null 2>&1; then priv shasum -a 256 -- "$f" 2>/dev/null | cut -d' ' -f1
+  elif command -v sha256 >/dev/null 2>&1; then priv sha256 -q -- "$f" 2>/dev/null
+  elif command -v openssl >/dev/null 2>&1; then priv openssl dgst -sha256 -- "$f" 2>/dev/null | sed 's/.*= //'
+  elif command -v busybox >/dev/null 2>&1; then priv busybox sha256sum -- "$f" 2>/dev/null | cut -d' ' -f1
+  else return 1
+  fi
+}
+
+# One root `find` pass with the boot stat format (the inode is field 9, the link target field 10).
+boot_list_dir() {
+  priv find "$1" -mindepth 1 -maxdepth 1 -exec stat -c "$BOOT_LIST_FMT" -- {} + 2>/dev/null
 }
 
 # <<< common helpers (JSON, UTF-8 names, jail, stat)

@@ -54,6 +54,12 @@ const displayLike = (display: Record<string, unknown>) => {
 };
 
 describe('validateWidgetSpec', () => {
+  it('refuses a spec whose permissions the package has not registered', () => {
+    const r = validateWidgetSpec(dockerLike(), []);
+    expect(r.ok).toBe(false);
+    if (!r.ok) expect(r.error).toContain('must be a permission this package declares');
+  });
+
   it('accepts a Docker-style spec and fills defaults', () => {
     const s = ok(dockerLike());
     expect(s.data.source).toBe('command');

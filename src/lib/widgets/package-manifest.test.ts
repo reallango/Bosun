@@ -115,6 +115,24 @@ describe('validateManifest', () => {
     expect(validateManifest(m).ok).toBe(true);
   });
 
+  it('accepts an explicit-only permission and refuses to let a lower level imply it', () => {
+    const m: any = good();
+    m.requires = { api: 31 };
+    m.permissions = [
+      { id: 'hello_pkg.run', label: 'Run', description: 'd', group: 'Hello', defaultLevel: 'operator', risk: 'low', scope: 'server', implies: ['hello_pkg.boot'] },
+      { id: 'hello_pkg.boot', label: 'Boot', description: 'd', group: 'Hello', defaultLevel: 'explicit', risk: 'high', scope: 'server' },
+    ];
+    expect(validateManifest(m).ok).toBe(false);
+    m.permissions[0].implies = [];
+    m.requires = { api: 30 };
+    expect(validateManifest(m).ok).toBe(false);
+    m.requires = { api: 31 };
+    expect(validateManifest(m).ok).toBe(true);
+    // The stronger explicit permission may include a weaker one: whoever holds it already has that.
+    m.permissions[1].implies = ['hello_pkg.run'];
+    expect(validateManifest(m).ok).toBe(true);
+  });
+
   it('round-trips through manifestToJson', () => {
     const r = validateManifest(good());
     if (!r.ok) throw new Error(r.error);
