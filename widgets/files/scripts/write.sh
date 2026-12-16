@@ -31,7 +31,7 @@ fi
 folder=$(dirname -- "$target")
 reap_stale_temps "$folder" '.bosun-write.??????'
 tmp=$(priv mktemp "$folder/.bosun-write.XXXXXX") || die "cannot write in that folder"
-trap 'priv rm -f "$tmp"' 0 1 2 15
+trap 'priv rm -f "$tmp"' 0; trap 'exit 143' 1 2 15
 # shellcheck disable=SC2016 # the quoted program is run by the remote shell; $1 is its argument
 printf '%s' "${BOSUN_PARAM_content:-}" | priv_sh 'cat > "$1"' "$tmp" || die "cannot write the file"
 [ -n "$mode" ] && priv chmod -- "$mode" "$tmp" 2>/dev/null

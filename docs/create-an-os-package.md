@@ -240,6 +240,12 @@ Both forms are templates (section 4.5). `timeoutMs` is positive and at most 6000
 optional `when`, an optional `capture`, an optional `derive`, optional `outcomes` and optional `onSuccess`. The core
 example uses `admin-group`, `account-check`, `create`, `unlock`, `docker-group`, `sudoers` and `install-key`.
 
+`provisioning.mode` (optional, only the value `"package"`, OS API level 5) says the legacy generators cannot
+provision this platform at all, so the package path is always used, whatever `os.provisioning_mode` says. Unraid is
+the example (`os/unraid/os.json`): it runs from RAM, so its accounts have to be recorded on the flash and rebuilt at
+every boot by a script the package installs in `/boot/config/go`, which the legacy generators cannot express. The
+account model itself does not change: the service account and the non-admin shell account are the same as on Linux.
+
 - `when` conditions: `from` (a previous action id), `exitCode`, `exitCodeNot`, `stdoutIncludes`,
   `stdoutNotIncludes`, `stdoutMatches`, `stderrIncludes`, `connectionLost`, `removedAtLeast`, `lookalikeAtLeast`,
   `leftoverAtLeast`, `adminIsRoot`, `replaceKeys`.
@@ -275,7 +281,9 @@ An OS package may inherit from one installed package of the same family instead 
 `extends` is one level only: the parent must not itself extend another package (a chain or a cycle is refused), and it
 must be installed or bundled. Every section the child does not define comes from the parent (`collector`, `terminal`,
 `provisioning`, `power`, `wol`, `detect`, `shellVerifyTimeoutMs`, and the admin hints); `name`, `label`, `icon` and
-`version` stay the child's. A file path inside the package (a probe file, the detect script, a provisioning script)
+`version` stay the child's. `provisioning` merges **step by step**: a child that names `serviceAccount` keeps the
+parent's `connectTest`, `serviceKeyTest`, `shellAccount`, `shellVerify`, `keyPrune` and `keyRemove`, so it overrides
+one step without copying the rest. Any other section the child defines replaces the parent's. A file path inside the package (a probe file, the detect script, a provisioning script)
 is read from the child's folder first, then from the parent's, so a child can override one file without copying the
 rest. A child inherits its parent's family, so `adapter.linux` is true for a POSIX child.
 
@@ -329,11 +337,11 @@ Unknown section names are ignored. The canonical shapes are:
 | `mem` | `{ "totalMB", "availableMB", "usedMB"?, "swapTotalMB"?, "swapUsedMB"?, "cachedMB"? }` | MB. `totalMB` and `availableMB` are required; `usedMB` defaults to `totalMB − availableMB`. |
 | `netdev` | `{ "unit", "interfaces": [{ "name", "rx", "tx", "virtual"? }] }` | `unit` is `bytes`, `kb`, `mb` or `gb`; counters are cumulative. Loopback (`lo`, `lo0`) is excluded from the headline rate. A counter reset gives rate 0. |
 | `diskstats` | `{ "unit", "devices": [{ "name", "read", "write" }] }` | Same counter rules as `netdev`. If your OS reports only rates, emit an empty device list; FreeBSD `iostat -x -I -d` gives cumulative counters (the sample uses it). |
-| `df` | `[{ "filesystem", "fsType"?, "sizeMB", "usedMB", "availableMB", "usagePercent"?, "mountPoint" }]` | `mountPoint` is required. `fsType` is stored lower case (`ext4`, `zfs`, `ntfs`) and as an empty string when you leave it out or send a value with spaces or `-`; it applies to `children` too. The root mount and the highest non-virtual mount become the disk metrics. A row may carry `"children": [<same row>]` (one level, up to 500): the Disk Usage widget shows them under the row behind an expander. FreeBSD uses it for ZFS, one row per pool with its datasets as children; a row that holds a child mounted at `/` counts as the root disk. |
+| `df` | `[{ "filesystem", "fsType"?, "sizeMB", "usedMB", "availableMB", "usagePercent"?, "mountPoint" }]` | `mountPoint` is required. `fsType` is stored lower case (`ext4`, `zfs`, `ntfs`) and as an empty string when you leave it out or send a value with spaces or `-`; it applies to `children` too. The root mount and the highest non-virtual mount become the disk metrics. A row may carry `"children": [<same row>]` (one level, up to 500): the Disk Usage widget shows them under the row behind an expander. FreeBSD uses it for ZFS, one row per pool with its datasets as children; a row that holds a child mounted at `/` counts as the root disk. The bundled Linux collector marks Unraid's merged user-share view (`fsType: "fuse.shfs"`) `informational: true` with a `role`, and leaves it out of the disk metrics. |
 | `ip` | `{ "serverIp"?, "defaultInterface"?, "interfaces": [{ "name", "state", "mtu", "macAddress", "ipv4", "ipv6", "physical", "wireless", "default" }] }` | Feeds `network`, `network_headline` and the Wake-on-LAN `nics` list. `serverIp` is the address the poller used (from `SSH_CONNECTION` on POSIX). |
 | `gpu` | `[{ "index", "name", "vram_total_mb", "vram_used_mb", "utilization_percent", "temperature_c", "power_watts", "power_limit_watts", "fan_percent" }]` | Optional; `index` is required. |
 | `services` | `[{ "name", "status", "description"?, "enabled"? }]` | `status` is a string (`running`, `stopped`, …). |
-| `system` | `{ "name", "id", "version", "codename", "prettyName", "kernel", "architecture", "hostname", "cpuModel", "cpuThreads", "cpuCores" }` | All keys optional; missing values become empty strings or 0. |
+| `system` | `{ "name", "id", "version", "codename", "prettyName", "kernel", "architecture", "hostname", "cpuModel", "cpuThreads", "cpuCores" }` | All keys optional; missing values become empty strings or 0. The bundled Linux collector adds `unraid_array` (`started`/`stopped`/`unknown`) on Unraid only. |
 | `temp` | `{ "celsius": 55, "source"?: "…" }` | `celsius` may be `null` when no sensor is readable. |
 | `load` | `{ "load1", "load5", "load15" }` | The 1, 5 and 15 minute load average, non-negative numbers (OS API level 2: a package that sends `load` must say `"requires": { "api": 2 }`). Feeds the CPU/Memory widget's load line and the `cpu.load1` metric. A poll without a `load` section (it can sit in another tier) keeps the last value; until the first one the widget shows 0 / 0 / 0. |
 
@@ -457,8 +465,10 @@ verdict. It can only provide the files and data described here.
 
 ## 8. API level and clusters
 
-`requires.api` is the OS package API level, separate from the widget API level. This Bosun is level **4**
-(`OS_API_LEVEL` in `src/lib/os/api-level.js`). Level 1 is the original format; level 2 adds the canonical `load` section; level 3 adds `provisioning.elevation`; level 4 adds `extends`. A package that needs a higher level is refused at import with a clear
+`requires.api` is the OS package API level, separate from the widget API level. This Bosun is level **5**
+(`OS_API_LEVEL` in `src/lib/os/api-level.js`). Level 1 is the original format; level 2 adds the canonical `load`
+section; level 3 adds `provisioning.elevation`; level 4 adds `extends`; level 5 adds `provisioning.mode` and the
+step-by-step merge of `provisioning` between a child and its parent. A package that needs a higher level is refused at import with a clear
 "update Bosun first" message. The image's built-ins are validated against the same level.
 
 On a cluster, the seed and install compare the package's `requires.api` with the **lowest voter's** reported OS API

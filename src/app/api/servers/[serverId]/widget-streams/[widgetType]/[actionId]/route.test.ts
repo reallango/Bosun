@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({
   stdout: '{"error":"exists"}\n',
   auto: false,
   session: null as unknown,
+  lastParams: {} as Record<string, string>,
 }));
 
 vi.mock('@/lib/auth/middleware', () => ({ requireAuth: async () => ({ userId: 'u1', username: 'u', role: 'operator' }), clientIp: () => '127.0.0.1' }));
@@ -21,7 +22,7 @@ vi.mock('@/lib/widgets/runtime/execute', () => ({
       version: 2,
       actions: [{
         id: 'upload', kind: 'upload', permission: 'files.write', as: 'shell', command: '', timeoutSec: 60,
-        params: {}, result: 'none', after: 'none',
+        params: { expected_bytes: { type: 'string' } }, result: 'none', after: 'none',
         stream: { script: 'upload', maxBytes: 1024, timeoutSec: 60, conflictExitCode: 17 },
       }, {
         id: 'download', kind: 'download', permission: 'files.read', as: 'shell', command: '', timeoutSec: 60,
@@ -47,7 +48,7 @@ vi.mock('@/lib/widgets/runtime/resource-check', () => ({
 }));
 vi.mock('@/lib/widgets/runtime/stream', async importOriginal => ({
   ...await importOriginal<typeof import('@/lib/widgets/runtime/stream')>(),
-  prepareStreamAction: async () => ({
+  prepareStreamAction: async (_server: string, _loaded: unknown, _action: unknown, rawParams: Record<string, string>) => (h.lastParams = rawParams, {
     action: { id: 'upload', kind: 'upload', permission: 'files.write', as: 'shell', command: '', params: {}, stream: { script: 'upload', maxBytes: 1024, timeoutSec: 60, conflictExitCode: 17 } },
     scriptId: 'upload', values: {}, command: 'sh upload.sh', platform: 'linux', maxBytes: 1024, idleTimeoutMs: 60000, jobId: 'j1', name: 'upload',
   }),
@@ -86,6 +87,23 @@ beforeEach(() => {
 });
 
 describe('widget stream upload result', () => {
+  it('hands the script the declared body length, replacing what the query string claims', async () => {
+    const req = new NextRequest('https://bosun.test/api/servers/s1/widget-streams/files/upload?dir=%2Ftmp&name=a&expected_bytes=1', {
+      method: 'PUT', headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': '3' }, body: 'abc',
+    });
+    await PUT(req, params);
+    expect(h.lastParams.expected_bytes).toBe('3');
+  });
+
+  it('leaves the parameter alone when the request declares no length', async () => {
+    const req = new NextRequest('https://bosun.test/api/servers/s1/widget-streams/files/upload?dir=%2Ftmp&name=a', {
+      method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: 'abc',
+    });
+    h.lastParams = {};
+    await PUT(req, params);
+    expect(h.lastParams.expected_bytes).toBeUndefined();
+  });
+
   it('maps a declared conflict exit code to 409 CONFLICT and keeps the message', async () => {
     const req = new NextRequest('https://bosun.test/api/servers/s1/widget-streams/files/upload?dir=%2Ftmp&name=a', {
       method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: 'abc',

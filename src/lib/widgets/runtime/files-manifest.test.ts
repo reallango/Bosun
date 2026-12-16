@@ -93,3 +93,23 @@ describe('files widget manifest menu', () => {
     expect(Array.from(keys).sort()).toEqual(['download', 'open', 'preview', 'previewStream']);
   });
 });
+
+describe('upload size limit reaches the browser', () => {
+  it('every upload action the block uses declares a stream maxBytes that the browser spec keeps', async () => {
+    const { validateManifest } = await import('@/lib/widgets/package-manifest');
+    const { publicSpec } = await import('./spec');
+    const raw = JSON.parse(readFileSync(join(process.cwd(), 'widgets/files/manifest.json'), 'utf8'));
+    const checked = validateManifest(raw, { reservedTypes: [], reservedIds: [] });
+    if (!checked.ok) throw new Error(checked.error);
+    const spec = checked.value.widgets[0].spec;
+    if (!spec) throw new Error('no spec');
+    const block = (spec.view.blocks ?? []).find((b: { type: string }) => b.type === 'files') as unknown as { upload: string; elevated?: Record<string, string> };
+    const ids = [block.upload, ...Object.values(block.elevated ?? {}).filter(id => /upload/.test(id))];
+    expect(ids.length).toBeGreaterThan(0);
+    const pub = publicSpec(spec);
+    for (const id of ids) {
+      const action = pub.actions.find(a => a.id === id);
+      expect(action?.stream?.maxBytes, id).toBe(2 * 1024 ** 3);
+    }
+  });
+});

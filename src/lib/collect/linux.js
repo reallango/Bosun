@@ -46,6 +46,27 @@ os_type_value() {
     *) printf '%s' "$id" ;;
   esac
 }
+unraid_array_value() {
+  f=''
+  for c in "$ROOT/usr/local/emhttp/state/var.ini" "$ROOT/var/local/emhttp/var.ini"; do
+    if [ -r "$c" ]; then f="$c"; break; fi
+  done
+  if [ -z "$f" ]; then printf 'unknown'; return; fi
+  md=''; fs=''
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      mdState=*) md=$(printf '%s' "$line" | sed 's/^mdState=//') ;;
+      fsState=*) fs=$(printf '%s' "$line" | sed 's/^fsState=//') ;;
+    esac
+  done < "$f"
+  md=$(printf '%s' "$md" | tr -d '"' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+  fs=$(printf '%s' "$fs" | tr -d '"' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+  if [ "$md" = "STARTED" ] && [ "$fs" = "Started" ]; then printf 'started'
+  elif [ "$md" = "STARTED" ]; then printf 'stopped'
+  elif [ -n "$md" ]; then printf 'stopped'
+  elif [ "$fs" = "Stopped" ]; then printf 'stopped'
+  else printf 'unknown'; fi
+}
 m() { printf '\n@@BOSUN %s\n' "$1"; }
 have() { command -v "$1" >/dev/null 2>&1; }
 for p in "$@"; do
@@ -85,10 +106,12 @@ services) m services
   else echo NONE; fi ;;
 system) m system
   if [ -r "$ROOT/etc/os-release" ]; then cat "$ROOT/etc/os-release"; fi
-  echo "@@OSTYPE $(os_type_value)"
+  ostype=$(os_type_value)
+  echo "@@OSTYPE $ostype"
   echo "@@KERNEL $(uname -r)"; echo "@@ARCH $(uname -m)"; echo "@@HOST $(hostname 2>/dev/null || cat "$ROOT/etc/hostname")"
   echo "@@CPUS $(grep -c ^processor "$ROOT/proc/cpuinfo")"; echo "@@MODEL $(grep -m1 'model name' "$ROOT/proc/cpuinfo" | cut -d: -f2-)"
-  echo "@@CORES $(grep -m1 'cpu cores' "$ROOT/proc/cpuinfo" | cut -d: -f2-)" ;;
+  echo "@@CORES $(grep -m1 'cpu cores' "$ROOT/proc/cpuinfo" | cut -d: -f2-)"
+  if [ "$ostype" = "unraid" ]; then echo "@@UNRAID_ARRAY $(unraid_array_value)"; fi ;;
 esac
 done
 m end
@@ -323,12 +346,17 @@ function parseSystem(text) {
     if (k && v.length) kv[k.trim()] = v.join('=').replace(/^"|"$/g, '').trim();
   }
   const threads = num(meta.CPUS, 1);
-  return {
+  const system = {
     name: kv.NAME || 'Linux', id: meta.OSTYPE || kv.ID || 'linux', version: kv.VERSION_ID || '', codename: kv.VERSION_CODENAME || '',
     prettyName: kv.PRETTY_NAME || kv.NAME || 'Linux',
     kernel: meta.KERNEL || '', architecture: meta.ARCH || '', hostname: meta.HOST || '',
     cpuModel: (meta.MODEL || 'Unknown').trim(), cpuThreads: threads, cpuCores: num(meta.CORES, threads) || threads,
   };
+  // Only the Unraid probe prints this; every other OS keeps the exact same system section as before.
+  if (meta.UNRAID_ARRAY === 'started' || meta.UNRAID_ARRAY === 'stopped' || meta.UNRAID_ARRAY === 'unknown') {
+    system.unraid_array = meta.UNRAID_ARRAY;
+  }
+  return system;
 }
 
 /**
@@ -474,17 +502,28 @@ function buildSnapshot(raw, prev, now = Date.now()) {
   }
 
   if (raw.df !== undefined) {
-    // `/` first, then the largest: a host without a `/` mount (a container) shows its biggest disk where the root disk would be.
-    const disks = parseDf(raw.df).sort((x, y) => (y.mountPoint === '/') - (x.mountPoint === '/') || (y.sizeMB || 0) - (x.sizeMB || 0));
+    // On Unraid the merged user-share view (fuse.shfs, /mnt/user and /mnt/user0) is the same bytes as the array disks,
+    // so it is kept as an informational row and left out of the disk metrics. Every other OS is unchanged.
+    const osId = raw.system !== undefined ? parseSystem(raw.system).id : (state.system && state.system.id) || null;
+    const unraid = osId === 'unraid';
+    let disks = parseDf(raw.df);
+    if (unraid) {
+      disks = disks.map(d => (d.fsType === 'fuse.shfs' ? { ...d, informational: true, role: 'User shares (merged view)' } : d))
+        .sort((x, y) => (y.mountPoint === '/') - (x.mountPoint === '/') || (x.informational ? 1 : 0) - (y.informational ? 1 : 0) || (y.sizeMB || 0) - (x.sizeMB || 0));
+    } else {
+      // `/` first, then the largest: a host without a `/` mount (a container) shows its biggest disk where the root disk would be.
+      disks = disks.sort((x, y) => (y.mountPoint === '/') - (x.mountPoint === '/') || (y.sizeMB || 0) - (x.sizeMB || 0));
+    }
+    const counted = unraid ? disks.filter(d => !d.informational) : disks;
     const rates = state.diskRates || {};
     const names = new Set(Object.keys(rates));
     sections.disks = disks.map(d => {
       const dev = deviceForMount(d.filesystem, names);
       return dev ? { ...d, readBps: rates[dev].readBps, writeBps: rates[dev].writeBps } : d;
     });
-    const root = disks.find(d => d.mountPoint === '/');
+    const root = counted.find(d => d.mountPoint === '/');
     if (root) metrics['disk.root_used_pct'] = root.usagePercent;
-    if (disks.length) metrics['disk.max_used_pct'] = Math.max(...disks.map(d => d.usagePercent));
+    if (counted.length) metrics['disk.max_used_pct'] = Math.max(...counted.map(d => d.usagePercent));
   }
 
   if (raw.services !== undefined) sections.services = parseServices(raw.services);

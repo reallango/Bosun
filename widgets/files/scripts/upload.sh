@@ -13,6 +13,7 @@ check_dest "$dir" || die "$ERR"
 folder=$CHECKED
 if [ ! -d "$folder" ] || [ -L "$folder" ]; then die "the destination is not a folder"; fi
 reap_stale_temps "$folder" '.bosun-upload.??????'
+reap_dead_job_temps "$folder" upload
 check_dest "$folder/$name" || die "$ERR"
 dest=$CHECKED
 overwrite=${BOSUN_PARAM_overwrite:-false}
@@ -30,10 +31,16 @@ elif [ -e "$dest" ]; then
     oldmode=$(file_mode "$dest")
   fi
 fi
-tmp=$(priv mktemp "$folder/.bosun-upload.XXXXXX") || die "cannot write in that folder"
-trap 'priv rm -f "$tmp"' 0 1 2 15
+tmp=$(priv mktemp "$folder/.bosun-upload$(job_suffix).XXXXXX") || die "cannot write in that folder"
+trap 'priv rm -f "$tmp"' 0; trap 'exit 143' 1 2 15
 # shellcheck disable=SC2016 # the quoted program is run by the remote shell; $1 is its argument
 priv_sh 'cat > "$1"' "$tmp" || die "the upload was interrupted"
+# A body that ends early looks exactly like a finished one to cat. When the caller declared the size, hold the
+# upload to it, so a cancelled or dropped transfer is refused instead of saved as a shorter file.
+if [ -n "${BOSUN_PARAM_expected_bytes:-}" ]; then
+  got=$(file_size "$tmp") || die "cannot measure the upload"
+  [ "$got" = "$BOSUN_PARAM_expected_bytes" ] || die "the upload was incomplete ($got of $BOSUN_PARAM_expected_bytes bytes arrived)"
+fi
 if [ -n "$oldmode" ]; then
   priv chmod -- "$oldmode" "$tmp" 2>/dev/null
 else

@@ -355,6 +355,7 @@ function validateProvisioningSection(manifest, ctx) {
     if (problem) return problem;
   }
 
+  if (p.mode !== undefined && p.mode !== 'package') return 'provisioning.mode must be "package" when set';
   if (!isObject(p.serviceAccount)) return 'provisioning.serviceAccount must be an object';
   if (!isNonEmptyString(p.serviceAccount.removeAccountHint)) return 'provisioning.serviceAccount.removeAccountHint is required';
   const hintProblem = validateTemplate(p.serviceAccount.removeAccountHint, { mode: 'text', label: 'provisioning.serviceAccount.removeAccountHint' });

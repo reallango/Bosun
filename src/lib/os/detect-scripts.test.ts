@@ -255,7 +255,7 @@ function runSystemProbe(fixture: Fixture) {
   expect(res.status, res.stderr).toBe(0);
   const raw = linux.splitSections(res.stdout);
   const snapshot = linux.buildSnapshot(raw, {}, 0);
-  return { raw, system: (snapshot.sections as Record<string, unknown>).system as { id?: string } };
+  return { raw, system: (snapshot.sections as Record<string, unknown>).system as { id?: string; unraid_array?: string } };
 }
 
 /** Run the legacy Linux collector script (the default collection mode) against a fixture root. */
@@ -269,7 +269,7 @@ function runLegacySystemProbe(fixture: Fixture) {
   expect(res.status, res.stderr).toBe(0);
   const raw = linux.splitSections(res.stdout);
   const snapshot = linux.buildSnapshot(raw, {}, 0);
-  return { raw, system: (snapshot.sections as Record<string, unknown>).system as { id?: string } };
+  return { raw, system: (snapshot.sections as Record<string, unknown>).system as { id?: string; unraid_array?: string } };
 }
 
 describe('the poller system probe reports the same os_type as detect.sh', () => {
@@ -293,5 +293,49 @@ describe('the poller system probe reports the same os_type as detect.sh', () => 
     expect((snapshot.sections.system as { id?: string }).id).toBe('pop');
     const unraid = linux.buildSnapshot({ system: 'ID="unraid-os"\n@@KERNEL 6.1\n' }, {}, 0);
     expect((unraid.sections.system as { id?: string }).id).toBe('unraid-os');
+  });
+});
+
+describe('the poller system probe reports the Unraid array state', () => {
+  const unraid = (varIni?: string, at = 'usr/local/emhttp/state/var.ini'): Fixture => ({
+    name: 'unraid array',
+    files: {
+      'etc/unraid-version': 'NAME="Unraid"\nversion="7.4.1"\n',
+      'etc/os-release': 'NAME="Unraid"\nID="unraid-os"\n',
+      'proc/cpuinfo': CPUINFO,
+      'proc/meminfo': MEMINFO,
+      ...(varIni === undefined ? {} : { [at]: varIni }),
+    },
+  });
+
+  it('reads started from mdState="STARTED" and fsState="Started"', () => {
+    const fixture = unraid('mdState="STARTED"\nfsState="Started"\n');
+    expect(runSystemProbe(fixture).system.unraid_array).toBe('started');
+    expect(runLegacySystemProbe(fixture).system.unraid_array).toBe('started');
+  });
+
+  it('reads stopped from mdState="STOPPED" and fsState="Stopped"', () => {
+    expect(runSystemProbe(unraid('mdState="STOPPED"\nfsState="Stopped"\n')).system.unraid_array).toBe('stopped');
+  });
+
+  it('treats any other mdState as stopped, and STARTED with a stopped fsState too', () => {
+    expect(runSystemProbe(unraid('mdState="STOPPING"\nfsState="Stopped"\n')).system.unraid_array).toBe('stopped');
+    expect(runSystemProbe(unraid('mdState="Not started"\nfsState="Stopped"\n')).system.unraid_array).toBe('stopped');
+    expect(runSystemProbe(unraid('mdState="STARTED"\nfsState="Stopped"\n')).system.unraid_array).toBe('stopped');
+  });
+
+  it('falls back to /var/local/emhttp/var.ini', () => {
+    expect(runSystemProbe(unraid('mdState="STARTED"\nfsState="Started"\n', 'var/local/emhttp/var.ini')).system.unraid_array).toBe('started');
+  });
+
+  it('reports unknown when var.ini is missing', () => {
+    expect(runSystemProbe(unraid()).system.unraid_array).toBe('unknown');
+  });
+
+  it('does not report it on plain Linux', () => {
+    const fixture = FIXTURES.find(f => f.name === 'ubuntu')!;
+    const { raw, system } = runSystemProbe(fixture);
+    expect((raw as Record<string, string>).system).not.toContain('@@UNRAID_ARRAY');
+    expect('unraid_array' in system).toBe(false);
   });
 });
