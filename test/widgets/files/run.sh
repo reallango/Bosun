@@ -57,6 +57,22 @@ run_sh "$BIN/list.sh" > "$OUT/list.json" 2> "$OUT/list.err"; check list 0 $?
 "$NODE" "$HERE/helpers.js" kinds "$OUT/list.json" || fail_now 'special file kinds'
 unset BOSUN_PARAM_path BOSUN_PARAM_jail
 
+# a folder the account cannot read says permission denied instead of looking empty (root can read it, so skip there)
+if [ "$(id -u)" != 0 ]; then
+  mkdir "$ROOT/locked"
+  printf 'inside\n' > "$ROOT/locked/inside"
+  chmod 000 "$ROOT/locked"
+  BOSUN_PARAM_path="$ROOT/locked"; export BOSUN_PARAM_path
+  BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+  run_sh "$BIN/list.sh" > "$OUT/list-locked.json" 2> "$OUT/list-locked.err"; check list-locked 1 $?
+  grep -q 'permission denied' "$OUT/list-locked.err" || fail_now 'locked list message'
+  BOSUN_PARAM_path="$ROOT/locked/inside"; export BOSUN_PARAM_path
+  run_sh "$BIN/read.sh" > "$OUT/read-locked.json" 2> "$OUT/read-locked.err"; check read-locked 1 $?
+  grep -q 'permission denied' "$OUT/read-locked.err" || fail_now 'locked read message'
+  unset BOSUN_PARAM_path BOSUN_PARAM_jail
+  chmod 700 "$ROOT/locked"
+fi
+
 # a large folder is one stat pass: 3000 entries must not take anywhere near the 20 s dataset timeout
 "$NODE" "$HERE/helpers.js" perf-fixtures "$ROOT/perf" 3000 || fail_now 'perf fixtures'
 BOSUN_PARAM_path="$ROOT/perf"; export BOSUN_PARAM_path
@@ -91,6 +107,86 @@ BOSUN_PARAM_roots="$ROOT,$ROOT/sub,/etc"; export BOSUN_PARAM_roots
 BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
 run_sh "$BIN/roots.sh" > "$OUT/roots.json" 2> "$OUT/roots.err"; check roots 0 $?
 unset BOSUN_PARAM_roots BOSUN_PARAM_jail
+
+# Unraid: default places, capabilities and the mixed-view refusal, against a fake tree
+UROOT="$ROOT/unraid"
+mkdir -p "$UROOT/mnt/user" "$UROOT/mnt/disk1" "$UROOT/mnt/disk2" "$UROOT/mnt/disk10" "$UROOT/mnt/cache" "$UROOT/mnt/disks/x" "$UROOT/state"
+printf 'mdState="STARTED"\nfsState="Started"\n' > "$UROOT/state/var.ini"
+: > "$UROOT/unraid-version"
+BOSUN_UNRAID_VERSION_FILE="$UROOT/unraid-version"; export BOSUN_UNRAID_VERSION_FILE
+BOSUN_UNRAID_MNT="$UROOT/mnt"; export BOSUN_UNRAID_MNT
+BOSUN_UNRAID_STATE_DIR="$UROOT/state"; export BOSUN_UNRAID_STATE_DIR
+BOSUN_UNRAID_MOUNTS="$UROOT/mnt/cache"; export BOSUN_UNRAID_MOUNTS
+
+run_sh "$BIN/capabilities.sh" > "$OUT/capabilities-unraid.json" 2> "$OUT/capabilities-unraid.err"; check capabilities-unraid 0 $?
+grep -q '"unraid":true' "$OUT/capabilities-unraid.json" || fail_now 'capabilities unraid flag'
+grep -q '"unraid_array":"started"' "$OUT/capabilities-unraid.json" || fail_now 'capabilities started'
+
+BOSUN_PARAM_roots='/,/home,/srv,/var/log,/tmp'; export BOSUN_PARAM_roots
+BOSUN_PARAM_jail=/; export BOSUN_PARAM_jail
+run_sh "$BIN/roots.sh" > "$OUT/roots-unraid.json" 2> "$OUT/roots-unraid.err"; check roots-unraid 0 $?
+order=$(grep -o '"name":"[^"]*"' "$OUT/roots-unraid.json" | sed 's/.*"name":"//; s/"$//' | tr '\n' ',')
+[ "$order" = 'user,disk1,disk2,disk10,cache,home,log,tmp,' ] || fail_now "unraid roots order: $order"
+grep -q 'disks' "$OUT/roots-unraid.json" && fail_now 'unraid roots included /mnt/disks'
+unset BOSUN_PARAM_roots BOSUN_PARAM_jail
+
+# a customised roots value is left exactly as it is
+BOSUN_PARAM_roots="$UROOT/mnt/disk2,$UROOT/mnt/cache"; export BOSUN_PARAM_roots
+BOSUN_PARAM_jail=/; export BOSUN_PARAM_jail
+run_sh "$BIN/roots.sh" > "$OUT/roots-unraid-custom.json" 2> "$OUT/roots-unraid-custom.err"; check roots-unraid-custom 0 $?
+order=$(grep -o '"name":"[^"]*"' "$OUT/roots-unraid-custom.json" | sed 's/.*"name":"//; s/"$//' | tr '\n' ',')
+[ "$order" = 'disk2,cache,' ] || fail_now "custom roots changed: $order"
+unset BOSUN_PARAM_roots BOSUN_PARAM_jail
+
+# a stopped array has no /mnt/user and no array disks
+rm -rf "$UROOT/mnt/user" "$UROOT/mnt/disk1" "$UROOT/mnt/disk2" "$UROOT/mnt/disk10" "$UROOT/mnt/cache"
+printf 'mdState="STOPPED"\nfsState="Stopped"\n' > "$UROOT/state/var.ini"
+run_sh "$BIN/capabilities.sh" > "$OUT/capabilities-stopped.json" 2> "$OUT/capabilities-stopped.err"; check capabilities-stopped 0 $?
+grep -q '"unraid_array":"stopped"' "$OUT/capabilities-stopped.json" || fail_now 'capabilities stopped'
+BOSUN_PARAM_roots='/,/home,/srv,/var/log,/tmp'; export BOSUN_PARAM_roots
+BOSUN_PARAM_jail=/; export BOSUN_PARAM_jail
+run_sh "$BIN/roots.sh" > "$OUT/roots-unraid-stopped.json" 2> "$OUT/roots-unraid-stopped.err"; check roots-unraid-stopped 0 $?
+grep -q '"name":"user"' "$OUT/roots-unraid-stopped.json" && fail_now 'stopped array showed /mnt/user'
+grep -q '"name":"disk' "$OUT/roots-unraid-stopped.json" && fail_now 'stopped array showed a disk'
+grep -q '"name":"home"' "$OUT/roots-unraid-stopped.json" || fail_now 'stopped array lost /home'
+unset BOSUN_PARAM_roots BOSUN_PARAM_jail
+
+# an unreadable state file is unknown
+rm -f "$UROOT/state/var.ini"
+run_sh "$BIN/capabilities.sh" > "$OUT/capabilities-unknown.json" 2> "$OUT/capabilities-unknown.err"; check capabilities-unknown 0 $?
+grep -q '"unraid_array":"unknown"' "$OUT/capabilities-unknown.json" || fail_now 'capabilities unknown'
+
+# mixing /mnt/user and /mnt/diskN is refused on Unraid, in both directions
+mkdir -p "$UROOT/mnt/user/share" "$UROOT/mnt/disk1/share"
+printf 'mix\n' > "$UROOT/mnt/user/share/mix"
+BOSUN_PARAM_paths="$UROOT/mnt/user/share/mix"; export BOSUN_PARAM_paths
+BOSUN_PARAM_to="$UROOT/mnt/disk1/share"; export BOSUN_PARAM_to
+BOSUN_PARAM_jail="$UROOT/mnt"; export BOSUN_PARAM_jail
+run_sh "$BIN/copy.sh" > "$OUT/copy-mixed.json" 2> "$OUT/copy-mixed.err"; check copy-mixed 1 $?
+grep -q 'Do not mix /mnt/user and /mnt/diskN' "$OUT/copy-mixed.err" || fail_now 'copy mixed message'
+[ -f "$UROOT/mnt/disk1/share/mix" ] && fail_now 'copy mixed copied anyway'
+printf 'mix2\n' > "$UROOT/mnt/disk1/share/mix2"
+BOSUN_PARAM_paths="$UROOT/mnt/disk1/share/mix2"; export BOSUN_PARAM_paths
+BOSUN_PARAM_to="$UROOT/mnt/user/share"; export BOSUN_PARAM_to
+run_sh "$BIN/move.sh" > "$OUT/move-mixed.json" 2> "$OUT/move-mixed.err"; check move-mixed 1 $?
+grep -q 'Do not mix /mnt/user and /mnt/diskN' "$OUT/move-mixed.err" || fail_now 'move mixed message'
+[ -f "$UROOT/mnt/disk1/share/mix2" ] || fail_now 'move mixed removed the source'
+mkdir -p "$UROOT/mnt/user/share/sub"
+BOSUN_PARAM_paths="$UROOT/mnt/user/share/mix"; export BOSUN_PARAM_paths
+BOSUN_PARAM_to="$UROOT/mnt/user/share/sub"; export BOSUN_PARAM_to
+run_sh "$BIN/copy.sh" > "$OUT/copy-same-view.json" 2> "$OUT/copy-same-view.err"; check copy-same-view 0 $?
+[ -f "$UROOT/mnt/user/share/sub/mix" ] || fail_now 'same-view copy did not copy'
+unset BOSUN_PARAM_paths BOSUN_PARAM_to BOSUN_PARAM_jail
+
+# without the Unraid marker the same copy is allowed
+unset BOSUN_UNRAID_VERSION_FILE
+BOSUN_PARAM_paths="$UROOT/mnt/user/share/mix"; export BOSUN_PARAM_paths
+BOSUN_PARAM_to="$UROOT/mnt/disk1/share"; export BOSUN_PARAM_to
+BOSUN_PARAM_jail="$UROOT/mnt"; export BOSUN_PARAM_jail
+run_sh "$BIN/copy.sh" > "$OUT/copy-mixed-linux.json" 2> "$OUT/copy-mixed-linux.err"; check copy-mixed-linux 0 $?
+[ -f "$UROOT/mnt/disk1/share/mix" ] || fail_now 'non-unraid copy was refused'
+unset BOSUN_PARAM_paths BOSUN_PARAM_to BOSUN_PARAM_jail
+unset BOSUN_UNRAID_MNT BOSUN_UNRAID_STATE_DIR BOSUN_UNRAID_MOUNTS
 
 # rename a command-substitution name; the marker must never appear
 BOSUN_PARAM_path="$ROOT/\$(touch PWNED)"; export BOSUN_PARAM_path

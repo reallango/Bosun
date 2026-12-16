@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "files",
   "name": "File Manager",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Browse, preview, edit, upload, download, copy, move, rename, delete and archive files on a server over its SSH connection, with a folder jail and a permission for every change.",
   "author": "Bosun",
   "requires": {
@@ -173,6 +173,23 @@
         "view": {
           "type": "layout",
           "blocks": [
+            {
+              "type": "notice",
+              "level": "info",
+              "text": "The Unraid array is stopped, so /mnt/user and the array disks are not available.",
+              "when": {
+                "all": [
+                  {
+                    "field": "data.unraid",
+                    "equals": true
+                  },
+                  {
+                    "field": "data.unraid_array",
+                    "equals": "stopped"
+                  }
+                ]
+              }
+            },
             {
               "type": "files",
               "dataset": "list",
@@ -3243,6 +3260,14 @@
             "files": {
               "linux": "scripts/capabilities.sh",
               "freebsd": "scripts/capabilities.sh"
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
             }
           }
         },
@@ -3429,6 +3454,23 @@
             "title": "Files on {server.name}",
             "load": {},
             "blocks": [
+              {
+                "type": "notice",
+                "level": "info",
+                "text": "The Unraid array is stopped, so /mnt/user and the array disks are not available.",
+                "when": {
+                  "all": [
+                    {
+                      "field": "data.unraid",
+                      "equals": true
+                    },
+                    {
+                      "field": "data.unraid_array",
+                      "equals": "stopped"
+                    }
+                  ]
+                }
+              },
               {
                 "type": "files",
                 "dataset": "list",

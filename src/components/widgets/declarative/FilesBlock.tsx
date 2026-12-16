@@ -11,7 +11,7 @@ import type { ViewContext } from '@/lib/widgets/runtime/layout';
 import type { PublicActionLike } from '@/lib/widgets/runtime/layout';
 import {
   archiveFormatAvailable, archiveFormatOptions, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes as bytes, gridIndex, isArchiveName, isTypingTarget, jobSuccessMessage, joinPath, normalizePath, oversizeNotice, oversizeRowMessage, parentPath, pathFromSearch, pdfFrameLooksBlank, pdfPreviewStart, shouldCloseOnKey, shouldReclaimFocus, splitUploadsBySize, uploadFailureMessage, type FileActionChoice, type GridMoveKey, type PdfPreviewMode,
-  searchFilterArgs, selectedItems, setPathInSearch, visibleItems, type ArchiveFormat, type ArchiveTools, type FileItem, type FileListing, type FileSort,
+  searchFilterArgs, selectedItems, setPathInSearch, visibleItems, unraidPathKind, type ArchiveFormat, type FilesCapabilities, type FileItem, type FileListing, type FileSort,
 } from '@/lib/widgets/runtime/files';
 import { humanJobMessage, stripErrorMarkers } from '@/lib/widgets/runtime/job-message';
 import { claimActiveFilesBlock, isActiveFilesBlock, releaseFilesBlock } from '@/lib/widgets/runtime/files-active-block';
@@ -192,7 +192,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const [toolbarMenu, setToolbarMenu] = useState<{ x: number; y: number } | null>(null);
   const [pendingSelect, setPendingSelect] = useState<{ path: string; name: string } | null>(null);
   const [jobWatch, setJobWatch] = useState<{ actionId: string; label: string; startedAt: number; previousId: string | null; success: string } | null>(null);
-  const [capabilities, setCapabilities] = useState<ArchiveTools | null>(null);
+  const [capabilities, setCapabilities] = useState<FilesCapabilities | null>(null);
 
   const setNotice = useCallback((text: string | null, detail: string | null = null, auto = true) => {
     setNoticeState(text);
@@ -220,6 +220,10 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const order = useMemo(() => shown.map(i => i.name), [shown]);
   const selected = useMemo(() => selectedItems(items, state.selection), [items, state.selection]);
   const single = selected.length === 1 ? selected[0] : null;
+  const unraidKind = useMemo(
+    () => (capabilities?.unraid ? unraidPathKind(state.path) : 'other'),
+    [capabilities?.unraid, state.path],
+  );
 
   const serviceAccount = String(config.account ?? '') === 'service';
   // A service variant is usable only when the caller may run one; its own permission is the elevated grant.
@@ -383,8 +387,11 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     let live = true;
     void loadDataset(block.capabilities, {}).then(r => {
       if (!live || !r.ok) return;
-      const data = r.data as Partial<ArchiveTools> | null;
-      setCapabilities(data ? { zip: data.zip, tar: data.tar, gzip: data.gzip, unzip: data.unzip } : null);
+      const data = r.data as Partial<FilesCapabilities> | null;
+      setCapabilities(data ? {
+        zip: data.zip, tar: data.tar, gzip: data.gzip, unzip: data.unzip,
+        ...(data.unraid === true ? { unraid: true, unraid_array: data.unraid_array } : {}),
+      } : null);
     });
     return () => { live = false; };
   }, [block.capabilities, loadDataset]);
@@ -1103,6 +1110,16 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
         <input className={`${inputClass} min-w-[8rem] flex-1 md:!w-44 md:flex-none`} placeholder="Filter…" value={state.filter} onChange={e => dispatch({ type: 'filter', value: e.target.value })} aria-label="Filter by name" />
       </div>
       {elevated && <div role="status" className="shrink-0 rounded border border-amber-400 bg-amber-50 px-2 py-1 text-xs font-medium text-amber-900 dark:border-amber-700 dark:bg-amber-950/40 dark:text-amber-200">Elevated: actions run through the service account and ask for confirmation.</div>}
+      {unraidKind === 'array' && (
+        <div role="status" className="shrink-0 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+          Listing or searching an individual array disk spins it up.
+        </div>
+      )}
+      {unraidKind === 'boot' && (
+        <div role="status" className="shrink-0 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+          This is the Unraid flash drive (FAT32): permissions and ownership cannot be changed, files over 4 GB do not fit, and editing config files can make the server fail to boot. Reading it needs the administrator account.
+        </div>
+      )}
       {state.clipboard && (
         <div className="flex shrink-0 items-center gap-2 rounded border border-primary/30 bg-primary/10 px-2 py-1 text-xs text-primary">
           <Scissors className="size-3" aria-hidden /> {state.clipboard.mode === 'cut' ? 'Cut' : 'Copied'} {state.clipboard.names.length} item{state.clipboard.names.length === 1 ? '' : 's'} from {state.clipboard.source}

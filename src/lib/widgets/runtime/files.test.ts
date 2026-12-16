@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest';
 import {
   archiveFormatAvailable, archiveFormatOptions, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, isArchiveName, isTypingTarget, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes, formatLimit, isSameOrInside, oversizeNotice, oversizeRowMessage, splitUploadsBySize, uploadFailureMessage, joinPath, jobSuccessMessage,
-  gridIndex, normalizePath, parentPath, pathFromSearch, pdfFrameLooksBlank, pdfPreviewMode, pdfPreviewStart, searchFilterArgs, shouldCloseOnKey, shouldReclaimFocus, selectedItems, setPathInSearch, sortItems, visibleItems,
+  gridIndex, normalizePath, parentPath, pathFromSearch, pdfFrameLooksBlank, pdfPreviewMode, pdfPreviewStart, searchFilterArgs, shouldCloseOnKey, shouldReclaimFocus, selectedItems, setPathInSearch, sortItems, unraidPathKind, visibleItems,
   type FileItem,
 } from './files';
 import { validateWidgetSpec } from './spec';
@@ -408,6 +408,29 @@ describe('available file actions', () => {
     expect(allowed.has('delete')).toBe(true);
     expect(allowed.has('delete_service')).toBe(false);
     expect(allowed.has('upload_service')).toBe(false);
+  });
+});
+
+describe('Unraid path kinds', () => {
+  it('tells the user views, array disks and pools apart', () => {
+    expect(unraidPathKind('/mnt/user')).toBe('user');
+    expect(unraidPathKind('/mnt/user/appdata')).toBe('user');
+    expect(unraidPathKind('/mnt/user0/media')).toBe('user');
+    expect(unraidPathKind('/mnt/disk1')).toBe('array');
+    expect(unraidPathKind('/mnt/disk12/share/file')).toBe('array');
+    expect(unraidPathKind('/mnt/cache/appdata')).toBe('array');
+    expect(unraidPathKind('/mnt')).toBe('other');
+    expect(unraidPathKind('/mnt/disks/unassigned')).toBe('other');
+    expect(unraidPathKind('/mnt/remotes/server')).toBe('other');
+  });
+
+  it('recognises the flash drive and ignores trailing slashes', () => {
+    expect(unraidPathKind('/boot')).toBe('boot');
+    expect(unraidPathKind('/boot/config/')).toBe('boot');
+    expect(unraidPathKind('/mnt/user/')).toBe('user');
+    expect(unraidPathKind('/mnt/disk1/')).toBe('array');
+    expect(unraidPathKind('/home')).toBe('other');
+    expect(unraidPathKind('/')).toBe('other');
   });
 });
 

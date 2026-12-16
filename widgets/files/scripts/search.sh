@@ -24,6 +24,7 @@ case "$kind" in any|file|dir|link) ;; *) die "kind must be any, file, dir or lin
 check_follow "$path" || die "$ERR"
 dir=$CHECKED
 [ -d "$dir" ] || die "not a folder"
+{ [ -r "$dir" ] && [ -x "$dir" ]; } || die "permission denied"
 legacy_search_items() {
   tmp=$(mktemp) || die "cannot write a temporary file"
   rowtmp=$(mktemp) || die "cannot write a temporary file"
