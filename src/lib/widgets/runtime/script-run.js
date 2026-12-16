@@ -200,7 +200,7 @@ function buildStreamInvocation(platform, scriptText, params = {}, opts = {}) {
     throw new Error(`the stream script is larger than ${MAX_STREAM_SCRIPT_BYTES} bytes and cannot be passed without stdin`);
   }
   const json = JSON.stringify(params);
-  const env = [`BOSUN_AS=${quoteSh(opts.account || 'shell')}`, `BOSUN_PARAMS=${quoteSh(json)}`, ...names.map((n) => `BOSUN_PARAM_${n}=${quoteSh(params[n])}`)].join(' ');
+  const env = [`BOSUN_AS=${quoteSh(opts.account || 'shell')}`, `BOSUN_JOB_ID=${quoteSh(jobId)}`, `BOSUN_PARAMS=${quoteSh(json)}`, ...names.map((n) => `BOSUN_PARAM_${n}=${quoteSh(params[n])}`)].join(' ');
   const runner = `${pidPathSh(jobId)}; (umask 077; echo $$ > "$p"); trap 'rm -f "$p"' EXIT HUP INT TERM; sh -c "$1"; rc=$?; rm -f "$p"; exit $rc`;
   return { command: `${env} sh -c ${quoteSh(runner)} bosun ${quoteSh(scriptText)}` };
 }

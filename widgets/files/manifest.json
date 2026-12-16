@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "files",
   "name": "File Manager",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "description": "Browse, preview, edit, upload, download, copy, move, rename, delete and archive files on a server over its SSH connection, with a folder jail and a permission for every change.",
   "author": "Bosun",
   "requires": {
@@ -309,6 +309,12 @@
                 "type": "string",
                 "maxLength": 10,
                 "pattern": "^(overwrite|skip|keepboth)?$",
+                "default": ""
+              },
+              "expected_bytes": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[0-9]*$",
                 "default": ""
               }
             },
@@ -1668,6 +1674,12 @@
                 "maxLength": 10,
                 "pattern": "^(overwrite|skip|keepboth)?$",
                 "default": ""
+              },
+              "expected_bytes": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[0-9]*$",
+                "default": ""
               }
             },
             "timeoutSec": 3600,
@@ -2025,6 +2037,12 @@
                 "type": "string",
                 "maxLength": 10,
                 "pattern": "^(overwrite|skip|keepboth)?$",
+                "default": ""
+              },
+              "expected_bytes": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[0-9]*$",
                 "default": ""
               }
             },
@@ -3175,6 +3193,12 @@
                 "type": "string",
                 "maxLength": 10,
                 "pattern": "^(overwrite|skip|keepboth)?$"
+              },
+              "expected_bytes": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[0-9]*$",
+                "default": ""
               }
             },
             "files": {
