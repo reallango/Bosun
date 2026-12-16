@@ -232,6 +232,13 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<Ro
     if (contentType.toLowerCase().startsWith('multipart/form-data')) {
       return fail('Send the file as the raw request body (Content-Type: application/octet-stream), not as a multipart form.', 415, 'STREAM_RAW_BODY_REQUIRED');
     }
+    // The body length the client declared is the one thing that tells the script a transfer ended early: an upload that
+    // is cut looks like a finished one to the host (the stream just ends). The script checks it when it declares the
+    // parameter; whatever the client put in the query string is replaced.
+    const declaredLength = request.headers.get('content-length');
+    if ('expected_bytes' in found.action.params && declaredLength !== null && /^\d{1,20}$/.test(declaredLength)) {
+      found.params.expected_bytes = declaredLength;
+    }
     prepared = await prepareStreamAction(p.serverId, found.loaded, found.action, found.params);
     const declared = Number(request.headers.get('content-length') || '0');
     if (Number.isFinite(declared) && declared > prepared.maxBytes) {

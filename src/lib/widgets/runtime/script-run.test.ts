@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { spawn, spawnSync } from 'child_process';
-import { buildScriptInvocation, buildCancelInvocation, parseScriptOutput, parseStateOutput, quotePs, quoteSh, scriptFileFor, validateParamValues, CONTROL_RE, ParamError } from './script-run';
+import { buildScriptInvocation, buildStreamInvocation, buildCancelInvocation, parseScriptOutput, parseStateOutput, quotePs, quoteSh, scriptFileFor, validateParamValues, CONTROL_RE, ParamError } from './script-run';
 
 const hasSh = spawnSync('sh', ['-c', 'exit 0']).status === 0;
 // Stopping a whole process tree needs pgrep or a ps that can list parents (as on any real host).
@@ -128,6 +128,10 @@ describe('jobs and cancelling', () => {
     expect(inv.command).toContain(`/.bosun-job-${id}.pid`);
     expect(inv.command).toContain(`BOSUN_JOB_ID='${id}'`);
     expect(buildCancelInvocation('linux', id).command).toContain(`/.bosun-job-${id}.pid`);
+    // The stream launcher names upload temps per job too, so an orphaned temp is reaped by reap_dead_job_temps.
+    const stream = buildStreamInvocation('linux', 'echo hi\n', { dest: '/tmp/x' }, { jobId: id });
+    expect(stream.command).toContain(`BOSUN_JOB_ID='${id}'`);
+    expect(stream.command).toContain(`/.bosun-job-${id}.pid`);
     // The cancel only kills a plain process id read from a file of its own account.
     expect(buildCancelInvocation('linux', id).command).toContain('*[!0-9]*');
     expect(buildCancelInvocation('linux', id).command).toContain('-O');

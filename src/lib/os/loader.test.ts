@@ -32,10 +32,11 @@ describe('OS packages load from the image', () => {
       // The image copy is already merged, so the stored-row path validates it without a parent lookup.
       const checked = validateOsManifest(pkg.manifest, { resolved: true });
       expect(checked.ok).toBe(true);
-      // FreeBSD is bundled too (1.3.2, needs OS API level 3 for the elevation list); Linux and Windows are 1.1.0 / level 1.
-      // Unraid extends Linux and needs level 4, the level that introduced `extends`.
-      const expectedVersion = pkg.id === 'freebsd' ? '1.3.2' : pkg.id === 'unraid' ? '1.0.0' : '1.1.0';
-      const expectedApi = pkg.id === 'freebsd' ? 3 : pkg.id === 'unraid' ? 4 : 1;
+      // FreeBSD is bundled too (1.3.2, needs OS API level 3 for the elevation list); Unraid is 1.2.0 / level 5; Linux
+      // and Windows are 1.1.0 / level 1.
+      // Unraid extends Linux and needs level 5 (extends plus provisioning.mode "package").
+      const expectedVersion = pkg.id === 'freebsd' ? '1.3.2' : pkg.id === 'unraid' ? '1.2.0' : '1.1.0';
+      const expectedApi = pkg.id === 'freebsd' ? 3 : pkg.id === 'unraid' ? 5 : 1;
       expect(pkg.manifest.version).toBe(expectedVersion);
       expect(pkg.manifest.requires.api).toBe(expectedApi);
       expect(pkg.manifest.collector.tiers.length).toBeGreaterThan(0);
@@ -54,7 +55,7 @@ describe('OS packages load from the image', () => {
   });
 
   it('rejects a package that needs a newer OS API level', () => {
-    const dir = tempPackage('freebsd', { ...baseManifest(), id: 'freebsd', family: 'posix', requires: { api: 5 } });
+    const dir = tempPackage('freebsd', { ...baseManifest(), id: 'freebsd', family: 'posix', requires: { api: 6 } });
     expect(() => loadOsPackages(dir)).toThrow(/needs a newer Bosun/);
   });
 

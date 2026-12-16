@@ -28,7 +28,7 @@ if [ -e "$dest" ] || [ -L "$dest" ]; then [ "$overwrite" = true ] || die "exists
 
 parent=
 tmp=
-trap 'priv rm -f "$tmp"' 0 1 2 15
+trap 'priv rm -f "$tmp"' 0; trap 'exit 143' 1 2 15
 set --
 n=0
 if single_source_path; then

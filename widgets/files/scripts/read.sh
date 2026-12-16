@@ -21,7 +21,7 @@ sha=$(hash_file "$f") || die "cannot hash the file"
 limit=$((maxKb * 1024))
 tmp=$(mktemp) || die "cannot write a temporary file"
 clean=
-trap 'rm -f "$tmp" "$clean"' 0 1 2 15
+trap 'rm -f "$tmp" "$clean"' 0; trap 'exit 143' 1 2 15
 dd if="$f" bs=1024 count="$maxKb" of="$tmp" 2>/dev/null || die "cannot read the file"
 truncated=false
 [ "${size:-0}" -gt "$limit" ] && truncated=true

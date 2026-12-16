@@ -50,6 +50,50 @@ export function formatBytes(n: number | undefined): string {
   return `${v >= 10 ? v.toFixed(0) : v.toFixed(1)} ${units[i]}`;
 }
 
+/** A byte limit as people read it: "2 GB", not "2.0 GB". */
+export function formatLimit(n: number): string {
+  return formatBytes(n).replace(/\.0 /, ' ');
+}
+
+/**
+ * Splits chosen files into those the upload action accepts and those over its `maxBytes`. The server refuses an
+ * oversized body only after the whole file has been sent, so the browser checks first. No limit means no check.
+ */
+export function splitUploadsBySize<T extends { name: string; size: number }>(files: T[], maxBytes: number | undefined): { accepted: T[]; tooLarge: T[] } {
+  if (!maxBytes || !Number.isFinite(maxBytes) || maxBytes <= 0) return { accepted: files, tooLarge: [] };
+  return { accepted: files.filter(f => f.size <= maxBytes), tooLarge: files.filter(f => f.size > maxBytes) };
+}
+
+/** What an upload row says for a file that is over the limit (short: the row truncates). */
+export function oversizeRowMessage(file: { size: number }, maxBytes: number): string {
+  return `Not uploaded: ${formatBytes(file.size)} is over the ${formatLimit(maxBytes)} limit`;
+}
+
+/** The notice shown when files were skipped for size: the limit, and which files. */
+export function oversizeNotice(files: { name: string; size: number }[], maxBytes: number): string {
+  const limit = formatLimit(maxBytes);
+  if (files.length === 1) return `"${files[0].name}" was not uploaded: it is ${formatBytes(files[0].size)}, and uploads are limited to ${limit} per file.`;
+  const names = files.slice(0, 3).map(f => `"${f.name}"`).join(', ') + (files.length > 3 ? `, and ${files.length - 3} more` : '');
+  return `${files.length} files were not uploaded because uploads are limited to ${limit} per file: ${names}.`;
+}
+
+/**
+ * What an upload row says for a failed upload. Bosun's own refusals are JSON and carry their message. A 413 that is not
+ * JSON came from something in front of Bosun (a Cloudflare tunnel caps bodies at 100 MB on the free plan), so say that
+ * instead of a bare status code; the size limit of the action is named when it is known.
+ */
+export function uploadFailureMessage(status: number, responseText: string, maxBytes?: number): string {
+  try {
+    const j = JSON.parse(responseText) as { error?: { message?: string } };
+    if (j.error?.message) return j.error.message;
+  } catch { /* not JSON */ }
+  if (status === 413) {
+    const own = maxBytes ? ` Bosun accepts up to ${formatLimit(maxBytes)} per file, so a proxy or tunnel in front of it is probably stricter (a Cloudflare tunnel allows 100 MB on its free plan).` : '';
+    return `Refused as too large (HTTP 413) by something in front of Bosun.${own}`;
+  }
+  return `HTTP ${status}`;
+}
+
 export interface DeleteConfirmation { title: string; text: string }
 
 /**

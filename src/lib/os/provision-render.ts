@@ -87,12 +87,20 @@ export interface ProvisionKeyStep extends ProvisionCommandSpec {
 
 export interface ProvisioningManifest {
   api: number;
+  /**
+   * `package` when the legacy generators cannot provision this platform at all (Unraid: its accounts must be rebuilt
+   * from the flash at every boot), so the package path is always used whatever `os.provisioning_mode` says.
+   */
+  mode?: 'package';
   /** How a non-root admin becomes root; absent means sudo with the admin password. */
   elevation?: { methods: { id: string; check: string; command: string; stdin: 'password' | 'none' }[] };
   connectTest: ProvisionCommandSpec;
   keysConnectTest?: ProvisionCommandSpec;
   serviceKeyTest: ProvisionCommandSpec;
-  serviceAccount: { removeAccountHint: string; actions: ProvisionAction[] };
+  serviceAccount: {
+    removeAccountHint: string;
+    actions: ProvisionAction[];
+  };
   shellAccount: ProvisionShellAccount;
   shellVerify: ProvisionShellVerify;
   keyPrune: ProvisionKeyStep;
