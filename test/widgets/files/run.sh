@@ -351,7 +351,29 @@ BOSUN_UNRAID_VERSION_FILE="$UROOT/unraid-version"; export BOSUN_UNRAID_VERSION_F
 # The same tests with /boot unreadable to the unprivileged account, as on a real Unraid flash drive. The fake sudo
 # wrapper restores access only for the command it runs; every probe outside priv must fail.
 chmod 000 "$BOOT"
-[ -r "$BOOT/config/go" ] && fail_now 'fake /boot is still readable to the test account'
+if [ "$(id -u)" = 0 ]; then
+  # CI builds the image as root, where mode 000 does not stop the test account. Keep every functional assertion
+  # below, but drop privileges for the precondition when setpriv is available.
+  printf 'SKIP fake /boot unreadable to the test account: running as root\n'
+  if command -v setpriv >/dev/null 2>&1; then
+    root_mode=$(stat -c '%a' "$ROOT")
+    chmod 755 "$ROOT"
+    if setpriv --reuid=65534 --regid=65534 --clear-groups sh -c 'exit 0' 2>/dev/null; then
+      if setpriv --reuid=65534 --regid=65534 --clear-groups sh -c '[ -r "$1" ]' sh "$BOOT/config/go" 2>/dev/null; then
+        printf 'SKIP fake /boot unreadable check: setpriv still has root capabilities\n'
+      else
+        printf 'ok fake /boot is unreadable after dropping to nobody\n'
+      fi
+    else
+      printf 'SKIP fake /boot unreadable check: setpriv cannot drop privileges\n'
+    fi
+    chmod "$root_mode" "$ROOT"
+  else
+    printf 'SKIP fake /boot unreadable check: setpriv is not installed\n'
+  fi
+else
+  [ -r "$BOOT/config/go" ] && fail_now 'fake /boot is still readable to the test account'
+fi
 BOSUN_TEST_BOOT="$BOOT"; export BOSUN_TEST_BOOT
 BOSUN_PARAM_path="$BOOT"; export BOSUN_PARAM_path
 run_sh "$BIN/list_boot.sh" > "$OUT/boot-locked-root.json" 2> "$OUT/boot-locked-root.err"; check boot-locked-root 0 $?
