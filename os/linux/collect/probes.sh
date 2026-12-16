@@ -24,6 +24,27 @@ os_type_value() {
     *) printf '%s' "$id" ;;
   esac
 }
+unraid_array_value() {
+  f=''
+  for c in "$ROOT/usr/local/emhttp/state/var.ini" "$ROOT/var/local/emhttp/var.ini"; do
+    if [ -r "$c" ]; then f="$c"; break; fi
+  done
+  if [ -z "$f" ]; then printf 'unknown'; return; fi
+  md=''; fs=''
+  while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+      mdState=*) md=$(printf '%s' "$line" | sed 's/^mdState=//') ;;
+      fsState=*) fs=$(printf '%s' "$line" | sed 's/^fsState=//') ;;
+    esac
+  done < "$f"
+  md=$(printf '%s' "$md" | tr -d '"' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+  fs=$(printf '%s' "$fs" | tr -d '"' | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')
+  if [ "$md" = "STARTED" ] && [ "$fs" = "Started" ]; then printf 'started'
+  elif [ "$md" = "STARTED" ]; then printf 'stopped'
+  elif [ -n "$md" ]; then printf 'stopped'
+  elif [ "$fs" = "Stopped" ]; then printf 'stopped'
+  else printf 'unknown'; fi
+}
 m() { printf '\n@@BOSUN %s\n' "$1"; }
 have() { command -v "$1" >/dev/null 2>&1; }
 for p in "$@"; do
@@ -63,10 +84,12 @@ services) m services
   else echo NONE; fi ;;
 system) m system
   if [ -r "$ROOT/etc/os-release" ]; then cat "$ROOT/etc/os-release"; fi
-  echo "@@OSTYPE $(os_type_value)"
+  ostype=$(os_type_value)
+  echo "@@OSTYPE $ostype"
   echo "@@KERNEL $(uname -r)"; echo "@@ARCH $(uname -m)"; echo "@@HOST $(hostname 2>/dev/null || cat "$ROOT/etc/hostname")"
   echo "@@CPUS $(grep -c ^processor "$ROOT/proc/cpuinfo")"; echo "@@MODEL $(grep -m1 'model name' "$ROOT/proc/cpuinfo" | cut -d: -f2-)"
-  echo "@@CORES $(grep -m1 'cpu cores' "$ROOT/proc/cpuinfo" | cut -d: -f2-)" ;;
+  echo "@@CORES $(grep -m1 'cpu cores' "$ROOT/proc/cpuinfo" | cut -d: -f2-)"
+  if [ "$ostype" = "unraid" ]; then echo "@@UNRAID_ARRAY $(unraid_array_value)"; fi ;;
 esac
 done
 m end

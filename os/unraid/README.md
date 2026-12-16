@@ -35,6 +35,21 @@ Unraid 7 reports `ID="unraid-os"` in `/etc/os-release`, so the `unraid-version` 
 Detect OS button and the poller's `system` section report the same value; the poller moves a host still on the
 default `linux` platform to `unraid` on its next poll.
 
+## Array state and user shares
+
+Two fields exist only on an Unraid host (plain Linux output is unchanged):
+
+- `sections.system.unraid_array` is `started`, `stopped` or `unknown`. The shared `system` probe reads it from
+  `/usr/local/emhttp/state/var.ini` (falling back to `/var/local/emhttp/var.ini`): `mdState="STARTED"` with
+  `fsState="Started"` means `started`; `mdState="STOPPED"`/`fsState="Stopped"` or any other `mdState` means
+  `stopped`; a missing or unreadable file means `unknown`. The Disk Usage widget shows a notice while it is
+  `stopped`, because the array disks and `/mnt/user*` are not mounted then.
+- A `disks[]` row whose `fsType` is `fuse.shfs` (`/mnt/user` and `/mnt/user0`, the merged user-share view) is the
+  same data as the `/mnt/diskN` array disks. It is kept as `informational: true` with `role: "User shares (merged
+  view)"`, sorted last, and left out of `disk.root_used_pct`, `disk.max_used_pct`, thresholds and alerts. The
+  Disk Usage widget shows it in a muted "User shares (merged view)" section (and labels it in the table) instead of
+  counting it twice. `df` lists both mounts for one `shfs` filesystem, so `parseDf` keeps a single row.
+
 ## Provisioning: the same non-root accounts as everywhere else
 
 Bosun does **not** use root on an Unraid host. It creates the same two accounts it creates on Linux:

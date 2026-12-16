@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "disk_usage",
   "name": "Disk Usage",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Per-mount disk usage as tiles, bars or a table. Tracks the fullest disk and the root disk as history.",
   "author": "Bosun",
   "requires": {
@@ -41,7 +41,8 @@
           "source": "snapshot",
           "section": "disks",
           "also": [
-            "metrics"
+            "metrics",
+            "system"
           ],
           "permission": "disk_usage.view"
         },
@@ -125,6 +126,15 @@
         "view": {
           "type": "layout",
           "blocks": [
+            {
+              "type": "notice",
+              "level": "info",
+              "text": "The Unraid array is stopped, so the array disks and user shares are not available.",
+              "when": {
+                "field": "data.system.unraid_array",
+                "equals": "stopped"
+              }
+            },
             {
               "type": "notice",
               "level": "info",
@@ -254,7 +264,11 @@
                   "warning": 80,
                   "danger": 90
                 },
-                "max": 100
+                "max": 100,
+                "when": {
+                  "field": "informational",
+                  "notEquals": true
+                }
               },
               "expand": {
                 "path": "children",
@@ -307,6 +321,10 @@
                 "thresholds": {
                   "warning": 80,
                   "danger": 90
+                },
+                "when": {
+                  "field": "informational",
+                  "notEquals": true
                 }
               }
             },
@@ -320,6 +338,52 @@
                 {
                   "label": "Mounts",
                   "value": "{data.disks.length}"
+                }
+              ]
+            },
+            {
+              "type": "section",
+              "title": "User shares (merged view)",
+              "defaultOpen": true,
+              "when": {
+                "all": [
+                  {
+                    "count": {
+                      "path": "data.disks",
+                      "where": {
+                        "field": "informational",
+                        "equals": true
+                      }
+                    },
+                    "gt": 0
+                  },
+                  {
+                    "field": "config.look",
+                    "in": [
+                      "tiles",
+                      "gauges",
+                      "bars"
+                    ]
+                  }
+                ]
+              },
+              "blocks": [
+                {
+                  "type": "meters",
+                  "path": "disks",
+                  "shape": "bar",
+                  "empty": "No user shares",
+                  "item": {
+                    "label": "{mountPoint}",
+                    "value": "{usagePercent}",
+                    "unit": "%",
+                    "sub": "same data as the array disks, not counted twice",
+                    "emphasis": "muted",
+                    "when": {
+                      "field": "informational",
+                      "equals": true
+                    }
+                  }
                 }
               ]
             },
@@ -368,6 +432,12 @@
                     "title": "Use",
                     "value": "{usagePercent}",
                     "format": "bar"
+                  },
+                  {
+                    "title": "Note",
+                    "value": "{role}",
+                    "format": "text",
+                    "hideBelow": "md"
                   }
                 ]
               }
