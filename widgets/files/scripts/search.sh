@@ -28,7 +28,7 @@ dir=$CHECKED
 legacy_search_items() {
   tmp=$(mktemp) || die "cannot write a temporary file"
   rowtmp=$(mktemp) || die "cannot write a temporary file"
-  trap 'rm -f "$tmp" "$rowtmp"' 0 1 2 15
+  trap 'rm -f "$tmp" "$rowtmp"' 0; trap 'exit 143' 1 2 15
   used=0
   if [ -n "$query" ]; then
     find "$dir" -maxdepth "$depth" -iname "*$query*" -print 2>/dev/null > "$tmp"
@@ -67,7 +67,7 @@ legacy_search_items() {
 
 stats=$(mktemp) || die "cannot write a temporary file"
 items=$(mktemp) || die "cannot write a temporary file"
-trap 'rm -f "$stats" "$items"' 0 1 2 15
+trap 'rm -f "$stats" "$items"' 0; trap 'exit 143' 1 2 15
 parent_dev=$(file_dev "$dir")
 budget=$(output_budget)
 truncated=false

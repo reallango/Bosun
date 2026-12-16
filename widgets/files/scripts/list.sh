@@ -15,6 +15,7 @@ dir=$CHECKED
 for stale in '.bosun-archive.??????' '.bosun-extract.??????' '.bosun-upload.??????' '.bosun-write.??????'; do reap_stale_temps "$dir" "$stale"; done
 reap_dead_job_temps "$dir" archive
 reap_dead_job_temps "$dir" extract
+reap_dead_job_temps "$dir" upload
 
 # The old per-item path is kept for a name that contains one of the stat record separators, or a host whose stat
 # cannot answer the batch format. It is slower but rare, and it keeps every hostile name working. It uses the same
@@ -44,7 +45,7 @@ legacy_list_items() {
 
 stats=$(mktemp) || die "cannot write a temporary file"
 items=$(mktemp) || die "cannot write a temporary file"
-trap 'rm -f "$stats" "$items"' 0 1 2 15
+trap 'rm -f "$stats" "$items"' 0; trap 'exit 143' 1 2 15
 parent_dev=$(file_dev "$dir")
 budget=$(output_budget)
 find "$dir" -mindepth 1 -maxdepth 1 -exec stat -c "$LIST_FMT" -- {} + > "$stats" 2>/dev/null

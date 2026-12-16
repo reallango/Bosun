@@ -35,7 +35,7 @@ the `files` layout block.
 - `maxEditKb`: the largest file the editor opens; larger files are read-only.
 - `account`: `shell` (default) or `service`. The service view requires `files.elevated`; it runs the package's `*_service` action variants and confirms sensitive paths twice.
 
-A Cloudflare tunnel caps request bodies at 100 MB on its free plan; an upload through it must stay under that even though Bosun and nginx accept more. There is no chunked upload in v1.
+Each uploaded file is limited to 2 GiB (the upload actions' `maxBytes`); the File Manager skips a larger file before sending it and says so, and nginx and the server refuse one that gets that far. A Cloudflare tunnel caps request bodies at 100 MB on its free plan; an upload through it must stay under that even though Bosun and nginx accept more. There is no chunked upload in v1.
 
 The jail is a guard rail for the browser, not a security boundary. The SSH account can still reach anything its own
 permissions allow. Put the account in a container or a restricted user if the host must be protected from it.
