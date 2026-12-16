@@ -10,7 +10,7 @@ import type { Block } from '@/lib/widgets/runtime/spec-v2';
 import type { ViewContext } from '@/lib/widgets/runtime/layout';
 import type { PublicActionLike } from '@/lib/widgets/runtime/layout';
 import {
-  archiveFormatAvailable, archiveFormatOptions, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes as bytes, gridIndex, isArchiveName, isTypingTarget, jobSuccessMessage, joinPath, normalizePath, oversizeNotice, oversizeRowMessage, parentPath, pathFromSearch, pdfFrameLooksBlank, pdfPreviewStart, shouldCloseOnKey, shouldReclaimFocus, splitUploadsBySize, type FileActionChoice, type GridMoveKey, type PdfPreviewMode,
+  archiveFormatAvailable, archiveFormatOptions, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes as bytes, gridIndex, isArchiveName, isTypingTarget, jobSuccessMessage, joinPath, normalizePath, oversizeNotice, oversizeRowMessage, parentPath, pathFromSearch, pdfFrameLooksBlank, pdfPreviewStart, shouldCloseOnKey, shouldReclaimFocus, splitUploadsBySize, uploadFailureMessage, type FileActionChoice, type GridMoveKey, type PdfPreviewMode,
   searchFilterArgs, selectedItems, setPathInSearch, visibleItems, type ArchiveFormat, type ArchiveTools, type FileItem, type FileListing, type FileSort,
 } from '@/lib/widgets/runtime/files';
 import { humanJobMessage, stripErrorMarkers } from '@/lib/widgets/runtime/job-message';
@@ -706,8 +706,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
         setUploads(prev => prev.map(t => t.id === task.id ? { ...t, status: 'done', loaded: task.size, xhr: undefined } : t));
         void load(true);
       } else {
-        let message = `HTTP ${xhr.status}`;
-        try { const j = JSON.parse(xhr.responseText) as { error?: { message?: string } }; message = j.error?.message || message; } catch { /* not JSON */ }
+        const message = uploadFailureMessage(xhr.status, xhr.responseText, action.stream?.maxBytes);
         const conflict = xhr.status === 409 || /exists/i.test(message);
         setUploads(prev => prev.map(t => t.id === task.id ? { ...t, status: 'error', error: message, conflict, xhr: undefined } : t));
       }

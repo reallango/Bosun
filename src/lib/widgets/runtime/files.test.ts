@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  archiveFormatAvailable, archiveFormatOptions, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, isArchiveName, isTypingTarget, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes, formatLimit, isSameOrInside, oversizeNotice, oversizeRowMessage, splitUploadsBySize, joinPath, jobSuccessMessage,
+  archiveFormatAvailable, archiveFormatOptions, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, isArchiveName, isTypingTarget, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes, formatLimit, isSameOrInside, oversizeNotice, oversizeRowMessage, splitUploadsBySize, uploadFailureMessage, joinPath, jobSuccessMessage,
   gridIndex, normalizePath, parentPath, pathFromSearch, pdfFrameLooksBlank, pdfPreviewMode, pdfPreviewStart, searchFilterArgs, shouldCloseOnKey, shouldReclaimFocus, selectedItems, setPathInSearch, sortItems, visibleItems,
   type FileItem,
 } from './files';
@@ -437,5 +437,26 @@ describe('upload size limit', () => {
     const f = (n: string) => ({ name: n, size: 3 * GiB });
     expect(oversizeNotice([f('a'), f('b')], 2 * GiB)).toBe('2 files were not uploaded because uploads are limited to 2 GB per file: "a", "b".');
     expect(oversizeNotice([f('a'), f('b'), f('c'), f('d'), f('e')], 2 * GiB)).toContain('"a", "b", "c", and 2 more');
+  });
+});
+
+describe('upload failure message', () => {
+  const GiB = 1024 ** 3;
+  it("uses Bosun's own message when the response is JSON", () => {
+    expect(uploadFailureMessage(409, '{"error":{"message":"The destination exists"}}', 2 * GiB)).toBe('The destination exists');
+    expect(uploadFailureMessage(413, '{"error":{"message":"The file is larger than the 2 GB a stream action accepts here."}}', 2 * GiB)).toBe('The file is larger than the 2 GB a stream action accepts here.');
+  });
+  it('explains a 413 that did not come from Bosun', () => {
+    const html = '<html><head><title>413 Payload Too Large</title></head><body>cloudflare</body></html>';
+    const m = uploadFailureMessage(413, html, 2 * GiB);
+    expect(m).toContain('HTTP 413');
+    expect(m).toContain('in front of Bosun');
+    expect(m).toContain('2 GB');
+    expect(m).toContain('100 MB');
+    expect(uploadFailureMessage(413, '', undefined)).toBe('Refused as too large (HTTP 413) by something in front of Bosun.');
+  });
+  it('keeps the plain status for other non-JSON failures', () => {
+    expect(uploadFailureMessage(502, '<html>Bad gateway</html>', 2 * GiB)).toBe('HTTP 502');
+    expect(uploadFailureMessage(500, '{"error":{}}', 2 * GiB)).toBe('HTTP 500');
   });
 });
