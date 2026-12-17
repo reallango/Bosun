@@ -195,6 +195,27 @@ function epoch(s) {
 function defOf(s) {
   return s.domains[s.name];
 }
+/** A domain by name, UUID or (for the running primary) the numeric id; real virsh accepts all three for most commands. */
+function resolve(s, arg) {
+  if (!arg) return { name: s.name, d: defOf(s) };
+  if (s.domains[arg]) return { name: arg, d: s.domains[arg] };
+  for (const [name, d] of Object.entries(s.domains)) {
+    if (d.uuid === arg || (name === s.name && arg === s.uuid)) return { name, d };
+  }
+  if (/^\d+$/.test(arg) && s.state !== 'shut off' && arg === '7') return { name: s.name, d: defOf(s) };
+  return null;
+}
+/** Only what real `virsh domname` accepts: a domain id or UUID, never a name. */
+function resolveByIdOrUuid(s, arg) {
+  for (const [name, d] of Object.entries(s.domains)) {
+    if (d.uuid === arg || (name === s.name && arg === s.uuid)) return { name, d };
+  }
+  if (/^\d+$/.test(arg) && s.state !== 'shut off' && arg === '7') return { name: s.name, d: defOf(s) };
+  return null;
+}
+function stateOf(s, d) {
+  return d.state || s.state;
+}
 function diskOf(def, target) {
   return def.disks.find(d => d.target === target);
 }
@@ -210,22 +231,41 @@ function virsh(args) {
       return 0;
     case 'list':
       if (args.includes('--name')) {
-        console.log(s.name);
+        for (const name of Object.keys(s.domains)) console.log(name);
       } else {
         console.log(' Id   Name');
         console.log('--------------------');
         console.log(s.state === 'shut off' ? ' -    ' + s.name : ' 7    ' + s.name);
       }
       return 0;
-    case 'domname':
-      console.log(s.name);
+    case 'domname': {
+      const t = resolveByIdOrUuid(s, args[1]);
+      if (!t) {
+        console.error("error: failed to get domain '" + args[1] + "'");
+        return 1;
+      }
+      console.log(t.name);
       return 0;
-    case 'domstate':
-      console.log(s.state);
+    }
+    case 'domstate': {
+      const t = resolve(s, args[1]);
+      if (!t) {
+        console.error("error: failed to get domain '" + args[1] + "'");
+        return 1;
+      }
+      console.log(stateOf(s, t.d));
       return 0;
+    }
     case 'dumpxml': {
-      const live = !args.includes('--inactive') && s.state !== 'shut off';
-      process.stdout.write(domainXml(s, live ? d.live : d.inactive, live));
+      const target = args.slice(1).find(a => !a.startsWith('--')) || '';
+      const t = resolve(s, target);
+      if (!t) {
+        console.error("error: failed to get domain '" + target + "'");
+        return 1;
+      }
+      const dd = t.d;
+      const live = !args.includes('--inactive') && stateOf(s, dd) !== 'shut off';
+      process.stdout.write(domainXml(s, live ? dd.live : dd.inactive, live));
       return 0;
     }
     case 'define': {
@@ -234,22 +274,49 @@ function virsh(args) {
       write(s);
       return 0;
     }
-    case 'start':
-      s.state = 'running';
-      d.live = JSON.parse(JSON.stringify(d.inactive));
+    case 'start': {
+      const t = resolve(s, args[1]);
+      if (!t) {
+        console.error("error: failed to get domain '" + args[1] + "'");
+        return 1;
+      }
+      t.d.state = 'running';
+      if (t.name === s.name) s.state = 'running';
+      t.d.live = JSON.parse(JSON.stringify(t.d.inactive));
       write(s);
       return 0;
-    case 'destroy':
-      s.state = 'shut off';
-      d.live = JSON.parse(JSON.stringify(d.inactive));
+    }
+    case 'destroy': {
+      const t = resolve(s, args[1]);
+      if (!t) {
+        console.error("error: failed to get domain '" + args[1] + "'");
+        return 1;
+      }
+      t.d.state = 'shut off';
+      if (t.name === s.name) s.state = 'shut off';
+      t.d.live = JSON.parse(JSON.stringify(t.d.inactive));
       write(s);
       return 0;
-    case 'undefine':
-      delete s.domains[s.name];
+    }
+    case 'undefine': {
+      const t = resolve(s, args[1]);
+      if (!t) {
+        console.error("error: failed to get domain '" + args[1] + "'");
+        return 1;
+      }
+      delete s.domains[t.name];
+      if (t.name === s.name && Object.keys(s.domains).length) s.name = Object.keys(s.domains)[0];
       write(s);
       return 0;
+    }
     case 'domblklist': {
-      const def = args.includes('--inactive') || s.state === 'shut off' ? d.inactive : d.live;
+      const target = args.slice(1).find(a => !a.startsWith('--')) || '';
+      const t = resolve(s, target);
+      if (!t) {
+        console.error("error: failed to get domain '" + target + "'");
+        return 1;
+      }
+      const def = args.includes('--inactive') || stateOf(s, t.d) === 'shut off' ? t.d.inactive : t.d.live;
       console.log(' Type   Device   Target   Source');
       console.log('---------------------------------------------------------------');
       for (const disk of def.disks) {
@@ -257,22 +324,43 @@ function virsh(args) {
       }
       return 0;
     }
-    case 'snapshot-list':
-      for (const name of Object.keys(d.snapshots)) console.log(name);
+    case 'snapshot-list': {
+      const target = args.slice(1).find(a => !a.startsWith('--')) || '';
+      const t = resolve(s, target);
+      if (!t) {
+        console.error("error: failed to get domain '" + target + "'");
+        return 1;
+      }
+      for (const name of Object.keys(t.d.snapshots)) console.log(name);
       return 0;
-    case 'snapshot-current':
-      console.log(d.current || '');
+    }
+    case 'snapshot-current': {
+      const target = args.slice(1).find(a => !a.startsWith('--')) || '';
+      const t = resolve(s, target);
+      if (!t) return 1;
+      console.log(t.d.current || '');
       return 0;
-    case 'snapshot-dumpxml':
-      process.stdout.write(d.snapshots[args[2]].xml);
+    }
+    case 'snapshot-dumpxml': {
+      const target = args.slice(1).find(a => !a.startsWith('--')) || '';
+      const t = resolve(s, target);
+      if (!t || !t.d.snapshots[args[2]]) {
+        console.error("error: failed to get snapshot '" + args[2] + "'");
+        return 1;
+      }
+      process.stdout.write(t.d.snapshots[args[2]].xml);
       return 0;
+    }
     case 'snapshot-info': {
-      const snap = snapshotParts(d.snapshots[args[2]].xml);
+      const target = args.slice(1).find(a => !a.startsWith('--')) || '';
+      const t = resolve(s, target);
+      if (!t || !t.d.snapshots[args[2]]) return 1;
+      const snap = snapshotParts(t.d.snapshots[args[2]].xml);
       console.log('Name:           ' + args[2]);
       console.log('Location:       external');
       console.log('State:          ' + snap.state);
       console.log('Parent:         ' + (snap.parent || '--'));
-      console.log('Current:        ' + (d.current === args[2] ? 'yes' : 'no'));
+      console.log('Current:        ' + (t.d.current === args[2] ? 'yes' : 'no'));
       return 0;
     }
     case 'snapshot-create': {
@@ -301,6 +389,12 @@ function virsh(args) {
       return 0;
     }
     case 'snapshot-create-as': {
+      const t = resolve(s, args[1]);
+      if (!t) {
+        console.error("error: failed to get domain '" + args[1] + "'");
+        return 1;
+      }
+      const d = t.d;
       const name = args[2];
       const desc = args[3] || '';
       const live = JSON.parse(JSON.stringify(d.live));
@@ -326,7 +420,7 @@ function virsh(args) {
         }
       }
       const parent = d.current || '';
-      d.snapshots[name] = { xml: snapshotXml(s, name, desc, parent, live, inactive, overlays, memory, s.state) };
+      d.snapshots[name] = { xml: snapshotXml(s, name, desc, parent, live, inactive, overlays, memory, stateOf(s, d)) };
       for (const target of Object.keys(overlays)) {
         for (const def of [d.live, d.inactive]) {
           const disk = diskOf(def, target);
@@ -338,6 +432,12 @@ function virsh(args) {
       return 0;
     }
     case 'snapshot-revert': {
+      const t = resolve(s, args[1]);
+      if (!t) {
+        console.error("error: failed to get domain '" + args[1] + "'");
+        return 1;
+      }
+      const d = t.d;
       const name = args[2];
       const snap = d.snapshots[name];
       if (!snap) {
@@ -363,8 +463,11 @@ function virsh(args) {
           delete s.files[oldLive.source];
         }
       }
-      // The snapshot's own disk list: keep it when its overlay exists, otherwise make one and rewrite the XML.
-      if (parts.disks.vda && !fs.existsSync(parts.disks.vda)) {
+      // A revert to the current snapshot makes that snapshot name the live overlay (libvirt 12.2). A revert to an
+      // older snapshot keeps its <disks> overlay, and replaces it only when libvirt already discarded that file.
+      if (isCurrent && parts.disks.vda) {
+        snap.xml = rewriteSnapshotDisk(snap.xml, 'vda', newDisk);
+      } else if (parts.disks.vda && !fs.existsSync(parts.disks.vda)) {
         const ep2 = epoch(s);
         const newSnap = path.join(path.dirname(base), stem + '.' + ep2);
         touch(s, newSnap, 'qcow2', base);
@@ -388,23 +491,30 @@ function virsh(args) {
         if (media) media.source = def === d.live ? isoOverlay : isoBase;
       }
       if (newState === 'shut off') d.live = JSON.parse(JSON.stringify(d.inactive));
-      s.state = newState;
+      d.state = newState;
+      if (t.name === s.name) s.state = newState;
       d.current = name;
       write(s);
       return 0;
     }
     case 'change-media': {
+      const t = resolve(s, args[1]);
+      if (!t) {
+        console.error("error: failed to get domain '" + args[1] + "'");
+        return 1;
+      }
+      const d = t.d;
       const target = args[2];
       const isEject = args.includes('--eject');
       const file = !isEject && args[3] && !args[3].startsWith('--') ? args[3] : '';
-      if (args.includes('--live') && s.state !== 'shut off') {
+      if (args.includes('--live') && stateOf(s, d) !== 'shut off') {
         console.error('error: Failed to update media: device is locked by the guest');
         return 1;
       }
       if (args.includes('--config')) {
         const media = diskOf(d.inactive, target);
         if (media) media.source = isEject ? '' : file;
-        if (s.state === 'shut off') d.live = JSON.parse(JSON.stringify(d.inactive));
+        if (stateOf(s, d) === 'shut off') d.live = JSON.parse(JSON.stringify(d.inactive));
         write(s);
       }
       return 0;

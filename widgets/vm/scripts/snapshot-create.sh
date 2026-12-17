@@ -55,7 +55,9 @@ fi
 media_note=$_eject_note
 if [ "$media" = eject ] && [ -z "$_eject_note" ]; then
   trap 'vmf_media_insert "$id" "$folder" >/dev/null 2>&1' EXIT INT TERM
-  media_note=$(vmf_media_eject "$id" "$folder")
+  VMF_MEDIA_NOTE=''
+  vmf_media_eject "$id" "$folder" >/dev/null
+  media_note=$VMF_MEDIA_NOTE
 fi
 running=false
 case "$(norm_state "$state")" in running|paused) running=true ;; esac
@@ -111,8 +113,9 @@ fi
 
 prune_note=$(snap_prune "$id" "$keep")
 if [ "$media" = eject ]; then
-  _mn=$(vmf_media_insert "$id" "$folder")
-  media_note=$(vmf_sentences "$media_note $_mn")
+  VMF_MEDIA_NOTE=''
+  vmf_media_insert "$id" "$folder" >/dev/null
+  media_note=$(vmf_sentences "$media_note $VMF_MEDIA_NOTE")
 fi
 mem_text='disk only'
 [ "$memory" = true ] && mem_text='with memory'

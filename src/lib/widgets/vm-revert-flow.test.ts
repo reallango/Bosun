@@ -44,6 +44,7 @@ interface World {
   loader: string;
   uid: number;
   log: string;
+  second?: { folder: string; disk: string; nvram: string; loader: string; uuid: string };
 }
 
 const worlds: string[] = [];
@@ -62,7 +63,7 @@ function baseDef(w: Omit<World, 'bin' | 'statePath' | 'log'>, cdrom = true) {
   return { nvram: w.nvram, loader: w.loader, disks };
 }
 
-function makeWorld(opts: { running?: boolean; cdrom?: boolean } = {}): World {
+function makeWorld(opts: { running?: boolean; cdrom?: boolean; second?: boolean } = {}): World {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-flow-'));
   worlds.push(root);
   const bin = path.join(root, 'bin');
@@ -71,7 +72,7 @@ function makeWorld(opts: { running?: boolean; cdrom?: boolean } = {}): World {
   const nvramDir = path.join(root, 'etc/libvirt/qemu/nvram');
   const loaderDir = path.join(root, 'usr/share/qemu/ovmf-x64');
   for (const d of [bin, folder, isos, nvramDir, loaderDir, path.join(root, 'tmp')]) fs.mkdirSync(d, { recursive: true });
-  const disk = path.join(folder, 'vdisk1.qcow2');
+  const disk = path.join(folder, 'vdisk1');
   const iso = path.join(isos, 'alpine-virt.iso');
   const nvram = path.join(nvramDir, UUID + '_VARS-pure-efi.fd');
   const loader = path.join(loaderDir, 'OVMF_CODE-pure-efi.fd');
@@ -88,16 +89,40 @@ function makeWorld(opts: { running?: boolean; cdrom?: boolean } = {}): World {
     uid: typeof process.getuid === 'function' ? process.getuid() : 0, log: path.join(root, 'calls.log'),
   };
   const def = baseDef(w, opts.cdrom !== false);
-  const state = {
+  let second: World['second'];
+  const state: Record<string, unknown> = {
     uuid: UUID,
     name: 'vfix',
     state: opts.running ? 'running' : 'shut off',
     clock: 0,
-    domains: { vfix: { live: def, inactive: JSON.parse(JSON.stringify(def)), snapshots: {} as Record<string, unknown>, current: null as string | null } },
+    domains: { vfix: { live: def, inactive: JSON.parse(JSON.stringify(def)), snapshots: {}, current: null as string | null } },
     files: { [disk]: { format: 'qcow2', backing: null }, [iso]: { format: 'raw', backing: null } },
   };
+  if (opts.second) {
+    const otherUuid = 'c9c89ff3-61da-4afd-bef3-93a87e1c27da';
+    const otherFolder = path.join(root, 'var/lib/libvirt/images/vother');
+    const otherDisk = path.join(otherFolder, 'vdisk2.qcow2');
+    const otherNvram = path.join(nvramDir, otherUuid + '_VARS-pure-efi.fd');
+    const otherLoader = path.join(loaderDir, 'OVMF_CODE-pure-efi.fd');
+    for (const d of [otherFolder]) fs.mkdirSync(d, { recursive: true });
+    for (const f of [otherDisk, otherNvram, otherLoader]) fs.writeFileSync(f, '');
+    const otherDef = {
+      nvram: otherNvram,
+      loader: otherLoader,
+      disks: [
+        { target: 'vda', device: 'disk', source: otherDisk, format: 'qcow2', backing: null },
+        { target: 'sda', device: 'cdrom', source: iso, format: 'raw', backing: null },
+      ],
+    };
+    (state.domains as Record<string, unknown>).vother = {
+      uuid: otherUuid, state: 'shut off', live: otherDef, inactive: JSON.parse(JSON.stringify(otherDef)),
+      snapshots: {}, current: null,
+    };
+    (state.files as Record<string, unknown>)[otherDisk] = { format: 'qcow2', backing: null };
+    second = { folder: otherFolder, disk: otherDisk, nvram: otherNvram, loader: otherLoader, uuid: otherUuid };
+  }
   fs.writeFileSync(w.statePath, JSON.stringify(state, null, 2));
-  return w;
+  return { ...w, second };
 }
 
 function env(w: World): NodeJS.ProcessEnv {
@@ -197,7 +222,10 @@ describe('the full snapshot sequence on libvirt 12.2', () => {
     expect(r.stdout).toContain('Kept ' + w.iso);
     expect(fs.existsSync(w.iso), 'the shared ISO was deleted').toBe(true);
     expect(fs.existsSync(namedIsoOverlay), 'the cdrom overlay was kept').toBe(false);
-    expect(fs.existsSync(w.folder), 'the VM folder was kept').toBe(false);
+    // The revert to the current snapshot left a hard link of a file the definition still uses; the delete keeps it.
+    expect(fs.existsSync(w.folder), 'the VM folder was removed although it holds a hard link').toBe(true);
+    expect(fs.readdirSync(w.folder)).toEqual(['vdisk1.s1.qcow2']);
+    expect(r.stdout).toContain('hard link of a file this VM still uses');
   });
 });
 
@@ -374,5 +402,106 @@ describe('the experimental media trial', () => {
     expect(r.status, r.stdout + r.stderr).toBe(0);
     expect(r.stdout).not.toContain('Ejected the CD-ROM');
     expect(log(w)).not.toContain('change-media');
+  });
+
+  it('keeps a pair a snapshot still names and removes only an older unreferenced pair', () => {
+    const w = makeWorld({ running: true });
+    let r = create(w, 's1', 'keep', 'no');
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    r = create(w, 's2', 'keep', 'no');
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    // A revert to the current snapshot makes s2's <disks> name the live overlay pair (libvirt 12.2).
+    r = revert(w, 's2', 'keep', 'no');
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    let st = stateOf(w);
+    const namedDisk = st.domains.vfix.live.disks.find((d: { target: string }) => d.target === 'vda').source as string;
+    const namedIso = st.domains.vfix.live.disks.find((d: { device: string }) => d.device === 'cdrom').source as string;
+    expect(st.domains.vfix.snapshots.s2.xml).toContain(namedDisk);
+    // s3 takes a new live overlay, so the pair s2 names is no longer the live state.
+    r = create(w, 's3', 'keep', 'no');
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    st = stateOf(w);
+    expect(st.domains.vfix.live.disks.find((d: { target: string }) => d.target === 'vda').source).not.toBe(namedDisk);
+    // An older pair that no XML names: the cleanup may remove this one.
+    const oldDisk = path.join(w.folder, 'vdisk1.1600000000');
+    const oldIso = path.join(w.isos, 'alpine-virt.1600000000');
+    fs.writeFileSync(oldDisk, '');
+    fs.writeFileSync(oldIso, '');
+    st.files[oldDisk] = { format: 'qcow2', backing: w.disk };
+    st.files[oldIso] = { format: 'qcow2', backing: w.iso };
+    fs.writeFileSync(w.statePath, JSON.stringify(st, null, 2));
+
+    r = revert(w, 's1', 'keep', 'no');
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(fs.existsSync(namedDisk), 'the disk s2 still names was deleted').toBe(true);
+    expect(fs.existsSync(namedIso), 'the ISO overlay s2 still names was deleted').toBe(true);
+    expect(fs.existsSync(oldDisk), 'the older unreferenced disk overlay was kept').toBe(false);
+    expect(fs.existsSync(oldIso), 'the older unreferenced ISO overlay was kept').toBe(false);
+    expect(r.stdout).toContain('that a snapshot still names');
+    expect(r.stdout).not.toContain('is missing');
+    expect(stateOf(w).domains.vfix.snapshots.s2.xml).toContain(namedDisk);
+  });
+});
+
+describe('delete_vm with delete_disks', () => {
+  const snapshot = (w: World, name: string) =>
+    runVm(w, 'snapshot-create.sh', {
+      backend: 'libvirt', id: UUID, name, description: '', memory: 'true', keep_last: '', media: 'keep', confirm_eject: 'no', access: '',
+    });
+  const remove = (w: World) =>
+    runVm(w, 'delete-vm.sh', {
+      backend: 'libvirt', id: UUID, name: 'vfix', typed_name: 'vfix', force: 'true', delete_disks: 'true', access: '',
+    });
+  const filesOf = (w: World) => {
+    const s = stateOf(w);
+    const overlay = s.domains.vfix.live.disks.find((d: { target: string }) => d.target === 'vda').source as string;
+    const mem = (s.domains.vfix.snapshots.s1.xml.match(/<memory[^>]*file=['"]([^'"]+)/) || [])[1] as string;
+    return { overlay, mem };
+  };
+
+  it('removes the disk, the overlay, the memory file and the folder of a single VM', () => {
+    const w = makeWorld({ running: true });
+    let r = snapshot(w, 's1');
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    const { overlay, mem } = filesOf(w);
+    expect(fs.existsSync(overlay), overlay).toBe(true);
+    expect(fs.existsSync(mem), mem).toBe(true);
+    r = remove(w);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(fs.existsSync(w.disk), 'the base disk was kept').toBe(false);
+    expect(fs.existsSync(overlay), 'the overlay was kept').toBe(false);
+    expect(fs.existsSync(mem), 'the memory file was kept').toBe(false);
+    expect(fs.existsSync(w.folder), 'the VM folder was kept').toBe(false);
+    expect(fs.existsSync(w.iso), 'the shared ISO was deleted').toBe(true);
+    expect(r.stdout).toMatch(/Removed [1-9]/);
+  });
+
+  it('removes only the deleted VM, keeping the other VM, the shared ISO and the decoys', () => {
+    const w = makeWorld({ running: true, second: true });
+    let r = snapshot(w, 's1');
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    const { overlay, mem } = filesOf(w);
+    const notes = path.join(w.folder, 'notes.txt');
+    const random = path.join(w.folder, 'random.qcow2');
+    fs.writeFileSync(notes, 'keep me');
+    fs.writeFileSync(random, '');
+    const s = stateOf(w);
+    s.files[random] = { format: 'qcow2', backing: null };
+    fs.writeFileSync(w.statePath, JSON.stringify(s, null, 2));
+
+    r = remove(w);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(fs.existsSync(w.disk), 'the base disk was kept').toBe(false);
+    expect(fs.existsSync(overlay), 'the overlay was kept').toBe(false);
+    expect(fs.existsSync(mem), 'the memory file was kept').toBe(false);
+    expect(fs.existsSync(w.iso), 'the shared ISO was deleted').toBe(true);
+    expect(fs.existsSync(w.second!.disk), 'the other VM disk was deleted').toBe(true);
+    expect(fs.existsSync(w.second!.nvram), 'the other VM nvram was deleted').toBe(true);
+    expect(fs.existsSync(notes), 'notes.txt was deleted').toBe(true);
+    expect(fs.existsSync(random), 'the unreferenced qcow2 was deleted').toBe(true);
+    expect(fs.existsSync(w.folder), 'the VM folder was deleted although it holds decoys').toBe(true);
+    expect(fs.existsSync(w.second!.folder), 'the other VM folder was deleted').toBe(true);
+    expect(r.stdout).toContain('Kept ' + w.iso);
+    expect(r.stdout).toContain('used by another virtual machine');
   });
 });

@@ -780,6 +780,7 @@ case "$*" in
   *net-list*) echo default; exit 0 ;;
   *pool-list*) echo default; exit 0 ;;
   *pool-dumpxml*) echo "<pool><path>$BOSUN_TEST_ROOT/var/lib/libvirt/images</path></pool>"; exit 0 ;;
+  *"list --all --name"*) echo "${name}"; exit 0 ;;
   *"list --all"*) echo " Id Name"; exit 0 ;;
   *dominfo*) exit 1 ;;
   *domname*) echo "${name}"; exit 0 ;;
@@ -811,6 +812,7 @@ case "$*" in
   *"pool-dumpxml lab"*) echo "<pool><path>${poolPath}</path></pool>"; exit 0 ;;
   *"pool-destroy lab"*) exit 0 ;;
   *"pool-undefine lab"*) exit 0 ;;
+  *"list --all --name"*) echo lab; exit 0 ;;
   *"list --all"*) exit 0 ;;
   *dominfo*) exit 1 ;;
   *domname*) echo lab; exit 0 ;;
@@ -834,6 +836,7 @@ case "$*" in
   *"pool-dumpxml boot"*) echo "<pool><path>$BOSUN_TEST_ROOT/var/lib/libvirt/boot</path></pool>"; exit 0 ;;
   *"pool-dumpxml images"*) echo "<pool><path>$BOSUN_TEST_ROOT/var/lib/libvirt/images</path></pool>"; exit 0 ;;
   *"net-list"*) echo default; exit 0 ;;
+  *"list --all --name"*) echo lab; exit 0 ;;
   *"list --all"*) exit 0 ;;
   *dominfo*) exit 1 ;;
   *domname*) echo lab; exit 0 ;;
@@ -4949,6 +4952,7 @@ echo "$*" >> "$BOSUN_TEST_ROOT/virsh.log"
 case "$*" in
   *net-list*) echo default; exit 0 ;;
   *pool-list*) exit 0 ;;
+  *"list --all --name"*) echo "${name}"; exit 0 ;;
   *"list --all"*) echo " Id Name"; exit 0 ;;
   *dominfo*) exit 1 ;;
   *domname*) echo "${name}"; exit 0 ;;

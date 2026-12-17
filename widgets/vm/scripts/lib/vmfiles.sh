@@ -197,7 +197,10 @@ vmf_referenced() {
 # cannot be read: an orphan may then belong to another VM, so nothing may be deleted.
 vmf_other_refs() {
   _vmf_id=$1; _vmf_out=$2
+  # virsh domname accepts a domain id or UUID, never a name; `list --name` prints names, so compare them directly.
   _vmf_me=$(run $virsh_cmd domname "$_vmf_id" 2>/dev/null | sed -n '1p' | tr -d '\r')
+  [ -n "$_vmf_me" ] || _vmf_me=$(lv_name "$_vmf_id" 2>/dev/null)
+  [ -n "$_vmf_me" ] || return 1
   if ! run $virsh_cmd list --all --name > "$_vmf_out.names" 2>/dev/null; then
     rm -f "$_vmf_out.names"
     return 1
@@ -205,8 +208,7 @@ vmf_other_refs() {
   : > "$_vmf_out.raw"
   while IFS= read -r _vmf_n; do
     [ -n "$_vmf_n" ] || continue
-    _vmf_other=$(run $virsh_cmd domname "$_vmf_n" 2>/dev/null | sed -n '1p' | tr -d '\r')
-    [ "$_vmf_other" = "$_vmf_me" ] && continue
+    [ "$_vmf_n" = "$_vmf_me" ] && continue
     if run $virsh_cmd dumpxml "$_vmf_n" > "$_vmf_out.d" 2>/dev/null && [ -s "$_vmf_out.d" ]; then
       vmf_xml_files "$_vmf_out.d" >> "$_vmf_out.raw"
     fi
@@ -436,7 +438,10 @@ vmf_plan() {
     _vmf_i=$(vmf_inode "$_vmf_p")
     # Referenced by this VM, by path or as a hard link of a referenced file.
     if grep -Fxq -- "$_vmf_p" "$_vmf_plan.refs" 2>/dev/null; then continue; fi
-    if [ -n "$_vmf_i" ] && grep -Fxq -- "$_vmf_i" "$_vmf_plan.refs.inodes" 2>/dev/null; then continue; fi
+    if [ -n "$_vmf_i" ] && grep -Fxq -- "$_vmf_i" "$_vmf_plan.refs.inodes" 2>/dev/null; then
+      printf 'keep|%s|is a hard link of a file this VM still uses\n' "$_vmf_p" >> "$_vmf_plan"
+      continue
+    fi
     # Named by another domain (or a hard link of one of its files).
     if grep -Fxq -- "$_vmf_p" "$_vmf_plan.others" 2>/dev/null; then
       printf 'keep|%s|is used by another virtual machine\n' "$_vmf_p" >> "$_vmf_plan"
@@ -707,6 +712,7 @@ vmf_live_media_overlay() {
 # eject times out while the guest holds the tray lock, so --force is used. Prints a note for each drive.
 vmf_media_eject() {
   _vmf_id=$1; _vmf_folder=$2
+  VMF_MEDIA_NOTE=''
   _vmf_list=$(mktemp 2>/dev/null) || return 0
   vmf_media_sources "$_vmf_id" "$_vmf_list"
   [ -s "$_vmf_list" ] || { rm -f "$_vmf_list"; return 0; }
@@ -735,6 +741,7 @@ vmf_media_eject() {
     fi
   done < "$_vmf_list"
   rm -f "$_vmf_list"
+  VMF_MEDIA_NOTE="$_vmf_note"
   printf '%s' "$_vmf_note"
 }
 
@@ -742,6 +749,7 @@ vmf_media_eject() {
 # `--config`. Prints a note for each drive.
 vmf_media_insert() {
   _vmf_id=$1; _vmf_folder=$2
+  VMF_MEDIA_NOTE=''
   _vmf_file="$_vmf_folder/.bosun-media-eject"
   [ -s "$_vmf_file" ] || { rm -f "$_vmf_file"; return 0; }
   _vmf_state=$(norm_state "$(lv_state "$_vmf_id")")
@@ -766,6 +774,7 @@ vmf_media_insert() {
     fi
   done < "$_vmf_file"
   rm -f "$_vmf_file"
+  VMF_MEDIA_NOTE="$_vmf_note"
   printf '%s' "$_vmf_note"
 }
 

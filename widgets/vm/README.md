@@ -327,14 +327,17 @@ older snapshot also discards the overlay of the state it leaves. Bosun never del
 before touching anything it collects every file the VM references (the live and inactive definitions, every
 snapshot's `<disks>` and embedded `<domain>`/`<inactiveDomain>`, every `<memory file>`, the files a running qemu has
 open from `domblklist`, and the whole backing chain of each with `qemu-img info --backing-chain -U --output=json`),
-compares files by device:inode, and keeps anything it cannot prove unreferenced. If a file the referenced set names
-is missing, nothing is deleted and the result names the missing files. Orphans are moved to
-`<folder>/.bosun-trash/<timestamp>/`, the check runs again, and only then are they removed; files are never renamed
-and no hard link is made or broken. A snapshot whose XML libvirt half-rewrote is repaired (a multi-line `<disk>`
+compares files by device:inode, and keeps anything it cannot prove unreferenced. A file a snapshot still names is
+kept even when no definition names it, including a `<disks>` entry; the result says "Kept N overlay files that a
+snapshot still names." If a file the referenced set names is missing, nothing is deleted and the result names the
+missing files. Orphans are moved to `<folder>/.bosun-trash/<timestamp>/`, the check runs again (including the soft
+files that existed after the revert, so a moved one puts the whole batch back), and only then are they removed; files
+are never renamed and no hard link is made or broken. A snapshot whose XML libvirt half-rewrote is repaired (a multi-line `<disk>`
 whose overlay is gone goes back to `snapshot='no'`) with `xmllint` when installed and a tested awk otherwise, and the
 result is validated before `snapshot-create --redefine`; a failed redefine leaves the snapshot as it is and says so.
 `delete_vm` with disks uses the same referenced set before `undefine` and removes only the VM's own files: a shared
-ISO, a disk outside the VM folder, and a disk another domain uses are kept and named with the reason.
+ISO, a disk outside the VM folder, a disk another domain uses, and a hard link of a file the VM still uses are kept
+and named with the reason.
 
 **Experimental `media=eject`.** Off by default. With `media=eject` on `snapshot_create` or `snapshot_revert`, a cdrom
 with a file is ejected before the operation (`change-media <vm> <target> --eject --force --live --config`; a plain

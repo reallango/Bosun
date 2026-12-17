@@ -728,6 +728,18 @@ follows for guests that do not need one.
   CD-ROM, LOSE THE DISC, best-effort, "Run again with confirm_eject=yes"); with nothing attached it proceeds and
   says nothing was ejected; `media=keep` ignores the flag and never ejects. The manifest shows the warning next to
   `media` and in both actions' confirmations (the confirm text is static, so it is worded for the eject case).
+- Live-test follow-ups (still 0.13.2): `virsh domname` takes only a domain id or UUID, never a name, so
+  `vmf_other_refs` now compares the `list --all --name` output with the VM's own name directly; the VM being deleted
+  is no longer counted as "another virtual machine" (which kept every file). The fake virsh rejects a name for
+  `domname`, and a two-VM delete test plus a real-fixture delete replay cover it. The eject note is carried in
+  `VMF_MEDIA_NOTE` instead of a command substitution, so the revert/create result always names the ejected disc and
+  its put-back (the live run lost the note on BusyBox ash). BUG 3: the post-revert referenced set protects every
+  path a snapshot XML names (a `<disks>` entry is `soft` only for the invariant's "need not exist" check, never for
+  "may be deleted"), the soft files that existed are checked again after the trash move and the whole batch is
+  restored if one is missing, and the result says "Kept N overlay files that a snapshot still names." The fake
+  rewrites the reverted snapshot's `<disks>` to the live overlay like libvirt 12.2; the test keeps the s2-named pair,
+  removes an older unreferenced pair and finds nothing missing. The live overlay libvirt discards on a revert is
+  already gone before the cleanup runs (fixture step 05); the cleanup does not delete it.
 - **Not tested live in this PR**: the sequence still has to run on a real Unraid libvirt 12.2 host. A running VM
   keeps one cdrom overlay until power-off, overlay names keep libvirt's timestamps, and the eject trial is
   experimental.

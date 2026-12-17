@@ -121,7 +121,7 @@ shift 2
 cmd=$1; shift
 W="${root}"
 case "$cmd" in
-  domname) echo vfix ;;
+  domname) case "$1" in b8b78ee2-50c9-49ec-ade2-82f76d0b16c9|7) echo vfix ;; *) echo "error: failed to get domain '$1'" >&2; exit 1 ;; esac ;;
   list) echo vfix ;;
   dumpxml) if [ "$1" = --inactive ]; then cat "$W/dumpxml.inactive.xml"; else cat "$W/dumpxml.live.xml"; fi ;;
   snapshot-list) cat "$W/snapshots.txt" ;;
@@ -237,6 +237,43 @@ describe('the libvirt 12.2 fixtures, replayed', () => {
     expect(invariant(w).status).toBe(0);
   });
 
+  it('delete: the VM is not in its own other-domain set, and its files are removable while the base ISO is kept', () => {
+    const w = replay('04-after-s2-live');
+    const others = shell(w, `vmf_other_refs '${UUID}' "$TMPDIR/others" && cat "$TMPDIR/others"`);
+    expect(others.status, others.stderr).toBe(0);
+    expect(others.stdout.trim()).toBe('');
+    const r = shell(w, `
+vmf_referenced '${UUID}' "$TMPDIR/refs" "$TMPDIR/errs" || exit 1
+vmf_other_refs '${UUID}' "$TMPDIR/others" || exit 1
+vmf_media_sources '${UUID}' "$TMPDIR/media"
+vmf_stems "$TMPDIR/refs" > "$TMPDIR/stems"
+vmf_snapshot_names '${UUID}' > "$TMPDIR/snaps"
+while IFS='|' read -r p c; do
+  case "$c" in fw) continue ;; esac
+  [ -e "$p" ] || continue
+  case "$p" in
+    '${w.folder}'/*) echo "delete|$p" ;;
+    *)
+      if [ "$(stat -c %u "$p" 2>/dev/null)" = "$(vmf_root_uid)" ] &&
+        vmf_media_overlay "$p" "$TMPDIR/media" &&
+        vmf_overlay_name "$(basename "$p")" "$TMPDIR/stems" "$TMPDIR/snaps"; then
+        echo "delete|$p"
+      else
+        echo "keep|$p"
+      fi ;;
+  esac
+done < "$TMPDIR/refs"
+`);
+    expect(r.status, r.stderr).toBe(0);
+    const lines = r.stdout.split('\n').filter(Boolean);
+    expect(lines).toContain('delete|' + w.translate('/mnt/user/domains/vfix/vdisk1.qcow2'));
+    expect(lines).toContain('delete|' + w.translate('/mnt/user/domains/vfix/vdisk1.s1.qcow2'));
+    expect(lines).toContain('delete|' + w.translate('/mnt/user/domains/vfix/vdisk1.s1.s2.qcow2'));
+    expect(lines).toContain('delete|' + w.translate('/mnt/user/domains/vfix/vdisk1.s1.s2.mem'));
+    expect(lines).toContain('delete|' + w.translate('/mnt/user/isos/alpine-virt.1797516155'));
+    expect(lines).toContain('keep|' + w.translate('/mnt/user/isos/alpine-virt.iso'));
+  });
+
   it('step 06: the definition names a missing disk, so the invariant fails and the three stray files stay put', () => {
     const w = replay('06-after-revert-s2-off');
     const refs = referenced(w);
@@ -254,6 +291,8 @@ describe('the libvirt 12.2 fixtures, replayed', () => {
       w.translate('/mnt/user/isos/alpine-virt.1797516232'),
       w.translate('/mnt/user/isos/alpine-virt.1797516273'),
     ].sort());
+    // The T3 disk is named only by s2's <disks> (soft); it is protected, not an orphan.
+    expect(orphansOf(pl)).not.toContain(w.translate('/mnt/user/domains/vfix/vdisk1.1797516273'));
   });
 });
 

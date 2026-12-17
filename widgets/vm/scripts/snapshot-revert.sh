@@ -69,7 +69,9 @@ fi
 _media_note=$_eject_note
 if [ "$media" = eject ] && [ -z "$_eject_note" ]; then
   trap 'vmf_media_insert "$id" "$folder" >/dev/null 2>&1' EXIT INT TERM
-  _media_note=$(vmf_media_eject "$id" "$folder")
+  VMF_MEDIA_NOTE=''
+  vmf_media_eject "$id" "$folder" >/dev/null
+  _media_note=$VMF_MEDIA_NOTE
 fi
 
 # The snapshot's saved XML can name a cloud-init CD-ROM image that is gone, or a disk chain missing its base image.
@@ -112,8 +114,9 @@ fi
 
 _media_note=$(vmf_sentences "$_media_note")
 if [ "$media" = eject ]; then
-  _mn=$(vmf_media_insert "$id" "$folder")
-  _media_note=$(vmf_sentences "$_media_note $_mn")
+  VMF_MEDIA_NOTE=''
+  vmf_media_insert "$id" "$folder" >/dev/null
+  _media_note=$(vmf_sentences "$_media_note $VMF_MEDIA_NOTE")
 fi
 
 # `start_after=off` powers the VM off before the cleanup: libvirt then drops the cdrom overlay from the definition, so
@@ -144,16 +147,75 @@ if ! _inv=$(vmf_invariant "$_refs" "$_errs"); then
   fail "Reverted $vm_name to $snapshot, but $_inv, so no overlay file was removed. The VM may not start; check its disks before starting it."
 fi
 rm -f "$_errs"
+# A file a snapshot's <disks> list still names is `soft`: the invariant lets it be missing (libvirt may have discarded
+# it), but the cleanup must never move it, and a soft file that existed before the move must still exist afterwards.
+_soft=$(mktemp 2>/dev/null) || _soft=''
+_soft_exist=''
+if [ -n "$_soft" ]; then
+  awk -F'|' '$2 == "soft" { print $1 }' "$_refs" > "$_soft"
+  _soft_exist=$(mktemp 2>/dev/null) || _soft_exist=''
+  if [ -n "$_soft_exist" ]; then
+    while IFS= read -r _sp; do
+      [ -n "$_sp" ] || continue
+      $S test -e "$_sp" 2>/dev/null && printf '%s\n' "$_sp"
+    done < "$_soft" > "$_soft_exist"
+  fi
+fi
 
-_others=$(mktemp 2>/dev/null) || { rm -f "$_refs"; fail 'cannot create a temporary file'; }
-_plan=$(mktemp 2>/dev/null) || { rm -f "$_refs" "$_others"; fail 'cannot create a temporary file'; }
+# Every file a snapshot XML names (all classes): the cleanup keeps an existing overlay a snapshot still names and says
+# how many it kept. This is the post-revert state, so a file libvirt discarded is already gone and is not counted.
+_snaprefs=''
+_snaprefs_paths=''
+_snapnames=$(mktemp 2>/dev/null) || _snapnames=''
+_snapxml=$(mktemp 2>/dev/null) || _snapxml=''
+if [ -n "$_snapnames" ] && [ -n "$_snapxml" ]; then
+  vmf_snapshot_names "$id" > "$_snapnames"
+  _snaprefs=$(mktemp 2>/dev/null) || _snaprefs=''
+  if [ -n "$_snaprefs" ]; then
+    while IFS= read -r _sn; do
+      [ -n "$_sn" ] || continue
+      run $virsh_cmd snapshot-dumpxml "$id" "$_sn" 2>/dev/null | sed 's/></>\
+</g' > "$_snapxml"
+      vmf_xml_files "$_snapxml" >> "$_snaprefs"
+    done < "$_snapnames"
+    _snaprefs_paths=$(mktemp 2>/dev/null) || _snaprefs_paths=''
+    [ -z "$_snaprefs_paths" ] || cut -d'|' -f1 "$_snaprefs" | sed '/^$/d' | sort -u > "$_snaprefs_paths"
+  fi
+fi
+rm -f "$_snapnames" "$_snapxml"
+
+_others=$(mktemp 2>/dev/null) || { rm -f "$_refs" "$_soft" "$_soft_exist" "$_snaprefs" "$_snaprefs_paths"; fail 'cannot create a temporary file'; }
+_plan=$(mktemp 2>/dev/null) || { rm -f "$_refs" "$_others" "$_soft" "$_soft_exist" "$_snaprefs" "$_snaprefs_paths"; fail 'cannot create a temporary file'; }
 _orphan_note=''
+_named_note=''
 if ! have qemu-img; then
   _orphan_note='qemu-img is not installed, so no overlay file was removed.'
 elif ! vmf_other_refs "$id" "$_others"; then
   _orphan_note='The other virtual machines could not be listed, so no overlay file was removed.'
 else
   vmf_plan "$id" "$folder" "$_refs" "$_others" "$_plan"
+  if [ -n "$_snaprefs_paths" ] && [ -s "$_snaprefs_paths" ]; then
+    _orphans=$(mktemp 2>/dev/null) || _orphans=''
+    if [ -n "$_orphans" ]; then
+      awk -F'|' '$1 == "orphan" { print $2 }' "$_plan" > "$_orphans"
+      _named=0
+      while IFS= read -r _sp; do
+        [ -n "$_sp" ] || continue
+        $S test -e "$_sp" 2>/dev/null || continue
+        grep -Fxq -- "$_sp" "$_orphans" 2>/dev/null && continue
+        _info=$(vmf_qemu_info "$_sp" 2>/dev/null) || continue
+        [ "${_info%%|*}" = qcow2 ] || continue
+        [ -n "${_info#*|}" ] || continue
+        _named=$((_named + 1))
+      done < "$_snaprefs_paths"
+      if [ "$_named" -eq 1 ]; then
+        _named_note='Kept 1 overlay file that a snapshot still names.'
+      elif [ "$_named" -gt 1 ]; then
+        _named_note="Kept $_named overlay files that a snapshot still names."
+      fi
+      rm -f "$_orphans"
+    fi
+  fi
   _count=$(awk -F'|' '$1 == "orphan"' "$_plan" | wc -l | tr -d ' ')
   if [ "$_count" -eq 0 ]; then
     _orphan_note='No stray overlay files were left behind.'
@@ -179,6 +241,16 @@ else
       if [ "$_ok" = true ]; then
         _blk=$(vmf_check_inactive "$id") || _ok=false
       fi
+      if [ "$_ok" = true ] && [ -n "$_soft_exist" ] && [ -s "$_soft_exist" ]; then
+        while IFS= read -r _sp; do
+          [ -n "$_sp" ] || continue
+          if ! $S test -e "$_sp" 2>/dev/null; then
+            _ok=false
+            _inv2="$_sp is named by a snapshot but is missing after the move"
+            break
+          fi
+        done < "$_soft_exist"
+      fi
       if [ "$_ok" != true ]; then
         _rest=$(vmf_trash_restore "$_trash")
         _orphan_note="The $_count stray overlay files were put back because the check after moving them failed (${_inv2:-the inactive definition names a missing file}${_blk:+; $_blk})."
@@ -197,7 +269,7 @@ else
     fi
   fi
 fi
-rm -f "$_refs" "$_others" "$_plan"
+rm -f "$_refs" "$_others" "$_plan" "$_soft" "$_soft_exist" "$_snaprefs" "$_snaprefs_paths"
 
 # A revert creates a new overlay and, like a snapshot, saves only one level of the backing chain (see snap_pin_chain).
 _pin_note=''
@@ -222,4 +294,4 @@ case "$(norm_state "$(lv_state "$id")")" in
 esac
 
 printf 'DONE Reverted %s to %s. %s\n' "$vm_name" "$snapshot" \
-  "$(vmf_sentences "$_state_note $_orphan_note $_repair_note $_media_note $_cdrom_note $_pin_note")"
+  "$(vmf_sentences "$_state_note $_orphan_note $_named_note $_repair_note $_media_note $_cdrom_note $_pin_note")"
