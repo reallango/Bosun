@@ -3890,6 +3890,43 @@ ${extra}`;
     expect(fs.existsSync(auto)).toBe(false);
   });
 
+  it.skipIf(!hasSh)('removes the exact template of a removed container, even after Unraid rewrote it', () => {
+    const docker = (exists: boolean) => `case "$*" in 'inspect --type container '*) exit ${exists ? 0 : 1} ;; esac`;
+    fake(docker(false));
+    fs.writeFileSync(tpl(), '<!-- bosun-managed template: written by Bosun -->\n<Container><Name>web</Name></Container>\n');
+    run('container_remove.sh', { name: NAME, volumes: 'false' }, ur.env);
+    expect(fs.existsSync(tpl())).toBe(false);
+
+    // Unraid's own Docker tab rewrites the template without the Bosun marker; the file is still ours.
+    fs.writeFileSync(tpl(), '<Container version="2"><Name>web</Name><Repository>nginx:1</Repository></Container>\n');
+    run('container_remove.sh', { name: NAME, volumes: 'false' }, ur.env);
+    expect(fs.existsSync(tpl())).toBe(false);
+  });
+
+  it.skipIf(!hasSh)("leaves a user's own template of another name alone, and never a live container's", () => {
+    const docker = (exists: boolean) => `case "$*" in 'inspect --type container '*) exit ${exists ? 0 : 1} ;; esac`;
+    fake(docker(false));
+    const own = path.join(ur.templates, 'my-app.xml');
+    fs.writeFileSync(own, '<Container><Name>app</Name></Container>\n');
+    run('container_remove.sh', { name: 'cu-app', volumes: 'false' }, ur.env);
+    expect(fs.existsSync(own)).toBe(true);
+    expect(fs.existsSync(path.join(ur.templates, 'my-cu-app.xml'))).toBe(false);
+
+    fake(docker(true));
+    const live = path.join(ur.templates, 'my-live.xml');
+    fs.writeFileSync(live, '<Container><Name>live</Name></Container>\n');
+    run('container_remove.sh', { name: 'live', volumes: 'false' }, ur.env);
+    expect(fs.existsSync(live)).toBe(true);
+  });
+
+  it.skipIf(!hasSh)('refuses a name with a slash instead of following it out of templates-user', () => {
+    fake(`case "$*" in 'inspect --type container '*) exit 1 ;; esac`);
+    fs.writeFileSync(tpl(), '<Container><Name>web</Name></Container>\n');
+    const r = parseScriptOutput(run('container_remove.sh', { name: '../my-web', volumes: 'false' }, ur.env).stdout);
+    expect(r.error).toBe('invalid container name');
+    expect(fs.existsSync(tpl())).toBe(true);
+  });
+
   /** `inspect.sh` for a container Unraid manages: its facts, the image's, and the label the script asks for first. */
   const fakeUnraidInspect = (facts: string[], managed = 'dockerman') => {
     fs.writeFileSync(path.join(bin, 'c.txt'), facts.join('\n') + '\n');
@@ -4350,14 +4387,21 @@ esac`);
   });
 
   it.skipIf(!hasSh)('removes only the template it wrote when the container is removed', () => {
-    fake('exit 0');
+    const gone = `case "$*" in 'inspect --type container '*) exit 1 ;; *) exit 0 ;; esac`;
+    fake(gone);
     fs.writeFileSync(tpl(), '<!-- bosun-managed template -->');
     run('container_remove.sh', { name: NAME, volumes: 'false' }, ur.env);
     expect(fs.existsSync(tpl())).toBe(false);
+    // Unraid's own Docker tab rewrote the template (no marker): the file is still the one Bosun made for this name.
     fs.writeFileSync(tpl(), '<Container/>');
     run('container_remove.sh', { name: NAME, volumes: 'false' }, ur.env);
-    expect(fs.existsSync(tpl())).toBe(true);
-    fs.unlinkSync(tpl());
+    expect(fs.existsSync(tpl())).toBe(false);
+    // Another container's template is never touched.
+    const other = path.join(ur.templates, 'my-other.xml');
+    fs.writeFileSync(other, '<Container/>');
+    run('container_remove.sh', { name: NAME, volumes: 'false' }, ur.env);
+    expect(fs.existsSync(other)).toBe(true);
+    fs.unlinkSync(other);
   });
 
   it.skipIf(!hasSh)('tells Unraid the new digest after an update, and only on Unraid', () => {
@@ -4429,7 +4473,7 @@ exec "$@"`}
 
   it.skipIf(!hasSh)('removes the template and the autostart entry through sudo, in place', () => {
     fakeSudo();
-    fake('exit 0');
+    fake(`case "$*" in 'inspect --type container '*) exit 1 ;; *) exit 0 ;; esac`);
     fs.writeFileSync(tpl(), '<!-- bosun-managed template -->');
     const auto = path.join(home, 'unraid-autostart');
     fs.writeFileSync(auto, `other\n${NAME} 5\n`);
@@ -4441,7 +4485,7 @@ exec "$@"`}
     expect(fs.statSync(auto).ino).toBe(before.ino);
     expect(fs.statSync(auto).mode & 0o777).toBe(0o600);
     const lines = sudoCalls();
-    expect(lines).toContain(`SUDO -n grep -q bosun-managed template ${sp(tpl())}`);
+    expect(lines).toContain(`SUDO -n test -f ${sp(tpl())}`);
     expect(lines).toContain(`SUDO -n rm -f ${sp(tpl())}`);
     expect(lines).toContain(`SUDO -n sh -c cat > "$1" sh ${sp(auto)}`);
   });

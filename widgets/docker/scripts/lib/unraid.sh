@@ -472,11 +472,18 @@ unraid_write_template() {
 }
 
 # Delete the template of a container this code made (one Unraid took over is kept).
+# Remove the template Bosun made for a container that is gone: exactly <templates-user>/my-<name>.xml, nothing else.
+# The marker cannot be the test: once the container is edited in Unraid's own Docker tab, Unraid rewrites the template and
+# the marker is gone, but the file is still Bosun's. The name is validated (no slash, no leading dot, no "..") and the
+# container must no longer exist, so a template of a live container or of another container is never touched.
 unraid_remove_template() {
   is_unraid || return 0
-  _file="$UNRAID_TEMPLATES/my-$1.xml"
   case "$1" in ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9_.-]*) return 0 ;; esac
-  if uprv test -f "$_file" 2>/dev/null && uprv grep -q "$UNRAID_MARK" "$_file" 2>/dev/null; then uprv rm -f "$_file" 2>/dev/null; fi
+  [ "${#1}" -le 128 ] || return 0
+  $D inspect --type container "$1" >/dev/null 2>&1 && return 0
+  _file="$UNRAID_TEMPLATES/my-$1.xml"
+  uprv test -f "$_file" 2>/dev/null || return 0
+  uprv rm -f "$_file" 2>/dev/null
 }
 
 # An image reference the way Docker and Unraid compare it: no docker.io/ or library/ prefix, and an explicit tag.
