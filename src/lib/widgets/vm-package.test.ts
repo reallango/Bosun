@@ -196,12 +196,12 @@ describe('the vm package manifest', () => {
   const actions = spec?.actions ?? [];
   const action = (id: string) => actions.find(a => a.id === id);
 
-  it('validates, is version 0.13.1 for widget API level 29, and declares its permissions', () => {
+  it('validates, is version 0.13.2 for widget API level 29, and declares its permissions', () => {
     expect(errors).toEqual([]);
     expect(packages).toHaveLength(1);
     const m = packages[0].manifest;
     expect(m.id).toBe('vm');
-    expect(m.version).toBe('0.13.1');
+    expect(m.version).toBe('0.13.2');
     expect(m.requires?.api).toBe(29);
     expect(m.permissions.map(p => [p.id, p.defaultLevel])).toEqual([
       ['vm.view', 'viewer'], ['vm.scan', 'operator'], ['vm.control', 'operator'], ['vm.force', 'admin'], ['vm.snapshot', 'operator'],
@@ -472,6 +472,18 @@ function Invoke-CimMethod {
       { field: 'revertible', equals: true },
     ] });
     expect(action('snapshot_delete')?.confirm?.destructive).toBe(true);
+    for (const id of ['snapshot_create', 'snapshot_revert']) {
+      const a = action(id)!;
+      expect(a.params.media).toMatchObject({ type: 'string', default: 'keep', values: ['keep', 'eject'] });
+      expect(a.params.media.description).toContain('EJECT THE CD-ROM');
+      expect(a.params.media.description).toContain('LOSE THE DISC');
+      expect(a.params.confirm_eject).toMatchObject({ type: 'string', default: 'no', values: ['yes', 'no'] });
+      expect(a.params.confirm_eject.description).toContain('confirm_eject=yes');
+      expect(a.confirm?.destructive).toBe(true);
+      expect(a.confirm?.text).toContain('EJECT THE CD-ROM');
+      expect(a.confirm?.text).toContain('LOSE THE DISC');
+    }
+
     expect(action('snapshot_delete_tree')?.confirm?.destructive).toBe(true);
     expect((action('snapshot_delete_tree')?.variants as Array<{ args?: Record<string, string> }>)[0].args)
       .toEqual({ children: 'literal:true' });

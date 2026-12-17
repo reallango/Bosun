@@ -11,7 +11,8 @@
 # checked again, and only then are the files deleted. When anything does not add up, nothing is deleted.
 #
 # `media=eject` is an experimental trial, off by default: a cdrom is ejected before the revert and put back afterwards
-# (a plain eject times out while the guest holds the tray lock, so --force is used).
+# (a plain eject times out while the guest holds the tray lock, so --force is used). It needs confirm_eject=yes when a
+# disc is attached; without it the script changes nothing and returns the warning.
 # The fragments (common.sh, libvirt_manage.sh, snapshot.sh, vmfiles.sh) are included above this comment by the package.
 fail() { printf 'ERROR: %s\n' "$*"; exit 1; }
 id=${BOSUN_PARAM_id:-}
@@ -19,6 +20,7 @@ backend=${BOSUN_PARAM_backend:-}
 snapshot=${BOSUN_PARAM_snapshot:-}
 start_after=${BOSUN_PARAM_start_after:-as-taken}
 media=${BOSUN_PARAM_media:-keep}
+confirm_eject=${BOSUN_PARAM_confirm_eject:-no}
 access=${BOSUN_PARAM_access:-}
 [ "$access" = sudo ] || access=''
 
@@ -29,11 +31,24 @@ case "$snapshot" in [A-Za-z0-9]*) ;; *) fail 'invalid snapshot name' ;; esac
 case "$snapshot" in *[!A-Za-z0-9._[:space:]-]*) fail 'invalid snapshot name' ;; esac
 case "$start_after" in running|paused|off|as-taken) ;; *) fail 'start_after must be running, paused, off or as-taken' ;; esac
 case "$media" in ''|keep) media=keep ;; eject) ;; *) fail 'media must be keep or eject' ;; esac
+if [ "$media" = eject ]; then
+  case "$confirm_eject" in ''|no) confirm_eject=no ;; yes) ;; *) fail 'confirm_eject must be yes or no' ;; esac
+fi
 
 lv_ready || exit 1
 vm_name=$(lv_name "$id")
 [ -n "$vm_name" ] || fail 'this VM was not found; refresh the list'
 folder=$(lv_vm_dir "$vm_name")
+# The eject gate runs before anything changes: the guest loses the disc while it is out, so a bare media=eject is
+# refused with the warning until the caller confirms it. With nothing attached there is nothing to eject.
+_eject_note=''
+if [ "$media" = eject ]; then
+  if ! vmf_has_media "$id"; then
+    _eject_note='No CD-ROM was attached, so nothing was ejected.'
+  elif [ "$confirm_eject" != yes ]; then
+    fail "$(vmf_eject_warning revert)"
+  fi
+fi
 _tree=$(mktemp 2>/dev/null) || _tree=/tmp/bosun-snaprevert.$$
 snap_tree "$id" > "$_tree"
 if ! awk -F'|' -v n="$snapshot" '$1 == n { found = 1 } END { exit !found }' "$_tree"; then
@@ -51,11 +66,9 @@ if [ "$(snap_location "$id" "$snapshot")" = external ]; then
 fi
 
 # The trial eject must never run unless it was asked for; on any exit the recorded media is put back.
-if [ "$media" = eject ]; then
+_media_note=$_eject_note
+if [ "$media" = eject ] && [ -z "$_eject_note" ]; then
   trap 'vmf_media_insert "$id" "$folder" >/dev/null 2>&1' EXIT INT TERM
-fi
-_media_note=''
-if [ "$media" = eject ]; then
   _media_note=$(vmf_media_eject "$id" "$folder")
 fi
 

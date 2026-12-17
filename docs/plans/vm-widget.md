@@ -709,7 +709,7 @@ follows for guests that do not need one.
   and cloud-init seed are covered by stubs. Real hosts for the next pass: Hyper-V on Windows Server 2025 and Windows 11
   Pro, libvirt on Ubuntu 24.04.
 
-### Stage 3c revert cleanup (`widgets/vm` 0.13.1, 2026-12-17)
+### Stage 3c revert cleanup (`widgets/vm` 0.13.1-0.13.2, 2026-12-17)
 
 - External memory snapshots on libvirt 12.2 (Unraid 7.4.1, UEFI/pflash) leave `<disk>.<epoch>` and `<iso>.<epoch>`
   overlays behind on a revert, and a revert to an older snapshot discards the overlay of the state it leaves. The
@@ -723,6 +723,11 @@ follows for guests that do not need one.
   s2, revert running, revert off, delete. Every step checks that the referenced files exist, the definition is
   startable, both snapshots resolve, and only truly orphaned files are gone; the failure paths (invariant, redefine,
   missing qemu-img, another domain, a hard link with a referenced twin) are covered too.
+- The `media=eject` trial is gated by `confirm_eject` (yes/no, default no) on both `snapshot_create` and
+  `snapshot_revert`. With a disc attached, an unconfirmed eject changes nothing and returns the warning (EJECT THE
+  CD-ROM, LOSE THE DISC, best-effort, "Run again with confirm_eject=yes"); with nothing attached it proceeds and
+  says nothing was ejected; `media=keep` ignores the flag and never ejects. The manifest shows the warning next to
+  `media` and in both actions' confirmations (the confirm text is static, so it is worded for the eject case).
 - **Not tested live in this PR**: the sequence still has to run on a real Unraid libvirt 12.2 host. A running VM
   keeps one cdrom overlay until power-off, overlay names keep libvirt's timestamps, and the eject trial is
   experimental.

@@ -341,6 +341,12 @@ with a file is ejected before the operation (`change-media <vm> <target> --eject
 eject times out while the guest holds the tray) and the same file is put back afterwards (`--insert --config`, and
 `--live --config` when possible). The path is remembered in `.bosun-media-eject` in the VM folder. This is a trial
 and never runs unless asked.
+Ejecting needs `confirm_eject=yes` whenever a CD-ROM or ISO is attached: without it the script changes nothing and
+returns a warning that the action will EJECT THE CD-ROM and the guest will LOSE THE DISC, and that the disc is put
+back only on a best-effort basis. The same warning is in the `media` and `confirm_eject` descriptions and in both
+actions' confirmation dialogs (the manifest's confirm text is static, so it is worded for the eject case). With
+nothing attached, `media=eject` proceeds and says plainly that nothing was ejected. With `media=keep`,
+`confirm_eject` is ignored and nothing is ever ejected.
 
 Without `children`, an internal snapshot is deleted and its later snapshots are kept: libvirt reparents them, and an
 external snapshot with more than one child is refused with that reason. With `children` every descendant is removed

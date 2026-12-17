@@ -54,18 +54,15 @@ afterEach(() => {
   }
 });
 
-function baseDef(w: Omit<World, 'bin' | 'statePath' | 'log'>) {
-  return {
-    nvram: w.nvram,
-    loader: w.loader,
-    disks: [
-      { target: 'vda', device: 'disk', source: w.disk, format: 'qcow2', backing: null },
-      { target: 'sda', device: 'cdrom', source: w.iso, format: 'raw', backing: null },
-    ],
-  };
+function baseDef(w: Omit<World, 'bin' | 'statePath' | 'log'>, cdrom = true) {
+  const disks: Array<Record<string, unknown>> = [
+    { target: 'vda', device: 'disk', source: w.disk, format: 'qcow2', backing: null },
+  ];
+  if (cdrom) disks.push({ target: 'sda', device: 'cdrom', source: w.iso, format: 'raw', backing: null });
+  return { nvram: w.nvram, loader: w.loader, disks };
 }
 
-function makeWorld(opts: { running?: boolean } = {}): World {
+function makeWorld(opts: { running?: boolean; cdrom?: boolean } = {}): World {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-flow-'));
   worlds.push(root);
   const bin = path.join(root, 'bin');
@@ -90,7 +87,7 @@ function makeWorld(opts: { running?: boolean } = {}): World {
     root, bin, statePath: path.join(root, 'state.json'), folder, isos, disk, iso, nvram, loader,
     uid: typeof process.getuid === 'function' ? process.getuid() : 0, log: path.join(root, 'calls.log'),
   };
-  const def = baseDef(w);
+  const def = baseDef(w, opts.cdrom !== false);
   const state = {
     uuid: UUID,
     name: 'vfix',
@@ -295,15 +292,87 @@ describe('the orphan rule', () => {
 });
 
 describe('the experimental media trial', () => {
-  it('never ejects the CD-ROM unless media=eject is asked for', () => {
+  const create = (w: World, name: string, media: string, confirm: string) =>
+    runVm(w, 'snapshot-create.sh', {
+      backend: 'libvirt', id: UUID, name, description: '', memory: 'true', keep_last: '', media, confirm_eject: confirm, access: '',
+    });
+  const revert = (w: World, snapshot: string, media: string, confirm: string) =>
+    runVm(w, 'snapshot-revert.sh', {
+      backend: 'libvirt', id: UUID, snapshot, start_after: 'as-taken', media, confirm_eject: confirm, access: '',
+    });
+  const log = (w: World) => fs.readFileSync(w.log, 'utf8');
+  const mutations = (w: World) => log(w).split('\n').filter(l => / (snapshot-revert|snapshot-create|snapshot-create-as|change-media|destroy|undefine|snapshot-delete)\b/.test(l));
+
+  it('refuses media=eject without confirm_eject and changes nothing', () => {
     const w = makeWorld({ running: true });
-    let r = runVm(w, 'snapshot-create.sh', { backend: 'libvirt', id: UUID, name: 's1', description: '', memory: 'true', keep_last: '', media: 'keep', access: '' });
+    let r = create(w, 's1', 'keep', 'no');
     expect(r.status, r.stdout + r.stderr).toBe(0);
-    expect(fs.readFileSync(w.log, 'utf8')).not.toContain('change-media');
     fs.writeFileSync(w.log, '');
-    r = runVm(w, 'snapshot-create.sh', { backend: 'libvirt', id: UUID, name: 's2', description: '', memory: 'true', keep_last: '', media: 'eject', access: '' });
-    expect(r.status, r.stdout + r.stderr).toBe(0);
-    expect(fs.readFileSync(w.log, 'utf8')).toContain('change-media');
+    r = revert(w, 's1', 'eject', 'no');
+    expect(r.status).not.toBe(0);
+    expect(r.stdout).toContain('EJECT THE CD-ROM');
+    expect(r.stdout).toContain('LOSE THE DISC');
+    expect(r.stdout).toContain('Run again with confirm_eject=yes');
+    expect(mutations(w)).toEqual([]);
+    expect(stateOf(w).domains.vfix.current).toBe('s1');
     expect(fs.existsSync(path.join(w.folder, '.bosun-media-eject'))).toBe(false);
+
+    fs.writeFileSync(w.log, '');
+    r = create(w, 's2', 'eject', 'no');
+    expect(r.status).not.toBe(0);
+    expect(r.stdout).toContain('EJECT THE CD-ROM');
+    expect(r.stdout).toContain('LOSE THE DISC');
+    expect(mutations(w)).toEqual([]);
+    expect(Object.keys(stateOf(w).domains.vfix.snapshots)).toEqual(['s1']);
+  });
+
+  it('ejects and puts the disc back with confirm_eject=yes', () => {
+    const w = makeWorld({ running: true });
+    let r = create(w, 's1', 'keep', 'no');
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    fs.writeFileSync(w.log, '');
+    r = revert(w, 's1', 'eject', 'yes');
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toContain('Ejected the CD-ROM ' + w.iso);
+    expect(r.stdout).toContain('Put the CD-ROM ' + w.iso + ' back.');
+    expect(log(w)).toMatch(/change-media .*--eject/);
+    expect(log(w)).toMatch(/change-media .*--insert/);
+
+    fs.writeFileSync(w.log, '');
+    r = create(w, 's2', 'eject', 'yes');
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toContain('Ejected the CD-ROM ' + w.iso);
+    expect(r.stdout).toContain('Put the CD-ROM ' + w.iso + ' back.');
+    expect(log(w)).toMatch(/change-media .*--eject/);
+    expect(log(w)).toMatch(/change-media .*--insert/);
+  });
+
+  it('proceeds and says nothing was ejected when no CD-ROM is attached', () => {
+    const w = makeWorld({ running: true, cdrom: false });
+    let r = create(w, 's1', 'eject', 'no');
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toContain('No CD-ROM was attached, so nothing was ejected.');
+    expect(log(w)).not.toContain('change-media');
+    fs.writeFileSync(w.log, '');
+    r = revert(w, 's1', 'eject', 'no');
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).toContain('No CD-ROM was attached, so nothing was ejected.');
+    expect(log(w)).not.toContain('change-media');
+  });
+
+  it('never ejects with media=keep, whatever confirm_eject says', () => {
+    const w = makeWorld({ running: true });
+    for (const confirm of ['yes', 'no']) {
+      fs.writeFileSync(w.log, '');
+      const r = create(w, 'keep-' + confirm, 'keep', confirm);
+      expect(r.status, r.stdout + r.stderr).toBe(0);
+      expect(r.stdout).not.toContain('Ejected the CD-ROM');
+      expect(log(w)).not.toContain('change-media');
+    }
+    fs.writeFileSync(w.log, '');
+    const r = revert(w, 'keep-yes', 'keep', 'yes');
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(r.stdout).not.toContain('Ejected the CD-ROM');
+    expect(log(w)).not.toContain('change-media');
   });
 });

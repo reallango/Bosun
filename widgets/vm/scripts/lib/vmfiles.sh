@@ -290,6 +290,20 @@ vmf_media_sources() {
   rm -f "$_vmf_out.xml"
 }
 
+# 0 when at least one cdrom/floppy of this VM has a file (the same detection as vmf_media_eject).
+vmf_has_media() {
+  _vmf_t=$(mktemp 2>/dev/null) || return 1
+  vmf_media_sources "$1" "$_vmf_t" 2>/dev/null || : > "$_vmf_t"
+  if [ -s "$_vmf_t" ]; then rm -f "$_vmf_t"; return 0; fi
+  rm -f "$_vmf_t"
+  return 1
+}
+
+# The warning an eject needs. $1 is the operation word (`revert` or `snapshot`).
+vmf_eject_warning() {
+  printf 'media=eject will EJECT THE CD-ROM before the %s and THE GUEST WILL LOSE THE DISC; the disc is put back afterwards only on a best-effort basis. Nothing was changed. Run again with confirm_eject=yes to confirm.' "$1"
+}
+
 # The targets of those drives (for repairing a snapshot's `<disks>` list).
 vmf_media_targets() {
   _vmf_t=$(mktemp 2>/dev/null) || return 1
@@ -690,7 +704,7 @@ vmf_live_media_overlay() {
 }
 
 # Eject the media of a VM (experimental `media=eject`), remembering each file in <folder>/.bosun-media-eject. A plain
-# eject times out while the guest holds the tray lock, so --force is used. Prints a note for each drive that failed.
+# eject times out while the guest holds the tray lock, so --force is used. Prints a note for each drive.
 vmf_media_eject() {
   _vmf_id=$1; _vmf_folder=$2
   _vmf_list=$(mktemp 2>/dev/null) || return 0
@@ -714,14 +728,18 @@ vmf_media_eject() {
         _vmf_done=true
       fi
     fi
-    [ "$_vmf_done" = true ] || _vmf_note="$_vmf_note The media drive $_vmf_t could not be ejected."
+    if [ "$_vmf_done" = true ]; then
+      _vmf_note="$_vmf_note Ejected the CD-ROM $_vmf_p."
+    else
+      _vmf_note="$_vmf_note The media drive $_vmf_t could not be ejected."
+    fi
   done < "$_vmf_list"
   rm -f "$_vmf_list"
   printf '%s' "$_vmf_note"
 }
 
 # Put the media back on the files recorded by vmf_media_eject. `--live --config` when the VM is running, otherwise
-# `--config`. Prints a note for each drive that failed.
+# `--config`. Prints a note for each drive.
 vmf_media_insert() {
   _vmf_id=$1; _vmf_folder=$2
   _vmf_file="$_vmf_folder/.bosun-media-eject"
@@ -741,7 +759,11 @@ vmf_media_insert() {
         _vmf_done=true
       fi
     fi
-    [ "$_vmf_done" = true ] || _vmf_note="$_vmf_note The media drive $_vmf_t could not be given $_vmf_p back."
+    if [ "$_vmf_done" = true ]; then
+      _vmf_note="$_vmf_note Put the CD-ROM $_vmf_p back."
+    else
+      _vmf_note="$_vmf_note The media drive $_vmf_t could not be given $_vmf_p back."
+    fi
   done < "$_vmf_file"
   rm -f "$_vmf_file"
   printf '%s' "$_vmf_note"
