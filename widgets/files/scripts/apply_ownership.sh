@@ -75,7 +75,12 @@ elif [ -n "$owner_user" ]; then chown_spec="$owner_user"
 elif [ -n "$owner_group" ]; then chown_spec=":$owner_group"
 fi
 chown_reason=
-[ -n "$chown_spec" ] && [ "$sudo_ok" != true ] && chown_reason="passwordless sudo is not available to the service account"
+# Resolve a custom owner before touching any item, so a typo fails once with a plain message instead of once per file.
+if [ -n "$owner_user" ] && command -v id >/dev/null 2>&1 && ! id -u "$owner_user" >/dev/null 2>&1; then
+  chown_reason="the user \"$owner_user\" does not exist on this host"
+elif [ -n "$chown_spec" ] && [ "$sudo_ok" != true ]; then
+  chown_reason="passwordless sudo is not available to the service account"
+fi
 
 files=0
 dirs=0
@@ -125,8 +130,8 @@ apply_one() {
       else
         failed=$((failed + 1)); chown_failed=$((chown_failed + 1))
         case "$_err" in
-          *"invalid user"*|*"unknown user"*) fail_reason="the user \"$owner_user\" does not exist" ;;
-          *"invalid group"*|*"unknown group"*) fail_reason="the group \"$owner_group\" does not exist" ;;
+          *"invalid user"*|*"unknown user"*) fail_reason="the user \"$owner_user\" does not exist on this host" ;;
+          *"invalid group"*|*"unknown group"*) fail_reason="the group \"$owner_group\" does not exist on this host" ;;
           *) [ -n "$fail_reason" ] || fail_reason="chown failed" ;;
         esac
       fi
@@ -192,12 +197,17 @@ fi
 
 warning=
 if [ -n "$chown_reason" ] && [ -n "$chown_spec" ]; then
-  warning="Created, but ownership was not applied: $chown_reason"
+  warning="Ownership was not applied: $chown_reason"
   [ "$changed" -gt 0 ] && warning="$warning (the permissions this account could change were applied)"
+  [ "$chmod_failed" -gt 0 ] && warning="$warning; permissions were not applied: chmod failed"
 elif [ "$chown_failed" -gt 0 ] && [ "$chowned" -eq 0 ]; then
-  warning="Created, but ownership was not applied: ${fail_reason:-chown failed}"
-elif [ "$chown_failed" -gt 0 ] || [ "$chmod_failed" -gt 0 ]; then
+  warning="Ownership was not applied: ${fail_reason:-chown failed}"
+  [ "$chmod_failed" -gt 0 ] && warning="$warning; permissions were not applied: chmod failed"
+elif [ "$chown_failed" -gt 0 ]; then
   warning="Ownership was applied to $chowned item(s), but $failed change(s) failed: ${fail_reason:-unknown reason}"
+  [ "$chmod_failed" -gt 0 ] && warning="$warning; permissions were not applied: chmod failed"
+elif [ "$chmod_failed" -gt 0 ]; then
+  warning="Permissions were not applied: chmod failed"
 fi
 if [ -z "$warning" ] && [ "$changed" -eq 0 ] && [ "$skipped" -gt 0 ] && [ "$wrote_as" = shell ]; then
   msg="Ownership not changed: no item was owned by the account that wrote it"

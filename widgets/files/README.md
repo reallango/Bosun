@@ -81,10 +81,10 @@ value; only absent keys take the new default.
   child on another device is skipped. `find -P`/`-xdev` style POSIX options are not needed because the walk is a plain
   `sh` loop; `chown -h` never follows a link and `chmod` is skipped for links.
 - Owner and group names must match `^[A-Za-z0-9_.-]{1,32}$`; modes must be 3 or 4 octal digits. The setuid bit
-  (`4xxx`, `6xxx`, `7xxx`) is refused. Setgid and sticky are allowed on folders only.
+  (`4xxx`, `5xxx`, `6xxx`, `7xxx`) is refused. Setgid and sticky are allowed on folders only.
 - The audit entry records the counts, owner, group and modes, never file contents.
 - If sudo, the user or the group is missing, the write still succeeds and the result carries a clear warning such as
-  `Created, but ownership was not applied: ...`.
+  `Created file g.txt. Ownership was not applied: the user "ghostuser" does not exist on this host.`
 
 ### Windows
 

@@ -160,19 +160,21 @@ describe('runPostStep', () => {
     stored({ ownershipMode: 'custom', ownerUser: 'nobody', ownerGroup: 'users' });
     runScript.mockResolvedValue({
       success: true, exitCode: 0, stderr: '',
-      stdout: '{"ok":true,"applied":false,"files":1,"dirs":0,"changed":0,"failed":1,"message":"Ownership not changed","warning":"Created, but ownership was not applied: the user \\"nobody\\" does not exist"}\n',
+      stdout: '{"ok":true,"applied":false,"files":1,"dirs":0,"changed":0,"failed":1,"message":"Ownership not changed","warning":"Ownership was not applied: the user \\"nobody\\" does not exist on this host"}\n',
     });
     const result = await runPostStep({ serverId: 's1', loaded, action, success: true, stdout: '{"touched":["/a"]}' });
-    expect(result?.warning).toBe('Created, but ownership was not applied: the user "nobody" does not exist');
+    expect(result?.warning).toBe('Ownership was not applied: the user "nobody" does not exist on this host');
     expect(result?.message).toBe(result?.warning);
-    expect(result?.audit).toMatchObject({ script: 'apply_ownership', failed: 1, warning: expect.stringContaining('Created, but ownership was not applied') });
+    expect(appendPostMessage('Created file g.txt', result))
+      .toBe('Created file g.txt. Ownership was not applied: the user "nobody" does not exist on this host');
+    expect(result?.audit).toMatchObject({ script: 'apply_ownership', failed: 1, warning: expect.stringContaining('Ownership was not applied') });
   });
 
   it('turns a crashed post script into a warning', async () => {
     stored({ ownershipMode: 'custom' });
     runScript.mockResolvedValue({ success: false, exitCode: 1, stderr: 'ERROR: chmod failed\n', stdout: '' });
     const result = await runPostStep({ serverId: 's1', loaded, action, success: true, stdout: '{"touched":["/a"]}' });
-    expect(result?.warning).toContain('Created, but ownership was not applied: ERROR: chmod failed');
+    expect(result?.warning).toContain('Ownership was not applied: ERROR: chmod failed');
   });
 });
 
@@ -184,5 +186,13 @@ describe('appendPostMessage', () => {
       .toBe('Saved a.txt. Ownership set');
     expect(appendPostMessage(null, { message: 'Ownership set', warning: null, audit: {} })).toBe('Ownership set');
     expect(appendPostMessage('Saved', null)).toBe('Saved');
+  });
+
+  it('shows a missing owner plainly after the action message', () => {
+    expect(appendPostMessage('Created file g.txt', {
+      message: 'Ownership was not applied: the user "ghostuser" does not exist on this host',
+      warning: 'Ownership was not applied: the user "ghostuser" does not exist on this host',
+      audit: {},
+    })).toBe('Created file g.txt. Ownership was not applied: the user "ghostuser" does not exist on this host');
   });
 });

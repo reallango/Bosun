@@ -192,7 +192,7 @@ export async function runPostStep(input: PostStepInput): Promise<PostStepResult 
       const body = lastJsonObject(r.stdout);
       if (!r.success && !body) {
         const detail = r.stderr.trim().split('\n').filter(Boolean).pop() || `exit ${r.exitCode}`;
-        warning = `Created, but ownership was not applied: ${detail.slice(0, 240)}`;
+        warning = `Ownership was not applied: ${detail.slice(0, 240)}`;
         return { message: warning, warning, audit: auditOf(post.script, null, { ...extra, ...totals, error: detail.slice(0, 240) }) };
       }
       if (!body || body.skipped === true) continue;
@@ -209,7 +209,7 @@ export async function runPostStep(input: PostStepInput): Promise<PostStepResult 
     }
     if (skippedAll) return { message: null, warning: null, audit: auditOf(post.script, null, extra) };
     if (touched.truncated) {
-      const more = `only the first ${MAX_POST_TOUCHED} destinations were considered`;
+      const more = `Ownership was applied to only the first ${MAX_POST_TOUCHED} destinations`;
       warning = warning ? `${warning}; ${more}` : more;
     }
     const aggregate: Record<string, unknown> = { ...(first ?? {}), ...totals, ...flags, applied, ...(warning ? { warning } : {}) };
@@ -220,7 +220,7 @@ export async function runPostStep(input: PostStepInput): Promise<PostStepResult 
     };
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
-    const warning = `Created, but ownership was not applied: ${detail.slice(0, 240)}`;
+    const warning = `Ownership was not applied: ${detail.slice(0, 240)}`;
     return { message: warning, warning, audit: auditOf(post.script, null, { error: detail.slice(0, 240) }) };
   }
 }

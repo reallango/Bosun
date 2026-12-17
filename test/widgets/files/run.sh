@@ -1109,9 +1109,28 @@ printf 'missing\n' > "$ROOT/own/missing-user.txt"; chmod 600 "$ROOT/own/missing-
 BOSUN_PARAM_ownerUser=nosuchuser-xyz; export BOSUN_PARAM_ownerUser
 BOSUN_PARAM_touched="$(b64_path "$ROOT/own/missing-user.txt")"; export BOSUN_PARAM_touched
 run_sh "$BIN/apply_ownership.sh" > "$OUT/own-missing-user.json" 2> "$OUT/own-missing-user.err"; check own-missing-user 0 $?
-grep -q '"warning":"Created, but ownership was not applied' "$OUT/own-missing-user.json" || fail_now 'own-missing-user warning'
+grep -q '"warning":"Ownership was not applied: the user \\"nosuchuser-xyz\\" does not exist on this host' "$OUT/own-missing-user.json" || fail_now 'own-missing-user warning'
 [ "$(stat -c '%a' "$ROOT/own/missing-user.txt" 2>/dev/null || stat -f '%Lp' "$ROOT/own/missing-user.txt")" = 640 ] || fail_now 'own-missing-user mode'
 BOSUN_PARAM_ownerUser="$me"; export BOSUN_PARAM_ownerUser
+
+# a missing group is a warning too, and the mode is still applied
+printf 'missing group\n' > "$ROOT/own/missing-group.txt"; chmod 600 "$ROOT/own/missing-group.txt"
+BOSUN_PARAM_ownerGroup=nosuchgroup-xyz; export BOSUN_PARAM_ownerGroup
+BOSUN_PARAM_fileMode=0600; export BOSUN_PARAM_fileMode
+BOSUN_PARAM_touched="$(b64_path "$ROOT/own/missing-group.txt")"; export BOSUN_PARAM_touched
+run_sh "$BIN/apply_ownership.sh" > "$OUT/own-missing-group.json" 2> "$OUT/own-missing-group.err"; check own-missing-group 0 $?
+grep -q '"warning":"Ownership was not applied: the group \\"nosuchgroup-xyz\\" does not exist on this host' "$OUT/own-missing-group.json" || fail_now 'own-missing-group warning'
+[ "$(stat -c '%a' "$ROOT/own/missing-group.txt" 2>/dev/null || stat -f '%Lp' "$ROOT/own/missing-group.txt")" = 600 ] || fail_now 'own-missing-group mode'
+BOSUN_PARAM_ownerGroup="$grp"; export BOSUN_PARAM_ownerGroup
+
+# a valid owner/group is applied and reported, with no warning
+printf 'valid\n' > "$ROOT/own/valid.txt"; chmod 600 "$ROOT/own/valid.txt"
+BOSUN_PARAM_fileMode=; export BOSUN_PARAM_fileMode
+BOSUN_PARAM_dirMode=; export BOSUN_PARAM_dirMode
+BOSUN_PARAM_touched="$(b64_path "$ROOT/own/valid.txt")"; export BOSUN_PARAM_touched
+run_sh "$BIN/apply_ownership.sh" > "$OUT/own-valid.json" 2> "$OUT/own-valid.err"; check own-valid 0 $?
+"$NODE" "$HERE/helpers.js" check-apply "$OUT/own-valid.json" '{"applied":true,"owner":"'"$me"'","group":"'"$grp"'"}' || fail_now 'own-valid result'
+grep -q '"warning"' "$OUT/own-valid.json" && fail_now 'own-valid warning'
 
 # a copied tree gets the policy on every new item
 mkdir -p "$ROOT/copy-src/sub"
