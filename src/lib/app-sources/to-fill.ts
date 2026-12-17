@@ -30,6 +30,15 @@ export function containerNameFor(appName: string): string {
 
 const isPort = (s: string): boolean => /^[0-9]{1,5}(-[0-9]{1,5})?$/.test(s);
 
+/** An Unraid appdata share path (`/mnt/user/appdata/x`, `/mnt/cache/appdata/x`, `/mnt/disk1/appdata/x`, `/mnt/<pool>/appdata/x`)
+ *  on a host that is not Unraid is the same folder under `/opt/appdata`; other paths are kept as the template wrote them. */
+export function hostPathFor(host: string, hostIsUnraid: boolean | undefined): string {
+  if (hostIsUnraid) return host;
+  const m = /^\/mnt\/(?:user|cache|disk[0-9]+|[A-Za-z0-9_.-]+)\/appdata(?:\/(.*))?$/.exec(host);
+  if (!m) return host;
+  return m[1] ? `/opt/appdata/${m[1]}` : '/opt/appdata';
+}
+
 export function appToFill(app: AppRecord, opts: ConvertOptions = {}): FillResult {
   const fill: FillResult['fill'] = {};
   const notes: string[] = [];
@@ -55,16 +64,20 @@ export function appToFill(app: AppRecord, opts: ConvertOptions = {}): FillResult
   const volume: string[] = [];
   const keptPaths: typeof app.paths = [];
   let unraidPaths = false;
+  let movedPaths = false;
   for (const p of app.paths) {
     if (p.host === '') { notes.push(`${p.name || p.container} has no host path and was left out`); continue; }
     if (!p.host.startsWith('/') && /[:\s]/.test(p.host)) { notes.push(`${p.name || p.container}: "${p.host}" is not a path or volume name`); continue; }
-    const risky = sensitivePath(p.host);
+    const host = hostPathFor(p.host, opts.hostIsUnraid);
+    const risky = sensitivePath(host);
     if (risky && !p.required && !opts.includeRisky) { notes.push(`${p.name || p.container} was left out: it would mount ${risky}. Tick "include elevated options" to keep it.`); continue; }
-    if (/^\/mnt\/(user|cache|disk[0-9]+)\b/.test(p.host)) unraidPaths = true;
-    volume.push(`${p.host}:${p.container}${p.mode === 'ro' ? ':ro' : ''}`);
-    keptPaths.push(p);
+    if (host !== p.host) movedPaths = true;
+    if (host === p.host && /^\/mnt\/(user|cache|disk[0-9]+)\b/.test(host)) unraidPaths = true;
+    volume.push(`${host}:${p.container}${p.mode === 'ro' ? ':ro' : ''}`);
+    keptPaths.push({ ...p, host, default: p.default === undefined ? undefined : hostPathFor(p.default, opts.hostIsUnraid) });
   }
   if (volume.length) fill.volume = volume;
+  if (movedPaths) notes.push('Paths under an Unraid appdata share were moved to /opt/appdata/<app> on this host; change the folder if you prefer another');
   if (unraidPaths && !opts.hostIsUnraid) notes.push('Some paths start with /mnt/user, /mnt/cache or /mnt/disk (Unraid shares). If this host is not Unraid, change them to folders on this host before installing.');
 
   const env: string[] = [];
@@ -119,6 +132,13 @@ export function appToFill(app: AppRecord, opts: ConvertOptions = {}): FillResult
   for (const n of app.notes ?? []) notes.push(n);
 
   if (app.extraParams) applyRunFlags(app.extraParams, fill, notes);
+  // A network alias only means something on a user-defined network; on the default bridge (or host/none) Docker refuses it.
+  const netNow = typeof fill.network === 'string' ? fill.network : '';
+  if (fill.network_alias && (netNow === '' || netNow === 'bridge' || netNow === 'host' || netNow === 'none')) {
+    const aliases = Array.isArray(fill.network_alias) ? fill.network_alias : [fill.network_alias];
+    for (const a of aliases) notes.push(`network alias ${a} needs a user-defined network; it was left out`);
+    delete fill.network_alias;
+  }
   if (app.postArgs) fill.cmd = splitWords(app.postArgs);
 
   // The settings blob refuses a repeated key's duplicates silently; keep the list free of exact repeats.

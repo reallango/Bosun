@@ -185,6 +185,8 @@ unraid_prepare_host_paths() {
     case "$_arg" in --volume=*) ;; *) continue ;; esac
     _src=${_arg#--volume=}; _src=${_src%%:*}
     case "$_src" in /*) ;; *) continue ;; esac
+    # About 490 of the Community Apps templates write `/mnt/user/appdata/x/`; the trailing slash is not a path component.
+    while [ "${_src%/}" != "$_src" ] && [ "$_src" != / ]; do _src=${_src%/}; done
     unraid_share_path "$_src" || continue
     _file=false
     if unraid_file_source "$_src"; then _file=true; _dir=$(dirname "$_src"); else _dir=$_src; fi
@@ -213,6 +215,71 @@ $_new"
 $_new
 EOF
     echo "[step] Created the host folder $_dir"
+    if [ "$_file" = true ]; then echo "[step] host file $_src does not exist; the container may fail to start"; fi
+  done
+}
+
+# Run a command that needs root on a host that is not Unraid: directly as root, else through `sudo -n`. Status 1 when
+# neither works (the caller then says so and carries on; a missing folder is not worth failing the create).
+linux_priv() {
+  if [ "${BOSUN_UNRAID_PRIV:-0}" != 1 ] && [ "$(id -u 2>/dev/null)" = 0 ]; then "$@"; return $?; fi
+  command -v sudo >/dev/null 2>&1 || return 1
+  sudo -n "$@"
+}
+
+# On a host that is not Unraid, a missing bind source is made by Docker as root:root 0755, which a container that runs as a
+# non-root user cannot write into (filebrowser: "Permission denied", a template's --user=99:100: cannot write). Create each
+# missing absolute folder (or the parent of a file source) and give the folders this call made to the owner the container
+# runs as: the settings' numeric `user` (uid or uid:gid), else PUID/PGID, else leave it to Docker as it is. An existing path
+# is never touched, a system folder is refused, and a file source only gets its parent. Mode stays 0755, never 0777.
+linux_prepare_host_paths() {
+  is_unraid && return 0
+  _usr=$(printf '%s\n' "$SETTINGS" | sed -n 's/^user=//p' | head -n 1 | tr -d '\r')
+  _puid=$(printf '%s\n' "$SETTINGS" | sed -n 's/^env=PUID=//p' | head -n 1 | tr -d '\r')
+  _pgid=$(printf '%s\n' "$SETTINGS" | sed -n 's/^env=PGID=//p' | head -n 1 | tr -d '\r')
+  _uid=''; _gid=''
+  case "$_usr" in
+    [0-9]*) _uid=${_usr%%:*}; case "$_usr" in *:*) _gid=${_usr#*:} ;; *) _gid=$_uid ;; esac ;;
+  esac
+  if [ -z "$_uid" ]; then
+    case "$_puid" in [0-9]*) _uid=$_puid; case "$_pgid" in [0-9]*) _gid=$_pgid ;; *) _gid=$_puid ;; esac ;; esac
+  fi
+  case "$_uid" in ''|*[!0-9]*) return 0 ;; esac
+  case "$_gid" in ''|*[!0-9]*) _gid=$_uid ;; esac
+  for _arg in "$@"; do
+    case "$_arg" in --volume=*) ;; *) continue ;; esac
+    _src=${_arg#--volume=}; _src=${_src%%:*}
+    case "$_src" in /*) ;; *) continue ;; esac
+    while [ "${_src%/}" != "$_src" ] && [ "$_src" != / ]; do _src=${_src%/}; done
+    case "$_src" in ''|/|*/../*|*/..|*/./*|*/.|*//*) continue ;; esac
+    _file=false
+    if unraid_file_source "$_src"; then _file=true; _dir=$(dirname "$_src"); else _dir=$_src; fi
+    sensitive "$_dir" && continue
+    if [ -e "$_dir" ] || [ -L "$_dir" ]; then
+      if [ "$_file" = true ] && [ ! -e "$_src" ]; then
+        echo "[step] host file $_src does not exist; the container may fail to start"
+      fi
+      continue
+    fi
+    _new=''; _p=$_dir
+    while [ -n "$_p" ] && [ "$_p" != / ] && [ ! -e "$_p" ]; do
+      _new="$_p
+$_new"
+      _p=$(dirname "$_p")
+    done
+    [ -n "$_new" ] || continue
+    if ! linux_priv mkdir -p "$_dir"; then echo "[step] Could not create the host folder $_dir"; continue; fi
+    while IFS= read -r _d; do
+      [ -n "$_d" ] || continue
+      if linux_priv chown "$_uid:$_gid" "$_d" 2>/dev/null; then
+        linux_priv chmod 0755 "$_d" 2>/dev/null || true
+      else
+        echo "[step] Could not give the host folder $_d to $_uid:$_gid"
+      fi
+    done <<EOF
+$_new
+EOF
+    echo "[step] Created the host folder $_dir for user $_uid:$_gid"
     if [ "$_file" = true ]; then echo "[step] host file $_src does not exist; the container may fail to start"; fi
   done
 }

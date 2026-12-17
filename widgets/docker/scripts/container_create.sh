@@ -273,7 +273,13 @@ $D ps >/dev/null 2>&1 || { echo 'ERROR: Docker is not available to this account'
 errf=$(mktemp) || fail 'cannot create a temporary file'
 trap 'rm -f "$errf"' EXIT
 
-lastline() { tail -n 1 "$errf" | tr -d '\r' | cut -c1-300; }
+# Docker ends an error with a hint ("See 'docker create --help'."); the line before it is the reason. A hint is only the
+# answer when it is all there is.
+lastline() {
+  _m=$(grep -v "^See '" "$errf" 2>/dev/null | grep -v "^Run '" 2>/dev/null | tail -n 1 | tr -d '\r')
+  [ -n "$_m" ] || _m=$(tail -n 1 "$errf" 2>/dev/null | tr -d '\r')
+  printf '%s' "$_m" | cut -c1-400
+}
 
 echo 'PROGRESS 1/4'
 echo "[step] Checking the image $S_IMAGE"
@@ -282,6 +288,7 @@ if ! $D image inspect --format '{{.Id}}' "$S_IMAGE" >/dev/null 2>&1; then
 fi
 echo 'PROGRESS 2/4'
 unraid_prepare_host_paths "$@"
+linux_prepare_host_paths "$@"
 echo "[step] Creating the container"
 id=$($D create "$@" 2>"$errf") || fail "creating the container failed: $(lastline)"
 id=$(printf '%s\n' "$id" | tail -n 1)

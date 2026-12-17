@@ -77,7 +77,7 @@ export interface FillResult {
 export interface ConvertOptions {
   /** The container name; defaults to the app name lower-cased. */
   name?: string;
-  /** What the target host is. Only changes notes (an Unraid path on another host), never the settings. */
+  /** What the target host is: on a host that is not Unraid, an Unraid appdata share path is moved to /opt/appdata. */
   hostIsUnraid?: boolean;
   /** Keep the optional mounts that give the container the Docker socket or a sensitive host folder. Off by default: they are left out and named in the notes. */
   includeRisky?: boolean;

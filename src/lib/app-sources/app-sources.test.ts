@@ -33,7 +33,7 @@ describe('Community Apps entries', () => {
     expect(labels).toContain('bosun.port.3001.name=Web Interface');
     expect(labels).toContain('bosun.port.3001.default=3001');
     expect(labels).toContain('bosun.path./app/data.name=AppData');
-    expect(labels).toContain('bosun.path./app/data.default=/mnt/user/appdata/uptimekuma');
+    expect(labels).toContain('bosun.path./app/data.default=/opt/appdata/uptimekuma');
     expect(labels).toContain('bosun.category=Productivity Tools-Utilities Network-Other');
     expect(labels.some(l => l.startsWith('bosun.registry=https://'))).toBe(true);
     expect(labels.some(l => l.startsWith('bosun.support=https://'))).toBe(true);
@@ -73,7 +73,7 @@ describe('Community Apps entries', () => {
 describe('conversion to the Docker settings', () => {
   it('turns a plain app into a plain create request, without any Unraid label', () => {
     const r = convert('UptimeKuma', { name: 'uptimekuma' });
-    expect(r.fill).toMatchObject({ name: 'uptimekuma', image: 'louislam/uptime-kuma', network: 'bridge', restart: 'unless-stopped', port: ['3001:3001/tcp'], volume: ['/mnt/user/appdata/uptimekuma:/app/data'] });
+    expect(r.fill).toMatchObject({ name: 'uptimekuma', image: 'louislam/uptime-kuma', network: 'bridge', restart: 'unless-stopped', port: ['3001:3001/tcp'], volume: ['/opt/appdata/uptimekuma:/app/data'] });
     expect(r.fill.cap_add).toBeUndefined();
     const labels = r.fill.label as string[];
     expect(labels).toContain('bosun.webui=http://[IP]:[PORT:3001]');
@@ -83,14 +83,57 @@ describe('conversion to the Docker settings', () => {
     expect(r.errors).toEqual([]);
   });
 
-  it('says an Unraid share path needs changing on another host, and not on Unraid', () => {
-    expect(convert('UptimeKuma').notes.join(' ')).toContain('/mnt/user');
-    expect(convert('UptimeKuma', { hostIsUnraid: true }).notes.join(' ')).not.toContain('/mnt/user');
+  it('moves an Unraid appdata share to /opt/appdata on another host, and keeps it on Unraid', () => {
+    const linux = convert('UptimeKuma');
+    expect(linux.fill.volume).toEqual(['/opt/appdata/uptimekuma:/app/data']);
+    expect(linux.notes.join(' ')).toContain('Paths under an Unraid appdata share were moved to /opt/appdata/<app> on this host; change the folder if you prefer another');
+    expect(linux.notes.join(' ')).not.toContain('Some paths start with');
+    const unraid = convert('UptimeKuma', { hostIsUnraid: true });
+    expect(unraid.fill.volume).toEqual(['/mnt/user/appdata/uptimekuma:/app/data']);
+    expect(unraid.notes.join(' ')).not.toContain('/opt/appdata');
+    expect(unraid.notes.join(' ')).not.toContain('Some paths start with');
+  });
+
+  it('keeps a /mnt path that is not an appdata share as it is, with the existing note', () => {
+    const e = { Name: 'X', Repository: 'x/x', Config: [
+      { '@attributes': { Name: 'a', Target: '/srv', Type: 'Path' }, value: '/mnt/user' },
+      { '@attributes': { Name: 'b', Target: '/media', Type: 'Path' }, value: '/mnt/user/media' },
+      { '@attributes': { Name: 'c', Target: '/c', Type: 'Path' }, value: '/mnt/cache/appdata/x' },
+    ] };
+    const r = appToFill(fromCommunityEntry(e));
+    expect(r.fill.volume).toEqual(['/mnt/user:/srv', '/mnt/user/media:/media', '/opt/appdata/x:/c']);
+    expect(r.notes.join(' ')).toContain('Some paths start with /mnt/user');
+    expect(r.notes.join(' ')).toContain('Paths under an Unraid appdata share were moved');
+  });
+
+  it('fills the first option of a pipe-list Default instead of the list', () => {
+    const cfg = (value: string) => ({ Name: 'X', Repository: 'x/x', Config: [
+      { '@attributes': { Name: 'Signups', Target: 'SIGNUPS_ALLOWED', Type: 'Variable', Default: 'true|false' }, value },
+    ] });
+    const r = appToFill(fromCommunityEntry(cfg('')));
+    expect(r.fill.env).toEqual(['SIGNUPS_ALLOWED=true']);
+    expect(r.notes).toContain('Signups: choose one of true|false (first option filled in)');
+    expect(r.fill.label).toContain('bosun.env.SIGNUPS_ALLOWED.default=true|false');
+    const set = appToFill(fromCommunityEntry(cfg('false')));
+    expect(set.fill.env).toEqual(['SIGNUPS_ALLOWED=false']);
+    expect(set.notes.join(' ')).not.toContain('choose one of');
+  });
+
+  it('drops a network alias that the default bridge cannot take, and keeps it on a user-defined network', () => {
+    const e = { Name: 'X', Repository: 'x/x', Network: 'bridge', ExtraParams: '--network-alias app' };
+    const r = appToFill(fromCommunityEntry(e));
+    expect(r.fill.network_alias).toBeUndefined();
+    expect(r.notes).toContain('network alias app needs a user-defined network; it was left out');
+    const e2 = { Name: 'X', Repository: 'x/x', Network: 'bridge', ExtraParams: '--network mynet --network-alias app' };
+    const r2 = appToFill(fromCommunityEntry(e2));
+    expect(r2.fill.network).toBe('mynet');
+    expect(r2.fill.network_alias).toEqual(['app']);
+    expect(r2.notes.join(' ')).not.toContain('network alias app');
   });
 
   it('leaves an optional Docker socket mount out by default and says so', () => {
     const r = convert('UptimeKuma', { name: 'k' });
-    expect(r.fill.volume).toEqual(['/mnt/user/appdata/uptimekuma:/app/data']);
+    expect(r.fill.volume).toEqual(['/opt/appdata/uptimekuma:/app/data']);
     expect(r.notes.join(' ')).toContain('the Docker socket');
     expect(r.risks).toEqual([]);
   });

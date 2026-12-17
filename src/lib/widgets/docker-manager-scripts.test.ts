@@ -3792,6 +3792,8 @@ describe('Unraid support in the container scripts', () => {
     ur = { templates, version, dm, env: { BOSUN_UNRAID_VERSION_FILE: sp(version), BOSUN_UNRAID_TEMPLATES: sp(templates), BOSUN_UNRAID_DOCKERMAN: sp(dm), BOSUN_UNRAID_AUTOSTART: sp(path.join(home, 'unraid-autostart')), BOSUN_UNRAID_NOSUDO: '1' } };
   });
   const notUnraid = (): Record<string, string> => ({ ...ur.env, BOSUN_UNRAID_VERSION_FILE: sp(path.join(home, 'nope')) });
+  /** Not Unraid, and on the service-account path (a stub sudo), so the test shows the same calls when it runs as root. */
+  const notUnraidPriv = (): Record<string, string> => ({ ...priv(), BOSUN_UNRAID_VERSION_FILE: sp(path.join(home, 'nope')) });
   const tpl = () => path.join(ur.templates, `my-${NAME}.xml`);
 
   /** The container as Docker reports it for the template: one port, one bind mount, one variable, the labels, and an image with its own variable. */
@@ -4099,6 +4101,108 @@ esac`;
     // a source that names a file gets its parent, never a folder with the file's name
     expect(fs.existsSync(path.join(web, 'config.json'))).toBe(false);
     expect(r.steps.join('\n')).toContain('host file /mnt/user/appdata/web/config.json does not exist; the container may fail to start');
+  });
+
+  it.skipIf(!hasSh)('creates a /mnt bind source that ends in a slash as nobody:users 0777', () => {
+    fakeSudo();
+    fake(unraidDocker());
+    const mnt = fs.mkdtempSync(path.join(home, 'mnt-'));
+    const db = path.join(mnt, 'mnt/user/appdata/redis/db');
+    const dozzle = path.join(mnt, 'mnt/user/appdata/dozzle');
+    const r = parseScriptOutput(run('container_create.sh', {
+      settings: [
+        `name=${NAME}`, 'image=nginx:1',
+        'volume=/mnt/user/appdata/redis/db/:/data',
+        'volume=/mnt/user/appdata/dozzle/:/data2',
+      ].join('\n'), allow_risky: 'false',
+    }, priv({ BOSUN_UNRAID_MNT_ROOT: sp(mnt) })).stdout);
+    expect(r.done).toBe('created web');
+    expect(sudoCalls()).toContain(`SUDO -n mkdir -p ${sp(db)}`);
+    expect(sudoCalls()).toContain(`SUDO -n chown nobody:users ${sp(db)}`);
+    expect(sudoCalls()).toContain(`SUDO -n chmod 0777 ${sp(db)}`);
+    expect(sudoCalls()).toContain(`SUDO -n chown nobody:users ${sp(dozzle)}`);
+    expect(fs.statSync(db).mode & 0o777).toBe(0o777);
+    expect(r.steps.join('\n')).toContain('Created the host folder /mnt/user/appdata/redis/db');
+    expect(r.steps.join('\n')).toContain('Created the host folder /mnt/user/appdata/dozzle');
+  });
+
+  it.skipIf(!hasSh)('reports the reason, not the help hint, when docker create fails', () => {
+    fake(`
+case "$*" in
+  'image inspect --format {{.Id}} '*) exit 0 ;;
+  'create '*) printf "docker: network-scoped aliases are only supported for user-defined networks.\\nSee 'docker create --help'.\\n" >&2; exit 1 ;;
+esac`);
+    const r = parseScriptOutput(run('container_create.sh', { settings: `name=${NAME}\nimage=nginx:1\nnetwork_alias=x`, allow_risky: 'false' }, notUnraid()).stdout);
+    expect(r.error).toBe('creating the container failed: docker: network-scoped aliases are only supported for user-defined networks.');
+    fake(`
+case "$*" in
+  'image inspect --format {{.Id}} '*) exit 0 ;;
+  'create '*) printf "See 'docker create --help'.\\n" >&2; exit 1 ;;
+esac`);
+    const hint = parseScriptOutput(run('container_create.sh', { settings: `name=${NAME}\nimage=nginx:1`, allow_risky: 'false' }, notUnraid()).stdout);
+    expect(hint.error).toBe("creating the container failed: See 'docker create --help'.");
+  });
+
+  it.skipIf(!hasSh)('gives a new bind folder on Linux to the numeric user the container runs as', () => {
+    fakeSudo();
+    fake(unraidDocker());
+    fs.writeFileSync(path.join(bin, 'chown'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const root = fs.mkdtempSync(path.join(home, 'linux-'));
+    const settings = (user: string, env = '') => [`name=${NAME}`, 'image=nginx:1', user, env, `volume=${sp(root)}/app/data:/data`].filter(Boolean).join('\n');
+    const dir = path.join(root, 'app', 'data');
+    let r = parseScriptOutput(run('container_create.sh', { settings: settings('user=99:100'), allow_risky: 'false' }, notUnraid()).stdout);
+    expect(r.done).toBe('created web');
+    expect(sudoCalls()).toContain(`SUDO -n mkdir -p ${sp(dir)}`);
+    expect(sudoCalls()).toContain(`SUDO -n chown 99:100 ${sp(dir)}`);
+    expect(sudoCalls()).toContain(`SUDO -n chmod 0755 ${sp(dir)}`);
+    expect(r.steps.join('\n')).toContain(`Created the host folder ${dir} for user 99:100`);
+
+    fs.rmSync(path.join(root, 'app'), { recursive: true, force: true });
+    fs.writeFileSync(sudoFile(), '');
+    r = parseScriptOutput(run('container_create.sh', { settings: settings('user=99'), allow_risky: 'false' }, notUnraidPriv()).stdout);
+    expect(sudoCalls()).toContain(`SUDO -n chown 99:99 ${sp(dir)}`);
+
+    fs.rmSync(path.join(root, 'app'), { recursive: true, force: true });
+    fs.writeFileSync(sudoFile(), '');
+    r = parseScriptOutput(run('container_create.sh', { settings: settings('', 'env=PUID=1000\nenv=PGID=1001'), allow_risky: 'false' }, notUnraidPriv()).stdout);
+    expect(sudoCalls()).toContain(`SUDO -n chown 1000:1001 ${sp(dir)}`);
+  });
+
+  it.skipIf(!hasSh)('leaves an existing folder alone on Linux, and creates nothing for a name-only user', () => {
+    fakeSudo();
+    fake(unraidDocker());
+    fs.writeFileSync(path.join(bin, 'chown'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const root = fs.mkdtempSync(path.join(home, 'linux-'));
+    const dir = path.join(root, 'app', 'data');
+    const missing = path.join(root, 'app', 'new');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.chmodSync(dir, 0o755);
+    const r = parseScriptOutput(run('container_create.sh', {
+      settings: [`name=${NAME}`, 'image=nginx:1', 'user=app', `volume=${sp(dir)}:/data`, `volume=${sp(missing)}:/new`].join('\n'),
+      allow_risky: 'false',
+    }, notUnraidPriv()).stdout);
+    expect(r.done).toBe('created web');
+    expect(sudoCalls().some((l) => l.includes('chown'))).toBe(false);
+    expect(sudoCalls().some((l) => l.includes('mkdir'))).toBe(false);
+    expect(fs.statSync(dir).mode & 0o777).toBe(0o755);
+    expect(fs.existsSync(missing)).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('makes only the parent of a Linux file source, never a folder with the file name', () => {
+    fakeSudo();
+    fake(unraidDocker());
+    fs.writeFileSync(path.join(bin, 'chown'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const root = fs.mkdtempSync(path.join(home, 'linux-'));
+    const file = path.join(root, 'app', 'config.json');
+    const r = parseScriptOutput(run('container_create.sh', {
+      settings: [`name=${NAME}`, 'image=nginx:1', 'user=99:100', `volume=${sp(file)}:/config.json`].join('\n'),
+      allow_risky: 'false',
+    }, notUnraidPriv()).stdout);
+    expect(r.done).toBe('created web');
+    expect(fs.existsSync(path.join(root, 'app'))).toBe(true);
+    expect(fs.existsSync(file)).toBe(false);
+    expect(sudoCalls()).toContain(`SUDO -n chown 99:100 ${sp(path.join(root, 'app'))}`);
+    expect(r.steps.join('\n')).toContain(`host file ${file} does not exist; the container may fail to start`);
   });
 
   it.skipIf(!hasSh)('does not create host folders off Unraid', () => {

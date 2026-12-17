@@ -184,9 +184,15 @@ exists (and `/boot/config/plugins/dockerMan` is there), `scripts/lib/unraid.sh` 
   the host; nothing secret is read.
 - **A missing bind source under a share** (`/mnt/user`, `/mnt/cache`, `/mnt/disk*`, `/mnt/<pool>`) is created before `docker create`,
   because Docker would otherwise make it `root:root` 0755 and SMB users could not write into it. Only the folders that call created are
-  given to `nobody:users` mode 0777 (found by walking up to the first existing folder), and an existing path is never touched. A source
+  given to `nobody:users` mode 0777 (found by walking up to the first existing folder), and an existing path is never touched. A trailing
+  slash is not a path component (`/mnt/user/appdata/x/` is the same folder; about 490 templates write it that way). A source
   that names a file (`.db`, `.json`, `.conf`, `.yml`, ...) gets its parent folder only, and a `[step]` line warns that the container may
   fail to start because the file itself does not exist.
+- **On a host that is not Unraid** a missing absolute bind folder is created too (Docker would make it `root:root` 0755, which a
+  container running as a non-root user cannot write), and only the folders that call created are given to the owner the container runs as:
+  the settings' numeric `user` (uid, or uid:gid), else `PUID` (`PGID`, default `PUID`), else nothing is created at all. The mode stays
+  0755. It runs through `sudo -n` when the service account is not root; when that is not possible a `[step]` line says so and the create
+  carries on. A file source only gets its parent, never a folder in the file's place.
 - **A template** `/boot/config/plugins/dockerMan/templates-user/my-<name>.xml` is written after create and edit (ports, bind mounts,
   variables and labels read back from Docker, not the image's own), so the name in Unraid's tab opens its edit form. The file carries a
   `bosun-managed template` comment: a template without it (made by Unraid or by hand) is never overwritten, and only a marked one is deleted
@@ -202,7 +208,8 @@ exists (and `/boot/config/plugins/dockerMan` is there), `scripts/lib/unraid.sh` 
 The app sources (`src/lib/app-sources`) put the app's metadata on the container as plain labels (`bosun.template.url`, `bosun.support`,
 `bosun.overview`, `bosun.category`, `bosun.registry`, `bosun.port.<port>.{name,default,desc}`, `bosun.path.<target>.{name,default,desc}`,
 `bosun.env.<KEY>.{name,default,desc}`) and only for the rows the container really gets. A host that is not Unraid keeps them as harmless
-labels.
+labels; an appdata share path is moved to `/opt/appdata/<app>` there (the appdata folders under `/mnt/user`, `/mnt/cache`, `/mnt/disk*`
+and `/mnt/<pool>`), with a note.
 
 The stack dialogs show a warning when `docker compose` is missing (Unraid does not ship it). Hiding the "New stack" menu entry would need
 a `when` on menu entries in the widget runtime (a core change), so it is not done.
