@@ -317,22 +317,25 @@ done
 # The stored compose files of a Bosun-managed stack (never an external one, whose files only docker compose knows).
 if [ "$kind" = stack ] && [ "$stack_files" = true ]; then
 # Stack folders. On Unraid $HOME is RAM, so they live on the flash in Compose Manager's projects folder (small files only).
+# Only root can read the flash: there every read of the folder goes through ufl.
 SDIR=$HOME/bosun-stacks
-if [ -f /etc/unraid-version ] && [ -d /boot/config/plugins ]; then SDIR=/boot/config/plugins/compose.manager/projects; fi
+if [ -r "$UNRAID_VERSION_FILE" ] && uprv test -d "$UNRAID_BOOT/config/plugins" 2>/dev/null; then
+  SDIR=$UNRAID_BOOT/config/plugins/compose.manager/projects; UNRAID_FLASH=1
+fi
   DIR="$SDIR/$name"
-  if [ -d "$DIR" ]; then
-    meta_get() { [ -f "$DIR/bosun.meta" ] || return 0; while IFS= read -r l; do case "$l" in "$1="*) printf '%s' "${l#*=}"; return 0 ;; esac; done < "$DIR/bosun.meta"; }
+  if ufl test -d "$DIR" 2>/dev/null; then
+    meta_get() { ufl cat "$DIR/bosun.meta" 2>/dev/null | while IFS= read -r l; do case "$l" in "$1="*) printf '%s' "${l#*=}"; return 0 ;; esac; done; }
     mkdir -p "$tmp/stack" || fail 'cannot prepare the stack files'
     if [ "$(meta_get source)" = git ]; then
       f=$(meta_get file)
       case "$f" in ''|/*|*..*|*[!A-Za-z0-9._/-]*) fail "the stored stack record of $name is damaged" ;; esac
       cf="$DIR/repo/$f"
-      if [ -L "$cf" ] || [ ! -f "$cf" ]; then fail "the compose file of the stack $name is missing or a link out of the checkout"; fi
+      if ufl test -L "$cf" || ! ufl test -f "$cf"; then fail "the compose file of the stack $name is missing or a link out of the checkout"; fi
     else cf="$DIR/compose.yaml"; fi
-    if [ -f "$cf" ]; then cp "$cf" "$tmp/stack/compose.yaml" || fail 'the compose file could not be copied'; HAS_FILES=1; fi
-    [ ! -f "$DIR/.env" ] || { cp "$DIR/.env" "$tmp/stack/.env" || fail 'the .env file could not be copied'; HAS_FILES=1; }
-    [ ! -f "$DIR/compose.override.yaml" ] || { cp "$DIR/compose.override.yaml" "$tmp/stack/compose.override.yaml" || fail 'the override file could not be copied'; HAS_FILES=1; }
-    [ ! -f "$DIR/bosun.override" ] || { cp "$DIR/bosun.override" "$tmp/stack/bosun.override" || fail 'the override text could not be copied'; HAS_FILES=1; }
+    if ufl test -f "$cf" 2>/dev/null; then ufl cat "$cf" > "$tmp/stack/compose.yaml" || fail 'the compose file could not be copied'; HAS_FILES=1; fi
+    if ufl test -f "$DIR/.env" 2>/dev/null; then ufl cat "$DIR/.env" > "$tmp/stack/.env" || fail 'the .env file could not be copied'; HAS_FILES=1; fi
+    if ufl test -f "$DIR/compose.override.yaml" 2>/dev/null; then ufl cat "$DIR/compose.override.yaml" > "$tmp/stack/compose.override.yaml" || fail 'the override file could not be copied'; HAS_FILES=1; fi
+    if ufl test -f "$DIR/bosun.override" 2>/dev/null; then ufl cat "$DIR/bosun.override" > "$tmp/stack/bosun.override" || fail 'the override text could not be copied'; HAS_FILES=1; fi
     { printf '{"kind":"stack","name":%s,"source":%s,"repo":%s,"branch":%s,"file":%s,"created":%s}' \
         "$(jstr "$name")" "$(jstr "$(meta_get source)")" "$(jstr "$(meta_get repo)")" "$(jstr "$(meta_get branch)")" "$(jstr "$(meta_get file)")" "$(jstr "$(now_iso)")"; } > "$tmp/stack/bosun.json"
   fi

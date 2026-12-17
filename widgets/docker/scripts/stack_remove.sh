@@ -7,25 +7,30 @@ name=$BOSUN_PARAM_name
 case "$name" in ''|[!a-z0-9]*|*[!a-z0-9_-]*) fail 'invalid stack name' ;; esac
 [ "${#name}" -le 63 ] || fail 'invalid stack name'
 case "$HOME" in /?*) ;; *) fail 'HOME is not set' ;; esac
+# Stack folders. On Unraid $HOME is RAM, so they live on the flash in Compose Manager's projects folder (small files only).
+# Only root can read and write the flash: there every file command of the folder goes through ufl, and compose runs as root
+# too, because the client has to read the compose file.
+SDIR=$HOME/bosun-stacks
+if [ -r "$UNRAID_VERSION_FILE" ] && uprv test -d "$UNRAID_BOOT/config/plugins" 2>/dev/null; then
+  SDIR=$UNRAID_BOOT/config/plugins/compose.manager/projects; UNRAID_FLASH=1
+fi
 D=docker; $D ps >/dev/null 2>&1 || { command -v sudo >/dev/null 2>&1 && sudo -n docker ps >/dev/null 2>&1 && D='sudo -n docker'; }
 $D ps >/dev/null 2>&1 || { echo 'ERROR: Docker is not available to this account'; exit 0; }
 $D compose version >/dev/null 2>&1 || fail 'Docker Compose (the docker compose plugin) is not installed on this host'
-# Stack folders. On Unraid $HOME is RAM, so they live on the flash in Compose Manager's projects folder (small files only).
-SDIR=$HOME/bosun-stacks
-if [ -f /etc/unraid-version ] && [ -d /boot/config/plugins ]; then SDIR=/boot/config/plugins/compose.manager/projects; fi
+[ "$UNRAID_FLASH" != 1 ] || D='sudo -n docker'
 DIR="$SDIR/$name"
-meta_get() { [ -f "$DIR/bosun.meta" ] || return 0; while IFS= read -r l; do case "$l" in "$1="*) printf '%s' "${l#*=}"; return 0 ;; esac; done < "$DIR/bosun.meta"; }
+meta_get() { ufl cat "$DIR/bosun.meta" 2>/dev/null | while IFS= read -r l; do case "$l" in "$1="*) printf '%s' "${l#*=}"; return 0 ;; esac; done; }
 set -- down --remove-orphans
 [ "$BOSUN_PARAM_volumes" = true ] && set -- "$@" --volumes
 CF=''; PD=''; EF=''
-if [ -d "$DIR" ]; then
+if ufl test -d "$DIR" 2>/dev/null; then
   if [ "$(meta_get source)" = git ]; then
     f=$(meta_get file)
     case "$f" in ''|/*|*..*|*[!A-Za-z0-9._/-]*) f='' ;; esac
     [ -z "$f" ] || CF="$DIR/repo/$f"
   else CF="$DIR/compose.yaml"; fi
-  [ -f "$CF" ] || CF=''
-  [ -z "$CF" ] || { PD=$(dirname "$CF"); [ ! -f "$DIR/.env" ] || EF="$DIR/.env"; }
+  ufl test -f "$CF" || CF=''
+  [ -z "$CF" ] || { PD=$(dirname "$CF"); ufl test -f "$DIR/.env" && EF="$DIR/.env"; }
 fi
 errf=$(mktemp) || fail 'cannot create a temporary file'
 # One operation per stack at a time: deploy, update, remove and the compose operations all take this lock, so two of them
@@ -49,7 +54,7 @@ else $D compose -p "$name" --project-directory "$PD" -f "$CF" "$@" >/dev/null 2>
 if [ "$rc" -ne 0 ]; then fail "docker compose down failed: $(tr -d '\r' < "$errf" | sed '/^$/d' | tail -n 3 | tr '\n' ' ' | cut -c1-400)"; fi
 echo 'PROGRESS 1/2'
 echo '[step] Deleting the stored stack files'
-[ ! -d "$DIR" ] || rm -rf "$DIR"
+ufl rm -rf "$DIR" 2>/dev/null
 echo 'PROGRESS 2/2'
 echo "DONE removed stack $name"
 exit 0

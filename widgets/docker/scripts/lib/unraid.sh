@@ -1,17 +1,113 @@
-# Unraid support, included by the container scripts (spec scripts.<id>.include). Does nothing on a host that is not Unraid.
+# Unraid support, included by the container, stack and backup scripts (spec scripts.<id>.include). Does nothing on a host that is
+# not Unraid.
+#
+# Unraid keeps its own state in files only root may touch: /boot is a vfat mount owned by root (the dockerMan templates and the
+# Compose Manager projects live there) and /var/lib/docker/unraid-* is root-only. Bosun runs as the service account, which has
+# passwordless sudo, so every such step goes through uprv: it runs the command directly as root, through `sudo -n` otherwise, and
+# when there is no passwordless sudo it says so once and fails, so the caller carries on and the action itself still succeeds.
+# The command text is fixed here; names and paths always arrive as "$1", "$2", never inside a shell string.
 #
 # Unraid's own Docker tab lists every container, but it only offers autostart and update status to containers labelled
 # net.unraid.docker.managed=dockerman, only turns the name into an edit link when a template exists as
 # /boot/config/plugins/dockerMan/templates-user/my-<name>.xml, and keeps showing "update ready" after a container was updated
 # from outside until its update-status file is told. These functions do those three things for containers made here.
-# Hooks for tests: BOSUN_UNRAID_VERSION_FILE, BOSUN_UNRAID_TEMPLATES, BOSUN_UNRAID_DOCKERMAN.
+#
+# Hooks for tests: BOSUN_UNRAID_VERSION_FILE, BOSUN_UNRAID_TEMPLATES, BOSUN_UNRAID_DOCKERMAN, BOSUN_UNRAID_AUTOSTART and
+# BOSUN_UNRAID_BOOT (the flash mount). BOSUN_UNRAID_NOSUDO=1 never elevates (the tests run against folders of their own
+# account), BOSUN_UNRAID_PRIV=1 always goes through sudo (the service-account path, also when the tests run as root).
+# UNRAID_QUIET=1 keeps the skipped line off stdout, for the dataset scripts, whose stdout is JSON.
 UNRAID_VERSION_FILE=${BOSUN_UNRAID_VERSION_FILE:-/etc/unraid-version}
 UNRAID_TEMPLATES=${BOSUN_UNRAID_TEMPLATES:-/boot/config/plugins/dockerMan/templates-user}
 UNRAID_DOCKERMAN=${BOSUN_UNRAID_DOCKERMAN:-/usr/local/emhttp/plugins/dynamix.docker.manager}
 UNRAID_MARK='bosun-managed template'
 UNRAID_AUTOSTART=${BOSUN_UNRAID_AUTOSTART:-/var/lib/docker/unraid-autostart}
+UNRAID_BOOT=${BOSUN_UNRAID_BOOT:-/boot}
+# 1 when the stack folders are on the flash (see the stack scripts): only root can read and write them.
+UNRAID_FLASH=0
+UNRAID_SUDO=''; UNRAID_SKIPPED=''; UNRAID_IS=''
 
-is_unraid() { [ -r "$UNRAID_VERSION_FILE" ] && [ -d "$(dirname "$UNRAID_TEMPLATES")" ]; }
+upriv_skip() {
+  [ -n "$UNRAID_SKIPPED" ] || {
+    UNRAID_SKIPPED=1
+    [ "${UNRAID_QUIET:-0}" = 1 ] || echo '[step] Unraid integration skipped: the service account needs passwordless sudo'
+  }
+  return 1
+}
+
+upriv_can() {
+  case "$UNRAID_SUDO" in yes) return 0 ;; no) return 1 ;; esac
+  if command -v sudo >/dev/null 2>&1 && sudo -n true >/dev/null 2>&1; then UNRAID_SUDO=yes; else UNRAID_SUDO=no; fi
+  [ "$UNRAID_SUDO" = yes ]
+}
+
+# Run a command that needs root: directly as root, else through `sudo -n`. Status 2 means it could not be run at all, because
+# the account has no passwordless sudo (the callers then leave the step out, without failing).
+uprv() {
+  if [ "${BOSUN_UNRAID_NOSUDO:-0}" != 1 ] && { [ "${BOSUN_UNRAID_PRIV:-0}" = 1 ] || [ "$(id -u 2>/dev/null)" != 0 ]; }; then
+    upriv_can || { upriv_skip; return 2; }
+    sudo -n "$@"
+    return $?
+  fi
+  "$@"
+}
+
+# Run a fixed `sh -c` snippet as root, with the values as "$1", "$2".
+uprv_sh() { _snip=$1; shift; uprv sh -c "$_snip" sh "$@"; }
+
+# Write the standard input to the root-only file $1: an existing file keeps its owner and mode (a redirect, not an mv).
+uprv_write() { uprv_sh 'cat > "$1"' "$1"; }
+
+# The same for the stack folders: with UNRAID_FLASH=1 every file command of the folder goes through uprv, and the compose client
+# runs as root too (it has to read the files).
+ufl() { if [ "$UNRAID_FLASH" = 1 ]; then uprv "$@"; else "$@"; fi; }
+ufl_sh() { if [ "$UNRAID_FLASH" = 1 ]; then uprv_sh "$@"; else _snip=$1; shift; sh -c "$_snip" sh "$@"; fi; }
+ufl_write() { ufl_sh 'umask 077; cat > "$1"' "$1"; }
+
+# git in the stack folder: as this account, or as root when the folder is on the flash. $GENV holds the GIT_* settings of the call
+# ("NAME=value ..."), $AUTH the credential of the repository, if any. The credential reaches git in the environment; in the
+# elevated case, where sudo does not pass the environment on, through a private config file (mode 600, owned by this account,
+# removed as soon as git ends). Never in an argument or in the output.
+ugit() {
+  if [ "$UNRAID_FLASH" != 1 ]; then
+    (
+      set -f
+      export GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https ${GENV:-}
+      if [ -n "${AUTH:-}" ]; then
+        export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="$AUTH" GIT_CONFIG_KEY_1=http.followRedirects GIT_CONFIG_VALUE_1=false
+      fi
+      exec git "$@"
+    )
+    return $?
+  fi
+  _cfg=''
+  if [ -n "${AUTH:-}" ]; then
+    _cfg=$(mktemp) || return 1
+    { umask 077; printf '[http]\n\textraHeader = %s\n\tfollowRedirects = false\n' "$AUTH" > "$_cfg"; } || { rm -f "$_cfg"; return 1; }
+  fi
+  _rc=0
+  (
+    set -f
+    if [ -n "$_cfg" ]; then
+      uprv env GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https ${GENV:-} GIT_CONFIG_GLOBAL="$_cfg" git "$@"
+    else
+      uprv env GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https ${GENV:-} GIT_CONFIG_GLOBAL=/dev/null git "$@"
+    fi
+  ) || _rc=$?
+  [ -z "$_cfg" ] || rm -f "$_cfg"
+  return "$_rc"
+}
+
+# Unraid is detected without reading the flash: the version file is readable by every account, and the dockerMan plugin, which
+# lives on the root-only flash, is checked through uprv. When that check cannot run (no passwordless sudo) the host still is
+# Unraid: the steps that need no root go on, and each privileged one says it was skipped.
+is_unraid() {
+  case "$UNRAID_IS" in yes) return 0 ;; no) return 1 ;; esac
+  UNRAID_IS=no
+  [ -r "$UNRAID_VERSION_FILE" ] || return 1
+  uprv test -d "$UNRAID_DOCKERMAN" 2>/dev/null
+  case $? in 0|2) UNRAID_IS=yes ;; *) return 1 ;; esac
+  return 0
+}
 
 # A new container on Unraid: add the dockerman label (unless the settings name a manager) and a WebUI label made from the first
 # TCP port (unless the settings have one, or the port is one that is not a web page). An icon cannot be guessed; it is kept when
@@ -60,7 +156,8 @@ unraid_write_template() {
   is_unraid || return 0
   _n=$1; _file="$UNRAID_TEMPLATES/my-$_n.xml"
   case "$_n" in ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9_.-]*) return 0 ;; esac
-  if [ -f "$_file" ] && ! grep -q "$UNRAID_MARK" "$_file" 2>/dev/null; then
+  uprv mkdir -p "$UNRAID_TEMPLATES" 2>/dev/null || return 0
+  if uprv test -f "$_file" 2>/dev/null && ! uprv grep -q "$UNRAID_MARK" "$_file" 2>/dev/null; then
     echo "[step] Left the existing Unraid template of $_n as it is"; return 0
   fi
   _t=$(mktemp -d) || return 0
@@ -120,11 +217,11 @@ unraid_write_template() {
     done < "$_t/own"
     echo '</Container>'
   } > "$_t/xml"
-  mkdir -p "$UNRAID_TEMPLATES" 2>/dev/null
-  if cp "$_t/xml" "$_file.tmp" 2>/dev/null && mv "$_file.tmp" "$_file" 2>/dev/null; then
+  uprv mkdir -p "$UNRAID_TEMPLATES" 2>/dev/null
+  if uprv cp "$_t/xml" "$_file.tmp" 2>/dev/null && uprv mv "$_file.tmp" "$_file" 2>/dev/null; then
     echo "[step] Wrote the Unraid template my-$_n.xml"
   else
-    rm -f "$_file.tmp"; echo "[step] Could not write the Unraid template of $_n"
+    uprv rm -f "$_file.tmp" 2>/dev/null; echo "[step] Could not write the Unraid template of $_n"
   fi
   rm -rf "$_t"
 }
@@ -134,7 +231,7 @@ unraid_remove_template() {
   is_unraid || return 0
   _file="$UNRAID_TEMPLATES/my-$1.xml"
   case "$1" in ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9_.-]*) return 0 ;; esac
-  if [ -f "$_file" ] && grep -q "$UNRAID_MARK" "$_file" 2>/dev/null; then rm -f "$_file"; fi
+  if uprv test -f "$_file" 2>/dev/null && uprv grep -q "$UNRAID_MARK" "$_file" 2>/dev/null; then uprv rm -f "$_file" 2>/dev/null; fi
 }
 
 # An image reference the way Docker and Unraid compare it: no docker.io/ or library/ prefix, and an explicit tag.
@@ -163,7 +260,7 @@ unraid_older_users() {
 unraid_set_update_status() {
   is_unraid || return 0
   _inc="$UNRAID_DOCKERMAN/include/DockerClient.php"
-  [ -r "$_inc" ] && command -v php >/dev/null 2>&1 || return 0
+  uprv test -r "$_inc" 2>/dev/null && command -v php >/dev/null 2>&1 || return 0
   _dg=$($D image inspect --format '{{range .RepoDigests}}{{.}}
 {{end}}' "$1" 2>/dev/null | sed -n '/@sha256:/{p;q;}')
   _dg=${_dg#*@}
@@ -174,14 +271,17 @@ unraid_set_update_status() {
     echo "[step] Left Unraid's update status for $1 as it is: ${_old% } still run an older image"
     return 0
   fi
-  php -r '$docroot = dirname(dirname(dirname(dirname($argv[1])))); $_SERVER["DOCUMENT_ROOT"] = $docroot; require_once $argv[1]; (new DockerUpdate())->setUpdateStatus($argv[2], $argv[3]);' "$_inc" "$1" "$_dg" >/dev/null 2>&1 || return 0
+  uprv php -r '$docroot = dirname(dirname(dirname(dirname($argv[1])))); $_SERVER["DOCUMENT_ROOT"] = $docroot; require_once $argv[1]; (new DockerUpdate())->setUpdateStatus($argv[2], $argv[3]);' "$_inc" "$1" "$_dg" >/dev/null 2>&1 || return 0
   echo "[step] Told Unraid that $1 is up to date"
 }
+
+# The autostart list as it is (nothing when there is none).
+unraid_autostart_text() { uprv test -f "$UNRAID_AUTOSTART" 2>/dev/null && uprv cat "$UNRAID_AUTOSTART" 2>/dev/null; return 0; }
 
 # Is container $1 on Unraid's autostart list? (An edit form should then show it as kept running, whatever Docker's own policy says.)
 unraid_autostart_listed() {
   is_unraid || return 1
-  [ -f "$UNRAID_AUTOSTART" ] && awk -v n="$1" '$1==n{f=1} END{exit !f}' "$UNRAID_AUTOSTART"
+  uprv test -f "$UNRAID_AUTOSTART" 2>/dev/null && uprv awk -v n="$1" '$1==n{f=1} END{exit !f}' "$UNRAID_AUTOSTART" 2>/dev/null
 }
 
 # Environment variables Unraid puts into every container it creates or updates itself. They are Unraid's, not the user's: an edit
@@ -198,15 +298,17 @@ unraid_sync_autostart() {
   is_unraid || return 0
   _n=$1
   case "$_n" in ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9_.-]*) return 0 ;; esac
-  [ -d "$(dirname "$UNRAID_AUTOSTART")" ] || return 0
+  uprv test -d "$(dirname "$UNRAID_AUTOSTART")" 2>/dev/null || return 0
   _pol=${2:-$($D inspect --type container --format '{{.HostConfig.RestartPolicy.Name}}' "$_n" 2>/dev/null)}
-  _has=0; [ -f "$UNRAID_AUTOSTART" ] && awk -v n="$_n" '$1==n{f=1} END{exit !f}' "$UNRAID_AUTOSTART" && _has=1
   case "$_pol" in
     always|unless-stopped)
-      [ "$_has" -eq 1 ] && return 0
-      { [ -f "$UNRAID_AUTOSTART" ] && cat "$UNRAID_AUTOSTART"; printf '%s\n' "$_n"; } > "$UNRAID_AUTOSTART.tmp" 2>/dev/null \
-        && mv "$UNRAID_AUTOSTART.tmp" "$UNRAID_AUTOSTART" 2>/dev/null && echo "[step] Added $_n to Unraid's autostart list" \
-        || { rm -f "$UNRAID_AUTOSTART.tmp"; echo "[step] Could not update Unraid's autostart list"; } ;;
+      unraid_autostart_listed "$_n" && return 0
+      _t=$(mktemp) || return 0
+      unraid_autostart_text > "$_t"
+      printf '%s\n' "$_n" >> "$_t"
+      if uprv_write "$UNRAID_AUTOSTART" < "$_t"; then echo "[step] Added $_n to Unraid's autostart list"
+      else echo "[step] Could not update Unraid's autostart list"; fi
+      rm -f "$_t" ;;
     *) unraid_forget_autostart "$_n" ;;
   esac
 }
@@ -215,9 +317,9 @@ unraid_sync_autostart() {
 unraid_forget_autostart() {
   is_unraid || return 0
   case "$1" in ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9_.-]*) return 0 ;; esac
-  [ -f "$UNRAID_AUTOSTART" ] || return 0
-  awk -v n="$1" '$1==n{f=1} END{exit !f}' "$UNRAID_AUTOSTART" || return 0
-  if awk -v n="$1" '$1!=n' "$UNRAID_AUTOSTART" > "$UNRAID_AUTOSTART.tmp" 2>/dev/null && mv "$UNRAID_AUTOSTART.tmp" "$UNRAID_AUTOSTART" 2>/dev/null; then
-    echo "[step] Removed $1 from Unraid's autostart list"
-  else rm -f "$UNRAID_AUTOSTART.tmp"; fi
+  unraid_autostart_listed "$1" || return 0
+  _t=$(mktemp) || return 0
+  unraid_autostart_text | awk -v n="$1" '$1!=n' > "$_t"
+  if uprv_write "$UNRAID_AUTOSTART" < "$_t"; then echo "[step] Removed $1 from Unraid's autostart list"; fi
+  rm -f "$_t"
 }
