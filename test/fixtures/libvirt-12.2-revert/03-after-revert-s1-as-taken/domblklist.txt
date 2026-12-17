@@ -1,0 +1,7 @@
+ Type   Device   Target   Source
+--------------------------------------------------------------------
+ file   disk     vda      /mnt/user/domains/vfix/vdisk1.1797516155
+ file   cdrom    sda      /mnt/user/isos/alpine-virt.1797516155
+
+running
+

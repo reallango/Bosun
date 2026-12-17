@@ -1,0 +1,11 @@
+ /mnt/user/domains/vfix:
+ total 196
+ -rw-r--r-- 1 root root 196624 1797516107 vdisk1.qcow2
+ 
+ /mnt/user/isos:
+ total 66560
+ -rw-r--r-- 1 root users 63963136 1797488037 alpine-virt.iso
+ -rw-r--r-- 1 root users  2097152 1796690929 fake-linux.iso
+ -rw-r--r-- 1 root users  2097152 1796690929 fake-win11.iso
+/mnt/user/domains/vfix/vdisk1.qcow2 0:0 644 649081296303292549 1
+/mnt/user/isos/alpine-virt.iso 0:100 644 649081296298967178 1

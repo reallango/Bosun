@@ -1,0 +1,31 @@
+== /mnt/user/domains/vfix/vdisk1.s1.qcow2
+qemu-img: Could not open '/mnt/user/domains/vfix/vdisk1.s1.qcow2': Could not open '/mnt/user/domains/vfix/vdisk1.s1.qcow2': No such file or directory
+== /mnt/user/isos/alpine-virt.iso
+[
+    {
+        "children": [
+            {
+                "name": "file",
+                "info": {
+                    "children": [
+                    ],
+                    "virtual-size": 63963136,
+                    "filename": "/mnt/user/isos/alpine-virt.iso",
+                    "format": "file",
+                    "actual-size": 63963136,
+                    "format-specific": {
+                        "type": "file",
+                        "data": {
+                        }
+                    },
+                    "dirty-flag": false
+                }
+            }
+        ],
+        "virtual-size": 63963136,
+        "filename": "/mnt/user/isos/alpine-virt.iso",
+        "format": "raw",
+        "actual-size": 63963136,
+        "dirty-flag": false
+    }
+]
