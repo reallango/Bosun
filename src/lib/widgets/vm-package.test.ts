@@ -222,7 +222,7 @@ describe('the vm package manifest', () => {
     expect(packages).toHaveLength(1);
     const m = packages[0].manifest;
     expect(m.id).toBe('vm');
-    expect(m.version).toBe('0.13.1');
+    expect(m.version).toBe('0.13.2');
     expect(m.requires?.api).toBe(29);
     expect(m.permissions.map(p => [p.id, p.defaultLevel])).toEqual([
       ['vm.view', 'viewer'], ['vm.scan', 'operator'], ['vm.control', 'operator'], ['vm.force', 'admin'], ['vm.snapshot', 'operator'],
@@ -1075,6 +1075,38 @@ exit 1
     expect(r.stdout).toContain('outside the VM folder');
     expect(readLog('virsh.log')).toContain('destroy');
     expect(readLog('virsh.log')).toContain('undefine');
+  });
+
+  it('also removes a cdrom overlay a revert left outside the VM folder, but never the base ISO', () => {
+    clear();
+    const dir = path.join(imageDir, 'lab');
+    fs.mkdirSync(dir, { recursive: true });
+    const inside = path.join(dir, 'vdisk1.qcow2');
+    const isoDir = path.join(TEST_ROOT, 'isos');
+    fs.mkdirSync(isoDir, { recursive: true });
+    const iso = path.join(isoDir, 'alpine-virt.iso');
+    const stray = path.join(isoDir, 'alpine-virt.1797488103');
+    fs.writeFileSync(inside, 'disk');
+    fs.writeFileSync(iso, 'iso');
+    fs.writeFileSync(stray, iso);
+    fs.writeFileSync(log('dumpxml.xml'), `<domain><devices><disk type='file' device='disk'><source file='${inside}'/></disk><disk type='file' device='cdrom'><driver name='qemu' type='qcow2'/><source file='${stray}'/><target dev='sda' bus='sata'/></disk><disk type='file' device='cdrom'><source file='${iso}'/></disk></devices></domain>`);
+    // qemu-img: the stray is a qcow2 overlay backed by the ISO; the ISO is raw.
+    const qemu = `#!/bin/sh
+file=''
+for a in "$@"; do case "$a" in -U|--backing-chain|-*) ;; *) file=$a ;; esac; done
+[ -n "$file" ] || exit 1
+if [ "$file" = "${iso}" ]; then printf 'image: %s\\nfile format: raw\\n' "$file"; exit 0; fi
+printf 'image: %s\\nfile format: qcow2\\nbacking file: %s\\n' "$file" "${iso}"
+exit 0
+`;
+    const r = runScript('delete-vm.sh', {
+      id: '11111111-1111-4111-8111-111111111111', typed_name: 'lab', force: 'false', delete_disks: 'true', access: 'direct',
+    }, { virsh: virshStub('shut off'), 'qemu-img': qemu });
+    expect(r.status, r.stderr).toBe(0);
+    expect(fs.existsSync(stray)).toBe(false);
+    expect(fs.existsSync(iso)).toBe(true);
+    expect(fs.existsSync(inside)).toBe(false);
+    expect(r.stdout).toContain('removed 2 disk(s)');
   });
 
   it('uses sudo for file work when the account is not root, even with direct virsh', () => {
@@ -2253,7 +2285,9 @@ interface StubSnapshot {
 }
 
 /** A stateful virsh stub that follows real virsh's argument rules for the snapshot commands. */
-function snapshotVirsh(opts: { version?: string; state?: StubSnapshot[]; domXml?: string; domState?: string; failInternal?: boolean; diskPath?: string } = {}) {
+function snapshotVirsh(opts: { version?: string; state?: StubSnapshot[]; domXml?: string; domState?: string; failInternal?: boolean; diskPath?: string;
+  /** A revert installs this XML and creates these files (libvirt rebasing the disks onto new overlays), like the live host. */
+  revert?: { xml: string; files?: string[]; map?: string } } = {}) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-snap-'));
   const stateFile = path.join(dir, 'snaps');
   const log = path.join(dir, 'calls');
@@ -2264,11 +2298,20 @@ function snapshotVirsh(opts: { version?: string; state?: StubSnapshot[]; domXml?
   const domXml = opts.domXml ?? QCOW2_XML;
   const domState = opts.domState ?? 'running';
   const snapState = /shut|off/i.test(domState) ? 'shutoff' : (/paused/i.test(domState) ? 'paused' : 'running');
+  const domXmlFile = path.join(dir, 'dom.xml');
+  const domStateFile = path.join(dir, 'domstate');
+  fs.writeFileSync(domXmlFile, domXml);
+  fs.writeFileSync(domStateFile, domState);
+  const revertXml = opts.revert?.xml ?? '';
+  const revertFiles = (opts.revert?.files ?? []).join('\n');
+  const revertMap = opts.revert?.map ?? '';
   const body = `#!/bin/sh
 STATE='${stateFile}'
 LOG='${log}'
 DISK='${disk}'
 DISKBASE='${disk.replace(/\.qcow2$/, '')}'
+DOMXML='${domXmlFile}'
+DOMSTATE='${domStateFile}'
 echo "virsh $*" >> "$LOG"
 if [ "$1" = "-c" ]; then shift 2; fi
 cmd=$1
@@ -2366,18 +2409,22 @@ case "$cmd" in
       END { if (!found) print n,d,now,p,"internal","shutoff",c,"true" }
     ' "$STATE" > "$STATE.tmp"; mv "$STATE.tmp" "$STATE"
     exit 0 ;;
-  snapshot-revert) exit 0 ;;
-  domname) echo web; exit 0 ;;
-  domstate) echo "${domState}"; exit 0 ;;
-  dumpxml) cat <<'XML'
-${domXml}
-XML
+  snapshot-revert)
+    if [ -n '${revertXml}' ]; then
+      cat '${revertXml}' > "$DOMXML"
+      ${revertFiles ? revertFiles.split('\n').map(f => `[ -e '${f}' ] || : > '${f}'`).join('\n      ') : ':'}
+      ${revertMap ? `cat '${revertMap}' >> '${path.join(dir, 'revert.map')}'` : ':'}
+    fi
     exit 0 ;;
-  destroy) exit 0 ;;
+  domname) echo web; exit 0 ;;
+  domstate) cat "$DOMSTATE"; exit 0 ;;
+  dumpxml) cat "$DOMXML"; exit 0 ;;
+  define) cat "$1" > "$DOMXML"; exit 0 ;;
+  destroy) echo 'shut off' > "$DOMSTATE"; exit 0 ;;
 esac
 exit 1
 `;
-  return { stub: body, log, stateFile };
+  return { stub: body, log, stateFile, domXmlFile, domStateFile };
 }
 
 /** A stateful external-snapshot chain: each create adds an overlay whose file names its backing, as qemu-img sees it. */
@@ -2658,6 +2705,84 @@ describe('vm snapshots (libvirt)', () => {
     expect(r.status, r.stderr).toBe(0);
     expect(fs.readFileSync(path.join(unraid.root, 'chown.log'), 'utf8')).toContain('root:users /var/lib/libvirt/images/web.qcow2');
     expect(fs.readFileSync(path.join(unraid.root, 'chmod.log'), 'utf8')).toContain('0660 /var/lib/libvirt/images/web.qcow2');
+  });
+
+  // qemu-img that follows a file's content as its backing file, so the fake chain looks like a real one.
+  const chainQemuImg = `#!/bin/sh
+file=''
+for a in "$@"; do case "$a" in -U|--backing-chain|-*) ;; *) file=$a ;; esac; done
+[ -n "$file" ] || exit 1
+[ -f "$file" ] || { echo "Could not open '$file': No such file or directory" >&2; exit 1; }
+while [ -n "$file" ]; do
+  printf 'image: %s\\nfile format: qcow2\\n' "$file"
+  file=$(cat "$file" 2>/dev/null)
+done
+exit 0
+`;
+
+  /** The live defect: a revert rebases the cdrom onto a new overlay and names the disk overlay with a bare timestamp. */
+  const revertScenario = (startAfter: string) => {
+    const unraid = unraidRoot();
+    const isoDir = path.join(unraid.root, 'mnt/user/isos');
+    const vmdir = path.join(unraid.root, 'mnt/user/domains/vt3');
+    fs.mkdirSync(isoDir, { recursive: true });
+    fs.mkdirSync(vmdir, { recursive: true });
+    const iso = path.join(isoDir, 'alpine-virt.iso');
+    const base = path.join(vmdir, 'vdisk1.qcow2');
+    const snapOverlay = path.join(vmdir, 'vdisk1.s1.qcow2');
+    const bare = path.join(vmdir, 'vdisk1.1797488103');
+    const stray = path.join(isoDir, 'alpine-virt.1797488103');
+    fs.writeFileSync(iso, 'iso');
+    fs.writeFileSync(base, '');
+    fs.writeFileSync(snapOverlay, base);
+    fs.writeFileSync(bare, snapOverlay);
+    fs.writeFileSync(stray, iso);
+    const before = `<domain><devices><disk type='file' device='disk'><driver name='qemu' type='qcow2'/><source file='${snapOverlay}'/><target dev='vda' bus='virtio'/></disk><disk type='file' device='cdrom'><driver name='qemu' type='raw'/><source file='${iso}'/><target dev='sda' bus='sata'/><readonly/></disk></devices></domain>`;
+    const after = `<domain><devices><disk type='file' device='disk'><driver name='qemu' type='qcow2'/><source file='${bare}'/><target dev='vda' bus='virtio'/></disk><disk type='file' device='cdrom'><driver name='qemu' type='qcow2'/><source file='${stray}'/><target dev='sda' bus='sata'/><readonly/><backingStore type='file'><format type='qcow2'/><source file='${iso}'/></backingStore></disk></devices></domain>`;
+    const afterFile = path.join(unraid.root, 'after.xml');
+    fs.writeFileSync(afterFile, after);
+    const { stub, domXmlFile } = snapshotVirsh({
+      domXml: before, domState: 'running', diskPath: base,
+      revert: { xml: afterFile, files: [bare, stray] },
+      state: [{ name: 's1', desc: 'bosun: x', created: 100, location: 'external', state: 'running' }],
+    });
+    const r = runScript('snapshot-revert.sh', {
+      backend: 'libvirt', id: UUID_A, snapshot: 's1', start_after: startAfter, access: '',
+    }, {
+      virsh: stub, 'qemu-img': chainQemuImg,
+      chown: `#!/bin/sh\nprintf '%s\\n' "$*" >> "${unraid.root}/chown.log"\n`,
+      chmod: `#!/bin/sh\nprintf '%s\\n' "$*" >> "${unraid.root}/chmod.log"\n`,
+    }, { BOSUN_TEST_ROOT: unraid.root });
+    return { unraid, iso, base, snapOverlay, bare, stray, renamed: path.join(vmdir, 'vdisk1.s1.1797488103.qcow2'), domXmlFile, r };
+  };
+
+  it('puts the cdrom back on its ISO after a revert, drops the stray overlay, and keeps libvirt\'s disk name while running', () => {
+    const sc = revertScenario('as-taken');
+    expect(sc.r.status, sc.r.stderr).toBe(0);
+    const xml = fs.readFileSync(sc.domXmlFile, 'utf8');
+    expect(xml).toContain(`<source file='${sc.iso}'/>`);
+    expect(xml).not.toContain(sc.stray);
+    const cdrom = xml.slice(xml.indexOf("device='cdrom'"));
+    expect(cdrom.slice(0, cdrom.indexOf('</disk>'))).not.toContain('<backingStore');
+    expect(cdrom.slice(0, 300)).toContain("type='raw'");
+    expect(fs.existsSync(sc.stray)).toBe(false);
+    expect(fs.existsSync(sc.iso)).toBe(true);
+    // The VM is running, so libvirt's overlay keeps its name; it is still given to root:users 0660.
+    expect(xml).toContain(`<source file='${sc.bare}'/>`);
+    expect(fs.readFileSync(path.join(sc.unraid.root, 'chmod.log'), 'utf8')).toContain(`0660 ${sc.bare}`);
+  });
+
+  it('renames the overlay a revert made to <vdisk>.<snapshot>.<timestamp>.qcow2 when the VM ends shut off', () => {
+    const sc = revertScenario('off');
+    expect(sc.r.status, sc.r.stderr).toBe(0);
+    const xml = fs.readFileSync(sc.domXmlFile, 'utf8');
+    expect(xml).toContain(`<source file='${sc.renamed}'/>`);
+    expect(xml).toContain(`<source file='${sc.iso}'/>`);
+    expect(fs.existsSync(sc.renamed)).toBe(true);
+    expect(fs.existsSync(sc.bare)).toBe(false);
+    expect(fs.existsSync(sc.stray)).toBe(false);
+    expect(fs.readFileSync(path.join(sc.unraid.root, 'chmod.log'), 'utf8')).toContain(`0660 ${sc.renamed}`);
+    expect(sc.r.stdout).toContain('powered off');
   });
 
   it('uses an external snapshot for a raw disk and says why', () => {

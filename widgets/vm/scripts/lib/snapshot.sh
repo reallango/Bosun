@@ -90,6 +90,30 @@ snap_media_targets() {
   '
 }
 
+# target|source|format of the drives that are never snapshotted, from the inactive definition. A revert of an external
+# snapshot can rebase such a drive onto a new overlay (a libvirt that ignores snapshot=no on revert), so what each one
+# points at before the revert is recorded and put back afterwards (see snap_media_restore).
+snap_media_sources() {
+  snap_xml "$1" | sed 's/></>\n</g' | awk '
+    /<disk[ >]/ {
+      indisk = 1; device = ""; target = ""; file = ""; fmt = ""; ro = 0; bs = 0
+      if ($0 ~ /device=/) { s = $0; sub(/.*device=./, "", s); sub(/[\047"> ].*/, "", s); device = s }
+      next
+    }
+    indisk && /<\/disk>/ {
+      if ((device == "cdrom" || device == "floppy" || ro) && target != "" && file != "") print target "|" file "|" fmt
+      indisk = 0
+      next
+    }
+    indisk && /<readonly/ { ro = 1; next }
+    indisk && /<driver/ && !bs { if ($0 ~ /type=/) { s = $0; sub(/.*type=./, "", s); sub(/[\047"> ].*/, "", s); fmt = s } }
+    indisk && /<backingStore[ >]/ && !/\/>[[:space:]]*$/ { bs++; next }
+    indisk && /<\/backingStore>/ { bs--; next }
+    indisk && !bs && /<source/ { if (file == "" && $0 ~ /file=/) { s = $0; sub(/.*file=./, "", s); sub(/[\047"].*/, "", s); file = s } }
+    indisk && /<target/ { if (target == "" && $0 ~ /dev=/) { s = $0; sub(/.*dev=./, "", s); sub(/[\047"].*/, "", s); target = s } }
+  '
+}
+
 # Internal snapshots need a qcow2 disk; a raw disk cannot hold one. UEFI/pflash firmware and an existing external
 # snapshot also force the external form: mixing internal and external snapshots on one VM is not supported by libvirt.
 snap_is_uefi() {
@@ -409,6 +433,151 @@ snap_fix_overlay_owner() {
   done <<EOF
 $1
 EOF
+}
+
+# Put every cdrom/floppy/read-only drive back on the file it had before the revert. $2 is `target|source|format` captured
+# before the revert (see snap_media_sources): a drive whose source changed (a libvirt that rebases the drive onto a new
+# overlay on revert) gets its own source back, the driver type it had, and no <backingStore>. The definition is written
+# again, and the overlay the revert made is removed when nothing else names it and qemu-img shows it is backed by the
+# drive's own source. Prints a short note on success, the reason on failure (status 1).
+snap_media_restore() {
+  _id=$1; _want=$2
+  [ -s "$_want" ] || return 0
+  _now=$(mktemp 2>/dev/null) || return 0
+  snap_media_sources "$_id" > "$_now" 2>/dev/null || { rm -f "$_now"; return 0; }
+  _fix=$(mktemp 2>/dev/null) || { rm -f "$_now"; return 0; }
+  awk -F'|' 'NR == FNR { src[$1] = $2; fmt[$1] = $3; next }
+    ($1 in src) && ($2 != src[$1] || $3 != fmt[$1]) { print $1 "|" src[$1] "|" fmt[$1] "|" $2 }' "$_want" "$_now" > "$_fix"
+  rm -f "$_now"
+  if [ ! -s "$_fix" ]; then rm -f "$_fix"; return 0; fi
+  _dir=$(mktemp -d 2>/dev/null) || { rm -f "$_fix"; return 0; }
+  snap_xml "$_id" | sed 's/></>\n</g' > "$_dir/in.xml" || { rm -rf "$_dir"; rm -f "$_fix"; return 0; }
+  awk -v fixes="$_fix" '
+    BEGIN {
+      while ((getline l < fixes) > 0) {
+        n = split(l, a, "|")
+        want[a[1]] = a[2]; wfmt[a[1]] = (a[3] == "" ? "raw" : a[3])
+      }
+    }
+    /<disk[ >]/ { d = 1; nd = 0; tgt = "" }
+    d {
+      nd++; line[nd] = $0
+      if (/<target/ && tgt == "" && /dev=/) { s = $0; sub(/.*dev=./, "", s); sub(/[\047"].*/, "", s); tgt = s }
+      if (/<\/disk>/) { flush(); d = 0 }
+      next
+    }
+    { print }
+    function flush(   i, l, bs) {
+      bs = 0
+      for (i = 1; i <= nd; i++) {
+        l = line[i]
+        if (!(tgt in want)) { print l; continue }
+        if (l ~ /<backingStore[ >]/ && l !~ /\/>[[:space:]]*$/) { bs++; continue }
+        if (l ~ /<\/backingStore>/) { if (bs > 0) bs--; continue }
+        if (bs > 0) continue
+        if (l ~ /<backingStore[^>]*\/>/) continue
+        if (l ~ /<source/ && l ~ /file=/) { print "      <source file=\047" want[tgt] "\047/>"; continue }
+        if (l ~ /<driver/) {
+          if (l ~ /type=/) sub(/type=.[^\047"]*./, "type=\047" wfmt[tgt] "\047", l)
+          else sub(/\/>[[:space:]]*$/, " type=\047" wfmt[tgt] "\047/>", l)
+        }
+        print l
+      }
+    }
+  ' "$_dir/in.xml" > "$_dir/out.xml" || { rm -rf "$_dir"; rm -f "$_fix"; printf 'could not rewrite the VM definition'; return 1; }
+  _removed=''
+  if ! cmp -s "$_dir/in.xml" "$_dir/out.xml"; then
+    if ! _perr=$(run_t $virsh_cmd define "$_dir/out.xml" 2>&1 >/dev/null); then
+      rm -rf "$_dir"; rm -f "$_fix"
+      printf '%s' "$_perr" | sed -n '$p' | cut -c1-200
+      return 1
+    fi
+    # A file still named by the domain or by a snapshot is never removed.
+    _refs=$(mktemp 2>/dev/null) || _refs=''
+    if [ -n "$_refs" ]; then
+      { snap_xml "$_id"; snap_names "$_id" 2>/dev/null | while IFS= read -r _n; do [ -n "$_n" ] && snap_dumpxml "$_id" "$_n" 2>/dev/null; done; } > "$_refs" 2>/dev/null
+    fi
+    while IFS='|' read -r _t _src _fmt _stray; do
+      [ -n "$_stray" ] || continue
+      [ "$_stray" != "$_src" ] || continue
+      [ -z "$_refs" ] || ! grep -Fq "$_stray" "$_refs" 2>/dev/null || continue
+      $S test -f "$_stray" 2>/dev/null || continue
+      have qemu-img || continue
+      $S qemu-img info -U "$_stray" 2>/dev/null | grep -q '^file format: qcow2' || continue
+      if snap_file_in_chain "$_src" "$_stray"; then
+        $S rm -f "$_stray" 2>/dev/null && _removed="$_removed $_stray"
+      fi
+    done < "$_fix"
+    [ -z "$_refs" ] || rm -f "$_refs"
+  fi
+  rm -rf "$_dir"; rm -f "$_fix"
+  [ -z "$_removed" ] || printf 'removed the stray overlay%s' "$_removed"
+  return 0
+}
+
+# libvirt names the overlay a revert creates `<disk>.<timestamp>` (no extension). With the VM shut off, rename each one
+# the revert made (a writable disk source that was not there before) to `<disk>.<snapshot>.<timestamp>.qcow2` and write
+# the new source into the definition; on any failure the files are put back. $3 is the writable disk sources captured
+# before the revert. Prints `old|new` for each rename; returns 1 with a reason when the definition could not be written.
+snap_rename_revert_overlays() {
+  _id=$1; _sn=$2; _before=$3
+  _now=$(mktemp 2>/dev/null) || return 0
+  snap_disks "$_id" > "$_now" 2>/dev/null || { rm -f "$_now"; return 0; }
+  _safe=$(printf '%s' "$_sn" | tr -c 'A-Za-z0-9._-' '_')
+  _plan=''
+  while IFS='|' read -r _t _f _fmt; do
+    [ -n "$_f" ] || continue
+    if [ -s "$_before" ] && grep -Fxq -- "$_f" "$_before" 2>/dev/null; then continue; fi
+    _b=${_f##*/}
+    case "$_b" in *.qcow2) continue ;; esac
+    case "$_b" in *.[0-9]*) ;; *) continue ;; esac
+    _base=${_b%.*}; _stamp=${_b##*.}
+    _new="$(dirname "$_f")/$_base.$_safe.$_stamp.qcow2"
+    [ -e "$_new" ] && continue
+    _plan="$_plan$_t|$_f|$_new
+"
+  done < "$_now"
+  rm -f "$_now"
+  [ -n "$_plan" ] || return 0
+  _dir=$(mktemp -d 2>/dev/null) || return 0
+  : > "$_dir/moved"
+  _ok=true
+  while IFS='|' read -r _t _old _new; do
+    [ -n "$_old" ] || continue
+    if $S mv -- "$_old" "$_new" 2>/dev/null; then printf '%s|%s\n' "$_old" "$_new" >> "$_dir/moved"; else _ok=false; break; fi
+  done <<EOF
+$_plan
+EOF
+  if [ "$_ok" = true ]; then
+    snap_xml "$_id" | sed 's/></>\n</g' > "$_dir/in.xml"
+    awk -v plan="$_dir/moved" '
+      BEGIN { while ((getline l < plan) > 0) { n = index(l, "|"); from[substr(l, 1, n - 1)] = substr(l, n + 1) } }
+      { l = $0
+        if (l ~ /<source / && l ~ /file=/) {
+          s = l; sub(/.*file=./, "", s); sub(/[\047"].*/, "", s)
+          if (s in from) sub(/file=.[^\047"]*./, "file=\047" from[s] "\047", l)
+        }
+        print l }
+    ' "$_dir/in.xml" > "$_dir/out.xml" || _ok=false
+    if [ "$_ok" = true ] && ! cmp -s "$_dir/in.xml" "$_dir/out.xml"; then
+      if ! _perr=$(run_t $virsh_cmd define "$_dir/out.xml" 2>&1 >/dev/null); then
+        _ok=false
+        printf '%s' "$_perr" | sed -n '$p' | cut -c1-200 > "$_dir/why"
+      fi
+    fi
+  fi
+  if [ "$_ok" != true ]; then
+    while IFS='|' read -r _old _new; do
+      [ -n "$_old" ] || continue
+      $S mv -- "$_new" "$_old" 2>/dev/null || true
+    done < "$_dir/moved"
+    cat "$_dir/why" 2>/dev/null
+    rm -rf "$_dir"
+    return 1
+  fi
+  cat "$_dir/moved"
+  rm -rf "$_dir"
+  return 0
 }
 
 # Disk source files named by one snapshot's <disks> block. The snapshot XML also contains the saved domain XML, so only
@@ -812,6 +981,31 @@ snap_prepare_revert() {
     }
     { print }
   ' "$_dir/in.xml" > "$_dir/media.xml" || { rm -rf "$_dir"; printf 'could not rewrite the snapshot'; return 1; }
+  # A cdrom, floppy or read-only drive must not be snapshotted: some libvirt versions still rebase one onto an overlay
+  # when an external snapshot is reverted, so the snapshot's own disk list says snapshot='no' for it. The revert path
+  # also puts the drive back afterwards (snap_media_restore), because libvirt may ignore this.
+  awk '
+    { l = $0; sub(/^[ \t]+/, "", l) }
+    l ~ /^<\/disks>/ { d = 0; ro = 0 }
+    l ~ /^<disk[ >]/ && l !~ /\/>[[:space:]]*$/ { d = (l ~ /device=.(cdrom|floppy)./); ro = 0; tgt = "" }
+    l ~ /^<readonly/ { ro = 1 }
+    l ~ /^<target/ && l ~ /dev=/ { s = l; sub(/.*dev=./, "", s); sub(/[\047"].*/, "", s); tgt = s }
+    l ~ /^<\/disk>/ { if ((d || ro) && tgt != "") print tgt; d = 0; ro = 0 }
+  ' "$_dir/media.xml" | sort -u > "$_dir/media_targets"
+  awk -v targets="$_dir/media_targets" '
+    BEGIN { while ((getline t < targets) > 0) media[t] = 1 }
+    /^[ \t]*<disks>/ { in_disks = 1 }
+    /^[ \t]*<\/disks>/ { in_disks = 0 }
+    in_disks && /<disk[ >]/ {
+      l = $0; s = l
+      if (s ~ /name=/) {
+        sub(/.*name=./, "", s); sub(/[\047"].*/, "", s)
+        if (s in media) { print "    <disk name=\047" s "\047 snapshot=\047no\047/>"; next }
+      }
+    }
+    { print }
+  ' "$_dir/media.xml" > "$_dir/media2.xml" || { rm -rf "$_dir"; printf 'could not rewrite the snapshot'; return 1; }
+  mv "$_dir/media2.xml" "$_dir/media.xml"
   cmp -s "$_dir/in.xml" "$_dir/media.xml" || : > "$_dir/changed"
   mkdir "$_dir/c" && snap_chain_rewrite "$_dir/media.xml" "$_dir/c" 2>/dev/null
   if [ -e "$_dir/c/changed" ]; then cp "$_dir/c/out.xml" "$_dir/final.xml"; : > "$_dir/changed"; else cp "$_dir/media.xml" "$_dir/final.xml"; fi

@@ -308,7 +308,13 @@ unraid_write_template() {
     echo "  <Privileged>$(unraid_xml_esc "$_priv")</Privileged>"
     echo "  <Support>$(unraid_xml_esc "$(unraid_label "$_t/all" bosun.support)")</Support>"
     echo "  <Overview>$(unraid_xml_esc "$_overview")</Overview>"
-    echo "  <Category>$(unraid_xml_esc "$(unraid_label "$_t/all" bosun.category)")</Category>"
+    # Unraid writes the categories as space-separated entries that each end with a colon ("Productivity: Tools-Utilities:").
+    _cats=$(unraid_label "$_t/all" bosun.category)
+    _cat=''
+    for _c in $_cats; do
+      case "$_c" in *:) _cat="$_cat $_c" ;; *) _cat="$_cat $_c:" ;; esac
+    done
+    echo "  <Category>$(unraid_xml_esc "${_cat# }")</Category>"
     echo "  <WebUI>$(unraid_xml_esc "$_webui")</WebUI>"
     echo "  <TemplateURL>$(unraid_xml_esc "$(unraid_label "$_t/all" bosun.template.url)")</TemplateURL>"
     echo "  <Icon>$(unraid_xml_esc "$_icon")</Icon>"
@@ -336,8 +342,9 @@ unraid_write_template() {
           echo "  <Config Name=\"$(unraid_xml_esc "$_pn")\" Target=\"$(unraid_xml_esc "$_k")\" Default=\"$(unraid_xml_esc "$_pd")\" Mode=\"\" Description=\"$(unraid_xml_esc "$_pdesc")\" Type=\"Variable\" Display=\"$_disp\" Required=\"false\" Mask=\"false\">$(unraid_xml_esc "$_v")</Config>" ;;
         L\|net.unraid.*) ;;
         L\|bosun.*) _r=${_l#L|}; _k=${_r%%|*}; _v=${_r#*|}
-          # The app's metadata labels stay on the template (Bosun reads them back), but never as a visible row.
-          echo "  <Config Name=\"$(unraid_xml_esc "$_k")\" Target=\"$(unraid_xml_esc "$_k")\" Default=\"\" Mode=\"\" Description=\"\" Type=\"Label\" Display=\"advanced\" Required=\"false\" Mask=\"false\">$(unraid_xml_esc "$_v")</Config>" ;;
+          # The app's metadata labels stay on the template (Bosun reads them back), but never as a row the person sees:
+          # advanced-hide keeps them out of Unraid's "Show more settings" too.
+          echo "  <Config Name=\"$(unraid_xml_esc "$_k")\" Target=\"$(unraid_xml_esc "$_k")\" Default=\"\" Mode=\"\" Description=\"\" Type=\"Label\" Display=\"advanced-hide\" Required=\"false\" Mask=\"false\">$(unraid_xml_esc "$_v")</Config>" ;;
         L\|*) _r=${_l#L|}; _k=${_r%%|*}; _v=${_r#*|}
           echo "  <Config Name=\"$(unraid_xml_esc "$_k")\" Target=\"$(unraid_xml_esc "$_k")\" Default=\"\" Mode=\"\" Description=\"\" Type=\"Label\" Display=\"always\" Required=\"false\" Mask=\"false\">$(unraid_xml_esc "$_v")</Config>" ;;
       esac

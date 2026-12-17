@@ -192,8 +192,9 @@ exists (and `/boot/config/plugins/dockerMan` is there), `scripts/lib/unraid.sh` 
   `bosun-managed template` comment: a template without it (made by Unraid or by hand) is never overwritten, and only a marked one is deleted
   when the container is removed. When the settings carry the app-source labels, the template also gets the app's `Registry`, `Support`,
   `Overview`, `Category` and `TemplateURL`, and each row's own `Name`, `Default` and `Description` (for example "WebUI Port" with default
-  3001 instead of "Port 80"); `bosun.*` labels stay on the template but as `Display="advanced"` rows, and the variables Unraid injects
-  itself are advanced too. Not carried into the template: restart policy, memory and CPU limits, user, capabilities, devices, command
+  3001 instead of "Port 80"); `bosun.*` labels stay on the template but as `Display="advanced-hide"` rows (bookkeeping, never shown, not even
+  under "Show more settings"), while the variables Unraid injects itself are `Display="advanced"`. The app's categories are
+  written the way Unraid does (`Productivity: Tools-Utilities: Other:`), one colon per space-separated entry. Not carried into the template: restart policy, memory and CPU limits, user, capabilities, devices, command
   (Unraid's edit form would not show them, and applying the form there would drop them).
 - **Update status:** after an update here, `DockerUpdate::setUpdateStatus(image, digest)` of Unraid's own code is called, or its tab keeps
   saying "update ready" until its next check.

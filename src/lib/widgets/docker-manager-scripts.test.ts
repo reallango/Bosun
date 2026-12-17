@@ -4141,14 +4141,14 @@ esac`);
     expect(xml).toContain('<Registry>https://hub.docker.com/r/louislam/uptime-kuma</Registry>');
     expect(xml).toContain('<Support>https://github.com/louislam/uptime-kuma</Support>');
     expect(xml).toContain('<Overview>A fancy monitoring tool.</Overview>');
-    expect(xml).toContain('<Category>Tools: Monitoring</Category>');
+    expect(xml).toContain('<Category>Tools: Monitoring:</Category>');
     expect(xml).toContain('<TemplateURL>https://raw.githubusercontent.com/x/uptime-kuma.xml</TemplateURL>');
     expect(xml).toContain('<Config Name="WebUI Port" Target="3001" Default="3001" Mode="tcp" Description="The web interface." Type="Port" Display="always" Required="false" Mask="false">3001</Config>');
     expect(xml).toContain('<Config Name="Appdata" Target="/app/data" Default="/mnt/user/appdata/uptimekuma" Mode="rw" Description="" Type="Path" Display="always" Required="false" Mask="false">/mnt/user/appdata/uptimekuma</Config>');
     expect(xml).toContain('<Config Name="WebUI Port" Target="UPTIME_KUMA_PORT" Default="3001" Mode="" Description="" Type="Variable" Display="always" Required="false" Mask="false">3001</Config>');
-    expect(xml).toContain('Type="Label" Display="advanced" Required="false" Mask="false">A fancy monitoring tool.</Config>');
+    expect(xml).toContain('Type="Label" Display="advanced-hide" Required="false" Mask="false">A fancy monitoring tool.</Config>');
     expect(xml).not.toMatch(/Type="Label" Display="always"[^>]*>https:\/\/github\.com\/louislam/);
-    // Unraid's own injected variables stay hidden in the advanced view, as do the app's metadata labels
+    // Unraid's own injected variables stay in the advanced view; the app's metadata labels are hidden even there
     expect(xml).toContain('<Config Name="TZ" Target="TZ" Default="" Mode="" Description="" Type="Variable" Display="advanced"');
     expect(xml).toContain('<Config Name="HOST_OS" Target="HOST_OS"');
     expect(xml).not.toContain('net.unraid.docker.managed');
