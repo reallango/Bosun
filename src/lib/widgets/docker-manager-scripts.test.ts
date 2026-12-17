@@ -3789,7 +3789,7 @@ describe('Unraid support in the container scripts', () => {
     fs.writeFileSync(path.join(dm, 'include', 'DockerClient.php'), '<?php');
     const version = path.join(home, 'unraid-version');
     fs.writeFileSync(version, 'version="7.4.1"\n');
-    ur = { templates, version, dm, env: { BOSUN_UNRAID_VERSION_FILE: sp(version), BOSUN_UNRAID_TEMPLATES: sp(templates), BOSUN_UNRAID_DOCKERMAN: sp(dm), BOSUN_UNRAID_AUTOSTART: sp(path.join(home, 'unraid-autostart')) } };
+    ur = { templates, version, dm, env: { BOSUN_UNRAID_VERSION_FILE: sp(version), BOSUN_UNRAID_TEMPLATES: sp(templates), BOSUN_UNRAID_DOCKERMAN: sp(dm), BOSUN_UNRAID_AUTOSTART: sp(path.join(home, 'unraid-autostart')), BOSUN_UNRAID_NOSUDO: '1' } };
   });
   const notUnraid = (): Record<string, string> => ({ ...ur.env, BOSUN_UNRAID_VERSION_FILE: sp(path.join(home, 'nope')) });
   const tpl = () => path.join(ur.templates, `my-${NAME}.xml`);
@@ -4084,5 +4084,136 @@ esac`;
     fake(body);
     run('container_update.sh', { name: NAME, health_timeout: '0' }, notUnraid());
     expect(calls().some((c) => c[0] === 'php')).toBe(false);
+  });
+
+  // The service account has no read access to /boot or /var/lib/docker/unraid-*, so every privileged step runs through
+  // `sudo -n`. A stub `sudo` first on the PATH records each call and runs it, which shows the elevated path on a host where
+  // the tests run as root (CI) as well as one where they do not.
+  const sudoFile = () => path.join(bin, 'sudo.log');
+  const fakeSudo = (fail = false) => {
+    fs.writeFileSync(sudoFile(), '');
+    fs.writeFileSync(path.join(bin, 'sudo'), `#!/bin/sh
+{ printf 'SUDO'; for a in "$@"; do printf ' %s' "$a"; done; printf '\\n'; } >> "${sp(sudoFile())}"
+${fail ? 'exit 1' : `[ "$1" = "-n" ] && shift
+exec "$@"`}
+`, { mode: 0o755 });
+  };
+  const sudoCalls = () => fs.readFileSync(sudoFile(), 'utf8').split('\n').filter((l) => l && l !== 'SUDO -n true');
+  /** The service-account environment: BOSUN_UNRAID_PRIV takes the sudo path even when the tests themselves run as root. */
+  const priv = (extra: Record<string, string> = {}) => {
+    const e: Record<string, string> = { ...ur.env, BOSUN_UNRAID_PRIV: '1', ...extra };
+    delete e.BOSUN_UNRAID_NOSUDO;
+    return e;
+  };
+
+  it.skipIf(!hasSh)('writes the template and the autostart entry through sudo, keeping the list\'s owner and mode', () => {
+    fakeSudo();
+    fake(unraidDocker());
+    const auto = path.join(home, 'unraid-autostart');
+    fs.writeFileSync(auto, 'other 30\n');
+    fs.chmodSync(auto, 0o640);
+    const before = fs.statSync(auto);
+    const r = parseScriptOutput(run('container_create.sh', { settings: `name=${NAME}\nimage=nginx:1\nport=8080:80`, allow_risky: 'false' }, priv({ FAKE_POLICY: 'unless-stopped' })).stdout);
+    expect(r.done).toBe('created web');
+    expect(createArgs()).toContain('--label=net.unraid.docker.managed=dockerman');
+    // the template: written to a temporary file in its own directory, then renamed, both by root
+    const lines = sudoCalls();
+    expect(lines).toContain(`SUDO -n test -f ${sp(tpl())}`);
+    expect(lines.some((l) => l.startsWith('SUDO -n cp ') && l.endsWith(`${sp(tpl())}.tmp`))).toBe(true);
+    expect(lines).toContain(`SUDO -n mv ${sp(tpl())}.tmp ${sp(tpl())}`);
+    expect(fs.readFileSync(tpl(), 'utf8')).toContain('<Name>web</Name>');
+    // the autostart list: rewritten in place through `sh -c`, so its owner and mode stay
+    expect(lines).toContain(`SUDO -n sh -c cat > "$1" sh ${sp(auto)}`);
+    const after = fs.statSync(auto);
+    expect(fs.readFileSync(auto, 'utf8')).toBe('other 30\nweb\n');
+    expect(after.ino).toBe(before.ino);
+    expect(after.mode & 0o777).toBe(0o640);
+    expect([after.uid, after.gid]).toEqual([before.uid, before.gid]);
+  });
+
+  it.skipIf(!hasSh)('removes the template and the autostart entry through sudo, in place', () => {
+    fakeSudo();
+    fake('exit 0');
+    fs.writeFileSync(tpl(), '<!-- bosun-managed template -->');
+    const auto = path.join(home, 'unraid-autostart');
+    fs.writeFileSync(auto, `other\n${NAME} 5\n`);
+    fs.chmodSync(auto, 0o600);
+    const before = fs.statSync(auto);
+    run('container_remove.sh', { name: NAME, volumes: 'false' }, priv());
+    expect(fs.existsSync(tpl())).toBe(false);
+    expect(fs.readFileSync(auto, 'utf8')).toBe('other\n');
+    expect(fs.statSync(auto).ino).toBe(before.ino);
+    expect(fs.statSync(auto).mode & 0o777).toBe(0o600);
+    const lines = sudoCalls();
+    expect(lines).toContain(`SUDO -n grep -q bosun-managed template ${sp(tpl())}`);
+    expect(lines).toContain(`SUDO -n rm -f ${sp(tpl())}`);
+    expect(lines).toContain(`SUDO -n sh -c cat > "$1" sh ${sp(auto)}`);
+  });
+
+  it.skipIf(!hasSh)('tells Unraid the new digest through sudo, with the plugin\'s include path', () => {
+    fakeSudo();
+    fakeCmd('php', 'exit 0');
+    fake(`
+case "$*" in
+  'inspect --type container --format {{.Config.Image}} web') echo nginx:1 ;;
+  'inspect --type container --format {{.Image}} web') echo sha256:old ;;
+  'inspect --type container --format {{.State.Running}} web') echo true ;;
+  'image inspect --format {{.Id}} nginx:1') echo sha256:old ;;
+  'image inspect --format {{range .RepoDigests}}'*) echo 'nginx@sha256:abc123' ;;
+esac`);
+    const r = parseScriptOutput(run('container_update.sh', { name: NAME, health_timeout: '0' }, priv()).stdout);
+    expect(r.done).toBe('already up to date: web');
+    const inc = sp(path.join(ur.dm, 'include', 'DockerClient.php'));
+    const php = sudoCalls().find((l) => l.startsWith('SUDO -n php -r '));
+    expect(php).toBeTruthy();
+    expect(php!.endsWith(`${inc} nginx:1 sha256:abc123`)).toBe(true);
+    expect(sudoCalls()).toContain(`SUDO -n test -r ${inc}`);
+  });
+
+  it.skipIf(!hasSh)('without passwordless sudo the action still succeeds, says so once, and writes nothing', () => {
+    fakeSudo(true);   // sudo -n answers like a password prompt: it fails
+    fake(unraidDocker());
+    const auto = path.join(home, 'unraid-autostart');
+    const r = parseScriptOutput(run('container_create.sh', { settings: `name=${NAME}\nimage=nginx:1\nport=8080:80`, allow_risky: 'false' }, priv({ FAKE_POLICY: 'unless-stopped' })).stdout);
+    expect(r.done).toBe('created web');
+    expect(createArgs()).toContain('--label=net.unraid.docker.managed=dockerman');
+    expect(r.steps.filter((s) => s.includes('Unraid integration skipped: the service account needs passwordless sudo'))).toHaveLength(1);
+    expect(fs.existsSync(tpl())).toBe(false);
+    expect(fs.existsSync(auto)).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('keeps the stack folders on the flash and runs their file steps through sudo', () => {
+    fakeSudo();
+    fake(`case "$1 $2" in "compose version") echo v2 ;; esac
+case "$*" in *' config --format json'*) echo '{"services":{"web":{"image":"nginx"}}}' ;; esac
+exit 0`);
+    const boot = path.join(home, 'flash');
+    fs.mkdirSync(path.join(boot, 'config', 'plugins'), { recursive: true });
+    const env = priv({ BOSUN_UNRAID_BOOT: sp(boot) });
+    const dir = path.join(boot, 'config', 'plugins', 'compose.manager', 'projects', 'demo');
+    const deploy = () => parseScriptOutput(run('stack_deploy.sh', { name: 'demo', source: 'editor', yaml: 'services:\n  web:\n    image: nginx\n', env: 'FOO=bar', repo: '-', branch: '-', file: '-', pull: 'false', allow_risky: 'false' }, env).stdout);
+
+    const r = deploy();
+    expect(r.error).toBeNull();
+    expect(r.done).toBe('deployed demo');
+    expect(fs.readFileSync(path.join(dir, 'compose.yaml'), 'utf8')).toBe('services:\n  web:\n    image: nginx\n');
+    expect(fs.readFileSync(path.join(dir, 'bosun.meta'), 'utf8')).toMatch(/^source=editor\n/);
+    const lines = sudoCalls();
+    expect(lines).toContain(`SUDO -n mkdir -p ${sp(dir)}`);
+    expect(lines).toContain(`SUDO -n sh -c umask 077; cat > "$1" sh ${sp(path.join(dir, 'compose.yaml.new'))}`);
+    expect(lines).toContain(`SUDO -n mv -f ${sp(path.join(dir, 'compose.yaml.new'))} ${sp(path.join(dir, 'compose.yaml'))}`);
+    // compose runs as root too: the client has to read the files on the flash
+    expect(lines.some((l) => l.startsWith('SUDO -n docker compose ') && l.endsWith('up -d --remove-orphans'))).toBe(true);
+
+    // the datasets and the actions read the same folder, through sudo
+    expect(JSON.parse(run('stacks.sh', {}, env).stdout).map((s: { name: string }) => s.name)).toEqual(['demo']);
+    expect(JSON.parse(run('stack_get.sh', { name: 'demo' }, env).stdout).yaml).toBe('services:\n  web:\n    image: nginx\n');
+    fs.writeFileSync(log, '');
+    run('stack_action.sh', { name: 'demo', op: 'down' }, env);
+    expect(sudoCalls().some((l) => l.startsWith('SUDO -n docker compose -p demo ') && l.endsWith(' down'))).toBe(true);
+
+    run('stack_remove.sh', { name: 'demo', volumes: 'false' }, env);
+    expect(fs.existsSync(dir)).toBe(false);
+    expect(sudoCalls()).toContain(`SUDO -n rm -rf ${sp(dir)}`);
   });
 });
