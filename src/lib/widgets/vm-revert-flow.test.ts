@@ -508,7 +508,7 @@ describe('the experimental media trial', () => {
     r = runVm(w, 'snapshot-revert.sh', { backend: 'libvirt', id: UUID, snapshot: 's2', start_after: 'off', media: 'keep', access: '' });
     expect(r.status, r.stdout + r.stderr).toBe(0);
     expect(r.stdout).toContain('The VM was powered off.');
-    let st = stateOf(w);
+    const st = stateOf(w);
     const s2xml = st.domains.vfix.snapshots.s2.xml;
     const t1 = st.domains.vfix.live.disks.find((d: { target: string }) => d.target === 'vda').source as string;
     const t1iso = (s2xml.match(/<source\b[^>]*\bfile=['"]([^'"]*alpine-virt\.[0-9]+)['"]/) || [])[1];
