@@ -307,10 +307,14 @@ not wanted or `--memspec file=<vdisk>.<name>.mem,snapshot=external` when it is. 
 drive is never snapshotted: Bosun names each with `--diskspec <target>,snapshot=no`, because libvirt would otherwise
 give the drive an external overlay of its own and rebase the drive onto it when the VM is reverted, so the guest would
 lose its installer ISO. Some libvirt versions still do that on revert; Bosun then puts the drive back on its own file
-(the plain ISO, driver type included, no backing chain), removes the overlay the revert made next to the ISO, and gives
-the overlay the revert made for a disk a `<vdisk>.<name>.<timestamp>.qcow2` name when the VM is shut off (while it
-runs, libvirt's own name is kept, because renaming a file the running qemu has open would leave the definition
-pointing elsewhere). A raw disk cannot hold an internal snapshot, so it
+(the plain ISO, driver type included, no backing chain) in the persistent definition and, when the VM runs, on the live
+device too (`update-device --live` with the element recorded before the revert), removes the overlay the revert made
+next to the ISO, and puts the media entry in the snapshot's own disk list back to `snapshot='no'` — libvirt rewrites
+that list with an external overlay for every drive after a revert, so without this the next revert would do it again.
+The overlay a revert makes for a disk (`<vdisk>.<timestamp>`) gets Bosun's `<vdisk>.<name>.<timestamp>.qcow2` name
+back: a shut-off VM's file is renamed, and a running VM gets the new name as a hard link with the definition pointed at
+it, because libvirt cannot change the source of a writable disk live and the running qemu keeps the old path open (both
+names are the same file). A raw disk cannot hold an internal snapshot, so it
 always gets the external form and the result says so.
 The result line names the form that was used. External snapshots need libvirt 9.9 to revert and 9.0 to delete; Bosun
 reads `virsh --version` first and refuses with the version it found instead of failing obscurely. A disk-only external

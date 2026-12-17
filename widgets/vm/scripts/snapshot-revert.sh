@@ -50,7 +50,9 @@ esac
 # overlay it makes for a disk with a bare timestamp (see snap_media_restore and snap_rename_revert_overlays).
 _media=$(mktemp 2>/dev/null) || _media=/tmp/bosun-snaprevert-media.$$
 _disks_before=$(mktemp 2>/dev/null) || _disks_before=/tmp/bosun-snaprevert-disks.$$
+_blocks=$(mktemp -d 2>/dev/null) || _blocks=/tmp/bosun-snaprevert-blocks.$$
 snap_media_sources "$id" > "$_media" 2>/dev/null || : > "$_media"
+snap_media_blocks "$id" "$_blocks" 2>/dev/null || true
 snap_disks "$id" | awk -F'|' '$2 != "" { print $2 }' > "$_disks_before" 2>/dev/null || : > "$_disks_before"
 _err=$(mktemp 2>/dev/null) || _err=/tmp/bosun-snaprevert.$$
 if ! snap_run_t $virsh_cmd "$@" >/dev/null 2>"$_err"; then
@@ -59,11 +61,11 @@ if ! snap_run_t $virsh_cmd "$@" >/dev/null 2>"$_err"; then
     set -- "$@" --reset-nvram
     if ! snap_run_t $virsh_cmd "$@" >/dev/null 2>"$_err"; then
       _why=$(snap_error_reason "$_err")
-      rm -f "$_err" "$_media" "$_disks_before"
+      rm -rf "$_err" "$_media" "$_disks_before" "$_blocks"
       fail "libvirt could not revert the VM: ${_why:-no reason given}"
     fi
   else
-    rm -f "$_err" "$_media" "$_disks_before"
+    rm -rf "$_err" "$_media" "$_disks_before" "$_blocks"
     fail "libvirt could not revert the VM: ${_why:-no reason given}"
   fi
 fi
@@ -71,12 +73,12 @@ rm -f "$_err"
 
 # A cdrom, floppy or read-only drive goes back to its own file, and the overlay the revert made for it is removed.
 _mnote=''
-if ! _merr=$(snap_media_restore "$id" "$_media"); then
+if ! _merr=$(snap_media_restore "$id" "$_media" "$snapshot" "$_blocks"); then
   _mnote=" The media drives could not be put back on their own files (${_merr:-no reason given})."
 elif [ -n "$_merr" ]; then
   _mnote=" ${_merr}."
 fi
-rm -f "$_media"
+rm -rf "$_media" "$_blocks"
 
 # Power the VM off first when that was asked: only a shut-off VM's overlay can be renamed safely.
 if [ "$start_after" = off ]; then
@@ -90,15 +92,19 @@ if [ "$start_after" = off ]; then
   esac
 fi
 
-# libvirt names the overlay it makes `<disk>.<timestamp>`; give it Bosun's name back when the VM is shut off.
-case "$(norm_state "$(lv_state "$id")")" in
-  running|paused|saved) ;;
-  *)
-    if ! _rerr=$(snap_rename_revert_overlays "$id" "$snapshot" "$_disks_before"); then
-      _mnote="${_mnote} The overlay the revert made could not be renamed (${_rerr:-no reason given})."
-    fi
-    ;;
+# libvirt names the overlay it makes `<disk>.<timestamp>`; give it Bosun's name back. A shut-off VM is renamed; a
+# running one gets a hard link under the new name and the definition is pointed at it, so both stay valid until it
+# restarts (libvirt cannot change the source of a writable disk live). A managed-save VM is left alone.
+_state=$(norm_state "$(lv_state "$id")")
+_live=''
+case "$_state" in
+  running|paused) _live=live ;;
 esac
+if [ "$_state" != saved ]; then
+  if ! _rerr=$(snap_rename_revert_overlays "$id" "$snapshot" "$_disks_before" "$_live"); then
+    _mnote="${_mnote} The overlay the revert made could not be renamed (${_rerr:-no reason given})."
+  fi
+fi
 rm -f "$_disks_before"
 
 # A revert creates a new overlay and, like a snapshot, saves only one level of the backing chain (see snap_pin_chain).
