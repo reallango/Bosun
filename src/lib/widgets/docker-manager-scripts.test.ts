@@ -4188,6 +4188,66 @@ esac`);
     expect(fs.statSync(path.join(appdata, 'x')).mode & 0o777).toBe(0o755);
   });
 
+  it.skipIf(!hasSh)('gives a new Linux folder to the image user the container runs as, resolved with docker run', () => {
+    fakeSudo();
+    fs.writeFileSync(path.join(bin, 'chown'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const ownerDocker = (cfg: string, uidOut: string, gidOut: string, fail = false) => `
+case "$*" in
+  'image inspect --format {{.Id}} '*) exit 0 ;;
+  'image inspect --format {{.Config.User}} '*) printf '%s\\n' '${cfg}' ;;
+  *'--entrypoint id'*' -u') ${fail ? 'exit 1' : `printf '%s\\n' '${uidOut}'`} ;;
+  *'--entrypoint id'*' -g') ${fail ? 'exit 1' : `printf '%s\\n' '${gidOut}'`} ;;
+  'create '*) echo ${ID} ;;
+  'inspect --format {{.Name}} '*) echo /${NAME} ;;
+esac`;
+    const root = fs.mkdtempSync(path.join(home, 'linux-'));
+    const dir = path.join(root, 'appdata', 'filebrowser');
+    const settings = (extra = '') => [`name=${NAME}`, 'image=filebrowser/filebrowser', extra, `volume=${sp(dir)}:/config`].filter(Boolean).join('\n');
+
+    // the image names its user (filebrowser: Config.User "user"); the container runs as uid/gid 1000
+    fake(ownerDocker('user', '1000', '1000'));
+    let r = parseScriptOutput(run('container_create.sh', { settings: settings(), allow_risky: 'false' }, notUnraidPriv()).stdout);
+    expect(r.done).toBe('created web');
+    expect(dockerCalls().map((c) => c.join(' '))).toContain('run --rm --network none --entrypoint id --user user filebrowser/filebrowser -u');
+    expect(sudoCalls()).toContain(`SUDO -n chown 1000:1000 ${sp(dir)}`);
+    expect(r.steps.join('\n')).toContain(`Created the host folder ${dir} for user 1000:1000`);
+
+    // a settings user name is used instead of the image's
+    fs.rmSync(path.join(root, 'appdata'), { recursive: true, force: true });
+    fs.writeFileSync(sudoFile(), '');
+    fs.writeFileSync(log, '');
+    fake(ownerDocker('user', '1001', '1001'));
+    r = parseScriptOutput(run('container_create.sh', { settings: settings('user=app'), allow_risky: 'false' }, notUnraidPriv()).stdout);
+    expect(dockerCalls().map((c) => c.join(' '))).toContain('run --rm --network none --entrypoint id --user app filebrowser/filebrowser -u');
+    expect(sudoCalls()).toContain(`SUDO -n chown 1001:1001 ${sp(dir)}`);
+
+    // a numeric Config.User is used as it is, without running anything
+    fs.rmSync(path.join(root, 'appdata'), { recursive: true, force: true });
+    fs.writeFileSync(sudoFile(), '');
+    fs.writeFileSync(log, '');
+    fake(ownerDocker('1000', '', ''));
+    r = parseScriptOutput(run('container_create.sh', { settings: settings(), allow_risky: 'false' }, notUnraidPriv()).stdout);
+    expect(dockerCalls().some((c) => c[0] === 'run')).toBe(false);
+    expect(sudoCalls()).toContain(`SUDO -n chown 1000:1000 ${sp(dir)}`);
+
+    // root changes nothing
+    fs.rmSync(path.join(root, 'appdata'), { recursive: true, force: true });
+    fs.writeFileSync(sudoFile(), '');
+    fake(ownerDocker('0', '', ''));
+    r = parseScriptOutput(run('container_create.sh', { settings: settings(), allow_risky: 'false' }, notUnraidPriv()).stdout);
+    expect(sudoCalls().some((l) => l.includes('mkdir'))).toBe(false);
+    expect(fs.existsSync(path.join(root, 'appdata'))).toBe(false);
+
+    // a failed lookup leaves the folder to Docker, with one step line
+    fs.writeFileSync(sudoFile(), '');
+    fake(ownerDocker('user', '', '', true));
+    r = parseScriptOutput(run('container_create.sh', { settings: settings(), allow_risky: 'false' }, notUnraidPriv()).stdout);
+    expect(r.done).toBe('created web');
+    expect(sudoCalls().some((l) => l.includes('mkdir'))).toBe(false);
+    expect(fs.existsSync(path.join(root, 'appdata'))).toBe(false);
+    expect(r.steps.join('\n')).toContain(`Could not find the user the container runs as; the host folder ${dir} stays root:root`);
+  });
+
   it.skipIf(!hasSh)('leaves an existing folder alone on Linux, and creates nothing for a name-only user', () => {
     fakeSudo();
     fake(unraidDocker());

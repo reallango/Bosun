@@ -230,23 +230,15 @@ linux_priv() {
 # On a host that is not Unraid, a missing bind source is made by Docker as root:root 0755, which a container that runs as a
 # non-root user cannot write into (filebrowser: "Permission denied", a template's --user=99:100: cannot write). Create each
 # missing absolute folder (or the parent of a file source) and give that one folder to the owner the container runs as: the
-# settings' numeric `user` (uid or uid:gid), else PUID/PGID, else leave it to Docker as it is. An existing path is never
-# touched, a system folder is refused, and a file source only gets its parent. Mode stays 0755, never 0777; the parents
-# `mkdir -p` makes stay root:root 0755, so one app's user cannot rename or delete another app's folders.
-linux_prepare_host_paths() {
-  is_unraid && return 0
-  _usr=$(printf '%s\n' "$SETTINGS" | sed -n 's/^user=//p' | head -n 1 | tr -d '\r')
-  _puid=$(printf '%s\n' "$SETTINGS" | sed -n 's/^env=PUID=//p' | head -n 1 | tr -d '\r')
-  _pgid=$(printf '%s\n' "$SETTINGS" | sed -n 's/^env=PGID=//p' | head -n 1 | tr -d '\r')
-  _uid=''; _gid=''
-  case "$_usr" in
-    [0-9]*) _uid=${_usr%%:*}; case "$_usr" in *:*) _gid=${_usr#*:} ;; *) _gid=$_uid ;; esac ;;
-  esac
-  if [ -z "$_uid" ]; then
-    case "$_puid" in [0-9]*) _uid=$_puid; case "$_pgid" in [0-9]*) _gid=$_pgid ;; *) _gid=$_puid ;; esac ;; esac
-  fi
-  case "$_uid" in ''|*[!0-9]*) return 0 ;; esac
-  case "$_gid" in ''|*[!0-9]*) _gid=$_uid ;; esac
+# settings' numeric `user` (uid or uid:gid), else PUID/PGID, else the settings' user name or the image's Config.User resolved
+# with `docker run --entrypoint id`, else leave it to Docker as it is. An existing path is never touched, a system folder is
+# refused, and a file source only gets its parent. Mode stays 0755, never 0777; the parents `mkdir -p` makes stay root:root
+# 0755, so one app's user cannot rename or delete another app's folders.
+#
+# The bind sources that need a new folder, one `dir|file|source` per line (BOSUN_LINUX_DIRS), and the warnings for existing
+# file sources. Nothing is created here.
+linux_paths_scan() {
+  BOSUN_LINUX_DIRS=''
   for _arg in "$@"; do
     case "$_arg" in --volume=*) ;; *) continue ;; esac
     _src=${_arg#--volume=}; _src=${_src%%:*}
@@ -262,6 +254,65 @@ linux_prepare_host_paths() {
       fi
       continue
     fi
+    BOSUN_LINUX_DIRS="${BOSUN_LINUX_DIRS}${_dir}|${_file}|${_src}
+"
+  done
+}
+
+# The owner the container really runs as, when the settings and PUID do not say: the settings' user name ($1), else the
+# image's Config.User. A number is used as it is; a name is resolved with `docker run --entrypoint id` (the same account the
+# container will use), under a 30 s timeout when `timeout` is installed. Status 1 when it cannot be known.
+linux_container_owner() {
+  _u=${1:-}
+  if [ -z "$_u" ]; then
+    _u=$($D image inspect --format '{{.Config.User}}' "$S_IMAGE" 2>/dev/null)
+    _rc=$?
+    _u=$(printf '%s' "$_u" | head -n 1 | tr -d '\r')
+    # No user in the image is root, what Docker would do anyway; an inspect that failed is not known.
+    [ -n "$_u" ] || { [ "$_rc" -eq 0 ] && { _uid=0; _gid=0; return 0; }; return 1; }
+  fi
+  case "$_u" in ''|*[[:space:]]*) return 1 ;; esac
+  case "$_u" in
+    [0-9]*) _uid=${_u%%:*}; case "$_u" in *:*) _gid=${_u#*:} ;; *) _gid=$_uid ;; esac; return 0 ;;
+  esac
+  _to=''
+  command -v timeout >/dev/null 2>&1 && _to='timeout 30'
+  _ru=$($_to $D run --rm --network none --entrypoint id --user "$_u" "$S_IMAGE" -u 2>/dev/null | head -n 1 | tr -d '\r')
+  _rg=$($_to $D run --rm --network none --entrypoint id --user "$_u" "$S_IMAGE" -g 2>/dev/null | head -n 1 | tr -d '\r')
+  case "$_ru" in ''|*[!0-9]*) return 1 ;; esac
+  case "$_rg" in ''|*[!0-9]*) return 1 ;; esac
+  _uid=$_ru; _gid=$_rg
+  return 0
+}
+
+linux_prepare_host_paths() {
+  is_unraid && return 0
+  _usr=$(printf '%s\n' "$SETTINGS" | sed -n 's/^user=//p' | head -n 1 | tr -d '\r')
+  _puid=$(printf '%s\n' "$SETTINGS" | sed -n 's/^env=PUID=//p' | head -n 1 | tr -d '\r')
+  _pgid=$(printf '%s\n' "$SETTINGS" | sed -n 's/^env=PGID=//p' | head -n 1 | tr -d '\r')
+  _uid=''; _gid=''
+  case "$_usr" in
+    [0-9]*) _uid=${_usr%%:*}; case "$_usr" in *:*) _gid=${_usr#*:} ;; *) _gid=$_uid ;; esac ;;
+  esac
+  if [ -z "$_uid" ]; then
+    case "$_puid" in [0-9]*) _uid=$_puid; case "$_pgid" in [0-9]*) _gid=$_pgid ;; *) _gid=$_puid ;; esac ;; esac
+  fi
+  case "$_uid" in ''|*[!0-9]*) _uid='' ;; esac
+  linux_paths_scan "$@"
+  [ -n "$BOSUN_LINUX_DIRS" ] || return 0
+  if [ -z "$_uid" ]; then
+    if ! linux_container_owner "$_usr"; then
+      _first=${BOSUN_LINUX_DIRS%%|*}
+      echo "[step] Could not find the user the container runs as; the host folder $_first stays root:root"
+      return 0
+    fi
+  fi
+  case "$_uid" in ''|*[!0-9]*) return 0 ;; esac
+  case "$_gid" in ''|*[!0-9]*) _gid=$_uid ;; esac
+  # root is what Docker would do anyway: nothing to change.
+  [ "$_uid" = 0 ] && return 0
+  while IFS='|' read -r _dir _file _src; do
+    [ -n "$_dir" ] || continue
     if ! linux_priv mkdir -p "$_dir"; then echo "[step] Could not create the host folder $_dir"; continue; fi
     # Only the folder the app uses: a shared parent (/opt/appdata) must stay root:root 0755, or one app's user could
     # rename or delete another app's folders.
@@ -272,7 +323,9 @@ linux_prepare_host_paths() {
     fi
     echo "[step] Created the host folder $_dir for user $_uid:$_gid"
     if [ "$_file" = true ]; then echo "[step] host file $_src does not exist; the container may fail to start"; fi
-  done
+  done <<EOF
+$BOSUN_LINUX_DIRS
+EOF
 }
 
 # A new container on Unraid: add the dockerman label (unless the settings name a manager) and a WebUI label made from the first

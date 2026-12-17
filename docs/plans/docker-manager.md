@@ -190,8 +190,10 @@ exists (and `/boot/config/plugins/dockerMan` is there), `scripts/lib/unraid.sh` 
   fail to start because the file itself does not exist.
 - **On a host that is not Unraid** a missing absolute bind folder is created too (Docker would make it `root:root` 0755, which a
   container running as a non-root user cannot write), and only that one folder (the deepest, or the parent of a file source) is given to
-  the owner the container runs as: the settings' numeric `user` (uid, or uid:gid), else `PUID` (`PGID`, default `PUID`), else nothing is
-  created at all. The mode stays 0755. The parents `mkdir -p` makes stay `root:root` 0755, so one app's user cannot rename or delete
+  the owner the container runs as: the settings' numeric `user` (uid, or uid:gid), else `PUID` (`PGID`, default `PUID`), else the settings'
+  user name or the image's `Config.User` resolved with `docker run --rm --network none --entrypoint id [--user <name>] <image> -u`/`-g`
+  (a numeric `Config.User` is used as it is, a 30 s `timeout` wraps the run, and a failed lookup leaves the folder to Docker with one
+  `[step]` line), else nothing is created at all. A user that resolves to 0 changes nothing. The mode stays 0755. The parents `mkdir -p` makes stay `root:root` 0755, so one app's user cannot rename or delete
   another app's folders. It runs through `sudo -n` when the service account is not root; when that is not possible a `[step]` line says
   so and the create carries on. A file source only gets its parent, never a folder in the file's place.
 - **A template** `/boot/config/plugins/dockerMan/templates-user/my-<name>.xml` is written after create and edit (ports, bind mounts,
