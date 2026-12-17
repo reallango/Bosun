@@ -330,20 +330,26 @@ open from `domblklist`, and the whole backing chain of each with `qemu-img info 
 compares files by device:inode, and keeps anything it cannot prove unreferenced. A file a snapshot still names is
 kept even when no definition names it, including a `<disks>` entry; the result says "Kept N overlay files that a
 snapshot still names." If a file the referenced set names is missing, nothing is deleted and the result names the
-missing files. Orphans are moved to `<folder>/.bosun-trash/<timestamp>/`, the check runs again (including the soft
-files that existed after the revert, so a moved one puts the whole batch back), and only then are they removed; files
-are never renamed and no hard link is made or broken. A snapshot whose XML libvirt half-rewrote is repaired (a multi-line `<disk>`
+missing files. The live overlay pair the current snapshot still names is kept even when libvirt discards it on the
+revert: a preservation hard link (never a rename) is taken before the revert and the pair is put back before the
+cleanup when the post-revert metadata still names it. Orphans are moved to `<folder>/.bosun-trash/<timestamp>/`, the
+check runs again (including the soft files that existed after the revert, so a moved one puts the whole batch back),
+and only then are they removed; files are never renamed and no hard link is made or broken. The trash manifest, the
+trash folder and the media state file are written through `sudo -n` when the service account is not root, so a
+root-owned VM folder works. A snapshot whose XML libvirt half-rewrote is repaired (a multi-line `<disk>`
 whose overlay is gone goes back to `snapshot='no'`) with `xmllint` when installed and a tested awk otherwise, and the
 result is validated before `snapshot-create --redefine`; a failed redefine leaves the snapshot as it is and says so.
 `delete_vm` with disks uses the same referenced set before `undefine` and removes only the VM's own files: a shared
 ISO, a disk outside the VM folder, a disk another domain uses, and a hard link of a file the VM still uses are kept
-and named with the reason.
+and named with the reason. A cdrom overlay next to the VM's ISO (a revert's `<iso>.<epoch>`) is removed when its
+backing file is the VM's media and its name matches the overlay rule; the base ISO itself is never removed.
 
 **Experimental `media=eject`.** Off by default. With `media=eject` on `snapshot_create` or `snapshot_revert`, a cdrom
 with a file is ejected before the operation (`change-media <vm> <target> --eject --force --live --config`; a plain
 eject times out while the guest holds the tray) and the same file is put back afterwards (`--insert --config`, and
-`--live --config` when possible). The path is remembered in `.bosun-media-eject` in the VM folder. This is a trial
-and never runs unless asked.
+`--live --config` when possible). The path is remembered in `.bosun-media-eject` in the VM folder, written and read
+through `sudo -n` when the service account is not root; the same state is used by the exit trap, so a later failure
+puts the disc back. This is a trial and never runs unless asked.
 Ejecting needs `confirm_eject=yes` whenever a CD-ROM or ISO is attached: without it the script changes nothing and
 returns a warning that the action will EJECT THE CD-ROM and the guest will LOSE THE DISC, and that the disc is put
 back only on a best-effort basis. The same warning is in the `media` and `confirm_eject` descriptions and in both

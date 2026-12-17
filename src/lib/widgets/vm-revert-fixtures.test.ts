@@ -3,6 +3,8 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
+import { buildScriptInvocation } from './runtime/script-run';
+import { composeScript } from './runtime/script-compose.js';
 
 /**
  * Replays the real libvirt 12.2 output captured in test/fixtures/libvirt-12.2-revert (Unraid 7.4.1, UEFI/pflash, an
@@ -18,6 +20,15 @@ const fixturesDir = path.join(process.cwd(), 'test/fixtures/libvirt-12.2-revert'
 const vmDir = path.join(process.cwd(), 'widgets/vm');
 const fake = path.join(process.cwd(), 'src/lib/widgets/__fixtures__/vm-fake-libvirt.js');
 const UUID = 'b8b78ee2-50c9-49ec-ade2-82f76d0b16c9';
+const manifest = JSON.parse(fs.readFileSync(path.join(vmDir, 'manifest.json'), 'utf8'));
+const scriptSpec = (id: string) => manifest.widgets[0].spec.scripts[id];
+const includesFor = (id: string) => scriptSpec(id).include?.linux ?? [];
+const composed = (name: string) =>
+  composeScript(
+    fs.readFileSync(path.join(vmDir, 'scripts', name), 'utf8'),
+    includesFor(name.replace(/\.sh$/, '').replace(/-/g, '_')).map((f: string) =>
+      fs.readFileSync(path.join(vmDir, f), 'utf8')),
+  );
 const fragments = ['lib/common.sh', 'lib/libvirt_manage.sh', 'lib/snapshot.sh', 'lib/vmfiles.sh']
   .map(f => fs.readFileSync(path.join(vmDir, 'scripts', f), 'utf8')).join('\n');
 const TOOLS = ['sh', 'sed', 'grep', 'cut', 'tr', 'date', 'head', 'tail', 'wc', 'cat', 'mktemp', 'rm', 'awk',
@@ -337,5 +348,47 @@ describe('the multi-line <disk> repair, on the real XML', () => {
     expect(ok.status, ok.stdout).toBe(0);
     const bad = shellPlain(`vmf_xml_well_formed '${path.join(dir, 'bad.xml')}'`);
     expect(bad.status).not.toBe(0);
+  });
+});
+
+describe('delete_vm after the damaged step 06', () => {
+  it('removes this VM and its cdrom overlays but keeps the shared ISO another domain uses', () => {
+    const w = replay('06-after-revert-s2-off');
+    const iso = w.translate('/mnt/user/isos/alpine-virt.iso');
+    fs.writeFileSync(path.join(w.root, 'vother.xml'), `<domain type='kvm'>
+  <name>vother</name>
+  <uuid>c9c89ff3-61da-4afd-bef3-93a87e1c27da</uuid>
+  <devices>
+    <disk type='file' device='cdrom'>
+      <source file='${iso}'/>
+      <target dev='sda' bus='sata'/>
+    </disk>
+  </devices>
+</domain>
+`);
+    fs.writeFileSync(path.join(w.bin, 'virsh'), `#!/bin/sh
+shift 2
+cmd=$1; shift
+W="${w.root}"
+case "$cmd" in
+  domname) case "$1" in b8b78ee2-50c9-49ec-ade2-82f76d0b16c9|7) echo vfix ;; *) echo "error: failed to get domain '$1'" >&2; exit 1 ;; esac ;;
+  list) printf 'vfix\nvother\n' ;;
+  dumpxml) if [ "$1" = vother ] || [ "$2" = vother ]; then cat "$W/vother.xml"; elif [ "$1" = --inactive ]; then cat "$W/dumpxml.inactive.xml"; else cat "$W/dumpxml.live.xml"; fi ;;
+  snapshot-list) if [ "$2" = vother ]; then :; else cat "$W/snapshots.txt"; fi ;;
+  snapshot-dumpxml) cat "$W/snapshot-dumpxml.$2.xml" ;;
+  domblklist) cat "$W/domblklist.txt" ;;
+  pool-list) echo default ;;
+  pool-dumpxml) printf '<pool><target><path>%s</path></target></pool>\n' "${w.root}/mnt/user/domains" ;;
+esac
+exit 0
+`, { mode: 0o755 });
+    const inv = buildScriptInvocation('linux', composed('delete-vm.sh'), {
+      backend: 'libvirt', id: UUID, name: 'vfix', typed_name: 'vfix', force: 'true', delete_disks: 'true', access: '',
+    });
+    const r = spawnSync('sh', ['-c', inv.command], { input: inv.stdin, encoding: 'utf8', timeout: 120_000, env: env(w) });
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(fs.existsSync(iso), 'the shared ISO was deleted').toBe(true);
+    expect(fs.readdirSync(w.isos).sort()).toEqual(['alpine-virt.iso']);
+    expect(fs.existsSync(w.folder), 'the VM folder was left behind').toBe(false);
   });
 });

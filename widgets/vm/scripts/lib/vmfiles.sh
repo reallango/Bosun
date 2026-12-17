@@ -290,6 +290,21 @@ vmf_media_sources() {
   done
   sort -u -o "$_vmf_out" "$_vmf_out"
   rm -f "$_vmf_out.xml"
+  # A revert leaves the live drive on an overlay; the base ISO is the bottom of that overlay's chain. Resolve it so a
+  # cdrom overlay can be proven to belong to this VM (and so the eject puts the original disc back).
+  if have qemu-img && [ -s "$_vmf_out" ]; then
+    _vmf_bases=$(mktemp 2>/dev/null) || return 0
+    while IFS='|' read -r _vmf_mt _vmf_mf; do
+      [ -n "$_vmf_mf" ] || continue
+      _vmf_mb=$_vmf_mf
+      if _vmf_mchain=$(vmf_qemu_chain "$_vmf_mf" 2>/dev/null); then
+        _vmf_mlast=$(printf '%s\n' "$_vmf_mchain" | sed '/^$/d' | tail -n 1)
+        [ -z "$_vmf_mlast" ] || _vmf_mb=$_vmf_mlast
+      fi
+      printf '%s|%s\n' "$_vmf_mt" "$_vmf_mb"
+    done < "$_vmf_out" > "$_vmf_bases"
+    mv "$_vmf_bases" "$_vmf_out"
+  fi
 }
 
 # 0 when at least one cdrom/floppy of this VM has a file (the same detection as vmf_media_eject).
@@ -503,7 +518,7 @@ vmf_trash_begin() {
 # put back and a reason is printed.
 vmf_trash_move() {
   _vmf_trash=$1; _vmf_plan=$2
-  : > "$_vmf_trash/manifest"
+  : | $S tee "$_vmf_trash/manifest" >/dev/null 2>&1
   while IFS='|' read -r _vmf_kind _vmf_p _vmf_why; do
     [ "$_vmf_kind" = orphan ] || continue
     [ -n "$_vmf_p" ] || continue
@@ -519,7 +534,7 @@ vmf_trash_move() {
       [ -z "$_vmf_restore" ] || printf '; these files could not be put back:%s' "$_vmf_restore"
       return 1
     fi
-    printf '%s|%s\n' "$_vmf_p" "$_vmf_dest" >> "$_vmf_trash/manifest"
+    printf '%s|%s\n' "$_vmf_p" "$_vmf_dest" | $S tee -a "$_vmf_trash/manifest" >/dev/null 2>&1
   done < "$_vmf_plan"
   return 0
 }
@@ -528,11 +543,15 @@ vmf_trash_move() {
 vmf_trash_restore() {
   _vmf_trash=$1
   _vmf_bad=''
-  if [ -s "$_vmf_trash/manifest" ]; then
-    while IFS='|' read -r _vmf_orig _vmf_dest; do
-      [ -n "$_vmf_dest" ] || continue
-      $S mv -- "$_vmf_dest" "$_vmf_orig" 2>/dev/null || _vmf_bad="$_vmf_bad $_vmf_orig"
-    done < "$_vmf_trash/manifest"
+  if $S test -s "$_vmf_trash/manifest" 2>/dev/null; then
+    _vmf_list=$(mktemp 2>/dev/null) || _vmf_list=''
+    if [ -n "$_vmf_list" ] && $S cat "$_vmf_trash/manifest" > "$_vmf_list" 2>/dev/null; then
+      while IFS='|' read -r _vmf_orig _vmf_dest; do
+        [ -n "$_vmf_dest" ] || continue
+        $S mv -- "$_vmf_dest" "$_vmf_orig" 2>/dev/null || _vmf_bad="$_vmf_bad $_vmf_orig"
+      done < "$_vmf_list"
+    fi
+    [ -z "$_vmf_list" ] || rm -f "$_vmf_list"
   fi
   $S rm -f "$_vmf_trash/manifest" 2>/dev/null
   $S rmdir "$_vmf_trash" 2>/dev/null
@@ -719,10 +738,10 @@ vmf_media_eject() {
   $S mkdir -p "$_vmf_folder" 2>/dev/null || true
   _vmf_state=$(norm_state "$(lv_state "$_vmf_id")")
   _vmf_note=''
-  : > "$_vmf_folder/.bosun-media-eject"
+  : | $S tee "$_vmf_folder/.bosun-media-eject" >/dev/null 2>&1
   while IFS='|' read -r _vmf_t _vmf_p; do
     [ -n "$_vmf_t" ] || continue
-    printf '%s|%s\n' "$_vmf_t" "$_vmf_p" >> "$_vmf_folder/.bosun-media-eject"
+    printf '%s|%s\n' "$_vmf_t" "$_vmf_p" | $S tee -a "$_vmf_folder/.bosun-media-eject" >/dev/null 2>&1
     _vmf_done=false
     if [ "$_vmf_state" = running ] || [ "$_vmf_state" = paused ]; then
       if run_t $virsh_cmd change-media "$_vmf_id" "$_vmf_t" --eject --force --live --config >/dev/null 2>&1; then
@@ -751,7 +770,9 @@ vmf_media_insert() {
   _vmf_id=$1; _vmf_folder=$2
   VMF_MEDIA_NOTE=''
   _vmf_file="$_vmf_folder/.bosun-media-eject"
-  [ -s "$_vmf_file" ] || { rm -f "$_vmf_file"; return 0; }
+  if ! $S test -s "$_vmf_file" 2>/dev/null; then $S rm -f "$_vmf_file"; return 0; fi
+  _vmf_list=$(mktemp 2>/dev/null) || return 0
+  $S cat "$_vmf_file" > "$_vmf_list" 2>/dev/null || { rm -f "$_vmf_list"; return 0; }
   _vmf_state=$(norm_state "$(lv_state "$_vmf_id")")
   _vmf_note=''
   while IFS='|' read -r _vmf_t _vmf_p; do
@@ -772,8 +793,9 @@ vmf_media_insert() {
     else
       _vmf_note="$_vmf_note The media drive $_vmf_t could not be given $_vmf_p back."
     fi
-  done < "$_vmf_file"
-  rm -f "$_vmf_file"
+  done < "$_vmf_list"
+  rm -f "$_vmf_list"
+  $S rm -f "$_vmf_file"
   VMF_MEDIA_NOTE="$_vmf_note"
   printf '%s' "$_vmf_note"
 }

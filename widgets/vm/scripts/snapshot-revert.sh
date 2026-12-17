@@ -65,6 +65,62 @@ if [ "$(snap_location "$id" "$snapshot")" = external ]; then
   _verr=$(snap_require_external 9.9 revert) || fail "${_verr#ERROR: }"
 fi
 
+# The live definition immediately before the revert. libvirt may rewrite the snapshot it leaves (the current one) to
+# name this overlay pair only after the revert returns, so the post-revert collection can miss it; keep these files for
+# this run and let a later collection prove them unreferenced.
+_pre_live=''
+_pre_live_xml=$(mktemp 2>/dev/null) || _pre_live_xml=''
+_pre_live=$(mktemp 2>/dev/null) || _pre_live=''
+if [ -n "$_pre_live" ] && [ -n "$_pre_live_xml" ]; then
+  if run $virsh_cmd dumpxml "$id" 2>/dev/null | sed 's/></>\
+</g' > "$_pre_live_xml" && [ -s "$_pre_live_xml" ]; then
+    vmf_xml_files "$_pre_live_xml" > "$_pre_live"
+  fi
+fi
+rm -f "$_pre_live_xml"
+
+# The current snapshot is the one the revert leaves. libvirt may discard the live overlay pair while that snapshot's
+# XML still names it, so keep a preservation hard link (never a rename; the snapshot keeps its path) and put the pair
+# back before the cleanup when the post-revert metadata still names it.
+_pre_snap=''
+_pre_stash=''
+_pre_dirs=''
+_pre_snap_cur=$(snap_current_name "$id" 2>/dev/null)
+if [ -n "$_pre_snap_cur" ] && [ -n "$_pre_live" ]; then
+  _pre_snap=$(mktemp 2>/dev/null) || _pre_snap=''
+  _pre_snap_xml=$(mktemp 2>/dev/null) || _pre_snap_xml=''
+  if [ -n "$_pre_snap" ] && [ -n "$_pre_snap_xml" ]; then
+    if run $virsh_cmd snapshot-dumpxml "$id" "$_pre_snap_cur" 2>/dev/null | sed 's/></>\
+</g' > "$_pre_snap_xml" && [ -s "$_pre_snap_xml" ]; then
+      vmf_xml_files "$_pre_snap_xml" > "$_pre_snap"
+    fi
+  fi
+  rm -f "$_pre_snap_xml"
+fi
+_pre_stash=$(mktemp 2>/dev/null) || _pre_stash=''
+if [ -n "$_pre_stash" ] && [ -s "$_pre_live" ] && [ -s "$_pre_snap" ]; then
+  cut -d'|' -f1 "$_pre_snap" | sed '/^$/d' | sort -u > "$_pre_stash.snap"
+  cut -d'|' -f1 "$_pre_live" | sed '/^$/d' | sort -u > "$_pre_stash.paths"
+  while IFS= read -r _pl; do
+    [ -n "$_pl" ] || continue
+    grep -Fxq -- "$_pl" "$_pre_stash.snap" 2>/dev/null || continue
+    _info=$(vmf_qemu_info "$_pl" 2>/dev/null) || continue
+    [ "${_info%%|*}" = qcow2 ] || continue
+    [ -n "${_info#*|}" ] || continue
+    _pd=$(dirname "$_pl")/.bosun-prelive-$$
+    $S mkdir -p "$_pd" 2>/dev/null || continue
+    _ps="$_pd/$(basename "$_pl")"
+    if $S ln -- "$_pl" "$_ps" 2>/dev/null; then
+      printf '%s|%s\n' "$_pl" "$_ps" >> "$_pre_stash"
+      _pre_dirs="$_pre_dirs $_pd"
+    fi
+  done < "$_pre_stash.paths"
+  rm -f "$_pre_stash.snap" "$_pre_stash.paths"
+fi
+_pre_cleanup() { _pd=''; for _pd in $_pre_dirs; do $S rm -rf "$_pd" 2>/dev/null; done; }
+_revert_cleanup() { _pre_cleanup; if [ "$media" = eject ]; then vmf_media_insert "$id" "$folder" >/dev/null 2>&1; fi; }
+trap '_revert_cleanup' EXIT INT TERM
+
 # The trial eject must never run unless it was asked for; on any exit the recorded media is put back.
 _media_note=$_eject_note
 if [ "$media" = eject ] && [ -z "$_eject_note" ]; then
@@ -142,11 +198,34 @@ if ! vmf_referenced "$id" "$_refs" "$_errs"; then
   rm -f "$_refs" "$_errs"
   fail "Reverted $vm_name to $snapshot, but its files could not be listed, so no overlay file was removed."
 fi
+# Put back a pair libvirt discarded when the post-revert metadata still names it. The reference set was collected
+# first, so this uses the snapshot XML after the revert; a file nothing names is left to the cleanup.
+if [ -n "$_pre_stash" ] && [ -s "$_pre_stash" ]; then
+  while IFS='|' read -r _pl _ps; do
+    [ -n "$_pl" ] || continue
+    if $S test -e "$_pl" 2>/dev/null; then
+      $S rm -f "$_ps" 2>/dev/null
+      continue
+    fi
+    if cut -d'|' -f1 "$_refs" 2>/dev/null | grep -Fxq -- "$_pl"; then
+      $S ln -- "$_ps" "$_pl" 2>/dev/null || true
+    fi
+    $S rm -f "$_ps" 2>/dev/null
+  done < "$_pre_stash"
+fi
 if ! _inv=$(vmf_invariant "$_refs" "$_errs"); then
   rm -f "$_refs" "$_errs"
   fail "Reverted $vm_name to $snapshot, but $_inv, so no overlay file was removed. The VM may not start; check its disks before starting it."
 fi
 rm -f "$_errs"
+# Keep the files the live definition had just before the revert. They are not required to exist (libvirt may have
+# discarded the live state), but they are never moved by this run.
+if [ -n "$_pre_live" ] && [ -s "$_pre_live" ]; then
+  cut -d'|' -f1 "$_pre_live" | while IFS= read -r _pl; do
+    [ -n "$_pl" ] || continue
+    printf '%s|prelive\n' "$_pl" >> "$_refs"
+  done
+fi
 # A file a snapshot's <disks> list still names is `soft`: the invariant lets it be missing (libvirt may have discarded
 # it), but the cleanup must never move it, and a soft file that existed before the move must still exist afterwards.
 _soft=$(mktemp 2>/dev/null) || _soft=''
@@ -269,7 +348,7 @@ else
     fi
   fi
 fi
-rm -f "$_refs" "$_others" "$_plan" "$_soft" "$_soft_exist" "$_snaprefs" "$_snaprefs_paths"
+rm -f "$_refs" "$_others" "$_plan" "$_soft" "$_soft_exist" "$_snaprefs" "$_snaprefs_paths" "$_pre_live" "$_pre_snap" "$_pre_stash"
 
 # A revert creates a new overlay and, like a snapshot, saves only one level of the backing chain (see snap_pin_chain).
 _pin_note=''
@@ -294,4 +373,4 @@ case "$(norm_state "$(lv_state "$id")")" in
 esac
 
 printf 'DONE Reverted %s to %s. %s\n' "$vm_name" "$snapshot" \
-  "$(vmf_sentences "$_state_note $_orphan_note $_named_note $_repair_note $_media_note $_cdrom_note $_pin_note")"
+  "$(vmf_sentences "$_state_note $_orphan_note $_named_note $_prelive_note $_repair_note $_media_note $_cdrom_note $_pin_note")"

@@ -173,6 +173,17 @@ function rewriteSnapshotDisk(xml, target, newSource) {
   const re = new RegExp('(<disk\\b[^>]*\\bname=[\'"]' + target + '[\'"][^>]*>[\\s\\S]*?<source\\b[^>]*\\bfile=[\'"])[^\'"]*([\'"])');
   return xml.replace(re, '$1' + newSource + '$2');
 }
+// Rewrite a disk source inside the snapshot's embedded <domain> (not <inactiveDomain>), the saved live definition.
+function rewriteDomainSource(xml, target, newSource) {
+  const m = xml.match(/<domain\b[\s\S]*?<\/domain>/);
+  if (!m) return xml;
+  const block = m[0].replace(/<disk\b[\s\S]*?<\/disk>/g, disk => {
+    const t = disk.match(/<target\b[^>]*\bdev=['"]([^'"]*)['"]/);
+    if (!t || t[1] !== target) return disk;
+    return disk.replace(/(<source\b[^>]*\bfile=['"])[^'"]*(['"])/, '$1' + newSource + '$2');
+  });
+  return xml.replace(m[0], block);
+}
 function wellFormed(xml) {
   const stack = [];
   const re = /<\/?([A-Za-z][\w.-]*)(?:\s[^>]*)?>/g;
@@ -389,6 +400,10 @@ function virsh(args) {
       return 0;
     }
     case 'snapshot-create-as': {
+      if (s.failCreate) {
+        console.error('error: injected create failure');
+        return 1;
+      }
       const t = resolve(s, args[1]);
       if (!t) {
         console.error("error: failed to get domain '" + args[1] + "'");
@@ -460,7 +475,7 @@ function virsh(args) {
         if (oldLive.source !== base && s.files[oldLive.source]) {
           // The state being left is discarded, as libvirt does; its snapshot metadata keeps the old name.
           try { fs.unlinkSync(oldLive.source); } catch { /* already gone */ }
-          delete s.files[oldLive.source];
+          // Keep the qemu metadata: a preservation link may put the file back (its snapshot still names it).
         }
       }
       // A revert to the current snapshot makes that snapshot name the live overlay (libvirt 12.2). A revert to an
@@ -479,7 +494,7 @@ function virsh(args) {
       const cdrom = d.live.disks.find(x => x.device === 'cdrom' && x.source);
       const isoBase = cdrom ? baseOf(s, cdrom.source) : '';
       let isoOverlay = '';
-      if (isoBase && newState !== 'shut off') {
+      if (isoBase) {
         const isoStem = path.basename(isoBase).replace(/\.[a-z]+$/, '');
         isoOverlay = path.join(path.dirname(isoBase), isoStem + '.' + ep);
         touch(s, isoOverlay, 'qcow2', isoBase);
@@ -489,6 +504,11 @@ function virsh(args) {
         if (disk) disk.source = newDisk;
         const media = def.disks.find(x => x.device === 'cdrom');
         if (media) media.source = def === d.live ? isoOverlay : isoBase;
+      }
+      if (isCurrent) {
+        // libvirt rewrites the snapshot's embedded <domain> to the pair the revert made, not just its <disks>.
+        snap.xml = rewriteDomainSource(snap.xml, 'vda', newDisk);
+        if (isoOverlay) snap.xml = rewriteDomainSource(snap.xml, 'sda', isoOverlay);
       }
       if (newState === 'shut off') d.live = JSON.parse(JSON.stringify(d.inactive));
       d.state = newState;
