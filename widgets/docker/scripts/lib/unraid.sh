@@ -229,9 +229,10 @@ linux_priv() {
 
 # On a host that is not Unraid, a missing bind source is made by Docker as root:root 0755, which a container that runs as a
 # non-root user cannot write into (filebrowser: "Permission denied", a template's --user=99:100: cannot write). Create each
-# missing absolute folder (or the parent of a file source) and give the folders this call made to the owner the container
-# runs as: the settings' numeric `user` (uid or uid:gid), else PUID/PGID, else leave it to Docker as it is. An existing path
-# is never touched, a system folder is refused, and a file source only gets its parent. Mode stays 0755, never 0777.
+# missing absolute folder (or the parent of a file source) and give that one folder to the owner the container runs as: the
+# settings' numeric `user` (uid or uid:gid), else PUID/PGID, else leave it to Docker as it is. An existing path is never
+# touched, a system folder is refused, and a file source only gets its parent. Mode stays 0755, never 0777; the parents
+# `mkdir -p` makes stay root:root 0755, so one app's user cannot rename or delete another app's folders.
 linux_prepare_host_paths() {
   is_unraid && return 0
   _usr=$(printf '%s\n' "$SETTINGS" | sed -n 's/^user=//p' | head -n 1 | tr -d '\r')
@@ -261,24 +262,14 @@ linux_prepare_host_paths() {
       fi
       continue
     fi
-    _new=''; _p=$_dir
-    while [ -n "$_p" ] && [ "$_p" != / ] && [ ! -e "$_p" ]; do
-      _new="$_p
-$_new"
-      _p=$(dirname "$_p")
-    done
-    [ -n "$_new" ] || continue
     if ! linux_priv mkdir -p "$_dir"; then echo "[step] Could not create the host folder $_dir"; continue; fi
-    while IFS= read -r _d; do
-      [ -n "$_d" ] || continue
-      if linux_priv chown "$_uid:$_gid" "$_d" 2>/dev/null; then
-        linux_priv chmod 0755 "$_d" 2>/dev/null || true
-      else
-        echo "[step] Could not give the host folder $_d to $_uid:$_gid"
-      fi
-    done <<EOF
-$_new
-EOF
+    # Only the folder the app uses: a shared parent (/opt/appdata) must stay root:root 0755, or one app's user could
+    # rename or delete another app's folders.
+    if linux_priv chown "$_uid:$_gid" "$_dir" 2>/dev/null; then
+      linux_priv chmod 0755 "$_dir" 2>/dev/null || true
+    else
+      echo "[step] Could not give the host folder $_dir to $_uid:$_gid"
+    fi
     echo "[step] Created the host folder $_dir for user $_uid:$_gid"
     if [ "$_file" = true ]; then echo "[step] host file $_src does not exist; the container may fail to start"; fi
   done

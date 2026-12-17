@@ -4150,7 +4150,7 @@ esac`);
     const root = fs.mkdtempSync(path.join(home, 'linux-'));
     const settings = (user: string, env = '') => [`name=${NAME}`, 'image=nginx:1', user, env, `volume=${sp(root)}/app/data:/data`].filter(Boolean).join('\n');
     const dir = path.join(root, 'app', 'data');
-    let r = parseScriptOutput(run('container_create.sh', { settings: settings('user=99:100'), allow_risky: 'false' }, notUnraid()).stdout);
+    let r = parseScriptOutput(run('container_create.sh', { settings: settings('user=99:100'), allow_risky: 'false' }, notUnraidPriv()).stdout);
     expect(r.done).toBe('created web');
     expect(sudoCalls()).toContain(`SUDO -n mkdir -p ${sp(dir)}`);
     expect(sudoCalls()).toContain(`SUDO -n chown 99:100 ${sp(dir)}`);
@@ -4166,6 +4166,26 @@ esac`);
     fs.writeFileSync(sudoFile(), '');
     r = parseScriptOutput(run('container_create.sh', { settings: settings('', 'env=PUID=1000\nenv=PGID=1001'), allow_risky: 'false' }, notUnraidPriv()).stdout);
     expect(sudoCalls()).toContain(`SUDO -n chown 1000:1001 ${sp(dir)}`);
+  });
+
+  it.skipIf(!hasSh)('gives only the deepest new Linux folder to the container user, not the shared parents', () => {
+    fakeSudo();
+    fake(unraidDocker());
+    fs.writeFileSync(path.join(bin, 'chown'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const root = fs.mkdtempSync(path.join(home, 'linux-'));
+    const appdata = path.join(root, 'appdata');
+    const dir = path.join(appdata, 'x', 'data');
+    const r = parseScriptOutput(run('container_create.sh', {
+      settings: [`name=${NAME}`, 'image=nginx:1', 'user=99:100', `volume=${sp(dir)}:/data`].join('\n'),
+      allow_risky: 'false',
+    }, notUnraidPriv()).stdout);
+    expect(r.done).toBe('created web');
+    expect(sudoCalls().filter((l) => l.startsWith('SUDO -n chown'))).toEqual([`SUDO -n chown 99:100 ${sp(dir)}`]);
+    expect(sudoCalls().filter((l) => l.startsWith('SUDO -n chmod'))).toEqual([`SUDO -n chmod 0755 ${sp(dir)}`]);
+    expect(sudoCalls()).not.toContain(`SUDO -n chown 99:100 ${sp(appdata)}`);
+    expect(sudoCalls()).not.toContain(`SUDO -n chown 99:100 ${sp(path.join(appdata, 'x'))}`);
+    expect(fs.statSync(appdata).mode & 0o777).toBe(0o755);
+    expect(fs.statSync(path.join(appdata, 'x')).mode & 0o777).toBe(0o755);
   });
 
   it.skipIf(!hasSh)('leaves an existing folder alone on Linux, and creates nothing for a name-only user', () => {

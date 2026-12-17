@@ -189,10 +189,11 @@ exists (and `/boot/config/plugins/dockerMan` is there), `scripts/lib/unraid.sh` 
   that names a file (`.db`, `.json`, `.conf`, `.yml`, ...) gets its parent folder only, and a `[step]` line warns that the container may
   fail to start because the file itself does not exist.
 - **On a host that is not Unraid** a missing absolute bind folder is created too (Docker would make it `root:root` 0755, which a
-  container running as a non-root user cannot write), and only the folders that call created are given to the owner the container runs as:
-  the settings' numeric `user` (uid, or uid:gid), else `PUID` (`PGID`, default `PUID`), else nothing is created at all. The mode stays
-  0755. It runs through `sudo -n` when the service account is not root; when that is not possible a `[step]` line says so and the create
-  carries on. A file source only gets its parent, never a folder in the file's place.
+  container running as a non-root user cannot write), and only that one folder (the deepest, or the parent of a file source) is given to
+  the owner the container runs as: the settings' numeric `user` (uid, or uid:gid), else `PUID` (`PGID`, default `PUID`), else nothing is
+  created at all. The mode stays 0755. The parents `mkdir -p` makes stay `root:root` 0755, so one app's user cannot rename or delete
+  another app's folders. It runs through `sudo -n` when the service account is not root; when that is not possible a `[step]` line says
+  so and the create carries on. A file source only gets its parent, never a folder in the file's place.
 - **A template** `/boot/config/plugins/dockerMan/templates-user/my-<name>.xml` is written after create and edit (ports, bind mounts,
   variables and labels read back from Docker, not the image's own), so the name in Unraid's tab opens its edit form. The file carries a
   `bosun-managed template` comment: a template without it (made by Unraid or by hand) is never overwritten, and only a marked one is deleted
