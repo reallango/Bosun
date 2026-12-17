@@ -3,12 +3,22 @@
 # is checked before anything changes. A libvirt `disk-snapshot` state (a disk-only snapshot of a running VM) cannot be
 # reverted and is refused with that reason. `start_after` is running, paused, off or as-taken (the default). The VM's
 # current state is discarded, which is what the confirmation says. Prints `DONE ...` or `ERROR: ...` and exits non-zero.
-# The fragments (common.sh, libvirt_manage.sh, snapshot.sh) are included above this comment by the package.
+#
+# libvirt 12.2 leaves files behind on an external revert: the disk gets `<disk>.<epoch>` and a `snapshot='no'` cdrom
+# gets `<iso>.<epoch>` next to its ISO, and a revert to an older snapshot deletes the overlay of the state it left. The
+# cleanup is deliberately conservative (see lib/vmfiles.sh): the referenced set is collected first, the invariant is
+# checked, orphans are moved into `<folder>/.bosun-trash/<timestamp>/`, the invariant and `domblklist --inactive` are
+# checked again, and only then are the files deleted. When anything does not add up, nothing is deleted.
+#
+# `media=eject` is an experimental trial, off by default: a cdrom is ejected before the revert and put back afterwards
+# (a plain eject times out while the guest holds the tray lock, so --force is used).
+# The fragments (common.sh, libvirt_manage.sh, snapshot.sh, vmfiles.sh) are included above this comment by the package.
 fail() { printf 'ERROR: %s\n' "$*"; exit 1; }
 id=${BOSUN_PARAM_id:-}
 backend=${BOSUN_PARAM_backend:-}
 snapshot=${BOSUN_PARAM_snapshot:-}
 start_after=${BOSUN_PARAM_start_after:-as-taken}
+media=${BOSUN_PARAM_media:-keep}
 access=${BOSUN_PARAM_access:-}
 [ "$access" = sudo ] || access=''
 
@@ -18,10 +28,12 @@ case "$id" in [0-9a-fA-F]*-[0-9a-fA-F]*-[0-9a-fA-F]*-[0-9a-fA-F]*-[0-9a-fA-F]*) 
 case "$snapshot" in [A-Za-z0-9]*) ;; *) fail 'invalid snapshot name' ;; esac
 case "$snapshot" in *[!A-Za-z0-9._[:space:]-]*) fail 'invalid snapshot name' ;; esac
 case "$start_after" in running|paused|off|as-taken) ;; *) fail 'start_after must be running, paused, off or as-taken' ;; esac
+case "$media" in ''|keep) media=keep ;; eject) ;; *) fail 'media must be keep or eject' ;; esac
 
 lv_ready || exit 1
 vm_name=$(lv_name "$id")
 [ -n "$vm_name" ] || fail 'this VM was not found; refresh the list'
+folder=$(lv_vm_dir "$vm_name")
 _tree=$(mktemp 2>/dev/null) || _tree=/tmp/bosun-snaprevert.$$
 snap_tree "$id" > "$_tree"
 if ! awk -F'|' -v n="$snapshot" '$1 == n { found = 1 } END { exit !found }' "$_tree"; then
@@ -32,12 +44,23 @@ rm -f "$_tree"
 if ! snap_revertible "$id" "$snapshot"; then
   fail 'This is a disk-only snapshot of a running VM; libvirt cannot revert it. Take a snapshot with memory, or shut the VM down first.'
 fi
+_external=false
 if [ "$(snap_location "$id" "$snapshot")" = external ]; then
+  _external=true
   _verr=$(snap_require_external 9.9 revert) || fail "${_verr#ERROR: }"
 fi
 
+# The trial eject must never run unless it was asked for; on any exit the recorded media is put back.
+if [ "$media" = eject ]; then
+  trap 'vmf_media_insert "$id" "$folder" >/dev/null 2>&1' EXIT INT TERM
+fi
+_media_note=''
+if [ "$media" = eject ]; then
+  _media_note=$(vmf_media_eject "$id" "$folder")
+fi
+
 # The snapshot's saved XML can name a cloud-init CD-ROM image that is gone, or a disk chain missing its base image.
-if [ "$(snap_location "$id" "$snapshot")" = external ]; then
+if [ "$_external" = true ]; then
   _merr=$(snap_prepare_revert "$id" "$snapshot") || fail "could not prepare the snapshot for the revert: ${_merr:-no reason given}"
 fi
 
@@ -63,31 +86,127 @@ if ! snap_run_t $virsh_cmd "$@" >/dev/null 2>"$_err"; then
 fi
 rm -f "$_err"
 
-# A revert creates a new overlay and, like a snapshot, saves only one level of the backing chain (see snap_pin_chain).
-_pinnote=''
-if [ "$(snap_location "$id" "$snapshot")" = external ]; then
-  if ! _pin=$(snap_pin_chain "$id"); then
-    _pinnote=" The disk chain could not be saved in the VM definition (${_pin:-no reason given}); the VM may not start until it is."
+# libvirt rewrites the snapshot's own XML on the revert. A media entry whose overlay is gone is repaired here, before
+# the invariant looks at the files, so the next revert is not blocked by a half-written <disk> element.
+_repair_note=''
+if [ "$_external" = true ]; then
+  if _rerr=$(vmf_snapshot_repair "$id" "$snapshot"); then
+    _repair_note=$_rerr
+  else
+    _repair_note="The snapshot XML could not be repaired (${_rerr:-no reason given}); it was left as it is."
   fi
 fi
 
-suffix=''
+_media_note=$(vmf_sentences "$_media_note")
+if [ "$media" = eject ]; then
+  _mn=$(vmf_media_insert "$id" "$folder")
+  _media_note=$(vmf_sentences "$_media_note $_mn")
+fi
 
+# `start_after=off` powers the VM off before the cleanup: libvirt then drops the cdrom overlay from the definition, so
+# that overlay is a stray file and is removed with the others instead of being left behind for the next run.
+_state_note=''
 if [ "$start_after" = off ]; then
-  _state=$(lv_state "$id")
-  case "$(norm_state "$_state")" in
+  case "$(norm_state "$(lv_state "$id")")" in
     running|paused)
       if ! snap_run_t $virsh_cmd destroy "$id" >/dev/null 2>&1; then
         fail 'the VM was reverted but libvirt could not power it off'
       fi
-      suffix=' The VM was powered off.'
+      _state_note='The VM was powered off.'
       ;;
+    *) _state_note='The VM is off.' ;;
   esac
-elif [ "$start_after" = running ]; then
-  suffix=' The VM is running.'
-elif [ "$start_after" = paused ]; then
-  suffix=' The VM is paused.'
-else
-  suffix=' The VM is in the state it had when the snapshot was taken.'
 fi
-printf 'DONE Reverted %s to %s.%s%s\n' "$vm_name" "$snapshot" "$suffix" "$_pinnote"
+
+# Plan first: the referenced set, then the invariant. A file the VM needs that is already gone means nothing may be
+# deleted, because no one can tell which overlay is still wanted.
+_refs=$(mktemp 2>/dev/null) || fail 'cannot create a temporary file'
+_errs=$(mktemp 2>/dev/null) || { rm -f "$_refs"; fail 'cannot create a temporary file'; }
+if ! vmf_referenced "$id" "$_refs" "$_errs"; then
+  rm -f "$_refs" "$_errs"
+  fail "Reverted $vm_name to $snapshot, but its files could not be listed, so no overlay file was removed."
+fi
+if ! _inv=$(vmf_invariant "$_refs" "$_errs"); then
+  rm -f "$_refs" "$_errs"
+  fail "Reverted $vm_name to $snapshot, but $_inv, so no overlay file was removed. The VM may not start; check its disks before starting it."
+fi
+rm -f "$_errs"
+
+_others=$(mktemp 2>/dev/null) || { rm -f "$_refs"; fail 'cannot create a temporary file'; }
+_plan=$(mktemp 2>/dev/null) || { rm -f "$_refs" "$_others"; fail 'cannot create a temporary file'; }
+_orphan_note=''
+if ! have qemu-img; then
+  _orphan_note='qemu-img is not installed, so no overlay file was removed.'
+elif ! vmf_other_refs "$id" "$_others"; then
+  _orphan_note='The other virtual machines could not be listed, so no overlay file was removed.'
+else
+  vmf_plan "$id" "$folder" "$_refs" "$_others" "$_plan"
+  _count=$(awk -F'|' '$1 == "orphan"' "$_plan" | wc -l | tr -d ' ')
+  if [ "$_count" -eq 0 ]; then
+    _orphan_note='No stray overlay files were left behind.'
+  else
+    _trash=$(vmf_trash_begin "$folder") || _trash=''
+    if [ -z "$_trash" ]; then
+      _orphan_note="The $_count stray overlay files could not be moved aside, so none was removed."
+    elif ! _terr=$(vmf_trash_move "$_trash" "$_plan"); then
+      _orphan_note="The stray overlay files could not be moved aside ($_terr), so none was removed."
+    else
+      _refs2=$(mktemp 2>/dev/null) || _refs2=''
+      _errs2=$(mktemp 2>/dev/null) || _errs2=''
+      _inv2=''
+      _blk=''
+      _ok=true
+      if [ -z "$_refs2" ] || [ -z "$_errs2" ]; then
+        _ok=false
+        _inv2='a temporary file could not be made'
+      else
+        vmf_referenced "$id" "$_refs2" "$_errs2" || { _ok=false; _inv2='the files could not be listed again'; }
+        [ "$_ok" = true ] && { _inv2=$(vmf_invariant "$_refs2" "$_errs2") || _ok=false; }
+      fi
+      if [ "$_ok" = true ]; then
+        _blk=$(vmf_check_inactive "$id") || _ok=false
+      fi
+      if [ "$_ok" != true ]; then
+        _rest=$(vmf_trash_restore "$_trash")
+        _orphan_note="The $_count stray overlay files were put back because the check after moving them failed (${_inv2:-the inactive definition names a missing file}${_blk:+; $_blk})."
+        [ -z "$_rest" ] || _orphan_note="$_orphan_note These files could not be put back:$_rest."
+      else
+        vmf_trash_remove "$_trash"
+        _list=$(awk -F'|' '$1 == "orphan" { print $2 }' "$_plan" | head -n 5 | tr '\n' ' ')
+        if [ "$_count" -eq 1 ]; then
+          _orphan_note="Removed 1 stray overlay file: $(vmf_sentences "$_list")."
+        else
+          _orphan_note="Removed $_count stray overlay files: $(vmf_sentences "$_list")."
+        fi
+      fi
+      [ -z "$_refs2" ] || rm -f "$_refs2"
+      [ -z "$_errs2" ] || rm -f "$_errs2"
+    fi
+  fi
+fi
+rm -f "$_refs" "$_others" "$_plan"
+
+# A revert creates a new overlay and, like a snapshot, saves only one level of the backing chain (see snap_pin_chain).
+_pin_note=''
+if [ "$_external" = true ]; then
+  if ! _pin=$(snap_pin_chain "$id"); then
+    _pin_note="The disk chain could not be saved in the VM definition (${_pin:-no reason given}); the VM may not start until it is."
+  fi
+fi
+
+case "$start_after" in
+  running) _state_note='The VM is running.' ;;
+  paused) _state_note='The VM is paused.' ;;
+  as-taken) _state_note=${_state_note:-'The VM is in the state it had when the snapshot was taken.'} ;;
+esac
+
+# libvirt cannot switch a running domain's cdrom back to its own file: the guest keeps the overlay until power-off.
+_cdrom_note=''
+case "$(norm_state "$(lv_state "$id")")" in
+  running|paused)
+    vmf_live_media_overlay "$id" && _cdrom_note='The CD-ROM stays on an overlay until the VM is powered off.'
+    ;;
+esac
+
+printf 'DONE Reverted %s to %s. %s\n' "$vm_name" "$snapshot" \
+  "$(vmf_sentences "$_state_note $_orphan_note $_repair_note $_media_note $_cdrom_note $_pin_note")"

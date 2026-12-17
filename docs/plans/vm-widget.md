@@ -708,3 +708,21 @@ follows for guests that do not need one.
   DVD first) was verified earlier by hand and is covered by static/stub tests here; the libvirt `virt-install` command
   and cloud-init seed are covered by stubs. Real hosts for the next pass: Hyper-V on Windows Server 2025 and Windows 11
   Pro, libvirt on Ubuntu 24.04.
+
+### Stage 3c revert cleanup (`widgets/vm` 0.13.1, 2026-12-17)
+
+- External memory snapshots on libvirt 12.2 (Unraid 7.4.1, UEFI/pflash) leave `<disk>.<epoch>` and `<iso>.<epoch>`
+  overlays behind on a revert, and a revert to an older snapshot discards the overlay of the state it leaves. The
+  earlier attempt (PR #240) deleted by name and deleted `vdisk1.s1.qcow2`, `vdisk1.s1.s2.qcow2` and
+  `vdisk1.s1.2.qcow2`, so the VM no longer started. This stage replaces it with a referenced-set and orphan rule
+  (`scripts/lib/vmfiles.sh`), a trash-then-check-then-delete order, a repair of the snapshot XML libvirt rewrites,
+  the same referenced set for `delete_vm`, and the experimental `media=eject` trial. Nothing is renamed and no hard
+  link is made or broken.
+- Tests replay the real capture under `test/fixtures/libvirt-12.2-revert/` (the hard-link and inode layout is
+  rebuilt) and run the whole sequence against a stateful fake libvirt/qemu-img: create, start, s1, revert as-taken,
+  s2, revert running, revert off, delete. Every step checks that the referenced files exist, the definition is
+  startable, both snapshots resolve, and only truly orphaned files are gone; the failure paths (invariant, redefine,
+  missing qemu-img, another domain, a hard link with a referenced twin) are covered too.
+- **Not tested live in this PR**: the sequence still has to run on a real Unraid libvirt 12.2 host. A running VM
+  keeps one cdrom overlay until power-off, overlay names keep libvirt's timestamps, and the eject trial is
+  experimental.

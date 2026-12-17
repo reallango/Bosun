@@ -14,6 +14,7 @@ name=${BOSUN_PARAM_name:-}
 description=${BOSUN_PARAM_description:-}
 memory=${BOSUN_PARAM_memory:-}
 keep=${BOSUN_PARAM_keep_last:-}
+media=${BOSUN_PARAM_media:-keep}
 access=${BOSUN_PARAM_access:-}
 [ "$access" = sudo ] || access=''
 
@@ -21,6 +22,7 @@ case "$id" in [0-9a-fA-F]*-[0-9a-fA-F]*-[0-9a-fA-F]*-[0-9a-fA-F]*-[0-9a-fA-F]*) 
 [ "$backend" = libvirt ] || fail 'this VM is not managed by libvirt'
 case "$memory" in ''|true|false) ;; *) fail 'memory must be true or false' ;; esac
 case "$keep" in ''|[1-9]|[1-4][0-9]|50) ;; *) fail 'keep_last must be 1-50, or empty to keep every snapshot' ;; esac
+case "$media" in ''|keep) media=keep ;; eject) ;; *) fail 'media must be keep or eject' ;; esac
 description=$(printf '%s' "$description" | tr -d '\000-\037' | cut -c1-300)
 [ -n "$name" ] || name="bosun-$(date -u +%Y%m%d-%H%M%S 2>/dev/null || date +%Y%m%d-%H%M%S)"
 case "$name" in [A-Za-z0-9]*) ;; *) fail 'the snapshot name must start with a letter or digit' ;; esac
@@ -30,6 +32,14 @@ case "$name" in *[!A-Za-z0-9._[:space:]-]*) fail 'the snapshot name may use lett
 lv_ready || exit 1
 state=$(lv_state "$id")
 [ -n "$state" ] || fail 'this VM was not found; refresh the list'
+vm_name=$(lv_name "$id")
+folder=$(lv_vm_dir "$vm_name")
+# The trial eject must never run unless it was asked for; on any exit the recorded media is put back.
+media_note=''
+if [ "$media" = eject ]; then
+  trap 'vmf_media_insert "$id" "$folder" >/dev/null 2>&1' EXIT INT TERM
+  media_note=$(vmf_media_eject "$id" "$folder")
+fi
 running=false
 case "$(norm_state "$state")" in running|paused) running=true ;; esac
 if [ -z "$memory" ]; then
@@ -83,6 +93,10 @@ if [ -z "$mode" ]; then
 fi
 
 prune_note=$(snap_prune "$id" "$keep")
+if [ "$media" = eject ]; then
+  _mn=$(vmf_media_insert "$id" "$folder")
+  media_note=$(vmf_sentences "$media_note $_mn")
+fi
 mem_text='disk only'
 [ "$memory" = true ] && mem_text='with memory'
-printf 'DONE Snapshot %s created (%s, %s).%s%s%s\n' "$name" "$mode" "$mem_text" "$reason" "$note" "$prune_note"
+printf 'DONE %s\n' "$(vmf_sentences "Snapshot $name created ($mode, $mem_text).$reason$note$prune_note $media_note")"
