@@ -90,7 +90,8 @@ snap_media_targets() {
   '
 }
 
-# target|source|format of the drives that are never snapshotted, from the inactive definition. A revert of an external
+# target|source|format|device of the drives that are never snapshotted, from the inactive definition (or the live one
+# with $2 = live). A revert of an external
 # snapshot can rebase such a drive onto a new overlay (a libvirt that ignores snapshot=no on revert), so what each one
 # points at before the revert is recorded and put back afterwards (see snap_media_restore).
 snap_media_sources() {
@@ -101,7 +102,7 @@ snap_media_sources() {
       next
     }
     indisk && /<\/disk>/ {
-      if ((device == "cdrom" || device == "floppy" || ro) && target != "" && file != "") print target "|" file "|" fmt
+      if ((device == "cdrom" || device == "floppy" || ro) && target != "" && file != "") print target "|" file "|" fmt "|" device
       indisk = 0
       next
     }
@@ -558,8 +559,8 @@ snap_media_restore() {
   _fix=$(mktemp 2>/dev/null) || { rm -f "$_now" "$_nowlive"; return 0; }
   # The persistent definition and the live device can disagree after a revert: a drive is repaired when either one
   # moved off the file it had before.
-  awk -F'|' 'NR == FNR { src[$1] = $2; fmt[$1] = $3; next }
-    ($1 in src) && ($2 != src[$1] || $3 != fmt[$1]) { print $1 "|" src[$1] "|" fmt[$1] "|" $2 }' "$_want" "$_now" ${_nowlive:+"$_nowlive"} 2>/dev/null | sort -u > "$_fix"
+  awk -F'|' 'NR == FNR { src[$1] = $2; fmt[$1] = $3; dev[$1] = $4; next }
+    ($1 in src) && ($2 != src[$1] || $3 != fmt[$1]) { print $1 "|" src[$1] "|" fmt[$1] "|" $2 "|" dev[$1] }' "$_want" "$_now" ${_nowlive:+"$_nowlive"} 2>/dev/null | sort -u > "$_fix"
   rm -f "$_now" "$_nowlive"
   if [ ! -s "$_fix" ]; then rm -f "$_fix"; return 0; fi
   _rdir=$(mktemp -d 2>/dev/null) || { rm -f "$_fix"; return 0; }
@@ -597,8 +598,8 @@ snap_media_restore() {
       }
     }
   ' "$_rdir/in.xml" > "$_rdir/out.xml" || { rm -rf "$_rdir"; rm -f "$_fix"; printf 'could not rewrite the VM definition'; return 1; }
-  _removed=''
-  _live=''
+  _removed=0
+  _live_fail=''
   _snnote=''
   if ! cmp -s "$_rdir/in.xml" "$_rdir/out.xml"; then
     if ! _why=$(snap_xml_well_formed "$_rdir/out.xml"); then
@@ -612,12 +613,23 @@ snap_media_restore() {
       return 1
     fi
   fi
-  # A running domain keeps the live device on the overlay until it is told about the new source.
+  # A running domain keeps the live device on the overlay until it is told about the new source. Removable media is
+  # changed with change-media (libvirt keeps the disk's own driver); another read-only disk falls back to update-device.
   case "$(norm_state "$(lv_state "$_id")")" in
     running|paused)
-      while IFS='|' read -r _t _src _fmt _stray; do
-        [ -n "$_t" ] && [ -f "$_blocks/$_t.xml" ] || continue
-        run_t $virsh_cmd update-device "$_id" "$_blocks/$_t.xml" --live >/dev/null 2>&1 || _live="$_live $_t"
+      while IFS='|' read -r _t _src _fmt _stray _dev; do
+        [ -n "$_t" ] || continue
+        case "$_dev" in
+          cdrom|floppy)
+            if run_t $virsh_cmd change-media "$_id" "$_t" "$_src" --update --live --config >/dev/null 2>&1; then continue; fi
+            # The definition is already right; ask for the config alone so the persistent entry is not left behind.
+            run_t $virsh_cmd change-media "$_id" "$_t" "$_src" --update --config >/dev/null 2>&1 || true
+            ;;
+          *)
+            [ -f "$_blocks/$_t.xml" ] && run_t $virsh_cmd update-device "$_id" "$_blocks/$_t.xml" --live >/dev/null 2>&1 && continue
+            ;;
+        esac
+        _live_fail="$_live_fail $_t"
       done < "$_fix"
       ;;
   esac
@@ -630,33 +642,45 @@ snap_media_restore() {
   if [ -n "$_refs" ]; then
     { snap_xml "$_id"; snap_names "$_id" 2>/dev/null | while IFS= read -r _n; do [ -n "$_n" ] && snap_dumpxml "$_id" "$_n" 2>/dev/null; done; } > "$_refs" 2>/dev/null
   fi
-  while IFS='|' read -r _t _src _fmt _stray; do
+  while IFS='|' read -r _t _src _fmt _stray _dev; do
     [ -n "$_stray" ] || continue
     [ "$_stray" != "$_src" ] || continue
-    # The live device still names it when update-device failed; removing the file would pull it out from under qemu.
-    case " $_live " in *" $_t "*) continue ;; esac
+    # The live device still names it when the media change failed; removing the file would pull it out from under qemu.
+    case " $_live_fail " in *" $_t "*) continue ;; esac
     [ -z "$_refs" ] || ! grep -Fq "$_stray" "$_refs" 2>/dev/null || continue
     $S test -f "$_stray" 2>/dev/null || continue
     have qemu-img || continue
     $S qemu-img info -U "$_stray" 2>/dev/null | grep -q '^file format: qcow2' || continue
+    # Only a root-owned overlay (libvirt makes them) backed by the drive's own file is the one this revert made.
+    [ "$($S stat -c %u "$_stray" 2>/dev/null)" = 0 ] || continue
     if snap_file_in_chain "$_src" "$_stray"; then
-      $S rm -f "$_stray" 2>/dev/null && _removed="$_removed $_stray"
+      $S rm -f "$_stray" 2>/dev/null && _removed=$((_removed + 1))
     fi
   done < "$_fix"
   [ -z "$_refs" ] || rm -f "$_refs"
   rm -rf "$_rdir"; rm -f "$_fix"
-  [ -z "$_removed" ] || printf 'removed the stray overlay%s' "$_removed"
-  [ -z "$_live" ] || printf ' the live device of%s could not be updated' "$_live"
-  printf '%s' "$_snnote"
+  _out=''
+  if [ "$_removed" -gt 0 ]; then
+    if [ "$_removed" -eq 1 ]; then _out='Removed the stray overlay the revert made.'; else _out="Removed $_removed stray overlays the revert made."; fi
+  fi
+  if [ -n "$_live_fail" ]; then
+    _s="The live device of${_live_fail} could not be changed; the definition was updated."
+    if [ -n "$_out" ]; then _out="$_out $_s"; else _out=$_s; fi
+  fi
+  if [ -n "$_snnote" ]; then
+    if [ -n "$_out" ]; then _out="$_out $_snnote"; else _out=$_snnote; fi
+  fi
+  [ -z "$_out" ] || printf '%s' "$_out"
   return 0
 }
 
-# libvirt names the overlay a revert creates `<disk>.<timestamp>` (no extension). Give it Bosun's name back:
-# `<disk>.<snapshot>.<timestamp>.qcow2`, written into the definition. A shut-off VM's file is renamed; a running VM keeps
-# the old name as a hard link to the new one, because its qemu has the file open and libvirt cannot change the source of
-# a writable disk live, so both names stay valid until it restarts. $3 is the writable disk sources captured before the
-# revert; $4 is `live` for a running/paused VM. On any failure the files are put back. Prints `old|new` per file;
-# returns 1 with a reason when the definition could not be written.
+# libvirt names the overlay a revert creates `<disk>.<timestamp>` (no extension, and a second revert appends another
+# timestamp). Give it a flat, stable name again: `<disk>.<snapshot>.qcow2`, or the next free `<disk>.<snapshot>.<n>.qcow2`
+# when the snapshot's own overlay already has the first name. A shut-off VM's file is renamed; a running VM gets the new
+# name as a hard link and the definition is pointed at it, because its qemu has the file open and libvirt cannot change
+# the source of a writable disk live, so both names stay valid until it restarts. $3 is the writable disk sources
+# captured before the revert; $4 is `live` for a running/paused VM. On any failure the files are put back. Prints
+# `old|new|how` per file; returns 1 with a reason when the definition could not be written.
 snap_rename_revert_overlays() {
   _id=$1; _sn=$2; _before=$3; _live=${4:-}
   _now=$(mktemp 2>/dev/null) || return 0
@@ -669,8 +693,27 @@ snap_rename_revert_overlays() {
     _b=${_f##*/}
     case "$_b" in *.qcow2) continue ;; esac
     case "$_b" in *.[0-9]*) ;; *) continue ;; esac
-    _base=${_b%.*}; _stamp=${_b##*.}
-    _new="$(dirname "$_f")/$_base.$_safe.$_stamp.qcow2"
+    # The disk's own base image names it (`vdisk1.qcow2`), whatever timestamps and snapshot names libvirt appended.
+    _stem=''
+    _bottom=$($S qemu-img info --backing-chain -U "$_f" 2>/dev/null | sed -n 's/^image: //p' | sed 's/\r$//' | tail -n 1)
+    case "$_bottom" in
+      *.qcow2) _stem=${_bottom##*/}; _stem=${_stem%.qcow2} ;;
+    esac
+    if [ -z "$_stem" ] || [ "$_stem" = "$_b" ]; then
+      _stem=$_b
+      case "$_stem" in *.qcow2) _stem=${_stem%.qcow2} ;; esac
+      while :; do case "$_stem" in *.[0-9]*) _stem=${_stem%.*} ;; *) break ;; esac; done
+      case "$_stem" in *."$_safe") _stem=${_stem%."$_safe"} ;; esac
+    fi
+    [ -n "$_stem" ] || continue
+    _dirn=$(dirname "$_f")
+    _new="$_dirn/$_stem.$_safe.qcow2"
+    if [ -e "$_new" ] && [ "$_new" != "$_f" ]; then
+      _n=2
+      while [ -e "$_dirn/$_stem.$_safe.$_n.qcow2" ] && [ "$_n" -lt 100 ]; do _n=$((_n + 1)); done
+      _new="$_dirn/$_stem.$_safe.$_n.qcow2"
+    fi
+    [ "$_new" = "$_f" ] && continue
     [ -e "$_new" ] && continue
     _plan="$_plan$_t|$_f|$_new
 "
@@ -722,9 +765,74 @@ EOF
     rm -rf "$_dir"
     return 1
   fi
+  # The snapshot's own <disks> list names the overlay the revert made; point it at the new name too, so the next
+  # revert finds its source. Best effort: the files are already renamed and the definition is right.
+  _names=$(mktemp 2>/dev/null) || _names=''
+  if [ -n "$_names" ] && snap_names "$_id" > "$_names" 2>/dev/null; then
+    while IFS= read -r _sn2; do
+      [ -n "$_sn2" ] || continue
+      _sx=$(mktemp 2>/dev/null) || continue
+      _so=$(mktemp 2>/dev/null) || { rm -f "$_sx"; continue; }
+      if ! snap_dumpxml "$_id" "$_sn2" > "$_sx" 2>/dev/null; then rm -f "$_sx" "$_so"; continue; fi
+      cp "$_sx" "$_so" 2>/dev/null || { rm -f "$_sx" "$_so"; continue; }
+      while IFS='|' read -r _old _new _how; do
+        [ -n "$_old" ] || continue
+        awk -v o="$_old" -v n="$_new" '{ while ((i = index($0, o)) > 0) $0 = substr($0, 1, i - 1) n substr($0, i + length(o)); print }' \
+          "$_sx" > "$_sx.tmp" 2>/dev/null && mv "$_sx.tmp" "$_sx"
+      done < "$_dir/moved"
+      if ! cmp -s "$_so" "$_sx"; then
+        _flag=''
+        [ "$(snap_current_name "$_id")" = "$_sn2" ] && _flag=--current
+        run_t $virsh_cmd snapshot-create "$_id" "$_sx" --redefine $_flag >/dev/null 2>&1 || true
+      fi
+      rm -f "$_sx" "$_so"
+    done < "$_names"
+  fi
+  [ -z "$_names" ] || rm -f "$_names"
   cat "$_dir/moved"
+  if [ "$_live" != live ]; then
+    while IFS='|' read -r _old _new _how; do
+      [ "$_how" = move ] || continue
+      _dn=$(dirname "$_new"); _bn=${_new##*/}; _stem=${_bn%%.*}
+      for _sib in "$_dn/$_stem".[0-9]*; do
+        [ -f "$_sib" ] || continue
+        [ "$_sib" = "$_new" ] && continue
+        [ "$($S stat -c %d:%i "$_sib" 2>/dev/null)" = "$($S stat -c %d:%i "$_new" 2>/dev/null)" ] || continue
+        $S rm -f "$_sib" 2>/dev/null || true
+      done
+    done < "$_dir/moved"
+  fi
   rm -rf "$_dir"
   return 0
+}
+
+# Overlays a revert replaced. A writable disk source that was active before the revert, is no longer part of the current
+# chain, is not named by any snapshot, and is a root-owned qcow2 file (what libvirt makes) is removed: nothing can read
+# it any more. The base image and a file a snapshot still uses are never touched. Prints a sentence when it removed
+# something.
+snap_drop_stale_overlays() {
+  _id=$1; _before=$2
+  [ -s "$_before" ] || return 0
+  _chain=$(mktemp 2>/dev/null) || return 0
+  _refs=$(mktemp 2>/dev/null) || { rm -f "$_chain"; return 0; }
+  snap_domain_disk_files "$_id" 2>/dev/null | while IFS= read -r _f; do
+    [ -n "$_f" ] || continue
+    $S qemu-img info --backing-chain -U "$_f" 2>/dev/null | sed -n 's/^image: //p' | sed 's/\r$//'
+  done | sort -u > "$_chain"
+  { snap_xml "$_id"; snap_names "$_id" 2>/dev/null | while IFS= read -r _n; do [ -n "$_n" ] && snap_dumpxml "$_id" "$_n" 2>/dev/null; done; } > "$_refs" 2>/dev/null
+  _n=0
+  while IFS= read -r _f; do
+    [ -n "$_f" ] || continue
+    $S test -f "$_f" 2>/dev/null || continue
+    grep -Fxq -- "$_f" "$_chain" 2>/dev/null && continue
+    grep -Fq -- "$_f" "$_refs" 2>/dev/null && continue
+    $S qemu-img info -U "$_f" 2>/dev/null | grep -q '^file format: qcow2' || continue
+    [ "$($S stat -c %u "$_f" 2>/dev/null)" = 0 ] || continue
+    $S rm -f "$_f" 2>/dev/null && _n=$((_n + 1))
+  done < "$_before"
+  rm -f "$_chain" "$_refs"
+  if [ "$_n" -eq 1 ]; then printf 'Removed 1 stale overlay file.';
+  elif [ "$_n" -gt 1 ]; then printf 'Removed %s stale overlay files.' "$_n"; fi
 }
 
 # Disk source files named by one snapshot's <disks> block. The snapshot XML also contains the saved domain XML, so only

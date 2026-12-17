@@ -308,13 +308,17 @@ drive is never snapshotted: Bosun names each with `--diskspec <target>,snapshot=
 give the drive an external overlay of its own and rebase the drive onto it when the VM is reverted, so the guest would
 lose its installer ISO. Some libvirt versions still do that on revert; Bosun then puts the drive back on its own file
 (the plain ISO, driver type included, no backing chain) in the persistent definition and, when the VM runs, on the live
-device too (`update-device --live` with the element recorded before the revert), removes the overlay the revert made
-next to the ISO, and puts the media entry in the snapshot's own disk list back to `snapshot='no'` — libvirt rewrites
-that list with an external overlay for every drive after a revert, so without this the next revert would do it again.
-The overlay a revert makes for a disk (`<vdisk>.<timestamp>`) gets Bosun's `<vdisk>.<name>.<timestamp>.qcow2` name
-back: a shut-off VM's file is renamed, and a running VM gets the new name as a hard link with the definition pointed at
-it, because libvirt cannot change the source of a writable disk live and the running qemu keeps the old path open (both
-names are the same file). A raw disk cannot hold an internal snapshot, so it
+device too with `change-media <vm> <target> <iso> --update --live --config`; if the live change is refused the result
+says so and the definition is still repaired. Once the drive is back on the ISO the root-owned qcow2 overlay the revert
+made next to it (backed by that ISO, nothing else naming it) is deleted, and the media entry in the snapshot's own disk
+list goes back to `snapshot='no'` — libvirt rewrites that list with an external overlay for every drive after a revert,
+so without this the next revert would do it again. The overlay a revert makes for a disk (`<vdisk>.<timestamp>`) gets a
+flat Bosun name back, `<vdisk>.<snapshot>.qcow2` (the next free `<vdisk>.<snapshot>.<n>.qcow2` when the snapshot's own
+overlay already has the first name): a shut-off VM's file is renamed, and a running VM gets the new name as a hard link
+with the definition pointed at it, because libvirt cannot change the source of a writable disk live and the running qemu
+keeps the old path open (both names are the same file). An overlay a revert replaced that is no longer in the current
+chain and no snapshot names is removed, so a series of reverts does not leave files behind. The result is one sentence
+list, e.g. `DONE Reverted vt6 to s1. The VM is running. Removed the stray overlay the revert made.` A raw disk cannot hold an internal snapshot, so it
 always gets the external form and the result says so.
 The result line names the form that was used. External snapshots need libvirt 9.9 to revert and 9.0 to delete; Bosun
 reads `virsh --version` first and refuses with the version it found instead of failing obscurely. A disk-only external

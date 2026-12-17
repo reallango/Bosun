@@ -72,11 +72,11 @@ fi
 rm -f "$_err"
 
 # A cdrom, floppy or read-only drive goes back to its own file, and the overlay the revert made for it is removed.
-_mnote=''
+_media_note=''
 if ! _merr=$(snap_media_restore "$id" "$_media" "$snapshot" "$_blocks"); then
-  _mnote=" The media drives could not be put back on their own files (${_merr:-no reason given})."
+  _media_note="The media drives could not be put back on their own files (${_merr:-no reason given})."
 elif [ -n "$_merr" ]; then
-  _mnote=" ${_merr}."
+  _media_note="$_merr"
 fi
 rm -rf "$_media" "$_blocks"
 
@@ -92,6 +92,10 @@ if [ "$start_after" = off ]; then
   esac
 fi
 
+# An overlay the revert replaced and nothing references any more (not in the current chain, not in a snapshot) goes:
+# without that the folder keeps every intermediate overlay a series of reverts made.
+_stale_note=$(snap_drop_stale_overlays "$id" "$_disks_before")
+
 # libvirt names the overlay it makes `<disk>.<timestamp>`; give it Bosun's name back. A shut-off VM is renamed; a
 # running one gets a hard link under the new name and the definition is pointed at it, so both stay valid until it
 # restarts (libvirt cannot change the source of a writable disk live). A managed-save VM is left alone.
@@ -100,32 +104,34 @@ _live=''
 case "$_state" in
   running|paused) _live=live ;;
 esac
+_rename_note=''
 if [ "$_state" != saved ]; then
   if ! _rerr=$(snap_rename_revert_overlays "$id" "$snapshot" "$_disks_before" "$_live"); then
-    _mnote="${_mnote} The overlay the revert made could not be renamed (${_rerr:-no reason given})."
+    _rename_note="The overlay the revert made could not be renamed (${_rerr:-no reason given})."
   fi
 fi
 rm -f "$_disks_before"
 
 # A revert creates a new overlay and, like a snapshot, saves only one level of the backing chain (see snap_pin_chain).
-_pinnote=''
+_pin_note=''
 if [ "$(snap_location "$id" "$snapshot")" = external ]; then
   # The overlay libvirt made for the current state has to be readable by Unraid's VM Manager and its `users` group.
   snap_fix_overlay_owner "$(snap_domain_disk_files "$id")"
   if ! _pin=$(snap_pin_chain "$id"); then
-    _pinnote=" The disk chain could not be saved in the VM definition (${_pin:-no reason given}); the VM may not start until it is."
+    _pin_note="The disk chain could not be saved in the VM definition (${_pin:-no reason given}); the VM may not start until it is."
   fi
 fi
 
-suffix=''
+case "$start_after" in
+  off) _state_note='The VM was powered off.' ;;
+  running) _state_note='The VM is running.' ;;
+  paused) _state_note='The VM is paused.' ;;
+  *) _state_note='The VM is in the state it had when the snapshot was taken.' ;;
+esac
 
-if [ "$start_after" = off ]; then
-  suffix=' The VM was powered off.'
-elif [ "$start_after" = running ]; then
-  suffix=' The VM is running.'
-elif [ "$start_after" = paused ]; then
-  suffix=' The VM is paused.'
-else
-  suffix=' The VM is in the state it had when the snapshot was taken.'
-fi
-printf 'DONE Reverted %s to %s.%s%s%s\n' "$vm_name" "$snapshot" "$suffix" "$_mnote" "$_pinnote"
+# One sentence list: "DONE Reverted vt6 to s1. The VM is running. Removed the stray overlay the revert made."
+_sentences=" $_state_note"
+for _note in "$_media_note" "$_stale_note" "$_rename_note" "$_pin_note"; do
+  [ -n "$_note" ] && _sentences="$_sentences $_note"
+done
+printf 'DONE Reverted %s to %s.%s\n' "$vm_name" "$snapshot" "$_sentences"
