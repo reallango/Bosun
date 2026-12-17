@@ -104,6 +104,9 @@ once() { case "$SEEN" in *" $1 "*) fail "$1 is given twice" ;; esac; SEEN="$SEEN
 # refused when the identity sets it. `none` (the default) ignores every identity key: the container behaves as before.
 ID_PRESET=''; ID_UID=''; ID_GID=''; ID_UMASK=''; ID_GROUPS=''; ID_MODE=''; ID_DROPPED=''; ID_ACTIVE=0; ID_USE_ENV=0; ID_USE_USER=0
 ident_read() {
+  # An explicit `none` ignores every identity key, even a stale value an old form left behind.
+  _ip=$(printf '%s\n' "$SETTINGS" | sed -n 's/^identity_preset=//p' | head -n 1); _ip=${_ip%"$cr"}
+  case "$_ip" in none) return 0 ;; esac
   _il=0
   while IFS= read -r _it; do
     _il=$((_il + 1))

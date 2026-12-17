@@ -4160,6 +4160,15 @@ esac`);
     expect(r.steps.join('\n')).toContain('The file identity replaces the plain PUID, PGID, UMASK environment variable(s)');
   });
 
+  it.skipIf(!hasSh)('preset none ignores a stale identity value', () => {
+    createFake();
+    const r = create(`name=web\nimage=nginx:1\nidentity_preset=none\nidentity_uid=0\nidentity_umask=999`);
+    expect(r.error).toBeNull();
+    const a = args();
+    expect(a.some((x) => x.startsWith('--env=PUID='))).toBe(false);
+    expect(a.some((x) => x.startsWith('--label=bosun.identity.'))).toBe(false);
+  });
+
   it.skipIf(!hasSh)('refuses uid/gid 0, a bad umask, a plain user in user mode, an empty groups mode and a bad group', () => {
     createFake();
     expect(create(`name=web\nimage=nginx:1\nidentity_preset=custom\nidentity_uid=0`).error).toContain('root cannot be a file identity');
