@@ -63,8 +63,12 @@ case "$src" in
   *.zip) priv unzip -q "$src" -d "$tmp" || die "cannot extract the archive" ;;
 esac
 priv cp -R -- "$tmp"/. "$folder"/ || die "cannot copy the extracted files"
+# Each top-level entry is a root of the new tree; the ownership step applies to the whole tree under it.
+for entry in "$tmp"/* "$tmp"/.[!.]* "$tmp"/..?*; do
+  if [ -e "$entry" ] || [ -L "$entry" ]; then touched_add "$folder/${entry##*/}"; fi
+done
 priv rm -rf "$tmp"
 rm -f "$members"
 trap - 0 1 2 15
-printf '{"ok":true,"path":%s,"message":%s}\n' "$(json_str "$folder")" "$(json_str "Extracted to ${folder##*/}")"
+printf '{"ok":true,"path":%s,"touched":[%s],"message":%s}\n' "$(json_str "$folder")" "$touched" "$(json_str "Extracted to ${folder##*/}")"
 printf 'DONE Extracted to %s\n' "${folder##*/}"

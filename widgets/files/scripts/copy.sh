@@ -37,6 +37,7 @@ copy_one() {
     fi
   fi
   priv cp -a -- "$src" "$dest" || die "cannot copy $src"
+  touched_add "$dest"
   n=$((n + 1))
 }
 if single_source_path; then
@@ -52,10 +53,10 @@ fi
 [ "$seen" -gt 0 ] || die "choose at least one item"
 if [ "$n" = 0 ]; then
   msg="Nothing to copy: every name already exists in the destination"
-  printf '{"ok":true,"count":0,"message":%s}\n' "$(json_str "$msg")"
+  printf '{"ok":true,"count":0,"touched":[],"message":%s}\n' "$(json_str "$msg")"
   printf 'DONE %s\n' "$msg"
   exit 0
 fi
 if [ "$n" = 1 ]; then msg="Copied 1 item"; else msg="Copied $n items"; fi
-printf '{"ok":true,"count":%s,"message":%s}\n' "$n" "$(json_str "$msg")"
+printf '{"ok":true,"count":%s,"touched":[%s],"message":%s}\n' "$n" "$touched" "$(json_str "$msg")"
 printf 'DONE %s\n' "$msg"

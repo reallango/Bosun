@@ -43,10 +43,11 @@ describe('the File Manager shell harness', () => {
     try {
       const installed = spawnSync('busybox', ['--install', '-s', dir]);
       if (installed.status !== 0) return;
-      const r = spawnSync('busybox', ['sh', script], {
+      const bb = spawnSync('sh', ['-c', 'command -v busybox'], { encoding: 'utf8' }).stdout.trim();
+      const r = spawnSync(bb, ['sh', script], {
         encoding: 'utf8',
         timeout: 180_000,
-        env: { ...process.env, PATH: dir, NODE: process.execPath, SH: 'busybox sh' },
+        env: { ...process.env, PATH: dir, NODE: process.execPath, SH: `${bb} sh` },
       });
       report('busybox applets only', r);
       expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);

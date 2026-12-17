@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "files",
   "name": "File Manager",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "description": "Browse, preview, edit, upload, download, copy, move, rename, delete and archive files on a server over its SSH connection, with a folder jail and a permission for every change.",
   "author": "Bosun",
   "requires": {
-    "api": 31
+    "api": 32
   },
   "permissions": [
     {
@@ -172,6 +172,50 @@
           "type": "boolean",
           "default": false,
           "description": "On Unraid, show Flash (/boot) to users who hold files.boot and files.read. Reading runs through the service account (sudo -n), is read-only, is logged, and blocks sensitive files. Off by default."
+        },
+        {
+          "key": "ownershipMode",
+          "label": "Ownership after a change",
+          "type": "select",
+          "options": [
+            "auto",
+            "off",
+            "custom"
+          ],
+          "default": "auto",
+          "description": "Who owns files and folders the File Manager creates, moves, copies, extracts or edits, and their modes. auto applies the Unraid preset (nobody:users, files 0666, folders 0777) on Unraid hosts and changes nothing elsewhere. off never changes ownership. custom uses the four fields below on every host: choose it on Linux and FreeBSD. Existing widgets without this setting use auto."
+        },
+        {
+          "key": "ownerUser",
+          "label": "Owner",
+          "type": "string",
+          "default": "",
+          "placeholder": "nobody",
+          "description": "User name for custom mode; empty keeps the current owner. Unraid preset: nobody. Applying it needs the service account and passwordless sudo."
+        },
+        {
+          "key": "ownerGroup",
+          "label": "Group",
+          "type": "string",
+          "default": "",
+          "placeholder": "users",
+          "description": "Group name for custom mode; empty keeps the current group. Unraid preset: users."
+        },
+        {
+          "key": "fileMode",
+          "label": "File mode",
+          "type": "string",
+          "default": "",
+          "placeholder": "0666",
+          "description": "Mode for files in custom mode (3 or 4 octal digits, no setuid bit); empty keeps the mode. Unraid preset: 0666. 0666 is world-writable, which is Unraid's own default for shares; use 0664 for a tighter mode."
+        },
+        {
+          "key": "dirMode",
+          "label": "Folder mode",
+          "type": "string",
+          "default": "",
+          "placeholder": "0777",
+          "description": "Mode for folders in custom mode (3 or 4 octal digits, no setuid bit; setgid and sticky are allowed); empty keeps the mode. Unraid preset: 0777. 0777 is world-writable, which is Unraid's own default for shares; use 0775 for a tighter mode."
         }
       ],
       "spec": {
@@ -393,7 +437,38 @@
             },
             "timeoutSec": 3600,
             "result": "none",
-            "after": "none"
+            "after": "none",
+            "post": {
+              "script": "apply_ownership",
+              "as": "service",
+              "settings": [
+                "ownershipMode",
+                "ownerUser",
+                "ownerGroup",
+                "fileMode",
+                "dirMode"
+              ],
+              "when": {
+                "any": [
+                  {
+                    "field": "config.ownershipMode",
+                    "equals": "custom"
+                  },
+                  {
+                    "all": [
+                      {
+                        "field": "config.ownershipMode",
+                        "equals": "auto"
+                      },
+                      {
+                        "field": "server.os_type",
+                        "equals": "unraid"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
           },
           {
             "id": "write",
@@ -436,7 +511,38 @@
               }
             ],
             "result": "toast",
-            "after": "none"
+            "after": "none",
+            "post": {
+              "script": "apply_ownership",
+              "as": "service",
+              "settings": [
+                "ownershipMode",
+                "ownerUser",
+                "ownerGroup",
+                "fileMode",
+                "dirMode"
+              ],
+              "when": {
+                "any": [
+                  {
+                    "field": "config.ownershipMode",
+                    "equals": "custom"
+                  },
+                  {
+                    "all": [
+                      {
+                        "field": "config.ownershipMode",
+                        "equals": "auto"
+                      },
+                      {
+                        "field": "server.os_type",
+                        "equals": "unraid"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
           },
           {
             "id": "mkdir",
@@ -474,7 +580,38 @@
               }
             ],
             "result": "toast",
-            "after": "none"
+            "after": "none",
+            "post": {
+              "script": "apply_ownership",
+              "as": "service",
+              "settings": [
+                "ownershipMode",
+                "ownerUser",
+                "ownerGroup",
+                "fileMode",
+                "dirMode"
+              ],
+              "when": {
+                "any": [
+                  {
+                    "field": "config.ownershipMode",
+                    "equals": "custom"
+                  },
+                  {
+                    "all": [
+                      {
+                        "field": "config.ownershipMode",
+                        "equals": "auto"
+                      },
+                      {
+                        "field": "server.os_type",
+                        "equals": "unraid"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
           },
           {
             "id": "touch",
@@ -512,7 +649,38 @@
               }
             ],
             "result": "toast",
-            "after": "none"
+            "after": "none",
+            "post": {
+              "script": "apply_ownership",
+              "as": "service",
+              "settings": [
+                "ownershipMode",
+                "ownerUser",
+                "ownerGroup",
+                "fileMode",
+                "dirMode"
+              ],
+              "when": {
+                "any": [
+                  {
+                    "field": "config.ownershipMode",
+                    "equals": "custom"
+                  },
+                  {
+                    "all": [
+                      {
+                        "field": "config.ownershipMode",
+                        "equals": "auto"
+                      },
+                      {
+                        "field": "server.os_type",
+                        "equals": "unraid"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
           },
           {
             "id": "rename",
@@ -550,7 +718,38 @@
               }
             ],
             "result": "toast",
-            "after": "none"
+            "after": "none",
+            "post": {
+              "script": "apply_ownership",
+              "as": "service",
+              "settings": [
+                "ownershipMode",
+                "ownerUser",
+                "ownerGroup",
+                "fileMode",
+                "dirMode"
+              ],
+              "when": {
+                "any": [
+                  {
+                    "field": "config.ownershipMode",
+                    "equals": "custom"
+                  },
+                  {
+                    "all": [
+                      {
+                        "field": "config.ownershipMode",
+                        "equals": "auto"
+                      },
+                      {
+                        "field": "server.os_type",
+                        "equals": "unraid"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
           },
           {
             "id": "copy",
@@ -606,7 +805,38 @@
             ],
             "job": true,
             "result": "toast",
-            "after": "none"
+            "after": "none",
+            "post": {
+              "script": "apply_ownership",
+              "as": "service",
+              "settings": [
+                "ownershipMode",
+                "ownerUser",
+                "ownerGroup",
+                "fileMode",
+                "dirMode"
+              ],
+              "when": {
+                "any": [
+                  {
+                    "field": "config.ownershipMode",
+                    "equals": "custom"
+                  },
+                  {
+                    "all": [
+                      {
+                        "field": "config.ownershipMode",
+                        "equals": "auto"
+                      },
+                      {
+                        "field": "server.os_type",
+                        "equals": "unraid"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
           },
           {
             "id": "move",
@@ -662,7 +892,38 @@
             ],
             "job": true,
             "result": "toast",
-            "after": "none"
+            "after": "none",
+            "post": {
+              "script": "apply_ownership",
+              "as": "service",
+              "settings": [
+                "ownershipMode",
+                "ownerUser",
+                "ownerGroup",
+                "fileMode",
+                "dirMode"
+              ],
+              "when": {
+                "any": [
+                  {
+                    "field": "config.ownershipMode",
+                    "equals": "custom"
+                  },
+                  {
+                    "all": [
+                      {
+                        "field": "config.ownershipMode",
+                        "equals": "auto"
+                      },
+                      {
+                        "field": "server.os_type",
+                        "equals": "unraid"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
           },
           {
             "id": "delete",
@@ -818,7 +1079,38 @@
             ],
             "job": true,
             "result": "toast",
-            "after": "none"
+            "after": "none",
+            "post": {
+              "script": "apply_ownership",
+              "as": "service",
+              "settings": [
+                "ownershipMode",
+                "ownerUser",
+                "ownerGroup",
+                "fileMode",
+                "dirMode"
+              ],
+              "when": {
+                "any": [
+                  {
+                    "field": "config.ownershipMode",
+                    "equals": "custom"
+                  },
+                  {
+                    "all": [
+                      {
+                        "field": "config.ownershipMode",
+                        "equals": "auto"
+                      },
+                      {
+                        "field": "server.os_type",
+                        "equals": "unraid"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
           },
           {
             "id": "archive_extract",
@@ -857,7 +1149,38 @@
             ],
             "job": true,
             "result": "toast",
-            "after": "none"
+            "after": "none",
+            "post": {
+              "script": "apply_ownership",
+              "as": "service",
+              "settings": [
+                "ownershipMode",
+                "ownerUser",
+                "ownerGroup",
+                "fileMode",
+                "dirMode"
+              ],
+              "when": {
+                "any": [
+                  {
+                    "field": "config.ownershipMode",
+                    "equals": "custom"
+                  },
+                  {
+                    "all": [
+                      {
+                        "field": "config.ownershipMode",
+                        "equals": "auto"
+                      },
+                      {
+                        "field": "server.os_type",
+                        "equals": "unraid"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
           },
           {
             "id": "preview",
@@ -1205,7 +1528,38 @@
               }
             ],
             "result": "toast",
-            "after": "none"
+            "after": "none",
+            "post": {
+              "script": "apply_ownership",
+              "as": "service",
+              "settings": [
+                "ownershipMode",
+                "ownerUser",
+                "ownerGroup",
+                "fileMode",
+                "dirMode"
+              ],
+              "when": {
+                "any": [
+                  {
+                    "field": "config.ownershipMode",
+                    "equals": "custom"
+                  },
+                  {
+                    "all": [
+                      {
+                        "field": "config.ownershipMode",
+                        "equals": "auto"
+                      },
+                      {
+                        "field": "server.os_type",
+                        "equals": "unraid"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
           },
           {
             "id": "mkdir_service",
@@ -1243,7 +1597,38 @@
               }
             ],
             "result": "toast",
-            "after": "none"
+            "after": "none",
+            "post": {
+              "script": "apply_ownership",
+              "as": "service",
+              "settings": [
+                "ownershipMode",
+                "ownerUser",
+                "ownerGroup",
+                "fileMode",
+                "dirMode"
+              ],
+              "when": {
+                "any": [
+                  {
+                    "field": "config.ownershipMode",
+                    "equals": "custom"
+                  },
+                  {
+                    "all": [
+                      {
+                        "field": "config.ownershipMode",
+                        "equals": "auto"
+                      },
+                      {
+                        "field": "server.os_type",
+                        "equals": "unraid"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
           },
           {
             "id": "touch_service",
@@ -1281,7 +1666,38 @@
               }
             ],
             "result": "toast",
-            "after": "none"
+            "after": "none",
+            "post": {
+              "script": "apply_ownership",
+              "as": "service",
+              "settings": [
+                "ownershipMode",
+                "ownerUser",
+                "ownerGroup",
+                "fileMode",
+                "dirMode"
+              ],
+              "when": {
+                "any": [
+                  {
+                    "field": "config.ownershipMode",
+                    "equals": "custom"
+                  },
+                  {
+                    "all": [
+                      {
+                        "field": "config.ownershipMode",
+                        "equals": "auto"
+                      },
+                      {
+                        "field": "server.os_type",
+                        "equals": "unraid"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
           },
           {
             "id": "rename_service",
@@ -1319,7 +1735,38 @@
               }
             ],
             "result": "toast",
-            "after": "none"
+            "after": "none",
+            "post": {
+              "script": "apply_ownership",
+              "as": "service",
+              "settings": [
+                "ownershipMode",
+                "ownerUser",
+                "ownerGroup",
+                "fileMode",
+                "dirMode"
+              ],
+              "when": {
+                "any": [
+                  {
+                    "field": "config.ownershipMode",
+                    "equals": "custom"
+                  },
+                  {
+                    "all": [
+                      {
+                        "field": "config.ownershipMode",
+                        "equals": "auto"
+                      },
+                      {
+                        "field": "server.os_type",
+                        "equals": "unraid"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
           },
           {
             "id": "copy_service",
@@ -1375,7 +1822,38 @@
             ],
             "job": true,
             "result": "toast",
-            "after": "none"
+            "after": "none",
+            "post": {
+              "script": "apply_ownership",
+              "as": "service",
+              "settings": [
+                "ownershipMode",
+                "ownerUser",
+                "ownerGroup",
+                "fileMode",
+                "dirMode"
+              ],
+              "when": {
+                "any": [
+                  {
+                    "field": "config.ownershipMode",
+                    "equals": "custom"
+                  },
+                  {
+                    "all": [
+                      {
+                        "field": "config.ownershipMode",
+                        "equals": "auto"
+                      },
+                      {
+                        "field": "server.os_type",
+                        "equals": "unraid"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
           },
           {
             "id": "move_service",
@@ -1431,7 +1909,38 @@
             ],
             "job": true,
             "result": "toast",
-            "after": "none"
+            "after": "none",
+            "post": {
+              "script": "apply_ownership",
+              "as": "service",
+              "settings": [
+                "ownershipMode",
+                "ownerUser",
+                "ownerGroup",
+                "fileMode",
+                "dirMode"
+              ],
+              "when": {
+                "any": [
+                  {
+                    "field": "config.ownershipMode",
+                    "equals": "custom"
+                  },
+                  {
+                    "all": [
+                      {
+                        "field": "config.ownershipMode",
+                        "equals": "auto"
+                      },
+                      {
+                        "field": "server.os_type",
+                        "equals": "unraid"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
           },
           {
             "id": "delete_service",
@@ -1678,7 +2187,38 @@
             ],
             "job": true,
             "result": "toast",
-            "after": "none"
+            "after": "none",
+            "post": {
+              "script": "apply_ownership",
+              "as": "service",
+              "settings": [
+                "ownershipMode",
+                "ownerUser",
+                "ownerGroup",
+                "fileMode",
+                "dirMode"
+              ],
+              "when": {
+                "any": [
+                  {
+                    "field": "config.ownershipMode",
+                    "equals": "custom"
+                  },
+                  {
+                    "all": [
+                      {
+                        "field": "config.ownershipMode",
+                        "equals": "auto"
+                      },
+                      {
+                        "field": "server.os_type",
+                        "equals": "unraid"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
           },
           {
             "id": "archive_extract_service",
@@ -1717,7 +2257,38 @@
             ],
             "job": true,
             "result": "toast",
-            "after": "none"
+            "after": "none",
+            "post": {
+              "script": "apply_ownership",
+              "as": "service",
+              "settings": [
+                "ownershipMode",
+                "ownerUser",
+                "ownerGroup",
+                "fileMode",
+                "dirMode"
+              ],
+              "when": {
+                "any": [
+                  {
+                    "field": "config.ownershipMode",
+                    "equals": "custom"
+                  },
+                  {
+                    "all": [
+                      {
+                        "field": "config.ownershipMode",
+                        "equals": "auto"
+                      },
+                      {
+                        "field": "server.os_type",
+                        "equals": "unraid"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
           },
           {
             "id": "upload_service",
@@ -1772,7 +2343,38 @@
             },
             "timeoutSec": 3600,
             "result": "none",
-            "after": "none"
+            "after": "none",
+            "post": {
+              "script": "apply_ownership",
+              "as": "service",
+              "settings": [
+                "ownershipMode",
+                "ownerUser",
+                "ownerGroup",
+                "fileMode",
+                "dirMode"
+              ],
+              "when": {
+                "any": [
+                  {
+                    "field": "config.ownershipMode",
+                    "equals": "custom"
+                  },
+                  {
+                    "all": [
+                      {
+                        "field": "config.ownershipMode",
+                        "equals": "auto"
+                      },
+                      {
+                        "field": "server.os_type",
+                        "equals": "unraid"
+                      }
+                    ]
+                  }
+                ]
+              }
+            }
           },
           {
             "id": "preview_stream",
@@ -3470,6 +4072,85 @@
             "files": {
               "linux": "scripts/download_boot.sh",
               "freebsd": "scripts/download_boot.sh"
+            }
+          },
+          "apply_ownership": {
+            "as": "service",
+            "timeoutSec": 120,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "ownershipMode": {
+                "type": "string",
+                "maxLength": 16,
+                "values": [
+                  "auto",
+                  "off",
+                  "custom"
+                ],
+                "default": "auto"
+              },
+              "ownerUser": {
+                "type": "string",
+                "maxLength": 32,
+                "pattern": "^[A-Za-z0-9_.-]{0,32}$",
+                "default": ""
+              },
+              "ownerGroup": {
+                "type": "string",
+                "maxLength": 32,
+                "pattern": "^[A-Za-z0-9_.-]{0,32}$",
+                "default": ""
+              },
+              "fileMode": {
+                "type": "string",
+                "maxLength": 4,
+                "pattern": "^(|[0-7]{3,4})$",
+                "default": ""
+              },
+              "dirMode": {
+                "type": "string",
+                "maxLength": 4,
+                "pattern": "^(|[0-7]{3,4})$",
+                "default": ""
+              },
+              "wrote_as": {
+                "type": "string",
+                "maxLength": 8,
+                "values": [
+                  "shell",
+                  "service"
+                ],
+                "default": "shell"
+              },
+              "write_user": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^[^\\x00-\\x1f]{0,64}$",
+                "default": ""
+              },
+              "touched": {
+                "type": "text",
+                "maxLength": 65536,
+                "maxLines": 2000,
+                "default": ""
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "files": {
+              "linux": "scripts/apply_ownership.sh",
+              "freebsd": "scripts/apply_ownership.sh"
             }
           }
         },

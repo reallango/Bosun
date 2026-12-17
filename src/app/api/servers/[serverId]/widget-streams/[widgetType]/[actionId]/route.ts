@@ -9,6 +9,7 @@ import { loadWidgetSpec, RuntimeError, type LoadedSpec } from '@/lib/widgets/run
 import { widgetTypeApiProblem } from '@/lib/widgets/package-api-level';
 import { resolveTarget, TargetError } from '@/lib/widgets/runtime/resource-check';
 import { extraBootPermissions, isBootAction } from '@/lib/widgets/runtime/boot-access';
+import { runPostStep, type PostStepResult } from '@/lib/widgets/runtime/post-step';
 import {
   contentDisposition, MAX_HEADER_BYTES, parseStreamError, parseStreamHeader, prepareStreamAction, streamContentType, streamCsp, streamErrorStatus,
   StreamError, type PreparedStream,
@@ -308,9 +309,16 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<Ro
     const last = stdout.trim().split('\n').reverse().find(l => l.trim().startsWith('{'));
     if (last) { try { result = JSON.parse(last); } catch { result = null; } }
     const success = end.exitCode === 0 && !end.timedOut && !end.aborted;
+    let post: PostStepResult | null = null;
+    if (success) {
+      post = await runPostStep({
+        serverId: p.serverId, loaded: found.loaded, action: found.action, success: true,
+        instanceId: request.nextUrl.searchParams.get('widgetId'), actionArgs: prepared.values, stdout,
+      });
+    }
     void logAudit({
       userId: auth.userId, serverId: p.serverId, action: AuditActions.WIDGET_STREAM, status: success ? 'success' : 'failure',
-      details: auditDetails(p, prepared, { bytes, exitCode: end.exitCode, timedOut: end.timedOut, aborted: end.aborted }),
+      details: auditDetails(p, prepared, { bytes, exitCode: end.exitCode, timedOut: end.timedOut, aborted: end.aborted, ...(post ? { post: post.audit } : {}) }),
       durationMs: Date.now() - started, ipAddress: clientIp(request) ?? undefined,
     });
     if (end.timedOut) return fail('The upload stalled: the host stopped answering', 504, 'STREAM_TIMEOUT');
@@ -324,7 +332,7 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<Ro
       const { status, code } = streamErrorStatus(message);
       return fail(message.slice(0, 300), status, code);
     }
-    return ok({ success: true, bytes, result });
+    return ok({ success: true, bytes, result, message: post?.message ?? null });
   } catch (error) {
     if (prepared) {
       void logAudit({

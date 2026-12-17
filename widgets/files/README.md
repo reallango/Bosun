@@ -37,6 +37,61 @@ the `files` layout block.
 - `account`: `shell` (default) or `service`. The service view requires `files.elevated`; it runs the package's `*_service` action variants and confirms sensitive paths twice.
 - `bootAccess`: `false` (default). Also allow reading the Unraid flash drive for users who hold `files.boot`; the setting and the permission are both required.
 
+### Ownership after a change
+
+| Setting | Default | What it does |
+| --- | --- | --- |
+| `ownershipMode` | `auto` | `auto` applies the Unraid preset on Unraid hosts and changes nothing on other hosts. `off` never touches ownership. `custom` uses the four fields below on every host. |
+| `ownerUser` | empty | Owner for `custom`; empty keeps the current owner. The Unraid preset is `nobody`. |
+| `ownerGroup` | empty | Group for `custom`; empty keeps the current group. The Unraid preset is `users`. |
+| `fileMode` | empty | Mode for files in `custom`; empty keeps the mode. The Unraid preset is `0666`. |
+| `dirMode` | empty | Mode for folders in `custom`; empty keeps the mode. The Unraid preset is `0777`. |
+
+The policy is applied automatically after every successful write the File Manager makes: upload, write/edit, mkdir,
+touch, copy, move, rename, create archive and extract archive, including the `*_service` variants. It is not applied
+to delete, and not to the explicit chmod/chown/chgrp actions: a manual override wins. A copied, moved or extracted
+folder gets the policy on the whole new tree under it. A file gets `fileMode` and a folder gets `dirMode`.
+
+The Unraid preset is `nobody:users`, files `0666`, folders `0777`. That is Unraid's own default for array shares, so
+SMB users and Docker containers (which write as `nobody:users`) can keep writing into the items the File Manager made.
+`0666` and `0777` are world-writable. That is deliberate on Unraid, and the settings say so; an administrator who wants
+a tighter policy can choose `custom` with, for example, `0664` and `0775`.
+
+On a Linux or FreeBSD host, choose `custom` and fill the owner, group and modes. `auto` changes nothing there, because
+the preset belongs to Unraid. The service account needs passwordless sudo for `chown`/`chmod` to another account; the
+File Manager's shell account cannot do that itself and does not use sudo. If sudo is missing, the write still succeeds,
+the permissions the service account can change are applied, and the result carries a warning.
+
+Existing widgets created before this version do not have these keys stored. They read as `auto`: on Unraid they get
+the preset, elsewhere nothing changes. A key that was stored (for example `roots` in an older widget) keeps its stored
+value; only absent keys take the new default.
+
+### Security rules of the apply step
+
+- It runs as the service account through `sudo -n`, never as the shell account and never from a browser parameter. Core
+  reads `ownershipMode`, the owner, the group and the modes from the widget's stored settings; the request cannot
+  override them.
+- It only re-owns items that are currently owned by the account that performed the write when the write ran in shell
+  mode. A root-owned file is never re-owned through this path. In elevated (`service`) mode it applies to the items the
+  action itself created, moved or extracted.
+- Every path comes from the action's own `touched` result array, not from user input again, and is re-validated with the
+  same jail and blocked-name helpers as the other scripts. The jail is the widget's stored `jail` setting, not a request
+  parameter, so an API or MCP client cannot widen it. The step never leaves the jail and never touches `/boot`.
+- It uses `lstat`-style checks: a symlink is refused, a file with more than one hard link is skipped for `chown`, and a
+  child on another device is skipped. `find -P`/`-xdev` style POSIX options are not needed because the walk is a plain
+  `sh` loop; `chown -h` never follows a link and `chmod` is skipped for links.
+- Owner and group names must match `^[A-Za-z0-9_.-]{1,32}$`; modes must be 3 or 4 octal digits. The setuid bit
+  (`4xxx`, `6xxx`, `7xxx`) is refused. Setgid and sticky are allowed on folders only.
+- The audit entry records the counts, owner, group and modes, never file contents.
+- If sudo, the user or the group is missing, the write still succeeds and the result carries a clear warning such as
+  `Created, but ownership was not applied: ...`.
+
+### Windows
+
+Windows hosts have no File Manager. This package ships scripts for Linux and FreeBSD only; its manifest does not claim
+Windows support and there is no PowerShell variant of the apply step. Do not add one just for this setting: the
+ownership model above is POSIX.
+
 Each uploaded file is limited to 2 GiB (the upload actions' `maxBytes`); the File Manager skips a larger file before sending it and says so, and nginx and the server refuse one that gets that far. A Cloudflare tunnel caps request bodies at 100 MB on its free plan; an upload through it must stay under that even though Bosun and nginx accept more. There is no chunked upload in v1.
 
 The jail is a guard rail for the browser, not a security boundary. The SSH account can still reach anything its own

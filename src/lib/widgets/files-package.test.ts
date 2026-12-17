@@ -19,12 +19,12 @@ function filesIn(folder: string, base = folder): Record<string, string> {
 
 describe('the File Manager package', () => {
   const m = validateManifest(raw);
-  it('has a valid manifest at widget API level 31', () => {
+  it('has a valid manifest at widget API level 32', () => {
     expect(m.ok, m.ok ? '' : m.error).toBe(true);
     if (!m.ok) return;
     expect(m.value.id).toBe('files');
-    expect(m.value.version).toBe('1.2.0');
-    expect(m.value.requires?.api).toBe(31);
+    expect(m.value.version).toBe('1.3.0');
+    expect(m.value.requires?.api).toBe(32);
   });
 
   it('warns in the view and the manage page when the Unraid array is stopped', () => {
@@ -127,5 +127,90 @@ describe('the File Manager package', () => {
         expect(params, a.id).toHaveProperty('jail');
       }
     }
+  });
+});
+
+describe('the File Manager ownership setting', () => {
+  const m = validateManifest(raw);
+  const spec = m.ok ? m.value.widgets[0].spec! : null;
+  const schema = raw.widgets[0].config_schema as Array<Record<string, unknown>>;
+  const setting = (key: string) => schema.find(c => c.key === key);
+
+  it('adds the five settings with the documented defaults and warnings', () => {
+    expect(setting('ownershipMode')).toMatchObject({ type: 'select', options: ['auto', 'off', 'custom'], default: 'auto' });
+    for (const key of ['ownerUser', 'ownerGroup', 'fileMode', 'dirMode']) {
+      expect(setting(key), key).toMatchObject({ type: 'string', default: '' });
+    }
+    expect(String(setting('ownershipMode')?.description)).toContain('Unraid preset');
+    expect(String(setting('ownerUser')?.description)).toContain('nobody');
+    expect(String(setting('ownerGroup')?.description)).toContain('users');
+    expect(String(setting('fileMode')?.description)).toContain('0666');
+    expect(String(setting('dirMode')?.description)).toContain('0777');
+    expect(String(setting('fileMode')?.description)).toContain('world-writable');
+    expect(String(setting('dirMode')?.description)).toContain('world-writable');
+  });
+
+  it('runs the apply script after every write action and never after delete or a manual chmod/chown/chgrp', () => {
+    if (!spec) return;
+    const writes = [
+      'upload', 'write', 'mkdir', 'touch', 'rename', 'copy', 'move', 'archive_create', 'archive_extract',
+      'upload_service', 'write_service', 'mkdir_service', 'touch_service', 'rename_service', 'copy_service', 'move_service',
+      'archive_create_service', 'archive_extract_service',
+    ];
+    for (const id of writes) {
+      const action = spec.actions.find(a => a.id === id);
+      expect(action?.post, id).toMatchObject({ script: 'apply_ownership', as: 'service' });
+      expect(action?.post?.settings).toEqual(['ownershipMode', 'ownerUser', 'ownerGroup', 'fileMode', 'dirMode']);
+    }
+    for (const id of ['delete', 'delete_service', 'chmod', 'chmod_service', 'chown', 'chown_service', 'chgrp', 'chgrp_service']) {
+      expect(spec.actions.find(a => a.id === id)?.post, id).toBeUndefined();
+    }
+  });
+
+  it('declares the apply script as a service script with the policy parameters', () => {
+    if (!spec) return;
+    const script = spec.scripts?.apply_ownership;
+    expect(script?.as).toBe('service');
+    expect(script?.params.ownershipMode).toMatchObject({ type: 'string', values: ['auto', 'off', 'custom'], default: 'auto' });
+    expect(script?.params.fileMode).toMatchObject({ type: 'string', pattern: '^(|[0-7]{3,4})$' });
+    expect(script?.params.dirMode).toMatchObject({ type: 'string', pattern: '^(|[0-7]{3,4})$' });
+    expect(script?.params.touched.type).toBe('text');
+    expect(script?.files).toMatchObject({ linux: 'scripts/apply_ownership.sh', freebsd: 'scripts/apply_ownership.sh' });
+  });
+
+  it('makes auto the Unraid preset only and custom apply on every host', () => {
+    if (!spec) return;
+    const when = spec.actions.find(a => a.id === 'write')?.post?.when;
+    expect(when).toEqual({
+      any: [
+        { field: 'config.ownershipMode', equals: 'custom' },
+        { all: [
+          { field: 'config.ownershipMode', equals: 'auto' },
+          { field: 'server.os_type', equals: 'unraid' },
+        ] },
+      ],
+    });
+  });
+});
+
+describe('the File Manager ownership UI text', () => {
+  const read = (p: string) => fs.readFileSync(path.join(process.cwd(), p), 'utf8');
+
+  it('renders each setting description in the generic settings dialog', () => {
+    const dialog = read('src/components/dialogs/WidgetSettingsDialog.tsx');
+    expect(dialog).toContain('field.description');
+    const schema = raw.widgets[0].config_schema as Array<{ key: string; description?: string }>;
+    for (const key of ['ownershipMode', 'ownerUser', 'ownerGroup', 'fileMode', 'dirMode']) {
+      expect(schema.find(c => c.key === key)?.description, key).toBeTruthy();
+    }
+    expect(schema.find(c => c.key === 'ownershipMode')?.description).toContain('Linux');
+    expect(schema.find(c => c.key === 'ownershipMode')?.description).toContain('FreeBSD');
+  });
+
+  it('shows the apply step message after an upload', () => {
+    const block = read('src/components/widgets/declarative/FilesBlock.tsx');
+    expect(block).toContain("qs.set('widgetId'");
+    expect(block).toContain('body.message');
+    expect(block).toContain('setNotice');
   });
 });

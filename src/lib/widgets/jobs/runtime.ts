@@ -16,6 +16,7 @@ import type { ActionSpec } from '@/lib/widgets/runtime/spec';
 import { createJob, finishJob, getJob, JobConflictError, reportProgress, requestCancel, type JobRecord, type JobStatus } from '@/lib/widgets/jobs/store';
 import { explainElevatedFor } from '@/lib/widgets/runtime/elevated';
 import { invalidateActionDatasets } from '@/lib/widgets/runtime/invalidate';
+import { appendPostMessage, runPostStep, type PostStepResult } from '@/lib/widgets/runtime/post-step';
 import { humanJobMessage } from '@/lib/widgets/runtime/job-message';
 
 /** How often a running job reports its progress (changed by tests only). */
@@ -116,6 +117,7 @@ async function run(job: JobRecord, input: StartJobInput, controller: AbortContro
   const timer = setInterval(() => { void flush(); }, timing.flushMs);
   let status: Exclude<JobStatus, 'running'> = 'error';
   let message = 'Failed';
+  let post: PostStepResult | null = null;
   try {
     if (prepared.before) {
       const b = await runScript(serverId, loaded, prepared.before.scriptId, prepared.before.args, {
@@ -137,7 +139,11 @@ async function run(job: JobRecord, input: StartJobInput, controller: AbortContro
     ({ status, message } = outcomeOf(r));
     if (status === 'error') message = (await explainElevatedFor(message, action, loaded.spec.actions)) ?? message;
     if (!out) out = r.stdout + (r.stderr ? `\n[error output] ${r.stderr}` : '');
-    if (status === 'success') await afterSuccess(input, r.stdout);
+    if (status === 'success') {
+      await afterSuccess(input, r.stdout);
+      post = await runPostStep({ serverId, loaded, action, success: true, instanceId: input.instanceId, actionArgs: prepared.args, stdout: r.stdout });
+      message = appendPostMessage(message, post) ?? message;
+    }
   } catch (err) {
     status = 'error';
     message = err instanceof Error ? err.message.slice(0, 300) : String(err).slice(0, 300);
@@ -150,7 +156,7 @@ async function run(job: JobRecord, input: StartJobInput, controller: AbortContro
   const final = await getJob(job.id).catch(() => null);
   await logAudit({
     userId: input.userId ?? undefined, serverId, action: AuditActions.WIDGET_ACTION, status: status === 'success' ? 'success' : 'failure',
-    details: JSON.stringify({ widget: loaded.type, action: action.id, job: job.id, finished: final?.status ?? status, message }).slice(0, 900), ipAddress: input.ip,
+    details: JSON.stringify({ widget: loaded.type, action: action.id, job: job.id, finished: final?.status ?? status, message, ...(post ? { post: post.audit } : {}) }).slice(0, 900), ipAddress: input.ip,
   }).catch(() => undefined);
 }
 
