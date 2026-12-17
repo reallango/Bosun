@@ -99,6 +99,77 @@ parse_port() {
 }
 SEEN=' '
 once() { case "$SEEN" in *" $1 "*) fail "$1 is given twice" ;; esac; SEEN="$SEEN$1 "; }
+# >>> file identity (the same text in container_create.sh and container_recreate.sh; a test compares them)
+# The identity keys are read before the other settings, so a plain env=PUID/PGID/UMASK can be dropped and a plain user can be
+# refused when the identity sets it. `none` (the default) ignores every identity key: the container behaves as before.
+ID_PRESET=''; ID_UID=''; ID_GID=''; ID_UMASK=''; ID_GROUPS=''; ID_MODE=''; ID_DROPPED=''; ID_ACTIVE=0; ID_USE_ENV=0; ID_USE_USER=0
+ident_read() {
+  _il=0
+  while IFS= read -r _it; do
+    _il=$((_il + 1))
+    [ "$_il" -le 500 ] || return 0
+    _it=${_it%"$cr"}
+    case "$_it" in *=*) ;; *) continue ;; esac
+    _ik=${_it%%=*}; _iv=${_it#*=}
+    case "$_ik" in
+      identity_preset) once identity_preset; [ -n "$_iv" ] || continue
+        case "$_iv" in none|unraid|unraid-open|custom) ID_PRESET=$_iv ;; *) fail 'identity_preset: use none, unraid, unraid-open or custom' ;; esac ;;
+      identity_uid) once identity_uid; [ -n "$_iv" ] || continue
+        case "$_iv" in 0|00|000|0000|00000) fail "root cannot be a file identity; use the container's own settings if you really need root" ;; esac
+        ident_id "$_iv" || fail 'identity_uid: use a number from 1 to 65535'
+        ID_UID=$_iv ;;
+      identity_gid) once identity_gid; [ -n "$_iv" ] || continue
+        case "$_iv" in 0|00|000|0000|00000) fail "root cannot be a file identity; use the container's own settings if you really need root" ;; esac
+        ident_id "$_iv" || fail 'identity_gid: use a number from 1 to 65535'
+        ID_GID=$_iv ;;
+      identity_umask) once identity_umask; [ -n "$_iv" ] || continue
+        ident_umask "$_iv" || fail 'identity_umask: use 3 or 4 octal digits, such as 002'
+        ID_UMASK=$_iv ;;
+      identity_groups) once identity_groups; [ -n "$_iv" ] || continue
+        _ir=$_iv
+        while :; do
+          case "$_ir" in *,*) _ig=${_ir%%,*}; _ir=${_ir#*,} ;; *) _ig=$_ir; _ir='' ;; esac
+          ident_gid "$_ig" || fail 'identity_groups: use comma-separated numeric group ids (0 to 65535)'
+          ID_GROUPS="${ID_GROUPS:+$ID_GROUPS,}$_ig"
+          [ -n "$_ir" ] || break
+        done ;;
+      identity_mode) once identity_mode; [ -n "$_iv" ] || continue
+        case "$_iv" in env|user|env+user|groups) ID_MODE=$_iv ;; *) fail 'identity_mode: use env, user, env+user or groups' ;; esac ;;
+    esac
+  done <<EOS
+$SETTINGS
+EOS
+}
+ident_read
+ident_resolve() {
+  [ -n "$ID_PRESET" ] || ID_PRESET=none
+  case "$ID_PRESET" in
+    none) ID_ACTIVE=0; return 0 ;;
+    unraid|unraid-open)
+      ident_preset "$ID_PRESET" || fail 'identity_preset: unknown preset'
+      [ -z "$ID_UID" ] || fail 'identity_uid: only the custom preset uses the fields'
+      [ -z "$ID_GID" ] || fail 'identity_gid: only the custom preset uses the fields'
+      [ -z "$ID_UMASK" ] || fail 'identity_umask: only the custom preset uses the fields'
+      ID_UID=$IP_UID; ID_GID=$IP_GID; ID_UMASK=$IP_UMASK ;;
+  esac
+  [ -n "$ID_MODE" ] || ID_MODE=env
+  ID_ACTIVE=1; ID_USE_ENV=0; ID_USE_USER=0
+  case "$ID_MODE" in
+    env) ID_USE_ENV=1 ;;
+    user) ID_USE_USER=1 ;;
+    env+user) ID_USE_ENV=1; ID_USE_USER=1 ;;
+    groups) ;;
+  esac
+  if [ "$ID_USE_ENV" -eq 1 ] || [ "$ID_USE_USER" -eq 1 ]; then
+    [ -n "$ID_UID" ] || fail 'identity_uid: give the user id of the file identity (or use the groups mode)'
+    [ -n "$ID_GID" ] || fail 'identity_gid: give the group id of the file identity (or use the groups mode)'
+  fi
+  if [ "$ID_MODE" = groups ] && [ -z "$ID_GID" ] && [ -z "$ID_GROUPS" ]; then
+    fail 'identity_groups: the groups mode needs identity_gid or identity_groups'
+  fi
+}
+ident_resolve
+# <<< file identity
 S_RESTART=''; S_NAME=''; S_IMAGE=''; S_NETWORK=''; CMDL=''; EPREST=''; EPFIRST=''; EPN=0; EPCLEAR=0; lineno=0
 set --
 while IFS= read -r line; do
@@ -128,6 +199,11 @@ while IFS= read -r line; do
     env) [ -n "$v" ] || continue
       case "$v" in *=*) ;; *) fail 'env: each entry needs the form KEY=value' ;; esac
       case "${v%%=*}" in ''|[!A-Za-z_]*|*[!A-Za-z0-9_.-]*) fail 'env: invalid variable name (letters, digits and _ only, not starting with a digit)' ;; esac
+      case "${v%%=*}" in
+        PUID) [ "$ID_USE_ENV" -eq 0 ] || { ID_DROPPED="${ID_DROPPED:+$ID_DROPPED, }PUID"; continue; } ;;
+        PGID) [ "$ID_USE_ENV" -eq 0 ] || { ID_DROPPED="${ID_DROPPED:+$ID_DROPPED, }PGID"; continue; } ;;
+        UMASK) [ "$ID_USE_ENV" -eq 0 ] || [ -z "$ID_UMASK" ] || { ID_DROPPED="${ID_DROPPED:+$ID_DROPPED, }UMASK"; continue; } ;;
+      esac
       set -- "$@" "--env=$v" ;;
     port) [ -n "$v" ] || continue
       parse_port "$v" || fail 'port: use [hostip:]hostport:containerport[/tcp|udp]'
@@ -164,6 +240,7 @@ while IFS= read -r line; do
       valid_name "$v" || fail 'hostname: invalid host name'
       set -- "$@" "--hostname=$v" ;;
     user) once user; [ -n "$v" ] || continue
+      [ "$ID_USE_USER" -eq 0 ] || fail 'user: the file identity already sets the user; remove one of them'
       case "$v" in *[!A-Za-z0-9_.:-]*) fail 'user: use a name or uid[:gid]' ;; esac
       set -- "$@" "--user=$v" ;;
     workdir) once workdir; [ -n "$v" ] || continue
@@ -226,6 +303,10 @@ while IFS= read -r line; do
         '') ;;
         *) fail "$k: only host is supported" ;;
       esac ;;
+    group_add) [ -n "$v" ] || continue
+      ident_group_valid "$v" || fail 'group_add: use a numeric group id or a group name'
+      if ident_group_risky "$v"; then add_risk "group $v"; fi
+      set -- "$@" "--group-add=$v" ;;
     cap_add) [ -n "$v" ] || continue
       case "$v" in *[!A-Za-z_]*) fail 'cap_add: invalid capability name' ;; esac
       if cap_risky "$v"; then add_risk "capability $v"; fi; set -- "$@" "--cap-add=$v" ;;
@@ -247,11 +328,37 @@ while IFS= read -r line; do
     gpus) once gpus; [ -n "$v" ] || continue
       case "$v" in all) ;; *) is_num "$v" || fail 'gpus: use all or a number' ;; esac
       set -- "$@" "--gpus=$v" ;;
+    identity_preset|identity_uid|identity_gid|identity_umask|identity_groups|identity_mode) ;;
     *) fail "unknown setting '$(printf '%.40s' "$k")'" ;;
   esac
 done <<EOS
 $SETTINGS
 EOS
+if [ "$ID_ACTIVE" -eq 1 ]; then
+  [ -z "$ID_DROPPED" ] || echo "[step] The file identity replaces the plain $ID_DROPPED environment variable(s)"
+  if [ "$ID_USE_ENV" -eq 1 ]; then
+    set -- "$@" "--env=PUID=$ID_UID" "--env=PGID=$ID_GID"
+    [ -z "$ID_UMASK" ] || set -- "$@" "--env=UMASK=$ID_UMASK"
+  fi
+  [ "$ID_USE_USER" -eq 0 ] || set -- "$@" "--user=$ID_UID:$ID_GID"
+  _igids=''
+  [ "$ID_MODE" = groups ] && [ -n "$ID_GID" ] && _igids=$ID_GID
+  [ -z "$ID_GROUPS" ] || _igids="${_igids:+$_igids,}$ID_GROUPS"
+  if [ -n "$_igids" ]; then
+    _irest=$_igids
+    while :; do
+      case "$_irest" in *,*) _ig=${_irest%%,*}; _irest=${_irest#*,} ;; *) _ig=$_irest; _irest='' ;; esac
+      if ident_group_risky "$_ig"; then add_risk "group $_ig"; fi
+      set -- "$@" "--group-add=$_ig"
+      [ -n "$_irest" ] || break
+    done
+  fi
+  [ -z "$ID_UID" ] || set -- "$@" "--label=bosun.identity.uid=$ID_UID"
+  [ -z "$ID_GID" ] || set -- "$@" "--label=bosun.identity.gid=$ID_GID"
+  [ -z "$ID_UMASK" ] || set -- "$@" "--label=bosun.identity.umask=$ID_UMASK"
+  [ -z "$ID_GROUPS" ] || set -- "$@" "--label=bosun.identity.groups=$ID_GROUPS"
+  set -- "$@" "--label=bosun.identity.mode=$ID_MODE" "--label=bosun.identity.preset=$ID_PRESET"
+fi
 if [ "$EPCLEAR" -eq 1 ]; then set -- "$@" '--entrypoint='; elif [ -n "$EPFIRST" ]; then set -- "$@" "--entrypoint=$EPFIRST"; fi
 case "$BOSUN_PARAM_allow_risky" in
   true) ;;
@@ -295,7 +402,7 @@ fmt=$(printf '%s' "$fmt0" | sed "s/@T@/$tok/g")
 if ! facts=$($D inspect --type container --format "$fmt" "$OLD" 2>"$errf"); then
   fail "the container $OLD was not found or could not be inspected: $(lastline)"
 fi
-OLDID=''; WASRUN=false; OLDIMG=''; UNR_MAN=''; UNR_ENV=$nl; UNR_LBL=$nl
+OLDID=''; WASRUN=false; OLDIMG=''; UNR_MAN=''; UNR_ENV=$nl; UNR_LBL=$nl; OLD_IDENT=0; OLD_GRP=$nl
 while IFS= read -r line; do
   case "$line" in "$tok "*) ;; *) continue ;; esac
   rest=${line#"$tok "}; t=${rest%% *}; val=${rest#* }
@@ -307,12 +414,13 @@ while IFS= read -r line; do
         com.docker.compose.*=*) set -- "$@" "--label=$val" ;;
         net.unraid.docker.managed=*) UNR_MAN=${val#*=}; UNR_LBL="$UNR_LBL$val$nl" ;;
         net.unraid.docker.*=*) UNR_LBL="$UNR_LBL$val$nl" ;;
+        bosun.identity.*=*) OLD_IDENT=1 ;;
       esac ;;
     ENV) UNR_ENV="$UNR_ENV$val$nl" ;;
     DCR) case "$val" in *[![:alnum:]*:[:space:]]*|'') ;; *) set -- "$@" "--device-cgroup-rule=$val" ;; esac ;;
     ULI) case "$val" in *[!A-Za-z0-9=:-]*|'') ;; *) set -- "$@" "--ulimit=$val" ;; esac ;;
     SHM) is_num "$val" && [ "$val" -ne 67108864 ] && [ "$val" -gt 0 ] && set -- "$@" "--shm-size=$val" ;;
-    GRP) case "$val" in *[!A-Za-z0-9_.-]*|'') ;; *) set -- "$@" "--group-add=$val" ;; esac ;;
+    GRP) case "$val" in *[!A-Za-z0-9_.-]*|'') ;; *) OLD_GRP="$OLD_GRP$val$nl" ;; esac ;;
     RPN) rpn=${val%% *}; rpc=${val#* } ;;
     OOM) case "$val" in 0|''|*[!0-9-]*) ;; *) set -- "$@" "--oom-score-adj=$val" ;; esac ;;
     CGP) case "$val" in /*) is_abs "$val" && set -- "$@" "--cgroup-parent=$val" ;; esac ;;
@@ -328,6 +436,16 @@ while IFS= read -r line; do
   esac
 done <<EOS
 $facts
+EOS
+# A container with a file identity has its groups written again from the settings (and a plain group_add in the settings wins);
+# any other container keeps the supplementary groups it already had, so an edit does not silently drop them.
+if [ "$OLD_IDENT" -eq 1 ]; then OLD_GRP=''; fi
+while IFS= read -r _og; do
+  [ -n "$_og" ] || continue
+  _oh=0; for _oa in "$@"; do case "$_oa" in "--group-add=$_og") _oh=1 ;; esac; done
+  [ "$_oh" -eq 1 ] || set -- "$@" "--group-add=$_og"
+done <<EOS
+$OLD_GRP
 EOS
 case "$OLDID" in ''|*[!0-9a-f]*) fail "the container $OLD could not be read" ;; esac
 
@@ -376,6 +494,14 @@ EOS
 # Before anything is touched: the image must be here (a bad image fails now, with the old container still running).
 if ! $D image inspect --format '{{.Id}}' "$IMG" >/dev/null 2>&1; then
   echo "[step] Pulling $IMG"; registry_env "$IMG"; $D pull "$IMG" >/dev/null 2>"$errf" || { msg=$(lastline); fail "pulling $IMG failed (the old container was not changed): $msg$(registry_hint "$msg")"; }
+fi
+IMGREF=$IMG
+if [ "$ID_ACTIVE" -eq 1 ]; then
+  ident_compat "$IMGREF"
+  while IFS= read -r _icr; do [ -z "$_icr" ] || echo "[step] File identity: $_icr"; done <<EOS
+$IC_REASONS
+EOS
+  echo "[step] File identity: the suggested mode is $IC_MODE"
 fi
 BACKUP="$OLD-bosun-old"
 if $D inspect --type container --format '{{.Id}}' "$BACKUP" >/dev/null 2>&1; then

@@ -191,3 +191,9 @@ a `when` on menu entries in the widget runtime (a core change), so it is not don
 
 Tests: `docker-manager-scripts.test.ts` ("Unraid support in the container scripts") with the `BOSUN_UNRAID_*` environment hooks.
 Checked live on Unraid 7.4.1 (create, edit, update with a stale status, remove, and Unraid's own code reading the template).
+
+**File identity:** a container and a stack can carry a file identity (`identity_preset`, `identity_uid`, `identity_gid`,
+`identity_umask`, `identity_groups`, `identity_mode`, and for a stack `identity.user`). It adds `PUID`/`PGID`/`UMASK` to the
+environment, or runs the container as that user, or adds only groups, and writes `bosun.identity.*` labels. It applies to new
+writes only; nothing existing is chowned or chmodded. The person-facing guide is [docker-file-identity.md](../docker-file-identity.md);
+the scripts and `docker-manager-scripts.test.ts` are the contract.

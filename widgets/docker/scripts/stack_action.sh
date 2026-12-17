@@ -270,10 +270,11 @@ check_risks() { # $1: the output of `docker compose config --format json`
       else if (k == "cgroup" && v == "\"host\"") print "RISK host cgroup namespace"
       else if (k == "cgroup_parent") print "RISK cgroup parent " unq(v)
       else if (k == "runtime") print "RISK runtime " unq(v)
-      else if ((k == "cap_add" || k == "devices" || k == "security_opt" || k == "sysctls" || k == "volumes" || k == "volumes_from" || k == "device_cgroup_rules" || k == "build") && line ~ /[\[{]$/) arr = k
+      else if ((k == "cap_add" || k == "group_add" || k == "devices" || k == "security_opt" || k == "sysctls" || k == "volumes" || k == "volumes_from" || k == "device_cgroup_rules" || k == "build") && line ~ /[\[{]$/) arr = k
       next
     }
     if (arr == "cap_add" && ind == 8) print "CAP " item(line)
+    else if (arr == "group_add" && ind == 8) print "GROUP " item(line)
     else if (arr == "security_opt" && ind == 8) print "SECOPT " item(line)
     else if (arr == "sysctls" && ind == 8) print "RISK sysctl " key(line)
     else if (arr == "volumes_from" && ind == 8) print "RISK volumes of " item(line)
@@ -300,6 +301,7 @@ check_risks() { # $1: the output of `docker compose config --format json`
     case "$l" in
       'RISK '*) add_risk "${l#RISK }" ;;
       'CAP '*) capv=${l#CAP }; if cap_risky "$capv"; then add_risk "capability $capv"; fi ;;
+      'GROUP '*) grpv=${l#GROUP }; if ident_group_risky "$grpv"; then add_risk "group $grpv"; fi ;;
       'SECOPT '*) secv=${l#SECOPT }; if secopt_risky "$secv"; then add_risk "security option $secv"; fi ;;
       'PATH '*) host_path_risk "${l#PATH }" ;;
     esac

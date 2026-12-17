@@ -596,7 +596,7 @@ function validateData(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { script
 function actionParams(raw: Obj, where: string): Validated<Record<string, ParamSpec>> {
   const params: Record<string, ParamSpec> = {};
   if (raw.params !== undefined) {
-    if (!isObj(raw.params) || Object.keys(raw.params).length > 10) return fail(`${where}: "params" must be an object of up to 10 parameters`);
+    if (!isObj(raw.params) || Object.keys(raw.params).length > 12) return fail(`${where}: "params" must be an object of up to 12 parameters`);
     for (const [name, p] of Object.entries(raw.params)) {
       const v = validateParam(name, p, where);
       if (!v.ok) return v;

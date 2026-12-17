@@ -289,6 +289,8 @@ export interface RemoteOptions {
 export interface EditorElevatedRule {
   values?: string[];
   except?: string[];
+  /** Lines (or a comma-separated text) of which any listed value is elevated (a group that gives access to the host). */
+  any?: string[];
   pathColumn?: string;
   paths?: string[];
   homes?: string;
@@ -524,7 +526,7 @@ export function validateScripts(raw: unknown): Validated<Record<string, ScriptSp
     }
     const params: Record<string, ParamSpec> = {};
     if (s.params !== undefined) {
-      if (!isObj(s.params) || Object.keys(s.params).length > 12) return fail(`${where}: "params" must be an object of up to 12 parameters`);
+      if (!isObj(s.params) || Object.keys(s.params).length > 13) return fail(`${where}: "params" must be an object of up to 13 parameters`);
       for (const [name, p] of Object.entries(s.params)) {
         const v = validateParam(name, p, where);
         if (!v.ok) return v;
@@ -881,9 +883,9 @@ function validateEditorFields(raw: unknown, where: string, kinds: ReadonlySet<st
       else {
         const e = f.elevated;
         if (!isObj(e)) return fail(`${where}: field "${f.name}": "elevated" is true or a rule object`);
-        const lists = ['values', 'except', 'paths'] as const;
+        const lists = ['values', 'except', 'any', 'paths'] as const;
         const given = lists.filter(k => e[k] !== undefined);
-        if (given.length > 1 || (given.length === 0 && e.pathColumn === undefined)) return fail(`${where}: field "${f.name}": "elevated" names one of "values", "except" or "pathColumn"`);
+        if (given.length > 1 || (given.length === 0 && e.pathColumn === undefined)) return fail(`${where}: field "${f.name}": "elevated" names one of "values", "except", "any" or "pathColumn"`);
         for (const k of lists) {
           const a = e[k];
           if (a === undefined) continue;
@@ -893,6 +895,7 @@ function validateEditorFields(raw: unknown, where: string, kinds: ReadonlySet<st
         }
         if (e.values !== undefined && f.input !== 'select') return fail(`${where}: field "${f.name}": "elevated.values" is for a select`);
         if (e.except !== undefined && f.input !== 'lines' && f.input !== 'pairs') return fail(`${where}: field "${f.name}": "elevated.except" is for a lines or pairs field`);
+        if (e.any !== undefined && f.input !== 'lines' && f.input !== 'pairs' && f.input !== 'text') return fail(`${where}: field "${f.name}": "elevated.any" is for a lines, pairs or text field`);
         if (e.pathColumn !== undefined) {
           if (f.input !== 'rows' || typeof e.pathColumn !== 'string' || !ID_RE.test(e.pathColumn)) return fail(`${where}: field "${f.name}": "elevated.pathColumn" names a column of a rows field`);
           if (!Array.isArray(e.paths) || e.paths.length < 1 || e.paths.length > 40 || !e.paths.every(x => typeof x === 'string' && /^\/[A-Za-z0-9._/-]{0,80}$/.test(x))) {
@@ -903,6 +906,7 @@ function validateEditorFields(raw: unknown, where: string, kinds: ReadonlySet<st
         field.elevated = {
           ...(Array.isArray(e.values) ? { values: e.values as string[] } : {}),
           ...(Array.isArray(e.except) ? { except: e.except as string[] } : {}),
+          ...(Array.isArray(e.any) ? { any: e.any as string[] } : {}),
           ...(typeof e.pathColumn === 'string' ? { pathColumn: e.pathColumn } : {}),
           ...(Array.isArray(e.paths) ? { paths: e.paths as string[] } : {}),
           ...(typeof e.homes === 'string' ? { homes: e.homes } : {}),

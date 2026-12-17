@@ -84,6 +84,17 @@ export function fieldElevated(f: EditorField, values: EditorValues): boolean {
     const safe = new Set(rule.except.map(normalized));
     return items.some(item => { const t = normalized(String(item ?? '')); return t !== '' && !safe.has(t); });
   }
+  if (rule.any) {
+    const bad = new Set(rule.any.map(normalized));
+    const list = Array.isArray(v) ? (v as unknown[]) : String(v ?? '').split(/[\s,]+/);
+    return list.some(item => {
+      const t = normalized(String(item ?? ''));
+      if (t === '') return false;
+      if (bad.has(t)) return true;
+      const eq = t.indexOf('=');
+      return eq > 0 && bad.has(t.slice(eq + 1));
+    });
+  }
   if (rule.pathColumn) {
     return (items as RowValue[]).some(r => riskyHostPath(String(r?.[rule.pathColumn!] ?? ''), rule.paths ?? [], rule.homes));
   }

@@ -95,6 +95,19 @@ describe('the elevated guess follows the scripts', () => {
     expect(elevatedNames({ security_opt: ['apparmor=custom-profile'] })).toEqual(['security_opt']);
   });
 
+  it('counts a group that gives host access, in a line field or a comma-separated text', () => {
+    const groupRules: EditorField[] = [
+      { name: 'group_add', label: 'Groups', input: 'lines', elevated: { any: ['0', 'root', 'docker', 'sudo', 'wheel', 'adm', 'disk'] } },
+      { name: 'identity_groups', label: 'Extra groups', input: 'text', elevated: { any: ['0'] } },
+    ];
+    const names = (v: Record<string, unknown>) => elevatedFields(groupRules, v as never).map(f => f.name);
+    expect(names({ group_add: ['44'] })).toEqual([]);
+    expect(names({ group_add: ['Docker'] })).toEqual(['group_add']);
+    expect(names({ group_add: ['0'] })).toEqual(['group_add']);
+    expect(names({ identity_groups: '44,1000' })).toEqual([]);
+    expect(names({ identity_groups: '44,0' })).toEqual(['identity_groups']);
+  });
+
   it('counts a folder volume of a sensitive host path, not a plain project folder', () => {
     const row = (source: string) => ({ source, target: '/data' });
     expect(elevatedNames({ volume: [row('/var/run/docker.sock')] })).toEqual(['volume']);

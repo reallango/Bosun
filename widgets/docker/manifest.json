@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "docker",
   "name": "Docker Containers",
-  "version": "1.13.0",
+  "version": "1.14.0",
   "description": "Containers on the host with logs, a shell, start, stop and restart; edit a container, create containers and stacks (a compose file, or one from a Git repository), back containers and stacks up with restic (volumes, mapped folders, stack files and the image, with the pinned image version) and restore them, update containers and stacks to newer images with a health check and automatic rollback, a Shell page, a Shell look for a dashboard, and a Manage page for images, volumes, networks and backups.",
   "author": "Bosun",
   "requires": {
-    "api": 30
+    "api": 31
   },
   "permissions": [
     {
@@ -221,7 +221,8 @@
             },
             "include": {
               "linux": [
-                "scripts/lib/unraid.sh"
+                "scripts/lib/unraid.sh",
+                "scripts/lib/identity.sh"
               ]
             }
           },
@@ -348,7 +349,8 @@
             "include": {
               "linux": [
                 "scripts/lib/registry_login.sh",
-                "scripts/lib/unraid.sh"
+                "scripts/lib/unraid.sh",
+                "scripts/lib/identity.sh"
               ]
             }
           },
@@ -381,7 +383,8 @@
             "include": {
               "linux": [
                 "scripts/lib/registry_login.sh",
-                "scripts/lib/unraid.sh"
+                "scripts/lib/unraid.sh",
+                "scripts/lib/identity.sh"
               ]
             }
           },
@@ -661,11 +664,19 @@
                 "pattern": "^(auto|-|[A-Za-z0-9_-]{1,64})$",
                 "maxLength": 64,
                 "default": "auto"
+              },
+              "identity": {
+                "type": "text",
+                "maxLength": 8000,
+                "maxLines": 100,
+                "linePattern": "^(#.*|identity\\.(preset|uid|gid|umask|groups|mode|user)=.*)$",
+                "default": ""
               }
             },
             "include": {
               "linux": [
-                "scripts/lib/registry_login.sh"
+                "scripts/lib/registry_login.sh",
+                "scripts/lib/identity.sh"
               ]
             }
           },
@@ -744,7 +755,8 @@
             },
             "include": {
               "linux": [
-                "scripts/lib/registry_login.sh"
+                "scripts/lib/registry_login.sh",
+                "scripts/lib/identity.sh"
               ]
             }
           },
@@ -1070,6 +1082,23 @@
             "include": {
               "linux": [
                 "scripts/lib/image_local.sh"
+              ]
+            }
+          },
+          "identity_check": {
+            "as": "service",
+            "timeoutSec": 60,
+            "linux": "scripts/identity_check.sh",
+            "params": {
+              "image": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9._/:@-]{0,254}$",
+                "maxLength": 255
+              }
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/identity.sh"
               ]
             }
           }
@@ -2369,6 +2398,13 @@
                 "pattern": "^(auto|-|[A-Za-z0-9_-]{1,64})$",
                 "maxLength": 64,
                 "default": "auto"
+              },
+              "identity": {
+                "type": "text",
+                "maxLength": 8000,
+                "maxLines": 100,
+                "linePattern": "^(#.*|identity\\.(preset|uid|gid|umask|groups|mode|user)=.*)$",
+                "default": ""
               }
             },
             "variants": [
@@ -2466,6 +2502,13 @@
                 "pattern": "^(auto|-|[A-Za-z0-9_-]{1,64})$",
                 "maxLength": 64,
                 "default": "auto"
+              },
+              "identity": {
+                "type": "text",
+                "maxLength": 8000,
+                "maxLines": 100,
+                "linePattern": "^(#.*|identity\\.(preset|uid|gid|umask|groups|mode|user)=.*)$",
+                "default": ""
               }
             },
             "variants": [
@@ -3656,6 +3699,11 @@
               }
             ],
             "args": {}
+          },
+          "identity_check": {
+            "script": "identity_check",
+            "cacheSec": 0,
+            "permission": "docker.manage"
           }
         },
         "screens": {
@@ -4306,6 +4354,27 @@
                     "tab": "elevated"
                   },
                   {
+                    "name": "group_add",
+                    "label": "Supplementary groups",
+                    "input": "lines",
+                    "tab": "advanced",
+                    "placeholder": "44 or docker",
+                    "help": "Groups added to the container, as a numeric gid or a group name. Independent of the file identity.",
+                    "warn": "A group can give access to the host's files or the Docker socket.",
+                    "elevated": {
+                      "any": [
+                        "0",
+                        "root",
+                        "docker",
+                        "sudo",
+                        "wheel",
+                        "adm",
+                        "disk"
+                      ]
+                    },
+                    "value": "datasets.cur.settings.group_add"
+                  },
+                  {
                     "name": "device",
                     "label": "Devices",
                     "input": "lines",
@@ -4341,6 +4410,127 @@
                     "warn": "Kernel parameters of the container can affect the host.",
                     "tab": "elevated",
                     "elevated": true
+                  },
+                  {
+                    "name": "h_identity",
+                    "label": "File identity",
+                    "input": "heading",
+                    "tab": "identity"
+                  },
+                  {
+                    "name": "identity_preset",
+                    "label": "File identity",
+                    "input": "select",
+                    "tab": "identity",
+                    "default": "none",
+                    "options": [
+                      {
+                        "value": "none",
+                        "label": "No file identity (the image's own behaviour)"
+                      },
+                      {
+                        "value": "unraid",
+                        "label": "Unraid: nobody:users (99:100), group-writable (umask 002)"
+                      },
+                      {
+                        "value": "unraid-open",
+                        "label": "Unraid: nobody:users, open like a public share (umask 000)"
+                      },
+                      {
+                        "value": "custom",
+                        "label": "Custom user, group and umask"
+                      }
+                    ],
+                    "help": "Applies to files written from now on; existing files are not changed, and images differ in how they honour it. PUID/PGID/UMASK are read by LinuxServer-style images, the user mode runs the container as that user, and an image that must start as root can only be given group access.",
+                    "value": "datasets.cur.settings.identity_preset"
+                  },
+                  {
+                    "name": "identity_uid",
+                    "label": "User id (uid)",
+                    "input": "number",
+                    "tab": "identity",
+                    "placeholder": "99",
+                    "when": {
+                      "field": "values.identity_preset",
+                      "equals": "custom"
+                    },
+                    "help": "1-65535. 0 (root) is not allowed.",
+                    "value": "datasets.cur.settings.identity_uid"
+                  },
+                  {
+                    "name": "identity_gid",
+                    "label": "Group id (gid)",
+                    "input": "number",
+                    "tab": "identity",
+                    "placeholder": "100",
+                    "when": {
+                      "field": "values.identity_preset",
+                      "equals": "custom"
+                    },
+                    "help": "1-65535. 0 (root) is not allowed.",
+                    "value": "datasets.cur.settings.identity_gid"
+                  },
+                  {
+                    "name": "identity_umask",
+                    "label": "Umask",
+                    "input": "text",
+                    "tab": "identity",
+                    "placeholder": "002",
+                    "when": {
+                      "field": "values.identity_preset",
+                      "equals": "custom"
+                    },
+                    "help": "3 or 4 octal digits. 002 lets the group write; 000 opens it like a public share.",
+                    "value": "datasets.cur.settings.identity_umask"
+                  },
+                  {
+                    "name": "identity_groups",
+                    "label": "Extra group ids",
+                    "input": "text",
+                    "tab": "identity",
+                    "placeholder": "44,1000",
+                    "when": {
+                      "field": "values.identity_preset",
+                      "notEquals": "none"
+                    },
+                    "help": "Comma-separated gids added to the container's groups. gid 0 (root's group) needs the elevated action.",
+                    "elevated": {
+                      "any": [
+                        "0"
+                      ]
+                    },
+                    "value": "datasets.cur.settings.identity_groups"
+                  },
+                  {
+                    "name": "identity_mode",
+                    "label": "How to apply it",
+                    "input": "select",
+                    "tab": "identity",
+                    "default": "env",
+                    "when": {
+                      "field": "values.identity_preset",
+                      "notEquals": "none"
+                    },
+                    "options": [
+                      {
+                        "value": "env",
+                        "label": "PUID/PGID/UMASK environment (LinuxServer-style images)"
+                      },
+                      {
+                        "value": "user",
+                        "label": "Run as that user (images that work as non-root)"
+                      },
+                      {
+                        "value": "env+user",
+                        "label": "Both"
+                      },
+                      {
+                        "value": "groups",
+                        "label": "Only add the groups (images that must start as root)"
+                      }
+                    ],
+                    "help": "The groups mode changes no user: it can only give the container access to files that group owns.",
+                    "value": "datasets.cur.settings.identity_mode"
                   }
                 ],
                 "submits": [
@@ -4373,6 +4563,10 @@
                   {
                     "id": "environment",
                     "label": "Environment"
+                  },
+                  {
+                    "id": "identity",
+                    "label": "File identity"
                   },
                   {
                     "id": "resources",
@@ -4423,7 +4617,8 @@
                       "cap_drop": "--cap-drop",
                       "device": "--device",
                       "security_opt": "--security-opt",
-                      "sysctl": "--sysctl"
+                      "sysctl": "--sysctl",
+                      "group_add": "--group-add"
                     },
                     "flags": {
                       "tty": "--tty",
@@ -5100,6 +5295,26 @@
                     "tab": "elevated"
                   },
                   {
+                    "name": "group_add",
+                    "label": "Supplementary groups",
+                    "input": "lines",
+                    "tab": "advanced",
+                    "placeholder": "44 or docker",
+                    "help": "Groups added to the container, as a numeric gid or a group name. Independent of the file identity.",
+                    "warn": "A group can give access to the host's files or the Docker socket.",
+                    "elevated": {
+                      "any": [
+                        "0",
+                        "root",
+                        "docker",
+                        "sudo",
+                        "wheel",
+                        "adm",
+                        "disk"
+                      ]
+                    }
+                  },
+                  {
                     "name": "device",
                     "label": "Devices",
                     "input": "lines",
@@ -5132,6 +5347,121 @@
                     "warn": "Kernel parameters of the container can affect the host.",
                     "tab": "elevated",
                     "elevated": true
+                  },
+                  {
+                    "name": "h_identity",
+                    "label": "File identity",
+                    "input": "heading",
+                    "tab": "identity"
+                  },
+                  {
+                    "name": "identity_preset",
+                    "label": "File identity",
+                    "input": "select",
+                    "tab": "identity",
+                    "default": "none",
+                    "options": [
+                      {
+                        "value": "none",
+                        "label": "No file identity (the image's own behaviour)"
+                      },
+                      {
+                        "value": "unraid",
+                        "label": "Unraid: nobody:users (99:100), group-writable (umask 002)"
+                      },
+                      {
+                        "value": "unraid-open",
+                        "label": "Unraid: nobody:users, open like a public share (umask 000)"
+                      },
+                      {
+                        "value": "custom",
+                        "label": "Custom user, group and umask"
+                      }
+                    ],
+                    "help": "Applies to files written from now on; existing files are not changed, and images differ in how they honour it. PUID/PGID/UMASK are read by LinuxServer-style images, the user mode runs the container as that user, and an image that must start as root can only be given group access."
+                  },
+                  {
+                    "name": "identity_uid",
+                    "label": "User id (uid)",
+                    "input": "number",
+                    "tab": "identity",
+                    "placeholder": "99",
+                    "when": {
+                      "field": "values.identity_preset",
+                      "equals": "custom"
+                    },
+                    "help": "1-65535. 0 (root) is not allowed."
+                  },
+                  {
+                    "name": "identity_gid",
+                    "label": "Group id (gid)",
+                    "input": "number",
+                    "tab": "identity",
+                    "placeholder": "100",
+                    "when": {
+                      "field": "values.identity_preset",
+                      "equals": "custom"
+                    },
+                    "help": "1-65535. 0 (root) is not allowed."
+                  },
+                  {
+                    "name": "identity_umask",
+                    "label": "Umask",
+                    "input": "text",
+                    "tab": "identity",
+                    "placeholder": "002",
+                    "when": {
+                      "field": "values.identity_preset",
+                      "equals": "custom"
+                    },
+                    "help": "3 or 4 octal digits. 002 lets the group write; 000 opens it like a public share."
+                  },
+                  {
+                    "name": "identity_groups",
+                    "label": "Extra group ids",
+                    "input": "text",
+                    "tab": "identity",
+                    "placeholder": "44,1000",
+                    "when": {
+                      "field": "values.identity_preset",
+                      "notEquals": "none"
+                    },
+                    "help": "Comma-separated gids added to the container's groups. gid 0 (root's group) needs the elevated action.",
+                    "elevated": {
+                      "any": [
+                        "0"
+                      ]
+                    }
+                  },
+                  {
+                    "name": "identity_mode",
+                    "label": "How to apply it",
+                    "input": "select",
+                    "tab": "identity",
+                    "default": "env",
+                    "when": {
+                      "field": "values.identity_preset",
+                      "notEquals": "none"
+                    },
+                    "options": [
+                      {
+                        "value": "env",
+                        "label": "PUID/PGID/UMASK environment (LinuxServer-style images)"
+                      },
+                      {
+                        "value": "user",
+                        "label": "Run as that user (images that work as non-root)"
+                      },
+                      {
+                        "value": "env+user",
+                        "label": "Both"
+                      },
+                      {
+                        "value": "groups",
+                        "label": "Only add the groups (images that must start as root)"
+                      }
+                    ],
+                    "help": "The groups mode changes no user: it can only give the container access to files that group owns."
                   }
                 ],
                 "submits": [
@@ -5158,6 +5488,10 @@
                   {
                     "id": "environment",
                     "label": "Environment"
+                  },
+                  {
+                    "id": "identity",
+                    "label": "File identity"
                   },
                   {
                     "id": "resources",
@@ -5208,7 +5542,8 @@
                       "cap_drop": "--cap-drop",
                       "device": "--device",
                       "security_opt": "--security-opt",
-                      "sysctl": "--sysctl"
+                      "sysctl": "--sysctl",
+                      "group_add": "--group-add"
                     },
                     "flags": {
                       "tty": "--tty",
@@ -5472,6 +5807,69 @@
                     "label": "Pull newer images first",
                     "input": "checkbox",
                     "tab": "options"
+                  },
+                  {
+                    "name": "identity",
+                    "label": "File identity",
+                    "input": "rows",
+                    "tab": "identity",
+                    "help": "New writes only; existing files are not changed. unraid (99:100, umask 002), unraid-open (99:100, umask 000), custom (identity.uid, identity.gid, identity.umask). identity.groups adds gids; identity.mode=env, user, env+user or groups; identity.user=web,db names services that also run as that user.",
+                    "columns": [
+                      {
+                        "name": "key",
+                        "label": "Setting",
+                        "input": "select",
+                        "default": "identity.preset",
+                        "options": [
+                          {
+                            "value": "identity.preset",
+                            "label": "Preset (unraid, unraid-open, custom)"
+                          },
+                          {
+                            "value": "identity.uid",
+                            "label": "User id (uid)"
+                          },
+                          {
+                            "value": "identity.gid",
+                            "label": "Group id (gid)"
+                          },
+                          {
+                            "value": "identity.umask",
+                            "label": "Umask"
+                          },
+                          {
+                            "value": "identity.groups",
+                            "label": "Extra group ids"
+                          },
+                          {
+                            "value": "identity.mode",
+                            "label": "Mode (env, user, env+user, groups)"
+                          },
+                          {
+                            "value": "identity.user",
+                            "label": "Services that also run as that user"
+                          }
+                        ]
+                      },
+                      {
+                        "name": "value",
+                        "label": "Value",
+                        "input": "text",
+                        "placeholder": "unraid, 99, 002, 44,1000, env, web,db"
+                      }
+                    ],
+                    "format": [
+                      {
+                        "col": "key"
+                      },
+                      {
+                        "lit": "="
+                      },
+                      {
+                        "col": "value"
+                      }
+                    ],
+                    "parse": "^(?<key>identity\\.[a-z]+)=(?<value>.*)$"
                   }
                 ],
                 "submits": [
@@ -5488,7 +5886,8 @@
                       "file": "values.file",
                       "pull": "values.pull",
                       "override": "values.override",
-                      "credential": "values.credential"
+                      "credential": "values.credential",
+                      "identity": "values.identity"
                     }
                   },
                   {
@@ -5505,7 +5904,8 @@
                       "file": "values.file",
                       "pull": "values.pull",
                       "override": "values.override",
-                      "credential": "values.credential"
+                      "credential": "values.credential",
+                      "identity": "values.identity"
                     }
                   }
                 ],
@@ -5521,6 +5921,10 @@
                   {
                     "id": "options",
                     "label": "Options"
+                  },
+                  {
+                    "id": "identity",
+                    "label": "File identity"
                   }
                 ],
                 "review": {
@@ -5701,7 +6105,7 @@
                       "field": "values.source",
                       "equals": "git"
                     },
-                    "value": "datasets.cur.override",
+                    "value": "datasets.cur.overrides",
                     "help": "Change a setting of one service without editing the repository: its container name, a port, a volume or its network. Ports, volumes and networks you list replace the ones of the compose file for that service. Needs Docker Compose 2.24 or newer.",
                     "remote": {
                       "dataset": "git_services",
@@ -5791,6 +6195,70 @@
                     "label": "Pull newer images first",
                     "input": "checkbox",
                     "tab": "options"
+                  },
+                  {
+                    "name": "identity",
+                    "label": "File identity",
+                    "input": "rows",
+                    "tab": "identity",
+                    "help": "New writes only; existing files are not changed. unraid (99:100, umask 002), unraid-open (99:100, umask 000), custom (identity.uid, identity.gid, identity.umask). identity.groups adds gids; identity.mode=env, user, env+user or groups; identity.user=web,db names services that also run as that user.",
+                    "columns": [
+                      {
+                        "name": "key",
+                        "label": "Setting",
+                        "input": "select",
+                        "default": "identity.preset",
+                        "options": [
+                          {
+                            "value": "identity.preset",
+                            "label": "Preset (unraid, unraid-open, custom)"
+                          },
+                          {
+                            "value": "identity.uid",
+                            "label": "User id (uid)"
+                          },
+                          {
+                            "value": "identity.gid",
+                            "label": "Group id (gid)"
+                          },
+                          {
+                            "value": "identity.umask",
+                            "label": "Umask"
+                          },
+                          {
+                            "value": "identity.groups",
+                            "label": "Extra group ids"
+                          },
+                          {
+                            "value": "identity.mode",
+                            "label": "Mode (env, user, env+user, groups)"
+                          },
+                          {
+                            "value": "identity.user",
+                            "label": "Services that also run as that user"
+                          }
+                        ]
+                      },
+                      {
+                        "name": "value",
+                        "label": "Value",
+                        "input": "text",
+                        "placeholder": "unraid, 99, 002, 44,1000, env, web,db"
+                      }
+                    ],
+                    "format": [
+                      {
+                        "col": "key"
+                      },
+                      {
+                        "lit": "="
+                      },
+                      {
+                        "col": "value"
+                      }
+                    ],
+                    "parse": "^(?<key>identity\\.[a-z]+)=(?<value>.*)$",
+                    "value": "datasets.cur.identity"
                   }
                 ],
                 "submits": [
@@ -5807,7 +6275,8 @@
                       "file": "values.file",
                       "pull": "values.pull",
                       "override": "values.override",
-                      "credential": "values.credential"
+                      "credential": "values.credential",
+                      "identity": "values.identity"
                     }
                   },
                   {
@@ -5824,7 +6293,8 @@
                       "file": "values.file",
                       "pull": "values.pull",
                       "override": "values.override",
-                      "credential": "values.credential"
+                      "credential": "values.credential",
+                      "identity": "values.identity"
                     }
                   }
                 ],
@@ -5840,6 +6310,10 @@
                   {
                     "id": "options",
                     "label": "Options"
+                  },
+                  {
+                    "id": "identity",
+                    "label": "File identity"
                   }
                 ],
                 "review": {

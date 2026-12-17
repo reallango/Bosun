@@ -45,7 +45,7 @@ BEGIN {
   def("--dns", "v", "dns"); def("--add-host", "v", "add_host"); def("--log-driver", "v", "log_driver"); def("--log-opt", "v", "log_opt")
   def("--stop-signal", "v", "stop_signal"); def("--stop-timeout", "v", "stop_timeout"); def("--health-cmd", "v", "health_cmd")
   def("--health-interval", "v", "health_interval"); def("--health-timeout", "v", "health_timeout"); def("--health-retries", "v", "health_retries")
-  def("--pid", "v", "pid"); def("--ipc", "v", "ipc"); def("--cap-add", "v", "cap_add"); def("--cap-drop", "v", "cap_drop")
+  def("--pid", "v", "pid"); def("--ipc", "v", "ipc"); def("--cap-add", "v", "cap_add"); def("--cap-drop", "v", "cap_drop"); def("--group-add", "v", "group_add")
   def("--device", "v", "device"); def("--security-opt", "v", "security_opt"); def("--sysctl", "v", "sysctl"); def("--tmpfs", "v", "tmpfs")
   def("--gpus", "v", "gpus"); def("--entrypoint", "v", "entrypoint")
   def("-t,--tty", "b", "tty"); def("-i,--interactive", "b", "interactive"); def("--init", "b", "init"); def("--read-only", "b", "read_only")
@@ -61,12 +61,12 @@ BEGIN {
   bad("--oom-kill-disable,--use-api-socket", "b", "not supported by the editor")
   bad("--health-start-period", "v", "the health check start period is not supported by the editor")
   bad("--platform", "v", "choosing a platform is not supported by the editor")
-  bad("--annotation,-a,--attach,--blkio-weight,--blkio-weight-device,--cgroup-parent,--cgroupns,--cidfile,--cpu-count,--cpu-percent,--cpu-period,--cpu-quota,--cpu-rt-period,--cpu-rt-runtime,-c,--cpu-shares,--cpuset-cpus,--cpuset-mems,--detach-keys,--device-cgroup-rule,--device-read-bps,--device-read-iops,--device-write-bps,--device-write-iops,--dns-option,--dns-opt,--dns-search,--domainname,--group-add,--health-start-interval,--io-maxbandwidth,--io-maxiops,--ip,--ip6,--isolation,--kernel-memory,--link,--link-local-ip,--mac-address,--memory-reservation,--memory-swap,--memory-swappiness,--oom-score-adj,--pids-limit,--runtime,--shm-size,--storage-opt,--ulimit,--userns,--uts,--volume-driver,--volumes-from", "v", "not supported by the editor")
-  split("name image cmd entrypoint env port volume tmpfs label network network_alias restart hostname user workdir memory cpus dns add_host log_driver log_opt stop_signal stop_timeout tty interactive init read_only health_cmd health_interval health_timeout health_retries privileged pid ipc cap_add cap_drop device security_opt sysctl gpus", KEYS, " ")
-  NKEYS = 41
+  bad("--annotation,-a,--attach,--blkio-weight,--blkio-weight-device,--cgroup-parent,--cgroupns,--cidfile,--cpu-count,--cpu-percent,--cpu-period,--cpu-quota,--cpu-rt-period,--cpu-rt-runtime,-c,--cpu-shares,--cpuset-cpus,--cpuset-mems,--detach-keys,--device-cgroup-rule,--device-read-bps,--device-read-iops,--device-write-bps,--device-write-iops,--dns-option,--dns-opt,--dns-search,--domainname,--health-start-interval,--io-maxbandwidth,--io-maxiops,--ip,--ip6,--isolation,--kernel-memory,--link,--link-local-ip,--mac-address,--memory-reservation,--memory-swap,--memory-swappiness,--oom-score-adj,--pids-limit,--runtime,--shm-size,--storage-opt,--ulimit,--userns,--uts,--volume-driver,--volumes-from", "v", "not supported by the editor")
+  split("name image cmd entrypoint env port volume tmpfs label network network_alias restart hostname user workdir memory cpus dns add_host log_driver log_opt stop_signal stop_timeout tty interactive init read_only health_cmd health_interval health_timeout health_retries privileged pid ipc cap_add cap_drop group_add device security_opt sysctl gpus", KEYS, " ")
+  NKEYS = 42
   for (i = 1; i <= NKEYS; i++) ISLIST[KEYS[i]] = 0
-  split("cmd entrypoint env port volume tmpfs label network_alias dns add_host log_opt cap_add cap_drop device security_opt sysctl", LK, " ")
-  for (i = 1; i <= 16; i++) ISLIST[LK[i]] = 1
+  split("cmd entrypoint env port volume tmpfs label network_alias dns add_host log_opt cap_add cap_drop group_add device security_opt sysctl", LK, " ")
+  for (i = 1; i <= 17; i++) ISLIST[LK[i]] = 1
   for (i = 1; i < 32; i++) CC[sprintf("%c", i)] = sprintf("\\u%04x", i)
   CC["\t"] = "\\t"; CC["\r"] = "\\r"; CC["\n"] = "\\n"
   TEXT = ""
@@ -269,7 +269,7 @@ function apply(id, val, flag, hasval,   sh, a, n, i, src, dst, opts, t, k, v, p,
     if (val != "host") { notconv(sh, "only host is supported"); return }
     setv(id, "host"); return
   }
-  if (id == "cap_add" || id == "cap_drop") { addl(id, val); return }
+  if (id == "cap_add" || id == "cap_drop" || id == "group_add") { addl(id, val); return }
   if (id == "device" || id == "security_opt" || id == "sysctl") { if (id == "sysctl" && val !~ /=/) { notconv(sh, "use key=value"); return } addl(id, val); return }
   if (id == "tmpfs") { addl("tmpfs", val); return }
   if (id == "gpus") {
@@ -587,6 +587,7 @@ function conv_service(sp, sname,   p, e, i, j, k, v, t, n, a, m, np, src, ty, ro
   p = ckey(sp, "ipc"); if (cstr(p) != "") { if (cstr(p) == "host") setv("ipc", "host"); else err("Not converted: ipc " cstr(p) " (only host is supported)") }
   p = ckey(sp, "cap_add"); entries(p); for (i = 1; i <= IN; i++) addl("cap_add", IT[i])
   p = ckey(sp, "cap_drop"); entries(p); for (i = 1; i <= IN; i++) addl("cap_drop", IT[i])
+  p = ckey(sp, "group_add"); entries(p); for (i = 1; i <= IN; i++) addl("group_add", IT[i])
   p = ckey(sp, "security_opt"); entries(p); for (i = 1; i <= IN; i++) addl("security_opt", IT[i])
   p = ckey(sp, "sysctls"); pairs(p); for (i = 1; i <= IN; i++) addl("sysctl", IT[i])
   p = ckey(sp, "devices")
@@ -665,7 +666,7 @@ function conv_service(sp, sname,   p, e, i, j, k, v, t, n, a, m, np, src, ty, ro
     else if (k == "secrets" || k == "configs") why = "files from the compose project are not available here"
     else if (k == "profiles") why = "profiles are not supported"
     else if (k == "extends" || k == "links" || k == "external_links" || k == "volumes_from") why = "not supported by the editor"
-    else if (k == "ulimits" || k == "shm_size" || k == "group_add" || k == "cgroup_parent" || k == "dns_search" || k == "dns_opt" || k == "cpu_shares" || k == "cpuset" || k == "pids_limit" || k == "mem_reservation" || k == "memswap_limit" || k == "oom_score_adj" || k == "mac_address") why = "not in the list of settings the editor can set"
+    else if (k == "ulimits" || k == "shm_size" || k == "cgroup_parent" || k == "dns_search" || k == "dns_opt" || k == "cpu_shares" || k == "cpuset" || k == "pids_limit" || k == "mem_reservation" || k == "memswap_limit" || k == "oom_score_adj" || k == "mac_address") why = "not in the list of settings the editor can set"
     else if (k == "pull_policy") { note("pull_policy was ignored: a missing image is pulled, an existing one is used as it is"); continue }
     err("Not converted: " k " (" why ")")
   }

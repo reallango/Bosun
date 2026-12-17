@@ -18,10 +18,10 @@ import type { FieldSpec } from './spec';
 
 import { validateResourceFields, validateTarget, type ResourceFields, type ResourceTarget } from './resources';
 
-export const MAX_DATASETS = 20;
+export const MAX_DATASETS = 21;
 export const MAX_SCREENS = 16;
 export const MAX_MENU = 6;
-/** A dataset fills its script's parameters from at most the 12 parameters a script may declare. */
+/** A dataset fills its script's parameters from at most the 12 parameters a dataset may declare. */
 export const MAX_DATASET_ARGS = 12;
 export const SCREEN_SIZES = ['md', 'lg', 'xl'] as const;
 export const MENU_ICONS = ['plus', 'settings', 'layout-grid', 'list', 'package', 'download', 'terminal', 'refresh-cw', 'info'] as const;

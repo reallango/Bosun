@@ -53,7 +53,7 @@ const verbs = () => dockerCalls().map((c) => c.slice(0, 2).join(' '));
 
 const run = (file: string, params: Record<string, string> = {}, extraEnv: Record<string, string> = {}) => {
   // like the runtime: the text parameters travel on stdin with the script, the rest on the command line
-  const inv = buildScriptInvocation('linux', script(file), params, { stdinParams: ['settings', 'input', 'yaml', 'env', 'override'] });
+  const inv = buildScriptInvocation('linux', script(file), params, { stdinParams: ['settings', 'input', 'yaml', 'env', 'override', 'identity'] });
   const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, LOG: log, HOME: home, CAPTURE: capture, BOSUN_RECREATE_WAIT: '0', ...extraEnv };
   // The host scripts now read the resolved credential, not the legacy package secrets: turn the old keys into the
   // BOSUN_CRED_* environment the runtime would export, for the repository the call passes.
@@ -588,7 +588,7 @@ describe('inspect (dataset)', () => {
     const j = JSON.parse(r.stdout);
     expect(Object.keys(j)).toEqual(['name', 'image', 'state', 'settings', 'risky', 'risky_text', 'preserved', 'preserved_text', 'readonly_note']);
     expect(j).toMatchObject({ name: 'web', image: 'nginx:1', state: 'running' });
-    expect(Object.keys(j.settings)).toEqual(['name', 'image', 'cmd', 'entrypoint', 'env', 'port', 'volume', 'tmpfs', 'label', 'network', 'network_alias', 'restart', 'hostname', 'user', 'workdir', 'memory', 'cpus', 'dns', 'add_host', 'log_driver', 'log_opt', 'stop_signal', 'stop_timeout', 'tty', 'interactive', 'init', 'read_only', 'health_cmd', 'health_interval', 'health_timeout', 'health_retries', 'privileged', 'pid', 'ipc', 'cap_add', 'cap_drop', 'device', 'security_opt', 'sysctl', 'gpus']);
+    expect(Object.keys(j.settings)).toEqual(['name', 'image', 'cmd', 'entrypoint', 'env', 'port', 'volume', 'tmpfs', 'label', 'network', 'network_alias', 'restart', 'hostname', 'user', 'workdir', 'memory', 'cpus', 'dns', 'add_host', 'log_driver', 'log_opt', 'stop_signal', 'stop_timeout', 'tty', 'interactive', 'init', 'read_only', 'health_cmd', 'health_interval', 'health_timeout', 'health_retries', 'privileged', 'pid', 'ipc', 'cap_add', 'cap_drop', 'device', 'security_opt', 'sysctl', 'gpus', 'group_add']);
     expect(j.settings).toMatchObject({
       name: 'web', image: 'nginx:1', cmd: [], entrypoint: [],                       // same as the image: not copied
       env: ['A=say "hi" \\ ok', 'B=2'], label: ['mine=1'],                           // PATH and the maintainer label are the image's
@@ -808,7 +808,7 @@ describe('stacks', () => {
     seed('web', { 'compose.yaml': yaml, '.env': 'A=1\nB="x y"\n', 'bosun.meta': 'source=editor\nrepo=\nbranch=\nfile=\nupdated=x\n' });
     fake('exit 0');
     const j = JSON.parse(run('stack_get.sh', { name: 'web' }).stdout);
-    expect(j).toEqual({ name: 'web', source: 'editor', repo: '', branch: '', file: '', yaml, env: 'A=1\nB="x y"\n', override: '' });
+    expect(j).toEqual({ name: 'web', source: 'editor', repo: '', branch: '', file: '', yaml, env: 'A=1\nB="x y"\n', override: '', identity: '', overrides: '' });
     seed('g', { 'repo/deploy/compose.yaml': 'services: {}\n', 'bosun.meta': 'source=git\nrepo=https://github.com/o/r\nbranch=main\nfile=deploy/compose.yaml\nupdated=x\n' });
     expect(JSON.parse(run('stack_get.sh', { name: 'g' }).stdout)).toMatchObject({ source: 'git', repo: 'https://github.com/o/r', yaml: 'services: {}\n', env: '' });
     // a compose file that is a link out of the checkout is not read
@@ -817,7 +817,7 @@ describe('stacks', () => {
     // external
     const ext = path.join(bin, 'ext.yaml'); fs.writeFileSync(ext, 'services: {x: {}}\n');
     fake(`case "$1" in compose) echo '[{"Name":"other","Status":"running(1)","ConfigFiles":"/nope"},{"Name":"ext","Status":"running(1)","ConfigFiles":"${sp(ext)},/more.yaml"}]' ;; ps) exit 0 ;; esac`);
-    expect(JSON.parse(run('stack_get.sh', { name: 'ext' }).stdout)).toEqual({ name: 'ext', source: 'external', repo: '', branch: '', file: '', yaml: 'services: {x: {}}\n', env: '', override: '' });
+    expect(JSON.parse(run('stack_get.sh', { name: 'ext' }).stdout)).toEqual({ name: 'ext', source: 'external', repo: '', branch: '', file: '', yaml: 'services: {x: {}}\n', env: '', override: '', identity: '', overrides: '' });
     fake('case "$1" in compose) echo "[]" ;; esac');
     const none = run('stack_get.sh', { name: 'ghost' });
     expect(none.status).toBe(1);
@@ -3795,14 +3795,14 @@ describe('Unraid support in the container scripts', () => {
   const tpl = () => path.join(ur.templates, `my-${NAME}.xml`);
 
   /** The container as Docker reports it for the template: one port, one bind mount, one variable, the labels, and an image with its own variable. */
-  const unraidDocker = (extra = '') => `
+  const unraidDocker = (extra = '', id = '') => `
 case "$*" in
   'image inspect --format {{.Id}} '*) exit 0 ;;
   'create '*) echo ${ID} ;;
   'inspect --format {{.Name}} '*) echo /${NAME} ;;
   *'RestartPolicy.Name'*) echo "\${FAKE_POLICY:-unless-stopped}" ;;
   *'.Config.Image'*) printf 'nginx:1\\nbridge\\nfalse\\nsha256:img\\n' ;;
-  *'PortBindings'*) printf 'P|80/tcp|8080\\nM|/data|rw|/mnt/user/appdata/web\\nE|TZ=Europe/Berlin\\nE|PATH=/usr/bin\\nL|net.unraid.docker.managed|dockerman\\nL|net.unraid.docker.webui|http://[IP]:[PORT:80]/\\nL|net.unraid.docker.icon|http://x/i.png\\nL|org.example.note|a & b\\nL|maintainer|someone\\n' ;;
+  *'PortBindings'*) printf 'P|80/tcp|8080\\nM|/data|rw|/mnt/user/appdata/web\\nE|TZ=Europe/Berlin\\n${id}E|PATH=/usr/bin\\nL|net.unraid.docker.managed|dockerman\\nL|net.unraid.docker.webui|http://[IP]:[PORT:80]/\\nL|net.unraid.docker.icon|http://x/i.png\\nL|org.example.note|a & b\\nL|maintainer|someone\\n' ;;
   'image inspect --format {{range .Config.Env}}'*) printf 'E|PATH=/usr/bin\\nL|maintainer|someone\\n' ;;
   'image inspect --format {{range .RepoDigests}}'*) echo 'nginx@sha256:abc123' ;;
 esac
@@ -4042,6 +4042,16 @@ esac`;
     expect(xml).toContain('>a &amp; b</Config>');
   });
 
+  it.skipIf(!hasSh)('writes PUID/PGID/UMASK and the identity labels into the Unraid template', () => {
+    fake(unraidDocker('', 'E|PUID=99\\nE|PGID=100\\nE|UMASK=002\\nL|bosun.identity.uid|99\\nL|bosun.identity.gid|100\\nL|bosun.identity.umask|002\\nL|bosun.identity.mode|env\\nL|bosun.identity.preset|unraid\\n'));
+    run('container_create.sh', { settings: `name=${NAME}\nimage=nginx:1\nidentity_preset=unraid`, allow_risky: 'false' }, ur.env);
+    const xml = fs.readFileSync(tpl(), 'utf8');
+    for (const [k, v] of [['PUID', '99'], ['PGID', '100'], ['UMASK', '002'], ['bosun.identity.uid', '99'], ['bosun.identity.preset', 'unraid']]) {
+      expect(xml).toContain(`Target="${k}"`);
+      expect(xml).toContain(`>${v}</Config>`);
+    }
+  });
+
   it.skipIf(!hasSh)('never overwrites a template Unraid or the user made, but refreshes its own', () => {
     fake(unraidDocker());
     fs.writeFileSync(tpl(), '<Container><Name>web</Name><!-- by hand --></Container>');
@@ -4084,5 +4094,309 @@ esac`;
     fake(body);
     run('container_update.sh', { name: NAME, health_timeout: '0' }, notUnraid());
     expect(calls().some((c) => c[0] === 'php')).toBe(false);
+  });
+});
+
+describe('file identity: container_create', () => {
+  const createFake = (facts = 'U|\n') => fake(`case "$*" in
+  'create '*) echo ${ID} ;;
+  'image inspect --format {{.Id}} '*) echo sha256:img ;;
+  'image inspect --format U|'*) printf '%s' "${facts}" ;;
+esac`);
+  const create = (settings: string, allow = 'false') => out('container_create.sh', { settings, allow_risky: allow });
+  const args = () => dockerCalls().find((c) => c[0] === 'create') ?? [];
+
+  it.skipIf(!hasSh)('applies the unraid preset as PUID/PGID/UMASK and writes the labels', () => {
+    createFake();
+    const r = create(`name=web\nimage=nginx:1\nidentity_preset=unraid`);
+    expect(r.error).toBeNull();
+    expect(args()).toEqual(expect.arrayContaining([
+      '--env=PUID=99', '--env=PGID=100', '--env=UMASK=002',
+      '--label=bosun.identity.uid=99', '--label=bosun.identity.gid=100', '--label=bosun.identity.umask=002',
+      '--label=bosun.identity.mode=env', '--label=bosun.identity.preset=unraid',
+    ]));
+    expect(args().some((a) => a.startsWith('--user='))).toBe(false);
+    expect(args().some((a) => a.startsWith('--group-add='))).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('the unraid-open preset opens the umask; custom user mode sets --user', () => {
+    createFake();
+    create(`name=web\nimage=nginx:1\nidentity_preset=unraid-open`);
+    expect(args()).toContain('--env=UMASK=000');
+    fs.writeFileSync(log, '');
+    create(`name=web\nimage=nginx:1\nidentity_preset=custom\nidentity_uid=1000\nidentity_gid=1000\nidentity_mode=user`);
+    const a = args();
+    expect(a).toContain('--user=1000:1000');
+    expect(a.some((x) => x.startsWith('--env=PUID='))).toBe(false);
+    expect(a).toEqual(expect.arrayContaining([
+      '--label=bosun.identity.uid=1000', '--label=bosun.identity.gid=1000', '--label=bosun.identity.mode=user', '--label=bosun.identity.preset=custom',
+    ]));
+  });
+
+  it.skipIf(!hasSh)('env+user does both and adds the extra groups; groups mode only adds groups', () => {
+    createFake();
+    create(`name=web\nimage=nginx:1\nidentity_preset=custom\nidentity_uid=1000\nidentity_gid=1000\nidentity_mode=env+user\nidentity_groups=44,1000`);
+    const a = args();
+    expect(a).toEqual(expect.arrayContaining(['--env=PUID=1000', '--env=PGID=1000', '--user=1000:1000', '--group-add=44', '--group-add=1000', '--label=bosun.identity.groups=44,1000']));
+    expect(a).not.toContain('--env=UMASK=002');
+    fs.writeFileSync(log, '');
+    create(`name=web\nimage=nginx:1\nidentity_preset=custom\nidentity_gid=100\nidentity_groups=44\nidentity_mode=groups`);
+    const g = args();
+    expect(g).toEqual(expect.arrayContaining(['--group-add=100', '--group-add=44', '--label=bosun.identity.gid=100', '--label=bosun.identity.groups=44', '--label=bosun.identity.mode=groups']));
+    expect(g.some((x) => x.startsWith('--env='))).toBe(false);
+    expect(g.some((x) => x.startsWith('--user='))).toBe(false);
+    expect(g.some((x) => x === '--label=bosun.identity.uid=100')).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('the identity wins over a plain PUID/PGID/UMASK env line and says so', () => {
+    createFake();
+    const r = create(`name=web\nimage=nginx:1\nidentity_preset=unraid\nenv=PUID=1234\nenv=PGID=1234\nenv=UMASK=022\nenv=KEEP=1`);
+    expect(r.error).toBeNull();
+    const a = args();
+    expect(a).toContain('--env=KEEP=1');
+    expect(a).toContain('--env=PUID=99');
+    expect(a).not.toContain('--env=PUID=1234');
+    expect(a).not.toContain('--env=UMASK=022');
+    expect(r.steps.join('\n')).toContain('The file identity replaces the plain PUID, PGID, UMASK environment variable(s)');
+  });
+
+  it.skipIf(!hasSh)('refuses uid/gid 0, a bad umask, a plain user in user mode, an empty groups mode and a bad group', () => {
+    createFake();
+    expect(create(`name=web\nimage=nginx:1\nidentity_preset=custom\nidentity_uid=0`).error).toContain('root cannot be a file identity');
+    expect(create(`name=web\nimage=nginx:1\nidentity_preset=custom\nidentity_uid=1000\nidentity_gid=0`).error).toContain('root cannot be a file identity');
+    expect(create(`name=web\nimage=nginx:1\nidentity_preset=custom\nidentity_uid=1000\nidentity_gid=1000\nidentity_umask=999`).error).toContain('3 or 4 octal digits');
+    expect(create(`name=web\nimage=nginx:1\nidentity_preset=custom\nidentity_uid=1000\nidentity_gid=1000\nidentity_mode=user\nuser=1000`).error).toContain('the file identity already sets the user');
+    expect(create(`name=web\nimage=nginx:1\nidentity_preset=custom\nidentity_mode=groups`).error).toContain('the groups mode needs identity_gid or identity_groups');
+    expect(create(`name=web\nimage=nginx:1\ngroup_add=bad/name`).error).toContain('numeric group id or a group name');
+    expect(create(`name=web\nimage=nginx:1\nidentity_preset=unraid\nidentity_uid=5`).error).toContain('only the custom preset uses the fields');
+    expect(create(`name=web\nimage=nginx:1\nidentity_preset=custom\nidentity_uid=1000\nidentity_gid=1000\nidentity_groups=0,abc`).error).toContain('comma-separated numeric group ids');
+  });
+
+  it.skipIf(!hasSh)('a risky group needs the elevated action, like a capability; an ordinary group does not', () => {
+    createFake();
+    expect(create(`name=web\nimage=nginx:1\ngroup_add=docker`).error).toContain('needs elevated container options (group docker)');
+    expect(create(`name=web\nimage=nginx:1\ngroup_add=docker`, 'true').error).toBeNull();
+    fs.writeFileSync(log, '');
+    expect(create(`name=web\nimage=nginx:1\ngroup_add=0`).error).toContain('group 0');
+    expect(create(`name=web\nimage=nginx:1\nidentity_preset=custom\nidentity_uid=1000\nidentity_gid=1000\nidentity_groups=0`).error).toContain('group 0');
+    expect(create(`name=web\nimage=nginx:1\ngroup_add=44`).error).toBeNull();
+  });
+
+  it.skipIf(!hasSh)('the compatibility notes are printed after the image is there, and never block', () => {
+    createFake('U|\nE|PUID=99\nE|PGID=100\n');
+    const r = create(`name=web\nimage=nginx:1\nidentity_preset=unraid`);
+    expect(r.error).toBeNull();
+    expect(r.steps.join('\n')).toContain('File identity: the image already has PUID and PGID in its environment');
+    expect(r.steps.join('\n')).toContain('the suggested mode is env');
+  });
+});
+
+describe('file identity: inspect and recreate', () => {
+  const identityFacts = [
+    `ID "${ID}"`, 'NAME "web"', 'IMAGE "nginx:1"', 'IMGID sha256:1', 'STATE "running"',
+    'ENV "PUID=99"', 'ENV "PGID=100"', 'ENV "UMASK=002"', 'ENV "TZ=UTC"', 'USER "99:100"',
+    'LABEL "bosun.identity.uid=99"', 'LABEL "bosun.identity.gid=100"', 'LABEL "bosun.identity.umask=002"',
+    'LABEL "bosun.identity.groups=44"', 'LABEL "bosun.identity.mode=env+user"', 'LABEL "bosun.identity.preset=unraid"', 'LABEL "mine=1"',
+    'PRES "--group-add=44"', 'PRES "--group-add=100"', 'NETMODE "bridge"', 'RP ""', 'RPN 0', 'HEALTHJ null',
+  ].join('\n');
+  const imageFacts = ['ENV "PATH=/usr/bin"', 'USER ""', 'HEALTHJ null'].join('\n');
+  const fakeInspect = () => {
+    fs.writeFileSync(path.join(bin, 'c.txt'), identityFacts + '\n');
+    fs.writeFileSync(path.join(bin, 'i.txt'), imageFacts + '\n');
+    fake(`case "$1" in inspect) cat "${path.join(bin, 'c.txt')}" ;; image) cat "${path.join(bin, 'i.txt')}" ;; esac`);
+  };
+  const settingsOf = (j: { settings: Record<string, unknown> }) => Object.entries(j.settings).flatMap(([k, v]) => (
+    Array.isArray(v) ? v.map((x) => `${k}=${x}`) : v === '' ? [] : [`${k}=${v}`]
+  )).join('\n');
+
+  it.skipIf(!hasSh)('inspect rebuilds the identity from the labels and hides the derived env, user and groups', () => {
+    fakeInspect();
+    const j = JSON.parse(run('inspect.sh', { name: 'web' }).stdout);
+    expect(j.settings).toMatchObject({
+      identity_preset: 'unraid', identity_mode: 'env+user', identity_groups: '44',
+      env: ['TZ=UTC'], user: '', group_add: ['100'], label: ['mine=1'],
+    });
+  });
+
+  it.skipIf(!hasSh)('inspect rebuilds a groups-mode identity that has no uid', () => {
+    const groupsFacts = [
+      `ID ${ID}`, 'NAME "web"', 'IMAGE "nginx:1"', 'IMGID sha256:1', 'STATE "running"',
+      'ENV "TZ=UTC"', 'LABEL "bosun.identity.gid=100"', 'LABEL "bosun.identity.groups=44"',
+      'LABEL "bosun.identity.mode=groups"', 'LABEL "bosun.identity.preset=custom"',
+      'PRES "--group-add=100"', 'PRES "--group-add=44"', 'NETMODE "bridge"', 'RP ""', 'RPN 0', 'HEALTHJ null',
+    ].join('\n');
+    fs.writeFileSync(path.join(bin, 'c.txt'), groupsFacts + '\n');
+    fs.writeFileSync(path.join(bin, 'i.txt'), imageFacts + '\n');
+    fake(`case "$1" in inspect) cat "${path.join(bin, 'c.txt')}" ;; image) cat "${path.join(bin, 'i.txt')}" ;; esac`);
+    const j = JSON.parse(run('inspect.sh', { name: 'web' }).stdout);
+    expect(j.settings).toMatchObject({
+      identity_preset: 'custom', identity_mode: 'groups', identity_gid: '100', identity_groups: '44',
+      env: ['TZ=UTC'], user: '', group_add: [],
+    });
+    expect(j.settings).not.toHaveProperty('identity_uid');
+  });
+
+  it.skipIf(!hasSh)('a recreate from that settings keeps the labels once and does not duplicate PUID/PGID/UMASK', () => {
+    fakeInspect();
+    const j = JSON.parse(run('inspect.sh', { name: 'web' }).stdout);
+    const settings = settingsOf(j);
+    const old = [
+      `ID ${ID}`, 'RUN true', 'IMG nginx:1', 'LBL com.docker.compose.project=shop',
+      'LBL bosun.identity.uid=99', 'LBL bosun.identity.gid=100', 'LBL bosun.identity.umask=002',
+      'LBL bosun.identity.groups=44', 'LBL bosun.identity.mode=env', 'LBL bosun.identity.preset=unraid',
+      'ENV PUID=99', 'ENV PGID=100', 'ENV UMASK=002', 'GRP 44', 'GRP 100',
+    ];
+    fs.writeFileSync(path.join(bin, 'facts.txt'), old.join('\n') + '\n');
+    fake(`tok=$(printf '%s' "$5" | sed -n 's/.*{{$T := "\\([^"]*\\)"}}.*/\\1/p')
+case "$*" in
+  *'$T :='*) sed "s/^/$tok /" "${sp(path.join(bin, 'facts.txt'))}" ;;
+  *'State.Running'*) echo 'true false' ;;
+  'inspect --type container --format {{.Id}}'*) exit 1 ;;
+  'image inspect --format {{.Id}}'*) echo sha256:1 ;;
+  'create '*) echo ${NEW} ;;
+esac`);
+    const r = out('container_recreate.sh', { name: 'web', settings });
+    expect(r.error).toBeNull();
+    expect(r.done).toBe('recreated web');
+    const a = dockerCalls().find((c) => c[0] === 'create') ?? [];
+    expect(a.filter((x) => x === '--env=PUID=99')).toHaveLength(1);
+    expect(a.filter((x) => x === '--env=PGID=100')).toHaveLength(1);
+    expect(a.filter((x) => x === '--env=UMASK=002')).toHaveLength(1);
+    expect(a.filter((x) => x === '--group-add=44')).toHaveLength(1);
+    expect(a.filter((x) => x === '--group-add=100')).toHaveLength(1);
+    expect(a.filter((x) => x.startsWith('--label=bosun.identity.'))).toHaveLength(6);
+    expect(a.filter((x) => x === '--user=99:100')).toHaveLength(1);
+  });
+});
+
+describe('file identity: identity_check', () => {
+  const check = (idOk: boolean, facts: string) => {
+    fake(`case "$*" in
+  *'--format {{.Id}}'*) ${idOk ? 'echo sha256:img' : 'exit 1'} ;;
+  *'--format U|'*) printf '%s' "${facts}" ;;
+esac`);
+    return JSON.parse(run('identity_check.sh', { image: 'nginx:1' }).stdout);
+  };
+  it.skipIf(!hasSh)('a LinuxServer image reads PUID/PGID: env mode', () => {
+    const j = check(true, 'U|\nE|PUID=99\nE|PGID=100\nL|org.opencontainers.image.vendor|linuxserver.io\n');
+    expect(j).toMatchObject({ local: true, image: 'nginx:1', user: '', runsAsRoot: true, honorsPuid: 'yes', vendor: 'linuxserver.io', suggestedMode: 'env' });
+    expect(j.reasons.join(' ')).toContain('LinuxServer');
+  });
+  it.skipIf(!hasSh)('a non-root numeric user suggests user mode', () => {
+    const j = check(true, 'U|1000:1000\n');
+    expect(j).toMatchObject({ local: true, user: '1000:1000', runsAsRoot: false, honorsPuid: 'no', suggestedMode: 'user' });
+  });
+  it.skipIf(!hasSh)('a root image without PUID suggests only group access', () => {
+    const j = check(true, 'U|\nE|PATH=/usr/bin\n');
+    expect(j).toMatchObject({ local: true, runsAsRoot: true, honorsPuid: 'no', suggestedMode: 'groups' });
+    expect(j.reasons.join(' ')).toContain('starts as root');
+  });
+  it.skipIf(!hasSh)('an image that is not on the host says so and suggests nothing', () => {
+    const j = check(false, '');
+    expect(j).toMatchObject({ local: false, runsAsRoot: false, honorsPuid: 'unknown', suggestedMode: 'unknown' });
+    expect(j.reasons.join(' ')).toContain('not on this host');
+  });
+});
+
+describe('file identity: stacks', () => {
+  const stackDir = (n: string) => path.join(home, 'bosun-stacks', n);
+  const base = `{
+  "name": "demo",
+  "services": {
+    "web": {
+      "image": "nginx",
+      "environment": {
+        "PUID": "1234",
+        "A": "1"
+      }
+    },
+    "db": {
+      "image": "postgres"
+    }
+  }
+}`;
+  const composeFake = (cfg = base) => {
+    fs.writeFileSync(path.join(bin, 'cfg.json'), cfg);
+    fake(`case "$1 $2" in "compose version") echo v2.24.0 ;; esac
+case "$*" in
+  *' config --services') printf 'web\\ndb\\n' ;;
+  *' config --format json') cat "${path.join(bin, 'cfg.json')}" ;;
+  *' config --networks') : ;;
+esac
+exit 0`);
+  };
+  const deploy = (identity: string, allow = 'false') => out('stack_deploy.sh', {
+    name: 'demo', source: 'editor', yaml: 'services:\n  web:\n    image: nginx\n  db:\n    image: postgres\n', env: '', repo: '-', branch: '-', file: '-', pull: 'false', allow_risky: allow, identity,
+  });
+  const override = () => fs.readFileSync(path.join(stackDir('demo'), 'compose.override.yaml'), 'utf8');
+
+  it.skipIf(!hasSh)('expands the env mode to every service with plain-merge entries and reports an overridden value', () => {
+    composeFake();
+    const r = deploy('identity.preset=unraid');
+    expect(r.error).toBeNull();
+    const y = override();
+    expect(y).toContain('  "web":');
+    expect(y).toContain('  "db":');
+    expect(y).toContain('      PUID: "99"');
+    expect(y).toContain('      PGID: "100"');
+    expect(y).toContain('      UMASK: "002"');
+    expect(y).toContain('      bosun.identity.preset: "unraid"');
+    expect(y).not.toContain('!override');
+    expect(y).not.toContain('    user:');
+    expect(r.steps.join('\n')).toContain("Overridden by the stack's file identity: web (PUID)");
+  });
+
+  it.skipIf(!hasSh)('user mode sets user only for the named services', () => {
+    composeFake();
+    const r = deploy('identity.preset=custom\nidentity.uid=1000\nidentity.gid=1000\nidentity.mode=user\nidentity.user=web');
+    expect(r.error).toBeNull();
+    const y = override();
+    expect(y).toContain('    user: "1000:1000"');
+    expect(y.match(/^    user:/gm)).toHaveLength(1);
+    expect(y).not.toContain('environment:');
+    const both = deploy('identity.preset=custom\nidentity.uid=1000\nidentity.gid=1000\nidentity.mode=user\nidentity.user=web,db');
+    expect(both.error).toBeNull();
+    expect(override().match(/^    user:/gm)).toHaveLength(2);
+  });
+
+  it.skipIf(!hasSh)('groups mode adds only the groups and labels', () => {
+    composeFake();
+    const r = deploy('identity.preset=custom\nidentity.gid=100\nidentity.groups=44\nidentity.mode=groups');
+    expect(r.error).toBeNull();
+    const y = override();
+    expect(y).toContain('      - "100"');
+    expect(y).toContain('      - "44"');
+    expect(y).not.toContain('environment:');
+    expect(y).not.toContain('    user:');
+  });
+
+  it.skipIf(!hasSh)('refuses user mode without a service list, an unknown service, uid 0 and a bad umask', () => {
+    composeFake();
+    expect(deploy('identity.preset=custom\nidentity.uid=1000\nidentity.gid=1000\nidentity.mode=user').error)
+      .toContain('name the services that should run as that user (identity.user=svc1,svc2)');
+    expect(deploy('identity.preset=unraid\nidentity.user=nope').error).toContain('identity.user: the service nope is not in the compose file');
+    expect(deploy('identity.preset=custom\nidentity.uid=0').error).toContain('root cannot be a file identity');
+    expect(deploy('identity.preset=custom\nidentity.uid=1000\nidentity.gid=1000\nidentity.umask=999').error).toContain('3 or 4 octal digits');
+  });
+
+  it.skipIf(!hasSh)('a group that gives host access in the merged configuration needs the elevated action', () => {
+    composeFake(base.replace('"environment": {', '"group_add": [\n        "docker"\n      ],\n      "environment": {'));
+    expect(deploy('identity.preset=unraid').error).toContain('needs elevated container options (group docker)');
+    expect(deploy('identity.preset=unraid', 'true').error).toBeNull();
+    composeFake(base.replace('"environment": {', '"group_add": [\n        "0"\n      ],\n      "environment": {'));
+    expect(deploy('identity.preset=custom\nidentity.gid=100\nidentity.groups=0\nidentity.mode=groups').error)
+      .toContain('needs elevated container options (group 0)');
+  });
+
+  it.skipIf(!hasSh)('stack_get splits the stored override into identity lines and the rest', () => {
+    fs.mkdirSync(stackDir('web'), { recursive: true });
+    fs.writeFileSync(path.join(stackDir('web'), 'compose.yaml'), 'services: {}\n');
+    fs.writeFileSync(path.join(stackDir('web'), 'bosun.override'), 'svc.web.port=8080:80\nidentity.preset=unraid\nsvc.web.volume=/data:/data\n');
+    fs.writeFileSync(path.join(stackDir('web'), 'bosun.meta'), 'source=editor\nrepo=\nbranch=\nfile=\nupdated=x\n');
+    fake('exit 0');
+    const j = JSON.parse(run('stack_get.sh', { name: 'web' }).stdout);
+    expect(j.identity).toBe('identity.preset=unraid\n');
+    expect(j.overrides).toBe('svc.web.port=8080:80\nsvc.web.volume=/data:/data\n');
+    expect(j.override).toBe('svc.web.port=8080:80\nidentity.preset=unraid\nsvc.web.volume=/data:/data\n');
   });
 });
