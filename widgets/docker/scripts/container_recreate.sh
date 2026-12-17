@@ -538,6 +538,7 @@ echo '[step] Removing the old container'
 unraid_write_template "$NEWNAME"
 [ "$NEWNAME" = "$OLD" ] || { unraid_remove_template "$OLD"; unraid_forget_autostart "$OLD"; }
 unraid_sync_autostart "$NEWNAME"
+ident_audit_detach "$NEWNAME"
 if $D rm -f "$BACKUP" >/dev/null 2>"$errf"; then
   echo 'PROGRESS 6/6'
   echo "DONE recreated $NEWNAME"

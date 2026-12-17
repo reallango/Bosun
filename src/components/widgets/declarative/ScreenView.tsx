@@ -21,7 +21,7 @@ type Datasets = Record<string, unknown>;
  * loaded live (POST /api/servers/:id/widget-datasets/:type/:dataset), each with the arguments its `load` entry takes
  * from the screen's context. `reload` loads them again (after something was changed).
  */
-export function useScreenDatasets(serverId: string, widgetType: string, screen: ScreenSpec | null, context: ViewContext) {
+export function useScreenDatasets(serverId: string, widgetType: string, screen: ScreenSpec | null, context: ViewContext, canLoad?: (dataset: string) => boolean) {
   const [datasets, setDatasets] = useState<Datasets>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
   const [loading, setLoading] = useState(false);
@@ -42,7 +42,9 @@ export function useScreenDatasets(serverId: string, widgetType: string, screen: 
     if (!screen) return;
     const mine = ++run.current;
     const current = () => mine === run.current;
-    const entries = Object.entries(screen.load);
+    // A dataset the person may not load (example paths need a higher permission) is skipped: its blocks stay hidden
+    // instead of the whole screen showing a denial.
+    const entries = Object.entries(screen.load).filter(([, l]) => !canLoad || canLoad(l.dataset));
     if (!entries.length) { setLoading(false); setLoadedAt(Date.now()); return; }
     setLoading(true);
     const next: Datasets = {};
@@ -160,7 +162,7 @@ interface Props {
 
 /** The body of a screen: its datasets, then its blocks. Shared by the pop-up and the full page. */
 export function ScreenView({ screen, context, serverId, widgetType, ui, onDone, reloadToken, hideReload, onStatus }: Props) {
-  const { datasets, errors, loading, loadedAt, reload, reveal, setReveal, sealed, revealDenied, loadedRevealed } = useScreenDatasets(serverId, widgetType, screen, context);
+  const { datasets, errors, loading, loadedAt, reload, reveal, setReveal, sealed, revealDenied, loadedRevealed } = useScreenDatasets(serverId, widgetType, screen, context, ui.canLoadDataset);
   useEffect(() => { if (reloadToken) void reload(); }, [reloadToken, reload]);
   useEffect(() => { onStatus?.({ loadedAt, loading }); }, [loadedAt, loading, onStatus]);
   const datasetState = useMemo(() => {

@@ -103,3 +103,78 @@ The widget checks the image on the host when it creates or saves the container a
   suggested.
 
 If the image is not on the host yet, pull it first; the check cannot see it before that.
+
+## Checking what was actually written
+
+The identity is a request. The check answers whether the files these containers wrote really have that owner, group and
+mode. It only reports: it never chowns or chmods anything, and it never opens a file. It reads metadata with `find` and
+`stat` only.
+
+### What is checked
+
+- Only writable bind mounts and named volumes of the container. Read-only mounts, files (not folders), the Docker socket
+  and the host's system paths (`/`, `/etc`, `/proc`, `/sys`, `/dev`, `/boot`, `/run`, `/var/lib/docker`) are skipped.
+  Symlinks are not followed, and a scan does not cross into another filesystem (`find -xdev`). The result lists the roots
+  it scanned.
+- For every entry, the owner uid must equal `bosun.identity.uid` and the group gid `bosun.identity.gid`.
+- The mode rule uses the entry's own owner permission bits and the umask: the group bits must equal
+  `owner_bits & ~umask_group`, the other bits `owner_bits & ~umask_other`. Files and folders use the same rule. A mismatch
+  is "wider" when the entry has a bit the rule does not, and "narrower" when it lacks one. Without a umask label the mode
+  is not checked and the result says "no umask set".
+
+### Quick and full
+
+- **Quick** (the default) checks only entries newer than the last check's marker; with no marker yet, entries modified in
+  the last 24 hours. It is bounded and incremental, so it is safe to run after every action.
+- **Full** checks every entry under the writable mounts, so it also finds files written before the identity was set. It is
+  the expensive one and stays a button you press.
+
+The marker is `$HOME/.bosun/identity/<container>.marker`, in the service account's own state directory (mode 0700), never
+inside a shared folder: the check must not write into the folders it inspects. The new marker's timestamp is taken at the
+start of a scan (a temporary file, renamed over the old marker only when the scan completed), so a file written during the
+scan is not missed next time. A capped scan does not advance the marker.
+
+### Limits
+
+- Quick: 10 seconds and 200,000 entries. Full: 120 seconds and 5,000,000 entries.
+- `nice -n 19` and `ionice -c3` are used when the host has them (BusyBox hosts may not).
+- When a limit stops a scan the result says `"complete": false` and the panel says "stopped at the time limit" (or at the
+  entry limit). The marker is not advanced, so the next quick check covers the same files again.
+- At most 25 example paths are kept, each at most 500 characters, with control characters escaped. The counts cover the
+  entries examined.
+
+The last result is saved as `$HOME/.bosun/identity/<container>.last.json` (mode 0600) so the panel and the list badge can
+show it without scanning again.
+
+### When it runs
+
+- On demand: "Check new files now" (quick) and "Check everything" (full) on the container's **File identity** tab.
+- Automatically, a quick check after a Bosun-initiated **stop, restart, recreate/edit or update** of a container that has
+  an identity. It runs in the background with every file descriptor redirected: it never slows, fails or changes the
+  result of the action, and its own failure is swallowed.
+- Optional schedule: **Settings → Schedules → "File identity check"** runs a quick check for every container. It is off
+  until you add an interval. Containers without an identity are skipped (the check says so).
+- Bosun cannot see starts and stops done outside Bosun (the Docker CLI, another tool, a host reboot); those do not
+  trigger a check.
+
+### Why the default is quick
+
+A quick check is bounded and incremental, so it is safe to run automatically. The full scan is the expensive one and stays
+manual.
+
+### Caveats
+
+- A private file such as a secret key can legitimately be `0600` where the rule expects `0664`; that is a "narrower" mode
+  mismatch, not a problem.
+- On Unraid, user shares sit on a FUSE layer (`/mnt/user/...`): some ownership and permissions you see are the share's,
+  not the container's. A container that writes through `/mnt/user` may look wrong even when it writes correctly; check the
+  disk path (`/mnt/disk...`) when you need certainty.
+- Files written before the identity was set show up only in a full check. A quick check starts at the marker, so it cannot
+  see them.
+- A container that starts as root and ignores `PUID`/`PGID` keeps writing as root; the check reports it. The identity
+  cannot make every image obey.
+
+### Future: optional fix on restart (not built)
+
+A later phase could offer to fix mismatched ownership and modes on restart. It is not built, and it would be off by
+default: changing files is a destructive action that needs its own confirmation and a dry run.

@@ -56,6 +56,8 @@ export interface PublicSpec {
   screens?: Record<string, ScreenSpec>;
   menu?: MenuEntry[];
   reachability?: ReachabilitySpec;
+  /** The permission of each dataset (a screen skips one the person may not load). */
+  datasetPermissions?: Record<string, string>;
 }
 
 /** Fetches the public spec of a widget type (shared by the widget and the full-page screens). */
@@ -608,6 +610,10 @@ export function DeclarativeWidget({ widgetId, widgetType, serverId }: Props) {
     renderView: (v, d, join) => renderV1(v, d, true, join),
     onCancelJob: () => { runner.cancelJob().catch(err => setNotice(`Cancel failed: ${err instanceof Error ? err.message : String(err)}`)); },
     submit: runner.submit,
+    canLoadDataset: (dataset: string) => {
+      const permission = spec.datasetPermissions?.[dataset];
+      return !permission || can(permission, serverId);
+    },
     loadDataset,
     serverId,
     widgetType,

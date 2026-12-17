@@ -1,0 +1,320 @@
+# File identity audit (spec: docs/docker-file-identity.md, "Checking"). Included by identity_audit.sh and by the
+# actions that start a quick check after they changed a container (control.sh, container_recreate.sh,
+# container_update.sh).
+#
+# It only reads metadata: no file under an audited folder is opened, chowned or chmodded. The marker and the last
+# result live in the service account's own state directory ($HOME/.bosun/identity, mode 0700), never in a shared
+# folder, because the audit must not write into the folders it inspects.
+
+# Is a value digits only (at most 5, so shell arithmetic cannot overflow)?
+ident_audit_num() { case "$1" in ''|*[!0-9]*) return 1 ;; esac; [ "${#1}" -le 5 ]; }
+
+# A JSON string value from docker's {{json}} template: null and "" become an empty string.
+ident_audit_unquote() {
+  case "$1" in
+    ''|null) printf '' ;;
+    \"*\") _ia_q=${1#\"}; _ia_q=${_ia_q%\"}; printf '%s' "$_ia_q" ;;
+    *) printf '%s' "$1" ;;
+  esac
+}
+
+# Read a container's file identity labels and its mounts.
+#   $1 = container name
+#   $2 = file to append one `MNT type<US>name<US>source<US>destination<US>rw` line per mount (or /dev/null)
+# Sets IA_UID, IA_GID, IA_UMASK, IA_GROUPS, IA_MODE and IA_PRESET. Returns 1 when docker inspect fails.
+ident_audit_read() {
+  IA_UID=''; IA_GID=''; IA_UMASK=''; IA_GROUPS=''; IA_MODE=''; IA_PRESET=''
+  _ia_us=$(printf '\037')
+  _ia_fmt="UID {{json (index .Config.Labels \"bosun.identity.uid\")}}
+GID {{json (index .Config.Labels \"bosun.identity.gid\")}}
+UMASK {{json (index .Config.Labels \"bosun.identity.umask\")}}
+GROUPS {{json (index .Config.Labels \"bosun.identity.groups\")}}
+MODE {{json (index .Config.Labels \"bosun.identity.mode\")}}
+PRESET {{json (index .Config.Labels \"bosun.identity.preset\")}}
+{{range .Mounts}}MNT {{.Type}}${_ia_us}{{.Name}}${_ia_us}{{.Source}}${_ia_us}{{.Destination}}${_ia_us}{{.RW}}
+{{end}}"
+  _ia_facts=$($D inspect --type container --format "$_ia_fmt" "$1" 2>/dev/null) || return 1
+  while IFS= read -r _ia_line; do
+    case "$_ia_line" in
+      'UID '*) IA_UID=$(ident_audit_unquote "${_ia_line#UID }") ;;
+      'GID '*) IA_GID=$(ident_audit_unquote "${_ia_line#GID }") ;;
+      'UMASK '*) IA_UMASK=$(ident_audit_unquote "${_ia_line#UMASK }") ;;
+      'GROUPS '*) IA_GROUPS=$(ident_audit_unquote "${_ia_line#GROUPS }") ;;
+      'MODE '*) IA_MODE=$(ident_audit_unquote "${_ia_line#MODE }") ;;
+      'PRESET '*) IA_PRESET=$(ident_audit_unquote "${_ia_line#PRESET }") ;;
+      'MNT '*) printf '%s\n' "${_ia_line#MNT }" >> "$2" ;;
+    esac
+  done <<EOF
+$_ia_facts
+EOF
+  return 0
+}
+
+# Run a quick check in the background after an action changed a container. Never slows, fails or changes the action:
+# every file descriptor is redirected, the child ignores SIGHUP, and a failure only lands in the action's own output
+# (which is discarded here). Containers without an identity are skipped without starting anything.
+ident_audit_detach() {
+  _id_name=$1
+  [ -n "$_id_name" ] || return 0
+  # Everything, including the label probe, happens in the child: the action itself makes no Docker call and never waits.
+  (
+    trap '' HUP
+    _id_pair=$($D inspect --type container --format '{{index .Config.Labels "bosun.identity.uid"}} {{index .Config.Labels "bosun.identity.gid"}}' "$_id_name" 2>/dev/null) || exit 0
+    _id_u=${_id_pair%% *}
+    _id_g=${_id_pair#* }
+    ident_audit_num "$_id_u" || exit 0
+    ident_audit_num "$_id_g" || exit 0
+    ident_audit_run "$_id_name" quick
+  ) </dev/null >/dev/null 2>&1 &
+  return 0
+}
+
+ident_audit_cleanup() {
+  [ -z "$_ar_tmpmarker" ] || rm -f "$_ar_tmpmarker" 2>/dev/null
+  [ -z "$_ar_tmplast" ] || rm -f "$_ar_tmplast" 2>/dev/null
+  [ -z "$_ar_tmp" ] || rm -rf "$_ar_tmp" 2>/dev/null
+}
+
+# Audit one container. $1 = container name, $2 = quick|full. Prints one JSON line and saves it as the last result.
+# Returns 0 even when it reports a problem (the line starts with ERROR:), like the other widget scripts.
+ident_audit_run() {
+  _ar_name=$1
+  _ar_mode=${2:-quick}
+  _ar_tmp=''; _ar_tmpmarker=''; _ar_tmplast=''
+  case "$_ar_name" in ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9_.-]*) echo 'ERROR: invalid container name'; return 0 ;; esac
+  [ "${#_ar_name}" -le 128 ] || { echo 'ERROR: invalid container name'; return 0; }
+  case "$_ar_mode" in quick|full) ;; *) echo 'ERROR: the mode must be quick or full'; return 0 ;; esac
+  [ -n "${HOME:-}" ] || { echo 'ERROR: HOME is not set, so the state directory is unknown'; return 0; }
+  [ -n "${D:-}" ] || { D=docker; $D ps >/dev/null 2>&1 || { command -v sudo >/dev/null 2>&1 && sudo -n docker ps >/dev/null 2>&1 && D='sudo -n docker'; }; }
+  $D ps >/dev/null 2>&1 || { echo 'ERROR: Docker is not available to this account'; return 0; }
+  _ar_tmp=$(mktemp -d 2>/dev/null) || { echo 'ERROR: cannot create a temporary directory'; return 0; }
+  trap 'ident_audit_cleanup' EXIT HUP INT TERM
+  umask 077
+  _ar_state="$HOME/.bosun/identity"
+  mkdir -p "$_ar_state" 2>/dev/null || { echo "ERROR: cannot create the state directory $_ar_state"; return 0; }
+  chmod 700 "$_ar_state" 2>/dev/null || true
+  _ar_mounts="$_ar_tmp/mounts"
+  : > "$_ar_mounts"
+  ident_audit_read "$_ar_name" "$_ar_mounts" || { echo "ERROR: the container $_ar_name could not be read"; return 0; }
+
+  # A container without both labels has no identity: say so and write nothing (no marker, no last result).
+  if ! ident_audit_num "$IA_UID" || ! ident_audit_num "$IA_GID"; then
+    _ar_checked=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)
+    printf '{"container":"%s","mode":"%s","checkedAt":"%s","complete":true,"elapsedMs":0,"examined":0,"expected":null,"roots":[],"counts":{"owner":0,"group":0,"mode":0,"total":0},"examples":[],"note":"no file identity on this container","message":"%s has no file identity"}\n' \
+      "$_ar_name" "$_ar_mode" "$_ar_checked" "$_ar_name"
+    return 0
+  fi
+  _ar_uid=$IA_UID
+  _ar_gid=$IA_GID
+  _ar_umask=''
+  case "$IA_UMASK" in [0-7][0-7][0-7]|[0-7][0-7][0-7][0-7]) _ar_umask=$IA_UMASK ;; esac
+
+  # Writable bind mounts and named volumes; a bind source that is a file, the Docker socket, or a system path is skipped.
+  _ar_roots="$_ar_tmp/roots"
+  : > "$_ar_roots"
+  while IFS=$_ia_us read -r _ar_mtype _ar_mname _ar_msrc _ar_mdst _ar_mrw; do
+    [ "$_ar_mrw" = true ] || continue
+    case "$_ar_mtype" in
+      bind)
+        [ -d "$_ar_msrc" ] || continue
+        case "$_ar_msrc" in
+          /|/etc|/etc/*|/proc|/proc/*|/sys|/sys/*|/dev|/dev/*|/boot|/boot/*|/run|/run/*|/var/lib/docker|/var/lib/docker/*|/var/run/docker.sock) continue ;;
+        esac
+        _ar_root=$_ar_msrc ;;
+      volume)
+        _ar_root=$($D volume inspect --format '{{.Mountpoint}}' "$_ar_mname" 2>/dev/null) || continue
+        [ -n "$_ar_root" ] && [ -d "$_ar_root" ] || continue ;;
+      *) continue ;;
+    esac
+    printf '%s\n' "$_ar_root" >> "$_ar_roots"
+  done < "$_ar_mounts"
+
+  # Drop duplicate and nested roots, so a folder mounted twice (or a subfolder of another mount) is examined once.
+  sort -u "$_ar_roots" > "$_ar_tmp/roots.u" 2>/dev/null || cp "$_ar_roots" "$_ar_tmp/roots.u"
+  : > "$_ar_tmp/roots.final"
+  while IFS= read -r _ar_root; do
+    [ -n "$_ar_root" ] || continue
+    _ar_inside=0
+    while IFS= read -r _ar_other; do
+      [ "$_ar_root" = "$_ar_other" ] && continue
+      case "$_ar_root" in "$_ar_other"/*) _ar_inside=1; break ;; esac
+    done < "$_ar_tmp/roots.u"
+    [ "$_ar_inside" = 1 ] || printf '%s\n' "$_ar_root" >> "$_ar_tmp/roots.final"
+  done < "$_ar_tmp/roots.u"
+
+  _ar_marker="$_ar_state/$_ar_name.marker"
+  _ar_tmpmarker="$_ar_state/.$_ar_name.marker.$$"
+  _ar_last="$_ar_state/$_ar_name.last.json"
+  _ar_tmplast="$_ar_state/.$_ar_name.last.$$"
+  : > "$_ar_tmpmarker" || { echo 'ERROR: cannot write the state directory'; return 0; }
+
+  # quick: only what is newer than the marker (or the last 24 hours when there is none yet). full: every entry.
+  _ar_sel=all
+  if [ "$_ar_mode" = quick ]; then
+    if [ -f "$_ar_marker" ]; then _ar_sel=newer; else _ar_sel=mtime; fi
+  fi
+  _ar_wall=120; _ar_maxn=5000000
+  [ "$_ar_mode" = quick ] && { _ar_wall=10; _ar_maxn=200000; }
+  # Tests and debugging lower the caps; the runtime never sets these, so the real limits stay as documented.
+  case "${BOSUN_IDENTITY_WALL_SEC:-}" in ''|*[!0-9]*) ;; *) _ar_wall=$BOSUN_IDENTITY_WALL_SEC ;; esac
+  case "${BOSUN_IDENTITY_MAX_ENTRIES:-}" in ''|*[!0-9]*) ;; *) _ar_maxn=$BOSUN_IDENTITY_MAX_ENTRIES ;; esac
+  _ar_start=$(date +%s 2>/dev/null)
+  case "$_ar_start" in ''|*[!0-9]*) _ar_start=0 ;; esac
+  _ar_checked=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)
+
+  # nice/ionice when they work here; BusyBox may have neither, and the check must still run.
+  _ar_nice=0; _ar_ionice=0
+  command -v nice >/dev/null 2>&1 && nice -n 19 true >/dev/null 2>&1 && _ar_nice=1
+  command -v ionice >/dev/null 2>&1 && ionice -c3 true >/dev/null 2>&1 && _ar_ionice=1
+  _ar_find() {
+    if [ "$_ar_nice" = 1 ] && [ "$_ar_ionice" = 1 ]; then nice -n 19 ionice -c3 find "$@"
+    elif [ "$_ar_nice" = 1 ]; then nice -n 19 find "$@"
+    elif [ "$_ar_ionice" = 1 ]; then ionice -c3 find "$@"
+    else find "$@"; fi
+  }
+  _ar_scan() {
+    while IFS= read -r _ar_root; do
+      [ -n "$_ar_root" ] || continue
+      case "$_ar_sel" in
+        newer) _ar_find "$_ar_root" -xdev -newer "$_ar_marker" -exec stat -c 'BOSUN %u %g %a %n' {} + 2>/dev/null ;;
+        mtime) _ar_find "$_ar_root" -xdev -mtime -1 -exec stat -c 'BOSUN %u %g %a %n' {} + 2>/dev/null ;;
+        *) _ar_find "$_ar_root" -xdev -exec stat -c 'BOSUN %u %g %a %n' {} + 2>/dev/null ;;
+      esac
+    done < "$_ar_tmp/roots.final"
+  }
+  _ar_now_ok=1
+  awk 'BEGIN { if (systime() <= 0) exit 1 }' >/dev/null 2>&1 || _ar_now_ok=0
+
+  _ar_result=$(_ar_scan | awk \
+    -v container="$_ar_name" -v mode="$_ar_mode" -v checked="$_ar_checked" -v start="$_ar_start" \
+    -v wall="$_ar_wall" -v maxn="$_ar_maxn" -v now_ok="$_ar_now_ok" \
+    -v uid="$_ar_uid" -v gid="$_ar_gid" -v umask="$_ar_umask" \
+    -v emode="$IA_MODE" -v epreset="$IA_PRESET" -v rootsf="$_ar_tmp/roots.final" '
+    function jesc(s,   o, i, c) {
+      o = ""
+      for (i = 1; i <= length(s); i++) {
+        c = substr(s, i, 1)
+        if (c == "\\") o = o "\\\\"
+        else if (c == "\"") o = o "\\\""
+        else if (c == "\n") o = o "\\n"
+        else if (c == "\t") o = o "\\t"
+        else if (c == "\r") o = o "\\r"
+        else if (c == "\b") o = o "\\b"
+        else if (c == "\f") o = o "\\f"
+        else if (c in CTRL) o = o CTRL[c]
+        else o = o c
+      }
+      return o
+    }
+    function band(a, b,   r, v) {
+      r = 0; v = 1
+      while (a > 0 || b > 0) { if (a % 2 == 1 && b % 2 == 1) r += v; a = int(a / 2); b = int(b / 2); v *= 2 }
+      return r
+    }
+    function flush(   p1, p2, p3, rest, u, g, mo, path, kinds, owner, group, badmode, eg, eo, expmode, wider, narrower, part, summary) {
+      if (rec == "") return
+      if (capped != "") { rec = ""; return }
+      if (examined >= maxn) { capped = "entry"; rec = ""; return }
+      if (now_ok == 1 && examined % 64 == 0 && systime() - start >= wall) { capped = "time"; rec = ""; return }
+      p1 = index(rec, " "); if (p1 == 0) { rec = ""; return }
+      u = substr(rec, 1, p1 - 1)
+      rest = substr(rec, p1 + 1)
+      p2 = index(rest, " "); if (p2 == 0) { rec = ""; return }
+      g = substr(rest, 1, p2 - 1)
+      rest = substr(rest, p2 + 1)
+      p3 = index(rest, " "); if (p3 == 0) { rec = ""; return }
+      mo = substr(rest, 1, p3 - 1)
+      path = substr(rest, p3 + 1)
+      examined++
+      owner = (u + 0 != uid + 0)
+      group = (g + 0 != gid + 0)
+      badmode = 0; eg = ""; eo = ""; expmode = ""; wider = 0; narrower = 0
+      mo3 = mo
+      if (length(mo3) > 3) mo3 = substr(mo3, length(mo3) - 2)
+      while (length(mo3) < 3) mo3 = "0" mo3
+      if (umask != "") {
+        um3 = umask
+        if (length(um3) == 4) um3 = substr(um3, 2, 3)
+        if (mo3 ~ /^[0-7][0-7][0-7]$/ && um3 ~ /^[0-7][0-7][0-7]$/) {
+          od = substr(mo3, 1, 1) + 0
+          gd = substr(mo3, 2, 1) + 0
+          wd = substr(mo3, 3, 1) + 0
+          eg = band(od, 7 - (substr(um3, 2, 1) + 0))
+          eo = band(od, 7 - (substr(um3, 3, 1) + 0))
+          expmode = "0" od eg eo
+          if (gd != eg || wd != eo) {
+            badmode = 1
+            if (band(gd, 7 - eg) != 0 || band(wd, 7 - eo) != 0) wider = 1
+            if (band(eg, 7 - gd) != 0 || band(eo, 7 - wd) != 0) narrower = 1
+          }
+        }
+      }
+      if (!owner && !group && !badmode) { rec = ""; return }
+      total++
+      kinds = ""
+      summary = ""
+      if (owner) { ownercount++; kinds = "\"owner\""; summary = "owner " u ", expected " uid }
+      if (group) { groupcount++; kinds = kinds (kinds == "" ? "" : ",") "\"group\""; summary = summary (summary == "" ? "" : "; ") "group " g ", expected " gid }
+      if (badmode) {
+        modecount++
+        kinds = kinds (kinds == "" ? "" : ",") "\"mode\""
+        part = "mode 0" mo3 ", expected " expmode " (" (wider ? "wider" : "narrower") ")"
+        summary = summary (summary == "" ? "" : "; ") part
+      }
+      if (exn < 25) {
+        exn++
+        p = path
+        if (length(p) > 500) p = substr(p, 1, 497) "..."
+        EX[exn] = "{\"path\":\"" jesc(p) "\",\"uid\":" (u + 0) ",\"gid\":" (g + 0) ",\"mode\":\"0" mo3 "\",\"kinds\":[" kinds "],\"modeNote\":\"" (badmode ? (wider ? "wider" : "narrower") : "") "\",\"summary\":\"" jesc(summary) "\"}"
+      }
+      rec = ""
+    }
+    BEGIN {
+      for (i = 1; i < 32; i++) CTRL[sprintf("%c", i)] = sprintf("\\u%04x", i)
+      CTRL[sprintf("%c", 127)] = "\\u007f"
+      examined = 0; ownercount = 0; groupcount = 0; modecount = 0; total = 0; exn = 0; capped = ""; rec = ""
+      roots = ""
+      while ((getline r < rootsf) > 0) { if (r == "") continue; roots = roots (roots == "" ? "" : ",") "\"" jesc(r) "\"" }
+      close(rootsf)
+    }
+    {
+      if (substr($0, 1, 6) == "BOSUN ") { flush(); if (capped != "") exit; rec = substr($0, 7); next }
+      if (rec != "") rec = rec "\n" $0
+    }
+    END {
+      flush()
+      note = ""
+      if (umask == "") note = "no umask set: the mode is not checked"
+      if (capped == "time") note = note (note == "" ? "" : "; ") "stopped at the time limit"
+      if (capped == "entry") note = note (note == "" ? "" : "; ") "stopped at the entry limit"
+      if (roots == "") note = note (note == "" ? "" : "; ") "no writable folders to scan"
+      msg = "checked " container " (" mode "): "
+      if (total > 0) msg = msg total (total == 1 ? " mismatch" : " mismatches") " in " examined (examined == 1 ? " entry" : " entries")
+      else msg = msg "no mismatches in " examined (examined == 1 ? " entry" : " entries")
+      if (capped == "time") msg = msg " (stopped at the time limit)"
+      if (capped == "entry") msg = msg " (stopped at the entry limit)"
+      el = 0
+      if (now_ok == 1) { el = systime() - start; if (el < 0) el = 0; el = el * 1000 }
+      printf "{\"container\":\"%s\",\"mode\":\"%s\",\"checkedAt\":\"%s\",\"complete\":%s,\"elapsedMs\":%d,\"examined\":%d,\"expected\":{\"uid\":%d,\"gid\":%d,\"umask\":%s,\"mode\":\"%s\",\"preset\":\"%s\"},\"roots\":[%s],\"counts\":{\"owner\":%d,\"group\":%d,\"mode\":%d,\"total\":%d},\"examples\":[%s],\"note\":%s,\"message\":\"%s\"}\n", \
+        jesc(container), mode, checked, (capped == "" ? "true" : "false"), el, examined, uid + 0, gid + 0, \
+        (umask == "" ? "null" : "\"" umask "\""), jesc(emode), jesc(epreset), roots, \
+        ownercount, groupcount, modecount, total, join_examples(), (note == "" ? "null" : "\"" jesc(note) "\""), jesc(msg)
+    }
+    function join_examples(   i, s) {
+      s = ""
+      for (i = 1; i <= exn; i++) s = s (i > 1 ? "," : "") EX[i]
+      return s
+    }
+  ' 2>/dev/null)
+
+  if [ -z "$_ar_result" ]; then
+    echo "ERROR: the check of $_ar_name did not produce a result"
+    return 0
+  fi
+  case "$_ar_result" in
+    *'"complete":true'*) mv -f "$_ar_tmpmarker" "$_ar_marker" 2>/dev/null || true ;;
+  esac
+  printf '%s\n' "$_ar_result" > "$_ar_tmplast" 2>/dev/null && mv -f "$_ar_tmplast" "$_ar_last" 2>/dev/null
+  printf '%s\n' "$_ar_result"
+  return 0
+}

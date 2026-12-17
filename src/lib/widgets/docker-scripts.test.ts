@@ -41,7 +41,7 @@ describe('Docker package scripts', () => {
     expect(r.stderr).toMatch(/Docker is not available/);
   });
 
-  it('ps prints only the listed fields and the six named labels, never the start command, other labels or mounts', () => {
+  it('ps prints only the listed fields and the eight named labels, never the start command, other labels or mounts', () => {
     const fmt = script('ps.sh').match(/--format '([^']*)'/)?.[1] ?? '';
     expect(fmt).not.toBe('');
     expect(fmt).not.toMatch(/\{\{\s*json\s+\.\s*\}\}/);
@@ -53,6 +53,7 @@ describe('Docker package scripts', () => {
     expect(Array.from(fmt.matchAll(/\.Label "([^"]+)"/g), m => m[1])).toEqual([
       'com.docker.compose.project', 'com.docker.compose.service',
       'bosun.webui', 'bosun.icon', 'net.unraid.docker.webui', 'net.unraid.docker.icon',
+      'bosun.identity.uid', 'bosun.identity.gid',
     ]);
   });
 

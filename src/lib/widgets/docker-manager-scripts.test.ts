@@ -353,7 +353,8 @@ exit 0`;
     expect(r.error).toBeNull();
     expect(r.done).toBe('recreated web');
     expect(r.steps).toEqual(['Reading the container web', 'Renaming web to web-bosun-old', 'Creating the new container web', 'Stopping the old container and starting the new one', 'Checking that the new container stays running', 'Removing the old container']);
-    const c = dockerCalls();
+    // The background file identity probe may land in the log at any time; it is not part of the action's calls.
+    const c = dockerCalls().filter((x) => !x.join(' ').includes('bosun.identity.uid'));
     expect(c.map((x) => x.slice(0, 2).join(' '))).toEqual([
       'inspect --type', 'image inspect', 'inspect --type', 'rename web', 'create --env=A=1', 'stop web-bosun-old', 'start ' + NEW, 'inspect --type', 'rm -f',
     ]);
@@ -3205,13 +3206,13 @@ esac`);
     ]);
     // The raw Unraid fields are internal: they must not reach the browser.
     expect(rows.every((r) => !('UnraidWebUI' in r) && !('UnraidIcon' in r))).toBe(true);
-    // Exactly the two existing Compose labels and the four WebUI labels are read; no other label, command, mount or
-    // config field is requested.
+    // Exactly the two Compose labels, the four WebUI labels and the two identity labels (used only for the badge)
+    // are read; no other label, command, mount or config field is requested.
     const psCall = dockerCalls().find((c) => c[0] === 'ps' && c.includes('--format'))!;
     const format = psCall[psCall.length - 1];
     const labels = Array.from(format.matchAll(/\.Label "([^"]+)"/g)).map((m) => m[1]).sort();
     expect(labels).toEqual([
-      'bosun.icon', 'bosun.webui',
+      'bosun.icon', 'bosun.identity.gid', 'bosun.identity.uid', 'bosun.webui',
       'com.docker.compose.project', 'com.docker.compose.service',
       'net.unraid.docker.icon', 'net.unraid.docker.webui',
     ]);

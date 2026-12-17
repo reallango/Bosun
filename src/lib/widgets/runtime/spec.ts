@@ -1518,12 +1518,16 @@ export function fillTemplate(template: string, row: unknown): string {
 export function publicSpec(spec: WidgetSpec): Omit<WidgetSpec, 'data' | 'actions' | 'scripts' | 'state' | 'lookups' | 'datasets'> & {
   data: { source: DataSpec['source'] };
   actions: (Omit<ActionSpec, 'command' | 'commands' | 'as' | 'timeoutSec' | 'variants' | 'terminal' | keyof ActionCommandAliases> & { variants?: { when?: Cond }[]; terminal?: { ref: string; refPattern: string; session?: string } })[];
+  /** The permission of each dataset, so a screen can skip one the person may not load. */
+  datasetPermissions?: Record<string, string>;
 } {
   // Scripts, the state probe, lookups and the arguments of script variants are never sent to the browser; it only
   // gets what it needs to draw the widget and to decide which actions to offer (a variant's condition).
+  const datasetPermissions = Object.fromEntries(Object.entries(spec.datasets ?? {}).filter(([, d]) => d.permission).map(([id, d]) => [id, d.permission!]));
   return {
     version: spec.version,
     view: spec.view,
+    ...(Object.keys(datasetPermissions).length ? { datasetPermissions } : {}),
     ...(spec.density ? { density: spec.density } : {}),
     ...(spec.screens ? { screens: spec.screens } : {}),
     ...(spec.menu ? { menu: spec.menu } : {}),

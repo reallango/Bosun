@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "docker",
   "name": "Docker Containers",
-  "version": "1.14.0",
+  "version": "1.15.0",
   "description": "Containers on the host with logs, a shell, start, stop and restart; edit a container, create containers and stacks (a compose file, or one from a Git repository), back containers and stacks up with restic (volumes, mapped folders, stack files and the image, with the pinned image version) and restore them, update containers and stacks to newer images with a health check and automatic rollback, a Shell page, a Shell look for a dashboard, and a Manage page for images, volumes, networks and backups.",
   "author": "Bosun",
   "requires": {
@@ -194,6 +194,11 @@
                 ],
                 "maxLength": 10
               }
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/identity_audit.sh"
+              ]
             }
           },
           "shell_check": {
@@ -384,7 +389,8 @@
               "linux": [
                 "scripts/lib/registry_login.sh",
                 "scripts/lib/unraid.sh",
-                "scripts/lib/identity.sh"
+                "scripts/lib/identity.sh",
+                "scripts/lib/identity_audit.sh"
               ]
             }
           },
@@ -409,7 +415,8 @@
             "include": {
               "linux": [
                 "scripts/lib/registry_login.sh",
-                "scripts/lib/unraid.sh"
+                "scripts/lib/unraid.sh",
+                "scripts/lib/identity_audit.sh"
               ]
             }
           },
@@ -1101,6 +1108,62 @@
                 "scripts/lib/identity.sh"
               ]
             }
+          },
+          "identity_audit": {
+            "as": "service",
+            "timeoutSec": 150,
+            "include": {
+              "linux": [
+                "scripts/lib/identity_audit.sh"
+              ]
+            },
+            "params": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$",
+                "maxLength": 128
+              },
+              "mode": {
+                "type": "string",
+                "maxLength": 5,
+                "values": [
+                  "quick",
+                  "full"
+                ],
+                "default": "quick",
+                "description": "quick checks files newer than the last check; full checks every file under the writable folders"
+              }
+            },
+            "linux": "scripts/identity_audit.sh"
+          },
+          "identity_last": {
+            "as": "service",
+            "timeoutSec": 30,
+            "include": {
+              "linux": [
+                "scripts/lib/identity_audit.sh"
+              ]
+            },
+            "params": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$",
+                "maxLength": 128
+              }
+            },
+            "linux": "scripts/identity_last.sh"
+          },
+          "identity_examples": {
+            "as": "service",
+            "timeoutSec": 30,
+            "params": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$",
+                "maxLength": 128
+              }
+            },
+            "linux": "scripts/identity_examples.sh"
           }
         },
         "data": {
@@ -1122,7 +1185,8 @@
             "compose": "ComposeProject",
             "service": "ComposeService",
             "webui": "WebUI",
-            "icon": "Icon"
+            "icon": "Icon",
+            "identity": "Identity"
           },
           "resources": {
             "container": "name",
@@ -1415,6 +1479,7 @@
                     "label": "Open WebUI"
                   },
                   "actions": [
+                    "container",
                     "logs",
                     "shell",
                     "edit",
@@ -1427,8 +1492,10 @@
                     "xs": 0,
                     "sm": 2,
                     "md": 4
-                  }
-                }
+                  },
+                  "badge": "{identity}"
+                },
+                "open": "container"
               }
             },
             {
@@ -3528,6 +3595,57 @@
             "kind": "screen",
             "screen": "registry_login",
             "params": {}
+          },
+          {
+            "id": "identity_audit",
+            "label": "Check the files this container writes",
+            "icon": "info",
+            "permission": "docker.manage",
+            "target": {
+              "kind": "container",
+              "param": "name"
+            },
+            "kind": "script",
+            "params": {
+              "name": {
+                "type": "string",
+                "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.-]{0,127}$",
+                "maxLength": 128,
+                "from": "name"
+              },
+              "mode": {
+                "type": "string",
+                "maxLength": 5,
+                "values": [
+                  "quick",
+                  "full"
+                ],
+                "default": "quick"
+              }
+            },
+            "variants": [
+              {
+                "script": "identity_audit",
+                "args": {
+                  "mode": "param.mode"
+                }
+              }
+            ],
+            "result": "toast",
+            "job": true,
+            "after": "refresh",
+            "invalidates": [
+              "identity_last",
+              "identity_examples"
+            ]
+          },
+          {
+            "id": "container",
+            "label": "Details",
+            "icon": "info",
+            "permission": "docker.view",
+            "kind": "screen",
+            "screen": "container"
           }
         ],
         "datasets": {
@@ -3704,6 +3822,24 @@
             "script": "identity_check",
             "cacheSec": 0,
             "permission": "docker.manage"
+          },
+          "identity_last": {
+            "script": "identity_last",
+            "cacheSec": 5,
+            "permission": "docker.view",
+            "target": {
+              "kind": "container",
+              "param": "name"
+            }
+          },
+          "identity_examples": {
+            "script": "identity_examples",
+            "cacheSec": 5,
+            "permission": "docker.manage",
+            "target": {
+              "kind": "container",
+              "param": "name"
+            }
           }
         },
         "screens": {
@@ -6771,6 +6907,16 @@
                               "format": "text"
                             },
                             {
+                              "title": "Identity",
+                              "value": "{identity}",
+                              "format": "badge",
+                              "tones": {
+                                "identity OK": "success",
+                                "not checked yet": "warning",
+                                "check incomplete": "warning"
+                              }
+                            },
+                            {
                               "title": "Ports",
                               "value": "{ports}",
                               "format": "text"
@@ -6792,6 +6938,7 @@
                             }
                           ],
                           "rowActions": [
+                            "container",
                             "edit",
                             "logs",
                             "shell",
@@ -6809,7 +6956,8 @@
                             "container_update",
                             "container_update_backup",
                             "remove"
-                          ]
+                          ],
+                          "open": "container"
                         }
                       }
                     ]
@@ -7837,6 +7985,426 @@
                 }
               }
             ]
+          },
+          "container": {
+            "kind": "dialog",
+            "size": "xl",
+            "title": "Container {context.name}",
+            "description": "What Bosun knows about this container and the files it writes.",
+            "load": {
+              "identity_last": {
+                "dataset": "identity_last",
+                "args": {
+                  "name": "context.name"
+                }
+              },
+              "identity_examples": {
+                "dataset": "identity_examples",
+                "args": {
+                  "name": "context.name"
+                }
+              }
+            },
+            "blocks": [
+              {
+                "type": "tabs",
+                "tabs": [
+                  {
+                    "id": "overview",
+                    "label": "Overview",
+                    "blocks": [
+                      {
+                        "type": "kv",
+                        "items": [
+                          {
+                            "label": "Name",
+                            "value": "{context.name}",
+                            "format": "text"
+                          },
+                          {
+                            "label": "Image",
+                            "value": "{context.image}",
+                            "format": "text"
+                          },
+                          {
+                            "label": "State",
+                            "value": "{context.state}",
+                            "format": "text"
+                          },
+                          {
+                            "label": "Status",
+                            "value": "{context.status}",
+                            "format": "text"
+                          },
+                          {
+                            "label": "Ports",
+                            "value": "{context.ports}",
+                            "format": "text"
+                          },
+                          {
+                            "label": "Compose project",
+                            "value": "{context.compose}",
+                            "format": "text",
+                            "when": {
+                              "field": "context.compose",
+                              "exists": true
+                            }
+                          },
+                          {
+                            "label": "Compose service",
+                            "value": "{context.service}",
+                            "format": "text",
+                            "when": {
+                              "field": "context.service",
+                              "exists": true
+                            }
+                          }
+                        ]
+                      }
+                    ]
+                  },
+                  {
+                    "id": "identity",
+                    "label": "File identity",
+                    "blocks": [
+                      {
+                        "type": "text",
+                        "text": "This only reports. Bosun does not change your files."
+                      },
+                      {
+                        "type": "text",
+                        "text": "This container has no file identity. Set one in Edit to have Bosun check the files it writes.",
+                        "when": {
+                          "field": "datasets.identity_last.hasIdentity",
+                          "equals": false
+                        }
+                      },
+                      {
+                        "type": "kv",
+                        "items": [
+                          {
+                            "label": "Owner",
+                            "value": "{datasets.identity_last.expected.uid}:{datasets.identity_last.expected.gid}",
+                            "format": "text",
+                            "when": {
+                              "field": "datasets.identity_last.hasIdentity",
+                              "equals": true
+                            }
+                          },
+                          {
+                            "label": "Umask",
+                            "value": "{datasets.identity_last.expected.umask}",
+                            "format": "text",
+                            "when": {
+                              "all": [
+                                {
+                                  "field": "datasets.identity_last.hasIdentity",
+                                  "equals": true
+                                },
+                                {
+                                  "field": "datasets.identity_last.expected.umask",
+                                  "exists": true
+                                }
+                              ]
+                            }
+                          },
+                          {
+                            "label": "Umask",
+                            "value": "none (the mode is not checked)",
+                            "format": "text",
+                            "when": {
+                              "all": [
+                                {
+                                  "field": "datasets.identity_last.hasIdentity",
+                                  "equals": true
+                                },
+                                {
+                                  "field": "datasets.identity_last.expected.umask",
+                                  "exists": false
+                                }
+                              ]
+                            }
+                          },
+                          {
+                            "label": "Mode",
+                            "value": "{datasets.identity_last.expected.mode}",
+                            "format": "text",
+                            "when": {
+                              "field": "datasets.identity_last.hasIdentity",
+                              "equals": true
+                            }
+                          },
+                          {
+                            "label": "Preset",
+                            "value": "{datasets.identity_last.expected.preset}",
+                            "format": "text",
+                            "when": {
+                              "field": "datasets.identity_last.hasIdentity",
+                              "equals": true
+                            }
+                          },
+                          {
+                            "label": "Last check",
+                            "value": "{datasets.identity_last.last.checkedAt}",
+                            "format": "ago",
+                            "when": {
+                              "field": "datasets.identity_last.hasLast",
+                              "equals": true
+                            }
+                          },
+                          {
+                            "label": "Check",
+                            "value": "{datasets.identity_last.last.mode}",
+                            "format": "text",
+                            "when": {
+                              "field": "datasets.identity_last.hasLast",
+                              "equals": true
+                            }
+                          },
+                          {
+                            "label": "Entries examined",
+                            "value": "{datasets.identity_last.last.examined}",
+                            "format": "text",
+                            "when": {
+                              "field": "datasets.identity_last.hasLast",
+                              "equals": true
+                            }
+                          },
+                          {
+                            "label": "Result",
+                            "value": "Complete",
+                            "format": "text",
+                            "when": {
+                              "all": [
+                                {
+                                  "field": "datasets.identity_last.hasLast",
+                                  "equals": true
+                                },
+                                {
+                                  "field": "datasets.identity_last.last.complete",
+                                  "equals": true
+                                }
+                              ]
+                            }
+                          },
+                          {
+                            "label": "Result",
+                            "value": "Stopped at the limit",
+                            "format": "text",
+                            "when": {
+                              "all": [
+                                {
+                                  "field": "datasets.identity_last.hasLast",
+                                  "equals": true
+                                },
+                                {
+                                  "field": "datasets.identity_last.last.complete",
+                                  "equals": false
+                                }
+                              ]
+                            }
+                          }
+                        ]
+                      },
+                      {
+                        "type": "text",
+                        "text": "Not checked yet. Check new files now, or check everything to include files written before the identity was set.",
+                        "when": {
+                          "all": [
+                            {
+                              "field": "datasets.identity_last.hasIdentity",
+                              "equals": true
+                            },
+                            {
+                              "field": "datasets.identity_last.hasLast",
+                              "equals": false
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "type": "notice",
+                        "level": "warning",
+                        "text": "{datasets.identity_last.last.note}",
+                        "when": {
+                          "all": [
+                            {
+                              "field": "datasets.identity_last.hasLast",
+                              "equals": true
+                            },
+                            {
+                              "field": "datasets.identity_last.last.note",
+                              "exists": true
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "type": "stat",
+                        "items": [
+                          {
+                            "label": "Owner",
+                            "value": "{datasets.identity_last.last.counts.owner}",
+                            "tone": {
+                              "danger": {
+                                "field": "datasets.identity_last.last.counts.owner",
+                                "gt": 0
+                              }
+                            }
+                          },
+                          {
+                            "label": "Group",
+                            "value": "{datasets.identity_last.last.counts.group}",
+                            "tone": {
+                              "danger": {
+                                "field": "datasets.identity_last.last.counts.group",
+                                "gt": 0
+                              }
+                            }
+                          },
+                          {
+                            "label": "Mode",
+                            "value": "{datasets.identity_last.last.counts.mode}",
+                            "tone": {
+                              "danger": {
+                                "field": "datasets.identity_last.last.counts.mode",
+                                "gt": 0
+                              }
+                            }
+                          },
+                          {
+                            "label": "Mismatched files",
+                            "value": "{datasets.identity_last.last.counts.total}",
+                            "tone": {
+                              "danger": {
+                                "field": "datasets.identity_last.last.counts.total",
+                                "gt": 0
+                              }
+                            }
+                          }
+                        ],
+                        "when": {
+                          "field": "datasets.identity_last.hasLast",
+                          "equals": true
+                        }
+                      },
+                      {
+                        "type": "notice",
+                        "level": "info",
+                        "text": "No mismatches found.",
+                        "when": {
+                          "all": [
+                            {
+                              "field": "datasets.identity_last.hasLast",
+                              "equals": true
+                            },
+                            {
+                              "field": "datasets.identity_last.last.counts.total",
+                              "equals": 0
+                            }
+                          ]
+                        }
+                      },
+                      {
+                        "type": "text",
+                        "text": "Examples",
+                        "when": {
+                          "count": {
+                            "path": "datasets.identity_examples.examples"
+                          },
+                          "gt": 0
+                        }
+                      },
+                      {
+                        "type": "view",
+                        "path": "datasets.identity_examples.examples",
+                        "when": {
+                          "count": {
+                            "path": "datasets.identity_examples.examples"
+                          },
+                          "gt": 0
+                        },
+                        "view": {
+                          "type": "table",
+                          "empty": "No examples",
+                          "columns": [
+                            {
+                              "title": "File",
+                              "value": "{path}",
+                              "format": "text"
+                            },
+                            {
+                              "title": "Problem",
+                              "value": "{summary}",
+                              "format": "text"
+                            },
+                            {
+                              "title": "Mode",
+                              "value": "{mode}",
+                              "format": "text",
+                              "hideBelow": "sm"
+                            },
+                            {
+                              "title": "Owner",
+                              "value": "{uid}",
+                              "format": "text",
+                              "hideBelow": "md"
+                            },
+                            {
+                              "title": "Group",
+                              "value": "{gid}",
+                              "format": "text",
+                              "hideBelow": "md"
+                            }
+                          ],
+                          "rowActions": []
+                        }
+                      },
+                      {
+                        "type": "editor",
+                        "fields": [
+                          {
+                            "name": "h_check",
+                            "label": "Check the files this container writes",
+                            "input": "heading"
+                          }
+                        ],
+                        "submits": [
+                          {
+                            "action": "identity_audit",
+                            "label": "Check new files now",
+                            "params": {
+                              "name": "context.name",
+                              "mode": "literal:quick"
+                            }
+                          },
+                          {
+                            "action": "identity_audit",
+                            "label": "Check everything",
+                            "params": {
+                              "name": "context.name",
+                              "mode": "literal:full"
+                            }
+                          }
+                        ],
+                        "when": {
+                          "field": "datasets.identity_last.hasIdentity",
+                          "equals": true
+                        }
+                      },
+                      {
+                        "type": "text",
+                        "text": "Check everything can take a while on large folders.",
+                        "when": {
+                          "field": "datasets.identity_last.hasIdentity",
+                          "equals": true
+                        }
+                      }
+                    ]
+                  }
+                ]
+              }
+            ]
           }
         },
         "menu": [
@@ -7959,6 +8527,18 @@
               "message": "The schedule {schedule} backed up {resource} on {server}: {message}",
               "severity": "info"
             }
+          },
+          {
+            "id": "identity_check",
+            "label": "File identity check",
+            "description": "Quick check of the files each container with a file identity wrote since the last check. Add an interval in Settings -> Schedules to turn it on; it is off until then.",
+            "run": {
+              "action": "identity_audit",
+              "params": {
+                "mode": "quick"
+              }
+            },
+            "target": "container"
           },
           {
             "id": "image_update_container",
@@ -8135,7 +8715,8 @@
       },
       "supports": [
         "linux"
-      ]
+      ],
+      "version": "1.15.0"
     }
   ],
   "secrets": [

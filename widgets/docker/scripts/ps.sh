@@ -3,10 +3,12 @@
 # with is in the docker group or can use sudo for docker; if neither works the widget says that Docker is not available.
 # Only the fields the list shows are printed. Everyone with "See containers" gets this data (API keys too), so
 # never add the start command, the labels, mounts or anything else that can carry secrets: those stay behind
-# "Create and change containers" (the inspect script). The one exception is the two WebUI labels: `bosun.webui` /
-# `bosun.icon` and Unraid's `net.unraid.docker.webui` / `net.unraid.docker.icon`. Each is read into its own field,
-# validated as an http(s) URL (300 characters, no whitespace/control characters, no userinfo) and printed only as the
-# final `WebUI` / `Icon` value; no other label is requested or printed.
+# "Create and change containers" (the inspect script). The exceptions are the two WebUI labels: `bosun.webui` /
+# `bosun.icon` and Unraid's `net.unraid.docker.webui` / `net.unraid.docker.icon`, and the file identity's
+# `bosun.identity.uid` / `bosun.identity.gid`. Each WebUI label is read into its own field, validated as an http(s)
+# URL (300 characters, no whitespace/control characters, no userinfo) and printed only as the final `WebUI` / `Icon`
+# value. The two identity labels are only used to look up the container's last check and print a one-word `Identity`
+# badge; their values are never printed. No other label is requested or printed.
 # `docker ps` prints a bare image id when the tag the container was created from now points at another image.
 # Read the configured reference (`.Config.Image`) for those containers, so the Image column and the update join
 # keep working; `ImageId` carries the actual image id they run.
@@ -14,7 +16,7 @@ D=docker; $D ps >/dev/null 2>&1 || { command -v sudo >/dev/null 2>&1 && sudo -n 
 if ! $D ps >/dev/null 2>&1; then echo 'Docker is not available to this account (not installed, not running, or no access)' >&2; exit 3; fi
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
-$D ps -a --no-trunc --format '{"ID":{{json .ID}},"Names":{{json .Names}},"Image":{{json .Image}},"State":{{json .State}},"Status":{{json .Status}},"Ports":{{json .Ports}},"CreatedAt":{{json .CreatedAt}},"RunningFor":{{json .RunningFor}},"ComposeProject":{{json (.Label "com.docker.compose.project")}},"ComposeService":{{json (.Label "com.docker.compose.service")}},"WebUI":{{json (.Label "bosun.webui")}},"Icon":{{json (.Label "bosun.icon")}},"UnraidWebUI":{{json (.Label "net.unraid.docker.webui")}},"UnraidIcon":{{json (.Label "net.unraid.docker.icon")}}}' > "$tmp/rows"
+$D ps -a --no-trunc --format '{"ID":{{json .ID}},"Names":{{json .Names}},"Image":{{json .Image}},"State":{{json .State}},"Status":{{json .Status}},"Ports":{{json .Ports}},"CreatedAt":{{json .CreatedAt}},"RunningFor":{{json .RunningFor}},"ComposeProject":{{json (.Label "com.docker.compose.project")}},"ComposeService":{{json (.Label "com.docker.compose.service")}},"WebUI":{{json (.Label "bosun.webui")}},"Icon":{{json (.Label "bosun.icon")}},"UnraidWebUI":{{json (.Label "net.unraid.docker.webui")}},"UnraidIcon":{{json (.Label "net.unraid.docker.icon")}},"IdentityUid":{{json (.Label "bosun.identity.uid")}},"IdentityGid":{{json (.Label "bosun.identity.gid")}}}' > "$tmp/rows"
 
 # The ids of the rows whose image is a bare id (a 64-character id, or its short form).
 awk '
@@ -124,10 +126,30 @@ awk '
   }
   function delkey(line, key,   re, pre, post) {
     re = "," jstr(key)
-    if (!match(line, re)) return line
+    if (!match(line, re)) {
+      re = "," "\"" key "\":null"
+      if (!match(line, re)) return line
+    }
     pre = substr(line, 1, RSTART - 1)
     post = substr(line, RSTART + RLENGTH)
     return pre post
+  }
+  # The badge from the last saved check: no file means not checked yet; a complete scan with no mismatches is OK.
+  function identity_badge(name,   f, line, c, total, complete) {
+    if (name !~ /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/) return ""
+    f = ENVIRON["HOME"] "/.bosun/identity/" name ".last.json"
+    if ((getline line < f) <= 0) { close(f); return "not checked yet" }
+    close(f)
+    total = -1; complete = ""
+    if (match(line, /"counts":\{[^}]*\}/)) {
+      c = substr(line, RSTART, RLENGTH)
+      if (match(c, /"total":[0-9]+/)) total = substr(c, RSTART + 8, RLENGTH - 8) + 0
+    }
+    if (match(line, /"complete":(true|false)/)) complete = substr(line, RSTART + 11, RLENGTH - 11)
+    if (total < 0) return "not checked yet"
+    if (total > 0) return total (total == 1 ? " mismatch" : " mismatches")
+    if (complete == "false") return "check incomplete"
+    return "identity OK"
   }
   {
     line = $0
@@ -141,6 +163,13 @@ awk '
     line = setstr(line, "Icon", i)
     line = delkey(line, "UnraidWebUI")
     line = delkey(line, "UnraidIcon")
+    iu = getstr(line, "IdentityUid")
+    ig = getstr(line, "IdentityGid")
+    b = ""
+    if (iu ~ /^[0-9]+$/ && ig ~ /^[0-9]+$/) { n = getstr(line, "Names"); sub(/^\//, "", n); b = identity_badge(n) }
+    line = delkey(line, "IdentityUid")
+    line = delkey(line, "IdentityGid")
+    if (b != "") line = substr(line, 1, length(line) - 1) ",\"Identity\":\"" b "\"}"
     print line
   }
 ' "$tmp/fixed"
