@@ -66,6 +66,8 @@ rm -f "$_err"
 # A revert creates a new overlay and, like a snapshot, saves only one level of the backing chain (see snap_pin_chain).
 _pinnote=''
 if [ "$(snap_location "$id" "$snapshot")" = external ]; then
+  # The overlay libvirt made for the current state has to be readable by Unraid's VM Manager and its `users` group.
+  snap_fix_overlay_owner "$(snap_domain_disk_files "$id")"
   if ! _pin=$(snap_pin_chain "$id"); then
     _pinnote=" The disk chain could not be saved in the VM definition (${_pin:-no reason given}); the VM may not start until it is."
   fi

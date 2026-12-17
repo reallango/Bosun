@@ -281,6 +281,7 @@ if ! $D image inspect --format '{{.Id}}' "$S_IMAGE" >/dev/null 2>&1; then
   echo "[step] Pulling $S_IMAGE"; registry_env "$S_IMAGE"; $D pull "$S_IMAGE" >/dev/null 2>"$errf" || { msg=$(lastline); fail "pulling $S_IMAGE failed: $msg$(registry_hint "$msg")"; }
 fi
 echo 'PROGRESS 2/4'
+unraid_prepare_host_paths "$@"
 echo "[step] Creating the container"
 id=$($D create "$@" 2>"$errf") || fail "creating the container failed: $(lastline)"
 id=$(printf '%s\n' "$id" | tail -n 1)

@@ -27,6 +27,31 @@ describe('Community Apps entries', () => {
     expect(a.network).toBe('bridge');
   });
 
+  it('carries the app metadata as neutral bosun.* labels, only for the rows the container gets', () => {
+    const r = convert('UptimeKuma');
+    const labels = r.fill.label as string[];
+    expect(labels).toContain('bosun.port.3001.name=Web Interface');
+    expect(labels).toContain('bosun.port.3001.default=3001');
+    expect(labels).toContain('bosun.path./app/data.name=AppData');
+    expect(labels).toContain('bosun.path./app/data.default=/mnt/user/appdata/uptimekuma');
+    expect(labels).toContain('bosun.category=Productivity Tools-Utilities Network-Other');
+    expect(labels.some(l => l.startsWith('bosun.registry=https://'))).toBe(true);
+    expect(labels.some(l => l.startsWith('bosun.support=https://'))).toBe(true);
+    expect(labels.some(l => l.startsWith('bosun.overview=Self-hosted monitoring tool'))).toBe(true);
+    expect(labels.some(l => /^bosun\.template\.url=https:\/\/.*uptimekuma\.xml$/.test(l))).toBe(true);
+    // the Docker socket mount is left out by default, so it gets no row either
+    expect(labels.some(l => l.startsWith('bosun.path./var/run/docker.sock'))).toBe(false);
+    expect(labels.some(l => l.startsWith('net.unraid'))).toBe(false);
+    expect(r.fill.label).toEqual(expect.arrayContaining(['bosun.webui=http://[IP]:[PORT:3001]']));
+  });
+
+  it('keeps an empty variable out of the row labels too', () => {
+    const e = { Name: 'X', Repository: 'x/x', Config: [{ '@attributes': { Name: 'API key', Target: 'API_KEY', Type: 'Variable', Default: '' }, value: '' }] };
+    const r = appToFill(fromCommunityEntry(e));
+    expect(r.fill.env).toBeUndefined();
+    expect((r.fill.label as string[] | undefined)?.some(l => l.startsWith('bosun.env.'))).toBeFalsy();
+  });
+
   it('keeps a mode like rw,slave as rw and ro,rslave as ro', () => {
     const e = { Name: 'X', Repository: 'x/x', Config: [{ '@attributes': { Name: 'a', Target: '/a', Type: 'Path', Mode: 'ro,rslave' }, value: '/h/a' }, { '@attributes': { Name: 'b', Target: '/b', Type: 'Path', Mode: 'rw,shared' }, value: '/h/b' }] };
     expect(fromCommunityEntry(e).paths.map(p => p.mode)).toEqual(['ro', 'rw']);

@@ -4042,6 +4042,118 @@ esac`;
     expect(xml).toContain('>a &amp; b</Config>');
   });
 
+  it.skipIf(!hasSh)('adds the environment Unraid puts into its own containers, unless the settings name it', () => {
+    const env = { ...ur.env, BOSUN_UNRAID_HOSTNAME: 'tower', BOSUN_UNRAID_TZ: 'Europe/Berlin' };
+    fake(unraidDocker());
+    run('container_create.sh', { settings: `name=${NAME}\nimage=nginx:1\nport=8080:80`, allow_risky: 'false' }, env);
+    let args = createArgs();
+    expect(args).toContain('--env=TZ=Europe/Berlin');
+    expect(args).toContain('--env=HOST_OS=Unraid');
+    expect(args).toContain('--env=HOST_HOSTNAME=tower');
+    expect(args).toContain('--env=HOST_CONTAINERNAME=web');
+
+    fs.writeFileSync(log, '');
+    fake(unraidDocker());
+    run('container_create.sh', { settings: `name=${NAME}\nimage=nginx:1\nenv=TZ=UTC\nenv=HOST_OS=Other`, allow_risky: 'false' }, env);
+    args = createArgs();
+    expect(args).toContain('--env=TZ=UTC');
+    expect(args).toContain('--env=HOST_OS=Other');
+    expect(args).not.toContain('--env=TZ=Europe/Berlin');
+    expect(args).not.toContain('--env=HOST_OS=Unraid');
+    expect(args).toContain('--env=HOST_HOSTNAME=tower');
+
+    fs.writeFileSync(log, '');
+    fake(unraidDocker());
+    run('container_create.sh', { settings: `name=${NAME}\nimage=nginx:1`, allow_risky: 'false' }, notUnraid());
+    args = createArgs();
+    expect(args.some((a) => /^--env=(TZ|HOST_OS|HOST_HOSTNAME|HOST_CONTAINERNAME)=/.test(a))).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('creates a missing /mnt bind source as nobody:users 0777, only the folders it made, and warns for a file', () => {
+    fakeSudo();
+    fake(unraidDocker());
+    const mnt = fs.mkdtempSync(path.join(home, 'mnt-'));
+    const appdata = path.join(mnt, 'mnt/user/appdata');
+    const keep = path.join(appdata, 'keep');
+    fs.mkdirSync(keep, { recursive: true });
+    fs.chmodSync(keep, 0o755);
+    const settings = [
+      `name=${NAME}`, 'image=nginx:1', 'volume=/mnt/user/appdata/keep:/keep',
+      'volume=/mnt/user/appdata/web:/data', 'volume=/mnt/user/appdata/web/config.json:/config.json',
+      'volume=/mnt/user/isos:/isos:ro',
+    ].join('\n');
+    const r = parseScriptOutput(run('container_create.sh', { settings, allow_risky: 'false' }, priv({ BOSUN_UNRAID_MNT_ROOT: sp(mnt) })).stdout);
+    expect(r.done).toBe('created web');
+    const lines = sudoCalls();
+    const web = path.join(mnt, 'mnt/user/appdata/web');
+    const isos = path.join(mnt, 'mnt/user/isos');
+    expect(lines).toContain(`SUDO -n mkdir -p ${sp(web)}`);
+    expect(lines).toContain(`SUDO -n mkdir -p ${sp(isos)}`);
+    expect(lines).toContain(`SUDO -n chown nobody:users ${sp(web)}`);
+    expect(lines).toContain(`SUDO -n chmod 0777 ${sp(web)}`);
+    expect(lines).toContain(`SUDO -n chown nobody:users ${sp(isos)}`);
+    expect(lines.some((l) => l.includes(`${sp(appdata)} `))).toBe(false);
+    expect(lines.some((l) => l.includes(`${sp(keep)}`))).toBe(false);
+    expect(fs.statSync(web).mode & 0o777).toBe(0o777);
+    expect(fs.statSync(keep).mode & 0o777).toBe(0o755);
+    // a source that names a file gets its parent, never a folder with the file's name
+    expect(fs.existsSync(path.join(web, 'config.json'))).toBe(false);
+    expect(r.steps.join('\n')).toContain('host file /mnt/user/appdata/web/config.json does not exist; the container may fail to start');
+  });
+
+  it.skipIf(!hasSh)('does not create host folders off Unraid', () => {
+    fakeSudo();
+    fake(unraidDocker());
+    const mnt = fs.mkdtempSync(path.join(home, 'mnt-'));
+    fs.mkdirSync(path.join(mnt, 'mnt/user'), { recursive: true });
+    run('container_create.sh', { settings: `name=${NAME}\nimage=nginx:1\nvolume=/mnt/user/appdata/web:/data`, allow_risky: 'false' },
+      { ...notUnraid(), BOSUN_UNRAID_MNT_ROOT: sp(mnt) });
+    expect(sudoCalls().some((l) => l.includes('mkdir'))).toBe(false);
+    expect(fs.existsSync(path.join(mnt, 'mnt/user/appdata/web'))).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('writes a Community Apps style template with its registry, support, overview, category and row names', () => {
+    const labels = [
+      'bosun.webui=http://[IP]:[PORT:3001]/', 'bosun.icon=https://x/i.png',
+      'bosun.registry=https://hub.docker.com/r/louislam/uptime-kuma',
+      'bosun.support=https://github.com/louislam/uptime-kuma',
+      'bosun.overview=A fancy monitoring tool.',
+      'bosun.category=Tools: Monitoring',
+      'bosun.template.url=https://raw.githubusercontent.com/x/uptime-kuma.xml',
+      'bosun.port.3001.name=WebUI Port', 'bosun.port.3001.default=3001', 'bosun.port.3001.desc=The web interface.',
+      'bosun.path./app/data.name=Appdata', 'bosun.path./app/data.default=/mnt/user/appdata/uptimekuma',
+      'bosun.env.UPTIME_KUMA_PORT.name=WebUI Port', 'bosun.env.UPTIME_KUMA_PORT.default=3001',
+    ];
+    const labelRows = labels.map((l) => `L|${l.replace('=', '|')}`).join('\n');
+    fake(`
+case "$*" in
+  'image inspect --format {{.Id}} '*) exit 0 ;;
+  'create '*) echo ${ID} ;;
+  'inspect --format {{.Name}} '*) echo /${NAME} ;;
+  *'RestartPolicy.Name'*) echo unless-stopped ;;
+  *'.Config.Image'*) printf 'louislam/uptime-kuma:1\\nbridge\\nfalse\\nsha256:img\\n' ;;
+  *'PortBindings'*) printf 'P|3001/tcp|3001\\nM|/app/data|rw|/mnt/user/appdata/uptimekuma\\nE|UPTIME_KUMA_PORT=3001\\nE|TZ=Europe/Berlin\\nE|HOST_OS=Unraid\\nE|HOST_HOSTNAME=tower\\nE|HOST_CONTAINERNAME=web\\n${labelRows}\\n' ;;
+  'image inspect --format {{range .Config.Env}}'*) printf 'E|PATH=/usr/bin\\n' ;;
+esac`);
+    run('container_create.sh', { settings: `name=${NAME}\nimage=louislam/uptime-kuma:1\nport=3001:3001\nvolume=/mnt/user/appdata/uptimekuma:/app/data`, allow_risky: 'false' },
+      { ...ur.env, BOSUN_UNRAID_HOSTNAME: 'tower', BOSUN_UNRAID_TZ: 'Europe/Berlin' });
+    const xml = fs.readFileSync(tpl(), 'utf8');
+    expect(xml).toContain('<Registry>https://hub.docker.com/r/louislam/uptime-kuma</Registry>');
+    expect(xml).toContain('<Support>https://github.com/louislam/uptime-kuma</Support>');
+    expect(xml).toContain('<Overview>A fancy monitoring tool.</Overview>');
+    expect(xml).toContain('<Category>Tools: Monitoring</Category>');
+    expect(xml).toContain('<TemplateURL>https://raw.githubusercontent.com/x/uptime-kuma.xml</TemplateURL>');
+    expect(xml).toContain('<Config Name="WebUI Port" Target="3001" Default="3001" Mode="tcp" Description="The web interface." Type="Port" Display="always" Required="false" Mask="false">3001</Config>');
+    expect(xml).toContain('<Config Name="Appdata" Target="/app/data" Default="/mnt/user/appdata/uptimekuma" Mode="rw" Description="" Type="Path" Display="always" Required="false" Mask="false">/mnt/user/appdata/uptimekuma</Config>');
+    expect(xml).toContain('<Config Name="WebUI Port" Target="UPTIME_KUMA_PORT" Default="3001" Mode="" Description="" Type="Variable" Display="always" Required="false" Mask="false">3001</Config>');
+    expect(xml).toContain('Type="Label" Display="advanced" Required="false" Mask="false">A fancy monitoring tool.</Config>');
+    expect(xml).not.toMatch(/Type="Label" Display="always"[^>]*>https:\/\/github\.com\/louislam/);
+    // Unraid's own injected variables stay hidden in the advanced view, as do the app's metadata labels
+    expect(xml).toContain('<Config Name="TZ" Target="TZ" Default="" Mode="" Description="" Type="Variable" Display="advanced"');
+    expect(xml).toContain('<Config Name="HOST_OS" Target="HOST_OS"');
+    expect(xml).not.toContain('net.unraid.docker.managed');
+  });
+
   it.skipIf(!hasSh)('never overwrites a template Unraid or the user made, but refreshes its own', () => {
     fake(unraidDocker());
     fs.writeFileSync(tpl(), '<Container><Name>web</Name><!-- by hand --></Container>');

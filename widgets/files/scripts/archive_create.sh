@@ -28,7 +28,8 @@ if [ -e "$dest" ] || [ -L "$dest" ]; then [ "$overwrite" = true ] || die "exists
 
 parent=
 tmp=
-trap 'priv rm -f "$tmp"' 0; trap 'exit 143' 1 2 15
+tmpdir=
+trap 'priv rm -f "$tmp"; [ -z "$tmpdir" ] || priv rm -rf "$tmpdir"' 0; trap 'exit 143' 1 2 15
 set --
 n=0
 if single_source_path; then
@@ -57,11 +58,15 @@ if [ "$parent" = / ]; then case "$dest" in /*) ;; *) die "the archive must be in
 else case "$dest" in "$parent"/*) ;; *) die "the archive must be in the same folder as the items" ;; esac
 fi
 
-tmp=$(priv mktemp "$folder/.bosun-archive$(job_suffix).XXXXXX") || die "cannot write in that folder"
 if [ "$format" = zip ]; then
   command -v zip >/dev/null 2>&1 || die "zip is not installed on the host"
+  # Info-ZIP refuses to update the empty file mktemp makes ("Zip file structure invalid", exit 3), so zip creates the
+  # archive itself, inside a private folder of its own; the name it writes is never predictable.
+  tmpdir=$(priv mktemp -d "$folder/.bosun-archive$(job_suffix).XXXXXX") || die "cannot write in that folder"
+  tmp="$tmpdir/archive.zip"
   ( cd "$parent" && priv zip -q -r "$tmp" "$@" ) || die "cannot create the archive"
 else
+  tmp=$(priv mktemp "$folder/.bosun-archive$(job_suffix).XXXXXX") || die "cannot write in that folder"
   if [ "$format" = tar.gz ]; then
     priv tar -C "$parent" -czf "$tmp" "$@" || die "cannot create the archive"
   else
@@ -70,6 +75,7 @@ else
 fi
 priv mv -f "$tmp" "$dest" || die "cannot save the archive"
 priv chmod -- "$(default_file_mode)" "$dest" || die "cannot set the archive mode"
+[ -z "$tmpdir" ] || priv rm -rf "$tmpdir"
 trap - 0 1 2 15
 printf '{"ok":true,"path":%s,"size":%s,"message":%s}\n' "$(json_str "$dest")" "$(file_size "$dest")" "$(json_str "Created archive ${dest##*/}")"
 printf 'DONE Created archive %s\n' "${dest##*/}"

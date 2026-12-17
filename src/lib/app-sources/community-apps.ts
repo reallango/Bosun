@@ -46,10 +46,11 @@ export function fromCommunityEntry(entry: Obj): AppRecord {
     const name = str(a.Name);
     const target = str(a.Target);
     const description = plain(a.Description, 300);
+    const def = str(a.Default).trim();
     switch (str(a.Type)) {
-      case 'Port': if (target) ports.push({ name, container: target, host: value, protocol: str(a.Mode).toLowerCase() === 'udp' ? 'udp' : 'tcp', description }); break;
-      case 'Path': if (target) paths.push({ name, container: target, host: value, mode: modeOf(str(a.Mode)), description, required: str(a.Required) === 'true' }); break;
-      case 'Variable': if (target) variables.push({ name, key: target, value, description, required: str(a.Required) === 'true', mask: str(a.Mask) === 'true' }); break;
+      case 'Port': if (target) ports.push({ name, container: target, host: value, protocol: str(a.Mode).toLowerCase() === 'udp' ? 'udp' : 'tcp', description, default: def }); break;
+      case 'Path': if (target) paths.push({ name, container: target, host: value, mode: modeOf(str(a.Mode)), description, required: str(a.Required) === 'true', default: def }); break;
+      case 'Variable': if (target) variables.push({ name, key: target, value, description, required: str(a.Required) === 'true', mask: str(a.Mask) === 'true', default: def }); break;
       case 'Label': if (target) labels.push({ key: target, value }); break;
       case 'Device': if (value) devices.push({ name, path: value }); break;
     }
@@ -82,6 +83,8 @@ export function fromCommunityEntry(entry: Obj): AppRecord {
     icon: str(entry.Icon),
     webui: str(entry.WebUI),
     support: str(entry.Support),
+    registry: str(entry.Registry),
+    templateUrl: str(entry.TemplateURL),
     network: str(entry.Network) || legacyMode || 'bridge',
     privileged: str(entry.Privileged) === 'true',
     ports, paths, variables, labels, devices,

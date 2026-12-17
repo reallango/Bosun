@@ -6,9 +6,9 @@
  * by the Docker package when the host it runs on is Unraid. Pure functions, no I/O.
  */
 
-export interface AppPort { name: string; container: string; host: string; protocol: 'tcp' | 'udp'; description: string }
-export interface AppPath { name: string; container: string; host: string; mode: 'rw' | 'ro'; description: string; required: boolean }
-export interface AppVariable { name: string; key: string; value: string; description: string; required: boolean; mask: boolean }
+export interface AppPort { name: string; container: string; host: string; protocol: 'tcp' | 'udp'; description: string; default?: string }
+export interface AppPath { name: string; container: string; host: string; mode: 'rw' | 'ro'; description: string; required: boolean; default?: string }
+export interface AppVariable { name: string; key: string; value: string; description: string; required: boolean; mask: boolean; default?: string }
 export interface AppLabel { key: string; value: string }
 export interface AppDevice { name: string; path: string }
 
@@ -25,6 +25,10 @@ export interface AppRecord {
   /** A link template as the source gives it (Community Apps uses http://[IP]:[PORT:8080]/). */
   webui: string;
   support: string;
+  /** The app's own image registry page (Community Apps `Registry`), when the source has one. */
+  registry?: string;
+  /** The app's own template file (Community Apps `TemplateURL`), when the source has one. */
+  templateUrl?: string;
   /** bridge, host, none, or a network name of the source's own host that this host may not have. */
   network: string;
   privileged: boolean;

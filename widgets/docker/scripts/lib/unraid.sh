@@ -13,8 +13,9 @@
 # from outside until its update-status file is told. These functions do those three things for containers made here.
 #
 # Hooks for tests: BOSUN_UNRAID_VERSION_FILE, BOSUN_UNRAID_TEMPLATES, BOSUN_UNRAID_DOCKERMAN, BOSUN_UNRAID_AUTOSTART and
-# BOSUN_UNRAID_BOOT (the flash mount). BOSUN_UNRAID_NOSUDO=1 never elevates (the tests run against folders of their own
-# account), BOSUN_UNRAID_PRIV=1 always goes through sudo (the service-account path, also when the tests run as root).
+# BOSUN_UNRAID_BOOT (the flash mount), BOSUN_UNRAID_IDENT_CFG (ident.cfg), BOSUN_UNRAID_HOSTNAME and BOSUN_UNRAID_TZ.
+# BOSUN_UNRAID_NOSUDO=1 never elevates (the tests run against folders of their own account), BOSUN_UNRAID_PRIV=1 always
+# goes through sudo (the service-account path, also when the tests run as root).
 # UNRAID_QUIET=1 keeps the skipped line off stdout, for the dataset scripts, whose stdout is JSON.
 UNRAID_VERSION_FILE=${BOSUN_UNRAID_VERSION_FILE:-/etc/unraid-version}
 UNRAID_TEMPLATES=${BOSUN_UNRAID_TEMPLATES:-/boot/config/plugins/dockerMan/templates-user}
@@ -22,6 +23,7 @@ UNRAID_DOCKERMAN=${BOSUN_UNRAID_DOCKERMAN:-/usr/local/emhttp/plugins/dynamix.doc
 UNRAID_MARK='bosun-managed template'
 UNRAID_AUTOSTART=${BOSUN_UNRAID_AUTOSTART:-/var/lib/docker/unraid-autostart}
 UNRAID_BOOT=${BOSUN_UNRAID_BOOT:-/boot}
+UNRAID_IDENT=${BOSUN_UNRAID_IDENT_CFG:-$UNRAID_BOOT/config/ident.cfg}
 # 1 when the stack folders are on the flash (see the stack scripts): only root can read and write them.
 UNRAID_FLASH=0
 UNRAID_SUDO=''; UNRAID_SKIPPED=''; UNRAID_IS=''
@@ -109,6 +111,112 @@ is_unraid() {
   return 0
 }
 
+# The host name and timezone Unraid itself puts into every container it creates. The name comes from the host, the
+# timezone from ident.cfg, else the zone /etc/localtime points at, else the host's TZ. Both are read, never guessed.
+unraid_hostname() {
+  _h=${BOSUN_UNRAID_HOSTNAME:-}
+  [ -n "$_h" ] || _h=$(hostname 2>/dev/null)
+  [ -n "$_h" ] || _h=$(cat /proc/sys/kernel/hostname 2>/dev/null)
+  _h=$(printf '%s' "$_h" | tr -d '\r\n' | cut -c1-64)
+  case "$_h" in *[!A-Za-z0-9._-]*) _h='' ;; esac
+  printf '%s' "$_h"
+}
+
+unraid_timezone() {
+  _tz=${BOSUN_UNRAID_TZ:-}
+  if [ -z "$_tz" ] && [ -r "$UNRAID_IDENT" ]; then
+    _tz=$(sed -n 's/^timeZone="\(.*\)"[[:space:]]*$/\1/p' "$UNRAID_IDENT" 2>/dev/null | head -n 1 | tr -d '\r')
+  fi
+  if [ -z "$_tz" ]; then
+    _l=$(readlink /etc/localtime 2>/dev/null)
+    case "$_l" in */zoneinfo/*) _tz=${_l#*/zoneinfo/} ;; esac
+  fi
+  [ -n "$_tz" ] || _tz=${TZ:-}
+  case "$_tz" in ''|*[!A-Za-z0-9_+/-]*) _tz='' ;; esac
+  printf '%s' "$_tz"
+}
+
+# The environment Unraid puts into every container it creates: TZ, HOST_OS, HOST_HOSTNAME and HOST_CONTAINERNAME. Add each
+# to the settings on an Unraid host, unless the settings already name that variable. Nothing secret is read.
+unraid_inject_env() {
+  is_unraid || return 0
+  _s=$BOSUN_PARAM_settings
+  _cn=$(printf '%s\n' "$_s" | sed -n 's/^name=//p' | head -n 1 | tr -d '\r')
+  _tz=$(unraid_timezone); _hn=$(unraid_hostname); _add=''
+  for _kv in "TZ=$_tz" "HOST_OS=Unraid" "HOST_HOSTNAME=$_hn" "HOST_CONTAINERNAME=$_cn"; do
+    _k=${_kv%%=*}; _v=${_kv#*=}
+    [ -n "$_v" ] || continue
+    printf '%s\n' "$_s" | grep -q "^env=$_k=" && continue
+    _add="${_add}env=${_kv}
+"
+  done
+  [ -z "$_add" ] || BOSUN_PARAM_settings="${_s}
+${_add}"
+}
+
+# A bind source Docker may create a folder in: under /mnt/user, /mnt/cache, /mnt/disk* or /mnt/<pool>, never /boot and
+# never outside /mnt. A path with . or .. components is refused rather than resolved.
+unraid_share_path() {
+  case "$1" in /mnt/?*) ;; *) return 1 ;; esac
+  case "$1" in */../*|*/..|*/./*|*/.|*//*|*/) return 1 ;; esac
+  return 0
+}
+
+# Does this bind source name a file? Docker makes a folder for a missing source, so a source that ends in a file extension
+# (app.db, config.json, settings.yml, ...) must not become a folder.
+unraid_file_source() {
+  _b=${1##*/}
+  case "$_b" in *.*) ;; *) return 1 ;; esac
+  case "${_b##*.}" in
+    db|db3|sqlite|sqlite3|json|jsonl|conf|cfg|ini|yml|yaml|toml|xml|txt|log|env|properties|crt|key|pem|cert|sock|pid|lock|sh|pl|py|js|sql|ldif|htpasswd) return 0 ;;
+  esac
+  return 1
+}
+
+# Tests map /mnt onto a folder of their own account (BOSUN_UNRAID_MNT_ROOT); the host itself uses /mnt as it is.
+unraid_fs_path() { printf '%s%s' "${BOSUN_UNRAID_MNT_ROOT:-}" "$1"; }
+
+# Before `docker create`, on Unraid: create each missing absolute bind source under a /mnt share, so Docker does not make it
+# root:root 0755 and SMB users can write into it. Only the folders this call creates are given to nobody:users 0777; an
+# existing path is never touched. A source that names a file gets its parent folder, and the missing file is reported.
+unraid_prepare_host_paths() {
+  is_unraid || return 0
+  for _arg in "$@"; do
+    case "$_arg" in --volume=*) ;; *) continue ;; esac
+    _src=${_arg#--volume=}; _src=${_src%%:*}
+    case "$_src" in /*) ;; *) continue ;; esac
+    unraid_share_path "$_src" || continue
+    _file=false
+    if unraid_file_source "$_src"; then _file=true; _dir=$(dirname "$_src"); else _dir=$_src; fi
+    if [ -e "$(unraid_fs_path "$_dir")" ] || [ -L "$(unraid_fs_path "$_dir")" ]; then
+      if [ "$_file" = true ] && [ ! -e "$(unraid_fs_path "$_src")" ]; then
+        echo "[step] host file $_src does not exist; the container may fail to start"
+      fi
+      continue
+    fi
+    # The folders that will be new, deepest first; the chown below never reaches a folder that already existed.
+    _new=''; _p=$_dir
+    while [ -n "$_p" ] && [ "$_p" != / ] && [ ! -e "$(unraid_fs_path "$_p")" ]; do
+      _new="$_p
+$_new"
+      _p=$(dirname "$_p")
+    done
+    [ -n "$_new" ] || continue
+    uprv mkdir -p "$(unraid_fs_path "$_dir")"
+    _rc=$?
+    if [ "$_rc" -eq 2 ]; then return 0; elif [ "$_rc" -ne 0 ]; then continue; fi
+    while IFS= read -r _d; do
+      [ -n "$_d" ] || continue
+      uprv chown nobody:users "$(unraid_fs_path "$_d")" 2>/dev/null || true
+      uprv chmod 0777 "$(unraid_fs_path "$_d")" 2>/dev/null || true
+    done <<EOF
+$_new
+EOF
+    echo "[step] Created the host folder $_dir"
+    if [ "$_file" = true ]; then echo "[step] host file $_src does not exist; the container may fail to start"; fi
+  done
+}
+
 # A new container on Unraid: add the dockerman label (unless the settings name a manager) and a WebUI label made from the first
 # TCP port (unless the settings have one, or the port is one that is not a web page). An icon cannot be guessed; it is kept when
 # the settings carry the net.unraid.docker.icon label. Call before the settings are parsed.
@@ -146,9 +254,17 @@ unraid_adjust_settings() {
   fi
   [ -z "$_add" ] || BOSUN_PARAM_settings="${_s}
 ${_add}"
+  unraid_inject_env
 }
 
 unraid_xml_esc() { printf '%s' "$1" | tr -d '\000-\010\013\014\016-\037' | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'; }
+
+# The value of label $2 in the inspect output file $1 (one `L|key|value` per line), empty when it is not there.
+unraid_label() { awk -v k="L|$2|" 'index($0, k) == 1 { print substr($0, length(k) + 1); exit }' "$1" 2>/dev/null; }
+
+# The name, default and description of one config row: the app source's `bosun.port.<port>.name` and friends when they are
+# there, so Unraid's edit form shows the app's own wording instead of "Port 80" with no default.
+unraid_row_label() { unraid_label "$_t/all" "$1"; }
 
 # Write the template of the container $1 (its ports, paths, variables and labels, read back from Docker, so it is true to what runs)
 # unless a template this code did not write is already there (Unraid's own edits are never overwritten).
@@ -178,22 +294,23 @@ unraid_write_template() {
   grep -vxFf "$_t/img" "$_t/all" > "$_t/own" 2>/dev/null || cp "$_t/all" "$_t/own"
   _webui=$(sed -n 's/^L|net\.unraid\.docker\.webui|//p' "$_t/all" | head -n 1)
   _icon=$(sed -n 's/^L|net\.unraid\.docker\.icon|//p' "$_t/all" | head -n 1)
+  _overview=$(unraid_label "$_t/all" bosun.overview); [ -n "$_overview" ] || _overview='Created with Bosun.'
   {
     echo '<?xml version="1.0"?>'
     echo "<!-- $UNRAID_MARK: written by Bosun, replaced when Bosun changes this container; Unraid's own edits take it over -->"
     echo '<Container version="2">'
     echo "  <Name>$(unraid_xml_esc "$_n")</Name>"
     echo "  <Repository>$(unraid_xml_esc "$_repo")</Repository>"
-    echo '  <Registry/>'
+    echo "  <Registry>$(unraid_xml_esc "$(unraid_label "$_t/all" bosun.registry)")</Registry>"
     echo "  <Network>$(unraid_xml_esc "$_net")</Network>"
     echo '  <MyIP/>'
     echo '  <Shell>sh</Shell>'
     echo "  <Privileged>$(unraid_xml_esc "$_priv")</Privileged>"
-    echo '  <Support/>'
-    echo '  <Overview>Created with Bosun.</Overview>'
-    echo '  <Category/>'
+    echo "  <Support>$(unraid_xml_esc "$(unraid_label "$_t/all" bosun.support)")</Support>"
+    echo "  <Overview>$(unraid_xml_esc "$_overview")</Overview>"
+    echo "  <Category>$(unraid_xml_esc "$(unraid_label "$_t/all" bosun.category)")</Category>"
     echo "  <WebUI>$(unraid_xml_esc "$_webui")</WebUI>"
-    echo '  <TemplateURL/>'
+    echo "  <TemplateURL>$(unraid_xml_esc "$(unraid_label "$_t/all" bosun.template.url)")</TemplateURL>"
     echo "  <Icon>$(unraid_xml_esc "$_icon")</Icon>"
     echo '  <ExtraParams/>'
     echo '  <PostArgs/>'
@@ -205,12 +322,22 @@ unraid_write_template() {
     while IFS= read -r _l; do
       case "$_l" in
         P\|*) _r=${_l#P|}; _cport=${_r%%|*}; _hport=${_r#*|}; _pt=${_cport%%/*}; _pr=${_cport##*/}
-          echo "  <Config Name=\"Port $(unraid_xml_esc "$_pt")\" Target=\"$(unraid_xml_esc "$_pt")\" Default=\"\" Mode=\"$(unraid_xml_esc "$_pr")\" Description=\"\" Type=\"Port\" Display=\"always\" Required=\"false\" Mask=\"false\">$(unraid_xml_esc "$_hport")</Config>" ;;
+          _pn=$(unraid_row_label "bosun.port.$_pt.name"); [ -n "$_pn" ] || _pn="Port $_pt"
+          _pd=$(unraid_row_label "bosun.port.$_pt.default"); _pdesc=$(unraid_row_label "bosun.port.$_pt.desc")
+          echo "  <Config Name=\"$(unraid_xml_esc "$_pn")\" Target=\"$(unraid_xml_esc "$_pt")\" Default=\"$(unraid_xml_esc "$_pd")\" Mode=\"$(unraid_xml_esc "$_pr")\" Description=\"$(unraid_xml_esc "$_pdesc")\" Type=\"Port\" Display=\"always\" Required=\"false\" Mask=\"false\">$(unraid_xml_esc "$_hport")</Config>" ;;
         M\|*) _r=${_l#M|}; _dst=${_r%%|*}; _r=${_r#*|}; _mode=${_r%%|*}; _src=${_r#*|}
-          echo "  <Config Name=\"Path $(unraid_xml_esc "$_dst")\" Target=\"$(unraid_xml_esc "$_dst")\" Default=\"\" Mode=\"$(unraid_xml_esc "$_mode")\" Description=\"\" Type=\"Path\" Display=\"always\" Required=\"false\" Mask=\"false\">$(unraid_xml_esc "$_src")</Config>" ;;
+          _pn=$(unraid_row_label "bosun.path.$_dst.name"); [ -n "$_pn" ] || _pn="Path $_dst"
+          _pd=$(unraid_row_label "bosun.path.$_dst.default"); _pdesc=$(unraid_row_label "bosun.path.$_dst.desc")
+          echo "  <Config Name=\"$(unraid_xml_esc "$_pn")\" Target=\"$(unraid_xml_esc "$_dst")\" Default=\"$(unraid_xml_esc "$_pd")\" Mode=\"$(unraid_xml_esc "$_mode")\" Description=\"$(unraid_xml_esc "$_pdesc")\" Type=\"Path\" Display=\"always\" Required=\"false\" Mask=\"false\">$(unraid_xml_esc "$_src")</Config>" ;;
         E\|*) _r=${_l#E|}; _k=${_r%%=*}; _v=${_r#*=}
-          echo "  <Config Name=\"$(unraid_xml_esc "$_k")\" Target=\"$(unraid_xml_esc "$_k")\" Default=\"\" Mode=\"\" Description=\"\" Type=\"Variable\" Display=\"always\" Required=\"false\" Mask=\"false\">$(unraid_xml_esc "$_v")</Config>" ;;
+          _pn=$(unraid_row_label "bosun.env.$_k.name"); [ -n "$_pn" ] || _pn=$_k
+          _pd=$(unraid_row_label "bosun.env.$_k.default"); _pdesc=$(unraid_row_label "bosun.env.$_k.desc")
+          _disp=always; unraid_injected_env "$_k" && _disp=advanced
+          echo "  <Config Name=\"$(unraid_xml_esc "$_pn")\" Target=\"$(unraid_xml_esc "$_k")\" Default=\"$(unraid_xml_esc "$_pd")\" Mode=\"\" Description=\"$(unraid_xml_esc "$_pdesc")\" Type=\"Variable\" Display=\"$_disp\" Required=\"false\" Mask=\"false\">$(unraid_xml_esc "$_v")</Config>" ;;
         L\|net.unraid.*) ;;
+        L\|bosun.*) _r=${_l#L|}; _k=${_r%%|*}; _v=${_r#*|}
+          # The app's metadata labels stay on the template (Bosun reads them back), but never as a visible row.
+          echo "  <Config Name=\"$(unraid_xml_esc "$_k")\" Target=\"$(unraid_xml_esc "$_k")\" Default=\"\" Mode=\"\" Description=\"\" Type=\"Label\" Display=\"advanced\" Required=\"false\" Mask=\"false\">$(unraid_xml_esc "$_v")</Config>" ;;
         L\|*) _r=${_l#L|}; _k=${_r%%|*}; _v=${_r#*|}
           echo "  <Config Name=\"$(unraid_xml_esc "$_k")\" Target=\"$(unraid_xml_esc "$_k")\" Default=\"\" Mode=\"\" Description=\"\" Type=\"Label\" Display=\"always\" Required=\"false\" Mask=\"false\">$(unraid_xml_esc "$_v")</Config>" ;;
       esac
