@@ -30,13 +30,6 @@ esac
 folder=$(lv_vm_dir "$actual")
 # The current disks, plus overlays and backing files that sit in this VM's own folder (a snapshot leaves some there).
 disks=$( { lv_vm_disks "$id"; lv_vm_disk_chain "$id" | grep -F -- "$folder/"; } | sort -u )
-# Every source of every disk (cdrom included) and of the snapshots' saved definitions: a revert may have left a cdrom on
-# an overlay outside the VM folder. Listed before undefine removes the metadata.
-sources=''
-if [ "$delete_disks" = true ]; then
-  sources=$(mktemp 2>/dev/null) || sources=/tmp/bosun-vm-sources.$$
-  { lv_vm_all_sources "$id"; lv_snapshot_all_sources "$id"; } 2>/dev/null | sort -u > "$sources"
-fi
 out=$(lv_undefine "$id") || fail "libvirt refused to remove the definition: $out"
 removed=0
 kept=''
@@ -56,31 +49,6 @@ if [ "$delete_disks" = true ]; then
     if $S rm -f "$p" 2>/dev/null; then removed=$((removed + 1)); else kept="$kept $p (could not be removed)"; fi
   done
   IFS=$old_ifs
-  # A cdrom/floppy/read-only drive a revert rebased onto an overlay outside the VM folder: remove only a qcow2 file whose
-  # backing file is another source of this VM (its ISO), never the base image itself.
-  if [ -s "$sources" ]; then
-    while IFS= read -r p; do
-      [ -n "$p" ] || continue
-      case "$p" in "$folder"/*) continue ;; /*) ;; *) continue ;; esac
-      # A writable disk outside the folder was already reported by the loop above.
-      printf '%s\n' "$disks" | grep -Fxq -- "$p" && continue
-      $S test -f "$p" 2>/dev/null || continue
-      if ! have qemu-img; then kept="$kept $p (qemu-img is not installed, so it was not removed)"; continue; fi
-      _info=$($S qemu-img info -U "$p" 2>/dev/null)
-      printf '%s\n' "$_info" | grep -q '^file format: qcow2' || { kept="$kept $p (not a qcow2 overlay)"; continue; }
-      _back=$(printf '%s\n' "$_info" | sed -n 's/^backing file: //p' | sed 's/ (actual path: .*//' | sed -n '1p')
-      _real=$(printf '%s\n' "$_info" | sed -n 's/^backing file: .*(actual path: \(.*\))$/\1/p' | sed -n '1p')
-      _other=''
-      for _c in "$_back" "$_real"; do
-        [ -n "$_c" ] || continue
-        [ "$_c" = "$p" ] && continue
-        if grep -Fxq -- "$_c" "$sources"; then _other=$_c; break; fi
-      done
-      [ -n "$_other" ] || { kept="$kept $p (not an overlay of another disk of this VM)"; continue; }
-      if $S rm -f "$p" 2>/dev/null; then removed=$((removed + 1)); else kept="$kept $p (could not be removed)"; fi
-    done < "$sources"
-  fi
-  [ -z "$sources" ] || rm -f "$sources"
   # Snapshot memory files and overlays (named <disk>.<snapshot>.*) live in the VM's own folder and go with its disks.
   for p in "$folder"/*.mem "$folder/$actual".*; do [ -f "$p" ] && $S rm -f "$p" 2>/dev/null; done
   $S rmdir "$folder" >/dev/null 2>&1 || true

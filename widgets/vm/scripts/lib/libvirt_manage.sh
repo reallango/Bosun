@@ -161,30 +161,6 @@ lv_vm_disk_chain() {
     }'
 }
 
-# Every own <source file=...> of every disk of the domain, whatever its device (cdrom, floppy, read-only included),
-# one per line. A snapshot revert can leave a cdrom on an overlay outside the VM folder; this finds it.
-lv_vm_all_sources() {
-  $virsh_cmd dumpxml --inactive "$1" 2>/dev/null | sed 's/></>\n</g' | awk '
-    /<disk[ >]/ { d = 1; bs = 0; next }
-    d && /<\/disk>/ { d = 0; next }
-    d && /<backingStore[ >]/ && !/\/>[[:space:]]*$/ { bs++; next }
-    d && /<\/backingStore>/ { bs--; next }
-    d && !bs && /<source / && /file=/ { s = $0; sub(/.*file=./, "", s); sub(/[\047"].*/, "", s); print s }'
-}
-
-# The same for the definitions the VM's snapshots record (their saved domain XML), one file per line.
-lv_snapshot_all_sources() {
-  $virsh_cmd snapshot-list --name "$1" 2>/dev/null | while IFS= read -r _n; do
-    [ -n "$_n" ] || continue
-    $virsh_cmd snapshot-dumpxml "$1" "$_n" 2>/dev/null | sed 's/></>\n</g' | awk '
-      /<disk[ >]/ { d = 1; bs = 0; next }
-      d && /<\/disk>/ { d = 0; next }
-      d && /<backingStore[ >]/ && !/\/>[[:space:]]*$/ { bs++; next }
-      d && /<\/backingStore>/ { bs--; next }
-      d && !bs && /<source / && /file=/ { s = $0; sub(/.*file=./, "", s); sub(/[\047"].*/, "", s); print s }'
-  done
-}
-
 lv_json_networks() {
   # A select value and label per libvirt network, plus every host bridge. "none" comes first, so a form can default to
   # it: the default NAT network is attached only when the owner picks it.

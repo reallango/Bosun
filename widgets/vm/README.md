@@ -235,13 +235,11 @@ reports; on Unraid that is the VM Manager's ISO share, not the RAM-backed image 
 **Delete.** The row's **Delete** opens a dialog that requires typing the VM name. It refuses a running, paused or saved
 VM unless *Force off first* is ticked. *Also delete its disks* is off by default. libvirt runs `virsh destroy` when
 forced, then `virsh undefine --nvram --managed-save [--tpm]`; disks are removed only when asked, only regular files
-inside the VM's own folder (<default pool>/<name>), and every other disk is kept and named in the result. A
-cdrom/floppy overlay a snapshot revert left outside the folder goes too, but only when `qemu-img` shows a qcow2 file
-backed by another disk of the same VM; the base ISO is never deleted. Hyper-V
+inside the VM's own folder (<default pool>/<name>), and every other disk is kept and named in the result. Hyper-V
 runs `Stop-VM -TurnOff` when forced, then `Remove-VM -Force`; it removes only VHDX files inside
 `<VirtualMachinePath>\<name>\` that no other VM uses and that are not differencing disks, then removes the folder when it
-is empty. libvirt reports each kept disk's reason: outside the VM folder, not a regular file, not readable, not a qcow2
-overlay, not an overlay of another disk of this VM, or not removable.
+is empty. libvirt reports each kept disk's reason: outside the VM folder, not a regular file, not readable, or not
+removable.
 
 **Storage and networks.** The forms read the host: libvirt pools and networks (`virsh pool-list`/`net-list --all`) plus
 host bridges, Hyper-V switches (`Get-VMSwitch`) and the default VM/VHD paths (`Get-VMHost`). The list is read-only and
@@ -306,29 +304,17 @@ falls back to an **external** one when libvirt refuses it: one overlay next to e
 not wanted or `--memspec file=<vdisk>.<name>.mem,snapshot=external` when it is. A cdrom, floppy or other read-only
 drive is never snapshotted: Bosun names each with `--diskspec <target>,snapshot=no`, because libvirt would otherwise
 give the drive an external overlay of its own and rebase the drive onto it when the VM is reverted, so the guest would
-lose its installer ISO. Some libvirt versions still do that on revert; Bosun then puts the drive back on its own file
-(the plain ISO, driver type included, no backing chain) in the persistent definition and, when the VM runs, on the live
-device too with `change-media <vm> <target> <iso> --update --live --config`; if the live change is refused the result
-says so and the definition is still repaired. Once the drive is back on the ISO the root-owned qcow2 overlay the revert
-made next to it (backed by that ISO, nothing else naming it) is deleted, and the media entry in the snapshot's own disk
-list goes back to `snapshot='no'` — libvirt rewrites that list with an external overlay for every drive after a revert,
-so without this the next revert would do it again. The overlay a revert makes for a disk (`<vdisk>.<timestamp>`) gets a
-flat Bosun name back, `<vdisk>.<snapshot>.qcow2` (the next free `<vdisk>.<snapshot>.<n>.qcow2` when the snapshot's own
-overlay already has the first name): a shut-off VM's file is renamed, and a running VM gets the new name as a hard link
-with the definition pointed at it, because libvirt cannot change the source of a writable disk live and the running qemu
-keeps the old path open (both names are the same file). An overlay a revert replaced that is no longer in the current
-chain and no snapshot names is removed, so a series of reverts does not leave files behind. The result is one sentence
-list, e.g. `DONE Reverted vt6 to s1. The VM is running. Removed the stray overlay the revert made.` A raw disk cannot hold an internal snapshot, so it
-always gets the external form and the result says so.
+lose its installer ISO. A raw disk cannot hold an internal snapshot, so it always gets the external form and the result
+says so.
 The result line names the form that was used. External snapshots need libvirt 9.9 to revert and 9.0 to delete; Bosun
 reads `virsh --version` first and refuses with the version it found instead of failing obscurely. A disk-only external
 snapshot of a running VM is stored by libvirt as `disk-snapshot`, which libvirt cannot revert; Bosun refuses that
 combination before creating it, marks existing rows as not revertible with the reason, and `snapshot_revert` refuses
-them with the same explanation. On Unraid the overlay and memory files a snapshot or a revert creates are given to
-`root:users` with mode `0660`, the owner and mode Unraid's VM Manager uses, so its own UI and the `users` group can
-read them (libvirt would leave them `root:root` `0600`).
+them with the same explanation. On Unraid the overlay and memory files a snapshot creates are given to `root:users`
+with mode `0660`, the owner and mode Unraid's VM Manager uses, so its own UI and the `users` group can read them
+(libvirt would leave them `root:root` `0600`).
 
-Deleting an external snapshot is the part libvirt does not make safe by itself: `snapshot-delete` blockcommits
+Deleting an external snapshot is the part libvirt 10.0 does not make safe by itself: `snapshot-delete` blockcommits
 the snapshot into its parent, and a snapshot that is current, or is a parent of the current snapshot, can take a file
 the active disk or a later snapshot still needs. Bosun therefore refuses an external delete unless it is a
 **non-current leaf**, or a **non-current parent with exactly one child that is not an ancestor of the current
@@ -350,10 +336,7 @@ the old metadata with `snapshot-delete --metadata` and redefines each direct chi
 parser accepts the multi-line `<parent><name>…</name></parent>` form real virsh writes, not only the compact one, so a
 child is not left pointing at the old name. Revert passes `--force`, optionally `--running` or `--paused`, and for
 `off` destroys the domain after the revert; if libvirt reports an NVRAM mismatch the revert is retried once with
-`--reset-nvram`. A failed command prints libvirt's own error text. Before the revert Bosun records what each
-cdrom/floppy/read-only drive and each writable disk points at; after it, the media drives are put back on their own
-files, the overlays the revert left for them are removed (only a qcow2 backed by that drive's own file, and only when
-nothing else names it), and a shut-off VM's new overlay is renamed and written into the definition.
+`--reset-nvram`. A failed command prints libvirt's own error text.
 
 **Hyper-V.** Checkpoints use `Checkpoint-VM`, `Get-VMSnapshot`, `Restore-VMSnapshot`, `Remove-VMSnapshot`
 (`-IncludeAllChildSnapshots` when children are chosen) and `Rename-VMSnapshot`. Deleting a checkpoint without
