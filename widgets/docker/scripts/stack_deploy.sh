@@ -17,6 +17,8 @@
 # (stack_get returns them as "override"). No lines: no override file, and an old one is removed.
 # A `network` line that names a network the compose file does not declare adds it to the override as an external network
 # (`networks: <name>: external: true`), so it must already exist on the host (for example a shared `ainet`).
+# Identity (text, may be empty): lines `identity.<key>=<value>` are merged into the same compose.override.yaml as plain
+# environment, group_add, labels and (for identity.user) user entries for every service.
 # Progress: PROGRESS n/5 lines and plain `[step] text` lines that say what happens.
 fail() { printf 'ERROR: %s\n' "$*"; exit 0; }
 # >>> git credentials (the same text in stack_deploy.sh, stack_action.sh, git_branches.sh, git_files.sh and git_services.sh; a test compares them)
@@ -154,11 +156,33 @@ END {
     body = body lst(s, "port", "ports") lst(s, "volume", "volumes") lst(s, "network", "networks")
     if (body != "") out = out "  \"" s "\":\n" body
   }
-  if (out != "") printf "services:\n%s", out
+  if (out != "") printf "%s", out
 }
 BOSUN_AWK_END
   OVRYAML=$(printf '%s\n' "$OVR" | awk -f "$ovrp"); rm -f "$ovrp"
   case "$OVRYAML" in 'ERR '*) fail "${OVRYAML#ERR }" ;; esac
+  # One `services:` document with one block per service: the svc.* blocks and the identity blocks are merged by service name.
+  merge_services() { # $1, $2: service blocks (`  "name":` followed by its body); prints one `services:` document
+    printf '%s\n%s\n' "$1" "$2" | awk '
+      function flush() {
+        if (svc == "") return
+        if (!(svc in seen)) { seen[svc] = 1; order[++n] = svc }
+        body[svc] = body[svc] text
+        svc = ""; text = ""
+      }
+      /^services:$/ { next }
+      /^  "[A-Za-z0-9][A-Za-z0-9_.-]*":$/ {
+        flush(); svc = $0; sub(/^  "/, "", svc); sub(/":$/, "", svc); next
+      }
+      { if (svc != "") text = text $0 "\n"; else if ($0 !~ /^[ \t]*$/) other = other $0 "\n" }
+      END {
+        flush()
+        if (n == 0 && other == "") exit
+        print "services:"
+        for (i = 1; i <= n; i++) { print "  \"" order[i] "\":"; printf "%s", body[order[i]] }
+        if (other != "") printf "%s", other
+      }'
+  }
   idp=$(mktemp) || fail 'cannot create a temporary file'
   cat > "$idp" <<'BOSUN_ID_AWK_END'
 function bad(m) { print "ERR " m; failed = 1; exit }
@@ -431,9 +455,9 @@ EOF
     esac
   done
   IDYAML=$_iy
-  if [ -n "$OVRYAML" ]; then OVRYAML="$OVRYAML
-$IDYAML"
-  else OVRYAML=$IDYAML; fi
+fi
+if [ -n "$OVRYAML" ] || [ -n "$IDYAML" ]; then
+  OVRYAML=$(merge_services "$OVRYAML" "$IDYAML")
 fi
 if [ -n "$OVRYAML" ]; then
   # A network named by an override that the compose file does not declare is attached as an external network

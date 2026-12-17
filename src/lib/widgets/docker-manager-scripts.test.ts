@@ -6,6 +6,7 @@ import path from 'path';
 import { spawnSync } from 'child_process';
 import { buildScriptInvocation, parseScriptOutput } from './runtime/script-run';
 import { joinRows } from './runtime/join';
+import { load, Type, DEFAULT_SCHEMA } from 'js-yaml';
 
 // The Docker manager's host scripts (widgets/docker/scripts) against a fake `docker` (and `git`) placed first on the PATH. Every
 // call of the fake is logged with its exact arguments, so what reaches Docker can be compared argument by argument. A real POSIX
@@ -4334,10 +4335,16 @@ case "$*" in
 esac
 exit 0`);
   };
-  const deploy = (identity: string, allow = 'false') => out('stack_deploy.sh', {
-    name: 'demo', source: 'editor', yaml: 'services:\n  web:\n    image: nginx\n  db:\n    image: postgres\n', env: '', repo: '-', branch: '-', file: '-', pull: 'false', allow_risky: allow, identity,
+  const deploy = (identity: string, allow = 'false', overrideText = '') => out('stack_deploy.sh', {
+    name: 'demo', source: 'editor', yaml: 'services:\n  web:\n    image: nginx\n  db:\n    image: postgres\n', env: '', repo: '-', branch: '-', file: '-', pull: 'false', allow_risky: allow, identity, override: overrideText,
   });
   const override = () => fs.readFileSync(path.join(stackDir('demo'), 'compose.override.yaml'), 'utf8');
+  const overrideType = new Type('!override', { kind: 'sequence', construct: (data: unknown) => data });
+  const loadOverride = (text: string) => load(text, { schema: DEFAULT_SCHEMA.extend([overrideType]) }) as {
+    services: Record<string, Record<string, unknown>>;
+    networks?: Record<string, unknown>;
+  };
+  const one = (text: string, line: string) => (text.match(new RegExp(`^${line}$`, 'gm')) ?? []).length;
 
   it.skipIf(!hasSh)('expands the env mode to every service with plain-merge entries and reports an overridden value', () => {
     composeFake();
@@ -4353,6 +4360,120 @@ exit 0`);
     expect(y).not.toContain('!override');
     expect(y).not.toContain('    user:');
     expect(r.steps.join('\n')).toContain("Overridden by the stack's file identity: web (PUID)");
+  });
+
+  const liveBase = `{
+  "name": "demo",
+  "services": {
+    "web": {
+      "image": "alpine:latest",
+      "environment": {
+        "PUID": "5",
+        "KEEP": "1"
+      }
+    },
+    "db": {
+      "image": "alpine:latest",
+      "group_add": [
+        "2000"
+      ]
+    }
+  }
+}`;
+
+  it.skipIf(!hasSh)('writes one services document and one block per service when only the identity is given', () => {
+    composeFake(liveBase);
+    const r = deploy('identity.preset=unraid\nidentity.mode=env+user\nidentity.user=web\nidentity.groups=1000');
+    expect(r.error).toBeNull();
+    const text = override();
+    expect(one(text, 'services:')).toBe(1);
+    expect(one(text, '  "web":')).toBe(1);
+    expect(one(text, '  "db":')).toBe(1);
+    const doc = loadOverride(text);
+    expect(Object.keys(doc)).toEqual(['services']);
+    expect(Object.keys(doc.services).sort()).toEqual(['db', 'web']);
+    expect(doc.services.web.environment).toEqual({ PUID: '99', PGID: '100', UMASK: '002' });
+    expect(doc.services.web.group_add).toEqual(['1000']);
+    expect(doc.services.web.user).toBe('99:100');
+    expect(doc.services.web.labels).toMatchObject({ 'bosun.identity.preset': 'unraid', 'bosun.identity.mode': 'env+user' });
+    expect(doc.services.db.environment).toEqual({ PUID: '99', PGID: '100', UMASK: '002' });
+    expect(doc.services.db.group_add).toEqual(['1000']);
+    expect(doc.services.db.user).toBeUndefined();
+  });
+
+  it.skipIf(!hasSh)('writes one services document when only svc.* overrides are given, and keeps the networks block', () => {
+    composeFake();
+    const r = deploy('', 'false', 'svc.web.port=8080:80\nsvc.web.volume=/data:/data\nsvc.web.network=ainet\nsvc.web.container_name=web-x');
+    expect(r.error).toBeNull();
+    const text = override();
+    expect(one(text, 'services:')).toBe(1);
+    expect(one(text, '  "web":')).toBe(1);
+    expect(one(text, 'networks:')).toBe(1);
+    const doc = loadOverride(text);
+    expect(Object.keys(doc).sort()).toEqual(['networks', 'services']);
+    expect(Object.keys(doc.services)).toEqual(['web']);
+    expect(doc.services.web.container_name).toBe('web-x');
+    expect(doc.services.web.ports).toEqual(['8080:80']);
+    expect(doc.services.web.volumes).toEqual(['/data:/data']);
+    expect(doc.services.web.networks).toEqual(['ainet']);
+    expect(doc.networks).toEqual({ ainet: { external: true } });
+  });
+
+  it.skipIf(!hasSh)('merges svc.* and identity entries into one block per service', () => {
+    composeFake(liveBase);
+    const r = deploy('identity.preset=unraid\nidentity.mode=env+user\nidentity.user=web\nidentity.groups=1000', 'false', 'svc.web.port=8080:80');
+    expect(r.error).toBeNull();
+    const text = override();
+    expect(one(text, 'services:')).toBe(1);
+    expect(one(text, '  "web":')).toBe(1);
+    expect(one(text, '  "db":')).toBe(1);
+    expect(text).not.toContain('networks:');
+    const doc = loadOverride(text);
+    expect(Object.keys(doc)).toEqual(['services']);
+    expect(doc.services.web.ports).toEqual(['8080:80']);
+    expect(doc.services.web.environment).toEqual({ PUID: '99', PGID: '100', UMASK: '002' });
+    expect(doc.services.web.user).toBe('99:100');
+    expect(doc.services.web.labels).toMatchObject({ 'bosun.identity.preset': 'unraid' });
+    expect(doc.services.db.environment).toEqual({ PUID: '99', PGID: '100', UMASK: '002' });
+    expect(doc.services.db.user).toBeUndefined();
+  });
+
+  it.skipIf(!hasSh)('does not duplicate identity lines when the stored override is fed back', () => {
+    composeFake(liveBase);
+    const identity = 'identity.preset=unraid\nidentity.mode=env+user\nidentity.user=web\nidentity.groups=1000';
+    const first = deploy(identity, 'false', 'svc.web.port=8080:80');
+    expect(first.error).toBeNull();
+    const stored1 = fs.readFileSync(path.join(stackDir('demo'), 'bosun.override'), 'utf8');
+    expect((stored1.match(/^identity\.preset=/gm) ?? [])).toHaveLength(1);
+    const got = JSON.parse(run('stack_get.sh', { name: 'demo' }).stdout);
+    expect(got.identity).toBe(identity + '\n');
+    expect(got.overrides).toBe('svc.web.port=8080:80\n');
+    expect(got.override).toBe('svc.web.port=8080:80\n' + identity + '\n');
+    const second = deploy('', 'false', got.override);
+    expect(second.error).toBeNull();
+    const stored2 = fs.readFileSync(path.join(stackDir('demo'), 'bosun.override'), 'utf8');
+    expect((stored2.match(/^identity\.preset=/gm) ?? [])).toHaveLength(1);
+    const got2 = JSON.parse(run('stack_get.sh', { name: 'demo' }).stdout);
+    const third = deploy(got2.identity, 'false', got2.overrides);
+    expect(third.error).toBeNull();
+    const stored3 = fs.readFileSync(path.join(stackDir('demo'), 'bosun.override'), 'utf8');
+    expect((stored3.match(/^identity\.preset=/gm) ?? [])).toHaveLength(1);
+    const doc = loadOverride(override());
+    expect(doc.services.web.ports).toEqual(['8080:80']);
+    expect(doc.services.web.environment).toEqual({ PUID: '99', PGID: '100', UMASK: '002' });
+  });
+
+  it.skipIf(!hasSh)('restart and update use the stored override of an identity stack', () => {
+    composeFake(liveBase);
+    const r = deploy('identity.preset=unraid\nidentity.mode=env+user\nidentity.user=web\nidentity.groups=1000');
+    expect(r.error).toBeNull();
+    for (const op of ['restart', 'update']) {
+      fs.writeFileSync(log, '');
+      const a = out('stack_action.sh', { name: 'demo', op });
+      expect(a.error, op).toBeNull();
+      expect(a.done, op).toBe(`${op}: demo`);
+      expect(dockerCalls().some((c) => c.join(' ').includes('compose.override.yaml')), op).toBe(true);
+    }
   });
 
   it.skipIf(!hasSh)('user mode sets user only for the named services', () => {
