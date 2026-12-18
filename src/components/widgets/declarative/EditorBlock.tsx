@@ -478,7 +478,7 @@ export function EditorBlock({ block, ctx, ui, dialog }: { block: EditorBlockSpec
     if (f.input === 'catalog' && f.catalog) {
       return (
         <div key={f.name} className="space-y-1">
-          <CatalogPicker catalog={f.catalog} big={big} onPick={applyPick} />
+          <CatalogPicker catalog={f.catalog} big={big} unraid={String(ctx.server?.platform ?? '') === 'unraid'} onPick={applyPick} />
           {f.help && <span className="block text-[11px] text-muted-foreground">{f.help}</span>}
         </div>
       );

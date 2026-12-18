@@ -709,13 +709,13 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
 
   const uploadUrl = (action: PublicActionLike, file: File, overwrite: boolean, conflict = ''): string => {
     const qs = new URLSearchParams();
-    for (const name of Object.keys(action.params ?? {})) {
-      if (name === 'path') qs.set(name, joinPath(state.path, file.name));
-      else if (name === 'dir') qs.set(name, state.path);
-      else if (name === 'name') qs.set(name, file.name);
-      else if (name === 'overwrite') qs.set(name, overwrite ? 'true' : 'false');
-      else if (name === 'conflict' && conflict) qs.set(name, conflict);
+    const params = paramsFor(action, null, {
+      path: joinPath(state.path, file.name), dir: state.path, name: file.name, overwrite, conflict,
+    });
+    for (const [name, value] of Object.entries(params)) {
+      if (value !== undefined && value !== null) qs.set(name, String(value));
     }
+    if (ui.widgetId) qs.set('widgetId', ui.widgetId);
     return `/api/servers/${encodeURIComponent(serverId)}/widget-streams/${encodeURIComponent(widgetType)}/${encodeURIComponent(action.id)}?${qs.toString()}`;
   };
 
@@ -733,6 +733,11 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     xhr.onload = () => {
       if (xhr.status >= 200 && xhr.status < 300) {
         setUploads(prev => prev.map(t => t.id === task.id ? { ...t, status: 'done', loaded: task.size, xhr: undefined } : t));
+        try {
+          const body = JSON.parse(xhr.responseText) as { message?: unknown; data?: { message?: unknown } };
+          const message = typeof body.data?.message === 'string' ? body.data.message : body.message;
+          if (typeof message === 'string' && message) setNotice(message);
+        } catch { /* an empty or non-JSON success body is fine */ }
         void load(true);
       } else {
         const message = uploadFailureMessage(xhr.status, xhr.responseText, action.stream?.maxBytes);

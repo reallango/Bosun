@@ -10,21 +10,28 @@ in=$(mktemp) || exit 1
 trap 'rm -f "$in"' EXIT
 tab=$(printf '\t')
 $D ps -a --filter label=com.docker.compose.project --format '{{.Label "com.docker.compose.project"}}{{"\t"}}{{.Label "com.docker.compose.service"}}{{"\t"}}{{.State}}' 2>/dev/null | sed "s/^/C$tab/" > "$in"
+# This dataset prints JSON on stdout: the skipped-Unraid line of the lib stays off it (UNRAID_QUIET).
+UNRAID_QUIET=1
 # Stack folders. On Unraid $HOME is RAM, so they live on the flash in Compose Manager's projects folder (small files only).
+# Only root can read the flash: there the folder is listed and read through ufl.
 SDIR=$HOME/bosun-stacks
-if [ -f /etc/unraid-version ] && [ -d /boot/config/plugins ]; then SDIR=/boot/config/plugins/compose.manager/projects; fi
+if [ -r "$UNRAID_VERSION_FILE" ] && uprv test -d "$UNRAID_BOOT/config/plugins" 2>/dev/null; then
+  SDIR=$UNRAID_BOOT/config/plugins/compose.manager/projects; UNRAID_FLASH=1
+fi
 case "$HOME" in /*)
-  for d in "$SDIR"/*/; do
-    [ -d "$d" ] || continue
+  for d in $(ufl_sh 'for d in "$1"/*/; do printf "%s\n" "${d%/}"; done' "$SDIR"); do
+    ufl test -d "$d" || continue
     n=${d%/}; n=${n##*/}
     case "$n" in ''|[!a-z0-9]*|*[!a-z0-9_-]*) continue ;; esac
     src=''; repo=''; branch=''; file=''; upd=''; cred=''
-    if [ -f "$d/bosun.meta" ]; then
+    if ufl test -f "$d/bosun.meta" 2>/dev/null; then
       while IFS= read -r l; do
         case "$l" in
           source=*) src=${l#*=} ;; repo=*) repo=${l#*=} ;; branch=*) branch=${l#*=} ;; file=*) file=${l#*=} ;; updated=*) upd=${l#*=} ;; credential=*) cred=${l#*=} ;;
         esac
-      done < "$d/bosun.meta"
+      done <<EOF
+$(ufl cat "$d/bosun.meta" 2>/dev/null)
+EOF
     fi
     case "$src" in git) ;; *) src=editor ;; esac
     # no tabs inside a value

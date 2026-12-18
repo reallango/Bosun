@@ -229,7 +229,8 @@ from an ISO for now and the form says so.
 **Downloads.** *Download an ISO* takes an https URL, a file name and a required SHA-256 or exact size, and runs as a
 detached job (a SYSTEM scheduled task on Windows, `nohup` on Linux) that verifies the file before moving it into place.
 *Fetch a cloud image* caches Ubuntu 24.04 or Debian 12 the same way. Both survive the 60-second command limit and report
-progress; the ISO list shows the file when its check passes.
+progress; the ISO list shows the file when its check passes. On Linux the ISO goes into the first ISO folder the host
+reports; on Unraid that is the VM Manager's ISO share, not the RAM-backed image folder (see **Unraid** below).
 
 **Delete.** The row's **Delete** opens a dialog that requires typing the VM name. It refuses a running, paused or saved
 VM unless *Force off first* is ticked. *Also delete its disks* is off by default. libvirt runs `virsh destroy` when
@@ -299,14 +300,19 @@ support mixing internal and external snapshots on one VM, and a VM that already 
 refusal instead of an external snapshot that would mix the two. Otherwise Bosun first tries an internal snapshot
 (`virsh snapshot-create-as`, with `--disk-only` and `--diskspec …snapshot=internal` when memory is not wanted) and
 falls back to an **external** one when libvirt refuses it: one overlay next to each disk
-(`<disk>.<name>.qcow2`), with `--disk-only --atomic` when memory is not wanted or
-`--memspec file=<disk>.<name>.mem,snapshot=external` when it is. A raw disk cannot hold an internal snapshot, so it
-always gets the external form and the result says so.
+(`<vdisk>.<name>.qcow2`, the disk's own `.qcow2` extension not repeated), with `--disk-only --atomic` when memory is
+not wanted or `--memspec file=<vdisk>.<name>.mem,snapshot=external` when it is. A cdrom, floppy or other read-only
+drive is never snapshotted: Bosun names each with `--diskspec <target>,snapshot=no`, because libvirt would otherwise
+give the drive an external overlay of its own and rebase the drive onto it when the VM is reverted, so the guest would
+lose its installer ISO. A raw disk cannot hold an internal snapshot, so it always gets the external form and the result
+says so.
 The result line names the form that was used. External snapshots need libvirt 9.9 to revert and 9.0 to delete; Bosun
 reads `virsh --version` first and refuses with the version it found instead of failing obscurely. A disk-only external
 snapshot of a running VM is stored by libvirt as `disk-snapshot`, which libvirt cannot revert; Bosun refuses that
 combination before creating it, marks existing rows as not revertible with the reason, and `snapshot_revert` refuses
-them with the same explanation.
+them with the same explanation. On Unraid the overlay and memory files a snapshot creates are given to `root:users`
+with mode `0660`, the owner and mode Unraid's VM Manager uses, so its own UI and the `users` group can read them
+(libvirt would leave them `root:root` `0600`).
 
 Deleting an external snapshot is the part libvirt 10.0 does not make safe by itself: `snapshot-delete` blockcommits
 the snapshot into its parent, and a snapshot that is current, or is a parent of the current snapshot, can take a file
@@ -798,8 +804,12 @@ not part of this package.
 Unraid ships libvirt but no `virt-install` and no storage pools, and its VM Manager keeps its own folders. On a host with
 `/etc/unraid-version` the package therefore:
 
-- reads `/boot/config/domain.cfg`: `DOMAINDIR` (default `/mnt/user/domains`) is where VMs and their disks live, `MEDIADIR`
-  (default `/mnt/user/isos`) is where installer ISOs are listed from; the RAM-backed `/var/lib/libvirt/images` is never used;
+- reads `/boot/config/domain.cfg`: `DOMAINDIR` (default `/mnt/user/domains`) is where VMs and their disks live, `ISODIR`
+  (default `/mnt/user/isos`) is the VM Manager's ISO share and the older `MEDIADIR` key is read too; ISOs are downloaded
+  into the ISO share and listed from it (and from `MEDIADIR` and `DOMAINDIR`); the RAM-backed `/var/lib/libvirt/images`
+  is never used;
+- gives a downloaded ISO the group `users` and mode `0644` through the same `sudo -n` path, so Unraid's VM Manager and
+  people using the share can read it (the worker applies it when the detached download finishes);
 - builds the domain XML itself (q35, OVMF with its NVRAM under `/etc/libvirt/qemu/nvram`, a `tpm-tis` swtpm device and the
   TPM firmware for Windows 11, a local VNC console) and adds Unraid's `<vmtemplate>` metadata, so Unraid's VM tab shows
   the VM as Linux, Windows 10 or Windows 11 with the right icon and opens it in its own editor (an "other" guest stays

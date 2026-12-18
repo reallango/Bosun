@@ -27,7 +27,11 @@ if [ -z "$total" ] && have curl; then
   total=$(curl -sIL --max-time 20 "$url" 2>/dev/null | sed -n 's/^[Cc]ontent-[Ll]ength:[[:space:]]*\([0-9][0-9]*\).*/\1/p' | tail -n 1)
 fi
 case "$total" in ''|*[!0-9]*) total=0 ;; esac
-start_download "$url" "$sha" "$size" "$dest" || exit 1
+# Unraid's ISO share belongs to the users group: Unraid's own VM Manager and the people using the share have to read
+# the file, and the download runs as root through sudo.
+own=''
+lv_unraid && own='users:0644'
+start_download "$url" "$sha" "$size" "$dest" sha256 "$own" || exit 1
 follow_download "$total"
 if [ "$DL_DONE" = 0 ]; then
   printf 'DONE The ISO was saved to %s and passed its check.\n' "$dest"
