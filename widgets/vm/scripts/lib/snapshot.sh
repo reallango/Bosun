@@ -812,6 +812,22 @@ snap_prepare_revert() {
     }
     { print }
   ' "$_dir/in.xml" > "$_dir/media.xml" || { rm -rf "$_dir"; printf 'could not rewrite the snapshot'; return 1; }
+  # A snapshot's own <disks> list can hold a multi-line media entry (libvirt 12.2 rewrites it on a revert) whose
+  # overlay no longer exists. Dropping only its <source> line would leave a disk element libvirt refuses; the whole
+  # element goes back to snapshot='no'. See lib/vmfiles.sh.
+  if command -v vmf_disks_repair_xml >/dev/null 2>&1; then
+    vmf_media_targets "$_id" > "$_dir/media_targets" 2>/dev/null || : > "$_dir/media_targets"
+    awk '/^[ \t]*<disks>/ { ind = 1; next } /^[ \t]*<\/disks>/ { ind = 0; next } ind && /<source[ >]/ && /file=/ {
+        s = $0; sub(/.*file=./, "", s); sub(/[\047"].*/, "", s); print s
+      }' "$_dir/in.xml" | sort -u > "$_dir/disks_srcs"
+    : > "$_dir/disks_gone"
+    while IFS= read -r _f; do
+      [ -n "$_f" ] || continue
+      $S test -e "$_f" 2>/dev/null || printf '%s\n' "$_f" >> "$_dir/disks_gone"
+    done < "$_dir/disks_srcs"
+    vmf_disks_repair_xml "$_dir/media.xml" "$_dir/media2.xml" "$_dir/media_targets" "$_dir/disks_gone" 2>/dev/null &&
+      mv "$_dir/media2.xml" "$_dir/media.xml"
+  fi
   cmp -s "$_dir/in.xml" "$_dir/media.xml" || : > "$_dir/changed"
   mkdir "$_dir/c" && snap_chain_rewrite "$_dir/media.xml" "$_dir/c" 2>/dev/null
   if [ -e "$_dir/c/changed" ]; then cp "$_dir/c/out.xml" "$_dir/final.xml"; : > "$_dir/changed"; else cp "$_dir/media.xml" "$_dir/final.xml"; fi

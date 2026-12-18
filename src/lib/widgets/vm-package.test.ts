@@ -217,12 +217,12 @@ describe('the vm package manifest', () => {
   const actions = spec?.actions ?? [];
   const action = (id: string) => actions.find(a => a.id === id);
 
-  it('validates, is version 0.13.0 for widget API level 29, and declares its permissions', () => {
+  it('validates, is version 0.13.4 for widget API level 29, and declares its permissions', () => {
     expect(errors).toEqual([]);
     expect(packages).toHaveLength(1);
     const m = packages[0].manifest;
     expect(m.id).toBe('vm');
-    expect(m.version).toBe('0.13.5');
+    expect(m.version).toBe('0.13.6');
     expect(m.requires?.api).toBe(29);
     expect(m.permissions.map(p => [p.id, p.defaultLevel])).toEqual([
       ['vm.view', 'viewer'], ['vm.scan', 'operator'], ['vm.control', 'operator'], ['vm.force', 'admin'], ['vm.snapshot', 'operator'],
@@ -493,6 +493,18 @@ function Invoke-CimMethod {
       { field: 'revertible', equals: true },
     ] });
     expect(action('snapshot_delete')?.confirm?.destructive).toBe(true);
+    for (const id of ['snapshot_create', 'snapshot_revert']) {
+      const a = action(id)!;
+      expect(a.params.media).toMatchObject({ type: 'string', default: 'keep', values: ['keep', 'eject'] });
+      expect(a.params.media.description).toContain('EJECT THE CD-ROM');
+      expect(a.params.media.description).toContain('LOSE THE DISC');
+      expect(a.params.confirm_eject).toMatchObject({ type: 'string', default: 'no', values: ['yes', 'no'] });
+      expect(a.params.confirm_eject.description).toContain('confirm_eject=yes');
+      expect(a.confirm?.destructive).toBe(true);
+      expect(a.confirm?.text).toContain('EJECT THE CD-ROM');
+      expect(a.confirm?.text).toContain('LOSE THE DISC');
+    }
+
     expect(action('snapshot_delete_tree')?.confirm?.destructive).toBe(true);
     expect((action('snapshot_delete_tree')?.variants as Array<{ args?: Record<string, string> }>)[0].args)
       .toEqual({ children: 'literal:true' });
@@ -789,6 +801,7 @@ case "$*" in
   *net-list*) echo default; exit 0 ;;
   *pool-list*) echo default; exit 0 ;;
   *pool-dumpxml*) echo "<pool><path>$BOSUN_TEST_ROOT/var/lib/libvirt/images</path></pool>"; exit 0 ;;
+  *"list --all --name"*) echo "${name}"; exit 0 ;;
   *"list --all"*) echo " Id Name"; exit 0 ;;
   *dominfo*) exit 1 ;;
   *domname*) echo "${name}"; exit 0 ;;
@@ -820,6 +833,7 @@ case "$*" in
   *"pool-dumpxml lab"*) echo "<pool><path>${poolPath}</path></pool>"; exit 0 ;;
   *"pool-destroy lab"*) exit 0 ;;
   *"pool-undefine lab"*) exit 0 ;;
+  *"list --all --name"*) echo lab; exit 0 ;;
   *"list --all"*) exit 0 ;;
   *dominfo*) exit 1 ;;
   *domname*) echo lab; exit 0 ;;
@@ -843,6 +857,7 @@ case "$*" in
   *"pool-dumpxml boot"*) echo "<pool><path>$BOSUN_TEST_ROOT/var/lib/libvirt/boot</path></pool>"; exit 0 ;;
   *"pool-dumpxml images"*) echo "<pool><path>$BOSUN_TEST_ROOT/var/lib/libvirt/images</path></pool>"; exit 0 ;;
   *"net-list"*) echo default; exit 0 ;;
+  *"list --all --name"*) echo lab; exit 0 ;;
   *"list --all"*) exit 0 ;;
   *dominfo*) exit 1 ;;
   *domname*) echo lab; exit 0 ;;
@@ -1184,7 +1199,7 @@ esac
       id: '11111111-1111-4111-8111-111111111111', typed_name: 'lab', force: 'false', delete_disks: 'true', access: 'direct',
     }, { virsh: virshStub('shut off') });
     expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout).toContain('notfile.qcow2 (not a regular file)');
+    expect(r.stdout).toContain(`Kept ${notFile} because it is not a regular file.`);
   });
 
   it('finds ISOs through sudo when the pool folder is root-owned', () => {
@@ -1234,7 +1249,7 @@ exec /usr/bin/id "$@"
       id: '11111111-1111-4111-8111-111111111111', typed_name: 'lab', force: 'false', delete_disks: 'true', access: 'direct',
     }, { virsh: virshStub('shut off'), sudo, id, test: testStub });
     expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout).toContain('removed 1 disk(s)');
+    expect(r.stdout).toContain('Removed 1 file.');
     expect(fs.existsSync(disk)).toBe(false);
     const calls = readLog('sudo.log');
     expect(calls).toContain('sudo test -f');
@@ -1324,7 +1339,7 @@ exit 1
       id: '11111111-1111-4111-8111-111111111111', typed_name: 'lab', force: 'false', delete_disks: 'true', access: 'direct',
     }, { virsh: imagePoolsVirshStub() });
     expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout).toContain('removed 1 disk(s)');
+    expect(r.stdout).toContain('Removed 1 file.');
     expect(fs.existsSync(disk)).toBe(false);
   });
 
@@ -2393,6 +2408,8 @@ function chainVirsh(disk: string, initial: string[] = []) {
   const domStateFile = path.join(dir, 'domstate');
   const log = path.join(dir, 'calls');
   fs.writeFileSync(disk, '');
+  const loader = path.join(dir, 'OVMF_CODE.fd');
+  fs.writeFileSync(loader, '');
   fs.writeFileSync(domainFile, disk);
   fs.writeFileSync(domStateFile, 'shut off');
   fs.writeFileSync(stateFile, initial.length ? initial.join('\n') + '\n' : '');
@@ -2425,7 +2442,7 @@ case "$cmd" in
     active=$(cat "$DOMAIN")
     cat <<XML
 <domain type='kvm'>
-  <os><loader type='pflash'>/usr/share/OVMF/OVMF_CODE.fd</loader></os>
+  <os><loader type='pflash'>${loader}</loader></os>
   <devices>
     <disk type='file' device='disk'><driver name='qemu' type='qcow2'/><source file='$active'/><target dev='vda'/></disk>
   </devices>
@@ -5068,6 +5085,7 @@ echo "$*" >> "$BOSUN_TEST_ROOT/virsh.log"
 case "$*" in
   *net-list*) echo default; exit 0 ;;
   *pool-list*) exit 0 ;;
+  *"list --all --name"*) echo "${name}"; exit 0 ;;
   *"list --all"*) echo " Id Name"; exit 0 ;;
   *dominfo*) exit 1 ;;
   *domname*) echo "${name}"; exit 0 ;;
