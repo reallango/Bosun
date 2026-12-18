@@ -18,7 +18,9 @@ reap_stale_temps "$folder" '.bosun-extract.??????'
 tmp=
 members=
 rawtmp=
-trap 'priv rm -rf "$tmp"; rm -f "$members" "$rawtmp"' 0; trap 'exit 143' 1 2 15
+entries=
+decoded=
+trap 'priv rm -rf "$tmp"; rm -f "$members" "$rawtmp" "$entries" "$decoded"' 0; trap 'exit 143' 1 2 15
 tmp=$(priv mktemp -d "$folder/.bosun-extract$(job_suffix).XXXXXX") || die "cannot write in that folder"
 members=$(mktemp) || die "cannot write a temporary file"
 case "$src" in
@@ -62,11 +64,29 @@ case "$src" in
   *.tar.xz|*.txz) priv tar -xJf "$src" -C "$tmp" || die "cannot extract the archive" ;;
   *.zip) priv unzip -q "$src" -d "$tmp" || die "cannot extract the archive" ;;
 esac
+# The extract temp is root-owned in elevated mode, so the unprivileged shell cannot list it. Ask the account that
+# owns it for the top-level names, encoded one per line, then add each destination to `touched`. Base64 keeps spaces,
+# newlines and leading dashes intact; `json_escape` reads the decoded bytes so a trailing newline survives too.
+entries=$(mktemp) || die "cannot write a temporary file"
+decoded=$(mktemp) || die "cannot write a temporary file"
+priv find "$tmp" -mindepth 1 -maxdepth 1 -exec sh -c '
+  dest=$1; shift
+  for p do
+    if command -v base64 >/dev/null 2>&1; then
+      printf "%s" "$dest/${p##*/}" | base64 | tr -d "\n"
+    else
+      printf "%s" "$dest/${p##*/}" | openssl base64 -A
+    fi
+    printf "\n"
+  done
+' sh "$folder" {} + > "$entries" || die "cannot list the extracted files"
+while IFS= read -r line; do
+  [ -n "$line" ] || continue
+  printf '%s' "$line" | unb64 > "$decoded" 2>/dev/null || continue
+  [ -n "$touched" ] && touched="$touched,"
+  touched="$touched\"$(json_escape < "$decoded")\""
+done < "$entries"
 priv cp -R -- "$tmp"/. "$folder"/ || die "cannot copy the extracted files"
-# Each top-level entry is a root of the new tree; the ownership step applies to the whole tree under it.
-for entry in "$tmp"/* "$tmp"/.[!.]* "$tmp"/..?*; do
-  if [ -e "$entry" ] || [ -L "$entry" ]; then touched_add "$folder/${entry##*/}"; fi
-done
 priv rm -rf "$tmp"
 rm -f "$members"
 trap - 0 1 2 15

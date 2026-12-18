@@ -36,6 +36,78 @@ describe('the File Manager shell harness', () => {
     expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
   });
 
+  it('lists a root-only extraction temp through the privileged account', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bosun-extract-'));
+    try {
+      const src = path.join(dir, 'src');
+      const to = path.join(dir, 'out');
+      fs.mkdirSync(src);
+      fs.mkdirSync(to);
+      const names = ['plain.txt', '.hidden', 'with space.txt', '-dash', 'line\nname'];
+      for (const name of names) fs.writeFileSync(path.join(src, name), name);
+      const archive = path.join(dir, 'bundle.tar');
+      const made = spawnSync('tar', ['-cf', archive, '-C', src, '--', ...names], { encoding: 'utf8' });
+      expect(made.status, made.stderr).toBe(0);
+
+      const pkg = path.join(process.cwd(), 'widgets', 'files');
+      const body = fs.readFileSync(path.join(pkg, 'scripts', 'archive_extract.sh'), 'utf8');
+      const common = fs.readFileSync(path.join(pkg, 'scripts', 'lib', 'common.sh'), 'utf8');
+      // Simulate a root-owned 0700 temp: the script's temp is always empty to the unprivileged shell, while its
+      // privileged calls operate on a private staging tree. The old glob therefore saw nothing; priv find does not.
+      const stageFile = path.join(dir, 'stage');
+      const override = `
+TEST_STAGE=
+stage() { TEST_STAGE=$(cat "$BOSUN_TEST_STAGE_FILE" 2>/dev/null); }
+priv() {
+  case "\${1:-}" in
+    mktemp)
+      shift
+      _tmp=$(mktemp -d "$@") || return 1
+      mktemp -d > "$BOSUN_TEST_STAGE_FILE" || return 1
+      printf '%s\\n' "$_tmp" ;;
+    tar)
+      shift
+      stage
+      _flag=$1
+      _archive=$2
+      tar "$_flag" "$_archive" -C "$TEST_STAGE" ;;
+    cp)
+      stage
+      cp -R -- "$TEST_STAGE"/. "$5" ;;
+    find)
+      shift 2
+      stage
+      find "$TEST_STAGE" "$@" ;;
+    rm)
+      shift
+      stage
+      [ "\${1:-}" = "-rf" ] && shift
+      [ "\${1:-}" = "--" ] && shift
+      rm -rf "$TEST_STAGE" "$@" ;;
+    true) return 0 ;;
+    *) "$@" ;;
+  esac
+}
+`;
+      const lines = body.split('\n');
+      const composed = [lines[0], common, override, ...lines.slice(1)].join('\n');
+      const scriptPath = path.join(dir, 'archive_extract.sh');
+      fs.writeFileSync(scriptPath, composed);
+      const r = spawnSync('sh', [scriptPath], {
+        encoding: 'utf8',
+        timeout: 30_000,
+        env: { ...process.env, BOSUN_AS: 'service', BOSUN_PARAM_path: archive, BOSUN_PARAM_to: to, BOSUN_PARAM_jail: dir, BOSUN_TEST_STAGE_FILE: stageFile },
+      });
+      expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
+      const line = r.stdout.trim().split('\n').reverse().find(l => l.trim().startsWith('{'));
+      expect(line, r.stdout).toBeTruthy();
+      const result = JSON.parse(line!) as { touched: string[] };
+      expect(result.touched.sort()).toEqual(names.map(name => path.join(to, name)).sort());
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('passes with BusyBox applets only, like Alpine', () => {
     const has = spawnSync('busybox', ['sh', '-c', 'exit 0']);
     if (has.status !== 0) return;
