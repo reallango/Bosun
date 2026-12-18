@@ -487,6 +487,17 @@ describe('the Docker manager file identity panel', () => {
   const identity = () => tabs().find(t => t.id === 'identity')!.blocks;
   const action = (id: string) => spec.actions.find(a => a.id === id)!;
 
+  const full = () => ({
+    checkedAt: '2026-12-17T08:00:00Z', mode: 'full', complete: true, partial: false,
+    allUnreadable: false, noFolders: false, elapsedMs: 12, examined: 10,
+    counts: { owner: 1, group: 0, mode: 2, total: 3 }, note: null,
+  });
+  const quick = () => ({
+    checkedAt: '2026-12-17T09:00:00Z', mode: 'quick', complete: true, partial: false,
+    allUnreadable: false, noFolders: false, elapsedMs: 3, examined: 2,
+    counts: { owner: 0, group: 0, mode: 0, total: 0 }, note: null,
+  });
+
   const ctx = (hasIdentity = true, hasLast = true) => ({
     context: { name: 'web', image: 'nginx:1', state: 'running', status: 'Up 1 minute', ports: '8080:80', compose: 'shop', service: 'web' },
     datasets: {
@@ -494,27 +505,29 @@ describe('the Docker manager file identity panel', () => {
         container: 'web', hasIdentity: true,
         expected: { uid: 99, gid: 100, umask: '002', mode: 'env', preset: 'unraid' },
         hasLast,
-        last: hasLast ? {
-          checkedAt: '2026-12-17T08:00:00Z', mode: 'quick', complete: true, partial: false, elapsedMs: 12, examined: 10,
-          counts: { owner: 1, group: 0, mode: 2, total: 3 }, note: null,
-        } : null,
-      } : { container: 'web', hasIdentity: false, expected: null, hasLast: false, last: null },
+        full: hasLast ? full() : null,
+        quick: hasLast ? quick() : null,
+      } : { container: 'web', hasIdentity: false, expected: null, hasLast: false, full: null, quick: null },
       identity_examples: { container: 'web', examples: [
         { path: '/mnt/user/app/data/a.txt', uid: 1000, gid: 1000, mode: '0666', kinds: ['owner', 'mode'], modeNote: 'wider', summary: 'owner 1000, expected 99; mode 0666, expected 0664 (wider)' },
         { path: '/mnt/user/app/data/b.txt', uid: 99, gid: 100, mode: '0600', kinds: ['mode'], modeNote: 'narrower', summary: 'mode 0600, expected 0664 (narrower)' },
       ] },
     },
   });
+  const section = (title: string) => identity().find(b => b.type === 'section' && b.title === title) as Extract<Block, { type: 'section' }>;
+  const sectionKv = (title: string) => section(title).blocks.find(b => b.type === 'kv') as Extract<Block, { type: 'kv' }>;
+  const allBlocks = (): Block[] => identity().flatMap(b => b.type === 'section' ? [b, ...b.blocks] : [b]);
 
-  it('is a tab on the container screen with the expected identity, the last check and the two checks', () => {
+  it('is a tab on the container screen with the expected identity, both checks and their buttons', () => {
     expect(tabs().map(t => t.id)).toEqual(['overview', 'identity']);
     expect(screen().load).toMatchObject({ identity_last: { dataset: 'identity_last' }, identity_examples: { dataset: 'identity_examples' } });
     const blocks = identity();
     expect(blocks.filter(b => b.type === 'text').map(b => b.text)).toContain('This only reports. Bosun does not change your files.');
     const kv = blocks.find(b => b.type === 'kv') as Extract<Block, { type: 'kv' }>;
-    expect(kv.items.map(i => i.label)).toEqual(expect.arrayContaining(['Owner', 'Umask', 'Mode', 'Preset', 'Last check', 'Check', 'Entries examined', 'Result']));
-    const stat = blocks.find(b => b.type === 'stat') as Extract<Block, { type: 'stat' }>;
-    expect(stat.items.map(i => i.label)).toEqual(['Owner', 'Group', 'Mode', 'Mismatched files']);
+    expect(kv.items.map(i => i.label)).toEqual(['Owner', 'Umask', 'Umask', 'Mode', 'Preset']);
+    expect(section('Full check').blocks.some(b => b.type === 'kv')).toBe(true);
+    expect(section('Quick check (new files only)').blocks.some(b => b.type === 'kv')).toBe(true);
+    expect(sectionKv('Full check').items.map(i => i.label)).toEqual(expect.arrayContaining(['Checked', 'Entries examined', 'Result', 'Mismatched files']));
     const editor = blocks.find(b => b.type === 'editor') as Extract<Block, { type: 'editor' }>;
     expect(editor.submits.map(s => s.action)).toEqual(['identity_audit', 'identity_audit']);
     expect(editor.submits.map(s => s.params)).toEqual([
@@ -530,7 +543,7 @@ describe('the Docker manager file identity panel', () => {
 
   it('renders every visible path from the datasets and fills the examples table', () => {
     const c = ctx();
-    for (const b of identity()) {
+    for (const b of allBlocks()) {
       if (b.when && !evalCond(b.when, c)) continue;
       if (b.type === 'view') {
         const rows = getPath(c, b.path ?? '');
@@ -539,9 +552,6 @@ describe('the Docker manager file identity panel', () => {
       }
       if (b.type === 'kv') for (const item of b.items) {
         if (item.when && !evalCond(item.when, c)) continue;
-        expect(fillTemplate(item.value ?? '', c), item.label).not.toContain('{');
-      }
-      if (b.type === 'stat') for (const item of b.items) {
         expect(fillTemplate(item.value ?? '', c), item.label).not.toContain('{');
       }
       if (b.type === 'notice') expect(fillTemplate(b.text, c)).not.toContain('{');
@@ -556,22 +566,61 @@ describe('the Docker manager file identity panel', () => {
     expect(evalCond(view.when!, c2)).toBe(false);
   });
 
-  it('says a partial check is partial, and does not claim there are no mismatches', () => {
+  it('shows both checks with their timestamps and keeps the full result when a quick result is newer', () => {
     const c = ctx();
-    const last = c.datasets.identity_last.last as Record<string, unknown>;
-    last.partial = true;
-    last.note = '1 folder(s) could not be read by the Bosun account, so they were not checked';
-    const kv = identity().find(b => b.type === 'kv') as Extract<Block, { type: 'kv' }>;
+    const f = c.datasets.identity_last.full as Record<string, unknown>;
+    const q = c.datasets.identity_last.quick as Record<string, unknown>;
+    f.counts = { owner: 3, group: 0, mode: 0, total: 3 };
+    q.counts = { owner: 0, group: 0, mode: 0, total: 0 };
+    expect(evalCond(section('Full check').when!, c)).toBe(true);
+    expect(evalCond(section('Quick check (new files only)').when!, c)).toBe(true);
+    const fkv = sectionKv('Full check');
+    const qkv = sectionKv('Quick check (new files only)');
+    expect(fkv.items.find(i => i.label === 'Checked')!.value).toBe('{datasets.identity_last.full.checkedAt}');
+    expect(qkv.items.find(i => i.label === 'Checked')!.value).toBe('{datasets.identity_last.quick.checkedAt}');
+    expect(fillTemplate(fkv.items.find(i => i.label === 'Mismatched files')!.value!, c)).toBe('3');
+    expect(fillTemplate(qkv.items.find(i => i.label === 'Mismatched files')!.value!, c)).toBe('0');
+  });
+
+  it('says a partial full check is partial and shows its note', () => {
+    const c = ctx();
+    const f = c.datasets.identity_last.full as Record<string, unknown>;
+    f.partial = true;
+    f.note = '1 folder(s) could not be read by the Bosun account, so they were not checked';
+    const kv = sectionKv('Full check');
     const complete = kv.items.find(i => i.label === 'Result' && i.value === 'Complete')!;
     const partial = kv.items.find(i => i.label === 'Result' && i.value?.startsWith('Partial'))!;
     expect(evalCond(complete.when!, c)).toBe(false);
     expect(evalCond(partial.when!, c)).toBe(true);
     type NoticeBlock = Extract<Block, { type: 'notice' }>;
-    const noMismatch = identity().find(b => b.type === 'notice' && (b as NoticeBlock).text === 'No mismatches found.') as NoticeBlock;
-    expect(evalCond(noMismatch.when!, c)).toBe(false);
-    const warning = identity().find(b => b.type === 'notice' && (b as NoticeBlock).level === 'warning') as NoticeBlock;
+    const warning = section('Full check').blocks.find(b => b.type === 'notice' && (b as NoticeBlock).level === 'warning') as NoticeBlock;
     expect(evalCond(warning.when!, c)).toBe(true);
     expect(fillTemplate(warning.text, c)).toContain('could not be read');
+  });
+
+  it('explains unreadable volume folders and containers with no writable folders', () => {
+    const c = ctx();
+    const f = c.datasets.identity_last.full as Record<string, unknown>;
+    const text = (title: string, prefix: string) => section(title).blocks.find(b => b.type === 'text' && b.text.startsWith(prefix))!;
+    const unreadable = text('Full check', "Bosun's account cannot read");
+    const noFolders = text('Full check', 'This container has no writable folders to check.');
+    f.allUnreadable = true;
+    f.partial = true;
+    expect(evalCond(unreadable.when!, c)).toBe(true);
+    expect(evalCond(noFolders.when!, c)).toBe(false);
+    f.allUnreadable = false;
+    f.partial = false;
+    f.noFolders = true;
+    expect(evalCond(unreadable.when!, c)).toBe(false);
+    expect(evalCond(noFolders.when!, c)).toBe(true);
+    const kv = sectionKv('Full check');
+    const complete = kv.items.find(i => i.label === 'Result' && i.value === 'Complete')!;
+    const empty = kv.items.find(i => i.label === 'Result' && i.value === 'No writable folders to check')!;
+    expect(evalCond(complete.when!, c)).toBe(false);
+    expect(evalCond(empty.when!, c)).toBe(true);
+    type NoticeBlock = Extract<Block, { type: 'notice' }>;
+    const warning = section('Full check').blocks.find(b => b.type === 'notice' && (b as NoticeBlock).level === 'warning') as NoticeBlock;
+    expect(evalCond(warning.when!, c)).toBe(false);
   });
 
   it('serves the counts and times to docker.view, and the example paths to docker.manage', () => {

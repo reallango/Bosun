@@ -152,8 +152,21 @@ scan is not missed next time. A capped or partial scan does not advance the mark
 - At most 25 example paths are kept, each at most 500 characters, with control characters escaped. The counts cover the
   entries examined.
 
-The last result is saved as `$HOME/.bosun/identity/<container>.last.json` (mode 0600) so the panel and the list badge can
-show it without scanning again.
+### Results and the badge
+
+- A full check writes `$HOME/.bosun/identity/<container>.last.full.json`; a quick check writes
+  `<container>.last.quick.json` (both mode 0600, written atomically). A quick check never replaces a full result, so a
+  quick check that finds nothing new cannot hide old mismatches. A result from before this split (`<container>.last.json`)
+  is read as the quick one when no quick file exists.
+- If a full result exists, the badge shows its count and time, for example
+  `3 mismatches, full check 2026-12-18 06:20`. If a newer quick result has mismatches, `+2 new since` is added; a newer
+  quick result with none does not change the full count.
+- If only a quick result exists, the badge says `2 new mismatches` or
+  `no new mismatches (new files only; run a full check to look at older files)`. It never says "identity OK" for a
+  quick-only result.
+- "identity OK" means the newest full check is complete, not partial, found no mismatches, and any newer quick check also
+  found none. The panel shows the full and quick blocks separately, each with its timestamp, counts and note.
+- Never checked: "not checked yet".
 
 ### When it runs
 
@@ -175,9 +188,13 @@ manual.
 
 - A private file such as a secret key can legitimately be `0600` where the rule expects `0664`; that is a "narrower" mode
   mismatch, not a problem.
-- A named volume's `Mountpoint` is usually under `/var/lib/docker/volumes`, which Bosun's service account may not be able
-  to read. The check reports that root as unreadable instead of claiming it is clean. A bind mount with restrictive modes
-  behaves the same way; the panel and the badge say the check was partial.
+- Named volumes are not readable by Bosun's non-root service account: their `Mountpoint` lives under
+  `/var/lib/docker/volumes`, and `/var/lib/docker` is root-only. The check keeps the volume root and reports it as
+  unreadable (badge "can't check", panel explains it) instead of claiming it is clean. Bind mounts are the supported case;
+  a bind source whose parent is not traversable is reported the same way. On Unraid Bosun runs as root, so `appdata` and
+  the user shares are readable.
+- A container with no writable bind or volume mounts is not "identity OK": the result sets `"noFolders": true`, the note
+  says "this container has no writable folders to check", and the badge says "no folders to check".
 - On Unraid, user shares sit on a FUSE layer (`/mnt/user/...`): some ownership and permissions you see are the share's,
   not the container's. A container that writes through `/mnt/user` may look wrong even when it writes correctly; check the
   disk path (`/mnt/disk...`) when you need certainty.

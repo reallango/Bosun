@@ -107,7 +107,8 @@ const write = (file: string, mode: number) => {
   fs.writeFileSync(file, 'x');
   fs.chmodSync(file, mode);
 };
-const lastFile = () => path.join(home, '.bosun', 'identity', 'web.last.json');
+const lastFile = () => path.join(home, '.bosun', 'identity', 'web.last.full.json');
+const quickFile = () => path.join(home, '.bosun', 'identity', 'web.last.quick.json');
 const markerFile = () => path.join(home, '.bosun', 'identity', 'web.marker');
 
 describe.skipIf(!hasSh)('file identity audit', () => {
@@ -302,8 +303,9 @@ describe.skipIf(!hasSh)('file identity audit', () => {
   it('says when there is no writable folder to scan', () => {
     fake({ mounts: '' });
     const j = audit('quick');
-    expect(j).toMatchObject({ roots: [], examined: 0, complete: true });
-    expect(j.note).toContain('no writable folders to scan');
+    expect(j).toMatchObject({ roots: [], unreadable: [], examined: 0, complete: true, partial: false, noFolders: true });
+    expect(j.note).toBe('this container has no writable folders to check');
+    expect(j.message).toContain('no writable folders to check');
     expect(fs.existsSync(markerFile())).toBe(true);
   });
 
@@ -313,6 +315,32 @@ describe.skipIf(!hasSh)('file identity audit', () => {
     fs.chmodSync(d, 0o000);
     return d;
   };
+
+  it.skipIf(isRoot)('keeps a named volume Mountpoint that this account cannot read and calls it unreadable', () => {
+    const v = unreadableDir();
+    fake({ mounts: mount('volume', 'data', '', '/data'), volume: v });
+    const j = audit('full');
+    expect(j).toMatchObject({
+      complete: true, partial: true, allUnreadable: true, noFolders: false, examined: 0,
+      roots: [v], unreadable: [v],
+    });
+    expect(j.note).toContain('1 folder(s) could not be read');
+    expect(fs.existsSync(markerFile())).toBe(false);
+  });
+
+  it.skipIf(isRoot)('keeps a bind source under an untraversable parent and calls it unreadable', () => {
+    const parent = path.join(root, 'locked-parent');
+    const src = path.join(parent, 'data');
+    fs.mkdirSync(src, { recursive: true });
+    fs.chmodSync(parent, 0o000);
+    fake({ mounts: mount('bind', '', src, '/data') });
+    const j = audit('full');
+    expect(j).toMatchObject({
+      complete: true, partial: true, allUnreadable: true, noFolders: false, examined: 0,
+      roots: [src], unreadable: [src],
+    });
+    expect(fs.existsSync(markerFile())).toBe(false);
+  });
 
   it.skipIf(isRoot)('reports every root it cannot read, advances no marker and marks the result partial', () => {
     const d = unreadableDir();
@@ -361,6 +389,21 @@ describe.skipIf(!hasSh)('file identity audit', () => {
     expect(fs.existsSync(markerFile())).toBe(false);
   });
 
+  it('treats BusyBox timeout exit 143 as the wall limit and keeps its message out of find.err', () => {
+    const d = dataDir();
+    write(path.join(d, 'a'), 0o666);
+    fs.writeFileSync(path.join(bin, 'timeout'), `#!/bin/sh
+case "$*" in *true*) exit 0 ;; esac
+printf 'Terminated\n' >&2
+exit 143
+`, { mode: 0o755 });
+    fake({ mounts: mount('bind', '', d, '/data') });
+    const j = audit('full', { BOSUN_IDENTITY_WALL_SEC: '1' });
+    expect(j).toMatchObject({ complete: false, partial: false });
+    expect(j.note).toContain('stopped at the time limit');
+    expect(fs.existsSync(markerFile())).toBe(false);
+  });
+
   it('starts a quick check in the background after a stop, and does not wait for it', () => {
     const d = dataDir();
     write(path.join(d, 'a'), 0o666);
@@ -377,8 +420,8 @@ describe.skipIf(!hasSh)('file identity audit', () => {
     const deadline = Date.now() + 8000;
     while (!fs.existsSync(done) && Date.now() < deadline) spawnSync('sleep', ['0.1']);
     expect(fs.existsSync(done)).toBe(true);
-    expect(fs.existsSync(lastFile())).toBe(true);
-    const j = JSON.parse(fs.readFileSync(lastFile(), 'utf8'));
+    expect(fs.existsSync(quickFile())).toBe(true);
+    const j = JSON.parse(fs.readFileSync(quickFile(), 'utf8'));
     expect(j.mode).toBe('quick');
     expect(j.counts.mode).toBeGreaterThan(0);
   });
@@ -388,21 +431,21 @@ describe.skipIf(!hasSh)('file identity audit', () => {
     fake({ mounts: mount('bind', '', d, '/data') });
     run('control.sh', { name: 'web', op: 'stop' }, { BOSUN_IDENTITY_NO_AUTO: '1' });
     spawnSync('sleep', ['0.5']);
-    expect(fs.existsSync(lastFile())).toBe(false);
+    expect(fs.existsSync(quickFile())).toBe(false);
   });
 
   it('does not start a check for start, or for a container without an identity', () => {
     const d = dataDir();
     fake({ mounts: mount('bind', '', d, '/data') });
     run('control.sh', { name: 'web', op: 'start' });
-    expect(fs.existsSync(lastFile())).toBe(false);
+    expect(fs.existsSync(quickFile())).toBe(false);
     fake({ uid: '', gid: '', mounts: mount('bind', '', d, '/data') });
     const done = path.join(home, 'done');
     run('control.sh', { name: 'web', op: 'restart' }, { BOSUN_IDENTITY_NO_AUTO: '0', BOSUN_IDENTITY_DONE: done });
     const deadline = Date.now() + 8000;
     while (!fs.existsSync(done) && Date.now() < deadline) spawnSync('sleep', ['0.1']);
     expect(fs.existsSync(done)).toBe(true);
-    expect(fs.existsSync(lastFile())).toBe(false);
+    expect(fs.existsSync(quickFile())).toBe(false);
   });
 });
 
@@ -420,13 +463,32 @@ describe('the identity datasets', () => {
     expect(l.hasLast).toBe(true);
     expect(l.expected).toMatchObject({ uid: 4242, gid: GID, umask: '002', mode: 'env', preset: 'unraid' });
     // The mount root itself and the file inside it both belong to the test user, not 4242.
-    expect(l.last.counts.owner).toBe(2);
-    expect(l.last.complete).toBe(true);
-    expect(l.last.partial).toBe(false);
-    expect(l.last.checkedAt).toMatch(/^\d{4}-\d\d-\d\dT/);
+    expect(l.full.counts.owner).toBe(2);
+    expect(l.full.complete).toBe(true);
+    expect(l.full.partial).toBe(false);
+    expect(l.full.checkedAt).toMatch(/^\d{4}-\d\d-\d\dT/);
+    expect(l.quick).toBeNull();
     const e = examples();
     expect(e.examples).toHaveLength(2);
     expect(e.examples).toContainEqual(expect.objectContaining({ path: path.join(d, 'a'), kinds: expect.arrayContaining(['owner']) }));
+  });
+
+  it('keeps the full result when a newer quick check finds nothing new', () => {
+    const d = dataDir();
+    write(path.join(d, 'a'), 0o664);
+    fake({ uid: '4242', mounts: mount('bind', '', d, '/data') });
+    const f = audit('full');
+    expect(f.counts.total).toBeGreaterThan(0);
+    const q = audit('quick');
+    expect(q.counts.total).toBe(0);
+    expect(fs.existsSync(lastFile())).toBe(true);
+    expect(fs.existsSync(quickFile())).toBe(true);
+    expect(fs.statSync(lastFile()).mode & 0o777).toBe(0o600);
+    expect(fs.statSync(quickFile()).mode & 0o777).toBe(0o600);
+    const l = last();
+    expect(l.full.counts.total).toBe(f.counts.total);
+    expect(l.quick.counts.total).toBe(0);
+    expect(examples().examples.length).toBeGreaterThan(0);
   });
 
   it('passes a partial last result through to the panel', () => {
@@ -435,21 +497,37 @@ describe('the identity datasets', () => {
     fs.mkdirSync(state, { recursive: true });
     fs.writeFileSync(path.join(state, 'web.last.json'), JSON.stringify({
       checkedAt: '2026-12-17T08:00:00Z', mode: 'quick', complete: true, partial: true,
+      allUnreadable: true, noFolders: false,
       elapsedMs: 5, examined: 2, counts: { owner: 0, group: 0, mode: 0, total: 0 },
       note: '1 folder(s) could not be read by the Bosun account, so they were not checked',
     }));
     const l = last();
-    expect(l.last).toMatchObject({ partial: true, complete: true });
-    expect(l.last.note).toContain('could not be read');
+    expect(l.quick).toMatchObject({ partial: true, complete: true, allUnreadable: true, noFolders: false });
+    expect(l.quick.note).toContain('could not be read');
+  });
+
+  it('passes a no-folders last result through to the panel', () => {
+    fake({});
+    const state = path.join(home, '.bosun', 'identity');
+    fs.mkdirSync(state, { recursive: true });
+    fs.writeFileSync(path.join(state, 'web.last.json'), JSON.stringify({
+      checkedAt: '2026-12-17T08:00:00Z', mode: 'quick', complete: true, partial: false,
+      allUnreadable: false, noFolders: true,
+      elapsedMs: 1, examined: 0, counts: { owner: 0, group: 0, mode: 0, total: 0 },
+      note: 'this container has no writable folders to check',
+    }));
+    const l = last();
+    expect(l.quick).toMatchObject({ noFolders: true, allUnreadable: false, complete: true });
+    expect(l.quick.note).toContain('no writable folders');
   });
 
   it('says a container without an identity has none, and one with an identity but no check has no result', () => {
     fake({ uid: '', gid: '' });
     const none = last();
-    expect(none).toMatchObject({ hasIdentity: false, hasLast: false });
+    expect(none).toMatchObject({ hasIdentity: false, hasLast: false, full: null, quick: null });
     fake({ mounts: mount('bind', '', dataDir(), '/data') });
     const unchecked = last();
-    expect(unchecked).toMatchObject({ hasIdentity: true, hasLast: false });
+    expect(unchecked).toMatchObject({ hasIdentity: true, hasLast: false, full: null, quick: null });
     expect(examples().examples).toEqual([]);
   });
 });

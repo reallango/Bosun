@@ -41,19 +41,61 @@ describe('Docker package scripts', () => {
     expect(r.stderr).toMatch(/Docker is not available/);
   });
 
-  it.skipIf(!hasSh)('the identity badge says when some or all folders could not be read', () => {
+  it.skipIf(!hasSh)('the identity badge separates full and quick checks, and never says OK for a quick-only result', () => {
     const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bosun-badge-'));
     const state = path.join(home, '.bosun', 'identity');
     fs.mkdirSync(state, { recursive: true });
-    const last = path.join(state, 'web.last.json');
+    const fullf = path.join(state, 'web.last.full.json');
+    const quickf = path.join(state, 'web.last.quick.json');
+    const legacyf = path.join(state, 'web.last.json');
     fake(`case "$1" in ps) echo '{"Names":"web","IdentityUid":"99","IdentityGid":"100"}' ;; esac`);
     const badge = () => JSON.parse(run('ps.sh', {}, { HOME: home }).stdout.trim()).Identity;
-    fs.writeFileSync(last, JSON.stringify({ counts: { total: 0 }, complete: true, partial: true, allUnreadable: false }));
+    const clear = () => { for (const f of [fullf, quickf, legacyf]) fs.rmSync(f, { force: true }); };
+    const result = (total: number, checkedAt: string, extra: Record<string, unknown> = {}) => JSON.stringify({
+      checkedAt, complete: true, partial: false, allUnreadable: false, noFolders: false,
+      counts: { total }, ...extra,
+    });
+    clear();
+    expect(badge()).toBe('not checked yet');
+    fs.writeFileSync(legacyf, result(0, '2026-12-18T06:20:00Z'));
+    expect(badge()).toBe('no new mismatches (new files only; run a full check to look at older files)');
+    fs.writeFileSync(legacyf, result(2, '2026-12-18T06:20:00Z'));
+    expect(badge()).toBe('2 new mismatches');
+    clear();
+    fs.writeFileSync(quickf, result(0, '2026-12-18T07:00:00Z'));
+    expect(badge()).toBe('no new mismatches (new files only; run a full check to look at older files)');
+    fs.writeFileSync(quickf, result(0, '2026-12-18T07:00:00Z', { partial: true }));
     expect(badge()).toBe('could not check all folders');
-    fs.writeFileSync(last, JSON.stringify({ counts: { total: 0 }, complete: true, partial: true, allUnreadable: true }));
+    fs.writeFileSync(quickf, result(0, '2026-12-18T07:00:00Z', { noFolders: true }));
+    expect(badge()).toBe('no folders to check');
+    fs.writeFileSync(quickf, result(0, '2026-12-18T07:00:00Z', { allUnreadable: true }));
     expect(badge()).toBe("can't check");
-    fs.writeFileSync(last, JSON.stringify({ counts: { total: 0 }, complete: true, partial: false, allUnreadable: false }));
+    clear();
+    fs.writeFileSync(fullf, result(3, '2026-12-18T06:20:00Z'));
+    expect(badge()).toBe('3 mismatches, full check 2026-12-18 06:20');
+    fs.writeFileSync(quickf, result(0, '2026-12-18T07:00:00Z'));
+    expect(badge()).toBe('3 mismatches, full check 2026-12-18 06:20');
+    fs.writeFileSync(quickf, result(2, '2026-12-18T07:00:00Z'));
+    expect(badge()).toBe('3 mismatches, full check 2026-12-18 06:20 +2 new since');
+    fs.writeFileSync(quickf, result(2, '2026-12-18T05:00:00Z'));
+    expect(badge()).toBe('3 mismatches, full check 2026-12-18 06:20');
+    clear();
+    fs.writeFileSync(fullf, result(0, '2026-12-18T06:20:00Z'));
     expect(badge()).toBe('identity OK');
+    fs.writeFileSync(quickf, result(0, '2026-12-18T07:00:00Z'));
+    expect(badge()).toBe('identity OK');
+    fs.writeFileSync(quickf, result(2, '2026-12-18T07:00:00Z'));
+    expect(badge()).toBe('0 mismatches, full check 2026-12-18 06:20 +2 new since');
+    fs.writeFileSync(quickf, result(0, '2026-12-18T07:00:00Z', { partial: true }));
+    expect(badge()).toBe('full check clean; new check incomplete');
+    fs.writeFileSync(fullf, result(0, '2026-12-18T06:20:00Z', { complete: false }));
+    expect(badge()).toBe('full check incomplete');
+    fs.writeFileSync(fullf, result(0, '2026-12-18T06:20:00Z', { partial: true }));
+    expect(badge()).toBe('could not check all folders');
+    fs.writeFileSync(fullf, result(0, '2026-12-18T06:20:00Z', { allUnreadable: true }));
+    expect(badge()).toBe("can't check");
+    fs.writeFileSync(fullf, result(0, '2026-12-18T06:20:00Z', { noFolders: true }));
+    expect(badge()).toBe('no folders to check');
     fs.rmSync(home, { recursive: true, force: true });
   });
 

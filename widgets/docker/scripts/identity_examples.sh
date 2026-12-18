@@ -7,9 +7,11 @@ name=$BOSUN_PARAM_name
 case "$name" in ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9_.-]*) fail 'invalid container name' ;; esac
 [ "${#name}" -le 128 ] || fail 'invalid container name'
 [ -n "${HOME:-}" ] || fail 'HOME is not set'
-lastf="$HOME/.bosun/identity/$name.last.json"
-examples='[]'
-[ ! -f "$lastf" ] || examples=$(awk '
+state="$HOME/.bosun/identity"
+# Prefer the full result (it looks at old files too), then the quick one, then a result written before the split.
+extract() {
+  [ -f "$1" ] || return 1
+  awk '
   {
     s = $0
     i = index(s, "\"examples\":[")
@@ -25,6 +27,15 @@ examples='[]'
     }
     print "[]"
   }
-' "$lastf" 2>/dev/null)
-case "$examples" in \[*\]) ;; *) examples='[]' ;; esac
+' "$1" 2>/dev/null
+}
+examples='[]'
+for f in "$state/$name.last.full.json" "$state/$name.last.quick.json" "$state/$name.last.json"; do
+  [ -f "$f" ] || continue
+  ex=$(extract "$f")
+  case "$ex" in \[*\]) ;; *) continue ;; esac
+  case "$ex" in '[]') continue ;; esac
+  examples=$ex
+  break
+done
 printf '{"container":"%s","examples":%s}\n' "$name" "$examples"

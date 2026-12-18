@@ -134,25 +134,73 @@ awk '
     post = substr(line, RSTART + RLENGTH)
     return pre post
   }
-  # The badge from the last saved check: no file means not checked yet; a complete scan with no mismatches is OK.
-  function identity_badge(name,   f, line, c, total, complete, partial, allun) {
-    if (name !~ /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/) return ""
-    f = ENVIRON["HOME"] "/.bosun/identity/" name ".last.json"
-    if ((getline line < f) <= 0) { close(f); return "not checked yet" }
-    close(f)
-    total = -1; complete = ""
-    if (match(line, /"counts":\{[^}]*\}/)) {
-      c = substr(line, RSTART, RLENGTH)
-      if (match(c, /"total":[0-9]+/)) total = substr(c, RSTART + 8, RLENGTH - 8) + 0
+  # The badge from the saved checks. A quick check only sees new writes, so it never hides an older full result.
+  function bget(s, key,   re, t) {
+    if (s == "") return ""
+    re = "\"" key "\":\"([^\"\\\\]|\\\\.)*\""
+    if (!match(s, re)) return ""
+    t = substr(s, RSTART, RLENGTH)
+    sub("^\"" key "\":\"", "", t)
+    sub(/"$/, "", t)
+    return t
+  }
+  function bbool(s, key,   re, t) {
+    if (s == "") return ""
+    re = "\"" key "\":(true|false)"
+    if (!match(s, re)) return ""
+    t = substr(s, RSTART, RLENGTH)
+    sub("^\"" key "\":", "", t)
+    return t
+  }
+  function btotal(s,   c) {
+    if (s == "") return -1
+    if (match(s, /"counts":\{[^}]*\}/)) {
+      c = substr(s, RSTART, RLENGTH)
+      if (match(c, /"total":[0-9]+/)) return substr(c, RSTART + 8, RLENGTH - 8) + 0
     }
-    if (match(line, /"complete":(true|false)/)) complete = substr(line, RSTART + 11, RLENGTH - 11)
-    if (match(line, /"partial":(true|false)/)) partial = substr(line, RSTART + 10, RLENGTH - 10)
-    if (match(line, /"allUnreadable":(true|false)/)) allun = substr(line, RSTART + 16, RLENGTH - 16)
-    if (total < 0) return "not checked yet"
-    if (total > 0) return total (total == 1 ? " mismatch" : " mismatches")
-    if (partial == "true") return allun == "true" ? "can\047t check" : "could not check all folders"
-    if (complete == "false") return "check incomplete"
-    return "identity OK"
+    return -1
+  }
+  function btime(s,   t) {
+    t = bget(s, "checkedAt")
+    if (t == "") return "unknown"
+    sub(/T/, " ", t)
+    sub(/:[0-9][0-9]Z?$/, "", t)
+    return t
+  }
+  function identity_badge(name,   home, qf, ff, lf, q, f, qt, ft, qc, fc, qp, fp, qa, fa, qn, fn, fts, qnew, suffix) {
+    if (name !~ /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/) return ""
+    home = ENVIRON["HOME"] "/.bosun/identity/"
+    qf = home name ".last.quick.json"; ff = home name ".last.full.json"; lf = home name ".last.json"
+    q = ""; f = ""
+    if ((getline q < qf) <= 0) q = ""
+    close(qf)
+    if (q == "") { if ((getline q < lf) <= 0) q = ""; close(lf) }
+    if ((getline f < ff) <= 0) f = ""
+    close(ff)
+    qt = btotal(q); if (qt < 0) q = ""
+    ft = btotal(f); if (ft < 0) f = ""
+    if (q == "" && f == "") return "not checked yet"
+    qnew = (q != "" && f != "" && bget(q, "checkedAt") > bget(f, "checkedAt"))
+    suffix = (qnew && qt > 0) ? " +" qt " new since" : ""
+    if (f != "") {
+      fc = bbool(f, "complete"); fp = bbool(f, "partial"); fa = bbool(f, "allUnreadable"); fn = bbool(f, "noFolders")
+      fts = btime(f)
+      if (fn == "true") return "no folders to check"
+      if (fa == "true") return "can\047t check"
+      if (ft > 0) return ft (ft == 1 ? " mismatch" : " mismatches") ", full check " fts (fc == "false" ? " (incomplete)" : fp == "true" ? " (partial)" : "") suffix
+      if (fc == "false") return "full check incomplete" suffix
+      if (fp == "true") return "could not check all folders" suffix
+      if (qnew && qt > 0) return "0 mismatches, full check " fts suffix
+      if (qnew && q != "" && (bbool(q, "complete") == "false" || bbool(q, "partial") == "true" || bbool(q, "allUnreadable") == "true" || bbool(q, "noFolders") == "true")) return "full check clean; new check incomplete"
+      return "identity OK"
+    }
+    qc = bbool(q, "complete"); qp = bbool(q, "partial"); qa = bbool(q, "allUnreadable"); qn = bbool(q, "noFolders")
+    if (qn == "true") return "no folders to check"
+    if (qa == "true") return "can\047t check"
+    if (qt > 0) return qt (qt == 1 ? " new mismatch" : " new mismatches")
+    if (qc == "false") return "quick check incomplete"
+    if (qp == "true") return "could not check all folders"
+    return "no new mismatches (new files only; run a full check to look at older files)"
   }
   {
     line = $0

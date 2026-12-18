@@ -8080,6 +8080,22 @@
                         }
                       },
                       {
+                        "type": "text",
+                        "text": "Not checked yet. Check new files now, or check everything to include files written before the identity was set.",
+                        "when": {
+                          "all": [
+                            {
+                              "field": "datasets.identity_last.hasIdentity",
+                              "equals": true
+                            },
+                            {
+                              "field": "datasets.identity_last.hasLast",
+                              "equals": false
+                            }
+                          ]
+                        }
+                      },
+                      {
                         "type": "kv",
                         "items": [
                           {
@@ -8142,94 +8158,14 @@
                               "field": "datasets.identity_last.hasIdentity",
                               "equals": true
                             }
-                          },
-                          {
-                            "label": "Last check",
-                            "value": "{datasets.identity_last.last.checkedAt}",
-                            "format": "ago",
-                            "when": {
-                              "field": "datasets.identity_last.hasLast",
-                              "equals": true
-                            }
-                          },
-                          {
-                            "label": "Check",
-                            "value": "{datasets.identity_last.last.mode}",
-                            "format": "text",
-                            "when": {
-                              "field": "datasets.identity_last.hasLast",
-                              "equals": true
-                            }
-                          },
-                          {
-                            "label": "Entries examined",
-                            "value": "{datasets.identity_last.last.examined}",
-                            "format": "text",
-                            "when": {
-                              "field": "datasets.identity_last.hasLast",
-                              "equals": true
-                            }
-                          },
-                          {
-                            "label": "Result",
-                            "value": "Complete",
-                            "format": "text",
-                            "when": {
-                              "all": [
-                                {
-                                  "field": "datasets.identity_last.hasLast",
-                                  "equals": true
-                                },
-                                {
-                                  "field": "datasets.identity_last.last.complete",
-                                  "equals": true
-                                },
-                                {
-                                  "field": "datasets.identity_last.last.partial",
-                                  "equals": false
-                                }
-                              ]
-                            }
-                          },
-                          {
-                            "label": "Result",
-                            "value": "Stopped at the limit",
-                            "format": "text",
-                            "when": {
-                              "all": [
-                                {
-                                  "field": "datasets.identity_last.hasLast",
-                                  "equals": true
-                                },
-                                {
-                                  "field": "datasets.identity_last.last.complete",
-                                  "equals": false
-                                }
-                              ]
-                            }
-                          },
-                          {
-                            "label": "Result",
-                            "value": "Partial: some folders could not be read",
-                            "format": "text",
-                            "when": {
-                              "all": [
-                                {
-                                  "field": "datasets.identity_last.hasLast",
-                                  "equals": true
-                                },
-                                {
-                                  "field": "datasets.identity_last.last.partial",
-                                  "equals": true
-                                }
-                              ]
-                            }
                           }
                         ]
                       },
                       {
-                        "type": "text",
-                        "text": "Not checked yet. Check new files now, or check everything to include files written before the identity was set.",
+                        "type": "section",
+                        "title": "Full check",
+                        "defaultOpen": true,
+                        "badges": [],
                         "when": {
                           "all": [
                             {
@@ -8237,98 +8173,265 @@
                               "equals": true
                             },
                             {
-                              "field": "datasets.identity_last.hasLast",
-                              "equals": false
-                            }
-                          ]
-                        }
-                      },
-                      {
-                        "type": "notice",
-                        "level": "warning",
-                        "text": "{datasets.identity_last.last.note}",
-                        "when": {
-                          "all": [
-                            {
-                              "field": "datasets.identity_last.hasLast",
-                              "equals": true
-                            },
-                            {
-                              "field": "datasets.identity_last.last.note",
+                              "field": "datasets.identity_last.full.checkedAt",
                               "exists": true
                             }
                           ]
-                        }
-                      },
-                      {
-                        "type": "stat",
-                        "items": [
+                        },
+                        "blocks": [
                           {
-                            "label": "Owner",
-                            "value": "{datasets.identity_last.last.counts.owner}",
-                            "tone": {
-                              "danger": {
-                                "field": "datasets.identity_last.last.counts.owner",
-                                "gt": 0
+                            "type": "kv",
+                            "items": [
+                              {
+                                "label": "Checked",
+                                "value": "{datasets.identity_last.full.checkedAt}",
+                                "format": "ago"
+                              },
+                              {
+                                "label": "Entries examined",
+                                "value": "{datasets.identity_last.full.examined}",
+                                "format": "text"
+                              },
+                              {
+                                "label": "Result",
+                                "value": "Complete",
+                                "format": "text",
+                                "when": {
+                                  "all": [
+                                    {
+                                      "field": "datasets.identity_last.full.complete",
+                                      "equals": true
+                                    },
+                                    {
+                                      "field": "datasets.identity_last.full.partial",
+                                      "equals": false
+                                    },
+                                    {
+                                      "field": "datasets.identity_last.full.noFolders",
+                                      "equals": false
+                                    }
+                                  ]
+                                }
+                              },
+                              {
+                                "label": "Result",
+                                "value": "Stopped at the time limit",
+                                "format": "text",
+                                "when": {
+                                  "field": "datasets.identity_last.full.complete",
+                                  "equals": false
+                                }
+                              },
+                              {
+                                "label": "Result",
+                                "value": "Partial: some folders could not be read",
+                                "format": "text",
+                                "when": {
+                                  "field": "datasets.identity_last.full.partial",
+                                  "equals": true
+                                }
+                              },
+                              {
+                                "label": "Result",
+                                "value": "No writable folders to check",
+                                "format": "text",
+                                "when": {
+                                  "field": "datasets.identity_last.full.noFolders",
+                                  "equals": true
+                                }
+                              },
+                              {
+                                "label": "Owner",
+                                "value": "{datasets.identity_last.full.counts.owner}",
+                                "format": "text"
+                              },
+                              {
+                                "label": "Group",
+                                "value": "{datasets.identity_last.full.counts.group}",
+                                "format": "text"
+                              },
+                              {
+                                "label": "Mode",
+                                "value": "{datasets.identity_last.full.counts.mode}",
+                                "format": "text"
+                              },
+                              {
+                                "label": "Mismatched files",
+                                "value": "{datasets.identity_last.full.counts.total}",
+                                "format": "text"
                               }
+                            ]
+                          },
+                          {
+                            "type": "text",
+                            "text": "Bosun's account cannot read this container's volume folders. Named Docker volumes live under /var/lib/docker, which only root can read.",
+                            "when": {
+                              "field": "datasets.identity_last.full.allUnreadable",
+                              "equals": true
                             }
                           },
                           {
-                            "label": "Group",
-                            "value": "{datasets.identity_last.last.counts.group}",
-                            "tone": {
-                              "danger": {
-                                "field": "datasets.identity_last.last.counts.group",
-                                "gt": 0
-                              }
+                            "type": "text",
+                            "text": "This container has no writable folders to check.",
+                            "when": {
+                              "field": "datasets.identity_last.full.noFolders",
+                              "equals": true
                             }
                           },
                           {
-                            "label": "Mode",
-                            "value": "{datasets.identity_last.last.counts.mode}",
-                            "tone": {
-                              "danger": {
-                                "field": "datasets.identity_last.last.counts.mode",
-                                "gt": 0
-                              }
-                            }
-                          },
-                          {
-                            "label": "Mismatched files",
-                            "value": "{datasets.identity_last.last.counts.total}",
-                            "tone": {
-                              "danger": {
-                                "field": "datasets.identity_last.last.counts.total",
-                                "gt": 0
-                              }
+                            "type": "notice",
+                            "level": "warning",
+                            "text": "{datasets.identity_last.full.note}",
+                            "when": {
+                              "all": [
+                                {
+                                  "field": "datasets.identity_last.full.note",
+                                  "exists": true
+                                },
+                                {
+                                  "field": "datasets.identity_last.full.noFolders",
+                                  "equals": false
+                                }
+                              ]
                             }
                           }
-                        ],
-                        "when": {
-                          "field": "datasets.identity_last.hasLast",
-                          "equals": true
-                        }
+                        ]
                       },
                       {
-                        "type": "notice",
-                        "level": "info",
-                        "text": "No mismatches found.",
+                        "type": "section",
+                        "title": "Quick check (new files only)",
+                        "defaultOpen": true,
+                        "badges": [],
                         "when": {
                           "all": [
                             {
-                              "field": "datasets.identity_last.hasLast",
+                              "field": "datasets.identity_last.hasIdentity",
                               "equals": true
                             },
                             {
-                              "field": "datasets.identity_last.last.counts.total",
-                              "equals": 0
-                            },
-                            {
-                              "field": "datasets.identity_last.last.partial",
-                              "equals": false
+                              "field": "datasets.identity_last.quick.checkedAt",
+                              "exists": true
                             }
                           ]
-                        }
+                        },
+                        "blocks": [
+                          {
+                            "type": "kv",
+                            "items": [
+                              {
+                                "label": "Checked",
+                                "value": "{datasets.identity_last.quick.checkedAt}",
+                                "format": "ago"
+                              },
+                              {
+                                "label": "Entries examined",
+                                "value": "{datasets.identity_last.quick.examined}",
+                                "format": "text"
+                              },
+                              {
+                                "label": "Result",
+                                "value": "Complete",
+                                "format": "text",
+                                "when": {
+                                  "all": [
+                                    {
+                                      "field": "datasets.identity_last.quick.complete",
+                                      "equals": true
+                                    },
+                                    {
+                                      "field": "datasets.identity_last.quick.partial",
+                                      "equals": false
+                                    },
+                                    {
+                                      "field": "datasets.identity_last.quick.noFolders",
+                                      "equals": false
+                                    }
+                                  ]
+                                }
+                              },
+                              {
+                                "label": "Result",
+                                "value": "Stopped at the time limit",
+                                "format": "text",
+                                "when": {
+                                  "field": "datasets.identity_last.quick.complete",
+                                  "equals": false
+                                }
+                              },
+                              {
+                                "label": "Result",
+                                "value": "Partial: some folders could not be read",
+                                "format": "text",
+                                "when": {
+                                  "field": "datasets.identity_last.quick.partial",
+                                  "equals": true
+                                }
+                              },
+                              {
+                                "label": "Result",
+                                "value": "No writable folders to check",
+                                "format": "text",
+                                "when": {
+                                  "field": "datasets.identity_last.quick.noFolders",
+                                  "equals": true
+                                }
+                              },
+                              {
+                                "label": "Owner",
+                                "value": "{datasets.identity_last.quick.counts.owner}",
+                                "format": "text"
+                              },
+                              {
+                                "label": "Group",
+                                "value": "{datasets.identity_last.quick.counts.group}",
+                                "format": "text"
+                              },
+                              {
+                                "label": "Mode",
+                                "value": "{datasets.identity_last.quick.counts.mode}",
+                                "format": "text"
+                              },
+                              {
+                                "label": "Mismatched files",
+                                "value": "{datasets.identity_last.quick.counts.total}",
+                                "format": "text"
+                              }
+                            ]
+                          },
+                          {
+                            "type": "text",
+                            "text": "Bosun's account cannot read this container's volume folders. Named Docker volumes live under /var/lib/docker, which only root can read.",
+                            "when": {
+                              "field": "datasets.identity_last.quick.allUnreadable",
+                              "equals": true
+                            }
+                          },
+                          {
+                            "type": "text",
+                            "text": "This container has no writable folders to check.",
+                            "when": {
+                              "field": "datasets.identity_last.quick.noFolders",
+                              "equals": true
+                            }
+                          },
+                          {
+                            "type": "notice",
+                            "level": "warning",
+                            "text": "{datasets.identity_last.quick.note}",
+                            "when": {
+                              "all": [
+                                {
+                                  "field": "datasets.identity_last.quick.note",
+                                  "exists": true
+                                },
+                                {
+                                  "field": "datasets.identity_last.quick.noFolders",
+                                  "equals": false
+                                }
+                              ]
+                            }
+                          }
+                        ]
                       },
                       {
                         "type": "text",
