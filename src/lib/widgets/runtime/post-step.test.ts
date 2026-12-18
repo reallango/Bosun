@@ -170,6 +170,18 @@ describe('runPostStep', () => {
     expect(result?.audit).toMatchObject({ script: 'apply_ownership', failed: 1, warning: expect.stringContaining('Ownership was not applied') });
   });
 
+  it('does not drop a warning when the post script reports skipped', async () => {
+    stored({ ownershipMode: 'custom', ownerUser: 'ghostuser' });
+    runScript.mockResolvedValue({
+      success: true, exitCode: 0, stderr: '',
+      stdout: JSON.stringify({ ok: true, skipped: true, warning: 'Ownership was not applied: the user "ghostuser" does not exist on this host' }) + '\n',
+    });
+    const result = await runPostStep({ serverId: 's1', loaded, action, success: true, stdout: '{"touched":["/a"]}' });
+    expect(result?.warning).toBe('Ownership was not applied: the user "ghostuser" does not exist on this host');
+    expect(appendPostMessage('Created file g.txt', result))
+      .toBe('Created file g.txt. Ownership was not applied: the user "ghostuser" does not exist on this host');
+  });
+
   it('turns a crashed post script into a warning', async () => {
     stored({ ownershipMode: 'custom' });
     runScript.mockResolvedValue({ success: false, exitCode: 1, stderr: 'ERROR: chmod failed\n', stdout: '' });

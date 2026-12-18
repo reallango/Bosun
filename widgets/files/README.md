@@ -83,7 +83,9 @@ value; only absent keys take the new default.
 - Owner and group names must match `^[A-Za-z0-9_.-]{1,32}$`; modes must be 3 or 4 octal digits. The setuid bit
   (`4xxx`, `5xxx`, `6xxx`, `7xxx`) is refused. Setgid and sticky are allowed on folders only.
 - The audit entry records the counts, owner, group and modes, never file contents.
-- If sudo, the user or the group is missing, the write still succeeds and the result carries a clear warning such as
+- A custom owner and group are looked up on the host before any item is touched, so a typo is reported once instead
+  of once per file. If sudo, the user or the group is missing, the write still succeeds, the permissions the account
+  can change are still applied, and the result carries a clear warning such as
   `Created file g.txt. Ownership was not applied: the user "ghostuser" does not exist on this host.`
 
 ### Windows

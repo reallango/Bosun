@@ -1104,22 +1104,32 @@ run_sh "$BIN/apply_ownership.sh" > "$OUT/own-jail.json" 2> "$OUT/own-jail.err"; 
 after=$(wc -l < "$BOSUN_TEST_SUDO_LOG" | tr -d ' ')
 [ "$before" = "$after" ] || fail_now 'own-jail touched a path outside the jail'
 
+# A user and group that the host really cannot resolve: the test asserts this with the real commands before it relies on
+# the script's warning. (No stub answers these lookups.)
+GHOST_USER=ghostuser
+if getent passwd "$GHOST_USER" >/dev/null 2>&1 || id "$GHOST_USER" >/dev/null 2>&1; then fail_now "$GHOST_USER exists on this host"; fi
+GHOST_GROUP=ghostgroup
+if getent group "$GHOST_GROUP" >/dev/null 2>&1 || grep -q "^$GHOST_GROUP:" /etc/group 2>/dev/null; then fail_now "$GHOST_GROUP exists on this host"; fi
+
 # a missing user is a warning, not a failed write; the mode this account can set is still applied
 printf 'missing\n' > "$ROOT/own/missing-user.txt"; chmod 600 "$ROOT/own/missing-user.txt"
-BOSUN_PARAM_ownerUser=nosuchuser-xyz; export BOSUN_PARAM_ownerUser
+BOSUN_PARAM_ownerUser="$GHOST_USER"; export BOSUN_PARAM_ownerUser
 BOSUN_PARAM_touched="$(b64_path "$ROOT/own/missing-user.txt")"; export BOSUN_PARAM_touched
 run_sh "$BIN/apply_ownership.sh" > "$OUT/own-missing-user.json" 2> "$OUT/own-missing-user.err"; check own-missing-user 0 $?
-grep -q '"warning":"Ownership was not applied: the user \\"nosuchuser-xyz\\" does not exist on this host' "$OUT/own-missing-user.json" || fail_now 'own-missing-user warning'
+grep -Fq "Ownership was not applied: the user" "$OUT/own-missing-user.json" && grep -Fq "$GHOST_USER" "$OUT/own-missing-user.json" || fail_now 'own-missing-user warning'
 [ "$(stat -c '%a' "$ROOT/own/missing-user.txt" 2>/dev/null || stat -f '%Lp' "$ROOT/own/missing-user.txt")" = 640 ] || fail_now 'own-missing-user mode'
 BOSUN_PARAM_ownerUser="$me"; export BOSUN_PARAM_ownerUser
 
 # a missing group is a warning too, and the mode is still applied
 printf 'missing group\n' > "$ROOT/own/missing-group.txt"; chmod 600 "$ROOT/own/missing-group.txt"
-BOSUN_PARAM_ownerGroup=nosuchgroup-xyz; export BOSUN_PARAM_ownerGroup
+BOSUN_PARAM_ownerGroup="$GHOST_GROUP"; export BOSUN_PARAM_ownerGroup
 BOSUN_PARAM_fileMode=0600; export BOSUN_PARAM_fileMode
 BOSUN_PARAM_touched="$(b64_path "$ROOT/own/missing-group.txt")"; export BOSUN_PARAM_touched
+before=$(grep -c '^chown ' "$BOSUN_TEST_SUDO_LOG" 2>/dev/null || true)
 run_sh "$BIN/apply_ownership.sh" > "$OUT/own-missing-group.json" 2> "$OUT/own-missing-group.err"; check own-missing-group 0 $?
-grep -q '"warning":"Ownership was not applied: the group \\"nosuchgroup-xyz\\" does not exist on this host' "$OUT/own-missing-group.json" || fail_now 'own-missing-group warning'
+after=$(grep -c '^chown ' "$BOSUN_TEST_SUDO_LOG" 2>/dev/null || true)
+[ "$before" = "$after" ] || fail_now 'own-missing-group attempted chown'
+grep -Fq "Ownership was not applied: the group" "$OUT/own-missing-group.json" && grep -Fq "$GHOST_GROUP" "$OUT/own-missing-group.json" || fail_now 'own-missing-group warning'
 [ "$(stat -c '%a' "$ROOT/own/missing-group.txt" 2>/dev/null || stat -f '%Lp' "$ROOT/own/missing-group.txt")" = 600 ] || fail_now 'own-missing-group mode'
 BOSUN_PARAM_ownerGroup="$grp"; export BOSUN_PARAM_ownerGroup
 

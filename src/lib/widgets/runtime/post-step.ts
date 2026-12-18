@@ -195,16 +195,22 @@ export async function runPostStep(input: PostStepInput): Promise<PostStepResult 
         warning = `Ownership was not applied: ${detail.slice(0, 240)}`;
         return { message: warning, warning, audit: auditOf(post.script, null, { ...extra, ...totals, error: detail.slice(0, 240) }) };
       }
-      if (!body || body.skipped === true) continue;
-      skippedAll = false;
-      first ??= body;
-      applied = applied || body.applied === true;
-      for (const [key, value] of Object.entries(body)) {
-        if (typeof value === 'number' && Number.isFinite(value) && value > 0) totals[key] = (totals[key] ?? 0) + Math.floor(value);
-        else if (typeof value === 'boolean') flags[key] = (flags[key] ?? false) || value;
+      if (!body) continue;
+      const skipped = body.skipped === true;
+      if (!skipped) {
+        skippedAll = false;
+        first ??= body;
+        applied = applied || body.applied === true;
+        for (const [key, value] of Object.entries(body)) {
+          if (typeof value === 'number' && Number.isFinite(value) && value > 0) totals[key] = (totals[key] ?? 0) + Math.floor(value);
+          else if (typeof value === 'boolean') flags[key] = (flags[key] ?? false) || value;
+        }
       }
+      // A script may report a problem even when it decided there was nothing to change; that warning must reach the
+      // action result, not disappear with the skip.
       const partWarning = text(body.warning, 300);
-      if (partWarning) { warning = partWarning; break; }
+      if (partWarning) { skippedAll = false; warning = partWarning; break; }
+      if (skipped) continue;
       message = text(body.message, 300) ?? message;
     }
     if (skippedAll) return { message: null, warning: null, audit: auditOf(post.script, null, extra) };

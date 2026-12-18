@@ -24,6 +24,13 @@ name_ok() {
   return 0
 }
 
+# A group that the host can resolve. getent sees NSS groups; /etc/group is the fallback on BusyBox.
+group_exists() {
+  if command -v getent >/dev/null 2>&1 && getent group "$1" >/dev/null 2>&1; then return 0; fi
+  if [ -r /etc/group ] && grep -q "^$1:" /etc/group 2>/dev/null; then return 0; fi
+  return 1
+}
+
 # 3 or 4 octal digits, no setuid bit. A file may not carry setgid or sticky either; a folder may.
 mode_ok() {
   _m=$1; _kind=$2
@@ -75,9 +82,12 @@ elif [ -n "$owner_user" ]; then chown_spec="$owner_user"
 elif [ -n "$owner_group" ]; then chown_spec=":$owner_group"
 fi
 chown_reason=
-# Resolve a custom owner before touching any item, so a typo fails once with a plain message instead of once per file.
-if [ -n "$owner_user" ] && command -v id >/dev/null 2>&1 && ! id -u "$owner_user" >/dev/null 2>&1; then
+# Resolve a custom owner and group before touching any item, so a typo fails once with a plain message instead of once
+# per file.
+if [ "$mode" = custom ] && [ -n "$owner_user" ] && command -v id >/dev/null 2>&1 && ! id -u "$owner_user" >/dev/null 2>&1; then
   chown_reason="the user \"$owner_user\" does not exist on this host"
+elif [ "$mode" = custom ] && [ -n "$owner_group" ] && ! group_exists "$owner_group"; then
+  chown_reason="the group \"$owner_group\" does not exist on this host"
 elif [ -n "$chown_spec" ] && [ "$sudo_ok" != true ]; then
   chown_reason="passwordless sudo is not available to the service account"
 fi

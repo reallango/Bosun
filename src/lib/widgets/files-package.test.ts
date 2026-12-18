@@ -23,7 +23,7 @@ describe('the File Manager package', () => {
     expect(m.ok, m.ok ? '' : m.error).toBe(true);
     if (!m.ok) return;
     expect(m.value.id).toBe('files');
-    expect(m.value.version).toBe('1.3.1');
+    expect(m.value.version).toBe('1.3.2');
     expect(m.value.requires?.api).toBe(32);
   });
 
