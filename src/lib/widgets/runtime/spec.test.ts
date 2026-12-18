@@ -213,6 +213,8 @@ describe('validateWidgetSpec', () => {
   });
 
   it('accepts a list row icon and link, and refuses ones that cannot become http(s)', () => {
+    expect(bad(s => { s.view.row.badgeTitle = '{identityDetail}'; }).ok).toBe(true);
+    expect(bad(s => { s.view.row.badgeTitle = ''; }).ok).toBe(false);
     expect(bad(s => { s.view.row.icon = '{icon}'; s.view.row.link = { url: '{webui}', label: 'Open WebUI' }; }).ok).toBe(true);
     expect(bad(s => { s.view.row.icon = 'https://{host}/i.png'; s.view.row.link = { url: 'https://example.com/ui', label: 'Open' }; }).ok).toBe(true);
     expect(bad(s => { s.view.row.icon = 'https://example.com/i.png'; }).ok).toBe(true);

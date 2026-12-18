@@ -258,6 +258,16 @@ describe.skipIf(!hasSh)('file identity audit', () => {
     expect(ex.path.endsWith('...')).toBe(true);
   });
 
+  it('reports elapsedMs from the shell clock, so a host without awk systime() still gets a value', () => {
+    const d = dataDir();
+    write(path.join(d, 'a'), 0o664);
+    const realStat = spawnSync('sh', ['-c', 'command -v stat'], { encoding: 'utf8' }).stdout.trim();
+    fs.writeFileSync(path.join(bin, 'stat'), `#!/bin/sh\nsleep 2\nexec ${realStat} "$@"\n`, { mode: 0o755 });
+    fake({ mounts: mount('bind', '', d, '/data') });
+    const j = audit('full');
+    expect(j.elapsedMs).toBeGreaterThan(0);
+  });
+
   it('skips read-only mounts, files, the Docker socket, system paths and nested roots', () => {
     const d = dataDir();
     write(path.join(d, 'a'), 0o664);

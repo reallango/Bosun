@@ -636,9 +636,11 @@ describe('the Docker manager file identity panel', () => {
   });
 
   it('opens the container screen from the list and the Manage table, and shows the badge', () => {
-    const list = ((spec.view.blocks ?? []).find(b => b.type === 'view') as Extract<Block, { type: 'view' }>).view as { open?: string; row?: { badge?: string; actions?: string[] } };
+    const list = ((spec.view.blocks ?? []).find(b => b.type === 'view') as Extract<Block, { type: 'view' }>).view as { open?: string; row?: { badge?: string; badgeTitle?: string; actions?: string[] } };
     expect(list.open).toBe('container');
     expect(list.row?.badge).toBe('{identity}');
+    expect(list.row?.badgeTitle).toBe('{identityDetail}');
+    expect(spec.data.map).toMatchObject({ identity: 'Identity', identity_detail: 'IdentityDetail' });
     expect(list.row?.actions).toContain('container');
     const manage = spec.screens!.manage;
     const mtabs = (manage.blocks.find(b => b.type === 'tabs') as Extract<Block, { type: 'tabs' }>).tabs;

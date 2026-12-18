@@ -230,7 +230,7 @@ export interface ViewSpec {
    * `icon` (level 30) is a template that resolves to an http(s) image URL, drawn before the title; `link` (level 30) is an
    * external link button in the row, rendered only when its resolved URL is http(s).
    */
-  row?: { dot?: { field: string; colors: Record<string, (typeof DOT_COLORS)[number]> }; title: string; subtitle?: string; badge?: string; icon?: string; link?: { url: string; label: string }; actions: string[]; fields?: FieldSpec[]; inline?: InlineActions; subtitleHideBelow?: WidgetSize };
+  row?: { dot?: { field: string; colors: Record<string, (typeof DOT_COLORS)[number]> }; title: string; subtitle?: string; badge?: string; badgeTitle?: string; icon?: string; link?: { url: string; label: string }; actions: string[]; fields?: FieldSpec[]; inline?: InlineActions; subtitleHideBelow?: WidgetSize };
   columns?: TableColumn[];
   /** A table can read a second list of the context and add its matching row to each base row (level 19). */
   join?: ViewJoin;
@@ -1085,6 +1085,11 @@ function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false, 
         if (!v) return fail(`view.row.${k} must be text`);
         row[k] = v;
       }
+    }
+    if (raw.row.badgeTitle !== undefined) {
+      const v = text(raw.row.badgeTitle, 300);
+      if (!v) return fail('view.row.badgeTitle must be text');
+      row.badgeTitle = v;
     }
     if (raw.row.icon !== undefined) {
       const icon = text(raw.row.icon, 300);

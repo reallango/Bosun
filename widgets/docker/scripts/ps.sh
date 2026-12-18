@@ -7,8 +7,8 @@
 # `bosun.icon` and Unraid's `net.unraid.docker.webui` / `net.unraid.docker.icon`, and the file identity's
 # `bosun.identity.uid` / `bosun.identity.gid`. Each WebUI label is read into its own field, validated as an http(s)
 # URL (300 characters, no whitespace/control characters, no userinfo) and printed only as the final `WebUI` / `Icon`
-# value. The two identity labels are only used to look up the container's last check and print a one-word `Identity`
-# badge; their values are never printed. No other label is requested or printed.
+# value. The two identity labels are only used to look up the container's last check and print a short `Identity`
+# badge plus its `IdentityDetail` tooltip; their values are never printed. No other label is requested or printed.
 # `docker ps` prints a bare image id when the tag the container was created from now points at another image.
 # Read the configured reference (`.Config.Image`) for those containers, so the Image column and the update join
 # keep working; `ImageId` carries the actual image id they run.
@@ -134,7 +134,7 @@ awk '
     post = substr(line, RSTART + RLENGTH)
     return pre post
   }
-  # The badge from the saved checks. A quick check only sees new writes, so it never hides an older full result.
+  # The list badge stays short; the full count/time and the caveats go into IdentityDetail (the row tooltip).
   function bget(s, key,   re, t) {
     if (s == "") return ""
     re = "\"" key "\":\"([^\"\\\\]|\\\\.)*\""
@@ -167,7 +167,8 @@ awk '
     sub(/:[0-9][0-9]Z?$/, "", t)
     return t
   }
-  function identity_badge(name,   home, qf, ff, lf, q, f, qt, ft, qc, fc, qp, fp, qa, fa, qn, fn, fts, qnew, suffix) {
+  function identity_badge(name,   home, qf, ff, lf, q, f, qt, ft, qc, fc, qp, fp, qa, fa, qn, fn, fts, qts, qnew, suffix, d) {
+    IDENTITY_DETAIL = ""
     if (name !~ /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/) return ""
     home = ENVIRON["HOME"] "/.bosun/identity/"
     qf = home name ".last.quick.json"; ff = home name ".last.full.json"; lf = home name ".last.json"
@@ -179,28 +180,43 @@ awk '
     close(ff)
     qt = btotal(q); if (qt < 0) q = ""
     ft = btotal(f); if (ft < 0) f = ""
-    if (q == "" && f == "") return "not checked yet"
+    if (q == "" && f == "") { IDENTITY_DETAIL = "Not checked yet"; return "not checked" }
     qnew = (q != "" && f != "" && bget(q, "checkedAt") > bget(f, "checkedAt"))
     suffix = (qnew && qt > 0) ? " +" qt " new since" : ""
     if (f != "") {
       fc = bbool(f, "complete"); fp = bbool(f, "partial"); fa = bbool(f, "allUnreadable"); fn = bbool(f, "noFolders")
       fts = btime(f)
-      if (fn == "true") return "no folders to check"
-      if (fa == "true") return "can\047t check"
-      if (ft > 0) return ft (ft == 1 ? " mismatch" : " mismatches") ", full check " fts (fc == "false" ? " (incomplete)" : fp == "true" ? " (partial)" : "") suffix
-      if (fc == "false") return "full check incomplete" suffix
-      if (fp == "true") return "could not check all folders" suffix
-      if (qnew && qt > 0) return "0 mismatches, full check " fts suffix
-      if (qnew && q != "" && (bbool(q, "complete") == "false" || bbool(q, "partial") == "true" || bbool(q, "allUnreadable") == "true" || bbool(q, "noFolders") == "true")) return "full check clean; new check incomplete"
+      if (fn == "true") { IDENTITY_DETAIL = "No writable folders to check in the full check (" fts ")"; return "no folders" }
+      if (fa == "true") { IDENTITY_DETAIL = "Bosun\047s account cannot read this container\047s volume folders; named Docker volumes live under /var/lib/docker, which only root can read. Full check " fts "."; return "can\047t check" }
+      if (ft > 0) {
+        d = ft (ft == 1 ? " mismatch" : " mismatches") ", full check " fts
+        if (fc == "false") d = d " (incomplete)"
+        else if (fp == "true") d = d " (partial)"
+        if (qnew && qt > 0) d = d "; " qt " new since quick check " btime(q)
+        IDENTITY_DETAIL = d
+        return ft (ft == 1 ? " mismatch" : " mismatches")
+      }
+      if (fc == "false") { IDENTITY_DETAIL = "Full check incomplete (" fts ")" suffix; return "check incomplete" }
+      if (fp == "true") { IDENTITY_DETAIL = "Could not check all folders in the full check (" fts ")" suffix; return "check incomplete" }
+      if (qnew && qt > 0) {
+        IDENTITY_DETAIL = "0 mismatches at full check " fts "; " qt " new mismatches since quick check " btime(q)
+        return qt " new since"
+      }
+      if (qnew && q != "" && (bbool(q, "complete") == "false" || bbool(q, "partial") == "true" || bbool(q, "allUnreadable") == "true" || bbool(q, "noFolders") == "true")) {
+        IDENTITY_DETAIL = "Full check clean at " fts "; newer quick check incomplete (" btime(q) ")"
+        return "check incomplete"
+      }
+      IDENTITY_DETAIL = "No mismatches in the full check (" fts ")"
       return "identity OK"
     }
-    qc = bbool(q, "complete"); qp = bbool(q, "partial"); qa = bbool(q, "allUnreadable"); qn = bbool(q, "noFolders")
-    if (qn == "true") return "no folders to check"
-    if (qa == "true") return "can\047t check"
-    if (qt > 0) return qt (qt == 1 ? " new mismatch" : " new mismatches")
-    if (qc == "false") return "quick check incomplete"
-    if (qp == "true") return "could not check all folders"
-    return "no new mismatches (new files only; run a full check to look at older files)"
+    qc = bbool(q, "complete"); qp = bbool(q, "partial"); qa = bbool(q, "allUnreadable"); qn = bbool(q, "noFolders"); qts = btime(q)
+    if (qn == "true") { IDENTITY_DETAIL = "No writable folders to check in the quick check (" qts ")"; return "no folders" }
+    if (qa == "true") { IDENTITY_DETAIL = "Bosun\047s account cannot read this container\047s volume folders; named Docker volumes live under /var/lib/docker, which only root can read. Quick check " qts "."; return "can\047t check" }
+    if (qt > 0) { IDENTITY_DETAIL = qt (qt == 1 ? " new mismatch" : " new mismatches") ", quick check " qts; return qt (qt == 1 ? " new mismatch" : " new mismatches") }
+    if (qc == "false") { IDENTITY_DETAIL = "Quick check incomplete (" qts ")"; return "check incomplete" }
+    if (qp == "true") { IDENTITY_DETAIL = "Could not check all folders in the quick check (" qts ")"; return "check incomplete" }
+    IDENTITY_DETAIL = "No new mismatches in the quick check (" qts "); new files only, run a full check to look at older files."
+    return "no new mismatches"
   }
   {
     line = $0
@@ -220,7 +236,7 @@ awk '
     if (iu ~ /^[0-9]+$/ && ig ~ /^[0-9]+$/) { n = getstr(line, "Names"); sub(/^\//, "", n); b = identity_badge(n) }
     line = delkey(line, "IdentityUid")
     line = delkey(line, "IdentityGid")
-    if (b != "") line = substr(line, 1, length(line) - 1) ",\"Identity\":\"" b "\"}"
+    if (b != "") line = substr(line, 1, length(line) - 1) ",\"Identity\":\"" b "\",\"IdentityDetail\":\"" IDENTITY_DETAIL "\"}"
     print line
   }
 ' "$tmp/fixed"

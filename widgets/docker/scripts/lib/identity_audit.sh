@@ -233,6 +233,16 @@ ident_audit_run() {
       fi
     done < "$_ar_tmp/roots.scan"
   }
+  # BusyBox awk has no systime(); the shell clock is the portable source for elapsedMs. The group writes the elapsed
+  # value after the scan returns, and the awk END reads it, so the record stream is not buffered on disk.
+  _ar_scan_timed() {
+    _ar_scan
+    _ar_finish=$(date +%s 2>/dev/null)
+    case "$_ar_finish" in ''|*[!0-9]*) _ar_finish=$_ar_start ;; esac
+    _ar_elapsed=$((_ar_finish - _ar_start))
+    [ "$_ar_elapsed" -ge 0 ] || _ar_elapsed=0
+    printf '%s\n' "$_ar_elapsed" > "$_ar_tmp/elapsed"
+  }
   _ar_now_ok=1
   awk 'BEGIN { if (systime() <= 0) exit 1 }' >/dev/null 2>&1 || _ar_now_ok=0
 
@@ -243,9 +253,9 @@ ident_audit_run() {
   _ar_nofolders=false
   [ "$_ar_rootcount" -eq 0 ] && _ar_nofolders=true
 
-  _ar_result=$(_ar_scan | awk \
+  _ar_result=$(_ar_scan_timed | awk \
     -v container="$_ar_name" -v mode="$_ar_mode" -v checked="$_ar_checked" -v start="$_ar_start" \
-    -v wall="$_ar_wall" -v maxn="$_ar_maxn" -v now_ok="$_ar_now_ok" \
+    -v wall="$_ar_wall" -v maxn="$_ar_maxn" -v now_ok="$_ar_now_ok" -v elapsedf="$_ar_tmp/elapsed" \
     -v uid="$_ar_uid" -v gid="$_ar_gid" -v umask="$_ar_umask" \
     -v emode="$IA_MODE" -v epreset="$IA_PRESET" -v rootsf="$_ar_tmp/roots.final" \
     -v unreadablef="$_ar_tmp/unreadable" -v cappedf="$_ar_capped" -v errf="$_ar_err" \
@@ -375,7 +385,9 @@ ident_audit_run() {
       if (capped == "entry") msg = msg " (stopped at the entry limit)"
       if (partial) msg = msg " (some folders or entries were unreadable)"
       el = 0
-      if (now_ok == 1) { el = systime() - start; if (el < 0) el = 0; el = el * 1000 }
+      getline el < elapsedf; close(elapsedf)
+      if (el == "" || el !~ /^[0-9]+$/) el = 0
+      el = el * 1000
       printf "{\"container\":\"%s\",\"mode\":\"%s\",\"checkedAt\":\"%s\",\"complete\":%s,\"partial\":%s,\"elapsedMs\":%d,\"examined\":%d,\"expected\":{\"uid\":%d,\"gid\":%d,\"umask\":%s,\"mode\":\"%s\",\"preset\":\"%s\"},\"roots\":[%s],\"unreadable\":[%s],\"unreadableEntries\":%d,\"allUnreadable\":%s,\"noFolders\":%s,\"counts\":{\"owner\":%d,\"group\":%d,\"mode\":%d,\"total\":%d},\"examples\":[%s],\"note\":%s,\"message\":\"%s\"}\n", \
         jesc(container), mode, checked, (capped == "" ? "true" : "false"), (partial ? "true" : "false"), el, examined, uid + 0, gid + 0, \
         (umask == "" ? "null" : "\"" umask "\""), jesc(emode), jesc(epreset), roots, unreadable, unreadable_entries, allunreadable, \

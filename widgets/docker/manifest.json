@@ -1186,7 +1186,8 @@
             "service": "ComposeService",
             "webui": "WebUI",
             "icon": "Icon",
-            "identity": "Identity"
+            "identity": "Identity",
+            "identity_detail": "IdentityDetail"
           },
           "resources": {
             "container": "name",
@@ -1493,7 +1494,8 @@
                     "sm": 2,
                     "md": 4
                   },
-                  "badge": "{identity}"
+                  "badge": "{identity}",
+                  "badgeTitle": "{identityDetail}"
                 },
                 "open": "container"
               }

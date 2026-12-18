@@ -158,14 +158,18 @@ scan is not missed next time. A capped or partial scan does not advance the mark
   `<container>.last.quick.json` (both mode 0600, written atomically). A quick check never replaces a full result, so a
   quick check that finds nothing new cannot hide old mismatches. A result from before this split (`<container>.last.json`)
   is read as the quick one when no quick file exists.
-- If a full result exists, the badge shows its count and time, for example
-  `3 mismatches, full check 2026-12-18 06:20`. If a newer quick result has mismatches, `+2 new since` is added; a newer
-  quick result with none does not change the full count.
-- If only a quick result exists, the badge says `2 new mismatches` or
-  `no new mismatches (new files only; run a full check to look at older files)`. It never says "identity OK" for a
-  quick-only result.
+- The list badge is deliberately short: `3 mismatches`, `identity OK`, `can't check`, `no folders`, `not checked`,
+  `check incomplete`, `no new mismatches`, `2 new mismatches` or `2 new since`. The date and the full explanation are in
+  the badge's tooltip and in the File identity panel, which shows the full and quick blocks separately with their
+  timestamps, counts and notes. A narrow card can put the badge on its own line instead of shrinking the container name.
+- If a full result exists, the tooltip/panel show its count and time, for example
+  `3 mismatches, full check 2026-12-18 06:20`. If a newer quick result has mismatches, `2 new since quick check
+  2026-12-18 07:00` is added; a newer quick result with none does not change the full count.
+- If only a quick result exists, the badge says `2 new mismatches` or `no new mismatches`; the tooltip/panel explain that
+  it only looked at new files and a full check is needed for older ones. It never says "identity OK" for a quick-only
+  result.
 - "identity OK" means the newest full check is complete, not partial, found no mismatches, and any newer quick check also
-  found none. The panel shows the full and quick blocks separately, each with its timestamp, counts and note.
+  found none.
 - Never checked: "not checked yet".
 
 ### When it runs
