@@ -141,7 +141,7 @@ async function run(job: JobRecord, input: StartJobInput, controller: AbortContro
     if (!out) out = r.stdout + (r.stderr ? `\n[error output] ${r.stderr}` : '');
     if (status === 'success') {
       await afterSuccess(input, r.stdout);
-      post = await runPostStep({ serverId, loaded, action, success: true, instanceId: input.instanceId, actionArgs: prepared.args, stdout: r.stdout });
+      post = await runPostStep({ serverId, loaded, action, success: true, instanceId: input.instanceId, actionArgs: prepared.args, stdout: r.stdout, as: loaded.spec.scripts?.[prepared.scriptId]?.as ?? action.as });
       message = appendPostMessage(message, post) ?? message;
     }
   } catch (err) {

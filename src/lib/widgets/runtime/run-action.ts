@@ -325,7 +325,7 @@ export async function runWidgetAction(
         }
         let post: PostStepResult | null = null;
         if (ran && (!saved || saved.ok)) {
-          post = await runPostStep({ serverId, loaded, action, success: true, instanceId: instance?.id, actionArgs: prepared.args, stdout: r.stdout });
+          post = await runPostStep({ serverId, loaded, action, success: true, instanceId: instance?.id, actionArgs: prepared.args, stdout: r.stdout, as: loaded.spec.scripts?.[prepared.scriptId]?.as ?? action.as });
           message = appendPostMessage(message, post);
         }
         if (ran) await invalidateActionDatasets(serverId, widgetType, action);

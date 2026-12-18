@@ -125,6 +125,18 @@ describe('runPostStep', () => {
     expect(result?.audit).toMatchObject({ script: 'apply_ownership', owner: 'nobody', group: 'users', file_mode: '0664', dir_mode: '0775', changed: 1 });
   });
 
+  it('reports the account of the variant that actually ran', async () => {
+    stored({ ownershipMode: 'custom', ownerUser: 'nobody' });
+    runScript.mockResolvedValue({ success: true, exitCode: 0, stderr: '', stdout: '{"ok":true,"applied":true,"changed":1}\n' });
+    await runPostStep({
+      serverId: 's1', loaded, action, success: true, as: 'service',
+      stdout: '{"touched":["/srv/a"]}\n',
+    });
+    const args = runScript.mock.calls[0][3] as Record<string, string>;
+    expect(args).toMatchObject({ wrote_as: 'service', write_user: '' });
+    expect(loadShellTarget).not.toHaveBeenCalled();
+  });
+
   it('uses the stored jail setting, not a wider jail from the action parameters', async () => {
     stored({ ownershipMode: 'custom', jail: '/srv' });
     runScript.mockResolvedValue({ success: true, exitCode: 0, stderr: '', stdout: '{"ok":true,"applied":true,"changed":1}\n' });

@@ -8,7 +8,7 @@ import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { configValue } from '@/lib/collect/package-state';
 import { loadShellTarget } from '@/lib/ssh/shell-target';
 import { runScript, type LoadedSpec } from './execute';
-import { evalCond, type ActionSpec } from './spec';
+import { evalCond, type ActionSpec, type RunAs } from './spec';
 import type { ScriptSpec } from './spec-v2';
 
 export interface PostStepInput {
@@ -23,6 +23,8 @@ export interface PostStepInput {
   actionArgs?: Record<string, unknown>;
   /** The action's stdout, from which the `touched` array is read. */
   stdout: string;
+  /** The account the selected variant actually ran as; defaults to the action's own `as`. */
+  as?: RunAs;
 }
 
 export interface PostStepResult {
@@ -159,14 +161,15 @@ export async function runPostStep(input: PostStepInput): Promise<PostStepResult 
     if (post.when && !evalCond(post.when, { config: { ...config, ...settings }, server: await postServer(serverId) })) return null;
     const touched = actionResultTouched(input.stdout);
     if (!touched.paths.length) return null;
+    const wroteAs = input.as ?? action.as;
     let writeUser = '';
-    if (action.as === 'shell') {
+    if (wroteAs === 'shell') {
       try { writeUser = (await loadShellTarget(serverId)).config.username; } catch { writeUser = ''; }
     }
     // The stored `jail` setting is the widget's own boundary; a request cannot widen it for the post step.
     const storedJail = typeof config.jail === 'string' && config.jail.startsWith('/') ? config.jail : null;
     const jail = storedJail ?? (input.actionArgs && typeof input.actionArgs.jail === 'string' ? input.actionArgs.jail : '/');
-    const base: Record<string, string> = { ...settings, jail, wrote_as: action.as, write_user: writeUser };
+    const base: Record<string, string> = { ...settings, jail, wrote_as: wroteAs, write_user: writeUser };
     const encoded = touched.paths.map(path => Buffer.from(path, 'utf8').toString('base64'));
     const chunks: string[][] = [];
     let chunk: string[] = [];

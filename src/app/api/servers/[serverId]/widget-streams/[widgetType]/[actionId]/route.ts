@@ -314,6 +314,7 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<Ro
       post = await runPostStep({
         serverId: p.serverId, loaded: found.loaded, action: found.action, success: true,
         instanceId: request.nextUrl.searchParams.get('widgetId'), actionArgs: prepared.values, stdout,
+        as: found.loaded.spec.scripts?.[prepared.scriptId]?.as ?? prepared.action.as,
       });
     }
     void logAudit({
