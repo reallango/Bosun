@@ -659,6 +659,35 @@ archive_expected=$(printf '%03o' $(( 0666 & ~0$umask_now )))
 grep -q 'Created archive bundle.tgz' "$OUT/archive-tgz.json" || fail_now 'archive message'
 unset BOSUN_PARAM_paths BOSUN_PARAM_dir BOSUN_PARAM_name BOSUN_PARAM_format BOSUN_PARAM_jail
 
+# a zip archive is really created by Info-ZIP and lists its member (skipped when zip is not installed). Info-ZIP 3.0
+# refuses to update the empty file mktemp makes ("Zip file structure invalid"), so this is the case that catches it.
+if command -v zip >/dev/null 2>&1; then
+  BOSUN_PARAM_paths="$ROOT/renamed"; export BOSUN_PARAM_paths
+  BOSUN_PARAM_dir="$ROOT"; export BOSUN_PARAM_dir
+  BOSUN_PARAM_name="zipbundle"; export BOSUN_PARAM_name
+  BOSUN_PARAM_format="zip"; export BOSUN_PARAM_format
+  BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+  run_sh "$BIN/archive_create.sh" > "$OUT/archive-zip.json" 2> "$OUT/archive-zip.err"; check archive-zip 0 $?
+  grep -q '^DONE Created archive zipbundle.zip' "$OUT/archive-zip.json" || fail_now 'archive-zip DONE line'
+  [ -f "$ROOT/zipbundle.zip" ] || fail_now 'archive-zip did not write zipbundle.zip'
+  zip -T "$ROOT/zipbundle.zip" >/dev/null 2>&1 || fail_now 'archive-zip wrote a zip Info-ZIP cannot read back'
+  # no temporary folder is left behind in the destination
+  left=
+  for d in "$ROOT"/.bosun-archive.??????; do [ -e "$d" ] && left=$d; done
+  [ -z "$left" ] || fail_now "archive-zip left its private temporary folder behind ($left)"
+  if command -v unzip >/dev/null 2>&1; then
+    BOSUN_PARAM_path="$ROOT/zipbundle.zip"; export BOSUN_PARAM_path
+    run_sh "$BIN/archive_list.sh" > "$OUT/archive-zip-list.json" 2> "$OUT/archive-zip-list.err"; check archive-zip-list 0 $?
+    grep -q 'renamed' "$OUT/archive-zip-list.json" || fail_now 'archive-zip-list did not list the member'
+    unset BOSUN_PARAM_path
+  else
+    printf 'SKIP archive-zip-list: unzip is not installed\n'
+  fi
+  unset BOSUN_PARAM_paths BOSUN_PARAM_dir BOSUN_PARAM_name BOSUN_PARAM_format BOSUN_PARAM_jail
+else
+  printf 'SKIP archive-zip: zip is not installed\n'
+fi
+
 # one item with a newline in its name goes through the single `path` parameter
 printf 'archive single\n' > "$ROOT/archive
 single"
@@ -955,6 +984,219 @@ run_sh "$BIN/list.sh" > "$OUT/list-job-reap.json" 2> "$OUT/list-job-reap.err"; c
 unset BOSUN_PARAM_path BOSUN_PARAM_jail
 HOME=$old_home; export HOME
 rm -f "$ROOT/.bosun-archive.$live_job.ABC123" "$ROOT/.bosun-upload.$live_job.ABC123" "$ROOT/home/.bosun-job-$live_job.pid" "$ROOT/home/.bosun-job-$dead_job.pid"
+
+# --- ownership apply step (apply_ownership.sh) -------------------------------------------------------------
+# A stub sudo records every chown/chmod. It simulates a successful chown for the current account and for the
+# Unraid preset (a normal user cannot chown, and the CI image may run as root); a missing user fails like chown.
+mkdir -p "$ROOT/fakebin"
+cat > "$ROOT/fakebin/sudo" <<'EOS'
+#!/bin/sh
+[ "${1:-}" = "-n" ] && shift
+case "${1:-}" in
+  true) exit 0 ;;
+  chown)
+    shift
+    while [ "$#" -gt 0 ]; do case "$1" in -h|--) shift ;; *) break ;; esac; done
+    spec=$1; shift
+    printf 'chown %s %s\n' "$spec" "$*" >> "$BOSUN_TEST_SUDO_LOG"
+    case "$spec" in nobody:users|nobody|:users) exit 0 ;; esac
+    user=${spec%%:*}
+    grp=
+    case "$spec" in *:*) grp=${spec#*:} ;; esac
+    if [ -n "$user" ] && ! id -u "$user" >/dev/null 2>&1; then
+      printf "chown: invalid user: '%s'\n" "$spec" >&2
+      exit 1
+    fi
+    if [ -n "$grp" ]; then
+      if command -v getent >/dev/null 2>&1; then
+        getent group "$grp" >/dev/null 2>&1 || { printf "chown: invalid group: '%s'\n" "$spec" >&2; exit 1; }
+      else
+        grep -q "^$grp:" /etc/group 2>/dev/null || { printf "chown: invalid group: '%s'\n" "$spec" >&2; exit 1; }
+      fi
+    fi
+    exit 0 ;;
+  chmod)
+    shift
+    [ "${1:-}" = "--" ] && shift
+    printf 'chmod %s\n' "$*" >> "$BOSUN_TEST_SUDO_LOG"
+    chmod "$@" ;;
+  chgrp)
+    shift
+    [ "${1:-}" = "--" ] && shift
+    printf 'chgrp %s\n' "$*" >> "$BOSUN_TEST_SUDO_LOG"
+    chgrp "$@" ;;
+  *) "$@" ;;
+esac
+EOS
+chmod +x "$ROOT/fakebin/sudo"
+b64_path() { "$NODE" -e 'process.stdout.write(Buffer.from(process.argv[1], "utf8").toString("base64"))' "$1"; }
+me=$(id -un)
+grp=$(id -gn)
+old_path=$PATH
+PATH="$ROOT/fakebin:$PATH"; export PATH
+BOSUN_TEST_SUDO_LOG="$ROOT/sudo.log"; export BOSUN_TEST_SUDO_LOG
+: > "$BOSUN_TEST_SUDO_LOG"
+
+# custom: files get fileMode, folders dirMode, and a whole tree is covered
+mkdir -p "$ROOT/own/tree/sub"
+printf 'a\n' > "$ROOT/own/tree/a.txt"
+printf 'b\n' > "$ROOT/own/tree/sub/b.txt"
+chmod 600 "$ROOT/own/tree/a.txt" "$ROOT/own/tree/sub/b.txt"
+chmod 700 "$ROOT/own/tree" "$ROOT/own/tree/sub"
+BOSUN_AS=service; export BOSUN_AS
+BOSUN_PARAM_ownershipMode=custom; export BOSUN_PARAM_ownershipMode
+BOSUN_PARAM_ownerUser="$me"; export BOSUN_PARAM_ownerUser
+BOSUN_PARAM_ownerGroup="$grp"; export BOSUN_PARAM_ownerGroup
+BOSUN_PARAM_fileMode=0640; export BOSUN_PARAM_fileMode
+BOSUN_PARAM_dirMode=0750; export BOSUN_PARAM_dirMode
+BOSUN_PARAM_wrote_as=shell; export BOSUN_PARAM_wrote_as
+BOSUN_PARAM_write_user="$me"; export BOSUN_PARAM_write_user
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+BOSUN_PARAM_touched="$(b64_path "$ROOT/own/tree")"; export BOSUN_PARAM_touched
+run_sh "$BIN/apply_ownership.sh" > "$OUT/own-custom.json" 2> "$OUT/own-custom.err"; check own-custom 0 $?
+"$NODE" "$HERE/helpers.js" check-apply "$OUT/own-custom.json" '{"applied":true,"owner":"'"$me"'","group":"'"$grp"'","file_mode":"0640","dir_mode":"0750","files":2,"dirs":2,"changed":4}' || fail_now 'own-custom result'
+[ "$(stat -c '%a' "$ROOT/own/tree/a.txt" 2>/dev/null || stat -f '%Lp' "$ROOT/own/tree/a.txt")" = 640 ] || fail_now 'own-custom file mode'
+[ "$(stat -c '%a' "$ROOT/own/tree/sub" 2>/dev/null || stat -f '%Lp' "$ROOT/own/tree/sub")" = 750 ] || fail_now 'own-custom dir mode'
+grep -Fq "chown $me:$grp $ROOT/own/tree/a.txt" "$BOSUN_TEST_SUDO_LOG" || fail_now 'own-custom chown log'
+grep -Fq "chmod 0640 $ROOT/own/tree/a.txt" "$BOSUN_TEST_SUDO_LOG" || fail_now 'own-custom chmod log'
+
+# auto on Unraid: the nobody:users preset with 0666/0777
+printf 'auto\n' > "$ROOT/own/auto.txt"; chmod 600 "$ROOT/own/auto.txt"
+printf '7.4.1\n' > "$ROOT/fake-unraid-version"
+BOSUN_UNRAID_VERSION_FILE="$ROOT/fake-unraid-version"; export BOSUN_UNRAID_VERSION_FILE
+BOSUN_PARAM_ownershipMode=auto; export BOSUN_PARAM_ownershipMode
+BOSUN_PARAM_touched="$(b64_path "$ROOT/own/auto.txt")"; export BOSUN_PARAM_touched
+run_sh "$BIN/apply_ownership.sh" > "$OUT/own-auto.json" 2> "$OUT/own-auto.err"; check own-auto 0 $?
+"$NODE" "$HERE/helpers.js" check-apply "$OUT/own-auto.json" '{"applied":true,"owner":"nobody","group":"users","file_mode":"0666","dir_mode":"0777","files":1,"dirs":0}' || fail_now 'own-auto result'
+[ "$(stat -c '%a' "$ROOT/own/auto.txt" 2>/dev/null || stat -f '%Lp' "$ROOT/own/auto.txt")" = 666 ] || fail_now 'own-auto file mode'
+grep -Fq "chown nobody:users $ROOT/own/auto.txt" "$BOSUN_TEST_SUDO_LOG" || fail_now 'own-auto chown log'
+
+# auto off Unraid changes nothing
+printf 'linux\n' > "$ROOT/own/linux.txt"
+unset BOSUN_UNRAID_VERSION_FILE
+before=$(wc -l < "$BOSUN_TEST_SUDO_LOG" | tr -d ' ')
+BOSUN_PARAM_touched="$(b64_path "$ROOT/own/linux.txt")"; export BOSUN_PARAM_touched
+run_sh "$BIN/apply_ownership.sh" > "$OUT/own-auto-linux.json" 2> "$OUT/own-auto-linux.err"; check own-auto-linux 0 $?
+"$NODE" "$HERE/helpers.js" check-apply "$OUT/own-auto-linux.json" '{"skipped":true}' || fail_now 'own-auto-linux result'
+after=$(wc -l < "$BOSUN_TEST_SUDO_LOG" | tr -d ' ')
+[ "$before" = "$after" ] || fail_now 'own-auto-linux changed something'
+
+# off changes nothing anywhere
+printf 'off\n' > "$ROOT/own/off.txt"
+BOSUN_PARAM_ownershipMode=off; export BOSUN_PARAM_ownershipMode
+BOSUN_PARAM_touched="$(b64_path "$ROOT/own/off.txt")"; export BOSUN_PARAM_touched
+run_sh "$BIN/apply_ownership.sh" > "$OUT/own-off.json" 2> "$OUT/own-off.err"; check own-off 0 $?
+"$NODE" "$HERE/helpers.js" check-apply "$OUT/own-off.json" '{"skipped":true}' || fail_now 'own-off result'
+
+# a symlink is skipped, its target is changed
+ln -s a.txt "$ROOT/own/tree/link"
+BOSUN_PARAM_ownershipMode=custom; export BOSUN_PARAM_ownershipMode
+BOSUN_PARAM_touched="$(b64_path "$ROOT/own/tree")"; export BOSUN_PARAM_touched
+run_sh "$BIN/apply_ownership.sh" > "$OUT/own-link.json" 2> "$OUT/own-link.err"; check own-link 0 $?
+[ -L "$ROOT/own/tree/link" ] || fail_now 'own-link changed the symlink'
+grep -Fq " $ROOT/own/tree/link" "$BOSUN_TEST_SUDO_LOG" && fail_now 'own-link touched the symlink'
+
+# shell mode: an item owned by another account is never re-owned (a root-owned file is the same check)
+printf 'root\n' > "$ROOT/own/root-owned"
+BOSUN_PARAM_write_user=nobody; export BOSUN_PARAM_write_user
+BOSUN_PARAM_touched="$(b64_path "$ROOT/own/root-owned")"; export BOSUN_PARAM_touched
+run_sh "$BIN/apply_ownership.sh" > "$OUT/own-other-owner.json" 2> "$OUT/own-other-owner.err"; check own-other-owner 0 $?
+"$NODE" "$HERE/helpers.js" check-apply "$OUT/own-other-owner.json" '{"applied":false,"changed":0,"skipped":1}' || fail_now 'own-other-owner result'
+grep -Fq " $ROOT/own/root-owned" "$BOSUN_TEST_SUDO_LOG" && fail_now 'own-other-owner touched another account item'
+BOSUN_PARAM_write_user="$me"; export BOSUN_PARAM_write_user
+
+# setuid is refused before anything is touched
+BOSUN_PARAM_fileMode=4755; export BOSUN_PARAM_fileMode
+BOSUN_PARAM_touched="$(b64_path "$ROOT/own/off.txt")"; export BOSUN_PARAM_touched
+run_sh "$BIN/apply_ownership.sh" > "$OUT/own-setuid.json" 2> "$OUT/own-setuid.err"; check own-setuid 1 $?
+grep -q 'setuid' "$OUT/own-setuid.err" || fail_now 'own-setuid message'
+BOSUN_PARAM_fileMode=5777; export BOSUN_PARAM_fileMode
+run_sh "$BIN/apply_ownership.sh" > "$OUT/own-setuid-5.json" 2> "$OUT/own-setuid-5.err"; check own-setuid-5 1 $?
+grep -q 'setuid' "$OUT/own-setuid-5.err" || fail_now 'own-setuid-5 message'
+BOSUN_PARAM_fileMode=0640; export BOSUN_PARAM_fileMode
+
+# hostile names are quoted, never evaluated
+mkdir -p "$ROOT/own/hostile"
+printf 'hostile\n' > "$ROOT/own/hostile/\$(touch PWNED)"
+printf 'space\n' > "$ROOT/own/hostile/space name"
+printf 'dash\n' > "$ROOT/own/hostile/-leading"
+BOSUN_PARAM_touched="$(b64_path "$ROOT/own/hostile")"; export BOSUN_PARAM_touched
+run_sh "$BIN/apply_ownership.sh" > "$OUT/own-hostile.json" 2> "$OUT/own-hostile.err"; check own-hostile 0 $?
+"$NODE" "$HERE/helpers.js" check-apply "$OUT/own-hostile.json" '{"applied":true,"files":3,"dirs":1}' || fail_now 'own-hostile result'
+[ ! -e "$ROOT/own/hostile/PWNED" ] && [ ! -e "$ROOT/PWNED" ] || fail_now 'own-hostile evaluated a name'
+
+# outside the jail is skipped
+BOSUN_PARAM_touched="$(b64_path /etc/passwd)"; export BOSUN_PARAM_touched
+before=$(wc -l < "$BOSUN_TEST_SUDO_LOG" | tr -d ' ')
+run_sh "$BIN/apply_ownership.sh" > "$OUT/own-jail.json" 2> "$OUT/own-jail.err"; check own-jail 0 $?
+"$NODE" "$HERE/helpers.js" check-apply "$OUT/own-jail.json" '{"applied":false,"skipped":1}' || fail_now 'own-jail result'
+after=$(wc -l < "$BOSUN_TEST_SUDO_LOG" | tr -d ' ')
+[ "$before" = "$after" ] || fail_now 'own-jail touched a path outside the jail'
+
+# A user and group that the host really cannot resolve: the test asserts this with the real commands before it relies on
+# the script's warning. (No stub answers these lookups.)
+GHOST_USER=ghostuser
+if getent passwd "$GHOST_USER" >/dev/null 2>&1 || id "$GHOST_USER" >/dev/null 2>&1; then fail_now "$GHOST_USER exists on this host"; fi
+GHOST_GROUP=ghostgroup
+if getent group "$GHOST_GROUP" >/dev/null 2>&1 || grep -q "^$GHOST_GROUP:" /etc/group 2>/dev/null; then fail_now "$GHOST_GROUP exists on this host"; fi
+
+# a missing user is a warning, not a failed write; the mode this account can set is still applied
+printf 'missing\n' > "$ROOT/own/missing-user.txt"; chmod 600 "$ROOT/own/missing-user.txt"
+BOSUN_PARAM_ownerUser="$GHOST_USER"; export BOSUN_PARAM_ownerUser
+BOSUN_PARAM_touched="$(b64_path "$ROOT/own/missing-user.txt")"; export BOSUN_PARAM_touched
+run_sh "$BIN/apply_ownership.sh" > "$OUT/own-missing-user.json" 2> "$OUT/own-missing-user.err"; check own-missing-user 0 $?
+grep -Fq "Ownership was not applied: the user" "$OUT/own-missing-user.json" && grep -Fq "$GHOST_USER" "$OUT/own-missing-user.json" || fail_now 'own-missing-user warning'
+[ "$(stat -c '%a' "$ROOT/own/missing-user.txt" 2>/dev/null || stat -f '%Lp' "$ROOT/own/missing-user.txt")" = 640 ] || fail_now 'own-missing-user mode'
+BOSUN_PARAM_ownerUser="$me"; export BOSUN_PARAM_ownerUser
+
+# a missing group is a warning too, and the mode is still applied
+printf 'missing group\n' > "$ROOT/own/missing-group.txt"; chmod 600 "$ROOT/own/missing-group.txt"
+BOSUN_PARAM_ownerGroup="$GHOST_GROUP"; export BOSUN_PARAM_ownerGroup
+BOSUN_PARAM_fileMode=0600; export BOSUN_PARAM_fileMode
+BOSUN_PARAM_touched="$(b64_path "$ROOT/own/missing-group.txt")"; export BOSUN_PARAM_touched
+before=$(grep -c '^chown ' "$BOSUN_TEST_SUDO_LOG" 2>/dev/null || true)
+run_sh "$BIN/apply_ownership.sh" > "$OUT/own-missing-group.json" 2> "$OUT/own-missing-group.err"; check own-missing-group 0 $?
+after=$(grep -c '^chown ' "$BOSUN_TEST_SUDO_LOG" 2>/dev/null || true)
+[ "$before" = "$after" ] || fail_now 'own-missing-group attempted chown'
+grep -Fq "Ownership was not applied: the group" "$OUT/own-missing-group.json" && grep -Fq "$GHOST_GROUP" "$OUT/own-missing-group.json" || fail_now 'own-missing-group warning'
+[ "$(stat -c '%a' "$ROOT/own/missing-group.txt" 2>/dev/null || stat -f '%Lp' "$ROOT/own/missing-group.txt")" = 600 ] || fail_now 'own-missing-group mode'
+BOSUN_PARAM_ownerGroup="$grp"; export BOSUN_PARAM_ownerGroup
+
+# a valid owner/group is applied and reported, with no warning
+printf 'valid\n' > "$ROOT/own/valid.txt"; chmod 600 "$ROOT/own/valid.txt"
+BOSUN_PARAM_fileMode=; export BOSUN_PARAM_fileMode
+BOSUN_PARAM_dirMode=; export BOSUN_PARAM_dirMode
+BOSUN_PARAM_touched="$(b64_path "$ROOT/own/valid.txt")"; export BOSUN_PARAM_touched
+run_sh "$BIN/apply_ownership.sh" > "$OUT/own-valid.json" 2> "$OUT/own-valid.err"; check own-valid 0 $?
+"$NODE" "$HERE/helpers.js" check-apply "$OUT/own-valid.json" '{"applied":true,"owner":"'"$me"'","group":"'"$grp"'"}' || fail_now 'own-valid result'
+grep -q '"warning"' "$OUT/own-valid.json" && fail_now 'own-valid warning'
+
+# a copied tree gets the policy on every new item
+mkdir -p "$ROOT/copy-src/sub"
+printf 'copy\n' > "$ROOT/copy-src/sub/c.txt"
+chmod 600 "$ROOT/copy-src/sub/c.txt"
+mkdir "$ROOT/copy-dst"
+BOSUN_PARAM_paths="$ROOT/copy-src"; export BOSUN_PARAM_paths
+BOSUN_PARAM_to="$ROOT/copy-dst"; export BOSUN_PARAM_to
+BOSUN_PARAM_overwrite=false; export BOSUN_PARAM_overwrite
+BOSUN_PARAM_conflict=; export BOSUN_PARAM_conflict
+run_sh "$BIN/copy.sh" > "$OUT/own-copy.json" 2> "$OUT/own-copy.err"; check own-copy 0 $?
+BOSUN_PARAM_touched="$("$NODE" "$HERE/helpers.js" touched "$OUT/own-copy.json")"; export BOSUN_PARAM_touched
+BOSUN_PARAM_fileMode=0600; export BOSUN_PARAM_fileMode
+BOSUN_PARAM_dirMode=0700; export BOSUN_PARAM_dirMode
+run_sh "$BIN/apply_ownership.sh" > "$OUT/own-copy-apply.json" 2> "$OUT/own-copy-apply.err"; check own-copy-apply 0 $?
+[ "$(stat -c '%a' "$ROOT/copy-dst/copy-src/sub/c.txt" 2>/dev/null || stat -f '%Lp' "$ROOT/copy-dst/copy-src/sub/c.txt")" = 600 ] || fail_now 'own-copy file mode'
+[ "$(stat -c '%a' "$ROOT/copy-dst/copy-src/sub" 2>/dev/null || stat -f '%Lp' "$ROOT/copy-dst/copy-src/sub")" = 700 ] || fail_now 'own-copy dir mode'
+
+# an extracted tree gets the policy on every new item
+BOSUN_PARAM_touched="$("$NODE" "$HERE/helpers.js" touched "$OUT/archive-extract.json")"; export BOSUN_PARAM_touched
+BOSUN_PARAM_fileMode=0604; export BOSUN_PARAM_fileMode
+BOSUN_PARAM_dirMode=0705; export BOSUN_PARAM_dirMode
+run_sh "$BIN/apply_ownership.sh" > "$OUT/own-extract-apply.json" 2> "$OUT/own-extract-apply.err"; check own-extract-apply 0 $?
+[ "$(stat -c '%a' "$ROOT/unpack/renamed" 2>/dev/null || stat -f '%Lp' "$ROOT/unpack/renamed")" = 604 ] || fail_now 'own-extract file mode'
+
+unset BOSUN_AS BOSUN_PARAM_ownershipMode BOSUN_PARAM_ownerUser BOSUN_PARAM_ownerGroup BOSUN_PARAM_fileMode BOSUN_PARAM_dirMode BOSUN_PARAM_wrote_as BOSUN_PARAM_write_user BOSUN_PARAM_jail BOSUN_PARAM_touched BOSUN_PARAM_paths BOSUN_PARAM_to BOSUN_PARAM_overwrite BOSUN_PARAM_conflict BOSUN_TEST_SUDO_LOG
+PATH=$old_path; export PATH
 
 "$NODE" "$HERE/check.js" "$OUT" "$ROOT" || fail_now 'final checks'
 

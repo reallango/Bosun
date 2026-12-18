@@ -6,6 +6,7 @@ import path from 'path';
 import { spawnSync } from 'child_process';
 import { buildScriptInvocation, parseScriptOutput } from './runtime/script-run';
 import { joinRows } from './runtime/join';
+import { load, Type, DEFAULT_SCHEMA } from 'js-yaml';
 
 // The Docker manager's host scripts (widgets/docker/scripts) against a fake `docker` (and `git`) placed first on the PATH. Every
 // call of the fake is logged with its exact arguments, so what reaches Docker can be compared argument by argument. A real POSIX
@@ -3793,9 +3794,11 @@ describe('Unraid support in the container scripts', () => {
     fs.writeFileSync(path.join(dm, 'include', 'DockerClient.php'), '<?php');
     const version = path.join(home, 'unraid-version');
     fs.writeFileSync(version, 'version="7.4.1"\n');
-    ur = { templates, version, dm, env: { BOSUN_UNRAID_VERSION_FILE: sp(version), BOSUN_UNRAID_TEMPLATES: sp(templates), BOSUN_UNRAID_DOCKERMAN: sp(dm), BOSUN_UNRAID_AUTOSTART: sp(path.join(home, 'unraid-autostart')) } };
+    ur = { templates, version, dm, env: { BOSUN_UNRAID_VERSION_FILE: sp(version), BOSUN_UNRAID_TEMPLATES: sp(templates), BOSUN_UNRAID_DOCKERMAN: sp(dm), BOSUN_UNRAID_AUTOSTART: sp(path.join(home, 'unraid-autostart')), BOSUN_UNRAID_NOSUDO: '1' } };
   });
   const notUnraid = (): Record<string, string> => ({ ...ur.env, BOSUN_UNRAID_VERSION_FILE: sp(path.join(home, 'nope')) });
+  /** Not Unraid, and on the service-account path (a stub sudo), so the test shows the same calls when it runs as root. */
+  const notUnraidPriv = (): Record<string, string> => ({ ...priv(), BOSUN_UNRAID_VERSION_FILE: sp(path.join(home, 'nope')) });
   const tpl = () => path.join(ur.templates, `my-${NAME}.xml`);
 
   /** The container as Docker reports it for the template: one port, one bind mount, one variable, the labels, and an image with its own variable. */
@@ -3890,6 +3893,43 @@ ${extra}`;
     fs.rmSync(auto);
     run('container_create.sh', { settings: `name=${NAME}\nimage=nginx:1\nport=8080:80`, allow_risky: 'false' }, notUnraid());
     expect(fs.existsSync(auto)).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('removes the exact template of a removed container, even after Unraid rewrote it', () => {
+    const docker = (exists: boolean) => `case "$*" in 'inspect --type container '*) exit ${exists ? 0 : 1} ;; esac`;
+    fake(docker(false));
+    fs.writeFileSync(tpl(), '<!-- bosun-managed template: written by Bosun -->\n<Container><Name>web</Name></Container>\n');
+    run('container_remove.sh', { name: NAME, volumes: 'false' }, ur.env);
+    expect(fs.existsSync(tpl())).toBe(false);
+
+    // Unraid's own Docker tab rewrites the template without the Bosun marker; the file is still ours.
+    fs.writeFileSync(tpl(), '<Container version="2"><Name>web</Name><Repository>nginx:1</Repository></Container>\n');
+    run('container_remove.sh', { name: NAME, volumes: 'false' }, ur.env);
+    expect(fs.existsSync(tpl())).toBe(false);
+  });
+
+  it.skipIf(!hasSh)("leaves a user's own template of another name alone, and never a live container's", () => {
+    const docker = (exists: boolean) => `case "$*" in 'inspect --type container '*) exit ${exists ? 0 : 1} ;; esac`;
+    fake(docker(false));
+    const own = path.join(ur.templates, 'my-app.xml');
+    fs.writeFileSync(own, '<Container><Name>app</Name></Container>\n');
+    run('container_remove.sh', { name: 'cu-app', volumes: 'false' }, ur.env);
+    expect(fs.existsSync(own)).toBe(true);
+    expect(fs.existsSync(path.join(ur.templates, 'my-cu-app.xml'))).toBe(false);
+
+    fake(docker(true));
+    const live = path.join(ur.templates, 'my-live.xml');
+    fs.writeFileSync(live, '<Container><Name>live</Name></Container>\n');
+    run('container_remove.sh', { name: 'live', volumes: 'false' }, ur.env);
+    expect(fs.existsSync(live)).toBe(true);
+  });
+
+  it.skipIf(!hasSh)('refuses a name with a slash instead of following it out of templates-user', () => {
+    fake(`case "$*" in 'inspect --type container '*) exit 1 ;; esac`);
+    fs.writeFileSync(tpl(), '<Container><Name>web</Name></Container>\n');
+    const r = parseScriptOutput(run('container_remove.sh', { name: '../my-web', volumes: 'false' }, ur.env).stdout);
+    expect(r.error).toBe('invalid container name');
+    expect(fs.existsSync(tpl())).toBe(true);
   });
 
   /** `inspect.sh` for a container Unraid manages: its facts, the image's, and the label the script asks for first. */
@@ -4046,6 +4086,300 @@ esac`;
     expect(xml).toContain('>a &amp; b</Config>');
   });
 
+  it.skipIf(!hasSh)('adds the environment Unraid puts into its own containers, unless the settings name it', () => {
+    const env = { ...ur.env, BOSUN_UNRAID_HOSTNAME: 'tower', BOSUN_UNRAID_TZ: 'Europe/Berlin' };
+    fake(unraidDocker());
+    run('container_create.sh', { settings: `name=${NAME}\nimage=nginx:1\nport=8080:80`, allow_risky: 'false' }, env);
+    let args = createArgs();
+    expect(args).toContain('--env=TZ=Europe/Berlin');
+    expect(args).toContain('--env=HOST_OS=Unraid');
+    expect(args).toContain('--env=HOST_HOSTNAME=tower');
+    expect(args).toContain('--env=HOST_CONTAINERNAME=web');
+
+    fs.writeFileSync(log, '');
+    fake(unraidDocker());
+    run('container_create.sh', { settings: `name=${NAME}\nimage=nginx:1\nenv=TZ=UTC\nenv=HOST_OS=Other`, allow_risky: 'false' }, env);
+    args = createArgs();
+    expect(args).toContain('--env=TZ=UTC');
+    expect(args).toContain('--env=HOST_OS=Other');
+    expect(args).not.toContain('--env=TZ=Europe/Berlin');
+    expect(args).not.toContain('--env=HOST_OS=Unraid');
+    expect(args).toContain('--env=HOST_HOSTNAME=tower');
+
+    fs.writeFileSync(log, '');
+    fake(unraidDocker());
+    run('container_create.sh', { settings: `name=${NAME}\nimage=nginx:1`, allow_risky: 'false' }, notUnraid());
+    args = createArgs();
+    expect(args.some((a) => /^--env=(TZ|HOST_OS|HOST_HOSTNAME|HOST_CONTAINERNAME)=/.test(a))).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('creates a missing /mnt bind source as nobody:users 0777, only the folders it made, and warns for a file', () => {
+    fakeSudo();
+    fake(unraidDocker());
+    const mnt = fs.mkdtempSync(path.join(home, 'mnt-'));
+    const appdata = path.join(mnt, 'mnt/user/appdata');
+    const keep = path.join(appdata, 'keep');
+    fs.mkdirSync(keep, { recursive: true });
+    fs.chmodSync(keep, 0o755);
+    const settings = [
+      `name=${NAME}`, 'image=nginx:1', 'volume=/mnt/user/appdata/keep:/keep',
+      'volume=/mnt/user/appdata/web:/data', 'volume=/mnt/user/appdata/web/config.json:/config.json',
+      'volume=/mnt/user/isos:/isos:ro',
+    ].join('\n');
+    const r = parseScriptOutput(run('container_create.sh', { settings, allow_risky: 'false' }, priv({ BOSUN_UNRAID_MNT_ROOT: sp(mnt) })).stdout);
+    expect(r.done).toBe('created web');
+    const lines = sudoCalls();
+    const web = path.join(mnt, 'mnt/user/appdata/web');
+    const isos = path.join(mnt, 'mnt/user/isos');
+    expect(lines).toContain(`SUDO -n mkdir -p ${sp(web)}`);
+    expect(lines).toContain(`SUDO -n mkdir -p ${sp(isos)}`);
+    expect(lines).toContain(`SUDO -n chown nobody:users ${sp(web)}`);
+    expect(lines).toContain(`SUDO -n chmod 0777 ${sp(web)}`);
+    expect(lines).toContain(`SUDO -n chown nobody:users ${sp(isos)}`);
+    expect(lines.some((l) => l.includes(`${sp(appdata)} `))).toBe(false);
+    expect(lines.some((l) => l.includes(`${sp(keep)}`))).toBe(false);
+    expect(fs.statSync(web).mode & 0o777).toBe(0o777);
+    expect(fs.statSync(keep).mode & 0o777).toBe(0o755);
+    // a source that names a file gets its parent, never a folder with the file's name
+    expect(fs.existsSync(path.join(web, 'config.json'))).toBe(false);
+    expect(r.steps.join('\n')).toContain('host file /mnt/user/appdata/web/config.json does not exist; the container may fail to start');
+  });
+
+  it.skipIf(!hasSh)('creates a /mnt bind source that ends in a slash as nobody:users 0777', () => {
+    fakeSudo();
+    fake(unraidDocker());
+    const mnt = fs.mkdtempSync(path.join(home, 'mnt-'));
+    const db = path.join(mnt, 'mnt/user/appdata/redis/db');
+    const dozzle = path.join(mnt, 'mnt/user/appdata/dozzle');
+    const r = parseScriptOutput(run('container_create.sh', {
+      settings: [
+        `name=${NAME}`, 'image=nginx:1',
+        'volume=/mnt/user/appdata/redis/db/:/data',
+        'volume=/mnt/user/appdata/dozzle/:/data2',
+      ].join('\n'), allow_risky: 'false',
+    }, priv({ BOSUN_UNRAID_MNT_ROOT: sp(mnt) })).stdout);
+    expect(r.done).toBe('created web');
+    expect(sudoCalls()).toContain(`SUDO -n mkdir -p ${sp(db)}`);
+    expect(sudoCalls()).toContain(`SUDO -n chown nobody:users ${sp(db)}`);
+    expect(sudoCalls()).toContain(`SUDO -n chmod 0777 ${sp(db)}`);
+    expect(sudoCalls()).toContain(`SUDO -n chown nobody:users ${sp(dozzle)}`);
+    expect(fs.statSync(db).mode & 0o777).toBe(0o777);
+    expect(r.steps.join('\n')).toContain('Created the host folder /mnt/user/appdata/redis/db');
+    expect(r.steps.join('\n')).toContain('Created the host folder /mnt/user/appdata/dozzle');
+  });
+
+  it.skipIf(!hasSh)('reports the reason, not the help hint, when docker create fails', () => {
+    fake(`
+case "$*" in
+  'image inspect --format {{.Id}} '*) exit 0 ;;
+  'create '*) printf "docker: network-scoped aliases are only supported for user-defined networks.\\nSee 'docker create --help'.\\n" >&2; exit 1 ;;
+esac`);
+    const r = parseScriptOutput(run('container_create.sh', { settings: `name=${NAME}\nimage=nginx:1\nnetwork_alias=x`, allow_risky: 'false' }, notUnraid()).stdout);
+    expect(r.error).toBe('creating the container failed: docker: network-scoped aliases are only supported for user-defined networks.');
+    fake(`
+case "$*" in
+  'image inspect --format {{.Id}} '*) exit 0 ;;
+  'create '*) printf "See 'docker create --help'.\\n" >&2; exit 1 ;;
+esac`);
+    const hint = parseScriptOutput(run('container_create.sh', { settings: `name=${NAME}\nimage=nginx:1`, allow_risky: 'false' }, notUnraid()).stdout);
+    expect(hint.error).toBe("creating the container failed: See 'docker create --help'.");
+  });
+
+  it.skipIf(!hasSh)('gives a new bind folder on Linux to the numeric user the container runs as', () => {
+    fakeSudo();
+    fake(unraidDocker());
+    fs.writeFileSync(path.join(bin, 'chown'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const root = fs.mkdtempSync(path.join(home, 'linux-'));
+    const settings = (user: string, env = '') => [`name=${NAME}`, 'image=nginx:1', user, env, `volume=${sp(root)}/app/data:/data`].filter(Boolean).join('\n');
+    const dir = path.join(root, 'app', 'data');
+    let r = parseScriptOutput(run('container_create.sh', { settings: settings('user=99:100'), allow_risky: 'false' }, notUnraidPriv()).stdout);
+    expect(r.done).toBe('created web');
+    expect(sudoCalls()).toContain(`SUDO -n mkdir -p ${sp(dir)}`);
+    expect(sudoCalls()).toContain(`SUDO -n chown 99:100 ${sp(dir)}`);
+    expect(sudoCalls()).toContain(`SUDO -n chmod 0755 ${sp(dir)}`);
+    expect(r.steps.join('\n')).toContain(`Created the host folder ${dir} for user 99:100`);
+
+    fs.rmSync(path.join(root, 'app'), { recursive: true, force: true });
+    fs.writeFileSync(sudoFile(), '');
+    r = parseScriptOutput(run('container_create.sh', { settings: settings('user=99'), allow_risky: 'false' }, notUnraidPriv()).stdout);
+    expect(sudoCalls()).toContain(`SUDO -n chown 99:99 ${sp(dir)}`);
+
+    fs.rmSync(path.join(root, 'app'), { recursive: true, force: true });
+    fs.writeFileSync(sudoFile(), '');
+    r = parseScriptOutput(run('container_create.sh', { settings: settings('', 'env=PUID=1000\nenv=PGID=1001'), allow_risky: 'false' }, notUnraidPriv()).stdout);
+    expect(sudoCalls()).toContain(`SUDO -n chown 1000:1001 ${sp(dir)}`);
+  });
+
+  it.skipIf(!hasSh)('gives only the deepest new Linux folder to the container user, not the shared parents', () => {
+    fakeSudo();
+    fake(unraidDocker());
+    fs.writeFileSync(path.join(bin, 'chown'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const root = fs.mkdtempSync(path.join(home, 'linux-'));
+    const appdata = path.join(root, 'appdata');
+    const dir = path.join(appdata, 'x', 'data');
+    const r = parseScriptOutput(run('container_create.sh', {
+      settings: [`name=${NAME}`, 'image=nginx:1', 'user=99:100', `volume=${sp(dir)}:/data`].join('\n'),
+      allow_risky: 'false',
+    }, notUnraidPriv()).stdout);
+    expect(r.done).toBe('created web');
+    expect(sudoCalls().filter((l) => l.startsWith('SUDO -n chown'))).toEqual([`SUDO -n chown 99:100 ${sp(dir)}`]);
+    expect(sudoCalls().filter((l) => l.startsWith('SUDO -n chmod'))).toEqual([`SUDO -n chmod 0755 ${sp(dir)}`]);
+    expect(sudoCalls()).not.toContain(`SUDO -n chown 99:100 ${sp(appdata)}`);
+    expect(sudoCalls()).not.toContain(`SUDO -n chown 99:100 ${sp(path.join(appdata, 'x'))}`);
+    expect(fs.statSync(appdata).mode & 0o777).toBe(0o755);
+    expect(fs.statSync(path.join(appdata, 'x')).mode & 0o777).toBe(0o755);
+  });
+
+  it.skipIf(!hasSh)('gives a new Linux folder to the image user the container runs as, resolved with docker run', () => {
+    fakeSudo();
+    fs.writeFileSync(path.join(bin, 'chown'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const ownerDocker = (cfg: string, uidOut: string, gidOut: string, fail = false) => `
+case "$*" in
+  'image inspect --format {{.Id}} '*) exit 0 ;;
+  'image inspect --format {{.Config.User}} '*) printf '%s\\n' '${cfg}' ;;
+  *'--entrypoint id'*' -u') ${fail ? 'exit 1' : `printf '%s\\n' '${uidOut}'`} ;;
+  *'--entrypoint id'*' -g') ${fail ? 'exit 1' : `printf '%s\\n' '${gidOut}'`} ;;
+  'create '*) echo ${ID} ;;
+  'inspect --format {{.Name}} '*) echo /${NAME} ;;
+esac`;
+    const root = fs.mkdtempSync(path.join(home, 'linux-'));
+    const dir = path.join(root, 'appdata', 'filebrowser');
+    const settings = (extra = '') => [`name=${NAME}`, 'image=filebrowser/filebrowser', extra, `volume=${sp(dir)}:/config`].filter(Boolean).join('\n');
+
+    // the image names its user (filebrowser: Config.User "user"); the container runs as uid/gid 1000
+    fake(ownerDocker('user', '1000', '1000'));
+    let r = parseScriptOutput(run('container_create.sh', { settings: settings(), allow_risky: 'false' }, notUnraidPriv()).stdout);
+    expect(r.done).toBe('created web');
+    expect(dockerCalls().map((c) => c.join(' '))).toContain('run --rm --network none --entrypoint id --user user filebrowser/filebrowser -u');
+    expect(sudoCalls()).toContain(`SUDO -n chown 1000:1000 ${sp(dir)}`);
+    expect(r.steps.join('\n')).toContain(`Created the host folder ${dir} for user 1000:1000`);
+
+    // a settings user name is used instead of the image's
+    fs.rmSync(path.join(root, 'appdata'), { recursive: true, force: true });
+    fs.writeFileSync(sudoFile(), '');
+    fs.writeFileSync(log, '');
+    fake(ownerDocker('user', '1001', '1001'));
+    r = parseScriptOutput(run('container_create.sh', { settings: settings('user=app'), allow_risky: 'false' }, notUnraidPriv()).stdout);
+    expect(dockerCalls().map((c) => c.join(' '))).toContain('run --rm --network none --entrypoint id --user app filebrowser/filebrowser -u');
+    expect(sudoCalls()).toContain(`SUDO -n chown 1001:1001 ${sp(dir)}`);
+
+    // a numeric Config.User is used as it is, without running anything
+    fs.rmSync(path.join(root, 'appdata'), { recursive: true, force: true });
+    fs.writeFileSync(sudoFile(), '');
+    fs.writeFileSync(log, '');
+    fake(ownerDocker('1000', '', ''));
+    r = parseScriptOutput(run('container_create.sh', { settings: settings(), allow_risky: 'false' }, notUnraidPriv()).stdout);
+    expect(dockerCalls().some((c) => c[0] === 'run')).toBe(false);
+    expect(sudoCalls()).toContain(`SUDO -n chown 1000:1000 ${sp(dir)}`);
+
+    // root changes nothing
+    fs.rmSync(path.join(root, 'appdata'), { recursive: true, force: true });
+    fs.writeFileSync(sudoFile(), '');
+    fake(ownerDocker('0', '', ''));
+    r = parseScriptOutput(run('container_create.sh', { settings: settings(), allow_risky: 'false' }, notUnraidPriv()).stdout);
+    expect(sudoCalls().some((l) => l.includes('mkdir'))).toBe(false);
+    expect(fs.existsSync(path.join(root, 'appdata'))).toBe(false);
+
+    // a failed lookup leaves the folder to Docker, with one step line
+    fs.writeFileSync(sudoFile(), '');
+    fake(ownerDocker('user', '', '', true));
+    r = parseScriptOutput(run('container_create.sh', { settings: settings(), allow_risky: 'false' }, notUnraidPriv()).stdout);
+    expect(r.done).toBe('created web');
+    expect(sudoCalls().some((l) => l.includes('mkdir'))).toBe(false);
+    expect(fs.existsSync(path.join(root, 'appdata'))).toBe(false);
+    expect(r.steps.join('\n')).toContain(`Could not find the user the container runs as; the host folder ${dir} stays root:root`);
+  });
+
+  it.skipIf(!hasSh)('leaves an existing folder alone on Linux, and creates nothing for a name-only user', () => {
+    fakeSudo();
+    fake(unraidDocker());
+    fs.writeFileSync(path.join(bin, 'chown'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const root = fs.mkdtempSync(path.join(home, 'linux-'));
+    const dir = path.join(root, 'app', 'data');
+    const missing = path.join(root, 'app', 'new');
+    fs.mkdirSync(dir, { recursive: true });
+    fs.chmodSync(dir, 0o755);
+    const r = parseScriptOutput(run('container_create.sh', {
+      settings: [`name=${NAME}`, 'image=nginx:1', 'user=app', `volume=${sp(dir)}:/data`, `volume=${sp(missing)}:/new`].join('\n'),
+      allow_risky: 'false',
+    }, notUnraidPriv()).stdout);
+    expect(r.done).toBe('created web');
+    expect(sudoCalls().some((l) => l.includes('chown'))).toBe(false);
+    expect(sudoCalls().some((l) => l.includes('mkdir'))).toBe(false);
+    expect(fs.statSync(dir).mode & 0o777).toBe(0o755);
+    expect(fs.existsSync(missing)).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('makes only the parent of a Linux file source, never a folder with the file name', () => {
+    fakeSudo();
+    fake(unraidDocker());
+    fs.writeFileSync(path.join(bin, 'chown'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    const root = fs.mkdtempSync(path.join(home, 'linux-'));
+    const file = path.join(root, 'app', 'config.json');
+    const r = parseScriptOutput(run('container_create.sh', {
+      settings: [`name=${NAME}`, 'image=nginx:1', 'user=99:100', `volume=${sp(file)}:/config.json`].join('\n'),
+      allow_risky: 'false',
+    }, notUnraidPriv()).stdout);
+    expect(r.done).toBe('created web');
+    expect(fs.existsSync(path.join(root, 'app'))).toBe(true);
+    expect(fs.existsSync(file)).toBe(false);
+    expect(sudoCalls()).toContain(`SUDO -n chown 99:100 ${sp(path.join(root, 'app'))}`);
+    expect(r.steps.join('\n')).toContain(`host file ${file} does not exist; the container may fail to start`);
+  });
+
+  it.skipIf(!hasSh)('does not create host folders off Unraid', () => {
+    fakeSudo();
+    fake(unraidDocker());
+    const mnt = fs.mkdtempSync(path.join(home, 'mnt-'));
+    fs.mkdirSync(path.join(mnt, 'mnt/user'), { recursive: true });
+    run('container_create.sh', { settings: `name=${NAME}\nimage=nginx:1\nvolume=/mnt/user/appdata/web:/data`, allow_risky: 'false' },
+      { ...notUnraid(), BOSUN_UNRAID_MNT_ROOT: sp(mnt) });
+    expect(sudoCalls().some((l) => l.includes('mkdir'))).toBe(false);
+    expect(fs.existsSync(path.join(mnt, 'mnt/user/appdata/web'))).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('writes a Community Apps style template with its registry, support, overview, category and row names', () => {
+    const labels = [
+      'bosun.webui=http://[IP]:[PORT:3001]/', 'bosun.icon=https://x/i.png',
+      'bosun.registry=https://hub.docker.com/r/louislam/uptime-kuma',
+      'bosun.support=https://github.com/louislam/uptime-kuma',
+      'bosun.overview=A fancy monitoring tool.',
+      'bosun.category=Tools: Monitoring',
+      'bosun.template.url=https://raw.githubusercontent.com/x/uptime-kuma.xml',
+      'bosun.port.3001.name=WebUI Port', 'bosun.port.3001.default=3001', 'bosun.port.3001.desc=The web interface.',
+      'bosun.path./app/data.name=Appdata', 'bosun.path./app/data.default=/mnt/user/appdata/uptimekuma',
+      'bosun.env.UPTIME_KUMA_PORT.name=WebUI Port', 'bosun.env.UPTIME_KUMA_PORT.default=3001',
+    ];
+    const labelRows = labels.map((l) => `L|${l.replace('=', '|')}`).join('\n');
+    fake(`
+case "$*" in
+  'image inspect --format {{.Id}} '*) exit 0 ;;
+  'create '*) echo ${ID} ;;
+  'inspect --format {{.Name}} '*) echo /${NAME} ;;
+  *'RestartPolicy.Name'*) echo unless-stopped ;;
+  *'.Config.Image'*) printf 'louislam/uptime-kuma:1\\nbridge\\nfalse\\nsha256:img\\n' ;;
+  *'PortBindings'*) printf 'P|3001/tcp|3001\\nM|/app/data|rw|/mnt/user/appdata/uptimekuma\\nE|UPTIME_KUMA_PORT=3001\\nE|TZ=Europe/Berlin\\nE|HOST_OS=Unraid\\nE|HOST_HOSTNAME=tower\\nE|HOST_CONTAINERNAME=web\\n${labelRows}\\n' ;;
+  'image inspect --format {{range .Config.Env}}'*) printf 'E|PATH=/usr/bin\\n' ;;
+esac`);
+    run('container_create.sh', { settings: `name=${NAME}\nimage=louislam/uptime-kuma:1\nport=3001:3001\nvolume=/mnt/user/appdata/uptimekuma:/app/data`, allow_risky: 'false' },
+      { ...ur.env, BOSUN_UNRAID_HOSTNAME: 'tower', BOSUN_UNRAID_TZ: 'Europe/Berlin' });
+    const xml = fs.readFileSync(tpl(), 'utf8');
+    expect(xml).toContain('<Registry>https://hub.docker.com/r/louislam/uptime-kuma</Registry>');
+    expect(xml).toContain('<Support>https://github.com/louislam/uptime-kuma</Support>');
+    expect(xml).toContain('<Overview>A fancy monitoring tool.</Overview>');
+    expect(xml).toContain('<Category>Tools: Monitoring:</Category>');
+    expect(xml).toContain('<TemplateURL>https://raw.githubusercontent.com/x/uptime-kuma.xml</TemplateURL>');
+    expect(xml).toContain('<Config Name="WebUI Port" Target="3001" Default="3001" Mode="tcp" Description="The web interface." Type="Port" Display="always" Required="false" Mask="false">3001</Config>');
+    expect(xml).toContain('<Config Name="Appdata" Target="/app/data" Default="/mnt/user/appdata/uptimekuma" Mode="rw" Description="" Type="Path" Display="always" Required="false" Mask="false">/mnt/user/appdata/uptimekuma</Config>');
+    expect(xml).toContain('<Config Name="WebUI Port" Target="UPTIME_KUMA_PORT" Default="3001" Mode="" Description="" Type="Variable" Display="always" Required="false" Mask="false">3001</Config>');
+    expect(xml).toContain('Type="Label" Display="advanced-hide" Required="false" Mask="false">A fancy monitoring tool.</Config>');
+    expect(xml).not.toMatch(/Type="Label" Display="always"[^>]*>https:\/\/github\.com\/louislam/);
+    // Unraid's own injected variables stay in the advanced view; the app's metadata labels are hidden even there
+    expect(xml).toContain('<Config Name="TZ" Target="TZ" Default="" Mode="" Description="" Type="Variable" Display="advanced"');
+    expect(xml).toContain('<Config Name="HOST_OS" Target="HOST_OS"');
+    expect(xml).not.toContain('net.unraid.docker.managed');
+  });
+
   it.skipIf(!hasSh)('writes PUID/PGID/UMASK and the identity labels into the Unraid template', () => {
     fake(unraidDocker('', 'E|PUID=99\\nE|PGID=100\\nE|UMASK=002\\nL|bosun.identity.uid|99\\nL|bosun.identity.gid|100\\nL|bosun.identity.umask|002\\nL|bosun.identity.mode|env\\nL|bosun.identity.preset|unraid\\n'));
     run('container_create.sh', { settings: `name=${NAME}\nimage=nginx:1\nidentity_preset=unraid`, allow_risky: 'false' }, ur.env);
@@ -4068,14 +4402,21 @@ esac`;
   });
 
   it.skipIf(!hasSh)('removes only the template it wrote when the container is removed', () => {
-    fake('exit 0');
+    const gone = `case "$*" in 'inspect --type container '*) exit 1 ;; *) exit 0 ;; esac`;
+    fake(gone);
     fs.writeFileSync(tpl(), '<!-- bosun-managed template -->');
     run('container_remove.sh', { name: NAME, volumes: 'false' }, ur.env);
     expect(fs.existsSync(tpl())).toBe(false);
+    // Unraid's own Docker tab rewrote the template (no marker): the file is still the one Bosun made for this name.
     fs.writeFileSync(tpl(), '<Container/>');
     run('container_remove.sh', { name: NAME, volumes: 'false' }, ur.env);
-    expect(fs.existsSync(tpl())).toBe(true);
-    fs.unlinkSync(tpl());
+    expect(fs.existsSync(tpl())).toBe(false);
+    // Another container's template is never touched.
+    const other = path.join(ur.templates, 'my-other.xml');
+    fs.writeFileSync(other, '<Container/>');
+    run('container_remove.sh', { name: NAME, volumes: 'false' }, ur.env);
+    expect(fs.existsSync(other)).toBe(true);
+    fs.unlinkSync(other);
   });
 
   it.skipIf(!hasSh)('tells Unraid the new digest after an update, and only on Unraid', () => {
@@ -4099,6 +4440,157 @@ esac`;
     run('container_update.sh', { name: NAME, health_timeout: '0' }, notUnraid());
     expect(calls().some((c) => c[0] === 'php')).toBe(false);
   });
+
+  // The service account has no read access to /boot or /var/lib/docker/unraid-*, so every privileged step runs through
+  // `sudo -n`. A stub `sudo` first on the PATH records each call and runs it, which shows the elevated path on a host where
+  // the tests run as root (CI) as well as one where they do not.
+  const sudoFile = () => path.join(bin, 'sudo.log');
+  const fakeSudo = (fail = false) => {
+    fs.writeFileSync(sudoFile(), '');
+    fs.writeFileSync(path.join(bin, 'sudo'), `#!/bin/sh
+{ printf 'SUDO'; for a in "$@"; do printf ' %s' "$a"; done; printf '\\n'; } >> "${sp(sudoFile())}"
+${fail ? 'exit 1' : `[ "$1" = "-n" ] && shift
+exec "$@"`}
+`, { mode: 0o755 });
+  };
+  const sudoCalls = () => fs.readFileSync(sudoFile(), 'utf8').split('\n').filter((l) => l && l !== 'SUDO -n true');
+  /** The service-account environment: BOSUN_UNRAID_PRIV takes the sudo path even when the tests themselves run as root. */
+  const priv = (extra: Record<string, string> = {}) => {
+    const e: Record<string, string> = { ...ur.env, BOSUN_UNRAID_PRIV: '1', ...extra };
+    delete e.BOSUN_UNRAID_NOSUDO;
+    return e;
+  };
+
+  it.skipIf(!hasSh)('writes the template and the autostart entry through sudo, keeping the list\'s owner and mode', () => {
+    fakeSudo();
+    fake(unraidDocker());
+    const auto = path.join(home, 'unraid-autostart');
+    fs.writeFileSync(auto, 'other 30\n');
+    fs.chmodSync(auto, 0o640);
+    const before = fs.statSync(auto);
+    const r = parseScriptOutput(run('container_create.sh', { settings: `name=${NAME}\nimage=nginx:1\nport=8080:80`, allow_risky: 'false' }, priv({ FAKE_POLICY: 'unless-stopped' })).stdout);
+    expect(r.done).toBe('created web');
+    expect(createArgs()).toContain('--label=net.unraid.docker.managed=dockerman');
+    // the template: written to a temporary file in its own directory, then renamed, both by root
+    const lines = sudoCalls();
+    expect(lines).toContain(`SUDO -n test -f ${sp(tpl())}`);
+    expect(lines.some((l) => l.startsWith('SUDO -n cp ') && l.endsWith(`${sp(tpl())}.tmp`))).toBe(true);
+    expect(lines).toContain(`SUDO -n mv ${sp(tpl())}.tmp ${sp(tpl())}`);
+    expect(fs.readFileSync(tpl(), 'utf8')).toContain('<Name>web</Name>');
+    // the autostart list: rewritten in place through `sh -c`, so its owner and mode stay
+    expect(lines).toContain(`SUDO -n sh -c cat > "$1" sh ${sp(auto)}`);
+    const after = fs.statSync(auto);
+    expect(fs.readFileSync(auto, 'utf8')).toBe('other 30\nweb\n');
+    expect(after.ino).toBe(before.ino);
+    expect(after.mode & 0o777).toBe(0o640);
+    expect([after.uid, after.gid]).toEqual([before.uid, before.gid]);
+  });
+
+  it.skipIf(!hasSh)('removes the template and the autostart entry through sudo, in place', () => {
+    fakeSudo();
+    fake(`case "$*" in 'inspect --type container '*) exit 1 ;; *) exit 0 ;; esac`);
+    fs.writeFileSync(tpl(), '<!-- bosun-managed template -->');
+    const auto = path.join(home, 'unraid-autostart');
+    fs.writeFileSync(auto, `other\n${NAME} 5\n`);
+    fs.chmodSync(auto, 0o600);
+    const before = fs.statSync(auto);
+    run('container_remove.sh', { name: NAME, volumes: 'false' }, priv());
+    expect(fs.existsSync(tpl())).toBe(false);
+    expect(fs.readFileSync(auto, 'utf8')).toBe('other\n');
+    expect(fs.statSync(auto).ino).toBe(before.ino);
+    expect(fs.statSync(auto).mode & 0o777).toBe(0o600);
+    const lines = sudoCalls();
+    expect(lines).toContain(`SUDO -n test -f ${sp(tpl())}`);
+    expect(lines).toContain(`SUDO -n rm -f ${sp(tpl())}`);
+    expect(lines).toContain(`SUDO -n sh -c cat > "$1" sh ${sp(auto)}`);
+  });
+
+  it.skipIf(!hasSh)('tells Unraid the new digest through sudo, with the plugin\'s include path', () => {
+    fakeSudo();
+    fakeCmd('php', 'exit 0');
+    fake(`
+case "$*" in
+  'inspect --type container --format {{.Config.Image}} web') echo nginx:1 ;;
+  'inspect --type container --format {{.Image}} web') echo sha256:old ;;
+  'inspect --type container --format {{.State.Running}} web') echo true ;;
+  'image inspect --format {{.Id}} nginx:1') echo sha256:old ;;
+  'image inspect --format {{range .RepoDigests}}'*) echo 'nginx@sha256:abc123' ;;
+esac`);
+    const r = parseScriptOutput(run('container_update.sh', { name: NAME, health_timeout: '0' }, priv()).stdout);
+    expect(r.done).toBe('already up to date: web');
+    const inc = sp(path.join(ur.dm, 'include', 'DockerClient.php'));
+    const php = sudoCalls().find((l) => l.startsWith('SUDO -n php -r '));
+    expect(php).toBeTruthy();
+    expect(php!.endsWith(`${inc} nginx:1 sha256:abc123`)).toBe(true);
+    expect(sudoCalls()).toContain(`SUDO -n test -r ${inc}`);
+  });
+
+  it.skipIf(!hasSh)('without passwordless sudo the action still succeeds, says so once, and writes nothing', () => {
+    fakeSudo(true);   // sudo -n answers like a password prompt: it fails
+    fake(unraidDocker());
+    const auto = path.join(home, 'unraid-autostart');
+    const r = parseScriptOutput(run('container_create.sh', { settings: `name=${NAME}\nimage=nginx:1\nport=8080:80`, allow_risky: 'false' }, priv({ FAKE_POLICY: 'unless-stopped' })).stdout);
+    expect(r.done).toBe('created web');
+    expect(createArgs()).toContain('--label=net.unraid.docker.managed=dockerman');
+    expect(r.steps.filter((s) => s.includes('Unraid integration skipped: the service account needs passwordless sudo'))).toHaveLength(1);
+    expect(fs.existsSync(tpl())).toBe(false);
+    expect(fs.existsSync(auto)).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('keeps the stack folders on the flash and runs their file steps through sudo', () => {
+    fakeSudo();
+    fake(`case "$1 $2" in "compose version") echo v2 ;; esac
+case "$*" in *' config --format json'*) echo '{"services":{"web":{"image":"nginx"}}}' ;; esac
+exit 0`);
+    const boot = path.join(home, 'flash');
+    fs.mkdirSync(path.join(boot, 'config', 'plugins'), { recursive: true });
+    const env = priv({ BOSUN_UNRAID_BOOT: sp(boot) });
+    const dir = path.join(boot, 'config', 'plugins', 'compose.manager', 'projects', 'demo');
+    const deploy = () => parseScriptOutput(run('stack_deploy.sh', { name: 'demo', source: 'editor', yaml: 'services:\n  web:\n    image: nginx\n', env: 'FOO=bar', repo: '-', branch: '-', file: '-', pull: 'false', allow_risky: 'false' }, env).stdout);
+
+    const r = deploy();
+    expect(r.error).toBeNull();
+    expect(r.done).toBe('deployed demo');
+    expect(fs.readFileSync(path.join(dir, 'compose.yaml'), 'utf8')).toBe('services:\n  web:\n    image: nginx\n');
+    expect(fs.readFileSync(path.join(dir, 'bosun.meta'), 'utf8')).toMatch(/^source=editor\n/);
+    const lines = sudoCalls();
+    expect(lines).toContain(`SUDO -n mkdir -p ${sp(dir)}`);
+    expect(lines).toContain(`SUDO -n sh -c umask 077; cat > "$1" sh ${sp(path.join(dir, 'compose.yaml.new'))}`);
+    expect(lines).toContain(`SUDO -n mv -f ${sp(path.join(dir, 'compose.yaml.new'))} ${sp(path.join(dir, 'compose.yaml'))}`);
+    // compose runs as root too: the client has to read the files on the flash
+    expect(lines.some((l) => l.startsWith('SUDO -n docker compose ') && l.endsWith('up -d --remove-orphans'))).toBe(true);
+
+    // the datasets and the actions read the same folder, through sudo
+    expect(JSON.parse(run('stacks.sh', {}, env).stdout).map((s: { name: string }) => s.name)).toEqual(['demo']);
+    expect(JSON.parse(run('stack_get.sh', { name: 'demo' }, env).stdout).yaml).toBe('services:\n  web:\n    image: nginx\n');
+    fs.writeFileSync(log, '');
+    run('stack_action.sh', { name: 'demo', op: 'down' }, env);
+    expect(sudoCalls().some((l) => l.startsWith('SUDO -n docker compose -p demo ') && l.endsWith(' down'))).toBe(true);
+
+    run('stack_remove.sh', { name: 'demo', volumes: 'false' }, env);
+    expect(fs.existsSync(dir)).toBe(false);
+    expect(sudoCalls()).toContain(`SUDO -n rm -rf ${sp(dir)}`);
+  });
+
+  it.skipIf(!hasSh)('stack_get on the flash still splits the stored override into identity and the other lines', () => {
+    fakeSudo();
+    fake(`case "$*" in "compose version --short") echo 2.33.0; exit 0 ;; "compose version") echo v2; exit 0 ;; esac
+case "$*" in *' config --services'*) echo web ;; esac
+case "$*" in *' config --format json'*) echo '{"services":{"web":{"image":"nginx"}}}' ;; esac
+exit 0`);
+    const boot = path.join(home, 'flash');
+    fs.mkdirSync(path.join(boot, 'config', 'plugins'), { recursive: true });
+    const env = priv({ BOSUN_UNRAID_BOOT: sp(boot) });
+    const dir = path.join(boot, 'config', 'plugins', 'compose.manager', 'projects', 'demo');
+    const r = parseScriptOutput(run('stack_deploy.sh', { name: 'demo', source: 'editor', yaml: 'services:\n  web:\n    image: nginx\n', env: '', repo: '-', branch: '-', file: '-', pull: 'false', credential: '-', override: 'svc.web.port=8080:80', identity: 'identity.preset=unraid\nidentity.mode=env' }, env));
+    expect(r.error).toBeNull();
+    expect(fs.readFileSync(path.join(dir, 'bosun.override'), 'utf8')).toContain('identity.preset=unraid');
+    fs.writeFileSync(log, '');
+    const j = JSON.parse(run('stack_get.sh', { name: 'demo' }, env).stdout);
+    expect(j.identity).toBe('identity.preset=unraid\nidentity.mode=env\n');
+    expect(j.overrides).toBe('svc.web.port=8080:80\n');
+  });
+
 });
 
 describe('file identity: container_create', () => {
@@ -4162,6 +4654,15 @@ esac`);
     expect(a).not.toContain('--env=PUID=1234');
     expect(a).not.toContain('--env=UMASK=022');
     expect(r.steps.join('\n')).toContain('The file identity replaces the plain PUID, PGID, UMASK environment variable(s)');
+  });
+
+  it.skipIf(!hasSh)('preset none ignores a stale identity value', () => {
+    createFake();
+    const r = create(`name=web\nimage=nginx:1\nidentity_preset=none\nidentity_uid=0\nidentity_umask=999`);
+    expect(r.error).toBeNull();
+    const a = args();
+    expect(a.some((x) => x.startsWith('--env=PUID='))).toBe(false);
+    expect(a.some((x) => x.startsWith('--label=bosun.identity.'))).toBe(false);
   });
 
   it.skipIf(!hasSh)('refuses uid/gid 0, a bad umask, a plain user in user mode, an empty groups mode and a bad group', () => {
@@ -4329,10 +4830,16 @@ case "$*" in
 esac
 exit 0`);
   };
-  const deploy = (identity: string, allow = 'false') => out('stack_deploy.sh', {
-    name: 'demo', source: 'editor', yaml: 'services:\n  web:\n    image: nginx\n  db:\n    image: postgres\n', env: '', repo: '-', branch: '-', file: '-', pull: 'false', allow_risky: allow, identity,
+  const deploy = (identity: string, allow = 'false', overrideText = '') => out('stack_deploy.sh', {
+    name: 'demo', source: 'editor', yaml: 'services:\n  web:\n    image: nginx\n  db:\n    image: postgres\n', env: '', repo: '-', branch: '-', file: '-', pull: 'false', allow_risky: allow, identity, override: overrideText,
   });
   const override = () => fs.readFileSync(path.join(stackDir('demo'), 'compose.override.yaml'), 'utf8');
+  const overrideType = new Type('!override', { kind: 'sequence', construct: (data: unknown) => data });
+  const loadOverride = (text: string) => load(text, { schema: DEFAULT_SCHEMA.extend([overrideType]) }) as {
+    services: Record<string, Record<string, unknown>>;
+    networks?: Record<string, unknown>;
+  };
+  const one = (text: string, line: string) => (text.match(new RegExp(`^${line}$`, 'gm')) ?? []).length;
 
   it.skipIf(!hasSh)('expands the env mode to every service with plain-merge entries and reports an overridden value', () => {
     composeFake();
@@ -4348,6 +4855,120 @@ exit 0`);
     expect(y).not.toContain('!override');
     expect(y).not.toContain('    user:');
     expect(r.steps.join('\n')).toContain("Overridden by the stack's file identity: web (PUID)");
+  });
+
+  const liveBase = `{
+  "name": "demo",
+  "services": {
+    "web": {
+      "image": "alpine:latest",
+      "environment": {
+        "PUID": "5",
+        "KEEP": "1"
+      }
+    },
+    "db": {
+      "image": "alpine:latest",
+      "group_add": [
+        "2000"
+      ]
+    }
+  }
+}`;
+
+  it.skipIf(!hasSh)('writes one services document and one block per service when only the identity is given', () => {
+    composeFake(liveBase);
+    const r = deploy('identity.preset=unraid\nidentity.mode=env+user\nidentity.user=web\nidentity.groups=1000');
+    expect(r.error).toBeNull();
+    const text = override();
+    expect(one(text, 'services:')).toBe(1);
+    expect(one(text, '  "web":')).toBe(1);
+    expect(one(text, '  "db":')).toBe(1);
+    const doc = loadOverride(text);
+    expect(Object.keys(doc)).toEqual(['services']);
+    expect(Object.keys(doc.services).sort()).toEqual(['db', 'web']);
+    expect(doc.services.web.environment).toEqual({ PUID: '99', PGID: '100', UMASK: '002' });
+    expect(doc.services.web.group_add).toEqual(['1000']);
+    expect(doc.services.web.user).toBe('99:100');
+    expect(doc.services.web.labels).toMatchObject({ 'bosun.identity.preset': 'unraid', 'bosun.identity.mode': 'env+user' });
+    expect(doc.services.db.environment).toEqual({ PUID: '99', PGID: '100', UMASK: '002' });
+    expect(doc.services.db.group_add).toEqual(['1000']);
+    expect(doc.services.db.user).toBeUndefined();
+  });
+
+  it.skipIf(!hasSh)('writes one services document when only svc.* overrides are given, and keeps the networks block', () => {
+    composeFake();
+    const r = deploy('', 'false', 'svc.web.port=8080:80\nsvc.web.volume=/data:/data\nsvc.web.network=ainet\nsvc.web.container_name=web-x');
+    expect(r.error).toBeNull();
+    const text = override();
+    expect(one(text, 'services:')).toBe(1);
+    expect(one(text, '  "web":')).toBe(1);
+    expect(one(text, 'networks:')).toBe(1);
+    const doc = loadOverride(text);
+    expect(Object.keys(doc).sort()).toEqual(['networks', 'services']);
+    expect(Object.keys(doc.services)).toEqual(['web']);
+    expect(doc.services.web.container_name).toBe('web-x');
+    expect(doc.services.web.ports).toEqual(['8080:80']);
+    expect(doc.services.web.volumes).toEqual(['/data:/data']);
+    expect(doc.services.web.networks).toEqual(['ainet']);
+    expect(doc.networks).toEqual({ ainet: { external: true } });
+  });
+
+  it.skipIf(!hasSh)('merges svc.* and identity entries into one block per service', () => {
+    composeFake(liveBase);
+    const r = deploy('identity.preset=unraid\nidentity.mode=env+user\nidentity.user=web\nidentity.groups=1000', 'false', 'svc.web.port=8080:80');
+    expect(r.error).toBeNull();
+    const text = override();
+    expect(one(text, 'services:')).toBe(1);
+    expect(one(text, '  "web":')).toBe(1);
+    expect(one(text, '  "db":')).toBe(1);
+    expect(text).not.toContain('networks:');
+    const doc = loadOverride(text);
+    expect(Object.keys(doc)).toEqual(['services']);
+    expect(doc.services.web.ports).toEqual(['8080:80']);
+    expect(doc.services.web.environment).toEqual({ PUID: '99', PGID: '100', UMASK: '002' });
+    expect(doc.services.web.user).toBe('99:100');
+    expect(doc.services.web.labels).toMatchObject({ 'bosun.identity.preset': 'unraid' });
+    expect(doc.services.db.environment).toEqual({ PUID: '99', PGID: '100', UMASK: '002' });
+    expect(doc.services.db.user).toBeUndefined();
+  });
+
+  it.skipIf(!hasSh)('does not duplicate identity lines when the stored override is fed back', () => {
+    composeFake(liveBase);
+    const identity = 'identity.preset=unraid\nidentity.mode=env+user\nidentity.user=web\nidentity.groups=1000';
+    const first = deploy(identity, 'false', 'svc.web.port=8080:80');
+    expect(first.error).toBeNull();
+    const stored1 = fs.readFileSync(path.join(stackDir('demo'), 'bosun.override'), 'utf8');
+    expect((stored1.match(/^identity\.preset=/gm) ?? [])).toHaveLength(1);
+    const got = JSON.parse(run('stack_get.sh', { name: 'demo' }).stdout);
+    expect(got.identity).toBe(identity + '\n');
+    expect(got.overrides).toBe('svc.web.port=8080:80\n');
+    expect(got.override).toBe('svc.web.port=8080:80\n' + identity + '\n');
+    const second = deploy('', 'false', got.override);
+    expect(second.error).toBeNull();
+    const stored2 = fs.readFileSync(path.join(stackDir('demo'), 'bosun.override'), 'utf8');
+    expect((stored2.match(/^identity\.preset=/gm) ?? [])).toHaveLength(1);
+    const got2 = JSON.parse(run('stack_get.sh', { name: 'demo' }).stdout);
+    const third = deploy(got2.identity, 'false', got2.overrides);
+    expect(third.error).toBeNull();
+    const stored3 = fs.readFileSync(path.join(stackDir('demo'), 'bosun.override'), 'utf8');
+    expect((stored3.match(/^identity\.preset=/gm) ?? [])).toHaveLength(1);
+    const doc = loadOverride(override());
+    expect(doc.services.web.ports).toEqual(['8080:80']);
+    expect(doc.services.web.environment).toEqual({ PUID: '99', PGID: '100', UMASK: '002' });
+  });
+
+  it.skipIf(!hasSh)('restart and update use the stored override of an identity stack', () => {
+    composeFake(liveBase);
+    const r = deploy('identity.preset=unraid\nidentity.mode=env+user\nidentity.user=web\nidentity.groups=1000');
+    expect(r.error).toBeNull();
+    for (const op of ['restart', 'update']) {
+      fs.writeFileSync(log, '');
+      const a = out('stack_action.sh', { name: 'demo', op });
+      expect(a.error, op).toBeNull();
+      expect(a.done, op).toBe(`${op}: demo`);
+      expect(dockerCalls().some((c) => c.join(' ').includes('compose.override.yaml')), op).toBe(true);
+    }
   });
 
   it.skipIf(!hasSh)('user mode sets user only for the named services', () => {

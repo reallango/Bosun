@@ -48,4 +48,5 @@ else
 fi
 priv mv -f -- "$tmp" "$dest" || die "cannot save the upload"
 trap - 0 1 2 15
-printf '{"ok":true,"path":%s,"size":%s,"sha256":%s,"message":%s}\n' "$(json_str "$dest")" "$(file_size "$dest")" "$(json_str "$(hash_file "$dest")")" "$(json_str "Uploaded ${dest##*/}")"
+touched_add "$dest"
+printf '{"ok":true,"path":%s,"size":%s,"sha256":%s,"touched":[%s],"message":%s}\n' "$(json_str "$dest")" "$(file_size "$dest")" "$(json_str "$(hash_file "$dest")")" "$touched" "$(json_str "Uploaded ${dest##*/}")"

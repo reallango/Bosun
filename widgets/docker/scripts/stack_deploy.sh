@@ -17,6 +17,8 @@
 # (stack_get returns them as "override"). No lines: no override file, and an old one is removed.
 # A `network` line that names a network the compose file does not declare adds it to the override as an external network
 # (`networks: <name>: external: true`), so it must already exist on the host (for example a shared `ainet`).
+# Identity (text, may be empty): lines `identity.<key>=<value>` are merged into the same compose.override.yaml as plain
+# environment, group_add, labels and (for identity.user) user entries for every service.
 # Progress: PROGRESS n/5 lines and plain `[step] text` lines that say what happens.
 fail() { printf 'ERROR: %s\n' "$*"; exit 0; }
 # >>> git credentials (the same text in stack_deploy.sh, stack_action.sh, git_branches.sh, git_files.sh and git_services.sh; a test compares them)
@@ -75,9 +77,17 @@ case "$rhost" in ''|-*|.*|*[!A-Za-z0-9.-]*|*..*) fail 'repo: invalid host' ;; es
   git_auth "$repo"
 fi
 
+# Stack folders. On Unraid $HOME is RAM, so they live on the flash in Compose Manager's projects folder (small files only).
+# Only root can read and write the flash: there every file command of the folder goes through ufl, and compose runs as root
+# too, because the client has to read the compose file.
+SDIR=$HOME/bosun-stacks
+if [ -r "$UNRAID_VERSION_FILE" ] && uprv test -d "$UNRAID_BOOT/config/plugins" 2>/dev/null; then
+  SDIR=$UNRAID_BOOT/config/plugins/compose.manager/projects; UNRAID_FLASH=1
+fi
 D=docker; $D ps >/dev/null 2>&1 || { command -v sudo >/dev/null 2>&1 && sudo -n docker ps >/dev/null 2>&1 && D='sudo -n docker'; }
 $D ps >/dev/null 2>&1 || { echo 'ERROR: Docker is not available to this account'; exit 0; }
 $D compose version >/dev/null 2>&1 || fail 'Docker Compose (the docker compose plugin) is not installed on this host'
+[ "$UNRAID_FLASH" != 1 ] || D='sudo -n docker'
 
 # ---- the override lines become a compose.override.yaml text (validated before anything is stored) ----
 OVR=${BOSUN_PARAM_override-}; OVRYAML=''
@@ -154,11 +164,33 @@ END {
     body = body lst(s, "port", "ports") lst(s, "volume", "volumes") lst(s, "network", "networks")
     if (body != "") out = out "  \"" s "\":\n" body
   }
-  if (out != "") printf "services:\n%s", out
+  if (out != "") printf "%s", out
 }
 BOSUN_AWK_END
   OVRYAML=$(printf '%s\n' "$OVR" | awk -f "$ovrp"); rm -f "$ovrp"
   case "$OVRYAML" in 'ERR '*) fail "${OVRYAML#ERR }" ;; esac
+  # One `services:` document with one block per service: the svc.* blocks and the identity blocks are merged by service name.
+  merge_services() { # $1, $2: service blocks (`  "name":` followed by its body); prints one `services:` document
+    printf '%s\n%s\n' "$1" "$2" | awk '
+      function flush() {
+        if (svc == "") return
+        if (!(svc in seen)) { seen[svc] = 1; order[++n] = svc }
+        body[svc] = body[svc] text
+        svc = ""; text = ""
+      }
+      /^services:$/ { next }
+      /^  "[A-Za-z0-9][A-Za-z0-9_.-]*":$/ {
+        flush(); svc = $0; sub(/^  "/, "", svc); sub(/":$/, "", svc); next
+      }
+      { if (svc != "") text = text $0 "\n"; else if ($0 !~ /^[ \t]*$/) other = other $0 "\n" }
+      END {
+        flush()
+        if (n == 0 && other == "") exit
+        print "services:"
+        for (i = 1; i <= n; i++) { print "  \"" order[i] "\":"; printf "%s", body[order[i]] }
+        if (other != "") printf "%s", other
+      }'
+  }
   idp=$(mktemp) || fail 'cannot create a temporary file'
   cat > "$idp" <<'BOSUN_ID_AWK_END'
 function bad(m) { print "ERR " m; failed = 1; exit }
@@ -272,32 +304,21 @@ lastline() { tr -d '\r' < "$errf" | sed '/^$/d' | tail -n 3 | tr '\n' ' ' | cut 
 umask 077
 nl='
 '
-# Stack folders. On Unraid $HOME is RAM, so they live on the flash in Compose Manager's projects folder (small files only).
-SDIR=$HOME/bosun-stacks
-if [ -f /etc/unraid-version ] && [ -d /boot/config/plugins ]; then SDIR=/boot/config/plugins/compose.manager/projects; fi
 DIR="$SDIR/$name"
-NEWDIR=0; [ -d "$DIR" ] || NEWDIR=1
-mkdir -p "$DIR" || fail 'cannot create the stack folder'
+NEWDIR=0; ufl test -d "$DIR" || NEWDIR=1
+ufl mkdir -p "$DIR" || fail 'cannot create the stack folder'
 GITFRESH=0; GITPREV=''
 undo() { # a failed or refused deployment leaves the stack as it was
-  rm -f "$DIR/compose.yaml.new" "$DIR/.env.new" "$DIR/compose.override.yaml.new" "$DIR/bosun.override.new"
-  if [ "$NEWDIR" -eq 1 ]; then rm -rf "$DIR"
+  ufl rm -f "$DIR/compose.yaml.new" "$DIR/.env.new" "$DIR/compose.override.yaml.new" "$DIR/bosun.override.new"
+  if [ "$NEWDIR" -eq 1 ]; then ufl rm -rf "$DIR"
   elif [ "$source" = git ]; then
-    if [ "$GITFRESH" -eq 1 ]; then rm -rf "$DIR/repo"
-    elif [ -n "$GITPREV" ]; then gitrun -C "$DIR/repo" reset --hard "$GITPREV" >/dev/null 2>&1; fi
+    if [ "$GITFRESH" -eq 1 ]; then ufl rm -rf "$DIR/repo"
+    elif [ -n "$GITPREV" ]; then ugit -C "$DIR/repo" reset --hard "$GITPREV" >/dev/null 2>&1; fi
   fi
 }
 die() { undo; fail "$*"; }
 
-gitrun() { # the token reaches git only through its environment
-  (
-    export GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https
-    if [ -n "$AUTH" ]; then
-      export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="$AUTH" GIT_CONFIG_KEY_1=http.followRedirects GIT_CONFIG_VALUE_1=false
-    fi
-    exec git "$@"
-  )
-}
+gitrun() { ugit "$@"; } # the token reaches git only through its environment (see ugit)
 dc() { # the compose file, the override file when there is one, the .env file when there is one
   if [ -n "$EF" ] && [ -n "$OF" ]; then $D compose -p "$name" --project-directory "$PD" -f "$CF" -f "$OF" --env-file "$EF" "$@"
   elif [ -n "$EF" ]; then $D compose -p "$name" --project-directory "$PD" -f "$CF" --env-file "$EF" "$@"
@@ -309,31 +330,31 @@ echo 'PROGRESS 1/5'
 EF=''; OF=''
 if [ "$source" = editor ]; then
   echo '[step] Reading the compose file'
-  printf '%s' "$BOSUN_PARAM_yaml" > "$DIR/compose.yaml.new" || die 'cannot write the compose file'
-  case "$BOSUN_PARAM_yaml" in *"$nl") ;; *) echo >> "$DIR/compose.yaml.new" ;; esac
+  _y=$BOSUN_PARAM_yaml; case "$_y" in *"$nl") ;; *) _y="$_y$nl" ;; esac
+  printf '%s' "$_y" | ufl_write "$DIR/compose.yaml.new" || die 'cannot write the compose file'
   CF="$DIR/compose.yaml.new"; PD=$DIR
 else
   command -v git >/dev/null 2>&1 || die 'git is not installed on this host'
-  if [ -d "$DIR/repo/.git" ] && [ "$(gitrun -C "$DIR/repo" config --get remote.origin.url 2>/dev/null)" = "$repo" ]; then
+  if ufl test -d "$DIR/repo/.git" 2>/dev/null && [ "$(gitrun -C "$DIR/repo" config --get remote.origin.url 2>/dev/null)" = "$repo" ]; then
     echo "[step] Fetching $branch from $repo"
     GITPREV=$(gitrun -C "$DIR/repo" rev-parse HEAD 2>/dev/null)
     gitrun -C "$DIR/repo" fetch --depth 1 origin "$branch" >/dev/null 2>"$errf" || die "git fetch failed: $(lastline)"
     gitrun -C "$DIR/repo" reset --hard FETCH_HEAD >/dev/null 2>"$errf" || die "git checkout failed: $(lastline)"
   else
     echo "[step] Cloning $repo ($branch)"
-    rm -rf "$DIR/repo"; GITFRESH=1
+    ufl rm -rf "$DIR/repo"; GITFRESH=1
     gitrun clone --depth 1 --single-branch --branch "$branch" -- "$repo" "$DIR/repo" >/dev/null 2>"$errf" || die "git clone failed: $(lastline)"
   fi
   CF="$DIR/repo/$file"
   # the compose file must be a regular file inside the checkout (not a link out of it)
-  if [ -L "$CF" ] || [ ! -f "$CF" ]; then die "the file $file was not found in the repository"; fi
-  real=$(cd "$(dirname "$CF")" 2>/dev/null && pwd -P); root=$(cd "$DIR/repo" && pwd -P)
+  if ufl test -L "$CF" || ! ufl test -f "$CF"; then die "the file $file was not found in the repository"; fi
+  real=$(ufl_sh 'cd "$1" 2>/dev/null && pwd -P' "$(dirname "$CF")"); root=$(ufl_sh 'cd "$1" 2>/dev/null && pwd -P' "$DIR/repo")
   case "$real/" in "$root"/*) ;; *) die "the file $file is outside the repository" ;; esac
   PD=$(dirname "$CF")
 fi
 case "$BOSUN_PARAM_env" in *[![:space:]]*)
-  printf '%s' "$BOSUN_PARAM_env" > "$DIR/.env.new" || die 'cannot write the .env file'
-  case "$BOSUN_PARAM_env" in *"$nl") ;; *) echo >> "$DIR/.env.new" ;; esac
+  _e=$BOSUN_PARAM_env; case "$_e" in *"$nl") ;; *) _e="$_e$nl" ;; esac
+  printf '%s' "$_e" | ufl_write "$DIR/.env.new" || die 'cannot write the .env file'
   EF="$DIR/.env.new" ;;
 esac
 # ---- the stack's file identity ----
@@ -431,9 +452,9 @@ EOF
     esac
   done
   IDYAML=$_iy
-  if [ -n "$OVRYAML" ]; then OVRYAML="$OVRYAML
-$IDYAML"
-  else OVRYAML=$IDYAML; fi
+fi
+if [ -n "$OVRYAML" ] || [ -n "$IDYAML" ]; then
+  OVRYAML=$(merge_services "$OVRYAML" "$IDYAML")
 fi
 if [ -n "$OVRYAML" ]; then
   # A network named by an override that the compose file does not declare is attached as an external network
@@ -452,7 +473,7 @@ if [ -n "$OVRYAML" ]; then
 networks:
 $extra"
   fi
-  printf '%s\n' "$OVRYAML" > "$DIR/compose.override.yaml.new" || die 'cannot write the override file'
+  printf '%s\n' "$OVRYAML" | ufl_write "$DIR/compose.override.yaml.new" || die 'cannot write the override file'
   OF="$DIR/compose.override.yaml.new"
 fi
 echo 'PROGRESS 2/5'
@@ -590,17 +611,19 @@ echo '[step] Storing the stack files'
 
 # ---- the checked files become the stack ----
 if [ "$source" = editor ]; then
-  mv -f "$DIR/compose.yaml.new" "$DIR/compose.yaml" || die 'cannot store the compose file'
+  ufl mv -f "$DIR/compose.yaml.new" "$DIR/compose.yaml" || die 'cannot store the compose file'
   CF="$DIR/compose.yaml"
 fi
-if [ -f "$DIR/.env.new" ]; then mv -f "$DIR/.env.new" "$DIR/.env" || die 'cannot store the .env file'; EF="$DIR/.env"
-else rm -f "$DIR/.env"; EF=''; fi
+if ufl test -f "$DIR/.env.new" 2>/dev/null; then ufl mv -f "$DIR/.env.new" "$DIR/.env" || die 'cannot store the .env file'; EF="$DIR/.env"
+else ufl rm -f "$DIR/.env"; EF=''; fi
 if [ -n "$OVRYAML" ]; then
-  mv -f "$DIR/compose.override.yaml.new" "$DIR/compose.override.yaml" || die 'cannot store the override file'
+  ufl mv -f "$DIR/compose.override.yaml.new" "$DIR/compose.override.yaml" || die 'cannot store the override file'
   OF="$DIR/compose.override.yaml"
-  printf '%s' "$OVR" > "$DIR/bosun.override.new" && case "$OVR" in *"$nl") ;; *) echo >> "$DIR/bosun.override.new" ;; esac
-  mv -f "$DIR/bosun.override.new" "$DIR/bosun.override" || die 'cannot store the override'
-else rm -f "$DIR/compose.override.yaml" "$DIR/bosun.override"; OF=''; fi
+  _o=$OVR; case "$_o" in *"$nl") ;; *) _o="$_o$nl" ;; esac
+  printf '%s' "$_o" | ufl_write "$DIR/bosun.override.new" || die 'cannot store the override'
+  ufl mv -f "$DIR/bosun.override.new" "$DIR/bosun.override" || die 'cannot store the override'
+else ufl rm -f "$DIR/compose.override.yaml" "$DIR/bosun.override"; OF=''; fi
+_m=$(mktemp) || die 'cannot store the stack record'
 {
   printf 'source=%s\n' "$source"
   printf 'repo=%s\n' "$repo"
@@ -608,7 +631,9 @@ else rm -f "$DIR/compose.override.yaml" "$DIR/bosun.override"; OF=''; fi
   printf 'file=%s\n' "$file"
   printf 'credential=%s\n' "$credential"
   printf 'updated=%s\n' "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-} > "$DIR/bosun.meta"
+} > "$_m"
+ufl_write "$DIR/bosun.meta" < "$_m" || { rm -f "$_m"; die 'cannot store the stack record'; }
+rm -f "$_m"
 NEWDIR=0; GITFRESH=0; GITPREV=''
 
 registry_env

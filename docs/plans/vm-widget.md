@@ -708,3 +708,53 @@ follows for guests that do not need one.
   DVD first) was verified earlier by hand and is covered by static/stub tests here; the libvirt `virt-install` command
   and cloud-init seed are covered by stubs. Real hosts for the next pass: Hyper-V on Windows Server 2025 and Windows 11
   Pro, libvirt on Ubuntu 24.04.
+
+### Stage 3c revert cleanup (`widgets/vm` 0.13.1-0.13.4, 2026-12-17)
+
+- External memory snapshots on libvirt 12.2 (Unraid 7.4.1, UEFI/pflash) leave `<disk>.<epoch>` and `<iso>.<epoch>`
+  overlays behind on a revert, and a revert to an older snapshot discards the overlay of the state it leaves. The
+  earlier attempt (PR #240) deleted by name and deleted `vdisk1.s1.qcow2`, `vdisk1.s1.s2.qcow2` and
+  `vdisk1.s1.2.qcow2`, so the VM no longer started. This stage replaces it with a referenced-set and orphan rule
+  (`scripts/lib/vmfiles.sh`), a trash-then-check-then-delete order, a repair of the snapshot XML libvirt rewrites,
+  the same referenced set for `delete_vm`, and the experimental `media=eject` trial. Nothing is renamed and no hard
+  link is made or broken.
+- Tests replay the real capture under `test/fixtures/libvirt-12.2-revert/` (the hard-link and inode layout is
+  rebuilt) and run the whole sequence against a stateful fake libvirt/qemu-img: create, start, s1, revert as-taken,
+  s2, revert running, revert off, delete. Every step checks that the referenced files exist, the definition is
+  startable, both snapshots resolve, and only truly orphaned files are gone; the failure paths (invariant, redefine,
+  missing qemu-img, another domain, a hard link with a referenced twin) are covered too.
+- The `media=eject` trial is gated by `confirm_eject` (yes/no, default no) on both `snapshot_create` and
+  `snapshot_revert`. With a disc attached, an unconfirmed eject changes nothing and returns the warning (EJECT THE
+  CD-ROM, LOSE THE DISC, best-effort, "Run again with confirm_eject=yes"); with nothing attached it proceeds and
+  says nothing was ejected; `media=keep` ignores the flag and never ejects. The manifest shows the warning next to
+  `media` and in both actions' confirmations (the confirm text is static, so it is worded for the eject case).
+- Live-test follow-ups (0.13.2-0.13.4): `virsh domname` takes only a domain id or UUID, never a name, so
+  `vmf_other_refs` now compares the `list --all --name` output with the VM's own name directly; the VM being deleted
+  is no longer counted as "another virtual machine" (which kept every file). The fake virsh rejects a name for
+  `domname`, and a two-VM delete test plus a real-fixture delete replay cover it. The eject note is carried in
+  `VMF_MEDIA_NOTE` instead of a command substitution, so the revert/create result always names the ejected disc and
+  its put-back (the live run lost the note on BusyBox ash). BUG 3: the post-revert referenced set protects every
+  path a snapshot XML names (a `<disks>` entry is `soft` only for the invariant's "need not exist" check, never for
+  "may be deleted"), the soft files that existed are checked again after the trash move and the whole batch is
+  restored if one is missing, and the result says "Kept N overlay files that a snapshot still names." The fake
+  rewrites the reverted snapshot's `<disks>` to the live overlay like libvirt 12.2; the test keeps the s2-named pair,
+  removes an older unreferenced pair and finds nothing missing. The live overlay libvirt discards on a revert is
+  already gone before the cleanup runs (fixture step 05); the cleanup does not delete it.
+- Live-test follow-ups (0.13.3): BUG 4, every write/read/rm of `.bosun-media-eject` and of the trash manifest goes
+  through `sudo -n` (a bare redirect fails in the root-owned VM folder); the media state test runs against a root-owned
+  0755 folder with sudo per command. BUG 5, `vmf_media_sources` resolves each drive to the base media (the bottom of
+  its backing chain), so a cdrom overlay is recognised and deleted with the VM while the shared ISO stays; the
+  fixture's step 06 delete keeps only the shared ISO. BUG 3, before a revert the live overlay pair the current
+  snapshot names is preserved with a hard link (never a rename) and put back before the cleanup when the post-revert
+  metadata still names it; the fixture-style replay reverts s2 off, starts, reverts s1 and asserts s2's pair exists,
+  the older pair is gone, the invariant passes and the "Kept N" count equals the existing named overlays.
+- Live-test follow-ups (0.13.4): BUG 5, the media list now covers the live and inactive drives and every snapshot's
+  embedded domain and resolves each to the base media through the backing chain; `vmf_media_overlay` accepts a cdrom
+  overlay whose chain ends in that base, so delete removes the `<iso>.<epoch>` files even when the live source is
+  already an overlay (fixture replay with the live cdrom on the s2 overlay keeps only the shared ISO). BUG 6, the
+  eject trial after a revert finds the drive on a fresh overlay, tries `--insert` (which fails on the non-empty tray),
+  then `change-media --update --force --live --config`; the result names the failed insert command and error and the
+  update, or the file the drive now holds; the fake models the non-empty tray and the forced update.
+- **Not tested live in this PR**: the sequence still has to run on a real Unraid libvirt 12.2 host. A running VM
+  keeps one cdrom overlay until power-off, overlay names keep libvirt's timestamps, and the eject trial is
+  experimental.

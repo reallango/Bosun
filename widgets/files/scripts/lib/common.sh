@@ -61,6 +61,20 @@ b64() {
   fi
 }
 
+unb64() {
+  if command -v base64 >/dev/null 2>&1; then base64 -d
+  else openssl base64 -d -A
+  fi
+}
+
+# Collect the destination items an action created or moved for the ownership post step. Each path is one JSON string;
+# the result's `touched` array carries them to core, which re-encodes them for the service account.
+touched=
+touched_add() {
+  [ -n "$touched" ] && touched="$touched,"
+  touched="$touched$(json_str "$1")"
+}
+
 die_code() {
   code=$1
   msg=$2
@@ -186,6 +200,7 @@ file_mode() { if [ "$STAT_FMT" = c ]; then stat -c '%a' "$1" 2>/dev/null; else s
 file_owner() { if [ "$STAT_FMT" = c ]; then stat -c '%U' "$1" 2>/dev/null; else stat -f '%Su' "$1" 2>/dev/null; fi; }
 file_group() { if [ "$STAT_FMT" = c ]; then stat -c '%G' "$1" 2>/dev/null; else stat -f '%Sg' "$1" 2>/dev/null; fi; }
 file_dev() { if [ "$STAT_FMT" = c ]; then stat -c '%d' "$1" 2>/dev/null; else stat -f '%d' "$1" 2>/dev/null; fi; }
+file_nlink() { if [ "$STAT_FMT" = c ]; then stat -c '%h' "$1" 2>/dev/null; else stat -f '%l' "$1" 2>/dev/null; fi; }
 
 # The mode a newly created file gets: 0666 with the process umask applied (usually 644). An overwritten file keeps
 # its old mode instead; upload.sh chooses between the two.

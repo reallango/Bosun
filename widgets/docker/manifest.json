@@ -316,7 +316,12 @@
             "as": "service",
             "timeoutSec": 60,
             "linux": "scripts/stacks.sh",
-            "params": {}
+            "params": {},
+            "include": {
+              "linux": [
+                "scripts/lib/unraid.sh"
+              ]
+            }
           },
           "stack_get": {
             "as": "service",
@@ -328,6 +333,11 @@
                 "pattern": "^[a-z0-9][a-z0-9_-]{0,62}$",
                 "maxLength": 63
               }
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/unraid.sh"
+              ]
             }
           },
           "container_create": {
@@ -683,6 +693,7 @@
             "include": {
               "linux": [
                 "scripts/lib/registry_login.sh",
+                "scripts/lib/unraid.sh",
                 "scripts/lib/identity.sh"
               ]
             }
@@ -763,6 +774,7 @@
             "include": {
               "linux": [
                 "scripts/lib/registry_login.sh",
+                "scripts/lib/unraid.sh",
                 "scripts/lib/identity.sh"
               ]
             }
@@ -804,6 +816,11 @@
                 "type": "boolean",
                 "default": false
               }
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/unraid.sh"
+              ]
             }
           },
           "stack_detach_result": {
@@ -837,6 +854,11 @@
                 "maxLength": 20,
                 "default": "false"
               }
+            },
+            "include": {
+              "linux": [
+                "scripts/lib/unraid.sh"
+              ]
             }
           },
           "export_run": {
@@ -1019,7 +1041,8 @@
             "include": {
               "linux": [
                 "scripts/lib/restic_runner.sh",
-                "scripts/lib/registry_login.sh"
+                "scripts/lib/registry_login.sh",
+                "scripts/lib/unraid.sh"
               ]
             }
           },
@@ -1077,7 +1100,8 @@
             "include": {
               "linux": [
                 "scripts/lib/restic_runner.sh",
-                "scripts/lib/registry_login.sh"
+                "scripts/lib/registry_login.sh",
+                "scripts/lib/unraid.sh"
               ]
             }
           },

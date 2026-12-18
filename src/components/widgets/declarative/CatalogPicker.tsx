@@ -34,7 +34,7 @@ async function getJson<T>(url: string): Promise<{ ok: true; data: T } | { ok: fa
  * The `catalog` form field: search a catalogue of apps (the core `/api/app-sources` API) and fill the form from the one picked.
  * Nothing is created here; the person still reviews the form and creates the container as usual.
  */
-export function CatalogPicker({ catalog, big, onPick }: { catalog: string; big: boolean; onPick: (pick: CatalogPick, app: Summary) => void }) {
+export function CatalogPicker({ catalog, big, unraid, onPick }: { catalog: string; big: boolean; unraid?: boolean; onPick: (pick: CatalogPick, app: Summary) => void }) {
   const [sources, setSources] = useState<Source[] | null>(null);
   const [source, setSource] = useState('');
   const [query, setQuery] = useState('');
@@ -83,7 +83,7 @@ export function CatalogPicker({ catalog, big, onPick }: { catalog: string; big: 
 
   const choose = async (app: Summary) => {
     setPicking(app.id); setError(null); setPicked(null);
-    const qs = new URLSearchParams({ id: app.id, ...(risky ? { include_risky: '1' } : {}) });
+    const qs = new URLSearchParams({ id: app.id, ...(risky ? { include_risky: '1' } : {}), ...(unraid ? { unraid: '1' } : {}) });
     const r = await getJson<CatalogPick>(`/api/${catalog}/${encodeURIComponent(app.source)}/app?${qs}`);
     setPicking(null);
     if (!r.ok) { setError(r.error); return; }

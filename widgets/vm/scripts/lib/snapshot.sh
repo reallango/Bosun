@@ -46,25 +46,47 @@ snap_require_external() {
 
 snap_xml() { run $virsh_cmd dumpxml --inactive "$1"; }
 
-# One line per disk: target|source|format. CD-ROMs and other devices are left out.
+# One line per writable data disk: target|source|format. CD-ROMs, floppies and read-only disks are left out: libvirt
+# gives a read-only drive an overlay of its own and rebases it on revert when it is snapshotted, which leaves the guest
+# pointing at a qcow2 file where its installer ISO used to be.
 snap_disks() {
   snap_xml "$1" | sed 's/></>\n</g' | awk '
     /<disk[ >]/ {
-      indisk = 1; bs = 0; device = ""; target = ""; file = ""; fmt = ""
+      indisk = 1; bs = 0; device = ""; target = ""; file = ""; fmt = ""; ro = 0
       if ($0 ~ /device=/) { s = $0; sub(/.*device=./, "", s); sub(/[\047"> ].*/, "", s); device = s }
       next
     }
     indisk && /<\/disk>/ {
-      if (device == "disk" && target != "" && file != "") print target "|" file "|" fmt
+      if (device == "disk" && !ro && target != "" && file != "") print target "|" file "|" fmt
       indisk = 0
       next
     }
+    indisk && /<readonly/ { ro = 1; next }
     indisk && !bs && /<driver/ { if ($0 ~ /type=/) { s = $0; sub(/.*type=./, "", s); sub(/[\047"> ].*/, "", s); fmt = s } }
     # Only the own <source> of the disk counts: those inside <backingStore> name backing files, not the disk.
     indisk && /<backingStore[ >]/ && !/\/>[[:space:]]*$/ { bs++ }
     indisk && /<\/backingStore>/ { bs--; next }
     indisk && !bs && /<source/ { if (file == "" && $0 ~ /file=/) { s = $0; sub(/.*file=./, "", s); sub(/[\047"].*/, "", s); file = s } }
     indisk && !bs && /<target/ { if ($0 ~ /dev=/) { s = $0; sub(/.*dev=./, "", s); sub(/[\047"].*/, "", s); target = s } }
+  '
+}
+
+# Targets of the drives that are never snapshotted (cdrom, floppy, read-only): the snapshot names each with
+# `snapshot=no`, or libvirt gives the drive an external overlay and rebases it when the VM is reverted.
+snap_media_targets() {
+  snap_xml "$1" | sed 's/></>\n</g' | awk '
+    /<disk[ >]/ {
+      indisk = 1; device = ""; target = ""; ro = 0
+      if ($0 ~ /device=/) { s = $0; sub(/.*device=./, "", s); sub(/[\047"> ].*/, "", s); device = s }
+      next
+    }
+    indisk && /<\/disk>/ {
+      if ((device == "cdrom" || device == "floppy" || ro) && target != "") print target
+      indisk = 0
+      next
+    }
+    indisk && /<readonly/ { ro = 1; next }
+    indisk && /<target/ { if (target == "" && $0 ~ /dev=/) { s = $0; sub(/.*dev=./, "", s); sub(/[\047"].*/, "", s); target = s } }
   '
 }
 
@@ -350,11 +372,43 @@ snap_list_vm() {
   vms="${vms}${vms:+,}$vm_meta"
 }
 
+# The overlay a snapshot writes next to a disk: <vdiskname>.<snapshot>.qcow2 (the disk's own .qcow2 extension is not
+# repeated), so a disk vdisk1.qcow2 gets vdisk1.<snapshot>.qcow2, as Unraid's VM Manager names them too.
+snap_overlay_base() {
+  _base=$(basename "$1")
+  case "$_base" in *.qcow2) _base=${_base%.qcow2} ;; esac
+  printf '%s' "$_base"
+}
+
 snap_overlay_path() {
   _dir=$(dirname "$1")
-  _base=$(basename "$1")
   _safe=$(printf '%s' "$2" | tr -c 'A-Za-z0-9._-' '_')
-  printf '%s/%s.%s.qcow2' "$_dir" "$_base" "$_safe"
+  printf '%s/%s.%s.qcow2' "$_dir" "$(snap_overlay_base "$1")" "$_safe"
+}
+
+snap_mem_path() {
+  _dir=$(dirname "$1")
+  _safe=$(printf '%s' "$2" | tr -c 'A-Za-z0-9._-' '_')
+  printf '%s/%s.%s.mem' "$_dir" "$(snap_overlay_base "$1")" "$_safe"
+}
+
+# The memory file a snapshot records, if it has one.
+snap_memory_file() {
+  snap_dumpxml "$1" "$2" | sed 's/></>\n</g' | sed -n "s/.*<memory [^>]*file='\([^']*\)'.*/\1/p" | sed -n '1p'
+}
+
+# On Unraid libvirt leaves an overlay root:root 0600: Unraid's own VM Manager (root) can read it, the `users` group
+# cannot. Unraid's disks are root:users 0660, so the files a snapshot creates get the same owner and mode.
+# $1 is a list of files, one per line; a host that is not Unraid is left alone.
+snap_fix_overlay_owner() {
+  lv_unraid || return 0
+  while IFS= read -r _f; do
+    [ -n "$_f" ] || continue
+    $S chown root:users "$_f" 2>/dev/null || true
+    $S chmod 0660 "$_f" 2>/dev/null || true
+  done <<EOF
+$1
+EOF
 }
 
 # Disk source files named by one snapshot's <disks> block. The snapshot XML also contains the saved domain XML, so only
@@ -564,9 +618,9 @@ snap_error_reason() { lv_error_reason "$1"; }
 snap_create_internal() {
   _id=$1; _name=$2; _desc=$3; _mem=$4
   set -- snapshot-create-as "$_id" "$_name" "$_desc"
+  _disks=$(snap_disks "$_id")
   if [ "$_mem" != true ]; then
     set -- "$@" --disk-only
-    _disks=$(snap_disks "$_id")
     while IFS='|' read -r _target _file _fmt; do
       [ -n "$_target" ] || continue
       set -- "$@" --diskspec "$_target,snapshot=internal"
@@ -574,6 +628,13 @@ snap_create_internal() {
 $_disks
 EOF
   fi
+  # A cdrom or another read-only drive is never part of a snapshot: libvirt would overlay it and rebase it on revert.
+  while IFS= read -r _target; do
+    [ -n "$_target" ] || continue
+    set -- "$@" --diskspec "$_target,snapshot=no"
+  done <<EOF
+$(snap_media_targets "$_id")
+EOF
   _err=$(mktemp 2>/dev/null) || _err=/tmp/bosun-snapcreate.$$
   if ! snap_run_t $virsh_cmd "$@" >/dev/null 2>"$_err"; then
     SNAP_ERROR=$(snap_error_reason "$_err")
@@ -607,13 +668,21 @@ snap_create_external() {
       /dev/*) SNAP_ERROR="external snapshots need a file-backed disk; $_target is $_file"; return 1 ;;
     esac
     _overlay=$(snap_overlay_path "$_file" "$_name")
-    [ -n "$_first" ] || _first="$(dirname "$_file")/$(basename "$_file").$_name.mem"
+    [ -n "$_first" ] || _first=$(snap_mem_path "$_file" "$_name")
     set -- "$@" --diskspec "$_target,file=$_overlay,snapshot=external"
     _n=$((_n + 1))
   done <<EOF
 $_disks
 EOF
   [ "$_n" -gt 0 ] || { SNAP_ERROR='the VM has no file-backed disk to snapshot'; return 1; }
+  # A cdrom, floppy or read-only disk stays out of the snapshot: with no diskspec libvirt gives it an overlay and rebases
+  # it onto that file when the VM is reverted, so the guest loses its installer ISO (or its virtual floppy).
+  while IFS= read -r _target; do
+    [ -n "$_target" ] || continue
+    set -- "$@" --diskspec "$_target,snapshot=no"
+  done <<EOF
+$(snap_media_targets "$_id")
+EOF
   if [ "$_mem" = true ]; then
     set -- "$@" --memspec "file=$_first,snapshot=external"
   fi
@@ -743,6 +812,22 @@ snap_prepare_revert() {
     }
     { print }
   ' "$_dir/in.xml" > "$_dir/media.xml" || { rm -rf "$_dir"; printf 'could not rewrite the snapshot'; return 1; }
+  # A snapshot's own <disks> list can hold a multi-line media entry (libvirt 12.2 rewrites it on a revert) whose
+  # overlay no longer exists. Dropping only its <source> line would leave a disk element libvirt refuses; the whole
+  # element goes back to snapshot='no'. See lib/vmfiles.sh.
+  if command -v vmf_disks_repair_xml >/dev/null 2>&1; then
+    vmf_media_targets "$_id" > "$_dir/media_targets" 2>/dev/null || : > "$_dir/media_targets"
+    awk '/^[ \t]*<disks>/ { ind = 1; next } /^[ \t]*<\/disks>/ { ind = 0; next } ind && /<source[ >]/ && /file=/ {
+        s = $0; sub(/.*file=./, "", s); sub(/[\047"].*/, "", s); print s
+      }' "$_dir/in.xml" | sort -u > "$_dir/disks_srcs"
+    : > "$_dir/disks_gone"
+    while IFS= read -r _f; do
+      [ -n "$_f" ] || continue
+      $S test -e "$_f" 2>/dev/null || printf '%s\n' "$_f" >> "$_dir/disks_gone"
+    done < "$_dir/disks_srcs"
+    vmf_disks_repair_xml "$_dir/media.xml" "$_dir/media2.xml" "$_dir/media_targets" "$_dir/disks_gone" 2>/dev/null &&
+      mv "$_dir/media2.xml" "$_dir/media.xml"
+  fi
   cmp -s "$_dir/in.xml" "$_dir/media.xml" || : > "$_dir/changed"
   mkdir "$_dir/c" && snap_chain_rewrite "$_dir/media.xml" "$_dir/c" 2>/dev/null
   if [ -e "$_dir/c/changed" ]; then cp "$_dir/c/out.xml" "$_dir/final.xml"; : > "$_dir/changed"; else cp "$_dir/media.xml" "$_dir/final.xml"; fi

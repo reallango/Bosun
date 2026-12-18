@@ -6,6 +6,8 @@
 # variables, command or labels, are left out, so an edit does not copy them into the container). Docker's own templates print
 # every value as a JSON string; this script only sorts the lines. Parameter: name.
 fail() { echo "$*" >&2; exit 1; }
+# This dataset prints JSON on stdout: the skipped-Unraid line of the lib stays off it (UNRAID_QUIET).
+UNRAID_QUIET=1
 name=$BOSUN_PARAM_name
 case "$name" in ''|[!a-zA-Z0-9]*|*[!a-zA-Z0-9_.-]*) fail 'invalid container name' ;; esac
 [ "${#name}" -le 128 ] || fail 'invalid container name'
