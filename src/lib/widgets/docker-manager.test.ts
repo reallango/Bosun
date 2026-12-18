@@ -24,14 +24,15 @@ const editors = (blocks: Block[]): Extract<Block, { type: 'editor' }>[] => block
 /** The keys of the settings blob (docs/plans/docker-manager.md). */
 const BLOB_KEYS = ['name', 'image', 'cmd', 'entrypoint', 'env', 'port', 'volume', 'tmpfs', 'label', 'network', 'network_alias', 'restart', 'hostname', 'user', 'workdir', 'memory', 'cpus',
   'dns', 'add_host', 'log_driver', 'log_opt', 'stop_signal', 'stop_timeout', 'tty', 'interactive', 'init', 'read_only', 'health_cmd', 'health_interval', 'health_timeout', 'health_retries',
-  'privileged', 'pid', 'ipc', 'cap_add', 'cap_drop', 'device', 'security_opt', 'sysctl', 'gpus'];
+  'privileged', 'pid', 'ipc', 'cap_add', 'cap_drop', 'group_add', 'device', 'security_opt', 'sysctl', 'gpus',
+  'identity_preset', 'identity_uid', 'identity_gid', 'identity_umask', 'identity_groups', 'identity_mode'];
 const RISKY_KEYS = ['privileged', 'pid', 'ipc', 'cap_add', 'device', 'security_opt', 'sysctl'];
 
 describe('the Docker manager package', () => {
   it('has screens, datasets and menu entries that exist, and a review that lists what runs', () => {
     expect(Object.keys(spec.screens ?? {}).sort()).toEqual(['backup_target', 'create', 'edit', 'manage', 'registry_login', 'restore_backup', 'shell', 'stack_edit', 'stack_new']);
     expect(spec.menu?.map(m => m.id)).toEqual(['new_container', 'new_stack', 'manage', 'shell']);
-    expect(Object.keys(spec.datasets ?? {}).sort()).toEqual(['backups', 'convert', 'detach_result', 'export_compose', 'export_run', 'git_branches', 'git_files', 'git_services', 'host_detect', 'image_ports', 'image_updates', 'image_updates_summary', 'images', 'inspect', 'networks', 'reachability_check', 'stack_get', 'stacks', 'system', 'volumes']);
+    expect(Object.keys(spec.datasets ?? {}).sort()).toEqual(['backups', 'convert', 'detach_result', 'export_compose', 'export_run', 'git_branches', 'git_files', 'git_services', 'host_detect', 'identity_check', 'image_ports', 'image_updates', 'image_updates_summary', 'images', 'inspect', 'networks', 'reachability_check', 'stack_get', 'stacks', 'system', 'volumes']);
     const review = reviewPackage(manifest);
     expect(review.runsAsService).toBe(true);
     expect(review.widgets[0].commands.some(c => /dataset "inspect"/.test(c.what))).toBe(true);
@@ -64,7 +65,7 @@ describe('the Docker manager package', () => {
     expect(tab('images').blocks[0]).toMatchObject({ type: 'form', open: 'dialog', label: 'Pull image' });
     expect(tab('volumes').blocks[0]).toMatchObject({ type: 'editor', open: 'dialog', label: 'New volume' });
     expect(tab('networks').blocks[0]).toMatchObject({ type: 'editor', open: 'dialog', label: 'New network' });
-    expect(manifest.requires).toEqual({ api: 30 }); // level 30: row icon and link; level 28: the catalog field (app picker); level 26: platform ids (files, commands, supports); level 25: blocks that hide below a height class; level 12: credential kinds; level 14: editor tabs, validation and the review panel; level 15: reachability gates; level 16: the Manage gates tab; level 17: measured look min_sizes; level 18: the terminal (shell view) block; level 19: the joined Containers table and included script fragments; level 26: the `supports` list
+    expect(manifest.requires).toEqual({ api: 31 }); // level 31: the "elevated.any" rule (a group that gives host access); level 30: row icon and link; level 28: the catalog field (app picker); level 26: platform ids (files, commands, supports); level 25: blocks that hide below a height class; level 12: credential kinds; level 14: editor tabs, validation and the review panel; level 15: reachability gates; level 16: the Manage gates tab; level 17: measured look min_sizes; level 18: the terminal (shell view) block; level 19: the joined Containers table and included script fragments; level 26: the `supports` list
   });
 
   it('the New container form has one app catalogue field that carries no value and is not sent', () => {

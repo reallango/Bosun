@@ -189,7 +189,8 @@ dur() { # nanoseconds -> 30s / 500ms
 }
 
 ID=''; NAME='""'; IMAGE='""'; STATE='""'
-ENVS=''; CMDT=''; EPT=''; LABELS=''; PORTS=''; VOLS=''; TMPFS=''; NETMODE='"bridge"'; ALIASES=''; NETNS=''
+ENVS=''; ENVS_RAW=''; PRES_RAW=''; GROUP_ADD=''; CMDT=''; EPT=''; LABELS=''; PORTS=''; VOLS=''; TMPFS=''; NETMODE='"bridge"'; ALIASES=''; NETNS=''
+ID_UID=''; ID_GID=''; ID_UMASK=''; ID_GROUPS=''; ID_MODE=''; ID_PRESET=''; ID_SEEN=0; ID_USE_ENV=0; ID_USE_USER=0; ID_LABELS=$nl
 RP=''; RPN=0; HOSTNAME='""'; USERV='""'; WORKDIR='""'; MEM=''; NANO=''; DNS=''; EXTRAH=''; LOGT=''; LOGO=''; STOPSIG='null'; STOPTO=''
 TTY=''; OPEN=''; INIT=''; RO=''; HEALTHJ='null'; HKIND=''; HARGS=''; HINT=''; HTO=''; HRET=''; HSTART=''
 PRIV=''; PIDM=''; IPCM=''; CAPADD=''; CAPDROP=''; DEVICE=''; SECOPT=''; SYSCTL=''; GPU=''
@@ -208,7 +209,7 @@ while IFS= read -r line; do
     ENV) case "$I_ENV" in *"$nl$rest$nl"*) ;; *)
         unq "$rest"
         if [ "$UNR_MAN" = dockerman ] && unraid_injected_env "${u%%=*}"; then UNR_ENV=$(j "$UNR_ENV" "\"$u (set by Unraid)\"")
-        else ENVS=$(j "$ENVS" "$rest"); fi ;; esac ;;
+        else ENVS_RAW="$ENVS_RAW$rest$nl"; fi ;; esac ;;
     CMDJ) CMDJ=$rest ;;
     EPJ) EPJ=$rest ;;
     CMD) CMDT=$(j "$CMDT" "$rest") ;;
@@ -216,6 +217,17 @@ while IFS= read -r line; do
     LABEL)
       case "$rest" in
         '"com.docker.compose.'*) COMPOSE=$(j "$COMPOSE" "\"label ${rest#\"}") ;;
+        '"bosun.identity.'*)
+          ID_LABELS="$ID_LABELS$rest$nl"
+          unq "$rest"; _ik=${u%%=*}; _iv=${u#*=}
+          case "$_ik" in
+            bosun.identity.uid) ID_UID=$_iv ;;
+            bosun.identity.gid) ID_GID=$_iv ;;
+            bosun.identity.umask) ID_UMASK=$_iv ;;
+            bosun.identity.groups) ID_GROUPS=$_iv ;;
+            bosun.identity.mode) ID_MODE=$_iv ;;
+            bosun.identity.preset) ID_PRESET=$_iv ;;
+          esac ;;
         *) case "$I_LABEL" in *"$nl$rest$nl"*) ;; *) LABELS=$(j "$LABELS" "$rest") ;; esac ;;
       esac ;;
     PORT)
@@ -267,7 +279,7 @@ while IFS= read -r line; do
     SECOPT) SECOPT=$(j "$SECOPT" "$rest"); unq "$rest"; if secopt_risky "$u"; then add_risk "security option $u"; fi ;;
     SYSCTL) SYSCTL=$(j "$SYSCTL" "$rest"); unq "$rest"; add_risk "sysctl ${u%%=*}" ;;
     GPU) GPU=$rest ;;
-    PRES) PRES=$(j "$PRES" "$rest") ;;
+    PRES) PRES_RAW="$PRES_RAW$rest$nl" ;;
     SHM) SHM=$rest ;;
     OOM) OOM=$rest ;;
     CGP) CGP=$rest ;;
@@ -282,6 +294,84 @@ while IFS= read -r line; do
 done <<EOF
 $facts
 EOF
+
+# ---- the file identity (from the labels the scripts wrote) ----
+# A container without these labels (or with a label that does not fit the contract) is left exactly as it is: no identity is
+# guessed, and the labels stay ordinary labels.
+case "$ID_MODE" in env|user|env+user|groups) case "$ID_PRESET" in unraid|unraid-open|custom) ID_SEEN=1 ;; esac ;; esac
+case "$ID_MODE" in env) ID_USE_ENV=1 ;; user) ID_USE_USER=1 ;; env+user) ID_USE_ENV=1; ID_USE_USER=1 ;; esac
+if [ "$ID_SEEN" -eq 1 ]; then
+  case "$ID_MODE" in
+    env|user|env+user)
+      case "$ID_UID" in ''|*[!0-9]*) ID_SEEN=0 ;; esac
+      [ "$ID_SEEN" -eq 0 ] || case "$ID_GID" in ''|*[!0-9]*) ID_SEEN=0 ;; esac ;;
+    groups)
+      [ -n "$ID_GID$ID_GROUPS" ] || ID_SEEN=0
+      if [ "$ID_SEEN" -eq 1 ] && [ -n "$ID_GID" ]; then case "$ID_GID" in *[!0-9]*) ID_SEEN=0 ;; esac; fi ;;
+  esac
+fi
+if [ "$ID_SEEN" -eq 1 ] && [ -n "$ID_UMASK" ]; then ident_umask "$ID_UMASK" || ID_SEEN=0; fi
+if [ "$ID_SEEN" -eq 1 ] && [ -n "$ID_GROUPS" ]; then
+  _igr=$ID_GROUPS
+  while :; do
+    case "$_igr" in *,*) _igg=${_igr%%,*}; _igr=${_igr#*,} ;; *) _igg=$_igr; _igr='' ;; esac
+    ident_gid "$_igg" || { ID_SEEN=0; break; }
+    [ -n "$_igr" ] || break
+  done
+fi
+if [ "$ID_SEEN" -eq 0 ]; then
+  ID_UID=''; ID_GID=''; ID_UMASK=''; ID_GROUPS=''; ID_MODE=''; ID_PRESET=''; ID_USE_ENV=0; ID_USE_USER=0
+  while IFS= read -r _il2; do [ -z "$_il2" ] || LABELS=$(j "$LABELS" "$_il2"); done <<EOF
+$ID_LABELS
+EOF
+fi
+# The environment, the user and the supplementary groups the identity derived are not shown again as ordinary settings
+# (an edit would write them twice); everything else stays.
+ENVS=''
+while IFS= read -r _ev; do
+  [ -n "$_ev" ] || continue
+  _drop=0
+  if [ "$ID_SEEN" -eq 1 ] && [ "$ID_USE_ENV" -eq 1 ]; then
+    unq "$_ev"; _eu=$u
+    case "$_eu" in
+      PUID=*) [ "${_eu#PUID=}" = "$ID_UID" ] && _drop=1 ;;
+      PGID=*) [ "${_eu#PGID=}" = "$ID_GID" ] && _drop=1 ;;
+      UMASK=*) if [ -n "$ID_UMASK" ] && [ "${_eu#UMASK=}" = "$ID_UMASK" ]; then _drop=1; fi ;;
+    esac
+  fi
+  [ "$_drop" -eq 1 ] || ENVS=$(j "$ENVS" "$_ev")
+done <<EOF
+$ENVS_RAW
+EOF
+PRES=''
+while IFS= read -r _pv; do
+  [ -n "$_pv" ] || continue
+  unq "$_pv"; _pu=$u
+  case "$_pu" in
+    --group-add=*)
+      _pg=${_pu#--group-add=}
+      if ident_group_risky "$_pg"; then add_risk "group $_pg"; fi
+      _drop=0
+      if [ "$ID_SEEN" -eq 1 ]; then
+        case ",$ID_GROUPS," in *",$_pg,"*) _drop=1 ;; esac
+        if [ "$ID_MODE" = groups ] && [ "$_pg" = "$ID_GID" ]; then _drop=1; fi
+      fi
+      [ "$_drop" -eq 1 ] || GROUP_ADD=$(j "$GROUP_ADD" "\"$_pg\"") ;;
+    *) PRES=$(j "$PRES" "$_pv") ;;
+  esac
+done <<EOF
+$PRES_RAW
+EOF
+ID_JSON=''
+if [ "$ID_SEEN" -eq 1 ]; then
+  ID_JSON=",\"identity_preset\":\"$ID_PRESET\",\"identity_mode\":\"$ID_MODE\""
+  if [ "$ID_PRESET" = custom ]; then
+    [ -z "$ID_UID" ] || ID_JSON="$ID_JSON,\"identity_uid\":\"$ID_UID\""
+    [ -z "$ID_GID" ] || ID_JSON="$ID_JSON,\"identity_gid\":\"$ID_GID\""
+    [ -z "$ID_UMASK" ] || ID_JSON="$ID_JSON,\"identity_umask\":\"$ID_UMASK\""
+  fi
+  [ -z "$ID_GROUPS" ] || ID_JSON="$ID_JSON,\"identity_groups\":\"$ID_GROUPS\""
+fi
 
 # ---- derive the settings ----
 unq "$NETMODE"; netmode=$u
@@ -325,6 +415,10 @@ if [ "$EPJ" != "$I_EPJ" ]; then
 fi
 # user, workdir, hostname, stop signal
 [ "$USERV" = "$I_USER" ] && USER_OUT='""' || USER_OUT=$USERV
+# A user the file identity set is shown in the identity section, not as a plain setting (an edit would write it twice).
+if [ "$ID_SEEN" -eq 1 ] && [ "$ID_USE_USER" -eq 1 ]; then
+  case "$USERV" in "\"$ID_UID:$ID_GID\"") USER_OUT='""' ;; esac
+fi
 [ "$WORKDIR" = "$I_WORKDIR" ] && WORKDIR_OUT='""' || WORKDIR_OUT=$WORKDIR
 unq "$HOSTNAME"; hn=$u
 if [ "$hn" = "$shortid" ] || [ "$netmode" = host ]; then HOSTNAME_OUT='""'; else HOSTNAME_OUT=$HOSTNAME; fi
@@ -423,8 +517,8 @@ printf '"dns":[%s],"add_host":[%s],"log_driver":"%s","log_opt":[%s],"stop_signal
 printf '"tty":"%s","interactive":"%s","init":"%s","read_only":"%s",' "$tty" "$interactive" "$init" "$readonly"
 printf '"health_cmd":"%s","health_interval":"%s","health_timeout":"%s","health_retries":"%s",' \
   "$(printf '%s' "$hcmd" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g')" "$hint" "$hto" "$hret"
-printf '"privileged":"%s","pid":"%s","ipc":"%s","cap_add":[%s],"cap_drop":[%s],"device":[%s],"security_opt":[%s],"sysctl":[%s],"gpus":"%s"},' \
-  "$privileged" "$pid" "$ipc" "$CAPADD" "$CAPDROP" "$DEVICE" "$SECOPT" "$SYSCTL" "$gpus"
+printf '"privileged":"%s","pid":"%s","ipc":"%s","cap_add":[%s],"cap_drop":[%s],"device":[%s],"security_opt":[%s],"sysctl":[%s],"gpus":"%s","group_add":[%s]%s},' \
+  "$privileged" "$pid" "$ipc" "$CAPADD" "$CAPDROP" "$DEVICE" "$SECOPT" "$SYSCTL" "$gpus" "$GROUP_ADD" "$ID_JSON"
 # the same lists as one line of text (the tokens are JSON strings already: drop the outer quotes, join with ", ")
 txt() { t1=${1#\"}; t1=${t1%\"}; printf '%s' "$t1" | sed 's/","/, /g'; }
 printf '"risky":[%s],"risky_text":"%s","preserved":[%s],"preserved_text":"%s","readonly_note":"%s"}\n' \

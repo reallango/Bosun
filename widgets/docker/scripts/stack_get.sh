@@ -1,7 +1,9 @@
 #!/bin/sh
 # Docker (Linux), dataset: the stored files of a stack as one JSON object, every field a string:
-#   {"name","source" ("editor"|"git"|"external"),"repo","branch","file","yaml","env","override"}
-# "override" is the text of the override lines stack_deploy stored (svc.<service>.<key>=value, bosun.override), "" when there are none.
+#   {"name","source" ("editor"|"git"|"external"),"repo","branch","file","yaml","env","override","identity","overrides"}
+# "override" is the text of the override lines stack_deploy stored (svc.<service>.<key>=value and identity.<key>=value,
+# bosun.override), "" when there are none. "identity" is only its identity.* lines and "overrides" only the others, so the
+# Stack form can prefill its identity inputs without rewriting unknown lines.
 # A Bosun-managed stack lives in $HOME/bosun-stacks/<name>/ (compose.yaml, .env, bosun.override, compose.override.yaml, bosun.meta,
 # and repo/ for the git source).
 # A stack Bosun did not create (external) is only known to docker compose: its yaml is read from the project's first config file
@@ -26,6 +28,10 @@ jfile() { # $1 = file, at most 1 MB of text
   ufl cat "$1" 2>/dev/null | head -c 1048576 | awk 'function esc(s,   o, i, c, n) { o = ""; n = length(s); for (i = 1; i <= n; i++) { c = substr(s, i, 1); if (c == "\\") o = o "\\\\"; else if (c == "\"") o = o "\\\""; else if (c == "\t") o = o "\\t"; else if (c == "\r") o = o "\\r"; else if (c < " " || c == "\177") o = o ""; else o = o c } return o }
     BEGIN { printf "\"" } { printf "%s", esc($0) "\\n" } END { printf "\"" }'
 }
+jtext() { # the text on stdin as a JSON string, newlines kept as \\n
+  awk 'function esc(s,   o, i, c, n) { o = ""; n = length(s); for (i = 1; i <= n; i++) { c = substr(s, i, 1); if (c == "\\") o = o "\\\\"; else if (c == "\"") o = o "\\\""; else if (c == "\t") o = o "\\t"; else if (c == "\r") o = o "\\r"; else if (c < " " || c == "\177") o = o ""; else o = o c } return o }
+    BEGIN { printf "\"" } { printf "%s", esc($0) "\\n" } END { printf "\"" }'
+}
 meta_get() { ufl cat "$DIR/bosun.meta" 2>/dev/null | while IFS= read -r l; do case "$l" in "$1="*) printf '%s' "${l#*=}"; return 0 ;; esac; done; }
 
 if ufl test -d "$DIR" 2>/dev/null; then
@@ -36,8 +42,16 @@ if ufl test -d "$DIR" 2>/dev/null; then
     # a link inside the repository must not lead the reader somewhere else
     if [ -n "$yamlf" ] && { ufl test -L "$yamlf" || ! ufl test -f "$yamlf"; }; then yamlf=''; fi
   else yamlf="$DIR/compose.yaml"; fi
-  printf '{"name":%s,"source":%s,"repo":%s,"branch":%s,"file":%s,"yaml":%s,"env":%s,"override":%s}\n' \
-    "$(jstr "$name")" "$(jstr "$source")" "$(jstr "$repo")" "$(jstr "$branch")" "$(jstr "$file")" "$(jfile "$yamlf")" "$(jfile "$DIR/.env")" "$(jfile "$DIR/bosun.override")"
+  ovr_identity=''; ovr_rest=''
+  # read through ufl like every other file of the stack folder: on Unraid only root can read the flash
+  ovr_all=$(ufl cat "$DIR/bosun.override" 2>/dev/null)
+  if [ -n "$ovr_all" ]; then
+    ovr_identity=$(printf '%s\n' "$ovr_all" | sed -n '/^identity\./p')
+    ovr_rest=$(printf '%s\n' "$ovr_all" | sed -n '/^identity\./!p')
+  fi
+  printf '{"name":%s,"source":%s,"repo":%s,"branch":%s,"file":%s,"yaml":%s,"env":%s,"override":%s,"identity":%s,"overrides":%s}\n' \
+    "$(jstr "$name")" "$(jstr "$source")" "$(jstr "$repo")" "$(jstr "$branch")" "$(jstr "$file")" "$(jfile "$yamlf")" "$(jfile "$DIR/.env")" "$(jfile "$DIR/bosun.override")" \
+    "$(printf '%s' "$ovr_identity" | jtext)" "$(printf '%s' "$ovr_rest" | jtext)"
   exit 0
 fi
 
@@ -49,4 +63,4 @@ found=$($D ps -a --filter "label=com.docker.compose.project=$name" -q 2>/dev/nul
 [ -n "$cfg" ] || [ -n "$found" ] || fail "stack $name not found"
 first=${cfg%%,*}
 case "$first" in /*) ;; *) first='' ;; esac
-printf '{"name":%s,"source":"external","repo":"","branch":"","file":"","yaml":%s,"env":"","override":""}\n' "$(jstr "$name")" "$(jfile "$first")"
+printf '{"name":%s,"source":"external","repo":"","branch":"","file":"","yaml":%s,"env":"","override":"","identity":"","overrides":""}\n' "$(jstr "$name")" "$(jfile "$first")"

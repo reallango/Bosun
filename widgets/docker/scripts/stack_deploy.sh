@@ -17,6 +17,8 @@
 # (stack_get returns them as "override"). No lines: no override file, and an old one is removed.
 # A `network` line that names a network the compose file does not declare adds it to the override as an external network
 # (`networks: <name>: external: true`), so it must already exist on the host (for example a shared `ainet`).
+# Identity (text, may be empty): lines `identity.<key>=<value>` are merged into the same compose.override.yaml as plain
+# environment, group_add, labels and (for identity.user) user entries for every service.
 # Progress: PROGRESS n/5 lines and plain `[step] text` lines that say what happens.
 fail() { printf 'ERROR: %s\n' "$*"; exit 0; }
 # >>> git credentials (the same text in stack_deploy.sh, stack_action.sh, git_branches.sh, git_files.sh and git_services.sh; a test compares them)
@@ -89,6 +91,8 @@ $D compose version >/dev/null 2>&1 || fail 'Docker Compose (the docker compose p
 
 # ---- the override lines become a compose.override.yaml text (validated before anything is stored) ----
 OVR=${BOSUN_PARAM_override-}; OVRYAML=''
+IDT=${BOSUN_PARAM_identity-}
+case "$IDT" in *[![:space:]]*) OVR=$(printf '%s\n%s' "$OVR" "$IDT") ;; esac
 case "$OVR" in *[![:space:]]*)
   ovrp=$(mktemp) || fail 'cannot create a temporary file'
   cat > "$ovrp" <<'BOSUN_AWK_END'
@@ -125,6 +129,7 @@ function lst(s, key, yk,   n, j, r) {
   p = index($0, "=")
   if (p == 0) bad("override line " lineno " has no '='")
   k = substr($0, 1, p - 1); v = substr($0, p + 1)
+  if (k ~ /^identity\./) next
   if (k !~ /^svc\.[A-Za-z0-9][A-Za-z0-9_.-]*\.(container_name|port|volume|network)$/) bad("override line " lineno ": use svc.<service>.<container_name|port|volume|network>=value")
   key = k; sub(/^.*\./, "", key); svc = k; sub(/^svc\./, "", svc); sub(/\.[^.]*$/, "", svc)
   if (v ~ /[^ -~]/ || v ~ /["\\$]/) bad("override line " lineno ": the value has characters that are not allowed (quotes, backslash, $, control characters)")
@@ -159,11 +164,114 @@ END {
     body = body lst(s, "port", "ports") lst(s, "volume", "volumes") lst(s, "network", "networks")
     if (body != "") out = out "  \"" s "\":\n" body
   }
-  if (out != "") printf "services:\n%s", out
+  if (out != "") printf "%s", out
 }
 BOSUN_AWK_END
   OVRYAML=$(printf '%s\n' "$OVR" | awk -f "$ovrp"); rm -f "$ovrp"
   case "$OVRYAML" in 'ERR '*) fail "${OVRYAML#ERR }" ;; esac
+  # One `services:` document with one block per service: the svc.* blocks and the identity blocks are merged by service name.
+  merge_services() { # $1, $2: service blocks (`  "name":` followed by its body); prints one `services:` document
+    printf '%s\n%s\n' "$1" "$2" | awk '
+      function flush() {
+        if (svc == "") return
+        if (!(svc in seen)) { seen[svc] = 1; order[++n] = svc }
+        body[svc] = body[svc] text
+        svc = ""; text = ""
+      }
+      /^services:$/ { next }
+      /^  "[A-Za-z0-9][A-Za-z0-9_.-]*":$/ {
+        flush(); svc = $0; sub(/^  "/, "", svc); sub(/":$/, "", svc); next
+      }
+      { if (svc != "") text = text $0 "\n"; else if ($0 !~ /^[ \t]*$/) other = other $0 "\n" }
+      END {
+        flush()
+        if (n == 0 && other == "") exit
+        print "services:"
+        for (i = 1; i <= n; i++) { print "  \"" order[i] "\":"; printf "%s", body[order[i]] }
+        if (other != "") printf "%s", other
+      }'
+  }
+  idp=$(mktemp) || fail 'cannot create a temporary file'
+  cat > "$idp" <<'BOSUN_ID_AWK_END'
+function bad(m) { print "ERR " m; failed = 1; exit }
+function isnum(s) { return s ~ /^[0-9]+$/ }
+function isid(s) { return isnum(s) && length(s) <= 5 && s + 0 >= 1 && s + 0 <= 65535 }
+function isgid(s) { return isnum(s) && length(s) <= 5 && s + 0 <= 65535 }
+function isumask(s) { return s ~ /^[0-7][0-7][0-7]([0-7])?$/ }
+function validname(s) { return s ~ /^[A-Za-z0-9][A-Za-z0-9_.-]*$/ && length(s) <= 128 }
+{
+  sub(/\r$/, ""); lineno++
+  if ($0 ~ /^[ \t]*$/ || $0 ~ /^#/) next
+  p = index($0, "="); if (p == 0) next
+  k = substr($0, 1, p - 1); v = substr($0, p + 1)
+  if (k !~ /^identity\./) next
+  if (k !~ /^identity\.(preset|uid|gid|umask|groups|mode|user)$/) bad("override line " lineno ": use identity.preset, identity.uid, identity.gid, identity.umask, identity.groups, identity.mode or identity.user")
+  if (v ~ /[^ -~]/ || v ~ /["\\$]/) bad("override line " lineno ": the value has characters that are not allowed (quotes, backslash, $, control characters)")
+  if (k in seen) bad("override line " lineno ": " k " is given twice")
+  seen[k] = 1; val[k] = v; n++
+}
+END {
+  if (failed) exit
+  if (n == 0) exit
+  if (!("identity.preset" in val) || val["identity.preset"] == "") bad("identity.preset: choose unraid, unraid-open or custom")
+  pv = val["identity.preset"]
+  if (pv != "none" && pv != "unraid" && pv != "unraid-open" && pv != "custom") bad("identity.preset: use unraid, unraid-open or custom")
+  if (pv == "none") exit
+  if (pv == "unraid" || pv == "unraid-open") {
+    if (("identity.uid" in val) && val["identity.uid"] != "") bad("identity.uid: only the custom preset uses the fields")
+    if (("identity.gid" in val) && val["identity.gid"] != "") bad("identity.gid: only the custom preset uses the fields")
+    if (("identity.umask" in val) && val["identity.umask"] != "") bad("identity.umask: only the custom preset uses the fields")
+    if (pv == "unraid") { val["identity.uid"] = "99"; val["identity.gid"] = "100"; val["identity.umask"] = "002" }
+    else { val["identity.uid"] = "99"; val["identity.gid"] = "100"; val["identity.umask"] = "000" }
+  }
+  if (("identity.uid" in val) && val["identity.uid"] != "") {
+    if (val["identity.uid"] ~ /^0+$/) bad("root cannot be a file identity; use the container's own settings if you really need root")
+    if (!isid(val["identity.uid"])) bad("identity.uid: use a number from 1 to 65535")
+  }
+  if (("identity.gid" in val) && val["identity.gid"] != "") {
+    if (val["identity.gid"] ~ /^0+$/) bad("root cannot be a file identity; use the container's own settings if you really need root")
+    if (!isid(val["identity.gid"])) bad("identity.gid: use a number from 1 to 65535")
+  }
+  if (("identity.umask" in val) && val["identity.umask"] != "" && !isumask(val["identity.umask"])) bad("identity.umask: use 3 or 4 octal digits, such as 002")
+  if (("identity.groups" in val) && val["identity.groups"] != "") {
+    ng = split(val["identity.groups"], ga, ",")
+    for (i = 1; i <= ng; i++) if (ga[i] == "" || !isgid(ga[i])) bad("identity.groups: use comma-separated numeric group ids (0 to 65535)")
+  }
+  mode = (("identity.mode" in val) && val["identity.mode"] != "") ? val["identity.mode"] : "env"
+  if (mode != "env" && mode != "user" && mode != "env+user" && mode != "groups") bad("identity.mode: use env, user, env+user or groups")
+  val["identity.mode"] = mode
+  if (mode == "env" || mode == "user" || mode == "env+user") {
+    if (!(("identity.uid" in val) && val["identity.uid"] != "")) bad("identity.uid: give the user id of the file identity (or use the groups mode)")
+    if (!(("identity.gid" in val) && val["identity.gid"] != "")) bad("identity.gid: give the group id of the file identity (or use the groups mode)")
+  }
+  if (mode == "groups" && !(("identity.gid" in val) && val["identity.gid"] != "") && !(("identity.groups" in val) && val["identity.groups"] != "")) bad("identity.groups: the groups mode needs identity.gid or identity.groups")
+  if (("identity.user" in val) && val["identity.user"] != "") {
+    nu = split(val["identity.user"], ua, ",")
+    for (i = 1; i <= nu; i++) if (ua[i] == "" || !validname(ua[i])) bad("identity.user: use comma-separated service names")
+  }
+  if ((mode == "user" || mode == "env+user") && (!(("identity.user" in val)) || val["identity.user"] == "")) bad("name the services that should run as that user (identity.user=svc1,svc2): forcing it on every service would break images that need root")
+  split("identity.preset identity.uid identity.gid identity.umask identity.groups identity.mode identity.user", ko, " ")
+  for (i = 1; i <= 7; i++) if (ko[i] in val) print "IDENT " ko[i] "=" val[ko[i]]
+}
+BOSUN_ID_AWK_END
+  IDOUT=$(printf '%s\n' "$OVR" | awk -f "$idp"); rm -f "$idp"
+  case "$IDOUT" in 'ERR '*) fail "${IDOUT#ERR }" ;; esac
+  ID_PRESET=''; ID_UID=''; ID_GID=''; ID_UMASK=''; ID_GROUPS=''; ID_MODE=''; ID_USER=''
+  while IFS= read -r _idl; do
+    case "$_idl" in 'IDENT '*) _idkv=${_idl#IDENT }; _idv=${_idkv#*=}; _idk=${_idkv%%=*}
+      case "$_idk" in
+        identity.preset) ID_PRESET=$_idv ;;
+        identity.uid) ID_UID=$_idv ;;
+        identity.gid) ID_GID=$_idv ;;
+        identity.umask) ID_UMASK=$_idv ;;
+        identity.groups) ID_GROUPS=$_idv ;;
+        identity.mode) ID_MODE=$_idv ;;
+        identity.user) ID_USER=$_idv ;;
+      esac ;;
+    esac
+  done <<EOF
+$IDOUT
+EOF
   if [ -n "$OVRYAML" ]; then
     # `!override` needs Docker Compose 2.24
     cv=$($D compose version --short 2>/dev/null | tail -n 1); cv=${cv#v}; cmaj=${cv%%.*}; crest=${cv#*.}; cmin=${crest%%.*}
@@ -249,6 +357,105 @@ case "$BOSUN_PARAM_env" in *[![:space:]]*)
   printf '%s' "$_e" | ufl_write "$DIR/.env.new" || die 'cannot write the .env file'
   EF="$DIR/.env.new" ;;
 esac
+# ---- the stack's file identity ----
+# Every service of the stack gets plain-merge entries (no !override), so the compose file's own environment, labels and
+# group_add are kept and merged. Only the services named by identity.user get `user:`.
+IDYAML=''
+if [ -n "$ID_PRESET" ] && [ "$ID_PRESET" != none ]; then
+  echo '[step] Reading the services for the file identity'
+  idsvcs=$( OF=''; dc config --services 2>"$errf" | tr -d '\r' | tr '\n' ' ')
+  case "$idsvcs" in *[![:space:]]*) ;; *) die 'the compose file has no services for the file identity' ;; esac
+  _iuser=''
+  if [ -n "$ID_USER" ]; then
+    _iur=$ID_USER
+    while :; do
+      case "$_iur" in *,*) _iu=${_iur%%,*}; _iur=${_iur#*,} ;; *) _iu=$_iur; _iur='' ;; esac
+      [ -n "$_iu" ] || die 'identity.user: use comma-separated service names'
+      case " $idsvcs " in *" $_iu "*) ;; *) die "identity.user: the service $_iu is not in the compose file" ;; esac
+      _iuser="${_iuser:+$_iuser,}$_iu"
+      [ -n "$_iur" ] || break
+    done
+  fi
+  ID_USER=$_iuser
+  _iusers=$(printf '%s' "$ID_USER" | tr ',' ' ')
+  # What the compose file itself sets that the identity replaces, for the deploy message.
+  _base=$( OF=''; dc config --format json 2>/dev/null)
+  _ovrmsg=''
+  if [ -n "$_base" ]; then
+    while read -r _os _ok _ov; do
+      [ -n "$_os" ] || continue
+      case "$ID_MODE" in env|env+user) ;; *) continue ;; esac
+      case " PUID PGID UMASK " in *" $_ok "*) ;; *) continue ;; esac
+      [ "$_ok" != UMASK ] || [ -n "$ID_UMASK" ] || continue
+      _ovrmsg="${_ovrmsg:+$_ovrmsg, }$_os ($_ok)"
+    done <<EOF
+$(printf '%s\n' "$_base" | awk '
+  function ikey(l,   k) { k = l; sub(/^ *"/, "", k); sub(/".*/, "", k); return k }
+  function ival(l,   s) { s = l; sub(/^[^:]*: */, "", s); sub(/,$/, "", s); if (s ~ /^".*"$/) s = substr(s, 2, length(s) - 2); return s }
+  BEGIN { sec = ""; svc = ""; inenv = 0 }
+  {
+    line = $0; match(line, /^ */); ind = RLENGTH
+    if (ind == 2 && line ~ /^  "/) { sec = ikey(line); inenv = 0; next }
+    if (sec != "services") next
+    if (ind == 4) { svc = ikey(line); inenv = 0; next }
+    if (ind == 6) { k = ikey(line); inenv = (k == "environment" && line ~ /\{$/); next }
+    if (inenv && ind == 8) print svc " " ikey(line) " " ival(line)
+  }')
+EOF
+  fi
+  [ -z "$_ovrmsg" ] || echo "[step] Overridden by the stack's file identity: $_ovrmsg"
+  _iy=''
+  for _is in $idsvcs; do
+    case "$_is" in ''|[!A-Za-z0-9]*|*[!A-Za-z0-9_.-]*) die "the compose file names an invalid service: $_is" ;; esac
+    _iy="$_iy  \"$_is\":
+"
+    case "$ID_MODE" in
+      env|env+user)
+        _iy="$_iy    environment:
+      PUID: \"$ID_UID\"
+      PGID: \"$ID_GID\"
+"
+        [ -z "$ID_UMASK" ] || _iy="$_iy      UMASK: \"$ID_UMASK\"
+"
+        ;;
+    esac
+    _igids=''
+    [ "$ID_MODE" = groups ] && [ -n "$ID_GID" ] && _igids=$ID_GID
+    [ -z "$ID_GROUPS" ] || _igids="${_igids:+$_igids,}$ID_GROUPS"
+    if [ -n "$_igids" ]; then
+      _iy="$_iy    group_add:
+"
+      _igr=$_igids
+      while :; do
+        case "$_igr" in *,*) _igg=${_igr%%,*}; _igr=${_igr#*,} ;; *) _igg=$_igr; _igr='' ;; esac
+        _iy="$_iy      - \"$_igg\"
+"
+        [ -n "$_igr" ] || break
+      done
+    fi
+    _iy="$_iy    labels:
+"
+    [ -z "$ID_UID" ] || _iy="$_iy      bosun.identity.uid: \"$ID_UID\"
+"
+    [ -z "$ID_GID" ] || _iy="$_iy      bosun.identity.gid: \"$ID_GID\"
+"
+    [ -z "$ID_UMASK" ] || _iy="$_iy      bosun.identity.umask: \"$ID_UMASK\"
+"
+    [ -z "$ID_GROUPS" ] || _iy="$_iy      bosun.identity.groups: \"$ID_GROUPS\"
+"
+    _iy="$_iy      bosun.identity.mode: \"$ID_MODE\"
+      bosun.identity.preset: \"$ID_PRESET\"
+"
+    case "$ID_MODE" in
+      user|env+user) case " $_iusers " in *" $_is "*) _iy="$_iy    user: \"$ID_UID:$ID_GID\"
+" ;; esac ;;
+    esac
+  done
+  IDYAML=$_iy
+fi
+if [ -n "$OVRYAML" ] || [ -n "$IDYAML" ]; then
+  OVRYAML=$(merge_services "$OVRYAML" "$IDYAML")
+fi
 if [ -n "$OVRYAML" ]; then
   # A network named by an override that the compose file does not declare is attached as an external network
   # (it must already exist on the host, for example a shared `ainet`). Networks the file declares are left alone.
@@ -358,10 +565,11 @@ found=$(printf '%s\n' "$cfg" | awk '
       else if (k == "cgroup" && v == "\"host\"") print "RISK host cgroup namespace"
       else if (k == "cgroup_parent") print "RISK cgroup parent " unq(v)
       else if (k == "runtime") print "RISK runtime " unq(v)
-      else if ((k == "cap_add" || k == "devices" || k == "security_opt" || k == "sysctls" || k == "volumes" || k == "volumes_from" || k == "device_cgroup_rules" || k == "build") && line ~ /[\[{]$/) arr = k
+      else if ((k == "cap_add" || k == "group_add" || k == "devices" || k == "security_opt" || k == "sysctls" || k == "volumes" || k == "volumes_from" || k == "device_cgroup_rules" || k == "build") && line ~ /[\[{]$/) arr = k
       next
     }
     if (arr == "cap_add" && ind == 8) print "CAP " item(line)
+    else if (arr == "group_add" && ind == 8) print "GROUP " item(line)
     else if (arr == "security_opt" && ind == 8) print "SECOPT " item(line)
     else if (arr == "sysctls" && ind == 8) print "RISK sysctl " key(line)
     else if (arr == "volumes_from" && ind == 8) print "RISK volumes of " item(line)
@@ -388,6 +596,7 @@ while IFS= read -r l; do
   case "$l" in
     'RISK '*) add_risk "${l#RISK }" ;;
     'CAP '*) capv=${l#CAP }; if cap_risky "$capv"; then add_risk "capability $capv"; fi ;;
+    'GROUP '*) grpv=${l#GROUP }; if ident_group_risky "$grpv"; then add_risk "group $grpv"; fi ;;
     'SECOPT '*) secv=${l#SECOPT }; if secopt_risky "$secv"; then add_risk "security option $secv"; fi ;;
     'PATH '*) host_path_risk "${l#PATH }" ;;
   esac

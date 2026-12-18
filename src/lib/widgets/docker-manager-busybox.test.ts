@@ -154,6 +154,36 @@ printf 'ref: refs/heads/main\\tHEAD\\naaaa\\tHEAD\\naaaa\\trefs/heads/main\\nbbb
     expect(fs.readFileSync(header, 'utf8')).toBe('');
   });
 
+  it('container_create: the file identity is built with busybox tools and refuses root', () => {
+    const args = path.join(root, 'create.args');
+    stub('docker', `case "$*" in
+  'create '*) printf '%s\\n' "$@" > "${args}"; echo ${'a'.repeat(64)} ;;
+  'inspect --format {{.Name}} '*) echo /web ;;
+  'image inspect --format {{.Id}} '*) echo sha256:img ;;
+  'image inspect --format U|'*) printf 'U|\\n' ;;
+esac`);
+    const r = run('container_create.sh', { settings: 'name=web\nimage=nginx:1\nidentity_preset=unraid', allow_risky: 'false' });
+    expect(r.stdout).not.toContain('ERROR');
+    expect(r.stdout).toContain('DONE created web');
+    const a = fs.readFileSync(args, 'utf8');
+    expect(a).toContain('--env=PUID=99');
+    expect(a).toContain('--env=UMASK=002');
+    expect(a).toContain('--label=bosun.identity.preset=unraid');
+    const bad = run('container_create.sh', { settings: 'name=web\nimage=nginx:1\nidentity_preset=custom\nidentity_uid=0', allow_risky: 'false' });
+    expect(bad.stdout).toContain('ERROR: root cannot be a file identity');
+  });
+
+  it('identity_check: the LinuxServer heuristic runs under busybox awk', () => {
+    stub('docker', `case "$*" in
+  *'--format {{.Id}}'*) echo sha256:img ;;
+  *'--format U|'*) printf 'U|\\nE|PUID=99\\nL|org.opencontainers.image.vendor|linuxserver.io\\n' ;;
+esac`);
+    const r = run('identity_check.sh', { image: 'nginx:1' });
+    expect(r.stdout).not.toContain('ERROR');
+    const j = JSON.parse(r.stdout);
+    expect(j).toMatchObject({ local: true, honorsPuid: 'yes', suggestedMode: 'env', vendor: 'linuxserver.io' });
+  });
+
   it('backup_run: a destination inside the settings blob is refused, not silently ignored', () => {
     stub('docker', `case "$1" in
   ps) case "$*" in *-aq*) exit 0 ;; esac ;;
