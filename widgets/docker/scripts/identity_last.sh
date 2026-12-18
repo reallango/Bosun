@@ -75,7 +75,7 @@ awk -v container="$name" -v uid="$IA_UID" -v gid="$IA_GID" -v umask="$IA_UMASK" 
     sub("^\"" key "\":", "", s)
     return s
   }
-  function obj(text,   checked, lmode, complete, partial, allun, nofolders, el, examined, note, counts, owner, group, mode, total) {
+  function obj(text,   checked, lmode, complete, partial, allun, nofolders, el, examined, note, counts, owner, group, mode, modewider, modenarrower, total, info) {
     if (text == "") return "null"
     checked = jstr(text, "checkedAt")
     lmode = jstr(text, "mode")
@@ -90,8 +90,11 @@ awk -v container="$name" -v uid="$IA_UID" -v gid="$IA_GID" -v umask="$IA_UMASK" 
     owner = numin(counts, "owner"); if (owner == "") owner = "0"
     group = numin(counts, "group"); if (group == "") group = "0"
     mode = numin(counts, "mode"); if (mode == "") mode = "0"
+    modewider = numin(counts, "modeWider"); if (modewider == "") modewider = "0"
+    modenarrower = numin(counts, "modeNarrower"); if (modenarrower == "") modenarrower = "0"
     total = numin(counts, "total"); if (total == "") total = "0"
-    return "{\"checkedAt\":\"" jesc(checked) "\",\"mode\":\"" jesc(lmode) "\",\"complete\":" complete ",\"partial\":" partial ",\"allUnreadable\":" allun ",\"noFolders\":" nofolders ",\"elapsedMs\":" el ",\"examined\":" examined ",\"counts\":{\"owner\":" owner ",\"group\":" group ",\"mode\":" mode ",\"total\":" total "},\"note\":" (note == "" ? "null" : "\"" jesc(note) "\"") "}"
+    info = numin(counts, "info"); if (info == "") info = "0"
+    return "{\"checkedAt\":\"" jesc(checked) "\",\"mode\":\"" jesc(lmode) "\",\"complete\":" complete ",\"partial\":" partial ",\"allUnreadable\":" allun ",\"noFolders\":" nofolders ",\"elapsedMs\":" el ",\"examined\":" examined ",\"counts\":{\"owner\":" owner ",\"group\":" group ",\"mode\":" mode ",\"modeWider\":" modewider ",\"modeNarrower\":" modenarrower ",\"total\":" total ",\"info\":" info "},\"note\":" (note == "" ? "null" : "\"" jesc(note) "\"") "}"
   }
   BEGIN {
     for (i = 1; i < 32; i++) CTRL[sprintf("%c", i)] = sprintf("\\u%04x", i)

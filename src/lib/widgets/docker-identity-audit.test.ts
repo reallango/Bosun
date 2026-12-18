@@ -121,7 +121,7 @@ describe.skipIf(!hasSh)('file identity audit', () => {
     fake({ mounts: mount('bind', '', d, '/data') });
     const j = audit('full');
     expect(j).toMatchObject({ container: 'web', mode: 'full', complete: true, roots: [d] });
-    expect(j.counts).toEqual({ owner: 0, group: 0, mode: 1, total: 1 });
+    expect(j.counts).toEqual({ owner: 0, group: 0, mode: 1, modeWider: 1, modeNarrower: 0, total: 1, info: 0 });
     expect(j.examples).toHaveLength(1);
     expect(j.examples[0]).toMatchObject({ path: path.join(d, 'wide.txt'), mode: '0666', kinds: ['mode'], modeNote: 'wider' });
     expect(j.examples[0].summary).toContain('mode 0666, expected 0664 (wider)');
@@ -136,7 +136,7 @@ describe.skipIf(!hasSh)('file identity audit', () => {
     write(path.join(d, 'wide.txt'), 0o666);
     fake({ uid: String(UID + 1), gid: String(GID + 1), mounts: mount('bind', '', d, '/data') });
     const j = audit('full');
-    expect(j.counts).toEqual({ owner: 3, group: 3, mode: 1, total: 3 });
+    expect(j.counts).toEqual({ owner: 3, group: 3, mode: 1, modeWider: 1, modeNarrower: 0, total: 3, info: 0 });
     expect(j.examples.find((e: { path: string }) => e.path.endsWith('wide.txt')).kinds).toEqual(['owner', 'group', 'mode']);
   });
 
@@ -148,9 +148,10 @@ describe.skipIf(!hasSh)('file identity audit', () => {
     write(path.join(d, 'c'), 0o600);
     fake({ umask: '022', mounts: mount('bind', '', d, '/data') });
     let j = audit('full');
-    expect(j.counts).toEqual({ owner: 0, group: 0, mode: 2, total: 2 });
-    expect(j.examples.find((e: { path: string }) => e.path.endsWith('/b')).summary).toContain('(wider)');
-    expect(j.examples.find((e: { path: string }) => e.path.endsWith('/c')).summary).toContain('(narrower)');
+    expect(j.counts).toEqual({ owner: 0, group: 0, mode: 1, modeWider: 1, modeNarrower: 0, total: 1, info: 0 });
+    expect(j.examples).toHaveLength(1);
+    expect(j.examples[0].summary).toContain('(wider)');
+    expect(j.examples[0].path).toBe(path.join(d, 'b'));
 
     fs.chmodSync(d, 0o700);
     fs.rmSync(path.join(d, 'b'));
@@ -159,7 +160,7 @@ describe.skipIf(!hasSh)('file identity audit', () => {
     write(path.join(d, 'b'), 0o644);
     fake({ umask: '077', mounts: mount('bind', '', d, '/data') });
     j = audit('full');
-    expect(j.counts).toEqual({ owner: 0, group: 0, mode: 1, total: 1 });
+    expect(j.counts).toEqual({ owner: 0, group: 0, mode: 1, modeWider: 1, modeNarrower: 0, total: 1, info: 0 });
     expect(j.examples[0]).toMatchObject({ path: path.join(d, 'b'), mode: '0644', modeNote: 'wider' });
   });
 
@@ -169,7 +170,7 @@ describe.skipIf(!hasSh)('file identity audit', () => {
     fake({ umask: '', mounts: mount('bind', '', d, '/data') });
     const j = audit('full');
     expect(j.expected.umask).toBeNull();
-    expect(j.counts).toEqual({ owner: 0, group: 0, mode: 0, total: 0 });
+    expect(j.counts).toEqual({ owner: 0, group: 0, mode: 0, modeWider: 0, modeNarrower: 0, total: 0, info: 0 });
     expect(j.note).toContain('no umask set: the mode is not checked');
   });
 
@@ -258,6 +259,59 @@ describe.skipIf(!hasSh)('file identity audit', () => {
     expect(ex.path.endsWith('...')).toBe(true);
   });
 
+  it('counts only owner, group and wider modes as mismatches; narrower modes are informational and private files are exempt', () => {
+    const d = dataDir(); // 0775, expected under umask 002
+    fs.mkdirSync(path.join(d, 'sub'));
+    fs.chmodSync(path.join(d, 'sub'), 0o755); // directory: narrower, informational
+    write(path.join(d, 'plain.txt'), 0o644); // narrower, informational
+    write(path.join(d, 'key.pem'), 0o600); // private file: mode check exempt
+    write(path.join(d, 'open.txt'), 0o666); // wider, a mismatch
+    write(path.join(d, 'wrong.txt'), 0o664); // owner only, a mismatch
+    const realStat = spawnSync('sh', ['-c', 'command -v stat'], { encoding: 'utf8' }).stdout.trim();
+    fs.writeFileSync(path.join(bin, 'stat'), `#!/bin/sh
+shift 2
+for p in "$@"; do
+  line=$(${realStat} -c 'BOSUN %u %g %a %f %n' "$p")
+  case "$p" in */wrong.txt) line=$(printf '%s\n' "$line" | sed 's/^BOSUN [0-9][0-9]* /BOSUN 12345 /');; esac
+  printf '%s\n' "$line"
+done
+`, { mode: 0o755 });
+    fake({ mounts: mount('bind', '', d, '/data') });
+    const j = audit('full');
+    expect(j.counts).toEqual({ owner: 1, group: 0, mode: 3, modeWider: 1, modeNarrower: 2, total: 2, info: 2 });
+    expect(j.examples.filter((e: { info?: boolean }) => e.info === true)).toHaveLength(2);
+    expect(j.examples.filter((e: { info?: boolean }) => e.info !== true)).toHaveLength(2);
+    expect(j.examples.slice(0, 2).every((e: { info?: boolean }) => e.info !== true)).toBe(true);
+    expect(j.examples.find((e: { path: string }) => e.path.endsWith('key.pem'))).toBeUndefined();
+    expect(j.examples.find((e: { path: string }) => e.path.endsWith('wrong.txt'))).toMatchObject({ kinds: ['owner'], modeNote: '' });
+    expect(j.examples.find((e: { path: string }) => e.path.endsWith('open.txt'))).toMatchObject({ kinds: ['mode'], modeNote: 'wider' });
+    expect(j.message).toContain('2 mismatches');
+    expect(j.message).toContain('2 stricter than expected (informational)');
+  });
+
+  it('lists mismatch examples first, then at most five informational examples, with a total cap of 25', () => {
+    const d = dataDir();
+    for (let i = 0; i < 24; i++) write(path.join(d, `wide-${String(i).padStart(2, '0')}`), 0o666);
+    for (let i = 0; i < 8; i++) write(path.join(d, `narrow-${String(i).padStart(2, '0')}`), 0o644);
+    fake({ mounts: mount('bind', '', d, '/data') });
+    const j = audit('full');
+    expect(j.counts).toMatchObject({ modeWider: 24, modeNarrower: 8, total: 24, info: 8 });
+    expect(j.examples).toHaveLength(25);
+    expect(j.examples.filter((e: { info?: boolean }) => e.info === true)).toHaveLength(1);
+    expect(j.examples.slice(0, 24).every((e: { info?: boolean }) => e.info !== true)).toBe(true);
+    expect(j.examples[24]).toMatchObject({ info: true, modeNote: 'narrower' });
+  });
+
+  it('caps informational examples at five when there are no mismatches', () => {
+    const d = dataDir();
+    for (let i = 0; i < 8; i++) write(path.join(d, `narrow-${String(i).padStart(2, '0')}`), 0o644);
+    fake({ mounts: mount('bind', '', d, '/data') });
+    const j = audit('full');
+    expect(j.counts).toMatchObject({ modeWider: 0, modeNarrower: 8, total: 0, info: 8 });
+    expect(j.examples).toHaveLength(5);
+    expect(j.examples.every((e: { info?: boolean }) => e.info === true)).toBe(true);
+  });
+
   it('reports elapsedMs from the shell clock, so a host without awk systime() still gets a value', () => {
     const d = dataDir();
     write(path.join(d, 'a'), 0o664);
@@ -304,7 +358,7 @@ describe.skipIf(!hasSh)('file identity audit', () => {
     const d = dataDir();
     fake({ uid: '', gid: '', mounts: mount('bind', '', d, '/data') });
     const j = audit('quick');
-    expect(j).toMatchObject({ expected: null, complete: true, examined: 0, counts: { owner: 0, group: 0, mode: 0, total: 0 } });
+    expect(j).toMatchObject({ expected: null, complete: true, examined: 0, counts: { owner: 0, group: 0, mode: 0, modeWider: 0, modeNarrower: 0, total: 0, info: 0 } });
     expect(j.note).toBe('no file identity on this container');
     expect(fs.existsSync(lastFile())).toBe(false);
     expect(fs.existsSync(markerFile())).toBe(false);
@@ -474,6 +528,7 @@ describe('the identity datasets', () => {
     expect(l.expected).toMatchObject({ uid: 4242, gid: GID, umask: '002', mode: 'env', preset: 'unraid' });
     // The mount root itself and the file inside it both belong to the test user, not 4242.
     expect(l.full.counts.owner).toBe(2);
+    expect(l.full.counts).toMatchObject({ modeWider: 1, modeNarrower: 0, info: 0 });
     expect(l.full.complete).toBe(true);
     expect(l.full.partial).toBe(false);
     expect(l.full.checkedAt).toMatch(/^\d{4}-\d\d-\d\dT/);

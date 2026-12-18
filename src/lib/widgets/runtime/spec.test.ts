@@ -514,6 +514,8 @@ describe('fields views', () => {
       fields: [
         { label: 'CPU', value: '{cpu.usage}', format: 'percent', bar: '{cpu.usage}' },
         { label: 'Uptime', value: '{uptime}', format: 'duration', when: { field: 'uptime', exists: true } },
+        { label: 'Owner', value: '{owner}', format: 'text', tone: { danger: { field: 'owner', gt: 0 } } },
+        { label: 'Info', value: '{info}', format: 'text', emphasis: 'muted' },
       ],
     }), PERMS);
     expect(r.ok).toBe(true);
@@ -530,6 +532,8 @@ describe('fields views', () => {
     expect(validateWidgetSpec(spec({ type: 'fields', fields: [] }), PERMS).ok).toBe(false);
     expect(validateWidgetSpec(spec({ type: 'fields', fields: [{ label: 'x' }] }), PERMS).ok).toBe(false);
     expect(validateWidgetSpec(spec({ type: 'fields', fields: [{ label: 'x', value: '{a}', format: 'nope' }] }), PERMS).ok).toBe(false);
+    expect(validateWidgetSpec(spec({ type: 'fields', fields: [{ label: 'x', value: '{a}', format: 'text', tone: 'blue' }] }), PERMS).ok).toBe(false);
+    expect(validateWidgetSpec(spec({ type: 'fields', fields: [{ label: 'x', value: '{a}', format: 'text', emphasis: 'loud' }] }), PERMS).ok).toBe(false);
   });
 });
 

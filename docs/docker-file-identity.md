@@ -123,9 +123,16 @@ mode. It only reports: it never chowns or chmods anything, and it never opens a 
   result does not advance the marker.
 - For every entry, the owner uid must equal `bosun.identity.uid` and the group gid `bosun.identity.gid`.
 - The mode rule uses the entry's own owner permission bits and the umask: the group bits must equal
-  `owner_bits & ~umask_group`, the other bits `owner_bits & ~umask_other`. Files and folders use the same rule. A mismatch
-  is "wider" when the entry has a bit the rule does not, and "narrower" when it lacks one. Without a umask label the mode
-  is not checked and the result says "no umask set".
+  `owner_bits & ~umask_group`, the other bits `owner_bits & ~umask_other`. Files and folders use the same rule. A mode
+  issue is **wider** when the entry has a group or other bit the rule does not (for example `0666` where `0664` is
+  expected): that is a mismatch. It is **narrower** when the entry only lacks bits the rule would allow (for example a
+  `0755` folder where `0775` is expected): that is informational, not a mismatch. A non-folder whose group and other bits
+  are both zero (`0600`, `0400`, `0700`) is treated as a deliberately private file and skipped by the mode check entirely.
+  Without a umask label the mode is not checked and the result says "no umask set".
+- **Only owner, group and wider modes are mismatches.** The headline and the list badge count those entries only
+  (`counts.total`). Narrower modes are reported separately as `counts.modeNarrower`; `counts.info` counts entries whose
+  only issue is narrower. `counts.mode` remains `modeWider + modeNarrower` for compatibility. In the panel, Owner, Group
+  and "Too open (wider)" are the red mismatch rows; "Stricter than expected (info)" is the muted row.
 
 ### Quick and full
 
@@ -149,7 +156,8 @@ scan is not missed next time. A capped or partial scan does not advance the mark
   entry limit). The marker is not advanced, so the next quick check covers the same files again.
 - An unreadable root or entry makes `"partial": true` but leaves `"complete": true` for what was scanned; the marker is
   not advanced for the unreadable part.
-- At most 25 example paths are kept, each at most 500 characters, with control characters escaped. The counts cover the
+- At most 25 example paths are kept, each at most 500 characters, with control characters escaped. Mismatch examples
+  come first, then at most 5 informational examples (marked `"info": true`); the total stays at 25. The counts cover the
   entries examined.
 
 ### Results and the badge
@@ -158,10 +166,12 @@ scan is not missed next time. A capped or partial scan does not advance the mark
   `<container>.last.quick.json` (both mode 0600, written atomically). A quick check never replaces a full result, so a
   quick check that finds nothing new cannot hide old mismatches. A result from before this split (`<container>.last.json`)
   is read as the quick one when no quick file exists.
-- The list badge is deliberately short: `3 mismatches`, `identity OK`, `can't check`, `no folders`, `not checked`,
+- The list badge is deliberately short: `3 mismatches`, `identity OK`, `OK`, `can't check`, `no folders`, `not checked`,
   `check incomplete`, `no new mismatches`, `2 new mismatches` or `2 new since`. The date and the full explanation are in
   the badge's tooltip and in the File identity panel, which shows the full and quick blocks separately with their
   timestamps, counts and notes. A narrow card can put the badge on its own line instead of shrinking the container name.
+- `OK` means the newest full check has no mismatches but does have informational (narrower) entries; its tooltip says
+  "M items are stricter than the umask would give (informational)". `identity OK` means no mismatches and no such info.
 - If a full result exists, the tooltip/panel show its count and time, for example
   `3 mismatches, full check 2026-12-18 06:20`. If a newer quick result has mismatches, `2 new since quick check
   2026-12-18 07:00` is added; a newer quick result with none does not change the full count.
@@ -190,8 +200,10 @@ manual.
 
 ### Caveats
 
-- A private file such as a secret key can legitimately be `0600` where the rule expects `0664`; that is a "narrower" mode
-  mismatch, not a problem.
+- A private file such as a secret key can legitimately be `0600` where the rule expects `0664`; Bosun skips the mode
+  check for non-folders whose group and other bits are both zero, so this is not reported at all. Other narrower modes
+  are informational only, because an app may create its own files stricter than the umask. They only matter if group
+  members need to write there; the panel shows them in the muted "Stricter than expected (info)" row.
 - Named volumes are not readable by Bosun's non-root service account: their `Mountpoint` lives under
   `/var/lib/docker/volumes`, and `/var/lib/docker` is root-only. The check keeps the volume root and reports it as
   unreadable (badge "can't check", panel explains it) instead of claiming it is clean. Bind mounts are the supported case;

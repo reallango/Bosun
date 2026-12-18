@@ -490,12 +490,12 @@ describe('the Docker manager file identity panel', () => {
   const full = () => ({
     checkedAt: '2026-12-17T08:00:00Z', mode: 'full', complete: true, partial: false,
     allUnreadable: false, noFolders: false, elapsedMs: 12, examined: 10,
-    counts: { owner: 1, group: 0, mode: 2, total: 3 }, note: null,
+    counts: { owner: 1, group: 0, mode: 2, modeWider: 1, modeNarrower: 1, total: 2, info: 1 }, note: null,
   });
   const quick = () => ({
     checkedAt: '2026-12-17T09:00:00Z', mode: 'quick', complete: true, partial: false,
     allUnreadable: false, noFolders: false, elapsedMs: 3, examined: 2,
-    counts: { owner: 0, group: 0, mode: 0, total: 0 }, note: null,
+    counts: { owner: 0, group: 0, mode: 0, modeWider: 0, modeNarrower: 0, total: 0, info: 0 }, note: null,
   });
 
   const ctx = (hasIdentity = true, hasLast = true) => ({
@@ -537,8 +537,9 @@ describe('the Docker manager file identity panel', () => {
     expect(editor.submits.map(s => s.label)).toEqual(['Check new files now', 'Check everything']);
     const view = blocks.find(b => b.type === 'view') as Extract<Block, { type: 'view' }>;
     expect(view.path).toBe('datasets.identity_examples.examples');
-    expect((view.view as { columns?: { title: string }[] }).columns?.map(c => c.title)).toEqual(['File', 'Problem', 'Mode', 'Owner', 'Group']);
+    expect((view.view as { columns?: { title: string }[] }).columns?.map(c => c.title)).toEqual(['File', 'Problem', 'Info', 'Mode', 'Owner', 'Group']);
     expect(blocks.filter(b => b.type === 'text').map(b => b.text)).toContain('Check everything can take a while on large folders.');
+    expect(blocks.filter(b => b.type === 'text').map(b => b.text)).toContain('Stricter permissions are normal for files an app creates itself; they only matter if you need group members to write there.');
   });
 
   it('renders every visible path from the datasets and fills the examples table', () => {
@@ -570,8 +571,8 @@ describe('the Docker manager file identity panel', () => {
     const c = ctx();
     const f = c.datasets.identity_last.full as Record<string, unknown>;
     const q = c.datasets.identity_last.quick as Record<string, unknown>;
-    f.counts = { owner: 3, group: 0, mode: 0, total: 3 };
-    q.counts = { owner: 0, group: 0, mode: 0, total: 0 };
+    f.counts = { owner: 3, group: 0, mode: 0, modeWider: 0, modeNarrower: 0, total: 3, info: 0 };
+    q.counts = { owner: 0, group: 0, mode: 0, modeWider: 0, modeNarrower: 0, total: 0, info: 0 };
     expect(evalCond(section('Full check').when!, c)).toBe(true);
     expect(evalCond(section('Quick check (new files only)').when!, c)).toBe(true);
     const fkv = sectionKv('Full check');
@@ -580,6 +581,10 @@ describe('the Docker manager file identity panel', () => {
     expect(qkv.items.find(i => i.label === 'Checked')!.value).toBe('{datasets.identity_last.quick.checkedAt}');
     expect(fillTemplate(fkv.items.find(i => i.label === 'Mismatched files')!.value!, c)).toBe('3');
     expect(fillTemplate(qkv.items.find(i => i.label === 'Mismatched files')!.value!, c)).toBe('0');
+    expect(fillTemplate(fkv.items.find(i => i.label === 'Too open (wider)')!.value!, c)).toBe('0');
+    expect(fillTemplate(fkv.items.find(i => i.label === 'Stricter than expected (info)')!.value!, c)).toBe('0');
+    expect(fkv.items.find(i => i.label === 'Too open (wider)')!.tone).toEqual({ danger: { field: 'datasets.identity_last.full.counts.modeWider', gt: 0 } });
+    expect(fkv.items.find(i => i.label === 'Stricter than expected (info)')!.emphasis).toBe('muted');
   });
 
   it('says a partial full check is partial and shows its note', () => {

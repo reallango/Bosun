@@ -160,6 +160,14 @@ awk '
     }
     return -1
   }
+  function binfo(s,   c) {
+    if (s == "") return 0
+    if (match(s, /"counts":\{[^}]*\}/)) {
+      c = substr(s, RSTART, RLENGTH)
+      if (match(c, /"info":[0-9]+/)) return substr(c, RSTART + 7, RLENGTH - 7) + 0
+    }
+    return 0
+  }
   function btime(s,   t) {
     t = bget(s, "checkedAt")
     if (t == "") return "unknown"
@@ -167,7 +175,7 @@ awk '
     sub(/:[0-9][0-9]Z?$/, "", t)
     return t
   }
-  function identity_badge(name,   home, qf, ff, lf, q, f, qt, ft, qc, fc, qp, fp, qa, fa, qn, fn, fts, qts, qnew, suffix, d) {
+  function identity_badge(name,   home, qf, ff, lf, q, f, qt, ft, qi, fi, qc, fc, qp, fp, qa, fa, qn, fn, fts, qts, qnew, suffix, d) {
     IDENTITY_DETAIL = ""
     if (name !~ /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/) return ""
     home = ENVIRON["HOME"] "/.bosun/identity/"
@@ -180,6 +188,7 @@ awk '
     close(ff)
     qt = btotal(q); if (qt < 0) q = ""
     ft = btotal(f); if (ft < 0) f = ""
+    qi = binfo(q); fi = binfo(f)
     if (q == "" && f == "") { IDENTITY_DETAIL = "Not checked yet"; return "not checked" }
     qnew = (q != "" && f != "" && bget(q, "checkedAt") > bget(f, "checkedAt"))
     suffix = (qnew && qt > 0) ? " +" qt " new since" : ""
@@ -193,6 +202,7 @@ awk '
         if (fc == "false") d = d " (incomplete)"
         else if (fp == "true") d = d " (partial)"
         if (qnew && qt > 0) d = d "; " qt " new since quick check " btime(q)
+        if (fi > 0) d = d "; " fi " stricter than expected (informational)"
         IDENTITY_DETAIL = d
         return ft (ft == 1 ? " mismatch" : " mismatches")
       }
@@ -206,6 +216,10 @@ awk '
         IDENTITY_DETAIL = "Full check clean at " fts "; newer quick check incomplete (" btime(q) ")"
         return "check incomplete"
       }
+      if (fi > 0) {
+        IDENTITY_DETAIL = fi " item" (fi == 1 ? " is" : "s are") " stricter than the umask would give (informational)"
+        return "OK"
+      }
       IDENTITY_DETAIL = "No mismatches in the full check (" fts ")"
       return "identity OK"
     }
@@ -216,6 +230,7 @@ awk '
     if (qc == "false") { IDENTITY_DETAIL = "Quick check incomplete (" qts ")"; return "check incomplete" }
     if (qp == "true") { IDENTITY_DETAIL = "Could not check all folders in the quick check (" qts ")"; return "check incomplete" }
     IDENTITY_DETAIL = "No new mismatches in the quick check (" qts "); new files only, run a full check to look at older files."
+    if (qi > 0) IDENTITY_DETAIL = IDENTITY_DETAIL " " qi " stricter than expected (informational)."
     return "no new mismatches"
   }
   {

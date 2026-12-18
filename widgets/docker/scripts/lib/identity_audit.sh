@@ -105,7 +105,7 @@ ident_audit_run() {
   # A container without both labels has no identity: say so and write nothing (no marker, no last result).
   if ! ident_audit_num "$IA_UID" || ! ident_audit_num "$IA_GID"; then
     _ar_checked=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)
-    printf '{"container":"%s","mode":"%s","checkedAt":"%s","complete":true,"partial":false,"elapsedMs":0,"examined":0,"expected":null,"roots":[],"unreadable":[],"unreadableEntries":0,"allUnreadable":false,"noFolders":false,"counts":{"owner":0,"group":0,"mode":0,"total":0},"examples":[],"note":"no file identity on this container","message":"%s has no file identity"}\n' \
+    printf '{"container":"%s","mode":"%s","checkedAt":"%s","complete":true,"partial":false,"elapsedMs":0,"examined":0,"expected":null,"roots":[],"unreadable":[],"unreadableEntries":0,"allUnreadable":false,"noFolders":false,"counts":{"owner":0,"group":0,"mode":0,"modeWider":0,"modeNarrower":0,"total":0,"info":0},"examples":[],"note":"no file identity on this container","message":"%s has no file identity"}\n' \
       "$_ar_name" "$_ar_mode" "$_ar_checked" "$_ar_name"
     return 0
   fi
@@ -209,9 +209,9 @@ ident_audit_run() {
       _ar_left=$((_ar_wall - (_ar_now - _ar_start)))
       if [ "$_ar_left" -le 0 ]; then printf 'time\n' > "$_ar_capped"; return 0; fi
       case "$_ar_sel" in
-        newer) set -- -xdev -newer "$_ar_marker" -exec stat -c 'BOSUN %u %g %a %n' {} + ;;
-        mtime) set -- -xdev -mtime -1 -exec stat -c 'BOSUN %u %g %a %n' {} + ;;
-        *) set -- -xdev -exec stat -c 'BOSUN %u %g %a %n' {} + ;;
+        newer) set -- -xdev -newer "$_ar_marker" -exec stat -c 'BOSUN %u %g %a %f %n' {} + ;;
+        mtime) set -- -xdev -mtime -1 -exec stat -c 'BOSUN %u %g %a %f %n' {} + ;;
+        *) set -- -xdev -exec stat -c 'BOSUN %u %g %a %f %n' {} + ;;
       esac
       if [ "$_ar_timeout" = 1 ]; then
         # Run find through a small sh so only find's stderr reaches find.err; timeout's own "Terminated" noise goes to
@@ -282,7 +282,7 @@ ident_audit_run() {
       while (a > 0 || b > 0) { if (a % 2 == 1 && b % 2 == 1) r += v; a = int(a / 2); b = int(b / 2); v *= 2 }
       return r
     }
-    function flush(   p1, p2, p3, rest, u, g, mo, path, kinds, owner, group, badmode, eg, eo, expmode, wider, narrower, part, summary) {
+    function flush(   p1, p2, p3, p4, rest, u, g, mo, ftype, path, kinds, owner, group, badmode, eg, eo, expmode, wider, narrower, private, part, summary, isinfo) {
       if (rec == "") return
       if (capped != "") { rec = ""; return }
       if (examined >= maxn) { capped = "entry"; rec = ""; return }
@@ -295,7 +295,10 @@ ident_audit_run() {
       rest = substr(rest, p2 + 1)
       p3 = index(rest, " "); if (p3 == 0) { rec = ""; return }
       mo = substr(rest, 1, p3 - 1)
-      path = substr(rest, p3 + 1)
+      rest = substr(rest, p3 + 1)
+      p4 = index(rest, " "); if (p4 == 0) { rec = ""; return }
+      ftype = substr(rest, 1, p4 - 1)
+      path = substr(rest, p4 + 1)
       examined++
       owner = (u + 0 != uid + 0)
       group = (g + 0 != gid + 0)
@@ -303,6 +306,7 @@ ident_audit_run() {
       mo3 = mo
       if (length(mo3) > 3) mo3 = substr(mo3, length(mo3) - 2)
       while (length(mo3) < 3) mo3 = "0" mo3
+      private = 0
       if (umask != "") {
         um3 = umask
         if (length(um3) == 4) um3 = substr(um3, 2, 3)
@@ -310,40 +314,47 @@ ident_audit_run() {
           od = substr(mo3, 1, 1) + 0
           gd = substr(mo3, 2, 1) + 0
           wd = substr(mo3, 3, 1) + 0
-          eg = band(od, 7 - (substr(um3, 2, 1) + 0))
-          eo = band(od, 7 - (substr(um3, 3, 1) + 0))
-          expmode = "0" od eg eo
-          if (gd != eg || wd != eo) {
-            badmode = 1
-            if (band(gd, 7 - eg) != 0 || band(wd, 7 - eo) != 0) wider = 1
-            if (band(eg, 7 - gd) != 0 || band(eo, 7 - wd) != 0) narrower = 1
+          # A secret key and similar private files are deliberately 0600/0400/0700. A directory is not exempt.
+          if (substr(ftype, 1, 1) != "4" && gd == 0 && wd == 0) private = 1
+          if (!private) {
+            eg = band(od, 7 - (substr(um3, 2, 1) + 0))
+            eo = band(od, 7 - (substr(um3, 3, 1) + 0))
+            expmode = "0" od eg eo
+            if (gd != eg || wd != eo) {
+              badmode = 1
+              if (band(gd, 7 - eg) != 0 || band(wd, 7 - eo) != 0) wider = 1
+              else narrower = 1
+            }
           }
         }
       }
       if (!owner && !group && !badmode) { rec = ""; return }
-      total++
+      isinfo = (!owner && !group && badmode && !wider)
+      if (owner || group || (badmode && wider)) total++
       kinds = ""
       summary = ""
       if (owner) { ownercount++; kinds = "\"owner\""; summary = "owner " u ", expected " uid }
       if (group) { groupcount++; kinds = kinds (kinds == "" ? "" : ",") "\"group\""; summary = summary (summary == "" ? "" : "; ") "group " g ", expected " gid }
       if (badmode) {
-        modecount++
+        if (wider) { modewider++; modecount++ } else { modenarrower++; modecount++ }
+        if (isinfo) infocount++
         kinds = kinds (kinds == "" ? "" : ",") "\"mode\""
         part = "mode 0" mo3 ", expected " expmode " (" (wider ? "wider" : "narrower") ")"
         summary = summary (summary == "" ? "" : "; ") part
       }
-      if (exn < 25) {
-        exn++
-        p = path
-        if (length(p) > 500) p = substr(p, 1, 497) "..."
-        EX[exn] = "{\"path\":\"" jesc(p) "\",\"uid\":" (u + 0) ",\"gid\":" (g + 0) ",\"mode\":\"0" mo3 "\",\"kinds\":[" kinds "],\"modeNote\":\"" (badmode ? (wider ? "wider" : "narrower") : "") "\",\"summary\":\"" jesc(summary) "\"}"
+      p = path
+      if (length(p) > 500) p = substr(p, 1, 497) "..."
+      if (isinfo) {
+        if (ixn < 5) { ixn++; IX[ixn] = "{\"path\":\"" jesc(p) "\",\"uid\":" (u + 0) ",\"gid\":" (g + 0) ",\"mode\":\"0" mo3 "\",\"kinds\":[" kinds "],\"modeNote\":\"narrower\",\"summary\":\"" jesc(summary) "\",\"info\":true}" }
+      } else if (exn < 25) {
+        exn++; MX[exn] = "{\"path\":\"" jesc(p) "\",\"uid\":" (u + 0) ",\"gid\":" (g + 0) ",\"mode\":\"0" mo3 "\",\"kinds\":[" kinds "],\"modeNote\":\"" (badmode ? "wider" : "") "\",\"summary\":\"" jesc(summary) "\"}"
       }
       rec = ""
     }
     BEGIN {
       for (i = 1; i < 32; i++) CTRL[sprintf("%c", i)] = sprintf("\\u%04x", i)
       CTRL[sprintf("%c", 127)] = "\\u007f"
-      examined = 0; ownercount = 0; groupcount = 0; modecount = 0; total = 0; exn = 0; capped = ""; rec = ""
+      examined = 0; ownercount = 0; groupcount = 0; modecount = 0; modewider = 0; modenarrower = 0; infocount = 0; total = 0; exn = 0; ixn = 0; capped = ""; rec = ""
       roots = ""
       while ((getline r < rootsf) > 0) { if (r == "") continue; roots = roots (roots == "" ? "" : ",") "\"" jesc(r) "\"" }
       close(rootsf)
@@ -381,6 +392,7 @@ ident_audit_run() {
       if (nofolders == "true") msg = msg "no writable folders to check"
       else if (total > 0) msg = msg total (total == 1 ? " mismatch" : " mismatches") " in " examined (examined == 1 ? " entry" : " entries")
       else msg = msg "no mismatches in " examined (examined == 1 ? " entry" : " entries")
+      if (infocount > 0) msg = msg "; " infocount " stricter than expected (informational)"
       if (capped == "time") msg = msg " (stopped at the time limit)"
       if (capped == "entry") msg = msg " (stopped at the entry limit)"
       if (partial) msg = msg " (some folders or entries were unreadable)"
@@ -388,14 +400,16 @@ ident_audit_run() {
       getline el < elapsedf; close(elapsedf)
       if (el == "" || el !~ /^[0-9]+$/) el = 0
       el = el * 1000
-      printf "{\"container\":\"%s\",\"mode\":\"%s\",\"checkedAt\":\"%s\",\"complete\":%s,\"partial\":%s,\"elapsedMs\":%d,\"examined\":%d,\"expected\":{\"uid\":%d,\"gid\":%d,\"umask\":%s,\"mode\":\"%s\",\"preset\":\"%s\"},\"roots\":[%s],\"unreadable\":[%s],\"unreadableEntries\":%d,\"allUnreadable\":%s,\"noFolders\":%s,\"counts\":{\"owner\":%d,\"group\":%d,\"mode\":%d,\"total\":%d},\"examples\":[%s],\"note\":%s,\"message\":\"%s\"}\n", \
+      printf "{\"container\":\"%s\",\"mode\":\"%s\",\"checkedAt\":\"%s\",\"complete\":%s,\"partial\":%s,\"elapsedMs\":%d,\"examined\":%d,\"expected\":{\"uid\":%d,\"gid\":%d,\"umask\":%s,\"mode\":\"%s\",\"preset\":\"%s\"},\"roots\":[%s],\"unreadable\":[%s],\"unreadableEntries\":%d,\"allUnreadable\":%s,\"noFolders\":%s,\"counts\":{\"owner\":%d,\"group\":%d,\"mode\":%d,\"modeWider\":%d,\"modeNarrower\":%d,\"total\":%d,\"info\":%d},\"examples\":[%s],\"note\":%s,\"message\":\"%s\"}\n", \
         jesc(container), mode, checked, (capped == "" ? "true" : "false"), (partial ? "true" : "false"), el, examined, uid + 0, gid + 0, \
         (umask == "" ? "null" : "\"" umask "\""), jesc(emode), jesc(epreset), roots, unreadable, unreadable_entries, allunreadable, \
-        nofolders, ownercount, groupcount, modecount, total, join_examples(), (note == "" ? "null" : "\"" jesc(note) "\""), jesc(msg)
+        nofolders, ownercount, groupcount, modecount, modewider, modenarrower, total, infocount, join_examples(), (note == "" ? "null" : "\"" jesc(note) "\""), jesc(msg)
     }
-    function join_examples(   i, s) {
+    function join_examples(   i, s, n) {
       s = ""
-      for (i = 1; i <= exn; i++) s = s (i > 1 ? "," : "") EX[i]
+      n = 0
+      for (i = 1; i <= exn; i++) { s = s (n++ > 0 ? "," : "") MX[i] }
+      for (i = 1; i <= ixn && n < 25; i++) { s = s (n++ > 0 ? "," : "") IX[i] }
       return s
     }
   ' 2>/dev/null)
