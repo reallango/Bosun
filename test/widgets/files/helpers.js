@@ -160,6 +160,22 @@ function checkTruncatedNoTotal(file, maxItems) {
   if (d.items.length >= Number(maxItems)) fail(`${file}: expected fewer than ${maxItems} items, got ${d.items.length}`);
 }
 
+/** Print the result's `touched` paths, one base64 line each, for the apply script's parameter. */
+function touched(file) {
+  const body = readJson(file);
+  const list = Array.isArray(body.touched) ? body.touched : [];
+  for (const p of list) process.stdout.write(`${Buffer.from(String(p), 'utf8').toString('base64')}\n`);
+}
+
+/** Compare a few fields of an apply_ownership result. */
+function checkApply(file, expected) {
+  const body = readJson(file);
+  const want = JSON.parse(expected);
+  for (const [key, value] of Object.entries(want)) {
+    if (String(body[key]) !== String(value)) fail(`${path.basename(file)}: ${key}=${JSON.stringify(body[key])}, wanted ${JSON.stringify(value)}`);
+  }
+}
+
 function checkKinds(file) {
   const d = readJson(file);
   const by = Object.fromEntries((d.items || []).map((x) => [x.name, x.kind]));
@@ -234,6 +250,8 @@ switch (cmd) {
   case 'truncated': checkTruncated(arg(3), arg(4)); break;
   case 'truncated-no-total': checkTruncatedNoTotal(arg(3), arg(4)); break;
   case 'kinds': checkKinds(arg(3)); break;
+  case 'touched': touched(arg(3)); break;
+  case 'check-apply': checkApply(arg(3), arg(4)); break;
   case 'write-cases': writeCases(arg(3), arg(4), arg(5)); break;
   case 'archive-stream': archiveStream(arg(3)); break;
   case 'sha256': process.stdout.write(crypto.createHash('sha256').update(fs.readFileSync(arg(3))).digest('hex')); break;
