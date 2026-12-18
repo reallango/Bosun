@@ -76,6 +76,9 @@ fi
 if [ -z "$mode" ]; then
   snap_create_external "$id" "$name" "$marker" "$memory" || fail "libvirt refused the external snapshot: ${SNAP_ERROR:-no reason given}"
   mode=external
+  # Unraid's VM Manager and its `users` group have to read the new overlays (see snap_fix_overlay_owner).
+  snap_fix_overlay_owner "$(snap_snapshot_disk_files "$id" "$name")
+$(snap_memory_file "$id" "$name")"
   # Name the whole disk chain in the saved definition, or the VM cannot be started again (see snap_pin_chain).
   if ! _pin=$(snap_pin_chain "$id"); then
     note="$note The snapshot was taken, but the disk chain could not be saved in the VM definition (${_pin:-no reason given}); the VM may not start again until it is."

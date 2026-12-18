@@ -224,6 +224,13 @@
         "unraid"
       ],
       "reason": "A comment names the `unraid` OS package that extends `linux` in the platform chain; it is not the widget package."
+    },
+    {
+      "file": "src/components/widgets/declarative/EditorBlock.tsx",
+      "names": [
+        "unraid"
+      ],
+      "reason": "The server platform id `unraid` tells the app picker the target host is Unraid, so it asks for Unraid paths; it is not the Unraid widget package."
     }
   ]
 }

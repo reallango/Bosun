@@ -42,6 +42,15 @@ lv_unraid_cfg() {
 }
 lv_unraid_domaindir() { lv_unraid_cfg DOMAINDIR /mnt/user/domains; }
 lv_unraid_mediadir() { lv_unraid_cfg MEDIADIR /mnt/user/isos; }
+# The ISO share of the VM Manager: ISODIR in domain.cfg, then the older MEDIADIR key, then /mnt/user/isos; a folder the
+# file does not have (or that is missing on the host) falls back to the share.
+lv_unraid_isodir() {
+  _d=$(lv_unraid_cfg ISODIR '')
+  [ -n "$_d" ] || _d=$(lv_unraid_cfg MEDIADIR '')
+  [ -n "$_d" ] || _d=/mnt/user/isos
+  [ -d "$_d" ] || _d=/mnt/user/isos
+  printf '%s' "$_d"
+}
 
 lv_unraid_service_off() { [ "$(sed -n 's/^SERVICE="\(.*\)"$/\1/p' "${VM_ROOT}/boot/config/domain.cfg" 2>/dev/null | head -n 1)" != enable ]; }
 
@@ -210,8 +219,8 @@ lv_json_isos() {
   # The folders are root-owned 0711 on a stock Debian host, so the scan uses the same $S as the rest of the file work.
   _list=$(mktemp 2>/dev/null) || return 1
   _dirs="${VM_ROOT}/var/lib/libvirt/images ${VM_ROOT}/var/lib/libvirt/images/iso"
-  # Unraid keeps installer media in its media folder (a share), not in the RAM-backed image folder.
-  if lv_unraid; then _dirs="$(lv_unraid_mediadir) $(lv_unraid_domaindir)"; fi
+  # Unraid keeps installer media in its ISO share (a share), not in the RAM-backed image folder.
+  if lv_unraid; then _dirs="$(lv_unraid_isodir) $(lv_unraid_mediadir) $(lv_unraid_domaindir)"; fi
   for _d in $_dirs; do
     [ -d "$_d" ] || continue
     $S find "$_d" -maxdepth 3 -type f -iname '*.iso' 2>/dev/null >> "$_list"
@@ -274,6 +283,8 @@ lv_remove_pool_path() {
 }
 
 lv_first_iso_dir() {
+  # Unraid's image folder is on its RAM root, so the download goes into the ISO share the VM Manager is set to use.
+  if lv_unraid; then lv_unraid_isodir; return; fi
   _d="${VM_ROOT}/var/lib/libvirt/images"
   printf '%s' "$_d"
 }
