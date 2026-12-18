@@ -659,6 +659,35 @@ archive_expected=$(printf '%03o' $(( 0666 & ~0$umask_now )))
 grep -q 'Created archive bundle.tgz' "$OUT/archive-tgz.json" || fail_now 'archive message'
 unset BOSUN_PARAM_paths BOSUN_PARAM_dir BOSUN_PARAM_name BOSUN_PARAM_format BOSUN_PARAM_jail
 
+# a zip archive is really created by Info-ZIP and lists its member (skipped when zip is not installed). Info-ZIP 3.0
+# refuses to update the empty file mktemp makes ("Zip file structure invalid"), so this is the case that catches it.
+if command -v zip >/dev/null 2>&1; then
+  BOSUN_PARAM_paths="$ROOT/renamed"; export BOSUN_PARAM_paths
+  BOSUN_PARAM_dir="$ROOT"; export BOSUN_PARAM_dir
+  BOSUN_PARAM_name="zipbundle"; export BOSUN_PARAM_name
+  BOSUN_PARAM_format="zip"; export BOSUN_PARAM_format
+  BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+  run_sh "$BIN/archive_create.sh" > "$OUT/archive-zip.json" 2> "$OUT/archive-zip.err"; check archive-zip 0 $?
+  grep -q '^DONE Created archive zipbundle.zip' "$OUT/archive-zip.json" || fail_now 'archive-zip DONE line'
+  [ -f "$ROOT/zipbundle.zip" ] || fail_now 'archive-zip did not write zipbundle.zip'
+  zip -T "$ROOT/zipbundle.zip" >/dev/null 2>&1 || fail_now 'archive-zip wrote a zip Info-ZIP cannot read back'
+  # no temporary folder is left behind in the destination
+  left=
+  for d in "$ROOT"/.bosun-archive.??????; do [ -e "$d" ] && left=$d; done
+  [ -z "$left" ] || fail_now "archive-zip left its private temporary folder behind ($left)"
+  if command -v unzip >/dev/null 2>&1; then
+    BOSUN_PARAM_path="$ROOT/zipbundle.zip"; export BOSUN_PARAM_path
+    run_sh "$BIN/archive_list.sh" > "$OUT/archive-zip-list.json" 2> "$OUT/archive-zip-list.err"; check archive-zip-list 0 $?
+    grep -q 'renamed' "$OUT/archive-zip-list.json" || fail_now 'archive-zip-list did not list the member'
+    unset BOSUN_PARAM_path
+  else
+    printf 'SKIP archive-zip-list: unzip is not installed\n'
+  fi
+  unset BOSUN_PARAM_paths BOSUN_PARAM_dir BOSUN_PARAM_name BOSUN_PARAM_format BOSUN_PARAM_jail
+else
+  printf 'SKIP archive-zip: zip is not installed\n'
+fi
+
 # one item with a newline in its name goes through the single `path` parameter
 printf 'archive single\n' > "$ROOT/archive
 single"

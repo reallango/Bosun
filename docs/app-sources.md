@@ -19,7 +19,11 @@ Some templates ask for more than a plain container: the Docker socket, sensitive
 - lists what remains under "This app asks for elevated options" (creating it needs the elevated permission, as for any container with those settings);
 - never creates anything itself.
 
-Template fields that cannot be carried over (a network name of the host the template was written on, flags the settings do not know, compose keys such as `depends_on`, `build`, `healthcheck`) become notes. Paths that start with `/mnt/user` are Unraid shares; the note asks the person to change them on other hosts.
+Template fields that cannot be carried over (a network name of the host the template was written on, flags the settings do not know, compose keys such as `depends_on`, `build`, `healthcheck`) become notes.
+
+A template variable whose `Default` is a pipe list (`true|false`) is Unraid's dropdown: the form is filled with the first option, never with the list itself, and a note names the choices (the `bosun.env.<KEY>.default` label keeps the whole list for Unraid's own edit form). A `--network-alias` is left out with a note when the container's network is the default bridge, `host`, `none` or empty, because Docker only accepts an alias on a user-defined network.
+
+Paths under an Unraid appdata share (`/mnt/user/appdata/<app>`, `/mnt/cache/appdata/<app>`, `/mnt/disk1/appdata/<app>`, `/mnt/<pool>/appdata/<app>`) are moved to `/opt/appdata/<app>` when the target host is not Unraid (`unraid=1` on the get route means it is), including the `bosun.path.*.default` labels, and a note says so. Other `/mnt` paths (`/mnt/user:/srv`, `/mnt/user/media`) are kept as written, with the existing note.
 
 ## API
 

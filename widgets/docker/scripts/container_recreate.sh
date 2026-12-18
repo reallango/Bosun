@@ -396,6 +396,7 @@ rollback() {
 
 $D rename "$OLD" "$BACKUP" >/dev/null 2>"$errf" || fail "the container could not be renamed: $(lastline)"
 echo 'PROGRESS 3/6'; echo "[step] Creating the new container $NEWNAME"
+unraid_prepare_host_paths "$@"
 NEWID=$($D create "$@" 2>"$errf") || { NEWID=''; rollback "creating the new container failed: $(lastline)"; }
 NEWID=$(printf '%s\n' "$NEWID" | tail -n 1)
 case "$NEWID" in ''|*[!0-9a-f]*) NEWID=''; rollback 'docker create gave an unexpected answer' ;; esac

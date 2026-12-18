@@ -168,26 +168,58 @@ Built from the owner's feedback list and verified in the browser against a throw
 Not verified live: a successful stack deploy from GitHub (with an override, with a token), Docker Compose older than 2.24 (overrides), the prune actions against a real Docker, Windows.
 Known limits: one running job per action, widget and server; the editor's export shows the saved container, not unsaved edits.
 
-## Unraid hosts (package 1.10.0)
+## Unraid hosts
 
 Unraid's Docker tab lists every container, but only manages the ones that look like its own. On a host where `/etc/unraid-version`
 exists (and `/boot/config/plugins/dockerMan` is there), `scripts/lib/unraid.sh` (included by `container_create`, `container_recreate`,
-`container_update` and `container_remove`) does three things, and nothing at all on any other host:
+`container_update` and `container_remove`) does the following, and nothing at all on any other host:
 
 - **New containers** get the label `net.unraid.docker.managed=dockerman` (autostart box, update status) unless the settings already name a
   manager, and a `net.unraid.docker.webui=http://[IP]:[PORT:<port>]/` label made from the first TCP port unless the settings have a WebUI
   label or the port is a well-known non-web one (databases, SMTP, SSH...). An icon cannot be guessed: a `net.unraid.docker.icon` label in the
   settings is kept, and Unraid downloads it.
+- **Unraid's own environment** is added to a new container, as Unraid's add-container code does: `TZ` (from `timeZone` in
+  `/boot/config/ident.cfg`, else the zone `/etc/localtime` points at, else the host's `TZ`), `HOST_OS=Unraid`, `HOST_HOSTNAME=<server
+  name>` and `HOST_CONTAINERNAME=<container name>`, each only when the settings do not already set that variable. The values are read on
+  the host; nothing secret is read.
+- **A missing bind source under a share** (`/mnt/user`, `/mnt/cache`, `/mnt/disk*`, `/mnt/<pool>`) is created before `docker create`,
+  because Docker would otherwise make it `root:root` 0755 and SMB users could not write into it. Only the folders that call created are
+  given to `nobody:users` mode 0777 (found by walking up to the first existing folder), and an existing path is never touched. A trailing
+  slash is not a path component (`/mnt/user/appdata/x/` is the same folder; about 490 templates write it that way). A source
+  that names a file (`.db`, `.json`, `.conf`, `.yml`, ...) gets its parent folder only, and a `[step]` line warns that the container may
+  fail to start because the file itself does not exist.
+- **On a host that is not Unraid** a missing absolute bind folder is created too (Docker would make it `root:root` 0755, which a
+  container running as a non-root user cannot write), and only that one folder (the deepest, or the parent of a file source) is given to
+  the owner the container runs as: the settings' numeric `user` (uid, or uid:gid), else `PUID` (`PGID`, default `PUID`), else the settings'
+  user name or the image's `Config.User` resolved with `docker run --rm --network none --entrypoint id [--user <name>] <image> -u`/`-g`
+  (a numeric `Config.User` is used as it is, a 30 s `timeout` wraps the run, and a failed lookup leaves the folder to Docker with one
+  `[step]` line), else nothing is created at all. A user that resolves to 0 changes nothing. The mode stays 0755. The parents `mkdir -p` makes stay `root:root` 0755, so one app's user cannot rename or delete
+  another app's folders. It runs through `sudo -n` when the service account is not root; when that is not possible a `[step]` line says
+  so and the create carries on. A file source only gets its parent, never a folder in the file's place.
 - **A template** `/boot/config/plugins/dockerMan/templates-user/my-<name>.xml` is written after create and edit (ports, bind mounts,
   variables and labels read back from Docker, not the image's own), so the name in Unraid's tab opens its edit form. The file carries a
   `bosun-managed template` comment: a template without it (made by Unraid or by hand) is never overwritten, and only a marked one is deleted
-  when the container is removed. Not carried into the template: restart policy, memory and CPU limits, user, capabilities, devices, command
+  when the container is removed. When the settings carry the app-source labels, the template also gets the app's `Registry`, `Support`,
+  `Overview`, `Category` and `TemplateURL`, and each row's own `Name`, `Default` and `Description` (for example "WebUI Port" with default
+  3001 instead of "Port 80"); `bosun.*` labels stay on the template but as `Display="advanced-hide"` rows (bookkeeping, never shown, not even
+  under "Show more settings"), while the variables Unraid injects itself are `Display="advanced"`. The app's categories are
+  written the way Unraid does (`Productivity: Tools-Utilities: Other:`), one colon per space-separated entry. Not carried into the template: restart policy, memory and CPU limits, user, capabilities, devices, command
   (Unraid's edit form would not show them, and applying the form there would drop them).
 - **Update status:** after an update here, `DockerUpdate::setUpdateStatus(image, digest)` of Unraid's own code is called, or its tab keeps
   saying "update ready" until its next check.
 
+The app sources (`src/lib/app-sources`) put the app's metadata on the container as plain labels (`bosun.template.url`, `bosun.support`,
+`bosun.overview`, `bosun.category`, `bosun.registry`, `bosun.port.<port>.{name,default,desc}`, `bosun.path.<target>.{name,default,desc}`,
+`bosun.env.<KEY>.{name,default,desc}`) and only for the rows the container really gets. A host that is not Unraid keeps them as harmless
+labels; an appdata share path is moved to `/opt/appdata/<app>` there (the appdata folders under `/mnt/user`, `/mnt/cache`, `/mnt/disk*`
+and `/mnt/<pool>`), with a note.
+
 The stack dialogs show a warning when `docker compose` is missing (Unraid does not ship it). Hiding the "New stack" menu entry would need
 a `when` on menu entries in the widget runtime (a core change), so it is not done.
 
-Tests: `docker-manager-scripts.test.ts` ("Unraid support in the container scripts") with the `BOSUN_UNRAID_*` environment hooks.
-Checked live on Unraid 7.4.1 (create, edit, update with a stale status, remove, and Unraid's own code reading the template).
+Tests: `docker-manager-scripts.test.ts` ("Unraid support in the container scripts") with the `BOSUN_UNRAID_*` environment hooks (including
+`BOSUN_UNRAID_MNT_ROOT`, which maps `/mnt` onto a folder of the test account, and a stub `sudo` that records and runs each elevated
+command), and `app-sources.test.ts` for the neutral labels.
+Checked live on Unraid 7.4.1 (create, edit, update with a stale status, remove, and Unraid's own code reading the template); the host folder
+creation, the injected environment and the richer template were added after comparing with Unraid's own add-container code and are covered
+by the tests above, not by a new live run.

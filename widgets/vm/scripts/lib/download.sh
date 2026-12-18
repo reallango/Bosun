@@ -10,10 +10,11 @@ lv_sudo() {
   if have sudo && sudo -n true 2>/dev/null; then S='sudo -n'; fi
 }
 
-# start_download URL CHECKSUM SIZE_BYTES DEST [ALGO]. ALGO is sha256 (default) or sha512. Sets DL_RC, DL_ERR,
-# DL_LOG, DL_PART, DL_TMP and DL_PID.
+# start_download URL CHECKSUM SIZE_BYTES DEST [ALGO] [GROUP:MODE]. ALGO is sha256 (default) or sha512; GROUP:MODE (such
+# as users:0644) is applied to the finished file by the worker itself, so a detached download ends with the right
+# owner even when the caller has gone. Sets DL_RC, DL_ERR, DL_LOG, DL_PART, DL_TMP and DL_PID.
 start_download() {
-  _url=$1; _sha=$2; _size=$3; _dest=$4; _algo=${5:-sha256}
+  _url=$1; _sha=$2; _size=$3; _dest=$4; _algo=${5:-sha256}; _own=${6:-}
   _dir=$(dirname "$_dest")
   if [ ! -d "$_dir" ]; then
     [ -n "$S" ] || { printf 'ERROR: %s does not exist and this account cannot create it (passwordless sudo is needed)\n' "$_dir"; return 1; }
@@ -31,7 +32,7 @@ start_download() {
   _worker="$DL_TMP/download.sh"
   cat > "$_worker" <<'EOF'
 #!/bin/sh
-part=$1; dest=$2; url=$3; sha=$4; size=$5; rcfile=$6; errfile=$7; algo=$8
+part=$1; dest=$2; url=$3; sha=$4; size=$5; rcfile=$6; errfile=$7; algo=$8; own=$9
 rm -f "$part"
 if command -v curl >/dev/null 2>&1; then
   curl -L --fail --silent --show-error -o "$part" "$url" || { echo "curl could not download $url" > "$errfile"; echo 1 > "$rcfile"; exit 1; }
@@ -58,13 +59,17 @@ if [ -n "$size" ]; then
   [ "$actual" = "$size" ] || { echo "size mismatch: expected $size bytes, got ${actual:-nothing}" > "$errfile"; rm -f "$part"; echo 3 > "$rcfile"; exit 3; }
 fi
 mv "$part" "$dest" || { echo "cannot move the download into place" > "$errfile"; echo 4 > "$rcfile"; exit 4; }
+if [ -n "$own" ]; then
+  chgrp "${own%%:*}" "$dest" 2>/dev/null
+  chmod "${own#*:}" "$dest" 2>/dev/null
+fi
 echo 0 > "$rcfile"
 EOF
   chmod 700 "$_worker"
   if [ -n "$S" ]; then
-    nohup $S sh "$_worker" "$DL_PART" "$_dest" "$_url" "$_sha" "$_size" "$DL_RC" "$DL_ERR" "$_algo" >"$DL_LOG" 2>&1 &
+    nohup $S sh "$_worker" "$DL_PART" "$_dest" "$_url" "$_sha" "$_size" "$DL_RC" "$DL_ERR" "$_algo" "$_own" >"$DL_LOG" 2>&1 &
   else
-    nohup sh "$_worker" "$DL_PART" "$_dest" "$_url" "$_sha" "$_size" "$DL_RC" "$DL_ERR" "$_algo" >"$DL_LOG" 2>&1 &
+    nohup sh "$_worker" "$DL_PART" "$_dest" "$_url" "$_sha" "$_size" "$DL_RC" "$DL_ERR" "$_algo" "$_own" >"$DL_LOG" 2>&1 &
   fi
   DL_PID=$!
   return 0
