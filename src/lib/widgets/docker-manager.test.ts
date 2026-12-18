@@ -6,6 +6,7 @@ import { reviewPackage } from './runtime/review';
 import { editorInitial, editorSubmitParams, serializeEditor } from './runtime/layout';
 import { validateParamValues } from './runtime/script-run';
 import { elevatedHint, elevatedSiblingOf, explainElevated } from './runtime/elevated';
+import { evalCond, fillTemplate, getPath } from './runtime/spec';
 import type { Block, EditorField } from './runtime/spec-v2';
 
 // The Docker manager is a package like any other: its screens, datasets and actions are checked here against each other and
@@ -30,9 +31,9 @@ const RISKY_KEYS = ['privileged', 'pid', 'ipc', 'cap_add', 'device', 'security_o
 
 describe('the Docker manager package', () => {
   it('has screens, datasets and menu entries that exist, and a review that lists what runs', () => {
-    expect(Object.keys(spec.screens ?? {}).sort()).toEqual(['backup_target', 'create', 'edit', 'manage', 'registry_login', 'restore_backup', 'shell', 'stack_edit', 'stack_new']);
+    expect(Object.keys(spec.screens ?? {}).sort()).toEqual(['backup_target', 'container', 'create', 'edit', 'manage', 'registry_login', 'restore_backup', 'shell', 'stack_edit', 'stack_new']);
     expect(spec.menu?.map(m => m.id)).toEqual(['new_container', 'new_stack', 'manage', 'shell']);
-    expect(Object.keys(spec.datasets ?? {}).sort()).toEqual(['backups', 'convert', 'detach_result', 'export_compose', 'export_run', 'git_branches', 'git_files', 'git_services', 'host_detect', 'identity_check', 'image_ports', 'image_updates', 'image_updates_summary', 'images', 'inspect', 'networks', 'reachability_check', 'stack_get', 'stacks', 'system', 'volumes']);
+    expect(Object.keys(spec.datasets ?? {}).sort()).toEqual(['backups', 'convert', 'detach_result', 'export_compose', 'export_run', 'git_branches', 'git_files', 'git_services', 'host_detect', 'identity_check', 'identity_examples', 'identity_last', 'image_ports', 'image_updates', 'image_updates_summary', 'images', 'inspect', 'networks', 'reachability_check', 'stack_get', 'stacks', 'system', 'volumes']);
     const review = reviewPackage(manifest);
     expect(review.runsAsService).toBe(true);
     expect(review.widgets[0].commands.some(c => /dataset "inspect"/.test(c.what))).toBe(true);
@@ -146,7 +147,7 @@ describe('the Docker manager package', () => {
 
   it('offers the image update check and the new backup and update schedules', () => {
     expect(spec.schedules?.map(s => s.id)).toEqual([
-      'image_updates', 'backup', 'image_update_container', 'image_update_stack', 'image_update_container_backup', 'image_update_stack_backup',
+      'image_updates', 'backup', 'identity_check', 'image_update_container', 'image_update_stack', 'image_update_container_backup', 'image_update_stack_backup',
     ]);
     expect(spec.schedules?.find(s => s.id === 'image_updates')).toMatchObject({
       run: { dataset: 'image_updates' }, target: 'server',
@@ -232,7 +233,7 @@ describe('the Docker manager package', () => {
     };
     // The image reference is part of the match: a container name alone is not unique across stacks.
     expect(containers.join).toEqual({ path: 'datasets.updates', on: { name: 'container', image: 'image' }, as: 'update' });
-    expect(containers.columns?.map(c => c.title)).toEqual(['Name', 'Image', 'State', 'Status', 'Ports', 'Update', 'Note']);
+    expect(containers.columns?.map(c => c.title)).toEqual(['Name', 'Image', 'State', 'Status', 'Identity', 'Ports', 'Update', 'Note']);
     expect(containers.columns?.find(c => c.title === 'Name')?.sort).toBe('name');
     expect(containers.columns?.find(c => c.title === 'Update')).toMatchObject({
       value: '{update.update}', format: 'badge', tones: { available: 'warning', 'up to date': 'success' },
@@ -477,5 +478,185 @@ describe('the credential entry a dialog names', () => {
         expect(v.before?.credentials, `${id} -> ${v.script}`).toEqual(expect.arrayContaining(want));
       }
     }
+  });
+});
+
+describe('the Docker manager file identity panel', () => {
+  const screen = () => spec.screens!.container;
+  const tabs = () => (screen().blocks.find(b => b.type === 'tabs') as Extract<Block, { type: 'tabs' }>).tabs;
+  const identity = () => tabs().find(t => t.id === 'identity')!.blocks;
+  const action = (id: string) => spec.actions.find(a => a.id === id)!;
+
+  const full = () => ({
+    checkedAt: '2026-12-17T08:00:00Z', mode: 'full', complete: true, partial: false,
+    allUnreadable: false, noFolders: false, elapsedMs: 12, examined: 10,
+    counts: { owner: 1, group: 0, mode: 2, modeWider: 1, modeNarrower: 1, total: 2, info: 1 }, note: null,
+  });
+  const quick = () => ({
+    checkedAt: '2026-12-17T09:00:00Z', mode: 'quick', complete: true, partial: false,
+    allUnreadable: false, noFolders: false, elapsedMs: 3, examined: 2,
+    counts: { owner: 0, group: 0, mode: 0, modeWider: 0, modeNarrower: 0, total: 0, info: 0 }, note: null,
+  });
+
+  const ctx = (hasIdentity = true, hasLast = true) => ({
+    context: { name: 'web', image: 'nginx:1', state: 'running', status: 'Up 1 minute', ports: '8080:80', compose: 'shop', service: 'web' },
+    datasets: {
+      identity_last: hasIdentity ? {
+        container: 'web', hasIdentity: true,
+        expected: { uid: 99, gid: 100, umask: '002', mode: 'env', preset: 'unraid' },
+        hasLast,
+        full: hasLast ? full() : null,
+        quick: hasLast ? quick() : null,
+      } : { container: 'web', hasIdentity: false, expected: null, hasLast: false, full: null, quick: null },
+      identity_examples: { container: 'web', examples: [
+        { path: '/mnt/user/app/data/a.txt', uid: 1000, gid: 1000, mode: '0666', kinds: ['owner', 'mode'], modeNote: 'wider', summary: 'owner 1000, expected 99; mode 0666, expected 0664 (wider)' },
+        { path: '/mnt/user/app/data/b.txt', uid: 99, gid: 100, mode: '0600', kinds: ['mode'], modeNote: 'narrower', summary: 'mode 0600, expected 0664 (narrower)' },
+      ] },
+    },
+  });
+  const section = (title: string) => identity().find(b => b.type === 'section' && b.title === title) as Extract<Block, { type: 'section' }>;
+  const sectionKv = (title: string) => section(title).blocks.find(b => b.type === 'kv') as Extract<Block, { type: 'kv' }>;
+  const allBlocks = (): Block[] => identity().flatMap(b => b.type === 'section' ? [b, ...b.blocks] : [b]);
+
+  it('is a tab on the container screen with the expected identity, both checks and their buttons', () => {
+    expect(tabs().map(t => t.id)).toEqual(['overview', 'identity']);
+    expect(screen().load).toMatchObject({ identity_last: { dataset: 'identity_last' }, identity_examples: { dataset: 'identity_examples' } });
+    const blocks = identity();
+    expect(blocks.filter(b => b.type === 'text').map(b => b.text)).toContain('This only reports. Bosun does not change your files.');
+    const kv = blocks.find(b => b.type === 'kv') as Extract<Block, { type: 'kv' }>;
+    expect(kv.items.map(i => i.label)).toEqual(['Owner', 'Umask', 'Umask', 'Mode', 'Preset']);
+    expect(section('Full check').blocks.some(b => b.type === 'kv')).toBe(true);
+    expect(section('Quick check (new files only)').blocks.some(b => b.type === 'kv')).toBe(true);
+    expect(sectionKv('Full check').items.map(i => i.label)).toEqual(expect.arrayContaining(['Checked', 'Entries examined', 'Result', 'Mismatched files']));
+    const editor = blocks.find(b => b.type === 'editor') as Extract<Block, { type: 'editor' }>;
+    expect(editor.submits.map(s => s.action)).toEqual(['identity_audit', 'identity_audit']);
+    expect(editor.submits.map(s => s.params)).toEqual([
+      { name: 'context.name', mode: 'literal:quick' },
+      { name: 'context.name', mode: 'literal:full' },
+    ]);
+    expect(editor.submits.map(s => s.label)).toEqual(['Check new files now', 'Check everything']);
+    const view = blocks.find(b => b.type === 'view') as Extract<Block, { type: 'view' }>;
+    expect(view.path).toBe('datasets.identity_examples.examples');
+    expect((view.view as { columns?: { title: string }[] }).columns?.map(c => c.title)).toEqual(['File', 'Problem', 'Info', 'Mode', 'Owner', 'Group']);
+    expect(blocks.filter(b => b.type === 'text').map(b => b.text)).toContain('Check everything can take a while on large folders.');
+    expect(blocks.filter(b => b.type === 'text').map(b => b.text)).toContain('Stricter permissions are normal for files an app creates itself; they only matter if you need group members to write there.');
+  });
+
+  it('renders every visible path from the datasets and fills the examples table', () => {
+    const c = ctx();
+    for (const b of allBlocks()) {
+      if (b.when && !evalCond(b.when, c)) continue;
+      if (b.type === 'view') {
+        const rows = getPath(c, b.path ?? '');
+        expect(Array.isArray(rows)).toBe(true);
+        expect((rows as unknown[]).length).toBe(2);
+      }
+      if (b.type === 'kv') for (const item of b.items) {
+        if (item.when && !evalCond(item.when, c)) continue;
+        expect(fillTemplate(item.value ?? '', c), item.label).not.toContain('{');
+      }
+      if (b.type === 'notice') expect(fillTemplate(b.text, c)).not.toContain('{');
+    }
+    const c2 = ctx(false, false);
+    delete (c2.datasets as { identity_examples?: unknown }).identity_examples;
+    const noIdentity = identity().find(b => b.type === 'text' && b.when && 'field' in b.when && b.when.field === 'datasets.identity_last.hasIdentity')!;
+    expect(evalCond(noIdentity.when!, c2)).toBe(true);
+    const editor = identity().find(b => b.type === 'editor')!;
+    expect(evalCond(editor.when!, c2)).toBe(false);
+    const view = identity().find(b => b.type === 'view')!;
+    expect(evalCond(view.when!, c2)).toBe(false);
+  });
+
+  it('shows both checks with their timestamps and keeps the full result when a quick result is newer', () => {
+    const c = ctx();
+    const f = c.datasets.identity_last.full as Record<string, unknown>;
+    const q = c.datasets.identity_last.quick as Record<string, unknown>;
+    f.counts = { owner: 3, group: 0, mode: 0, modeWider: 0, modeNarrower: 0, total: 3, info: 0 };
+    q.counts = { owner: 0, group: 0, mode: 0, modeWider: 0, modeNarrower: 0, total: 0, info: 0 };
+    expect(evalCond(section('Full check').when!, c)).toBe(true);
+    expect(evalCond(section('Quick check (new files only)').when!, c)).toBe(true);
+    const fkv = sectionKv('Full check');
+    const qkv = sectionKv('Quick check (new files only)');
+    expect(fkv.items.find(i => i.label === 'Checked')!.value).toBe('{datasets.identity_last.full.checkedAt}');
+    expect(qkv.items.find(i => i.label === 'Checked')!.value).toBe('{datasets.identity_last.quick.checkedAt}');
+    expect(fillTemplate(fkv.items.find(i => i.label === 'Mismatched files')!.value!, c)).toBe('3');
+    expect(fillTemplate(qkv.items.find(i => i.label === 'Mismatched files')!.value!, c)).toBe('0');
+    expect(fillTemplate(fkv.items.find(i => i.label === 'Too open (wider)')!.value!, c)).toBe('0');
+    expect(fillTemplate(fkv.items.find(i => i.label === 'Stricter than expected (info)')!.value!, c)).toBe('0');
+    expect(fkv.items.find(i => i.label === 'Too open (wider)')!.tone).toEqual({ danger: { field: 'datasets.identity_last.full.counts.modeWider', gt: 0 } });
+    expect(fkv.items.find(i => i.label === 'Stricter than expected (info)')!.emphasis).toBe('muted');
+  });
+
+  it('says a partial full check is partial and shows its note', () => {
+    const c = ctx();
+    const f = c.datasets.identity_last.full as Record<string, unknown>;
+    f.partial = true;
+    f.note = '1 folder(s) could not be read by the Bosun account, so they were not checked';
+    const kv = sectionKv('Full check');
+    const complete = kv.items.find(i => i.label === 'Result' && i.value === 'Complete')!;
+    const partial = kv.items.find(i => i.label === 'Result' && i.value?.startsWith('Partial'))!;
+    expect(evalCond(complete.when!, c)).toBe(false);
+    expect(evalCond(partial.when!, c)).toBe(true);
+    type NoticeBlock = Extract<Block, { type: 'notice' }>;
+    const warning = section('Full check').blocks.find(b => b.type === 'notice' && (b as NoticeBlock).level === 'warning') as NoticeBlock;
+    expect(evalCond(warning.when!, c)).toBe(true);
+    expect(fillTemplate(warning.text, c)).toContain('could not be read');
+  });
+
+  it('explains unreadable volume folders and containers with no writable folders', () => {
+    const c = ctx();
+    const f = c.datasets.identity_last.full as Record<string, unknown>;
+    const text = (title: string, prefix: string) => section(title).blocks.find(b => b.type === 'text' && b.text.startsWith(prefix))!;
+    const unreadable = text('Full check', "Bosun's account cannot read");
+    const noFolders = text('Full check', 'This container has no writable folders to check.');
+    f.allUnreadable = true;
+    f.partial = true;
+    expect(evalCond(unreadable.when!, c)).toBe(true);
+    expect(evalCond(noFolders.when!, c)).toBe(false);
+    f.allUnreadable = false;
+    f.partial = false;
+    f.noFolders = true;
+    expect(evalCond(unreadable.when!, c)).toBe(false);
+    expect(evalCond(noFolders.when!, c)).toBe(true);
+    const kv = sectionKv('Full check');
+    const complete = kv.items.find(i => i.label === 'Result' && i.value === 'Complete')!;
+    const empty = kv.items.find(i => i.label === 'Result' && i.value === 'No writable folders to check')!;
+    expect(evalCond(complete.when!, c)).toBe(false);
+    expect(evalCond(empty.when!, c)).toBe(true);
+    type NoticeBlock = Extract<Block, { type: 'notice' }>;
+    const warning = section('Full check').blocks.find(b => b.type === 'notice' && (b as NoticeBlock).level === 'warning') as NoticeBlock;
+    expect(evalCond(warning.when!, c)).toBe(false);
+  });
+
+  it('serves the counts and times to docker.view, and the example paths to docker.manage', () => {
+    expect(spec.datasets!.identity_last).toMatchObject({ script: 'identity_last', permission: 'docker.view', target: { kind: 'container', param: 'name' } });
+    expect(spec.datasets!.identity_examples).toMatchObject({ script: 'identity_examples', permission: 'docker.manage', target: { kind: 'container', param: 'name' } });
+    expect(action('identity_audit')).toMatchObject({
+      kind: 'script', permission: 'docker.manage', target: { kind: 'container', param: 'name' }, job: true, result: 'toast',
+      invalidates: ['identity_last', 'identity_examples'],
+    });
+    expect(action('identity_audit').params.mode).toMatchObject({ values: ['quick', 'full'], default: 'quick' });
+    expect(action('identity_audit').params.name.from).toBe('name');
+    expect(action('identity_audit').variants?.[0].args).toEqual({ mode: 'param.mode' });
+  });
+
+  it('opens the container screen from the list and the Manage table, and shows the badge', () => {
+    const list = ((spec.view.blocks ?? []).find(b => b.type === 'view') as Extract<Block, { type: 'view' }>).view as { open?: string; row?: { badge?: string; badgeTitle?: string; actions?: string[] } };
+    expect(list.open).toBe('container');
+    expect(list.row?.badge).toBe('{identity}');
+    expect(list.row?.badgeTitle).toBe('{identityDetail}');
+    expect(spec.data.map).toMatchObject({ identity: 'Identity', identity_detail: 'IdentityDetail' });
+    expect(list.row?.actions).toContain('container');
+    const manage = spec.screens!.manage;
+    const mtabs = (manage.blocks.find(b => b.type === 'tabs') as Extract<Block, { type: 'tabs' }>).tabs;
+    const table = (mtabs.find(t => t.id === 'containers')!.blocks.find(b => b.type === 'view') as Extract<Block, { type: 'view' }>).view as {
+      open?: string; rowActions?: string[]; columns?: { title: string; value: string }[];
+    };
+    expect(table.open).toBe('container');
+    expect(table.rowActions).toContain('container');
+    expect(table.columns?.find(c => c.title === 'Identity')?.value).toBe('{identity}');
+    expect(spec.data?.map?.identity).toBe('Identity');
+    expect(spec.schedules?.find(s => s.id === 'identity_check')).toMatchObject({ run: { action: 'identity_audit', params: { mode: 'quick' } }, target: 'container' });
+    expect(action('container')).toMatchObject({ kind: 'screen', screen: 'container', permission: 'docker.view' });
   });
 });

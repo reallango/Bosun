@@ -18,7 +18,7 @@ import type { FieldSpec } from './spec';
 
 import { validateResourceFields, validateTarget, type ResourceFields, type ResourceTarget } from './resources';
 
-export const MAX_DATASETS = 21;
+export const MAX_DATASETS = 23;
 export const MAX_SCREENS = 16;
 export const MAX_MENU = 6;
 /** A dataset fills its script's parameters from at most the 12 parameters a dataset may declare. */

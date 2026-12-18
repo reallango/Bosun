@@ -3,10 +3,12 @@
 # with is in the docker group or can use sudo for docker; if neither works the widget says that Docker is not available.
 # Only the fields the list shows are printed. Everyone with "See containers" gets this data (API keys too), so
 # never add the start command, the labels, mounts or anything else that can carry secrets: those stay behind
-# "Create and change containers" (the inspect script). The one exception is the two WebUI labels: `bosun.webui` /
-# `bosun.icon` and Unraid's `net.unraid.docker.webui` / `net.unraid.docker.icon`. Each is read into its own field,
-# validated as an http(s) URL (300 characters, no whitespace/control characters, no userinfo) and printed only as the
-# final `WebUI` / `Icon` value; no other label is requested or printed.
+# "Create and change containers" (the inspect script). The exceptions are the two WebUI labels: `bosun.webui` /
+# `bosun.icon` and Unraid's `net.unraid.docker.webui` / `net.unraid.docker.icon`, and the file identity's
+# `bosun.identity.uid` / `bosun.identity.gid`. Each WebUI label is read into its own field, validated as an http(s)
+# URL (300 characters, no whitespace/control characters, no userinfo) and printed only as the final `WebUI` / `Icon`
+# value. The two identity labels are only used to look up the container's last check and print a short `Identity`
+# badge plus its `IdentityDetail` tooltip; their values are never printed. No other label is requested or printed.
 # `docker ps` prints a bare image id when the tag the container was created from now points at another image.
 # Read the configured reference (`.Config.Image`) for those containers, so the Image column and the update join
 # keep working; `ImageId` carries the actual image id they run.
@@ -14,7 +16,7 @@ D=docker; $D ps >/dev/null 2>&1 || { command -v sudo >/dev/null 2>&1 && sudo -n 
 if ! $D ps >/dev/null 2>&1; then echo 'Docker is not available to this account (not installed, not running, or no access)' >&2; exit 3; fi
 tmp=$(mktemp -d) || exit 1
 trap 'rm -rf "$tmp"' EXIT
-$D ps -a --no-trunc --format '{"ID":{{json .ID}},"Names":{{json .Names}},"Image":{{json .Image}},"State":{{json .State}},"Status":{{json .Status}},"Ports":{{json .Ports}},"CreatedAt":{{json .CreatedAt}},"RunningFor":{{json .RunningFor}},"ComposeProject":{{json (.Label "com.docker.compose.project")}},"ComposeService":{{json (.Label "com.docker.compose.service")}},"WebUI":{{json (.Label "bosun.webui")}},"Icon":{{json (.Label "bosun.icon")}},"UnraidWebUI":{{json (.Label "net.unraid.docker.webui")}},"UnraidIcon":{{json (.Label "net.unraid.docker.icon")}}}' > "$tmp/rows"
+$D ps -a --no-trunc --format '{"ID":{{json .ID}},"Names":{{json .Names}},"Image":{{json .Image}},"State":{{json .State}},"Status":{{json .Status}},"Ports":{{json .Ports}},"CreatedAt":{{json .CreatedAt}},"RunningFor":{{json .RunningFor}},"ComposeProject":{{json (.Label "com.docker.compose.project")}},"ComposeService":{{json (.Label "com.docker.compose.service")}},"WebUI":{{json (.Label "bosun.webui")}},"Icon":{{json (.Label "bosun.icon")}},"UnraidWebUI":{{json (.Label "net.unraid.docker.webui")}},"UnraidIcon":{{json (.Label "net.unraid.docker.icon")}},"IdentityUid":{{json (.Label "bosun.identity.uid")}},"IdentityGid":{{json (.Label "bosun.identity.gid")}}}' > "$tmp/rows"
 
 # The ids of the rows whose image is a bare id (a 64-character id, or its short form).
 awk '
@@ -124,10 +126,112 @@ awk '
   }
   function delkey(line, key,   re, pre, post) {
     re = "," jstr(key)
-    if (!match(line, re)) return line
+    if (!match(line, re)) {
+      re = "," "\"" key "\":null"
+      if (!match(line, re)) return line
+    }
     pre = substr(line, 1, RSTART - 1)
     post = substr(line, RSTART + RLENGTH)
     return pre post
+  }
+  # The list badge stays short; the full count/time and the caveats go into IdentityDetail (the row tooltip).
+  function bget(s, key,   re, t) {
+    if (s == "") return ""
+    re = "\"" key "\":\"([^\"\\\\]|\\\\.)*\""
+    if (!match(s, re)) return ""
+    t = substr(s, RSTART, RLENGTH)
+    sub("^\"" key "\":\"", "", t)
+    sub(/"$/, "", t)
+    return t
+  }
+  function bbool(s, key,   re, t) {
+    if (s == "") return ""
+    re = "\"" key "\":(true|false)"
+    if (!match(s, re)) return ""
+    t = substr(s, RSTART, RLENGTH)
+    sub("^\"" key "\":", "", t)
+    return t
+  }
+  function btotal(s,   c) {
+    if (s == "") return -1
+    if (match(s, /"counts":\{[^}]*\}/)) {
+      c = substr(s, RSTART, RLENGTH)
+      if (match(c, /"total":[0-9]+/)) return substr(c, RSTART + 8, RLENGTH - 8) + 0
+    }
+    return -1
+  }
+  function binfo(s,   c) {
+    if (s == "") return 0
+    if (match(s, /"counts":\{[^}]*\}/)) {
+      c = substr(s, RSTART, RLENGTH)
+      if (match(c, /"info":[0-9]+/)) return substr(c, RSTART + 7, RLENGTH - 7) + 0
+    }
+    return 0
+  }
+  function btime(s,   t) {
+    t = bget(s, "checkedAt")
+    if (t == "") return "unknown"
+    sub(/T/, " ", t)
+    sub(/:[0-9][0-9]Z?$/, "", t)
+    return t
+  }
+  function identity_badge(name,   home, qf, ff, lf, q, f, qt, ft, qi, fi, qc, fc, qp, fp, qa, fa, qn, fn, fts, qts, qnew, suffix, d) {
+    IDENTITY_DETAIL = ""
+    if (name !~ /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/) return ""
+    home = ENVIRON["HOME"] "/.bosun/identity/"
+    qf = home name ".last.quick.json"; ff = home name ".last.full.json"; lf = home name ".last.json"
+    q = ""; f = ""
+    if ((getline q < qf) <= 0) q = ""
+    close(qf)
+    if (q == "") { if ((getline q < lf) <= 0) q = ""; close(lf) }
+    if ((getline f < ff) <= 0) f = ""
+    close(ff)
+    qt = btotal(q); if (qt < 0) q = ""
+    ft = btotal(f); if (ft < 0) f = ""
+    qi = binfo(q); fi = binfo(f)
+    if (q == "" && f == "") { IDENTITY_DETAIL = "Not checked yet"; return "not checked" }
+    qnew = (q != "" && f != "" && bget(q, "checkedAt") > bget(f, "checkedAt"))
+    suffix = (qnew && qt > 0) ? " +" qt " new since" : ""
+    if (f != "") {
+      fc = bbool(f, "complete"); fp = bbool(f, "partial"); fa = bbool(f, "allUnreadable"); fn = bbool(f, "noFolders")
+      fts = btime(f)
+      if (fn == "true") { IDENTITY_DETAIL = "No writable folders to check in the full check (" fts ")"; return "no folders" }
+      if (fa == "true") { IDENTITY_DETAIL = "Bosun\047s account cannot read this container\047s volume folders; named Docker volumes live under /var/lib/docker, which only root can read. Full check " fts "."; return "can\047t check" }
+      if (ft > 0) {
+        d = ft (ft == 1 ? " mismatch" : " mismatches") ", full check " fts
+        if (fc == "false") d = d " (incomplete)"
+        else if (fp == "true") d = d " (partial)"
+        if (qnew && qt > 0) d = d "; " qt " new since quick check " btime(q)
+        if (fi > 0) d = d "; " fi " stricter than expected (informational)"
+        IDENTITY_DETAIL = d
+        return ft (ft == 1 ? " mismatch" : " mismatches")
+      }
+      if (fc == "false") { IDENTITY_DETAIL = "Full check incomplete (" fts ")" suffix; return "check incomplete" }
+      if (fp == "true") { IDENTITY_DETAIL = "Could not check all folders in the full check (" fts ")" suffix; return "check incomplete" }
+      if (qnew && qt > 0) {
+        IDENTITY_DETAIL = "0 mismatches at full check " fts "; " qt " new mismatches since quick check " btime(q)
+        return qt " new since"
+      }
+      if (qnew && q != "" && (bbool(q, "complete") == "false" || bbool(q, "partial") == "true" || bbool(q, "allUnreadable") == "true" || bbool(q, "noFolders") == "true")) {
+        IDENTITY_DETAIL = "Full check clean at " fts "; newer quick check incomplete (" btime(q) ")"
+        return "check incomplete"
+      }
+      if (fi > 0) {
+        IDENTITY_DETAIL = fi " item" (fi == 1 ? " is" : "s are") " stricter than the umask would give (informational)"
+        return "OK"
+      }
+      IDENTITY_DETAIL = "No mismatches in the full check (" fts ")"
+      return "identity OK"
+    }
+    qc = bbool(q, "complete"); qp = bbool(q, "partial"); qa = bbool(q, "allUnreadable"); qn = bbool(q, "noFolders"); qts = btime(q)
+    if (qn == "true") { IDENTITY_DETAIL = "No writable folders to check in the quick check (" qts ")"; return "no folders" }
+    if (qa == "true") { IDENTITY_DETAIL = "Bosun\047s account cannot read this container\047s volume folders; named Docker volumes live under /var/lib/docker, which only root can read. Quick check " qts "."; return "can\047t check" }
+    if (qt > 0) { IDENTITY_DETAIL = qt (qt == 1 ? " new mismatch" : " new mismatches") ", quick check " qts; return qt (qt == 1 ? " new mismatch" : " new mismatches") }
+    if (qc == "false") { IDENTITY_DETAIL = "Quick check incomplete (" qts ")"; return "check incomplete" }
+    if (qp == "true") { IDENTITY_DETAIL = "Could not check all folders in the quick check (" qts ")"; return "check incomplete" }
+    IDENTITY_DETAIL = "No new mismatches in the quick check (" qts "); new files only, run a full check to look at older files."
+    if (qi > 0) IDENTITY_DETAIL = IDENTITY_DETAIL " " qi " stricter than expected (informational)."
+    return "no new mismatches"
   }
   {
     line = $0
@@ -141,6 +245,13 @@ awk '
     line = setstr(line, "Icon", i)
     line = delkey(line, "UnraidWebUI")
     line = delkey(line, "UnraidIcon")
+    iu = getstr(line, "IdentityUid")
+    ig = getstr(line, "IdentityGid")
+    b = ""
+    if (iu ~ /^[0-9]+$/ && ig ~ /^[0-9]+$/) { n = getstr(line, "Names"); sub(/^\//, "", n); b = identity_badge(n) }
+    line = delkey(line, "IdentityUid")
+    line = delkey(line, "IdentityGid")
+    if (b != "") line = substr(line, 1, length(line) - 1) ",\"Identity\":\"" b "\",\"IdentityDetail\":\"" IDENTITY_DETAIL "\"}"
     print line
   }
 ' "$tmp/fixed"

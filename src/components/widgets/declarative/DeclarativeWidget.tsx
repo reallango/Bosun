@@ -56,6 +56,8 @@ export interface PublicSpec {
   screens?: Record<string, ScreenSpec>;
   menu?: MenuEntry[];
   reachability?: ReachabilitySpec;
+  /** The permission of each dataset (a screen skips one the person may not load). */
+  datasetPermissions?: Record<string, string>;
 }
 
 /** Fetches the public spec of a widget type (shared by the widget and the full-page screens). */
@@ -309,10 +311,10 @@ export function V1View({ view, data, widgetId, serverId, widgetType, reachabilit
             <li key={i} {...rowProps(row)} className={`flex items-center gap-2 py-1.5 ${clickable ? 'cursor-pointer hover:bg-muted' : ''}`}>
               {r.dot && <span className={`size-2 shrink-0 rounded-full ${DOT[r.dot.colors[String(getPath(row, r.dot.field) ?? '')]] || 'bg-muted-foreground'}`} aria-hidden />}
               <div className="min-w-0 flex-1">
-                <div className={`flex gap-2 ${iconSrc ? 'items-center' : 'items-baseline'}`}>
+                <div className={`flex flex-wrap gap-x-2 gap-y-0.5 ${iconSrc ? 'items-center' : 'items-baseline'}`}>
                   {iconSrc && <RowIcon key={iconSrc} src={iconSrc} />}
-                  <span className="truncate font-medium">{fillTemplate(r.title, row)}</span>
-                  {r.badge && fillTemplate(r.badge, row) && <span className="hidden truncate whitespace-nowrap rounded bg-muted px-1 text-[10px] text-muted-foreground sm:inline">{fillTemplate(r.badge, row)}</span>}
+                  <span className="min-w-0 truncate font-medium">{fillTemplate(r.title, row)}</span>
+                  {r.badge && fillTemplate(r.badge, row) && <span title={r.badgeTitle ? fillTemplate(r.badgeTitle, row) : undefined} className="max-w-full shrink-0 truncate whitespace-nowrap rounded bg-muted px-1 text-[10px] text-muted-foreground">{fillTemplate(r.badge, row)}</span>}
                   <ReachabilityBadge gate={gates.byResource.get(resourceOf(row))} />
                 </div>
                 {r.subtitle && showSubtitle && <div className="truncate text-xs text-muted-foreground" title={fillTemplate(r.subtitle, row)}>{fillTemplate(r.subtitle, row)}</div>}
@@ -608,6 +610,10 @@ export function DeclarativeWidget({ widgetId, widgetType, serverId }: Props) {
     renderView: (v, d, join) => renderV1(v, d, true, join),
     onCancelJob: () => { runner.cancelJob().catch(err => setNotice(`Cancel failed: ${err instanceof Error ? err.message : String(err)}`)); },
     submit: runner.submit,
+    canLoadDataset: (dataset: string) => {
+      const permission = spec.datasetPermissions?.[dataset];
+      return !permission || can(permission, serverId);
+    },
     loadDataset,
     serverId,
     widgetType,

@@ -33,7 +33,10 @@ afterEach(() => { fs.rmSync(bin, { recursive: true, force: true }); fs.rmSync(ho
 const fakeCmd = (cmd: string, body: string) => fs.writeFileSync(path.join(bin, cmd), `#!/bin/sh
 ${cmd === 'docker' ? '[ "$1" = ps ] && [ $# -eq 1 ] && exit 0' : ''}
 ${cmd === 'docker' ? '[ -z "$DOCKER_CONFIG" ] || { printf "%s" "$DOCKER_CONFIG" > "$CAPTURE/docker-config-path"; [ ! -f "$DOCKER_CONFIG/config.json" ] || cp "$DOCKER_CONFIG/config.json" "$CAPTURE/registry-config.json"; }' : ''}
-{ echo "CALL ${cmd}"; for a in "$@"; do printf 'ARG %s\\n' "$a"; done; } >> "$LOG"
+line="CALL ${cmd}"
+for a in "$@"; do line="$line
+ARG $a"; done
+printf '%s\\n' "$line" >> "$LOG"
 ${body}
 `, { mode: 0o755 });
 const fake = (body: string) => fakeCmd('docker', body);
@@ -55,7 +58,7 @@ const verbs = () => dockerCalls().map((c) => c.slice(0, 2).join(' '));
 const run = (file: string, params: Record<string, string> = {}, extraEnv: Record<string, string> = {}) => {
   // like the runtime: the text parameters travel on stdin with the script, the rest on the command line
   const inv = buildScriptInvocation('linux', script(file), params, { stdinParams: ['settings', 'input', 'yaml', 'env', 'override', 'identity'] });
-  const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, LOG: log, HOME: home, CAPTURE: capture, BOSUN_RECREATE_WAIT: '0', ...extraEnv };
+  const env: NodeJS.ProcessEnv = { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, LOG: log, HOME: home, CAPTURE: capture, BOSUN_RECREATE_WAIT: '0', BOSUN_IDENTITY_NO_AUTO: '1', ...extraEnv };
   // The host scripts now read the resolved credential, not the legacy package secrets: turn the old keys into the
   // BOSUN_CRED_* environment the runtime would export, for the repository the call passes.
   const repo = params.repo ?? '';
@@ -354,7 +357,8 @@ exit 0`;
     expect(r.error).toBeNull();
     expect(r.done).toBe('recreated web');
     expect(r.steps).toEqual(['Reading the container web', 'Renaming web to web-bosun-old', 'Creating the new container web', 'Stopping the old container and starting the new one', 'Checking that the new container stays running', 'Removing the old container']);
-    const c = dockerCalls();
+    // The background file identity probe may land in the log at any time; it is not part of the action's calls.
+    const c = dockerCalls().filter((x) => !x.join(' ').includes('bosun.identity.uid'));
     expect(c.map((x) => x.slice(0, 2).join(' '))).toEqual([
       'inspect --type', 'image inspect', 'inspect --type', 'rename web', 'create --env=A=1', 'stop web-bosun-old', 'start ' + NEW, 'inspect --type', 'rm -f',
     ]);
@@ -1776,7 +1780,7 @@ esac`);
     const t = text('export_run.sh');
     fake('exit 0');
     fs.writeFileSync(log, '');
-    const r = spawnSync('sh', ['-c', t], { encoding: 'utf8', cwd: bin, env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, LOG: log } });
+    const r = spawnSync('sh', ['-c', t], { encoding: 'utf8', cwd: bin, env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, LOG: log, BOSUN_IDENTITY_NO_AUTO: '1' } });
     expect(r.status).toBe(0);
     const args = [...WEB_ARGS]; args[args.indexOf('A=1')] = 'A=' + evil;
     expect(dockerCalls()).toEqual([args]);
@@ -3206,13 +3210,13 @@ esac`);
     ]);
     // The raw Unraid fields are internal: they must not reach the browser.
     expect(rows.every((r) => !('UnraidWebUI' in r) && !('UnraidIcon' in r))).toBe(true);
-    // Exactly the two existing Compose labels and the four WebUI labels are read; no other label, command, mount or
-    // config field is requested.
+    // Exactly the two Compose labels, the four WebUI labels and the two identity labels (used only for the badge)
+    // are read; no other label, command, mount or config field is requested.
     const psCall = dockerCalls().find((c) => c[0] === 'ps' && c.includes('--format'))!;
     const format = psCall[psCall.length - 1];
     const labels = Array.from(format.matchAll(/\.Label "([^"]+)"/g)).map((m) => m[1]).sort();
     expect(labels).toEqual([
-      'bosun.icon', 'bosun.webui',
+      'bosun.icon', 'bosun.identity.gid', 'bosun.identity.uid', 'bosun.webui',
       'com.docker.compose.project', 'com.docker.compose.service',
       'net.unraid.docker.icon', 'net.unraid.docker.webui',
     ]);
@@ -3705,7 +3709,7 @@ esac`);
     fs.writeFileSync(log, '');
     const r = spawnSync('sh', ['-c', text], {
       cwd: bin, encoding: 'utf8',
-      env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, LOG: log, HOME: home },
+      env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, LOG: log, HOME: home, BOSUN_IDENTITY_NO_AUTO: '1' },
     });
     expect(r.status, r.stderr).toBe(0);
     const call = dockerCalls().find((c) => c[0] === 'run');

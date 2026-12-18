@@ -19,9 +19,9 @@ afterEach(() => { fs.rmSync(bin, { recursive: true, force: true }); });
 
 const fake = (body: string) => fs.writeFileSync(path.join(bin, 'docker'), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
 const calls = () => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean);
-const run = (file: string, params: Record<string, string> = {}) => {
+const run = (file: string, params: Record<string, string> = {}, env: Record<string, string> = {}) => {
   const inv = buildScriptInvocation('linux', script(file), params);
-  return spawnSync('sh', ['-c', inv.command], { input: inv.stdin, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, LOG: log } });
+  return spawnSync('sh', ['-c', inv.command], { input: inv.stdin, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, LOG: log, ...env } });
 };
 
 const ID = 'a'.repeat(64);
@@ -41,7 +41,82 @@ describe('Docker package scripts', () => {
     expect(r.stderr).toMatch(/Docker is not available/);
   });
 
-  it('ps prints only the listed fields and the six named labels, never the start command, other labels or mounts', () => {
+  it.skipIf(!hasSh)('the identity badge is short and keeps full/quick details in its tooltip', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bosun-badge-'));
+    const state = path.join(home, '.bosun', 'identity');
+    fs.mkdirSync(state, { recursive: true });
+    const fullf = path.join(state, 'web.last.full.json');
+    const quickf = path.join(state, 'web.last.quick.json');
+    const legacyf = path.join(state, 'web.last.json');
+    fake(`case "$1" in ps) echo '{"Names":"web","IdentityUid":"99","IdentityGid":"100"}' ;; esac`);
+    const row = () => JSON.parse(run('ps.sh', {}, { HOME: home }).stdout.trim());
+    const badge = () => row().Identity;
+    const detail = () => row().IdentityDetail;
+    const clear = () => { for (const f of [fullf, quickf, legacyf]) fs.rmSync(f, { force: true }); };
+    const result = (total: number, checkedAt: string, extra: Record<string, unknown> = {}) => JSON.stringify({
+      checkedAt, complete: true, partial: false, allUnreadable: false, noFolders: false,
+      counts: { total }, ...extra,
+    });
+    clear();
+    expect(badge()).toBe('not checked');
+    expect(detail()).toBe('Not checked yet');
+    fs.writeFileSync(legacyf, result(0, '2026-12-18T06:20:00Z'));
+    expect(badge()).toBe('no new mismatches');
+    expect(detail()).toContain('No new mismatches in the quick check (2026-12-18 06:20)');
+    fs.writeFileSync(legacyf, result(2, '2026-12-18T06:20:00Z'));
+    expect(badge()).toBe('2 new mismatches');
+    expect(detail()).toContain('2 new mismatches, quick check 2026-12-18 06:20');
+    clear();
+    fs.writeFileSync(quickf, result(0, '2026-12-18T07:00:00Z'));
+    expect(badge()).toBe('no new mismatches');
+    fs.writeFileSync(quickf, result(0, '2026-12-18T07:00:00Z', { counts: { total: 0, info: 2 } }));
+    expect(detail()).toContain('2 stricter than expected (informational)');
+    fs.writeFileSync(quickf, result(0, '2026-12-18T07:00:00Z', { partial: true }));
+    expect(badge()).toBe('check incomplete');
+    expect(detail()).toContain('Could not check all folders in the quick check');
+    fs.writeFileSync(quickf, result(0, '2026-12-18T07:00:00Z', { noFolders: true }));
+    expect(badge()).toBe('no folders');
+    fs.writeFileSync(quickf, result(0, '2026-12-18T07:00:00Z', { allUnreadable: true }));
+    expect(badge()).toBe("can't check");
+    expect(detail()).toContain('volume folders');
+    clear();
+    fs.writeFileSync(fullf, result(3, '2026-12-18T06:20:00Z', { counts: { total: 3, info: 2 } }));
+    expect(badge()).toBe('3 mismatches');
+    expect(detail()).toBe('3 mismatches, full check 2026-12-18 06:20; 2 stricter than expected (informational)');
+    fs.writeFileSync(quickf, result(0, '2026-12-18T07:00:00Z'));
+    expect(badge()).toBe('3 mismatches');
+    expect(detail()).toBe('3 mismatches, full check 2026-12-18 06:20; 2 stricter than expected (informational)');
+    fs.writeFileSync(quickf, result(2, '2026-12-18T07:00:00Z'));
+    expect(badge()).toBe('3 mismatches');
+    expect(detail()).toContain('3 mismatches, full check 2026-12-18 06:20; 2 new since quick check 2026-12-18 07:00; 2 stricter than expected (informational)');
+    fs.writeFileSync(quickf, result(2, '2026-12-18T05:00:00Z'));
+    expect(detail()).toBe('3 mismatches, full check 2026-12-18 06:20; 2 stricter than expected (informational)');
+    clear();
+    fs.writeFileSync(fullf, result(0, '2026-12-18T06:20:00Z'));
+    expect(badge()).toBe('identity OK');
+    expect(detail()).toContain('No mismatches in the full check (2026-12-18 06:20)');
+    fs.writeFileSync(fullf, result(0, '2026-12-18T06:20:00Z', { counts: { total: 0, info: 2 } }));
+    expect(badge()).toBe('OK');
+    expect(detail()).toBe('2 items are stricter than the umask would give (informational)');
+    fs.writeFileSync(quickf, result(0, '2026-12-18T07:00:00Z'));
+    expect(badge()).toBe('OK');
+    fs.writeFileSync(quickf, result(2, '2026-12-18T07:00:00Z'));
+    expect(badge()).toBe('2 new since');
+    expect(detail()).toContain('0 mismatches at full check 2026-12-18 06:20; 2 new mismatches since quick check 2026-12-18 07:00');
+    fs.writeFileSync(quickf, result(0, '2026-12-18T07:00:00Z', { partial: true }));
+    expect(badge()).toBe('check incomplete');
+    fs.writeFileSync(fullf, result(0, '2026-12-18T06:20:00Z', { complete: false }));
+    expect(badge()).toBe('check incomplete');
+    fs.writeFileSync(fullf, result(0, '2026-12-18T06:20:00Z', { partial: true }));
+    expect(badge()).toBe('check incomplete');
+    fs.writeFileSync(fullf, result(0, '2026-12-18T06:20:00Z', { allUnreadable: true }));
+    expect(badge()).toBe("can't check");
+    fs.writeFileSync(fullf, result(0, '2026-12-18T06:20:00Z', { noFolders: true }));
+    expect(badge()).toBe('no folders');
+    fs.rmSync(home, { recursive: true, force: true });
+  });
+
+  it('ps prints only the listed fields and the eight named labels, never the start command, other labels or mounts', () => {
     const fmt = script('ps.sh').match(/--format '([^']*)'/)?.[1] ?? '';
     expect(fmt).not.toBe('');
     expect(fmt).not.toMatch(/\{\{\s*json\s+\.\s*\}\}/);
@@ -53,6 +128,7 @@ describe('Docker package scripts', () => {
     expect(Array.from(fmt.matchAll(/\.Label "([^"]+)"/g), m => m[1])).toEqual([
       'com.docker.compose.project', 'com.docker.compose.service',
       'bosun.webui', 'bosun.icon', 'net.unraid.docker.webui', 'net.unraid.docker.icon',
+      'bosun.identity.uid', 'bosun.identity.gid',
     ]);
   });
 

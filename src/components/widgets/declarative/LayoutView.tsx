@@ -76,6 +76,8 @@ export interface LayoutUi {
   onCancelJob: () => void;
   /** Submit an action from an editor and learn how it went (true = it ran and succeeded). */
   submit?: (action: PublicActionLike, params: Record<string, unknown>, extra?: { origin?: unknown; savedFrom?: string }) => Promise<{ ok: boolean; error?: string }>;
+  /** May the person load this dataset? A screen skips a dataset whose permission the person lacks instead of showing a denial. */
+  canLoadDataset?: (dataset: string) => boolean;
   /** Call a dataset of the widget with arguments (a button of an editor, or a select that gets its options from the host). */
   loadDataset?: (dataset: string, args: Record<string, string>, opts?: { fresh?: boolean }) => Promise<{ ok: true; data: unknown } | { ok: false; error: string }>;
   /** An editor's submit finished (screens close their dialog on success). */

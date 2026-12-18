@@ -213,6 +213,8 @@ describe('validateWidgetSpec', () => {
   });
 
   it('accepts a list row icon and link, and refuses ones that cannot become http(s)', () => {
+    expect(bad(s => { s.view.row.badgeTitle = '{identityDetail}'; }).ok).toBe(true);
+    expect(bad(s => { s.view.row.badgeTitle = ''; }).ok).toBe(false);
     expect(bad(s => { s.view.row.icon = '{icon}'; s.view.row.link = { url: '{webui}', label: 'Open WebUI' }; }).ok).toBe(true);
     expect(bad(s => { s.view.row.icon = 'https://{host}/i.png'; s.view.row.link = { url: 'https://example.com/ui', label: 'Open' }; }).ok).toBe(true);
     expect(bad(s => { s.view.row.icon = 'https://example.com/i.png'; }).ok).toBe(true);
@@ -512,6 +514,8 @@ describe('fields views', () => {
       fields: [
         { label: 'CPU', value: '{cpu.usage}', format: 'percent', bar: '{cpu.usage}' },
         { label: 'Uptime', value: '{uptime}', format: 'duration', when: { field: 'uptime', exists: true } },
+        { label: 'Owner', value: '{owner}', format: 'text', tone: { danger: { field: 'owner', gt: 0 } } },
+        { label: 'Info', value: '{info}', format: 'text', emphasis: 'muted' },
       ],
     }), PERMS);
     expect(r.ok).toBe(true);
@@ -528,6 +532,8 @@ describe('fields views', () => {
     expect(validateWidgetSpec(spec({ type: 'fields', fields: [] }), PERMS).ok).toBe(false);
     expect(validateWidgetSpec(spec({ type: 'fields', fields: [{ label: 'x' }] }), PERMS).ok).toBe(false);
     expect(validateWidgetSpec(spec({ type: 'fields', fields: [{ label: 'x', value: '{a}', format: 'nope' }] }), PERMS).ok).toBe(false);
+    expect(validateWidgetSpec(spec({ type: 'fields', fields: [{ label: 'x', value: '{a}', format: 'text', tone: 'blue' }] }), PERMS).ok).toBe(false);
+    expect(validateWidgetSpec(spec({ type: 'fields', fields: [{ label: 'x', value: '{a}', format: 'text', emphasis: 'loud' }] }), PERMS).ok).toBe(false);
   });
 });
 

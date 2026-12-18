@@ -455,6 +455,7 @@ $D start "$NEWID" >/dev/null 2>"$errf" || rollback "the new container could not 
 if ! health_ok "$NEWID"; then rollback "$why"; fi
 unraid_set_update_status "$image" "$name"
 echo '[step] Removing the old container (the previous image is kept)'
+ident_audit_detach "$name"
 if $D rm -f "$BACKUP" >/dev/null 2>"$errf"; then
   echo 'PROGRESS 6/6'; echo "DONE updated $name"
 else

@@ -218,7 +218,7 @@ export interface PostSpec {
 /** One labelled value. `bar` (a template that gives 0-100) draws a gauge under it; `when` hides it for data it does not match. */
 /** `hideBelow` (on any part that has it): hidden while the widget is smaller than that size class (see size.ts). */
 /** `trend` (version 7) draws a small line of the metric's recent history under the value. */
-export interface FieldSpec { label: string; value: string; format: (typeof FORMATS)[number]; bar?: string; trend?: TrendSpec; when?: Cond; hideBelow?: WidgetSize; hideBelowHeight?: WidgetSize }
+export interface FieldSpec { label: string; value: string; format: (typeof FORMATS)[number]; bar?: string; trend?: TrendSpec; tone?: StatTone | Partial<Record<StatTone, Cond>>; emphasis?: 'muted'; when?: Cond; hideBelow?: WidgetSize; hideBelowHeight?: WidgetSize }
 
 /**
  * One column of a table view. `sort` names a raw row field to sort by (the value shown may be formatted). A `badge`
@@ -253,7 +253,7 @@ export interface ViewSpec {
    * `icon` (level 30) is a template that resolves to an http(s) image URL, drawn before the title; `link` (level 30) is an
    * external link button in the row, rendered only when its resolved URL is http(s).
    */
-  row?: { dot?: { field: string; colors: Record<string, (typeof DOT_COLORS)[number]> }; title: string; subtitle?: string; badge?: string; icon?: string; link?: { url: string; label: string }; actions: string[]; fields?: FieldSpec[]; inline?: InlineActions; subtitleHideBelow?: WidgetSize };
+  row?: { dot?: { field: string; colors: Record<string, (typeof DOT_COLORS)[number]> }; title: string; subtitle?: string; badge?: string; badgeTitle?: string; icon?: string; link?: { url: string; label: string }; actions: string[]; fields?: FieldSpec[]; inline?: InlineActions; subtitleHideBelow?: WidgetSize };
   columns?: TableColumn[];
   /** A table can read a second list of the context and add its matching row to each base row (level 19). */
   join?: ViewJoin;
@@ -1040,6 +1040,30 @@ function validateFields(raw: unknown, where: string): Validated<FieldSpec[]> {
     const format = f.format === undefined ? 'text' : f.format;
     if (!(FORMATS as readonly string[]).includes(String(format))) return fail(`${where}: format must be one of: ${FORMATS.join(', ')}`);
     const item: FieldSpec = { label, value, format: format as FieldSpec['format'] };
+    if (f.tone !== undefined) {
+      if (typeof f.tone === 'string') {
+        if (!(STAT_TONES as readonly string[]).includes(f.tone)) return fail(`${where}: "tone" must be one of ${STAT_TONES.join(', ')}`);
+        item.tone = f.tone as StatTone;
+      } else if (isObj(f.tone)) {
+        const keys = Object.keys(f.tone);
+        if (keys.length < 1 || keys.length > STAT_TONES.length || !keys.every(k => (STAT_TONES as readonly string[]).includes(k))) {
+          return fail(`${where}: a "tone" object maps ${STAT_TONES.join(', ')} to conditions`);
+        }
+        const conditions: Partial<Record<StatTone, Cond>> = {};
+        for (const [name, condition] of Object.entries(f.tone)) {
+          const c = cond(condition, `${where} tone "${name}"`);
+          if (!c.ok) return c;
+          conditions[name as StatTone] = c.value;
+        }
+        item.tone = conditions;
+      } else {
+        return fail(`${where}: "tone" must be ${STAT_TONES.join(', ')} or an object of those to conditions`);
+      }
+    }
+    if (f.emphasis !== undefined) {
+      if (f.emphasis !== 'muted') return fail(`${where}: "emphasis" must be "muted"`);
+      item.emphasis = 'muted';
+    }
     if (f.bar !== undefined) {
       const bar = text(f.bar, 200);
       if (!bar) return fail(`${where}: "bar" must be a template that gives a number from 0 to 100`);
@@ -1169,6 +1193,11 @@ function validateView(raw: unknown, actionIds: ReadonlySet<string>, v2 = false, 
         if (!v) return fail(`view.row.${k} must be text`);
         row[k] = v;
       }
+    }
+    if (raw.row.badgeTitle !== undefined) {
+      const v = text(raw.row.badgeTitle, 300);
+      if (!v) return fail('view.row.badgeTitle must be text');
+      row.badgeTitle = v;
     }
     if (raw.row.icon !== undefined) {
       const icon = text(raw.row.icon, 300);
@@ -1602,12 +1631,16 @@ export function fillTemplate(template: string, row: unknown): string {
 export function publicSpec(spec: WidgetSpec): Omit<WidgetSpec, 'data' | 'actions' | 'scripts' | 'state' | 'lookups' | 'datasets'> & {
   data: { source: DataSpec['source'] };
   actions: (Omit<ActionSpec, 'command' | 'commands' | 'as' | 'timeoutSec' | 'variants' | 'terminal' | 'post' | keyof ActionCommandAliases> & { variants?: { when?: Cond }[]; terminal?: { ref: string; refPattern: string; session?: string } })[];
+  /** The permission of each dataset, so a screen can skip one the person may not load. */
+  datasetPermissions?: Record<string, string>;
 } {
   // Scripts, the state probe, lookups and the arguments of script variants are never sent to the browser; it only
   // gets what it needs to draw the widget and to decide which actions to offer (a variant's condition).
+  const datasetPermissions = Object.fromEntries(Object.entries(spec.datasets ?? {}).filter(([, d]) => d.permission).map(([id, d]) => [id, d.permission!]));
   return {
     version: spec.version,
     view: spec.view,
+    ...(Object.keys(datasetPermissions).length ? { datasetPermissions } : {}),
     ...(spec.density ? { density: spec.density } : {}),
     ...(spec.screens ? { screens: spec.screens } : {}),
     ...(spec.menu ? { menu: spec.menu } : {}),

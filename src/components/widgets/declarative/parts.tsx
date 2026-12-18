@@ -9,6 +9,7 @@ import { shapeSparkline, sparklinePath, trendWindowSec, type TrendSpec } from '@
 import { useElementSize, useWidgetSize } from '@/components/dashboard/widget-size';
 import { useTrendData } from './trends';
 import { fieldListFit } from '@/lib/widgets/runtime/field-list-fit';
+import { statTone } from '@/lib/widgets/runtime/stat';
 import { iconButtonClass, SPARKLINE } from './styles';
 
 /** Small pieces shared by the version 1 views and the layout blocks of the declarative widget. */
@@ -33,6 +34,7 @@ function barColor(pct: number): string {
 }
 
 export type StatToneName = 'warning' | 'danger' | 'success';
+const FIELD_TONE: Record<StatToneName, string> = { danger: 'text-destructive', warning: 'text-warning', success: 'text-success' };
 
 const TONE_BAR: Record<StatToneName, string> = { danger: 'bg-destructive', warning: 'bg-warning', success: 'bg-success' };
 
@@ -70,7 +72,8 @@ export function Fields({ fields, data, fit = false }: { fields: FieldSpec[]; dat
   const rows = shown.map(f => {
     const text = formatValue(fillTemplate(f.value, data), f.format);
     const bar = f.bar ? Number(fillTemplate(f.bar, data)) : NaN;
-    return { f, text, bar };
+    const tone = statTone(f.tone, data as Parameters<typeof statTone>[1]);
+    return { f, text, bar, tone };
   });
   const layout = fit && height > 0 ? fieldListFit(rows.length, rows.filter(r => Number.isFinite(r.bar)).length, height) : null;
   return (
@@ -79,11 +82,11 @@ export function Fields({ fields, data, fit = false }: { fields: FieldSpec[]; dat
       className={fit ? 'flex min-h-0 flex-1 flex-col' : 'space-y-1.5'}
       style={layout ? { rowGap: layout.gapPx } : undefined}
     >
-      {rows.map(({ f, text, bar }) => (
+      {rows.map(({ f, text, bar, tone }) => (
         <div key={f.label}>
           <div className="flex items-baseline justify-between gap-2 text-xs" style={layout ? { lineHeight: `${layout.lineHeightPx}px` } : undefined}>
             <span className="text-muted-foreground">{f.label}</span>
-            <span className="truncate font-medium text-foreground">{text || '—'}</span>
+            <span className={`truncate font-medium ${tone ? FIELD_TONE[tone] : f.emphasis === 'muted' ? 'text-muted-foreground' : 'text-foreground'}`}>{text || '—'}</span>
           </div>
           {Number.isFinite(bar) && <Bar value={bar} heightPx={layout?.barHeightPx} />}
           {f.trend && <Sparkline trend={f.trend} />}

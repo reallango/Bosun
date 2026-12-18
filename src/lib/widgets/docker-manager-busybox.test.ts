@@ -39,7 +39,7 @@ const stub = (name: string, body: string) => {
 
 /** Run one script the way the host does: busybox sh, busybox tools, the parameters as BOSUN_PARAM_*. */
 const run = (script: string, params: Record<string, string> = {}, env: Record<string, string> = {}) => {
-  const full: NodeJS.ProcessEnv = { PATH: bin, HOME: home, NODE_ENV: 'test' };
+  const full: NodeJS.ProcessEnv = { PATH: bin, HOME: home, NODE_ENV: 'test', BOSUN_IDENTITY_NO_AUTO: '1' };
   for (const [k, v] of Object.entries(params)) full[`BOSUN_PARAM_${k}`] = v;
   for (const [k, v] of Object.entries(env)) full[k] = v;
   const file = path.join(bin, script);
@@ -171,6 +171,30 @@ esac`);
     expect(a).toContain('--label=bosun.identity.preset=unraid');
     const bad = run('container_create.sh', { settings: 'name=web\nimage=nginx:1\nidentity_preset=custom\nidentity_uid=0', allow_risky: 'false' });
     expect(bad.stdout).toContain('ERROR: root cannot be a file identity');
+  });
+
+  it('identity_audit: the metadata check runs with busybox find, stat and awk', () => {
+    const data = path.join(root, 'data');
+    fs.mkdirSync(data);
+    fs.chmodSync(data, 0o775);
+    const file = path.join(data, 'wide.txt');
+    fs.writeFileSync(file, 'x');
+    fs.chmodSync(file, 0o666);
+    const uid = (process as unknown as { getuid?: () => number }).getuid?.() ?? 0;
+    const gid = (process as unknown as { getgid?: () => number }).getgid?.() ?? 0;
+    stub('docker', `case "$1" in
+  ps) exit 0 ;;
+  inspect)
+    case "$*" in
+      *'UID {{json'*) printf 'UID "${uid}"\\nGID "${gid}"\\nUMASK "002"\\nGROUPS null\\nMODE "env"\\nPRESET "unraid"\\nMNT bind\\037\\037${data}\\037/data\\037true\\n' ;;
+      *) exit 0 ;;
+    esac ;;
+esac`);
+    const r = run('identity_audit.sh', { name: 'web', mode: 'full' });
+    expect(r.stdout).not.toContain('ERROR');
+    const j = JSON.parse(r.stdout);
+    expect(j).toMatchObject({ complete: true, roots: [data], counts: { owner: 0, group: 0, mode: 1, total: 1 } });
+    expect(j.examples[0]).toMatchObject({ path: file, mode: '0666', kinds: ['mode'], modeNote: 'wider' });
   });
 
   it('identity_check: the LinuxServer heuristic runs under busybox awk', () => {
