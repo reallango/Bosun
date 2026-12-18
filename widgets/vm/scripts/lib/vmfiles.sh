@@ -259,8 +259,32 @@ vmf_invariant() {
   return 1
 }
 
-# target|file of every cdrom/floppy/read-only drive that has a file (live and inactive definitions).
-vmf_media_sources() {
+# The cdrom/floppy/read-only drives of one XML document as target|file.
+vmf_media_parse() {
+  _vmf_xml=$1; _vmf_out=$2
+  [ -s "$_vmf_xml" ] || return 0
+  sed 's/></>\
+</g' "$_vmf_xml" | awk '
+    /<disk[ >]/ {
+      d = 1; dev = ""; tgt = ""; f = ""; ro = 0; bs = 0
+      if ($0 ~ /device=/) { s = $0; sub(/.*device=./, "", s); sub(/[\047"> ].*/, "", s); dev = s }
+      if ($0 ~ /\/>[ \t]*$/) d = 0
+      next
+    }
+    d && /<readonly/ { ro = 1 }
+    d && /<backingStore[ >]/ && !/\/>[[:space:]]*$/ { bs++ }
+    d && /<\/backingStore>/ { bs--; next }
+    d && !bs && /<source / && /file=/ { if (f == "") { s = $0; sub(/.*file=./, "", s); sub(/[\047"].*/, "", s); f = s } }
+    d && /<target / && /dev=/ { if (tgt == "") { s = $0; sub(/.*dev=./, "", s); sub(/[\047"].*/, "", s); tgt = s } }
+    /<\/disk>/ {
+      if ((dev == "cdrom" || dev == "floppy" || ro) && tgt != "" && f != "") print tgt "|" f
+      d = 0
+    }
+  ' >> "$_vmf_out"
+}
+
+# The live and inactive definitions' drives as target|file, without resolving the base.
+vmf_media_raw_sources() {
   _vmf_id=$1; _vmf_out=$2
   : > "$_vmf_out"
   for _vmf_which in live inactive; do
@@ -269,42 +293,59 @@ vmf_media_sources() {
     else
       run $virsh_cmd dumpxml --inactive "$_vmf_id" > "$_vmf_out.xml" 2>/dev/null
     fi
-    [ -s "$_vmf_out.xml" ] || continue
-    sed 's/></>\n</g' "$_vmf_out.xml" | awk '
-      /<disk[ >]/ {
-        d = 1; dev = ""; tgt = ""; f = ""; ro = 0; bs = 0
-        if ($0 ~ /device=/) { s = $0; sub(/.*device=./, "", s); sub(/[\047"> ].*/, "", s); dev = s }
-        if ($0 ~ /\/>[ \t]*$/) d = 0
-        next
-      }
-      d && /<readonly/ { ro = 1 }
-      d && /<backingStore[ >]/ && !/\/>[[:space:]]*$/ { bs++ }
-      d && /<\/backingStore>/ { bs--; next }
-      d && !bs && /<source / && /file=/ { if (f == "") { s = $0; sub(/.*file=./, "", s); sub(/[\047"].*/, "", s); f = s } }
-      d && /<target / && /dev=/ { if (tgt == "") { s = $0; sub(/.*dev=./, "", s); sub(/[\047"].*/, "", s); tgt = s } }
-      /<\/disk>/ {
-        if ((dev == "cdrom" || dev == "floppy" || ro) && tgt != "" && f != "") print tgt "|" f
-        d = 0
-      }
-    ' >> "$_vmf_out"
+    vmf_media_parse "$_vmf_out.xml" "$_vmf_out"
   done
-  sort -u -o "$_vmf_out" "$_vmf_out"
   rm -f "$_vmf_out.xml"
-  # A revert leaves the live drive on an overlay; the base ISO is the bottom of that overlay's chain. Resolve it so a
-  # cdrom overlay can be proven to belong to this VM (and so the eject puts the original disc back).
+  sort -u -o "$_vmf_out" "$_vmf_out"
+}
+
+# The bottom of an image's backing chain (the base ISO for a revert's cdrom overlay), or its direct backing when the
+# chain cannot be read.
+vmf_chain_bottom() {
+  _vmf_cb=''
+  if _vmf_c=$(vmf_qemu_chain "$1" 2>/dev/null) && [ -n "$_vmf_c" ]; then
+    _vmf_cb=$(printf '%s\n' "$_vmf_c" | sed '/^$/d' | tail -n 1)
+  fi
+  if [ -z "$_vmf_cb" ]; then
+    _vmf_ci=$(vmf_qemu_info "$1" 2>/dev/null) && _vmf_cb=${_vmf_ci#*|}
+  fi
+  [ -z "$_vmf_cb" ] || printf '%s' "$_vmf_cb"
+}
+
+# target|base of every cdrom/floppy/read-only drive with a file. The live and inactive definitions; with `all`, every
+# snapshot's embedded domain too. A drive's current source may already be an overlay after a revert, so each file is
+# resolved to the base media (the bottom of its backing chain).
+vmf_media_sources() {
+  _vmf_id=$1; _vmf_out=$2; _vmf_all=${3:-}
+  vmf_media_raw_sources "$_vmf_id" "$_vmf_out"
+  if [ "$_vmf_all" = all ]; then
+    run $virsh_cmd snapshot-list --name "$_vmf_id" 2>/dev/null | sed '/^[[:space:]]*$/d' | tr -d '\r' | while IFS= read -r _vmf_sn; do
+      [ -n "$_vmf_sn" ] || continue
+      run $virsh_cmd snapshot-dumpxml "$_vmf_id" "$_vmf_sn" > "$_vmf_out.snap" 2>/dev/null
+      vmf_media_parse "$_vmf_out.snap" "$_vmf_out"
+    done
+    rm -f "$_vmf_out.snap"
+    sort -u -o "$_vmf_out" "$_vmf_out"
+  fi
   if have qemu-img && [ -s "$_vmf_out" ]; then
     _vmf_bases=$(mktemp 2>/dev/null) || return 0
     while IFS='|' read -r _vmf_mt _vmf_mf; do
       [ -n "$_vmf_mf" ] || continue
-      _vmf_mb=$_vmf_mf
-      if _vmf_mchain=$(vmf_qemu_chain "$_vmf_mf" 2>/dev/null); then
-        _vmf_mlast=$(printf '%s\n' "$_vmf_mchain" | sed '/^$/d' | tail -n 1)
-        [ -z "$_vmf_mlast" ] || _vmf_mb=$_vmf_mlast
-      fi
+      _vmf_mb=$(vmf_chain_bottom "$_vmf_mf")
+      [ -n "$_vmf_mb" ] || _vmf_mb=$_vmf_mf
       printf '%s|%s\n' "$_vmf_mt" "$_vmf_mb"
     done < "$_vmf_out" > "$_vmf_bases"
     mv "$_vmf_bases" "$_vmf_out"
   fi
+}
+
+# The raw source of one drive (the live definition first, then the inactive).
+vmf_media_current() {
+  _vmf_id=$1; _vmf_tg=$2
+  _vmf_raw=$(mktemp 2>/dev/null) || return 1
+  vmf_media_raw_sources "$_vmf_id" "$_vmf_raw"
+  awk -F'|' -v t="$_vmf_tg" '$1 == t { print $2; exit }' "$_vmf_raw"
+  rm -f "$_vmf_raw"
 }
 
 # 0 when at least one cdrom/floppy of this VM has a file (the same detection as vmf_media_eject).
@@ -386,20 +427,40 @@ vmf_overlay_name() {
   return 1
 }
 
-# 0 when $1 is a qcow2 overlay next to one of this VM's media files and backed by that file (a revert's cdrom overlay).
+# 0 when $1 is a qcow2 overlay in the same folder as one of this VM's media files whose backing chain ends in that
+# base media (a revert's cdrom overlay). The media entry may itself be an overlay after a revert.
 vmf_media_overlay() {
   _vmf_p=$1; _vmf_media=$2
   _vmf_info=$(vmf_qemu_info "$_vmf_p" 2>/dev/null) || return 1
   case "$_vmf_info" in qcow2\|?*) ;; *) return 1 ;; esac
   _vmf_back=${_vmf_info#*|}
+  _vmf_cb=$(vmf_chain_bottom "$_vmf_p")
+  [ -n "$_vmf_cb" ] || _vmf_cb=$_vmf_back
   [ -n "$_vmf_back" ] || return 1
+  _vmf_bi=$(vmf_inode "$_vmf_back")
+  _vmf_cbi=$(vmf_inode "$_vmf_cb")
   while IFS='|' read -r _vmf_t _vmf_m; do
     [ -n "$_vmf_m" ] || continue
     [ "$(dirname "$_vmf_p")" = "$(dirname "$_vmf_m")" ] || continue
-    [ "$_vmf_back" = "$_vmf_m" ] && return 0
-    _vmf_bi=$(vmf_inode "$_vmf_back")
     _vmf_mi=$(vmf_inode "$_vmf_m")
+    [ "$_vmf_back" = "$_vmf_m" ] && return 0
+    [ "$_vmf_cb" = "$_vmf_m" ] && return 0
     [ -n "$_vmf_bi" ] && [ "$_vmf_bi" = "$_vmf_mi" ] && return 0
+    [ -n "$_vmf_cbi" ] && [ "$_vmf_cbi" = "$_vmf_mi" ] && return 0
+    _vmf_mb=$(vmf_chain_bottom "$_vmf_m")
+    if [ -n "$_vmf_mb" ]; then
+      [ "$_vmf_cb" = "$_vmf_mb" ] && return 0
+      [ "$_vmf_back" = "$_vmf_mb" ] && return 0
+      _vmf_mbi=$(vmf_inode "$_vmf_mb")
+      [ -n "$_vmf_mbi" ] && [ "$_vmf_mbi" = "$_vmf_cbi" ] && return 0
+    fi
+    _vmf_minfo=$(vmf_qemu_info "$_vmf_m" 2>/dev/null) || continue
+    _vmf_mback=${_vmf_minfo#*|}
+    [ -n "$_vmf_mback" ] || continue
+    [ "$_vmf_cb" = "$_vmf_mback" ] && return 0
+    [ "$_vmf_back" = "$_vmf_mback" ] && return 0
+    _vmf_mbi2=$(vmf_inode "$_vmf_mback")
+    [ -n "$_vmf_mbi2" ] && [ "$_vmf_mbi2" = "$_vmf_cbi" ] && return 0
   done < "$_vmf_media"
   return 1
 }
@@ -427,7 +488,7 @@ vmf_plan() {
       [ -n "$_vmf_i" ] && printf '%s\n' "$_vmf_i" >> "$_vmf_plan.others.inodes"
     done < "$_vmf_others"
   fi
-  vmf_media_sources "$_vmf_id" "$_vmf_plan.media"
+  vmf_media_sources "$_vmf_id" "$_vmf_plan.media" all
   : > "$_vmf_plan.dirs"
   while IFS='|' read -r _vmf_t _vmf_m; do
     [ -n "$_vmf_m" ] || continue
@@ -773,28 +834,66 @@ vmf_media_insert() {
   if ! $S test -s "$_vmf_file" 2>/dev/null; then $S rm -f "$_vmf_file"; return 0; fi
   _vmf_list=$(mktemp 2>/dev/null) || return 0
   $S cat "$_vmf_file" > "$_vmf_list" 2>/dev/null || { rm -f "$_vmf_list"; return 0; }
+  _vmf_err=$(mktemp 2>/dev/null) || _vmf_err=''
   _vmf_state=$(norm_state "$(lv_state "$_vmf_id")")
+  _vmf_overlay=false
+  vmf_live_media_overlay "$_vmf_id" && _vmf_overlay=true
   _vmf_note=''
   while IFS='|' read -r _vmf_t _vmf_p; do
     [ -n "$_vmf_t" ] || continue
     _vmf_done=false
+    _vmf_used=''
+    _vmf_ins_err=''
+    _vmf_ins_flags=''
+    _vmf_upd_err=''
+    _vmf_upd_flags=''
     if [ "$_vmf_state" = running ] || [ "$_vmf_state" = paused ]; then
-      if run_t $virsh_cmd change-media "$_vmf_id" "$_vmf_t" "$_vmf_p" --insert --live --config >/dev/null 2>&1; then
-        _vmf_done=true
+      _vmf_ins_flags='--insert --live --config'
+      if run_t $virsh_cmd change-media "$_vmf_id" "$_vmf_t" "$_vmf_p" --insert --live --config >"$_vmf_err" 2>&1; then
+        _vmf_done=true; _vmf_used=insert
+      else
+        _vmf_ins_err=$(sed -n '$p' "$_vmf_err" 2>/dev/null | tr -d '\r' | cut -c1-200)
       fi
     fi
     if [ "$_vmf_done" != true ]; then
-      if run_t $virsh_cmd change-media "$_vmf_id" "$_vmf_t" "$_vmf_p" --insert --config >/dev/null 2>&1; then
-        _vmf_done=true
+      _vmf_ins_flags='--insert --config'
+      if run_t $virsh_cmd change-media "$_vmf_id" "$_vmf_t" "$_vmf_p" --insert --config >"$_vmf_err" 2>&1; then
+        _vmf_done=true; _vmf_used=insert
+      else
+        _vmf_ins_err=$(sed -n '$p' "$_vmf_err" 2>/dev/null | tr -d '\r' | cut -c1-200)
+      fi
+    fi
+    if [ "$_vmf_done" != true ] && [ "$_vmf_overlay" = true ]; then
+      if [ "$_vmf_state" = running ] || [ "$_vmf_state" = paused ]; then
+        _vmf_upd_flags='--update --force --live --config'
+        if run_t $virsh_cmd change-media "$_vmf_id" "$_vmf_t" "$_vmf_p" --update --force --live --config >"$_vmf_err" 2>&1; then
+          _vmf_done=true; _vmf_used=update
+        else
+          _vmf_upd_err=$(sed -n '$p' "$_vmf_err" 2>/dev/null | tr -d '\r' | cut -c1-200)
+        fi
+      fi
+      if [ "$_vmf_done" != true ]; then
+        _vmf_upd_flags='--update --force --config'
+        if run_t $virsh_cmd change-media "$_vmf_id" "$_vmf_t" "$_vmf_p" --update --force --config >"$_vmf_err" 2>&1; then
+          _vmf_done=true; _vmf_used=update
+        else
+          _vmf_upd_err=$(sed -n '$p' "$_vmf_err" 2>/dev/null | tr -d '\r' | cut -c1-200)
+        fi
       fi
     fi
     if [ "$_vmf_done" = true ]; then
-      _vmf_note="$_vmf_note Put the CD-ROM $_vmf_p back."
+      if [ "$_vmf_used" = update ]; then
+        _vmf_note="$_vmf_note Put the CD-ROM $_vmf_p back. The drive was on an overlay, so the media was updated with change-media $_vmf_t $_vmf_p $_vmf_upd_flags; the insert failed (change-media $_vmf_t $_vmf_p $_vmf_ins_flags): ${_vmf_ins_err:-no error text}."
+      else
+        _vmf_note="$_vmf_note Put the CD-ROM $_vmf_p back."
+      fi
     else
-      _vmf_note="$_vmf_note The media drive $_vmf_t could not be given $_vmf_p back."
+      _vmf_now=$(vmf_media_current "$_vmf_id" "$_vmf_t" 2>/dev/null)
+      _vmf_note="$_vmf_note The media drive $_vmf_t could not be given $_vmf_p back; it now holds ${_vmf_now:-an unknown file}; the last virsh error (change-media $_vmf_t $_vmf_p ${_vmf_upd_flags:-$_vmf_ins_flags}) was: ${_vmf_upd_err:-${_vmf_ins_err:-no error text}}."
     fi
   done < "$_vmf_list"
   rm -f "$_vmf_list"
+  [ -z "$_vmf_err" ] || rm -f "$_vmf_err"
   $S rm -f "$_vmf_file"
   VMF_MEDIA_NOTE="$_vmf_note"
   printf '%s' "$_vmf_note"

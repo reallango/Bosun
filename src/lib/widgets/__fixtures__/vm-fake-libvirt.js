@@ -490,8 +490,12 @@ function virsh(args) {
       }
       const newState = args.includes('--running') ? 'running'
         : args.includes('--paused') ? 'paused' : (parts.state || 'shut off');
-      // The cdrom (snapshot='no') gets an overlay of its own, backed by the ISO; a running guest keeps it.
-      const cdrom = d.live.disks.find(x => x.device === 'cdrom' && x.source);
+      // The cdrom (snapshot='no') gets an overlay of its own, backed by the ISO; a running guest keeps it. The eject
+      // cleared the live and inactive trays, so the snapshot's embedded domain still knows the disc.
+      const saved = snapshotParts(snap.xml);
+      const savedDomain = saved.domainXml ? parseDomain(saved.domainXml, s) : null;
+      const cdrom = [d.live, d.inactive, savedDomain].filter(Boolean)
+        .map(x => x.disks.find(y => y.device === 'cdrom' && y.source)).find(Boolean);
       const isoBase = cdrom ? baseOf(s, cdrom.source) : '';
       let isoOverlay = '';
       if (isoBase) {
@@ -526,17 +530,32 @@ function virsh(args) {
       const d = t.d;
       const target = args[2];
       const isEject = args.includes('--eject');
+      const isUpdate = args.includes('--update');
+      const force = args.includes('--force');
       const file = !isEject && args[3] && !args[3].startsWith('--') ? args[3] : '';
-      if (args.includes('--live') && stateOf(s, d) !== 'shut off') {
+      if (args.includes('--live') && stateOf(s, d) !== 'shut off' && !force) {
         console.error('error: Failed to update media: device is locked by the guest');
         return 1;
       }
-      if (args.includes('--config')) {
-        const media = diskOf(d.inactive, target);
-        if (media) media.source = isEject ? '' : file;
-        if (stateOf(s, d) === 'shut off') d.live = JSON.parse(JSON.stringify(d.inactive));
-        write(s);
+      const liveMedia = diskOf(d.live, target);
+      const inactiveMedia = diskOf(d.inactive, target);
+      if (isEject) {
+        if (liveMedia) liveMedia.source = '';
+        if (inactiveMedia) inactiveMedia.source = '';
+      } else if (isUpdate) {
+        if (liveMedia) liveMedia.source = file;
+        if (inactiveMedia) inactiveMedia.source = file;
+      } else {
+        const tray = args.includes('--live') ? liveMedia : inactiveMedia;
+        if (tray && tray.source) {
+          console.error('error: Failed to update media: the tray is not empty');
+          return 1;
+        }
+        if (liveMedia) liveMedia.source = file;
+        if (inactiveMedia) inactiveMedia.source = file;
       }
+      if (stateOf(s, d) === 'shut off') d.live = JSON.parse(JSON.stringify(d.inactive));
+      write(s);
       return 0;
     }
     case 'pool-list':

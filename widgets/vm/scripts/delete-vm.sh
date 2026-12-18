@@ -52,7 +52,7 @@ if [ "$delete_disks" = true ]; then
   _plan=$(mktemp 2>/dev/null) || { rm -f "$_refs" "$_others"; fail 'cannot create a temporary file'; }
   vmf_plan "$id" "$folder" "$_refs" "$_others" "$_plan"
   _media=$(mktemp 2>/dev/null) || { rm -f "$_refs" "$_others" "$_plan"; fail 'cannot create a temporary file'; }
-  vmf_media_sources "$id" "$_media"
+  vmf_media_sources "$id" "$_media" all
   _stems=$(mktemp 2>/dev/null) || { rm -f "$_refs" "$_others" "$_plan" "$_media"; fail 'cannot create a temporary file'; }
   vmf_stems "$_refs" > "$_stems"
   _snaps=$(mktemp 2>/dev/null) || { rm -f "$_refs" "$_others" "$_plan" "$_media" "$_stems"; fail 'cannot create a temporary file'; }

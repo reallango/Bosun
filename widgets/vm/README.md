@@ -341,15 +341,20 @@ whose overlay is gone goes back to `snapshot='no'`) with `xmllint` when installe
 result is validated before `snapshot-create --redefine`; a failed redefine leaves the snapshot as it is and says so.
 `delete_vm` with disks uses the same referenced set before `undefine` and removes only the VM's own files: a shared
 ISO, a disk outside the VM folder, a disk another domain uses, and a hard link of a file the VM still uses are kept
-and named with the reason. A cdrom overlay next to the VM's ISO (a revert's `<iso>.<epoch>`) is removed when its
-backing file is the VM's media and its name matches the overlay rule; the base ISO itself is never removed.
+and named with the reason. The media list resolves the live and inactive drives and every snapshot's embedded domain
+to the base media (the bottom of its backing chain), so a cdrom overlay next to the VM's ISO (a revert's
+`<iso>.<epoch>`) is removed when its backing chain ends in the VM's ISO and its name matches the overlay rule, even
+when the live source is already an overlay; the base ISO itself is never removed.
 
 **Experimental `media=eject`.** Off by default. With `media=eject` on `snapshot_create` or `snapshot_revert`, a cdrom
 with a file is ejected before the operation (`change-media <vm> <target> --eject --force --live --config`; a plain
 eject times out while the guest holds the tray) and the same file is put back afterwards (`--insert --config`, and
 `--live --config` when possible). The path is remembered in `.bosun-media-eject` in the VM folder, written and read
 through `sudo -n` when the service account is not root; the same state is used by the exit trap, so a later failure
-puts the disc back. This is a trial and never runs unless asked.
+puts the disc back. A revert re-creates the cdrom on an overlay, so the tray is not empty and `--insert` fails; the
+trial then updates the media with `change-media … --update --force --live --config` (the form that works for the
+eject) and the result names the failed insert command, its error and the update; if the update also fails, the result
+names the file the drive now holds and the last virsh error. This is a trial and never runs unless asked.
 Ejecting needs `confirm_eject=yes` whenever a CD-ROM or ISO is attached: without it the script changes nothing and
 returns a warning that the action will EJECT THE CD-ROM and the guest will LOSE THE DISC, and that the disc is put
 back only on a best-effort basis. The same warning is in the `media` and `confirm_eject` descriptions and in both

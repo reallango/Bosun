@@ -351,11 +351,9 @@ describe('the multi-line <disk> repair, on the real XML', () => {
   });
 });
 
-describe('delete_vm after the damaged step 06', () => {
-  it('removes this VM and its cdrom overlays but keeps the shared ISO another domain uses', () => {
-    const w = replay('06-after-revert-s2-off');
-    const iso = w.translate('/mnt/user/isos/alpine-virt.iso');
-    fs.writeFileSync(path.join(w.root, 'vother.xml'), `<domain type='kvm'>
+function deleteWithOther(w: Replay) {
+  const iso = w.translate('/mnt/user/isos/alpine-virt.iso');
+  fs.writeFileSync(path.join(w.root, 'vother.xml'), `<domain type='kvm'>
   <name>vother</name>
   <uuid>c9c89ff3-61da-4afd-bef3-93a87e1c27da</uuid>
   <devices>
@@ -366,7 +364,7 @@ describe('delete_vm after the damaged step 06', () => {
   </devices>
 </domain>
 `);
-    fs.writeFileSync(path.join(w.bin, 'virsh'), `#!/bin/sh
+  fs.writeFileSync(path.join(w.bin, 'virsh'), `#!/bin/sh
 shift 2
 cmd=$1; shift
 W="${w.root}"
@@ -382,10 +380,31 @@ case "$cmd" in
 esac
 exit 0
 `, { mode: 0o755 });
-    const inv = buildScriptInvocation('linux', composed('delete-vm.sh'), {
-      backend: 'libvirt', id: UUID, name: 'vfix', typed_name: 'vfix', force: 'true', delete_disks: 'true', access: '',
-    });
-    const r = spawnSync('sh', ['-c', inv.command], { input: inv.stdin, encoding: 'utf8', timeout: 120_000, env: env(w) });
+  const inv = buildScriptInvocation('linux', composed('delete-vm.sh'), {
+    backend: 'libvirt', id: UUID, name: 'vfix', typed_name: 'vfix', force: 'true', delete_disks: 'true', access: '',
+  });
+  const r = spawnSync('sh', ['-c', inv.command], { input: inv.stdin, encoding: 'utf8', timeout: 120_000, env: env(w) });
+  return { r, iso };
+}
+
+describe('delete_vm after the damaged step 06', () => {
+  it('removes this VM and its cdrom overlays but keeps the shared ISO another domain uses', () => {
+    const w = replay('06-after-revert-s2-off');
+    const { r, iso } = deleteWithOther(w);
+    expect(r.status, r.stdout + r.stderr).toBe(0);
+    expect(fs.existsSync(iso), 'the shared ISO was deleted').toBe(true);
+    expect(fs.readdirSync(w.isos).sort()).toEqual(['alpine-virt.iso']);
+    expect(fs.existsSync(w.folder), 'the VM folder was left behind').toBe(false);
+  });
+
+  it('removes the cdrom overlays when the live cdrom source is already an overlay', () => {
+    const w = replay('06-after-revert-s2-off');
+    // A revert leaves the live and inactive cdrom on the overlay, not on the base ISO.
+    for (const f of ['dumpxml.live.xml', 'dumpxml.inactive.xml']) {
+      const p = path.join(w.root, f);
+      fs.writeFileSync(p, fs.readFileSync(p, 'utf8').replace(/alpine-virt\.iso/g, 'alpine-virt.1797516273'));
+    }
+    const { r, iso } = deleteWithOther(w);
     expect(r.status, r.stdout + r.stderr).toBe(0);
     expect(fs.existsSync(iso), 'the shared ISO was deleted').toBe(true);
     expect(fs.readdirSync(w.isos).sort()).toEqual(['alpine-virt.iso']);

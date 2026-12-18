@@ -378,16 +378,24 @@ describe('the experimental media trial', () => {
     expect(r.status, r.stdout + r.stderr).toBe(0);
     expect(r.stdout).toContain('Ejected the CD-ROM ' + w.iso);
     expect(r.stdout).toContain('Put the CD-ROM ' + w.iso + ' back.');
+    // The revert left the drive on a fresh overlay, so the insert failed and the media was updated.
+    expect(r.stdout).toContain('the media was updated');
+    expect(r.stdout).toContain('the insert failed');
+    expect(r.stdout).toContain('the tray is not empty');
     expect(log(w)).toMatch(/change-media .*--eject/);
     expect(log(w)).toMatch(/change-media .*--insert/);
+    expect(log(w)).toMatch(/change-media .*--update --force --live --config/);
+    expect(stateOf(w).domains.vfix.live.disks.find((d: { device: string }) => d.device === 'cdrom').source).toBe(w.iso);
 
     fs.writeFileSync(w.log, '');
     r = create(w, 's2', 'eject', 'yes');
     expect(r.status, r.stdout + r.stderr).toBe(0);
     expect(r.stdout).toContain('Ejected the CD-ROM ' + w.iso);
     expect(r.stdout).toContain('Put the CD-ROM ' + w.iso + ' back.');
+    expect(r.stdout).not.toContain('the media was updated');
     expect(log(w)).toMatch(/change-media .*--eject/);
     expect(log(w)).toMatch(/change-media .*--insert/);
+    expect(log(w)).not.toMatch(/--update/);
   });
 
   it('proceeds and says nothing was ejected when no CD-ROM is attached', () => {
