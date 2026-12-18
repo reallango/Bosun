@@ -37,19 +37,31 @@ export function fromCommunityEntry(entry: Obj): AppRecord {
   const ports: AppPort[] = [];
   const paths: AppPath[] = [];
   const variables: AppVariable[] = [];
+  const notes: string[] = [];
   const labels: AppLabel[] = [];
   const devices: AppDevice[] = [];
   const modeOf = (m: string): 'rw' | 'ro' => (/^ro\b/.test(m) || m === 'r' ? 'ro' : 'rw');
   for (const c of many(entry.Config)) {
     const a = isObj(c['@attributes']) ? c['@attributes'] : {};
-    const value = str(c.value).trim() || str(a.Default).trim();
+    const rawValue = str(c.value).trim();
     const name = str(a.Name);
     const target = str(a.Target);
     const description = plain(a.Description, 300);
+    const def = str(a.Default).trim();
+    let value = rawValue || def;
+    // A template variable with a pipe list as Default is Unraid's dropdown; its first option is what the form starts with,
+    // so fill that instead of the list itself (SIGNUPS_ALLOWED=true|false is not a boolean). A set value is never changed.
+    if (str(a.Type) === 'Variable' && rawValue === '' && def.includes('|')) {
+      const first = def.split('|')[0]?.trim() ?? '';
+      if (first) {
+        value = first;
+        notes.push(`${name || target}: choose one of ${def} (first option filled in)`);
+      }
+    }
     switch (str(a.Type)) {
-      case 'Port': if (target) ports.push({ name, container: target, host: value, protocol: str(a.Mode).toLowerCase() === 'udp' ? 'udp' : 'tcp', description }); break;
-      case 'Path': if (target) paths.push({ name, container: target, host: value, mode: modeOf(str(a.Mode)), description, required: str(a.Required) === 'true' }); break;
-      case 'Variable': if (target) variables.push({ name, key: target, value, description, required: str(a.Required) === 'true', mask: str(a.Mask) === 'true' }); break;
+      case 'Port': if (target) ports.push({ name, container: target, host: value, protocol: str(a.Mode).toLowerCase() === 'udp' ? 'udp' : 'tcp', description, default: def }); break;
+      case 'Path': if (target) paths.push({ name, container: target, host: value, mode: modeOf(str(a.Mode)), description, required: str(a.Required) === 'true', default: def }); break;
+      case 'Variable': if (target) variables.push({ name, key: target, value, description, required: str(a.Required) === 'true', mask: str(a.Mask) === 'true', default: def }); break;
       case 'Label': if (target) labels.push({ key: target, value }); break;
       case 'Device': if (value) devices.push({ name, path: value }); break;
     }
@@ -82,11 +94,14 @@ export function fromCommunityEntry(entry: Obj): AppRecord {
     icon: str(entry.Icon),
     webui: str(entry.WebUI),
     support: str(entry.Support),
+    registry: str(entry.Registry),
+    templateUrl: str(entry.TemplateURL),
     network: str(entry.Network) || legacyMode || 'bridge',
     privileged: str(entry.Privileged) === 'true',
     ports, paths, variables, labels, devices,
     extraParams: str(entry.ExtraParams).trim(),
     postArgs: str(entry.PostArgs).trim(),
+    notes: notes.length ? notes : undefined,
   };
 }
 

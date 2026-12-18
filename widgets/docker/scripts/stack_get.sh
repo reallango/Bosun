@@ -13,36 +13,41 @@ name=$BOSUN_PARAM_name
 case "$name" in ''|[!a-z0-9]*|*[!a-z0-9_-]*) fail 'invalid stack name' ;; esac
 [ "${#name}" -le 63 ] || fail 'invalid stack name'
 case "$HOME" in /*) ;; *) fail 'HOME is not set' ;; esac
+# This dataset prints JSON on stdout: the skipped-Unraid line of the lib stays off it (UNRAID_QUIET).
+UNRAID_QUIET=1
 # Stack folders. On Unraid $HOME is RAM, so they live on the flash in Compose Manager's projects folder (small files only).
+# Only root can read the flash: there every read of the folder goes through ufl.
 SDIR=$HOME/bosun-stacks
-if [ -f /etc/unraid-version ] && [ -d /boot/config/plugins ]; then SDIR=/boot/config/plugins/compose.manager/projects; fi
+if [ -r "$UNRAID_VERSION_FILE" ] && uprv test -d "$UNRAID_BOOT/config/plugins" 2>/dev/null; then
+  SDIR=$UNRAID_BOOT/config/plugins/compose.manager/projects; UNRAID_FLASH=1
+fi
 DIR="$SDIR/$name"
 # JSON-string helpers: control characters are dropped, \ and " escaped, newlines kept as \n (the text always ends with one).
 jstr() { V=$1 awk 'BEGIN { s = ENVIRON["V"]; o = ""; n = length(s); for (i = 1; i <= n; i++) { c = substr(s, i, 1); if (c == "\\") o = o "\\\\"; else if (c == "\"") o = o "\\\""; else if (c < " " || c == "\177") o = o ""; else o = o c } printf "\"%s\"", o }'; }
 jfile() { # $1 = file, at most 1 MB of text
-  if [ -f "$1" ] && [ -r "$1" ]; then
-    head -c 1048576 "$1" | awk 'function esc(s,   o, i, c, n) { o = ""; n = length(s); for (i = 1; i <= n; i++) { c = substr(s, i, 1); if (c == "\\") o = o "\\\\"; else if (c == "\"") o = o "\\\""; else if (c == "\t") o = o "\\t"; else if (c == "\r") o = o "\\r"; else if (c < " " || c == "\177") o = o ""; else o = o c } return o }
-      BEGIN { printf "\"" } { printf "%s", esc($0) "\\n" } END { printf "\"" }'
-  else printf '""'; fi
+  ufl cat "$1" 2>/dev/null | head -c 1048576 | awk 'function esc(s,   o, i, c, n) { o = ""; n = length(s); for (i = 1; i <= n; i++) { c = substr(s, i, 1); if (c == "\\") o = o "\\\\"; else if (c == "\"") o = o "\\\""; else if (c == "\t") o = o "\\t"; else if (c == "\r") o = o "\\r"; else if (c < " " || c == "\177") o = o ""; else o = o c } return o }
+    BEGIN { printf "\"" } { printf "%s", esc($0) "\\n" } END { printf "\"" }'
 }
 jtext() { # the text on stdin as a JSON string, newlines kept as \\n
   awk 'function esc(s,   o, i, c, n) { o = ""; n = length(s); for (i = 1; i <= n; i++) { c = substr(s, i, 1); if (c == "\\") o = o "\\\\"; else if (c == "\"") o = o "\\\""; else if (c == "\t") o = o "\\t"; else if (c == "\r") o = o "\\r"; else if (c < " " || c == "\177") o = o ""; else o = o c } return o }
     BEGIN { printf "\"" } { printf "%s", esc($0) "\\n" } END { printf "\"" }'
 }
-meta_get() { [ -f "$DIR/bosun.meta" ] || return 0; while IFS= read -r l; do case "$l" in "$1="*) printf '%s' "${l#*=}"; return 0 ;; esac; done < "$DIR/bosun.meta"; }
+meta_get() { ufl cat "$DIR/bosun.meta" 2>/dev/null | while IFS= read -r l; do case "$l" in "$1="*) printf '%s' "${l#*=}"; return 0 ;; esac; done; }
 
-if [ -d "$DIR" ]; then
+if ufl test -d "$DIR" 2>/dev/null; then
   source=$(meta_get source); case "$source" in git) ;; *) source=editor ;; esac
   repo=$(meta_get repo); branch=$(meta_get branch); file=$(meta_get file)
   if [ "$source" = git ]; then
     case "$file" in ''|/*|*..*|*[!A-Za-z0-9._/-]*) yamlf='' ;; *) yamlf="$DIR/repo/$file" ;; esac
     # a link inside the repository must not lead the reader somewhere else
-    if [ -n "$yamlf" ] && { [ -L "$yamlf" ] || [ ! -f "$yamlf" ]; }; then yamlf=''; fi
+    if [ -n "$yamlf" ] && { ufl test -L "$yamlf" || ! ufl test -f "$yamlf"; }; then yamlf=''; fi
   else yamlf="$DIR/compose.yaml"; fi
   ovr_identity=''; ovr_rest=''
-  if [ -f "$DIR/bosun.override" ]; then
-    ovr_identity=$(sed -n '/^identity\./p' "$DIR/bosun.override")
-    ovr_rest=$(sed -n '/^identity\./!p' "$DIR/bosun.override")
+  # read through ufl like every other file of the stack folder: on Unraid only root can read the flash
+  ovr_all=$(ufl cat "$DIR/bosun.override" 2>/dev/null)
+  if [ -n "$ovr_all" ]; then
+    ovr_identity=$(printf '%s\n' "$ovr_all" | sed -n '/^identity\./p')
+    ovr_rest=$(printf '%s\n' "$ovr_all" | sed -n '/^identity\./!p')
   fi
   printf '{"name":%s,"source":%s,"repo":%s,"branch":%s,"file":%s,"yaml":%s,"env":%s,"override":%s,"identity":%s,"overrides":%s}\n' \
     "$(jstr "$name")" "$(jstr "$source")" "$(jstr "$repo")" "$(jstr "$branch")" "$(jstr "$file")" "$(jfile "$yamlf")" "$(jfile "$DIR/.env")" "$(jfile "$DIR/bosun.override")" \

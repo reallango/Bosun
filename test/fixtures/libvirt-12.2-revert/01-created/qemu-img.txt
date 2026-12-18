@@ -1,0 +1,70 @@
+== /mnt/user/domains/vfix/vdisk1.qcow2
+[
+    {
+        "children": [
+            {
+                "name": "file",
+                "info": {
+                    "children": [
+                    ],
+                    "virtual-size": 197120,
+                    "filename": "/mnt/user/domains/vfix/vdisk1.qcow2",
+                    "format": "file",
+                    "actual-size": 200704,
+                    "format-specific": {
+                        "type": "file",
+                        "data": {
+                        }
+                    },
+                    "dirty-flag": false
+                }
+            }
+        ],
+        "virtual-size": 1073741824,
+        "filename": "/mnt/user/domains/vfix/vdisk1.qcow2",
+        "cluster-size": 65536,
+        "format": "qcow2",
+        "actual-size": 200704,
+        "format-specific": {
+            "type": "qcow2",
+            "data": {
+                "compat": "1.1",
+                "compression-type": "zlib",
+                "lazy-refcounts": false,
+                "refcount-bits": 16,
+                "corrupt": false,
+                "extended-l2": false
+            }
+        },
+        "dirty-flag": false
+    }
+]
+== /mnt/user/isos/alpine-virt.iso
+[
+    {
+        "children": [
+            {
+                "name": "file",
+                "info": {
+                    "children": [
+                    ],
+                    "virtual-size": 63963136,
+                    "filename": "/mnt/user/isos/alpine-virt.iso",
+                    "format": "file",
+                    "actual-size": 63963136,
+                    "format-specific": {
+                        "type": "file",
+                        "data": {
+                        }
+                    },
+                    "dirty-flag": false
+                }
+            }
+        ],
+        "virtual-size": 63963136,
+        "filename": "/mnt/user/isos/alpine-virt.iso",
+        "format": "raw",
+        "actual-size": 63963136,
+        "dirty-flag": false
+    }
+]

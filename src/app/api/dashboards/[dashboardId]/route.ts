@@ -91,7 +91,12 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
     const existing = await rqlite.query('SELECT type FROM dashboards WHERE id=?', [dashboardId]);
     if (!existing.values?.length) return NextResponse.json({ error: { message: 'Not found' } }, { status: 404 });
     if (['home','server'].includes(existing.values[0][0] as string)) return NextResponse.json({ error: { message: 'Cannot delete home/server dashboards' } }, { status: 400 });
-    await rqlite.execute('DELETE FROM dashboards WHERE id=?', [dashboardId]);
+    // Foreign keys are not enforced, so the dashboard's widgets must go with it: left behind, they stay in the table
+    // and the poller keeps collecting state for them (the server delete route does the same).
+    await rqlite.executeBatch([
+      { sql: 'DELETE FROM widgets WHERE dashboard_id=?', params: [dashboardId] },
+      { sql: 'DELETE FROM dashboards WHERE id=?', params: [dashboardId] },
+    ], { transaction: true });
     return NextResponse.json({ data: { success: true } });
   } catch (error) {
     return NextResponse.json({ error: { message: String(error) } }, { status: 500 });

@@ -229,7 +229,8 @@ from an ISO for now and the form says so.
 **Downloads.** *Download an ISO* takes an https URL, a file name and a required SHA-256 or exact size, and runs as a
 detached job (a SYSTEM scheduled task on Windows, `nohup` on Linux) that verifies the file before moving it into place.
 *Fetch a cloud image* caches Ubuntu 24.04 or Debian 12 the same way. Both survive the 60-second command limit and report
-progress; the ISO list shows the file when its check passes.
+progress; the ISO list shows the file when its check passes. On Linux the ISO goes into the first ISO folder the host
+reports; on Unraid that is the VM Manager's ISO share, not the RAM-backed image folder (see **Unraid** below).
 
 **Delete.** The row's **Delete** opens a dialog that requires typing the VM name. It refuses a running, paused or saved
 VM unless *Force off first* is ticked. *Also delete its disks* is off by default. libvirt runs `virsh destroy` when
@@ -299,14 +300,19 @@ support mixing internal and external snapshots on one VM, and a VM that already 
 refusal instead of an external snapshot that would mix the two. Otherwise Bosun first tries an internal snapshot
 (`virsh snapshot-create-as`, with `--disk-only` and `--diskspec …snapshot=internal` when memory is not wanted) and
 falls back to an **external** one when libvirt refuses it: one overlay next to each disk
-(`<disk>.<name>.qcow2`), with `--disk-only --atomic` when memory is not wanted or
-`--memspec file=<disk>.<name>.mem,snapshot=external` when it is. A raw disk cannot hold an internal snapshot, so it
-always gets the external form and the result says so.
+(`<vdisk>.<name>.qcow2`, the disk's own `.qcow2` extension not repeated), with `--disk-only --atomic` when memory is
+not wanted or `--memspec file=<vdisk>.<name>.mem,snapshot=external` when it is. A cdrom, floppy or other read-only
+drive is never snapshotted: Bosun names each with `--diskspec <target>,snapshot=no`, because libvirt would otherwise
+give the drive an external overlay of its own and rebase the drive onto it when the VM is reverted, so the guest would
+lose its installer ISO. A raw disk cannot hold an internal snapshot, so it always gets the external form and the result
+says so.
 The result line names the form that was used. External snapshots need libvirt 9.9 to revert and 9.0 to delete; Bosun
 reads `virsh --version` first and refuses with the version it found instead of failing obscurely. A disk-only external
 snapshot of a running VM is stored by libvirt as `disk-snapshot`, which libvirt cannot revert; Bosun refuses that
 combination before creating it, marks existing rows as not revertible with the reason, and `snapshot_revert` refuses
-them with the same explanation.
+them with the same explanation. On Unraid the overlay and memory files a snapshot creates are given to `root:users`
+with mode `0660`, the owner and mode Unraid's VM Manager uses, so its own UI and the `users` group can read them
+(libvirt would leave them `root:root` `0600`).
 
 Deleting an external snapshot is the part libvirt 10.0 does not make safe by itself: `snapshot-delete` blockcommits
 the snapshot into its parent, and a snapshot that is current, or is a parent of the current snapshot, can take a file
@@ -320,6 +326,48 @@ remaining snapshot's saved `<domain>` disk source with `qemu-img info --backing-
 resolved it refuses and reports why. Paths are compared whole, not by prefix, because overlay names nest. `qemu-img`
 is therefore required for external deletion, and the check is repeated for `children`/tree deletion before the first
 delete.
+**Reverting and stray overlays.** libvirt 12.2 rewrites a snapshot's own XML on an external memory revert: the disk
+gets a new `<disk>.<epoch>` overlay and a `snapshot='no'` cdrom gets an `<iso>.<epoch>` overlay next to its ISO (the
+live cdrom cannot be switched back while the guest runs, so a running VM keeps it until power-off). A revert to an
+older snapshot also discards the overlay of the state it leaves. Bosun never deletes by name or by "looks stale":
+before touching anything it collects every file the VM references (the live and inactive definitions, every
+snapshot's `<disks>` and embedded `<domain>`/`<inactiveDomain>`, every `<memory file>`, the files a running qemu has
+open from `domblklist`, and the whole backing chain of each with `qemu-img info --backing-chain -U --output=json`),
+compares files by device:inode, and keeps anything it cannot prove unreferenced. A file a snapshot still names is
+kept even when no definition names it, including a `<disks>` entry; the result says "Kept N overlay files that a
+snapshot still names." If a file the referenced set names is missing, nothing is deleted and the result names the
+missing files. The live overlay pair the current snapshot still names is kept even when libvirt discards it on the
+revert: a preservation hard link (never a rename) is taken before the revert and the pair is put back before the
+cleanup when the post-revert metadata still names it. Orphans are moved to `<folder>/.bosun-trash/<timestamp>/`, the
+check runs again (including the soft files that existed after the revert, so a moved one puts the whole batch back),
+and only then are they removed; files are never renamed and no hard link is made or broken. The trash manifest, the
+trash folder and the media state file are written through `sudo -n` when the service account is not root, so a
+root-owned VM folder works. A snapshot whose XML libvirt half-rewrote is repaired (a multi-line `<disk>`
+whose overlay is gone goes back to `snapshot='no'`) with `xmllint` when installed and a tested awk otherwise, and the
+result is validated before `snapshot-create --redefine`; a failed redefine leaves the snapshot as it is and says so.
+`delete_vm` with disks uses the same referenced set before `undefine` and removes only the VM's own files: a shared
+ISO, a disk outside the VM folder, a disk another domain uses, and a hard link of a file the VM still uses are kept
+and named with the reason. The media list resolves the live and inactive drives and every snapshot's embedded domain
+to the base media (the bottom of its backing chain), so a cdrom overlay next to the VM's ISO (a revert's
+`<iso>.<epoch>`) is removed when its backing chain ends in the VM's ISO and its name matches the overlay rule, even
+when the live source is already an overlay; the base ISO itself is never removed.
+
+**Experimental `media=eject`.** Off by default. With `media=eject` on `snapshot_create` or `snapshot_revert`, a cdrom
+with a file is ejected before the operation (`change-media <vm> <target> --eject --force --live --config`; a plain
+eject times out while the guest holds the tray) and the same file is put back afterwards (`--insert --config`, and
+`--live --config` when possible). The path is remembered in `.bosun-media-eject` in the VM folder, written and read
+through `sudo -n` when the service account is not root; the same state is used by the exit trap, so a later failure
+puts the disc back. A revert re-creates the cdrom on an overlay, so the tray is not empty and `--insert` fails; the
+trial then updates the media with `change-media … --update --force --live --config` (the form that works for the
+eject) and the result names the failed insert command, its error and the update; if the update also fails, the result
+names the file the drive now holds and the last virsh error. This is a trial and never runs unless asked.
+Ejecting needs `confirm_eject=yes` whenever a CD-ROM or ISO is attached: without it the script changes nothing and
+returns a warning that the action will EJECT THE CD-ROM and the guest will LOSE THE DISC, and that the disc is put
+back only on a best-effort basis. The same warning is in the `media` and `confirm_eject` descriptions and in both
+actions' confirmation dialogs (the manifest's confirm text is static, so it is worded for the eject case). With
+nothing attached, `media=eject` proceeds and says plainly that nothing was ejected. With `media=keep`,
+`confirm_eject` is ignored and nothing is ever ejected.
+
 Without `children`, an internal snapshot is deleted and its later snapshots are kept: libvirt reparents them, and an
 external snapshot with more than one child is refused with that reason. With `children` every descendant is removed
 deepest first (never `--children`, which external snapshots reject), so a chain is never left half-merged. Retention
@@ -756,8 +804,12 @@ not part of this package.
 Unraid ships libvirt but no `virt-install` and no storage pools, and its VM Manager keeps its own folders. On a host with
 `/etc/unraid-version` the package therefore:
 
-- reads `/boot/config/domain.cfg`: `DOMAINDIR` (default `/mnt/user/domains`) is where VMs and their disks live, `MEDIADIR`
-  (default `/mnt/user/isos`) is where installer ISOs are listed from; the RAM-backed `/var/lib/libvirt/images` is never used;
+- reads `/boot/config/domain.cfg`: `DOMAINDIR` (default `/mnt/user/domains`) is where VMs and their disks live, `ISODIR`
+  (default `/mnt/user/isos`) is the VM Manager's ISO share and the older `MEDIADIR` key is read too; ISOs are downloaded
+  into the ISO share and listed from it (and from `MEDIADIR` and `DOMAINDIR`); the RAM-backed `/var/lib/libvirt/images`
+  is never used;
+- gives a downloaded ISO the group `users` and mode `0644` through the same `sudo -n` path, so Unraid's VM Manager and
+  people using the share can read it (the worker applies it when the detached download finishes);
 - builds the domain XML itself (q35, OVMF with its NVRAM under `/etc/libvirt/qemu/nvram`, a `tpm-tis` swtpm device and the
   TPM firmware for Windows 11, a local VNC console) and adds Unraid's `<vmtemplate>` metadata, so Unraid's VM tab shows
   the VM as Linux, Windows 10 or Windows 11 with the right icon and opens it in its own editor (an "other" guest stays

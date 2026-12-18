@@ -625,3 +625,65 @@ describe('the stacks declaration (import from other tools)', () => {
     }
   });
 });
+describe('action post step (level 32)', () => {
+  const withPost = (post: unknown) => {
+    const s: any = dockerLike();
+    s.version = 2;
+    s.scripts = {
+      apply: {
+        as: 'service', timeoutSec: 10, linux: 'apply.sh',
+        params: {
+          ownershipMode: { type: 'string', values: ['auto', 'off', 'custom'], default: 'auto' },
+          ownerUser: { type: 'string', pattern: '^[A-Za-z0-9_.-]{0,32}$', default: '' },
+          jail: { type: 'string', pattern: '^/.*$', default: '/' },
+          wrote_as: { type: 'string', values: ['shell', 'service'], default: 'shell' },
+          write_user: { type: 'string', pattern: '^[^\\x00-\\x1f]{0,64}$', default: '' },
+          touched: { type: 'text', maxLength: 1000, maxLines: 10, default: '' },
+        },
+      },
+    };
+    s.actions.push({ id: 'write', label: 'Write', permission: 'dk.control', kind: 'script', variants: [{ script: 'apply', args: {} }], post });
+    return s;
+  };
+
+  it('accepts a service post step with settings and a condition', () => {
+    const post = {
+      script: 'apply', as: 'service', settings: ['ownershipMode', 'ownerUser'],
+      when: { field: 'config.ownershipMode', equals: 'custom' },
+    };
+    const parsed = ok(withPost(post));
+    expect(parsed.actions.find(a => a.id === 'write')?.post).toEqual(post);
+  });
+
+  it('keeps the post step out of the browser spec', () => {
+    const parsed = ok(withPost({ script: 'apply', as: 'service', settings: ['ownershipMode'] }));
+    const pub = publicSpec(parsed);
+    expect(pub.actions.find(a => a.id === 'write')).not.toHaveProperty('post');
+  });
+
+  it('refuses a post step that is not for a script or upload action', () => {
+    const s: any = dockerLike();
+    s.actions[0].post = { script: 'apply', as: 'service', settings: ['ownershipMode'] };
+    expect(validateWidgetSpec(s, PERMS).ok).toBe(false);
+  });
+
+  it('refuses a post script that is unknown, not a service script, or lacks the core parameters', () => {
+    expect(validateWidgetSpec(withPost({ script: 'nope', as: 'service', settings: ['ownershipMode'] }), PERMS).ok).toBe(false);
+    const shell: any = withPost({ script: 'apply', as: 'service', settings: ['ownershipMode'] });
+    shell.scripts.apply.as = 'shell';
+    expect(validateWidgetSpec(shell, PERMS).ok).toBe(false);
+    const noTouched: any = withPost({ script: 'apply', as: 'service', settings: ['ownershipMode'] });
+    delete noTouched.scripts.apply.params.touched;
+    expect(validateWidgetSpec(noTouched, PERMS).ok).toBe(false);
+  });
+
+  it('refuses a setting that is not a post parameter, a reserved one, or a duplicate', () => {
+    expect(validateWidgetSpec(withPost({ script: 'apply', as: 'service', settings: ['missing'] }), PERMS).ok).toBe(false);
+    expect(validateWidgetSpec(withPost({ script: 'apply', as: 'service', settings: ['jail'] }), PERMS).ok).toBe(false);
+    expect(validateWidgetSpec(withPost({ script: 'apply', as: 'service', settings: ['ownershipMode', 'ownershipMode'] }), PERMS).ok).toBe(false);
+  });
+
+  it('refuses as other than service', () => {
+    expect(validateWidgetSpec(withPost({ script: 'apply', as: 'shell', settings: ['ownershipMode'] }), PERMS).ok).toBe(false);
+  });
+});

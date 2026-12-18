@@ -188,8 +188,31 @@ export interface ActionSpec extends ActionCommandAliases {
   invalidates?: string[];
   /** A synchronous script action to run after this one succeeds, over a new connection (level 24). */
   followUp?: string;
+  /**
+   * Level 32: one more package script run after this action succeeded, as the service account. Its values come from
+   * the widget's stored settings (never from the request) and from the destination paths the action reported in its
+   * `touched` result array. A post failure is a warning on a successful action, never a failed write.
+   */
+  post?: PostSpec;
   /** The parameter that names the stack or container this action acts on (grants limited to one are checked against it). */
   target?: ResourceTarget;
+}
+
+/** The action-level post step (level 32). */
+export interface PostSpec {
+  /** A package script; it must run as the service account (`as: "service"`). */
+  script: string;
+  as: 'service';
+  /** Settings keys copied into the script's parameters of the same name, read server-side from the widget instance. */
+  settings: string[];
+  /**
+   * Run only when this condition holds, evaluated against `{ config: <the resolved settings>, server }` (the server row
+   * includes `os_type`, so a package can make a preset apply on one host type only). Missing settings take the post
+   * script parameter's default, so an older widget instance picks up the package's default without a migration.
+   * The script's `jail` parameter is the widget's stored `jail` setting when it has one, otherwise the action's own
+   * validated `jail` argument: a request cannot widen the boundary of the post step.
+   */
+  when?: Cond;
 }
 
 /** One labelled value. `bar` (a template that gives 0-100) draws a gauge under it; `when` hides it for data it does not match. */
@@ -646,12 +669,58 @@ function actionTail(raw: Obj, where: string): Validated<Pick<ActionSpec, 'when' 
   return { ok: true, value: { ...(when ? { when } : {}), ...(confirm ? { confirm } : {}), result, after, ...(invalidates ? { invalidates } : {}), ...(followUp ? { followUp } : {}) } };
 }
 
+/** The parameters core fills for a post script; the package may not map them from settings. */
+const POST_RESERVED = ['jail', 'wrote_as', 'write_user', 'touched'] as const;
+/** A widget setting key (camelCase is the usual style: `ownershipMode`, `bootAccess`). */
+const POST_SETTING_RE = /^[A-Za-z_][A-Za-z0-9_]{0,119}$/;
+
+function validatePost(raw: unknown, where: string, scripts: Record<string, ScriptSpec>): Validated<PostSpec> {
+  if (!isObj(raw)) return fail(`${where}: "post" must be an object`);
+  if (typeof raw.script !== 'string' || !(raw.script in scripts)) return fail(`${where}: "post.script" must name one of the package scripts`);
+  if (raw.as !== 'service') return fail(`${where}: "post.as" must be "service"`);
+  const script = scripts[raw.script];
+  if (script.as !== 'service') return fail(`${where}: the post script "${raw.script}" must run as the service account`);
+  if (!Array.isArray(raw.settings) || raw.settings.length < 1 || raw.settings.length > 20) {
+    return fail(`${where}: "post.settings" must list 1-20 setting keys`);
+  }
+  const settings: string[] = [];
+  for (const key of raw.settings) {
+    if (typeof key !== 'string' || !POST_SETTING_RE.test(key)) {
+      return fail(`${where}: "post.settings" entries must be setting keys such as "ownershipMode"`);
+    }
+    if ((POST_RESERVED as readonly string[]).includes(key)) return fail(`${where}: "post.settings" may not name the reserved parameter "${key}"`);
+    if (!(key in script.params)) return fail(`${where}: the post script "${raw.script}" has no parameter "${key}"`);
+    if (settings.includes(key)) return fail(`${where}: "post.settings" lists "${key}" twice`);
+    settings.push(key);
+  }
+  const jail = script.params.jail;
+  if (!jail || jail.type !== 'string') return fail(`${where}: the post script "${raw.script}" must declare a string parameter "jail"`);
+  const wrote = script.params.wrote_as;
+  if (!wrote || wrote.type !== 'string' || !wrote.values || !wrote.values.includes('shell') || !wrote.values.includes('service')) {
+    return fail(`${where}: the post script "${raw.script}" must declare "wrote_as" with the values "shell" and "service"`);
+  }
+  const writeUser = script.params.write_user;
+  if (!writeUser || writeUser.type !== 'string') return fail(`${where}: the post script "${raw.script}" must declare a string parameter "write_user"`);
+  const touched = script.params.touched;
+  if (!touched || touched.type !== 'text') return fail(`${where}: the post script "${raw.script}" must declare a text parameter "touched"`);
+  let when: Cond | undefined;
+  if (raw.when !== undefined) {
+    const c = cond(raw.when, `${where} "post.when"`);
+    if (!c.ok) return c;
+    when = c.value;
+  }
+  return { ok: true, value: { script: raw.script, as: 'service', settings, ...(when ? { when } : {}) } };
+}
+
 function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scripts: Record<string, ScriptSpec> }, credentialKinds: ReadonlySet<string> = new Set()): Validated<ActionSpec> {
   if (!isObj(raw)) return fail('each action must be an object');
   const id = typeof raw.id === 'string' ? raw.id : '';
   if (!ID_RE.test(id)) return fail(`action id "${id}" must be lowercase letters, digits and underscores`);
   const where = `action "${id}"`;
   if (raw.followUp !== undefined && raw.kind !== 'script') return fail(`${where}: "followUp" is only for a script action`);
+  if (raw.post !== undefined && raw.kind !== 'script' && raw.kind !== 'upload') {
+    return fail(`${where}: "post" is only for a script or upload action`);
+  }
   const label = text(raw.label, 60);
   if (!label) return fail(`${where}: a label is required (max 60 characters)`);
   const description = raw.description === undefined ? undefined : text(raw.description, 300);
@@ -750,6 +819,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
     if (raw.kind !== 'script') return fail(`${where}: a registry action needs "kind": "script"`);
     if (raw.variants !== undefined) return fail(`${where}: a registry action runs in Bosun and has no "variants"`);
     if (raw.job === true) return fail(`${where}: a registry action does not run as a job`);
+    if (raw.post !== undefined) return fail(`${where}: a registry action runs in Bosun and has no post step`);
     const sparams = actionParams(raw, where);
     if (!sparams.ok) return sparams;
     const stail = actionTail(raw, where);
@@ -868,6 +938,12 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
     if (!stail.ok) return stail;
     const starget = validateTarget(raw.target, where, Object.keys(sparams.value));
     if (!starget.ok) return fail(starget.error);
+    let post: PostSpec | undefined;
+    if (raw.post !== undefined) {
+      const p = validatePost(raw.post, where, v2.scripts);
+      if (!p.ok) return p;
+      post = p.value;
+    }
     return {
       ok: true,
       value: {
@@ -875,6 +951,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
         kind: raw.kind, stream: { script: raw.stream.script, maxBytes, timeoutSec: streamTimeout, ...(conflictExitCode !== undefined ? { conflictExitCode } : {}), ...(contentType ? { type: contentType } : {}), ...(raw.stream.disposition ? { disposition: raw.stream.disposition } : {}), ...(streamCsp ? { csp: streamCsp } : {}) },
         as: script.as, command: '', params: sparams.value, timeoutSec: script.timeoutSec,
         ...stail.value, result: 'none', after: 'none',
+        ...(post ? { post } : {}),
         ...(starget.value ? { target: starget.value } : {}),
       },
     };
@@ -910,6 +987,12 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
     if (raw.stores === 'config' && !configMap) return fail(`${where}: "stores": "config" needs a "configMap"`);
     const starget = validateTarget(raw.target, where, Object.keys(sparams.value));
     if (!starget.ok) return fail(starget.error);
+    let post: PostSpec | undefined;
+    if (raw.post !== undefined) {
+      const p = validatePost(raw.post, where, v2.scripts);
+      if (!p.ok) return p;
+      post = p.value;
+    }
     return {
       ok: true,
       value: {
@@ -917,6 +1000,7 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
         kind: 'script', as: v2.scripts[variants.value[0].script].as, command: '', params: sparams.value, timeoutSec: 30,
         variants: variants.value, ...(raw.job === true ? { job: true } : {}), ...(raw.stores === 'data' ? { stores: 'data' as const } : {}),
         ...(raw.stores === 'config' ? { stores: 'config' as const, configMap: configMap! } : {}), ...stail.value,
+        ...(post ? { post } : {}),
         ...(starget.value ? { target: starget.value } : {}),
       },
     };
@@ -1517,7 +1601,7 @@ export function fillTemplate(template: string, row: unknown): string {
  */
 export function publicSpec(spec: WidgetSpec): Omit<WidgetSpec, 'data' | 'actions' | 'scripts' | 'state' | 'lookups' | 'datasets'> & {
   data: { source: DataSpec['source'] };
-  actions: (Omit<ActionSpec, 'command' | 'commands' | 'as' | 'timeoutSec' | 'variants' | 'terminal' | keyof ActionCommandAliases> & { variants?: { when?: Cond }[]; terminal?: { ref: string; refPattern: string; session?: string } })[];
+  actions: (Omit<ActionSpec, 'command' | 'commands' | 'as' | 'timeoutSec' | 'variants' | 'terminal' | 'post' | keyof ActionCommandAliases> & { variants?: { when?: Cond }[]; terminal?: { ref: string; refPattern: string; session?: string } })[];
 } {
   // Scripts, the state probe, lookups and the arguments of script variants are never sent to the browser; it only
   // gets what it needs to draw the widget and to decide which actions to offer (a variant's condition).
@@ -1531,7 +1615,7 @@ export function publicSpec(spec: WidgetSpec): Omit<WidgetSpec, 'data' | 'actions
     data: { source: spec.data.source },
     actions: spec.actions.map(a => {
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
-      const { as, timeoutSec, variants, terminal, ...rest } = withoutCommandFields(a);
+      const { as, timeoutSec, variants, terminal, post, ...rest } = withoutCommandFields(a);
       return { ...rest, ...(variants ? { variants: variants.map(v => (v.when ? { when: v.when } : {})) } : {}), ...(terminal ? { terminal: { ref: terminal.ref, refPattern: terminal.refPattern, ...(terminal.session ? { session: terminal.session } : {}) } } : {}) };
     }),
   };

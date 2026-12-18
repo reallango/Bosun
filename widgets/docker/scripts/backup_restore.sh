@@ -483,18 +483,23 @@ BOSUN_AWK_END
 pin_stack() { # $1 = stack name; redeploys it with an extra override file, the user's compose file is left alone
   s=$1
 # Stack folders. On Unraid $HOME is RAM, so they live on the flash in Compose Manager's projects folder (small files only).
+# Only root can read and write the flash: there every file command of the folder goes through ufl, and compose runs as root
+# too, because the client has to read the compose file.
 SDIR=$HOME/bosun-stacks
-if [ -f /etc/unraid-version ] && [ -d /boot/config/plugins ]; then SDIR=/boot/config/plugins/compose.manager/projects; fi
+if [ -r "$UNRAID_VERSION_FILE" ] && uprv test -d "$UNRAID_BOOT/config/plugins" 2>/dev/null; then
+  SDIR=$UNRAID_BOOT/config/plugins/compose.manager/projects; UNRAID_FLASH=1
+fi
+  CD=$D; [ "$UNRAID_FLASH" != 1 ] || CD='sudo -n docker'
   DIR="$SDIR/$s"
-  [ -d "$DIR" ] || fail "the data was restored, but the stack $s was not created by Bosun, so its image cannot be pinned"
-  meta_get() { [ -f "$DIR/bosun.meta" ] || return 0; while IFS= read -r l; do case "$l" in "$1="*) printf '%s' "${l#*=}"; return 0 ;; esac; done < "$DIR/bosun.meta"; }
+  ufl test -d "$DIR" || fail "the data was restored, but the stack $s was not created by Bosun, so its image cannot be pinned"
+  meta_get() { ufl cat "$DIR/bosun.meta" 2>/dev/null | while IFS= read -r l; do case "$l" in "$1="*) printf '%s' "${l#*=}"; return 0 ;; esac; done; }
   if [ "$(meta_get source)" = git ]; then
     f=$(meta_get file)
     case "$f" in ''|/*|*..*|*[!A-Za-z0-9._/-]*) fail "the stored stack record of $s is damaged" ;; esac
     cf="$DIR/repo/$f"
-    if [ -L "$cf" ] || [ ! -f "$cf" ]; then fail "the data was restored, but the compose file of $s is missing or a link out of the checkout"; fi
+    if ufl test -L "$cf" || ! ufl test -f "$cf"; then fail "the data was restored, but the compose file of $s is missing or a link out of the checkout"; fi
   else cf="$DIR/compose.yaml"; fi
-  [ -f "$cf" ] || fail "the data was restored, but the compose file of $s is missing"
+  ufl test -f "$cf" || fail "the data was restored, but the compose file of $s is missing"
   pd=$(dirname "$cf")
   { printf 'services:\n'; found=0
     while IFS='	' read -r c svc ref ver; do
@@ -506,19 +511,19 @@ if [ -f /etc/unraid-version ] && [ -d /boot/config/plugins ]; then SDIR=/boot/co
     [ "$found" -eq 1 ] || fail 'the backup recorded no image version for this stack'
   } > "$tmp/pin.yaml" || fail 'the pin override could not be written'
   pinf="$DIR/compose.backup-pin.yaml"
-  [ ! -f "$pinf" ] || cp "$pinf" "$pinf.bak-$(now_stamp)" 2>/dev/null
-  cp "$tmp/pin.yaml" "$pinf" || fail 'the pin override could not be written'
+  if ufl test -f "$pinf" 2>/dev/null; then ufl cp "$pinf" "$pinf.bak-$(now_stamp)" 2>/dev/null; fi
+  ufl_write "$pinf" < "$tmp/pin.yaml" || fail 'the pin override could not be written'
   set -- compose -p "$s" --project-directory "$pd" -f "$cf"
-  [ ! -f "$DIR/compose.override.yaml" ] || set -- "$@" -f "$DIR/compose.override.yaml"
+  ufl test -f "$DIR/compose.override.yaml" && set -- "$@" -f "$DIR/compose.override.yaml"
   set -- "$@" -f "$pinf"
-  [ ! -f "$DIR/.env" ] || set -- "$@" --env-file "$DIR/.env"
+  ufl test -f "$DIR/.env" && set -- "$@" --env-file "$DIR/.env"
   set -- "$@" up -d --remove-orphans
-  if ! $D "$@" >/dev/null 2>"$tmp/err"; then
+  if ! $CD "$@" >/dev/null 2>"$tmp/err"; then
     set -- compose -p "$s" --project-directory "$pd" -f "$cf"
-    [ ! -f "$DIR/compose.override.yaml" ] || set -- "$@" -f "$DIR/compose.override.yaml"
-    [ ! -f "$DIR/.env" ] || set -- "$@" --env-file "$DIR/.env"
+    ufl test -f "$DIR/compose.override.yaml" && set -- "$@" -f "$DIR/compose.override.yaml"
+    ufl test -f "$DIR/.env" && set -- "$@" --env-file "$DIR/.env"
     set -- "$@" up -d --remove-orphans
-    $D "$@" >/dev/null 2>&1
+    $CD "$@" >/dev/null 2>&1
     fail "the data was restored, but the stack could not be redeployed on the pinned image: $(lastline "$tmp/err")"
   fi
   echo "[step] $s now runs the images from the backup (see $pinf; delete it and redeploy to undo)"

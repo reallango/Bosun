@@ -46,7 +46,7 @@ const TEST_ROOT = (() => {
 })();
 
 /** A PATH with the shell tools the scripts use and only the VM tools a test stubs, so the host's own tools never count. */
-const BASE_TOOLS = ['sh', 'sed', 'grep', 'cut', 'tr', 'date', 'head', 'tail', 'wc', 'ps', 'cat', 'env', 'mktemp', 'rm', 'awk', 'mkdir', 'rmdir', 'basename', 'dirname', 'find', 'sleep', 'chmod', 'nohup', 'id', 'stat', 'sha256sum', 'sha512sum', 'install', 'cp', 'mv', 'sort'];
+const BASE_TOOLS = ['sh', 'sed', 'grep', 'cut', 'tr', 'date', 'head', 'tail', 'wc', 'ps', 'cat', 'env', 'mktemp', 'rm', 'awk', 'mkdir', 'rmdir', 'basename', 'dirname', 'find', 'sleep', 'chmod', 'nohup', 'id', 'stat', 'sha256sum', 'sha512sum', 'install', 'cp', 'mv', 'sort', 'cmp', 'ln'];
 function fakePath(stubs: Record<string, string> = {}): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-path-'));
   for (const tool of BASE_TOOLS) {
@@ -69,11 +69,11 @@ function fakePath(stubs: Record<string, string> = {}): string {
   return dir;
 }
 
-function runScript(name: string, params: Record<string, string> = {}, stubs: Record<string, string> = {}) {
+function runScript(name: string, params: Record<string, string> = {}, stubs: Record<string, string> = {}, extraEnv: Record<string, string> = {}) {
   const inv = buildScriptInvocation('linux', composed(name), params);
   return spawnSync('sh', ['-c', inv.command], {
     input: inv.stdin, encoding: 'utf8', timeout: 30_000,
-    env: { ...process.env, PATH: fakePath(stubs), HOME: os.tmpdir(), BOSUN_TEST_ROOT: TEST_ROOT },
+    env: { ...process.env, PATH: fakePath(stubs), HOME: os.tmpdir(), BOSUN_TEST_ROOT: TEST_ROOT, ...extraEnv },
   });
 }
 
@@ -86,10 +86,31 @@ function composedWith(name: string, extra: string[]): string {
 }
 
 /** Run a small shell snippet with the same fake PATH as the package scripts (for a pure function of a fragment). */
-function runSh(snippet: string, stubs: Record<string, string> = {}, input = '') {
+function runSh(snippet: string, stubs: Record<string, string> = {}, input = '', extraEnv: Record<string, string> = {}) {
   return spawnSync('sh', ['-c', snippet], {
-    input, encoding: 'utf8', timeout: 30_000, env: { ...process.env, PATH: fakePath(stubs), HOME: os.tmpdir(), BOSUN_TEST_ROOT: TEST_ROOT },
+    input, encoding: 'utf8', timeout: 30_000,
+    env: { ...process.env, PATH: fakePath(stubs), HOME: os.tmpdir(), BOSUN_TEST_ROOT: TEST_ROOT, ...extraEnv },
   });
+}
+
+/** A fake Unraid root: /etc/unraid-version and the VM Manager's domain.cfg with its folders, all under the root. */
+function unraidRoot(opts: { iso?: string; media?: string; domains?: string } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-unraid-'));
+  fs.mkdirSync(path.join(root, 'etc'), { recursive: true });
+  fs.writeFileSync(path.join(root, 'etc/unraid-version'), 'version="7.4.1"\n');
+  fs.mkdirSync(path.join(root, 'boot/config'), { recursive: true });
+  const domains = opts.domains ?? path.join(root, 'mnt/user/domains');
+  const media = opts.media ?? path.join(root, 'mnt/user/media');
+  const iso = opts.iso ?? path.join(root, 'mnt/user/isos');
+  for (const d of [domains, media, iso]) fs.mkdirSync(d, { recursive: true });
+  fs.writeFileSync(path.join(root, 'boot/config/domain.cfg'), [
+    'SERVICE="enable"',
+    `DOMAINDIR="${domains}"`,
+    `MEDIADIR="${media}"`,
+    `ISODIR="${iso}"`,
+    '',
+  ].join('\n'));
+  return { root, domains, media, iso };
 }
 
 const VIRSH_OK = `#!/bin/sh
@@ -196,12 +217,12 @@ describe('the vm package manifest', () => {
   const actions = spec?.actions ?? [];
   const action = (id: string) => actions.find(a => a.id === id);
 
-  it('validates, is version 0.13.0 for widget API level 29, and declares its permissions', () => {
+  it('validates, is version 0.13.4 for widget API level 29, and declares its permissions', () => {
     expect(errors).toEqual([]);
     expect(packages).toHaveLength(1);
     const m = packages[0].manifest;
     expect(m.id).toBe('vm');
-    expect(m.version).toBe('0.13.0');
+    expect(m.version).toBe('0.13.6');
     expect(m.requires?.api).toBe(29);
     expect(m.permissions.map(p => [p.id, p.defaultLevel])).toEqual([
       ['vm.view', 'viewer'], ['vm.scan', 'operator'], ['vm.control', 'operator'], ['vm.force', 'admin'], ['vm.snapshot', 'operator'],
@@ -472,6 +493,18 @@ function Invoke-CimMethod {
       { field: 'revertible', equals: true },
     ] });
     expect(action('snapshot_delete')?.confirm?.destructive).toBe(true);
+    for (const id of ['snapshot_create', 'snapshot_revert']) {
+      const a = action(id)!;
+      expect(a.params.media).toMatchObject({ type: 'string', default: 'keep', values: ['keep', 'eject'] });
+      expect(a.params.media.description).toContain('EJECT THE CD-ROM');
+      expect(a.params.media.description).toContain('LOSE THE DISC');
+      expect(a.params.confirm_eject).toMatchObject({ type: 'string', default: 'no', values: ['yes', 'no'] });
+      expect(a.params.confirm_eject.description).toContain('confirm_eject=yes');
+      expect(a.confirm?.destructive).toBe(true);
+      expect(a.confirm?.text).toContain('EJECT THE CD-ROM');
+      expect(a.confirm?.text).toContain('LOSE THE DISC');
+    }
+
     expect(action('snapshot_delete_tree')?.confirm?.destructive).toBe(true);
     expect((action('snapshot_delete_tree')?.variants as Array<{ args?: Record<string, string> }>)[0].args)
       .toEqual({ children: 'literal:true' });
@@ -768,6 +801,7 @@ case "$*" in
   *net-list*) echo default; exit 0 ;;
   *pool-list*) echo default; exit 0 ;;
   *pool-dumpxml*) echo "<pool><path>$BOSUN_TEST_ROOT/var/lib/libvirt/images</path></pool>"; exit 0 ;;
+  *"list --all --name"*) echo "${name}"; exit 0 ;;
   *"list --all"*) echo " Id Name"; exit 0 ;;
   *dominfo*) exit 1 ;;
   *domname*) echo "${name}"; exit 0 ;;
@@ -799,6 +833,7 @@ case "$*" in
   *"pool-dumpxml lab"*) echo "<pool><path>${poolPath}</path></pool>"; exit 0 ;;
   *"pool-destroy lab"*) exit 0 ;;
   *"pool-undefine lab"*) exit 0 ;;
+  *"list --all --name"*) echo lab; exit 0 ;;
   *"list --all"*) exit 0 ;;
   *dominfo*) exit 1 ;;
   *domname*) echo lab; exit 0 ;;
@@ -822,6 +857,7 @@ case "$*" in
   *"pool-dumpxml boot"*) echo "<pool><path>$BOSUN_TEST_ROOT/var/lib/libvirt/boot</path></pool>"; exit 0 ;;
   *"pool-dumpxml images"*) echo "<pool><path>$BOSUN_TEST_ROOT/var/lib/libvirt/images</path></pool>"; exit 0 ;;
   *"net-list"*) echo default; exit 0 ;;
+  *"list --all --name"*) echo lab; exit 0 ;;
   *"list --all"*) exit 0 ;;
   *dominfo*) exit 1 ;;
   *domname*) echo lab; exit 0 ;;
@@ -1163,7 +1199,7 @@ esac
       id: '11111111-1111-4111-8111-111111111111', typed_name: 'lab', force: 'false', delete_disks: 'true', access: 'direct',
     }, { virsh: virshStub('shut off') });
     expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout).toContain('notfile.qcow2 (not a regular file)');
+    expect(r.stdout).toContain(`Kept ${notFile} because it is not a regular file.`);
   });
 
   it('finds ISOs through sudo when the pool folder is root-owned', () => {
@@ -1213,7 +1249,7 @@ exec /usr/bin/id "$@"
       id: '11111111-1111-4111-8111-111111111111', typed_name: 'lab', force: 'false', delete_disks: 'true', access: 'direct',
     }, { virsh: virshStub('shut off'), sudo, id, test: testStub });
     expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout).toContain('removed 1 disk(s)');
+    expect(r.stdout).toContain('Removed 1 file.');
     expect(fs.existsSync(disk)).toBe(false);
     const calls = readLog('sudo.log');
     expect(calls).toContain('sudo test -f');
@@ -1303,7 +1339,7 @@ exit 1
       id: '11111111-1111-4111-8111-111111111111', typed_name: 'lab', force: 'false', delete_disks: 'true', access: 'direct',
     }, { virsh: imagePoolsVirshStub() });
     expect(r.status, r.stderr).toBe(0);
-    expect(r.stdout).toContain('removed 1 disk(s)');
+    expect(r.stdout).toContain('Removed 1 file.');
     expect(fs.existsSync(disk)).toBe(false);
   });
 
@@ -1356,6 +1392,64 @@ exit 0
     expect(r.status, r.stderr).toBe(0);
     expect(r.stdout).toContain('DONE');
     expect(fs.readFileSync(path.join(imageDir, 'x.iso'), 'utf8')).toBe(content);
+  });
+
+  it('saves an ISO into the Unraid ISO share as users 0644, never into the RAM-backed image folder', () => {
+    clear();
+    const unraid = unraidRoot();
+    const content = 'unraid iso';
+    const sha = createHash('sha256').update(content).digest('hex');
+    const curlStub = `#!/bin/sh
+out=''
+head=0
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out="$2"; shift 2 ;;
+    -sIL) head=1; shift ;;
+    *) shift ;;
+  esac
+done
+if [ "$head" = 1 ]; then echo 'Content-Length: 10'; exit 0; fi
+printf '%s' '${content}' > "$out"
+exit 0
+`;
+    const r = runScript('download-iso.sh', {
+      url: 'https://example.com/u.iso', filename: 'u.iso', sha256: sha, size_bytes: '',
+    }, { curl: curlStub }, { BOSUN_TEST_ROOT: unraid.root });
+    expect(r.status, r.stderr).toBe(0);
+    expect(r.stdout).toContain('DONE');
+    const dest = path.join(unraid.iso, 'u.iso');
+    expect(fs.readFileSync(dest, 'utf8')).toBe(content);
+    expect(fs.statSync(dest).mode & 0o777).toBe(0o644);
+    expect(fs.existsSync(path.join(unraid.root, 'var/lib/libvirt/images/u.iso'))).toBe(false);
+  });
+
+  it('falls back to /mnt/user/isos when the Unraid ISO folder is unset or missing', () => {
+    const unraid = unraidRoot();
+    const snippet = `. ${path.join(vmDir, 'scripts/lib/common.sh')}; . ${path.join(vmDir, 'scripts/lib/libvirt_manage.sh')}; lv_unraid_isodir`;
+    const missing = path.join(unraid.root, 'mnt/user/gone');
+    const r = runSh(snippet, {}, '', { BOSUN_TEST_ROOT: unraid.root });
+    expect(r.stdout.trim()).toBe(unraid.iso);
+    fs.writeFileSync(path.join(unraid.root, 'boot/config/domain.cfg'), `SERVICE="enable"\nDOMAINDIR="${unraid.domains}"\nMEDIADIR="${unraid.media}"\n`);
+    expect(runSh(snippet, {}, '', { BOSUN_TEST_ROOT: unraid.root }).stdout.trim()).toBe(unraid.media);
+    fs.writeFileSync(path.join(unraid.root, 'boot/config/domain.cfg'), `SERVICE="enable"\nDOMAINDIR="${unraid.domains}"\nMEDIADIR="${unraid.media}"\nISODIR="${missing}"\n`);
+    const fb = runSh(snippet, {}, '', { BOSUN_TEST_ROOT: unraid.root });
+    expect(fb.stdout.trim()).toBe('/mnt/user/isos');
+  });
+
+  it('lists ISOs from the Unraid ISO share and the older media folder', () => {
+    clear();
+    const unraid = unraidRoot();
+    fs.writeFileSync(path.join(unraid.iso, 'a.iso'), 'a');
+    fs.writeFileSync(path.join(unraid.media, 'b.ISO'), 'bb');
+    const ipStub = '#!/bin/sh\necho "5: br0: <BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 qdisc noqueue state UP mode DEFAULT group default qlen 1000"\n';
+    const r = runScript('inventory.sh', { access: 'direct' },
+      { virsh: virshStub('shut off'), ip: ipStub, swtpm: swtpmStub }, { BOSUN_TEST_ROOT: unraid.root });
+    expect(r.status, r.stderr).toBe(0);
+    const doc = JSON.parse(r.stdout.trim());
+    expect(doc.unraid).toBe(true);
+    expect(doc.isos.map((x: { name: string }) => x.name).sort()).toEqual(['a.iso', 'b.ISO']);
+    expect(doc.vm_path).toBe(unraid.domains);
   });
 });
 
@@ -2185,10 +2279,14 @@ function snapshotVirsh(opts: { version?: string; state?: StubSnapshot[]; domXml?
   const domXml = opts.domXml ?? QCOW2_XML;
   const domState = opts.domState ?? 'running';
   const snapState = /shut|off/i.test(domState) ? 'shutoff' : (/paused/i.test(domState) ? 'paused' : 'running');
+  const snapDir = path.join(dir, 'snapxml');
+  fs.mkdirSync(snapDir, { recursive: true });
   const body = `#!/bin/sh
 STATE='${stateFile}'
 LOG='${log}'
 DISK='${disk}'
+DISKBASE='${disk.replace(/\.qcow2$/, '')}'
+SNAPDIR='${snapDir}'
 echo "virsh $*" >> "$LOG"
 if [ "$1" = "-c" ]; then shift 2; fi
 cmd=$1
@@ -2238,13 +2336,14 @@ case "$cmd" in
     exit 0 ;;
   snapshot-dumpxml)
     id=$1; name=$2
-    awk -F'|' -v n="$name" -v disk="$DISK" '$1 == n {
+    if [ -f "$SNAPDIR/$name.xml" ]; then cat "$SNAPDIR/$name.xml"; exit 0; fi
+    awk -F'|' -v n="$name" -v disk="$DISK" -v base="$DISKBASE" '$1 == n {
       printf "<domainsnapshot>\\n<name>%s</name>\\n<description>%s</description>\\n<creationTime>%s</creationTime>\\n", $1, $2, $3
       if ($4 != "") printf "<parent>\\n<name>%s</name>\\n</parent>\\n", $4
-      if ($8 == "true" && $5 == "external") printf "<memory snapshot=\\047external\\047 file=\\047%s.%s.mem\\047/>\\n", disk, $1
+      if ($8 == "true" && $5 == "external") printf "<memory snapshot=\\047external\\047 file=\\047%s.%s.mem\\047/>\\n", base, $1
       else if ($8 == "true") printf "<memory snapshot=\\047internal\\047/>\\n"
       else printf "<memory snapshot=\\047no\\047/>\\n"
-      if ($5 == "external") printf "<disks>\\n<disk type=\\047file\\047 device=\\047disk\\047><source file=\\047%s.%s.qcow2\\047/></disk>\\n</disks>\\n", disk, $1
+      if ($5 == "external") printf "<disks>\\n<disk type=\\047file\\047 device=\\047disk\\047><source file=\\047%s.%s.qcow2\\047/></disk>\\n</disks>\\n", base, $1
       else printf "<disks>\\n<disk type=\\047file\\047 device=\\047disk\\047><source file=\\047%s\\047/></disk>\\n</disks>\\n", disk
       printf "</domainsnapshot>\\n"; exit
     }' "$STATE"
@@ -2279,6 +2378,7 @@ case "$cmd" in
     parent=$(sed -n '/<parent>/,/<\\/parent>/s:.*<name>\\([^<]*\\)</name>.*:\\1:p' "$xml" | head -n 1)
     cur=no; for a in "$@"; do [ "$a" = "--current" ] && cur=yes; done
     now=$(date +%s)
+    cp "$xml" "$SNAPDIR/$name.xml"
     awk -F'|' -v n="$name" -v d="$desc" -v p="$parent" -v c="$cur" -v now="$now" '
       BEGIN { OFS="|"; found=0 }
       $1 == n { $2=d; $4=p; $7=c; print; found=1; next }
@@ -2308,6 +2408,8 @@ function chainVirsh(disk: string, initial: string[] = []) {
   const domStateFile = path.join(dir, 'domstate');
   const log = path.join(dir, 'calls');
   fs.writeFileSync(disk, '');
+  const loader = path.join(dir, 'OVMF_CODE.fd');
+  fs.writeFileSync(loader, '');
   fs.writeFileSync(domainFile, disk);
   fs.writeFileSync(domStateFile, 'shut off');
   fs.writeFileSync(stateFile, initial.length ? initial.join('\n') + '\n' : '');
@@ -2340,7 +2442,7 @@ case "$cmd" in
     active=$(cat "$DOMAIN")
     cat <<XML
 <domain type='kvm'>
-  <os><loader type='pflash'>/usr/share/OVMF/OVMF_CODE.fd</loader></os>
+  <os><loader type='pflash'>${loader}</loader></os>
   <devices>
     <disk type='file' device='disk'><driver name='qemu' type='qcow2'/><source file='$active'/><target dev='vda'/></disk>
   </devices>
@@ -2511,8 +2613,56 @@ describe('vm snapshots (libvirt)', () => {
     expect(creates).toHaveLength(1);
     expect(creates[0]).not.toContain('--disk-only');
     expect(creates[0]).not.toContain('--atomic');
-    expect(creates[0]).toContain('--diskspec vda,file=/var/lib/libvirt/images/web.qcow2.test2.qcow2,snapshot=external');
-    expect(creates[0]).toContain('--memspec file=/var/lib/libvirt/images/web.qcow2.test2.mem,snapshot=external');
+    expect(creates[0]).toContain('--diskspec vda,file=/var/lib/libvirt/images/web.test2.qcow2,snapshot=external');
+    expect(creates[0]).toContain('--memspec file=/var/lib/libvirt/images/web.test2.mem,snapshot=external');
+  });
+
+  it('keeps a cdrom out of the snapshot and names the disk overlay <vdisk>.<snapshot>.qcow2', () => {
+    const cdromXml = `<domain><os><loader type='pflash'>/usr/share/OVMF/OVMF_CODE.fd</loader></os><devices>
+      <disk type='file' device='disk'><driver name='qemu' type='qcow2'/><source file='/var/lib/libvirt/images/vdisk1.qcow2'/><target dev='vda' bus='virtio'/></disk>
+      <disk type='file' device='cdrom'><driver name='qemu' type='raw'/><source file='/mnt/user/isos/alpine-virt.iso'/><target dev='sda' bus='sata'/><readonly/></disk>
+    </devices></domain>`;
+    const { stub, log } = snapshotVirsh({ domXml: cdromXml, diskPath: '/var/lib/libvirt/images/vdisk1.qcow2' });
+    const r = runScript('snapshot-create.sh', {
+      backend: 'libvirt', id: UUID_A, name: 'snap1', description: '', memory: 'true', keep_last: '', access: '',
+    }, { virsh: stub });
+    expect(r.status, r.stderr).toBe(0);
+    const creates = fs.readFileSync(log, 'utf8').split('\n').filter(l => l.includes('snapshot-create-as'));
+    expect(creates).toHaveLength(1);
+    expect(creates[0]).toContain('--diskspec vda,file=/var/lib/libvirt/images/vdisk1.snap1.qcow2,snapshot=external');
+    expect(creates[0]).toContain('--diskspec sda,snapshot=no');
+    expect(creates[0]).not.toContain('sda,file=');
+    expect(creates[0]).toContain('--memspec file=/var/lib/libvirt/images/vdisk1.snap1.mem,snapshot=external');
+  });
+
+  it('gives the overlays it creates on Unraid to root:users mode 0660, and nothing off Unraid', () => {
+    const unraid = unraidRoot();
+    const ownerStubs = (root: string) => ({
+      chown: `#!/bin/sh\nprintf '%s\\n' "$*" >> "${root}/chown.log"\n`,
+      chmod: `#!/bin/sh\nprintf '%s\\n' "$*" >> "${root}/chmod.log"\n`,
+    });
+    const { stub } = snapshotVirsh({ domXml: PFLASH_XML });
+    const r = runScript('snapshot-create.sh', {
+      backend: 'libvirt', id: UUID_A, name: 's1', description: '', memory: 'true', keep_last: '', access: '',
+    }, { virsh: stub, ...ownerStubs(unraid.root) }, { BOSUN_TEST_ROOT: unraid.root });
+    expect(r.status, r.stderr).toBe(0);
+    const chown = fs.readFileSync(path.join(unraid.root, 'chown.log'), 'utf8').trim().split('\n');
+    expect(chown).toEqual([
+      'root:users /var/lib/libvirt/images/web.s1.qcow2',
+      'root:users /var/lib/libvirt/images/web.s1.mem',
+    ]);
+    const chmod = fs.readFileSync(path.join(unraid.root, 'chmod.log'), 'utf8').trim().split('\n');
+    expect(chmod).toEqual([
+      '0660 /var/lib/libvirt/images/web.s1.qcow2',
+      '0660 /var/lib/libvirt/images/web.s1.mem',
+    ]);
+
+    const plain = snapshotVirsh({ domXml: PFLASH_XML });
+    const off = runScript('snapshot-create.sh', {
+      backend: 'libvirt', id: UUID_A, name: 's2', description: '', memory: 'true', keep_last: '', access: '',
+    }, { virsh: plain.stub, ...ownerStubs(unraid.root) });
+    expect(off.status, off.stderr).toBe(0);
+    expect(fs.readFileSync(path.join(unraid.root, 'chown.log'), 'utf8')).not.toContain('web.s2');
   });
 
   it('uses an external snapshot for a raw disk and says why', () => {
@@ -2602,8 +2752,8 @@ describe('vm snapshots (libvirt)', () => {
   it('removes the overlay files of a Bosun external snapshot after deleting it', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vm-overlay-'));
     const disk = path.join(dir, 'web.qcow2');
-    const overlay = `${disk}.snap1.qcow2`;
-    const memory = `${disk}.snap1.mem`;
+    const overlay = path.join(dir, 'web.snap1.qcow2');
+    const memory = path.join(dir, 'web.snap1.mem');
     fs.writeFileSync(overlay, 'overlay');
     fs.writeFileSync(memory, 'memory');
     const { stub } = snapshotVirsh({
@@ -4935,6 +5085,7 @@ echo "$*" >> "$BOSUN_TEST_ROOT/virsh.log"
 case "$*" in
   *net-list*) echo default; exit 0 ;;
   *pool-list*) exit 0 ;;
+  *"list --all --name"*) echo "${name}"; exit 0 ;;
   *"list --all"*) echo " Id Name"; exit 0 ;;
   *dominfo*) exit 1 ;;
   *domname*) echo "${name}"; exit 0 ;;

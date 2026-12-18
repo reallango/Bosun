@@ -13,7 +13,8 @@ src=$CHECKED
 refuse_destructive "$src" || die "$ERR"
 check_dest "$(dirname -- "$src")/$to" || die "$ERR"
 dest=$CHECKED
-[ "$src" = "$dest" ] && { printf '{"ok":true,"path":%s,"message":%s}\n' "$(json_str "$dest")" "$(json_str "Renamed to ${dest##*/}")"; exit 0; }
+[ "$src" = "$dest" ] && { touched_add "$dest"; printf '{"ok":true,"path":%s,"touched":[%s],"message":%s}\n' "$(json_str "$dest")" "$touched" "$(json_str "Renamed to ${dest##*/}")"; exit 0; }
 if [ -e "$dest" ] || [ -L "$dest" ]; then die "a file or folder with that name exists"; fi
 priv mv -- "$src" "$dest" || die "cannot rename the item"
-printf '{"ok":true,"path":%s,"message":%s}\n' "$(json_str "$dest")" "$(json_str "Renamed to ${dest##*/}")"
+touched_add "$dest"
+printf '{"ok":true,"path":%s,"touched":[%s],"message":%s}\n' "$(json_str "$dest")" "$touched" "$(json_str "Renamed to ${dest##*/}")"

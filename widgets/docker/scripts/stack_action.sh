@@ -59,24 +59,29 @@ case "$op" in
   *) fail 'op must be up, down, restart, pull, update, stop, start, guard_up, retag, update_images or detach_up' ;;
 esac
 case "$HOME" in /*) ;; *) fail 'HOME is not set' ;; esac
+# Stack folders. On Unraid $HOME is RAM, so they live on the flash in Compose Manager's projects folder (small files only).
+# Only root can read and write the flash: there every file command of the folder goes through ufl, and compose runs as root
+# too, because the client has to read the compose file.
+SDIR=$HOME/bosun-stacks
+if [ -r "$UNRAID_VERSION_FILE" ] && uprv test -d "$UNRAID_BOOT/config/plugins" 2>/dev/null; then
+  SDIR=$UNRAID_BOOT/config/plugins/compose.manager/projects; UNRAID_FLASH=1
+fi
 D=docker; $D ps >/dev/null 2>&1 || { command -v sudo >/dev/null 2>&1 && sudo -n docker ps >/dev/null 2>&1 && D='sudo -n docker'; }
 $D ps >/dev/null 2>&1 || { echo 'ERROR: Docker is not available to this account'; exit 0; }
 $D compose version >/dev/null 2>&1 || fail 'Docker Compose (the docker compose plugin) is not installed on this host'
-# Stack folders. On Unraid $HOME is RAM, so they live on the flash in Compose Manager's projects folder (small files only).
-SDIR=$HOME/bosun-stacks
-if [ -f /etc/unraid-version ] && [ -d /boot/config/plugins ]; then SDIR=/boot/config/plugins/compose.manager/projects; fi
+[ "$UNRAID_FLASH" != 1 ] || D='sudo -n docker'
 DIR="$SDIR/$name"
-meta_get() { [ -f "$DIR/bosun.meta" ] || return 0; while IFS= read -r l; do case "$l" in "$1="*) printf '%s' "${l#*=}"; return 0 ;; esac; done < "$DIR/bosun.meta"; }
+meta_get() { ufl cat "$DIR/bosun.meta" 2>/dev/null | while IFS= read -r l; do case "$l" in "$1="*) printf '%s' "${l#*=}"; return 0 ;; esac; done; }
 CF=''; PD=''; EF=''
-if [ -d "$DIR" ]; then
+if ufl test -d "$DIR" 2>/dev/null; then
   if [ "$(meta_get source)" = git ]; then
     f=$(meta_get file)
     case "$f" in ''|/*|*..*|*[!A-Za-z0-9._/-]*) fail 'the stored stack record is damaged' ;; esac
     CF="$DIR/repo/$f"
   else CF="$DIR/compose.yaml"; fi
-  [ -f "$CF" ] || fail "the compose file of the stack $name is missing"
+  ufl test -f "$CF" || fail "the compose file of the stack $name is missing"
   PD=$(dirname "$CF")
-  [ ! -f "$DIR/.env" ] || EF="$DIR/.env"
+  ufl test -f "$DIR/.env" && EF="$DIR/.env"
 else
   case "$op" in up|pull|update|guard_up|retag|update_images|detach_up) fail "the stack $name was not created by Bosun (no stored compose file), so $op is not possible; import it first" ;; esac
 fi
@@ -98,7 +103,7 @@ trap 'rm -f "$errf"; rm -rf "$LOCK"' EXIT
 
 lastline() { tr -d '\r' < "$errf" | sed '/^$/d' | tail -n 3 | tr '\n' ' ' | cut -c1-400; }
 # the override file of a stack deployed with overrides (ports, volumes, networks, container name) belongs to every operation
-OF=''; [ -z "$CF" ] || [ ! -f "$DIR/compose.override.yaml" ] || OF="$DIR/compose.override.yaml"
+OF=''; if [ -n "$CF" ] && ufl test -f "$DIR/compose.override.yaml" 2>/dev/null; then OF="$DIR/compose.override.yaml"; fi
 dc() { # the compose file, the override file when there is one, the .env file when there is one
   if [ -z "$CF" ]; then $D compose -p "$name" "$@"
   elif [ -n "$EF" ] && [ -n "$OF" ]; then $D compose -p "$name" --project-directory "$PD" -f "$CF" -f "$OF" --env-file "$EF" "$@"
@@ -457,22 +462,19 @@ if [ "$op" = update ] && [ "$(meta_get source)" = git ]; then
   ub=$(meta_get branch)
   case "$ub" in ''|*[!A-Za-z0-9._/-]*) fail 'the stored stack record is damaged' ;; esac
   command -v git >/dev/null 2>&1 || fail 'git is not installed on this host'
-  [ -d "$DIR/repo/.git" ] || fail "the stored checkout of the stack $name is missing"
-  prev=$(git -C "$DIR/repo" rev-parse HEAD 2>/dev/null) || fail "the stored checkout of the stack $name is damaged"
+  ufl test -d "$DIR/repo/.git" || fail "the stored checkout of the stack $name is missing"
+  prev=$(ugit -C "$DIR/repo" rev-parse HEAD 2>/dev/null) || fail "the stored checkout of the stack $name is damaged"
   echo '[step] Fetching the latest source'
   # the Git access credential Bosun resolved for the stored repository, as for a deployment
   ur=$(meta_get repo)
   case "$ur" in https://*) git_auth "$ur" ;; esac   # (an older record without the address: fetched without a credential)
-  ( export GIT_TERMINAL_PROMPT=0 GIT_ALLOW_PROTOCOL=https GIT_LFS_SKIP_SMUDGE=1 GIT_ASKPASS=/bin/true
-    if [ -n "$AUTH" ]; then
-      export GIT_CONFIG_COUNT=2 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="$AUTH" GIT_CONFIG_KEY_1=http.followRedirects GIT_CONFIG_VALUE_1=false
-    fi
-    git -c core.hooksPath=/dev/null -C "$DIR/repo" fetch --depth 1 origin "$ub" >/dev/null 2>"$errf" < /dev/null \
-      && git -c core.hooksPath=/dev/null -C "$DIR/repo" reset --hard FETCH_HEAD >/dev/null 2>>"$errf" < /dev/null ) \
+  GENV='GIT_LFS_SKIP_SMUDGE=1 GIT_ASKPASS=/bin/true'
+  ( ugit -c core.hooksPath=/dev/null -C "$DIR/repo" fetch --depth 1 origin "$ub" >/dev/null 2>"$errf" < /dev/null \
+      && ugit -c core.hooksPath=/dev/null -C "$DIR/repo" reset --hard FETCH_HEAD >/dev/null 2>>"$errf" < /dev/null ) \
     || fail "fetching the source failed (for a private repository, add a Git access credential on the Docker widget's Manage page): $(lastline)"
-  AUTH=''
-  restore() { git -C "$DIR/repo" reset --hard "$prev" >/dev/null 2>&1; }
-  [ -f "$CF" ] || { restore; fail "the new version has no $(meta_get file); the stack was left as it was"; }
+  AUTH=''; GENV=''
+  restore() { ugit -C "$DIR/repo" reset --hard "$prev" >/dev/null 2>&1; }
+  ufl test -f "$CF" || { restore; fail "the new version has no $(meta_get file); the stack was left as it was"; }
 fi
 if [ "$op" = update ]; then
   echo '[step] Checking the compose file'

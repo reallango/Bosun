@@ -21,6 +21,7 @@ import { unsealParams } from '@/lib/widgets/runtime/dataset-secrets';
 import { targetName } from '@/lib/widgets/runtime/sealed-secrets';
 import { invalidateActionDatasets, invalidateServerPackageData } from '@/lib/widgets/runtime/invalidate';
 import { extraBootPermissions } from '@/lib/widgets/runtime/boot-access';
+import { appendPostMessage, runPostStep, type PostStepResult } from '@/lib/widgets/runtime/post-step';
 import { hasPermission } from '@/lib/permissions/authorize';
 import { performServerPower } from '@/lib/servers/power';
 import { endpointForDisplay, parseDisplayEndpoint } from '@/lib/display/endpoint';
@@ -322,6 +323,11 @@ export async function runWidgetAction(
             }
           }
         }
+        let post: PostStepResult | null = null;
+        if (ran && (!saved || saved.ok)) {
+          post = await runPostStep({ serverId, loaded, action, success: true, instanceId: instance?.id, actionArgs: prepared.args, stdout: r.stdout, as: loaded.spec.scripts?.[prepared.scriptId]?.as ?? action.as });
+          message = appendPostMessage(message, post);
+        }
         if (ran) await invalidateActionDatasets(serverId, widgetType, action);
         await logAudit({
           userId: auth.userId, serverId, action: AuditActions.WIDGET_ACTION, status: ran && (!saved || saved.ok) ? 'success' : 'failure',
@@ -329,6 +335,7 @@ export async function runWidgetAction(
             widget: widgetType, action: actionId, ...(opts.approvedBy ? { approved_by: opts.approvedBy, request: opts.requestId } : {}),
             as: action.as, params: auditParams, exitCode: r.exitCode, output: r.stdout.slice(0, 200),
             ...(saved?.ok ? { stored: saved.keys } : {}), ...(saved && !saved.ok ? { error: saved.error.slice(0, 300) } : {}),
+            ...(post ? { post: post.audit } : {}),
           }).slice(0, 900),
           durationMs: Date.now() - started, ipAddress: ip,
         });

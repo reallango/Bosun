@@ -4,12 +4,13 @@ import os from 'os';
 import path from 'path';
 import { spawnSync } from 'child_process';
 import { buildScriptInvocation, parseScriptOutput } from './runtime/script-run';
+import { dockerScriptText } from '../../../test/docker-script-text';
 
 // The detach_up branch of widgets/docker/scripts/stack_action.sh against a fake `curl` and a fake `docker` on the PATH:
 // Portainer's DELETE must happen first, the stack must be started again after it, and the API key must never reach a
 // command line (it travels in the script text on stdin and in a private curl config file that is removed).
 const hasSh = (process.platform !== 'win32' || !!process.env.BOSUN_TEST_SH) && spawnSync('sh', ['-c', 'exit 0']).status === 0;
-const script = fs.readFileSync(path.join(process.cwd(), 'widgets', 'docker', 'scripts', 'stack_action.sh'), 'utf8');
+const script = dockerScriptText('stack_action.sh');
 const KEY = 'ptr_kT3n+Zq0v8Yb/9XwL2mHcR5uJp1sGdE7aN4oQiBf6Vk=';
 
 let bin = '';
