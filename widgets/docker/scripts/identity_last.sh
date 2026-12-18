@@ -83,6 +83,7 @@ awk -v container="$name" -v uid="$IA_UID" -v gid="$IA_GID" -v umask="$IA_UMASK" 
     checked = jstr("checkedAt")
     lmode = jstr("mode")
     complete = jbool("complete"); if (complete == "") complete = "false"
+    partial = jbool("partial"); if (partial == "") partial = "false"
     el = jnum("elapsedMs"); if (el == "") el = "0"
     examined = jnum("examined"); if (examined == "") examined = "0"
     note = jstr("note")
@@ -91,7 +92,7 @@ awk -v container="$name" -v uid="$IA_UID" -v gid="$IA_GID" -v umask="$IA_UMASK" 
     group = numin(counts, "group"); if (group == "") group = "0"
     mode = numin(counts, "mode"); if (mode == "") mode = "0"
     total = numin(counts, "total"); if (total == "") total = "0"
-    lastjson = "{\"checkedAt\":\"" jesc(checked) "\",\"mode\":\"" jesc(lmode) "\",\"complete\":" complete ",\"elapsedMs\":" el ",\"examined\":" examined ",\"counts\":{\"owner\":" owner ",\"group\":" group ",\"mode\":" mode ",\"total\":" total "},\"note\":" (note == "" ? "null" : "\"" jesc(note) "\"") "}"
+    lastjson = "{\"checkedAt\":\"" jesc(checked) "\",\"mode\":\"" jesc(lmode) "\",\"complete\":" complete ",\"partial\":" partial ",\"elapsedMs\":" el ",\"examined\":" examined ",\"counts\":{\"owner\":" owner ",\"group\":" group ",\"mode\":" mode ",\"total\":" total "},\"note\":" (note == "" ? "null" : "\"" jesc(note) "\"") "}"
     printf "{\"container\":\"%s\",\"hasIdentity\":true,\"expected\":%s,\"hasLast\":true,\"last\":%s}\n", jesc(container), expected, lastjson
   }
 ' 2>/dev/null

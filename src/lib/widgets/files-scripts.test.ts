@@ -43,9 +43,6 @@ describe('the File Manager shell harness', () => {
     try {
       const installed = spawnSync('busybox', ['--install', '-s', dir]);
       if (installed.status !== 0) return;
-      // `--install` links the applets but not busybox itself; the harness calls busybox by name with PATH=dir.
-      const bb = spawnSync('busybox', ['sh', '-c', 'command -v busybox'], { encoding: 'utf8' }).stdout?.trim();
-      if (bb) fs.symlinkSync(bb, path.join(dir, 'busybox'));
       const r = spawnSync('busybox', ['sh', script], {
         encoding: 'utf8',
         timeout: 180_000,

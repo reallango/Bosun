@@ -495,7 +495,7 @@ describe('the Docker manager file identity panel', () => {
         expected: { uid: 99, gid: 100, umask: '002', mode: 'env', preset: 'unraid' },
         hasLast,
         last: hasLast ? {
-          checkedAt: '2026-12-17T08:00:00Z', mode: 'quick', complete: true, elapsedMs: 12, examined: 10,
+          checkedAt: '2026-12-17T08:00:00Z', mode: 'quick', complete: true, partial: false, elapsedMs: 12, examined: 10,
           counts: { owner: 1, group: 0, mode: 2, total: 3 }, note: null,
         } : null,
       } : { container: 'web', hasIdentity: false, expected: null, hasLast: false, last: null },
@@ -554,6 +554,24 @@ describe('the Docker manager file identity panel', () => {
     expect(evalCond(editor.when!, c2)).toBe(false);
     const view = identity().find(b => b.type === 'view')!;
     expect(evalCond(view.when!, c2)).toBe(false);
+  });
+
+  it('says a partial check is partial, and does not claim there are no mismatches', () => {
+    const c = ctx();
+    const last = c.datasets.identity_last.last as Record<string, unknown>;
+    last.partial = true;
+    last.note = '1 folder(s) could not be read by the Bosun account, so they were not checked';
+    const kv = identity().find(b => b.type === 'kv') as Extract<Block, { type: 'kv' }>;
+    const complete = kv.items.find(i => i.label === 'Result' && i.value === 'Complete')!;
+    const partial = kv.items.find(i => i.label === 'Result' && i.value?.startsWith('Partial'))!;
+    expect(evalCond(complete.when!, c)).toBe(false);
+    expect(evalCond(partial.when!, c)).toBe(true);
+    type NoticeBlock = Extract<Block, { type: 'notice' }>;
+    const noMismatch = identity().find(b => b.type === 'notice' && (b as NoticeBlock).text === 'No mismatches found.') as NoticeBlock;
+    expect(evalCond(noMismatch.when!, c)).toBe(false);
+    const warning = identity().find(b => b.type === 'notice' && (b as NoticeBlock).level === 'warning') as NoticeBlock;
+    expect(evalCond(warning.when!, c)).toBe(true);
+    expect(fillTemplate(warning.text, c)).toContain('could not be read');
   });
 
   it('serves the counts and times to docker.view, and the example paths to docker.manage', () => {

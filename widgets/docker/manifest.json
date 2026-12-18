@@ -8183,6 +8183,10 @@
                                 {
                                   "field": "datasets.identity_last.last.complete",
                                   "equals": true
+                                },
+                                {
+                                  "field": "datasets.identity_last.last.partial",
+                                  "equals": false
                                 }
                               ]
                             }
@@ -8200,6 +8204,23 @@
                                 {
                                   "field": "datasets.identity_last.last.complete",
                                   "equals": false
+                                }
+                              ]
+                            }
+                          },
+                          {
+                            "label": "Result",
+                            "value": "Partial: some folders could not be read",
+                            "format": "text",
+                            "when": {
+                              "all": [
+                                {
+                                  "field": "datasets.identity_last.hasLast",
+                                  "equals": true
+                                },
+                                {
+                                  "field": "datasets.identity_last.last.partial",
+                                  "equals": true
                                 }
                               ]
                             }
@@ -8301,6 +8322,10 @@
                             {
                               "field": "datasets.identity_last.last.counts.total",
                               "equals": 0
+                            },
+                            {
+                              "field": "datasets.identity_last.last.partial",
+                              "equals": false
                             }
                           ]
                         }

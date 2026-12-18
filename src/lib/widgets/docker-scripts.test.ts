@@ -19,9 +19,9 @@ afterEach(() => { fs.rmSync(bin, { recursive: true, force: true }); });
 
 const fake = (body: string) => fs.writeFileSync(path.join(bin, 'docker'), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
 const calls = () => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean);
-const run = (file: string, params: Record<string, string> = {}) => {
+const run = (file: string, params: Record<string, string> = {}, env: Record<string, string> = {}) => {
   const inv = buildScriptInvocation('linux', script(file), params);
-  return spawnSync('sh', ['-c', inv.command], { input: inv.stdin, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, LOG: log } });
+  return spawnSync('sh', ['-c', inv.command], { input: inv.stdin, encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, LOG: log, ...env } });
 };
 
 const ID = 'a'.repeat(64);
@@ -39,6 +39,22 @@ describe('Docker package scripts', () => {
     const r = run('ps.sh');
     expect(r.status).toBe(3);
     expect(r.stderr).toMatch(/Docker is not available/);
+  });
+
+  it.skipIf(!hasSh)('the identity badge says when some or all folders could not be read', () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), 'bosun-badge-'));
+    const state = path.join(home, '.bosun', 'identity');
+    fs.mkdirSync(state, { recursive: true });
+    const last = path.join(state, 'web.last.json');
+    fake(`case "$1" in ps) echo '{"Names":"web","IdentityUid":"99","IdentityGid":"100"}' ;; esac`);
+    const badge = () => JSON.parse(run('ps.sh', {}, { HOME: home }).stdout.trim()).Identity;
+    fs.writeFileSync(last, JSON.stringify({ counts: { total: 0 }, complete: true, partial: true, allUnreadable: false }));
+    expect(badge()).toBe('could not check all folders');
+    fs.writeFileSync(last, JSON.stringify({ counts: { total: 0 }, complete: true, partial: true, allUnreadable: true }));
+    expect(badge()).toBe("can't check");
+    fs.writeFileSync(last, JSON.stringify({ counts: { total: 0 }, complete: true, partial: false, allUnreadable: false }));
+    expect(badge()).toBe('identity OK');
+    fs.rmSync(home, { recursive: true, force: true });
   });
 
   it('ps prints only the listed fields and the eight named labels, never the start command, other labels or mounts', () => {

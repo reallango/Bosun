@@ -30,7 +30,19 @@ beforeEach(() => {
   fs.writeFileSync(log, '');
 });
 
-afterEach(() => fs.rmSync(root, { recursive: true, force: true }));
+afterEach(() => {
+  const unlock = (p: string) => {
+    try { fs.chmodSync(p, 0o700); } catch { /* not a directory or gone */ }
+    let entries: string[] = [];
+    try { entries = fs.readdirSync(p); } catch { return; }
+    for (const e of entries) {
+      const c = path.join(p, e);
+      try { if (fs.lstatSync(c).isDirectory()) unlock(c); } catch { /* gone */ }
+    }
+  };
+  unlock(root);
+  fs.rmSync(root, { recursive: true, force: true });
+});
 
 const fake = (opts: { uid?: string; gid?: string; umask?: string; mode?: string; preset?: string; mounts?: string; volume?: string } = {}) => {
   const uid = opts.uid === undefined ? String(UID) : opts.uid;
@@ -39,7 +51,10 @@ const fake = (opts: { uid?: string; gid?: string; umask?: string; mode?: string;
   const mounts = opts.mounts ?? '';
   fs.writeFileSync(path.join(bin, 'docker'), `#!/bin/sh
 [ "$1" = ps ] && [ $# -eq 1 ] && exit 0
-{ echo "CALL docker"; for a in "$@"; do printf 'ARG %s\\n' "$a"; done; } >> "$LOG"
+line="CALL docker"
+for a in "$@"; do line="$line
+ARG $a"; done
+printf '%s\\n' "$line" >> "$LOG"
 case "$1" in
   inspect)
     case "$*" in
@@ -71,7 +86,7 @@ const run = (file: string, params: Record<string, string> = {}, env: Record<stri
   const inv = buildScriptInvocation('linux', dockerScriptText(file), params, { stdinParams: [] });
   return spawnSync('sh', ['-c', inv.command], {
     input: inv.stdin, encoding: 'utf8', cwd: bin,
-    env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: home, LOG: log, ...env },
+    env: { ...process.env, PATH: `${bin}${path.delimiter}${process.env.PATH}`, HOME: home, LOG: log, BOSUN_IDENTITY_NO_AUTO: '1', ...env },
   });
 };
 
@@ -292,6 +307,60 @@ describe.skipIf(!hasSh)('file identity audit', () => {
     expect(fs.existsSync(markerFile())).toBe(true);
   });
 
+  const isRoot = (process as unknown as { getuid?: () => number }).getuid?.() === 0;
+  const unreadableDir = () => {
+    const d = fs.mkdtempSync(path.join(root, 'unreadable-'));
+    fs.chmodSync(d, 0o000);
+    return d;
+  };
+
+  it.skipIf(isRoot)('reports every root it cannot read, advances no marker and marks the result partial', () => {
+    const d = unreadableDir();
+    fake({ mounts: mount('bind', '', d, '/data') });
+    const j = audit('full');
+    expect(j).toMatchObject({ complete: true, partial: true, allUnreadable: true, examined: 0, roots: [d], unreadable: [d] });
+    expect(j.note).toContain('1 folder(s) could not be read');
+    expect(fs.existsSync(markerFile())).toBe(false);
+  });
+
+  it.skipIf(isRoot)('scans the readable root and reports the other one as unreadable', () => {
+    const good = dataDir();
+    write(path.join(good, 'a'), 0o666);
+    const bad = unreadableDir();
+    fake({ uid: '4242', mounts: `${mount('bind', '', good, '/good')}${mount('bind', '', bad, '/bad')}` });
+    const j = audit('full');
+    expect(j).toMatchObject({ complete: true, partial: true, allUnreadable: false, unreadable: [bad] });
+    expect(j.examined).toBeGreaterThan(0);
+    expect(j.note).toContain('1 folder(s) could not be read');
+    expect(fs.existsSync(markerFile())).toBe(false);
+  });
+
+  it.skipIf(isRoot)('counts permission errors inside a readable root as unreadable entries', () => {
+    const d = dataDir();
+    write(path.join(d, 'a'), 0o666);
+    const sub = path.join(d, 'sub');
+    fs.mkdirSync(sub);
+    fs.chmodSync(sub, 0o000);
+    fake({ mounts: mount('bind', '', d, '/data') });
+    const j = audit('full');
+    expect(j).toMatchObject({ complete: true, partial: true, allUnreadable: false, unreadable: [] });
+    expect(j.unreadableEntries).toBeGreaterThan(0);
+    expect(j.note).toContain('could not be read');
+    expect(fs.existsSync(markerFile())).toBe(false);
+  });
+
+  it('stops a find that outlives the wall limit and does not advance the marker', () => {
+    const d = dataDir();
+    write(path.join(d, 'a'), 0o666);
+    const realFind = spawnSync('sh', ['-c', 'command -v find'], { encoding: 'utf8' }).stdout.trim();
+    fs.writeFileSync(path.join(bin, 'find'), `#!/bin/sh\nsleep 5\nexec ${realFind} "$@"\n`, { mode: 0o755 });
+    fake({ mounts: mount('bind', '', d, '/data') });
+    const j = audit('full', { BOSUN_IDENTITY_WALL_SEC: '1' });
+    expect(j).toMatchObject({ complete: false, partial: false });
+    expect(j.note).toContain('stopped at the time limit');
+    expect(fs.existsSync(markerFile())).toBe(false);
+  });
+
   it('starts a quick check in the background after a stop, and does not wait for it', () => {
     const d = dataDir();
     write(path.join(d, 'a'), 0o666);
@@ -299,17 +368,27 @@ describe.skipIf(!hasSh)('file identity audit', () => {
     // A slow stat proves the action does not wait for the check.
     const realStat = spawnSync('sh', ['-c', 'command -v stat'], { encoding: 'utf8' }).stdout.trim();
     fs.writeFileSync(path.join(bin, 'stat'), `#!/bin/sh\nsleep 1.5\nexec ${realStat} "$@"\n`, { mode: 0o755 });
+    const done = path.join(home, 'done');
     const started = Date.now();
-    const r = run('control.sh', { name: 'web', op: 'stop' });
+    const r = run('control.sh', { name: 'web', op: 'stop' }, { BOSUN_IDENTITY_NO_AUTO: '0', BOSUN_IDENTITY_DONE: done });
     const elapsed = Date.now() - started;
     expect(r.stdout).toContain('DONE stop: web');
     expect(elapsed).toBeLessThan(1000);
     const deadline = Date.now() + 8000;
-    while (!fs.existsSync(lastFile()) && Date.now() < deadline) spawnSync('sleep', ['0.1']);
+    while (!fs.existsSync(done) && Date.now() < deadline) spawnSync('sleep', ['0.1']);
+    expect(fs.existsSync(done)).toBe(true);
     expect(fs.existsSync(lastFile())).toBe(true);
     const j = JSON.parse(fs.readFileSync(lastFile(), 'utf8'));
     expect(j.mode).toBe('quick');
     expect(j.counts.mode).toBeGreaterThan(0);
+  });
+
+  it('does not start the automatic check when BOSUN_IDENTITY_NO_AUTO is set', () => {
+    const d = dataDir();
+    fake({ mounts: mount('bind', '', d, '/data') });
+    run('control.sh', { name: 'web', op: 'stop' }, { BOSUN_IDENTITY_NO_AUTO: '1' });
+    spawnSync('sleep', ['0.5']);
+    expect(fs.existsSync(lastFile())).toBe(false);
   });
 
   it('does not start a check for start, or for a container without an identity', () => {
@@ -318,8 +397,11 @@ describe.skipIf(!hasSh)('file identity audit', () => {
     run('control.sh', { name: 'web', op: 'start' });
     expect(fs.existsSync(lastFile())).toBe(false);
     fake({ uid: '', gid: '', mounts: mount('bind', '', d, '/data') });
-    run('control.sh', { name: 'web', op: 'restart' });
-    spawnSync('sleep', ['0.5']);
+    const done = path.join(home, 'done');
+    run('control.sh', { name: 'web', op: 'restart' }, { BOSUN_IDENTITY_NO_AUTO: '0', BOSUN_IDENTITY_DONE: done });
+    const deadline = Date.now() + 8000;
+    while (!fs.existsSync(done) && Date.now() < deadline) spawnSync('sleep', ['0.1']);
+    expect(fs.existsSync(done)).toBe(true);
     expect(fs.existsSync(lastFile())).toBe(false);
   });
 });
@@ -340,10 +422,25 @@ describe('the identity datasets', () => {
     // The mount root itself and the file inside it both belong to the test user, not 4242.
     expect(l.last.counts.owner).toBe(2);
     expect(l.last.complete).toBe(true);
+    expect(l.last.partial).toBe(false);
     expect(l.last.checkedAt).toMatch(/^\d{4}-\d\d-\d\dT/);
     const e = examples();
     expect(e.examples).toHaveLength(2);
     expect(e.examples).toContainEqual(expect.objectContaining({ path: path.join(d, 'a'), kinds: expect.arrayContaining(['owner']) }));
+  });
+
+  it('passes a partial last result through to the panel', () => {
+    fake({});
+    const state = path.join(home, '.bosun', 'identity');
+    fs.mkdirSync(state, { recursive: true });
+    fs.writeFileSync(path.join(state, 'web.last.json'), JSON.stringify({
+      checkedAt: '2026-12-17T08:00:00Z', mode: 'quick', complete: true, partial: true,
+      elapsedMs: 5, examined: 2, counts: { owner: 0, group: 0, mode: 0, total: 0 },
+      note: '1 folder(s) could not be read by the Bosun account, so they were not checked',
+    }));
+    const l = last();
+    expect(l.last).toMatchObject({ partial: true, complete: true });
+    expect(l.last.note).toContain('could not be read');
   });
 
   it('says a container without an identity has none, and one with an identity but no check has no result', () => {

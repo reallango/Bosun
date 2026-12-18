@@ -39,7 +39,7 @@ const stub = (name: string, body: string) => {
 
 /** Run one script the way the host does: busybox sh, busybox tools, the parameters as BOSUN_PARAM_*. */
 const run = (script: string, params: Record<string, string> = {}, env: Record<string, string> = {}) => {
-  const full: NodeJS.ProcessEnv = { PATH: bin, HOME: home, NODE_ENV: 'test' };
+  const full: NodeJS.ProcessEnv = { PATH: bin, HOME: home, NODE_ENV: 'test', BOSUN_IDENTITY_NO_AUTO: '1' };
   for (const [k, v] of Object.entries(params)) full[`BOSUN_PARAM_${k}`] = v;
   for (const [k, v] of Object.entries(env)) full[k] = v;
   const file = path.join(bin, script);

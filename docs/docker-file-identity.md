@@ -116,6 +116,11 @@ mode. It only reports: it never chowns or chmods anything, and it never opens a 
   and the host's system paths (`/`, `/etc`, `/proc`, `/sys`, `/dev`, `/boot`, `/run`, `/var/lib/docker`) are skipped.
   Symlinks are not followed, and a scan does not cross into another filesystem (`find -xdev`). The result lists the roots
   it scanned.
+- Bosun runs as its service account. A folder that account cannot read is not treated as empty: it is listed in
+  `unreadable` (at most 25 paths) and is not scanned. Permission errors inside a readable folder are counted as
+  `unreadableEntries` (the paths themselves are not kept). Either makes the result `"partial": true`; the panel shows the
+  note, and the list badge says "could not check all folders" (or "can't check" when every root was unreadable). A partial
+  result does not advance the marker.
 - For every entry, the owner uid must equal `bosun.identity.uid` and the group gid `bosun.identity.gid`.
 - The mode rule uses the entry's own owner permission bits and the umask: the group bits must equal
   `owner_bits & ~umask_group`, the other bits `owner_bits & ~umask_other`. Files and folders use the same rule. A mismatch
@@ -132,14 +137,18 @@ mode. It only reports: it never chowns or chmods anything, and it never opens a 
 The marker is `$HOME/.bosun/identity/<container>.marker`, in the service account's own state directory (mode 0700), never
 inside a shared folder: the check must not write into the folders it inspects. The new marker's timestamp is taken at the
 start of a scan (a temporary file, renamed over the old marker only when the scan completed), so a file written during the
-scan is not missed next time. A capped scan does not advance the marker.
+scan is not missed next time. A capped or partial scan does not advance the marker.
 
 ### Limits
 
 - Quick: 10 seconds and 200,000 entries. Full: 120 seconds and 5,000,000 entries.
 - `nice -n 19` and `ionice -c3` are used when the host has them (BusyBox hosts may not).
+- Each `find` runs under `timeout` with the time left in the run, so a walk that finds few new files is still stopped at
+  the wall limit. When `timeout` is not on the host the check runs without it and says so in the note.
 - When a limit stops a scan the result says `"complete": false` and the panel says "stopped at the time limit" (or at the
   entry limit). The marker is not advanced, so the next quick check covers the same files again.
+- An unreadable root or entry makes `"partial": true` but leaves `"complete": true` for what was scanned; the marker is
+  not advanced for the unreadable part.
 - At most 25 example paths are kept, each at most 500 characters, with control characters escaped. The counts cover the
   entries examined.
 
@@ -166,6 +175,9 @@ manual.
 
 - A private file such as a secret key can legitimately be `0600` where the rule expects `0664`; that is a "narrower" mode
   mismatch, not a problem.
+- A named volume's `Mountpoint` is usually under `/var/lib/docker/volumes`, which Bosun's service account may not be able
+  to read. The check reports that root as unreadable instead of claiming it is clean. A bind mount with restrictive modes
+  behaves the same way; the panel and the badge say the check was partial.
 - On Unraid, user shares sit on a FUSE layer (`/mnt/user/...`): some ownership and permissions you see are the share's,
   not the container's. A container that writes through `/mnt/user` may look wrong even when it writes correctly; check the
   disk path (`/mnt/disk...`) when you need certainty.

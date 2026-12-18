@@ -56,9 +56,13 @@ EOF
 ident_audit_detach() {
   _id_name=$1
   [ -n "$_id_name" ] || return 0
+  # Tests and other callers can turn the automatic check off; the runtime leaves it on.
+  [ "${BOSUN_IDENTITY_NO_AUTO:-0}" = 1 ] && return 0
   # Everything, including the label probe, happens in the child: the action itself makes no Docker call and never waits.
   (
     trap '' HUP
+    # A test hook: lets a test wait for the detached child without guessing a delay.
+    trap '[ -z "${BOSUN_IDENTITY_DONE:-}" ] || : > "$BOSUN_IDENTITY_DONE" 2>/dev/null' EXIT
     _id_pair=$($D inspect --type container --format '{{index .Config.Labels "bosun.identity.uid"}} {{index .Config.Labels "bosun.identity.gid"}}' "$_id_name" 2>/dev/null) || exit 0
     _id_u=${_id_pair%% *}
     _id_g=${_id_pair#* }
@@ -73,6 +77,7 @@ ident_audit_cleanup() {
   [ -z "$_ar_tmpmarker" ] || rm -f "$_ar_tmpmarker" 2>/dev/null
   [ -z "$_ar_tmplast" ] || rm -f "$_ar_tmplast" 2>/dev/null
   [ -z "$_ar_tmp" ] || rm -rf "$_ar_tmp" 2>/dev/null
+  [ -z "${BOSUN_IDENTITY_DONE:-}" ] || : > "$BOSUN_IDENTITY_DONE" 2>/dev/null
 }
 
 # Audit one container. $1 = container name, $2 = quick|full. Prints one JSON line and saves it as the last result.
@@ -100,7 +105,7 @@ ident_audit_run() {
   # A container without both labels has no identity: say so and write nothing (no marker, no last result).
   if ! ident_audit_num "$IA_UID" || ! ident_audit_num "$IA_GID"; then
     _ar_checked=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)
-    printf '{"container":"%s","mode":"%s","checkedAt":"%s","complete":true,"elapsedMs":0,"examined":0,"expected":null,"roots":[],"counts":{"owner":0,"group":0,"mode":0,"total":0},"examples":[],"note":"no file identity on this container","message":"%s has no file identity"}\n' \
+    printf '{"container":"%s","mode":"%s","checkedAt":"%s","complete":true,"partial":false,"elapsedMs":0,"examined":0,"expected":null,"roots":[],"unreadable":[],"unreadableEntries":0,"allUnreadable":false,"counts":{"owner":0,"group":0,"mode":0,"total":0},"examples":[],"note":"no file identity on this container","message":"%s has no file identity"}\n' \
       "$_ar_name" "$_ar_mode" "$_ar_checked" "$_ar_name"
     return 0
   fi
@@ -142,6 +147,21 @@ ident_audit_run() {
     [ "$_ar_inside" = 1 ] || printf '%s\n' "$_ar_root" >> "$_ar_tmp/roots.final"
   done < "$_ar_tmp/roots.u"
 
+  # A root the service account cannot read or enter is not scanned: silently treating it as empty would advance the
+  # marker and tell the panel everything is fine. Keep the roots it can scan separate and report the others.
+  _ar_rootcount=0
+  : > "$_ar_tmp/roots.scan"
+  : > "$_ar_tmp/unreadable"
+  while IFS= read -r _ar_root; do
+    [ -n "$_ar_root" ] || continue
+    _ar_rootcount=$((_ar_rootcount + 1))
+    if [ -r "$_ar_root" ] && [ -x "$_ar_root" ]; then
+      printf '%s\n' "$_ar_root" >> "$_ar_tmp/roots.scan"
+    else
+      printf '%s\n' "$_ar_root" >> "$_ar_tmp/unreadable"
+    fi
+  done < "$_ar_tmp/roots.final"
+
   _ar_marker="$_ar_state/$_ar_name.marker"
   _ar_tmpmarker="$_ar_state/.$_ar_name.marker.$$"
   _ar_last="$_ar_state/$_ar_name.last.json"
@@ -163,33 +183,52 @@ ident_audit_run() {
   _ar_checked=$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)
 
   # nice/ionice when they work here; BusyBox may have neither, and the check must still run.
-  _ar_nice=0; _ar_ionice=0
-  command -v nice >/dev/null 2>&1 && nice -n 19 true >/dev/null 2>&1 && _ar_nice=1
-  command -v ionice >/dev/null 2>&1 && ionice -c3 true >/dev/null 2>&1 && _ar_ionice=1
-  _ar_find() {
-    if [ "$_ar_nice" = 1 ] && [ "$_ar_ionice" = 1 ]; then nice -n 19 ionice -c3 find "$@"
-    elif [ "$_ar_nice" = 1 ]; then nice -n 19 find "$@"
-    elif [ "$_ar_ionice" = 1 ]; then ionice -c3 find "$@"
-    else find "$@"; fi
-  }
+  _ar_nice=''; _ar_ionice=''
+  command -v nice >/dev/null 2>&1 && nice -n 19 true >/dev/null 2>&1 && _ar_nice='nice -n 19'
+  command -v ionice >/dev/null 2>&1 && ionice -c3 true >/dev/null 2>&1 && _ar_ionice='ionice -c3'
+  # The awk below stops when records stop arriving; that does not bound a find that is still walking a large tree with
+  # few matches. `timeout` bounds each find to the time left in the run; without it, say the wall limit is not enforced.
+  _ar_timeout=0
+  command -v timeout >/dev/null 2>&1 && timeout 1 true >/dev/null 2>&1 && _ar_timeout=1
+  _ar_capped="$_ar_tmp/capped"
+  _ar_err="$_ar_tmp/find.err"
+  : > "$_ar_capped"; : > "$_ar_err"
   _ar_scan() {
     while IFS= read -r _ar_root; do
       [ -n "$_ar_root" ] || continue
+      _ar_now=$(date +%s 2>/dev/null)
+      case "$_ar_now" in ''|*[!0-9]*) _ar_now=$_ar_start ;; esac
+      _ar_left=$((_ar_wall - (_ar_now - _ar_start)))
+      if [ "$_ar_left" -le 0 ]; then printf 'time\n' > "$_ar_capped"; return 0; fi
       case "$_ar_sel" in
-        newer) _ar_find "$_ar_root" -xdev -newer "$_ar_marker" -exec stat -c 'BOSUN %u %g %a %n' {} + 2>/dev/null ;;
-        mtime) _ar_find "$_ar_root" -xdev -mtime -1 -exec stat -c 'BOSUN %u %g %a %n' {} + 2>/dev/null ;;
-        *) _ar_find "$_ar_root" -xdev -exec stat -c 'BOSUN %u %g %a %n' {} + 2>/dev/null ;;
+        newer) set -- -xdev -newer "$_ar_marker" -exec stat -c 'BOSUN %u %g %a %n' {} + ;;
+        mtime) set -- -xdev -mtime -1 -exec stat -c 'BOSUN %u %g %a %n' {} + ;;
+        *) set -- -xdev -exec stat -c 'BOSUN %u %g %a %n' {} + ;;
       esac
-    done < "$_ar_tmp/roots.final"
+      if [ "$_ar_timeout" = 1 ]; then
+        timeout "$_ar_left" $_ar_nice $_ar_ionice find "$_ar_root" "$@" 2>>"$_ar_err"
+        _ar_st=$?
+        if [ "$_ar_st" = 124 ]; then printf 'time\n' > "$_ar_capped"; return 0; fi
+      else
+        $_ar_nice $_ar_ionice find "$_ar_root" "$@" 2>>"$_ar_err"
+      fi
+    done < "$_ar_tmp/roots.scan"
   }
   _ar_now_ok=1
   awk 'BEGIN { if (systime() <= 0) exit 1 }' >/dev/null 2>&1 || _ar_now_ok=0
+
+  _ar_unread_count=$(wc -l < "$_ar_tmp/unreadable" 2>/dev/null | tr -d ' ')
+  case "$_ar_unread_count" in ''|*[!0-9]*) _ar_unread_count=0 ;; esac
+  _ar_all_unreadable=false
+  [ "$_ar_rootcount" -gt 0 ] && [ "$_ar_unread_count" -eq "$_ar_rootcount" ] && _ar_all_unreadable=true
 
   _ar_result=$(_ar_scan | awk \
     -v container="$_ar_name" -v mode="$_ar_mode" -v checked="$_ar_checked" -v start="$_ar_start" \
     -v wall="$_ar_wall" -v maxn="$_ar_maxn" -v now_ok="$_ar_now_ok" \
     -v uid="$_ar_uid" -v gid="$_ar_gid" -v umask="$_ar_umask" \
-    -v emode="$IA_MODE" -v epreset="$IA_PRESET" -v rootsf="$_ar_tmp/roots.final" '
+    -v emode="$IA_MODE" -v epreset="$IA_PRESET" -v rootsf="$_ar_tmp/roots.final" \
+    -v unreadablef="$_ar_tmp/unreadable" -v cappedf="$_ar_capped" -v errf="$_ar_err" \
+    -v rootcount="$_ar_rootcount" -v allunreadable="$_ar_all_unreadable" -v has_timeout="$_ar_timeout" '
     function jesc(s,   o, i, c) {
       o = ""
       for (i = 1; i <= length(s); i++) {
@@ -276,6 +315,13 @@ ident_audit_run() {
       roots = ""
       while ((getline r < rootsf) > 0) { if (r == "") continue; roots = roots (roots == "" ? "" : ",") "\"" jesc(r) "\"" }
       close(rootsf)
+      unreadable = ""; unreadable_count = 0
+      while ((getline r < unreadablef) > 0) {
+        if (r == "") continue
+        unreadable_count++
+        if (unreadable_count <= 25) unreadable = unreadable (unreadable == "" ? "" : ",") "\"" jesc(r) "\""
+      }
+      close(unreadablef)
     }
     {
       if (substr($0, 1, 6) == "BOSUN ") { flush(); if (capped != "") exit; rec = substr($0, 7); next }
@@ -283,21 +329,30 @@ ident_audit_run() {
     }
     END {
       flush()
+      getline c < cappedf; close(cappedf); if (c == "time") capped = "time"
+      unreadable_entries = 0
+      while ((getline l < errf) > 0) unreadable_entries++
+      close(errf)
+      partial = (unreadable_count > 0 || unreadable_entries > 0)
       note = ""
       if (umask == "") note = "no umask set: the mode is not checked"
       if (capped == "time") note = note (note == "" ? "" : "; ") "stopped at the time limit"
       if (capped == "entry") note = note (note == "" ? "" : "; ") "stopped at the entry limit"
+      if (unreadable_count > 0) note = note (note == "" ? "" : "; ") unreadable_count " folder(s) could not be read by the Bosun account, so they were not checked"
+      if (unreadable_entries > 0) note = note (note == "" ? "" : "; ") unreadable_entries " entr" (unreadable_entries == 1 ? "y" : "ies") " could not be read by the Bosun account, so they were not checked"
+      if (has_timeout == 0) note = note (note == "" ? "" : "; ") "the host has no timeout command, so the wall-clock limit is not enforced"
       if (roots == "") note = note (note == "" ? "" : "; ") "no writable folders to scan"
       msg = "checked " container " (" mode "): "
       if (total > 0) msg = msg total (total == 1 ? " mismatch" : " mismatches") " in " examined (examined == 1 ? " entry" : " entries")
       else msg = msg "no mismatches in " examined (examined == 1 ? " entry" : " entries")
       if (capped == "time") msg = msg " (stopped at the time limit)"
       if (capped == "entry") msg = msg " (stopped at the entry limit)"
+      if (partial) msg = msg " (some folders or entries were unreadable)"
       el = 0
       if (now_ok == 1) { el = systime() - start; if (el < 0) el = 0; el = el * 1000 }
-      printf "{\"container\":\"%s\",\"mode\":\"%s\",\"checkedAt\":\"%s\",\"complete\":%s,\"elapsedMs\":%d,\"examined\":%d,\"expected\":{\"uid\":%d,\"gid\":%d,\"umask\":%s,\"mode\":\"%s\",\"preset\":\"%s\"},\"roots\":[%s],\"counts\":{\"owner\":%d,\"group\":%d,\"mode\":%d,\"total\":%d},\"examples\":[%s],\"note\":%s,\"message\":\"%s\"}\n", \
-        jesc(container), mode, checked, (capped == "" ? "true" : "false"), el, examined, uid + 0, gid + 0, \
-        (umask == "" ? "null" : "\"" umask "\""), jesc(emode), jesc(epreset), roots, \
+      printf "{\"container\":\"%s\",\"mode\":\"%s\",\"checkedAt\":\"%s\",\"complete\":%s,\"partial\":%s,\"elapsedMs\":%d,\"examined\":%d,\"expected\":{\"uid\":%d,\"gid\":%d,\"umask\":%s,\"mode\":\"%s\",\"preset\":\"%s\"},\"roots\":[%s],\"unreadable\":[%s],\"unreadableEntries\":%d,\"allUnreadable\":%s,\"counts\":{\"owner\":%d,\"group\":%d,\"mode\":%d,\"total\":%d},\"examples\":[%s],\"note\":%s,\"message\":\"%s\"}\n", \
+        jesc(container), mode, checked, (capped == "" ? "true" : "false"), (partial ? "true" : "false"), el, examined, uid + 0, gid + 0, \
+        (umask == "" ? "null" : "\"" umask "\""), jesc(emode), jesc(epreset), roots, unreadable, unreadable_entries, allunreadable, \
         ownercount, groupcount, modecount, total, join_examples(), (note == "" ? "null" : "\"" jesc(note) "\""), jesc(msg)
     }
     function join_examples(   i, s) {
@@ -312,7 +367,8 @@ ident_audit_run() {
     return 0
   fi
   case "$_ar_result" in
-    *'"complete":true'*) mv -f "$_ar_tmpmarker" "$_ar_marker" 2>/dev/null || true ;;
+    # A partial scan must be repeated: the unreadable part was never checked, so its files must stay newer than the marker.
+    *'"complete":true,"partial":false'*) mv -f "$_ar_tmpmarker" "$_ar_marker" 2>/dev/null || true ;;
   esac
   printf '%s\n' "$_ar_result" > "$_ar_tmplast" 2>/dev/null && mv -f "$_ar_tmplast" "$_ar_last" 2>/dev/null
   printf '%s\n' "$_ar_result"

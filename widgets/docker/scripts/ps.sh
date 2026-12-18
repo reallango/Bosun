@@ -135,7 +135,7 @@ awk '
     return pre post
   }
   # The badge from the last saved check: no file means not checked yet; a complete scan with no mismatches is OK.
-  function identity_badge(name,   f, line, c, total, complete) {
+  function identity_badge(name,   f, line, c, total, complete, partial, allun) {
     if (name !~ /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/) return ""
     f = ENVIRON["HOME"] "/.bosun/identity/" name ".last.json"
     if ((getline line < f) <= 0) { close(f); return "not checked yet" }
@@ -146,8 +146,11 @@ awk '
       if (match(c, /"total":[0-9]+/)) total = substr(c, RSTART + 8, RLENGTH - 8) + 0
     }
     if (match(line, /"complete":(true|false)/)) complete = substr(line, RSTART + 11, RLENGTH - 11)
+    if (match(line, /"partial":(true|false)/)) partial = substr(line, RSTART + 10, RLENGTH - 10)
+    if (match(line, /"allUnreadable":(true|false)/)) allun = substr(line, RSTART + 16, RLENGTH - 16)
     if (total < 0) return "not checked yet"
     if (total > 0) return total (total == 1 ? " mismatch" : " mismatches")
+    if (partial == "true") return allun == "true" ? "can\047t check" : "could not check all folders"
     if (complete == "false") return "check incomplete"
     return "identity OK"
   }
