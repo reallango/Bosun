@@ -1,4 +1,4 @@
-import { internalError } from '@/lib/api/response';
+import { fail, internalError } from '@/lib/api/response';
 import { formatMac } from '@/lib/network/wake-on-lan';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireLevel } from '@/lib/auth/middleware';
@@ -34,6 +34,10 @@ export async function PATCH(request: NextRequest, { params }: { params: { server
     for (const [k,v] of Object.entries(body)) {
       if (!allowed.includes(k)) continue;
       let value: unknown = v;
+      if (k === 'name') {
+        const taken = await rqlite.query('SELECT 1 FROM servers WHERE name = ? COLLATE NOCASE AND id <> ?', [v, serverId]);
+        if (taken.values?.length) return fail('A server with that name already exists', 409, 'NAME_TAKEN');
+      }
       if (k === 'tags') value = JSON.stringify(v);
       if (k === 'platform') {
         const checked = validatePlatformInput(v);
@@ -70,6 +74,9 @@ export async function PATCH(request: NextRequest, { params }: { params: { server
     const result = await rqlite.query('SELECT * FROM servers WHERE id = ?', [serverId]);
     return NextResponse.json({ data: rowsToObjects(result)[0] });
   } catch (error) {
+    if (/UNIQUE constraint failed/i.test(String((error as Error)?.message))) {
+      return fail('A server with that name already exists', 409, 'NAME_TAKEN');
+    }
     console.error('Server update error:', error);
     return internalError(error);
   }

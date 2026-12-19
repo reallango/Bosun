@@ -1,4 +1,4 @@
-import { internalError } from '@/lib/api/response';
+import { fail, internalError } from '@/lib/api/response';
 import { formatMac } from '@/lib/network/wake-on-lan';
 import { NextRequest, NextResponse } from 'next/server';
 import { requireLevel } from '@/lib/auth/middleware';
@@ -72,6 +72,8 @@ export async function POST(request: NextRequest) {
     }
     const platformCheck = validatePlatformInput(platform);
     if (!platformCheck.ok) return NextResponse.json({ error: { message: platformCheck.message } }, { status: 400 });
+    const taken = await rqlite.query('SELECT 1 FROM servers WHERE name = ? COLLATE NOCASE', [name]);
+    if (taken.values?.length) return fail('A server with that name already exists', 409, 'NAME_TAKEN');
     const serverId = crypto.randomUUID();
     const now = new Date().toISOString();
     const adapter = getAdapter(platformCheck.id);
@@ -84,6 +86,9 @@ export async function POST(request: NextRequest) {
     await logAudit({ userId: payload.userId, serverId, action: AuditActions.SERVER_CREATE, status: 'success' });
     return NextResponse.json({ data: { id: serverId, name, hostname } }, { status: 201 });
   } catch (error) {
+    if (/UNIQUE constraint failed/i.test(String((error as Error)?.message))) {
+      return fail('A server with that name already exists', 409, 'NAME_TAKEN');
+    }
     console.error('Server create error:', error);
     return internalError(error);
   }
