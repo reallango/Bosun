@@ -20,10 +20,19 @@ members=
 rawtmp=
 entries=
 decoded=
-trap 'priv rm -rf "$tmp"; rm -f "$members" "$rawtmp" "$entries" "$decoded"' 0; trap 'exit 143' 1 2 15
+readable=
+trap 'priv rm -rf "$tmp"; rm -f "$members" "$rawtmp" "$entries" "$decoded" "$readable"' 0; trap 'exit 143' 1 2 15
 tmp=$(priv mktemp -d "$folder/.bosun-extract$(job_suffix).XXXXXX") || die "cannot write in that folder"
 members=$(mktemp) || die "cannot write a temporary file"
-case "$src" in
+# An archive created under the ownership policy is 640 and owned by the shell account, so the service account cannot
+# read it. Retry the read through sudo when it is available, and parse and extract the private copy.
+archive=$src
+if [ ! -r "$src" ] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+  readable=$(mktemp) || die "cannot write a temporary file"
+  sudo -n cat -- "$src" > "$readable" || die "cannot read the archive"
+  src=$readable
+fi
+case "$archive" in
   *.tar.gz|*.tgz)
     rawtmp=$(mktemp) || die "cannot write a temporary file"
     priv gzip -dc "$src" > "$rawtmp" || die "cannot read the archive"
@@ -58,7 +67,7 @@ while IFS= read -r member; do
     /*|..|../*|*/..|*/../*) die "the archive contains an unsafe path: $member" ;;
   esac
 done < "$members"
-case "$src" in
+case "$archive" in
   *.tar.gz|*.tgz) priv tar -xzf "$src" -C "$tmp" || die "cannot extract the archive" ;;
   *.tar) priv tar -xf "$src" -C "$tmp" || die "cannot extract the archive" ;;
   *.tar.xz|*.txz) priv tar -xJf "$src" -C "$tmp" || die "cannot extract the archive" ;;

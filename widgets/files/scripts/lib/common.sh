@@ -202,6 +202,12 @@ file_group() { if [ "$STAT_FMT" = c ]; then stat -c '%G' "$1" 2>/dev/null; else 
 file_dev() { if [ "$STAT_FMT" = c ]; then stat -c '%d' "$1" 2>/dev/null; else stat -f '%d' "$1" 2>/dev/null; fi; }
 file_nlink() { if [ "$STAT_FMT" = c ]; then stat -c '%h' "$1" 2>/dev/null; else stat -f '%l' "$1" 2>/dev/null; fi; }
 
+# Existence tests for the path checks. A script that can look as root (apply_ownership with passwordless sudo)
+# overrides them, so an item inside a folder the current account cannot enter is still inspected.
+path_exists() { [ -e "$1" ]; }
+path_is_link() { [ -L "$1" ]; }
+path_is_dir() { [ -d "$1" ]; }
+
 # The mode a newly created file gets: 0666 with the process umask applied (usually 644). An overwritten file keeps
 # its old mode instead; upload.sh chooses between the two.
 default_file_mode() {
@@ -284,14 +290,14 @@ parent_of() {
 # Lstat semantics: keep the final component even when it is a symlink. Sets CHECKED and ITEM_LINK.
 check_item() {
   # The jail root itself has no parent inside the jail; it is a valid item to inspect (destructive guards refuse it).
-  if [ ! -L "$1" ] && [ -d "$1" ] && [ "$(real_path "$1")" = "$jail" ]; then
+  if ! path_is_link "$1" && path_is_dir "$1" && [ "$(real_path "$1")" = "$jail" ]; then
     CHECKED=$jail; ITEM_LINK=false; return 0
   fi
   parent_of "$1" || return 1
   CHECKED="$PARENT/$BASE"
-  if [ ! -e "$CHECKED" ] && [ ! -L "$CHECKED" ]; then ERR="$1 does not exist"; return 1; fi
+  if ! path_exists "$CHECKED" && ! path_is_link "$CHECKED"; then ERR="$1 does not exist"; return 1; fi
   ITEM_LINK=false
-  [ -L "$CHECKED" ] && ITEM_LINK=true
+  path_is_link "$CHECKED" && ITEM_LINK=true
   return 0
 }
 
@@ -346,7 +352,7 @@ refuse_destructive() {
     ERR="refusing to change the account's home folder"; return 1
   fi
   parent=$(dirname -- "$p")
-  if [ -d "$p" ] && [ ! -L "$p" ] && [ "$(file_dev "$p")" != "$(file_dev "$parent")" ]; then
+  if path_is_dir "$p" && ! path_is_link "$p" && [ "$(file_dev "$p")" != "$(file_dev "$parent")" ]; then
     ERR="refusing to change a mount point"; return 1
   fi
   return 0

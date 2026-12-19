@@ -76,6 +76,26 @@ sudo_ok=false
 if command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then sudo_ok=true; fi
 as_root() { if [ "$sudo_ok" = true ]; then sudo -n "$@"; else "$@"; fi; }
 
+# The write may have landed in a folder another account owns (mode 750), which this account cannot enter. The write
+# itself ran as root, so inspect through the same sudo as chown/chmod; without sudo keep the current unprivileged
+# behaviour. Every path check in the common helpers goes through these names.
+if [ "$sudo_ok" = true ]; then
+  file_dev() { if [ "$STAT_FMT" = c ]; then sudo -n stat -c '%d' -- "$1" 2>/dev/null; else sudo -n stat -f '%d' -- "$1" 2>/dev/null; fi; }
+  file_owner() { if [ "$STAT_FMT" = c ]; then sudo -n stat -c '%U' -- "$1" 2>/dev/null; else sudo -n stat -f '%Su' -- "$1" 2>/dev/null; fi; }
+  file_nlink() { if [ "$STAT_FMT" = c ]; then sudo -n stat -c '%h' -- "$1" 2>/dev/null; else sudo -n stat -f '%l' -- "$1" 2>/dev/null; fi; }
+  path_exists() { sudo -n sh -c '[ -e "$1" ]' sh "$1"; }
+  path_is_link() { sudo -n sh -c '[ -L "$1" ]' sh "$1"; }
+  path_is_dir() { sudo -n sh -c '[ -d "$1" ]' sh "$1"; }
+fi
+
+# An item inside a folder this account cannot enter is invisible, not absent. Count it as unseen so the result says
+# why the policy was skipped; with sudo the checks above already look through the folder.
+inspect_blocked() {
+  [ "$sudo_ok" = true ] && return 1
+  _ibp=$(dirname -- "$1")
+  [ ! -x "$_ibp" ]
+}
+
 chown_spec=
 if [ -n "$owner_user" ] && [ -n "$owner_group" ]; then chown_spec="$owner_user:$owner_group"
 elif [ -n "$owner_user" ]; then chown_spec="$owner_user"
@@ -96,6 +116,7 @@ files=0
 dirs=0
 changed=0
 skipped=0
+unseen=0
 chown_skipped=0
 failed=0
 chowned=0
@@ -106,7 +127,12 @@ fail_reason=
 apply_one() {
   _p=$1
   _dev=$2
-  if [ -z "$_dev" ] || [ -L "$_p" ] || [ ! -e "$_p" ]; then skipped=$((skipped + 1)); return 0; fi
+  if path_is_link "$_p"; then skipped=$((skipped + 1)); return 0; fi
+  if [ -z "$_dev" ] || ! path_exists "$_p"; then
+    skipped=$((skipped + 1))
+    inspect_blocked "$_p" && unseen=$((unseen + 1))
+    return 0
+  fi
   [ "$(file_dev "$_p")" = "$_dev" ] || { skipped=$((skipped + 1)); return 0; }
   # A shell-mode write only owns what that shell account just made. A root-owned (or another account's) item is never
   # re-owned or re-moded through this path.
@@ -115,11 +141,42 @@ apply_one() {
       skipped=$((skipped + 1)); return 0
     fi
   fi
-  if [ -d "$_p" ]; then
-    # Recurse first: a tightened folder mode must not stop the walk.
-    for _child in "$_p"/* "$_p"/.[!.]* "$_p"/..?*; do
-      if [ -e "$_child" ] || [ -L "$_child" ]; then apply_one "$_child" "$_dev"; fi
-    done
+  if path_is_dir "$_p"; then
+    # Recurse first: a tightened folder mode must not stop the walk. With sudo the listing runs as root as well,
+    # because the service account cannot enter a folder another account owns.
+    if [ "$sudo_ok" = true ]; then
+      _kids=$(sudo -n find "$_p" -mindepth 1 -maxdepth 1 -exec sh -c '
+        for p do
+          if command -v base64 >/dev/null 2>&1; then
+            printf "%s" "$p" | base64 | tr -d "\n"
+          else
+            printf "%s" "$p" | openssl base64 -A
+          fi
+          printf "\n"
+        done
+      ' sh {} + 2>/dev/null)
+    else
+      _kids=
+      for _child in "$_p"/* "$_p"/.[!.]* "$_p"/..?*; do
+        if path_exists "$_child" || path_is_link "$_child"; then
+          _kids="$_kids$(b64 "$_child")
+"
+        fi
+      done
+      # Without sudo a folder this account cannot list hides its children; say so instead of reporting success.
+      if [ ! -r "$_p" ] || [ ! -x "$_p" ]; then unseen=$((unseen + 1)); fi
+    fi
+    while IFS= read -r _enc; do
+      [ -n "$_enc" ] || continue
+      printf '%s' "$_enc" | unb64 > "$tmpdir/child" 2>/dev/null || { skipped=$((skipped + 1)); continue; }
+      _bytes=$(wc -c < "$tmpdir/child" | tr -d ' ')
+      _child=$(cat "$tmpdir/child")
+      # Command substitution drops trailing newlines; skip a name that ends in one rather than touch a shorter path.
+      if [ "$(printf '%s' "$_child" | wc -c | tr -d ' ')" != "$_bytes" ]; then skipped=$((skipped + 1)); continue; fi
+      apply_one "$_child" "$_dev"
+    done <<EOF
+$_kids
+EOF
     _p=$1
     _kind=dir
     dirs=$((dirs + 1))
@@ -182,7 +239,7 @@ while IFS= read -r line; do
     skipped=$((skipped + 1)); continue
   fi
   case "$raw" in /*) ;; *) skipped=$((skipped + 1)); continue ;; esac
-  check_item "$raw" || { skipped=$((skipped + 1)); continue; }
+  check_item "$raw" || { skipped=$((skipped + 1)); inspect_blocked "$raw" && unseen=$((unseen + 1)); continue; }
   p=$CHECKED
   if [ "$p" = / ] || [ "$p" = "$jail" ] || ! jail_ok "$p"; then skipped=$((skipped + 1)); continue; fi
   refuse_boot_view "$p" || { skipped=$((skipped + 1)); continue; }
@@ -219,7 +276,10 @@ elif [ "$chown_failed" -gt 0 ]; then
 elif [ "$chmod_failed" -gt 0 ]; then
   warning="Permissions were not applied: chmod failed"
 fi
-if [ -z "$warning" ] && [ "$changed" -eq 0 ] && [ "$skipped" -gt 0 ] && [ "$wrote_as" = shell ]; then
+if [ "$changed" -eq 0 ] && [ "$unseen" -gt 0 ]; then
+  msg="Ownership not changed: $unseen item(s) could not be inspected"
+  [ "$sudo_ok" != true ] && msg="$msg (the service account cannot enter the folder and passwordless sudo is not available)"
+elif [ -z "$warning" ] && [ "$changed" -eq 0 ] && [ "$skipped" -gt 0 ] && [ "$wrote_as" = shell ]; then
   msg="Ownership not changed: no item was owned by the account that wrote it"
 fi
 

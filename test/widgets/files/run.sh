@@ -1198,6 +1198,72 @@ run_sh "$BIN/apply_ownership.sh" > "$OUT/own-extract-apply.json" 2> "$OUT/own-ex
 unset BOSUN_AS BOSUN_PARAM_ownershipMode BOSUN_PARAM_ownerUser BOSUN_PARAM_ownerGroup BOSUN_PARAM_fileMode BOSUN_PARAM_dirMode BOSUN_PARAM_wrote_as BOSUN_PARAM_write_user BOSUN_PARAM_jail BOSUN_PARAM_touched BOSUN_PARAM_paths BOSUN_PARAM_to BOSUN_PARAM_overwrite BOSUN_PARAM_conflict BOSUN_TEST_SUDO_LOG
 PATH=$old_path; export PATH
 
+# --- a folder the service account cannot enter ----------------------------------------------------------------
+# A 750 folder owned by another account hides its items from the service account. The ownership policy and the
+# service-side archive read must look through the same sudo they use for chown/chmod. This needs a non-root harness
+# with passwordless sudo: root can always enter, and without sudo the fix has nothing to use.
+# The boot tests leave a pass-through sudo in $BIN; drop it so these checks use the host's real sudo.
+rm -f "$BIN/sudo"
+if [ "$(id -u)" != 0 ] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then
+  # A root-owned folder cannot be removed by the harness account, so remove it through sudo even when a check fails.
+  trap 'sudo -n rm -rf "$ROOT/traverse" 2>/dev/null; cleanup' 0 1 2 15
+  root_own() { sudo -n stat -c '%U:%G:%a' "$1" 2>/dev/null || sudo -n stat -f '%Su:%Sg:%Lp' "$1"; }
+  mkdir -p "$ROOT/traverse"
+  sudo -n mkdir -p "$ROOT/traverse/poldir"
+  sudo -n chown 0:0 "$ROOT/traverse/poldir"
+  sudo -n chmod 750 "$ROOT/traverse/poldir"
+  sudo -n sh -c 'printf "w\n" > "$1"; chmod 600 "$1"' sh "$ROOT/traverse/poldir/w.txt"
+  BOSUN_AS=service; export BOSUN_AS
+  BOSUN_PARAM_ownershipMode=custom; export BOSUN_PARAM_ownershipMode
+  BOSUN_PARAM_ownerUser="$me"; export BOSUN_PARAM_ownerUser
+  BOSUN_PARAM_ownerGroup="$grp"; export BOSUN_PARAM_ownerGroup
+  BOSUN_PARAM_fileMode=0640; export BOSUN_PARAM_fileMode
+  BOSUN_PARAM_dirMode=0750; export BOSUN_PARAM_dirMode
+  BOSUN_PARAM_wrote_as=service; export BOSUN_PARAM_wrote_as
+  BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+  # The extract reports the top-level item; the folder is the one the service account cannot enter, so the walk
+  # has to run as root too.
+  BOSUN_PARAM_touched="$(b64_path "$ROOT/traverse/poldir")"; export BOSUN_PARAM_touched
+  run_sh "$BIN/apply_ownership.sh" > "$OUT/own-traverse.json" 2> "$OUT/own-traverse.err"; check own-traverse 0 $?
+  "$NODE" "$HERE/helpers.js" check-apply "$OUT/own-traverse.json" '{"applied":true,"files":1,"dirs":1,"changed":2}' || fail_now 'own-traverse result'
+  [ "$(root_own "$ROOT/traverse/poldir/w.txt")" = "$me:$grp:640" ] || fail_now 'own-traverse file policy'
+  [ "$(root_own "$ROOT/traverse/poldir")" = "$me:$grp:750" ] || fail_now 'own-traverse dir policy'
+
+  # The same kind of folder without passwordless sudo: the item cannot be inspected, and the result says so instead
+  # of "Ownership not changed".
+  sudo -n mkdir -p "$ROOT/traverse/poldir2"
+  sudo -n chown 0:0 "$ROOT/traverse/poldir2"
+  sudo -n chmod 750 "$ROOT/traverse/poldir2"
+  sudo -n sh -c 'printf "w\n" > "$1"; chmod 600 "$1"' sh "$ROOT/traverse/poldir2/w.txt"
+  mkdir -p "$ROOT/nosudo"
+  printf '#!/bin/sh\nexit 1\n' > "$ROOT/nosudo/sudo"
+  chmod +x "$ROOT/nosudo/sudo"
+  BOSUN_PARAM_touched="$(b64_path "$ROOT/traverse/poldir2/w.txt")"; export BOSUN_PARAM_touched
+  no_sudo_path=$PATH
+  PATH="$ROOT/nosudo:$PATH"; export PATH
+  run_sh "$BIN/apply_ownership.sh" > "$OUT/own-traverse-nosudo.json" 2> "$OUT/own-traverse-nosudo.err"; check own-traverse-nosudo 0 $?
+  PATH=$no_sudo_path; export PATH
+  grep -Fq 'could not be inspected' "$OUT/own-traverse-nosudo.json" || fail_now 'own-traverse-nosudo message'
+  [ "$(root_own "$ROOT/traverse/poldir2/w.txt")" = 'root:root:600' ] || fail_now 'own-traverse-nosudo changed an item'
+
+  # An archive created under the policy is 640 and owned by the shell account; the service-side extract reads it
+  # through sudo instead of failing with "cannot read the archive".
+  mkdir -p "$ROOT/traverse/unpack"
+  printf 'w\n' > "$ROOT/traverse/w.txt"
+  ( cd "$ROOT/traverse" && tar -cf pack.tar w.txt ) || fail_now 'own-traverse archive'
+  sudo -n chown 0:0 "$ROOT/traverse/pack.tar"
+  sudo -n chmod 640 "$ROOT/traverse/pack.tar"
+  BOSUN_PARAM_path="$ROOT/traverse/pack.tar"; export BOSUN_PARAM_path
+  BOSUN_PARAM_to="$ROOT/traverse/unpack"; export BOSUN_PARAM_to
+  run_sh "$BIN/archive_extract.sh" > "$OUT/archive-extract-sudo.json" 2> "$OUT/archive-extract-sudo.err"; check archive-extract-sudo 0 $?
+  [ -f "$ROOT/traverse/unpack/w.txt" ] || fail_now 'archive-extract-sudo extracted the archive'
+
+  sudo -n rm -rf "$ROOT/traverse"
+  unset BOSUN_AS BOSUN_PARAM_ownershipMode BOSUN_PARAM_ownerUser BOSUN_PARAM_ownerGroup BOSUN_PARAM_fileMode BOSUN_PARAM_dirMode BOSUN_PARAM_wrote_as BOSUN_PARAM_jail BOSUN_PARAM_touched BOSUN_PARAM_path BOSUN_PARAM_to
+else
+  printf 'SKIP own-traverse: needs a non-root harness with passwordless sudo\n'
+fi
+
 "$NODE" "$HERE/check.js" "$OUT" "$ROOT" || fail_now 'final checks'
 
 echo "files shell harness passed with $SH"
