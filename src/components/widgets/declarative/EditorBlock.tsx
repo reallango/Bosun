@@ -335,17 +335,34 @@ function ReviewPanel({ review, fields, values, ctx }: { review: EditorReview; fi
 }
 
 export function EditorBlock({ block, ctx, ui, dialog }: { block: EditorBlockSpec; ctx: ViewContext; ui: LayoutUi; dialog?: boolean }) {
-  const [initial] = useState<EditorValues>(() => {
+  // The starting values are resolved again whenever the context changes: a dataset an editor field reads may arrive
+  // after the editor mounted. Untouched fields follow the new values; a field the person edited keeps its value.
+  const seed = useMemo<EditorValues>(() => {
     const start = editorInitial(block.fields, ctx);
     // Reopened from a task: what was filled in then (secrets come back as placeholders).
     for (const f of block.fields) { const r = ctx.restore?.values[f.name]; if (r !== undefined && r !== null && f.input !== 'heading' && f.input !== 'button' && f.input !== 'catalog') start[f.name] = r as EditorValue; }
     return start;
-  });
-  const [values, setValues] = useState<EditorValues>(initial);
+  }, [block.fields, ctx]);
+  const seedKey = useMemo(() => JSON.stringify(seed), [seed]);
+  const [values, setValues] = useState<EditorValues>(seed);
   // A field the person typed in is no longer filled from another one (the name that follows the image).
   const [touched, setTouched] = useState<Set<string>>(() => new Set(
-    block.fields.filter(f => f.defaultFrom && String(initial[f.name] ?? '').trim() !== '').map(f => f.name),
+    block.fields.filter(f => f.defaultFrom && String(seed[f.name] ?? '').trim() !== '').map(f => f.name),
   ));
+  const seeded = useRef(seedKey);
+  useEffect(() => {
+    if (seeded.current === seedKey) return;
+    seeded.current = seedKey;
+    setValues(current => {
+      let next = current;
+      for (const [name, value] of Object.entries(seed)) {
+        if (touched.has(name) || JSON.stringify(current[name]) === JSON.stringify(value)) continue;
+        if (next === current) next = { ...current };
+        next[name] = value;
+      }
+      return next;
+    });
+  }, [seedKey, seed, touched]);
   const [revealed, setRevealed] = useState<Set<string>>(new Set());
   const [problem, setProblem] = useState<string | null>(null);
   const [failure, setFailure] = useState<string | null>(null);
