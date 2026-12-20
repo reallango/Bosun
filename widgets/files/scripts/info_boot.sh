@@ -17,8 +17,9 @@ case "$(boot_stat '%F' "$f")" in
 esac
 size=0
 [ "$kind" = file ] && size=$(boot_stat '%s' "$f")
+mtime=$(boot_stat '%Y' "$f"); mtime=${mtime:-0}
 printf '{"path":%s,"name":%s,"kind":%s,"size":%s,"modified":%s,"mode":%s,"owner":%s,"group":%s,"boot":true,"read_only":true}\n' \
   "$(json_str "$f")" "$(json_str "${f##*/}")" "$(json_str "$kind")" "${size:-0}" \
-  "$(boot_stat '%Y' "$f")" "$(json_str "$(boot_stat '%a' "$f")")" \
+  "$mtime" "$(json_str "$(boot_stat '%a' "$f")")" \
   "$(json_str "$(boot_stat '%U' "$f")")" "$(json_str "$(boot_stat '%G' "$f")")"
 trap - 0 1 2 15
