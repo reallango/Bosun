@@ -12,7 +12,7 @@ const spec = (() => {
     scripts: {
       list: { as: 'shell', files: { linux: 'scripts/list.sh' }, params: {} },
       download: { as: 'shell', files: { linux: 'scripts/download.sh' }, params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$' } } },
-      upload: { as: 'shell', files: { linux: 'scripts/upload.sh' }, params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$' } } },
+      upload: { as: 'shell', files: { linux: 'scripts/upload.sh', windows: 'scripts/upload.ps1' }, params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$' } } },
     },
     actions: [
       { id: 'get', label: 'Download', permission: 'files.read', kind: 'download', params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$' } }, stream: { script: 'download' } },
@@ -37,6 +37,7 @@ describe('stream actions in OpenAPI', () => {
     expect(get['x-bosun-api-only']).toBe(true);
     expect(get['x-bosun-permission']).toBe('files.read');
     expect(put.requestBody.content['application/octet-stream'].schema.format).toBe('binary');
+    expect(put.responses['411'].description).toMatch(/Windows.*Content-Length/);
     const names = get.parameters.map((p: any) => p.name);
     expect(names).toContain('serverId');
     expect(names).toContain('path');

@@ -45,15 +45,43 @@ export interface StreamSession {
 const START_TIMEOUT_MS = 20_000;
 const KILL_GRACE_MS = 5_000;
 
+/** The writable side of a channel: enough to write the Windows script prefix before the body. */
+export interface PrefixChannel { write(chunk: Buffer): unknown; end(): unknown }
+
 /**
- * Open a stream channel. `command` is the launcher `buildStreamInvocation` made: it keeps stdin free for the body.
- * The caller owns `stream`: it writes (upload) or reads (download), then calls `end()` on the writable side.
+ * Write a Windows stream's script (`<decimal length>\n<script>`) to the channel before the body. The prefix is not
+ * body: the route's byte counters and `maxBytes` never see it. A download ends the writable side after it, so the
+ * bootstrap reads only the prefix and sees EOF.
+ */
+export function writeStreamPrefix(channel: PrefixChannel, prefix?: Buffer, endAfter = false): void {
+  if (prefix && prefix.length) channel.write(prefix);
+  if (endAfter) channel.end();
+}
+
+export interface StreamOpenOptions {
+  platform: PlatformId;
+  idleTimeoutMs: number;
+  jobId: string;
+  signal?: AbortSignal;
+  /**
+   * Bytes to write to the channel before the body (a Windows stream's `<decimal length>\n<script>`). They are not
+   * part of the body: the route's byte counters and `maxBytes` see only the upload or download bytes.
+   */
+  stdinPrefix?: Buffer;
+  /** End the writable side after the prefix: a download sends no body (Windows bootstrap reads only the prefix). */
+  endStdinAfterPrefix?: boolean;
+}
+
+/**
+ * Open a stream channel. `command` is the launcher `buildStreamInvocation` made. On POSIX it keeps stdin free for the
+ * body; on Windows it is the bootstrap and `stdinPrefix` carries the script. The caller owns `stream`: it writes
+ * (upload) or reads (download), then calls `end()` on the writable side.
  */
 export async function openStreamSession(
   serverId: string,
   as: StreamRunAs,
   command: string,
-  opts: { platform: PlatformId; idleTimeoutMs: number; jobId: string; signal?: AbortSignal },
+  opts: StreamOpenOptions,
 ): Promise<StreamSession> {
   let client;
   let cancelRun: (cmd: string) => Promise<unknown>;
@@ -147,6 +175,16 @@ export async function openStreamSession(
 
   stream.on('close', (code: number | null) => finish(typeof code === 'number' ? code : -1));
   stream.on('error', (err: Error) => { connectionLost = true; finish(-1, err); });
+
+  // The prefix is the Windows script, never body: writing it must not move the body byte count. Writes are ordered,
+  // so the route's body writes follow it.
+  try {
+    writeStreamPrefix(stream, opts.stdinPrefix, opts.endStdinAfterPrefix);
+  } catch (err) {
+    try { stream.close(); } catch { /* ignore */ }
+    finish(-1, err instanceof Error ? err : new Error(String(err)));
+    throw new StreamError('The host did not accept the stream script', 502, 'STREAM_OPEN_FAILED');
+  }
 
   return { stream, done, touch: armIdle, kill };
 }

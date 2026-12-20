@@ -15,6 +15,7 @@ import { loadWidgetSpec, type LoadedSpec } from '@/lib/widgets/runtime/execute';
 import { resolveTarget } from '@/lib/widgets/runtime/resource-check';
 import type { ScheduleSpec } from '@/lib/widgets/runtime/spec-schedules';
 import { validateParamValues } from '@/lib/widgets/runtime/script-run';
+import { platformOrDefault } from '@/lib/os/platforms';
 import { requesterOf } from '@/lib/access/requests';
 import { cronProblem, nextRun, validateTimeZone } from './cron';
 import { executeScheduleRun, nextRunAt, type RunOutcome } from './engine';
@@ -123,8 +124,9 @@ async function normalize(
   const enabled = raw.enabled === undefined ? (existing ? existing.row.enabled === 1 : true) : raw.enabled === true;
   if (raw.enabled !== undefined && typeof raw.enabled !== 'boolean') throw new ScheduleError('enabled must be true or false');
 
-  const exists = await rqlite.query('SELECT 1 FROM servers WHERE id = ?', [serverId]);
+  const exists = await rqlite.query('SELECT platform FROM servers WHERE id = ?', [serverId]);
   if (!exists.values?.length || !(await serverVisible(viewer, serverId))) throw new ScheduleError('Server not found', 404, 'NOT_FOUND');
+  const platform = platformOrDefault(exists.values[0][0]);
   if (!(await hasPermission(viewer, 'schedules.manage', serverId))) throw new ScheduleError('You do not hold "Manage schedules" on that server', 403, 'FORBIDDEN');
 
   const { loaded, kind } = await loadKind(widgetType, kindId);
@@ -166,7 +168,7 @@ async function normalize(
     if (fixed[param] === undefined && spec.default !== undefined) fixed[param] = spec.default as ScheduleArg;
   }
   try {
-    validateParamValues(run.params, fixed);
+    validateParamValues(run.params, fixed, platform);
   } catch (err) {
     throw new ScheduleError(err instanceof Error ? err.message : String(err), 400, 'INVALID_PARAMS');
   }

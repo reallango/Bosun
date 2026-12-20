@@ -103,7 +103,7 @@ async function packageMetaOf(packageId: string): Promise<{ network: string[]; cr
 
 interface ServerInfo { id: string; platform: PlatformId }
 
-async function loadServer(serverId: string): Promise<ServerInfo> {
+export async function loadServer(serverId: string): Promise<ServerInfo> {
   const r = await rqlite.query('SELECT id, platform FROM servers WHERE id = ?', [serverId]);
   const row = r.values?.[0];
   if (!row) throw new RuntimeError('Server not found', 404, 'NOT_FOUND');
@@ -178,7 +178,7 @@ export async function runAction(serverId: string, action: ActionSpec, params: un
   if (!adapter) throw platformUnsupported(server.platform);
   const template = commandFor(action, server.platform);
   if (template === null) throw new RuntimeError(`"${action.label}" is not available on ${adapter.manifest.name} hosts`, 409, 'PLATFORM_UNSUPPORTED');
-  const values = validateParams(action, params);
+  const values = validateParams(action, params, server.platform);
   const command = renderCommand(template, values, server.platform);
   const out = await runAs(server, action.as, command, action.timeoutSec);
   return { ...out, stdout: clipOutput(out.stdout), stderr: out.stderr.slice(0, 64 * 1024), success: out.exitCode === 0 && !out.timedOut };
@@ -224,7 +224,7 @@ export async function runScript(serverId: string, loaded: LoadedSpec, scriptId: 
   if (!script) throw new RuntimeError(`The package has no script "${scriptId}"`, 404, 'SCRIPT_NOT_FOUND');
   const server = await loadServer(serverId);
   const text = await loadScriptText(loaded.packageId, script, server.platform);
-  const values = validateParamValues(script.params, args);
+  const values = validateParamValues(script.params, args, server.platform);
   const secrets = { ...(script.secrets?.length ? await getPackageSecrets(loaded.packageId, script.secrets) : {}), ...(ext.secrets ?? {}) };
   const stdinParams = Object.entries(script.params).filter(([, p]) => p.type === 'text').map(([n]) => n);
   const inv = buildScriptInvocation(server.platform, text, values, { jobId: ext.jobId, secrets, credentials: ext.credentials?.env, stdinParams, account: script.as, maxOutput: ext.maxOutput });
@@ -264,6 +264,7 @@ export async function resolveDatasetArgs(serverId: string, loaded: LoadedSpec, d
   const ds = loaded.spec.datasets?.[datasetId];
   const script = ds ? loaded.spec.scripts?.[ds.script] : undefined;
   if (!ds || !script) throw new RuntimeError('Unknown dataset', 404, 'NOT_FOUND');
+  const platform = await loadServer(serverId).then((s) => s.platform).catch(() => undefined);
   const given = rawArgs && typeof rawArgs === 'object' && !Array.isArray(rawArgs) ? { ...(rawArgs as Record<string, unknown>) } : {};
   const declared = ds.args ?? {};
   const missing = Object.keys(declared).filter(name => given[name] === undefined || given[name] === null);
@@ -278,10 +279,10 @@ export async function resolveDatasetArgs(serverId: string, loaded: LoadedSpec, d
       }
       if (value === undefined) continue;
       const text = typeof value === 'number' || typeof value === 'boolean' ? String(value) : value;
-      try { given[name] = validateParamValue(script.params, name, text); } catch { /* an invalid setting falls back to the default */ }
+      try { given[name] = validateParamValue(script.params, name, text, platform); } catch { /* an invalid setting falls back to the default */ }
     }
   }
-  return validateParamValues(script.params, given) as Record<string, unknown>;
+  return validateParamValues(script.params, given, platform) as Record<string, unknown>;
 }
 
 /**
@@ -419,9 +420,10 @@ export async function buildActionContext(serverId: string, loaded: LoadedSpec, i
   const s = rowsToObjects(await rqlite.query('SELECT name, hostname, platform FROM servers WHERE id = ?', [serverId]))[0];
   if (!s) throw new RuntimeError('Server not found', 404, 'NOT_FOUND');
   const rt = await loadRuntimeData(serverId, loaded, false, instance?.config ?? {}, instance?.id).catch(() => null);
+  const platform = platformOrDefault(s.platform);
   return {
     state: rt?.state ?? null, data: rt?.data ?? null, config: instance?.config ?? {}, lookups: rt?.lookups ?? {},
-    server: { name: s.name, hostname: s.hostname, platform: platformOrDefault(s.platform) }, param,
+    server: { name: s.name, hostname: s.hostname, platform }, platform: { id: platform, family: findAdapter(platform)?.family ?? null }, param,
   };
 }
 
@@ -436,7 +438,7 @@ export interface PreparedScript {
 
 /** Validate the action's parameters, pick the variant that applies to this host and work out the script's arguments. */
 export async function prepareScriptAction(serverId: string, loaded: LoadedSpec, action: ActionSpec, rawParams: unknown, instance: InstanceRef | null): Promise<PreparedScript> {
-  const validated = validateParams(action, rawParams);
+  const validated = validateParams(action, rawParams, (await loadServer(serverId)).platform);
   const ctx = await buildActionContext(serverId, loaded, instance, typedParams(action.params, validated));
   const variant = selectVariant(action, ctx);
   if (!variant) throw new RuntimeError(`"${action.label}" does not apply to this host right now`, 409, 'NOT_APPLICABLE');

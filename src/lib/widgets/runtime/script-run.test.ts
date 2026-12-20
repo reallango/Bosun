@@ -64,6 +64,54 @@ describe('validating parameter values', () => {
   });
 });
 
+describe('per-platform parameter patterns', () => {
+  const declared = {
+    path: {
+      type: 'string', maxLength: 4096, allowControl: true,
+      pattern: { posix: '^/[\\s\\S]*$', windows: '^[A-Za-z]:\\\\[\\s\\S]*$', default: '^[\\s\\S]*$' },
+    },
+  } as const;
+
+  it('resolves a map by exact platform id first', () => {
+    expect(validateParamValues(declared, { path: 'C:\\Temp\\x' }, 'windows')).toEqual({ path: 'C:\\Temp\\x' });
+    expect(validateParamValues(declared, { path: '/tmp/x' }, 'linux')).toEqual({ path: '/tmp/x' });
+    expect(() => validateParamValues(declared, { path: '/tmp/x' }, 'windows')).toThrow(/invalid format/);
+    expect(() => validateParamValues(declared, { path: 'C:\\x' }, 'linux')).toThrow(/invalid format/);
+  });
+
+  it('falls back to the family, then default', () => {
+    const familyOnly = { p: { type: 'string', maxLength: 20, pattern: { posix: '^/.+$', default: '^[a-z]+$' } } } as const;
+    expect(validateParamValues(familyOnly, { p: '/x' }, 'freebsd')).toEqual({ p: '/x' });
+    expect(validateParamValues(familyOnly, { p: 'abc' }, 'windows')).toEqual({ p: 'abc' });
+    expect(() => validateParamValues(familyOnly, { p: 'ABC' }, 'windows')).toThrow(/invalid format/);
+  });
+
+  it('prefers an exact platform id over the family and default', () => {
+    const map = { p: { type: 'string', maxLength: 20, pattern: { linux: '^l$', posix: '^p$', default: '^d$' } } } as const;
+    expect(validateParamValues(map, { p: 'l' }, 'linux')).toEqual({ p: 'l' });
+    expect(validateParamValues(map, { p: 'p' }, 'freebsd')).toEqual({ p: 'p' });
+    expect(validateParamValues(map, { p: 'd' }, 'windows')).toEqual({ p: 'd' });
+  });
+
+  it('refuses a map with no key for a known platform', () => {
+    const noDefault = { p: { type: 'string', maxLength: 20, pattern: { linux: '^x$' } } } as const;
+    expect(() => validateParamValues(noDefault, { p: 'x' }, 'windows')).toThrow(/not supported on windows hosts/);
+    expect(validateParamValues(noDefault, { p: 'x' }, 'linux')).toEqual({ p: 'x' });
+  });
+
+  it('needs a default when no host platform is known', () => {
+    const noDefault = { p: { type: 'string', maxLength: 20, pattern: { linux: '^x$' } } } as const;
+    expect(() => validateParamValues(noDefault, { p: 'x' })).toThrow(/needs a default pattern/);
+    expect(validateParamValues(declared, { path: 'anything' })).toEqual({ path: 'anything' });
+  });
+
+  it('keeps a plain string pattern unchanged on every platform', () => {
+    const plain = { p: { type: 'string', maxLength: 20, pattern: '^[a-z]+$' } } as const;
+    expect(validateParamValues(plain, { p: 'abc' }, 'windows')).toEqual({ p: 'abc' });
+    expect(validateParamValues(plain, { p: 'abc' }, 'linux')).toEqual({ p: 'abc' });
+  });
+});
+
 describe('building a script invocation', () => {
   it('Linux: the script travels on stdin and parameters as quoted environment variables, never in the script text', () => {
     const inv = buildScriptInvocation('linux', 'echo "$BOSUN_PARAM_name"\n', { name: `it's; rm -rf /` });

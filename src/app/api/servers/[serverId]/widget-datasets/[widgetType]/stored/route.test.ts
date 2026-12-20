@@ -17,6 +17,7 @@ vi.mock('@/lib/auth/middleware', () => ({ requireAuth: async () => ({ userId: 'u
 vi.mock('@/lib/permissions/authorize', () => ({ hasPermission: async () => h.permitted }));
 vi.mock('@/lib/permissions/effective', () => ({ serverVisible: async () => true }));
 vi.mock('@/lib/widgets/runtime/execute', () => ({
+  loadServer: async () => ({ id: 's1', platform: 'linux' }),
   loadWidgetSpec: async () => ({
     type: 'docker', packageId: 'docker',
     spec: {

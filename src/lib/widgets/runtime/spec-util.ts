@@ -3,7 +3,8 @@
  * version 2): the result type, small checks, conditions and action parameters. Pure, no I/O.
  * (Type imports from spec.ts are erased at build time, so there is no runtime cycle.)
  */
-import type { Cond, ParamSpec } from './spec';
+import type { Cond, ParamPattern, ParamSpec } from './spec';
+import { isPlatformId } from './platform-ids';
 
 export type Validated<T> = { ok: true; value: T } | { ok: false; error: string };
 export const fail = (error: string): { ok: false; error: string } => ({ ok: false, error });
@@ -124,6 +125,40 @@ export function condScoped(raw: unknown, where: string, prefixes: readonly strin
   return c;
 }
 
+/** One regex a parameter may use: anchored, at most 200 characters, and it must compile. */
+function patternProblem(v: unknown, where: string): string | null {
+  if (typeof v !== 'string' || v.length > 200 || !v.startsWith('^') || !v.endsWith('$')) {
+    return `${where} must be a regular expression anchored with ^ and $ (max 200 characters)`;
+  }
+  try { new RegExp(v); } catch { return `${where} is not a valid regular expression`; }
+  return null;
+}
+
+/**
+ * A string parameter's `pattern`: one regex, or a map from a platform id, `posix` / `powershell`, or `default` to one.
+ * Every regex in a map is compiled here, so a package cannot ship a map whose lookup would fail only at run time.
+ */
+function validateParamPattern(raw: unknown, where: string): Validated<ParamPattern> {
+  if (typeof raw === 'string') {
+    const problem = patternProblem(raw, where);
+    return problem ? fail(problem) : { ok: true, value: raw };
+  }
+  if (!isObj(raw)) return fail(`${where} must be a regular expression string or a map of platform selectors to them`);
+  const keys = Object.keys(raw);
+  if (keys.length === 0) return fail(`${where} map must have at least one entry`);
+  if (keys.length > 16) return fail(`${where} map has too many entries`);
+  const out: Record<string, string> = {};
+  for (const key of keys) {
+    if (key !== 'default' && key !== 'posix' && key !== 'powershell' && !isPlatformId(key)) {
+      return fail(`${where} has an unknown platform selector "${key}" (use a platform id, "posix", "powershell" or "default")`);
+    }
+    const problem = patternProblem(raw[key], `${where} "${key}"`);
+    if (problem) return fail(problem);
+    out[key] = raw[key] as string;
+  }
+  return { ok: true, value: out };
+}
+
 export function validateParam(name: string, raw: unknown, where: string): Validated<ParamSpec> {
   if (!PARAM_RE.test(name)) return fail(`${where}: parameter names are letters, digits and underscores, starting with a lowercase letter`);
   if (RESERVED_PARAM_NAMES.has(name)) return fail(`${where}: parameter "${name}" is reserved by the MCP layer`);
@@ -167,15 +202,14 @@ export function validateParam(name: string, raw: unknown, where: string): Valida
       }
       values = raw.values as string[];
     }
-    let pattern: string | undefined;
+    let pattern: ParamPattern | undefined;
     if (raw.pattern !== undefined) {
-      if (typeof raw.pattern !== 'string' || raw.pattern.length > 200 || !raw.pattern.startsWith('^') || !raw.pattern.endsWith('$')) {
-        return fail(`${where}: "pattern" of "${name}" must be a regular expression anchored with ^ and $ (max 200 characters)`);
-      }
-      try { new RegExp(raw.pattern); } catch { return fail(`${where}: "pattern" of "${name}" is not a valid regular expression`); }
-      pattern = raw.pattern;
+      const parsed = validateParamPattern(raw.pattern, `${where}: "pattern" of "${name}"`);
+      if (!parsed.ok) return parsed;
+      pattern = parsed.value;
     }
     if (!pattern && !values) return fail(`${where}: string parameter "${name}" needs an anchored "pattern" or a list of "values"`);
+    const defaultPattern = typeof pattern === 'string' ? pattern : pattern?.default;
     // Level 30: a path parameter may opt out of the default control-character refusal. It still cannot carry NUL,
     // and the package must state an explicit pattern so the opt-in is visible at review time.
     let allowControl: boolean | undefined;
@@ -184,7 +218,7 @@ export function validateParam(name: string, raw: unknown, where: string): Valida
       if (raw.allowControl && !pattern) return fail(`${where}: "allowControl" of "${name}" needs an explicit "pattern"`);
       allowControl = raw.allowControl;
     }
-    if (dflt !== undefined && (typeof dflt !== 'string' || dflt.length > maxLength || (pattern && !new RegExp(pattern).test(dflt)) || (values && !values.includes(dflt)))) return fail(`${where}: default of "${name}" does not satisfy its own rules`);
+    if (dflt !== undefined && (typeof dflt !== 'string' || dflt.length > maxLength || (defaultPattern && !new RegExp(defaultPattern).test(dflt)) || (values && !values.includes(dflt)))) return fail(`${where}: default of "${name}" does not satisfy its own rules`);
     return { ok: true, value: { type: 'string', maxLength, ...(pattern ? { pattern } : {}), ...(values ? { values } : {}), ...common, ...(hash ? { hash } : {}), ...(allowControl ? { allowControl: true } : {}), ...(dflt !== undefined ? { default: dflt as string } : {}) } };
   }
   if (raw.type === 'text') {

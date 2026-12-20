@@ -115,6 +115,7 @@ export async function GET(request: NextRequest, { params }: { params: Promise<Ro
     prepared = await prepareStreamAction(p.serverId, found.loaded, found.action, found.params);
     const session = await openStreamSession(p.serverId, prepared.action.as, prepared.command, {
       platform: prepared.platform, idleTimeoutMs: prepared.idleTimeoutMs, jobId: prepared.jobId, signal: request.signal,
+      stdinPrefix: prepared.stdinPrefix, endStdinAfterPrefix: Boolean(prepared.stdinPrefix),
     });
 
     // The script may print one small header line first (`{"name":...,"type":...,"size":...}`); everything else is body.
@@ -254,17 +255,19 @@ export async function PUT(request: NextRequest, { params }: { params: Promise<Ro
     // is cut looks like a finished one to the host (the stream just ends). The script checks it when it declares the
     // parameter; whatever the client put in the query string is replaced.
     const declaredLength = request.headers.get('content-length');
+    const declaredSize = declaredLength !== null && /^\d{1,20}$/.test(declaredLength) ? Number(declaredLength) : null;
     if ('expected_bytes' in found.action.params && declaredLength !== null && /^\d{1,20}$/.test(declaredLength)) {
       found.params.expected_bytes = declaredLength;
     }
-    prepared = await prepareStreamAction(p.serverId, found.loaded, found.action, found.params);
-    const declared = Number(request.headers.get('content-length') || '0');
+    prepared = await prepareStreamAction(p.serverId, found.loaded, found.action, found.params, { declaredSize });
+    const declared = declaredSize ?? 0;
     if (Number.isFinite(declared) && declared > prepared.maxBytes) {
       return fail(`The upload is larger than the ${prepared.maxBytes} byte limit of this action`, 413, 'STREAM_TOO_LARGE');
     }
 
     const session = await openStreamSession(p.serverId, prepared.action.as, prepared.command, {
       platform: prepared.platform, idleTimeoutMs: prepared.idleTimeoutMs, jobId: prepared.jobId, signal: request.signal,
+      stdinPrefix: prepared.stdinPrefix,
     });
     let stdout = '';
     session.stream.on('data', (d: Buffer) => {

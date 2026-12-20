@@ -13,6 +13,8 @@ export interface ActionContext {
   config?: Record<string, unknown>;
   lookups?: Record<string, string | null>;
   server?: Record<string, unknown>;
+  /** The host's platform id and transport family (level 33), for a variant `when` such as `platform.family`. */
+  platform?: { id: string; family: string | null };
   param?: Record<string, string | number | boolean>;
 }
 

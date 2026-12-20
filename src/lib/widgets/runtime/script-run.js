@@ -19,6 +19,7 @@
 
 const { sha512Crypt, isSha512Crypt } = require('./password-hash');
 const { scriptFileFor } = require('./legacy-keys');
+const { familyOf } = require('./platform-ids');
 
 const MAX_STEPS = 200;
 const MAX_STATE_LINES = 500;
@@ -40,7 +41,26 @@ class ParamError extends Error {}
 /** Control characters (including newlines) never belong in a parameter. */
 const CONTROL_RE = /[\x00-\x1f\x7f]/;
 
-function validateOne(name, spec, value) {
+/**
+ * The regex a string parameter applies on `platform`. A string pattern is used as is. A map is looked up by exact
+ * platform id, then transport family (`posix` / `powershell`), then `default`; a map with no matching key refuses the
+ * value. When the host platform is not known yet (a schedule, a setting checked before a server is chosen) only
+ * `default` can apply.
+ */
+function resolvePattern(name, pattern, platform) {
+  if (typeof pattern === 'string') return pattern;
+  if (!pattern || typeof pattern !== 'object' || Array.isArray(pattern)) throw new ParamError(`${name} has an invalid pattern`);
+  const known = typeof platform === 'string' && platform !== '';
+  if (known) {
+    if (Object.prototype.hasOwnProperty.call(pattern, platform)) return pattern[platform];
+    const family = familyOf(platform);
+    if (family && Object.prototype.hasOwnProperty.call(pattern, family)) return pattern[family];
+  }
+  if (Object.prototype.hasOwnProperty.call(pattern, 'default')) return pattern.default;
+  throw new ParamError(known ? `${name} is not supported on ${platform} hosts` : `${name} needs a default pattern`);
+}
+
+function validateOne(name, spec, value, platform) {
   if (spec.type === 'boolean') {
     // Values come back as text, so a value that was already validated can be validated again.
     if (value === 'true' || value === 'false') return value;
@@ -69,13 +89,14 @@ function validateOne(name, spec, value) {
     return v;
   }
   if (typeof value !== 'string') throw new ParamError(`${name} must be text`);
+  const pattern = spec.pattern === undefined ? null : resolvePattern(name, spec.pattern, platform);
   // An empty value is allowed when the parameter's own pattern (or value list) accepts it: an optional path or group.
-  const emptyOk = value.length === 0 && ((spec.pattern && new RegExp(spec.pattern).test('')) || (spec.values && spec.values.includes('')));
+  const emptyOk = value.length === 0 && ((pattern && new RegExp(pattern).test('')) || (spec.values && spec.values.includes('')));
   if ((!emptyOk && value.length === 0) || value.length > spec.maxLength) throw new ParamError(`${name} must be 1-${spec.maxLength} characters`);
   // A path may opt in to newlines and other control characters; NUL can never reach an environment variable.
   if (spec.allowControl ? value.includes('\x00') : CONTROL_RE.test(value)) throw new ParamError(`${name} contains control characters`);
   if (spec.values && !spec.values.includes(value)) throw new ParamError(`${name} must be one of: ${spec.values.join(', ')}`);
-  if (spec.pattern && !new RegExp(spec.pattern).test(value)) throw new ParamError(`${name} has an invalid format`);
+  if (pattern && !new RegExp(pattern).test(value)) throw new ParamError(`${name} has an invalid format`);
   return value;
 }
 
@@ -86,12 +107,13 @@ function validateOne(name, spec, value) {
  * @param {Record<string, any>} declared
  * @param {string} name
  * @param {unknown} value
+ * @param {string | null | undefined} [platform] The host's platform id, when it is known; a per-platform `pattern` map is resolved with it.
  * @returns {string}
  */
-function validateParamValue(declared, name, value) {
+function validateParamValue(declared, name, value, platform) {
   const spec = declared[name];
   if (!spec) throw new ParamError(`Unknown parameter: ${name}`);
-  let validated = validateOne(name, spec, value);
+  let validated = validateOne(name, spec, value, platform);
   if (spec.hash === 'sha512-crypt' && validated !== '' && !isSha512Crypt(validated)) validated = sha512Crypt(validated);
   return validated;
 }
@@ -102,9 +124,10 @@ function validateParamValue(declared, name, value) {
  * back as strings.
  * @param {Record<string, any>} declared
  * @param {unknown} input
+ * @param {string | null | undefined} [platform] The host's platform id, when it is known.
  * @returns {Record<string, string>}
  */
-function validateParamValues(declared, input) {
+function validateParamValues(declared, input, platform) {
   const given = input === undefined || input === null ? {} : input;
   if (typeof given !== 'object' || Array.isArray(given)) throw new ParamError('params must be an object');
   for (const k of Object.keys(given)) if (!Object.prototype.hasOwnProperty.call(declared, k)) throw new ParamError(`Unknown parameter: ${k}`);
@@ -115,7 +138,7 @@ function validateParamValues(declared, input) {
     const missing = given[name] === undefined || given[name] === null || (given[name] === '' && spec.default !== undefined);
     const value = missing ? spec.default : given[name];
     if (value === undefined) throw new ParamError(`Missing parameter: ${name}`);
-    out[name] = validateParamValue(declared, name, value);
+    out[name] = validateParamValue(declared, name, value, platform);
   }
   return out;
 }
@@ -164,10 +187,7 @@ function buildScriptInvocation(platform, scriptText, params = {}, opts = {}) {
   for (const n of credentialNames) if (!CRED_NAME_RE.test(n)) throw new Error(`invalid credential variable "${n}"`);
   if (powershell && (secretNames.length || credentialNames.length)) throw new Error(`Secrets and credentials are not available to scripts on ${adapter.manifest.name} hosts`);
   if (powershell) {
-    const lines = [`$env:BOSUN_PARAMS = ${quotePs(json)}`, `$env:BOSUN_AS = ${quotePs(opts.account || 'shell')}`];
-    if (jobId) lines.push(`Set-Content -Path (Join-Path $env:TEMP 'bosun-job-${jobId}.pid') -Value $PID`);
-    for (const n of inlineNames) lines.push(`$env:BOSUN_PARAM_${n} = ${quotePs(params[n])}`);
-    return { command: `${lines.join('\n')}\n${scriptText}` };
+    return { command: `${psPreludeLines(params, inlineNames, { ...opts, jobId }).join('\n')}\n${scriptText}` };
   }
   const outputEnv = opts.maxOutput ? `BOSUN_MAX_OUTPUT_BYTES=${quoteSh(String(opts.maxOutput))}` : '';
   const env = [`BOSUN_AS=${quoteSh(opts.account || 'shell')}`, ...(outputEnv ? [outputEnv] : []), ...(jobId ? [`BOSUN_JOB_ID=${quoteSh(jobId)}`] : []), `BOSUN_PARAMS=${quoteSh(json)}`, ...inlineNames.map((n) => `BOSUN_PARAM_${n}=${quoteSh(params[n])}`)].join(' ');
@@ -179,28 +199,117 @@ function buildScriptInvocation(platform, scriptText, params = {}, opts = {}) {
   return { command: `${env} sh -c ${quoteSh(runner)}`, stdin: secretLines + scriptText };
 }
 
-/** The most script text a stream action may carry on the command line (the host limits a command to about 128 KB). */
+/** The most script text a POSIX stream action may carry on the command line (the host limits a command to about 128 KB). */
 const MAX_STREAM_SCRIPT_BYTES = 60 * 1024;
+/** The most script text a Windows stream action may send on stdin before the upload body (level 33). */
+const MAX_STREAM_SCRIPT_BYTES_PS = 512 * 1024;
 
 /**
- * The command that runs a stream action's script on a POSIX host without using stdin: the script is the launcher's
- * argument (`sh -c '<launcher>' bosun '<script>'`), so stdin belongs to the upload (or is closed for a download).
- * Parameters travel as environment variables, never in the script text. The launcher records its process id in the same
- * file `buildCancelInvocation` reads, so an aborted request can stop the script and its children.
+ * The PowerShell preamble shared by the normal script transport and the stream transport: the parameters, the account,
+ * the job's pid file and any extra lines (a stream's declared body size). The values are quoted by `quotePs`, so a value
+ * can never become code. `pidVariable` names the variable the pid file path is kept in (the stream bootstrap removes
+ * that file in a finally block).
+ */
+function psPreludeLines(params, names, opts, extraLines = []) {
+  const json = JSON.stringify(Object.fromEntries(names.map((n) => [n, params[n]])));
+  const lines = [`$env:BOSUN_PARAMS = ${quotePs(json)}`, `$env:BOSUN_AS = ${quotePs(opts.account || 'shell')}`];
+  if (opts.jobId) {
+    const path = `Join-Path $env:TEMP 'bosun-job-${opts.jobId}.pid'`;
+    if (opts.pidFunction) lines.push(`${opts.pidFunction} (${path})`);
+    else lines.push(`Set-Content -Path (${path}) -Value $PID`);
+  }
+  lines.push(...extraLines);
+  for (const n of names) lines.push(`$env:BOSUN_PARAM_${n} = ${quotePs(params[n])}`);
+  return lines;
+}
+
+/**
+ * The small constant script that makes a Windows stream work. It cannot ride on the command line with the package
+ * script (cmd.exe refuses a command line over 8191 characters), so the package script travels on stdin as
+ * `<decimal UTF-8 byte length>\n<script bytes>`, followed by the upload body. The bootstrap reads that framing and runs
+ * the script with `$in` and `$out` in scope. It never touches `[Console]::OpenStandardInput`: on Windows PowerShell 5.1
+ * that stalls after about 0.5 MB when stdin is an SSH pipe; the Win32 standard handles wrapped in a FileStream do not.
+ *
+ * The script calls `Set-BosunBodyStarted` (which sets `$script:BosunBodyStarted`) before it writes the first body byte.
+ * On an exception before that, the bootstrap writes one `{"error":"..."}` line to `$out` (UTF-8, no BOM) and exits 1, so
+ * the download route can answer with a JSON error before any file headers. The prelude calls `Set-BosunPidFile`, which
+ * writes the pid file `buildCancelInvocation` reads; the bootstrap removes it in a finally block. It exits 4 when stdin
+ * ends before the whole script arrived.
+ */
+const STREAM_PS_BOOTSTRAP = `$ProgressPreference='SilentlyContinue'
+Add-Type -TypeDefinition @'
+using System; using System.IO; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
+public static class StdIo{
+  [DllImport("kernel32.dll")] static extern IntPtr GetStdHandle(int n);
+  public static Stream In(){return new FileStream(new SafeFileHandle(GetStdHandle(-10),false),FileAccess.Read,1,false);}
+  public static Stream Out(){return new FileStream(new SafeFileHandle(GetStdHandle(-11),false),FileAccess.Write,1,false);}
+}
+'@
+$in=[StdIo]::In(); $out=[StdIo]::Out()
+$h=New-Object Text.StringBuilder; while(($b=$in.ReadByte()) -ge 0 -and $b -ne 10){ [void]$h.Append([char]$b) }
+if($b -ne 10){ exit 4 }
+$len=[int]$h.ToString(); if($len -le 0){ exit 4 }
+$sb=New-Object byte[] $len; $o=0; while($o -lt $len){ $r=$in.Read($sb,$o,$len-$o); if($r -le 0){ exit 4 }; $o+=$r }
+function Set-BosunBodyStarted{$script:BosunBodyStarted=$true}
+function Set-BosunPidFile($p){$script:BosunPidFile=$p;Set-Content -Path $p -Value $PID}
+$script:BosunBodyStarted=$false; $script:BosunPidFile=$null
+try { & ([scriptblock]::Create([Text.Encoding]::UTF8.GetString($sb))) }
+catch { if(!$script:BosunBodyStarted){ $j=@{error=[string]$_.Exception.Message}|ConvertTo-Json -Compress; $e=[Text.Encoding]::UTF8.GetBytes($j+[char]10); $out.Write($e,0,$e.Length); $out.Flush() }; exit 1 }
+finally { if($script:BosunPidFile){Remove-Item -LiteralPath $script:BosunPidFile -Force -ErrorAction SilentlyContinue } }
+`;
+
+/** The command line for the bootstrap: base64 UTF-16LE is what `-EncodedCommand` expects. */
+function powershellEncodedCommand(script) {
+  return `powershell -NoProfile -NonInteractive -EncodedCommand ${Buffer.from(String(script), 'utf16le').toString('base64')}`;
+}
+
+const STREAM_PS_COMMAND = powershellEncodedCommand(STREAM_PS_BOOTSTRAP);
+
+/**
+ * The command that runs a stream action's script on a host without using the file body as the script's stdin.
+ *
+ * POSIX: the script is the launcher's argument (`sh -c '<launcher>' bosun '<script>'`), so stdin belongs to the upload
+ * (or is closed for a download). Parameters travel as environment variables, never in the script text. The launcher
+ * records its process id in the same file `buildCancelInvocation` reads, so an aborted request can stop the script and
+ * its children.
+ *
+ * PowerShell: the command is the constant bootstrap (see `STREAM_PS_BOOTSTRAP`) and `stdinPrefix` carries
+ * `<length>\n<composed script>`; the caller writes the prefix and then the upload body (or ends stdin for a download).
+ * The prelude writes the pid file and, for an upload, exports the declared size as `$env:BOSUN_STREAM_SIZE`.
  */
 function buildStreamInvocation(platform, scriptText, params = {}, opts = {}) {
   const { getAdapter } = require('../../os/registry');
   const adapter = getAdapter(platform);
-  if (adapter.family !== 'posix') throw new Error('stream actions run on POSIX hosts only');
   const jobId = opts.jobId;
   if (typeof jobId !== 'string' || !JOB_ID_RE.test(jobId)) throw new Error('invalid job id');
   const names = Object.keys(params);
   for (const n of names) if (!PARAM_NAME_RE.test(n)) throw new Error(`invalid parameter name "${n}"`);
+  if (adapter.family === 'powershell') {
+    if (Buffer.byteLength(String(scriptText), 'utf8') > MAX_STREAM_SCRIPT_BYTES_PS) {
+      throw new Error(`the stream script is larger than ${MAX_STREAM_SCRIPT_BYTES_PS} bytes`);
+    }
+    const extra = [];
+    if (opts.declaredSize !== undefined && opts.declaredSize !== null) {
+      const size = String(opts.declaredSize);
+      if (!/^\d{1,20}$/.test(size)) throw new Error('invalid declared size');
+      extra.push(`$env:BOSUN_STREAM_SIZE = ${quotePs(size)}`);
+    }
+    const lines = psPreludeLines(params, names, { ...opts, jobId, pidFunction: 'Set-BosunPidFile' }, extra);
+    const composed = Buffer.from(`${lines.join('\n')}\n${scriptText}`, 'utf8');
+    const stdinPrefix = Buffer.concat([Buffer.from(`${composed.length}\n`, 'utf8'), composed]);
+    return { command: STREAM_PS_COMMAND, stdinPrefix };
+  }
   if (Buffer.byteLength(String(scriptText), 'utf8') > MAX_STREAM_SCRIPT_BYTES) {
     throw new Error(`the stream script is larger than ${MAX_STREAM_SCRIPT_BYTES} bytes and cannot be passed without stdin`);
   }
   const json = JSON.stringify(params);
-  const env = [`BOSUN_AS=${quoteSh(opts.account || 'shell')}`, `BOSUN_JOB_ID=${quoteSh(jobId)}`, `BOSUN_PARAMS=${quoteSh(json)}`, ...names.map((n) => `BOSUN_PARAM_${n}=${quoteSh(params[n])}`)].join(' ');
+  let sizeEnv = '';
+  if (opts.declaredSize !== undefined && opts.declaredSize !== null) {
+    const size = String(opts.declaredSize);
+    if (!/^\d{1,20}$/.test(size)) throw new Error('invalid declared size');
+    sizeEnv = `BOSUN_STREAM_SIZE=${quoteSh(size)}`;
+  }
+  const env = [`BOSUN_AS=${quoteSh(opts.account || 'shell')}`, `BOSUN_JOB_ID=${quoteSh(jobId)}`, ...(sizeEnv ? [sizeEnv] : []), `BOSUN_PARAMS=${quoteSh(json)}`, ...names.map((n) => `BOSUN_PARAM_${n}=${quoteSh(params[n])}`)].join(' ');
   const runner = `${pidPathSh(jobId)}; (umask 077; echo $$ > "$p"); trap 'rm -f "$p"' EXIT HUP INT TERM; sh -c "$1"; rc=$?; rm -f "$p"; exit $rc`;
   return { command: `${env} sh -c ${quoteSh(runner)} bosun ${quoteSh(scriptText)}` };
 }
@@ -306,4 +415,8 @@ function parseStateOutput(text, fields) {
   return out;
 }
 
-module.exports = { CONTROL_RE, ParamError, validateParamValue, validateParamValues, quoteSh, quotePs, buildScriptInvocation, buildStreamInvocation, buildCancelInvocation, parseScriptOutput, parseStateOutput, scriptFileFor, MAX_STREAM_SCRIPT_BYTES };
+module.exports = {
+  CONTROL_RE, ParamError, validateParamValue, validateParamValues, quoteSh, quotePs,
+  buildScriptInvocation, buildStreamInvocation, buildCancelInvocation, parseScriptOutput, parseStateOutput, scriptFileFor,
+  MAX_STREAM_SCRIPT_BYTES, MAX_STREAM_SCRIPT_BYTES_PS, STREAM_PS_BOOTSTRAP, STREAM_PS_COMMAND, powershellEncodedCommand,
+};

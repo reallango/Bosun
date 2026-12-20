@@ -8,7 +8,7 @@ import { useWidgetData } from '@/hooks/useWidgetData';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { readJson } from '@/lib/api/readJson';
 import { fillTemplate } from '@/lib/widgets/runtime/spec';
-import type { ViewContext } from '@/lib/widgets/runtime/layout';
+import { viewPlatform, type ViewContext } from '@/lib/widgets/runtime/layout';
 import { ActionRunnerToasts } from '@/components/widgets/shared/ActionRunnerToasts';
 import { JobProgressBar } from '@/components/widgets/shared/JobProgressBar';
 import { PageBreadcrumb } from '@/components/widgets/shared/PageBreadcrumb';
@@ -93,7 +93,7 @@ function Inner({ widget, screenId }: { widget: WidgetRow; screenId: string }) {
   const [detail, setDetail] = useState<{ id: string; row: Row } | null>(null);
   // The widget's data carries the server; until it arrives the name from the instances list fills the screen title.
   const serverFallback = useMemo(() => (currentInstance?.server_name ? { name: currentInstance.server_name } : undefined), [currentInstance?.server_name]);
-  const ctx: ViewContext = useMemo(() => ({ data, collectedAt: extra.collectedAt, state: extra.state, config: extra.config, lookups: extra.lookups, server: extra.server ? { ...serverFallback, ...extra.server } : serverFallback }), [data, extra, serverFallback]);
+  const ctx: ViewContext = useMemo(() => ({ data, collectedAt: extra.collectedAt, state: extra.state, config: extra.config, lookups: extra.lookups, server: extra.server ? { ...serverFallback, ...extra.server } : serverFallback, platform: viewPlatform(extra.server) }), [data, extra, serverFallback]);
   const look = typeof extra.config?.look === 'string' ? extra.config.look : null;
   // The bug report's "This page" section: the widget type and look, never the widget's title.
   useEffect(() => registerPageWidget(`${widget.id}:${screenId}`, widget.widget_type, look), [widget.id, widget.widget_type, screenId, look]);

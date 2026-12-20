@@ -1,7 +1,8 @@
 /**
  * Stream actions (widget API level 30): a package script whose stdout (download) or stdin (upload) is the HTTP body.
  * This module prepares one run exactly like an ordinary script action (the same parameter validation and the same
- * composed package script), but with the script passed as the launcher's argument so stdin is free for the file.
+ * composed package script). On POSIX the script is the launcher's argument, so stdin is free for the file. On Windows
+ * (level 33) the script travels in `stdinPrefix` (`<length>\n<script>`), which the route writes before the body.
  * Nothing here knows what a file is: the header line and the filename come from the script or the action.
  */
 import crypto from 'crypto';
@@ -28,8 +29,12 @@ export interface PreparedStream {
   scriptId: string;
   /** Validated script arguments (environment variables, never part of the command text). */
   values: Record<string, string>;
-  /** The launcher command; it does not use stdin. */
+  /** The launcher command. On POSIX it does not use stdin; on Windows it is the constant bootstrap. */
   command: string;
+  /** Windows only: `<length>\n<script bytes>` to write to stdin before the body (or before ending stdin for a download). */
+  stdinPrefix?: Buffer;
+  /** The upload's declared Content-Length (Windows streams put it in `$env:BOSUN_STREAM_SIZE`). */
+  declaredSize?: number;
   platform: PlatformId;
   maxBytes: number;
   idleTimeoutMs: number;
@@ -60,6 +65,7 @@ export function nameHint(values: Record<string, string>): string {
  */
 export async function prepareStreamAction(
   serverId: string, loaded: LoadedSpec, action: ActionSpec, rawParams: unknown,
+  opts: { declaredSize?: number | null } = {},
 ): Promise<PreparedStream> {
   if (action.kind !== 'download' && action.kind !== 'upload') {
     throw new StreamError('This action does not stream bytes', 400, 'NOT_STREAM');
@@ -69,14 +75,18 @@ export async function prepareStreamAction(
   const platform = await serverPlatform(serverId);
   const adapter = findAdapter(platform);
   if (!adapter) throw new StreamError(`This stream action is not available on ${platform} hosts`, 409, 'PLATFORM_UNSUPPORTED');
-  if (adapter.family !== 'posix') {
-    throw new StreamError(`Stream actions are not available on ${adapter.manifest.name} hosts yet`, 409, 'STREAM_POSIX_ONLY');
+  const powershell = adapter.family === 'powershell';
+  // An aborted upload looks like a normal end of input to the host, so a Windows upload must know how many bytes to
+  // expect (the script checks `$env:BOSUN_STREAM_SIZE` and refuses a short file). A chunked upload declares no length.
+  const declaredSize = opts.declaredSize ?? null;
+  if (action.kind === 'upload' && powershell && (declaredSize === null || !Number.isSafeInteger(declaredSize) || declaredSize < 0)) {
+    throw new StreamError('A Windows upload needs a Content-Length header', 411, 'LENGTH_REQUIRED');
   }
   const script = loaded.spec.scripts?.[spec.script];
   if (!script) throw new StreamError(`The package has no script "${spec.script}"`, 404, 'SCRIPT_NOT_FOUND');
   let actionValues: Record<string, string>;
   try {
-    actionValues = validateParamValues(action.params, rawParams ?? {});
+    actionValues = validateParamValues(action.params, rawParams ?? {}, platform);
   } catch (err) {
     throw new StreamError(err instanceof Error ? err.message : 'Invalid parameters', 400, 'INVALID_PARAMS');
   }
@@ -86,20 +96,24 @@ export async function prepareStreamAction(
   );
   let values: Record<string, string>;
   try {
-    values = validateParamValues(script.params, scriptArgs);
+    values = validateParamValues(script.params, scriptArgs, platform);
   } catch (err) {
     throw new StreamError(err instanceof Error ? err.message : 'Invalid parameters', 400, 'INVALID_PARAMS');
   }
   const text = await loadScriptText(loaded.packageId, script, platform);
   const jobId = crypto.randomUUID();
-  let command: string;
+  let invocation: { command: string; stdinPrefix?: Buffer };
   try {
-    command = buildStreamInvocation(platform, text, values, { jobId, account: script.as }).command;
+    invocation = buildStreamInvocation(platform, text, values, {
+      jobId, account: script.as, declaredSize: action.kind === 'upload' ? (declaredSize ?? undefined) : undefined,
+    });
   } catch (err) {
     throw new StreamError(err instanceof Error ? err.message : 'The stream script could not be prepared', 500, 'STREAM_PREPARE_FAILED');
   }
   return {
-    action, scriptId: spec.script, values, command, platform,
+    action, scriptId: spec.script, values, command: invocation.command, platform,
+    ...(invocation.stdinPrefix ? { stdinPrefix: invocation.stdinPrefix } : {}),
+    ...(action.kind === 'upload' && declaredSize !== null ? { declaredSize } : {}),
     maxBytes: spec.maxBytes, idleTimeoutMs: spec.timeoutSec * 1000, jobId,
     name: nameHint(values),
   };

@@ -8,6 +8,10 @@ const h = vi.hoisted(() => ({
   auto: false,
   session: null as unknown,
   lastParams: {} as Record<string, string>,
+  platform: 'linux' as 'linux' | 'windows',
+  lastOpts: {} as { declaredSize?: number | null },
+  openOpts: {} as Record<string, unknown>,
+  stdinPrefix: undefined as Buffer | undefined,
 }));
 
 vi.mock('@/lib/auth/middleware', () => ({ requireAuth: async () => ({ userId: 'u1', username: 'u', role: 'operator' }), clientIp: () => '127.0.0.1' }));
@@ -46,15 +50,27 @@ vi.mock('@/lib/widgets/runtime/resource-check', () => ({
   resolveTarget: async () => null,
   TargetError: class TargetError extends Error {},
 }));
-vi.mock('@/lib/widgets/runtime/stream', async importOriginal => ({
-  ...await importOriginal<typeof import('@/lib/widgets/runtime/stream')>(),
-  prepareStreamAction: async (_server: string, _loaded: unknown, _action: unknown, rawParams: Record<string, string>) => (h.lastParams = rawParams, {
-    action: { id: 'upload', kind: 'upload', permission: 'files.write', as: 'shell', command: '', params: {}, stream: { script: 'upload', maxBytes: 1024, timeoutSec: 60, conflictExitCode: 17 } },
-    scriptId: 'upload', values: {}, command: 'sh upload.sh', platform: 'linux', maxBytes: 1024, idleTimeoutMs: 60000, jobId: 'j1', name: 'upload',
-  }),
-}));
+vi.mock('@/lib/widgets/runtime/stream', async importOriginal => {
+  const actual = await importOriginal<typeof import('@/lib/widgets/runtime/stream')>();
+  return {
+    ...actual,
+    prepareStreamAction: async (_server: string, _loaded: unknown, action: { kind?: string }, rawParams: Record<string, string>, opts: { declaredSize?: number | null } = {}) => {
+      h.lastParams = rawParams;
+      h.lastOpts = opts;
+      // Mirror the real refusal: a Windows upload needs the declared body length.
+      if (h.platform === 'windows' && action.kind === 'upload' && (opts.declaredSize === undefined || opts.declaredSize === null)) {
+        throw new actual.StreamError('A Windows upload needs a Content-Length header', 411, 'LENGTH_REQUIRED');
+      }
+      return {
+        action: { id: 'upload', kind: 'upload', permission: 'files.write', as: 'shell', command: '', params: {}, stream: { script: 'upload', maxBytes: 1024, timeoutSec: 60, conflictExitCode: 17 } },
+        scriptId: 'upload', values: {}, command: 'sh upload.sh', platform: h.platform, maxBytes: 1024, idleTimeoutMs: 60000, jobId: 'j1', name: 'upload',
+        ...(h.stdinPrefix ? { stdinPrefix: h.stdinPrefix } : {}),
+      };
+    },
+  };
+});
 vi.mock('@/lib/ssh/stream', () => ({
-  openStreamSession: async () => h.session,
+  openStreamSession: async (_server: string, _as: string, _command: string, opts: Record<string, unknown>) => (h.openOpts = opts, h.session),
 }));
 
 import { GET, PUT } from './route';
@@ -84,6 +100,11 @@ beforeEach(() => {
   h.stdout = '{"error":"exists"}\n';
   h.auto = false;
   h.session = session();
+  h.platform = 'linux';
+  h.lastParams = {};
+  h.lastOpts = {};
+  h.openOpts = {};
+  h.stdinPrefix = undefined;
 });
 
 describe('widget stream upload result', () => {
@@ -124,6 +145,32 @@ describe('widget stream upload result', () => {
     expect(await res.json()).toEqual({ error: { message: 'cannot write in that folder', code: 'FORBIDDEN' } });
   });
 
+  it('refuses a Windows upload with no declared length with 411 LENGTH_REQUIRED', async () => {
+    h.platform = 'windows';
+    const req = new NextRequest('https://bosun.test/api/servers/s1/widget-streams/files/upload?dir=%2Ftmp&name=a', {
+      method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: 'abc',
+    });
+    const res = await PUT(req, params);
+    expect(res.status).toBe(411);
+    expect(await res.json()).toEqual({ error: { message: 'A Windows upload needs a Content-Length header', code: 'LENGTH_REQUIRED' } });
+  });
+
+  it('passes the declared size and the stdin prefix on a Windows upload, and counts only the body', async () => {
+    h.platform = 'windows';
+    h.stdinPrefix = Buffer.from('12\nWrite-Output 1');
+    h.exitCode = 0;
+    h.stdout = '{"ok":true}\n';
+    const req = new NextRequest('https://bosun.test/api/servers/s1/widget-streams/files/upload?dir=%2Ftmp&name=a', {
+      method: 'PUT', headers: { 'Content-Type': 'application/octet-stream', 'Content-Length': '3' }, body: 'abc',
+    });
+    const res = await PUT(req, params);
+    expect(res.status).toBe(200);
+    expect((await res.json()).data.bytes).toBe(3);
+    expect(h.lastOpts.declaredSize).toBe(3);
+    expect(h.openOpts.stdinPrefix).toEqual(h.stdinPrefix);
+    expect(h.openOpts.endStdinAfterPrefix).toBeUndefined();
+  });
+
   it('maps a genuine script failure to 400 STREAM_FAILED', async () => {
     h.exitCode = 1;
     h.stdout = '{"error":"cannot save the upload"}\n';
@@ -151,6 +198,19 @@ describe('widget stream download errors', () => {
       expect(res.headers.get('content-disposition')).toBeNull();
       expect(await res.json()).toEqual({ error: { message: '/tmp/fmt/missing.txt does not exist', code: 'NOT_FOUND' } });
     }
+  });
+
+  it('writes the Windows prefix and ends stdin on a download', async () => {
+    h.platform = 'windows';
+    h.stdinPrefix = Buffer.from('12\nWrite-Output 1');
+    h.auto = true;
+    h.exitCode = 0;
+    h.stdout = '\n';
+    h.session = session();
+    const res = await GET(new NextRequest('https://bosun.test/api/servers/s1/widget-streams/files/download?path=%2Ftmp%2Fa'), downloadParams);
+    expect(res.status).toBe(200);
+    expect(h.openOpts.stdinPrefix).toEqual(h.stdinPrefix);
+    expect(h.openOpts.endStdinAfterPrefix).toBe(true);
   });
 
   it('fails a path outside the jail with 403 before sending download headers', async () => {

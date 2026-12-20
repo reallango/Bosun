@@ -31,6 +31,11 @@ export interface ViewContext {
   config?: Record<string, unknown>;
   lookups?: Record<string, string | null>;
   server?: Record<string, unknown>;
+  /**
+   * The host's platform id and transport family (level 33), when the server is known. A block or field `when` may read
+   * `platform.family` (`posix` / `powershell`) or `platform.id` to switch behaviour by host OS.
+   */
+  platform?: { id: string; family: 'posix' | 'powershell' };
   job?: JobState | null;
   /** Screens: the row a screen was opened for, and what its `load` fetched (alias -> data). */
   context?: unknown;
@@ -42,6 +47,13 @@ export interface ViewContext {
   /** The id of the screen being shown, and the values of a task it is reopened from (secrets are placeholders only the server can resolve). */
   screenId?: string;
   restore?: { values: Record<string, unknown>; savedFrom: string };
+}
+
+/** The `platform` view-context field from the server object the data route returns (`platform`, `family`). */
+export function viewPlatform(server: Record<string, unknown> | undefined): ViewContext['platform'] {
+  const id = typeof server?.platform === 'string' && server.platform ? server.platform : undefined;
+  if (!id) return undefined;
+  return { id, family: server?.family === 'powershell' ? 'powershell' : 'posix' };
 }
 
 /** An action as the browser has it: the variants carry only their conditions. */

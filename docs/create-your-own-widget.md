@@ -1,6 +1,6 @@
 # Creating a widget
 
-Written against widget API level **30**
+Written against widget API level **33**
 (`WIDGET_API_LEVEL` in `src/lib/widgets/api-level.ts`). Everything below was checked against the code, not against the
 old docs. Items marked "not verified live" were checked in the validator and unit tests only, not on a running Bosun.
 
@@ -277,6 +277,14 @@ Parameter names: `^[a-z][a-zA-Z0-9_]{0,29}$`. The names `confirm`, `server_id` a
 | Type | Required keys | Optional |
 | --- | --- | --- |
 | `string` | an anchored `pattern` (starts `^`, ends `$`, at most 200 characters) or a `values` list (1-100) | `maxLength` (1-4096, default 200), `default`, `description`, `from`, `hash`, `allowControl` (level 30; with an explicit `pattern` only) |
+
+Level 33: a string parameter's `pattern` may also be a map from a platform id (`linux`, `windows`, ...), a family
+(`posix`, `powershell`) or `default` to an anchored regex, for example
+`{"posix": "^/[\\s\\S]*$", "powershell": "^[A-Za-z]:\\\\[\\s\\S]*$", "default": "^[\\s\\S]*$"}`. The runtime looks up
+the exact platform id, then the family, then `default`; a map with no matching key refuses the parameter with a clear
+message. Spec validation compiles every regex in the map (the same anchored, 200-character rule). Where no host is known
+yet (a schedule, a stored setting validated before a server is chosen) only `default` can apply, and a map without one
+is refused.
 | `number` | `min`, `max` | `integer` (default **true**; set `false` for decimals), `default`, `description`, `from` |
 | `boolean` | | `default`, `description`, `from` |
 | `text` | | `maxLength` (1-65536, default 8000), `maxLines` (1-2000, default 200), anchored `linePattern`, `default`, `description`, `from`, `hash` |
@@ -296,14 +304,40 @@ accepted, but NUL never is, because the value reaches the script as an environme
 - Credentials (`credentials` on a variant or dataset): `BOSUN_CRED_<KIND>_<FIELD>`, `..._ID`, `..._NAME`, Linux only.
   Copy them into your own variables and `unset` the `BOSUN_CRED_*` ones before running anything else.
 - Stdin is closed while the script runs (so a command inside it cannot swallow the script).
-- Stream actions (`download` / `upload`, level 30) need stdin for the file, so their POSIX script is delivered as the
-  launcher's argument (`sh -c '<launcher>' bosun '<script>'`) instead of on stdin. A stream action cannot have a
-  `text` parameter, and a stream script with a PowerShell file is refused by validation. Uploads use a raw request
-  body (`application/octet-stream`); `multipart/form-data` is refused with 415 because parsing it would buffer the
+- Stream actions (`download` / `upload`, level 30) need stdin for the file. On POSIX the script is delivered as the
+  launcher's argument (`sh -c '<launcher>' bosun '<script>'`) instead of on stdin; on Windows (level 33) the script
+  travels on stdin before the body and the bootstrap runs it with `$in` / `$out` in scope (see "Windows stream
+  scripts" below). A stream action cannot have a `text` parameter. Uploads use a raw request body
+  (`application/octet-stream`); `multipart/form-data` is refused with 415 because parsing it would buffer the
   file. A download action may set `stream.disposition: "inline"` and `stream.csp` for a sandboxed image/PDF preview;
   ordinary downloads keep `Content-Disposition: attachment`.
-- On Windows the script is run by `powershell.exe`; the parameters are set by a short preamble made only of quoted
-  values.
+- On Windows an ordinary script is run by `powershell.exe`; the parameters are set by a short preamble made only of
+  quoted values.
+
+#### Windows stream scripts (level 33)
+
+A Windows stream script is not run like an ordinary Windows script: stdin carries the file, so the script text cannot
+travel there in the same way. Bosun runs a small constant bootstrap with `-EncodedCommand`, sends
+`<decimal UTF-8 byte length>\n<script bytes>` on stdin, and the script then reads the upload body from the same stream.
+The bootstrap puts two handle-backed streams in scope:
+
+- `$in` and `$out` are `FileStream`s over the Win32 standard handles. **Never** use `[Console]::OpenStandardInput()`
+  or `[Console]::OpenStandardOutput()`: on Windows PowerShell 5.1 those stall after about 0.5 MB when stdin is an SSH
+  pipe. Read and write through `$in` / `$out` only, with 1 MB buffers.
+- `$env:BOSUN_STREAM_SIZE` is the decimal byte count the client declared in `Content-Length`. A Windows upload without
+  a `Content-Length` is refused with HTTP 411 before the script runs. A client abort looks exactly like a normal end
+  of input to the host, so an upload must compare the bytes it received with `$env:BOSUN_STREAM_SIZE` and refuse to
+  promote a short file.
+- For a download, call `Set-BosunBodyStarted` (it sets `$script:BosunBodyStarted`) immediately before writing the first body byte. If the script
+  throws before that, the bootstrap writes one `{"error":"..."}` line to `$out` and exits 1, so the route can answer
+  with a JSON error before any file headers. After the body has started, write nothing to `$out` that is not body.
+- Output is UTF-8 without a BOM. Set `$ProgressPreference = 'SilentlyContinue'` (the bootstrap does) and never emit
+  CLIXML. Errors use the same protocol as POSIX: `{"error":"..."}` before the body, and for an upload one JSON line
+  as the last stdout line.
+- Cancel: the preamble writes `$PID` to `%TEMP%\bosun-job-<jobId>.pid`; an abort or idle timeout runs the same
+  `taskkill /T /F` cancel as POSIX, and the bootstrap removes the file in a `finally` block.
+
+An example with both transports is in `docs/examples/stream_probe/` (`probe_down`, `probe_up`).
 
 ### Output protocol
 
@@ -363,7 +397,9 @@ Placeholders: inline `command` actions may use `{{param}}` only for declared par
 add quotes). The quoting dialect follows the platform's family (posix or powershell). Templates in views use `{field}`
 over the row or the layout context. Conditions (`when`) support `field` with `equals`, `notEquals`, `in`, `exists`,
 `gt`, `gte`, `lt`, `lte`, `newerThan`, `all`, `any`, `not` and `count`. `server.platform` holds any platform id and
-`server.family` is `posix` or `powershell` (level 26).
+`server.family` is `posix` or `powershell` (level 26). Level 33 also puts `platform.id` and `platform.family` at the
+top of the view context, so a block or field can switch on the host OS with
+`{ "when": { "field": "platform.family", "equals": "powershell" } }`.
 
 Action variant `args` values are a context path (`state.install.name`, `param.value`, `context.name`) or
 `literal:<text>`. Every script parameter must be supplied by `args`, by an action parameter of the same name, or by a
@@ -442,9 +478,10 @@ zip import and in the available list), and in a cluster defers a version until e
 | 27 | `expand` on a `meters` block (`bar` shape, `rows` layout), on a `gauges` block that names a list (`path` + `item`) and on a `table` view: `"expand": { "path": "children", "item": { "label": "{filesystem}", "sub": "{mountPoint}", "value": "{usagePercent}", "unit": "%" } }`. A row that has a list at `path` (the datasets of a ZFS pool) gets a chevron that shows that list under it, in a scrollable box (one list at a time under the rings of a `gauges` block); a row without one gets no chevron. `item` is a meters row template. A package that uses it sets `requires.api` to 27. |
 | 28 | `input: "catalog"` on an editor field, with `catalog` naming a core catalogue (today only `app-sources`): the form shows a search box over that catalogue and picking an entry fills the form from the answer. A package that uses it sets `requires.api` to 28. |
 | 29 | `args` on a dataset: `"args": { "backends": "config.vm.usable_csv" }` fills a script parameter the caller left out from the stored settings of the widget instance, so the MCP tools and the REST dataset route return the same rows as the screens. A package that uses it sets `requires.api` to 29. |
-| 30 | `icon` and `link` on a list `row`: `"icon": "{icon}"` is a template that must resolve to an http(s) image URL, drawn as a 20px rounded image before the title (lazy, no referrer, hidden when it fails); `"link": { "url": "{webui}", "label": "Open WebUI" }` adds an external-link button that opens the URL in a new tab. Only http(s) URLs are rendered: `javascript:`, `data:`, userinfo, unresolved placeholders and anything else render nothing. `[IP]` in a link URL becomes the server's configured address and `[PORT:n]` the host port published for container port n, read from the row's `ports` field; an unpublished port leaves the link out. A package that uses either key sets `requires.api` to 30. Also the `download` and `upload` action kinds: a package script's stdout is the response body (download) or the request body is its stdin (upload), served by `/api/servers/<serverId>/widget-streams/<widgetType>/<actionId>` through the same authentication, permission, scope, parameter validation, rate limit and audit path as an action. Audit records the action and the size, never the content. An aborted request kills the remote process group; a stream action with a PowerShell file is refused by validation. A download whose script prints `{"error":"..."}` as its first line is returned as a JSON error (404 for a missing path, 403 outside the jail, 400 otherwise) before any file headers or bytes; previews and archive downloads use the same path. An upload may declare `stream.conflictExitCode` (1-125): that script exit code becomes HTTP 409 `CONFLICT` (the message is the script's `error`), so an expected name conflict is not a 502; every other non-zero exit stays `STREAM_FAILED`. Also the generic `files` layout block: a hierarchical browser with breadcrumbs, sidebar places (including bookmarks and recent folders), selection, clipboard, drag-and-drop, sorting, hidden files, list/grid looks, a preview/details side sheet (`previewStream`, `archiveList`), an optional `terminal` action, and `args`/`settings`/`elevated` wiring to the package's own datasets and actions; core has no file-specific operations. A stream action may set `stream.disposition: "inline"` and `stream.csp` for a sandboxed image/PDF preview; downloads stay attachments. A files block may name a `capabilities` dataset (`{ zip, tar, gzip, unzip }`) for the archive dialog. A string parameter may set `allowControl: true` with an explicit `pattern` for a path that can contain a newline; NUL is still refused. A dataset may set `maxOutputKb` (1-8192; default 256) when it must carry many rows; the script is told the cap in `BOSUN_MAX_OUTPUT_BYTES` so it can stop before the JSON is clipped. A package that uses any of these sets `requires.api` to 30. |
+| 30 | `icon` and `link` on a list `row`: `"icon": "{icon}"` is a template that must resolve to an http(s) image URL, drawn as a 20px rounded image before the title (lazy, no referrer, hidden when it fails); `"link": { "url": "{webui}", "label": "Open WebUI" }` adds an external-link button that opens the URL in a new tab. Only http(s) URLs are rendered: `javascript:`, `data:`, userinfo, unresolved placeholders and anything else render nothing. `[IP]` in a link URL becomes the server's configured address and `[PORT:n]` the host port published for container port n, read from the row's `ports` field; an unpublished port leaves the link out. A package that uses either key sets `requires.api` to 30. Also the `download` and `upload` action kinds: a package script's stdout is the response body (download) or the request body is its stdin (upload), served by `/api/servers/<serverId>/widget-streams/<widgetType>/<actionId>` through the same authentication, permission, scope, parameter validation, rate limit and audit path as an action. Audit records the action and the size, never the content. An aborted request kills the remote process group. A download whose script prints `{"error":"..."}` as its first line is returned as a JSON error (404 for a missing path, 403 outside the jail, 400 otherwise) before any file headers or bytes; previews and archive downloads use the same path. An upload may declare `stream.conflictExitCode` (1-125): that script exit code becomes HTTP 409 `CONFLICT` (the message is the script's `error`), so an expected name conflict is not a 502; every other non-zero exit stays `STREAM_FAILED`. Also the generic `files` layout block: a hierarchical browser with breadcrumbs, sidebar places (including bookmarks and recent folders), selection, clipboard, drag-and-drop, sorting, hidden files, list/grid looks, a preview/details side sheet (`previewStream`, `archiveList`), an optional `terminal` action, and `args`/`settings`/`elevated` wiring to the package's own datasets and actions; core has no file-specific operations. A stream action may set `stream.disposition: "inline"` and `stream.csp` for a sandboxed image/PDF preview; downloads stay attachments. A files block may name a `capabilities` dataset (`{ zip, tar, gzip, unzip }`) for the archive dialog. A string parameter may set `allowControl: true` with an explicit `pattern` for a path that can contain a newline; NUL is still refused. A dataset may set `maxOutputKb` (1-8192; default 256) when it must carry many rows; the script is told the cap in `BOSUN_MAX_OUTPUT_BYTES` so it can stop before the JSON is clipped. A package that uses any of these sets `requires.api` to 30. |
 | 31 | The `boot` mapping on a `files` layout block and `defaultLevel: "explicit"` on a package permission. `boot` names the widget setting and the read-only dataset/action variants used for the Unraid flash drive (`{ "setting": "bootAccess", "list": "list_boot", "info": "info_boot", "preview": "preview_boot", "download": "download_boot" }`); the UI offers Flash (/boot) only when the setting is true and the caller holds the permission, and core still checks both on every dataset and action. `explicit` means no access level holds the permission, not even Full access: it needs a permission group grant or an approved access request. A package that uses either sets `requires.api` to 31. |
 | 32 | The `post` step on a script or upload action. `{ "script": "...", "as": "service", "settings": ["..."], "when": ... }` runs one more package script after a successful action as the service account, with those widget settings read server-side (never from the request) and the destination paths the action reported in its `touched` result array; a post failure is a warning on a successful action, never a failed write. A package that uses it sets `requires.api` to 32. |
+| 33 | Windows stream actions and per-platform parameter patterns. A stream action's script may ship a `.ps1` file (or both `.sh` and `.ps1`); on Windows the script travels on stdin before the body (`$in` / `$out` are handle-backed streams, `$env:BOSUN_STREAM_SIZE` is the declared upload size, and an abort looks like EOF so the script must check the size). A string parameter's `pattern` may be a map keyed by a platform id, `posix` / `powershell` or `default` (looked up by exact id, then family, then `default`). The view context exposes `platform.id` and `platform.family` (`posix` / `powershell`) for `when`. A package that uses any of these sets `requires.api` to 33. |
 
 How to pick `requires.api`: take the highest level of any key you use. The table is the source. For a quick check, the
 repository's `src/lib/widgets/bundled-levels.test.ts` contains a function (`manifestLevel`) that computes the minimum for
