@@ -1229,6 +1229,39 @@ if [ "$(id -u)" != 0 ] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev
   [ "$(root_own "$ROOT/traverse/poldir/w.txt")" = "$me:$grp:640" ] || fail_now 'own-traverse file policy'
   [ "$(root_own "$ROOT/traverse/poldir")" = "$me:$grp:750" ] || fail_now 'own-traverse dir policy'
 
+  # The service-side write actions into another root-owned 750 folder: the write goes through sudo, so the result
+  # must read the new item through sudo too (valid JSON with numbers, never empty fields), and the post step must
+  # find the path and apply the policy.
+  sudo -n mkdir -p "$ROOT/traverse/poldir3"
+  sudo -n chown 0:0 "$ROOT/traverse/poldir3"
+  sudo -n chmod 750 "$ROOT/traverse/poldir3"
+  BOSUN_PARAM_path="$ROOT/traverse/poldir3/inner.txt"; export BOSUN_PARAM_path
+  BOSUN_PARAM_content='hello
+'; export BOSUN_PARAM_content
+  BOSUN_PARAM_expected_sha256=; export BOSUN_PARAM_expected_sha256
+  run_sh "$BIN/write.sh" > "$OUT/write-service-traverse.json" 2> "$OUT/write-service-traverse.err"; check write-service-traverse 0 $?
+  "$NODE" "$HERE/helpers.js" check-result "$OUT/write-service-traverse.json" '{"ok":"true","size":"number","modified":"number","sha256":"string","touched":"array","nowarning":"nowarning"}' || fail_now 'write-service-traverse result'
+  [ "$(root_own "$ROOT/traverse/poldir3/inner.txt")" = 'root:root:600' ] || fail_now 'write-service-traverse was not written through sudo'
+  BOSUN_PARAM_touched="$("$NODE" "$HERE/helpers.js" touched "$OUT/write-service-traverse.json")"; export BOSUN_PARAM_touched
+  run_sh "$BIN/apply_ownership.sh" > "$OUT/own-write-service.json" 2> "$OUT/own-write-service.err"; check own-write-service 0 $?
+  grep -Fq "Ownership set to $me:$grp" "$OUT/own-write-service.json" || fail_now 'own-write-service message'
+  [ "$(root_own "$ROOT/traverse/poldir3/inner.txt")" = "$me:$grp:640" ] || fail_now 'own-write-service policy'
+
+  BOSUN_PARAM_dir="$ROOT/traverse/poldir3"; export BOSUN_PARAM_dir
+  BOSUN_PARAM_name=newdir; export BOSUN_PARAM_name
+  run_sh "$BIN/mkdir.sh" > "$OUT/mkdir-service-traverse.json" 2> "$OUT/mkdir-service-traverse.err"; check mkdir-service-traverse 0 $?
+  "$NODE" "$HERE/helpers.js" check-result "$OUT/mkdir-service-traverse.json" '{"ok":"true","path":"string","touched":"array","nowarning":"nowarning"}' || fail_now 'mkdir-service-traverse result'
+  BOSUN_PARAM_touched="$("$NODE" "$HERE/helpers.js" touched "$OUT/mkdir-service-traverse.json")"; export BOSUN_PARAM_touched
+  run_sh "$BIN/apply_ownership.sh" > "$OUT/own-mkdir-service.json" 2> "$OUT/own-mkdir-service.err"; check own-mkdir-service 0 $?
+  [ "$(root_own "$ROOT/traverse/poldir3/newdir")" = "$me:$grp:750" ] || fail_now 'own-mkdir-service policy'
+
+  BOSUN_PARAM_name=empty.txt; export BOSUN_PARAM_name
+  run_sh "$BIN/touch.sh" > "$OUT/touch-service-traverse.json" 2> "$OUT/touch-service-traverse.err"; check touch-service-traverse 0 $?
+  "$NODE" "$HERE/helpers.js" check-result "$OUT/touch-service-traverse.json" '{"ok":"true","path":"string","touched":"array","nowarning":"nowarning"}' || fail_now 'touch-service-traverse result'
+  BOSUN_PARAM_touched="$("$NODE" "$HERE/helpers.js" touched "$OUT/touch-service-traverse.json")"; export BOSUN_PARAM_touched
+  run_sh "$BIN/apply_ownership.sh" > "$OUT/own-touch-service.json" 2> "$OUT/own-touch-service.err"; check own-touch-service 0 $?
+  [ "$(root_own "$ROOT/traverse/poldir3/empty.txt")" = "$me:$grp:640" ] || fail_now 'own-touch-service policy'
+
   # The same kind of folder without passwordless sudo: the item cannot be inspected, and the result says so instead
   # of "Ownership not changed".
   sudo -n mkdir -p "$ROOT/traverse/poldir2"
@@ -1259,7 +1292,7 @@ if [ "$(id -u)" != 0 ] && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev
   [ -f "$ROOT/traverse/unpack/w.txt" ] || fail_now 'archive-extract-sudo extracted the archive'
 
   sudo -n rm -rf "$ROOT/traverse"
-  unset BOSUN_AS BOSUN_PARAM_ownershipMode BOSUN_PARAM_ownerUser BOSUN_PARAM_ownerGroup BOSUN_PARAM_fileMode BOSUN_PARAM_dirMode BOSUN_PARAM_wrote_as BOSUN_PARAM_jail BOSUN_PARAM_touched BOSUN_PARAM_path BOSUN_PARAM_to
+  unset BOSUN_AS BOSUN_PARAM_ownershipMode BOSUN_PARAM_ownerUser BOSUN_PARAM_ownerGroup BOSUN_PARAM_fileMode BOSUN_PARAM_dirMode BOSUN_PARAM_wrote_as BOSUN_PARAM_jail BOSUN_PARAM_touched BOSUN_PARAM_path BOSUN_PARAM_to BOSUN_PARAM_dir BOSUN_PARAM_name BOSUN_PARAM_content BOSUN_PARAM_expected_sha256
 else
   printf 'SKIP own-traverse: needs a non-root harness with passwordless sudo\n'
 fi

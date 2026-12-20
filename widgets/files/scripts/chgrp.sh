@@ -18,6 +18,8 @@ if [ "$recursive" = true ]; then
 else
   priv chgrp -- "$group" "$src" || die "cannot change the group"
 fi
-group_now=$(file_group "$src")
-printf '{"ok":true,"path":%s,"group":%s,"message":%s}\n' "$(json_str "$src")" "$(json_str "$group_now")" "$(json_str "Changed group to $group_now")"
-printf 'DONE Changed group to %s\n' "$group_now"
+stat_group "$src"; group_now=$STAT_VALUE
+if [ -n "$group_now" ]; then msg="Changed group to $group_now"; else msg="Changed group"; fi
+[ -z "$stat_warning" ] || msg="$msg; $stat_warning"
+printf '{"ok":true,"path":%s,"group":%s,"warning":%s,"message":%s}\n' "$(json_str "$src")" "$(json_str "$group_now")" "$(json_str "$stat_warning")" "$(json_str "$msg")"
+printf 'DONE %s\n' "$msg"

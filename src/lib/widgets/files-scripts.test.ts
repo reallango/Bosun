@@ -108,6 +108,45 @@ priv() {
     }
   });
 
+  it('keeps a write result valid JSON when the stat helpers cannot read the new file', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'bosun-write-stub-'));
+    try {
+      const fake = path.join(dir, 'fakebin');
+      fs.mkdirSync(fake);
+      for (const name of ['stat', 'sha256sum']) {
+        fs.writeFileSync(path.join(fake, name), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+      }
+      const pkg = path.join(process.cwd(), 'widgets', 'files');
+      const body = fs.readFileSync(path.join(pkg, 'scripts', 'write.sh'), 'utf8');
+      const common = fs.readFileSync(path.join(pkg, 'scripts', 'lib', 'common.sh'), 'utf8');
+      const lines = body.split('\n');
+      const composed = [lines[0], common, ...lines.slice(1)].join('\n');
+      const scriptPath = path.join(dir, 'write.sh');
+      fs.writeFileSync(scriptPath, composed);
+      const target = path.join(dir, 'stubbed.txt');
+      const r = spawnSync('sh', [scriptPath], {
+        encoding: 'utf8',
+        timeout: 30_000,
+        env: {
+          ...process.env,
+          PATH: `${fake}${path.delimiter}${process.env.PATH ?? ''}`,
+          BOSUN_PARAM_path: target, BOSUN_PARAM_content: 'stub\n', BOSUN_PARAM_expected_sha256: '', BOSUN_PARAM_jail: dir,
+        },
+      });
+      expect(r.status, `${r.stdout}\n${r.stderr}`).toBe(0);
+      const result = JSON.parse(r.stdout.trim()) as Record<string, unknown>;
+      expect(result.ok).toBe(true);
+      expect(result.size).toBe(0);
+      expect(result.modified).toBe(0);
+      expect(result.sha256).toBe('');
+      expect(result.warning).toMatch(/could not be read/);
+      expect(result.message).toMatch(/could not be read/);
+      expect(fs.readFileSync(target, 'utf8')).toBe('stub\n');
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('passes with BusyBox applets only, like Alpine', () => {
     const has = spawnSync('busybox', ['sh', '-c', 'exit 0']);
     if (has.status !== 0) return;
