@@ -174,6 +174,16 @@ export function ScreenView({ screen, context, serverId, widgetType, ui, onDone, 
     }
     return out;
   }, [screen.load, datasets, errors, loading, loadedAt]);
+  // A screen may show as soon as one stored dataset arrives, but an editor's fields read their starting values from
+  // a dataset that may have no stored copy yet. So the blocks wait for every blocking dataset (all but the ones a table
+  // joins) to be present, stored or live; a failed one settles the screen with its error banner instead.
+  const deferred = useMemo(() => joinedAliases(screen.blocks), [screen.blocks]);
+  const canLoadDataset = ui.canLoadDataset;
+  const blocking = useMemo(
+    () => Object.entries(screen.load).filter(([alias, l]) => !deferred.has(alias) && (!canLoadDataset || canLoadDataset(l.dataset))),
+    [screen.load, deferred, canLoadDataset],
+  );
+  const settled = (!loading && loadedAt > 0) || blocking.every(([alias]) => datasets[alias] !== undefined || errors[alias] !== undefined);
   const ctx: ViewContext = useMemo(() => ({ ...context, datasets, datasetState }), [context, datasets, datasetState]);
   const loadDataset = useCallback(async (dataset: string, args: Record<string, string>, opts?: { fresh?: boolean }): Promise<{ ok: true; data: unknown } | { ok: false; error: string }> => {
     try {
@@ -247,7 +257,7 @@ export function ScreenView({ screen, context, serverId, widgetType, ui, onDone, 
     onSubmitted: ok => { if (ok) { onDone?.(); void reload(); } },
   }), [ui, serverId, widgetType, onDone, reload, loadDataset, screen.kind, fillHeight, credentialsUi, credentialOptions]);
   const failed = Object.entries(errors);
-  const waiting = loading && loadedAt === 0;
+  const waiting = !settled;
   return (
     <div className={fillHeight ? 'flex min-h-0 flex-1 flex-col gap-3' : 'space-y-3'}>
       {screen.description && <p className="shrink-0 text-sm text-muted-foreground">{text(screen.description, ctx)}</p>}
