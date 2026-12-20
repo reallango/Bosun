@@ -39,5 +39,10 @@ if [ -n "$owner" ]; then priv chown -- "$owner:$group" "$tmp" 2>/dev/null || tru
 priv mv -f -- "$tmp" "$target" || die "cannot save the file"
 trap - 0 1 2 15
 touched_add "$target"
-printf '{"ok":true,"path":%s,"size":%s,"modified":%s,"sha256":%s,"touched":[%s],"message":%s}\n' \
-  "$(json_str "$target")" "$(file_size "$target")" "$(file_mtime "$target")" "$(json_str "$(hash_file "$target")")" "$touched" "$(json_str "Saved ${target##*/}")"
+stat_size "$target"; size=$STAT_VALUE
+stat_mtime "$target"; mtime=$STAT_VALUE
+stat_hash "$target"; sha=$STAT_VALUE
+msg="Saved ${target##*/}"
+[ -z "$stat_warning" ] || msg="$msg; $stat_warning"
+printf '{"ok":true,"path":%s,"size":%s,"modified":%s,"sha256":%s,"touched":[%s],"warning":%s,"message":%s}\n' \
+  "$(json_str "$target")" "$size" "$mtime" "$(json_str "$sha")" "$touched" "$(json_str "$stat_warning")" "$(json_str "$msg")"

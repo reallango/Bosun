@@ -78,5 +78,8 @@ priv chmod -- "$(default_file_mode)" "$dest" || die "cannot set the archive mode
 [ -z "$tmpdir" ] || priv rm -rf "$tmpdir"
 trap - 0 1 2 15
 touched_add "$dest"
-printf '{"ok":true,"path":%s,"size":%s,"touched":[%s],"message":%s}\n' "$(json_str "$dest")" "$(file_size "$dest")" "$touched" "$(json_str "Created archive ${dest##*/}")"
-printf 'DONE Created archive %s\n' "${dest##*/}"
+stat_size "$dest"; size=$STAT_VALUE
+msg="Created archive ${dest##*/}"
+[ -z "$stat_warning" ] || msg="$msg; $stat_warning"
+printf '{"ok":true,"path":%s,"size":%s,"touched":[%s],"warning":%s,"message":%s}\n' "$(json_str "$dest")" "$size" "$touched" "$(json_str "$stat_warning")" "$(json_str "$msg")"
+printf 'DONE %s\n' "$msg"

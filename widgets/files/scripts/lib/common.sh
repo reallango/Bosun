@@ -194,13 +194,46 @@ tar_member_names() {
 
 if stat -c '%s' / >/dev/null 2>&1; then STAT_FMT=c; else STAT_FMT=f; fi
 
-file_size() { if [ "$STAT_FMT" = c ]; then stat -c '%s' "$1" 2>/dev/null; else stat -f '%z' "$1" 2>/dev/null; fi; }
-file_mtime() { if [ "$STAT_FMT" = c ]; then stat -c '%Y' "$1" 2>/dev/null; else stat -f '%m' "$1" 2>/dev/null; fi; }
-file_mode() { if [ "$STAT_FMT" = c ]; then stat -c '%a' "$1" 2>/dev/null; else stat -f '%Lp' "$1" 2>/dev/null; fi; }
-file_owner() { if [ "$STAT_FMT" = c ]; then stat -c '%U' "$1" 2>/dev/null; else stat -f '%Su' "$1" 2>/dev/null; fi; }
-file_group() { if [ "$STAT_FMT" = c ]; then stat -c '%G' "$1" 2>/dev/null; else stat -f '%Sg' "$1" 2>/dev/null; fi; }
-file_dev() { if [ "$STAT_FMT" = c ]; then stat -c '%d' "$1" 2>/dev/null; else stat -f '%d' "$1" 2>/dev/null; fi; }
-file_nlink() { if [ "$STAT_FMT" = c ]; then stat -c '%h' "$1" 2>/dev/null; else stat -f '%l' "$1" 2>/dev/null; fi; }
+# The item an action just wrote can sit in a folder the service account cannot enter. Read its metadata through the
+# same sudo as the write when passwordless sudo is available; a script that must keep working without sudo
+# (apply_ownership) overrides these helpers after its own check.
+if is_elevated && command -v sudo >/dev/null 2>&1 && sudo -n true 2>/dev/null; then READ_AS_ROOT=true; else READ_AS_ROOT=false; fi
+read_cmd() { if [ "$READ_AS_ROOT" = true ]; then sudo -n "$@"; else "$@"; fi; }
+stat_read() { # $1 = GNU format, $2 = BSD format, $3 = path
+  if [ "$STAT_FMT" = c ]; then read_cmd stat -c "$1" "$3" 2>/dev/null; else read_cmd stat -f "$2" "$3" 2>/dev/null; fi
+}
+
+file_size() { stat_read '%s' '%z' "$1"; }
+file_mtime() { stat_read '%Y' '%m' "$1"; }
+file_mode() { stat_read '%a' '%Lp' "$1"; }
+file_owner() { stat_read '%U' '%Su' "$1"; }
+file_group() { stat_read '%G' '%Sg' "$1"; }
+file_dev() { stat_read '%d' '%d' "$1"; }
+file_nlink() { stat_read '%h' '%l' "$1"; }
+
+# Result values for the JSON. A read that still fails becomes 0 (numbers) or "" (text) and records a warning, so a
+# result is never invalid JSON and never claims a success it could not confirm.
+stat_warning=
+stat_unreadable() { [ -n "$stat_warning" ] || stat_warning="the item's details could not be read"; }
+stat_result() { # $1 = value, $2 = number|text
+  STAT_VALUE=$1
+  if [ "$2" = number ]; then
+    case "$STAT_VALUE" in ''|*[!0-9]*) STAT_VALUE=0; stat_unreadable ;; esac
+  elif [ -z "$STAT_VALUE" ]; then stat_unreadable
+  fi
+}
+stat_size() { stat_result "$(file_size "$1")" number; }
+stat_mtime() { stat_result "$(file_mtime "$1")" number; }
+stat_mode() { stat_result "$(file_mode "$1")" text; }
+stat_owner() { stat_result "$(file_owner "$1")" text; }
+stat_group() { stat_result "$(file_group "$1")" text; }
+stat_hash() { stat_result "$(hash_file "$1")" text; }
+
+# Existence tests for the path checks. A script that can look as root (apply_ownership with passwordless sudo)
+# overrides them, so an item inside a folder the current account cannot enter is still inspected.
+path_exists() { [ -e "$1" ]; }
+path_is_link() { [ -L "$1" ]; }
+path_is_dir() { [ -d "$1" ]; }
 
 # The mode a newly created file gets: 0666 with the process umask applied (usually 644). An overwritten file keeps
 # its old mode instead; upload.sh chooses between the two.
@@ -210,11 +243,11 @@ default_file_mode() {
 }
 
 hash_file() {
-  if command -v sha256sum >/dev/null 2>&1; then sha256sum -- "$1" 2>/dev/null | cut -d' ' -f1
-  elif command -v shasum >/dev/null 2>&1; then shasum -a 256 -- "$1" 2>/dev/null | cut -d' ' -f1
-  elif command -v sha256 >/dev/null 2>&1; then sha256 -q -- "$1" 2>/dev/null
-  elif command -v openssl >/dev/null 2>&1; then openssl dgst -sha256 -- "$1" 2>/dev/null | sed 's/.*= //'
-  elif command -v busybox >/dev/null 2>&1; then busybox sha256sum -- "$1" 2>/dev/null | cut -d' ' -f1
+  if _h=$(command -v sha256sum); then read_cmd "$_h" -- "$1" 2>/dev/null | cut -d' ' -f1
+  elif _h=$(command -v shasum); then read_cmd "$_h" -a 256 -- "$1" 2>/dev/null | cut -d' ' -f1
+  elif _h=$(command -v sha256); then read_cmd "$_h" -q -- "$1" 2>/dev/null
+  elif _h=$(command -v openssl); then read_cmd "$_h" dgst -sha256 -- "$1" 2>/dev/null | sed 's/.*= //'
+  elif _h=$(command -v busybox); then read_cmd "$_h" sha256sum -- "$1" 2>/dev/null | cut -d' ' -f1
   else return 1
   fi
 }
@@ -284,14 +317,14 @@ parent_of() {
 # Lstat semantics: keep the final component even when it is a symlink. Sets CHECKED and ITEM_LINK.
 check_item() {
   # The jail root itself has no parent inside the jail; it is a valid item to inspect (destructive guards refuse it).
-  if [ ! -L "$1" ] && [ -d "$1" ] && [ "$(real_path "$1")" = "$jail" ]; then
+  if ! path_is_link "$1" && path_is_dir "$1" && [ "$(real_path "$1")" = "$jail" ]; then
     CHECKED=$jail; ITEM_LINK=false; return 0
   fi
   parent_of "$1" || return 1
   CHECKED="$PARENT/$BASE"
-  if [ ! -e "$CHECKED" ] && [ ! -L "$CHECKED" ]; then ERR="$1 does not exist"; return 1; fi
+  if ! path_exists "$CHECKED" && ! path_is_link "$CHECKED"; then ERR="$1 does not exist"; return 1; fi
   ITEM_LINK=false
-  [ -L "$CHECKED" ] && ITEM_LINK=true
+  path_is_link "$CHECKED" && ITEM_LINK=true
   return 0
 }
 
@@ -346,7 +379,7 @@ refuse_destructive() {
     ERR="refusing to change the account's home folder"; return 1
   fi
   parent=$(dirname -- "$p")
-  if [ -d "$p" ] && [ ! -L "$p" ] && [ "$(file_dev "$p")" != "$(file_dev "$parent")" ]; then
+  if path_is_dir "$p" && ! path_is_link "$p" && [ "$(file_dev "$p")" != "$(file_dev "$parent")" ]; then
     ERR="refusing to change a mount point"; return 1
   fi
   return 0

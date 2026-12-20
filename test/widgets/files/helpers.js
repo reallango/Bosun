@@ -176,6 +176,27 @@ function checkApply(file, expected) {
   }
 }
 
+/** Check that result fields have the expected JSON types. `warning`/`nowarning` check the warning text itself. */
+function checkResult(file, spec) {
+  const d = readJson(file);
+  for (const [key, type] of Object.entries(JSON.parse(spec))) {
+    const v = d[key];
+    let good;
+    switch (type) {
+      case 'number': good = typeof v === 'number' && Number.isFinite(v); break;
+      case 'string': good = typeof v === 'string'; break;
+      case 'array': good = Array.isArray(v); break;
+      case 'boolean': good = typeof v === 'boolean'; break;
+      case 'true': good = v === true; break;
+      case 'false': good = v === false; break;
+      case 'warning': good = typeof d.warning === 'string' && d.warning.length > 0; break;
+      case 'nowarning': good = !d.warning; break;
+      default: good = false;
+    }
+    if (!good) fail(`${file}: ${key} is ${JSON.stringify(v)}, wanted ${type}`);
+  }
+}
+
 function checkKinds(file) {
   const d = readJson(file);
   const by = Object.fromEntries((d.items || []).map((x) => [x.name, x.kind]));
@@ -252,6 +273,7 @@ switch (cmd) {
   case 'kinds': checkKinds(arg(3)); break;
   case 'touched': touched(arg(3)); break;
   case 'check-apply': checkApply(arg(3), arg(4)); break;
+  case 'check-result': checkResult(arg(3), arg(4)); break;
   case 'write-cases': writeCases(arg(3), arg(4), arg(5)); break;
   case 'archive-stream': archiveStream(arg(3)); break;
   case 'sha256': process.stdout.write(crypto.createHash('sha256').update(fs.readFileSync(arg(3))).digest('hex')); break;

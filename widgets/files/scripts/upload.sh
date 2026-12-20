@@ -49,4 +49,8 @@ fi
 priv mv -f -- "$tmp" "$dest" || die "cannot save the upload"
 trap - 0 1 2 15
 touched_add "$dest"
-printf '{"ok":true,"path":%s,"size":%s,"sha256":%s,"touched":[%s],"message":%s}\n' "$(json_str "$dest")" "$(file_size "$dest")" "$(json_str "$(hash_file "$dest")")" "$touched" "$(json_str "Uploaded ${dest##*/}")"
+stat_size "$dest"; size=$STAT_VALUE
+stat_hash "$dest"; sha=$STAT_VALUE
+msg="Uploaded ${dest##*/}"
+[ -z "$stat_warning" ] || msg="$msg; $stat_warning"
+printf '{"ok":true,"path":%s,"size":%s,"sha256":%s,"touched":[%s],"warning":%s,"message":%s}\n' "$(json_str "$dest")" "$size" "$(json_str "$sha")" "$touched" "$(json_str "$stat_warning")" "$(json_str "$msg")"
