@@ -5,7 +5,7 @@
 import { createHash } from 'crypto';
 import { Readable, Writable } from 'stream';
 import { uniqueName } from '../names';
-import { TransferFatalError, type TransferConflict, type TransferDeleteResult, type TransferDownloadSession, type TransferEntryKind, type TransferFileRef, type TransferManifest,
+import { TransferFatalError, type TransferConflict, type TransferDeleteOptions, type TransferDeleteResult, type TransferDownloadSession, type TransferEntryKind, type TransferFileRef, type TransferManifest,
   TransferManifestEntry, TransferPort, TransferUploadSession,
 } from '../types';
 
@@ -88,6 +88,8 @@ export class FakePort implements TransferPort {
   readonly uploads: Array<{ dir: string; name: string; conflict: TransferConflict }> = [];
   readonly hashes: string[] = [];
   readonly deletes: Array<{ base: string; files: TransferFileRef[]; dirs: string[] }> = [];
+  /** The account each verified delete ran as, in call order. */
+  readonly deleteAccounts: Array<'widget' | 'service'> = [];
   readonly renames: Array<{ from: string; to: string }> = [];
   readonly aborts: string[] = [];
   opts: FakePortOptions;
@@ -417,11 +419,12 @@ export class FakePort implements TransferPort {
     return this.opts.free ?? 1024 * 1024 * 1024;
   }
 
-  async deleteVerified(base: string, files: TransferFileRef[], dirs: string[]): Promise<TransferDeleteResult> {
+  async deleteVerified(base: string, files: TransferFileRef[], dirs: string[], _jail?: string, opts?: TransferDeleteOptions): Promise<TransferDeleteResult> {
     this.calls.deleteVerified += 1;
     await this.gate('deleteVerified');
     if (this.opts.fail?.delete === true) throw new Error('delete failed');
     this.deletes.push({ base, files, dirs });
+    this.deleteAccounts.push(opts?.account ?? 'widget');
     const result: TransferDeleteResult = { deleted: [], skipped: [], failed: [] };
     const baseKey = toKey(base);
     for (const file of files) {
@@ -448,7 +451,9 @@ export class FakePort implements TransferPort {
       this.nodes.delete(found);
       result.deleted.push(file.rel);
     }
-    for (const rel of [...dirs].sort((a, b) => b.split('/').filter(Boolean).length - a.split('/').filter(Boolean).length)) {
+    // The real scripts remove folders in the order they are given, so the caller must send the deepest first; a folder
+    // attempted before its children is refused as "not empty".
+    for (const rel of dirs) {
       const key = rel === '' ? baseKey : toKey(this.join(base, rel));
       const found = this.findKey(key);
       if (!found) { result.skipped.push({ rel, reason: 'not found' }); continue; }

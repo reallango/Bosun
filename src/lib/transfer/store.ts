@@ -91,6 +91,8 @@ export interface TransferStore {
   requestCancel(id: string): Promise<boolean>;
   setManifest(id: string, manifest: TransferManifest): Promise<void>;
   setResult(id: string, result: TransferResult): Promise<void>;
+  /** Rewrite the final state of a finished job after a manual source delete: status, result and message together. */
+  setOutcome(id: string, status: 'done' | 'failed' | 'cancelled', result: TransferResult, message: string, now?: number): Promise<boolean>;
   recoverInterrupted(node?: string, now?: number): Promise<number>;
   expireStale(now?: number, staleMs?: number): Promise<number>;
 }
@@ -198,6 +200,14 @@ export function createTransferStore(db: TransferDb = rqlite): TransferStore {
 
     async setResult(id, result) {
       await db.execute('UPDATE transfers SET result = ?, updated_at = ? WHERE id = ?', [JSON.stringify(result), Date.now(), id]);
+    },
+
+    async setOutcome(id, status, result, message, now = Date.now()) {
+      const updated = await db.execute(
+        `UPDATE transfers SET status = ?, phase = ?, result = ?, message = ?, updated_at = ?
+         WHERE id = ? AND status IN ('done', 'failed', 'cancelled')`,
+        [status, status, JSON.stringify(result), message.slice(0, 1000), now, id]);
+      return updated.rows_affected > 0;
     },
 
     async recoverInterrupted(node = nodeName(), now = Date.now()) {

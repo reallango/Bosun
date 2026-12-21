@@ -17,7 +17,7 @@ const shFiles = ['linux', 'freebsd'];
 
 describe('the File Manager transfer wiring', () => {
   it('keeps the core permission names in one place', () => {
-    expect(FILES_PERMISSIONS).toEqual({ read: 'files.read', write: 'files.write', delete: 'files.delete' });
+    expect(FILES_PERMISSIONS).toEqual({ read: 'files.read', write: 'files.write', delete: 'files.delete', admin: 'files.admin' });
   });
 
   it('declares the read-only tree and hash datasets and their service variants', () => {

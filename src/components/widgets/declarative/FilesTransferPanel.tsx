@@ -5,10 +5,11 @@ import { AlertTriangle, ArrowRight, Check, Copy, Loader2, Trash2, X } from 'luci
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { readJson } from '@/lib/api/readJson';
 import {
-  apiErrorMessage, deleteSourceBody, deleteSourceOutcome, isActiveTransfer, transferProgressView,
+  apiErrorMessage, deleteSourceBody, deleteSourceOutcome, deleteSourceRetry, isActiveTransfer, transferProgressView,
   transferResultCard, transferSpeed,
-  type DeleteSourcePlan, type DeleteSourceResult, type TransferResultCard, type TransferView,
+  type DeleteSourcePlan, type DeleteSourceResult, type DeleteTrouble, type TransferResultCard, type TransferView,
 } from '@/lib/widgets/runtime/transfer-view';
+import type { DeleteSourceAccount } from '@/lib/transfer/types';
 import { FilesPortal } from './FilesPortal';
 import { buttonClass, iconButtonClass } from './styles';
 
@@ -40,7 +41,7 @@ export interface TransferJobsState {
   /** Poll the list once and start watching these new jobs. */
   watch: (ids: readonly string[]) => void;
   cancel: (id: string) => Promise<void>;
-  deleteSource: (id: string, plan: DeleteSourcePlan) => Promise<DeleteSourceResult>;
+  deleteSource: (id: string, plan: DeleteSourcePlan, opts?: { account?: DeleteSourceAccount }) => Promise<DeleteSourceResult>;
   dismiss: (id: string) => void;
   clearError: () => void;
 }
@@ -119,9 +120,9 @@ export function useTransferJobs(opts: UseTransferJobsOptions): TransferJobsState
     await load();
   }, [load]);
 
-  const deleteSource = useCallback(async (id: string, plan: DeleteSourcePlan) => {
+  const deleteSource = useCallback(async (id: string, plan: DeleteSourcePlan, opts?: { account?: DeleteSourceAccount }) => {
     const res = await fetchWithAuth(`/api/transfers/${encodeURIComponent(id)}/delete-source`, {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(deleteSourceBody(plan)),
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(deleteSourceBody(plan, opts?.account)),
     });
     const json = await readJson<{ data?: DeleteSourceResult; error?: unknown }>(res);
     if (!res.ok || !json.data) throw new Error(apiErrorMessage(res.status, json));
@@ -224,13 +225,48 @@ function DeleteSourceDialog({ job, plan, onClose, onConfirm }: {
   );
 }
 
-function JobCard({ job, speed, nameOf, canDeleteSource, onCancel, onDeleteSource, onDismiss }: {
+function DeleteTroubleBlock({ trouble }: { trouble: DeleteTrouble }) {
+  return (
+    <div className="rounded border border-amber-300 bg-amber-50 px-2 py-1 text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
+      <p className="break-words">{trouble.message}</p>
+      <details className="mt-1">
+        <summary className="cursor-pointer text-[11px] underline">Technical details</summary>
+        <IssueList label="Not deleted" items={trouble.technical} />
+      </details>
+    </div>
+  );
+}
+
+function AdminRetryPrompt({ title, intro, confirmLabel, busy, error, onCancel, onConfirm }: {
+  title: string;
+  intro: string;
+  confirmLabel: string;
+  busy: boolean;
+  error: string | null;
+  onCancel: () => void;
+  onConfirm: () => void;
+}) {
+  return (
+    <div className="rounded border border-border bg-muted/40 px-2 py-1">
+      <p className="font-medium">{title}</p>
+      <p className="mt-0.5 break-words text-muted-foreground">{intro}</p>
+      {error && <p role="alert" className="mt-1 break-words rounded border border-destructive/30 bg-destructive/10 px-2 py-1 text-destructive">{error}</p>}
+      <div className="mt-1 flex justify-end gap-2">
+        <button type="button" className={buttonClass} onClick={onCancel} disabled={busy}>Cancel</button>
+        <button type="button" className={buttonClass} onClick={onConfirm} disabled={busy}>{busy ? 'Retrying…' : confirmLabel}</button>
+      </div>
+    </div>
+  );
+}
+
+function JobCard({ job, speed, nameOf, canDeleteSource, canUseServiceAccount, onCancel, onDeleteSource, onDismiss }: {
   job: TransferView;
   speed?: string;
   nameOf: (serverId: string) => string;
   canDeleteSource: (serverId: string) => boolean;
+  canUseServiceAccount: (serverId: string) => boolean;
   onCancel: (id: string) => Promise<void>;
-  onDeleteSource: (id: string, plan: DeleteSourcePlan) => Promise<DeleteSourceResult>;
+  onDeleteSource: (id: string, plan: DeleteSourcePlan, opts?: { account?: DeleteSourceAccount }) => Promise<DeleteSourceResult>;
   onDismiss: (id: string) => void;
 }) {
   const progress = transferProgressView(job);
@@ -238,6 +274,10 @@ function JobCard({ job, speed, nameOf, canDeleteSource, onCancel, onDeleteSource
   const [cancelling, setCancelling] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<DeleteSourcePlan | null>(null);
+  const [retryHidden, setRetryHidden] = useState(false);
+  const [retrying, setRetrying] = useState(false);
+  const [retryError, setRetryError] = useState<string | null>(null);
+  const retry = card?.deleteTrouble && !retryHidden ? deleteSourceRetry(job, canUseServiceAccount(job.from.serverId)) : null;
   const Icon = job.mode === 'move' ? ArrowRight : Copy;
 
   const cancel = async () => {
@@ -247,6 +287,19 @@ function JobCard({ job, speed, nameOf, canDeleteSource, onCancel, onDeleteSource
     try { await onCancel(job.id); }
     catch (err) { setActionError(err instanceof Error ? err.message : String(err)); }
     finally { setCancelling(false); }
+  };
+
+  const retryAsAdmin = async () => {
+    if (!retry || retrying) return;
+    setRetrying(true);
+    setRetryError(null);
+    try {
+      await onDeleteSource(job.id, retry.plan, { account: 'service' });
+    } catch (err) {
+      setRetryError(err instanceof Error ? err.message : String(err));
+    } finally {
+      setRetrying(false);
+    }
   };
 
   const toneClass = card?.tone === 'error'
@@ -308,7 +361,9 @@ function JobCard({ job, speed, nameOf, canDeleteSource, onCancel, onDeleteSource
           )}
           <IssueList label="Skipped" items={card.skipped} />
           <IssueList label="Failed" items={card.failed} />
-          <IssueList label="Not deleted" items={[...card.deleteSkipped, ...card.deleteFailed]} />
+          {card.deleteTrouble
+            ? <DeleteTroubleBlock trouble={card.deleteTrouble} />
+            : <IssueList label="Not deleted" items={[...card.deleteSkipped, ...card.deleteFailed]} />}
           {card.leftovers.length > 0 && (
             <div>
               <p className="font-medium">Left at the destination</p>
@@ -326,6 +381,13 @@ function JobCard({ job, speed, nameOf, canDeleteSource, onCancel, onDeleteSource
             </div>
           )}
           {job.message && <p className="break-words text-muted-foreground">{job.message}</p>}
+          {retry && (
+            <AdminRetryPrompt
+              title={retry.title} intro={retry.intro} confirmLabel={retry.confirmLabel}
+              busy={retrying} error={retryError}
+              onCancel={() => setRetryHidden(true)} onConfirm={() => void retryAsAdmin()}
+            />
+          )}
           {card.deleteSource && canDeleteSource(job.from.serverId) && (
             <button type="button" className={`${buttonClass} text-destructive`} onClick={() => setConfirmDelete(card.deleteSource)}>
               <Trash2 className="size-3" aria-hidden /> Delete the source myself…
@@ -352,14 +414,19 @@ export interface FilesTransferPanelProps {
   nameOf: (serverId: string) => string;
   /** Whether the caller may delete on a server; the API checks it again. */
   canDeleteSource?: (serverId: string) => boolean;
+  /**
+   * Whether the caller may use the admin service account on a server (the File Manager admin permission). It only
+   * decides whether the "Retry as admin" prompt is shown; the API checks the permission again on the source server.
+   */
+  canUseServiceAccount?: (serverId: string) => boolean;
   onCancel: (id: string) => Promise<void>;
-  onDeleteSource: (id: string, plan: DeleteSourcePlan) => Promise<DeleteSourceResult>;
+  onDeleteSource: (id: string, plan: DeleteSourcePlan, opts?: { account?: DeleteSourceAccount }) => Promise<DeleteSourceResult>;
   onDismiss: (id: string) => void;
   onClearError?: () => void;
 }
 
 /** Running and recent transfers of this server, each with its progress or its result card. */
-export function FilesTransferPanel({ jobs, speeds = {}, error, nameOf, canDeleteSource = () => true, onCancel, onDeleteSource, onDismiss, onClearError }: FilesTransferPanelProps) {
+export function FilesTransferPanel({ jobs, speeds = {}, error, nameOf, canDeleteSource = () => true, canUseServiceAccount = () => false, onCancel, onDeleteSource, onDismiss, onClearError }: FilesTransferPanelProps) {
   if (!jobs.length && !error) return null;
   return (
     <section aria-label="Cross-server transfers" className="shrink-0 space-y-1">
@@ -372,6 +439,7 @@ export function FilesTransferPanel({ jobs, speeds = {}, error, nameOf, canDelete
       {jobs.map(job => (
         <JobCard
           key={job.id} job={job} speed={speeds[job.id]} nameOf={nameOf} canDeleteSource={canDeleteSource}
+          canUseServiceAccount={canUseServiceAccount}
           onCancel={onCancel} onDeleteSource={onDeleteSource} onDismiss={onDismiss}
         />
       ))}

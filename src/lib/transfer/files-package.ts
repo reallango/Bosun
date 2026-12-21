@@ -10,4 +10,6 @@ export const FILES_PERMISSIONS = {
   read: 'files.read',
   write: 'files.write',
   delete: 'files.delete',
+  /** The permission the explicit admin retry needs on the source server (the privileged File Manager grant). */
+  admin: 'files.admin',
 } as const;
