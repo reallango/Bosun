@@ -11,7 +11,7 @@ import type { Block } from '@/lib/widgets/runtime/spec-v2';
 import { actionUnavailable, type ViewContext } from '@/lib/widgets/runtime/layout';
 import type { PublicActionLike } from '@/lib/widgets/runtime/layout';
 import {
-  archiveFormatAvailable, archiveFormatOptions, attributeBadges, attributesText, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, driveKindLabel, dropDirectory, dropProblem, DRIVES_PATH, filesActionParams, filesReducer, formatBytes as bytes, gridIndex, isArchiveName, isDrivesPath, isFolderRoot, isTypingTarget, jobSuccessMessage, joinPath, linkBadge, listingSpace, nameProblem, normalizePath, oversizeNotice, oversizeRowMessage, parentPath, parentPathInRoots, pathFromSearch, pathProblem, pdfFrameLooksBlank, pdfPreviewStart, resolveLinkTarget, rootUsage, sensitivePath, WINDOWS_STYLE, shouldCloseOnKey, shouldReclaimFocus, splitUploadsBySize, uploadFailureMessage, type FileActionChoice, type FileRoot, type GridMoveKey, type PathStyle, type PdfPreviewMode,
+  archiveFormatAvailable, archiveFormatOptions, attributeBadges, attributesText, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, driveKindLabel, dropDirectory, dropProblem, DRIVES_PATH, filesActionParams, filesReducer, formatBytes as bytes, gridIndex, isArchiveName, isDrivesPath, isFolderRoot, isTypingTarget, jobResultSummary, jobSuccessMessage, joinPath, linkBadge, listingSpace, nameProblem, normalizePath, oversizeNotice, oversizeRowMessage, parentPath, parentPathInRoots, pathFromSearch, pathProblem, pdfFrameLooksBlank, pdfPreviewStart, resolveLinkTarget, rootUsage, sensitivePath, WINDOWS_STYLE, shouldCloseOnKey, shouldReclaimFocus, splitUploadsBySize, uploadFailureMessage, type FileActionChoice, type FileRoot, type GridMoveKey, type PathStyle, type PdfPreviewMode,
   searchFilterArgs, selectedItems, setPathInSearch, visibleItems, unraidPathKind, type ArchiveFormat, type FilesCapabilities, type FileItem, type FileListing, type FileReadResult, type FileSort,
 } from '@/lib/widgets/runtime/files';
 import { humanJobMessage, stripErrorMarkers } from '@/lib/widgets/runtime/job-message';
@@ -438,7 +438,11 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     if (job.status === 'running') return;
     setJobWatch(null);
     if (job.status === 'success') {
-      setNotice(jobWatch.success);
+      // A copy or move reports the links it could not copy and the items that failed; show them with the success.
+      void jobDetail(job.id).then(detail => {
+        const summary = jobResultSummary([detail.message, detail.log].filter(Boolean).join('\n'));
+        setNotice(summary ? `${jobWatch.success} — ${summary}` : jobWatch.success);
+      });
     } else {
       void jobDetail(job.id).then(detail => {
         const full = stripErrorMarkers([job.message, detail.message, detail.log].filter(Boolean).join('\n'));
@@ -1379,6 +1383,13 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
           onDragOver={e => { if (canUse('upload') && e.dataTransfer.types.includes('Files')) { e.preventDefault(); setDragOver('pane'); } }}
           onDragLeave={() => setDragOver(null)}
           onDrop={e => { if (e.dataTransfer.files?.length) { e.preventDefault(); if (!canUse('upload')) { setNotice('You do not have permission to upload files here.'); return; } setDragOver(null); addFiles(e.dataTransfer.files); } }}
+          onPaste={e => {
+            const files = e.clipboardData?.files;
+            if (!files?.length) return;
+            e.preventDefault();
+            if (!canUse('upload')) { setNotice('You do not have permission to upload files here.'); return; }
+            addFiles(files);
+          }}
         >
           {drivesView ? (
             <div className="col-span-full grid grid-cols-1 gap-2 p-2 sm:grid-cols-2 @lg:grid-cols-3">

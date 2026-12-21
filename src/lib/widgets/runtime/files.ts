@@ -1015,6 +1015,48 @@ export function listingSpace(listing: Pick<FileListing, 'free' | 'fsTotal' | 'fs
 
 export interface JobActionLike { id: string; label?: string }
 
+/**
+ * The per-item part of a finished copy, move or delete job: the links that were not copied and the items that failed,
+ * read from the last JSON result line in the job's message or log. A Windows copy cannot create a link, so it reports
+ * each one in `skipped`; a file held open by another process is reported in `results` with its message. Returns null
+ * when the job reported neither.
+ */
+export function jobResultSummary(text: string): string | null {
+  let body: Record<string, unknown> | null = null;
+  for (const raw of String(text ?? '').split(/\r?\n/).reverse()) {
+    const line = raw.trim();
+    if (!line.startsWith('{')) continue;
+    try {
+      const value = JSON.parse(line) as Record<string, unknown>;
+      if (value && typeof value === 'object' && !Array.isArray(value) && ('skipped' in value || 'results' in value)) { body = value; break; }
+    } catch { /* not the result line */ }
+  }
+  if (!body) return null;
+  const nameOf = (value: unknown): string => {
+    const p = String(value ?? '');
+    return baseName(p, p.includes('\\') ? WINDOWS_STYLE : 'posix');
+  };
+  const parts: string[] = [];
+  const skipped = Array.isArray(body.skipped) ? body.skipped : [];
+  if (skipped.length) {
+    const names = skipped.slice(0, 3).map(s => nameOf((s as { path?: unknown })?.path)).filter(Boolean);
+    const more = skipped.length > names.length ? ` and ${skipped.length - names.length} more` : '';
+    parts.push(`${skipped.length} link${skipped.length === 1 ? '' : 's'} not copied${names.length ? ` (${names.join(', ')}${more})` : ''}`);
+  }
+  const failed = (Array.isArray(body.results) ? body.results : [])
+    .filter(r => r && typeof r === 'object' && (r as { ok?: unknown }).ok === false) as { path?: unknown; error?: unknown }[];
+  if (failed.length) {
+    const first = failed[0];
+    const name = nameOf(first.path);
+    const why = typeof first.error === 'string' && first.error ? `: ${first.error}` : '';
+    const detail = name ? `${name}${why}` : why.replace(/^: /, '');
+    const more = failed.length > 1 ? `and ${failed.length - 1} more` : '';
+    const bits = [detail, more].filter(Boolean).join(' ');
+    parts.push(`${failed.length} item${failed.length === 1 ? '' : 's'} failed${bits ? ` (${bits})` : ''}`);
+  }
+  return parts.length ? parts.join('; ') : null;
+}
+
 /** A short success notice for a finished job: what changed and where. */
 export function jobSuccessMessage(action: JobActionLike, params: Record<string, unknown>, currentPath: string): string {
   const id = action.id.replace(/_service$/, '');

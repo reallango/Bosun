@@ -11,8 +11,8 @@ import { getAdapter } from '@/lib/os/registry';
 import type { ActionSpec, ParamPattern, ScriptSpec } from './runtime/spec';
 
 /**
- * The File Manager's Windows, read-only phase. Nothing here ran on a Windows host: the script outputs below are the
- * contract the PowerShell scripts are written to, and the PowerShell logic itself is checked by
+ * The File Manager on Windows. Nothing here ran on a Windows host: the script outputs below are the contract the
+ * PowerShell scripts are written to, and the PowerShell logic itself is checked by
  * `test/widgets/files/windows.tests.ps1` (skipped when pwsh is not installed).
  */
 const pkg = path.join(process.cwd(), 'widgets', 'files');
@@ -161,16 +161,50 @@ describe('per-platform path and name patterns', () => {
         else if (p.type === 'number') values[name] = String(p.min ?? 0);
         else if (p.type === 'boolean') values[name] = 'false';
         else if (p.type === 'text') values[name] = 'text';
+        else if (typeof p.pattern === 'string' && p.pattern.includes('0-9a-fA-F')) values[name] = 'a'.repeat(64);
+        else if (typeof p.pattern === 'string' && new RegExp(p.pattern).test('')) values[name] = '';
         else if (p.default !== undefined) values[name] = String(p.default);
         else values[name] = 'value';
       }
       expect(() => validateParamValues(script.params, values, 'windows'), id).not.toThrow();
     }
-    expect(checked).toBe(9);
+    expect(checked).toBe(26);
+  });
+
+  it('declares the new write parameters on the action and the script, with no path pattern', () => {
+    // These describe the content, not a path, so they are platform-neutral: the same spec on every host, and the
+    // action and its script must agree or the UI would send a value the script never reads.
+    const NEW: Record<string, string[]> = {
+      write: ['encoding', 'newlines', 'force_readonly'],
+      write_service: ['encoding', 'newlines', 'force_readonly'],
+      upload: ['force_readonly'], upload_service: ['force_readonly'],
+      copy: ['force_readonly'], copy_service: ['force_readonly'],
+      move: ['force_readonly'], move_service: ['force_readonly'],
+      delete: ['force_readonly'], delete_service: ['force_readonly'],
+    };
+    for (const [id, names] of Object.entries(NEW)) {
+      const script = scripts[id] as ScriptSpec;
+      const action = actions.find(a => a.id === id);
+      expect(action, id).toBeTruthy();
+      for (const name of names) {
+        expect(script.params[name], `script ${id}.${name}`).toBeTruthy();
+        expect(action!.params[name], `action ${id}.${name}`).toBeTruthy();
+        expect(script.params[name]).toEqual(action!.params[name]);
+        expect((script.params[name] as { pattern?: unknown }).pattern, `${id}.${name}`).toBeUndefined();
+      }
+    }
+    expect(scripts.write.params.encoding).toMatchObject({ values: ['', 'utf8', 'utf8-bom', 'utf16le', 'utf16be'], default: '' });
+    expect(scripts.write.params.newlines).toMatchObject({ values: ['keep', 'crlf', 'lf', 'mixed'], default: 'keep' });
+    expect(scripts.write.params.force_readonly).toMatchObject({ type: 'boolean', default: false });
+    // The editor hands the read result's encoding and newline style back to write, so a save never changes them.
+    const editor = spec.screens!.edit.blocks.find(b => (b as { type?: string }).type === 'editor') as { submits?: { action: string; params: Record<string, string> }[] };
+    const save = editor.submits?.find(x => x.action === 'write');
+    expect(save?.params.encoding).toBe('datasets.file.encoding');
+    expect(save?.params.newlines).toBe('datasets.file.newlines');
   });
 });
 
-describe('the Windows read-only surface', () => {
+describe('the Windows surface', () => {
   /** The datasets whose script ships a Windows file. */
   function datasetsOn(platform: string): string[] {
     return Object.entries(spec.datasets ?? {})
@@ -197,7 +231,7 @@ describe('the Windows read-only surface', () => {
     return { available: available.sort(), refused: refused.sort() };
   }
 
-  it('offers exactly the read-only datasets on Windows', () => {
+  it('offers exactly the read-only datasets (and no archive or boot one) on Windows', () => {
     expect(datasetsOn('windows')).toEqual(['capabilities', 'du', 'list', 'read', 'roots', 'search']);
     // Linux and FreeBSD keep the whole set, including the archive listing and the Unraid flash drive.
     expect(datasetsOn('linux')).toEqual([
@@ -206,17 +240,30 @@ describe('the Windows read-only surface', () => {
     expect(datasetsOn('freebsd')).toEqual(datasetsOn('linux'));
   });
 
-  it('offers exactly the read-only script actions on Windows and refuses the write set', () => {
+  it('offers the read and write script actions on Windows and refuses archives and ownership', () => {
     const windows = scriptActions('windows');
-    expect(windows.available).toEqual(['download', 'du', 'preview_stream', 'search']);
+    expect(windows.available).toEqual([
+      'copy', 'copy_service', 'delete', 'delete_service', 'download', 'du', 'mkdir', 'mkdir_service', 'move',
+      'move_service', 'preview_stream', 'rename', 'rename_service', 'search', 'touch', 'touch_service', 'upload',
+      'upload_service', 'write', 'write_service',
+    ]);
+    // Archives, chmod/chown/chgrp, the boot views and the archive download are a later phase (or POSIX-only).
     expect(windows.refused).toEqual([
       'archive_create', 'archive_create_service', 'archive_extract', 'archive_extract_service', 'chgrp', 'chgrp_service',
-      'chmod', 'chmod_service', 'chown', 'chown_service', 'copy', 'copy_service', 'delete', 'delete_service',
-      'download_archive', 'download_boot', 'mkdir', 'mkdir_service', 'move', 'move_service', 'rename', 'rename_service',
-      'touch', 'touch_service', 'upload', 'upload_service', 'write', 'write_service',
+      'chmod', 'chmod_service', 'chown', 'chown_service', 'download_archive', 'download_boot',
     ]);
     const linux = scriptActions('linux');
     expect(linux.refused).toEqual([]);
+  });
+
+  it('runs the ownership post step on POSIX and never on Windows', () => {
+    // The post step is an action property. Core only hands it `touched` paths that start with "/", so a Windows
+    // write's C:\ paths never reach it; the Windows file answers "skipped" if a later change ever does run it.
+    const withPost = actions.filter(a => a.post);
+    expect(withPost.length).toBeGreaterThan(0);
+    for (const action of withPost) expect(action.post!.script).toBe('apply_ownership');
+    expect(scriptFileFor(scripts.apply_ownership, 'windows')).toBe('scripts/apply_ownership.ps1');
+    expect(packageFile('scripts/apply_ownership.ps1')).toContain('skipped = $true');
   });
 
   it('refuses a script with no Windows file with the runtime message, and accepts every .ps1 file', () => {
@@ -224,8 +271,11 @@ describe('the Windows read-only surface', () => {
     expect(getAdapter('windows').manifest.name).toBe('Windows');
     // execute.ts: `if (!file) throw new RuntimeError("This script is not available on ${adapter.manifest.name} hosts")`.
     expect(`This script is not available on ${getAdapter('windows').manifest.name} hosts`).toBe('This script is not available on Windows hosts');
-    for (const id of ['write', 'mkdir', 'chmod', 'archive_create', 'upload', 'apply_ownership', 'download_boot']) {
+    for (const id of ['chmod', 'chown', 'chgrp', 'archive_create', 'archive_extract', 'download_archive', 'download_boot', 'list_boot', 'info_boot', 'read_boot']) {
       expect(scriptFileFor(scripts[id], 'windows'), id).toBeNull();
+    }
+    for (const id of ['write', 'write_service', 'mkdir', 'mkdir_service', 'touch', 'touch_service', 'rename', 'rename_service', 'copy', 'copy_service', 'move', 'move_service', 'delete', 'delete_service', 'upload', 'upload_service', 'apply_ownership']) {
+      expect(scriptFileFor(scripts[id], 'windows'), id).not.toBeNull();
     }
     for (const [id, script] of Object.entries(scripts)) {
       const file = scriptFileFor(script as ScriptSpec, 'windows');
@@ -245,7 +295,7 @@ describe('the Windows read-only surface', () => {
     expect(fragment).toContain('function ConvertTo-BosunNormalPath');
     expect(fragment).toContain('function Test-BosunInJail');
     expect(fragment).toContain('function ConvertTo-BosunJsonString');
-    for (const id of ['capabilities', 'info', 'roots', 'list', 'read', 'search', 'du', 'download', 'preview_stream']) {
+    for (const id of ['capabilities', 'info', 'roots', 'list', 'read', 'search', 'du', 'download', 'preview_stream', 'write', 'write_service', 'mkdir', 'mkdir_service', 'touch', 'touch_service', 'rename', 'rename_service', 'copy', 'copy_service', 'move', 'move_service', 'delete', 'delete_service', 'upload', 'upload_service', 'apply_ownership']) {
       const script = scripts[id] as ScriptSpec;
       const includes = includePathsFor(script, 'windows');
       expect(includes, id).toEqual(['scripts/lib/common.ps1']);
@@ -430,11 +480,98 @@ describe('the Windows output contract fixtures', () => {
   });
 
   it('carries no POSIX-only field', () => {
-    const text = ['list.json', 'list-truncated.json', 'search.json', 'du.json', 'read.json', 'roots.json']
+    const text = ['list.json', 'list-truncated.json', 'search.json', 'du.json', 'read.json', 'roots.json',
+      'write.json', 'write-utf16.json', 'mkdir.json', 'touch.json', 'rename.json', 'copy.json', 'move.json',
+      'delete.json', 'upload.json']
       .map(name => fs.readFileSync(path.join(fixturesDir, name), 'utf8')).join('\n');
     expect(text).not.toContain('unraid');
     expect(text).not.toContain('boot');
     expect(text).not.toContain('mount":true');
+  });
+});
+
+describe('the Windows write contract fixtures', () => {
+  const keys = (value: Record<string, unknown>) => Object.keys(value).sort();
+
+  it('write: the saved file, its size, time, hash and the encoding it kept', () => {
+    for (const name of ['write.json', 'write-utf16.json']) {
+      const saved = fixture(name);
+      expect(keys(saved)).toEqual(['encoding', 'message', 'modified', 'ok', 'path', 'sha256', 'size', 'touched']);
+      expect(saved.ok).toBe(true);
+      expect(String(saved.path)).toMatch(/^[A-Za-z]:\\/);
+      expect(typeof saved.size).toBe('number');
+      expect(typeof saved.modified).toBe('number');
+      expect(String(saved.sha256)).toMatch(/^[0-9a-f]{64}$/);
+      expect(['utf8', 'utf8-bom', 'utf16le', 'utf16be']).toContain(saved.encoding);
+      expect(saved.touched).toEqual([saved.path]);
+      expect(typeof saved.message).toBe('string');
+    }
+    expect(fixture('write-utf16.json').encoding).toBe('utf16le');
+    // The optimistic lock is the POSIX one: a changed file is refused, never overwritten.
+    expect(fixture('write-stale.json')).toEqual({ error: 'the file changed since you opened it' });
+  });
+
+  it('mkdir, touch and rename: one item, its path and a message', () => {
+    for (const name of ['mkdir.json', 'touch.json', 'touch-existing.json', 'rename.json']) {
+      const done = fixture(name);
+      expect(keys(done), name).toEqual(['message', 'ok', 'path', 'touched']);
+      expect(done.ok, name).toBe(true);
+      expect(String(done.path), name).toMatch(/^[A-Za-z]:\\/);
+      expect(done.touched, name).toEqual([done.path]);
+      expect(String(done.message).length, name).toBeGreaterThan(0);
+    }
+  });
+
+  it('copy and move: a count, the paths that changed and the links that were not copied', () => {
+    const copy = fixture('copy.json');
+    expect(copy.ok).toBe(true);
+    expect(copy.count).toBe(2);
+    expect((copy.touched as string[]).every(p => /^[A-Za-z]:\\/.test(p))).toBe(true);
+    expect(copy.skipped).toEqual([{ path: 'C:\\Users\\bosun-user\\fm\\docs\\note-link', reason: 'link (not copied)' }]);
+    expect(String(copy.message)).toContain('1 link not copied');
+
+    const partial = fixture('copy-partial.json');
+    expect(partial.ok).toBe(false);
+    expect(partial.count).toBe(1);
+    const results = partial.results as Record<string, unknown>[];
+    expect(results).toHaveLength(1);
+    expect(results[0].ok).toBe(false);
+    expect(results[0].error).toBe('file is in use by another process');
+
+    const move = fixture('move.json');
+    expect(move.ok).toBe(true);
+    expect(move.count).toBe(1);
+    expect(move.touched).toEqual(['C:\\Users\\bosun-user\\fm\\archive\\notes.txt']);
+  });
+
+  it('delete: the count, the missing count and a per-item failure', () => {
+    expect(fixture('delete.json')).toMatchObject({ ok: true, count: 3, missing: 0 });
+    const partial = fixture('delete-partial.json');
+    expect(partial.ok).toBe(false);
+    expect(partial.count).toBe(2);
+    const results = partial.results as Record<string, unknown>[];
+    expect(results[0].ok).toBe(false);
+    expect(String(results[0].error)).toMatch(/read-only; choose force_readonly to delete it/);
+  });
+
+  it('upload: the received size and hash, a skip, a conflict and a short body', () => {
+    const upload = fixture('upload.json');
+    expect(upload.ok).toBe(true);
+    expect(upload.size).toBe(4096);
+    expect(String(upload.sha256)).toMatch(/^[0-9a-f]{64}$/);
+    expect(upload.touched).toEqual([upload.path]);
+    expect(fixture('upload-skipped.json')).toMatchObject({ ok: true, skipped: true });
+    // upload.sh's conflict exit code, mapped to HTTP 409 by core.
+    expect(fixture('upload-conflict.json')).toEqual({ error: 'exists' });
+    const short = fixture('upload-short.json');
+    expect(Object.keys(short)).toEqual(['error']);
+    expect(String(short.error)).toMatch(/^short upload: got \d+ of \d+ bytes$/);
+  });
+
+  it('apply_ownership: a Windows no-op that says so', () => {
+    const done = fixture('apply-ownership.json');
+    expect(done).toMatchObject({ ok: true, skipped: true });
+    expect(String(done.message)).toContain('NTFS');
   });
 });
 
@@ -485,7 +622,7 @@ describe('the Windows scripts are self-contained', () => {
     .filter(([, file]) => file !== null);
 
   it('defines every Bosun helper a Windows script calls in that script or in common.ps1', () => {
-    expect(windowsScripts.length).toBe(9);
+    expect(windowsScripts.length).toBe(26);
     const shared = definedIn(common);
     expect(shared.size).toBeGreaterThan(25);
     const missing: string[] = [];

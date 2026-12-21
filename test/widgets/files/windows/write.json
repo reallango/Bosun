@@ -1,0 +1,12 @@
+{
+  "ok": true,
+  "path": "C:\\Users\\bosun-user\\fm\\notes.txt",
+  "size": 20,
+  "modified": 1767225600,
+  "sha256": "6612d9c94c2da8d2544e1188348fc7baf717ffff1bacde51929a166404a41ffc",
+  "encoding": "utf8",
+  "touched": [
+    "C:\\Users\\bosun-user\\fm\\notes.txt"
+  ],
+  "message": "Saved notes.txt"
+}

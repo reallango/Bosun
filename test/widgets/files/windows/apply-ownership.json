@@ -1,0 +1,5 @@
+{
+  "ok": true,
+  "skipped": true,
+  "message": "Ownership is not changed on Windows: NTFS permissions are managed in Windows"
+}

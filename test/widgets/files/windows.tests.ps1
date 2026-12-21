@@ -1,7 +1,9 @@
 # File Manager (Windows): the PowerShell checks. CI skips this file when pwsh is not installed (see
 # src/lib/widgets/files-windows.test.ts). It parses every .ps1 of the package with the PowerShell parser, then runs the
-# pure helpers of scripts/lib/common.ps1: path normalization, the jail check, the JSON escaper, the byte budget and the
-# parameters. It never touches a file on disk, so it runs on any host with pwsh.
+# pure helpers of scripts/lib/common.ps1: path normalization, the jail check, the JSON escaper, the byte budget, the
+# name rules, the destructive guards and the parameter reader. Those checks touch no file, so they run on any host with
+# pwsh. On a host that uses Windows path rules it also runs the shipped scripts end to end against a temporary tree,
+# including junctions, a recursive delete, a folder copy, a read-only target and a short upload.
 $ErrorActionPreference = 'Stop'
 $script:failures = 0
 
@@ -14,6 +16,12 @@ function Throws($name, [scriptblock]$block) {
   $threw = $false
   try { & $block | Out-Null } catch { $threw = $true }
   Check $name $threw
+}
+
+function DoesNotThrow($name, [scriptblock]$block) {
+  $threw = $false
+  try { & $block | Out-Null } catch { $threw = $true; Write-Host "     ($($_.Exception.Message))" }
+  Check $name (-not $threw)
 }
 
 $here = Split-Path -Parent $PSCommandPath
@@ -142,6 +150,65 @@ $env:BOSUN_PARAM_jail = 'C:\Users'
 Check 'a parameter comes from its own variable' ((Get-BosunParam 'jail' 'C:\') -eq 'C:\Users')
 Remove-Item Env:BOSUN_PARAM_jail
 
+# ---- the write helpers ---------------------------------------------------------------------------
+# These need no file system, so they run on any host with pwsh.
+Check 'a plain file name is valid' (Test-BosunValidName 'report 2026.txt')
+Check 'a Unicode name is valid' (Test-BosunValidName 'ünïcode.txt')
+Check 'a name may contain $ and brackets' (Test-BosunValidName 'a$[b].txt')
+Check 'an empty name is refused' (-not (Test-BosunValidName ''))
+Check 'a dot name is refused' (-not (Test-BosunValidName '.'))
+Check 'a dot-dot name is refused' (-not (Test-BosunValidName '..'))
+Check 'a name with a colon is refused' (-not (Test-BosunValidName 'a:b.txt'))
+Check 'a name with a pipe is refused' (-not (Test-BosunValidName 'a|b'))
+Check 'a name with a question mark is refused' (-not (Test-BosunValidName 'a?b'))
+Check 'a name with a backslash is refused' (-not (Test-BosunValidName 'a\b'))
+Check 'a name with a forward slash is refused' (-not (Test-BosunValidName 'a/b'))
+Check 'a trailing dot is refused' (-not (Test-BosunValidName 'a.'))
+Check 'a trailing space is refused' (-not (Test-BosunValidName 'a '))
+Check 'CON is refused as a file name' (-not (Test-BosunValidName 'CON'))
+Check 'con.txt is refused as a file name' (-not (Test-BosunValidName 'con.txt'))
+Check 'COM1 is refused as a file name' (-not (Test-BosunValidName 'COM1'))
+Check 'LPT9.log is refused as a file name' (-not (Test-BosunValidName 'LPT9.log'))
+Check 'a 255-character name is valid' (Test-BosunValidName ('x' * 255))
+Check 'a 256-character name is refused' (-not (Test-BosunValidName ('x' * 256)))
+
+Check 'CRLF newlines' ((ConvertTo-BosunNewlines "a`nb`rc" 'crlf') -eq "a`r`nb`r`nc")
+Check 'LF newlines' ((ConvertTo-BosunNewlines "a`r`nb`nc" 'lf') -eq "a`nb`nc")
+Check 'keep writes what was sent' ((ConvertTo-BosunNewlines "a`nb`r`nc" 'keep') -eq "a`nb`r`nc")
+Check 'mixed from a read result keeps the text' ((ConvertTo-BosunNewlines "a`nb" 'mixed') -eq "a`nb")
+
+$utf8 = Get-BosunEncodedBytes 'a' 'utf8'
+Check 'utf8 has no BOM' (($utf8.Length -eq 1) -and ($utf8[0] -eq 0x61))
+$bom = Get-BosunEncodedBytes 'a' 'utf8-bom'
+Check 'utf8-bom starts with EF BB BF' (($bom.Length -eq 4) -and ($bom[0] -eq 0xEF) -and ($bom[1] -eq 0xBB) -and ($bom[2] -eq 0xBF) -and ($bom[3] -eq 0x61))
+$le = Get-BosunEncodedBytes 'a' 'utf16le'
+Check 'utf16le starts with FF FE' (($le.Length -eq 4) -and ($le[0] -eq 0xFF) -and ($le[1] -eq 0xFE) -and ($le[2] -eq 0x61) -and ($le[3] -eq 0x00))
+$be = Get-BosunEncodedBytes 'a' 'utf16be'
+Check 'utf16be starts with FE FF' (($be.Length -eq 4) -and ($be[0] -eq 0xFE) -and ($be[1] -eq 0xFF) -and ($be[2] -eq 0x00) -and ($be[3] -eq 0x61))
+
+$one = @(Get-BosunSourcePaths 'C:\a' '')
+Check 'one source stays one' (($one.Count -eq 1) -and ($one[0] -eq 'C:\a'))
+$many = @(Get-BosunSourcePaths '' ("C:\a`nC:\b`n"))
+Check 'a newline list is split' (($many.Count -eq 2) -and ($many[1] -eq 'C:\b'))
+$crlfList = @(Get-BosunSourcePaths '' ("C:\a`r`nC:\b`r`n"))
+Check 'a CRLF list is split' (($crlfList.Count -eq 2) -and ($crlfList[1] -eq 'C:\b'))
+$both = @(Get-BosunSourcePaths 'C:\a' 'C:\a')
+Check 'the same single path in both parameters is one source' ($both.Count -eq 1)
+
+$locked = New-Object System.IO.IOException -ArgumentList 'The process cannot access the file', -2147024864
+Check 'a sharing violation is in use' ((Get-BosunWriteError $locked) -eq 'file is in use by another process')
+$denied = New-Object System.UnauthorizedAccessException 'no'
+Check 'access denied is permission denied' ((Get-BosunWriteError $denied) -eq 'permission denied')
+$tooLong = New-Object System.IO.PathTooLongException 'long'
+Check 'a long path is named' ((Get-BosunWriteError $tooLong) -eq 'the path is too long for this host')
+$notEmpty = New-Object System.IO.IOException -ArgumentList 'not empty', -2147024751
+Check 'a non-empty folder is named' ((Get-BosunWriteError $notEmpty) -eq 'the folder is not empty')
+
+Throws 'the jail root is refused' { Refuse-BosunDestructive 'C:\Users\me' 'C:\Users\me' }
+Throws 'a drive root is refused' { Refuse-BosunDestructive 'C:\' 'C:\Users\me' }
+Throws 'an ancestor of the jail is refused' { Refuse-BosunDestructive 'C:\Users' 'C:\Users\me' }
+DoesNotThrow 'a folder inside the jail is allowed' { Refuse-BosunDestructive 'C:\Users\me\docs' 'C:\Users\me' }
+
 # ---- the real scripts, end to end, on a host that uses Windows path rules ---------------------------
 # These run the shipped list.ps1 and search.ps1 against a temporary tree, so a helper that lives in the wrong file or a
 # walk that does not descend fails here and not on a live host. On a POSIX host the path helpers refuse a drive path,
@@ -173,9 +240,107 @@ if ([IO.Path]::DirectorySeparatorChar -eq '\') {
   $files = ((& ([scriptblock]::Create($fragmentText + "`n" + (Get-Content -Raw -LiteralPath (Join-Path $scripts 'search.ps1'))))) | Select-Object -First 1) | ConvertFrom-Json
   Check 'a file filter still walks the tree' (@($files.items).Count -eq 1)
 
+
+  # ---- the write helpers on a real tree -----------------------------------------------------------
+  $writeText = $fragmentText + "`n" + (Get-Content -Raw -LiteralPath (Join-Path $scripts 'write.ps1'))
+  $savedFile = Join-Path $root 'saved.txt'
+  $savedQuoted = ConvertTo-BosunJsonString $savedFile
+  $env:BOSUN_PARAMS = '{"path":' + $savedQuoted + ',"content":"first","jail":' + $quoted + '}'
+  $saved = ((& ([scriptblock]::Create($writeText))) | Select-Object -First 1) | ConvertFrom-Json
+  Check 'write creates a new file' (($saved.ok) -and ((Get-Content -Raw -LiteralPath $savedFile) -eq 'first'))
+  Check 'write reports size, hash and encoding' (($saved.size -eq 5) -and ($saved.sha256.Length -eq 64) -and ($saved.encoding -eq 'utf8'))
+  $firstHash = $saved.sha256
+  $env:BOSUN_PARAMS = '{"path":' + $savedQuoted + ',"content":"second","expected_sha256":"' + $firstHash + '","jail":' + $quoted + '}'
+  $saved2 = ((& ([scriptblock]::Create($writeText))) | Select-Object -First 1) | ConvertFrom-Json
+  Check 'write replaces with the expected hash' (($saved2.ok) -and ((Get-Content -Raw -LiteralPath $savedFile) -eq 'second'))
+  Check 'write leaves no temporary file' (@(Get-ChildItem -LiteralPath $root -Filter '.bosun-write.*').Count -eq 0)
+
+  $mkdirText = $fragmentText + "`n" + (Get-Content -Raw -LiteralPath (Join-Path $scripts 'mkdir.ps1'))
+  $env:BOSUN_PARAMS = '{"dir":' + $quoted + ',"name":"made","jail":' + $quoted + '}'
+  $made = ((& ([scriptblock]::Create($mkdirText))) | Select-Object -First 1) | ConvertFrom-Json
+  Check 'mkdir creates the folder' (($made.ok) -and (Test-Path -LiteralPath (Join-Path $root 'made')))
+
+  $touchText = $fragmentText + "`n" + (Get-Content -Raw -LiteralPath (Join-Path $scripts 'touch.ps1'))
+  $env:BOSUN_PARAMS = '{"dir":' + $quoted + ',"name":"empty.txt","jail":' + $quoted + '}'
+  $touched = ((& ([scriptblock]::Create($touchText))) | Select-Object -First 1) | ConvertFrom-Json
+  Check 'touch creates an empty file' (($touched.ok) -and (Test-Path -LiteralPath (Join-Path $root 'empty.txt')) -and ((Get-Item -LiteralPath (Join-Path $root 'empty.txt')).Length -eq 0))
+
+  $renameText = $fragmentText + "`n" + (Get-Content -Raw -LiteralPath (Join-Path $scripts 'rename.ps1'))
+  $env:BOSUN_PARAMS = '{"path":' + $savedQuoted + ',"to":"renamed.txt","jail":' + $quoted + '}'
+  $renamed = ((& ([scriptblock]::Create($renameText))) | Select-Object -First 1) | ConvertFrom-Json
+  Check 'rename moves the file in place' (($renamed.ok) -and (Test-Path -LiteralPath (Join-Path $root 'renamed.txt')) -and (-not (Test-Path -LiteralPath $savedFile)))
+
+  $copyText = $fragmentText + "`n" + (Get-Content -Raw -LiteralPath (Join-Path $scripts 'copy.ps1'))
+  $backup = Join-Path $root 'backup'
+  New-Item -ItemType Directory -Force -Path $backup | Out-Null
+  $env:BOSUN_PARAMS = '{"paths":' + (ConvertTo-BosunJsonString ((Join-Path $root 'renamed.txt') + "`n" + (Join-Path $root 'empty.txt'))) + ',"to":' + (ConvertTo-BosunJsonString $backup) + ',"jail":' + $quoted + '}'
+  $copied = ((& ([scriptblock]::Create($copyText))) | Select-Object -First 1) | ConvertFrom-Json
+  Check 'copy copies every path' (($copied.ok) -and ($copied.count -eq 2) -and (Test-Path -LiteralPath (Join-Path $backup 'renamed.txt')))
+
+  $moveText = $fragmentText + "`n" + (Get-Content -Raw -LiteralPath (Join-Path $scripts 'move.ps1'))
+  $archive = Join-Path $root 'archive'
+  New-Item -ItemType Directory -Force -Path $archive | Out-Null
+  $env:BOSUN_PARAMS = '{"path":' + (ConvertTo-BosunJsonString (Join-Path $backup 'renamed.txt')) + ',"to":' + (ConvertTo-BosunJsonString $archive) + ',"jail":' + $quoted + '}'
+  $moved = ((& ([scriptblock]::Create($moveText))) | Select-Object -First 1) | ConvertFrom-Json
+  Check 'move moves the file' (($moved.ok) -and (Test-Path -LiteralPath (Join-Path $archive 'renamed.txt')) -and (-not (Test-Path -LiteralPath (Join-Path $backup 'renamed.txt'))))
+
+  $deleteText = $fragmentText + "`n" + (Get-Content -Raw -LiteralPath (Join-Path $scripts 'delete.ps1'))
+  $env:BOSUN_PARAMS = '{"path":' + (ConvertTo-BosunJsonString (Join-Path $archive 'renamed.txt')) + ',"jail":' + $quoted + '}'
+  $deleted = ((& ([scriptblock]::Create($deleteText))) | Select-Object -First 1) | ConvertFrom-Json
+  Check 'delete removes the file' (($deleted.ok) -and (-not (Test-Path -LiteralPath (Join-Path $archive 'renamed.txt'))))
+
+  # Links: a write through a junction is refused, and a delete removes the link, never its target.
+  $linkDir = Join-Path $root 'linkdir'
+  New-Item -ItemType Directory -Force -Path $linkDir | Out-Null
+  Set-Content -NoNewline -LiteralPath (Join-Path $linkDir 'keep.txt') -Value 'keep'
+  $junction = Join-Path $root 'junction'
+  New-Item -ItemType Junction -Path $junction -Target $linkDir | Out-Null
+  Throws 'a write through a link as the last part is refused' { Resolve-BosunWritePath $junction $root }
+  Check 'a write beside a link is allowed' ((Resolve-BosunWritePath (Join-Path $root 'plain.txt') $root) -eq (Join-Path $root 'plain.txt'))
+  # A junction in a parent part is followed and resolved: the final path is inside the jail, so the write is allowed.
+  Check 'a write below an inside-jail junction is allowed' ([string]::Equals((Resolve-BosunWritePath (Join-Path $junction 'new.txt') $root), (Join-Path $linkDir 'new.txt'), [StringComparison]::OrdinalIgnoreCase))
+  Remove-BosunItem $junction
+  Check 'deleting a junction removes only the link' ((-not (Test-Path -LiteralPath $junction)) -and (Test-Path -LiteralPath (Join-Path $linkDir 'keep.txt')))
+
+  New-Item -ItemType Junction -Path (Join-Path $root 'docs\inside-link') -Target $linkDir | Out-Null
+  Remove-BosunItem (Join-Path $root 'docs') -Recursive
+  Check 'a recursive delete removes a link as a link' ((-not (Test-Path -LiteralPath (Join-Path $root 'docs'))) -and (Test-Path -LiteralPath (Join-Path $linkDir 'keep.txt')))
+
+  $skippedList = New-Object System.Collections.Generic.List[object]
+  $touchedList = New-Object System.Collections.Generic.List[string]
+  $resultsList = New-Object System.Collections.Generic.List[object]
+  New-Item -ItemType Directory -Force -Path (Join-Path $root 'tree\sub') | Out-Null
+  Set-Content -NoNewline -LiteralPath (Join-Path $root 'tree\sub\a.txt') -Value 'a'
+  New-Item -ItemType Junction -Path (Join-Path $root 'tree\sub\link') -Target $linkDir | Out-Null
+  $fails = Copy-BosunTree -Source (Join-Path $root 'tree') -Destination (Join-Path $root 'tree-copy') -Skipped $skippedList -Touched $touchedList -Results $resultsList
+  Check 'a folder copy reports no failure' ($fails -eq 0)
+  Check 'a folder copy copies the files' (Test-Path -LiteralPath (Join-Path $root 'tree-copy\sub\a.txt'))
+  Check 'a folder copy does not copy a link' (-not (Test-Path -LiteralPath (Join-Path $root 'tree-copy\sub\link')))
+  Check 'a folder copy reports the skipped link' (($skippedList.Count -eq 1) -and ($skippedList[0].reason -eq 'link (not copied)'))
+
+  # A read-only target is refused without force_readonly, then replaced with it.
+  $readonly = Join-Path $root 'readonly-target.txt'
+  Set-Content -NoNewline -LiteralPath $readonly -Value 'old'
+  (Get-Item -LiteralPath $readonly).IsReadOnly = $true
+  $temp = New-BosunTempFile $root 'write'
+  Set-Content -NoNewline -LiteralPath $temp -Value 'new'
+  Throws 'replacing a read-only file is refused' { Move-BosunTempIntoPlace $temp $readonly }
+  Move-BosunTempIntoPlace $temp $readonly -ForceReadOnly
+  Check 'force_readonly replaces a read-only file' ((Get-Content -Raw -LiteralPath $readonly) -eq 'new')
+
+  # A short upload exits 3, leaves no file and no temporary file. Run it in a child pwsh so its exit code is observable.
+  $uploadProbe = Join-Path $root 'upload-short.ps1'
+  $uploadPrefix = "function Set-BosunBodyStarted { }`n" + '$in = New-Object System.IO.MemoryStream (,[byte[]](1,2,3))' + "`n" + '$out = New-Object System.IO.MemoryStream' + "`n"
+  Set-Content -Encoding UTF8 -LiteralPath $uploadProbe -Value ($uploadPrefix + $fragmentText + "`n" + (Get-Content -Raw -LiteralPath (Join-Path $scripts 'upload.ps1')))
+  $env:BOSUN_STREAM_SIZE = '10'
+  $env:BOSUN_PARAMS = '{"dir":' + $quoted + ',"name":"short.bin","jail":' + $quoted + '}'
+  & pwsh -NoProfile -NonInteractive -File $uploadProbe | Out-Null
+  Check 'a short upload exits 3' ($LASTEXITCODE -eq 3)
+  Check 'a short upload leaves no file' (-not (Test-Path -LiteralPath (Join-Path $root 'short.bin')))
+  Check 'a short upload leaves no temporary file' (@(Get-ChildItem -LiteralPath $root -Filter '.bosun-upload.*').Count -eq 0)
+  Remove-Item Env:BOSUN_STREAM_SIZE
   Remove-Item Env:BOSUN_PARAMS
-  Remove-Item -LiteralPath (Join-Path $root 'note-link') -Force
-  Remove-Item -LiteralPath $root -Recurse -Force
+  Remove-BosunItem $root -Recursive
 } else {
   Write-Host 'skip the end-to-end scripts: this host does not use Windows path rules'
 }
