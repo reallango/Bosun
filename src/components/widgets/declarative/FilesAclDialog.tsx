@@ -36,6 +36,8 @@ interface Props {
   actions: AclEditActions;
   loadAcl: AclLoad;
   runAction: AclRun;
+  /** Extra advice for an error, when the admin service account could do the same change. */
+  serviceHint?: (message: string) => string | null;
   onClose: () => void;
   onApplied?: (acl: AclResult) => void;
 }
@@ -102,7 +104,7 @@ function RuleList({ aces, onRemove }: { aces: AclEntry[]; onRemove?: (ace: AclEn
  * with `preview` for the review step, then once to apply it with the etag the review started from. A stale etag shows
  * the reload message and a Reload button instead of applying.
  */
-export function FilesAclDialog({ itemName, path, isFolder, jail, actions, loadAcl, runAction, onClose, onApplied }: Props) {
+export function FilesAclDialog({ itemName, path, isFolder, jail, actions, loadAcl, runAction, serviceHint, onClose, onApplied }: Props) {
   const [acl, setAcl] = useState<AclResult | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -216,6 +218,7 @@ export function FilesAclDialog({ itemName, path, isFolder, jail, actions, loadAc
     void reviewChange(actions.owner, { owner: owner.trim(), recursive: isFolder && recursive }, `Change the owner to ${owner.trim()}`);
   };
 
+  const errorHint = error ? serviceHint?.(error) : null;
   const recursiveBox = isFolder && form !== 'view' && form !== 'review' && (
     <label className="mt-2 flex items-center gap-2 text-xs">
       <input type="checkbox" checked={recursive} onChange={e => setRecursive(e.target.checked)} />
@@ -237,6 +240,7 @@ export function FilesAclDialog({ itemName, path, isFolder, jail, actions, loadAc
           {error && (
             <div role="alert" className="mt-2 rounded border border-destructive/30 bg-destructive/10 px-2 py-1 text-xs text-destructive">
               <span>{error}</span>
+              {errorHint && <span className="ml-1">{errorHint}</span>}
               {stale && <button type="button" className="ml-2 underline" onClick={() => void load()}>Reload</button>}
             </div>
           )}

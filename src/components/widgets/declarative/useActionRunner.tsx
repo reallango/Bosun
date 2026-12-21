@@ -17,6 +17,7 @@ import { displayBasePath } from '@/lib/display/endpoint';
 import { confirmTemplateContext, type PublicActionLike } from '@/lib/widgets/runtime/layout';
 import { hasRole } from '@/lib/auth/levels';
 import { IconBtn, type Row } from './parts';
+import { filesServiceAvailable, serviceAccountHint, type ServiceBlockLike } from '@/lib/widgets/runtime/service-hint';
 
 // The terminal (xterm) loads only when a container shell is opened.
 const SSHTerminalWidget = dynamic(
@@ -57,6 +58,9 @@ interface Options {
   changed: () => void;
   /** A `screen` action was clicked: open that screen with the row as its context. */
   openScreen?: (screenId: string, row: Row | null) => void;
+  /** The widget's saved `account` setting and layout blocks: a files action refused for rights may name the service account. */
+  serviceAccount?: unknown;
+  serviceBlocks?: unknown;
 }
 
 /**
@@ -76,6 +80,18 @@ export function useActionRunner(o: Options) {
   // A double click or two handlers must not POST the same action twice.
   const inFlight = useRef(new Set<string>());
 
+  // A rights refusal on the shell account can point at the service account only when the widget has a service variant
+  // this caller may run. Policy refusals never get the hint (see service-hint.ts).
+  const serviceAvailable = filesServiceAvailable(o.serviceBlocks as ServiceBlockLike[] | undefined, o.actions, can, o.serverId);
+  const hintFor = useCallback(
+    (message: string) => serviceAccountHint(o.serviceAccount, serviceAvailable, message),
+    [o.serviceAccount, serviceAvailable],
+  );
+  const withHint = useCallback((message: string) => {
+    const hint = hintFor(message);
+    return hint ? `${message} ${hint}` : message;
+  }, [hintFor]);
+
   // A job (a pull, a stack deploy) changed things on the host when it ends: have the screens and the widget load again.
   const changedRef = useRef(o.changed);
   changedRef.current = o.changed;
@@ -86,11 +102,11 @@ export function useActionRunner(o: Options) {
       changedRef.current();
       if (s === 'error' || s === 'lost') {
         const label = o.actions.find(a => a.id === job?.actionId)?.label ?? job?.actionId ?? 'Task';
-        setNotice(`${label} failed: ${job?.message || (s === 'lost' ? 'the job was lost' : 'the job failed')}`);
+        setNotice(withHint(`${label} failed: ${job?.message || (s === 'lost' ? 'the job was lost' : 'the job failed')}`));
       }
     }
     lastStatus.current = s;
-  }, [job?.status, job?.actionId, job?.message]);
+  }, [job?.status, job?.actionId, job?.message, withHint]);
 
   // A web terminal asks for the person's own login and is only available to Full access; the action's permission still applies.
   const allowed = useCallback((a: PublicAction) => can(a.permission, o.serverId) && (a.kind !== 'terminal' || hasRole(user?.role, 'admin')), [can, o.serverId, user?.role]);
@@ -173,8 +189,8 @@ export function useActionRunner(o: Options) {
       return;
     }
     if (needsConfirm(action)) setPending({ action, row, params });
-    else run(action, row, params).catch(err => setNotice(`${action.label} failed: ${err instanceof Error ? err.message : String(err)}`));
-  }, [o, run, needsConfirm]);
+    else run(action, row, params).catch(err => setNotice(withHint(`${action.label} failed: ${err instanceof Error ? err.message : String(err)}`)));
+  }, [o, run, needsConfirm, withHint]);
 
   /** Like `start` for a form that wants to know how it went: resolves true when the action ran and succeeded. */
   const submit = useCallback((action: PublicAction, params: Record<string, unknown>, extra?: SubmitExtra): Promise<SubmitResult> => {
@@ -187,8 +203,8 @@ export function useActionRunner(o: Options) {
     // A quick background job (a snapshot) is waited for, so its failure shows in the form that started it; a long one lets the form close.
     return run(action, null, params, extra)
       .then(async r => { if (r.jobId) await waitForJob(r.jobId, QUICK_JOB_WAIT_MS); return { ok: true }; })
-      .then(r => r, err => ({ ok: false, error: err instanceof Error ? err.message : String(err) }));
-  }, [run, needsConfirm, waitForJob]);
+      .then(r => r, err => ({ ok: false, error: withHint(err instanceof Error ? err.message : String(err)) }));
+  }, [run, needsConfirm, waitForJob, withHint]);
 
   const confirmCtx = confirmTemplateContext(pending?.row, pending?.extra?.confirmContext, o.templateContext);
   const powerConfirm = pending?.action.kind === 'power' ? pending.action.power : undefined;
@@ -207,6 +223,7 @@ export function useActionRunner(o: Options) {
         description={pending?.action.confirm?.text ? fillTemplate(pending.action.confirm.text, confirmCtx) : fallbackText}
         confirmLabel={pending?.action.label ?? ''}
         destructive={!!pending?.action.confirm?.destructive || !!powerConfirm}
+        hintFor={hintFor}
         requireText={pending?.action.confirm?.requireText ? fillTemplate(pending.action.confirm.requireText, confirmCtx) : undefined}
         onConfirm={async () => {
           if (!pending) return;

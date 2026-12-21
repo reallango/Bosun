@@ -540,6 +540,7 @@ export function DeclarativeWidget({ widgetId, widgetType, serverId }: Props) {
 
   const runner = useActionRunner({
     actions: spec?.actions ?? [], version: spec?.version ?? 1, serverId, widgetType, widgetId, templateContext: ctx, rowTitle,
+    serviceAccount: extra.config?.account, serviceBlocks: spec?.view.blocks,
     changed: () => { refresh(); setReloadToken(n => n + 1); },
     openScreen: (id, row) => {
       const s = spec?.screens?.[id];

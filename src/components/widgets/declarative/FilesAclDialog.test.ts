@@ -4,6 +4,7 @@ import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { FilesAclDialog } from './FilesAclDialog';
 import { WINDOWS_ACL } from '../../../../test/fixtures/files-windows';
+import { SERVICE_ACCOUNT_HINT, serviceAccountHint } from '@/lib/widgets/runtime/service-hint';
 
 const ETAG_AFTER = 'b'.repeat(64);
 const NEW_ACE = {
@@ -125,6 +126,35 @@ describe('FilesAclDialog', () => {
     expect(button('Reload', alert)).toBeTruthy();
     // The review step is gone, so the stale change cannot be applied.
     expect(button('Apply')).toBeUndefined();
+  });
+
+  it('shows the service-account hint beside a permission-denied error, but not for a policy refusal', async () => {
+    const denied = vi.fn(async () => { throw new Error('permission denied while changing the permissions'); });
+    await render({ runAction: denied, serviceHint: (message: string) => serviceAccountHint('shell', true, message) });
+    await click(button('Add rule')!);
+    await setInput(document.querySelector('[aria-label="Principal"]') as HTMLInputElement, 'BOSUN-VM\auditor');
+    await click(button('Review')!);
+    const alert = document.querySelector('[role="alert"]')!;
+    expect(alert.textContent).toContain('permission denied while changing the permissions');
+    expect(alert.textContent).toContain(SERVICE_ACCOUNT_HINT);
+
+    const policy = vi.fn(async () => { throw new Error('refusing to change the allowed folder itself'); });
+    await render({ runAction: policy, serviceHint: (message: string) => serviceAccountHint('shell', true, message) });
+    await click(button('Add rule')!);
+    await setInput(document.querySelector('[aria-label="Principal"]') as HTMLInputElement, 'BOSUN-VM\auditor');
+    await click(button('Review')!);
+    expect(document.querySelector('[role="alert"]')!.textContent).not.toContain(SERVICE_ACCOUNT_HINT);
+  });
+
+  it('shows the hint when the owner change is refused for rights', async () => {
+    const runAction = vi.fn(async () => { throw new Error('changing the owner needs the service account: permission denied'); });
+    await render({ runAction, serviceHint: (message: string) => serviceAccountHint('shell', true, message) });
+    await click(button('Change owner…')!);
+    await setInput(document.querySelector('[aria-label="Owner"]') as HTMLInputElement, 'BOSUN-VM\auditor');
+    await click(button('Review')!);
+    const alert = document.querySelector('[role="alert"]')!;
+    expect(alert.textContent).toContain('changing the owner needs the service account');
+    expect(alert.textContent).toContain(SERVICE_ACCOUNT_HINT);
   });
 
   it('asks for the copy-or-remove choice when inheritance is turned off', async () => {

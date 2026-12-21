@@ -15,6 +15,7 @@ import {
   searchFilterArgs, selectedItems, setPathInSearch, visibleItems, unraidPathKind, type AclResult, type ArchiveFormat, type FilesCapabilities, type FileItem, type FileListing, type FileReadResult, type FileSort,
 } from '@/lib/widgets/runtime/files';
 import { humanJobMessage, stripErrorMarkers } from '@/lib/widgets/runtime/job-message';
+import { serviceAccountHint, withServiceAccountHint } from '@/lib/widgets/runtime/service-hint';
 import { claimActiveFilesBlock, isActiveFilesBlock, releaseFilesBlock } from '@/lib/widgets/runtime/files-active-block';
 import { nextFocusIndex } from '@/lib/widgets/runtime/focus-cycle';
 import { BOOT_BANNER } from '@/lib/widgets/runtime/boot-access';
@@ -272,11 +273,16 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const serviceAccount = String(config.account ?? '') === 'service';
   // A service variant is usable only when the caller may run one; its own permission is the elevated grant.
   const serviceMappings = Object.keys(block.elevated ?? {});
-  const serviceAllowed = serviceAccount && (serviceMappings.length === 0 || serviceMappings.some(id => {
+  const serviceVariantsAllowed = serviceMappings.some(id => {
     const action = ui.actions.get(block.elevated![id]);
     return !!action && ui.allowed(action);
-  }));
+  });
+  const serviceAllowed = serviceAccount && (serviceMappings.length === 0 || serviceVariantsAllowed);
   const elevated = serviceAccount && serviceAllowed;
+  const serviceHint = useCallback(
+    (message: string) => serviceAccountHint(config.account, serviceVariantsAllowed, message),
+    [config.account, serviceVariantsAllowed],
+  );
   // The flash drive is offered only when the widget setting is on and the caller holds the boot permission; the
   // server checks it again, and the boot datasets also need the ordinary listing/reading permission.
   const boot = block.boot;
@@ -965,7 +971,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
       } else {
         const message = uploadFailureMessage(xhr.status, xhr.responseText, action.stream?.maxBytes);
         const conflict = xhr.status === 409 || /exists/i.test(message);
-        setUploads(prev => prev.map(t => t.id === task.id ? { ...t, status: 'error', error: message, conflict, xhr: undefined } : t));
+        setUploads(prev => prev.map(t => t.id === task.id ? { ...t, status: 'error', error: withServiceAccountHint(message, config.account, serviceVariantsAllowed), conflict, xhr: undefined } : t));
       }
     };
     xhr.onerror = () => setUploads(prev => prev.map(t => t.id === task.id ? { ...t, status: 'error', error: 'The upload failed', xhr: undefined } : t));
@@ -1509,7 +1515,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
       )}
       {notice && (
         <div role="status" className="shrink-0 rounded border border-amber-300 bg-amber-50 px-2 py-1 text-xs text-amber-900 dark:border-amber-800 dark:bg-amber-950/40 dark:text-amber-200">
-          <span className="break-words">{notice}</span>
+          <span className="break-words">{withServiceAccountHint(notice, config.account, serviceVariantsAllowed)}</span>
           <button type="button" className="ml-2 underline" onClick={() => setNotice(null)}>dismiss</button>
           {noticeDetail && (
             <details className="mt-1">
@@ -2006,6 +2012,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
           actions={aclEditActions}
           loadAcl={() => loadAclFor(aclDialog.item)}
           runAction={runAclAction}
+          serviceHint={serviceHint}
           onClose={() => setAclDialog(null)}
           onApplied={next => { setAcl(next); void load(true); }}
         />
