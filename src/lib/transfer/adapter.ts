@@ -66,6 +66,115 @@ function asKind(value: unknown): TransferEntryKind {
   return value === 'dir' || value === 'file' || value === 'link' || value === 'other' ? value : 'other';
 }
 
+/** Exact name bytes travel base64-encoded; the engine keeps '/'-separated strings. */
+export function decodeRelB64(value: unknown): string | null {
+  if (typeof value !== 'string') return null;
+  return Buffer.from(value, 'base64').toString('utf8');
+}
+
+/** The tree script names each item with rel_b64, so a newline or a non-UTF-8 byte cannot break the JSON. */
+export function parseTreeManifest(raw: unknown, fallbackRoot: string): TransferManifest {
+  if (!raw || typeof raw !== 'object') throw new TransferPortError('The File Manager tree dataset returned no manifest');
+  const data = raw as Record<string, unknown>;
+  const entriesRaw = Array.isArray(data.entries) ? data.entries : [];
+  const entries: TransferManifestEntry[] = entriesRaw.map(entry => {
+    const e = (entry ?? {}) as Record<string, unknown>;
+    const rel = decodeRelB64(e.rel_b64) ?? (typeof e.rel === 'string' ? e.rel : '');
+    return {
+      rel,
+      kind: asKind(e.kind),
+      size: Math.max(0, asNumber(e.size)),
+      modified: asNumber(e.modified),
+      ...(e.unreadable === true ? { unreadable: true } : {}),
+    };
+  });
+  const kind = data.kind === 'file' ? 'file' : 'dir';
+  const files = entries.filter(e => e.kind === 'file');
+  const root = decodeRelB64(data.root_b64) ?? (typeof data.root === 'string' ? data.root : fallbackRoot);
+  return {
+    root,
+    kind,
+    entries,
+    files: Math.max(0, asNumber(data.files, files.length)),
+    bytes: Math.max(0, asNumber(data.bytes, files.reduce((sum, e) => sum + e.size, 0))),
+    truncated: data.truncated === true,
+  };
+}
+
+export function parseHashResult(raw: unknown): { size: number; sha256: string; modified: number } {
+  if (!raw || typeof raw !== 'object') throw new TransferPortError('The File Manager hash dataset returned no hash');
+  const data = raw as Record<string, unknown>;
+  if (typeof data.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(data.sha256)) {
+    throw new TransferPortError('The File Manager hash dataset did not return a SHA-256 value');
+  }
+  return { size: Math.max(0, asNumber(data.size)), sha256: data.sha256.toLowerCase(), modified: asNumber(data.modified) };
+}
+
+function decodeDeleted(value: unknown): string | null {
+  if (typeof value === 'string') return decodeRelB64(value) ?? value;
+  if (value && typeof value === 'object') {
+    const row = value as Record<string, unknown>;
+    const rel = decodeRelB64(row.rel_b64);
+    if (rel !== null) return rel;
+    if (typeof row.rel === 'string') return row.rel;
+  }
+  return null;
+}
+
+function decodeIssueList(value: unknown): Array<{ rel: string; reason: string }> {
+  if (!Array.isArray(value)) return [];
+  return value.map(item => {
+    if (typeof item === 'string') return { rel: decodeRelB64(item) ?? item, reason: '' };
+    const row = (item ?? {}) as Record<string, unknown>;
+    const rel = decodeRelB64(row.rel_b64) ?? (typeof row.rel === 'string' ? row.rel : '');
+    return { rel, reason: typeof row.reason === 'string' ? row.reason : '' };
+  });
+}
+
+/** The delete script speaks base64 names too, so a hostile name is deleted by its exact bytes. */
+export function parseDeleteResult(raw: unknown): TransferDeleteResult {
+  const data = (raw ?? {}) as Record<string, unknown>;
+  const deleted = Array.isArray(data.deleted)
+    ? data.deleted.map(decodeDeleted).filter((v): v is string => v !== null)
+    : [];
+  return { deleted, skipped: decodeIssueList(data.skipped), failed: decodeIssueList(data.failed) };
+}
+
+/** `-` is the base folder itself (rel ''); every other name is base64 of its exact bytes. */
+export function encodeDeleteRel(rel: string): string {
+  return rel === '' ? '-' : Buffer.from(rel, 'utf8').toString('base64');
+}
+
+export function deleteFileLine(file: TransferFileRef): string {
+  const size = Number.isFinite(file.size) ? Math.max(0, Math.trunc(file.size)) : 0;
+  const modified = Number.isFinite(file.modified) ? Math.max(0, Math.trunc(file.modified)) : 0;
+  // The fourth field is the verified content hash. An empty field makes the script refuse the file; it never falls
+  // back to size and modified time alone.
+  return `${encodeDeleteRel(file.rel)}\t${size}\t${modified}\t${file.sha256 ?? ''}`;
+}
+
+/** A text action parameter holds 65536 characters and 2000 lines, so a big move is split into several calls. */
+export const DELETE_PARAM_MAX_BYTES = 48 * 1024;
+export const DELETE_PARAM_MAX_LINES = 2000;
+
+export function chunkDeleteLines(lines: string[]): string[] {
+  const batches: string[] = [];
+  let current: string[] = [];
+  let bytes = 0;
+  for (const line of lines) {
+    const lineBytes = Buffer.byteLength(line, 'utf8');
+    if (current.length && (bytes + 1 + lineBytes > DELETE_PARAM_MAX_BYTES || current.length >= DELETE_PARAM_MAX_LINES)) {
+      batches.push(current.join('\n'));
+      current = [];
+      bytes = 0;
+    }
+    bytes += lineBytes + (current.length ? 1 : 0);
+    current.push(line);
+  }
+  if (current.length) batches.push(current.join('\n'));
+  return batches;
+}
+
 
 /** Only a request that names a jail overrides the File Manager action's own default. */
 function jailArg(jail?: string): Record<string, string> {
@@ -147,38 +256,12 @@ class FilesTransferPort implements TransferPort {
 
   async tree(path: string, jail?: string): Promise<TransferManifest> {
     const raw = await this.readJson('tree', { path, ...jailArg(jail) });
-    if (!raw || typeof raw !== 'object') throw new TransferPortError('The File Manager tree dataset returned no manifest');
-    const data = raw as Record<string, unknown>;
-    const entriesRaw = Array.isArray(data.entries) ? data.entries : [];
-    const entries: TransferManifestEntry[] = entriesRaw.map(entry => {
-      const e = (entry ?? {}) as Record<string, unknown>;
-      return {
-        rel: typeof e.rel === 'string' ? e.rel : '',
-        kind: asKind(e.kind),
-        size: Math.max(0, asNumber(e.size)),
-        modified: asNumber(e.modified),
-      };
-    });
-    const kind = data.kind === 'file' ? 'file' : 'dir';
-    const files = entries.filter(e => e.kind === 'file');
-    return {
-      root: typeof data.root === 'string' ? data.root : path,
-      kind,
-      entries,
-      files: Math.max(0, asNumber(data.files, files.length)),
-      bytes: Math.max(0, asNumber(data.bytes, files.reduce((sum, e) => sum + e.size, 0))),
-      truncated: data.truncated === true,
-    };
+    return parseTreeManifest(raw, path);
   }
 
   async hash(path: string, jail?: string): Promise<{ size: number; sha256: string; modified: number }> {
     const raw = await this.readJson('hash', { path, ...jailArg(jail) });
-    if (!raw || typeof raw !== 'object') throw new TransferPortError('The File Manager hash dataset returned no hash');
-    const data = raw as Record<string, unknown>;
-    if (typeof data.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(data.sha256)) {
-      throw new TransferPortError('The File Manager hash dataset did not return a SHA-256 value');
-    }
-    return { size: Math.max(0, asNumber(data.size)), sha256: data.sha256.toLowerCase(), modified: asNumber(data.modified) };
+    return parseHashResult(raw);
   }
 
   async stat(path: string, jail?: string): Promise<{ kind: TransferEntryKind; size: number; modified: number } | null> {
@@ -226,24 +309,33 @@ class FilesTransferPort implements TransferPort {
   }
 
   async deleteVerified(base: string, files: TransferFileRef[], dirs: string[], jail?: string): Promise<TransferDeleteResult> {
-    const raw = await this.readJson('delete_verified', {
-      base,
-      files: JSON.stringify(files),
-      dirs: JSON.stringify(dirs),
-      ...jailArg(jail),
-    });
-    const data = (raw ?? {}) as Record<string, unknown>;
-    const list = (value: unknown): Array<{ rel: string; reason: string }> => Array.isArray(value)
-      ? value.map(item => {
-        const row = (item ?? {}) as Record<string, unknown>;
-        return { rel: typeof row.rel === 'string' ? row.rel : '', reason: typeof row.reason === 'string' ? row.reason : '' };
-      })
-      : [];
-    return {
-      deleted: Array.isArray(data.deleted) ? data.deleted.filter((v): v is string => typeof v === 'string') : [],
-      skipped: list(data.skipped),
-      failed: list(data.failed),
+    const deleted: string[] = [];
+    const skipped: Array<{ rel: string; reason: string }> = [];
+    const failed: Array<{ rel: string; reason: string }> = [];
+    const merge = (result: TransferDeleteResult): void => {
+      deleted.push(...result.deleted);
+      skipped.push(...result.skipped);
+      failed.push(...result.failed);
     };
+    // Files first, then the folders (the engine sends them deepest first). A text parameter cannot hold a whole
+    // 200000-file move, so each side is split into calls that fit; an item failure still never stops the others.
+    for (const batch of chunkDeleteLines(files.map(deleteFileLine))) {
+      merge(parseDeleteResult(await this.readJson('delete_verified', {
+        base,
+        files: batch,
+        dirs: '',
+        ...jailArg(jail),
+      })));
+    }
+    for (const batch of chunkDeleteLines(dirs.map(encodeDeleteRel))) {
+      merge(parseDeleteResult(await this.readJson('delete_verified', {
+        base,
+        files: '',
+        dirs: batch,
+        ...jailArg(jail),
+      })));
+    }
+    return { deleted, skipped, failed };
   }
 
   async openDownload(path: string, jail?: string): Promise<TransferDownloadSession> {

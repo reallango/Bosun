@@ -235,6 +235,7 @@ function interruptedResult(row: TransferJobRecord, why: string): TransferResult 
     moved: 0,
     deleted: [],
     verifiedRels: [],
+    verifiedHashes: {},
     skipped: [],
     failed: [{ rel: '', reason, stage: 'copy' }],
     sourceKept: true,
@@ -265,7 +266,8 @@ export interface TransferView {
   phase: string | null;
   progress: TransferProgress;
   message: string | null;
-  result: TransferResult | null;
+  /** The stored hashes are for the manual delete only; the polled view omits them. */
+  result: Omit<TransferResult, 'verifiedHashes'> | null;
   cancelRequested: boolean;
   createdAt: number;
   updatedAt: number;
@@ -275,6 +277,12 @@ export interface TransferView {
 
 export function transferView(record: TransferJobRecord): TransferView {
   const result = record.result;
+  let publicResult: Omit<TransferResult, 'verifiedHashes'> | null = null;
+  if (result) {
+    const { verifiedHashes, ...rest } = result;
+    void verifiedHashes;
+    publicResult = rest;
+  }
   return {
     id: record.id,
     ownerUserId: record.ownerUserId,
@@ -293,7 +301,7 @@ export function transferView(record: TransferJobRecord): TransferView {
       current: record.currentItem,
     },
     message: record.message,
-    result,
+    result: publicResult,
     cancelRequested: record.cancelRequested,
     createdAt: record.createdAt,
     updatedAt: record.updatedAt,

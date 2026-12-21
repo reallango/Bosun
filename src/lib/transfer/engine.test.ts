@@ -1,3 +1,4 @@
+import { createHash } from 'crypto';
 import { describe, expect, it } from 'vitest';
 import { runTransferEngine } from './engine';
 import { deferred, FakePort, type FakePortOptions } from './testing/fake-port';
@@ -232,6 +233,33 @@ describe('cross-server transfer engine', () => {
     expect(outcome.result.verified).toBe(true);
     expect(outcome.result.sourceKept).toBe(false);
     expect(source.nodes.has('/data/a.txt')).toBe(false);
+  });
+
+  it('keeps a source file whose content changed after verification, even with the same size and modified time', async () => {
+    const gate = deferred();
+    const { source, destination } = pair(
+      { initial: { '/data/a.txt': 'aaaa' }, gates: { deleteVerified: gate } },
+      { initial: { '/dest': { kind: 'dir' } } },
+    );
+    const promise = run(source, destination, { mode: 'move', from: { serverId: 'source', path: '/data/a.txt' } });
+    await waitFor(() => source.calls.deleteVerified === 1);
+    const node = source.nodes.get('/data/a.txt')!;
+    node.data = Buffer.from('bbbb');
+    gate.resolve();
+    const outcome = await promise;
+    expect(outcome.status).toBe('done');
+    expect(outcome.result.verified).toBe(true);
+    expect(outcome.result.sourceKept).toBe(true);
+    expect(outcome.result.deleteSkipped).toEqual([{ rel: '', reason: 'changed since the copy' }]);
+    expect(source.nodes.has('/data/a.txt')).toBe(true);
+    expect(source.deletes[0].files[0].sha256).toBe(createHash('sha256').update('aaaa').digest('hex'));
+  });
+
+  it('the fake delete refuses a file without a content hash', async () => {
+    const source = new FakePort({ initial: { '/data/a.txt': 'a' } });
+    const result = await source.deleteVerified('/data', [{ rel: 'a.txt', size: 1, modified: 1000 }], []);
+    expect(result.skipped).toEqual([{ rel: 'a.txt', reason: 'no content hash' }]);
+    expect(source.nodes.has('/data/a.txt')).toBe(true);
   });
 
   it('ends failed with exact lists when deleteVerified only partly succeeds', async () => {

@@ -243,11 +243,13 @@ default_file_mode() {
 }
 
 hash_file() {
-  if _h=$(command -v sha256sum); then read_cmd "$_h" -- "$1" 2>/dev/null | cut -d' ' -f1
-  elif _h=$(command -v shasum); then read_cmd "$_h" -a 256 -- "$1" 2>/dev/null | cut -d' ' -f1
-  elif _h=$(command -v sha256); then read_cmd "$_h" -q -- "$1" 2>/dev/null
-  elif _h=$(command -v openssl); then read_cmd "$_h" dgst -sha256 -- "$1" 2>/dev/null | sed 's/.*= //'
-  elif _h=$(command -v busybox); then read_cmd "$_h" sha256sum -- "$1" 2>/dev/null | cut -d' ' -f1
+  # A name with a newline makes sha256sum print a second line and prefix the digest with a backslash; keep the
+  # digest line only, without that escape.
+  if _h=$(command -v sha256sum); then read_cmd "$_h" -- "$1" 2>/dev/null | cut -d' ' -f1 | head -n 1 | sed 's/^\\//'
+  elif _h=$(command -v shasum); then read_cmd "$_h" -a 256 -- "$1" 2>/dev/null | cut -d' ' -f1 | head -n 1 | sed 's/^\\//'
+  elif _h=$(command -v sha256); then read_cmd "$_h" -q -- "$1" 2>/dev/null | head -n 1 | sed 's/^\\//'
+  elif _h=$(command -v openssl); then read_cmd "$_h" dgst -sha256 -- "$1" 2>/dev/null | sed 's/.*= //' | head -n 1 | sed 's/^\\//'
+  elif _h=$(command -v busybox); then read_cmd "$_h" sha256sum -- "$1" 2>/dev/null | cut -d' ' -f1 | head -n 1 | sed 's/^\\//'
   else return 1
   fi
 }

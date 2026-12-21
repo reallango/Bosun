@@ -20,7 +20,11 @@ function deps(store: MemoryTransferStore, source: FakePort, destination: FakePor
 
 function result(overrides: Partial<TransferResult> = {}): TransferResult {
   return {
-    verified: true, copied: 2, moved: 0, deleted: [], verifiedRels: ['a.txt', 'b.txt'], skipped: [], failed: [],
+    verified: true, copied: 2, moved: 0, deleted: [], verifiedRels: ['a.txt', 'b.txt'],
+    verifiedHashes: {
+      'a.txt': 'ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb',
+      'b.txt': '3e23e8160039594a33894f6564e1b1348bbd7a0088d42c4acb73eeaed59c009d',
+    }, skipped: [], failed: [],
     sourceKept: true, sourceRoot: '/data', destinationRoot: '/dest/data', bytesCopied: 2,
     filesTotal: 2, bytesTotal: 2, mtimeNotPreserved: [], mtimeNotPreservedCount: 0,
     deleteSkipped: [], deleteFailed: [], warnings: [], reason: 'Copied',

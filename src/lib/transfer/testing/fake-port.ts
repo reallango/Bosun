@@ -424,9 +424,9 @@ export class FakePort implements TransferPort {
     for (const file of files) {
       const key = file.rel === '' ? baseKey : toKey(this.join(base, file.rel));
       const found = this.findKey(key);
-      if (!found) { result.skipped.push({ rel: file.rel, reason: 'not found' }); continue; }
+      if (!found) { result.skipped.push({ rel: file.rel, reason: 'already gone' }); continue; }
       if (this.opts.deleteMismatch?.includes(file.rel) || this.opts.deleteMismatch?.includes(found)) {
-        result.skipped.push({ rel: file.rel, reason: 'size or modified time changed' });
+        result.skipped.push({ rel: file.rel, reason: 'changed since the copy' });
         continue;
       }
       if (this.opts.deletePartialFail?.includes(file.rel) || this.opts.deletePartialFail?.includes(found)) {
@@ -435,6 +435,13 @@ export class FakePort implements TransferPort {
       }
       const node = this.nodes.get(found)!;
       if (node.kind !== 'file') { result.skipped.push({ rel: file.rel, reason: 'not a regular file' }); continue; }
+      // The real delete_verified refuses a file without the verified content hash; the fake port must do the same.
+      if (!file.sha256) { result.skipped.push({ rel: file.rel, reason: 'no content hash' }); continue; }
+      const current = createHash('sha256').update(node.data).digest('hex');
+      if (node.data.length !== file.size || node.modified !== file.modified || current !== file.sha256) {
+        result.skipped.push({ rel: file.rel, reason: 'changed since the copy' });
+        continue;
+      }
       this.nodes.delete(found);
       result.deleted.push(file.rel);
     }

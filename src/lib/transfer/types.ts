@@ -22,6 +22,8 @@ export interface TransferManifestEntry {
   size: number;
   /** Epoch seconds, as the File Manager reports it. */
   modified: number;
+  /** A folder the host could not read. The manifest is incomplete, so the transfer must be refused. */
+  unreadable?: boolean;
 }
 
 export interface TransferManifest {
@@ -40,6 +42,11 @@ export interface TransferFileRef {
   rel: string;
   size: number;
   modified: number;
+  /**
+   * The SHA-256 the copy verified for this file. `delete_verified` re-reads the file and refuses to delete it when
+   * the hash is missing or no longer matches; a move never falls back to size and modified time alone.
+   */
+  sha256?: string;
 }
 
 export interface TransferDeleteResult {
@@ -155,6 +162,8 @@ export interface TransferResult {
   deleted: string[];
   /** The rel values of the files whose three hashes agreed, for a later verified-only manual delete. */
   verifiedRels: string[];
+  /** The verified SHA-256 of each file in `verifiedRels`, so a later manual delete can re-check the content. */
+  verifiedHashes: Record<string, string>;
   skipped: TransferIssue[];
   failed: TransferIssue[];
   /** True unless every manifest item was deleted from the source. */

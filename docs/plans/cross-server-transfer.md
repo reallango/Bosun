@@ -1,6 +1,6 @@
 # Cross-server File Manager transfers
 
-Status: engine, API and tests are in place; the File Manager scripts and UI are a follow-up task.
+Status: engine, API, tests and the POSIX File Manager scripts are in place; the Windows scripts and the UI are a follow-up task.
 
 Bosun copies and moves files and folders between two managed servers. The bytes flow
 
@@ -29,9 +29,13 @@ These are not best-effort; each one is covered by `src/lib/transfer/engine.test.
    problem, or a file that changed keeps that file's source. A folder's source folder is removed only
    when every item inside it was verified and deleted.
 3. **Deletion is narrow.** The delete step names each verified file by its exact path and calls the
-   adapter's `deleteVerified`, which re-checks size and modified time immediately before deleting and
-   refuses if they changed. It then removes only empty directories that were in the manifest. There is
-   no recursive delete. New, skipped or unverified items stay.
+   adapter's `deleteVerified`, which re-reads the file immediately before deleting: size, modified time
+   and the SHA-256 of the current content must all match the verified values. A file without the verified
+   hash is refused (`no content hash`); a changed file is skipped (`changed since the copy`). It then
+   removes only empty directories that were in the manifest. There is no recursive delete. New, skipped or
+   unverified items stay. This is one extra full read of every source file on a move, in addition to the
+   relay and the post-copy verification read; it is deliberate, because size and modified time alone cannot
+   prove the content is still the same.
 4. **The destination is staged.** A folder is built in `.bosun-transfer-<jobId>` inside the destination
    folder and renamed to its final name only after every file verified. A failed or cancelled transfer
    removes its own staging data. An existing destination is never overwritten except under the
@@ -55,13 +59,13 @@ never imports SSH, the File Manager or the database; tests use in-memory fakes.
 
 | Method | Contract |
 | --- | --- |
-| `tree(path, jail?)` | Manifest `{root, kind:'file'\|'dir', entries:[{rel, kind:'file'\|'dir'\|'link'\|'other', size, modified}], files, bytes, truncated}`. `rel` is always `/`-separated and relative to the root. Links are reported, never followed. |
+| `tree(path, jail?)` | Manifest `{root, kind:'file'\|'dir', entries:[{rel, kind:'file'\|'dir'\|'link'\|'other', size, modified, unreadable?}], files, bytes, truncated}`. `rel` is always `/`-separated and relative to the root. A folder's entries do not include the root itself; a single file, a link or a special root is one entry at `rel:''`. Links are reported, never followed. A folder the host cannot read is an entry with `unreadable:true`, and the engine refuses the transfer. |
 | `openDownload(path, jail?)` | Stream session with the file's bytes, the header size (or `null`), and `abort()`/`done`. Uses the File Manager `download` stream action. |
 | `openUpload(dir, name, declaredSize, conflict, jail?)` | Stream session using the `upload` stream action. The script writes a temp file and renames it; `declaredSize` is the `expected_bytes`/Content-Length value (required on Windows). |
 | `hash(path, jail?)` | `{size, sha256, modified}` re-read from that host's disk. |
 | `mkdir`, `rename`, `stat` | One directory, one rename inside a parent, one stat (`null` when absent). |
 | `freeSpace(dir, jail?)` | Free bytes on the destination filesystem. |
-| `deleteVerified(base, files[{rel,size,modified}], dirs[rel], jail?)` | Deletes only the named files after re-checking size and modified time, then removes named empty directories. `''` names `base` itself. Returns `{deleted[], skipped[{rel,reason}], failed[{rel,reason}]}`. Never recursive. |
+| `deleteVerified(base, files[{rel,size,modified,sha256}], dirs[rel], jail?)` | Deletes only the named files after re-reading size, modified time and SHA-256; a missing or different hash is skipped, never deleted on size and time alone. Then removes named empty directories. `''` names `base` itself. Returns `{deleted[], skipped[{rel,reason}], failed[{rel,reason}]}`. Never recursive. |
 | `setMtime?` | Optional. When absent or failing, the result records `mtimeNotPreserved`. |
 | `join`, `baseName`, `dirName` | Native path helpers. `rel` stays `/`-separated in the engine and is mapped to the host separator by the adapter. |
 
@@ -74,15 +78,27 @@ the follow-up File Manager task.
 
 ### Script contract for the follow-up task
 
-- `tree` (dataset or action): params `path`, `jail`; prints the manifest above. `truncated` must be true
-  when the listing was cut short. Links use `kind:'link'` and are never followed. A link or special file
-  as the root itself must be reported as an entry with `rel:''` and its kind, so the engine refuses it.
-- `hash` (dataset or action): params `path`, `jail`; prints `{size, sha256, modified}` after reading the
-  file from disk.
-- `delete_verified` (action or dataset): params `base`, `files` (JSON array of `{rel,size,modified}`),
-  `dirs` (JSON array of rel values, `''` = base), `jail`; re-checks each file's size and modified time
-  immediately before deleting, deletes only exact paths, removes only now-empty named directories, and
-  prints `{deleted[], skipped[{rel,reason}], failed[{rel,reason}]}`.
+- `tree` (dataset or action): params `path`, `jail`; prints the manifest above. Names are base64 in `rel_b64` (and
+  the root path in `root_b64`) so a newline or a non-UTF-8 byte cannot break the JSON; the adapter decodes them. A
+  folder's entries do not include the root itself; a single file, a link or a special root is one entry at `rel:''`.
+  `truncated` is true when the listing was cut short. The File Manager script caps a tree at 200000 entries and the
+  dataset's 8 MiB output budget; a larger tree is refused, never copied in part. Links use `kind:'link'` and are
+  never followed. A folder that cannot be read is an entry with `unreadable:true`, and the engine refuses the
+  transfer instead of copying an incomplete tree.
+- `hash` (dataset or action): params `path`, `jail`; prints `{size, sha256, modified}` after reading the file from
+  disk. A link, a folder or a special file is refused; the hash streams, so a large file is never loaded into memory.
+- `delete_verified` (action): params `base`, `files`, `dirs`, `jail`. `files` is one
+  `<rel_b64><TAB><size><TAB><modified><TAB><sha256>` line per file and `dirs` is one `<rel_b64>` line per folder,
+  deepest first; `-` means `rel:''` (the base itself). The adapter splits a big move into several calls because a
+  text parameter holds 65536 characters and 2000 lines. The script re-reads each file immediately before the
+  unlink: size and modified time must still match, and the SHA-256 of the current content must equal the fourth
+  field. A missing or malformed hash is skipped `no content hash`; a changed file is skipped
+  `changed since the copy`. The hash streams through `sha256sum`/`shasum`/`openssl`, so a large file is never
+  loaded into memory. Each file is hashed and, only if it matches, unlinked before the next file starts, so there
+  is no batch-hash-then-delete-later gap. The script deletes only exact paths, removes only now-empty named
+  directories (never `rm -r`), and prints `{deleted:[rel_b64...], skipped:[{rel_b64,reason}],
+  failed:[{rel_b64,reason}]}`. The adapter decodes the names. This is the extra full source read on a move: the
+  relay reads the file, the post-copy verification reads it again, and this final check reads it once more.
 - `set_mtime` (optional action): params `path`, `modified` (epoch seconds), `jail`.
 
 ## API
@@ -134,8 +150,9 @@ any verified files it had already copied).
 {"confirm": true, "scope": "verified"}
 ```
 
-- `verified`: only files whose three hashes agreed (recorded in `result.verifiedRels`). Empty manifest
-  directories may be removed; unverified files keep their folder.
+- `verified`: only files whose three hashes agreed (recorded in `result.verifiedRels` and
+  `result.verifiedHashes`). Empty manifest directories may be removed; unverified files keep their folder.
+  The manual delete passes the recorded hash, so the script re-checks the content once more before each unlink.
 - `all`: allowed only for a `failed` job whose copy failed verification. Requires
   `{"confirm": true, "scope": "all", "acknowledge": "unverified"}`. It still deletes only manifest items
   one by one through `deleteVerified`, never recursively. It is audited on both servers with a loud

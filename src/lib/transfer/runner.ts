@@ -8,7 +8,7 @@ import { loadTransferLimits } from './limits';
 import { newTransferResult, runTransferEngine } from './engine';
 import { createFilesTransferPort } from './adapter';
 import { ACTIVE_TRANSFER_STATUSES, nodeName, transferStore, type TransferStore } from './store';
-import type { TransferJobRecord, TransferLimits, TransferManifest, TransferPort, TransferProgress, TransferResult } from './types';
+import type { TransferFileRef, TransferJobRecord, TransferLimits, TransferManifest, TransferPort, TransferProgress, TransferResult } from './types';
 
 export interface TransferRunnerDeps {
   store: TransferStore;
@@ -264,7 +264,22 @@ export async function deleteTransferSource(
   const result = record.result ?? newTransferResult(record);
   if (!manifest) throw new DeleteSourceError('The transfer has no manifest to delete from', 409, 'NO_MANIFEST');
 
-  const allFiles = manifest.entries.filter(e => e.kind === 'file').map(e => ({ rel: e.rel, size: e.size, modified: e.modified }));
+  const port = await deps.createPort(record.from.serverId);
+  const allFiles: TransferFileRef[] = [];
+  for (const entry of manifest.entries.filter(e => e.kind === 'file')) {
+    let sha256: string | undefined = (result.verifiedHashes ?? {})[entry.rel];
+    // The all scope is for unverified files; the current content is read once before the script re-reads it right
+    // before the unlink. The verified scope only uses the hash the copy actually verified.
+    if (opts.scope === 'all' && !sha256) {
+      try {
+        const path = entry.rel ? port.join(record.from.path, entry.rel) : record.from.path;
+        sha256 = (await port.hash(path, record.from.jail)).sha256;
+      } catch {
+        sha256 = undefined;
+      }
+    }
+    allFiles.push({ rel: entry.rel, size: entry.size, modified: entry.modified, sha256 });
+  }
   const allDirs = manifest.kind === 'dir'
     ? ['', ...manifest.entries.filter(e => e.kind === 'dir').map(e => e.rel)]
     : [];
@@ -280,7 +295,6 @@ export async function deleteTransferSource(
     throw new DeleteSourceError('The copy was verified, so the "all" scope is not allowed; use "verified"', 400, 'SCOPE_ALL_REFUSED');
   }
 
-  const port = await deps.createPort(record.from.serverId);
   let deleted: string[];
   let skipped: Array<{ rel: string; reason: string }>;
   let failed: Array<{ rel: string; reason: string }>;
