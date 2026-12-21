@@ -209,6 +209,76 @@ Throws 'a drive root is refused' { Refuse-BosunDestructive 'C:\' 'C:\Users\me' }
 Throws 'an ancestor of the jail is refused' { Refuse-BosunDestructive 'C:\Users' 'C:\Users\me' }
 DoesNotThrow 'a folder inside the jail is allowed' { Refuse-BosunDestructive 'C:\Users\me\docs' 'C:\Users\me' }
 
+# ---- the transfer helpers -------------------------------------------------------------------------
+# The tree row, the delete rel rules, the link-free parent check and the streaming hash need no Windows path, so they run
+# on any host with pwsh. A function is taken from its file and dot-sourced on its own, so the script body never runs.
+function Get-BosunTestFunction([string]$file, [string]$name) {
+  $tokens = $null
+  $errs = $null
+  $ast = [System.Management.Automation.Language.Parser]::ParseFile($file, [ref]$tokens, [ref]$errs)
+  $fn = $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $n.Name -eq $name }, $true) | Select-Object -First 1
+  if ($null -eq $fn) { throw "no function $name in $file" }
+  return [scriptblock]::Create($fn.Extent.Text)
+}
+. (Get-BosunTestFunction (Join-Path $scripts 'tree.ps1') 'New-BosunTreeRow')
+. (Get-BosunTestFunction (Join-Path $scripts 'tree.ps1') 'Get-BosunTreeFacts')
+. (Get-BosunTestFunction (Join-Path $scripts 'delete_verified.ps1') 'ConvertFrom-BosunDeleteRel')
+. (Get-BosunTestFunction (Join-Path $scripts 'delete_verified.ps1') 'Test-BosunDeleteRel')
+. (Get-BosunTestFunction (Join-Path $scripts 'delete_verified.ps1') 'Get-BosunDeleteItemPath')
+. (Get-BosunTestFunction (Join-Path $scripts 'delete_verified.ps1') 'Test-BosunDeletePathClear')
+
+Check 'a tree row is the compact manifest row' ((New-BosunTreeRow 'docs/note.md' 'file' 2 1797824683) -eq '{"rel_b64":"ZG9jcy9ub3RlLm1k","kind":"file","size":2,"modified":1797824683}')
+Check 'an unreadable folder row says so' ((New-BosunTreeRow 'locked' 'dir' 0 5 -Unreadable) -eq '{"rel_b64":"bG9ja2Vk","kind":"dir","size":0,"modified":5,"unreadable":true}')
+Check 'a hostile rel keeps its exact bytes' ((New-BosunTreeRow 'report [1] $x.txt' 'file' 8 1) -eq '{"rel_b64":"cmVwb3J0IFsxXSAkeC50eHQ=","kind":"file","size":8,"modified":1}')
+
+# The delete contract: '-' is the base folder, anything else is base64 of the exact UTF-8 bytes.
+Check 'the base rel is -' ((ConvertFrom-BosunDeleteRel '-') -eq '')
+Check 'a rel decodes from base64 UTF-8' ((ConvertFrom-BosunDeleteRel 'ZG9jcy9ub3RlLm1k') -eq 'docs/note.md')
+Check 'a Unicode rel decodes' ((ConvertFrom-BosunDeleteRel (Get-BosunNameB64 'ünï/code.txt')) -eq 'ünï/code.txt')
+Check 'invalid base64 is refused' ($null -eq (ConvertFrom-BosunDeleteRel 'not base64!'))
+Check 'invalid UTF-8 is refused' ($null -eq (ConvertFrom-BosunDeleteRel '//4='))
+Check 'an empty rel is allowed' (Test-BosunDeleteRel '')
+Check 'a nested rel is allowed' (Test-BosunDeleteRel 'docs/deep/note.md')
+Check 'a hostile rel is allowed' (Test-BosunDeleteRel 'report [1] $x.txt')
+Check 'an absolute rel is refused' (-not (Test-BosunDeleteRel '/etc/passwd'))
+Check 'a backslash rel is refused' (-not (Test-BosunDeleteRel 'docs\note.md'))
+Check 'a leading backslash rel is refused' (-not (Test-BosunDeleteRel '\docs'))
+Check 'a drive rel is refused' (-not (Test-BosunDeleteRel 'C:/x'))
+Check 'a stream rel is refused' (-not (Test-BosunDeleteRel 'docs/a.txt:stream'))
+Check 'a dot-dot rel is refused' (-not (Test-BosunDeleteRel 'docs/../x'))
+Check 'a dot rel is refused' (-not (Test-BosunDeleteRel './x'))
+Check 'an empty component is refused' (-not (Test-BosunDeleteRel 'docs//x'))
+Check 'a rel joins base with a backslash' ((Get-BosunDeleteItemPath 'C:\base' 'docs/note.md') -eq 'C:\base\docs\note.md')
+Check 'the base rel is the base' ((Get-BosunDeleteItemPath 'C:\base' '') -eq 'C:\base')
+Check 'a path with no link is clear' (Test-BosunDeletePathClear 'C:\base' 'docs/note.md')
+Check 'the base itself is clear' (Test-BosunDeletePathClear 'C:\base' '')
+
+$transferProbe = Join-Path ([IO.Path]::GetTempPath()) ('bosun-transfer-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path $transferProbe | Out-Null
+$probeFile = Join-Path $transferProbe 'a.txt'
+Set-Content -NoNewline -LiteralPath $probeFile -Value 'abc'
+$fileFacts = Get-BosunTreeFacts (Get-Item -LiteralPath $probeFile -Force)
+Check 'a file is kind file with its size' (($fileFacts[0] -eq 'file') -and ($fileFacts[1] -eq 3) -and ($fileFacts[2] -gt 0))
+$dirFacts = Get-BosunTreeFacts (Get-Item -LiteralPath $transferProbe -Force)
+Check 'a folder is kind dir with no size' (($dirFacts[0] -eq 'dir') -and ($dirFacts[1] -eq 0))
+$probeLink = Join-Path $transferProbe 'a-link'
+try { New-Item -ItemType SymbolicLink -Path $probeLink -Target $probeFile -ErrorAction Stop | Out-Null } catch { }
+if (Test-Path -LiteralPath $probeLink) {
+  $linkFacts = Get-BosunTreeFacts (Get-Item -LiteralPath $probeLink -Force)
+  Check 'a reparse point is kind link with no size' (($linkFacts[0] -eq 'link') -and ($linkFacts[1] -eq 0))
+}
+
+Check 'a streamed hash is the SHA-256 of the bytes' ((Get-BosunFileSha256 $probeFile) -eq 'ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad')
+$probeBig = Join-Path $transferProbe 'big.bin'
+$bigBytes = New-Object byte[] 1572864
+$bigBytes[0] = 7
+$bigBytes[1572863] = 9
+[IO.File]::WriteAllBytes($probeBig, $bigBytes)
+$bigExpected = [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($probeBig))).Replace('-', '').ToLowerInvariant()
+Check 'a file larger than the 1 MB buffer hashes the same' ((Get-BosunFileSha256 $probeBig) -eq $bigExpected)
+Throws 'hashing a folder is refused' { Get-BosunFileSha256 $transferProbe }
+Remove-Item -LiteralPath $transferProbe -Recurse -Force
+
 # ---- the real scripts, end to end, on a host that uses Windows path rules ---------------------------
 # These run the shipped list.ps1 and search.ps1 against a temporary tree, so a helper that lives in the wrong file or a
 # walk that does not descend fails here and not on a live host. On a POSIX host the path helpers refuse a drive path,
@@ -339,6 +409,149 @@ if ([IO.Path]::DirectorySeparatorChar -eq '\') {
   Check 'a short upload leaves no file' (-not (Test-Path -LiteralPath (Join-Path $root 'short.bin')))
   Check 'a short upload leaves no temporary file' (@(Get-ChildItem -LiteralPath $root -Filter '.bosun-upload.*').Count -eq 0)
   Remove-Item Env:BOSUN_STREAM_SIZE
+  Remove-Item Env:BOSUN_PARAMS
+
+  # ---- the transfer scripts: tree, hash and delete_verified ---------------------------------------
+  # The transfer engine copies through these three scripts, so they run here against a real tree with a junction, a
+  # hostile name, a read-only file, a file another process holds and a file whose content changed behind the manifest.
+  # Each run is a child pwsh: a failed script calls exit 1, which would end this test process.
+  $transferRoot = Join-Path $root 'transfer'
+  New-Item -ItemType Directory -Force -Path (Join-Path $transferRoot 'docs\deep') | Out-Null
+  Set-Content -NoNewline -LiteralPath (Join-Path $transferRoot 'docs\deep\note.md') -Value 'y'
+  Set-Content -NoNewline -LiteralPath (Join-Path $transferRoot 'report [1] $x.txt') -Value 'hostile'
+  New-Item -ItemType Junction -Path (Join-Path $transferRoot 'docs-link') -Target (Join-Path $transferRoot 'docs') | Out-Null
+  $transferQuoted = ConvertTo-BosunJsonString $transferRoot
+
+  function Invoke-BosunTransferScript([string]$name, [string]$paramsJson) {
+    $probe = Join-Path $root ('transfer-' + $name + '.ps1')
+    $text = "function Set-BosunBodyStarted { }`n" + $fragmentText + "`n" + (Get-Content -Raw -LiteralPath (Join-Path $scripts ($name + '.ps1')))
+    Set-Content -Encoding UTF8 -LiteralPath $probe -Value $text
+    $env:BOSUN_PARAMS = $paramsJson
+    $out = @(& pwsh -NoProfile -NonInteractive -File $probe 2>$null)
+    $code = $LASTEXITCODE
+    $json = $null
+    if ($out.Count -gt 0) { try { $json = $out[0] | ConvertFrom-Json } catch { $json = $null } }
+    return @{ exit = $code; json = $json }
+  }
+  function Get-BosunRelText($field) { return [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$field)) }
+  function Get-BosunContentHash([string]$path) {
+    return [BitConverter]::ToString([Security.Cryptography.SHA256]::Create().ComputeHash([IO.File]::ReadAllBytes($path))).Replace('-', '').ToLowerInvariant()
+  }
+
+  $treeRun = Invoke-BosunTransferScript 'tree' ('{"path":' + $transferQuoted + ',"jail":' + $transferQuoted + '}')
+  Check 'tree exits 0' ($treeRun.exit -eq 0)
+  $treeManifest = $treeRun.json
+  $rels = @($treeManifest.entries | ForEach-Object { Get-BosunRelText $_.rel_b64 })
+  Check 'tree reports the root' ([string]::Equals([string]$treeManifest.root, $transferRoot, [StringComparison]::OrdinalIgnoreCase))
+  Check 'tree lists a file two folders down' ($rels -contains 'docs/deep/note.md')
+  Check 'tree keeps a hostile name' ($rels -contains 'report [1] $x.txt')
+  Check 'tree reports a junction as a link' (@($treeManifest.entries | Where-Object { (Get-BosunRelText $_.rel_b64) -eq 'docs-link' })[0].kind -eq 'link')
+  Check 'tree never lists through a junction' (-not ($rels -contains 'docs-link/deep/note.md'))
+  Check 'tree counts the files and their bytes' (($treeManifest.files -eq 2) -and ($treeManifest.bytes -eq 8))
+  Check 'tree is not truncated' ($null -eq $treeManifest.truncated)
+  Check 'every tree rel is /-separated' (@($rels | Where-Object { $_.Contains('\') }).Count -eq 0)
+
+  $notePath = Join-Path $transferRoot 'docs\deep\note.md'
+  $hashRun = Invoke-BosunTransferScript 'hash' ('{"path":' + (ConvertTo-BosunJsonString $notePath) + ',"jail":' + $transferQuoted + '}')
+  Check 'hash exits 0' ($hashRun.exit -eq 0)
+  Check 'hash reports size, time and SHA-256' (($hashRun.json.ok) -and ($hashRun.json.size -eq 1) -and ($hashRun.json.sha256.Length -eq 64) -and ($hashRun.json.modified -gt 0))
+  Check 'hash is the SHA-256 of the content' ($hashRun.json.sha256 -eq (Get-BosunContentHash $notePath))
+  $hashLink = Invoke-BosunTransferScript 'hash' ('{"path":' + (ConvertTo-BosunJsonString (Join-Path $transferRoot 'docs-link')) + ',"jail":' + $transferQuoted + '}')
+  Check 'hash refuses a junction' (($hashLink.exit -ne 0) -and ($hashLink.json.error -match 'symbolic link'))
+  $hashDir = Invoke-BosunTransferScript 'hash' ('{"path":' + (ConvertTo-BosunJsonString (Join-Path $transferRoot 'docs')) + ',"jail":' + $transferQuoted + '}')
+  Check 'hash refuses a folder' (($hashDir.exit -ne 0) -and ($hashDir.json.error -match 'folder'))
+
+  $heldPath = Join-Path $transferRoot 'held.txt'
+  Set-Content -NoNewline -LiteralPath $heldPath -Value 'held'
+  $hold = [IO.File]::Open($heldPath, [IO.FileMode]::Open, [IO.FileAccess]::ReadWrite, [IO.FileShare]::None)
+  $hashHeld = Invoke-BosunTransferScript 'hash' ('{"path":' + (ConvertTo-BosunJsonString $heldPath) + ',"jail":' + $transferQuoted + '}')
+  $hold.Dispose()
+  Check 'hash names a file another process holds' (($hashHeld.exit -ne 0) -and ($hashHeld.json.error -match 'in use by another process'))
+
+  # ---- delete_verified: verified files go, changed or read-only ones stay --------------------------
+  $delRoot = Join-Path $root 'delete-base'
+  New-Item -ItemType Directory -Force -Path (Join-Path $delRoot 'sub\deep') | Out-Null
+  New-Item -ItemType Directory -Force -Path (Join-Path $delRoot 'keep') | Out-Null
+  Set-Content -NoNewline -LiteralPath (Join-Path $delRoot 'sub\deep\a.txt') -Value 'aaa'
+  Set-Content -NoNewline -LiteralPath (Join-Path $delRoot 'sub\b.txt') -Value 'bbb'
+  Set-Content -NoNewline -LiteralPath (Join-Path $delRoot 'changed.txt') -Value 'ccc'
+  Set-Content -NoNewline -LiteralPath (Join-Path $delRoot 'nohash.txt') -Value 'nnn'
+  Set-Content -NoNewline -LiteralPath (Join-Path $delRoot 'readonly.txt') -Value 'ddd'
+  Set-Content -NoNewline -LiteralPath (Join-Path $delRoot 'keep\kept.txt') -Value 'kkk'
+  (Get-Item -LiteralPath (Join-Path $delRoot 'readonly.txt')).IsReadOnly = $true
+  New-Item -ItemType Junction -Path (Join-Path $delRoot 'linkdir') -Target (Join-Path $delRoot 'sub') | Out-Null
+  Check 'a folder in the path that is a junction is not clear' (-not (Test-BosunDeletePathClear $delRoot 'linkdir/x'))
+
+  function New-BosunDeleteFileLine([string]$rel) {
+    $p = Join-Path $delRoot ($rel.Replace('/', '\'))
+    $item = Get-Item -LiteralPath $p
+    return (Get-BosunNameB64 $rel) + "`t" + $item.Length + "`t" + (Get-BosunEpoch $item.LastWriteTimeUtc) + "`t" + (Get-BosunContentHash $p)
+  }
+  $changedPath = Join-Path $delRoot 'changed.txt'
+  $changedItem = Get-Item -LiteralPath $changedPath
+  $changedLine = (Get-BosunNameB64 'changed.txt') + "`t" + $changedItem.Length + "`t" + (Get-BosunEpoch $changedItem.LastWriteTimeUtc) + "`t" + (Get-BosunContentHash $changedPath)
+  # The same size and the same modified time, with different content: only the re-read hash can catch this.
+  Set-Content -NoNewline -LiteralPath $changedPath -Value 'ddd'
+  (Get-Item -LiteralPath $changedPath).LastWriteTimeUtc = $changedItem.LastWriteTimeUtc
+  $changedAgain = Get-Item -LiteralPath $changedPath
+  Check 'the changed file kept its size and time' (($changedAgain.Length -eq 3) -and ((Get-BosunEpoch $changedAgain.LastWriteTimeUtc) -eq (Get-BosunEpoch $changedItem.LastWriteTimeUtc)))
+
+  $deleteFiles = @(
+    (New-BosunDeleteFileLine 'sub/deep/a.txt'),
+    (New-BosunDeleteFileLine 'sub/b.txt'),
+    $changedLine,
+    (New-BosunDeleteFileLine 'readonly.txt'),
+    ((Get-BosunNameB64 'missing.txt') + "`t1`t1`t" + ('0' * 64)),
+    ((Get-BosunNameB64 'nohash.txt') + "`t3`t" + (Get-BosunEpoch (Get-Item -LiteralPath (Join-Path $delRoot 'nohash.txt')).LastWriteTimeUtc)),
+    ((Get-BosunNameB64 'linkdir') + "`t0`t0`t" + ('0' * 64))
+  ) -join "`n"
+  $deleteDirs = @((Get-BosunNameB64 'sub/deep'), (Get-BosunNameB64 'keep'), '-') -join "`n"
+  $delRun = Invoke-BosunTransferScript 'delete_verified' ('{"base":' + (ConvertTo-BosunJsonString $delRoot) + ',"files":' + (ConvertTo-BosunJsonString $deleteFiles) + ',"dirs":' + (ConvertTo-BosunJsonString $deleteDirs) + ',"jail":' + (ConvertTo-BosunJsonString $delRoot) + '}')
+  Check 'delete_verified exits 0' ($delRun.exit -eq 0)
+  $deletedRels = @($delRun.json.deleted | ForEach-Object { Get-BosunRelText $_ })
+  $skippedRels = @{}
+  foreach ($s in @($delRun.json.skipped)) { $skippedRels[(Get-BosunRelText $s.rel_b64)] = $s.reason }
+  $failedRels = @{}
+  foreach ($f in @($delRun.json.failed)) { $failedRels[(Get-BosunRelText $f.rel_b64)] = $f.reason }
+  Check 'a verified file is deleted' (($deletedRels -contains 'sub/deep/a.txt') -and (-not (Test-Path -LiteralPath (Join-Path $delRoot 'sub\deep\a.txt'))))
+  Check 'a verified file beside a junction is deleted' (($deletedRels -contains 'sub/b.txt') -and (-not (Test-Path -LiteralPath (Join-Path $delRoot 'sub\b.txt'))))
+  Check 'an empty folder is deleted' (($deletedRels -contains 'sub/deep') -and (-not (Test-Path -LiteralPath (Join-Path $delRoot 'sub\deep'))))
+  Check 'a changed file is kept' (($skippedRels['changed.txt'] -eq 'changed since the copy') -and (Test-Path -LiteralPath $changedPath))
+  Check 'a read-only file is kept' (($skippedRels['readonly.txt'] -eq 'read-only') -and (Test-Path -LiteralPath (Join-Path $delRoot 'readonly.txt')))
+  Check 'a missing file is already gone' ($skippedRels['missing.txt'] -eq 'already gone')
+  Check 'a file without a content hash is kept' (($skippedRels['nohash.txt'] -eq 'no content hash') -and (Test-Path -LiteralPath (Join-Path $delRoot 'nohash.txt')))
+  Check 'a non-empty folder is skipped' ($skippedRels['keep'] -eq 'not empty')
+  Check 'the base folder itself is refused' ($skippedRels[''] -match 'allowed folder')
+  Check 'a junction is refused, never deleted' (($failedRels['linkdir'] -eq 'it is now a symbolic link') -and (Test-Path -LiteralPath (Join-Path $delRoot 'linkdir')))
+  Check 'the junction target keeps its folder' (Test-Path -LiteralPath (Join-Path $delRoot 'sub'))
+
+  # ---- the engine's staging folder: mkdir, upload into it, then rename it into place --------------
+  # The engine copies into a hidden staging folder and renames it onto the final name, both in the same parent.
+  $stageParent = Join-Path $root 'staging'
+  New-Item -ItemType Directory -Force -Path $stageParent | Out-Null
+  $stageQuoted = ConvertTo-BosunJsonString $stageParent
+  $stageDir = Join-Path $stageParent '.bosun-transfer-abc'
+  $env:BOSUN_PARAMS = '{"dir":' + $stageQuoted + ',"name":".bosun-transfer-abc","jail":' + $quoted + '}'
+  $staged = ((& ([scriptblock]::Create($mkdirText))) | Select-Object -First 1) | ConvertFrom-Json
+  Check 'mkdir creates the hidden staging folder' (($staged.ok) -and (Test-Path -LiteralPath $stageDir))
+  $env:BOSUN_PARAMS = '{"dir":' + (ConvertTo-BosunJsonString $stageDir) + ',"name":"sub","jail":' + $quoted + '}'
+  $stagedSub = ((& ([scriptblock]::Create($mkdirText))) | Select-Object -First 1) | ConvertFrom-Json
+  Check 'mkdir creates a folder inside the staging folder' (($stagedSub.ok) -and (Test-Path -LiteralPath (Join-Path $stageDir 'sub')))
+
+  $stageUploadProbe = Join-Path $root 'upload-stage.ps1'
+  $stagePrefix = "function Set-BosunBodyStarted { }`n" + '$in = New-Object System.IO.MemoryStream (,[byte[]](104,105))' + "`n" + '$out = New-Object System.IO.MemoryStream' + "`n"
+  Set-Content -Encoding UTF8 -LiteralPath $stageUploadProbe -Value ($stagePrefix + $fragmentText + "`n" + (Get-Content -Raw -LiteralPath (Join-Path $scripts 'upload.ps1')))
+  $env:BOSUN_STREAM_SIZE = '2'
+  $env:BOSUN_PARAMS = '{"dir":' + (ConvertTo-BosunJsonString (Join-Path $stageDir 'sub')) + ',"name":"a.txt","jail":' + $quoted + '}'
+  & pwsh -NoProfile -NonInteractive -File $stageUploadProbe | Out-Null
+  $stageUploadCode = $LASTEXITCODE
+  Remove-Item Env:BOSUN_STREAM_SIZE
+  Check 'upload writes into the staging folder' (($stageUploadCode -eq 0) -and ((Get-Content -Raw -LiteralPath (Join-Path $stageDir 'sub\a.txt')) -eq 'hi'))
+
+  $env:BOSUN_PARAMS = '{"path":' + (ConvertTo-BosunJsonString $stageDir) + ',"to":"final","jail":' + $quoted + '}'
+  $stageRenamed = ((& ([scriptblock]::Create($renameText))) | Select-Object -First 1) | ConvertFrom-Json
+  Check 'rename moves the staging folder into place' (($stageRenamed.ok) -and (Test-Path -LiteralPath (Join-Path $stageParent 'final\sub\a.txt')) -and (-not (Test-Path -LiteralPath $stageDir)))
+
   Remove-Item Env:BOSUN_PARAMS
   Remove-BosunItem $root -Recursive
 } else {

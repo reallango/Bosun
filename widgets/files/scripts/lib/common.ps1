@@ -739,6 +739,40 @@ function Get-BosunSha256([string]$path) {
   }
 }
 
+# The SHA-256 of one regular file, streamed through a 1 MB buffer so a large file is never loaded into memory.
+# FileShare.Read lets another reader in but refuses a file a process holds open for writing, so a lock is reported as
+# "file is in use by another process" instead of a raw IOException. Used by hash.ps1 and delete_verified.ps1.
+function Get-BosunFileSha256([string]$path) {
+  $stream = $null
+  try {
+    $stream = [IO.File]::Open((Get-BosunLongPath $path), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
+  } catch {
+    $ex = Get-BosunInnerError $_
+    if ($ex -is [System.IO.IOException] -or $ex -is [System.UnauthorizedAccessException] -or $ex -is [System.Security.SecurityException]) {
+      throw ('cannot hash the file: ' + (Get-BosunWriteError $ex))
+    }
+    throw 'cannot hash the file'
+  }
+  try {
+    $hasher = [Security.Cryptography.SHA256]::Create()
+    try {
+      $buffer = New-Object byte[] 1048576
+      while ($true) {
+        $n = $stream.Read($buffer, 0, $buffer.Length)
+        if ($n -le 0) { break }
+        [void]$hasher.TransformBlock($buffer, 0, $n, $null, 0)
+      }
+      [void]$hasher.TransformFinalBlock((New-Object byte[] 0), 0, 0)
+      $digest = $hasher.Hash
+    } finally {
+      $hasher.Dispose()
+    }
+    return [BitConverter]::ToString($digest).Replace('-', '').ToLowerInvariant()
+  } finally {
+    $stream.Dispose()
+  }
+}
+
 # The text encoding a file already uses, from its byte-order mark; a file with no mark is read as UTF-8.
 function Get-BosunFileEncoding([string]$path) {
   $buf = New-Object byte[] 3

@@ -32,22 +32,33 @@ export class TransferPortError extends Error {
   }
 }
 
-function nativeJoin(dir: string, rel: string, separator: '/' | '\\'): string {
-  if (!rel) return dir;
-  const parts = rel.split('/').filter(Boolean);
-  const base = dir.endsWith(separator) || dir.endsWith('/') ? dir : `${dir}${separator}`;
-  return base + parts.join(separator);
+/**
+ * The native form of a directory. Windows accepts both separators, but every path the engine builds, measures and
+ * compares must be one string, so a destination typed as `C:/Backups` becomes `C:\Backups` on a Windows host. On POSIX a
+ * backslash is an ordinary character in a file name, so only the powershell family rewrites anything.
+ */
+export function nativeDir(path: string, separator: '/' | '\\'): string {
+  return separator === '\\' ? path.replace(/\//g, '\\') : path;
 }
 
-function nativeBaseName(path: string): string {
+/** Join a '/'-separated `rel` onto a native directory; `''` returns the directory unchanged. */
+export function nativeJoin(dir: string, rel: string, separator: '/' | '\\'): string {
+  if (!rel) return dir;
+  const parts = rel.split('/').filter(Boolean);
+  const base = nativeDir(dir, separator);
+  const withSeparator = base.endsWith(separator) ? base : `${base}${separator}`;
+  return withSeparator + parts.join(separator);
+}
+
+export function nativeBaseName(path: string): string {
   const p = path.replace(/[\\/]+$/, '');
   if (!p || p === '.' || /^[A-Za-z]:$/.test(p)) return '';
   const cut = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
   return cut < 0 ? p : p.slice(cut + 1);
 }
 
-function nativeDirName(path: string, separator: '/' | '\\'): string {
-  const p = path.replace(/[\\/]+$/, '');
+export function nativeDirName(path: string, separator: '/' | '\\'): string {
+  const p = nativeDir(path, separator).replace(/[\\/]+$/, '');
   if (!p) return separator;
   if (/^[A-Za-z]:$/.test(p)) return `${p}${separator}`;
   const cut = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
@@ -273,7 +284,9 @@ class FilesTransferPort implements TransferPort {
     const items = Array.isArray(data.items) ? data.items : [];
     for (const item of items) {
       const row = (item ?? {}) as Record<string, unknown>;
-      const rowName = typeof row.name === 'string' ? row.name : '';
+      // The listing carries the exact name bytes in name_b64; `name` is the display form and may be sanitised.
+      const exact = decodeRelB64(row.name_b64);
+      const rowName = exact ?? (typeof row.name === 'string' ? row.name : '');
       if (!rowName) continue;
       if (this.caseInsensitive ? rowName.toLowerCase() === name.toLowerCase() : rowName === name) {
         return { kind: asKind(row.kind), size: Math.max(0, asNumber(row.size)), modified: asNumber(row.modified) };
@@ -300,7 +313,11 @@ class FilesTransferPort implements TransferPort {
   }
 
   async rename(from: string, to: string, jail?: string): Promise<void> {
-    if (this.dirName(from) !== this.dirName(to)) {
+    // A rename stays inside one folder. On a case-insensitive host the two parents may differ only by case.
+    const fromDir = this.dirName(from);
+    const toDir = this.dirName(to);
+    const sameFolder = this.caseInsensitive ? fromDir.toLowerCase() === toDir.toLowerCase() : fromDir === toDir;
+    if (!sameFolder) {
       throw new TransferPortError('A rename must stay inside one folder');
     }
     const name = this.baseName(to);

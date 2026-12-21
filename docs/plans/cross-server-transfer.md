@@ -1,6 +1,7 @@
 # Cross-server File Manager transfers
 
-Status: engine, API, tests and the POSIX File Manager scripts are in place; the Windows scripts and the UI are a follow-up task.
+Status: engine, API, tests, the POSIX File Manager scripts and the Windows `tree`, `hash` and `delete_verified` scripts
+are in place; the Windows scripts have not run on a live Windows host yet, and the UI is a follow-up task.
 
 Bosun copies and moves files and folders between two managed servers. The bytes flow
 
@@ -209,11 +210,17 @@ removal of their source folder. A folder move onto an existing folder is refused
 
 ## Windows and Linux
 
-Paths are native on each side. The manifest's `rel` is `/`-separated; the adapter maps it to the host
-separator. Linux mode and owner are not carried to Windows. A Linux destination gets whatever ownership
-policy the File Manager upload action uses. Modified time is preserved when the destination provides
-`setMtime`; otherwise `result.mtimeNotPreserved` lists the files and
-`result.mtimeNotPreservedCount` counts them.
+Paths are native on each side. The manifest's `rel` is `/`-separated on both platforms; the adapter
+maps it to the host separator and normalises a destination typed with forward slashes (`C:/Backups`) to
+`C:\Backups`, so every path it builds is one native string. Linux mode and owner are not carried to
+Windows. A Linux destination gets whatever ownership policy the File Manager upload action uses.
+Modified time is preserved when the destination provides `setMtime`; otherwise `result.mtimeNotPreserved`
+lists the files and `result.mtimeNotPreservedCount` counts them.
+
+On Windows any reparse point - a junction, a symbolic link or a volume mount point - is a link: the tree
+reports it as `kind: "link"`, the hash refuses it, and `delete_verified` never deletes through or into one
+(a folder in an item's path that is now a link refuses that item). A read-only file is kept and reported
+as `skipped: read-only`; the transfer contract has no force flag.
 
 ## Tests
 
@@ -230,12 +237,15 @@ policy the File Manager upload action uses. Modified time is preserved when the 
 
 ## What was not verified
 
-Nothing ran against real hosts. The tests use in-memory ports and real Node streams only. In
-particular, these need the follow-up File Manager scripts and a real Linux/Windows pair:
+The POSIX scripts run in `src/lib/transfer/adapter-e2e.test.ts` over real files. Nothing ran against a
+real Windows host: `test/widgets/files/windows.tests.ps1` covers the pure helpers on any host with pwsh and
+runs the shipped scripts end to end only on a host that uses Windows path rules. In particular, these
+still need a real Linux/Windows pair:
 
-- the exact JSON printed by `tree`, `hash`, `delete_verified` and `set_mtime`,
+- the exact JSON printed by `tree`, `hash`, `delete_verified` and `set_mtime` on Windows,
 - the upload script's `expected_bytes` behaviour and final `path` field on each platform,
 - Windows path length, reserved-name and case-insensitivity behaviour in the real Win32 layer,
+- a folder `rename` of the staging folder, and `Directory.Delete` of a folder that is in use,
 - SSH channel teardown timing when a transfer is cancelled mid-file,
 - actual free-space reporting on each File Manager platform,
 - modified-time preservation on Windows and Linux.

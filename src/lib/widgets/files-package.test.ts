@@ -23,7 +23,7 @@ describe('the File Manager package', () => {
     expect(m.ok, m.ok ? '' : m.error).toBe(true);
     if (!m.ok) return;
     expect(m.value.id).toBe('files');
-    expect(m.value.version).toBe('1.4.1');
+    expect(m.value.version).toBe('1.4.2');
     expect(m.value.requires?.api).toBe(33);
   });
 
@@ -114,13 +114,14 @@ describe('the File Manager package', () => {
     expect(upload?.stream?.script).toBe('upload');
   });
 
-  it('ships Windows files for the read and write scripts', () => {
+  it('ships Windows files for the read, write and transfer scripts', () => {
     if (!m.ok) return;
     const spec = m.value.widgets[0].spec!;
     const windows = [
       'capabilities', 'info', 'roots', 'list', 'read', 'search', 'du', 'download', 'preview_stream', 'apply_ownership',
       'write', 'write_service', 'mkdir', 'mkdir_service', 'touch', 'touch_service', 'rename', 'rename_service',
       'copy', 'copy_service', 'move', 'move_service', 'delete', 'delete_service', 'upload', 'upload_service',
+      'tree', 'tree_service', 'hash', 'hash_service', 'delete_verified', 'delete_verified_service',
     ];
     for (const id of windows) {
       expect(spec.scripts?.[id]?.files?.windows, id).toMatch(/^scripts\/[a-z_]+\.ps1$/);

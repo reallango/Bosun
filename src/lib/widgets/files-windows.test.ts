@@ -168,7 +168,7 @@ describe('per-platform path and name patterns', () => {
       }
       expect(() => validateParamValues(script.params, values, 'windows'), id).not.toThrow();
     }
-    expect(checked).toBe(26);
+    expect(checked).toBe(32);
   });
 
   it('declares the new write parameters on the action and the script, with no path pattern', () => {
@@ -231,8 +231,10 @@ describe('the Windows surface', () => {
     return { available: available.sort(), refused: refused.sort() };
   }
 
-  it('offers exactly the read-only datasets (and no archive or boot one) on Windows', () => {
-    expect(datasetsOn('windows')).toEqual(['capabilities', 'du', 'list', 'read', 'roots', 'search']);
+  it('offers exactly the read-only and transfer datasets (and no archive or boot one) on Windows', () => {
+    expect(datasetsOn('windows')).toEqual([
+      'capabilities', 'du', 'hash', 'hash_service', 'list', 'read', 'roots', 'search', 'tree', 'tree_service',
+    ]);
     // Linux and FreeBSD keep the whole set, including the archive listing and the Unraid flash drive.
     expect(datasetsOn('linux')).toEqual([
       'archive_list', 'capabilities', 'du', 'hash', 'hash_service', 'info_boot', 'list', 'list_boot', 'read', 'read_boot',
@@ -244,15 +246,14 @@ describe('the Windows surface', () => {
   it('offers the read and write script actions on Windows and refuses archives and ownership', () => {
     const windows = scriptActions('windows');
     expect(windows.available).toEqual([
-      'copy', 'copy_service', 'delete', 'delete_service', 'download', 'du', 'mkdir', 'mkdir_service', 'move',
-      'move_service', 'preview_stream', 'rename', 'rename_service', 'search', 'touch', 'touch_service', 'upload',
-      'upload_service', 'write', 'write_service',
+      'copy', 'copy_service', 'delete', 'delete_service', 'delete_verified', 'delete_verified_service', 'download', 'du',
+      'mkdir', 'mkdir_service', 'move', 'move_service', 'preview_stream', 'rename', 'rename_service', 'search', 'touch',
+      'touch_service', 'upload', 'upload_service', 'write', 'write_service',
     ]);
     // Archives, chmod/chown/chgrp, the boot views and the archive download are a later phase (or POSIX-only).
     expect(windows.refused).toEqual([
       'archive_create', 'archive_create_service', 'archive_extract', 'archive_extract_service', 'chgrp', 'chgrp_service',
-      'chmod', 'chmod_service', 'chown', 'chown_service', 'delete_verified', 'delete_verified_service', 'download_archive',
-      'download_boot',
+      'chmod', 'chmod_service', 'chown', 'chown_service', 'download_archive', 'download_boot',
     ]);
     const linux = scriptActions('linux');
     expect(linux.refused).toEqual([]);
@@ -297,7 +298,7 @@ describe('the Windows surface', () => {
     expect(fragment).toContain('function ConvertTo-BosunNormalPath');
     expect(fragment).toContain('function Test-BosunInJail');
     expect(fragment).toContain('function ConvertTo-BosunJsonString');
-    for (const id of ['capabilities', 'info', 'roots', 'list', 'read', 'search', 'du', 'download', 'preview_stream', 'write', 'write_service', 'mkdir', 'mkdir_service', 'touch', 'touch_service', 'rename', 'rename_service', 'copy', 'copy_service', 'move', 'move_service', 'delete', 'delete_service', 'upload', 'upload_service', 'apply_ownership']) {
+    for (const id of ['capabilities', 'info', 'roots', 'list', 'read', 'search', 'du', 'download', 'preview_stream', 'write', 'write_service', 'mkdir', 'mkdir_service', 'touch', 'touch_service', 'rename', 'rename_service', 'copy', 'copy_service', 'move', 'move_service', 'delete', 'delete_service', 'upload', 'upload_service', 'apply_ownership', 'tree', 'tree_service', 'hash', 'hash_service', 'delete_verified', 'delete_verified_service']) {
       const script = scripts[id] as ScriptSpec;
       const includes = includePathsFor(script, 'windows');
       expect(includes, id).toEqual(['scripts/lib/common.ps1']);
@@ -577,6 +578,59 @@ describe('the Windows write contract fixtures', () => {
   });
 });
 
+describe('the Windows transfer scripts keep the POSIX contract and the safety rules', () => {
+  const tree = packageFile('scripts/tree.ps1');
+  const hash = packageFile('scripts/hash.ps1');
+  const remove = packageFile('scripts/delete_verified.ps1');
+  const common = packageFile('scripts/lib/common.ps1');
+
+  it('tree: the manifest fields the adapter reads, names as rel_b64 and no walk through a reparse point', () => {
+    expect(tree).toContain('"root_b64":"');
+    expect(tree).toContain('"rel_b64":"');
+    expect(tree).toContain('"unreadable":true');
+    expect(tree).toContain('"truncated":true');
+    expect(tree).toContain('ReparsePoint');
+    expect(tree).toContain("'link'");
+    // A reparse point is reported and never entered: no recursive listing helper is used at all.
+    expect(tree).not.toContain('-Recurse');
+    expect(tree).not.toContain('FollowSymlink');
+    expect(tree).toContain('EnumerateFileSystemInfos');
+    // The cap the POSIX tree uses, and the dataset's own output budget.
+    expect(tree).toContain('200000');
+    expect(tree).toContain('Get-BosunOutputBudget');
+  });
+
+  it('hash: a streaming SHA-256 with a 1 MB buffer and FileShare.Read', () => {
+    expect(hash).toContain('"sha256":"');
+    expect(hash).toContain('Get-BosunFileSha256');
+    expect(common).toMatch(/function Get-BosunFileSha256[\s\S]*?\[IO\.FileShare\]::Read/);
+    expect(common).toMatch(/function Get-BosunFileSha256[\s\S]*?1048576/);
+    expect(common).toMatch(/function Get-BosunFileSha256[\s\S]*?TransformBlock/);
+    expect(hash).toContain('links are never hashed');
+  });
+
+  it('delete_verified: re-hashes, never recurses, never deletes a link and keeps the base guards', () => {
+    expect(remove).toContain('ok = $true; deleted = $deleted; skipped = $skipped; failed = $failed');
+    expect(remove).toContain('Get-BosunFileSha256');
+    expect(remove).toContain('no content hash');
+    expect(remove).toContain('changed since the copy');
+    expect(remove).toContain('read-only');
+    expect(remove).toContain('already gone');
+    expect(remove).toContain('not empty');
+    expect(remove).toContain('Refuse-BosunDestructive');
+    expect(remove).toContain('Test-BosunDeleteRel');
+    // Files go one at a time and folders only through Directory.Delete(path,false): nothing is recursive.
+    expect(remove).toContain('[IO.Directory]::Delete((Get-BosunLongPath $item), $false)');
+    expect(remove).not.toContain('-Recurse');
+    expect(remove).not.toContain('Remove-Item');
+    expect(remove).not.toContain('Remove-BosunItem');
+    // A link, a folder in the path that is now a link, and an item outside the base are all refused.
+    expect(remove).toContain('it is now a symbolic link');
+    expect(remove).toContain('a folder in the path is now a symbolic link');
+    expect(remove).toContain('it is outside the transfer root');
+  });
+});
+
 describe('the Windows scripts are self-contained', () => {
   const common = packageFile('scripts/lib/common.ps1');
   // The level-33 stream bootstrap puts these in scope for a stream script; nothing else is provided from outside.
@@ -624,7 +678,7 @@ describe('the Windows scripts are self-contained', () => {
     .filter(([, file]) => file !== null);
 
   it('defines every Bosun helper a Windows script calls in that script or in common.ps1', () => {
-    expect(windowsScripts.length).toBe(26);
+    expect(windowsScripts.length).toBe(32);
     const shared = definedIn(common);
     expect(shared.size).toBeGreaterThan(25);
     const missing: string[] = [];
@@ -658,7 +712,7 @@ describe('the Windows scripts are self-contained', () => {
       expect(body, id).toMatch(/^} catch \{$/m);
     }
     // An ordinary script hands the record to the shared last-resort handler.
-    for (const id of ['capabilities', 'info', 'roots', 'list', 'read', 'search', 'du']) {
+    for (const id of ['capabilities', 'info', 'roots', 'list', 'read', 'search', 'du', 'tree', 'hash', 'delete_verified']) {
       expect(packageFile(scripts[id].files!.windows!), id).toContain('Exit-BosunFailure $_');
     }
     // A stream script has to answer on $out before the body starts instead.
