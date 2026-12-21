@@ -4188,7 +4188,8 @@
               "expected_sha256": {
                 "type": "string",
                 "maxLength": 64,
-                "pattern": "^[0-9a-fA-F]{0,64}$"
+                "pattern": "^[0-9a-fA-F]{0,64}$",
+                "default": ""
               },
               "encoding": {
                 "type": "string",
@@ -4399,16 +4400,18 @@
                 "type": "string",
                 "maxLength": 4096,
                 "pattern": {
-                  "posix": "^/[\\s\\S]*$",
-                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
-                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                  "posix": "^$|^/[\\s\\S]*$",
+                  "windows": "^$|^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^$|^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
                 },
-                "allowControl": true
+                "allowControl": true,
+                "default": ""
               },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
-                "maxLines": 2000
+                "maxLines": 2000,
+                "default": ""
               },
               "to": {
                 "type": "string",
@@ -4437,7 +4440,8 @@
               "conflict": {
                 "type": "string",
                 "maxLength": 10,
-                "pattern": "^(overwrite|skip|keepboth)?$"
+                "pattern": "^(overwrite|skip|keepboth)?$",
+                "default": ""
               },
               "force_readonly": {
                 "type": "boolean",
@@ -4469,16 +4473,18 @@
                 "type": "string",
                 "maxLength": 4096,
                 "pattern": {
-                  "posix": "^/[\\s\\S]*$",
-                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
-                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                  "posix": "^$|^/[\\s\\S]*$",
+                  "windows": "^$|^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^$|^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
                 },
-                "allowControl": true
+                "allowControl": true,
+                "default": ""
               },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
-                "maxLines": 2000
+                "maxLines": 2000,
+                "default": ""
               },
               "to": {
                 "type": "string",
@@ -4507,7 +4513,8 @@
               "conflict": {
                 "type": "string",
                 "maxLength": 10,
-                "pattern": "^(overwrite|skip|keepboth)?$"
+                "pattern": "^(overwrite|skip|keepboth)?$",
+                "default": ""
               },
               "force_readonly": {
                 "type": "boolean",
@@ -4654,7 +4661,8 @@
               "group": {
                 "type": "string",
                 "maxLength": 64,
-                "pattern": "^[A-Za-z0-9_.-]*$"
+                "pattern": "^$|^[A-Za-z0-9_.-]{1,64}$",
+                "default": ""
               },
               "jail": {
                 "type": "string",
@@ -4701,7 +4709,8 @@
               "group": {
                 "type": "string",
                 "maxLength": 64,
-                "pattern": "^[A-Za-z0-9_.-]+$"
+                "pattern": "^$|^[A-Za-z0-9_.-]{1,64}$",
+                "default": ""
               },
               "jail": {
                 "type": "string",
@@ -4739,16 +4748,18 @@
                 "type": "string",
                 "maxLength": 4096,
                 "pattern": {
-                  "posix": "^/[\\s\\S]*$",
-                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
-                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                  "posix": "^$|^/[\\s\\S]*$",
+                  "windows": "^$|^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^$|^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
                 },
-                "allowControl": true
+                "allowControl": true,
+                "default": ""
               },
               "paths": {
                 "type": "text",
                 "maxLength": 65536,
-                "maxLines": 2000
+                "maxLines": 2000,
+                "default": ""
               },
               "dir": {
                 "type": "string",
@@ -4900,7 +4911,8 @@
               "conflict": {
                 "type": "string",
                 "maxLength": 10,
-                "pattern": "^(overwrite|skip|keepboth)?$"
+                "pattern": "^(overwrite|skip|keepboth)?$",
+                "default": ""
               },
               "expected_bytes": {
                 "type": "string",
