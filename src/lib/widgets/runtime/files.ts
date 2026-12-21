@@ -421,9 +421,10 @@ export interface Crumb { name: string; path: string }
 
 /**
  * The breadcrumbs of a path, starting at the root: `/` for POSIX, and "This PC" then the drive (or UNC share) for
- * Windows. The drives crumb's path is `DRIVES_PATH`.
+ * Windows. The drives crumb's path is `DRIVES_PATH`. When `roots` names a folder root that contains `path`, the crumbs
+ * above that root are left out, so a breadcrumb cannot climb out of a jail folder.
  */
-export function breadcrumbs(path: string, style: PathStyle = 'posix'): Crumb[] {
+export function breadcrumbs(path: string, style: PathStyle = 'posix', roots: readonly Pick<FileRoot, 'path'>[] = []): Crumb[] {
   if (style === WINDOWS_STYLE) {
     const p = normalizeWindowsPath(path);
     const out: Crumb[] = [{ name: 'This PC', path: DRIVES_PATH }];
@@ -436,7 +437,7 @@ export function breadcrumbs(path: string, style: PathStyle = 'posix'): Crumb[] {
         cur = cur.endsWith('\\') ? `${cur}${part}` : `${cur}\\${part}`;
         out.push({ name: part, path: cur });
       }
-      return out;
+      return trimBreadcrumbs(out, p, roots);
     }
     const unc = /^\\\\[^\\]+\\[^\\]+/.exec(p);
     if (!unc) return out;
@@ -446,7 +447,7 @@ export function breadcrumbs(path: string, style: PathStyle = 'posix'): Crumb[] {
       cur = `${cur}\\${part}`;
       out.push({ name: part, path: cur });
     }
-    return out;
+    return trimBreadcrumbs(out, p, roots);
   }
   const p = normalizePath(path);
   const out: Crumb[] = [{ name: '/', path: '/' }];
@@ -456,6 +457,20 @@ export function breadcrumbs(path: string, style: PathStyle = 'posix'): Crumb[] {
     out.push({ name: part, path: cur });
   }
   return out;
+}
+
+/** Drop the crumbs above the longest folder root that contains `path`, keeping "This PC" first. */
+function trimBreadcrumbs(crumbs: Crumb[], path: string, roots: readonly Pick<FileRoot, 'path'>[]): Crumb[] {
+  let best: string | null = null;
+  for (const root of roots) {
+    const candidate = normalizeWindowsPath(root.path);
+    if (isDrivesPath(candidate) || isDriveRootPath(candidate, WINDOWS_STYLE)) continue;
+    if (!isSameOrInside(path, candidate, WINDOWS_STYLE)) continue;
+    if (!best || candidate.length > best.length) best = candidate;
+  }
+  if (!best) return crumbs;
+  const index = crumbs.findIndex(crumb => crumb.path.toUpperCase() === best!.toUpperCase());
+  return index > 0 ? [crumbs[0], ...crumbs.slice(index)] : crumbs;
 }
 
 /** Is `candidate` the same as `base` or inside it? Used to refuse copying a folder into itself. */
@@ -869,6 +884,40 @@ export function rootUsage(root: { free?: number; total?: number }): { percent: n
   return { percent: Math.round((used / total) * 100), text: `${formatBytes(free)} free of ${formatBytes(total)}` };
 }
 
+/** Is this a drive or UNC share root, rather than a folder shortcut a roots dataset may offer? */
+export function isDriveRootPath(path: string, style: PathStyle = 'posix'): boolean {
+  if (style !== WINDOWS_STYLE) return path === '/';
+  const p = normalizeWindowsPath(path);
+  return /^[A-Za-z]:\\$/.test(p) || (WINDOWS_UNC_RE.test(p) && p.split('\\').filter(Boolean).length === 2);
+}
+
+/** Does this roots entry point at a folder rather than a whole drive? */
+export function isFolderRoot(root: Pick<FileRoot, 'path'>, style: PathStyle = 'posix'): boolean {
+  if (style !== WINDOWS_STYLE) return false;
+  const path = normalizeWindowsPath(root.path);
+  return !isDrivesPath(path) && !isDriveRootPath(path, style);
+}
+
+/**
+ * The folder Up should open, never climbing above the longest roots entry that contains `path`. At a folder root the
+ * parent is the drives level, so Up cannot escape a jail root such as `C:\bosun-sweep-scratch`.
+ */
+export function parentPathInRoots(path: string, roots: readonly Pick<FileRoot, 'path'>[], style: PathStyle = 'posix'): string {
+  if (style !== WINDOWS_STYLE) return parentPath(path, style);
+  const p = normalizeWindowsPath(path);
+  if (isDrivesPath(p)) return p;
+  let best: string | null = null;
+  for (const root of roots) {
+    const candidate = normalizeWindowsPath(root.path);
+    if (isDrivesPath(candidate)) continue;
+    if (!isSameOrInside(p, candidate, style)) continue;
+    if (!best || candidate.length > best.length) best = candidate;
+  }
+  if (!best) return parentPath(p, style);
+  if (p.toUpperCase() === best.toUpperCase()) return DRIVES_PATH;
+  return parentPath(p, style);
+}
+
 export interface LinkBadge {
   /** The short badge text: `link`, `junction` or `mount point`. */
   text: string;
@@ -941,9 +990,11 @@ export interface FileReadResult {
   sha256?: string;
   binary?: boolean;
   truncated?: boolean;
-  /** The text encoding the host detected (`utf-8`, `utf-16le`, ...). */
+  /** The text encoding the host detected (`utf8`, `utf8-bom`, `utf16le`, `utf16be`, `other`). */
   encoding?: string;
-  /** The line ending the file uses (`lf`, `crlf`, `cr`). */
+  /** The line endings the file uses (`crlf`, `lf`, `mixed`). The Windows scripts report this plural name. */
+  newlines?: string;
+  /** The earlier singular spelling, still accepted from older hosts. */
   newline?: string;
 }
 
@@ -951,7 +1002,8 @@ export interface FileReadResult {
 export function readResultTextInfo(result: FileReadResult | null | undefined): { encoding?: string; newline?: string } {
   const out: { encoding?: string; newline?: string } = {};
   if (result?.encoding) out.encoding = String(result.encoding);
-  if (result?.newline) out.newline = String(result.newline);
+  const newline = result?.newlines ?? result?.newline;
+  if (newline) out.newline = String(newline);
   return out;
 }
 

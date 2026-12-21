@@ -5,10 +5,11 @@ import {
   type FileItem,
 } from './files';
 import {
-  attributeBadges, attributesText, driveKindLabel, DRIVES_PATH, fileExtension, isDrivesPath, isInside, linkBadge,
-  listingSpace, nameProblem, pathProblem, readResultTextInfo, resolveLinkTarget, rootUsage, sensitivePath,
+  attributeBadges, attributesText, driveKindLabel, DRIVES_PATH, fileExtension, isDriveRootPath, isDrivesPath, isFolderRoot, isInside, linkBadge,
+  listingSpace, nameProblem, parentPathInRoots, pathProblem, readResultTextInfo, resolveLinkTarget, rootUsage, sensitivePath,
 } from './files';
 import { validateWidgetSpec } from './spec';
+import { WINDOWS_READ_RESULT } from '../../../../test/fixtures/files-windows';
 
 const items: FileItem[] = [
   { name: 'b.txt', kind: 'file', size: 20, modified: 200 },
@@ -549,6 +550,25 @@ describe('windows paths', () => {
     ]);
   });
 
+  it('stops Up and breadcrumbs at a folder root', () => {
+    const jail = [{ path: 'C:\\bosun-sweep-scratch' }];
+    expect(isFolderRoot(jail[0], W)).toBe(true);
+    expect(isFolderRoot({ path: 'C:\\' }, W)).toBe(false);
+    expect(isDriveRootPath('C:\\', W)).toBe(true);
+    expect(isDriveRootPath('\\\\server\\share', W)).toBe(true);
+    expect(parentPathInRoots('C:\\bosun-sweep-scratch\\sub', jail, W)).toBe('C:\\bosun-sweep-scratch');
+    expect(parentPathInRoots('C:\\bosun-sweep-scratch', jail, W)).toBe(DRIVES_PATH);
+    expect(parentPathInRoots('C:\\Users', jail, W)).toBe('C:\\');
+    expect(parentPathInRoots('C:\\Users', [{ path: 'C:\\' }], W)).toBe('C:\\');
+    expect(parentPathInRoots('C:\\', [{ path: 'C:\\' }], W)).toBe(DRIVES_PATH);
+    expect(breadcrumbs('C:\\bosun-sweep-scratch\\sub', W, jail)).toEqual([
+      { name: 'This PC', path: DRIVES_PATH },
+      { name: 'bosun-sweep-scratch', path: 'C:\\bosun-sweep-scratch' },
+      { name: 'sub', path: 'C:\\bosun-sweep-scratch\\sub' },
+    ]);
+    expect(breadcrumbs('C:\\Users\\me', W, [{ path: 'C:\\' }])).toHaveLength(4);
+  });
+
   it('compares case-insensitively with a separator boundary', () => {
     expect(isSameOrInside('c:\\users\\ME', 'C:\\Users', W)).toBe(true);
     expect(isSameOrInside('C:\\Users2', 'C:\\Users', W)).toBe(false);
@@ -687,9 +707,12 @@ describe('windows metadata', () => {
     expect(sensitivePath('/home/me/notes.txt')).toBe(false);
   });
 
-  it('plumbs the read result encoding and newline through', () => {
-    expect(readResultTextInfo({ encoding: 'utf-16le', newline: 'crlf' })).toEqual({ encoding: 'utf-16le', newline: 'crlf' });
-    expect(readResultTextInfo({ encoding: 'utf-8' })).toEqual({ encoding: 'utf-8' });
+  it('plumbs the read result encoding and newlines through', () => {
+    expect(readResultTextInfo({ encoding: 'utf16le', newlines: 'crlf' })).toEqual({ encoding: 'utf16le', newline: 'crlf' });
+    expect(readResultTextInfo({ encoding: 'utf8-bom', newlines: 'lf', newline: 'crlf' })).toEqual({ encoding: 'utf8-bom', newline: 'lf' });
+    expect(readResultTextInfo(WINDOWS_READ_RESULT)).toEqual({ encoding: 'utf8-bom', newline: 'crlf' });
+    expect(readResultTextInfo({ encoding: 'utf8', newline: 'crlf' })).toEqual({ encoding: 'utf8', newline: 'crlf' });
+    expect(readResultTextInfo({ encoding: 'other' })).toEqual({ encoding: 'other' });
     expect(readResultTextInfo(null)).toEqual({});
   });
 

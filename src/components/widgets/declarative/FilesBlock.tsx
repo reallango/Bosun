@@ -11,7 +11,7 @@ import type { Block } from '@/lib/widgets/runtime/spec-v2';
 import { actionUnavailable, type ViewContext } from '@/lib/widgets/runtime/layout';
 import type { PublicActionLike } from '@/lib/widgets/runtime/layout';
 import {
-  archiveFormatAvailable, archiveFormatOptions, attributeBadges, attributesText, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, driveKindLabel, dropDirectory, dropProblem, DRIVES_PATH, filesActionParams, filesReducer, formatBytes as bytes, gridIndex, isArchiveName, isDrivesPath, isTypingTarget, jobSuccessMessage, joinPath, linkBadge, listingSpace, nameProblem, normalizePath, oversizeNotice, oversizeRowMessage, parentPath, pathFromSearch, pathProblem, pdfFrameLooksBlank, pdfPreviewStart, resolveLinkTarget, rootUsage, sensitivePath, WINDOWS_STYLE, shouldCloseOnKey, shouldReclaimFocus, splitUploadsBySize, uploadFailureMessage, type FileActionChoice, type FileRoot, type GridMoveKey, type PathStyle, type PdfPreviewMode,
+  archiveFormatAvailable, archiveFormatOptions, attributeBadges, attributesText, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, driveKindLabel, dropDirectory, dropProblem, DRIVES_PATH, filesActionParams, filesReducer, formatBytes as bytes, gridIndex, isArchiveName, isDrivesPath, isFolderRoot, isTypingTarget, jobSuccessMessage, joinPath, linkBadge, listingSpace, nameProblem, normalizePath, oversizeNotice, oversizeRowMessage, parentPath, parentPathInRoots, pathFromSearch, pathProblem, pdfFrameLooksBlank, pdfPreviewStart, resolveLinkTarget, rootUsage, sensitivePath, WINDOWS_STYLE, shouldCloseOnKey, shouldReclaimFocus, splitUploadsBySize, uploadFailureMessage, type FileActionChoice, type FileRoot, type GridMoveKey, type PathStyle, type PdfPreviewMode,
   searchFilterArgs, selectedItems, setPathInSearch, visibleItems, unraidPathKind, type ArchiveFormat, type FilesCapabilities, type FileItem, type FileListing, type FileReadResult, type FileSort,
 } from '@/lib/widgets/runtime/files';
 import { humanJobMessage, stripErrorMarkers } from '@/lib/widgets/runtime/job-message';
@@ -668,6 +668,8 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
       return next;
     });
   };
+  // A folder root is a jail: Up leaves it for the drives level instead of climbing to its parent on the host.
+  const goUp = () => dispatch({ type: 'navigate', path: parentPathInRoots(state.path, roots, state.style) });
   const openItem = (item: FileItem) => {
     if (!items.some(i => i.name === item.name)) { setNotice('That item is no longer in this folder.'); return; }
     const badge = windows ? linkBadge(item) : null;
@@ -933,7 +935,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     if (meta && e.key.toLowerCase() === 'c') { if (state.selection.length) { e.preventDefault(); dispatch({ type: 'setClipboard', names: state.selection, source: state.path, mode: 'copy' }); } return; }
     if (meta && e.key.toLowerCase() === 'x') { if (state.selection.length) { e.preventDefault(); dispatch({ type: 'setClipboard', names: state.selection, source: state.path, mode: 'cut' }); } return; }
     if (meta && e.key.toLowerCase() === 'v') { if (!canPaste) return; e.preventDefault(); void pasteClipboard(); return; }
-    if (e.key === 'Backspace') { e.preventDefault(); dispatch({ type: 'up' }); return; }
+    if (e.key === 'Backspace') { e.preventDefault(); goUp(); return; }
     if (e.key === 'Enter' && single) { e.preventDefault(); openItem(single); return; }
     if (e.key === 'F2' && single && block.rename) { if (!canUse('rename')) { setNotice('You do not have permission to rename files here.'); return; } e.preventDefault(); setPrompt({ kind: 'rename', item: single, value: single.name }); return; }
     if (e.key === 'Delete' && state.selection.length && block.delete) { if (!canUse('delete')) { setNotice('You do not have permission to delete files here.'); return; } e.preventDefault(); promptDelete(); return; }
@@ -1228,7 +1230,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
 
   const compact = size === 'sm';
   const showSidebar = !compact && !!roots.length && (fill ? true : size !== 'xs');
-  const crumbs = breadcrumbs(state.path, state.style);
+  const crumbs = breadcrumbs(state.path, state.style, roots);
   const space = listingSpace(listing);
   const sheetBadge = sheet && windows ? linkBadge(sheet.item) : null;
   const sheetBlocked = sheetBadge && !sheetBadge.usable ? sheetBadge.reason ?? 'The link cannot be followed.' : null;
@@ -1248,7 +1250,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
       <div className="flex shrink-0 flex-wrap items-center gap-1">
         <button type="button" className={`${iconButtonClass} shrink-0`} title="Back" aria-label="Back" disabled={state.index <= 0} onClick={() => dispatch({ type: 'back' })}><ArrowLeft className="size-3.5" aria-hidden /></button>
         <button type="button" className={`${iconButtonClass} shrink-0`} title="Forward" aria-label="Forward" disabled={state.index >= state.history.length - 1} onClick={() => dispatch({ type: 'forward' })}><ArrowRight className="size-3.5" aria-hidden /></button>
-        <button type="button" className={`${iconButtonClass} shrink-0`} title="Up one folder" aria-label="Up one folder" disabled={windows ? isDrivesPath(state.path) : state.path === '/'} onClick={() => dispatch({ type: 'up' })}><ArrowUp className="size-3.5" aria-hidden /></button>
+        <button type="button" className={`${iconButtonClass} shrink-0`} title="Up one folder" aria-label="Up one folder" disabled={windows ? isDrivesPath(state.path) : state.path === '/'} onClick={goUp}><ArrowUp className="size-3.5" aria-hidden /></button>
         <button type="button" className={`${iconButtonClass} shrink-0`} title="Reload" aria-label="Reload" onClick={() => void load(true)} disabled={loading}><RefreshCw className={`size-3.5 ${loading ? 'animate-spin motion-reduce:animate-none' : ''}`} aria-hidden /></button>
         <div className="mx-1 flex w-full min-w-0 flex-wrap items-center gap-1 text-xs @md:w-auto @md:flex-1 @md:basis-56 @md:flex-nowrap">
           {crumbs.map((c, i) => (
@@ -1381,21 +1383,24 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
           {drivesView ? (
             <div className="col-span-full grid grid-cols-1 gap-2 p-2 sm:grid-cols-2 @lg:grid-cols-3">
               {roots.length ? roots.map(root => {
-                const Icon = DRIVE_ICON[root.drive ?? 'unknown'] ?? HardDrive;
+                const folder = isFolderRoot(root, state.style);
+                const Icon = folder ? Folder : DRIVE_ICON[root.drive ?? 'unknown'] ?? HardDrive;
+                const label = root.label?.trim() ?? '';
+                const kind = folder ? 'Folder shortcut' : driveKindLabel(root.drive);
                 const usage = rootUsage(root);
                 return (
                   <button
                     key={root.path}
                     type="button"
-                    aria-label={`${root.name} ${root.label ?? driveKindLabel(root.drive)}`}
+                    aria-label={`${root.name} ${label || kind}`}
                     title={root.path}
                     className="flex min-w-0 items-center gap-2 rounded border border-border p-2 text-left text-xs hover:bg-muted focus-visible:ring-2 focus-visible:ring-primary"
                     onClick={() => navigate(root.path)}
                   >
                     <Icon className="size-5 shrink-0 text-primary" aria-hidden />
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate font-medium">{root.name}{root.label ? ` · ${root.label}` : ''}</span>
-                      <span className="block truncate text-[10px] text-muted-foreground">{driveKindLabel(root.drive)}</span>
+                      <span className="block truncate font-medium">{root.name}{label ? ` · ${label}` : ''}</span>
+                      <span className="block truncate text-[10px] text-muted-foreground">{kind}</span>
                       {usage && (
                         <>
                           <span className="mt-1 block h-1 overflow-hidden rounded bg-muted"><span className="block h-full bg-primary" style={{ width: `${usage.percent}%` }} /></span>
@@ -1637,7 +1642,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
                   onClick={() => { const p = r.path ?? joinPath(state.path, r.name); setPendingSelect({ path: parentPath(p, state.style), name: r.name }); navigate(parentPath(p, state.style)); setSearchOpen(false); }}>
                   {r.kind === 'dir' ? <Folder className="size-3.5 shrink-0 text-primary" aria-hidden /> : <File className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />}
                   <span className="min-w-0 flex-1 truncate" title={r.path ?? r.name}>{r.name}</span>
-                  <span className="max-w-[45%] truncate text-muted-foreground" title={r.path ?? ''}>{r.path ? parentPath(r.path) : ''}</span>
+                  <span className="max-w-[45%] truncate text-muted-foreground" title={r.path ?? ''}>{r.path ? parentPath(r.path, state.style) : ''}</span>
                 </button>
               ))}
             </div>

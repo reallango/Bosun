@@ -18,7 +18,7 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/components/dashboard/widget-size', () => ({ useWidgetSize: () => ({ size: 'md' }) }));
 
 import { FilesBlock } from './FilesBlock';
-import { WINDOWS_CAPABILITIES, WINDOWS_LISTING, WINDOWS_ROOTS } from '../../../../test/fixtures/files-windows';
+import { WINDOWS_CAPABILITIES, WINDOWS_JAIL_LISTING, WINDOWS_JAIL_ROOTS, WINDOWS_LISTING, WINDOWS_ROOTS } from '../../../../test/fixtures/files-windows';
 
 const NOTE = 'Not supported on Windows hosts yet';
 const action = (id: string, label: string, extra: Record<string, unknown> = {}) => ({
@@ -166,9 +166,32 @@ describe('the File Manager on a Windows host', () => {
     expect(host.querySelector('.grid-cols-1')).not.toBeNull();
     expect(h.loads.some(load => load.dataset === 'list' && load.args.path === '')).toBe(false);
 
-    await click(host.querySelector('button[aria-label="C: System"]')!);
+    await click(host.querySelector('button[aria-label="C: Local disk"]')!);
     expect(h.loads.some(load => load.dataset === 'list' && load.args.path === 'C:\\')).toBe(true);
     expect((host.querySelector('input[aria-label="Path"]') as HTMLInputElement).value).toBe('C:\\');
+  });
+
+  it('treats a folder root as a folder shortcut and never lets Up escape it', async () => {
+    h.roots = WINDOWS_JAIL_ROOTS;
+    h.listing = WINDOWS_JAIL_LISTING;
+    await render();
+    expect((host.querySelector('input[aria-label="Path"]') as HTMLInputElement).value).toBe('C:\\bosun-sweep-scratch');
+    const titled = (title: string) => Array.from(host.querySelectorAll('button')).find(b => b.title === title && b.className.includes('max-w-[12rem]'));
+    expect(titled('C:\\')).toBeUndefined();
+    expect(titled('C:\\bosun-sweep-scratch')).not.toBeUndefined();
+
+    await click(host.querySelector('button[aria-label="Up one folder"]')!);
+    expect(host.textContent).toContain('This PC');
+    expect(host.textContent).toContain('Folder shortcut');
+    const shortcut = host.querySelector('button[aria-label="bosun-sweep-scratch Folder shortcut"]');
+    expect(shortcut).not.toBeNull();
+    expect(h.loads.some(load => load.dataset === 'list' && load.args.path === 'C:\\')).toBe(false);
+
+    await click(shortcut!);
+    expect((host.querySelector('input[aria-label="Path"]') as HTMLInputElement).value).toBe('C:\\bosun-sweep-scratch');
+    await click(host.querySelector('button[aria-label="Up one folder"]')!);
+    expect(host.textContent).toContain('Folder shortcut');
+    expect(h.loads.some(load => load.dataset === 'list' && load.args.path === 'C:\\')).toBe(false);
   });
 
   it('disables actions the Windows host cannot run instead of failing at click time', async () => {
