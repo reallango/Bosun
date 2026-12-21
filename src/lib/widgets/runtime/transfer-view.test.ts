@@ -371,15 +371,70 @@ describe('a source delete refused for want of permission', () => {
     expect(trouble.technical.map(item => item.rel)).toEqual(['b.txt', 'c.txt']);
   });
 
-  it('says plainly that the admin account was refused too', () => {
-    const trouble = deleteTrouble(refused({
-      manualDelete: { scope: 'verified', account: 'service', deleted: [], skipped: [], failed: [{ rel: 'b.txt', reason: 'permission denied' }], at: 1 },
-    }))!;
+  it('says plainly that the admin account was refused too, and stops offering the same retry', () => {
+    const refusedByAdmin = refused({
+      manualDelete: {
+        scope: 'verified', account: 'service', deleted: [], skipped: [],
+        failed: [{ rel: 'b.txt', reason: 'permission denied' }, { rel: 'c.txt', reason: 'permission denied' }],
+        serviceFailed: ['b.txt', 'c.txt'], at: 1,
+      },
+    });
+    const trouble = deleteTrouble(refusedByAdmin)!;
     expect(trouble.serviceRefused).toBe(true);
-    expect(trouble.message).toContain('tried again with the admin account and it was refused too');
+    expect(trouble.retryable).toEqual([]);
+    expect(trouble.message).toContain('the admin account could not delete these either');
+    expect(deleteSourceRetry(refusedByAdmin, true)).toBeNull();
   });
 
-  it('stays silent when a failure is not a permission refusal, or nothing failed', () => {
+  it('keeps the retry offer after a partial retry, naming only what the admin account has not tried', () => {
+    const partial = refused({
+      deleted: ['a.txt'],
+      deleteFailed: [
+        { rel: 'b.txt', reason: 'permission denied' },
+        { rel: 'c.txt', reason: 'permission denied' },
+      ],
+      manualDelete: {
+        scope: 'verified', account: 'service', deleted: [], skipped: [],
+        failed: [{ rel: 'b.txt', reason: 'permission denied' }], serviceFailed: ['b.txt'], at: 1,
+      },
+    });
+    const trouble = deleteTrouble(partial)!;
+    expect(trouble.serviceRefused).toBe(false);
+    expect(trouble.retryable).toEqual(['c.txt']);
+    expect(trouble.message).not.toContain('could not delete these either');
+    const retry = deleteSourceRetry(partial, true)!;
+    expect(retry.plan.scope).toBe('verified');
+    expect(retry.plan.items).toEqual(['c.txt']);
+  });
+
+  it('treats a remainder that only holds a link or a folder with something in it as not a permission problem', () => {
+    const keptOnly = refused({
+      deleteFailed: [],
+      deleteSkipped: [
+        { rel: 'link', reason: 'it is now a symbolic link' },
+        { rel: 'sub', reason: 'not empty' },
+      ],
+    });
+    expect(deleteTrouble(keptOnly)).toBeNull();
+    expect(deleteSourceRetry(keptOnly, true)).toBeNull();
+  });
+
+  it('explains a mixed remainder without claiming every failure was a refusal', () => {
+    const mixed = refused({
+      deleteFailed: [
+        { rel: 'b.txt', reason: 'permission denied' },
+        { rel: 'c.txt', reason: 'changed since the copy' },
+      ],
+    });
+    const trouble = deleteTrouble(mixed)!;
+    expect(trouble.permissionDenied).toBe(true);
+    expect(trouble.message).toContain('could not delete some of these items');
+    expect(trouble.message).toContain('the others failed for another reason');
+    expect(trouble.technical.map(item => item.rel)).toEqual(['b.txt', 'c.txt']);
+    expect(deleteSourceRetry(mixed, true)!.plan.items).toEqual(['b.txt']);
+  });
+
+  it('stays silent when nothing was refused for want of permission, or nothing failed', () => {
     expect(deleteTrouble(refused({ deleteFailed: [{ rel: 'b.txt', reason: 'changed since the copy' }] }))).toBeNull();
     expect(deleteTrouble(refused({ deleteFailed: [] }))).toBeNull();
     expect(deleteTrouble(job({ status: 'running', result: result() }))).toBeNull();
@@ -441,5 +496,41 @@ describe('the refusal explanation for the all scope', () => {
     const trouble = deleteTrouble(allScope)!;
     expect(trouble.message).not.toContain('nothing unverified was deleted');
     expect(trouble.message).toContain('no folder was removed recursively');
+  });
+});
+
+describe('the panel title of a job that a retry completed', () => {
+  it('does not call a finished move failed, and names the delete that completed it', () => {
+    const completed = job({
+      mode: 'move', status: 'done', phase: 'done', deleteSourceAvailable: true,
+      result: result({
+        verifiedRels: ['a.txt', 'b.txt'], deleted: ['a.txt', 'b.txt', ''], moved: 2, sourceKept: false,
+        failed: [], deleteFailed: [], deleteSkipped: [], warnings: [],
+        manualDelete: { scope: 'verified', account: 'service', deleted: ['b.txt'], skipped: [], failed: [], at: 1 },
+      }),
+      message: 'Copied and verified 2 files (2 bytes) to /dest/data; the original was deleted with the admin account',
+    });
+    const card = transferResultCard(completed)!;
+    expect(card.title).toBe('Move finished');
+    expect(card.title).not.toContain('failed');
+    expect(card.tone).toBe('success');
+    expect(card.deleteTrouble).toBeNull();
+  });
+});
+
+describe('a delete that failed as a whole', () => {
+  it('explains a permission refusal that only names the source itself, and offers the retry', () => {
+    const whole = job({
+      mode: 'move', status: 'failed', deleteSourceAvailable: true,
+      result: result({
+        verifiedRels: ['a.txt', 'b.txt'], deleted: [], sourceKept: true, deleteFailed: [],
+        failed: [{ rel: '', reason: 'the source could not be deleted: cannot delete the item: permission denied', stage: 'delete' }],
+      }),
+    });
+    const trouble = deleteTrouble(whole)!;
+    expect(trouble.permissionDenied).toBe(true);
+    expect(trouble.remaining).toBe(1);
+    expect(trouble.technical).toEqual([{ rel: '', reason: 'the source could not be deleted: cannot delete the item: permission denied' }]);
+    expect(deleteSourceRetry(whole, true)!.plan.scope).toBe('verified');
   });
 });

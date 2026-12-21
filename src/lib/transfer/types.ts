@@ -221,6 +221,8 @@ export interface TransferResult {
     deleted: string[];
     skipped: Array<{ rel: string; reason: string }>;
     failed: Array<{ rel: string; reason: string }>;
+    /** Items the admin service account already tried and could not remove; the same retry is not offered again. */
+    serviceFailed?: string[];
     at: number;
   };
 }

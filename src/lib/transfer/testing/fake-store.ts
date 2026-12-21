@@ -120,6 +120,13 @@ export class MemoryTransferStore implements TransferStore {
     if (row) row.result = result;
   }
 
+  async setOutcome(id: string, status: 'done' | 'failed' | 'cancelled', result: TransferResult, message: string, now = 1000): Promise<boolean> {
+    const row = this.records.get(id);
+    if (!row || !['done', 'failed', 'cancelled'].includes(row.status)) return false;
+    Object.assign(row, { status, phase: status, result, message, updatedAt: now });
+    return true;
+  }
+
   async recoverInterrupted(node = nodeName(), now = 1000): Promise<number> {
     let count = 0;
     for (const row of Array.from(this.records.values())) {

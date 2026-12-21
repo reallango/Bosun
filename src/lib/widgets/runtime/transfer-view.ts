@@ -4,7 +4,7 @@
  * testable; nothing here talks to the API or reads a file.
  */
 import { LEFTOVER_TEXT_PREFIX, leftoverText } from '@/lib/transfer/types';
-import { isPermissionDeniedDelete } from '@/lib/transfer/delete-reasons';
+import { isPermissionDeniedReason } from '@/lib/transfer/delete-reasons';
 import type {
   DeleteSourceAccount, TransferConflict, TransferIssue, TransferMode, TransferProgress, TransferResult, TransferStatus,
 } from '@/lib/transfer/types';
@@ -245,7 +245,7 @@ export function transferSpeed(bytesDelta: number, msDelta: number): string | nul
 }
 
 export interface DeleteTrouble {
-  /** Every failed item was refused for want of permission. */
+  /** At least one remaining item was refused for want of permission. */
   permissionDenied: boolean;
   /** Source items the delete removed. */
   deleted: number;
@@ -253,8 +253,10 @@ export interface DeleteTrouble {
   remaining: number;
   /** Source items left in place on purpose (a link, a folder that still holds something, a file that changed). */
   keptOnPurpose: number;
-  /** The admin account was tried and refused too. */
+  /** Every remaining refusal was already tried with the admin account, so the same retry is not offered again. */
   serviceRefused: boolean;
+  /** Remaining refused items the admin account has not tried yet: exactly what a retry would name. */
+  retryable: string[];
   /** The plain explanation shown instead of the raw per-item text. */
   message: string;
   /** The per-item reasons, kept for the details toggle. */
@@ -267,29 +269,44 @@ const uniqueByRel = (items: ReadonlyArray<{ rel: string; reason: string }>) => {
 };
 
 /**
- * Why a verified delete left items behind, when the reason is a refusal by the account rather than anything else.
+ * Why a verified delete left items behind, when at least one of them was a refusal by the account rather than anything
+ * else.
  *
- * The panel shows this instead of the raw `permission denied` text. It is null unless there is a failure and every
- * failure is a permission refusal, so a mixed or unrelated failure keeps today's per-item list. The counts say what
- * happened: the successful items stay deleted, the refused ones remain, and the items the delete keeps on purpose
- * (links, non-empty folders, files that changed) are named as such.
+ * The panel shows this instead of the raw `permission denied` text, and keeps the per-item reasons for a details toggle.
+ * The counts say what happened: the successful items stay deleted, the refused ones remain, and the items the delete keeps
+ * on purpose (links, non-empty folders, files that changed) are named as such and never trigger this message. A remainder
+ * the admin account already tried is reported as such, and `retryable` names what a retry would still cover.
  */
 export function deleteTrouble(job: TransferView): DeleteTrouble | null {
   if (isActiveTransfer(job.status) || !job.result) return null;
   const deletedRels = new Set(job.result.deleted ?? []);
-  // A result stored before the runner reconciled retries may still name a deleted item as failed; a deleted item is not
-  // remaining.
-  const failed = uniqueByRel(job.result.deleteFailed ?? []).filter(item => !deletedRels.has(item.rel));
-  if (!isPermissionDeniedDelete(failed)) return null;
+  // A delete that failed as a whole names the source itself in `failed` rather than in `deleteFailed`, and a result stored
+  // before the runner reconciled retries may still name a deleted item as failed; a deleted item is not remaining.
+  const deleteStage = (job.result.failed ?? [])
+    .filter(item => item.stage === 'delete')
+    .map(item => ({ rel: item.rel, reason: item.reason }));
+  const failed = uniqueByRel([...(job.result.deleteFailed ?? []), ...deleteStage])
+    .filter(item => !deletedRels.has(item.rel));
+  const refused = failed.filter(item => isPermissionDeniedReason(item.reason));
+  if (!refused.length) return null;
+  const manual = job.result.manualDelete;
+  // A result stored before `serviceFailed` existed only names the last attempt, so a service attempt counts as tried.
+  const serviceFailed = new Set([
+    ...(manual?.serviceFailed ?? []),
+    ...(manual?.account === 'service' ? (manual.failed ?? []).map(item => item.rel) : []),
+  ]);
+  const retryable = refused.filter(item => !serviceFailed.has(item.rel)).map(item => item.rel);
+  const serviceRefused = retryable.length === 0;
   const failedRels = new Set(failed.map(item => item.rel));
   const keptOnPurpose = uniqueByRel(job.result.deleteSkipped ?? [])
     .filter(item => !deletedRels.has(item.rel) && !failedRels.has(item.rel)).length;
   const deleted = deletedRels.size;
   const remaining = failed.length;
-  const serviceRefused = job.result.manualDelete?.account === 'service';
   const intro = serviceRefused
-    ? 'The files were copied and checked, and the original was kept. Bosun tried again with the admin account and it was refused too: even that account does not have permission to remove these items.'
-    : 'The files were copied and checked, and the original was kept. Bosun could not delete it because the account this widget uses does not have permission to remove these items (they may belong to another account, such as the administrator).';
+    ? 'The files were copied and checked, and the original was kept. The account this widget uses does not have permission to remove these items, and the admin account could not delete these either.'
+    : refused.length < failed.length
+      ? 'The files were copied and checked, and the original was kept. Bosun could not delete some of these items because the account this widget uses does not have permission to remove them (they may belong to another account, such as the administrator); the others failed for another reason.'
+      : 'The files were copied and checked, and the original was kept. Bosun could not delete it because the account this widget uses does not have permission to remove these items (they may belong to another account, such as the administrator).';
   const parts = [
     intro,
     `${plural(deleted, 'source item')} deleted; ${plural(remaining, 'item')} still there.`,
@@ -301,7 +318,7 @@ export function deleteTrouble(job: TransferView): DeleteTrouble | null {
   if (keptOnPurpose > 0) {
     parts.push(`${plural(keptOnPurpose, 'item')} were also left in place on purpose (a link, a folder that still holds something, or a file that changed since the copy).`);
   }
-  return { permissionDenied: true, deleted, remaining, keptOnPurpose, serviceRefused, message: parts.join(' '), technical: failed };
+  return { permissionDenied: true, deleted, remaining, keptOnPurpose, serviceRefused, retryable, message: parts.join(' '), technical: failed };
 }
 
 export interface TransferResultCard {
@@ -474,10 +491,19 @@ export interface DeleteSourceRetry {
 export function deleteSourceRetry(job: TransferView, canUseServiceAccount: boolean): DeleteSourceRetry | null {
   if (!canUseServiceAccount) return null;
   const trouble = deleteTrouble(job);
-  if (!trouble) return null;
+  // The admin account was refused for everything that remains: the same retry is not offered again.
+  if (!trouble || trouble.serviceRefused) return null;
   const plan = deleteSourcePlan(job);
   if (!plan || plan.scope !== 'verified') return null;
-  return { plan, title: ADMIN_RETRY_TITLE, intro: ADMIN_RETRY_INTRO, confirmLabel: ADMIN_RETRY_LABEL };
+  // Name the refused items the admin account has not tried; the request itself re-derives the same verified set.
+  const wanted = new Set(trouble.retryable);
+  const items = plan.items.filter(rel => wanted.has(rel));
+  return {
+    plan: { ...plan, items: items.length ? items : plan.items },
+    title: ADMIN_RETRY_TITLE,
+    intro: ADMIN_RETRY_INTRO,
+    confirmLabel: ADMIN_RETRY_LABEL,
+  };
 }
 
 /** The request body of `POST /api/transfers/:id/delete-source` for a plan. */

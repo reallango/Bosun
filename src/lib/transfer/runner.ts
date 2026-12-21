@@ -43,6 +43,17 @@ function detailsOf(value: Record<string, unknown>): string {
   return JSON.stringify(value).slice(0, 900);
 }
 
+const depthOf = (rel: string): number => (rel === '' ? 0 : rel.split('/').length);
+
+/**
+ * The delete scripts remove folders in the order they are given, so the deepest come first and the source root `''`
+ * last; otherwise the root is refused as "not empty" before its children are gone and stays behind.
+ */
+const deepestFirst = (dirs: string[]): string[] => [...dirs].sort((a, b) => depthOf(b) - depthOf(a));
+
+/** Delete-step warnings that stop being true once the source is gone. */
+const DELETE_WARNING = /source items could not be deleted|source could not be deleted/i;
+
 async function auditStart(deps: TransferRunnerDeps, record: TransferJobRecord, ip?: string): Promise<void> {
   const details = detailsOf({
     job: record.id, mode: record.mode, conflict: record.conflict,
@@ -250,6 +261,60 @@ export class DeleteSourceError extends Error {
 }
 
 /**
+ * The delete-related part of a result after a manual delete, rebuilt so it names only what really happened: a delete-stage
+ * failure for an item that is now gone is dropped from `failed`, and a delete warning that is no longer true is dropped
+ * from `warnings`. The caller then writes the job's status and message from the rebuilt result.
+ */
+function reconcileDelete(input: {
+  result: TransferResult;
+  attempted: Set<string>;
+  gone: Set<string>;
+  alreadyGone: Set<string>;
+  failed: Array<{ rel: string; reason: string }>;
+  sourceKept: boolean;
+  account: DeleteSourceAccount;
+  mode: 'copy' | 'move';
+  allFiles: TransferFileRef[];
+}): { result: TransferResult; serviceFailed: string[] } {
+  const { result, attempted, gone, alreadyGone, failed, sourceKept, account, mode, allFiles } = input;
+  const copyFailures = (result.failed ?? []).filter(item => item.stage !== 'delete');
+  const keptFailures = (result.failed ?? [])
+    .filter(item => item.stage === 'delete' && !attempted.has(item.rel) && !gone.has(item.rel) && !alreadyGone.has(item.rel));
+  const deleteFailures = [...keptFailures, ...failed.map(item => ({ ...item, stage: 'delete' as const }))];
+  const warnings = (result.warnings ?? []).filter(warning => sourceKept || !DELETE_WARNING.test(warning));
+  // Files deleted from the source, so a move's "N files deleted" count covers the manual delete too.
+  const fileRels = new Set(allFiles.map(file => file.rel));
+  const moved = mode === 'move'
+    ? Array.from(new Set([...(result.deleted ?? []), ...Array.from(gone)])).filter(rel => fileRels.has(rel)).length
+    : result.moved;
+  // The admin account already tried these and could not remove them, so the same retry is not offered again.
+  const serviceFailed = Array.from(new Set([
+    ...(result.manualDelete?.serviceFailed ?? []).filter(rel => !gone.has(rel)),
+    ...(account === 'service' ? failed.map(item => item.rel) : []),
+  ]));
+  return { result: { ...result, moved, failed: [...copyFailures, ...deleteFailures], warnings }, serviceFailed };
+}
+
+/** The success sentence after a manual delete that removed the last source item. */
+function deletedSourceMessage(result: TransferResult, record: TransferJobRecord, account: DeleteSourceAccount): string {
+  const where = result.destinationRoot ?? record.to.dir;
+  const files = `${result.copied} file${result.copied === 1 ? '' : 's'}`;
+  const how = account === 'service' ? 'with the admin account' : 'after a manual retry';
+  return `Copied and verified ${files} (${result.bytesCopied} bytes) to ${where}; the original was deleted ${how}`;
+}
+
+/** The failure sentence after a manual delete that still left something behind: only what really remains is named. */
+function remainingFailureMessage(result: TransferResult): string {
+  const first = result.failed.find(item => item.stage !== 'delete') ?? result.failed[0];
+  if (first) return `Failed: ${first.reason}`;
+  const left = new Set([
+    ...result.deleteFailed.map(item => item.rel),
+    ...result.deleteSkipped.filter(item => !isAlreadyGoneReason(item.reason)).map(item => item.rel),
+  ]).size;
+  return `Failed: the source could not be fully deleted; ${left} item${left === 1 ? ' is' : 's are'} still there`;
+}
+
+/**
  * The explicit manual delete for a finished copy or an un-deleted move. `verified` touches only files whose three hashes
  * agreed; `all` is for a job whose copy failed verification, needs an explicit acknowledgement, and still deletes only
  * manifest items one by one through `deleteVerified` (never recursively).
@@ -293,7 +358,7 @@ export async function deleteTransferSource(
     ? ['', ...manifest.entries.filter(e => e.kind === 'dir').map(e => e.rel)]
     : [];
   let files = allFiles;
-  const dirs = allDirs;
+  const dirs = deepestFirst(allDirs);
   if (opts.scope === 'verified') {
     const verified = new Set(result.verifiedRels ?? []);
     files = allFiles.filter(file => verified.has(file.rel));
@@ -326,24 +391,38 @@ export async function deleteTransferSource(
   // "already gone" means the item is not there any more, so a retry that finds a previously deleted item is not a
   // reason to keep the source marked as kept. Anything else that was skipped is still there on purpose (a link, a
   // folder that holds something, a file that changed), and a failed item is still there.
+  const gone = new Set(deleted);
+  const alreadyGone = new Set(skipped.filter(item => isAlreadyGoneReason(item.reason)).map(item => item.rel));
   const stillThere = skipped.filter(item => !isAlreadyGoneReason(item.reason));
   const complete = !failed.length && !stillThere.length && deleted.length + skipped.length + failed.length === files.length + dirs.length;
   const sourceKept = !(allRequested && complete);
   // A retry replaces this attempt's entries for the items it named, so a file it has just deleted never stays listed as
   // "not deleted" from the attempt before.
   const attempted = new Set([...files.map(file => file.rel), ...dirs]);
+  const reconciled = reconcileDelete({
+    result, attempted, gone, alreadyGone, failed, sourceKept, account, mode: record.mode, allFiles,
+  });
   const updated: TransferResult = {
-    ...result,
+    ...reconciled.result,
     deleted: Array.from(new Set([...(result.deleted ?? []), ...deleted])),
     deleteSkipped: [...(result.deleteSkipped ?? []).filter(item => !attempted.has(item.rel)), ...skipped],
     deleteFailed: [...(result.deleteFailed ?? []).filter(item => !attempted.has(item.rel)), ...failed],
     sourceKept,
-    manualDelete: { scope: opts.scope, account, deleted, skipped, failed, at: deps.now() },
+    manualDelete: { scope: opts.scope, account, deleted, skipped, failed, at: deps.now(), ...(reconciled.serviceFailed.length ? { serviceFailed: reconciled.serviceFailed } : {}) },
     warnings: opts.scope === 'all'
-      ? [...(result.warnings ?? []), 'A manual delete of unverified source items was acknowledged by the caller']
-      : (result.warnings ?? []),
+      ? [...reconciled.result.warnings, 'A manual delete of unverified source items was acknowledged by the caller']
+      : reconciled.result.warnings,
   };
-  await deps.store.setResult(id, updated);
+  // A job whose copy failed is never turned into a success, and a cancelled job keeps its status.
+  let status: 'done' | 'failed' | 'cancelled' = record.status === 'cancelled' ? 'cancelled' : record.status === 'done' ? 'done' : 'failed';
+  let message = record.message ?? '';
+  if (record.status !== 'cancelled' && !sourceKept && updated.verified) {
+    status = 'done';
+    message = deletedSourceMessage(updated, record, account);
+  } else if (record.status === 'failed') {
+    message = remainingFailureMessage(updated);
+  }
+  await deps.store.setOutcome(id, status, updated, message, deps.now());
   const details = detailsOf({
     job: id, scope: opts.scope, account, warning: opts.scope === 'all', deleted: deleted.slice(0, 200),
     skipped: skipped.length, failed: failed.length, sourceKept,

@@ -451,7 +451,9 @@ export class FakePort implements TransferPort {
       this.nodes.delete(found);
       result.deleted.push(file.rel);
     }
-    for (const rel of [...dirs].sort((a, b) => b.split('/').filter(Boolean).length - a.split('/').filter(Boolean).length)) {
+    // The real scripts remove folders in the order they are given, so the caller must send the deepest first; a folder
+    // attempted before its children is refused as "not empty".
+    for (const rel of dirs) {
       const key = rel === '' ? baseKey : toKey(this.join(base, rel));
       const found = this.findKey(key);
       if (!found) { result.skipped.push({ rel, reason: 'not found' }); continue; }
