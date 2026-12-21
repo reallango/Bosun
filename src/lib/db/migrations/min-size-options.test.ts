@@ -8,8 +8,8 @@ describe('the min_size_options migration', () => {
   it('is the newest migration', () => {
     expect(migration).toBeDefined();
     expect(migration!.version).toBe(27);
-    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(42);
-    expect(SCHEMA_VERSION).toBe(42);
+    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(43);
+    expect(SCHEMA_VERSION).toBe(43);
     expect(MIGRATIONS.filter(x => x.version === 27)).toHaveLength(1);
   });
 

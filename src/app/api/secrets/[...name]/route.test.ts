@@ -4,6 +4,7 @@ import { NextRequest, NextResponse } from 'next/server';
 const m = vi.hoisted(() => ({
   auth: vi.fn(),
   update: vi.fn(),
+  share: vi.fn(),
 }));
 
 vi.mock('@/lib/auth/middleware', () => ({
@@ -14,6 +15,7 @@ vi.mock('@/lib/auth/middleware', () => ({
 
 vi.mock('@/lib/secrets/store', () => ({
   updateSecretExpiry: m.update,
+  setSecretGroupShare: m.share,
   deleteSecret: vi.fn(),
   revealSecret: vi.fn(),
 }));
@@ -31,6 +33,7 @@ const request = (body: unknown) => new NextRequest('http://localhost/api/secrets
 beforeEach(() => {
   m.auth.mockReset().mockResolvedValue(auth);
   m.update.mockReset().mockResolvedValue(meta);
+  m.share.mockReset().mockResolvedValue({ ...meta, use_by: 'group', use_group: { id: 'g-lab', name: 'test-lab' } });
 });
 
 describe('PATCH /api/secrets/{name}', () => {
@@ -58,5 +61,16 @@ describe('PATCH /api/secrets/{name}', () => {
     const res = await PATCH(request({ expires_in_hours: 24 }), params(['vm', 'test']));
     expect(res.status).toBe(403);
     expect((await res.json()).error).toMatchObject({ message: 'Not permitted', code: 'FORBIDDEN' });
+  });
+
+  it('shares with a group and stops sharing through the same route', async () => {
+    const shared = await PATCH(request({ use_group: 'test-lab' }), params(['vm', 'test']));
+    expect(shared.status).toBe(200);
+    expect(m.share).toHaveBeenCalledWith('vm/test', 'test-lab', auth, '127.0.0.1');
+    expect(m.update).not.toHaveBeenCalled();
+
+    const unshared = await PATCH(request({ use_group: null }), params(['vm', 'test']));
+    expect(unshared.status).toBe(200);
+    expect(m.share).toHaveBeenLastCalledWith('vm/test', null, auth, '127.0.0.1');
   });
 });

@@ -1272,6 +1272,15 @@ const V42_TRANSFERS: string[] = [
         `INSERT OR IGNORE INTO app_config (key, value, description) VALUES ('${k}', '${v.replace(/'/g, "''")}', '${d.replace(/'/g, "''")}')`),
 ];
 
+// ---- Version 43: share a secret with one permission group ----
+// `use_by` keeps its CHECK ('creator', 'any_with_permission') and a group-shared row stores 'creator', so an older
+// build fails closed (creator only) instead of letting everyone in. The group is checked at every use, so removing a
+// principal from the group takes effect at once.
+const V43_SECRET_GROUP_SHARING: string[] = [
+    `ALTER TABLE secrets ADD COLUMN use_group_id TEXT`,
+    `CREATE INDEX IF NOT EXISTS idx_secrets_use_group ON secrets(use_group_id)`,
+];
+
 export const MIGRATIONS: Migration[] = [
     {
         version: 1,
@@ -1323,6 +1332,7 @@ export const MIGRATIONS: Migration[] = [
     { version: 40, name: 'os_packages', statements: V40_OS_PACKAGES },
     { version: 41, name: 'explicit_default_level', statements: V41_EXPLICIT_DEFAULT_LEVEL },
     { version: 42, name: 'cross_server_transfers', statements: V42_TRANSFERS },
+    { version: 43, name: 'secret_group_sharing', statements: V43_SECRET_GROUP_SHARING },
 ];
 
 /** The schema version this build expects. */

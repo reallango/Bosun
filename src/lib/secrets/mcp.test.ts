@@ -8,9 +8,11 @@ const apiKey: TokenPayload = { userId: 'apikey:key-1', username: 'key', role: 'o
 
 const meta: SecretMeta = {
   name: 'vm/test/one', description: 'test', server_id: 'srv-1', created_by: { type: 'user', id: 'user-1', name: 'alice' },
-  allowed_sinks: ['display.type'], sink_grants: [], use_by: 'creator', max_uses: null, use_count: 0, notify_on_use: false,
+  allowed_sinks: ['display.type'], sink_grants: [], use_by: 'creator', use_group: null, max_uses: null, use_count: 0, notify_on_use: false,
   expires_at: null, expired: false, purge_at: null, created_at: '2026-12-02', updated_at: '2026-12-02', last_used_at: null, length: 20,
 };
+
+const grouped: SecretMeta = { ...meta, use_by: 'group', use_group: { id: 'g-lab', name: 'test-lab' } };
 
 let deps: SecretToolDeps;
 beforeEach(() => {
@@ -19,6 +21,7 @@ beforeEach(() => {
     list: vi.fn(async () => [meta]),
     update: vi.fn(async () => meta),
     remove: vi.fn(async () => meta),
+    share: vi.fn(async () => grouped),
   };
 });
 
@@ -29,8 +32,8 @@ function tool(name: string) {
 }
 
 describe('secret MCP tools', () => {
-  it('exposes generate, list, change expiry and delete', () => {
-    expect(secretTools().map(t => t.name)).toEqual(['secret_generate', 'secret_list', 'secret_update', 'secret_delete']);
+  it('exposes generate, list, change expiry, share with a group and delete', () => {
+    expect(secretTools().map(t => t.name)).toEqual(['secret_generate', 'secret_list', 'secret_update', 'secret_share', 'secret_delete']);
   });
 
   it('generates a handle and never returns a value', async () => {
@@ -47,6 +50,49 @@ describe('secret MCP tools', () => {
     expect(result.isError).toBeUndefined();
     expect(deps.create).toHaveBeenCalledWith(expect.objectContaining({ expiresInHours: 24 }));
     expect(JSON.stringify(result)).not.toContain('Zq7');
+  });
+
+  it('passes use_group through and tells agents that an API key can share only with its own group', async () => {
+    const generate = tool('secret_generate');
+    expect(generate.description).toContain('An API key can share a secret only with a group it belongs to.');
+    expect(generate.inputSchema.properties?.use_group).toMatchObject({ type: 'string' });
+    const result = await callSecretTool({ auth: user }, generate, { name: 'vm/test/one', server_id: 'srv-1', use_group: 'test-lab' }, deps);
+    expect(result.isError).toBeUndefined();
+    expect(deps.create).toHaveBeenCalledWith(expect.objectContaining({ serverId: 'srv-1', useGroup: 'test-lab' }));
+  });
+
+  it('shares and unshares through secret_share, never returning a value', async () => {
+    const share = tool('secret_share');
+    expect(share.title).toBe('Secrets: share with a group');
+    expect(share.description).toContain('An API key can share a secret only with a group it belongs to.');
+    expect(share.inputSchema.required).toEqual(['name', 'group']);
+
+    const shared = await callSecretTool({ auth: user }, share, { name: 'vm/test/one', group: 'test-lab' }, deps);
+    expect(shared.isError).toBeUndefined();
+    expect(deps.share).toHaveBeenCalledWith('vm/test/one', 'test-lab', user, undefined);
+    expect(shared.structuredContent).toMatchObject({ name: 'vm/test/one', use_by: 'group', use_group: { id: 'g-lab', name: 'test-lab' } });
+    expect(shared.content[0].text).toContain('Shared secret vm/test/one with the group test-lab');
+
+    const unshared = await callSecretTool({ auth: user }, share, { name: 'vm/test/one', group: null }, deps);
+    expect(unshared.isError).toBeUndefined();
+    expect(deps.share).toHaveBeenLastCalledWith('vm/test/one', null, user, undefined);
+    expect(unshared.content[0].text).toContain('Stopped sharing secret vm/test/one');
+    expect(JSON.stringify([shared, unshared])).not.toContain('Zq7');
+  });
+
+  it('rejects a missing or invalid group before calling the store', async () => {
+    for (const args of [{ name: 'vm/test/one' }, { name: 'vm/test/one', group: '' }, { name: 'vm/test/one', group: 7 }]) {
+      const result = await callSecretTool({ auth: user }, tool('secret_share'), args as Record<string, unknown>, deps);
+      expect(result.isError).toBe(true);
+    }
+    expect(deps.share).not.toHaveBeenCalled();
+  });
+
+  it('passes a share refusal through as text only', async () => {
+    vi.mocked(deps.share).mockRejectedValue(new Error('An API key can share a secret only with a group it belongs to'));
+    const result = await callSecretTool({ auth: apiKey }, tool('secret_share'), { name: 'vm/test/one', group: 'test-lab' }, deps);
+    expect(result.isError).toBe(true);
+    expect(result.content[0].text).toBe('An API key can share a secret only with a group it belongs to');
   });
 
   it('describes creator and manager delete in the tool description', () => {

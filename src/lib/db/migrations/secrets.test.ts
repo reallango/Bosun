@@ -1,5 +1,31 @@
+import { createRequire } from 'module';
 import { describe, expect, it } from 'vitest';
 import { CORE_TABLES, MIGRATIONS, SCHEMA_VERSION } from './index';
+
+const require = createRequire(import.meta.url);
+/** `node:sqlite` is built in from Node 22.5; on an older Node the executed checks are skipped. */
+const sqlite = (() => {
+  try { return require('node:sqlite') as { DatabaseSync: new (path: string) => any }; } catch { return null; }
+})();
+const DatabaseSync = sqlite?.DatabaseSync;
+const describeIfSqlite = DatabaseSync ? describe : describe.skip;
+
+function open(): any {
+  const db = new DatabaseSync!(':memory:');
+  db.exec('PRAGMA foreign_keys = OFF');
+  return db;
+}
+
+function applyFrom(db: any, fromVersion: number, toVersion: number): void {
+  for (const migration of MIGRATIONS.filter(m => m.version >= fromVersion && m.version <= toVersion)) {
+    for (const statement of migration.statements) db.exec(statement);
+  }
+}
+
+const columns = (db: any, table: string): string[] =>
+  db.prepare(`PRAGMA table_info(${table})`).all().map((row: any) => String(row.name));
+const indexes = (db: any, table: string): string[] =>
+  db.prepare(`PRAGMA index_list(${table})`).all().map((row: any) => String(row.name));
 
 describe('secrets migration', () => {
   const migration = MIGRATIONS.find(m => m.name === 'secrets');
@@ -8,8 +34,8 @@ describe('secrets migration', () => {
   it('is the secrets migration', () => {
     expect(migration).toBeDefined();
     expect(migration!.version).toBe(37);
-    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(42);
-    expect(SCHEMA_VERSION).toBe(42);
+    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(43);
+    expect(SCHEMA_VERSION).toBe(43);
   });
 
   it('adds an optional expiry in V38', () => {
@@ -17,6 +43,16 @@ describe('secrets migration', () => {
     expect(expiry).toBeDefined();
     expect(expiry!.version).toBe(38);
     expect(expiry!.statements.join('\n')).toContain('ALTER TABLE secrets ADD COLUMN expires_at DATETIME');
+  });
+
+  it('adds one optional permission group in V43 without rebuilding the table', () => {
+    const sharing = MIGRATIONS.find(m => m.name === 'secret_group_sharing');
+    expect(sharing).toBeDefined();
+    expect(sharing!.version).toBe(43);
+    const sharingSql = sharing!.statements.join('\n');
+    expect(sharingSql).toContain('ALTER TABLE secrets ADD COLUMN use_group_id TEXT');
+    expect(sharingSql).toContain('CREATE INDEX IF NOT EXISTS idx_secrets_use_group ON secrets(use_group_id)');
+    expect(sharingSql).not.toContain('DROP TABLE');
   });
 
   it('creates the secrets table with encrypted values and a unique name', () => {
@@ -28,7 +64,7 @@ describe('secrets migration', () => {
     expect(CORE_TABLES).toContain('secrets');
   });
 
-  it('stores the use policy on the row', () => {
+  it('stores the use policy on the row and keeps the use_by CHECK', () => {
     expect(sql).toContain("allowed_sinks TEXT NOT NULL DEFAULT '[\"display.type\"]'");
     expect(sql).toContain("use_by TEXT NOT NULL DEFAULT 'creator' CHECK (use_by IN ('creator', 'any_with_permission'))");
     expect(sql).toContain('max_uses INTEGER');
@@ -42,5 +78,36 @@ describe('secrets migration', () => {
     expect(sql).toContain("outcome TEXT NOT NULL CHECK (outcome IN ('success', 'denied'))");
     expect(sql).toContain('idx_secret_uses_secret_time');
     expect(CORE_TABLES).toContain('secret_uses');
+  });
+});
+
+describeIfSqlite('V43 secret_group_sharing migration', () => {
+  it('adds the column and index to a fresh database', () => {
+    const db = open();
+    applyFrom(db, 1, 43);
+    expect(columns(db, 'secrets')).toContain('use_group_id');
+    expect(indexes(db, 'secrets')).toContain('idx_secrets_use_group');
+    expect(db.prepare("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'secrets'").get().sql)
+      .toContain("use_by IN ('creator', 'any_with_permission')");
+    db.close();
+  });
+
+  it('adds the column to a database migrated from V42 and keeps existing rows creator-only', () => {
+    const db = open();
+    applyFrom(db, 1, 42);
+    expect(columns(db, 'secrets')).not.toContain('use_group_id');
+    db.exec("INSERT INTO servers (id, name, hostname, ssh_user, platform) VALUES ('srv-1', 'one', 'one.test', 'root', 'linux')");
+    db.exec(`INSERT INTO secrets (id, name, value_enc, created_by, use_by)
+      VALUES ('s1', 'old/one', 'enc', '{"type":"user","id":"u1","name":"alice"}', 'creator')`);
+
+    applyFrom(db, 43, 43);
+
+    expect(columns(db, 'secrets')).toContain('use_group_id');
+    expect(indexes(db, 'secrets')).toContain('idx_secrets_use_group');
+    expect(db.prepare('SELECT name, use_by, use_group_id FROM secrets').all()).toEqual([
+      { name: 'old/one', use_by: 'creator', use_group_id: null },
+    ]);
+    expect(() => db.exec("UPDATE secrets SET use_by = 'group' WHERE id = 's1'")).toThrow(/CHECK constraint failed/);
+    db.close();
   });
 });

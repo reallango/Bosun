@@ -653,7 +653,7 @@ Tools:
 - **Destructive or high-risk tools require `confirm: true`** with a short confirmation text, exactly like the
   existing widget action tools. A package secret can be set through `widget_package_secret_set`, but no tool ever
   returns a secret's value (the REST route does not either).
-- **Secret handles.** `secret_generate(name, server_id?, length?, charset?, max_uses?, notify_on_use?, expires_in_hours?)`
+- **Secret handles.** `secret_generate(name, server_id?, use_group?, length?, charset?, max_uses?, notify_on_use?, expires_in_hours?)`
   creates an encrypted secret and returns only `{ handle: "secret:<name>", name, length }`; the value is never in a
   request, response or log. `secret_list` returns names, policy and expiry state. `secret_delete` needs `confirm: true`.
   The principal that created a secret can delete or change it with `secrets.use` for its scope, and `secrets.manage`
@@ -662,12 +662,15 @@ Tools:
   create sets an expiry. An expired secret is refused at once with reason `expired`, but is kept for a 7-day grace
   period and listed with `expired: true` and `purge_at`; after the grace period the next listing removes it and audits
   `secret.expire` (with `grace_days`). Extending or removing the expiry during the grace period restores the secret.
-  Use the handle as `display_type`'s `secret` argument (pass exactly one of `text` and `secret`): Bosun resolves it
+  `secret_share` (or `PATCH /api/secrets/{name}` with `use_group`) shares a server-limited secret with one permission
+  group, and `use_group: null` stops sharing; every member of the group may then use it on the same terms as the
+  creator, and an API key can share only with a group it belongs to. Use the handle as `display_type`'s `secret`
+  argument (pass exactly one of `text` and `secret`): Bosun resolves it
   server-side and types it, auditing `display.input` as
   `typed secret <name> (<n> characters)`. The tool result never contains the value or its characters, and a driver
   error is reduced to "the secret could not be typed". By default only the creator may use a secret; an API key must
   pass `server_id`, and a secret a person creates under **Settings → Secrets** is usable by an API key only after
-  they tick *Allow AI/API-key use* and pick that server. Every use is audited (`secret.use`), capped (5/minute,
+  they tick *Allow AI/API-key use* and pick that server, or share it with a group the key belongs to. Every use is audited (`secret.use`), capped (5/minute,
   30/hour, plus optional `max_uses`) and can notify the creator; refused uses are audited as `secret.use_denied`, and
   repeated refusals raise an admin notification. The approved sinks are typing into a VM console (`display.type`) and
   answering a password prompt in an MCP terminal session (`terminal.send`, below). Widget action

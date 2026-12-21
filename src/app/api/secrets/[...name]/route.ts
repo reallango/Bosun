@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { clientIp, requireAuth, requireUserSession } from '@/lib/auth/middleware';
 import { fail, failFrom, ok } from '@/lib/api/response';
-import { deleteSecret, revealSecret, setSecretSinkGrant, updateSecretExpiry } from '@/lib/secrets/store';
+import { deleteSecret, revealSecret, setSecretGroupShare, setSecretSinkGrant, updateSecretExpiry } from '@/lib/secrets/store';
 
 /** A catch-all: a secret name may contain slashes (`vm/test-win11/bosun-test`). */
 function secretName(params: { name?: string[] }): string {
@@ -32,11 +32,22 @@ export async function DELETE(request: NextRequest, { params }: { params: Promise
  *
  * The same route grants or revokes a time-limited sink: `{ grant_sink, hours }` (1..24) or `{ revoke_sink }`. Only a signed-in
  * person with `secrets.manage` may; an API key is refused.
+ *
+ * `{ use_group: "<name or id>" }` shares the secret with one permission group, and `{ use_group: null }` stops sharing.
+ * The creator with `secrets.use`, or anyone with `secrets.manage`, may do it; an API key must belong to the group.
  */
 export async function PATCH(request: NextRequest, { params }: { params: Promise<{ name: string[] }> }) {
   const auth = await requireAuth(request);
   if (auth instanceof NextResponse) return auth;
   const body = await request.json().catch(() => null) as Record<string, unknown> | null;
+  if (body && Object.prototype.hasOwnProperty.call(body, 'use_group')) {
+    try {
+      const name = secretName(await params);
+      return ok(await setSecretGroupShare(name, body.use_group, auth, clientIp(request) ?? undefined));
+    } catch (error) {
+      return failFrom(error);
+    }
+  }
   // `{ grant_sink: "terminal.send", hours: 1 }` or `{ revoke_sink: "terminal.send" }`: a person with secrets.manage only.
   if (body && (body.grant_sink !== undefined || body.revoke_sink !== undefined)) {
     try {

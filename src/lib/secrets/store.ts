@@ -15,6 +15,7 @@ import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
 import { decrypt, encrypt } from '@/lib/crypto/keys';
 import { getMasterKey } from '@/lib/secrets';
 import { hasPermission } from '@/lib/permissions/authorize';
+import { principalOf } from '@/lib/permissions/effective';
 import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { notify } from '@/lib/notifications/store';
 import type { TokenPayload } from '@/lib/auth/jwt';
@@ -75,7 +76,9 @@ export const SECRET_RATE_PER_HOUR = 30;
 export const SECRET_DENIAL_ALERT_AFTER = 3;
 export const SECRET_DENIAL_WINDOW_MS = 10 * 60_000;
 
-export type SecretUseBy = 'creator' | 'any_with_permission';
+export type SecretStoredUseBy = 'creator' | 'any_with_permission';
+/** What the API reports. A group-shared row stores `creator` but is reported as `group`. */
+export type SecretUseBy = SecretStoredUseBy | 'group';
 
 export interface SecretPrincipal {
   type: 'user' | 'api_key';
@@ -91,7 +94,9 @@ export interface SecretRecord {
   serverId: string | null;
   createdBy: SecretPrincipal | null;
   allowedSinks: string[];
-  useBy: SecretUseBy;
+  useBy: SecretStoredUseBy;
+  /** The one permission group this secret is shared with, or null for creator-only/any-with-permission. */
+  useGroupId: string | null;
   maxUses: number | null;
   useCount: number;
   notifyOnUse: boolean;
@@ -110,6 +115,8 @@ export interface SecretMeta {
   /** Time-limited grants in force (for example `terminal.send`), each with the moment it runs out. */
   sink_grants: SinkGrant[];
   use_by: SecretUseBy;
+  /** The group this secret is shared with; `name` is null once the group is gone. */
+  use_group: { id: string; name: string | null } | null;
   max_uses: number | null;
   use_count: number;
   notify_on_use: boolean;
@@ -149,13 +156,15 @@ export interface CreateSecretOptions {
   serverId?: unknown;
   description?: unknown;
   useBy?: unknown;
+  /** A permission group name or id. Implies group sharing; only one group per secret. */
+  useGroup?: unknown;
   maxUses?: unknown;
   notifyOnUse?: unknown;
   /** Optional lifetime in hours (1..8760). Omit for a secret that does not expire. */
   expiresInHours?: unknown;
 }
 
-const SELECT_COLUMNS = `id, name, value_enc, description, server_id, created_by, allowed_sinks, use_by,
+const SELECT_COLUMNS = `id, name, value_enc, description, server_id, created_by, allowed_sinks, use_by, use_group_id,
   max_uses, use_count, notify_on_use, expires_at, created_at, updated_at, last_used_at`;
 
 function masterKey(): string {
@@ -202,6 +211,7 @@ function rowToRecord(row: Record<string, unknown>): SecretRecord {
     createdBy: parseCreatedBy(row.created_by),
     allowedSinks: parseSinks(row.allowed_sinks),
     useBy: row.use_by === 'any_with_permission' ? 'any_with_permission' : 'creator',
+    useGroupId: row.use_group_id === null || row.use_group_id === undefined ? null : String(row.use_group_id),
     maxUses: row.max_uses === null || row.max_uses === undefined ? null : Number(row.max_uses),
     useCount: Number(row.use_count ?? 0),
     notifyOnUse: Number(row.notify_on_use ?? 0) === 1,
@@ -216,7 +226,30 @@ function lengthOf(valueEnc: string): number | null {
   try { return decrypt(valueEnc, masterKey()).length; } catch { return null; }
 }
 
-function metaOf(record: SecretRecord, length: number | null): SecretMeta {
+/** The group's name, or null when the group is gone or unreadable. A display lookup never blocks a list. */
+async function groupNameOf(groupId: string): Promise<string | null> {
+  try {
+    const r = await rqlite.query('SELECT name FROM permission_groups WHERE id = ?', [groupId]);
+    const name = r.values?.[0]?.[0];
+    return name === null || name === undefined ? null : String(name);
+  } catch {
+    return null;
+  }
+}
+
+async function groupNames(ids: string[]): Promise<Map<string, string>> {
+  const unique = Array.from(new Set(ids));
+  if (!unique.length) return new Map();
+  const r = await rqlite.query(
+    `SELECT id, name FROM permission_groups WHERE id IN (${unique.map(() => '?').join(',')})`, unique,
+  );
+  return new Map(rowsToObjects(r).map(row => [String(row.id), String(row.name)]));
+}
+
+async function metaOf(record: SecretRecord, length: number | null, groupName?: string | null): Promise<SecretMeta> {
+  const useGroup = record.useGroupId
+    ? { id: record.useGroupId, name: groupName === undefined ? await groupNameOf(record.useGroupId) : groupName }
+    : null;
   return {
     name: record.name,
     description: record.description,
@@ -224,7 +257,8 @@ function metaOf(record: SecretRecord, length: number | null): SecretMeta {
     created_by: record.createdBy,
     allowed_sinks: effectiveSinks(record.allowedSinks),
     sink_grants: activeSinkGrants(record.allowedSinks),
-    use_by: record.useBy,
+    use_by: useGroup ? 'group' : record.useBy,
+    use_group: useGroup,
     max_uses: record.maxUses,
     use_count: record.useCount,
     notify_on_use: record.notifyOnUse,
@@ -246,6 +280,60 @@ async function fetchSecret(name: string): Promise<SecretRecord | null> {
 
 function samePrincipal(a: SecretPrincipal | null, b: SecretPrincipal): boolean {
   return !!a && a.type === b.type && a.id === b.id;
+}
+
+/**
+ * The real id of the calling principal for a membership table. `principalInfo` stores an API key as `apikey:<id>`,
+ * while `api_key_groups` uses the key id itself (as `principalOf` does), so never pass one for the other.
+ */
+function membershipOf(principal: TokenPayload): { table: 'user_groups' | 'api_key_groups'; column: string; id: string } {
+  const isKey = principal.authType === 'api_key' || String(principal.userId).startsWith('apikey:');
+  if (!isKey) return { table: 'user_groups', column: 'user_id', id: principalOf(principal).id };
+  const id = principal.apiKeyId || String(principal.userId).replace(/^apikey:/, '');
+  return { table: 'api_key_groups', column: 'api_key_id', id };
+}
+
+/** Is the caller in the group, and does the group still exist? Any read error means no: fail closed. */
+async function isGroupMember(groupId: string, principal: TokenPayload): Promise<boolean> {
+  try {
+    const m = membershipOf(principal);
+    const r = await rqlite.query(
+      `SELECT 1 FROM ${m.table} m JOIN permission_groups g ON g.id = m.group_id WHERE m.${m.column} = ? AND m.group_id = ?`,
+      [m.id, groupId],
+    );
+    return !!r.values?.length;
+  } catch {
+    return false;
+  }
+}
+
+/** Resolve a group by id first, then by name. An unknown group is a validation error (never a silent no-op). */
+async function resolveGroupRef(ref: string): Promise<{ id: string; name: string }> {
+  for (const [sql, params] of [
+    ['SELECT id, name FROM permission_groups WHERE id = ?', [ref]],
+    ['SELECT id, name FROM permission_groups WHERE name = ?', [ref]],
+  ] as const) {
+    const row = rowsToObjects(await rqlite.query(sql, [...params]))[0];
+    if (row) return { id: String(row.id), name: String(row.name) };
+  }
+  throw new SecretError(`Unknown permission group: "${ref}"`, 400, 'VALIDATION');
+}
+
+/**
+ * Who may share with a group: a signed-in user who is a member or holds `secrets.manage`; an API key only when it is
+ * itself a member and holds `secrets.use` on the secret's server.
+ */
+async function requireGroupSharePermission(groupId: string, principal: TokenPayload, serverId: string, canManage?: boolean): Promise<void> {
+  if (principalInfo(principal).type === 'api_key') {
+    if (!(await isGroupMember(groupId, principal))) {
+      throw new SecretError('An API key can share a secret only with a group it belongs to', 403, 'FORBIDDEN');
+    }
+    await requireSecretPermission(principal, 'secrets.use', serverId);
+    return;
+  }
+  if (await isGroupMember(groupId, principal)) return;
+  if (canManage ?? await hasPermission(principal, 'secrets.manage', serverId)) return;
+  throw new SecretError('Only a member of the group, or someone with "Manage and reveal secrets", can share a secret with it', 403, 'FORBIDDEN');
 }
 
 async function requireSecretPermission(principal: TokenPayload, permission: string, serverId: string | null): Promise<void> {
@@ -350,13 +438,34 @@ function serverIdOf(value: unknown): string | null {
   return value;
 }
 
-function parseUsePolicy(value: unknown, principal: SecretPrincipal): SecretUseBy {
-  if (value === undefined || value === null || value === '') return 'creator';
-  if (value !== 'creator' && value !== 'any_with_permission') throw new SecretError('use_by must be "creator" or "any_with_permission"');
-  if (value === 'any_with_permission' && principal.type === 'api_key') {
-    throw new SecretError('Only a signed-in user can let other principals use a secret', 403, 'FORBIDDEN');
+interface UsePolicy { useBy: SecretStoredUseBy; groupId: string | null }
+
+function groupRefOf(value: unknown): string | null {
+  if (value === undefined || value === null || value === '') return null;
+  if (typeof value !== 'string') throw new SecretError('use_group must be a permission group name or id');
+  return value.trim() || null;
+}
+
+async function parseUsePolicy(
+  value: unknown, useGroup: unknown, principal: TokenPayload, serverId: string | null,
+): Promise<UsePolicy> {
+  const groupRef = groupRefOf(useGroup);
+  if (value !== undefined && value !== null && value !== '' && value !== 'creator' && value !== 'any_with_permission' && value !== 'group') {
+    throw new SecretError('use_by must be "creator", "any_with_permission" or "group"');
   }
-  return value;
+  if (value === 'any_with_permission') {
+    if (groupRef) throw new SecretError('use_group cannot be combined with use_by "any_with_permission"');
+    if (principalInfo(principal).type === 'api_key') {
+      throw new SecretError('Only a signed-in user can let other principals use a secret', 403, 'FORBIDDEN');
+    }
+    return { useBy: 'any_with_permission', groupId: null };
+  }
+  if (value === 'group' && !groupRef) throw new SecretError('use_group is required when use_by is "group"');
+  if (!groupRef) return { useBy: 'creator', groupId: null };
+  if (!serverId) throw new SecretError('A secret shared with a group must be limited to a server');
+  const group = await resolveGroupRef(groupRef);
+  await requireGroupSharePermission(group.id, principal, serverId);
+  return { useBy: 'creator', groupId: group.id };
 }
 
 function maxUsesOf(value: unknown): number | null {
@@ -465,12 +574,12 @@ export async function createSecret(options: CreateSecretOptions): Promise<Secret
   const name = checkSecretName(options.name);
   const serverId = serverIdOf(options.serverId);
   const description = descriptionOf(options.description);
-  const useBy = parseUsePolicy(options.useBy, principal);
+  const policy = await parseUsePolicy(options.useBy, options.useGroup, options.principal, serverId);
   const maxUses = maxUsesOf(options.maxUses);
   const notifyOnUse = options.notifyOnUse === true;
   const expiresInHours = expiresInHoursOf(options.expiresInHours);
   const expiresAt = expiresInHours === null ? null : sqlTimestamp(Date.now() + expiresInHours * 3_600_000);
-  if (useBy === 'any_with_permission' && !serverId) {
+  if (policy.useBy === 'any_with_permission' && !serverId) {
     throw new SecretError('A secret that other principals may use must be limited to a server');
   }
   if (serverId) {
@@ -487,10 +596,10 @@ export async function createSecret(options: CreateSecretOptions): Promise<Secret
   const id = crypto.randomUUID();
   try {
     await rqlite.execute(
-      `INSERT INTO secrets (id, name, value_enc, description, server_id, created_by, allowed_sinks, use_by, max_uses, use_count, notify_on_use, expires_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)`,
+      `INSERT INTO secrets (id, name, value_enc, description, server_id, created_by, allowed_sinks, use_by, max_uses, use_count, notify_on_use, expires_at, use_group_id)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?)`,
       [id, name, encrypt(value, masterKey()), description, serverId, JSON.stringify(principal),
-        JSON.stringify([...DEFAULT_SECRET_SINKS]), useBy, maxUses, notifyOnUse ? 1 : 0, expiresAt],
+        JSON.stringify([...DEFAULT_SECRET_SINKS]), policy.useBy, maxUses, notifyOnUse ? 1 : 0, expiresAt, policy.groupId],
     );
   } catch (err) {
     if (/unique|constraint/i.test(err instanceof Error ? err.message : String(err))) {
@@ -501,13 +610,14 @@ export async function createSecret(options: CreateSecretOptions): Promise<Secret
   await logAudit({
     userId: principal.id, serverId: serverId ?? undefined,
     action: generated ? AuditActions.SECRET_GENERATE : AuditActions.SECRET_CREATE, status: 'success',
-    details: auditDetails({ name, server_id: serverId, use_by: useBy, length: value.length, expires_at: isoTimestamp(expiresAt) }),
+    details: auditDetails({ name, server_id: serverId, use_by: policy.useBy, use_group_id: policy.groupId, length: value.length, expires_at: isoTimestamp(expiresAt) }),
     ...(options.ip ? { ipAddress: options.ip } : {}),
   });
   const record = await fetchSecret(name);
   return metaOf(record ?? {
     id, name, valueEnc: '', description, serverId, createdBy: principal, allowedSinks: [...DEFAULT_SECRET_SINKS],
-    useBy, maxUses, useCount: 0, notifyOnUse, expiresAt, createdAt: '', updatedAt: '', lastUsedAt: null,
+    useBy: policy.useBy, useGroupId: policy.groupId, maxUses, useCount: 0, notifyOnUse, expiresAt,
+    createdAt: '', updatedAt: '', lastUsedAt: null,
   }, value.length);
 }
 
@@ -515,6 +625,7 @@ export async function createSecret(options: CreateSecretOptions): Promise<Secret
 export async function listSecrets(principal: TokenPayload): Promise<SecretMeta[]> {
   await purgeExpiredSecrets();
   const rows = rowsToObjects(await rqlite.query(`SELECT ${SELECT_COLUMNS} FROM secrets ORDER BY name COLLATE NOCASE`));
+  const names = await groupNames(rows.map(row => String(row.use_group_id ?? '')).filter(Boolean));
   const out: SecretMeta[] = [];
   for (const row of rows) {
     const record = rowToRecord(row);
@@ -522,7 +633,7 @@ export async function listSecrets(principal: TokenPayload): Promise<SecretMeta[]
     const allowed = principal.role === 'admin'
       || await hasPermission(principal, 'secrets.use', serverId ?? undefined)
       || await hasPermission(principal, 'secrets.manage', serverId ?? undefined);
-    if (allowed) out.push(metaOf(record, lengthOf(record.valueEnc)));
+    if (allowed) out.push(await metaOf(record, lengthOf(record.valueEnc), record.useGroupId ? names.get(record.useGroupId) ?? null : null));
   }
   return out;
 }
@@ -578,6 +689,48 @@ export async function updateSecretExpiry(name: unknown, expiresInHours: unknown,
   });
   const updated = await fetchSecret(record.name);
   return metaOf(updated ?? { ...record, expiresAt: newExpiresAt }, length);
+}
+
+/**
+ * Share a secret with one permission group, or stop sharing it (group null). The creator with `secrets.use` on the
+ * secret's scope, or anyone with `secrets.manage`, may do it. A non-manager must obey the create rule: a user must be
+ * in the group, an API key must be in the group and hold `secrets.use` on the server. Group sharing needs a
+ * server-limited secret. Audited as `secret.update` with the old and new group ids, never the value.
+ */
+export async function setSecretGroupShare(
+  name: unknown, group: unknown, principal: TokenPayload, ip?: string,
+): Promise<SecretMeta> {
+  const record = await fetchSecret(parseSecretRef(name));
+  if (!record) throw new SecretError('Secret not found', 404, 'NOT_FOUND');
+  const caller = principalInfo(principal);
+  const isCreator = samePrincipal(record.createdBy, caller) && await hasPermission(principal, 'secrets.use', record.serverId ?? undefined);
+  const canManage = await hasPermission(principal, 'secrets.manage', record.serverId ?? undefined);
+  if (!isCreator && !canManage) await requireSecretPermission(principal, 'secrets.manage', record.serverId);
+  const changedAs: 'creator' | 'manager' = isCreator ? 'creator' : 'manager';
+
+  const groupRef = group === undefined ? null : groupRefOf(group);
+  let groupId: string | null = null;
+  if (groupRef !== null) {
+    if (!record.serverId) throw new SecretError('A secret shared with a group must be limited to a server');
+    const resolved = await resolveGroupRef(groupRef);
+    await requireGroupSharePermission(resolved.id, principal, record.serverId, canManage);
+    groupId = resolved.id;
+  }
+
+  // A group-shared row keeps use_by 'creator', so an older build fails closed (creator only).
+  await rqlite.execute(
+    "UPDATE secrets SET use_group_id = ?, use_by = CASE WHEN ? IS NULL THEN use_by ELSE 'creator' END, updated_at = CURRENT_TIMESTAMP WHERE id = ?",
+    [groupId, groupId, record.id],
+  );
+  await logAudit({
+    userId: principal.userId, serverId: record.serverId ?? undefined, action: AuditActions.SECRET_UPDATE, status: 'success',
+    details: auditDetails({
+      name: record.name, old_use_group_id: record.useGroupId, new_use_group_id: groupId, principal: caller, as: changedAs,
+    }),
+    ...(ip ? { ipAddress: ip } : {}),
+  });
+  const updated = await fetchSecret(record.name);
+  return metaOf(updated ?? { ...record, useGroupId: groupId, useBy: groupId ? 'creator' : record.useBy }, lengthOf(record.valueEnc));
 }
 
 /**
@@ -651,8 +804,15 @@ export async function resolveSecretRef(ref: unknown, options: SecretUseOptions):
   if (isExpired(record)) {
     return deny(record, options, principal, 'expired', 'This secret has expired. Create a new one.');
   }
-  if (record.useBy === 'creator' && !samePrincipal(record.createdBy, principal)) {
-    return deny(record, options, principal, 'principal', 'Only the principal that created this secret may use it.');
+  if (!samePrincipal(record.createdBy, principal)) {
+    if (record.useGroupId) {
+      // Membership is read on every use, so removing a principal from the group applies at once.
+      if (!(await isGroupMember(record.useGroupId, options.principal))) {
+        return deny(record, options, principal, 'group', 'This secret is shared with a permission group you are not in.');
+      }
+    } else if (record.useBy === 'creator') {
+      return deny(record, options, principal, 'principal', 'Only the principal that created this secret may use it.');
+    }
   }
   if (principal.type === 'api_key' && !record.serverId) {
     return deny(record, options, principal, 'server_required', 'An API key can only use a secret that is limited to a server.');

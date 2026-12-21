@@ -6,6 +6,7 @@
  */
 import crypto from 'crypto';
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
+import { logAudit, AuditActions } from '@/lib/audit/logger';
 import type { Grant } from './evaluate';
 import type { GroupInput, ServerGroupInput } from './validate';
 import { invalidatePermissionCache, toResource } from './store';
@@ -136,12 +137,21 @@ export async function updateGroup(id: string, input: GroupInput): Promise<boolea
 export async function deleteGroup(id: string): Promise<boolean> {
   const exists = await rqlite.query('SELECT 1 FROM permission_groups WHERE id = ?', [id]);
   if (!exists.values?.length) return false;
-  await rqlite.executeBatch([
+  // Secrets shared with this group become creator-only again in the same transaction. Their use_by is already
+  // 'creator', so clearing the group is all that is needed (and an older build reads them safely).
+  const [unshared] = await rqlite.executeBatch([
+    { sql: 'UPDATE secrets SET use_group_id = NULL, updated_at = CURRENT_TIMESTAMP WHERE use_group_id = ?', params: [id] },
     { sql: 'DELETE FROM permission_grants WHERE group_id = ?', params: [id] },
     { sql: 'DELETE FROM user_groups WHERE group_id = ?', params: [id] },
     { sql: 'DELETE FROM api_key_groups WHERE group_id = ?', params: [id] },
     { sql: 'DELETE FROM permission_groups WHERE id = ?', params: [id] },
   ], { transaction: true });
+  if (unshared?.rows_affected) {
+    await logAudit({
+      action: AuditActions.SECRET_UPDATE, status: 'success',
+      details: JSON.stringify({ use_group_id: id, secrets_unshared: unshared.rows_affected }),
+    });
+  }
   invalidatePermissionCache();
   return true;
 }

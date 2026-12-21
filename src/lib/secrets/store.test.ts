@@ -6,7 +6,7 @@ import { logAudit, AuditActions } from '@/lib/audit/logger';
 import { notify } from '@/lib/notifications/store';
 import { decrypt } from '@/lib/crypto/keys';
 import {
-  SECRET_RATE_PER_HOUR, SECRET_RATE_PER_MINUTE, SECRET_SINKS, SecretError, setSecretSinkGrant,
+  SECRET_RATE_PER_HOUR, SECRET_RATE_PER_MINUTE, SECRET_SINKS, SecretError, setSecretGroupShare, setSecretSinkGrant,
   createSecret, deleteSecret, isSecretSink, isoTimestamp, listSecrets, resolveSecretRef, revealSecret, updateSecretExpiry,
 } from './store';
 
@@ -30,12 +30,18 @@ const bell = vi.mocked(notify);
 
 interface Row {
   id: string; name: string; value_enc: string; description: string | null; server_id: string | null;
-  created_by: string; allowed_sinks: string; use_by: string; max_uses: number | null; use_count: number;
+  created_by: string; allowed_sinks: string; use_by: string; use_group_id: string | null;
+  max_uses: number | null; use_count: number;
   notify_on_use: number; expires_at: string | null; created_at: string; updated_at: string; last_used_at: string | null;
 }
 interface UseRow { id: string; secret_id: string; used_at: number; sink: string; server_id: string | null; target: string | null; principal: string; outcome: string; reason: string | null }
 
-const db = { secrets: [] as Row[], uses: [] as UseRow[], servers: new Set(['srv-1', 'srv-2']) };
+const db = {
+  secrets: [] as Row[], uses: [] as UseRow[], servers: new Set(['srv-1', 'srv-2']),
+  groups: [] as Array<{ id: string; name: string }>,
+  userGroups: [] as Array<{ user_id: string; group_id: string }>,
+  keyGroups: [] as Array<{ api_key_id: string; group_id: string }>,
+};
 
 function token(role: string, userId: string, authType?: 'session' | 'api_key'): TokenPayload {
   return { userId, username: userId, role, authType };
@@ -49,12 +55,37 @@ const isoTime = (ms: number) => `${new Date(ms).toISOString().slice(0, 19)}Z`;
 beforeEach(() => {
   db.secrets.length = 0;
   db.uses.length = 0;
+  db.groups.length = 0;
+  db.userGroups.length = 0;
+  db.keyGroups.length = 0;
   vi.clearAllMocks();
   permission.mockImplementation(async (p, perm) => p.role === 'admin' || (perm === 'secrets.use' || perm === 'secrets.manage'));
   query.mockImplementation(async (sql: string, params?: unknown[]): Promise<any> => {
     const p = params ?? [];
     if (sql.includes('FROM servers WHERE id = ?')) {
       return { values: db.servers.has(String(p[0])) ? [[p[0]]] : [] };
+    }
+    if (sql.includes('SELECT name FROM permission_groups WHERE id = ?')) {
+      const g = db.groups.find(x => x.id === p[0]);
+      return { values: g ? [[g.name]] : [] };
+    }
+    if (sql.includes('FROM permission_groups WHERE id = ?')) {
+      return { rows: db.groups.filter(g => g.id === p[0]) };
+    }
+    if (sql.includes('FROM permission_groups WHERE name = ?')) {
+      return { rows: db.groups.filter(g => g.name === p[0]) };
+    }
+    if (sql.includes('FROM permission_groups WHERE id IN')) {
+      const ids = new Set(p.map(String));
+      return { rows: db.groups.filter(g => ids.has(g.id)) };
+    }
+    if (sql.includes('FROM user_groups')) {
+      const hit = db.groups.some(g => g.id === p[1]) && db.userGroups.some(m => m.user_id === p[0] && m.group_id === p[1]);
+      return { values: hit ? [[1]] : [] };
+    }
+    if (sql.includes('FROM api_key_groups')) {
+      const hit = db.groups.some(g => g.id === p[1]) && db.keyGroups.some(m => m.api_key_id === p[0] && m.group_id === p[1]);
+      return { values: hit ? [[1]] : [] };
     }
     if (sql.includes('FROM secrets WHERE name = ?')) {
       return { rows: db.secrets.filter(r => r.name === p[0]) };
@@ -80,8 +111,17 @@ beforeEach(() => {
         id: String(p[0]), name: String(p[1]), value_enc: String(p[2]), description: p[3] as string | null,
         server_id: p[4] as string | null, created_by: String(p[5]), allowed_sinks: String(p[6]), use_by: String(p[7]),
         max_uses: p[8] as number | null, use_count: 0, notify_on_use: Number(p[9]), expires_at: p[10] as string | null,
+        use_group_id: p[11] as string | null,
         created_at: '2026-12-02 00:00:00', updated_at: '2026-12-02 00:00:00', last_used_at: null,
       });
+      return { rows_affected: 1 };
+    }
+    if (sql.includes('UPDATE secrets SET use_group_id')) {
+      const row = db.secrets.find(r => r.id === p[2]);
+      if (!row) return { rows_affected: 0 };
+      row.use_group_id = p[0] as string | null;
+      if (p[1] !== null && p[1] !== undefined) row.use_by = 'creator';
+      row.updated_at = '2026-12-02 00:00:03';
       return { rows_affected: 1 };
     }
     if (sql.includes('UPDATE secrets SET allowed_sinks')) {
@@ -451,6 +491,141 @@ describe('permissions and reveal', () => {
     permission.mockImplementation(async (_p, perm) => perm === 'secrets.manage');
     await deleteSecret('managed/own', otherUser);
     expect(auditCalls(AuditActions.SECRET_DELETE)[0].details).toContain('"deleted_as":"manager"');
+  });
+});
+
+describe('group sharing', () => {
+  const lab = { id: 'g-lab', name: 'test-lab' };
+  const secret = (extra: Partial<Parameters<typeof createSecret>[0]> = {}) =>
+    createSecret({ principal: user, name: 'group/one', value: 'Zq7!group-value', serverId: 'srv-1', useGroup: lab.name, ...extra });
+
+  it('stores the group but keeps use_by creator, and reports use_by group with the group name', async () => {
+    db.groups.push(lab);
+    const meta = await secret();
+    expect(db.secrets[0].use_by).toBe('creator');
+    expect(db.secrets[0].use_group_id).toBe(lab.id);
+    expect(meta.use_by).toBe('group');
+    expect(meta.use_group).toEqual({ id: lab.id, name: lab.name });
+    expect(JSON.stringify(meta)).not.toContain('Zq7!group-value');
+    const entry = auditCalls(AuditActions.SECRET_CREATE)[0];
+    expect(entry.details).toContain(`"use_group_id":"${lab.id}"`);
+    expect(entry.details).not.toContain('Zq7!group-value');
+  });
+
+  it('lets a group member use it, and the creator too', async () => {
+    db.groups.push(lab);
+    await secret();
+    db.userGroups.push({ user_id: 'user-2', group_id: lab.id });
+    await expect(resolveSecretRef('group/one', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: otherUser }))
+      .resolves.toMatchObject({ value: 'Zq7!group-value' });
+    await expect(resolveSecretRef('group/one', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: user }))
+      .resolves.toMatchObject({ value: 'Zq7!group-value' });
+  });
+
+  it('lets an API key that is in the group use it', async () => {
+    db.groups.push(lab);
+    await secret();
+    db.keyGroups.push({ api_key_id: 'key-1', group_id: lab.id });
+    await expect(resolveSecretRef('group/one', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: apiKey }))
+      .resolves.toMatchObject({ value: 'Zq7!group-value' });
+  });
+
+  it('refuses a non-member with reason group and audits it', async () => {
+    db.groups.push(lab);
+    await secret();
+    const err = await resolveSecretRef('group/one', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: otherUser }).catch(e => e);
+    expect(err).toMatchObject({ status: 403 });
+    expect(err.message).toContain('group');
+    expect(db.uses.at(-1)?.reason).toBe('group');
+    expect(auditCalls(AuditActions.SECRET_USE_DENIED).at(-1)?.details).toContain('"reason":"group"');
+    expect(err.message).not.toContain('Zq7!group-value');
+  });
+
+  it('refuses at once after membership is removed', async () => {
+    db.groups.push(lab);
+    await secret();
+    db.userGroups.push({ user_id: 'user-2', group_id: lab.id });
+    await expect(resolveSecretRef('group/one', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: otherUser })).resolves.toBeDefined();
+    db.userGroups.length = 0;
+    await expect(resolveSecretRef('group/one', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: otherUser }))
+      .rejects.toMatchObject({ status: 403 });
+    expect(db.uses.at(-1)?.reason).toBe('group');
+  });
+
+  it('falls back to creator-only when the group is gone', async () => {
+    db.groups.push(lab);
+    await secret();
+    db.userGroups.push({ user_id: 'user-2', group_id: lab.id });
+    db.groups.length = 0;
+    await expect(resolveSecretRef('group/one', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: otherUser }))
+      .rejects.toMatchObject({ status: 403 });
+    await expect(resolveSecretRef('group/one', { sink: 'display.type', serverId: 'srv-1', target: 'vm-1', principal: user })).resolves.toBeDefined();
+    const list = await listSecrets(user);
+    expect(list[0].use_group).toEqual({ id: lab.id, name: null });
+  });
+
+  it('needs a server limit to share with a group', async () => {
+    db.groups.push(lab);
+    await expect(createSecret({ principal: user, name: 'group/global', useGroup: lab.name }))
+      .rejects.toMatchObject({ status: 400 });
+    await make('group/no-server', 'Zq7!no-server');
+    await expect(setSecretGroupShare('group/no-server', lab.name, user)).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('rejects an unknown group', async () => {
+    await expect(createSecret({ principal: user, name: 'group/unknown', serverId: 'srv-1', useGroup: 'missing' }))
+      .rejects.toMatchObject({ status: 400 });
+    await make('group/unknown', 'Zq7!unknown', { serverId: 'srv-1' });
+    await expect(setSecretGroupShare('group/unknown', 'missing', user)).rejects.toMatchObject({ status: 400 });
+  });
+
+  it('does not let an API key share with a group it does not belong to, but does when it belongs', async () => {
+    db.groups.push(lab);
+    await createSecret({ principal: apiKey, name: 'api/group', value: 'Zq7!api-group', serverId: 'srv-1' });
+    await expect(setSecretGroupShare('api/group', lab.name, apiKey)).rejects.toMatchObject({ status: 403 });
+    expect(db.secrets[0].use_group_id).toBeNull();
+
+    db.keyGroups.push({ api_key_id: 'key-1', group_id: lab.id });
+    const meta = await setSecretGroupShare('api/group', lab.name, apiKey);
+    expect(meta.use_by).toBe('group');
+    expect(meta.use_group).toEqual({ id: lab.id, name: lab.name });
+    expect(db.secrets[0].use_group_id).toBe(lab.id);
+    expect(JSON.stringify(meta)).not.toContain('Zq7!api-group');
+  });
+
+  it('lets a member user share and unshare a secret they created', async () => {
+    db.groups.push(lab);
+    permission.mockImplementation(async (_p, perm) => perm === 'secrets.use');
+    await createSecret({ principal: otherUser, name: 'member/share', value: 'Zq7!member', serverId: 'srv-1' });
+    db.userGroups.push({ user_id: 'user-2', group_id: lab.id });
+    const shared = await setSecretGroupShare('member/share', lab.name, otherUser);
+    expect(shared.use_by).toBe('group');
+    const auditEntry = auditCalls(AuditActions.SECRET_UPDATE)[0];
+    expect(auditEntry.details).toContain(`"old_use_group_id":null`);
+    expect(auditEntry.details).toContain(`"new_use_group_id":"${lab.id}"`);
+    expect(auditEntry.details).toContain('"as":"creator"');
+    expect(auditEntry.details).not.toContain('Zq7!member');
+
+    const unshared = await setSecretGroupShare('member/share', null, otherUser);
+    expect(unshared.use_by).toBe('creator');
+    expect(unshared.use_group).toBeNull();
+    expect(db.secrets[0].use_group_id).toBeNull();
+  });
+
+  it('refuses a non-member user without secrets.manage sharing with the group', async () => {
+    db.groups.push(lab);
+    permission.mockImplementation(async (_p, perm) => perm === 'secrets.use');
+    await createSecret({ principal: otherUser, name: 'member/no', value: 'Zq7!no-share', serverId: 'srv-1' });
+    await expect(setSecretGroupShare('member/no', lab.name, otherUser)).rejects.toMatchObject({ status: 403 });
+  });
+
+  it('includes the group in the list and keeps the value out of it', async () => {
+    db.groups.push(lab);
+    await secret();
+    const list = await listSecrets(user);
+    expect(list).toHaveLength(1);
+    expect(list[0]).toMatchObject({ name: 'group/one', use_by: 'group', use_group: { id: lab.id, name: lab.name } });
+    expect(JSON.stringify(list)).not.toContain('Zq7!group-value');
   });
 });
 
