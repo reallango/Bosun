@@ -1517,6 +1517,18 @@ run_sh "$BIN/delete_verified.sh" > "$OUT/delete-base-again.json" 2> "$OUT/delete
 "$NODE" "$HERE/helpers.js" delete-result "$OUT/delete-base-again.json" '[]' \
   '[["sub/f","already gone"],["sub","already gone"],["","already gone"]]' '[]' \
   || fail_now 'delete-verified missing base is not idempotent'
+
+# a single file is named with rel '' (`-` on the wire) and is deleted by the file line
+DB5="$TR/del5"
+printf 'single\n' > "$DB5"
+D5_FILES="$(printf -- '-\t%s' "$(file_refs "$DB5" "$DB5" | cut -f2-4)")"
+BOSUN_PARAM_base="$DB5"; export BOSUN_PARAM_base
+BOSUN_PARAM_files="$D5_FILES"; export BOSUN_PARAM_files
+BOSUN_PARAM_dirs=""; export BOSUN_PARAM_dirs
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/delete_verified.sh" > "$OUT/delete-single.json" 2> "$OUT/delete-single.err"; check delete-single 0 $?
+"$NODE" "$HERE/helpers.js" delete-result "$OUT/delete-single.json" '[""]' '[]' '[]' || fail_now 'delete-verified single file'
+[ ! -e "$DB5" ] || fail_now 'delete-verified left a single verified file'
 unset BOSUN_PARAM_base BOSUN_PARAM_files BOSUN_PARAM_dirs BOSUN_PARAM_jail
 
 # a base outside the jail and a base that is a symlink are refused before anything is touched
