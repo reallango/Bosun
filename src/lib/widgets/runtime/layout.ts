@@ -153,6 +153,15 @@ export function coerceParam(spec: ParamSpec, raw: unknown): unknown {
 }
 
 /**
+ * Why the host cannot run this action, or null when it can. `publicSpec` marks an action whose scripts (or command)
+ * have no implementation for a Windows host; the condition is tested against the view context's platform.
+ */
+export function actionUnavailable(action: Pick<PublicActionLike, 'unavailable'>, ctx: ViewContext): string | null {
+  if (!action.unavailable) return null;
+  return evalCond(action.unavailable.when, ctx) ? action.unavailable.message : null;
+}
+
+/**
  * Is an action worth offering in this context? Its own `when` must hold, and it must have a variant that applies (a
  * variant without a condition always does); the variant conditions are tested with the action's default parameter values.
  */

@@ -115,6 +115,15 @@ function def(d: Def): CatalogTool {
   };
 }
 
+const transferSide = (field: 'path' | 'dir', what: string): Schema => obj(`The ${what} side of the transfer.`, {
+  properties: {
+    serverId: SERVER_ID,
+    [field]: str(field === 'path' ? 'The file or folder on that server (native path).' : 'The destination folder on that server (native path).'),
+    jail: str('Optional File Manager jail for this side.'),
+  },
+  required: ['serverId', field],
+});
+
 export function restTools(): CatalogTool[] {
   return [
     // ---- Servers ---------------------------------------------------------------------------------------------
@@ -361,6 +370,54 @@ export function restTools(): CatalogTool[] {
         mac_address: str('Optional MAC override (Full access only).'), broadcast: str('Optional broadcast address (Full access only).'),
       },
       required: ['server_id'],
+    }),
+
+    // ---- Cross-server transfers ------------------------------------------------------------------------------
+    def({
+      name: 'transfers_list', title: 'List cross-server transfers', method: 'GET', route: 'transfers', readOnly: true,
+      description: 'Recent cross-server copy and move jobs (status, progress, result). A non-admin sees only their own; an admin may filter by user or list all.',
+      query: ['userId', 'limit', 'status'],
+      properties: {
+        userId: str('Admin only: a user id, or all.'),
+        limit: int('Maximum jobs to return (default 50, at most 200).', { minimum: 1, maximum: 200 }),
+        status: str('Only this status.', { enum: ['queued', 'running', 'verifying', 'deleting', 'done', 'failed', 'cancelled'] }),
+      },
+    }),
+    def({
+      name: 'transfer_get', title: 'Get a cross-server transfer', method: 'GET', route: 'transfers/[id]',
+      path: { id: 'transfer_id' }, readOnly: true,
+      description: 'Status, progress and result of one transfer. Only its owner or an admin may read it.',
+      properties: { transfer_id: ID('Transfer') }, required: ['transfer_id'],
+    }),
+    def({
+      name: 'transfer_start', title: 'Start a cross-server copy or move', method: 'POST', route: 'transfers', destructive: true,
+      description: 'Copy or move a file or folder from one managed server to another. The bytes travel host A -> SSH -> Bosun -> SSH -> host B, never through the client. Needs read access on the source, write access on the destination, and delete access on the source for a move. A move deletes the source only after every file is verified by content. Answers 202 with an id; poll transfer_get.',
+      properties: {
+        from: transferSide('path', 'source'),
+        to: transferSide('dir', 'destination'),
+        mode: str('copy or move.', { enum: ['copy', 'move'] }),
+        conflict: str('What to do when the destination name exists (default skip).', { enum: ['skip', 'overwrite', 'rename'] }),
+        preserveMtime: bool('Keep the source modified time when the host supports it (default true).'),
+      },
+      required: ['from', 'to', 'mode'],
+    }),
+    def({
+      name: 'transfer_cancel', title: 'Cancel a cross-server transfer', method: 'POST', route: 'transfers/[id]/cancel',
+      path: { id: 'transfer_id' },
+      description: 'Stop a running transfer. Cancellation is refused once the source deletion has started, so the source cannot be left half deleted.',
+      properties: { transfer_id: ID('Transfer') }, required: ['transfer_id'],
+    }),
+    def({
+      name: 'transfer_delete_source', title: 'Delete the source of a finished transfer', method: 'POST', route: 'transfers/[id]/delete-source',
+      path: { id: 'transfer_id' }, destructive: true, keepConfirm: true,
+      confirmText: 'This permanently deletes source files. The "verified" scope removes only files whose three hashes agreed; "all" is only for a failed verification and needs acknowledge: "unverified".',
+      description: 'Explicitly delete the source of a finished copy or an un-deleted move. The verified scope removes only verified files; the all scope is allowed only when the copy failed verification, needs acknowledge: "unverified", and still deletes only manifest items one by one, never recursively. Needs delete access on the source and is audited on both servers with a warning for the all scope.',
+      properties: {
+        transfer_id: ID('Transfer'),
+        scope: str('verified or all.', { enum: ['verified', 'all'] }),
+        acknowledge: str('Required for scope all: unverified.', { enum: ['unverified'] }),
+      },
+      required: ['transfer_id', 'scope'],
     }),
 
     // ---- Schedules -------------------------------------------------------------------------------------------

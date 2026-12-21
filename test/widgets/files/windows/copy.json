@@ -1,0 +1,15 @@
+{
+  "ok": true,
+  "count": 2,
+  "touched": [
+    "C:\\Users\\bosun-user\\fm\\backup\\docs",
+    "C:\\Users\\bosun-user\\fm\\backup\\docs\\note.md"
+  ],
+  "message": "Copied 2 items; 1 link not copied",
+  "skipped": [
+    {
+      "path": "C:\\Users\\bosun-user\\fm\\docs\\note-link",
+      "reason": "link (not copied)"
+    }
+  ]
+}

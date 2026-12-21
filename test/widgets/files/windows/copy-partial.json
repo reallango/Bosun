@@ -1,0 +1,15 @@
+{
+  "ok": false,
+  "count": 1,
+  "touched": [
+    "C:\\Users\\bosun-user\\fm\\backup\\notes.txt"
+  ],
+  "message": "Copied 1 item, 1 failed",
+  "results": [
+    {
+      "path": "C:\\Users\\bosun-user\\fm\\locked.txt",
+      "ok": false,
+      "error": "file is in use by another process"
+    }
+  ]
+}

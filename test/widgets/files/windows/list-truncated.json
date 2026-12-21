@@ -1,0 +1,20 @@
+{
+  "path": "C:\\",
+  "items": [
+    {
+      "name": "Windows",
+      "name_b64": "V2luZG93cw==",
+      "kind": "dir",
+      "size": 0,
+      "modified": 1767225600,
+      "mode": "",
+      "owner": "",
+      "group": "",
+      "hidden": true
+    }
+  ],
+  "truncated": true,
+  "total": 6000,
+  "free": 1,
+  "fs_total": 2
+}

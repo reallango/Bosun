@@ -1,0 +1,12 @@
+{
+  "roots": [
+    {
+      "name": "Users",
+      "path": "C:\\Users",
+      "label": "System",
+      "drive": "fixed",
+      "free": 123456789,
+      "total": 536870912000
+    }
+  ]
+}

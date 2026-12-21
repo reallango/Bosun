@@ -1,0 +1,32 @@
+{
+  "ok": true,
+  "path": "C:\\Users\\bosun-user",
+  "query": "note",
+  "items": [
+    {
+      "name": "notes.md",
+      "name_b64": "bm90ZXMubWQ=",
+      "kind": "file",
+      "size": 42,
+      "modified": 1767225600,
+      "mode": "",
+      "owner": "",
+      "group": "",
+      "path": "C:\\Users\\bosun-user\\docs\\notes.md"
+    },
+    {
+      "name": "notes-link",
+      "name_b64": "bm90ZXMtbGluaw==",
+      "kind": "link",
+      "size": 0,
+      "modified": 1767225600,
+      "mode": "",
+      "owner": "",
+      "group": "",
+      "link": "symlink",
+      "target": "C:\\Users\\bosun-user\\docs\\notes.md",
+      "path": "C:\\Users\\bosun-user\\notes-link"
+    }
+  ],
+  "message": "Search finished"
+}

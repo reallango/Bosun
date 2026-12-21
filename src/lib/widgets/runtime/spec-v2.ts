@@ -31,7 +31,9 @@ import { mergeScriptFiles, legacyFileFields } from './legacy-keys';
 import { isPlatformId, scriptExtensionFor } from './platform-ids';
 
 export const SCRIPT_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
-export const MAX_SCRIPTS = 48;
+// Every action that needs the privileged account has its own `_service` script, so the File Manager's read, write,
+// archive, ACL and transfer scripts reach 52 entries.
+export const MAX_SCRIPTS = 60;
 export const MAX_BLOCKS = 60;
 const MAX_BLOCK_DEPTH = 5;
 const BADGE_COLORS = ['green', 'amber', 'red', 'gray', 'blue'] as const;
@@ -433,6 +435,10 @@ export type Block = (
       archiveList?: string;
       /** A dataset that reports optional host tools (`zip`, `tar`, `gzip`, `unzip`) for the archive dialog. */
       capabilities?: string;
+      /** A dataset that reports the read-only NTFS permissions of one item (the Security panel of the details sheet). */
+      acl?: string;
+      /** The same dataset through the service account, used while the widget's `account` setting is `service`. */
+      aclService?: string;
       /** The action that extracts an archive; the row menu offers it only for archive names. */
       extract?: string;
       /** A dataset that searches below the current folder (`{ items }`, each with an absolute `path`). */
@@ -1573,7 +1579,7 @@ export function validateLayout(
           if (b.capabilities !== undefined && (typeof b.capabilities !== 'string' || !ID_RE.test(b.capabilities))) {
             return fail(`${w}: "capabilities" must name a dataset of the widget`);
           }
-          for (const slot of ['search', 'folderSize'] as const) {
+          for (const slot of ['search', 'folderSize', 'acl', 'aclService'] as const) {
             if (b[slot] !== undefined && (typeof b[slot] !== 'string' || !ID_RE.test(b[slot]))) {
               return fail(`${w}: "${slot}" must name a dataset of the widget`);
             }
@@ -1659,6 +1665,8 @@ export function validateLayout(
             ...(typeof b.roots === 'string' ? { roots: b.roots } : {}),
             ...(typeof b.archiveList === 'string' ? { archiveList: b.archiveList } : {}),
             ...(typeof b.capabilities === 'string' ? { capabilities: b.capabilities } : {}),
+            ...(typeof b.acl === 'string' ? { acl: b.acl } : {}),
+            ...(typeof b.aclService === 'string' ? { aclService: b.aclService } : {}),
             ...(typeof b.search === 'string' ? { search: b.search } : {}),
             ...(typeof b.folderSize === 'string' ? { folderSize: b.folderSize } : {}),
             ...(startPath ? { startPath } : {}), ...(flabel ? { label: flabel } : {}),

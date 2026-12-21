@@ -19,12 +19,12 @@ function filesIn(folder: string, base = folder): Record<string, string> {
 
 describe('the File Manager package', () => {
   const m = validateManifest(raw);
-  it('has a valid manifest at widget API level 32', () => {
+  it('has a valid manifest at widget API level 33', () => {
     expect(m.ok, m.ok ? '' : m.error).toBe(true);
     if (!m.ok) return;
     expect(m.value.id).toBe('files');
-    expect(m.value.version).toBe('1.3.6');
-    expect(m.value.requires?.api).toBe(32);
+    expect(m.value.version).toBe('1.5.1');
+    expect(m.value.requires?.api).toBe(33);
   });
 
   it('warns in the view and the manage page when the Unraid array is stopped', () => {
@@ -103,7 +103,7 @@ describe('the File Manager package', () => {
     }
   });
 
-  it('has a download and an upload stream action and no PowerShell script', () => {
+  it('has a download and an upload stream action', () => {
     if (!m.ok) return;
     const spec = m.value.widgets[0].spec!;
     const download = spec.actions.find(a => a.id === 'download');
@@ -112,8 +112,31 @@ describe('the File Manager package', () => {
     expect(upload?.kind).toBe('upload');
     expect(download?.stream?.script).toBe('download');
     expect(upload?.stream?.script).toBe('upload');
-    for (const s of Object.values(spec.scripts ?? {})) {
-      for (const [platform, file] of Object.entries(s.files ?? {})) expect(['linux', 'freebsd'].includes(platform) && !file.endsWith('.ps1')).toBe(true);
+  });
+
+  it('ships Windows files for the read, write and transfer scripts', () => {
+    if (!m.ok) return;
+    const spec = m.value.widgets[0].spec!;
+    const windows = [
+      'capabilities', 'info', 'roots', 'list', 'read', 'search', 'du', 'download', 'preview_stream', 'apply_ownership',
+      'write', 'write_service', 'mkdir', 'mkdir_service', 'touch', 'touch_service', 'rename', 'rename_service',
+      'copy', 'copy_service', 'move', 'move_service', 'delete', 'delete_service', 'upload', 'upload_service',
+      'tree', 'tree_service', 'hash', 'hash_service', 'delete_verified', 'delete_verified_service',
+      'set_mtime', 'set_mtime_service',
+      'archive_create', 'archive_create_service', 'archive_extract', 'archive_extract_service', 'archive_list',
+      'download_archive', 'acl', 'acl_service',
+    ];
+    for (const id of windows) {
+      expect(spec.scripts?.[id]?.files?.windows, id).toMatch(/^scripts\/[a-z_]+\.ps1$/);
+      expect(spec.scripts?.[id]?.include?.windows, id).toEqual(['scripts/lib/common.ps1']);
+    }
+    expect(spec.scripts?.preview_stream.files?.windows).toBe('scripts/download.ps1');
+    // The terminal, chmod/chown and the Unraid flash drive stay POSIX-only: a platform with no file is refused at
+    // run time with "not available on Windows hosts".
+    for (const [id, script] of Object.entries(spec.scripts ?? {})) {
+      if (windows.includes(id)) continue;
+      expect(script.files?.windows, id).toBeUndefined();
+      expect(script.include?.windows, id).toBeUndefined();
     }
   });
 

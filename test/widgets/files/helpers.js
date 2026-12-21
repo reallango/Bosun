@@ -205,6 +205,112 @@ function checkKinds(file) {
   if (by.socket !== 'other') fail(`socket was classified ${by.socket}`);
 }
 
+/** Decode the base64 rel the transfer scripts use; `-` is the base folder itself. */
+function relOf(value) {
+  if (value === '-') return '';
+  return Buffer.from(String(value), 'base64').toString('utf8');
+}
+
+/** Check a tree manifest: its root, every rel/kind, the file/byte totals and the truncated flag. */
+function checkTree(file, root, expected) {
+  const d = readJson(file);
+  if (d.root !== root) fail(`tree root is ${JSON.stringify(d.root)}, wanted ${JSON.stringify(root)}`);
+  const want = JSON.parse(expected);
+  const by = Object.fromEntries(d.entries.map(e => [relOf(e.rel_b64), e.kind]));
+  for (const [rel, kind] of Object.entries(want)) {
+    if (by[rel] !== kind) fail(`tree entry ${JSON.stringify(rel)} is ${JSON.stringify(by[rel])}, wanted ${kind}`);
+  }
+  if (Object.keys(by).length !== Object.keys(want).length) fail(`tree has ${Object.keys(by).length} entries, wanted ${Object.keys(want).length}: ${JSON.stringify(by)}`);
+  const files = d.entries.filter(e => e.kind === 'file');
+  if (d.files !== files.length) fail(`tree files is ${d.files}, counted ${files.length}`);
+  const bytes = files.reduce((sum, e) => sum + e.size, 0);
+  if (d.bytes !== bytes) fail(`tree bytes is ${d.bytes}, counted ${bytes}`);
+  if (d.truncated === true) fail('tree was unexpectedly truncated');
+}
+
+function checkTreeUnreadable(file, rel) {
+  const d = readJson(file);
+  const entry = d.entries.find(e => relOf(e.rel_b64) === rel);
+  if (!entry) fail(`tree has no entry ${JSON.stringify(rel)}`);
+  if (entry.unreadable !== true) fail(`tree entry ${JSON.stringify(rel)} is not marked unreadable`);
+}
+
+function checkTreeTruncated(file, moreThan) {
+  const d = readJson(file);
+  if (d.truncated !== true) fail('tree was not truncated');
+  if (d.entries.length >= Number(moreThan)) fail(`tree kept ${d.entries.length} entries, wanted fewer than ${moreThan}`);
+}
+
+/** Check a hash result against the file itself. */
+function checkHash(file, target) {
+  const d = readJson(file);
+  if (d.ok !== true) fail(`hash result: ${JSON.stringify(d)}`);
+  const data = fs.readFileSync(target);
+  const sha = crypto.createHash('sha256').update(data).digest('hex');
+  if (d.size !== data.length) fail(`hash size is ${d.size}, wanted ${data.length}`);
+  if (d.sha256 !== sha) fail(`hash sha256 is ${d.sha256}, wanted ${sha}`);
+  if (typeof d.modified !== 'number' || !Number.isFinite(d.modified)) fail(`hash modified is ${JSON.stringify(d.modified)}`);
+}
+
+/** Print `<rel_b64>\t<size>\t<mtime>` for each file, relative to the base. */
+function refs(base, files) {
+  for (const file of files) {
+    const rel = path.relative(base, file).split(path.sep).join('/');
+    const st = fs.lstatSync(file);
+    // A link, a folder or a special file is rejected by its kind before the hash is used; do not follow or block on it.
+    const sha = st.isFile() ? crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex') : '';
+    process.stdout.write(`${Buffer.from(rel, 'utf8').toString('base64')}\t${st.size}\t${Math.floor(st.mtimeMs / 1000)}\t${sha}\n`);
+  }
+}
+
+/** Print one rel per line for each folder, relative to the base; the base itself is `-`. */
+function dirRefs(base, dirs) {
+  for (const dir of dirs) {
+    const rel = path.relative(base, dir).split(path.sep).join('/');
+    process.stdout.write(`${rel === '' ? '-' : Buffer.from(rel, 'utf8').toString('base64')}\n`);
+  }
+}
+
+function b64(value) {
+  process.stdout.write(Buffer.from(String(value), 'utf8').toString('base64'));
+}
+
+/** Check a set_mtime result: the JSON says what it set, and the file really has that time. */
+function checkMtime(file, target, want) {
+  const d = readJson(file);
+  if (d.ok !== true) fail(`set_mtime result: ${JSON.stringify(d)}`);
+  if (d.path !== target) fail(`set_mtime path ${JSON.stringify(d.path)}, wanted ${JSON.stringify(target)}`);
+  if (Number(d.modified) !== Number(want)) fail(`set_mtime modified ${d.modified}, wanted ${want}`);
+  const got = Math.floor(fs.lstatSync(target).mtimeMs / 1000);
+  if (got !== Number(want)) fail(`set_mtime left ${target} at ${got}, wanted ${want}`);
+}
+
+/** The modified time of one file, in epoch seconds. */
+function mtimeOf(target) {
+  process.stdout.write(String(Math.floor(fs.lstatSync(target).mtimeMs / 1000)));
+}
+
+function touchMtime(file, deltaSec) {
+  const st = fs.lstatSync(file);
+  const t = Math.floor(st.mtimeMs / 1000) + Number(deltaSec);
+  fs.utimesSync(file, t, t);
+}
+
+/** Compare a delete_verified result with the expected rel lists (deleted) and [rel, reason] lists. */
+function checkDeleteResult(file, deletedJson, skippedJson, failedJson) {
+  const d = readJson(file);
+  if (d.ok !== true) fail(`delete result: ${JSON.stringify(d)}`);
+  const sort = (list) => list.map(x => JSON.stringify(x)).sort();
+  const gotDeleted = sort(d.deleted.map(relOf));
+  const wantDeleted = sort(JSON.parse(deletedJson));
+  if (JSON.stringify(gotDeleted) !== JSON.stringify(wantDeleted)) fail(`deleted ${JSON.stringify(gotDeleted)}, wanted ${JSON.stringify(wantDeleted)}`);
+  for (const [key, wantJson] of [['skipped', skippedJson], ['failed', failedJson]]) {
+    const got = sort(d[key].map(x => [relOf(x.rel_b64), x.reason]));
+    const want = sort(JSON.parse(wantJson));
+    if (JSON.stringify(got) !== JSON.stringify(want)) fail(`${key} ${JSON.stringify(got)}, wanted ${JSON.stringify(want)}`);
+  }
+}
+
 function shell(spec, script) {
   const parts = spec.trim().split(/\s+/);
   const command = parts.shift();
@@ -271,6 +377,17 @@ switch (cmd) {
   case 'truncated': checkTruncated(arg(3), arg(4)); break;
   case 'truncated-no-total': checkTruncatedNoTotal(arg(3), arg(4)); break;
   case 'kinds': checkKinds(arg(3)); break;
+  case 'tree': checkTree(arg(3), arg(4), arg(5)); break;
+  case 'tree-unreadable': checkTreeUnreadable(arg(3), arg(4)); break;
+  case 'tree-truncated': checkTreeTruncated(arg(3), arg(4)); break;
+  case 'hash': checkHash(arg(3), arg(4)); break;
+  case 'refs': refs(arg(3), process.argv.slice(4)); break;
+  case 'dir-refs': dirRefs(arg(3), process.argv.slice(4)); break;
+  case 'b64': b64(arg(3)); break;
+  case 'touch-mtime': touchMtime(arg(3), arg(4)); break;
+  case 'mtime': checkMtime(arg(3), arg(4), arg(5)); break;
+  case 'mtime-of': mtimeOf(arg(3)); break;
+  case 'delete-result': checkDeleteResult(arg(3), arg(4), arg(5), arg(6)); break;
   case 'touched': touched(arg(3)); break;
   case 'check-apply': checkApply(arg(3), arg(4)); break;
   case 'check-result': checkResult(arg(3), arg(4)); break;
