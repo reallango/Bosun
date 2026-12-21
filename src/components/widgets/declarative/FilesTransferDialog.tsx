@@ -7,7 +7,7 @@ import { readJson } from '@/lib/api/readJson';
 import type { TransferConflict, TransferMode } from '@/lib/transfer/types';
 import {
   breadcrumbs, DRIVES_PATH, driveKindLabel, isDrivesPath, joinPath, normalizePath,
-  parentPathInRoots, pathProblem, WINDOWS_STYLE,
+  parentPathInRoots, pathProblem, rootUsage, WINDOWS_STYLE,
   type FileItem, type FileListing, type FileRoot, type PathStyle,
 } from '@/lib/widgets/runtime/files';
 import {
@@ -24,6 +24,8 @@ interface DestState {
   name: string;
   instanceId: string;
   style: PathStyle;
+  /** False when neither capabilities nor roots could say which path style the destination uses. */
+  styleKnown: boolean;
   roots: FileRoot[];
   /** The widget's own dataset arguments (its jail, when the spec maps one). */
   args: Record<string, string>;
@@ -126,7 +128,7 @@ export function FilesTransferDialog(props: FilesTransferDialogProps) {
     const target = destinationRef.current;
     if (!target) { setDest(null); return; }
     let live = true;
-    setDest({ ...target, style: 'posix', roots: [], args: {}, ready: false });
+    setDest({ ...target, style: 'posix', styleKnown: false, roots: [], args: {}, ready: false });
     setDir('');
     setDirDraft('');
     setListing(null);
@@ -142,7 +144,7 @@ export function FilesTransferDialog(props: FilesTransferDialogProps) {
       const args = argsFromConfig(config, argMap);
       const [capabilities, roots] = await Promise.all([
         capabilitiesDataset
-          ? loadDatasetFor(target.serverId, widgetType, capabilitiesDataset, args)
+          ? loadDatasetFor(target.serverId, widgetType, capabilitiesDataset, {})
           : Promise.resolve({ ok: true as const, data: null }),
         rootsDataset
           ? loadDatasetFor(target.serverId, widgetType, rootsDataset, args)
@@ -150,11 +152,22 @@ export function FilesTransferDialog(props: FilesTransferDialogProps) {
       ]);
       if (!live) return;
       const caps = capabilities.ok ? capabilities.data as { pathStyle?: string } | null : null;
-      const style: PathStyle = caps?.pathStyle === WINDOWS_STYLE ? WINDOWS_STYLE : 'posix';
       const rawRoots = roots.ok ? roots.data as { roots?: FileRoot[] } | FileRoot[] | null : null;
       const rootList = (Array.isArray(rawRoots) ? rawRoots : rawRoots?.roots ?? []).filter(root => root && typeof root.path === 'string').slice(0, 20);
-      const start = initialDestinationDir(style, rootList, args.jail);
-      setDest({ ...target, style, roots: rootList, args, ready: true });
+      const capStyle: PathStyle | null = caps?.pathStyle === WINDOWS_STYLE ? WINDOWS_STYLE : caps?.pathStyle === 'posix' ? 'posix' : null;
+      const rootStyle: PathStyle | null = rootList.some(root => /^[A-Za-z]:[\\/]/.test(root.path) || root.path.startsWith('\\\\'))
+        ? WINDOWS_STYLE
+        : rootList.some(root => root.path.startsWith('/')) ? 'posix' : null;
+      const style = capStyle ?? rootStyle;
+      if (!style) {
+        setDest({ ...target, style: 'posix', styleKnown: false, roots: rootList, args, ready: true });
+        setDir('');
+        setDirDraft('');
+        setListingError(capabilities.ok ? 'The destination did not report whether it uses POSIX or Windows paths.' : capabilities.error);
+        return;
+      }
+      const start = initialDestinationDir(style, args.jail);
+      setDest({ ...target, style, styleKnown: true, roots: rootList, args, ready: true });
       setDir(start);
       setDirDraft(start);
       if (!roots.ok && rootsDataset) setListingError(roots.error);
@@ -164,7 +177,7 @@ export function FilesTransferDialog(props: FilesTransferDialogProps) {
 
   // The folder browser: the destination server's own list dataset, so its jail and platform rules apply.
   useEffect(() => {
-    if (!dest?.ready || !dataset || !dir) { setListing(null); return; }
+    if (!dest?.ready || !dest.styleKnown || !dataset || !dir) { setListing(null); setListingBusy(false); return; }
     if (dest.style === WINDOWS_STYLE && isDrivesPath(dir)) { setListing(null); setListingBusy(false); setListingError(null); return; }
     let live = true;
     setListingBusy(true);
@@ -185,13 +198,15 @@ export function FilesTransferDialog(props: FilesTransferDialogProps) {
   }, [dest, dir, dataset, pathParam, widgetType]);
 
   const navigate = useCallback((path: string) => {
-    const next = normalizePath(path, dest?.style ?? 'posix');
+    if (!dest?.styleKnown) return;
+    const next = normalizePath(path, dest.style);
     setDir(next);
     setDirDraft(next);
-  }, [dest?.style]);
+  }, [dest?.style, dest?.styleKnown]);
 
   const go = () => {
-    const style = dest?.style ?? 'posix';
+    if (!dest?.styleKnown) return;
+    const style = dest.style;
     const value = dirDraft.trim();
     if (style === WINDOWS_STYLE && !value) { navigate(DRIVES_PATH); return; }
     const problem = pathProblem(value, style);
@@ -201,7 +216,7 @@ export function FilesTransferDialog(props: FilesTransferDialogProps) {
 
   // Review uses what is in the path field, so a typed folder does not need a separate Go click first.
   const review = () => {
-    if (!dest) return;
+    if (!dest?.styleKnown) return;
     const value = dirDraft.trim();
     const problem = value ? pathProblem(value, dest.style) : destinationPathProblem('', dest.style);
     if (problem) { setListingError(problem); return; }
@@ -210,17 +225,23 @@ export function FilesTransferDialog(props: FilesTransferDialogProps) {
     setStep('confirm');
   };
 
-  const pathProblemText = dest?.ready ? destinationPathProblem(dir, dest.style) : 'Choose a destination server.';
+  const pathProblemText = !dest?.ready
+    ? 'Choose a destination server.'
+    : !dest.styleKnown
+      ? (listingError ?? 'The destination path style is unknown.')
+      : destinationPathProblem(dir, dest.style);
   const draftValue = dirDraft.trim();
-  const draftProblem = dest?.ready
-    ? (draftValue ? pathProblem(draftValue, dest.style) : destinationPathProblem('', dest.style))
-    : 'Choose a destination server.';
-  const canReview = !!dest?.ready && !draftProblem;
+  const draftProblem = !dest?.ready
+    ? 'Choose a destination server.'
+    : !dest.styleKnown
+      ? (listingError ?? 'The destination path style is unknown.')
+      : (draftValue ? pathProblem(draftValue, dest.style) : destinationPathProblem('', dest.style));
+  const canReview = !!dest?.ready && dest.styleKnown && !draftProblem;
   const folders = useMemo(
     () => (listing?.items ?? []).filter(item => item.kind === 'dir').slice(0, 500),
     [listing],
   );
-  const summary: TransferSummary | null = useMemo(() => (destination && dest?.ready && !pathProblemText
+  const summary: TransferSummary | null = useMemo(() => (destination && dest?.ready && dest.styleKnown && !pathProblemText
     ? transferSummary({
       mode, items, sourcePath: sourceFolder, destination, dir: normalizePath(dir, dest.style),
       conflict, preserveMtime, style: dest.style,
@@ -228,7 +249,7 @@ export function FilesTransferDialog(props: FilesTransferDialogProps) {
     : null), [mode, items, sourceFolder, destination, dir, conflict, preserveMtime, dest, pathProblemText]);
 
   const start = async () => {
-    if (!dest || !destination || pathProblemText || submitting) return;
+    if (!dest?.styleKnown || !destination || pathProblemText || submitting) return;
     setSubmitting(true);
     setApiError(null);
     const ids: string[] = [];
@@ -296,19 +317,20 @@ export function FilesTransferDialog(props: FilesTransferDialogProps) {
               <div className="mt-3">
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-medium">Destination folder</span>
-                  <span className="text-[11px] text-muted-foreground">{dest?.ready ? (dest.style === WINDOWS_STYLE ? 'Windows paths' : 'POSIX paths') : 'Checking…'}</span>
+                  <span className="text-[11px] text-muted-foreground">{dest?.ready ? (dest.styleKnown ? (dest.style === WINDOWS_STYLE ? 'Windows paths' : 'POSIX paths') : 'Path style unknown') : 'Checking…'}</span>
                 </div>
                 <div className="mt-1 flex items-center gap-1">
                   <input
                     className={`${inputClass} min-w-0 flex-1`} aria-label="Destination folder path" value={dirDraft}
+                    disabled={!dest?.ready || !dest.styleKnown}
                     placeholder={dest?.style === WINDOWS_STYLE ? 'C:\\Backups' : '/srv/backups'}
                     onChange={event => setDirDraft(event.target.value)}
                     onKeyDown={event => { if (event.key === 'Enter') { event.preventDefault(); go(); } }}
                   />
-                  <button type="button" className={buttonClass} onClick={go} disabled={!dest?.ready}>Go</button>
+                  <button type="button" className={buttonClass} onClick={go} disabled={!dest?.ready || !dest.styleKnown}>Go</button>
                   <button
                     type="button" className={`${iconButtonClass} shrink-0`} aria-label="Up one folder" title="Up one folder"
-                    disabled={!dest?.ready || (dest.style === WINDOWS_STYLE ? isDrivesPath(dir) : dir === '/')}
+                    disabled={!dest?.ready || !dest.styleKnown || (dest.style === WINDOWS_STYLE ? isDrivesPath(dir) : dir === '/')}
                     onClick={() => navigate(parentPathInRoots(dir, dest?.roots ?? [], dest?.style ?? 'posix'))}
                   >
                     <ArrowUp className="size-4" aria-hidden />
@@ -326,19 +348,31 @@ export function FilesTransferDialog(props: FilesTransferDialogProps) {
                     ))}
                   </div>
                 )}
-                {pathProblemText && dest?.ready && <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">{pathProblemText}</p>}
+                {(draftProblem ?? pathProblemText) && dest?.ready && <p className="mt-1 text-[11px] text-amber-700 dark:text-amber-300">{draftProblem ?? pathProblemText}</p>}
               </div>
 
               <div className="mt-2 max-h-56 overflow-auto rounded border border-border" aria-label="Destination folders">
                 {!dest?.ready && <p className="p-2 text-muted-foreground"><Loader2 className="mr-1 inline size-3 animate-spin motion-reduce:animate-none" aria-hidden />Loading the destination…</p>}
                 {dest?.ready && dest.style === WINDOWS_STYLE && isDrivesPath(dir) && (
                   <div className="grid grid-cols-1 gap-1 p-2 sm:grid-cols-2">
-                    {dest.roots.length ? dest.roots.map(root => (
-                      <button key={root.path} type="button" className="flex min-w-0 items-center gap-2 rounded p-1 text-left hover:bg-muted" onClick={() => navigate(root.path)} title={root.path}>
-                        <HardDrive className="size-4 shrink-0 text-primary" aria-hidden />
-                        <span className="min-w-0 flex-1"><span className="block truncate font-medium">{root.name}</span><span className="block truncate text-[10px] text-muted-foreground">{root.label || driveKindLabel(root.drive)}</span></span>
-                      </button>
-                    )) : <p className="col-span-full p-1 text-muted-foreground">No drives were reported. Type a path such as C:\Backups.</p>}
+                    {dest.roots.length ? dest.roots.map(root => {
+                      const usage = rootUsage(root);
+                      return (
+                        <button key={root.path} type="button" className="flex min-w-0 items-center gap-2 rounded p-1 text-left hover:bg-muted" onClick={() => navigate(root.path)} title={root.path}>
+                          <HardDrive className="size-4 shrink-0 text-primary" aria-hidden />
+                          <span className="min-w-0 flex-1">
+                            <span className="block truncate font-medium">{root.name}{root.label ? ` · ${root.label}` : ''}</span>
+                            <span className="block truncate text-[10px] text-muted-foreground">{driveKindLabel(root.drive)}</span>
+                            {usage && (
+                              <>
+                                <span className="mt-1 block h-1 overflow-hidden rounded bg-muted"><span className="block h-full bg-primary" style={{ width: `${usage.percent}%` }} /></span>
+                                <span className="block truncate text-[10px] text-muted-foreground">{usage.text}</span>
+                              </>
+                            )}
+                          </span>
+                        </button>
+                      );
+                    }) : <p className="col-span-full p-1 text-muted-foreground">No drives were reported. Type a path such as C:\Backups.</p>}
                   </div>
                 )}
                 {dest?.ready && !(dest.style === WINDOWS_STYLE && isDrivesPath(dir)) && (

@@ -303,8 +303,13 @@ export function parentPath(path: string, style: PathStyle = 'posix'): string {
 
 /** Is this path a Windows path that is not rooted (a drive-relative path such as `C:foo`)? */
 export function pathProblem(input: string, style: PathStyle = 'posix'): string | null {
-  if (style !== WINDOWS_STYLE) return null;
   const raw = String(input ?? '').trim();
+  if (style !== WINDOWS_STYLE) {
+    if (/^[A-Za-z]:[\\/]/.test(raw) || raw.startsWith('\\\\')) {
+      return 'This server uses POSIX paths, like /srv/backups.';
+    }
+    return null;
+  }
   if (!raw) return null;
   const s = raw.replace(/\//g, '\\');
   if (s.startsWith('\\\\')) {

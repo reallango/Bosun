@@ -54,37 +54,81 @@ async function pressEnter(el: HTMLElement) {
   await flush();
 }
 
+async function choose(el: HTMLSelectElement | null, value: string) {
+  if (!el) throw new Error('select not found');
+  const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value')?.set;
+  await act(async () => {
+    setter?.call(el, value);
+    el.dispatchEvent(new Event('change', { bubbles: true }));
+    await Promise.resolve();
+  });
+  await flush();
+}
+
 const button = (text: string, scope: ParentNode = document.body) =>
   Array.from(scope.querySelectorAll('button')).find(el => (el.textContent ?? '').includes(text)) as HTMLButtonElement | undefined;
 
 const radio = (text: string, scope: ParentNode = document.body) =>
   Array.from(scope.querySelectorAll('input[type="radio"]')).find(el => (el.parentElement?.textContent ?? '').includes(text)) as HTMLInputElement | undefined;
 
-function setup(options: { pathStyle?: 'posix' | 'windows'; roots?: Array<{ name: string; path: string }>; jail?: string; postStatus?: number; postMessage?: string } = {}) {
+interface RootFixture { name: string; path: string; label?: string; drive?: string; free?: number; total?: number }
+interface ServerFixture {
+  serverId: string;
+  name: string;
+  instanceId: string;
+  config?: Record<string, unknown>;
+  pathStyle?: 'posix' | 'windows';
+  roots?: RootFixture[];
+  list?: (path: string) => Array<Record<string, unknown>>;
+}
+
+let destinations: Array<{ serverId: string; name: string; instanceId: string }> = [];
+
+function setup(options: {
+  pathStyle?: 'posix' | 'windows'; roots?: RootFixture[]; jail?: string; postStatus?: number; postMessage?: string;
+  servers?: ServerFixture[];
+} = {}) {
   const calls: Array<{ url: string; body?: string }> = [];
+  const fixtures: ServerFixture[] = options.servers ?? [{
+    serverId: 's2', name: 'Backup', instanceId: 'w2',
+    config: options.jail ? { jail: options.jail } : {},
+    pathStyle: options.pathStyle ?? 'posix',
+    roots: options.roots ?? [{ name: 'Root', path: '/' }],
+  }];
+  destinations = fixtures.map(fixture => ({ serverId: fixture.serverId, name: fixture.name, instanceId: fixture.instanceId }));
   const fetchMock = vi.fn(async (url: string, init?: RequestInit) => {
     calls.push({ url: String(url), body: init?.body as string | undefined });
     const path = String(url);
-    if (path === '/api/widgets/w2') return jsonResponse({ data: { widget: { config: JSON.stringify(options.jail ? { jail: options.jail } : {}) } } });
-    if (path.includes('/widget-datasets/files/capabilities')) return jsonResponse({ data: { data: { pathStyle: options.pathStyle ?? 'posix' } } });
-    if (path.includes('/widget-datasets/files/roots')) return jsonResponse({ data: { data: { roots: options.roots ?? [{ name: 'Root', path: '/' }] } } });
-    if (path.includes('/widget-datasets/files/list')) {
-      const args = JSON.parse(String(init?.body ?? '{}')).args as Record<string, string>;
-      return jsonResponse({ data: { data: { path: args.path, items: [
-        { name: 'backups', kind: 'dir' },
-        { name: 'notes.txt', kind: 'file', size: 12 },
-        { name: 'link', kind: 'link' },
-      ] } } });
+    if (path.startsWith('/api/widgets/')) {
+      const fixture = fixtures.find(entry => path === `/api/widgets/${entry.instanceId}`);
+      if (!fixture) return jsonResponse({ error: { message: `unexpected ${path}` } }, 500);
+      return jsonResponse({ data: { widget: { config: JSON.stringify(fixture.config ?? {}) } } });
+    }
+    const dataset = /^\/api\/servers\/([^/]+)\/widget-datasets\/files\/([^/?]+)/.exec(path);
+    if (dataset) {
+      const fixture = fixtures.find(entry => entry.serverId === decodeURIComponent(dataset[1]));
+      if (!fixture) return jsonResponse({ error: { message: `unexpected ${path}` } }, 500);
+      if (dataset[2] === 'capabilities') return jsonResponse({ data: { data: { pathStyle: fixture.pathStyle ?? 'posix' } } });
+      if (dataset[2] === 'roots') return jsonResponse({ data: { data: { roots: fixture.roots ?? [{ name: 'Root', path: '/' }] } } });
+      if (dataset[2] === 'list') {
+        const args = JSON.parse(String(init?.body ?? '{}')).args as Record<string, string>;
+        const items = fixture.list ? fixture.list(args.path) : [
+          { name: 'backups', kind: 'dir' },
+          { name: 'notes.txt', kind: 'file', size: 12 },
+          { name: 'link', kind: 'link' },
+        ];
+        return jsonResponse({ data: { data: { path: args.path, items } } });
+      }
     }
     if (path === '/api/transfers' && init?.method === 'POST') {
       if (options.postStatus && options.postStatus >= 400) return jsonResponse({ error: { message: options.postMessage ?? 'refused' } }, options.postStatus);
       const body = JSON.parse(String(init.body)) as { from: { path: string } };
-      return jsonResponse({ data: { id: `job-${body.from.path.split('/').pop()}` } }, 202);
+      return jsonResponse({ data: { id: `job-${body.from.path.split(/[\\/]/).pop()}` } }, 202);
     }
     return jsonResponse({ error: { message: `unexpected ${path}` } }, 500);
   });
   vi.stubGlobal('fetch', fetchMock);
-  return { calls, fetchMock };
+  return { calls, fetchMock, destinations };
 }
 
 function dialog(overrides: Record<string, unknown> = {}) {
@@ -95,7 +139,7 @@ function dialog(overrides: Record<string, unknown> = {}) {
     sourceServerId: 's1',
     sourceStyle: 'posix',
     sourceJail: '/srv',
-    destinations: [{ serverId: 's2', name: 'Backup', instanceId: 'w2' }],
+    destinations,
     widgetType: 'files',
     dataset: 'list',
     rootsDataset: 'roots',
@@ -228,8 +272,11 @@ describe('the cross-server transfer dialog', () => {
     const { calls } = setup({ pathStyle: 'windows', roots: [{ name: 'C:', path: 'C:\\' }, { name: 'D:', path: 'D:\\' }] });
     await render(dialog());
     const input = document.querySelector('[aria-label="Destination folder path"]') as HTMLInputElement;
-    expect(input.value).toBe('C:\\');
+    expect(input.value).toBe('');
     expect(input.placeholder).toBe('C:\\Backups');
+    expect(document.body.textContent).toContain('This PC');
+    await click(button('C:', document.body));
+    expect(input.value).toBe('C:\\');
     const listCall = calls.find(call => call.url.includes('/widget-datasets/files/list'));
     expect(JSON.parse(String(listCall?.body))).toEqual({ args: { path: 'C:\\' } });
     await type(input, 'C:\\Backups');
@@ -243,9 +290,94 @@ describe('the cross-server transfer dialog', () => {
   it('refuses the drives level as a destination folder', async () => {
     setup({ pathStyle: 'windows', roots: [{ name: 'C:', path: 'C:\\' }] });
     await render(dialog());
-    const up = document.querySelector('[aria-label="Up one folder"]') as HTMLButtonElement;
-    await click(up);
     expect(document.body.textContent).toContain('Choose a drive and a folder, not the drive list.');
     expect((button('Review…', document.body) as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it('asks the destination server for capabilities with no arguments and uses its own datasets', async () => {
+    const { calls } = setup();
+    await render(dialog());
+    const capabilities = calls.find(call => call.url.includes('/widget-datasets/files/capabilities'));
+    expect(capabilities?.url).toBe('/api/servers/s2/widget-datasets/files/capabilities');
+    expect(JSON.parse(String(capabilities?.body))).toEqual({ args: {} });
+    const roots = calls.find(call => call.url.includes('/widget-datasets/files/roots'));
+    expect(roots?.url).toContain('/api/servers/s2/');
+    const list = calls.find(call => call.url.includes('/widget-datasets/files/list'));
+    expect(list?.url).toContain('/api/servers/s2/');
+  });
+
+  it('switches path style and start folder when the destination server changes', async () => {
+    const { calls } = setup({ servers: [
+      { serverId: 's2', name: 'Linux', instanceId: 'w2', pathStyle: 'posix', config: { jail: '/srv/backups' }, roots: [{ name: 'Root', path: '/' }] },
+      { serverId: 's3', name: 'Windows', instanceId: 'w3', pathStyle: 'windows', config: { jail: 'C:\\bosun-sweep-scratch' }, roots: [{ name: 'C:', path: 'C:\\', label: 'System', drive: 'fixed' }] },
+    ] });
+    await render(dialog());
+    const select = document.querySelector('[aria-label="Destination server"]') as HTMLSelectElement;
+    const input = document.querySelector('[aria-label="Destination folder path"]') as HTMLInputElement;
+    expect(document.body.textContent).toContain('POSIX paths');
+    expect(input.value).toBe('/srv/backups');
+    await choose(select, 's3');
+    expect(document.body.textContent).toContain('Windows paths');
+    expect(document.body.textContent).not.toContain('POSIX paths');
+    expect(input.value).toBe('C:\\bosun-sweep-scratch');
+    expect(calls.some(call => call.url.includes('/api/servers/s3/widget-datasets/files/capabilities'))).toBe(true);
+    const list = calls.find(call => call.url.includes('/api/servers/s3/widget-datasets/files/list'));
+    expect(JSON.parse(String(list?.body))).toEqual({ args: { jail: 'C:\\bosun-sweep-scratch', path: 'C:\\bosun-sweep-scratch' } });
+    await choose(select, 's2');
+    expect(document.body.textContent).toContain('POSIX paths');
+    expect(input.value).toBe('/srv/backups');
+  });
+
+  it('accepts a typed C:\\ path for Windows and refuses a POSIX path', async () => {
+    const { calls } = setup({ pathStyle: 'windows', roots: [{ name: 'C:', path: 'C:\\' }] });
+    await render(dialog());
+    const input = document.querySelector('[aria-label="Destination folder path"]') as HTMLInputElement;
+    await type(input, '/x');
+    expect(document.body.textContent).toContain('A Windows path starts with a drive letter');
+    expect((button('Review…', document.body) as HTMLButtonElement).disabled).toBe(true);
+    await type(input, 'C:\\x');
+    await click(button('Review…', document.body));
+    expect(document.body.textContent).toContain('(C:\\x)');
+    await click(button('Start the copy', document.body));
+    const post = calls.find(call => call.url === '/api/transfers' && call.body);
+    expect(JSON.parse(String(post?.body))).toMatchObject({ to: { serverId: 's2', dir: 'C:\\x' } });
+  });
+
+  it('refuses a Windows path for a POSIX destination and accepts a POSIX path', async () => {
+    const { calls } = setup();
+    await render(dialog());
+    const input = document.querySelector('[aria-label="Destination folder path"]') as HTMLInputElement;
+    await type(input, 'C:\\x');
+    expect(document.body.textContent).toContain('This server uses POSIX paths');
+    expect((button('Review…', document.body) as HTMLButtonElement).disabled).toBe(true);
+    await type(input, '/srv/x');
+    await click(button('Review…', document.body));
+    expect(document.body.textContent).toContain('(/srv/x)');
+    await click(button('Start the copy', document.body));
+    const post = calls.find(call => call.url === '/api/transfers' && call.body);
+    expect(JSON.parse(String(post?.body))).toMatchObject({ to: { serverId: 's2', dir: '/srv/x' } });
+  });
+
+  it('sends the destination jail, not the source jail', async () => {
+    const { calls } = setup({ servers: [
+      { serverId: 's3', name: 'Windows', instanceId: 'w3', pathStyle: 'windows', config: { jail: 'C:\\bosun-sweep-scratch' }, roots: [{ name: 'C:', path: 'C:\\' }] },
+    ] });
+    await render(dialog());
+    const input = document.querySelector('[aria-label="Destination folder path"]') as HTMLInputElement;
+    await type(input, 'C:\\bosun-sweep-scratch\\xfer');
+    await click(button('Review…', document.body));
+    await click(button('Start the copy', document.body));
+    const post = calls.find(call => call.url === '/api/transfers' && call.body);
+    expect(JSON.parse(String(post?.body))).toMatchObject({
+      from: { serverId: 's1', path: '/srv/data/a.txt', jail: '/srv' },
+      to: { serverId: 's3', dir: 'C:\\bosun-sweep-scratch\\xfer', jail: 'C:\\bosun-sweep-scratch' },
+    });
+  });
+
+  it('shows drive letters and free space in the drives view', async () => {
+    setup({ pathStyle: 'windows', roots: [{ name: 'C:', path: 'C:\\', label: 'System', drive: 'fixed', free: 50 * 1024 ** 3, total: 100 * 1024 ** 3 }] });
+    await render(dialog());
+    expect(document.body.textContent).toContain('C: · System');
+    expect(document.body.textContent).toContain('50 GB free of 100 GB');
   });
 });

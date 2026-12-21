@@ -182,13 +182,13 @@ export function destinationPathProblem(dir: string, style: PathStyle = 'posix'):
   return pathProblem(value, style);
 }
 
-/** The initial folder the picker shows for a destination: the jail when it has one, else the first drive or the root. */
-export function initialDestinationDir(style: PathStyle, roots: readonly Pick<FileRoot, 'path'>[], jail?: string): string {
+/** The initial folder the picker shows for a destination: its jail when it has one, else the drives view (Windows) or root. */
+export function initialDestinationDir(style: PathStyle, jail?: string): string {
   const start = String(jail ?? '').trim();
   if (style !== WINDOWS_STYLE) return start.startsWith('/') ? start : '/';
-  if (/^[A-Za-z]:\\/.test(start)) return start;
-  const first = roots.map(root => root.path).find(path => path && !isDrivesPath(path));
-  return first ?? DRIVES_PATH;
+  // `/` is the File Manager's "all drives" jail on Windows; it is not a folder, so show the drives view instead.
+  if (/^[A-Za-z]:[\\/]/.test(start) || start.startsWith('\\\\')) return start;
+  return DRIVES_PATH;
 }
 
 export interface TransferProgressView {

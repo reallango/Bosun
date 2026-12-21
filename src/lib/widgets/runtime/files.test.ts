@@ -610,6 +610,9 @@ describe('windows paths', () => {
     expect(pathProblem('Users', W)).toContain('drive letter');
     expect(pathProblem('\\\\server', W)).toContain('server and a share');
     expect(pathProblem('anything', 'posix')).toBeNull();
+    expect(pathProblem('/srv/backups', 'posix')).toBeNull();
+    expect(pathProblem('C:\\Users', 'posix')).toContain('POSIX');
+    expect(pathProblem('\\\\server\\share', 'posix')).toContain('POSIX');
   });
 
   it('reads extensions from Windows names', () => {

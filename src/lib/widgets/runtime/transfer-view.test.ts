@@ -132,12 +132,12 @@ describe('destination paths', () => {
     expect(destinationPathProblem('', 'windows')).toBe('Choose a drive and a folder, not the drive list.');
   });
 
-  it('starts at the root on POSIX and at the first drive on Windows, or at the jail', () => {
-    expect(initialDestinationDir('posix', [])).toBe('/');
-    expect(initialDestinationDir('posix', [{ path: '/' }], '/srv/backups')).toBe('/srv/backups');
-    expect(initialDestinationDir('windows', [{ path: 'C:\\' }, { path: 'D:\\' }])).toBe('C:\\');
-    expect(initialDestinationDir('windows', [], 'C:\\Data')).toBe('C:\\Data');
-    expect(initialDestinationDir('windows', [])).toBe('');
+  it('starts at the root on POSIX and the drives view on Windows, or at the jail', () => {
+    expect(initialDestinationDir('posix')).toBe('/');
+    expect(initialDestinationDir('posix', '/srv/backups')).toBe('/srv/backups');
+    expect(initialDestinationDir('windows', 'C:\\Data')).toBe('C:\\Data');
+    expect(initialDestinationDir('windows', '/')).toBe('');
+    expect(initialDestinationDir('windows')).toBe('');
   });
 });
 
