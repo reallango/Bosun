@@ -3,8 +3,10 @@ import { clientIp, requireUserOrFullKey } from '@/lib/auth/middleware';
 import { hashPassword } from '@/lib/auth/password';
 import { invalidateUserStatus } from '@/lib/auth/user-status';
 import {
-  checkUserChange, validateDisplayName, validateEmail, validatePassword, validateRole, type UserForGuard,
+  checkLastLocalAdmin, checkUserChange, validateDisplayName, validateEmail, validatePassword, validateRole,
+  type LocalAdminGuardUser, type UserForGuard,
 } from '@/lib/auth/user-rules';
+import { hasUsablePassword, oidcOnlyEnabled } from '@/lib/auth/oidc/settings';
 import { USER_COLUMNS, toUserDto } from '@/lib/auth/user-dto';
 import { roleLabel, type Role } from '@/lib/auth/levels';
 import { rqlite, rowsToObjects } from '@/lib/db/rqlite-client';
@@ -13,10 +15,13 @@ import { fail, internalError, ok } from '@/lib/api/response';
 
 type Params = { params: Promise<{ userId: string }> };
 
-async function loadGuardUsers(): Promise<(UserForGuard & { username: string })[]> {
-  const r = await rqlite.query('SELECT id, username, role, disabled FROM users');
-  return (r.values || []).map(([id, username, role, disabled]) => ({
+type GuardUser = UserForGuard & LocalAdminGuardUser & { username: string };
+
+async function loadGuardUsers(): Promise<GuardUser[]> {
+  const r = await rqlite.query('SELECT id, username, role, disabled, password_hash FROM users');
+  return (r.values || []).map(([id, username, role, disabled, passwordHash]) => ({
     id: String(id), username: String(username), role: String(role), disabled: Number(disabled) === 1,
+    hasPassword: hasUsablePassword(String(passwordHash || '')),
   }));
 }
 
@@ -73,6 +78,10 @@ export async function PATCH(request: NextRequest, { params }: Params) {
     if (!target) return fail('User not found', 404, 'NOT_FOUND');
     const guard = checkUserChange(users, auth.userId, userId, { kind: 'update', role, disabled });
     if (guard) return fail(guard, 409, 'NOT_ALLOWED');
+    if (await oidcOnlyEnabled()) {
+      const localGuard = checkLastLocalAdmin(users, userId, { kind: 'update', role, disabled });
+      if (localGuard) return fail(localGuard, 409, 'NOT_ALLOWED');
+    }
 
     const roleChanged = role !== undefined && role !== target.role;
     const disabledChanged = disabled !== undefined && disabled !== target.disabled;
@@ -125,6 +134,10 @@ export async function DELETE(request: NextRequest, { params }: Params) {
     if (!target) return fail('User not found', 404, 'NOT_FOUND');
     const guard = checkUserChange(users, auth.userId, userId, { kind: 'delete' });
     if (guard) return fail(guard, 409, 'NOT_ALLOWED');
+    if (await oidcOnlyEnabled()) {
+      const localGuard = checkLastLocalAdmin(users, userId, { kind: 'delete' });
+      if (localGuard) return fail(localGuard, 409, 'NOT_ALLOWED');
+    }
 
     // Explicit cleanup: does not rely on SQLite foreign-key enforcement.
     await rqlite.executeBatch([
@@ -133,6 +146,7 @@ export async function DELETE(request: NextRequest, { params }: Params) {
       { sql: 'DELETE FROM mfa_challenges WHERE user_id = ?', params: [userId] },
       { sql: 'UPDATE api_keys SET created_by = NULL WHERE created_by = ?', params: [userId] },
       { sql: 'DELETE FROM user_groups WHERE user_id = ?', params: [userId] },
+      { sql: 'DELETE FROM oidc_identities WHERE user_id = ?', params: [userId] },
       { sql: 'DELETE FROM users WHERE id = ?', params: [userId] },
     ], { transaction: true });
     invalidateUserStatus();

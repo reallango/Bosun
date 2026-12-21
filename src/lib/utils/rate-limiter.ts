@@ -118,6 +118,18 @@ const apiLimiter = new RateLimiter(apiRateLimit);
 const actionLimiter = new RateLimiter(actionRateLimit);
 
 /**
+ * OIDC start and callback, per address. Its own bucket, so a burst of provider
+ * attempts can never lock anybody out of the local password login.
+ */
+export const oidcRateLimit: RateLimitConfig = { maxAttempts: 30, windowMs: 60 * 1000, lockoutMs: 0 };
+const oidcLimiter = new RateLimiter(oidcRateLimit);
+
+/** Check and record one OIDC start/callback for this address. */
+export function consumeOidcRateLimit(ip: string): RateLimitResult {
+  return oidcLimiter.consume(ip);
+}
+
+/**
  * Failed logins per account, whatever the address: slows password guessing
  * spread over many addresses (or behind one shared proxy address). No lockout,
  * so nobody can lock a person out of their own account for long.

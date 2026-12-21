@@ -89,6 +89,8 @@ join an existing cluster with a join code (see *Clustering*).
 | `MASTER_KEY` | Encrypts stored SSH private keys, SMTP password and MFA seeds. If unset, Bosun generates one into `<data volume>/bosun/secrets.json`. Changing it makes stored secrets unreadable, so back up the data volume (or set it explicitly). A value set here is also saved to that file, so recreating the container without it keeps the same key. Bosun never generates new secrets for a node that already has a database: if the file is lost, copy it back from another cluster node. |
 | `AUTH_SECRET` | Signs login and terminal tokens. Generated like `MASTER_KEY` if unset. |
 | `COOKIE_SECURE` | `true` when served over HTTPS (e.g. behind Cloudflare). |
+| `OIDC_DISABLE` | `1` forces single sign-on off at startup, even if it is configured. The OIDC routes answer 404 and the normal login page appears. Use it to recover from a bad provider or settings. |
+| `OIDC_ALLOW_HTTP_ISSUER` | `1` allows a plain-http OIDC issuer (localhost is always allowed). **Tests only**; never set it in production. |
 | `TRUSTED_PROXIES` | Comma-separated addresses, CIDRs or host names of reverse proxies in front of Bosun (a cloudflared container, nginx, Traefik), e.g. `cloudflared` or `172.18.0.0/16`. A name (such as a container on the same Docker network) is looked up when Bosun starts and every minute, so it follows the container to a new address; the container log shows what it resolved to (`[trusted-proxies] cloudflared -> 172.18.0.5`). Only requests from these addresses may name the client in `X-Forwarded-For`; everyone else is identified by the address that connected. Login rate limits and audit entries use this address. Unset: no proxy is trusted. |
 | `APP_URL` | Public address of Bosun (e.g. `https://bosun.example.com`). Emailed links (password reset) use *App URL* from Settings → General, else this; without either, no reset link is sent. |
 | `NODE_NAME`, `RQLITE_ADV_HOST`, `RQLITE_JOIN`, `RQLITE_BOOTSTRAP_EXPECT` | Clustering (see *Clustering*). |
@@ -774,6 +776,15 @@ either no reset link is sent. The SMTP password is stored encrypted.
 **Two-step verification** is optional per user: an authenticator app (TOTP) or codes
 sent by email, plus ten single-use backup codes. Password reset needs SMTP; without it,
 an admin resets the password from Settings → Users.
+
+**Single sign-on (OIDC)** (Settings → Single sign-on, admins) signs people in with
+Cloudflare Access or another OpenID Connect provider. A person must already have a
+Bosun account: the first sign-in links it by verified email, then the identity is
+locked to the provider's issuer and subject. Roles stay local and Bosun's own
+two-step verification is skipped (the provider did it). OIDC-only mode forwards
+everyone to the provider, but `/login?local=1` always keeps the local password form,
+and `OIDC_DISABLE=1` is the break-glass switch. See
+[docs/oidc-login.md](docs/oidc-login.md).
 
 Destructive actions require a confirmation in the UI, which the API enforces with
 `confirm: true`. Deleting a model also requires typing its name. These actions are

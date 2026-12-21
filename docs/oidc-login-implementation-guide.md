@@ -325,3 +325,51 @@ Operations:
 - Hiding the local login completely, then being locked out when the provider is misconfigured.
 - Storing provider tokens in `localStorage` or putting them in URLs.
 - Using a Strict session cookie and then redirecting straight after a cross-site return (the first page load arrives without the session).
+
+---
+
+## 15. Appendix: Reference implementation: Bosun
+
+This branch (`feature/oidc-login`) implements sections 2 to 9 and 13 with the
+section 12 decisions settled as: refuse unknown people, link by verified email then
+lock to (`iss`, `sub`), no provider roles, skip local MFA, local sign-out only,
+local link visible on the form and on every error, settings in the admin UI plus
+`OIDC_DISABLE`, the same session lifetime as a local login, and one configurable
+hint header.
+
+**Library and settings**
+
+| File | Purpose |
+| --- | --- |
+| `src/lib/auth/oidc/rules.ts` | `next` validation, issuer/public-base/header/scope/name validation, constant-time compare, header-presence check. |
+| `src/lib/auth/oidc/settings.ts` | Reads/writes `oidc.*` in `app_config`; defaults; `OIDC_DISABLE`; redirect URI from the configured base URL; test-sign-in matching; local-admin count. |
+| `src/lib/auth/oidc/tx.ts` | `oidc_tx` sealed with `jose` JWE, HKDF-derived from the shared `AUTH_SECRET` so any node can unseal it. |
+| `src/lib/auth/oidc/provider.ts` | Discovery/JWKS caches, 8 s fetch timeout, no redirects, 512 KiB cap, code exchange, full ID token verification with `jose` (RS256/ES256/PS256/EdDSA only). |
+| `src/lib/auth/oidc/identity.ts` | `(iss, sub)` lookup, first-time link by exactly one verified email, disabled/ambiguous/no-account outcomes. |
+| `src/lib/auth/oidc/login-page.ts` | The section 5 decision, the hint-presence helper and the error texts. |
+| `src/lib/auth/oidc/responses.ts` | `OIDC_DISABLED` 404, failure redirect with `oidc_failed`, the 200 HTML navigation page, the test result page. |
+| `src/lib/auth/session.ts` | `establishSession` returns the tokens; `applySessionCookies` puts them on a JSON or HTML response. `startSession` behaviour is unchanged. |
+| `src/lib/auth/user-rules.ts` | `checkLastLocalAdmin` guard used while OIDC-only is on. |
+| `src/lib/db/migrations/index.ts` | Migration 43 `oidc_identities` (unique `(issuer, subject)`, FK cascade, index). |
+
+**Routes and UI**
+
+| Route/file | Purpose |
+| --- | --- |
+| `GET /api/auth/methods` | Public `{ local: true, oidc: { enabled, display_name, only } \| null }`. |
+| `GET /api/auth/oidc/start` | Section 6.1, plus `?test=1` (administrator only). |
+| `GET /api/auth/oidc/callback` | Section 6.2, the test flow, the 200 HTML interstitial, every failure redirect. |
+| `GET/PUT /api/settings/oidc` | Admin-only settings, secret sealed and never returned, OIDC-only gating. |
+| `src/app/(auth)/login/page.tsx` | Server-side decision; forwards only browser page loads; passes the display name and error text. |
+| `src/components/settings/LoginForm.tsx` | Provider button, local link, error box, unchanged password form. |
+| `src/components/settings/OidcSettingsCard.tsx` | Settings card, redirect URI, test sign-in button and result. |
+| `docs/oidc-login.md` | Administrator guide: provider registration, settings, hint header, OIDC-only, recovery, troubleshooting. |
+
+**Tests** (vitest): `rules.test.ts`, `settings.test.ts`, `tx.test.ts`,
+`provider.test.ts`, `identity.test.ts`, `login-page.test.ts`, `nginx.test.ts`,
+`handshake.test.ts` (real local fake provider and in-memory database),
+`src/app/api/settings/oidc/route.test.ts`, `src/app/api/users/[userId]/route.oidc.test.ts`,
+`src/lib/db/migrations/oidc-identities.test.ts`, the login page test and the two
+component tests. The fake provider (`test/fake-oidc-provider.ts`) signs real RS256
+and ES256 tokens and serves discovery, JWKS, authorization and token endpoints over
+a local HTTP server.
