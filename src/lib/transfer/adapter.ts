@@ -17,7 +17,7 @@ import { findAdapter } from '@/lib/os/registry';
 import { loadTransferLimits } from './limits';
 import { FILES_PACKAGE_ID } from './files-package';
 import type {
-  TransferConflict, TransferDeleteResult, TransferDownloadSession, TransferEntryKind, TransferFileRef, TransferManifest,
+  TransferConflict, TransferDeleteOptions, TransferDeleteResult, TransferDownloadSession, TransferEntryKind, TransferFileRef, TransferManifest,
   TransferManifestEntry, TransferPort, TransferUploadSession,
 } from './types';
 
@@ -360,7 +360,10 @@ class FilesTransferPort implements TransferPort {
     await this.actionJson('rename', { path: from, to: name, ...jailArg(jail) });
   }
 
-  async deleteVerified(base: string, files: TransferFileRef[], dirs: string[], jail?: string): Promise<TransferDeleteResult> {
+  async deleteVerified(base: string, files: TransferFileRef[], dirs: string[], jail?: string, opts?: TransferDeleteOptions): Promise<TransferDeleteResult> {
+    // The service variant is the same script, run as the privileged account: the package declares its own `as`, so the
+    // runtime supplies the service credentials. Only the explicit manual delete passes `account: 'service'`.
+    const actionId = opts?.account === 'service' ? 'delete_verified_service' : 'delete_verified';
     const deleted: string[] = [];
     const skipped: Array<{ rel: string; reason: string }> = [];
     const failed: Array<{ rel: string; reason: string }> = [];
@@ -372,7 +375,7 @@ class FilesTransferPort implements TransferPort {
     // Files first, then the folders (the engine sends them deepest first). A text parameter cannot hold a whole
     // 200000-file move, so each side is split into calls that fit; an item failure still never stops the others.
     for (const batch of chunkDeleteLines(files.map(deleteFileLine))) {
-      merge(parseDeleteResult(await this.readJson('delete_verified', {
+      merge(parseDeleteResult(await this.readJson(actionId, {
         base,
         files: batch,
         dirs: '',
@@ -380,7 +383,7 @@ class FilesTransferPort implements TransferPort {
       })));
     }
     for (const batch of chunkDeleteLines(dirs.map(encodeDeleteRel))) {
-      merge(parseDeleteResult(await this.readJson('delete_verified', {
+      merge(parseDeleteResult(await this.readJson(actionId, {
         base,
         files: '',
         dirs: batch,

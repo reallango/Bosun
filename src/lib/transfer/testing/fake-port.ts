@@ -5,7 +5,7 @@
 import { createHash } from 'crypto';
 import { Readable, Writable } from 'stream';
 import { uniqueName } from '../names';
-import { TransferFatalError, type TransferConflict, type TransferDeleteResult, type TransferDownloadSession, type TransferEntryKind, type TransferFileRef, type TransferManifest,
+import { TransferFatalError, type TransferConflict, type TransferDeleteOptions, type TransferDeleteResult, type TransferDownloadSession, type TransferEntryKind, type TransferFileRef, type TransferManifest,
   TransferManifestEntry, TransferPort, TransferUploadSession,
 } from '../types';
 
@@ -88,6 +88,8 @@ export class FakePort implements TransferPort {
   readonly uploads: Array<{ dir: string; name: string; conflict: TransferConflict }> = [];
   readonly hashes: string[] = [];
   readonly deletes: Array<{ base: string; files: TransferFileRef[]; dirs: string[] }> = [];
+  /** The account each verified delete ran as, in call order. */
+  readonly deleteAccounts: Array<'widget' | 'service'> = [];
   readonly renames: Array<{ from: string; to: string }> = [];
   readonly aborts: string[] = [];
   opts: FakePortOptions;
@@ -417,11 +419,12 @@ export class FakePort implements TransferPort {
     return this.opts.free ?? 1024 * 1024 * 1024;
   }
 
-  async deleteVerified(base: string, files: TransferFileRef[], dirs: string[]): Promise<TransferDeleteResult> {
+  async deleteVerified(base: string, files: TransferFileRef[], dirs: string[], _jail?: string, opts?: TransferDeleteOptions): Promise<TransferDeleteResult> {
     this.calls.deleteVerified += 1;
     await this.gate('deleteVerified');
     if (this.opts.fail?.delete === true) throw new Error('delete failed');
     this.deletes.push({ base, files, dirs });
+    this.deleteAccounts.push(opts?.account ?? 'widget');
     const result: TransferDeleteResult = { deleted: [], skipped: [], failed: [] };
     const baseKey = toKey(base);
     for (const file of files) {

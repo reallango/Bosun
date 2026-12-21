@@ -7,8 +7,9 @@ import { AuditActions, logAudit, type AuditLogEntry } from '@/lib/audit/logger';
 import { loadTransferLimits } from './limits';
 import { newTransferResult, runTransferEngine } from './engine';
 import { createFilesTransferPort } from './adapter';
+import { isAlreadyGoneReason } from './delete-reasons';
 import { ACTIVE_TRANSFER_STATUSES, nodeName, transferStore, type TransferStore } from './store';
-import type { TransferFileRef, TransferJobRecord, TransferLimits, TransferManifest, TransferPort, TransferProgress, TransferResult } from './types';
+import type { DeleteSourceAccount, TransferFileRef, TransferJobRecord, TransferLimits, TransferManifest, TransferPort, TransferProgress, TransferResult } from './types';
 
 export interface TransferRunnerDeps {
   store: TransferStore;
@@ -255,9 +256,14 @@ export class DeleteSourceError extends Error {
  */
 export async function deleteTransferSource(
   id: string,
-  opts: { scope: 'verified' | 'all'; userId?: string; ip?: string; deps?: Partial<TransferRunnerDeps> },
+  opts: { scope: 'verified' | 'all'; account?: DeleteSourceAccount; userId?: string; ip?: string; deps?: Partial<TransferRunnerDeps> },
 ): Promise<DeleteSourceResult> {
   const deps: TransferRunnerDeps = { ...defaults, ...opts.deps };
+  const account: DeleteSourceAccount = opts.account ?? 'widget';
+  // The admin retry only ever runs the verified path: unverified source items are never deleted as the service account.
+  if (account === 'service' && opts.scope !== 'verified') {
+    throw new DeleteSourceError('The admin account may only delete verified items; use the "verified" scope', 400, 'SCOPE_ALL_REFUSED');
+  }
   const record = await deps.store.get(id);
   if (!record) throw new DeleteSourceError('Transfer not found', 404, 'NOT_FOUND');
   if (record.status !== 'done' && record.status !== 'failed' && record.status !== 'cancelled') {
@@ -302,13 +308,13 @@ export async function deleteTransferSource(
   let skipped: Array<{ rel: string; reason: string }>;
   let failed: Array<{ rel: string; reason: string }>;
   try {
-    const outcome = await port.deleteVerified(record.from.path, files, dirs, record.from.jail);
+    const outcome = await port.deleteVerified(record.from.path, files, dirs, record.from.jail, { account });
     deleted = outcome.deleted;
     skipped = outcome.skipped;
     failed = outcome.failed;
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
-    const details = detailsOf({ job: id, scope: opts.scope, warning: opts.scope === 'all', error: message.slice(0, 300) });
+    const details = detailsOf({ job: id, scope: opts.scope, account, warning: opts.scope === 'all', error: message.slice(0, 300) });
     await Promise.all([
       deps.audit({ userId: opts.userId ?? record.ownerUserId ?? undefined, serverId: record.from.serverId, action: AuditActions.TRANSFER_DELETE_SOURCE, status: 'failure', details, ipAddress: opts.ip }),
       deps.audit({ userId: opts.userId ?? record.ownerUserId ?? undefined, serverId: record.to.serverId, action: AuditActions.TRANSFER_DELETE_SOURCE, status: 'failure', details, ipAddress: opts.ip }),
@@ -317,22 +323,29 @@ export async function deleteTransferSource(
   }
 
   const allRequested = files.length === allFiles.length && dirs.length === allDirs.length;
-  const complete = deleted.length === files.length + dirs.length && !skipped.length && !failed.length;
+  // "already gone" means the item is not there any more, so a retry that finds a previously deleted item is not a
+  // reason to keep the source marked as kept. Anything else that was skipped is still there on purpose (a link, a
+  // folder that holds something, a file that changed), and a failed item is still there.
+  const stillThere = skipped.filter(item => !isAlreadyGoneReason(item.reason));
+  const complete = !failed.length && !stillThere.length && deleted.length + skipped.length + failed.length === files.length + dirs.length;
   const sourceKept = !(allRequested && complete);
+  // A retry replaces this attempt's entries for the items it named, so a file it has just deleted never stays listed as
+  // "not deleted" from the attempt before.
+  const attempted = new Set([...files.map(file => file.rel), ...dirs]);
   const updated: TransferResult = {
     ...result,
     deleted: Array.from(new Set([...(result.deleted ?? []), ...deleted])),
-    deleteSkipped: [...(result.deleteSkipped ?? []), ...skipped],
-    deleteFailed: [...(result.deleteFailed ?? []), ...failed],
+    deleteSkipped: [...(result.deleteSkipped ?? []).filter(item => !attempted.has(item.rel)), ...skipped],
+    deleteFailed: [...(result.deleteFailed ?? []).filter(item => !attempted.has(item.rel)), ...failed],
     sourceKept,
-    manualDelete: { scope: opts.scope, deleted, skipped, failed, at: deps.now() },
+    manualDelete: { scope: opts.scope, account, deleted, skipped, failed, at: deps.now() },
     warnings: opts.scope === 'all'
       ? [...(result.warnings ?? []), 'A manual delete of unverified source items was acknowledged by the caller']
       : (result.warnings ?? []),
   };
   await deps.store.setResult(id, updated);
   const details = detailsOf({
-    job: id, scope: opts.scope, warning: opts.scope === 'all', deleted: deleted.slice(0, 200),
+    job: id, scope: opts.scope, account, warning: opts.scope === 'all', deleted: deleted.slice(0, 200),
     skipped: skipped.length, failed: failed.length, sourceKept,
   });
   const auditStatus = failed.length ? 'failure' : 'success';

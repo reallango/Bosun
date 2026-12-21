@@ -1730,6 +1730,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
       <FilesTransferPanel
         jobs={transfers.jobs} speeds={transfers.speeds} error={transfers.error} nameOf={transferServerName}
         canDeleteSource={id => mayOnServer(FILES_PERMISSIONS.delete, id)}
+        canUseServiceAccount={id => mayOnServer(FILES_PERMISSIONS.admin, id)}
         onCancel={transfers.cancel} onDeleteSource={transfers.deleteSource} onDismiss={transfers.dismiss} onClearError={transfers.clearError}
       />
 

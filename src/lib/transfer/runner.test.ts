@@ -162,3 +162,90 @@ describe('the transfer runner', () => {
     expect((await store.get(record.id))?.status).toBe('failed');
   });
 });
+
+describe('the manual source delete as the admin account', () => {
+  it('runs the service account for the verified scope, records it and audits it on both servers', async () => {
+    const source = new FakePort({ serverId: 'source', initial: { '/data/a.txt': 'a', '/data/b.txt': 'b' } });
+    const destination = new FakePort({ serverId: 'destination' });
+    const store = new MemoryTransferStore();
+    const record = store.add(transferRecord({ status: 'done', manifest, result: result() }));
+    const audits: AuditLogEntry[] = [];
+    const out = await deleteTransferSource(record.id, {
+      scope: 'verified', account: 'service', userId: 'user-1', deps: deps(store, source, destination, audits),
+    });
+    expect(source.deleteAccounts).toEqual(['service']);
+    expect(out.deleted.sort()).toEqual(['', 'a.txt', 'b.txt']);
+    expect(out.sourceKept).toBe(false);
+    const saved = await store.get(record.id);
+    expect(saved?.result?.manualDelete?.account).toBe('service');
+    const entries = audits.filter(a => a.action === AuditActions.TRANSFER_DELETE_SOURCE);
+    expect(entries).toHaveLength(2);
+    expect(entries.every(entry => (entry.details ?? '').includes('"account":"service"'))).toBe(true);
+    expect(new Set(entries.map(entry => entry.serverId))).toEqual(new Set(['source', 'destination']));
+    // Never a credential: the details carry only the account name.
+    expect(entries.every(entry => !/(password|secret|token)/i.test(entry.details ?? ''))).toBe(true);
+  });
+
+  it('uses the widget account when no account is named', async () => {
+    const source = new FakePort({ serverId: 'source', initial: { '/data/a.txt': 'a', '/data/b.txt': 'b' } });
+    const destination = new FakePort({ serverId: 'destination' });
+    const store = new MemoryTransferStore();
+    const record = store.add(transferRecord({ status: 'done', manifest, result: result() }));
+    const audits: AuditLogEntry[] = [];
+    await deleteTransferSource(record.id, { scope: 'verified', deps: deps(store, source, destination, audits) });
+    expect(source.deleteAccounts).toEqual(['widget']);
+    expect(audits.filter(a => a.action === AuditActions.TRANSFER_DELETE_SOURCE).every(a => (a.details ?? '').includes('"account":"widget"'))).toBe(true);
+  });
+
+  it('refuses the all scope with the admin account and touches nothing', async () => {
+    const source = new FakePort({ serverId: 'source', initial: { '/data/a.txt': 'a' } });
+    const destination = new FakePort({ serverId: 'destination' });
+    const store = new MemoryTransferStore();
+    const failedResult = result({ verified: false, copied: 1, verifiedRels: [], failed: [{ rel: 'a.txt', reason: 'hash', stage: 'verify' }] });
+    const record = store.add(transferRecord({ status: 'failed', manifest, result: failedResult }));
+    await expect(deleteTransferSource(record.id, { scope: 'all', account: 'service', deps: deps(store, source, destination, []) }))
+      .rejects.toMatchObject({ code: 'SCOPE_ALL_REFUSED' } as Partial<DeleteSourceError>);
+    expect(source.calls.deleteVerified).toBe(0);
+  });
+
+  it('is idempotent: a second verified delete reports the removed items as already gone, never as failures', async () => {
+    const source = new FakePort({ serverId: 'source', initial: { '/data/a.txt': 'a', '/data/b.txt': 'b' } });
+    const destination = new FakePort({ serverId: 'destination' });
+    const store = new MemoryTransferStore();
+    const record = store.add(transferRecord({ status: 'done', manifest, result: result() }));
+    const shared = deps(store, source, destination, []);
+    await deleteTransferSource(record.id, { scope: 'verified', deps: shared });
+    const again = await deleteTransferSource(record.id, { scope: 'verified', account: 'service', deps: shared });
+    expect(again.deleted).toEqual([]);
+    expect(again.failed).toEqual([]);
+    expect(again.skipped).toHaveLength(3);
+    expect(again.skipped.every(item => /already gone|not found/.test(item.reason))).toBe(true);
+  });
+});
+
+describe('a retry that finishes a partly refused delete', () => {
+  it('clears the refused entry, reports the already deleted item as gone and marks the source removed', async () => {
+    const source = new FakePort({ serverId: 'source', initial: { '/data/a.txt': 'a', '/data/b.txt': 'b' }, deletePartialFail: ['b.txt'] });
+    const destination = new FakePort({ serverId: 'destination' });
+    const store = new MemoryTransferStore();
+    const record = store.add(transferRecord({ status: 'done', manifest, result: result() }));
+    const shared = deps(store, source, destination, []);
+
+    const first = await deleteTransferSource(record.id, { scope: 'verified', deps: shared });
+    expect(first.failed).toEqual([{ rel: 'b.txt', reason: 'permission denied' }]);
+    expect(first.sourceKept).toBe(true);
+    const afterFirst = await store.get(record.id);
+    expect(afterFirst?.result?.deleteFailed).toEqual([{ rel: 'b.txt', reason: 'permission denied' }]);
+
+    source.setOptions({ deletePartialFail: [] });
+    const second = await deleteTransferSource(record.id, { scope: 'verified', account: 'service', deps: shared });
+    expect(second.failed).toEqual([]);
+    expect(second.deleted.sort()).toEqual(['', 'b.txt']);
+    expect(second.sourceKept).toBe(false);
+    const afterSecond = await store.get(record.id);
+    expect(afterSecond?.result?.sourceKept).toBe(false);
+    expect(afterSecond?.result?.deleteFailed).toEqual([]);
+    expect(afterSecond?.result?.deleted.sort()).toEqual(['', 'a.txt', 'b.txt']);
+    expect(afterSecond?.result?.manualDelete?.account).toBe('service');
+  });
+});
