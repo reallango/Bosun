@@ -41,6 +41,9 @@ export async function register() {
         // Reachability gates: the leader checks the URLs they watch and stops or starts their resources (lib/reachability/engine.ts).
         const { startReachabilityEngine } = await import('@/lib/reachability/engine');
         startReachabilityEngine();
+        // Cross-server transfers this node was running before it stopped are marked failed: interrupted (source untouched).
+        const { recoverInterruptedTransfers } = await import('@/lib/transfer/runner');
+        await recoverInterruptedTransfers();
       })
       .catch(err => console.error('[boot] starting the engines failed:', err));
   }

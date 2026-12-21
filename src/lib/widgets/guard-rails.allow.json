@@ -231,6 +231,16 @@
         "unraid"
       ],
       "reason": "The server platform id `unraid` tells the app picker the target host is Unraid, so it asks for Unraid paths; it is not the Unraid widget package."
+    },
+    {
+      "file": "src/lib/transfer/files-package.ts",
+      "names": [
+        "files",
+        "files.read",
+        "files.write",
+        "files.delete"
+      ],
+      "reason": "The single core coupling point for cross-server transfers: the File Manager package id and the read/write/delete permissions its actions use. Keeping them here lets the engine, routes and MCP tools stay package-agnostic."
     }
   ]
 }

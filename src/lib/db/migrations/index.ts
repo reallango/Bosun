@@ -13,6 +13,7 @@
  */
 import { rqlite } from '@/lib/db/rqlite-client';
 import { widgetGridUpdateStatements } from '@/lib/db/grid-scale';
+import { TRANSFER_LIMIT_DEFAULTS } from '@/lib/transfer/limit-defaults';
 
 export interface MigrationStatement {
     sql: string;
@@ -1232,6 +1233,45 @@ const V41_EXPLICIT_DEFAULT_LEVEL: string[] = [
     `ALTER TABLE permission_definitions_v41 RENAME TO permission_definitions`,
 ];
 
+// ---- Version 42: cross-server transfers ----
+// One row per transfer job. The record outlives the HTTP request; the manifest and result let a later explicit
+// delete-source action work from the same snapshot the copy verified.
+const V42_TRANSFERS: string[] = [
+    `CREATE TABLE IF NOT EXISTS transfers (
+        id TEXT PRIMARY KEY,
+        owner_user_id TEXT,
+        from_server_id TEXT NOT NULL,
+        from_path TEXT NOT NULL,
+        from_jail TEXT,
+        to_server_id TEXT NOT NULL,
+        to_dir TEXT NOT NULL,
+        to_jail TEXT,
+        mode TEXT NOT NULL CHECK (mode IN ('copy', 'move')),
+        conflict TEXT NOT NULL CHECK (conflict IN ('skip', 'overwrite', 'rename')),
+        preserve_mtime INTEGER NOT NULL DEFAULT 1,
+        status TEXT NOT NULL CHECK (status IN ('queued', 'running', 'verifying', 'deleting', 'done', 'failed', 'cancelled')),
+        phase TEXT,
+        node TEXT,
+        files_total INTEGER NOT NULL DEFAULT 0,
+        files_done INTEGER NOT NULL DEFAULT 0,
+        bytes_total INTEGER NOT NULL DEFAULT 0,
+        bytes_done INTEGER NOT NULL DEFAULT 0,
+        current_item TEXT,
+        message TEXT,
+        result TEXT,
+        manifest TEXT,
+        cancel_requested INTEGER NOT NULL DEFAULT 0,
+        created_at INTEGER NOT NULL,
+        updated_at INTEGER NOT NULL,
+        finished_at INTEGER
+    )`,
+    `CREATE INDEX IF NOT EXISTS idx_transfers_owner ON transfers(owner_user_id, created_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_transfers_status ON transfers(status, updated_at)`,
+    `CREATE INDEX IF NOT EXISTS idx_transfers_servers ON transfers(from_server_id, to_server_id, status)`,
+    ...TRANSFER_LIMIT_DEFAULTS.map(([k, v, d]) =>
+        `INSERT OR IGNORE INTO app_config (key, value, description) VALUES ('${k}', '${v.replace(/'/g, "''")}', '${d.replace(/'/g, "''")}')`),
+];
+
 export const MIGRATIONS: Migration[] = [
     {
         version: 1,
@@ -1282,6 +1322,7 @@ export const MIGRATIONS: Migration[] = [
     { version: 39, name: 'phone_notifications', statements: V39_PHONE_NOTIFICATIONS },
     { version: 40, name: 'os_packages', statements: V40_OS_PACKAGES },
     { version: 41, name: 'explicit_default_level', statements: V41_EXPLICIT_DEFAULT_LEVEL },
+    { version: 42, name: 'cross_server_transfers', statements: V42_TRANSFERS },
 ];
 
 /** The schema version this build expects. */
@@ -1334,6 +1375,7 @@ export const CORE_TABLES: string[] = [
     'secret_uses',
     'notification_deliveries',
     'phone_links',
+    'transfers',
 ];
 
 export class LegacySchemaError extends Error {
