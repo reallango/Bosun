@@ -365,6 +365,8 @@ describe('the Windows output contract fixtures', () => {
       expect(typeof file.binary).toBe('boolean');
       expect(['utf8', 'utf8-bom', 'utf16le', 'utf16be', 'other']).toContain(file.encoding);
       expect(['crlf', 'lf', 'mixed']).toContain(file.newlines);
+      // The editor reads "newline"; the script keeps "newlines" too until it is the only name in use.
+      expect(file.newline, name).toBe(file.newlines);
       expect(typeof file.content).toBe('string');
       if (file.binary === true) expect(file.content).toBe('');
     }
@@ -384,6 +386,21 @@ describe('the Windows output contract fixtures', () => {
       checkItem(item, `search[${i}]`);
       expect(item.path, `search[${i}] path`).toBeTruthy();
     });
+    const nested = fixture('search-nested.json');
+    const nestedItems = nested.items as Record<string, unknown>[];
+    nestedItems.forEach((item, i) => {
+      checkItem(item, `search-nested[${i}]`);
+      expect(item.path, `search-nested[${i}] path`).toBeTruthy();
+    });
+    // A hit three folders down is found: the filters decide what is reported, never what is walked.
+    expect(nestedItems.map(i => i.path)).toContain('C:\\Users\\bosun-user\\fm\\docs\\deep\\er\\note.md');
+    expect(nestedItems.find(i => i.path === 'C:\\Users\\bosun-user\\fm\\docs\\noted')?.kind).toBe('dir');
+    // Everything reported is below the folder that was searched.
+    for (const item of nestedItems) expect(String(item.path).startsWith('C:\\Users\\bosun-user\\fm\\')).toBe(true);
+    // A link that matches is reported and never walked: nothing is reported through it.
+    const link = nestedItems.find(i => i.name === 'note-link');
+    expect(link?.kind).toBe('link');
+    expect(nestedItems.some(i => String(i.path).includes('\\note-link\\'))).toBe(false);
     const du = fixture('du.json');
     expect(du.ok).toBe(true);
     expect(du.message).toBe('Folder sizes ready');
@@ -418,6 +435,98 @@ describe('the Windows output contract fixtures', () => {
     expect(text).not.toContain('unraid');
     expect(text).not.toContain('boot');
     expect(text).not.toContain('mount":true');
+  });
+});
+
+describe('the Windows scripts are self-contained', () => {
+  const common = packageFile('scripts/lib/common.ps1');
+  // The level-33 stream bootstrap puts these in scope for a stream script; nothing else is provided from outside.
+  const BOOTSTRAP = ['Set-BosunBodyStarted'];
+  const NAME = /[A-Za-z0-9]+-Bosun[A-Za-z0-9]+/g;
+
+  /** A comment or a string literal cannot call a function, so neither is read as one. */
+  function codeOnly(text: string): string {
+    return text
+      .split('\n')
+      .map(line => {
+        let quote = '';
+        for (let i = 0; i < line.length; i++) {
+          const c = line[i];
+          if (quote) {
+            if (c === quote) quote = '';
+            continue;
+          }
+          if (c === "'" || c === '"') {
+            quote = c;
+            continue;
+          }
+          if (c === '#' && (i === 0 || /\s/.test(line[i - 1]))) return line.slice(0, i);
+        }
+        return line;
+      })
+      .join('\n')
+      .replace(/'(?:[^']|'')*'/g, "''")
+      .replace(/"(?:[^"]|"")*"/g, '""');
+  }
+
+  function definedIn(text: string): Set<string> {
+    const out = new Set<string>();
+    const pattern = new RegExp(`function\\s+(${NAME.source})`, 'g');
+    for (const m of Array.from(codeOnly(text).matchAll(pattern))) out.add(m[1]);
+    return out;
+  }
+
+  function calledIn(text: string): Set<string> {
+    return new Set(Array.from(codeOnly(text).matchAll(NAME), m => m[0]));
+  }
+
+  const windowsScripts = Object.entries(scripts)
+    .map(([id, script]) => [id, scriptFileFor(script as ScriptSpec, 'windows')] as const)
+    .filter(([, file]) => file !== null);
+
+  it('defines every Bosun helper a Windows script calls in that script or in common.ps1', () => {
+    expect(windowsScripts.length).toBe(9);
+    const shared = definedIn(common);
+    expect(shared.size).toBeGreaterThan(25);
+    const missing: string[] = [];
+    for (const [id, file] of windowsScripts) {
+      const body = packageFile(file!);
+      const own = definedIn(body);
+      for (const name of Array.from(calledIn(body))) {
+        if (own.has(name) || shared.has(name) || BOOTSTRAP.includes(name)) continue;
+        missing.push(`${id}: ${name}`);
+      }
+    }
+    expect(missing).toEqual([]);
+  });
+
+  it('would have caught Get-BosunVolumeInfo living only in roots.ps1', () => {
+    // The helper list.ps1 needs was defined in another script, so the composed listing failed on a live host.
+    const list = packageFile('scripts/list.ps1');
+    expect(calledIn(list).has('Get-BosunVolumeInfo')).toBe(true);
+    expect(definedIn(list).has('Get-BosunVolumeInfo')).toBe(false);
+    expect(definedIn(common).has('Get-BosunVolumeInfo')).toBe(true);
+    expect(definedIn(common).has('Get-BosunLeafName')).toBe(true);
+    expect(definedIn(packageFile('scripts/roots.ps1')).has('Get-BosunVolumeInfo')).toBe(false);
+  });
+
+  it('reports every failure as one JSON line, never a PowerShell exception text', () => {
+    for (const [id, file] of windowsScripts) {
+      const body = packageFile(file!);
+      expect(body, id).not.toContain('$_.Exception.Message');
+      expect(body, id).not.toContain('$_.ScriptStackTrace');
+      expect(body, id).not.toMatch(/^\s*Write-(Error|Host|Warning)\b/m);
+      expect(body, id).toMatch(/^} catch \{$/m);
+    }
+    // An ordinary script hands the record to the shared last-resort handler.
+    for (const id of ['capabilities', 'info', 'roots', 'list', 'read', 'search', 'du']) {
+      expect(packageFile(scripts[id].files!.windows!), id).toContain('Exit-BosunFailure $_');
+    }
+    // A stream script has to answer on $out before the body starts instead.
+    expect(packageFile('scripts/download.ps1')).toContain('Write-BosunStreamError $out (Get-BosunInnerError $_).Message');
+    // Both handlers unwrap the PowerShell wrapper, so the message is the real one.
+    expect(common).toMatch(/function Exit-BosunFailure[\s\S]*?Get-BosunInnerError/);
+    expect(common).toMatch(/function Exit-BosunError[\s\S]*?ConvertTo-BosunJsonString/);
   });
 });
 

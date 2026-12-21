@@ -1,8 +1,9 @@
 # File Manager (Windows): the text of one file for the preview and editor. Parameters: path, jail, maxKb. A link is
 # followed (reading its contents is the explicit intent) and its resolved target must stay in the jail. The result
 # carries the whole file's SHA-256 so a later save can refuse a change made since it was opened, plus the encoding and
-# newline style so the editor can round-trip it. Binary, NUL or invalid UTF-8 content is reported as binary with no
-# content. Nothing is written.
+# newline style so the editor can round-trip it. The newline style is reported twice, as "newlines" and as "newline",
+# until the editor reads only one name. Binary, NUL or invalid UTF-8 content is reported as binary with no content.
+# Nothing is written.
 $ErrorActionPreference = 'Stop'
 
 function Get-BosunNewlineStyle([string]$text) {
@@ -100,8 +101,9 @@ try {
     ',"binary":' + (ConvertTo-BosunJson $binary) +
     ',"encoding":' + (ConvertTo-BosunJsonString $encoding) +
     ',"newlines":' + (ConvertTo-BosunJsonString $newlines) +
+    ',"newline":' + (ConvertTo-BosunJsonString $newlines) +
     ',"content":' + (ConvertTo-BosunJsonString $text) + '}'
   Write-BosunJson $out
 } catch {
-  Exit-BosunError $_.Exception.Message
+  Exit-BosunFailure $_
 }

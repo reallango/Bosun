@@ -1,8 +1,33 @@
 # File Manager (Windows): find names below a folder. Parameters: path, jail, query, limit, depth, kind, min_size,
-# max_size, modified_since. A case-insensitive substring match on the name, bounded by depth (default 8), limit
-# (default 200, at most 5000) and the job timeout. A link is reported as a link and never followed out of the jail or
-# into a loop. Filters apply to the item itself; a folder's size is not measured here (use the folder-size action).
+# max_size, modified_since. A case-insensitive substring match on the name. Like the POSIX script it walks the whole
+# tree to depth 8 (depth has no declared parameter, so core never sends one) and reports at most limit items within the
+# stdout budget. The kind, size and time filters decide what is reported, never what is walked: a folder whose own name
+# does not match is still searched. A junction or symbolic link is reported as a link and never descended into, so a
+# link can neither leave the jail nor loop back into it.
 $ErrorActionPreference = 'Stop'
+
+# The row for one entry, or $null when it does not pass the filters.
+function Get-BosunSearchRow($info, [string]$current, [string]$jail, [string]$query, [string]$kind, [int64]$minSize, [int64]$maxSize, [int64]$since, [string]$fullPath) {
+  $attrs = $info.Attributes
+  $isReparse = (($attrs -band [IO.FileAttributes]::ReparsePoint) -ne 0)
+  $isDir = (($attrs -band [IO.FileAttributes]::Directory) -ne 0)
+  $name = $info.Name
+  if ($query.Length -gt 0 -and $name.IndexOf($query, [StringComparison]::OrdinalIgnoreCase) -lt 0) { return $null }
+  if ($kind -eq 'file' -and ($isDir -or $isReparse)) { return $null }
+  if ($kind -eq 'dir' -and ((-not $isDir) -or $isReparse)) { return $null }
+  if ($kind -eq 'link' -and (-not $isReparse)) { return $null }
+  if ((-not $isDir) -and (-not $isReparse)) {
+    $sz = [int64]$info.Length
+    if ($minSize -gt 0 -and $sz -lt $minSize) { return $null }
+    if ($maxSize -gt 0 -and $sz -gt $maxSize) { return $null }
+  }
+  if ($since -gt 0) {
+    $m = Get-BosunEpoch $info.LastWriteTimeUtc
+    if ($m -lt $since) { return $null }
+  }
+  return (New-BosunItemJson $info $current $jail -WithPath -FullPath $fullPath)
+}
+
 try {
   $jail = Get-BosunJailPath
   $raw = Get-BosunParam 'path' 'C:\'
@@ -39,6 +64,25 @@ try {
   $count = 0
   $truncated = $false
   $more = $true
+
+  # find uses -mindepth 1 only when there is no query, so with a query the folder the search starts in is an entry
+  # like any other and can be reported.
+  if ($query.Length -gt 0) {
+    try {
+      $row = Get-BosunSearchRow $root $dir $jail $query $kind $minSize $maxSize $since $dir
+      if ($null -ne $row) {
+        $bytes = [int64][Text.Encoding]::UTF8.GetByteCount($row) + 1
+        if ($bytes -gt $budget) { $truncated = $true; $more = $false }
+        else {
+          [void]$rows.Add($row)
+          $used += $bytes
+          $count++
+          if ($count -ge $limit) { $truncated = $true; $more = $false }
+        }
+      }
+    } catch { }
+  }
+
   $stack = New-Object System.Collections.Stack
   $stack.Push(@($dir, 0))
   while ($stack.Count -gt 0 -and $more) {
@@ -46,44 +90,46 @@ try {
     $current = [string]$frame[0]
     $level = [int]$frame[1]
     $currentDir = $null
-    try { $currentDir = New-Object -TypeName System.IO.DirectoryInfo -ArgumentList (Get-BosunLongPath $current) } catch { continue }
+    try { $currentDir = New-Object -TypeName System.IO.DirectoryInfo -ArgumentList (Get-BosunLongPath $current) }
+    catch {
+      if ($level -eq 0) { throw ($raw + ' does not exist') }
+      continue
+    }
     try {
       foreach ($e in $currentDir.EnumerateFileSystemInfos()) {
+        $isDir = $false
+        $isReparse = $false
         try {
-          $name = $e.Name
           $attrs = $e.Attributes
-          $isReparse = (($attrs -band [IO.FileAttributes]::ReparsePoint) -ne 0)
           $isDir = (($attrs -band [IO.FileAttributes]::Directory) -ne 0)
-          if ($query.Length -gt 0 -and $name.IndexOf($query, [StringComparison]::OrdinalIgnoreCase) -lt 0) { continue }
-          if ($kind -eq 'file' -and ($isDir -or $isReparse)) { continue }
-          if ($kind -eq 'dir' -and ((-not $isDir) -or $isReparse)) { continue }
-          if ($kind -eq 'link' -and (-not $isReparse)) { continue }
-          if ((-not $isDir) -and (-not $isReparse)) {
-            $sz = [int64]$e.Length
-            if ($minSize -gt 0 -and $sz -lt $minSize) { continue }
-            if ($maxSize -gt 0 -and $sz -gt $maxSize) { continue }
+          $isReparse = (($attrs -band [IO.FileAttributes]::ReparsePoint) -ne 0)
+          $row = Get-BosunSearchRow $e $current $jail $query $kind $minSize $maxSize $since ''
+          if ($null -ne $row) {
+            $bytes = [int64][Text.Encoding]::UTF8.GetByteCount($row) + 1
+            if (($used + $bytes) -gt $budget) { $truncated = $true; $more = $false; break }
+            [void]$rows.Add($row)
+            $used += $bytes
+            $count++
+            if ($count -ge $limit) { $truncated = $true; $more = $false; break }
           }
-          if ($since -gt 0) {
-            $m = Get-BosunEpoch $e.LastWriteTimeUtc
-            if ($m -lt $since) { continue }
-          }
-          $row = New-BosunItemJson $e $current $jail -WithPath
-          if ($null -eq $row) { continue }
-          $bytes = [int64][Text.Encoding]::UTF8.GetByteCount($row) + 1
-          if (($used + $bytes) -gt $budget) { $truncated = $true; $more = $false; break }
-          [void]$rows.Add($row)
-          $used += $bytes
-          $count++
-          if ($count -ge $limit) { $truncated = $true; $more = $false; break }
-          if ($isDir -and (-not $isReparse) -and ($level + 1) -lt $depth) {
-            $stack.Push(@((Join-BosunPath $current $name), ($level + 1)))
-          }
-        } catch { continue }
+        } catch { }
+        # Walk a folder whatever its own name did, so a nested hit is found below a folder that does not match. A link
+        # is never walked. Depth counts like find -maxdepth: the start folder is 0 and entries down to depth 8 appear, so
+        # the folders walked are those at depth 0-7.
+        if ($isDir -and (-not $isReparse) -and (($level + 1) -lt $depth)) {
+          $stack.Push(@((Join-BosunPath $current $e.Name), ($level + 1)))
+        }
       }
     } catch {
-      $e = Get-BosunInnerError $_
-      if ($e -is [System.UnauthorizedAccessException] -or $e -is [System.Security.SecurityException]) { continue }
-      throw $e.Message
+      $ex = Get-BosunInnerError $_
+      $refused = ($ex -is [System.UnauthorizedAccessException]) -or ($ex -is [System.Security.SecurityException])
+      # A folder below the start is skipped when it cannot be read, like find's 2>/dev/null; the start folder itself
+      # reports why nothing was searched.
+      if ($level -eq 0) {
+        if ($refused) { throw 'permission denied' }
+        throw $ex.Message
+      }
+      continue
     }
   }
 
@@ -93,5 +139,5 @@ try {
   Write-BosunJson $out
   Write-BosunJson 'DONE Search finished'
 } catch {
-  Exit-BosunError $_.Exception.Message
+  Exit-BosunFailure $_
 }

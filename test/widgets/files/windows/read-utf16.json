@@ -9,5 +9,6 @@
   "binary": false,
   "encoding": "utf16le",
   "newlines": "lf",
+  "newline": "lf",
   "content": "hi"
 }

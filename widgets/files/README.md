@@ -155,10 +155,23 @@ encoded as UTF-8) and, for a link, `link`/`target`/`outside`/`broken`. A search 
 also returns `free` and `fs_total` from `DriveInfo`. A listing is capped at 6000 entries and by the same
 `BOSUN_MAX_OUTPUT_BYTES` budget as the POSIX scripts, with `truncated: true` and the real `total`.
 
-`read` follows the POSIX contract and adds `encoding` (`utf8`, `utf8-bom`, `utf16le`, `utf16be`, `other`) and
-`newlines` (`crlf`, `lf`, `mixed`) so a later editor can round-trip the file. It hashes the whole file with SHA-256 for
-the stale-hash check a later save will need, and writes nothing. A file with a NUL byte or invalid UTF-8 is reported
-as `binary` with no content, like the POSIX script.
+`read` follows the POSIX contract and adds `encoding` (`utf8`, `utf8-bom`, `utf16le`, `utf16be`, `other`) and the
+newline style (`crlf`, `lf`, `mixed`) so a later editor can round-trip the file. The style is reported twice, as
+`newlines` and as `newline`, until the editor reads only one of the two names. It hashes the whole file with SHA-256
+for the stale-hash check a later save will need, and writes nothing. A file with a NUL byte or invalid UTF-8 is
+reported as `binary` with no content, like the POSIX script.
+
+`search` mirrors the POSIX script. It walks the whole tree below the folder to depth 8 (the depth parameter is not
+declared, so core never sends one) and matches names case-insensitively. The kind, size and modified filters decide
+what is reported, not what is walked, so a hit three folders down is found below folders whose own names do not match.
+A junction or symbolic link is reported as a link and never descended into, so a link can neither leave the jail nor
+loop back; a folder it cannot read is skipped instead of failing the search; the limit, the 6000-entry cap and the
+stdout budget are the listing's.
+
+Every helper a script calls lives in `scripts/lib/common.ps1` or in that script, because the package composes the
+fragment with one script file at a time: a helper defined in another script is not in scope. A unit test parses each
+script and fails on a helper that is not defined in the fragment, and `test/widgets/files/windows.tests.ps1` repeats
+the check with the PowerShell parser when `pwsh` is installed.
 
 Both accounts work: the read-only scripts run as `shell` (the standard-user `bosun-user`, whose NTFS rights decide
 what it sees) and as `service` (the administrator account) with no sudo, because nothing they do needs elevation. Only

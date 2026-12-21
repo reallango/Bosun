@@ -137,6 +137,16 @@ function Exit-BosunError([string]$message) {
   exit 1
 }
 
+# The last-resort catch of every script: one {"error":"..."} line on stdout carrying the innermost message, never a
+# PowerShell wrapper such as "Exception calling ..." and never a stack trace. An exception with no message reports its
+# type instead of an empty string.
+function Exit-BosunFailure($errorRecord) {
+  $ex = Get-BosunInnerError $errorRecord
+  $message = $ex.Message
+  if ([string]::IsNullOrWhiteSpace($message)) { $message = $ex.GetType().Name }
+  Exit-BosunError $message
+}
+
 # A failed stream script, before the body started: one {"error":"..."} line on $out, UTF-8 without a BOM.
 function Write-BosunStreamError($stream, [string]$message) {
   $line = '{"error":' + (ConvertTo-BosunJsonString $message) + '}' + [char]10
@@ -365,6 +375,36 @@ function Join-BosunPath([string]$parent, [string]$name) {
   return $parent + '\' + $name
 }
 
+# The last part of a path, for a sidebar label: C:\ -> "C:", C:\Users\me -> "me".
+function Get-BosunLeafName([string]$path) {
+  $p = $path.TrimEnd('\')
+  if ($p.Length -eq 2 -and $p[1] -eq ':') { return $p }
+  $i = $p.LastIndexOf('\')
+  if ($i -lt 0) { return $p }
+  return $p.Substring($i + 1)
+}
+
+# A volume label and its space, for a listing and for the sidebar. A path that has no drive of its own (a folder on a
+# network share, a host without the volume ready) keeps the empty defaults instead of failing.
+function Get-BosunVolumeInfo([string]$path) {
+  $info = @{ label = ''; drive = 'unknown'; free = [int64]0; total = [int64]0 }
+  $root = $null
+  try { $root = [IO.Path]::GetPathRoot($path) } catch { return $info }
+  if ([string]::IsNullOrEmpty($root)) { return $info }
+  try {
+    $d = New-Object -TypeName System.IO.DriveInfo -ArgumentList $root
+    $info.drive = Get-BosunDriveTypeName $d.DriveType
+    if ($d.IsReady) {
+      try { $info.label = [string]$d.VolumeLabel } catch { }
+      try {
+        $info.free = [int64]$d.AvailableFreeSpace
+        $info.total = [int64]$d.TotalSize
+      } catch { }
+    }
+  } catch { }
+  return $info
+}
+
 # ---- links -----------------------------------------------------------------------------------------------------
 
 # What a reparse point is and where it goes. A link is shown as kind "link"; its target is followed only when it
@@ -424,14 +464,16 @@ function Resolve-BosunReadPath([string]$raw, [string]$jail) {
 
 # ---- items -----------------------------------------------------------------------------------------------------
 
-# One listing row: the shape the File Manager contract fixes, plus the Windows flags a row may carry.
-function New-BosunItemJson($info, [string]$parent, [string]$jail, [switch]$WithPath) {
+# One listing row: the shape the File Manager contract fixes, plus the Windows flags a row may carry. -FullPath is for
+# an entry whose path is not parent + name, such as the folder a search started in.
+function New-BosunItemJson($info, [string]$parent, [string]$jail, [switch]$WithPath, [string]$FullPath) {
   try {
     $name = $info.Name
     $attrs = $info.Attributes
     $isReparse = (($attrs -band [IO.FileAttributes]::ReparsePoint) -ne 0)
     $isDir = (($attrs -band [IO.FileAttributes]::Directory) -ne 0)
-    $full = Join-BosunPath $parent $name
+    $full = $FullPath
+    if ([string]::IsNullOrEmpty($full)) { $full = Join-BosunPath $parent $name }
     $kind = 'file'
     if ($isReparse) { $kind = 'link' }
     elseif ($isDir) { $kind = 'dir' }

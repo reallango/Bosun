@@ -4,5 +4,5 @@ $ErrorActionPreference = 'Stop'
 try {
   Write-BosunJson (ConvertTo-BosunJson ([ordered]@{ ok = $true; platform = 'windows'; pathStyle = 'windows' }))
 } catch {
-  Exit-BosunError $_.Exception.Message
+  Exit-BosunFailure $_
 }

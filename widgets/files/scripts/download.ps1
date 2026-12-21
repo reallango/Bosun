@@ -35,6 +35,6 @@ try {
     $source.Dispose()
   }
 } catch {
-  if (-not $bodyStarted) { Write-BosunStreamError $out $_.Exception.Message }
+  if (-not $bodyStarted) { Write-BosunStreamError $out (Get-BosunInnerError $_).Message }
   exit 1
 }

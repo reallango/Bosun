@@ -49,5 +49,5 @@ try {
   Write-BosunJson $out
   Write-BosunJson 'DONE Folder sizes ready'
 } catch {
-  Exit-BosunError $_.Exception.Message
+  Exit-BosunFailure $_
 }

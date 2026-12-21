@@ -32,6 +32,32 @@ foreach ($file in (Get-ChildItem -LiteralPath $scripts -Recurse -Filter '*.ps1')
 }
 Check "every .ps1 parses ($parseErrors bad)" ($parseErrors -eq 0)
 
+# ---- every Bosun helper a script calls is defined --------------------------------------------------
+# The AST sees a real command, not a name in a comment or a string. A helper that lives in another script's file is
+# invisible once that script is composed with the fragment, which is how list.ps1 once lost Get-BosunVolumeInfo.
+$fragmentText = Get-Content -Raw -LiteralPath (Join-Path $scripts 'lib/common.ps1')
+$provided = @('Set-BosunBodyStarted')  # in scope for a stream script through the level-33 bootstrap
+$undefined = @()
+foreach ($file in (Get-ChildItem -LiteralPath $scripts -Filter '*.ps1')) {
+  $body = Get-Content -Raw -LiteralPath $file.FullName
+  $tokens = $null
+  $errs = $null
+  $ast = [System.Management.Automation.Language.Parser]::ParseInput(($fragmentText + "`n" + $body), [ref]$tokens, [ref]$errs)
+  $known = @{}
+  foreach ($fn in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] }, $true)) {
+    $known[$fn.Name] = $true
+  }
+  foreach ($cmd in $ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.CommandAst] }, $true)) {
+    $name = $cmd.GetCommandName()
+    if ($null -eq $name) { continue }
+    if ($name -notmatch '-Bosun') { continue }
+    if ($known.ContainsKey($name)) { continue }
+    if ($provided -contains $name) { continue }
+    $undefined += "$($file.Name):$name"
+  }
+}
+Check ("every Bosun helper a script calls is defined (" + ($undefined -join ' ') + ")") ($undefined.Count -eq 0)
+
 # ---- the pure helpers ----------------------------------------------------------------------------
 . (Join-Path $scripts 'lib/common.ps1')
 
@@ -83,6 +109,11 @@ Check 'a pair is not flagged' (-not (Test-BosunInvalidName $pair))
 Check 'a plain name is not flagged' (-not (Test-BosunInvalidName 'report 2026.txt'))
 Check 'name_b64 is the UTF-8 bytes' ((Get-BosunNameB64 'é') -eq 'w6k=')
 
+Check 'the leaf of a drive root' ((Get-BosunLeafName 'C:\') -eq 'C:')
+Check 'the leaf of a folder' ((Get-BosunLeafName 'C:\Users\me') -eq 'me')
+$volume = Get-BosunVolumeInfo ([IO.Path]::GetTempPath())
+Check 'a volume reports a label, a kind and its space' (($null -ne $volume.label) -and ($null -ne $volume.drive) -and ($volume.total -ge 0) -and ($volume.free -ge 0))
+
 Check 'a one-element array stays an array' ((ConvertTo-BosunJson @(1)) -eq '[1]')
 Check 'an empty array is an array' ((ConvertTo-BosunJson @()) -eq '[]')
 Check 'an ordered hashtable is an object' ((ConvertTo-BosunJson ([ordered]@{ a = 1; b = @('x') })) -eq '{"a":1,"b":["x"]}')
@@ -110,6 +141,44 @@ Remove-Item Env:BOSUN_PARAMS
 $env:BOSUN_PARAM_jail = 'C:\Users'
 Check 'a parameter comes from its own variable' ((Get-BosunParam 'jail' 'C:\') -eq 'C:\Users')
 Remove-Item Env:BOSUN_PARAM_jail
+
+# ---- the real scripts, end to end, on a host that uses Windows path rules ---------------------------
+# These run the shipped list.ps1 and search.ps1 against a temporary tree, so a helper that lives in the wrong file or a
+# walk that does not descend fails here and not on a live host. On a POSIX host the path helpers refuse a drive path,
+# so the block is skipped; CI keeps the contract fixtures of src/lib/widgets/files-windows.test.ts instead.
+if ([IO.Path]::DirectorySeparatorChar -eq '\') {
+  $root = Join-Path ([IO.Path]::GetTempPath()) ('bosun-files-' + [guid]::NewGuid().ToString('N'))
+  New-Item -ItemType Directory -Force -Path (Join-Path $root 'docs\deep\er') | Out-Null
+  Set-Content -LiteralPath (Join-Path $root 'notes.txt') -Value 'x'
+  Set-Content -LiteralPath (Join-Path $root 'docs\deep\er\note.md') -Value 'y'
+  New-Item -ItemType Junction -Path (Join-Path $root 'note-link') -Target (Join-Path $root 'docs\deep\er') | Out-Null
+  $quoted = ConvertTo-BosunJsonString $root
+
+  $env:BOSUN_PARAMS = '{"path":' + $quoted + ',"jail":' + $quoted + '}'
+  $listing = (& ([scriptblock]::Create($fragmentText + "`n" + (Get-Content -Raw -LiteralPath (Join-Path $scripts 'list.ps1'))))) | Select-Object -First 1
+  $listed = $listing | ConvertFrom-Json
+  Check 'list runs end to end' (([string]::Equals($listed.path, $root, [StringComparison]::OrdinalIgnoreCase)) -and ($listed.items.Count -eq 3))
+  Check 'list reports the drive space' (($listed.fs_total -gt 0) -and ($listed.free -ge 0))
+  Check 'list shows the junction as a link' ((@($listed.items | Where-Object { $_.name -eq 'note-link' })[0].link) -eq 'junction')
+
+  $env:BOSUN_PARAMS = '{"path":' + $quoted + ',"jail":' + $quoted + ',"query":"note"}'
+  $found = ((& ([scriptblock]::Create($fragmentText + "`n" + (Get-Content -Raw -LiteralPath (Join-Path $scripts 'search.ps1'))))) | Select-Object -First 1) | ConvertFrom-Json
+  $paths = @($found.items | ForEach-Object { $_.path })
+  Check 'search finds a hit three folders down' ($paths -contains (Join-Path $root 'docs\deep\er\note.md'))
+  Check 'search reports the matching link' ($paths -contains (Join-Path $root 'note-link'))
+  Check 'search never walks through a link' (-not ($paths -contains (Join-Path $root 'note-link\note.md')))
+  Check 'search finds the top-level hit too' ($paths -contains (Join-Path $root 'notes.txt'))
+
+  $env:BOSUN_PARAMS = '{"path":' + $quoted + ',"jail":' + $quoted + ',"query":"txt","kind":"file"}'
+  $files = ((& ([scriptblock]::Create($fragmentText + "`n" + (Get-Content -Raw -LiteralPath (Join-Path $scripts 'search.ps1'))))) | Select-Object -First 1) | ConvertFrom-Json
+  Check 'a file filter still walks the tree' (@($files.items).Count -eq 1)
+
+  Remove-Item Env:BOSUN_PARAMS
+  Remove-Item -LiteralPath (Join-Path $root 'note-link') -Force
+  Remove-Item -LiteralPath $root -Recurse -Force
+} else {
+  Write-Host 'skip the end-to-end scripts: this host does not use Windows path rules'
+}
 
 if ($script:failures -gt 0) {
   Write-Host "FAILED $($script:failures) PowerShell check(s)"

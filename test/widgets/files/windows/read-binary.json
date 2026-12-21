@@ -9,5 +9,6 @@
   "binary": true,
   "encoding": "other",
   "newlines": "lf",
+  "newline": "lf",
   "content": ""
 }

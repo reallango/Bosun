@@ -9,5 +9,6 @@
   "binary": false,
   "encoding": "utf8",
   "newlines": "crlf",
+  "newline": "crlf",
   "content": "hello\r\nworld\r\n"
 }

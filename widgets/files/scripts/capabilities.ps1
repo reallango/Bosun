@@ -26,5 +26,5 @@ try {
   }
   Write-BosunJson (ConvertTo-BosunJson $result)
 } catch {
-  Exit-BosunError $_.Exception.Message
+  Exit-BosunFailure $_
 }

@@ -5,33 +5,6 @@
 # root is inside it, so the jail itself is the one place shown.
 $ErrorActionPreference = 'Stop'
 
-function Get-BosunLeafName([string]$path) {
-  $p = $path.TrimEnd('\')
-  if ($p.Length -eq 2 -and $p[1] -eq ':') { return $p }
-  $i = $p.LastIndexOf('\')
-  if ($i -lt 0) { return $p }
-  return $p.Substring($i + 1)
-}
-
-function Get-BosunVolumeInfo([string]$path) {
-  $info = @{ label = ''; drive = 'unknown'; free = [int64]0; total = [int64]0 }
-  $root = $null
-  try { $root = [IO.Path]::GetPathRoot($path) } catch { return $info }
-  if ([string]::IsNullOrEmpty($root)) { return $info }
-  try {
-    $d = New-Object -TypeName System.IO.DriveInfo -ArgumentList $root
-    $info.drive = Get-BosunDriveTypeName $d.DriveType
-    if ($d.IsReady) {
-      try { $info.label = [string]$d.VolumeLabel } catch { }
-      try {
-        $info.free = [int64]$d.AvailableFreeSpace
-        $info.total = [int64]$d.TotalSize
-      } catch { }
-    }
-  } catch { }
-  return $info
-}
-
 function Add-BosunRoot($items, [string]$path, [string]$name) {
   $vol = Get-BosunVolumeInfo $path
   $entry = [ordered]@{
@@ -79,5 +52,5 @@ try {
   }
   Write-BosunJson ('{"roots":[' + ($items -join ',') + ']}')
 } catch {
-  Exit-BosunError $_.Exception.Message
+  Exit-BosunFailure $_
 }

@@ -45,5 +45,5 @@ try {
   $out += ',"free":' + ([string]$vol.free) + ',"fs_total":' + ([string]$vol.total) + '}'
   Write-BosunJson $out
 } catch {
-  Exit-BosunError $_.Exception.Message
+  Exit-BosunFailure $_
 }
