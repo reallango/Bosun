@@ -6,6 +6,7 @@
 import type { ParamSpec, WidgetSpec } from '@/lib/widgets/runtime/spec';
 import { CATALOG } from '@/lib/permissions/catalog';
 import { targetLabel } from '@/lib/widgets/runtime/resources';
+import { FILES_PERMISSIONS } from '@/lib/transfer/files-package';
 
 export interface OpenApiWidget {
   type: string;
@@ -137,6 +138,79 @@ export function buildOpenApi(widgets: OpenApiWidget[], serverUrl = '/'): Json {
         'x-bosun-permission': 'secrets.manage',
         'x-bosun-browser-only': true,
       },
+    },
+  };
+
+  const transferIdParam = { name: 'id', in: 'path', required: true, schema: { type: 'string' }, description: 'Transfer id' };
+  const transferSideSchema = (field: 'path' | 'dir', what: string): Json => ({
+    type: 'object', required: ['serverId', field], additionalProperties: false,
+    properties: {
+      serverId: { type: 'string', description: `The ${what} server id` },
+      [field]: { type: 'string', description: field === 'path' ? 'The file or folder on that server (native path)' : 'The destination folder on that server (native path)' },
+      jail: { type: 'string', description: 'Optional File Manager jail for this side' },
+    },
+  });
+  const transferResult = 'verified, copied, moved, deleted[], verifiedRels[], skipped[{rel,reason,stage}], failed[{rel,reason,stage}], sourceKept, sourceRoot, destinationRoot, bytesCopied, filesTotal, bytesTotal, mtimeNotPreserved[], mtimeNotPreservedCount, deleteSkipped[], deleteFailed[], warnings[], reason';
+  paths['/api/transfers'] = {
+    get: {
+      operationId: 'listTransfers', summary: 'List cross-server transfers', tags: ['Transfers'],
+      description: 'Recent cross-server copy and move jobs with status, progress and result. A non-admin sees only their own; an admin may pass userId=<id> or userId=all. Short response only: file bytes never pass through this API.',
+      parameters: [
+        { name: 'userId', in: 'query', required: false, schema: { type: 'string' }, description: 'Admin only: a user id, or all' },
+        { name: 'limit', in: 'query', required: false, schema: { type: 'integer', minimum: 1, maximum: 200 }, description: 'Maximum jobs (default 50)' },
+        { name: 'status', in: 'query', required: false, schema: { type: 'string', enum: ['queued', 'running', 'verifying', 'deleting', 'done', 'failed', 'cancelled'] } },
+      ],
+      responses: { '200': { description: 'transfers: [{ id, from, to, mode, conflict, preserveMtime, status, phase, progress, message, result, cancelRequested, createdAt, updatedAt, finishedAt, deleteSourceAvailable }]' }, ...errorResponses },
+    },
+    post: {
+      operationId: 'startTransfer', summary: 'Start a cross-server copy or move', tags: ['Transfers'],
+      description: 'Copy or move a file or folder from one managed server to another. The bytes travel host A -> SSH -> Bosun -> SSH -> host B, never through the browser: only this small JSON command and short progress polls cross Cloudflare. Needs read access on the source, write access on the destination, and delete access on the source for a move. The source and destination must be different servers. A move deletes the source only after every file is verified by three SHA-256 values and size; any doubt keeps the original. Answers 202 at once with an id; poll GET /api/transfers/{id}. Limits come from app_config: 200 GiB, 200000 files, 2 GiB per file, 3 concurrent transfers per server, 2 streams per transfer.',
+      requestBody: { required: true, content: { 'application/json': { schema: {
+        type: 'object', required: ['from', 'to', 'mode'], additionalProperties: false,
+        properties: {
+          from: transferSideSchema('path', 'source'),
+          to: transferSideSchema('dir', 'destination'),
+          mode: { type: 'string', enum: ['copy', 'move'] },
+          conflict: { type: 'string', enum: ['skip', 'overwrite', 'rename'], description: 'What to do when the destination name exists (default skip). rename applies only to existing-name conflicts, never to invalid names.' },
+          preserveMtime: { type: 'boolean', description: 'Keep the source modified time when the host supports it (default true)' },
+        },
+      } } } },
+      responses: { '202': { description: 'id: the background job was started' }, '429': { description: 'Too many transfers for one of these servers, or rate limited' }, ...errorResponses },
+      'x-bosun-permissions': [FILES_PERMISSIONS.read, FILES_PERMISSIONS.write, FILES_PERMISSIONS.delete],
+    },
+  };
+  paths['/api/transfers/{id}'] = {
+    get: {
+      operationId: 'getTransfer', summary: 'Get one cross-server transfer', tags: ['Transfers'],
+      description: 'Status, short progress and the result record. Only the owner or an admin may read it.',
+      parameters: [transferIdParam],
+      responses: { '200': { description: `transfer: { id, from, to, mode, conflict, preserveMtime, status, phase, progress, message, result: { ${transferResult} }, cancelRequested, createdAt, updatedAt, finishedAt, deleteSourceAvailable }` }, ...errorResponses },
+    },
+  };
+  paths['/api/transfers/{id}/cancel'] = {
+    post: {
+      operationId: 'cancelTransfer', summary: 'Cancel a cross-server transfer', tags: ['Transfers'],
+      description: 'Stops both stream sessions and removes the transfer\'s own staging data. The source is left untouched. Cancellation is refused once the source deletion has started, so a move cannot leave the source half deleted.',
+      parameters: [transferIdParam],
+      responses: { '200': { description: 'cancelRequested: true' }, '409': { description: 'The transfer is not running, or the source deletion has already started (TOO_LATE)' }, ...errorResponses },
+    },
+  };
+  paths['/api/transfers/{id}/delete-source'] = {
+    post: {
+      operationId: 'deleteTransferSource', summary: 'Explicitly delete the source of a finished transfer', tags: ['Transfers'],
+      description: 'For a finished copy or an un-deleted move. scope "verified" removes only files whose three hashes agreed; scope "all" is allowed only when the copy failed verification, needs acknowledge: "unverified", and still deletes only manifest items one by one through deleteVerified (never recursively). Needs delete access on the source. Audited on both servers; the "all" scope is recorded with a loud warning flag.',
+      parameters: [transferIdParam],
+      requestBody: { required: true, content: { 'application/json': { schema: {
+        type: 'object', required: ['confirm', 'scope'], additionalProperties: false,
+        properties: {
+          confirm: { type: 'boolean', enum: [true] },
+          scope: { type: 'string', enum: ['verified', 'all'] },
+          acknowledge: { type: 'string', enum: ['unverified'], description: 'Required for scope all' },
+        },
+      } } } },
+      responses: { '200': { description: 'deleted[], skipped[], failed[], sourceKept' }, ...errorResponses },
+      'x-bosun-permission': FILES_PERMISSIONS.delete,
+      'x-bosun-warning': 'scope all deletes source items that were not verified',
     },
   };
 

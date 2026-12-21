@@ -1,0 +1,382 @@
+/**
+ * The real `TransferPort`: the File Manager widget package over the existing widget runtime and SSH stream code.
+ *
+ * It uses the same code paths as the HTTP routes:
+ *  - read-only facts come from File Manager datasets (`tree`, `hash`, `list`),
+ *  - changes come from File Manager actions (`mkdir`, `rename`, `delete_verified`, `set_mtime` when present),
+ *  - file bytes come from the existing `download`/`upload` stream actions and `openStreamSession`.
+ *
+ * The new scripts (`tree`, `hash`, `delete_verified`, optionally `set_mtime`) are provided by the File Manager package
+ * task that follows this one. Until then a transfer fails with a clear message instead of doing something unsafe.
+ */
+import { Readable } from 'stream';
+import { loadDataset, loadServer, loadWidgetSpec, prepareScriptAction, runScript, type LoadedSpec } from '@/lib/widgets/runtime/execute';
+import { prepareStreamAction, parseStreamError, parseStreamHeader, MAX_HEADER_BYTES, streamErrorStatus } from '@/lib/widgets/runtime/stream';
+import { openStreamSession } from '@/lib/ssh/stream';
+import { findAdapter } from '@/lib/os/registry';
+import { loadTransferLimits } from './limits';
+import { FILES_PACKAGE_ID } from './files-package';
+import type {
+  TransferConflict, TransferDeleteResult, TransferDownloadSession, TransferEntryKind, TransferFileRef, TransferManifest,
+  TransferManifestEntry, TransferPort, TransferUploadSession,
+} from './types';
+
+export class TransferPortError extends Error {
+  status: number;
+  code: string;
+  constructor(message: string, status = 502, code = 'TRANSFER_PORT') {
+    super(message);
+    this.name = 'TransferPortError';
+    this.status = status;
+    this.code = code;
+  }
+}
+
+function nativeJoin(dir: string, rel: string, separator: '/' | '\\'): string {
+  if (!rel) return dir;
+  const parts = rel.split('/').filter(Boolean);
+  const base = dir.endsWith(separator) || dir.endsWith('/') ? dir : `${dir}${separator}`;
+  return base + parts.join(separator);
+}
+
+function nativeBaseName(path: string): string {
+  const p = path.replace(/[\\/]+$/, '');
+  if (!p || p === '.' || /^[A-Za-z]:$/.test(p)) return '';
+  const cut = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+  return cut < 0 ? p : p.slice(cut + 1);
+}
+
+function nativeDirName(path: string, separator: '/' | '\\'): string {
+  const p = path.replace(/[\\/]+$/, '');
+  if (!p) return separator;
+  if (/^[A-Za-z]:$/.test(p)) return `${p}${separator}`;
+  const cut = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+  if (cut < 0) return p;
+  if (cut === 0) return separator;
+  const parent = p.slice(0, cut);
+  return /^[A-Za-z]:$/.test(parent) ? `${parent}${separator}` : parent;
+}
+
+function asNumber(value: unknown, fallback = 0): number {
+  const n = Number(value);
+  return Number.isFinite(n) ? n : fallback;
+}
+
+function asKind(value: unknown): TransferEntryKind {
+  return value === 'dir' || value === 'file' || value === 'link' || value === 'other' ? value : 'other';
+}
+
+
+/** Only a request that names a jail overrides the File Manager action's own default. */
+function jailArg(jail?: string): Record<string, string> {
+  return jail ? { jail } : {};
+}
+
+function lastJson(text: string): unknown {
+  const line = text.trim().split('\n').reverse().find(l => l.trim().startsWith('{') || l.trim().startsWith('['));
+  if (!line) return null;
+  try { return JSON.parse(line); } catch { return null; }
+}
+
+function actionOf(loaded: LoadedSpec, id: string) {
+  return loaded.spec.actions.find(a => a.id === id);
+}
+
+function datasetOf(loaded: LoadedSpec, id: string) {
+  return loaded.spec.datasets?.[id];
+}
+
+class FilesTransferPort implements TransferPort {
+  readonly serverId: string;
+  readonly platform: string;
+  readonly family: 'posix' | 'powershell';
+  readonly caseInsensitive: boolean;
+  readonly separator: '/' | '\\';
+  readonly maxPathLength: number;
+  setMtime?: (path: string, modified: number, jail?: string) => Promise<void>;
+  private loaded: LoadedSpec;
+
+  constructor(serverId: string, platform: string, loaded: LoadedSpec, limits: { windowsMaxPath: number; posixMaxPath: number }) {
+    this.serverId = serverId;
+    this.platform = platform;
+    this.loaded = loaded;
+    const adapter = findAdapter(platform);
+    this.family = adapter?.family === 'powershell' ? 'powershell' : 'posix';
+    this.caseInsensitive = this.family === 'powershell';
+    this.separator = this.family === 'powershell' ? '\\' : '/';
+    this.maxPathLength = this.family === 'powershell' ? limits.windowsMaxPath : limits.posixMaxPath;
+    if (actionOf(loaded, 'set_mtime')) {
+      this.setMtime = async (path, modified, jail) => {
+        await this.runActionJson('set_mtime', { path, modified: String(modified), jail: jail ?? '' });
+      };
+    }
+  }
+
+  private async datasetJson(id: string, args: Record<string, unknown>): Promise<unknown> {
+    if (!datasetOf(this.loaded, id)) throw new TransferPortError(`The File Manager package does not provide the "${id}" dataset; update the package`, 409, 'PACKAGE_OUTDATED');
+    const { data } = await loadDataset(this.serverId, this.loaded, id, args, { fresh: true });
+    return data;
+  }
+
+  private async actionJson(id: string, args: Record<string, unknown>): Promise<unknown> {
+    const action = actionOf(this.loaded, id);
+    if (!action) throw new TransferPortError(`The File Manager package does not provide the "${id}" action; update the package`, 409, 'PACKAGE_OUTDATED');
+    return this.runActionJson(id, args);
+  }
+
+  private async runActionJson(id: string, args: Record<string, unknown>): Promise<unknown> {
+    const action = actionOf(this.loaded, id);
+    if (!action) throw new TransferPortError(`The File Manager package does not provide the "${id}" action`, 409, 'PACKAGE_OUTDATED');
+    const prepared = await prepareScriptAction(this.serverId, this.loaded, action, args, null);
+    const result = await runScript(this.serverId, this.loaded, prepared.scriptId, prepared.args, {
+      credentials: prepared.credentials,
+    });
+    if (result.protocol.error) throw new TransferPortError(result.protocol.error, 502, 'TRANSFER_ACTION_FAILED');
+    if (!result.success) {
+      const line = result.stderr.trim().split('\n').pop() || result.stdout.trim().split('\n').pop() || `the "${id}" action failed`;
+      throw new TransferPortError(line.slice(0, 500), 502, 'TRANSFER_ACTION_FAILED');
+    }
+    return lastJson(result.stdout);
+  }
+
+  /** Prefer a dataset, then an action of the same name. */
+  private async readJson(id: string, args: Record<string, unknown>): Promise<unknown> {
+    if (datasetOf(this.loaded, id)) return this.datasetJson(id, args);
+    return this.actionJson(id, args);
+  }
+
+  async tree(path: string, jail?: string): Promise<TransferManifest> {
+    const raw = await this.readJson('tree', { path, ...jailArg(jail) });
+    if (!raw || typeof raw !== 'object') throw new TransferPortError('The File Manager tree dataset returned no manifest');
+    const data = raw as Record<string, unknown>;
+    const entriesRaw = Array.isArray(data.entries) ? data.entries : [];
+    const entries: TransferManifestEntry[] = entriesRaw.map(entry => {
+      const e = (entry ?? {}) as Record<string, unknown>;
+      return {
+        rel: typeof e.rel === 'string' ? e.rel : '',
+        kind: asKind(e.kind),
+        size: Math.max(0, asNumber(e.size)),
+        modified: asNumber(e.modified),
+      };
+    });
+    const kind = data.kind === 'file' ? 'file' : 'dir';
+    const files = entries.filter(e => e.kind === 'file');
+    return {
+      root: typeof data.root === 'string' ? data.root : path,
+      kind,
+      entries,
+      files: Math.max(0, asNumber(data.files, files.length)),
+      bytes: Math.max(0, asNumber(data.bytes, files.reduce((sum, e) => sum + e.size, 0))),
+      truncated: data.truncated === true,
+    };
+  }
+
+  async hash(path: string, jail?: string): Promise<{ size: number; sha256: string; modified: number }> {
+    const raw = await this.readJson('hash', { path, ...jailArg(jail) });
+    if (!raw || typeof raw !== 'object') throw new TransferPortError('The File Manager hash dataset returned no hash');
+    const data = raw as Record<string, unknown>;
+    if (typeof data.sha256 !== 'string' || !/^[a-f0-9]{64}$/i.test(data.sha256)) {
+      throw new TransferPortError('The File Manager hash dataset did not return a SHA-256 value');
+    }
+    return { size: Math.max(0, asNumber(data.size)), sha256: data.sha256.toLowerCase(), modified: asNumber(data.modified) };
+  }
+
+  async stat(path: string, jail?: string): Promise<{ kind: TransferEntryKind; size: number; modified: number } | null> {
+    const parent = this.dirName(path);
+    const name = this.baseName(path);
+    const raw = await this.readJson('list', { path: parent, ...jailArg(jail) });
+    const data = (raw ?? {}) as Record<string, unknown>;
+    if (!name) return { kind: 'dir', size: 0, modified: 0 };
+    const items = Array.isArray(data.items) ? data.items : [];
+    for (const item of items) {
+      const row = (item ?? {}) as Record<string, unknown>;
+      const rowName = typeof row.name === 'string' ? row.name : '';
+      if (!rowName) continue;
+      if (this.caseInsensitive ? rowName.toLowerCase() === name.toLowerCase() : rowName === name) {
+        return { kind: asKind(row.kind), size: Math.max(0, asNumber(row.size)), modified: asNumber(row.modified) };
+      }
+    }
+    return null;
+  }
+
+  async freeSpace(dir: string, jail?: string): Promise<number> {
+    const raw = await this.datasetJson('list', { path: dir, ...jailArg(jail) });
+    const data = (raw ?? {}) as Record<string, unknown>;
+    const free = Number(data.free);
+    if (!Number.isFinite(free)) {
+      throw new TransferPortError('The host did not report free space for the destination');
+    }
+    return Math.max(0, free);
+  }
+
+  async mkdir(path: string, jail?: string): Promise<void> {
+    const parent = this.dirName(path);
+    const name = this.baseName(path);
+    if (!name) throw new TransferPortError(`"${path}" is a root, not a folder to create`);
+    await this.actionJson('mkdir', { dir: parent, name, ...jailArg(jail) });
+  }
+
+  async rename(from: string, to: string, jail?: string): Promise<void> {
+    if (this.dirName(from) !== this.dirName(to)) {
+      throw new TransferPortError('A rename must stay inside one folder');
+    }
+    const name = this.baseName(to);
+    if (!name) throw new TransferPortError(`"${to}" has no name`);
+    await this.actionJson('rename', { path: from, to: name, ...jailArg(jail) });
+  }
+
+  async deleteVerified(base: string, files: TransferFileRef[], dirs: string[], jail?: string): Promise<TransferDeleteResult> {
+    const raw = await this.readJson('delete_verified', {
+      base,
+      files: JSON.stringify(files),
+      dirs: JSON.stringify(dirs),
+      ...jailArg(jail),
+    });
+    const data = (raw ?? {}) as Record<string, unknown>;
+    const list = (value: unknown): Array<{ rel: string; reason: string }> => Array.isArray(value)
+      ? value.map(item => {
+        const row = (item ?? {}) as Record<string, unknown>;
+        return { rel: typeof row.rel === 'string' ? row.rel : '', reason: typeof row.reason === 'string' ? row.reason : '' };
+      })
+      : [];
+    return {
+      deleted: Array.isArray(data.deleted) ? data.deleted.filter((v): v is string => typeof v === 'string') : [],
+      skipped: list(data.skipped),
+      failed: list(data.failed),
+    };
+  }
+
+  async openDownload(path: string, jail?: string): Promise<TransferDownloadSession> {
+    const action = actionOf(this.loaded, 'download');
+    if (!action) throw new TransferPortError('The File Manager package has no download action', 409, 'PACKAGE_OUTDATED');
+    const prepared = await prepareStreamAction(this.serverId, this.loaded, action, { path, ...jailArg(jail) });
+    const session = await openStreamSession(this.serverId, action.as, prepared.command, {
+      platform: prepared.platform,
+      idleTimeoutMs: prepared.idleTimeoutMs,
+      jobId: prepared.jobId,
+      stdinPrefix: prepared.stdinPrefix,
+      endStdinAfterPrefix: Boolean(prepared.stdinPrefix),
+    });
+
+    // The script may print one small header line first (`{"name":...,"size":...}`); everything else is body.
+    const iterator = session.stream[Symbol.asyncIterator]();
+    let pending = Buffer.alloc(0);
+    let first = Buffer.alloc(0);
+    let sawNewline = false;
+    for (;;) {
+      const next = await iterator.next();
+      if (next.done) break;
+      const chunk = Buffer.isBuffer(next.value) ? next.value : Buffer.from(next.value);
+      pending = Buffer.concat([pending, chunk]);
+      const newline = pending.indexOf(0x0a);
+      if (newline >= 0) {
+        sawNewline = true;
+        first = pending.subarray(0, newline);
+        pending = pending.subarray(newline + 1);
+        break;
+      }
+      if (pending.length > MAX_HEADER_BYTES) {
+        first = pending;
+        pending = Buffer.alloc(0);
+        break;
+      }
+    }
+    const firstLine = first.toString('utf8');
+    const scriptError = parseStreamError(firstLine);
+    if (scriptError) {
+      void session.kill();
+      const { status, code } = streamErrorStatus(scriptError);
+      throw new TransferPortError(scriptError.slice(0, 300), status, code);
+    }
+    const header = parseStreamHeader(firstLine);
+    const prefix = header ? Buffer.alloc(0) : (sawNewline ? Buffer.concat([first, Buffer.from('\n'), pending]) : first);
+    if (!header && sawNewline) pending = Buffer.alloc(0);
+    const body = Readable.from((async function* () {
+      if (prefix.length) yield prefix;
+      if (pending.length) yield pending;
+      for (;;) {
+        const next = await iterator.next();
+        if (next.done) return;
+        yield Buffer.isBuffer(next.value) ? next.value : Buffer.from(next.value);
+      }
+    })());
+    body.on('error', () => { void session.kill(); });
+    const done = session.done.then(end => {
+      if (end.timedOut) throw new TransferPortError('The download stalled: the host stopped answering', 504, 'STREAM_TIMEOUT');
+      if (end.aborted) throw new TransferPortError('The download was cancelled', 408, 'STREAM_ABORTED');
+      if (end.exitCode !== 0) throw new TransferPortError(`The download script failed (exit ${end.exitCode})`, 502, 'STREAM_FAILED');
+    });
+    done.catch(() => undefined);
+    return {
+      stream: body,
+      size: header?.size ?? null,
+      name: header?.name || prepared.name,
+      abort: async () => { body.destroy(); await session.kill(); },
+      done,
+    };
+  }
+
+  async openUpload(dir: string, name: string, declaredSize: number, conflict: TransferConflict, jail?: string): Promise<TransferUploadSession> {
+    const action = actionOf(this.loaded, 'upload');
+    if (!action) throw new TransferPortError('The File Manager package has no upload action', 409, 'PACKAGE_OUTDATED');
+    const prepared = await prepareStreamAction(this.serverId, this.loaded, action, {
+      dir,
+      name,
+      ...jailArg(jail),
+      overwrite: conflict === 'overwrite' ? 'true' : 'false',
+      conflict: conflict === 'rename' ? 'keepboth' : '',
+      expected_bytes: String(declaredSize),
+    }, { declaredSize });
+    const session = await openStreamSession(this.serverId, action.as, prepared.command, {
+      platform: prepared.platform,
+      idleTimeoutMs: prepared.idleTimeoutMs,
+      jobId: prepared.jobId,
+      stdinPrefix: prepared.stdinPrefix,
+    });
+    let stdout = '';
+    session.stream.on('data', (chunk: Buffer) => {
+      session.touch();
+      if (stdout.length < 64 * 1024) stdout += chunk.toString('utf8');
+    });
+    const finalPath = this.join(dir, name);
+    return {
+      stream: session.stream,
+      finalPath,
+      done: async () => {
+        if (!session.stream.destroyed && !session.stream.writableEnded) session.stream.end();
+        const end = await session.done;
+        const result = lastJson(stdout) as Record<string, unknown> | null;
+        if (end.timedOut) return { ok: false, error: 'The upload stalled: the host stopped answering' };
+        if (end.aborted) return { ok: false, error: 'The upload was cancelled' };
+        if (end.exitCode !== 0) {
+          const message = (result && typeof result.error === 'string' ? result.error : '') || stdout.trim().split('\n').pop() || 'The upload failed';
+          return { ok: false, error: message.slice(0, 500) };
+        }
+        if (result && result.skipped === true) return { ok: true, skipped: true, finalPath };
+        return { ok: true, finalPath: typeof result?.path === 'string' ? result.path : finalPath };
+      },
+      abort: async () => { await session.kill(); },
+    };
+  }
+
+  join(dir: string, rel: string): string {
+    return nativeJoin(dir, rel, this.separator);
+  }
+
+  baseName(path: string): string {
+    return nativeBaseName(path);
+  }
+
+  dirName(path: string): string {
+    return nativeDirName(path, this.separator);
+  }
+}
+
+/** Build the File Manager-backed port for one server. */
+export async function createFilesTransferPort(serverId: string): Promise<TransferPort> {
+  const loaded = await loadWidgetSpec(FILES_PACKAGE_ID);
+  if (!loaded) throw new TransferPortError('The File Manager widget package is not installed on this Bosun', 409, 'FILES_PACKAGE_MISSING');
+  const server = await loadServer(serverId);
+  const limits = await loadTransferLimits();
+  return new FilesTransferPort(server.id, server.platform, loaded, limits);
+}

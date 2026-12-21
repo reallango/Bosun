@@ -1,0 +1,268 @@
+/**
+ * The cross-server transfer contract.
+ *
+ * Bytes always travel host A -> SSH -> Bosun -> SSH -> host B. The browser only sends a small JSON command and polls
+ * a short status document, so a Cloudflare tunnel's request-body limit never applies to the file data.
+ *
+ * A `TransferPort` is one side of a transfer: one server on one platform. The engine only uses this interface, so the
+ * safety rules can be tested against in-memory fakes and the real adapter can be replaced without touching the engine.
+ */
+
+export type TransferMode = 'copy' | 'move';
+export type TransferConflict = 'skip' | 'overwrite' | 'rename';
+export type TransferStatus = 'queued' | 'running' | 'verifying' | 'deleting' | 'done' | 'failed' | 'cancelled';
+
+export type TransferEntryKind = 'file' | 'dir' | 'link' | 'other';
+
+/** One item below the transfer root. `rel` is always '/'-separated and relative to the root; '' names the root itself. */
+export interface TransferManifestEntry {
+  rel: string;
+  kind: TransferEntryKind;
+  /** Bytes for a file; 0 for a directory, link or special file. */
+  size: number;
+  /** Epoch seconds, as the File Manager reports it. */
+  modified: number;
+}
+
+export interface TransferManifest {
+  root: string;
+  kind: 'file' | 'dir';
+  entries: TransferManifestEntry[];
+  /** Regular files only. */
+  files: number;
+  /** Bytes in regular files only. */
+  bytes: number;
+  /** The source listing was cut short, so the manifest is not the whole tree. The transfer is refused. */
+  truncated: boolean;
+}
+
+export interface TransferFileRef {
+  rel: string;
+  size: number;
+  modified: number;
+}
+
+export interface TransferDeleteResult {
+  deleted: string[];
+  skipped: Array<{ rel: string; reason: string }>;
+  failed: Array<{ rel: string; reason: string }>;
+}
+
+export interface TransferDownloadSession {
+  /** The file's bytes. The engine reads it with backpressure. */
+  stream: import('stream').Readable;
+  /** The size the host reported before the bytes, when it did. The engine still uses the manifest size. */
+  size: number | null;
+  name: string;
+  /** Stop the remote script and close the channel. Safe to call twice. */
+  abort: () => Promise<void>;
+  /** Resolves when the remote script ended. It may reject on a stream error; the engine also listens to `stream`. */
+  done: Promise<void>;
+}
+
+export interface TransferUploadSession {
+  /** The destination file's bytes. The engine writes it with backpressure, then calls `done()`. */
+  stream: import('stream').Writable;
+  /** The path the upload script will use after its temp-file-and-rename. */
+  finalPath: string;
+  /** Finish stdin and wait for the script. A failed script resolves `ok: false`; it does not throw for a normal refusal. */
+  done: () => Promise<{ ok: boolean; error?: string; skipped?: boolean; finalPath?: string }>;
+  /** Stop the remote script and close the channel. Safe to call twice. */
+  abort: () => Promise<void>;
+}
+
+/**
+ * One server's view of the files. `tree` reports links and special files; the engine never follows or copies them.
+ * Every path argument is native to the host; `rel` values are '/'-separated and this port maps them with `join`.
+ */
+export interface TransferPort {
+  /** The server this port acts on. */
+  readonly serverId: string;
+  /** The OS package id (linux, windows, freebsd, ...). */
+  readonly platform: string;
+  /** 'posix' or 'powershell'; name rules and separators follow it. */
+  readonly family: 'posix' | 'powershell' | string;
+  /** Windows and other case-insensitive filesystems compare names without case. */
+  readonly caseInsensitive: boolean;
+  /** '/' on POSIX, '\\' on Windows. */
+  readonly separator: '/' | '\\';
+  /** Longest accepted full path on this destination. */
+  readonly maxPathLength: number;
+
+  /** The whole tree below `path` (or the file itself), as a manifest. Links are reported, never followed. */
+  tree(path: string, jail?: string): Promise<TransferManifest>;
+  /** Open a file for reading through the relay. */
+  openDownload(path: string, jail?: string): Promise<TransferDownloadSession>;
+  /** Open a destination file for writing through the relay. The adapter's script writes a temp file and renames it. */
+  openUpload(dir: string, name: string, declaredSize: number, conflict: TransferConflict, jail?: string): Promise<TransferUploadSession>;
+  /** Re-read a file from this host's disk and hash it. */
+  hash(path: string, jail?: string): Promise<{ size: number; sha256: string; modified: number }>;
+  /** Create one directory. The parent must exist. */
+  mkdir(path: string, jail?: string): Promise<void>;
+  /** Rename an item inside its current parent. The destination must not exist. */
+  rename(from: string, to: string, jail?: string): Promise<void>;
+  /** Stat one item, or null when it does not exist. */
+  stat(path: string, jail?: string): Promise<{ kind: TransferEntryKind; size: number; modified: number } | null>;
+  /** Free bytes on the filesystem holding `dir`. */
+  freeSpace(dir: string, jail?: string): Promise<number>;
+  /**
+   * Delete only the named files, each by its exact path, after re-checking size and modified time. Then remove the named
+   * directories that are empty. `dirs` may include '' to remove `base` itself. Never recursive, never follows links.
+   */
+  deleteVerified(base: string, files: TransferFileRef[], dirs: string[], jail?: string): Promise<TransferDeleteResult>;
+  /** Optional: set a file's modified time (epoch seconds). When absent, the result records mtimeNotPreserved. */
+  setMtime?(path: string, modified: number, jail?: string): Promise<void>;
+
+  /** Native join of a directory and a '/'-separated relative path ('' returns the directory). */
+  join(dir: string, rel: string): string;
+  /** The last component of a native path; '' for a root. */
+  baseName(path: string): string;
+  /** The parent of a native path. */
+  dirName(path: string): string;
+}
+
+export interface TransferRequest {
+  from: { serverId: string; path: string; jail?: string };
+  to: { serverId: string; dir: string; jail?: string };
+  mode: TransferMode;
+  conflict: TransferConflict;
+  /** Default true. When the port cannot set a modified time, the result lists the files. */
+  preserveMtime?: boolean;
+}
+
+export interface TransferProgress {
+  filesDone: number;
+  filesTotal: number;
+  bytesDone: number;
+  bytesTotal: number;
+  current: string | null;
+}
+
+export interface TransferIssue {
+  rel: string;
+  reason: string;
+  stage?: 'copy' | 'verify' | 'delete';
+}
+
+export interface TransferResult {
+  /** Every manifest file was copied and all three hashes agreed, and a folder was renamed into place. */
+  verified: boolean;
+  /** Regular files copied and verified. */
+  copied: number;
+  /** Source files deleted by an automatic move. */
+  moved: number;
+  /** Every source item the engine's delete step removed (files and empty folders). */
+  deleted: string[];
+  /** The rel values of the files whose three hashes agreed, for a later verified-only manual delete. */
+  verifiedRels: string[];
+  skipped: TransferIssue[];
+  failed: TransferIssue[];
+  /** True unless every manifest item was deleted from the source. */
+  sourceKept: boolean;
+  sourceRoot: string;
+  destinationRoot: string | null;
+  bytesCopied: number;
+  filesTotal: number;
+  bytesTotal: number;
+  mtimeNotPreserved: string[];
+  mtimeNotPreservedCount: number;
+  deleteSkipped: Array<{ rel: string; reason: string }>;
+  deleteFailed: Array<{ rel: string; reason: string }>;
+  warnings: string[];
+  /** The final message, also stored in the job row. */
+  reason: string;
+  /** Set when a manual delete-source action has changed the source. */
+  manualDelete?: {
+    scope: 'verified' | 'all';
+    deleted: string[];
+    skipped: Array<{ rel: string; reason: string }>;
+    failed: Array<{ rel: string; reason: string }>;
+    at: number;
+  };
+}
+
+export interface TransferJobRecord {
+  id: string;
+  ownerUserId: string | null;
+  from: { serverId: string; path: string; jail?: string };
+  to: { serverId: string; dir: string; jail?: string };
+  mode: TransferMode;
+  conflict: TransferConflict;
+  preserveMtime: boolean;
+  status: TransferStatus;
+  phase: string | null;
+  node: string | null;
+  filesTotal: number;
+  filesDone: number;
+  bytesTotal: number;
+  bytesDone: number;
+  currentItem: string | null;
+  message: string | null;
+  result: TransferResult | null;
+  manifest: TransferManifest | null;
+  cancelRequested: boolean;
+  createdAt: number;
+  updatedAt: number;
+  finishedAt: number | null;
+}
+
+export interface TransferLimits {
+  maxBytes: number;
+  maxFiles: number;
+  maxFileBytes: number;
+  maxConcurrent: number;
+  streams: number;
+  windowsMaxPath: number;
+  posixMaxPath: number;
+}
+
+export const DEFAULT_TRANSFER_LIMITS: TransferLimits = {
+  maxBytes: 200 * 1024 * 1024 * 1024,
+  maxFiles: 200_000,
+  maxFileBytes: 2 * 1024 * 1024 * 1024,
+  maxConcurrent: 3,
+  streams: 2,
+  windowsMaxPath: 260,
+  posixMaxPath: 4096,
+};
+
+export class TransferCancelled extends Error {
+  constructor(message = 'The transfer was cancelled') {
+    super(message);
+    this.name = 'TransferCancelled';
+  }
+}
+
+/** An error that must stop the whole job (a lost SSH connection), not just the current file. */
+export class TransferFatalError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = 'TransferFatalError';
+  }
+}
+
+/** One file failed; the engine records it and keeps the source. */
+export class TransferFileError extends Error {
+  rel: string;
+  stage: 'copy' | 'verify';
+  createdPath?: string;
+  existedBefore?: boolean;
+  constructor(rel: string, stage: 'copy' | 'verify', message: string, extra: { createdPath?: string; existedBefore?: boolean } = {}) {
+    super(message);
+    this.name = 'TransferFileError';
+    this.rel = rel;
+    this.stage = stage;
+    this.createdPath = extra.createdPath;
+    this.existedBefore = extra.existedBefore;
+  }
+}
+
+/** A problem found before any byte moved. The whole request is refused. */
+export class TransferPreflightError extends Error {
+  problems: string[];
+  constructor(problems: string[]) {
+    super(problems.join('; ') || 'The transfer cannot start');
+    this.name = 'TransferPreflightError';
+    this.problems = problems;
+  }
+}

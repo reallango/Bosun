@@ -8,8 +8,8 @@ describe('explicit-only permissions migration', () => {
   it('is the newest migration', () => {
     expect(migration).toBeDefined();
     expect(migration!.version).toBe(41);
-    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(41);
-    expect(SCHEMA_VERSION).toBe(41);
+    expect(MIGRATIONS[MIGRATIONS.length - 1].version).toBe(42);
+    expect(SCHEMA_VERSION).toBe(42);
   });
 
   it('rebuilds permission_definitions with explicit as a default level', () => {
