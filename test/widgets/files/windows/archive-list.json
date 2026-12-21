@@ -1,0 +1,15 @@
+{
+  "path": "C:\\Users\\bosun-user\\fm\\bundle.tar.gz",
+  "items": [
+    {
+      "name": "renamed",
+      "kind": "file",
+      "size": 0
+    },
+    {
+      "name": "docs/",
+      "kind": "dir",
+      "size": 0
+    }
+  ]
+}

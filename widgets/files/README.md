@@ -17,8 +17,9 @@ already ships; on Windows it runs Windows PowerShell 5.1 scripts (see [Windows](
 All file knowledge lives here. Core only gained two generic pieces: the `download`/`upload` stream action kinds and
 the `files` layout block.
 
-Windows hosts get the same browser and editor, with upload, edit, create, rename, copy, move and delete in this phase.
-Archives, ACLs and the terminal stay unavailable there (see [Windows](#windows)).
+Windows hosts get the same browser and editor, with upload, edit, create, rename, copy, move, delete and archives, plus a
+read-only Security panel for NTFS permissions. The terminal and the Unraid flash drive stay unavailable there (see
+[Windows](#windows)).
 
 ## Permissions
 
@@ -121,8 +122,9 @@ shared fragment; every script is plain PowerShell 5.1 (no `&&`, no ternary, no `
 | `download`, `preview_stream`, `upload` (stream actions) | yes |
 | `preview`, `edit` screens | the screen opens, shows the file and saves |
 | write, mkdir, touch, rename, copy, move, delete (and their `*_service` variants) | yes |
-| archives (`archive_create`, `archive_extract`, `archive_list`, `download_archive`) | no, a later phase |
-| `chmod`, `chown`, `chgrp`, ACLs | never: NTFS permissions are changed in Windows, not by this widget |
+| archives (`archive_create`, `archive_extract`, `archive_list`, `download_archive`) | yes: zip through `System.IO.Compression`, tar and tar.gz through `tar.exe` |
+| `acl` (a read-only Security panel in Details) | yes: owner, primary group, inheritance and every ACE |
+| `chmod`, `chown`, `chgrp` | never: NTFS permissions are changed in Windows, not by this widget |
 | `terminal` | no: the Windows transport has no command terminal |
 | the Unraid flash drive (`list_boot`, `read_boot`, `download_boot`, `preview_boot`) | no |
 
@@ -228,6 +230,24 @@ over the Win32 standard handles), writes the one-line JSON header (`name`, `type
 `Set-BosunBodyStarted` before the first body byte, and on a failure before that writes one `{"error":"..."}` line. It
 never touches `[Console]::OpenStandardInput/Output`, which stalls after about 0.5 MB over an SSH pipe, and opens the
 file with `FileShare.ReadWrite` so a file another process holds open can still be read when it allows it.
+
+Archives use two engines. `.zip` is read and written through `System.IO.Compression` (the `ZipArchive` type from .NET
+Framework 4.5), so it needs no external program. `.tar` and `.tar.gz` go through `tar.exe` (bsdtar), which ships with
+Windows 10 1803 and Windows Server 2019; `capabilities` reports `tar`/`gzip` only when that program is present and the
+archive actions refuse a tar request with a clear message when it is not. Every member name is validated before
+anything is written: absolute paths, drive letters, `..`, an alternate-data-stream colon, a reserved device name, a
+name Windows cannot create, a trailing dot or space, and a control character are refused. The extract also enforces the
+same caps as the POSIX package (10000 entries, 2 GiB total, and a 1000:1 compression-ratio guard past 64 MiB), extracts
+into a temporary sibling folder and only then merges it into place, and skips a link member with a reason instead of
+creating it. `archive_create` and `download_archive` never follow a link: the link is skipped and reported. A tar is
+built with a null-separated `-T` list, so spaces in names are safe.
+
+`acl` is read-only. It resolves the path inside the jail (following a link only when its target stays inside), calls
+`Get-Acl -LiteralPath`, and reports the owner, primary group, inheritance and every ACE as `{ principal, type, rights,
+mask, inherited, appliesTo }`. `rights` is the widest standard flag the mask contains (`FullControl`, `Modify`,
+`ReadAndExecute`, `Read`, `Write`, or `Special`) and `mask` keeps the raw number. An ACL that cannot be read is one
+`{ error }` line. The File Manager shows it in a Security panel in Details; on Windows the chmod/chown fields are
+hidden, and nothing in this widget edits an ACL.
 
 ## Reading the Unraid flash drive
 

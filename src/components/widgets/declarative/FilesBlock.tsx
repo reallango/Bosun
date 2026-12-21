@@ -12,7 +12,7 @@ import { actionUnavailable, type ViewContext } from '@/lib/widgets/runtime/layou
 import type { PublicActionLike } from '@/lib/widgets/runtime/layout';
 import {
   archiveFormatAvailable, archiveFormatOptions, attributeBadges, attributesText, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, driveKindLabel, dropDirectory, dropProblem, DRIVES_PATH, filesActionParams, filesReducer, formatBytes as bytes, gridIndex, isArchiveName, isDrivesPath, isFolderRoot, isTypingTarget, jobResultSummary, jobSuccessMessage, joinPath, linkBadge, listingSpace, nameProblem, normalizePath, oversizeNotice, oversizeRowMessage, parentPath, parentPathInRoots, pathFromSearch, pathProblem, pdfFrameLooksBlank, pdfPreviewStart, resolveLinkTarget, rootUsage, sensitivePath, WINDOWS_STYLE, shouldCloseOnKey, shouldReclaimFocus, splitUploadsBySize, uploadFailureMessage, type FileActionChoice, type FileRoot, type GridMoveKey, type PathStyle, type PdfPreviewMode,
-  searchFilterArgs, selectedItems, setPathInSearch, visibleItems, unraidPathKind, type ArchiveFormat, type FilesCapabilities, type FileItem, type FileListing, type FileReadResult, type FileSort,
+  searchFilterArgs, selectedItems, setPathInSearch, visibleItems, unraidPathKind, type AclResult, type ArchiveFormat, type FilesCapabilities, type FileItem, type FileListing, type FileReadResult, type FileSort,
 } from '@/lib/widgets/runtime/files';
 import { humanJobMessage, stripErrorMarkers } from '@/lib/widgets/runtime/job-message';
 import { claimActiveFilesBlock, isActiveFilesBlock, releaseFilesBlock } from '@/lib/widgets/runtime/files-active-block';
@@ -190,6 +190,9 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const [sheetHash, setSheetHash] = useState<string | null>(null);
   const [sheetBusy, setSheetBusy] = useState(false);
   const [archiveItems, setArchiveItems] = useState<{ name: string; size?: number; kind?: string }[] | null>(null);
+  const [acl, setAcl] = useState<AclResult | null>(null);
+  const [aclError, setAclError] = useState<string | null>(null);
+  const [aclBusy, setAclBusy] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchKind, setSearchKind] = useState<'any' | 'file' | 'dir' | 'link'>('any');
@@ -504,11 +507,13 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [state.path, ui.page]);
 
-  const streamUrl = (action: PublicActionLike, item?: FileItem | null): string => {
-    const params = paramsFor(action, item ?? null);
+  const streamUrlFor = (action: PublicActionLike, params: Record<string, unknown>): string => {
     const qs = new URLSearchParams();
     for (const [k, v] of Object.entries(params)) if (v !== undefined && v !== null) qs.set(k, String(v));
     return `/api/servers/${encodeURIComponent(serverId)}/widget-streams/${encodeURIComponent(widgetType)}/${encodeURIComponent(action.id)}?${qs.toString()}`;
+  };
+  const streamUrl = (action: PublicActionLike, item?: FileItem | null): string => {
+    return streamUrlFor(action, paramsFor(action, item ?? null));
   };
   const previewAction = bootPath ? undefined : actionOf(block.previewStream);
   const previewUrl = sheet && sheet.mode === 'preview' && previewAction ? streamUrl(previewAction, sheet.item) : null;
@@ -618,6 +623,25 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     return () => { live = false; };
   }, [sheet, isArchive, block.archiveList, loadDataset, argsFor, state.path, state.style]);
   useEffect(() => {
+    const dataset = elevated ? (block.aclService ?? block.acl) : block.acl;
+    if (!sheet || sheet.mode !== 'details' || !windows || !dataset || !capabilities?.acl || !loadDataset) {
+      setAcl(null); setAclError(null); setAclBusy(false);
+      return;
+    }
+    let live = true;
+    setAclBusy(true); setAclError(null); setAcl(null);
+    void loadDataset(dataset, { ...argsFor(), path: joinPath(state.path, sheet.item.name, state.style) }).then(r => {
+      if (!live) return;
+      if (!r.ok) { setAclError(r.error || 'The permissions could not be read.'); return; }
+      const data = r.data as AclResult | null;
+      if (data && !data.error) setAcl(data);
+      else setAclError(data?.error ?? 'The permissions could not be read.');
+    }).catch(err => {
+      if (live) setAclError(err instanceof Error ? err.message : 'The permissions could not be read.');
+    }).finally(() => { if (live) setAclBusy(false); });
+    return () => { live = false; };
+  }, [sheet, windows, block.acl, block.aclService, capabilities?.acl, loadDataset, elevated, argsFor, state.path, state.style]);
+  useEffect(() => {
     if (!sheet || sheet.mode !== 'preview' || !previewUrl || isImage || isPdf) { setSheetText(null); return; }
     const ctrl = new AbortController();
     setSheetBusy(true);
@@ -720,6 +744,24 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     return plain?.[1] || fallback;
   };
 
+  const saveStream = async (url: string, fallback: string) => {
+    try {
+      const res = await fetchWithAuth(url);
+      if (!res.ok) { setNotice(await streamErrorMessage(res)); return; }
+      const objectUrl = URL.createObjectURL(await res.blob());
+      const a = document.createElement('a');
+      a.href = objectUrl;
+      a.download = downloadName(res, fallback);
+      a.rel = 'noopener';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'The download failed');
+    }
+  };
+
   const download = async (item?: FileItem | null) => {
     if (!canUse('download')) { setNotice('You do not have permission to download files here.'); return; }
     const action = actionOf(block.download);
@@ -730,22 +772,25 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
       setNotice(`“${target?.name}” won’t download: ${badge.reason ?? 'the link cannot be followed.'}`);
       return;
     }
-    const url = streamUrl(action, target);
-    try {
-      const res = await fetchWithAuth(url);
-      if (!res.ok) { setNotice(await streamErrorMessage(res)); return; }
-      const objectUrl = URL.createObjectURL(await res.blob());
-      const a = document.createElement('a');
-      a.href = objectUrl;
-      a.download = downloadName(res, target?.name ?? 'download');
-      a.rel = 'noopener';
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(objectUrl), 60_000);
-    } catch (err) {
-      setNotice(err instanceof Error ? err.message : 'The download failed');
-    }
+    await saveStream(streamUrl(action, target), target?.name ?? 'download');
+  };
+
+  // A zip or tar.gz of the selection, streamed by the download_archive action. Windows writes zip; a POSIX host writes
+  // tar.gz, which every POSIX host can read without an extra tool.
+  const downloadArchive = async (targets: FileItem[]) => {
+    const action = actionOf('download_archive');
+    if (!action) { setNotice('No archive download action is configured.'); return; }
+    if (!ui.allowed(action)) { setNotice('You do not have permission to download an archive here.'); return; }
+    const note = actionUnavailable(action, viewCtx);
+    if (note) { setNotice(note); return; }
+    if (!targets.length) { setNotice('Choose at least one item to download.'); return; }
+    const format = windows ? 'zip' : 'tar.gz';
+    const params = paramsFor(action, targets.length === 1 ? targets[0] : null, {
+      paths: targets.map(item => joinPath(state.path, item.name, state.style)).join('\n'),
+      path: undefined,
+      format,
+    });
+    await saveStream(streamUrlFor(action, params), format === 'zip' ? 'files.zip' : 'files.tar.gz');
   };
 
   const explainPreviewFailure = async (url: string) => {
@@ -1225,6 +1270,15 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
         entries.push({ label: 'Create archive', icon: <Archive className="size-3.5" aria-hidden />, run: () => openArchivePrompt(targets) });
       }
     }
+    const downloadArchiveAction = actionOf('download_archive');
+    if (downloadArchiveAction) {
+      const note = actionUnavailable(downloadArchiveAction, viewCtx);
+      if (note) {
+        if (ui.allowed(downloadArchiveAction)) entries.push({ label: 'Download as archive', icon: <Download className="size-3.5" aria-hidden />, disabled: true, note, run: () => {} });
+      } else if (ui.allowed(downloadArchiveAction)) {
+        entries.push({ label: 'Download as archive', icon: <Download className="size-3.5" aria-hidden />, run: () => { void downloadArchive(targets); } });
+      }
+    }
     add('delete', block.delete, 'Delete', <Trash2 className="size-3.5 text-destructive" aria-hidden />, a => run(a, singleTarget, { recursive: true }));
     return entries;
   };
@@ -1602,6 +1656,37 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
                         : '—'}
                     </dd>
                     {sheet.item.link && <><dt className="text-muted-foreground">Link</dt><dd>{linkBadge(sheet.item)?.text ?? sheet.item.link}{sheetBlocked ? ` · won’t open: ${sheetBlocked}` : ''}</dd></>}
+                    {block.acl && capabilities?.acl && (
+                      <div className="col-span-2 mt-1 rounded border border-border p-2">
+                        <div className="mb-1 flex items-center gap-2 text-xs font-semibold">
+                          <span>Security</span>
+                          {aclBusy && <Loader2 className="size-3 animate-spin motion-reduce:animate-none" aria-label="Reading permissions" />}
+                        </div>
+                        {aclError && <p role="alert" className="text-xs text-destructive">{aclError}</p>}
+                        {!aclError && acl && (
+                          <>
+                            <p className="text-xs"><span className="text-muted-foreground">Owner</span> {acl.owner || '—'} <span className="ml-2 text-muted-foreground">Group</span> {acl.group || '—'}</p>
+                            <p className="text-xs"><span className="text-muted-foreground">Inheritance</span> {acl.inheritance ? 'enabled' : 'disabled'}{acl.protected ? ' (inheritance blocked)' : ''}</p>
+                            {acl.aces?.length ? (
+                              <ul className="mt-1 space-y-1">
+                                {acl.aces.map((ace, i) => (
+                                  <li key={`${ace.principal}-${i}`} className="rounded bg-muted/50 px-1.5 py-1 text-[11px]">
+                                    <span className="font-medium">{ace.principal || '—'}</span>
+                                    <span className={`ml-1 rounded px-1 ${ace.type === 'deny' ? 'bg-destructive/15 text-destructive' : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'}`}>{ace.type}</span>
+                                    <span className="ml-1">{ace.rights?.join(', ') || 'Special'}</span>
+                                    <span className="ml-1 text-muted-foreground">mask {ace.mask}</span>
+                                    {ace.inherited && <span className="ml-1 text-muted-foreground">inherited</span>}
+                                    {ace.appliesTo?.length ? <span className="ml-1 text-muted-foreground">({ace.appliesTo.join(', ')})</span> : null}
+                                  </li>
+                                ))}
+                              </ul>
+                            ) : <p className="mt-1 text-xs text-muted-foreground">No access rules.</p>}
+                            <p className="mt-1 text-[10px] text-muted-foreground">Read-only view. Change NTFS permissions in Windows.</p>
+                          </>
+                        )}
+                        {!aclBusy && !acl && !aclError && <p className="text-xs text-muted-foreground">Reading permissions…</p>}
+                      </div>
+                    )}
                   </>
                 ) : (
                   <>

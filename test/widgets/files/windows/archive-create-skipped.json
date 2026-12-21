@@ -1,0 +1,16 @@
+{
+  "ok": true,
+  "path": "C:\\Users\\bosun-user\\fm\\bundle.tar.gz",
+  "size": 1024,
+  "touched": [
+    "C:\\Users\\bosun-user\\fm\\bundle.tar.gz"
+  ],
+  "warning": "",
+  "message": "Created archive bundle.tar.gz; 1 link not archived",
+  "skipped": [
+    {
+      "path": "C:\\Users\\bosun-user\\fm\\docs\\note-link",
+      "reason": "link (not archived)"
+    }
+  ]
+}

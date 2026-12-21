@@ -810,6 +810,28 @@ export interface FilesCapabilities extends ArchiveTools {
   terminal?: boolean;
 }
 
+/** One NTFS access rule as the read-only `acl` dataset reports it. */
+export interface AclEntry {
+  principal: string;
+  type: 'allow' | 'deny' | 'other';
+  rights: string[];
+  mask: number;
+  inherited: boolean;
+  appliesTo: string[];
+}
+
+/** The read-only permissions of one file or folder. An unreadable ACL answers `{ error }` instead. */
+export interface AclResult {
+  ok?: boolean;
+  path?: string;
+  owner?: string;
+  group?: string;
+  inheritance?: boolean;
+  protected?: boolean;
+  aces?: AclEntry[];
+  error?: string;
+}
+
 /** A drive or folder the roots dataset offers. Windows roots carry a drive kind and free/total bytes. */
 export type DriveKind = 'fixed' | 'removable' | 'network' | 'cdrom' | 'ram' | 'unknown';
 export interface FileRoot {
@@ -1041,7 +1063,16 @@ export function jobResultSummary(text: string): string | null {
   if (skipped.length) {
     const names = skipped.slice(0, 3).map(s => nameOf((s as { path?: unknown })?.path)).filter(Boolean);
     const more = skipped.length > names.length ? ` and ${skipped.length - names.length} more` : '';
-    parts.push(`${skipped.length} link${skipped.length === 1 ? '' : 's'} not copied${names.length ? ` (${names.join(', ')}${more})` : ''}`);
+    const reasons = skipped.map(s => String((s as { reason?: unknown })?.reason ?? '')).filter(Boolean);
+    // A copy reports a link it did not copy; an extract reports a link or special member it did not extract. Both are
+    // useful, but the archive wording must name the reason instead of claiming a copy happened.
+    const archiveSkip = reasons.some(reason => /not archived|not extracted|special file/i.test(reason));
+    if (archiveSkip) {
+      const why = reasons.length ? `: ${reasons[0]}` : '';
+      parts.push(`${skipped.length} entr${skipped.length === 1 ? 'y' : 'ies'} skipped${names.length ? ` (${names.join(', ')}${more})` : ''}${why}`);
+    } else {
+      parts.push(`${skipped.length} link${skipped.length === 1 ? '' : 's'} not copied${names.length ? ` (${names.join(', ')}${more})` : ''}`);
+    }
   }
   const failed = (Array.isArray(body.results) ? body.results : [])
     .filter(r => r && typeof r === 'object' && (r as { ok?: unknown }).ok === false) as { path?: unknown; error?: unknown }[];

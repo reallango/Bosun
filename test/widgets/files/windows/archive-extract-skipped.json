@@ -1,0 +1,14 @@
+{
+  "ok": true,
+  "path": "C:\\Users\\bosun-user\\fm\\unpack",
+  "touched": [
+    "C:\\Users\\bosun-user\\fm\\unpack\\renamed"
+  ],
+  "message": "Extracted to unpack; 1 entry skipped",
+  "skipped": [
+    {
+      "path": "link",
+      "reason": "link (not extracted)"
+    }
+  ]
+}

@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "files",
   "name": "File Manager",
-  "version": "1.4.1",
+  "version": "1.5.0",
   "description": "Browse, preview, edit, upload, download, copy, move, rename, delete and archive files on a server over its SSH connection, with a folder jail and a permission for every change.",
   "author": "Bosun",
   "requires": {
@@ -313,7 +313,9 @@
                 "info": "info_boot",
                 "preview": "preview_boot",
                 "download": "download_boot"
-              }
+              },
+              "acl": "acl",
+              "aclService": "acl_service"
             }
           ]
         },
@@ -1322,6 +1324,10 @@
                   "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
                 },
                 "default": "/"
+              },
+              "force_readonly": {
+                "type": "boolean",
+                "default": false
               }
             },
             "timeoutSec": 30,
@@ -1634,7 +1640,11 @@
               "paths": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^$|^/[^\\x00]*$",
+                "pattern": {
+                  "posix": "^$|^/[^\\x00]*$",
+                  "windows": "^$|^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[^\\x00]*$",
+                  "default": "^$|^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[^\\x00]*$"
+                },
                 "default": "",
                 "allowControl": true
               },
@@ -2637,6 +2647,10 @@
                   "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
                 },
                 "default": "/"
+              },
+              "force_readonly": {
+                "type": "boolean",
+                "default": false
               }
             },
             "timeoutSec": 30,
@@ -3833,6 +3847,9 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
@@ -3900,7 +3917,8 @@
             },
             "files": {
               "linux": "scripts/archive_create.sh",
-              "freebsd": "scripts/archive_create.sh"
+              "freebsd": "scripts/archive_create.sh",
+              "windows": "scripts/archive_create.ps1"
             }
           },
           "archive_extract": {
@@ -3912,6 +3930,9 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
@@ -3944,11 +3965,16 @@
                   "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
                 },
                 "default": "/"
+              },
+              "force_readonly": {
+                "type": "boolean",
+                "default": false
               }
             },
             "files": {
               "linux": "scripts/archive_extract.sh",
-              "freebsd": "scripts/archive_extract.sh"
+              "freebsd": "scripts/archive_extract.sh",
+              "windows": "scripts/archive_extract.ps1"
             }
           },
           "archive_list": {
@@ -3960,6 +3986,9 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
@@ -3986,7 +4015,8 @@
             },
             "files": {
               "linux": "scripts/archive_list.sh",
-              "freebsd": "scripts/archive_list.sh"
+              "freebsd": "scripts/archive_list.sh",
+              "windows": "scripts/archive_list.ps1"
             }
           },
           "chown": {
@@ -4099,6 +4129,9 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
@@ -4116,7 +4149,11 @@
               "paths": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^$|^/[^\\x00]*$",
+                "pattern": {
+                  "posix": "^$|^/[^\\x00]*$",
+                  "windows": "^$|^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[^\\x00]*$",
+                  "default": "^$|^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[^\\x00]*$"
+                },
                 "allowControl": true,
                 "default": ""
               },
@@ -4142,7 +4179,8 @@
             },
             "files": {
               "linux": "scripts/download_archive.sh",
-              "freebsd": "scripts/download_archive.sh"
+              "freebsd": "scripts/download_archive.sh",
+              "windows": "scripts/download_archive.ps1"
             }
           },
           "write_service": {
@@ -4732,6 +4770,9 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
@@ -4797,7 +4838,8 @@
             },
             "files": {
               "linux": "scripts/archive_create.sh",
-              "freebsd": "scripts/archive_create.sh"
+              "freebsd": "scripts/archive_create.sh",
+              "windows": "scripts/archive_create.ps1"
             }
           },
           "archive_extract_service": {
@@ -4809,6 +4851,9 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
@@ -4841,11 +4886,16 @@
                   "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
                 },
                 "default": "/"
+              },
+              "force_readonly": {
+                "type": "boolean",
+                "default": false
               }
             },
             "files": {
               "linux": "scripts/archive_extract.sh",
-              "freebsd": "scripts/archive_extract.sh"
+              "freebsd": "scripts/archive_extract.sh",
+              "windows": "scripts/archive_extract.ps1"
             }
           },
           "upload_service": {
@@ -5437,6 +5487,76 @@
               "linux": "scripts/delete_verified.sh",
               "freebsd": "scripts/delete_verified.sh"
             }
+          },
+          "acl": {
+            "as": "shell",
+            "timeoutSec": 30,
+            "include": {
+              "windows": [
+                "scripts/lib/common.ps1"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^$|^/[\\s\\S]*$",
+                  "windows": "^$|^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^$|^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "allowControl": true,
+                "default": ""
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "default": "/"
+              }
+            },
+            "files": {
+              "windows": "scripts/acl.ps1"
+            }
+          },
+          "acl_service": {
+            "as": "service",
+            "timeoutSec": 30,
+            "include": {
+              "windows": [
+                "scripts/lib/common.ps1"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^$|^/[\\s\\S]*$",
+                  "windows": "^$|^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^$|^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "allowControl": true,
+                "default": ""
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "default": "/"
+              }
+            },
+            "files": {
+              "windows": "scripts/acl.ps1"
+            }
           }
         },
         "datasets": {
@@ -5516,6 +5636,16 @@
           },
           "hash_service": {
             "script": "hash_service",
+            "cacheSec": 0,
+            "permission": "files.elevated"
+          },
+          "acl": {
+            "script": "acl",
+            "cacheSec": 0,
+            "permission": "files.view"
+          },
+          "acl_service": {
+            "script": "acl_service",
             "cacheSec": 0,
             "permission": "files.elevated"
           }
@@ -5741,7 +5871,9 @@
                   "info": "info_boot",
                   "preview": "preview_boot",
                   "download": "download_boot"
-                }
+                },
+                "acl": "acl",
+                "aclService": "acl_service"
               }
             ]
           },

@@ -7,6 +7,7 @@ const h = vi.hoisted(() => ({
   loads: [] as { dataset: string; args: Record<string, string> }[],
   roots: [] as unknown,
   capabilities: {} as unknown,
+  acl: {} as unknown,
   listing: {} as unknown,
   calls: [] as { action: string; params: Record<string, unknown> }[],
 }));
@@ -19,15 +20,14 @@ vi.mock('next/navigation', () => ({
 vi.mock('@/components/dashboard/widget-size', () => ({ useWidgetSize: () => ({ size: 'md' }) }));
 
 import { FilesBlock } from './FilesBlock';
-import { WINDOWS_CAPABILITIES, WINDOWS_JAIL_LISTING, WINDOWS_JAIL_ROOTS, WINDOWS_LISTING, WINDOWS_ROOTS } from '../../../../test/fixtures/files-windows';
+import { WINDOWS_ACL, WINDOWS_CAPABILITIES, WINDOWS_JAIL_LISTING, WINDOWS_JAIL_ROOTS, WINDOWS_LISTING, WINDOWS_ROOTS } from '../../../../test/fixtures/files-windows';
 
 const NOTE = 'Not supported on Windows hosts yet';
 const action = (id: string, label: string, extra: Record<string, unknown> = {}) => ({
   id, label, permission: 'files.read', result: 'toast', after: 'refresh',
-  params: { path: {}, name: {}, paths: {}, to: {}, dir: {}, recursive: {} },
+  params: { path: {}, name: {}, paths: {}, to: {}, dir: {}, recursive: {}, format: {}, force_readonly: {} },
   ...extra,
 });
-const unavailable = { when: { field: 'platform.family', equals: 'powershell' }, message: NOTE };
 
 const actions = new Map([
   ['open', action('open', 'Open')],
@@ -41,7 +41,9 @@ const actions = new Map([
   ['upload', action('upload', 'Upload')],
   ['new_folder', action('new_folder', 'New folder')],
   ['new_file', action('new_file', 'New file')],
-  ['archive_create', action('archive_create', 'Create archive', { unavailable })],
+  ['archive_create', action('archive_create', 'Create archive')],
+  ['archive_extract', action('archive_extract', 'Extract here')],
+  ['download_archive', action('download_archive', 'Download archive')],
   ['chmod', action('chmod', 'Permissions')],
   ['chown', action('chown', 'Owner')],
   ['chgrp', action('chgrp', 'Group')],
@@ -49,11 +51,11 @@ const actions = new Map([
 ]);
 
 const block = {
-  type: 'files' as const, dataset: 'list', roots: 'roots', capabilities: 'capabilities',
+  type: 'files' as const, dataset: 'list', roots: 'roots', capabilities: 'capabilities', acl: 'acl', aclService: 'acl_service',
   open: 'open', preview: 'preview', download: 'download', edit: 'edit', rename: 'rename',
   copy: 'copy', move: 'move', delete: 'delete', upload: 'upload',
   newFolder: 'new_folder', newFile: 'new_file',
-  actions: ['archive_create', 'chmod', 'chown', 'chgrp', 'terminal'],
+  actions: ['archive_create', 'archive_extract', 'chmod', 'chown', 'chgrp', 'terminal'],
   label: 'Files',
 };
 const ctx = { config: {}, platform: { id: 'windows', family: 'powershell' } } as never;
@@ -67,6 +69,7 @@ const ui = {
     h.loads.push({ dataset, args });
     if (dataset === 'roots') return { ok: true as const, data: h.roots };
     if (dataset === 'capabilities') return { ok: true as const, data: h.capabilities };
+    if (dataset === 'acl' || dataset === 'acl_service') return { ok: true as const, data: h.acl };
     if (dataset === 'list') return { ok: true as const, data: h.listing };
     return { ok: true as const, data: {} };
   },
@@ -125,6 +128,7 @@ beforeEach(() => {
   h.calls = [];
   h.roots = WINDOWS_ROOTS;
   h.capabilities = WINDOWS_CAPABILITIES;
+  h.acl = WINDOWS_ACL;
   h.listing = WINDOWS_LISTING;
   host = document.createElement('div');
   document.body.appendChild(host);
@@ -198,7 +202,7 @@ describe('the File Manager on a Windows host', () => {
     expect(h.loads.some(load => load.dataset === 'list' && load.args.path === 'C:\\')).toBe(false);
   });
 
-  it('enables the write actions and keeps archives and POSIX-only entries unavailable', async () => {
+  it('enables the write actions and the archive entries, and keeps POSIX-only entries unavailable', async () => {
     await render();
     expect(button('Upload')!.disabled).toBe(false);
     expect(button('Upload')!.title).not.toBe(NOTE);
@@ -211,14 +215,56 @@ describe('the File Manager on a Windows host', () => {
     expect(button('Copy to…', menu)!.disabled).toBe(false);
     expect(button('Move to…', menu)!.disabled).toBe(false);
     expect(button('Delete', menu)!.disabled).toBe(false);
-    // Archives are the next phase; the note comes from the action's own availability.
-    expect(button('Create archive', menu)!.disabled).toBe(true);
-    expect(button('Create archive', menu)!.title).toBe(NOTE);
+    // Archives work on Windows now: zip from System.IO.Compression, tar through tar.exe.
+    expect(button('Create archive', menu)!.disabled).toBe(false);
+    expect(button('Download as archive', menu)!.disabled).toBe(false);
     // chmod/chown/chgrp, ownership and the terminal have no Windows equivalent and are not offered at all.
     expect(menu.textContent).not.toContain('Permissions');
     expect(menu.textContent).not.toContain('Owner');
     expect(menu.textContent).not.toContain('Group');
     expect(menu.textContent).not.toContain('Open terminal');
+  });
+
+  it('downloads the selection as a zip through the download_archive stream', async () => {
+    const fetches: string[] = [];
+    const fetch = vi.fn(async (url: string) => {
+      fetches.push(url);
+      return new Response(new Blob(['zip']), { status: 200, headers: { 'Content-Disposition': 'attachment; filename="files.zip"' } });
+    });
+    vi.stubGlobal('fetch', fetch);
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:x', revokeObjectURL: () => undefined }));
+    const anchorClick = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => undefined);
+    try {
+      await render();
+      await contextMenu(row('notes.txt')!);
+      const menu = document.querySelector('[role="menu"]')!;
+      await click(button('Download as archive', menu)!);
+      expect(fetches).toHaveLength(1);
+      const query = new URLSearchParams(fetches[0].split('?')[1]);
+      expect(fetches[0]).toContain('/widget-streams/files/download_archive');
+      expect(query.get('paths')).toBe('C:\\notes.txt');
+      expect(query.get('format')).toBe('zip');
+      expect(query.get('path')).toBeNull();
+    } finally {
+      anchorClick.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('shows the Security panel in Details and never a chmod or chown field', async () => {
+    await render();
+    await contextMenu(row('notes.txt')!);
+    await click(button('Details', document.querySelector('[role="menu"]')!)!);
+    expect(h.loads.some(load => load.dataset === 'acl' && load.args.path === 'C:\\notes.txt')).toBe(true);
+    const sheet = document.body.textContent ?? '';
+    expect(sheet).toContain('Security');
+    expect(sheet).toContain('BOSUN-VM\\bosun-user');
+    expect(sheet).toContain('BUILTIN\\Users');
+    expect(sheet).toContain('ReadAndExecute');
+    expect(sheet).toContain('inherited');
+    expect(sheet).toContain('Read-only view');
+    expect(sheet).not.toContain('Octal mode');
+    expect(sheet).not.toContain('Owner and group');
   });
 
   it('sends C:\\ paths for a new folder, a rename, a copy and a delete', async () => {

@@ -105,6 +105,46 @@ Check 'NUL is reserved' (Test-BosunReservedName 'NUL')
 Check 'CONSOLE is not reserved' (-not (Test-BosunReservedName 'CONSOLE'))
 Check 'COM0 is not reserved' (-not (Test-BosunReservedName 'COM0'))
 
+# ---- archive member names -------------------------------------------------------------------------
+# These are pure string rules: a hostile member name is refused before any archive is opened, on any host with pwsh.
+Check 'a member name is relative' ((ConvertTo-BosunMemberPath 'docs/notes.txt') -eq 'docs\notes.txt')
+Check 'a leading ./ and repeated separators are collapsed' ((ConvertTo-BosunMemberPath './docs//notes.txt') -eq 'docs\notes.txt')
+Check 'a backslash name is accepted' ((ConvertTo-BosunMemberPath 'docs\notes.txt') -eq 'docs\notes.txt')
+Throws 'a dot-dot member is refused' { ConvertTo-BosunMemberPath '../evil.txt' }
+Throws 'a dot-dot in the middle is refused' { ConvertTo-BosunMemberPath 'docs/../../evil.txt' }
+Throws 'an absolute POSIX member is refused' { ConvertTo-BosunMemberPath '/etc/passwd' }
+Throws 'an absolute Windows member is refused' { ConvertTo-BosunMemberPath '\Windows\evil.txt' }
+Throws 'a drive-letter member is refused' { ConvertTo-BosunMemberPath 'C:\Windows\evil.txt' }
+Throws 'a UNC member is refused' { ConvertTo-BosunMemberPath '\\server\share\evil.txt' }
+Throws 'an alternate data stream member is refused' { ConvertTo-BosunMemberPath 'notes.txt:secret' }
+Throws 'a reserved device member is refused' { ConvertTo-BosunMemberPath 'CON' }
+Throws 'a reserved device member with an extension is refused' { ConvertTo-BosunMemberPath 'aux.txt' }
+Throws 'a trailing-dot member is refused' { ConvertTo-BosunMemberPath 'docs/notes.' }
+Throws 'a trailing-space member is refused' { ConvertTo-BosunMemberPath 'docs/notes ' }
+Throws 'a wildcard member is refused' { ConvertTo-BosunMemberPath 'docs/*.txt' }
+Throws 'an empty member is refused' { ConvertTo-BosunMemberPath '' }
+Check 'a dot-only member is skipped' ((ConvertTo-BosunMemberPath '.') -eq '')
+Check 'a leading dot-slash member is skipped' ((ConvertTo-BosunMemberPath './') -eq '')
+
+if ([IO.Path]::DirectorySeparatorChar -eq '\') {
+  $extractRoot = 'C:\tmp\extract'
+  $jailRoot = 'C:\tmp'
+  Check 'a member resolves inside the extraction folder' ((Resolve-BosunMemberPath $extractRoot 'docs/notes.txt' $jailRoot) -eq 'C:\tmp\extract\docs\notes.txt')
+  Throws 'a member that leaves the extraction folder is refused' { Resolve-BosunMemberPath $extractRoot '../evil.txt' $jailRoot }
+  Throws 'a member outside the jail is refused' { Resolve-BosunMemberPath $extractRoot 'docs/notes.txt' 'C:\other' }
+} else {
+  Write-Host 'skip member path resolution: this host does not use Windows path rules'
+}
+
+Check 'a zip is recognised' ((Get-BosunArchiveKind 'C:\x\bundle.zip') -eq 'zip')
+Check 'a tar.gz is recognised' ((Get-BosunArchiveKind 'C:\x\bundle.tar.gz') -eq 'tar.gz')
+Check 'a tgz is tar.gz' ((Get-BosunArchiveKind 'C:\x\bundle.tgz') -eq 'tar.gz')
+Check 'a tar is recognised' ((Get-BosunArchiveKind 'C:\x\bundle.tar') -eq 'tar')
+Check 'an unknown archive name is refused' ((Get-BosunArchiveKind 'C:\x\bundle.rar') -eq '')
+$limits = Get-BosunArchiveLimits
+Check 'the extract limits mirror the download cap' (($limits.entries -eq 10000) -and ($limits.total -eq 2147483648) -and ($limits.ratio -eq 1000) -and ($limits.ratioFloor -eq 67108864))
+Check 'a path is quoted for CreateProcess' ((ConvertTo-BosunArg 'C:\a b\c') -eq '"C:\a b\c"')
+
 Check 'quotes and backslashes are escaped' ((ConvertTo-BosunJsonString 'a"b\c') -eq '"a\"b\\c"')
 Check 'a newline is escaped' ((ConvertTo-BosunJsonString "a`nb") -eq '"a\nb"')
 Check 'a control character is escaped' ((ConvertTo-BosunJsonString ([string][char]1)) -eq '"\u0001"')
