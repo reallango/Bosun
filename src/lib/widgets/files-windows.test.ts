@@ -235,7 +235,8 @@ describe('the Windows surface', () => {
     expect(datasetsOn('windows')).toEqual(['capabilities', 'du', 'list', 'read', 'roots', 'search']);
     // Linux and FreeBSD keep the whole set, including the archive listing and the Unraid flash drive.
     expect(datasetsOn('linux')).toEqual([
-      'archive_list', 'capabilities', 'du', 'info_boot', 'list', 'list_boot', 'read', 'read_boot', 'roots', 'search',
+      'archive_list', 'capabilities', 'du', 'hash', 'hash_service', 'info_boot', 'list', 'list_boot', 'read', 'read_boot',
+      'roots', 'search', 'tree', 'tree_service',
     ]);
     expect(datasetsOn('freebsd')).toEqual(datasetsOn('linux'));
   });
@@ -250,7 +251,8 @@ describe('the Windows surface', () => {
     // Archives, chmod/chown/chgrp, the boot views and the archive download are a later phase (or POSIX-only).
     expect(windows.refused).toEqual([
       'archive_create', 'archive_create_service', 'archive_extract', 'archive_extract_service', 'chgrp', 'chgrp_service',
-      'chmod', 'chmod_service', 'chown', 'chown_service', 'download_archive', 'download_boot',
+      'chmod', 'chmod_service', 'chown', 'chown_service', 'delete_verified', 'delete_verified_service', 'download_archive',
+      'download_boot',
     ]);
     const linux = scriptActions('linux');
     expect(linux.refused).toEqual([]);

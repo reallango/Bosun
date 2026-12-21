@@ -71,7 +71,7 @@ describe('the File Manager transfer wiring', () => {
     for (const id of ['tree', 'tree_service', 'hash', 'hash_service', 'delete_verified', 'delete_verified_service']) {
       expect(scripts[id]?.files?.windows, id).toBeUndefined();
     }
-    expect(parsed.value.widgets[0].supports).toEqual(['linux', 'freebsd']);
+    expect(parsed.value.widgets[0].supports).toEqual(['linux', 'freebsd', 'windows']);
   });
 
   it('keeps the new entries at the end of their arrays/objects', () => {
