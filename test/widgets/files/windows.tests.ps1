@@ -102,6 +102,9 @@ Check 'con.txt is reserved' (Test-BosunReservedName 'con.txt')
 Check 'COM1 is reserved' (Test-BosunReservedName 'COM1')
 Check 'LPT9.log is reserved' (Test-BosunReservedName 'LPT9.log')
 Check 'NUL is reserved' (Test-BosunReservedName 'NUL')
+Check 'CLOCK$ is reserved' (Test-BosunReservedName 'CLOCK$')
+Check 'CONIN$ is reserved' (Test-BosunReservedName 'CONIN$')
+Check 'CONOUT$ is reserved' (Test-BosunReservedName 'CONOUT$')
 Check 'CONSOLE is not reserved' (-not (Test-BosunReservedName 'CONSOLE'))
 Check 'COM0 is not reserved' (-not (Test-BosunReservedName 'COM0'))
 
@@ -123,6 +126,20 @@ Throws 'a trailing-dot member is refused' { ConvertTo-BosunMemberPath 'docs/note
 Throws 'a trailing-space member is refused' { ConvertTo-BosunMemberPath 'docs/notes ' }
 Throws 'a wildcard member is refused' { ConvertTo-BosunMemberPath 'docs/*.txt' }
 Throws 'an empty member is refused' { ConvertTo-BosunMemberPath '' }
+Throws 'a trailing dot-dot component is refused' { ConvertTo-BosunMemberPath 'docs/..' }
+Throws 'a backslash dot-dot member is refused' { ConvertTo-BosunMemberPath '..\evil.txt' }
+Throws 'a drive-relative member is refused' { ConvertTo-BosunMemberPath 'C:evil.txt' }
+Throws 'a control character in a member is refused' { ConvertTo-BosunMemberPath ("docs/a" + [char]1 + "b.txt") }
+Throws 'a long-path prefix member is refused' { ConvertTo-BosunMemberPath '\\?\C:\evil.txt' }
+Throws 'a nested alternate data stream member is refused' { ConvertTo-BosunMemberPath 'docs/notes.txt:secret' }
+Throws 'a nested reserved device member is refused' { ConvertTo-BosunMemberPath 'docs/CON' }
+Throws 'a nested reserved device member with an extension is refused' { ConvertTo-BosunMemberPath 'docs/COM1.txt' }
+Throws 'a nested trailing-dot member is refused' { ConvertTo-BosunMemberPath 'docs/notes.' }
+Throws 'a nested trailing-space member is refused' { ConvertTo-BosunMemberPath 'docs/notes ' }
+Throws 'a nested three-dot member is refused' { ConvertTo-BosunMemberPath 'docs/...' }
+Throws 'a nested dot-dot-space member is refused' { ConvertTo-BosunMemberPath 'docs/.. ' }
+Throws 'a nested backslash dot-dot member is refused' { ConvertTo-BosunMemberPath 'docs\..\evil.txt' }
+Throws 'a question-mark member is refused' { ConvertTo-BosunMemberPath 'docs/a?b' }
 Check 'a dot-only member is skipped' ((ConvertTo-BosunMemberPath '.') -eq '')
 Check 'a leading dot-slash member is skipped' ((ConvertTo-BosunMemberPath './') -eq '')
 
@@ -141,9 +158,15 @@ Check 'a tar.gz is recognised' ((Get-BosunArchiveKind 'C:\x\bundle.tar.gz') -eq 
 Check 'a tgz is tar.gz' ((Get-BosunArchiveKind 'C:\x\bundle.tgz') -eq 'tar.gz')
 Check 'a tar is recognised' ((Get-BosunArchiveKind 'C:\x\bundle.tar') -eq 'tar')
 Check 'an unknown archive name is refused' ((Get-BosunArchiveKind 'C:\x\bundle.rar') -eq '')
+Check 'a tar.xz is refused on Windows' ((Get-BosunArchiveKind 'C:\x\bundle.tar.xz') -eq '')
+Check 'a bare gz is refused on Windows' ((Get-BosunArchiveKind 'C:\x\bundle.gz') -eq '')
+Check 'an upper-case zip is recognised' ((Get-BosunArchiveKind 'C:\x\bundle.ZIP') -eq 'zip')
 $limits = Get-BosunArchiveLimits
-Check 'the extract limits mirror the download cap' (($limits.entries -eq 10000) -and ($limits.total -eq 2147483648) -and ($limits.ratio -eq 1000) -and ($limits.ratioFloor -eq 67108864))
+Check 'the extract limits mirror the download cap' (($limits.entries -eq 2000) -and ($limits.total -eq 2147483648) -and ($limits.ratio -eq 1000) -and ($limits.ratioFloor -eq 67108864))
 Check 'a path is quoted for CreateProcess' ((ConvertTo-BosunArg 'C:\a b\c') -eq '"C:\a b\c"')
+Check 'a drive root is its own parent' ((Get-BosunParentPath 'C:\') -eq 'C:\')
+Check 'a share root is its own parent' ((Get-BosunParentPath '\\server\share') -eq '\\server\share')
+Check 'a folder under a share has the share as parent' ((Get-BosunParentPath '\\server\share\folder') -eq '\\server\share')
 
 Check 'quotes and backslashes are escaped' ((ConvertTo-BosunJsonString 'a"b\c') -eq '"a\"b\\c"')
 Check 'a newline is escaped' ((ConvertTo-BosunJsonString "a`nb") -eq '"a\nb"')

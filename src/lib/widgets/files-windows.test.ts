@@ -604,7 +604,7 @@ describe('the Windows archive and ACL contract fixtures', () => {
       expect((done.touched as string[]).every(p => /^[A-Za-z]:\\/.test(p)), name).toBe(true);
       expect(String(done.message), name).toMatch(/^Extracted to /);
     }
-    expect(fixture('archive-extract-skipped.json').skipped).toEqual([{ path: 'link', reason: 'link (not extracted)' }]);
+    expect(fixture('archive-extract-skipped.json').skipped).toEqual([{ name: 'docs/link', reason: 'link (not extracted)' }]);
     expect(String(fixture('archive-extract-skipped.json').message)).toContain('1 entry skipped');
   });
 
@@ -665,6 +665,9 @@ describe('the Windows scripts are self-contained', () => {
   /** A comment or a string literal cannot call a function, so neither is read as one. */
   function codeOnly(text: string): string {
     return text
+      // A PowerShell here-string can hold C# char literals; remove it whole before single quotes are paired.
+      .replace(/@'[\s\S]*?'@/g, "''")
+      .replace(/@"[\s\S]*?"@/g, '""')
       .split('\n')
       .map(line => {
         let quote = '';

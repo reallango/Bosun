@@ -7,7 +7,7 @@
   "message": "Extracted to unpack; 1 entry skipped",
   "skipped": [
     {
-      "path": "link",
+      "name": "docs/link",
       "reason": "link (not extracted)"
     }
   ]

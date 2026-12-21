@@ -864,6 +864,16 @@ export function unraidPathKind(raw: string): UnraidPathKind {
 }
 export interface ArchiveFormatOption { value: ArchiveFormat; label: string; available: boolean }
 
+/** The archive format a name carries, or null for one this UI cannot read (for example .tar.xz). */
+export function archiveFormatForName(name: string): ArchiveFormat | null {
+  const ext = fileExtension(name);
+  if (ext === 'zip') return 'zip';
+  if (ext === 'tar') return 'tar';
+  if (ext === 'tgz') return 'tar.gz';
+  if (ext === 'gz') return /\.tar\.gz$/i.test(name) ? 'tar.gz' : null;
+  return null;
+}
+
 export function archiveFormatOptions(tools: ArchiveTools | null | undefined): ArchiveFormatOption[] {
   const t = tools ?? {};
   const option = (value: ArchiveFormat, available: boolean): ArchiveFormatOption => ({
@@ -1061,7 +1071,10 @@ export function jobResultSummary(text: string): string | null {
   const parts: string[] = [];
   const skipped = Array.isArray(body.skipped) ? body.skipped : [];
   if (skipped.length) {
-    const names = skipped.slice(0, 3).map(s => nameOf((s as { path?: unknown })?.path)).filter(Boolean);
+    const names = skipped.slice(0, 3).map(s => {
+      const entry = s as { path?: unknown; name?: unknown };
+      return nameOf(entry?.path ?? entry?.name);
+    }).filter(Boolean);
     const more = skipped.length > names.length ? ` and ${skipped.length - names.length} more` : '';
     const reasons = skipped.map(s => String((s as { reason?: unknown })?.reason ?? '')).filter(Boolean);
     // A copy reports a link it did not copy; an extract reports a link or special member it did not extract. Both are

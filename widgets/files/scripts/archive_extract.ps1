@@ -74,13 +74,13 @@ function Test-BosunTreeHasLink([string]$Root) {
 
 # The type and size of every tar member, from `tar -tvf`. The name comes from `tar -tf`; the two listings are in the
 # same order. An unparsable size counts as 0, and the extraction still checks the bytes it writes.
-function Get-BosunTarMembers([string]$Tar, [string]$Archive) {
+function Get-BosunTarMembers([string]$Tar, [string]$Archive, [int]$MaxLines = 0) {
   $folder = Get-BosunParentPath $Archive
   $leaf = ConvertTo-BosunArg (Get-BosunLeafName $Archive)
-  $names = Invoke-BosunTar $Tar ('-tf ' + $leaf) $folder
-  if ($names.code -ne 0) { throw 'cannot read the archive' }
-  $verbose = Invoke-BosunTar $Tar ('-tvf ' + $leaf) $folder
-  if ($verbose.code -ne 0) { throw 'cannot read the archive' }
+  $names = Invoke-BosunTar $Tar ('-tf ' + $leaf) $folder $MaxLines
+  if ($names.code -ne 0 -and -not $names.truncated) { throw 'cannot read the archive' }
+  $verbose = Invoke-BosunTar $Tar ('-tvf ' + $leaf) $folder $MaxLines
+  if ($verbose.code -ne 0 -and -not $verbose.truncated) { throw 'cannot read the archive' }
   $nameList = New-Object System.Collections.Generic.List[string]
   foreach ($line in [regex]::Split($names.stdout, '\r?\n')) { if ($line.Length -gt 0) { [void]$nameList.Add($line) } }
   $lineList = New-Object System.Collections.Generic.List[string]
@@ -92,7 +92,7 @@ function Get-BosunTarMembers([string]$Tar, [string]$Archive) {
     $line = $lineList[$i]
     $type = $line.Substring(0, 1)
     $size = [int64]0
-    $m = [regex]::Match($line, '^(\S+).*?\s+(\d+)\s+(?:\w{3}\s+\d+\s+[\d:]+|\d{4}-\d{2}-\d{2}\s+[\d:]+)\s')
+    $m = [regex]::Match($line, '^(\S+).*?\s+(\d+)\s+(?:\w{3}\s+\d+\s+[\d:]+|\w{3}\s+\d+\s+\d{4}|\d{4}-\d{2}-\d{2}\s+[\d:]+)\s')
     if ($m.Success) { $size = [int64]$m.Groups[2].Value }
     [void]$members.Add([ordered]@{ name = $nameList[$i]; type = $type; size = $size })
     $i++
@@ -125,13 +125,13 @@ try {
   $archiveSize = [int64](New-Object System.IO.FileInfo -ArgumentList (Get-BosunLongPath $archive)).Length
   $skipped = New-Object System.Collections.Generic.List[object]
   $safeNames = New-Object System.Collections.Generic.List[string]
+  $safeDirs = New-Object System.Collections.Generic.List[string]
+  $tarFiles = New-Object System.Collections.Generic.List[string]
   $total = [int64]0
   $entries = 0
-  $tmp = New-BosunTempName $folder 'extract'
+  $tmp = New-BosunTempDir $folder 'extract'
   $listFile = $null
   try {
-    [void][IO.Directory]::CreateDirectory((Get-BosunLongPath $tmp))
-
     if ($kind -eq 'zip') {
       $zip = [System.IO.Compression.ZipFile]::OpenRead((Get-BosunLongPath $archive))
       try {
@@ -144,7 +144,7 @@ try {
           $isDir = $entry.FullName.EndsWith('/') -or $entry.Name.Length -eq 0
           $unixType = [int]((($entry.ExternalAttributes -shr 16) -band 0xF000))
           if ($unixType -eq 0xA000) {
-            [void]$skipped.Add([ordered]@{ path = $entry.FullName; reason = 'link (not extracted)' })
+            [void]$skipped.Add([ordered]@{ name = $entry.FullName; reason = 'link (not extracted)' })
             continue
           }
           if (-not $isDir) {
@@ -193,7 +193,7 @@ try {
         $zip.Dispose()
       }
     } else {
-      $members = @(Get-BosunTarMembers $tar $archive)
+      $members = @(Get-BosunTarMembers $tar $archive ($limits.entries + 1))
       foreach ($member in $members) {
         $entries++
         if ($entries -gt $limits.entries) { throw ('the archive has more than ' + [string]$limits.entries + ' members') }
@@ -201,32 +201,53 @@ try {
         if ($relative.Length -eq 0) { continue }
         [void](Resolve-BosunMemberPath $tmp $member.name $jail)
         if ($member.type -eq 'l' -or $member.type -eq 'h') {
-          [void]$skipped.Add([ordered]@{ path = $member.name; reason = 'link (not extracted)' })
+          [void]$skipped.Add([ordered]@{ name = $member.name; reason = 'link (not extracted)' })
           continue
         }
         if ($member.type -ne '-' -and $member.type -ne 'd') {
-          [void]$skipped.Add([ordered]@{ path = $member.name; reason = 'special file (not extracted)' })
+          [void]$skipped.Add([ordered]@{ name = $member.name; reason = 'special file (not extracted)' })
           continue
         }
         if ($member.type -eq '-') {
           $total += [int64]$member.size
           if ($total -gt $limits.total) { throw ('the archive expands to more than ' + [string]$limits.total + ' bytes') }
         }
-        [void]$safeNames.Add($member.name)
+        $isDirMember = $member.type -eq 'd' -or $member.name.EndsWith('/') -or $member.name.EndsWith('\')
+        if ($isDirMember) { [void]$safeDirs.Add($member.name) }
+        elseif ($member.type -eq '-') { [void]$tarFiles.Add($member.name) }
       }
       if ($kind -eq 'tar.gz' -and $archiveSize -gt 0 -and $total -gt $limits.ratioFloor -and $total -gt ($archiveSize * $limits.ratio)) {
         throw 'the archive looks like a compression bomb (its members are far larger than the archive)'
       }
-      if ($safeNames.Count -gt 0) {
+      if ($tarFiles.Count -gt 0) {
+        foreach ($fileName in $tarFiles) {
+          $fileTarget = Resolve-BosunMemberPath $tmp $fileName $jail
+          $fileParent = Get-BosunParentPath $fileTarget
+          if (-not [string]::Equals($fileParent, $tmp, [StringComparison]::OrdinalIgnoreCase)) {
+            [void][IO.Directory]::CreateDirectory((Get-BosunLongPath $fileParent))
+          }
+        }
         $listFile = New-BosunTempFile ([IO.Path]::GetTempPath()) 'extract-list'
-        $bytes = [Text.Encoding]::UTF8.GetBytes(($safeNames -join [string][char]0) + [string][char]0)
+        $bytes = [Text.Encoding]::UTF8.GetBytes(($tarFiles -join [string][char]0) + [string][char]0)
         [IO.File]::WriteAllBytes((Get-BosunLongPath $listFile), $bytes)
+        # Extract files one by one; passing a directory name would let tar recurse into links it did not list.
         $run = Invoke-BosunTar $tar ('-xf ' + (ConvertTo-BosunArg (Get-BosunLeafName $archive)) + ' -C ' + (ConvertTo-BosunArg $tmp) + ' --null -T ' + (ConvertTo-BosunArg $listFile)) (Get-BosunParentPath $archive)
         if ($run.code -ne 0) { throw 'cannot extract the archive' }
+      }
+      foreach ($dirName in $safeDirs) {
+        $dirTarget = Resolve-BosunMemberPath $tmp $dirName $jail
+        [void][IO.Directory]::CreateDirectory((Get-BosunLongPath $dirTarget))
       }
     }
 
     if (Test-BosunTreeHasLink $tmp) { throw 'the archive contains a link' }
+    # The tar listing size is best effort; measure what actually landed so a listing this script cannot parse still
+    # cannot exceed the cap or slip past the compression-bomb guard.
+    $actualTotal = Get-BosunFolderSize $tmp
+    if ($actualTotal -gt $limits.total) { throw ('the archive expands to more than ' + [string]$limits.total + ' bytes') }
+    if ($kind -eq 'tar.gz' -and $archiveSize -gt 0 -and $actualTotal -gt $limits.ratioFloor -and $actualTotal -gt ($archiveSize * $limits.ratio)) {
+      throw 'the archive looks like a compression bomb (its members are far larger than the archive)'
+    }
 
     $top = New-Object System.Collections.Generic.List[string]
     $tmpName = Get-BosunLeafName $tmp

@@ -31,8 +31,8 @@ try {
   } else {
     $tar = Get-BosunTarPath
     if ([string]::IsNullOrEmpty($tar)) { throw 'tar is not available on this host' }
-    $run = Invoke-BosunTar $tar ('-tf ' + (ConvertTo-BosunArg (Get-BosunLeafName $archive))) $folder
-    if ($run.code -ne 0) { throw 'cannot read the archive' }
+    $run = Invoke-BosunTar $tar ('-tf ' + (ConvertTo-BosunArg (Get-BosunLeafName $archive))) $folder 2001
+    if ($run.code -ne 0 -and -not $run.truncated) { throw 'cannot read the archive' }
     foreach ($line in [regex]::Split($run.stdout, '\r?\n')) {
       if ($line.Length -eq 0) { continue }
       if ($rows.Count -ge 2000) { break }

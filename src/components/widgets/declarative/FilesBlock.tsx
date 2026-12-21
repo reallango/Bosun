@@ -11,7 +11,7 @@ import type { Block } from '@/lib/widgets/runtime/spec-v2';
 import { actionUnavailable, type ViewContext } from '@/lib/widgets/runtime/layout';
 import type { PublicActionLike } from '@/lib/widgets/runtime/layout';
 import {
-  archiveFormatAvailable, archiveFormatOptions, attributeBadges, attributesText, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, driveKindLabel, dropDirectory, dropProblem, DRIVES_PATH, filesActionParams, filesReducer, formatBytes as bytes, gridIndex, isArchiveName, isDrivesPath, isFolderRoot, isTypingTarget, jobResultSummary, jobSuccessMessage, joinPath, linkBadge, listingSpace, nameProblem, normalizePath, oversizeNotice, oversizeRowMessage, parentPath, parentPathInRoots, pathFromSearch, pathProblem, pdfFrameLooksBlank, pdfPreviewStart, resolveLinkTarget, rootUsage, sensitivePath, WINDOWS_STYLE, shouldCloseOnKey, shouldReclaimFocus, splitUploadsBySize, uploadFailureMessage, type FileActionChoice, type FileRoot, type GridMoveKey, type PathStyle, type PdfPreviewMode,
+  archiveFormatAvailable, archiveFormatForName, archiveFormatOptions, attributeBadges, attributesText, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, driveKindLabel, dropDirectory, dropProblem, DRIVES_PATH, filesActionParams, filesReducer, formatBytes as bytes, gridIndex, isArchiveName, isDrivesPath, isFolderRoot, isTypingTarget, jobResultSummary, jobSuccessMessage, joinPath, linkBadge, listingSpace, nameProblem, normalizePath, oversizeNotice, oversizeRowMessage, parentPath, parentPathInRoots, pathFromSearch, pathProblem, pdfFrameLooksBlank, pdfPreviewStart, resolveLinkTarget, rootUsage, sensitivePath, WINDOWS_STYLE, shouldCloseOnKey, shouldReclaimFocus, splitUploadsBySize, uploadFailureMessage, type FileActionChoice, type FileRoot, type GridMoveKey, type PathStyle, type PdfPreviewMode,
   searchFilterArgs, selectedItems, setPathInSearch, visibleItems, unraidPathKind, type AclResult, type ArchiveFormat, type FilesCapabilities, type FileItem, type FileListing, type FileReadResult, type FileSort,
 } from '@/lib/widgets/runtime/files';
 import { humanJobMessage, stripErrorMarkers } from '@/lib/widgets/runtime/job-message';
@@ -561,7 +561,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const ext = sheet ? (sheet.item.name.split('.').pop() ?? '').toLowerCase() : '';
   const isImage = ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(ext);
   const isPdf = ext === 'pdf';
-  const isArchive = isArchiveName(sheet?.item.name ?? '');
+  const isArchive = isArchiveName(sheet?.item.name ?? '') && (!windows || archiveFormatForName(sheet?.item.name ?? '') !== null);
   useLayoutEffect(() => {
     const nav = typeof navigator === 'undefined' ? null : navigator as Navigator & { pdfViewerEnabled?: boolean };
     const start = pdfPreviewStart(nav);
@@ -1252,7 +1252,13 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
       const a = actionOf(id);
       if (!a || (archiveAction && a.id === archiveAction.id)) continue;
       if (multi) continue;
-      if (extractId && a.id === extractId && (folder || !isArchiveName(item.name))) continue;
+      if (extractId && a.id === extractId) {
+        if (folder || !isArchiveName(item.name)) continue;
+        if (windows && !archiveFormatForName(item.name)) {
+          if (permitted(id)) entries.push({ label: a.label, icon: <MoreVertical className="size-3.5" aria-hidden />, disabled: true, note: 'Only .zip, .tar and .tar.gz archives can be extracted on Windows', run: () => {} });
+          continue;
+        }
+      }
       const note = actionUnavailable(a, viewCtx) ?? undefined;
       if (note) {
         if (!permitted(id)) continue;
@@ -1656,7 +1662,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
                         : '—'}
                     </dd>
                     {sheet.item.link && <><dt className="text-muted-foreground">Link</dt><dd>{linkBadge(sheet.item)?.text ?? sheet.item.link}{sheetBlocked ? ` · won’t open: ${sheetBlocked}` : ''}</dd></>}
-                    {block.acl && capabilities?.acl && (
+                    {block.acl && loadDataset && (
                       <div className="col-span-2 mt-1 rounded border border-border p-2">
                         <div className="mb-1 flex items-center gap-2 text-xs font-semibold">
                           <span>Security</span>
@@ -1673,10 +1679,10 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
                                   <li key={`${ace.principal}-${i}`} className="rounded bg-muted/50 px-1.5 py-1 text-[11px]">
                                     <span className="font-medium">{ace.principal || '—'}</span>
                                     <span className={`ml-1 rounded px-1 ${ace.type === 'deny' ? 'bg-destructive/15 text-destructive' : 'bg-emerald-500/15 text-emerald-700 dark:text-emerald-300'}`}>{ace.type}</span>
-                                    <span className="ml-1">{ace.rights?.join(', ') || 'Special'}</span>
+                                    <span className="ml-1">{Array.isArray(ace.rights) ? ace.rights.join(', ') : String(ace.rights ?? 'Special')}</span>
                                     <span className="ml-1 text-muted-foreground">mask {ace.mask}</span>
                                     {ace.inherited && <span className="ml-1 text-muted-foreground">inherited</span>}
-                                    {ace.appliesTo?.length ? <span className="ml-1 text-muted-foreground">({ace.appliesTo.join(', ')})</span> : null}
+                                    {Array.isArray(ace.appliesTo) && ace.appliesTo.length ? <span className="ml-1 text-muted-foreground">({ace.appliesTo.join(', ')})</span> : null}
                                   </li>
                                 ))}
                               </ul>

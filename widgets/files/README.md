@@ -237,10 +237,11 @@ Windows 10 1803 and Windows Server 2019; `capabilities` reports `tar`/`gzip` onl
 archive actions refuse a tar request with a clear message when it is not. Every member name is validated before
 anything is written: absolute paths, drive letters, `..`, an alternate-data-stream colon, a reserved device name, a
 name Windows cannot create, a trailing dot or space, and a control character are refused. The extract also enforces the
-same caps as the POSIX package (10000 entries, 2 GiB total, and a 1000:1 compression-ratio guard past 64 MiB), extracts
+package caps (2000 entries, 2 GiB total, and a 1000:1 compression-ratio guard past 64 MiB), extracts
 into a temporary sibling folder and only then merges it into place, and skips a link member with a reason instead of
 creating it. `archive_create` and `download_archive` never follow a link: the link is skipped and reported. A tar is
-built with a null-separated `-T` list, so spaces in names are safe.
+built with a null-separated `-T` list, so spaces in names are safe. `.tar.xz` and `.txz` are not read on Windows: the
+Extract entry is disabled with a note, and a direct request is refused with a clear message.
 
 `acl` is read-only. It resolves the path inside the jail (following a link only when its target stays inside), calls
 `Get-Acl -LiteralPath`, and reports the owner, primary group, inheritance and every ACE as `{ principal, type, rights,

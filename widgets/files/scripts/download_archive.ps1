@@ -1,16 +1,19 @@
 # File Manager (Windows): stream a zip or tar.gz of the selected items. Parameters: paths (one absolute path per line) or
 # path, jail, format. This runs through the level-33 Windows stream bootstrap, so it writes to $out (a FileStream over the
 # Win32 stdout handle, never [Console]::OpenStandardOutput) and calls Set-BosunBodyStarted before the first body byte.
-# The archive is built into a temporary file in the system temp folder, streamed, and deleted on completion or cancel.
+# The archive is built into a temporary folder in the system temp folder, streamed, and deleted on completion or cancel.
 # A link is never followed: it is skipped and reported on stderr. The 2 GB cap matches the download action's maxBytes.
 $ErrorActionPreference = 'Stop'
 $bodyStarted = $false
 $tmp = $null
+$tmpDir = $null
 $listFile = $null
 try {
   $jail = Get-BosunJailPath
   $format = Get-BosunParam 'format' 'tar.gz'
   if (-not ($format -eq 'tar.gz' -or $format -eq 'zip')) { throw 'unknown archive format' }
+  $tempDir = [IO.Path]::GetTempPath()
+  Remove-BosunStaleTemps $tempDir ''
   $sources = Get-BosunSourcePaths (Get-BosunParam 'path' '') (Get-BosunParam 'paths' '')
   if ($sources.Count -eq 0) { throw 'select at least one item' }
 
@@ -25,6 +28,11 @@ try {
     [void]$selected.Add($src)
   }
   if (-not $same) { throw 'select items from one folder to download an archive' }
+  foreach ($src in $selected) {
+    if ([string]::Equals($src.TrimEnd('\'), $parent.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) {
+      throw 'choose items inside a folder, not a drive or share root'
+    }
+  }
 
   $items = New-Object System.Collections.Generic.List[object]
   $skipped = New-Object System.Collections.Generic.List[object]
@@ -39,14 +47,18 @@ try {
     if ([string]::IsNullOrEmpty($tar)) { throw 'tar is not available on this host; choose the zip format' }
   }
 
-  $tempDir = [IO.Path]::GetTempPath()
-  $tmp = New-BosunTempFile $tempDir 'stream'
+  $tmpDir = New-BosunTempDir $tempDir 'stream'
+  $tmpLeaf = 'files.tar.gz'
+  if ($format -eq 'zip') { $tmpLeaf = 'files.zip' }
+  $tmp = Join-BosunPath $tmpDir $tmpLeaf
+  $listFile = Join-BosunPath $tmpDir 'list'
   if ($format -eq 'zip') {
     $zip = [System.IO.Compression.ZipFile]::Open($tmp, [System.IO.Compression.ZipArchiveMode]::Create)
     try {
       foreach ($item in $items) {
         if ($item.dir) { [void]$zip.CreateEntry(($item.name.TrimEnd('/') + '/')) }
         else {
+          if (Test-BosunLink $item.path) { throw 'a selected item became a link' }
           [void][System.IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
             $zip, (Get-BosunLongPath $item.path), $item.name, [System.IO.Compression.CompressionLevel]::Optimal)
         }
@@ -55,20 +67,27 @@ try {
       $zip.Dispose()
     }
   } else {
-    $listFile = New-BosunTempFile $tempDir 'stream-list'
     $lines = New-Object System.Collections.Generic.List[string]
-    foreach ($item in $items) { [void]$lines.Add($item.name) }
+    foreach ($item in $items) {
+      if (Test-BosunLink $item.path) { throw 'a selected item became a link' }
+      [void]$lines.Add($item.name)
+    }
     $bytes = [Text.Encoding]::UTF8.GetBytes(($lines -join [string][char]0) + [string][char]0)
     [IO.File]::WriteAllBytes((Get-BosunLongPath $listFile), $bytes)
-    $run = Invoke-BosunTar $tar ('-czf ' + (ConvertTo-BosunArg (Get-BosunLeafName $tmp)) + ' -C ' + (ConvertTo-BosunArg $parent) + ' --null -T ' + (ConvertTo-BosunArg $listFile)) $tempDir
+    $exclude = ''
+    if ($tmpDir.StartsWith(($parent.TrimEnd('\') + '\'), [StringComparison]::OrdinalIgnoreCase)) {
+      $relativeTemp = $tmpDir.Substring(($parent.TrimEnd('\') + '\').Length).Replace('\', '/')
+      if ($relativeTemp.Length -gt 0) { $exclude = ' --exclude ' + (ConvertTo-BosunArg $relativeTemp) }
+    }
+    $run = Invoke-BosunTar $tar ('-czf ' + (ConvertTo-BosunArg $tmpLeaf) + ' --norecurse' + $exclude + ' -C ' + (ConvertTo-BosunArg $parent) + ' --null -T ' + (ConvertTo-BosunArg $listFile)) $tmpDir
     if ($run.code -ne 0) { throw 'cannot create the archive' }
   }
 
   $fi = New-Object System.IO.FileInfo -ArgumentList (Get-BosunLongPath $tmp)
   if ($fi.Length -gt 2147483648) { throw 'the archive is larger than the 2 GB download limit' }
-  $name = 'files.tar.gz'
+  $name = $tmpLeaf
   $type = 'application/gzip'
-  if ($format -eq 'zip') { $name = 'files.zip'; $type = 'application/zip' }
+  if ($format -eq 'zip') { $type = 'application/zip' }
   $header = '{"name":' + (ConvertTo-BosunJsonString $name) + ',"type":' + (ConvertTo-BosunJsonString $type) + '}'
 
   $source = [IO.File]::Open((Get-BosunLongPath $tmp), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::Read)
@@ -90,6 +109,5 @@ try {
   if (-not $bodyStarted) { Write-BosunStreamError $out (Get-BosunInnerError $_).Message }
   exit 1
 } finally {
-  if (-not [string]::IsNullOrEmpty($listFile)) { try { [IO.File]::Delete((Get-BosunLongPath $listFile)) } catch { } }
-  if (-not [string]::IsNullOrEmpty($tmp)) { try { [IO.File]::Delete((Get-BosunLongPath $tmp)) } catch { } }
+  if (-not [string]::IsNullOrEmpty($tmpDir)) { try { Remove-BosunItem $tmpDir -Recursive -ForceReadOnly } catch { } }
 }
