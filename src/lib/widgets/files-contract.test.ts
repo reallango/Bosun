@@ -125,6 +125,7 @@ function scenarioFor(id: string, root: string): Scenario {
     case 'download_archive': return { target: 'alpha.txt' };
     case 'search': return { extra: { path: root, query: 'alpha', limit: 200 } };
     case 'du': return { extra: { path: root, limit: 200 } };
+    case 'delete_verified': return { extra: { base: root, files: '', dirs: '' } };
     default: return { target: 'alpha.txt' };
   }
 }
@@ -201,6 +202,10 @@ describe('the File Manager manifest contract', () => {
         list_boot: { path: root, jail: root },
         info_boot: { path: path.join(root, 'alpha.txt'), jail: root },
         read_boot: { path: path.join(root, 'alpha.txt'), jail: root, maxKb: 256 },
+        tree: { path: root, jail: root },
+        tree_service: { path: root, jail: root },
+        hash: { path: path.join(root, 'alpha.txt'), jail: root },
+        hash_service: { path: path.join(root, 'alpha.txt'), jail: root },
       };
       for (const [id, ds] of Object.entries(spec.datasets ?? {})) {
         const script = scripts[ds.script];

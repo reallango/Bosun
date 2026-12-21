@@ -2756,6 +2756,96 @@
             "timeoutSec": 30,
             "result": "none",
             "after": "none"
+          },
+          {
+            "id": "delete_verified",
+            "label": "Delete verified items",
+            "description": "Delete only the files whose size, modified time and SHA-256 still match a verified transfer manifest, then remove the empty folders it names. A file without a content hash is refused.",
+            "icon": "trash-2",
+            "permission": "files.delete",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {
+              "base": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "files": {
+                "type": "text",
+                "maxLength": 65536,
+                "maxLines": 2000,
+                "default": ""
+              },
+              "dirs": {
+                "type": "text",
+                "maxLength": 65536,
+                "maxLines": 2000,
+                "default": ""
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "delete_verified",
+                "args": {}
+              }
+            ],
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "delete_verified_service",
+            "label": "Delete verified items",
+            "description": "Delete only the files whose size, modified time and SHA-256 still match a verified transfer manifest, through the service account. A file without a content hash is refused.",
+            "icon": "trash-2",
+            "permission": "files.elevated",
+            "kind": "script",
+            "as": "service",
+            "command": "",
+            "params": {
+              "base": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "files": {
+                "type": "text",
+                "maxLength": 65536,
+                "maxLines": 2000,
+                "default": ""
+              },
+              "dirs": {
+                "type": "text",
+                "maxLength": 65536,
+                "maxLines": 2000,
+                "default": ""
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "delete_verified_service",
+                "args": {}
+              }
+            ],
+            "result": "toast",
+            "after": "none"
           }
         ],
         "scripts": {
@@ -4901,6 +4991,212 @@
               "linux": "scripts/apply_ownership.sh",
               "freebsd": "scripts/apply_ownership.sh"
             }
+          },
+          "tree": {
+            "as": "shell",
+            "timeoutSec": 600,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true,
+                "default": "/"
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "files": {
+              "linux": "scripts/tree.sh",
+              "freebsd": "scripts/tree.sh"
+            }
+          },
+          "tree_service": {
+            "as": "service",
+            "timeoutSec": 600,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true,
+                "default": "/"
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "files": {
+              "linux": "scripts/tree.sh",
+              "freebsd": "scripts/tree.sh"
+            }
+          },
+          "hash": {
+            "as": "shell",
+            "timeoutSec": 3600,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "files": {
+              "linux": "scripts/hash.sh",
+              "freebsd": "scripts/hash.sh"
+            }
+          },
+          "hash_service": {
+            "as": "service",
+            "timeoutSec": 3600,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "files": {
+              "linux": "scripts/hash.sh",
+              "freebsd": "scripts/hash.sh"
+            }
+          },
+          "delete_verified": {
+            "as": "shell",
+            "timeoutSec": 3600,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "base": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "files": {
+                "type": "text",
+                "maxLength": 65536,
+                "maxLines": 2000,
+                "default": ""
+              },
+              "dirs": {
+                "type": "text",
+                "maxLength": 65536,
+                "maxLines": 2000,
+                "default": ""
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "files": {
+              "linux": "scripts/delete_verified.sh",
+              "freebsd": "scripts/delete_verified.sh"
+            }
+          },
+          "delete_verified_service": {
+            "as": "service",
+            "timeoutSec": 3600,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ]
+            },
+            "params": {
+              "base": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/[\\s\\S]*$",
+                "allowControl": true
+              },
+              "files": {
+                "type": "text",
+                "maxLength": 65536,
+                "maxLines": 2000,
+                "default": ""
+              },
+              "dirs": {
+                "type": "text",
+                "maxLength": 65536,
+                "maxLines": 2000,
+                "default": ""
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": "^/.*$",
+                "default": "/"
+              }
+            },
+            "files": {
+              "linux": "scripts/delete_verified.sh",
+              "freebsd": "scripts/delete_verified.sh"
+            }
           }
         },
         "datasets": {
@@ -4960,6 +5256,28 @@
             "script": "read_boot",
             "cacheSec": 0,
             "permission": "files.boot"
+          },
+          "tree": {
+            "script": "tree",
+            "cacheSec": 0,
+            "permission": "files.read",
+            "maxOutputKb": 8192
+          },
+          "tree_service": {
+            "script": "tree_service",
+            "cacheSec": 0,
+            "permission": "files.elevated",
+            "maxOutputKb": 8192
+          },
+          "hash": {
+            "script": "hash",
+            "cacheSec": 0,
+            "permission": "files.read"
+          },
+          "hash_service": {
+            "script": "hash_service",
+            "cacheSec": 0,
+            "permission": "files.elevated"
           }
         },
         "screens": {

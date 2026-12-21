@@ -41,6 +41,8 @@ interface EngineState {
   controller: AbortController;
   external: AbortSignal | undefined;
   fatal: Error | null;
+  /** The relay's SHA-256 for each file, recorded before verification so cleanup can remove a complete upload. */
+  relayedHashes: Map<string, string>;
 }
 
 interface PreflightInfo {
@@ -65,6 +67,7 @@ export function newTransferResult(request: TransferRequest): TransferResult {
     moved: 0,
     deleted: [],
     verifiedRels: [],
+    verifiedHashes: {},
     skipped: [],
     failed: [],
     sourceKept: true,
@@ -173,6 +176,7 @@ export async function runTransferEngine(opts: TransferEngineOptions): Promise<Tr
     controller,
     external: opts.signal,
     fatal: null,
+    relayedHashes: new Map(),
   };
   const onExternalAbort = () => controller.abort();
   if (opts.signal) {
@@ -242,13 +246,20 @@ async function preflight(state: EngineState): Promise<PreflightInfo> {
 
   const problems: string[] = [];
   if (manifest.truncated) problems.push('the source listing was cut short, so the whole tree is not known');
+  const unreadable = manifest.entries.filter(e => e.unreadable === true);
+  for (const entry of unreadable.slice(0, 200)) {
+    problems.push(`${entry.rel || 'the source folder'} cannot be read, so the whole tree is not known`);
+  }
+  if (unreadable.length > 200) problems.push(`and ${unreadable.length - 200} more folders cannot be read`);
   const rootEntry = manifest.entries.find(e => e.rel === '');
   if (manifest.kind === 'file') {
     if (manifest.entries.length !== 1 || manifest.entries[0].kind !== 'file' || manifest.entries[0].rel !== '') {
       problems.push('the source manifest for a single file is not exactly one regular file');
     }
   } else if (rootEntry) {
-    if (rootEntry.kind === 'link') problems.push('the source is a symbolic link; links are never followed');
+    if (rootEntry.unreadable) {
+      // Already reported above: the folder entry is only here to say it could not be read.
+    } else if (rootEntry.kind === 'link') problems.push('the source is a symbolic link; links are never followed');
     else if (rootEntry.kind === 'other') problems.push('the source is a special file; it is never copied');
     else problems.push('the source manifest names the root inside its own entries');
   }
@@ -420,7 +431,7 @@ async function copyFile(state: EngineState, info: PreflightInfo): Promise<void> 
   } catch (err) {
     if (err instanceof TransferFileError) {
       state.result.failed.push({ rel: entry.rel || info.rootName, reason: err.message, stage: err.stage });
-      if (err.createdPath) await cleanupDestinationFile(state, err.createdPath, !!err.existedBefore);
+      if (err.createdPath) await cleanupDestinationFile(state, err.createdPath, !!err.existedBefore, state.relayedHashes.get(entry.rel));
     } else {
       await cleanupDestinationFile(state, info.targetPath, info.targetExisted);
       if (err instanceof TransferFatalError && !state.fatal) {
@@ -488,6 +499,7 @@ async function copyOne(
     if (state.external?.aborted) throw new TransferCancelled();
     throw new TransferFileError(rel, 'copy', `the bytes did not pass through: ${messageOf(err)}`);
   }
+  state.relayedHashes.set(entry.rel, relay.sha256);
 
   try {
     await raceSignal(download.done, state.controller.signal);
@@ -554,7 +566,18 @@ async function copyOne(
       noteMtime(state, rel);
     }
   }
+  state.result.verifiedHashes[entry.rel] = relay.sha256;
   return { finalPath, bytes: relay.bytes };
+}
+
+/** The cleanup delete also needs a content hash: `delete_verified` refuses a file without one. */
+async function hashedRef(port: TransferPort, path: string, rel: string, jail?: string): Promise<TransferFileRef | null> {
+  try {
+    const hash = await port.hash(path, jail);
+    return { rel, size: hash.size, modified: hash.modified, sha256: hash.sha256 };
+  } catch {
+    return null;
+  }
 }
 
 async function cleanupStaging(state: EngineState, staging: string, created: Array<{ rel: string; path: string }>, manifest: TransferManifest): Promise<void> {
@@ -565,14 +588,28 @@ async function cleanupStaging(state: EngineState, staging: string, created: Arra
     // List what actually reached staging, so a file that failed after its upload is removed too. Deletion is still
     // one exact path at a time, never a recursive remove.
     const actual = await destination.tree(staging, request.to.jail);
-    files = actual.entries.filter(e => e.kind === 'file').map(e => ({ rel: e.rel, size: e.size, modified: e.modified }));
+    for (const entry of actual.entries.filter(e => e.kind === 'file')) {
+      const ref = await hashedRef(destination, destination.join(staging, entry.rel), entry.rel, request.to.jail)
+        ?? (state.relayedHashes.has(entry.rel)
+          ? { rel: entry.rel, size: entry.size, modified: entry.modified, sha256: state.relayedHashes.get(entry.rel) }
+          : null);
+      if (ref) files.push(ref);
+      else state.result.warnings.push(`could not hash staging item "${entry.rel}" before removing it`);
+    }
     dirs = ['', ...actual.entries.filter(e => e.kind === 'dir').map(e => e.rel)];
   } catch (err) {
     state.result.warnings.push(`could not list the staging folder before removing it: ${messageOf(err)}`);
     for (const item of created) {
       try {
         const stat = await destination.stat(item.path, request.to.jail);
-        if (stat && stat.kind === 'file') files.push({ rel: item.rel, size: stat.size, modified: stat.modified });
+        if (stat && stat.kind === 'file') {
+          const ref = await hashedRef(destination, item.path, item.rel, request.to.jail)
+            ?? (state.relayedHashes.has(item.rel)
+              ? { rel: item.rel, size: stat.size, modified: stat.modified, sha256: state.relayedHashes.get(item.rel) }
+              : null);
+          if (ref) files.push(ref);
+          else state.result.warnings.push(`could not hash staging item "${item.rel}" before removing it`);
+        }
       } catch (statErr) {
         state.result.warnings.push(`could not inspect staging item "${item.rel}": ${messageOf(statErr)}`);
       }
@@ -590,14 +627,20 @@ async function cleanupStaging(state: EngineState, staging: string, created: Arra
   }
 }
 
-async function cleanupDestinationFile(state: EngineState, path: string, existedBefore: boolean): Promise<void> {
+async function cleanupDestinationFile(state: EngineState, path: string, existedBefore: boolean, expectedSha?: string): Promise<void> {
   const { destination, request } = state.opts;
   try {
     const stat = await destination.stat(path, request.to.jail);
     if (stat && stat.kind === 'file') {
-      const result = await destination.deleteVerified(path, [{ rel: '', size: stat.size, modified: stat.modified }], [], request.to.jail);
-      if (result.failed.length || result.skipped.length) {
-        state.result.warnings.push(`the failed destination file could not be removed: ${path}`);
+      const ref = await hashedRef(destination, path, '', request.to.jail)
+        ?? (expectedSha ? { rel: '', size: stat.size, modified: stat.modified, sha256: expectedSha } : null);
+      if (!ref) {
+        state.result.warnings.push(`the failed destination file could not be hashed for removal: ${path}`);
+      } else {
+        const result = await destination.deleteVerified(path, [ref], [], request.to.jail);
+        if (result.failed.length || result.skipped.length) {
+          state.result.warnings.push(`the failed destination file could not be removed: ${path}`);
+        }
       }
     }
   } catch (err) {
@@ -616,7 +659,7 @@ async function deleteMoveSource(state: EngineState, info: PreflightInfo): Promis
   }
   if (state.external?.aborted) throw new TransferCancelled();
   setPhase(state, 'deleting');
-  const files = fileRefs(info.manifest);
+  const files = fileRefs(info.manifest).map(file => ({ ...file, sha256: state.result.verifiedHashes[file.rel] }));
   const dirs = info.manifest.kind === 'dir'
     ? ['', ...info.manifest.entries.filter(e => e.kind === 'dir').map(e => e.rel)].sort((a, b) => depth(b) - depth(a))
     : [];

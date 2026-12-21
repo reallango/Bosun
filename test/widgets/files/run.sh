@@ -1297,6 +1297,253 @@ else
   printf 'SKIP own-traverse: needs a non-root harness with passwordless sudo\n'
 fi
 
+# --- cross-server transfer scripts: tree, hash, delete_verified ------------------------------------------------
+TR="$ROOT/transfer"
+mkdir -p "$TR/tree/sub/deep" "$TR/tree/empty"
+printf 'alpha\n' > "$TR/tree/a.txt"
+printf 'binary\000x' > "$TR/tree/sub/b.bin"
+printf 'deep\n' > "$TR/tree/sub/deep/c.txt"
+printf 'hostile\n' > "$TR/tree/\$(touch PWNED)"
+printf 'space\n' > "$TR/tree/space name"
+printf 'newline\n' > "$TR/tree/new
+line"
+printf 'dash\n' > "$TR/tree/-leading"
+printf 'star\n' > "$TR/tree/star*"
+ln -s a.txt "$TR/tree/link"
+ln -s /etc "$TR/tree/escape"
+mkfifo "$TR/tree/fifo"
+file_refs() { _fr_base=$1; shift; "$NODE" "$HERE/helpers.js" refs "$_fr_base" "$@"; }
+dir_refs() { _dr_base=$1; shift; "$NODE" "$HERE/helpers.js" dir-refs "$_dr_base" "$@"; }
+
+BOSUN_PARAM_path="$TR/tree"; export BOSUN_PARAM_path
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/tree.sh" > "$OUT/tree.json" 2> "$OUT/tree.err"; check tree 0 $?
+"$NODE" "$HERE/helpers.js" tree "$OUT/tree.json" "$TR/tree" \
+  '{"a.txt":"file","sub":"dir","sub/b.bin":"file","sub/deep":"dir","sub/deep/c.txt":"file","empty":"dir","$(touch PWNED)":"file","space name":"file","new\nline":"file","-leading":"file","star*":"file","link":"link","escape":"link","fifo":"other"}' \
+  || fail_now 'tree manifest'
+[ ! -e "$TR/PWNED" ] && [ ! -e "$ROOT/PWNED" ] || fail_now 'tree evaluated a name'
+
+BOSUN_PARAM_path="$TR/tree/a.txt"; export BOSUN_PARAM_path
+run_sh "$BIN/tree.sh" > "$OUT/tree-file.json" 2> "$OUT/tree-file.err"; check tree-file 0 $?
+"$NODE" "$HERE/helpers.js" tree "$OUT/tree-file.json" "$TR/tree/a.txt" '{"":"file"}' || fail_now 'tree single file'
+BOSUN_PARAM_path="$TR/tree/link"; export BOSUN_PARAM_path
+run_sh "$BIN/tree.sh" > "$OUT/tree-link.json" 2> "$OUT/tree-link.err"; check tree-link 0 $?
+"$NODE" "$HERE/helpers.js" tree "$OUT/tree-link.json" "$TR/tree/link" '{"":"link"}' || fail_now 'tree link root'
+BOSUN_PARAM_path="$TR/tree/fifo"; export BOSUN_PARAM_path
+run_sh "$BIN/tree.sh" > "$OUT/tree-fifo.json" 2> "$OUT/tree-fifo.err"; check tree-fifo 0 $?
+"$NODE" "$HERE/helpers.js" tree "$OUT/tree-fifo.json" "$TR/tree/fifo" '{"":"other"}' || fail_now 'tree special root'
+
+if [ "$(id -u)" != 0 ]; then
+  mkdir "$TR/tree/locked"
+  printf 'inside\n' > "$TR/tree/locked/inside"
+  chmod 000 "$TR/tree/locked"
+  BOSUN_PARAM_path="$TR/tree"; export BOSUN_PARAM_path
+  run_sh "$BIN/tree.sh" > "$OUT/tree-locked.json" 2> "$OUT/tree-locked.err"; check tree-locked 0 $?
+  "$NODE" "$HERE/helpers.js" tree-unreadable "$OUT/tree-locked.json" locked || fail_now 'tree unreadable folder'
+  chmod 700 "$TR/tree/locked"
+  rm -rf "$TR/tree/locked"
+else
+  printf 'SKIP tree unreadable folder: running as root\n'
+fi
+
+# a tree larger than the output budget is marked truncated instead of being copied in part
+"$NODE" "$HERE/helpers.js" perf-fixtures "$TR/many" 400 || fail_now 'tree perf fixtures'
+BOSUN_MAX_OUTPUT_BYTES=9096; export BOSUN_MAX_OUTPUT_BYTES
+BOSUN_PARAM_path="$TR/many"; export BOSUN_PARAM_path
+run_sh "$BIN/tree.sh" > "$OUT/tree-many.json" 2> "$OUT/tree-many.err"; check tree-many 0 $?
+"$NODE" "$HERE/helpers.js" tree-truncated "$OUT/tree-many.json" 400 || fail_now 'tree truncated'
+unset BOSUN_MAX_OUTPUT_BYTES
+
+BOSUN_PARAM_path=/etc/passwd; export BOSUN_PARAM_path
+BOSUN_PARAM_jail="$TR"; export BOSUN_PARAM_jail
+run_sh "$BIN/tree.sh" > "$OUT/tree-jail.json" 2> "$OUT/tree-jail.err"; check tree-jail 1 $?
+grep -q 'outside the allowed folder' "$OUT/tree-jail.err" || fail_now 'tree jail message'
+unset BOSUN_PARAM_path BOSUN_PARAM_jail
+
+# hash: small, empty, binary and a 50 MB file; a link, a folder and a special file are refused
+printf 'small\n' > "$TR/hash-small"
+: > "$TR/hash-empty"
+printf '\000\001\002\377\376' > "$TR/hash-bin"
+dd if=/dev/zero of="$TR/hash-large" bs=1048576 count=50 2>/dev/null || fail_now 'hash large fixture'
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+for h in hash-small hash-empty hash-bin hash-large; do
+  BOSUN_PARAM_path="$TR/$h"; export BOSUN_PARAM_path
+  run_sh "$BIN/hash.sh" > "$OUT/hash-$h.json" 2> "$OUT/hash-$h.err"; check "hash-$h" 0 $?
+  "$NODE" "$HERE/helpers.js" hash "$OUT/hash-$h.json" "$TR/$h" || fail_now "hash $h"
+done
+ln -s hash-small "$TR/hash-link"
+mkdir "$TR/hash-dir"
+mkfifo "$TR/hash-fifo"
+for h in hash-link hash-dir hash-fifo; do
+  BOSUN_PARAM_path="$TR/$h"; export BOSUN_PARAM_path
+  run_sh "$BIN/hash.sh" > "$OUT/hash-$h.json" 2> "$OUT/hash-$h.err"; check "hash-$h" 1 $?
+done
+grep -q 'symbolic link' "$OUT/hash-hash-link.err" || fail_now 'hash link message'
+grep -q 'folder' "$OUT/hash-hash-dir.err" || fail_now 'hash folder message'
+grep -q 'regular file' "$OUT/hash-hash-fifo.err" || fail_now 'hash special message'
+BOSUN_PARAM_path=/etc/passwd; export BOSUN_PARAM_path
+BOSUN_PARAM_jail="$TR"; export BOSUN_PARAM_jail
+run_sh "$BIN/hash.sh" > "$OUT/hash-jail.json" 2> "$OUT/hash-jail.err"; check hash-jail 1 $?
+unset BOSUN_PARAM_path BOSUN_PARAM_jail
+
+# delete_verified: only unchanged files go; empty folders go deepest first; links, folders and special files stay
+DB="$TR/del1"
+mkdir -p "$DB/sub/deep" "$DB/empty" "$DB/nonempty"
+printf 'one\n' > "$DB/a.txt"
+printf 'two\n' > "$DB/sub/b.txt"
+printf 'deep\n' > "$DB/sub/deep/c.txt"
+printf 'keep\n' > "$DB/nonempty/k"
+ln -s a.txt "$DB/link"
+mkfifo "$DB/fifo"
+printf 'hostile\n' > "$DB/\$(touch PWNED)"
+printf 'space\n' > "$DB/space name"
+printf 'newline\n' > "$DB/new
+line"
+printf 'dash\n' > "$DB/-leading"
+printf 'star\n' > "$DB/star*"
+D1_FILES=$(file_refs "$DB" "$DB/a.txt" "$DB/sub/b.txt" "$DB/sub/deep/c.txt" "$DB/\$(touch PWNED)" "$DB/space name" "$DB/new
+line" "$DB/-leading" "$DB/star*" "$DB/link" "$DB/fifo" "$DB/sub" "$DB/nonempty")
+D1_DIRS=$(dir_refs "$DB" "$DB/sub/deep" "$DB/sub" "$DB/empty" "$DB/nonempty" "$DB")
+BOSUN_PARAM_base="$DB"; export BOSUN_PARAM_base
+BOSUN_PARAM_files="$D1_FILES"; export BOSUN_PARAM_files
+BOSUN_PARAM_dirs="$D1_DIRS"; export BOSUN_PARAM_dirs
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/delete_verified.sh" > "$OUT/delete-verified.json" 2> "$OUT/delete-verified.err"; check delete-verified 0 $?
+"$NODE" "$HERE/helpers.js" delete-result "$OUT/delete-verified.json" \
+  '["a.txt","sub/b.txt","sub/deep/c.txt","$(touch PWNED)","space name","new\nline","-leading","star*","sub/deep","sub","empty"]' \
+  '[["nonempty","not empty"],["","not empty"]]' \
+  '[["link","it is now a symbolic link"],["fifo","it is now a special file"],["sub","it is now a folder"],["nonempty","it is now a folder"]]' \
+  || fail_now 'delete-verified result'
+[ -L "$DB/link" ] && [ -p "$DB/fifo" ] && [ -f "$DB/nonempty/k" ] || fail_now 'delete-verified removed something it must keep'
+[ ! -e "$DB/a.txt" ] && [ ! -e "$DB/sub" ] && [ ! -e "$DB/empty" ] || fail_now 'delete-verified kept a verified item'
+[ ! -e "$TR/PWNED" ] && [ ! -e "$ROOT/PWNED" ] || fail_now 'delete-verified evaluated a name'
+# the same call again is idempotent: everything already gone is skipped, never an error
+run_sh "$BIN/delete_verified.sh" > "$OUT/delete-verified-again.json" 2> "$OUT/delete-verified-again.err"; check delete-verified-again 0 $?
+"$NODE" "$HERE/helpers.js" delete-result "$OUT/delete-verified-again.json" '[]' \
+  '[["a.txt","already gone"],["sub/b.txt","already gone"],["sub/deep/c.txt","already gone"],["$(touch PWNED)","already gone"],["space name","already gone"],["new\nline","already gone"],["-leading","already gone"],["star*","already gone"],["sub","already gone"],["sub","already gone"],["sub/deep","already gone"],["empty","already gone"],["nonempty","not empty"],["","not empty"]]' \
+  '[["link","it is now a symbolic link"],["fifo","it is now a special file"],["nonempty","it is now a folder"]]' \
+  || fail_now 'delete-verified idempotent result'
+unset BOSUN_PARAM_base BOSUN_PARAM_files BOSUN_PARAM_dirs BOSUN_PARAM_jail
+
+# a size change and an mtime change are both kept
+DB2="$TR/del2"
+mkdir -p "$DB2"
+printf 'size\n' > "$DB2/size.txt"
+printf 'mtime\n' > "$DB2/mtime.txt"
+D2_FILES=$(file_refs "$DB2" "$DB2/size.txt" "$DB2/mtime.txt")
+printf 'much longer content\n' > "$DB2/size.txt"
+"$NODE" "$HERE/helpers.js" touch-mtime "$DB2/mtime.txt" 10
+BOSUN_PARAM_base="$DB2"; export BOSUN_PARAM_base
+BOSUN_PARAM_files="$D2_FILES"; export BOSUN_PARAM_files
+BOSUN_PARAM_dirs=""; export BOSUN_PARAM_dirs
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/delete_verified.sh" > "$OUT/delete-changed.json" 2> "$OUT/delete-changed.err"; check delete-changed 0 $?
+"$NODE" "$HERE/helpers.js" delete-result "$OUT/delete-changed.json" '[]' \
+  '[["size.txt","changed since the copy"],["mtime.txt","changed since the copy"]]' '[]' \
+  || fail_now 'delete-verified changed items'
+[ -f "$DB2/size.txt" ] && [ -f "$DB2/mtime.txt" ] || fail_now 'delete-verified deleted a changed item'
+unset BOSUN_PARAM_base BOSUN_PARAM_files BOSUN_PARAM_dirs BOSUN_PARAM_jail
+
+# same size and restored mtime but different content: the content hash still keeps it
+DB2B="$TR/del2b"
+mkdir -p "$DB2B"
+printf 'content-a\n' > "$DB2B/same.txt"
+D2B_FILES=$(file_refs "$DB2B" "$DB2B/same.txt")
+cp -p "$DB2B/same.txt" "$TR/same-ref"
+printf 'content-b\n' > "$DB2B/same.txt"
+touch -r "$TR/same-ref" "$DB2B/same.txt"
+BOSUN_PARAM_base="$DB2B"; export BOSUN_PARAM_base
+BOSUN_PARAM_files="$D2B_FILES"; export BOSUN_PARAM_files
+BOSUN_PARAM_dirs=""; export BOSUN_PARAM_dirs
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/delete_verified.sh" > "$OUT/delete-content.json" 2> "$OUT/delete-content.err"; check delete-content 0 $?
+"$NODE" "$HERE/helpers.js" delete-result "$OUT/delete-content.json" '[]' \
+  '[["same.txt","changed since the copy"]]' '[]' || fail_now 'delete-verified changed content'
+[ "$(cat "$DB2B/same.txt")" = "content-b" ] || fail_now 'delete-verified deleted a file whose content changed'
+unset BOSUN_PARAM_base BOSUN_PARAM_files BOSUN_PARAM_dirs BOSUN_PARAM_jail
+
+# no content hash: refuse, even when size and mtime still match
+DB2C="$TR/del2c"
+mkdir -p "$DB2C"
+printf 'keep\n' > "$DB2C/keep.txt"
+D2C_FILES=$(file_refs "$DB2C" "$DB2C/keep.txt" | cut -f1-3)
+BOSUN_PARAM_base="$DB2C"; export BOSUN_PARAM_base
+BOSUN_PARAM_files="$D2C_FILES"; export BOSUN_PARAM_files
+BOSUN_PARAM_dirs=""; export BOSUN_PARAM_dirs
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/delete_verified.sh" > "$OUT/delete-no-hash.json" 2> "$OUT/delete-no-hash.err"; check delete-no-hash 0 $?
+"$NODE" "$HERE/helpers.js" delete-result "$OUT/delete-no-hash.json" '[]' \
+  '[["keep.txt","no content hash"]]' '[]' || fail_now 'delete-verified missing content hash'
+[ -f "$DB2C/keep.txt" ] || fail_now 'delete-verified deleted a file without a content hash'
+unset BOSUN_PARAM_base BOSUN_PARAM_files BOSUN_PARAM_dirs BOSUN_PARAM_jail
+
+# a rel that walks out of base, an absolute rel, a non-empty folder and a folder symlink are all refused
+DB3="$TR/del3"
+mkdir -p "$DB3/deep"
+printf 'outside\n' > "$TR/outside"
+printf 'x\n' > "$DB3/deep/x"
+ln -s deep "$DB3/dirlink"
+DOTDOT=$("$NODE" "$HERE/helpers.js" b64 '../outside')
+ABSOLUTE=$("$NODE" "$HERE/helpers.js" b64 '/etc/passwd')
+NESTED=$("$NODE" "$HERE/helpers.js" b64 'deep/../../outside')
+D3_FILES=$(printf '%s\t1\t1\n%s\t1\t1\n%s\t1\t1' "$DOTDOT" "$ABSOLUTE" "$NESTED")
+D3_DIRS=$(dir_refs "$DB3" "$DB3/deep" "$DB3/dirlink")
+BOSUN_PARAM_base="$DB3"; export BOSUN_PARAM_base
+BOSUN_PARAM_files="$D3_FILES"; export BOSUN_PARAM_files
+BOSUN_PARAM_dirs="$D3_DIRS"; export BOSUN_PARAM_dirs
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/delete_verified.sh" > "$OUT/delete-outside.json" 2> "$OUT/delete-outside.err"; check delete-outside 0 $?
+"$NODE" "$HERE/helpers.js" delete-result "$OUT/delete-outside.json" '[]' \
+  '[["deep","not empty"]]' \
+  '[["../outside","invalid relative path"],["/etc/passwd","invalid relative path"],["deep/../../outside","invalid relative path"],["dirlink","it is now a symbolic link"]]' \
+  || fail_now 'delete-verified outside base'
+[ -f "$TR/outside" ] && [ -f "$DB3/deep/x" ] || fail_now 'delete-verified walked out of base or recursed'
+unset BOSUN_PARAM_base BOSUN_PARAM_files BOSUN_PARAM_dirs BOSUN_PARAM_jail
+
+# an empty base folder is removed with rel '', and a second call on the missing base is skipped, not an error
+DB4="$TR/del4"
+mkdir -p "$DB4/sub"
+printf 'x\n' > "$DB4/sub/f"
+D4_FILES=$(file_refs "$DB4" "$DB4/sub/f")
+D4_DIRS=$(dir_refs "$DB4" "$DB4/sub" "$DB4")
+BOSUN_PARAM_base="$DB4"; export BOSUN_PARAM_base
+BOSUN_PARAM_files="$D4_FILES"; export BOSUN_PARAM_files
+BOSUN_PARAM_dirs="$D4_DIRS"; export BOSUN_PARAM_dirs
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/delete_verified.sh" > "$OUT/delete-base-gone.json" 2> "$OUT/delete-base-gone.err"; check delete-base-gone 0 $?
+"$NODE" "$HERE/helpers.js" delete-result "$OUT/delete-base-gone.json" '["sub/f","sub",""]' '[]' '[]' || fail_now 'delete-verified base removal'
+[ ! -e "$DB4" ] || fail_now 'delete-verified left the empty base folder'
+run_sh "$BIN/delete_verified.sh" > "$OUT/delete-base-again.json" 2> "$OUT/delete-base-again.err"; check delete-base-again 0 $?
+"$NODE" "$HERE/helpers.js" delete-result "$OUT/delete-base-again.json" '[]' \
+  '[["sub/f","already gone"],["sub","already gone"],["","already gone"]]' '[]' \
+  || fail_now 'delete-verified missing base is not idempotent'
+
+# a single file is named with rel '' (`-` on the wire) and is deleted by the file line
+DB5="$TR/del5"
+printf 'single\n' > "$DB5"
+D5_FILES="$(printf -- '-\t%s' "$(file_refs "$DB5" "$DB5" | cut -f2-4)")"
+BOSUN_PARAM_base="$DB5"; export BOSUN_PARAM_base
+BOSUN_PARAM_files="$D5_FILES"; export BOSUN_PARAM_files
+BOSUN_PARAM_dirs=""; export BOSUN_PARAM_dirs
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/delete_verified.sh" > "$OUT/delete-single.json" 2> "$OUT/delete-single.err"; check delete-single 0 $?
+"$NODE" "$HERE/helpers.js" delete-result "$OUT/delete-single.json" '[""]' '[]' '[]' || fail_now 'delete-verified single file'
+[ ! -e "$DB5" ] || fail_now 'delete-verified left a single verified file'
+unset BOSUN_PARAM_base BOSUN_PARAM_files BOSUN_PARAM_dirs BOSUN_PARAM_jail
+
+# a base outside the jail and a base that is a symlink are refused before anything is touched
+ln -s "$TR/tree" "$TR/base-link"
+BOSUN_PARAM_base=/etc; export BOSUN_PARAM_base
+BOSUN_PARAM_files=""; BOSUN_PARAM_dirs=""; export BOSUN_PARAM_files BOSUN_PARAM_dirs
+BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+run_sh "$BIN/delete_verified.sh" > "$OUT/delete-base-jail.json" 2> "$OUT/delete-base-jail.err"; check delete-base-jail 1 $?
+grep -q 'outside the allowed folder' "$OUT/delete-base-jail.err" || fail_now 'delete-verified base jail message'
+BOSUN_PARAM_base="$TR/base-link"; export BOSUN_PARAM_base
+run_sh "$BIN/delete_verified.sh" > "$OUT/delete-base-link.json" 2> "$OUT/delete-base-link.err"; check delete-base-link 1 $?
+grep -q 'symbolic link' "$OUT/delete-base-link.err" || fail_now 'delete-verified base link message'
+[ -d "$TR/tree" ] || fail_now 'delete-verified removed a symlinked base target'
+unset BOSUN_PARAM_base BOSUN_PARAM_files BOSUN_PARAM_dirs BOSUN_PARAM_jail
+
 "$NODE" "$HERE/check.js" "$OUT" "$ROOT" || fail_now 'final checks'
 
 echo "files shell harness passed with $SH"
