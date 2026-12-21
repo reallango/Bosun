@@ -4,7 +4,7 @@ import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 're
 import { placeMenu } from '@/lib/widgets/runtime/files';
 import { FilesPortal } from './FilesPortal';
 
-export interface FilesMenuEntry { label: string; icon: ReactNode; run: () => void }
+export interface FilesMenuEntry { label: string; icon: ReactNode; run: () => void; disabled?: boolean; note?: string }
 
 /** A fixed-position menu that measures itself and stays inside the viewport. */
 export function FilesContextMenu({ x, y, entries, onClose }: {
@@ -13,7 +13,7 @@ export function FilesContextMenu({ x, y, entries, onClose }: {
   const ref = useRef<HTMLDivElement | null>(null);
   const openedAt = useRef(Date.now());
   const [pos, setPos] = useState({ left: x, top: y });
-  const signature = entries.map(entry => entry.label).join('\u0000');
+  const signature = entries.map(entry => `${entry.label}\u0000${entry.note ?? ''}`).join('\u0001');
 
   useLayoutEffect(() => { setPos({ left: x, top: y }); }, [x, y, signature]);
   useLayoutEffect(() => {
@@ -56,8 +56,18 @@ export function FilesContextMenu({ x, y, entries, onClose }: {
       onClick={event => event.stopPropagation()}
     >
       {entries.map((entry, index) => (
-        <button key={index} type="button" role="menuitem" className="flex w-full items-center gap-2 rounded px-2 py-1 text-left hover:bg-muted" onClick={() => { entry.run(); onClose(); }}>
+        <button
+          key={index}
+          type="button"
+          role="menuitem"
+          disabled={entry.disabled}
+          aria-disabled={entry.disabled || undefined}
+          title={entry.note}
+          className={`flex w-full items-center gap-2 rounded px-2 py-1 text-left ${entry.disabled ? 'cursor-not-allowed opacity-50' : 'hover:bg-muted'}`}
+          onClick={() => { if (entry.disabled) return; entry.run(); onClose(); }}
+        >
           {entry.icon}{entry.label}
+          {entry.note && <span className="ml-auto pl-3 text-[10px] font-normal text-muted-foreground">{entry.note}</span>}
         </button>
       ))}
     </div>

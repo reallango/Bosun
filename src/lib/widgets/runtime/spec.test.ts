@@ -336,6 +336,17 @@ describe('conditions and templates', () => {
     expect(pub.actions.map(a => a.id)).toEqual(['logs', 'restart']);
     expect(pub.actions[1].permission).toBe('dk.control');
   });
+  it('marks an action without a Windows command as unavailable on PowerShell hosts', () => {
+    const spec = dockerLike();
+    spec.actions[0].windowsCommand = 'docker logs {{name}}';
+    const pub = publicSpec(ok(spec));
+    const logs = pub.actions.find(a => a.id === 'logs')!;
+    const restart = pub.actions.find(a => a.id === 'restart')!;
+    expect(logs.unavailable).toBeUndefined();
+    expect(restart.unavailable?.message).toBe('Not supported on Windows hosts yet');
+    expect(evalCond(restart.unavailable!.when, { platform: { family: 'powershell' } })).toBe(true);
+    expect(evalCond(restart.unavailable!.when, { platform: { family: 'posix' } })).toBe(false);
+  });
 });
 
 describe('command rendering', () => {

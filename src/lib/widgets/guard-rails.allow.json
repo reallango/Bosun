@@ -231,6 +231,13 @@
         "unraid"
       ],
       "reason": "The server platform id `unraid` tells the app picker the target host is Unraid, so it asks for Unraid paths; it is not the Unraid widget package."
+    },
+    {
+      "file": "src/lib/widgets/runtime/files.ts",
+      "names": [
+        "network"
+      ],
+      "reason": "DriveKind 'network' is the Windows drive type the host dataset reports (a mapped network drive), not a widget type or package id."
     }
   ]
 }

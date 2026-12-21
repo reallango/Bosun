@@ -35,7 +35,7 @@ export type { ScheduleNotify, ScheduleOptions, ScheduleRun, ScheduleSpec, Schedu
 import { validateReachability, type ReachabilitySpec } from './spec-reachability';
 export type { ReachabilitySpec, ReachabilityTarget } from './spec-reachability';
 import type { PowerAction } from '@/lib/ssh/power';
-import { mergeCommands, hasCommandFields, withoutCommandFields, actionCommandFields, type ActionCommandAliases, type CommandFields } from './legacy-keys';
+import { mergeCommands, hasCommandFields, withoutCommandFields, actionCommandFields, scriptFileFor, commandFor as commandForPlatform, type ActionCommandAliases, type CommandFields } from './legacy-keys';
 import { isPlatformId, quotingDialect, scriptExtensionFor } from './platform-ids';
 
 export const SPEC_VERSION = 1;
@@ -187,6 +187,11 @@ export interface ActionSpec extends ActionCommandAliases {
   params: Record<string, ParamSpec>;
   timeoutSec: number;
   when?: Cond;
+  /**
+   * Set by `publicSpec`, never by a package: the action has no implementation for this host, so the browser shows it
+   * disabled with this message instead of letting it fail at click time. Evaluated against the view context.
+   */
+  unavailable?: Unavailable;
   /** `requireText`: a template (`{name}`) the person must type to confirm (for deleting something). */
   confirm?: { title: string; text?: string; destructive: boolean; requireText?: string };
   result: 'toast' | 'text' | 'none';
@@ -1630,6 +1635,38 @@ export function fillTemplate(template: string, row: unknown): string {
   });
 }
 
+/** The note the browser shows for an action a Windows (PowerShell family) host cannot run. */
+export const WINDOWS_UNAVAILABLE: Unavailable = { when: { field: 'platform.family', equals: 'powershell' }, message: 'Not supported on Windows hosts yet' };
+
+function scriptRunsOnWindows(spec: WidgetSpec, id: string | undefined): boolean {
+  if (!id) return true;
+  const script = spec.scripts?.[id];
+  return !!script && scriptFileFor(script, 'windows') !== null;
+}
+
+/**
+ * Does this action have an implementation for a Windows host? A command action needs a `windows` command; a script
+ * action needs a Windows file for every script it runs (one variant is enough); a screen or power action runs nothing
+ * on the host. A terminal action is offered or hidden by the host's capabilities instead.
+ */
+export function actionRunsOnWindows(spec: WidgetSpec, action: ActionSpec): boolean {
+  if (action.kind === 'screen' || action.kind === 'power') return true;
+  if (action.kind === 'command') return commandForPlatform(action, 'windows') !== null;
+  if (action.stream && !scriptRunsOnWindows(spec, action.stream.script)) return false;
+  if (action.followUp && !scriptRunsOnWindows(spec, action.followUp)) return false;
+  if (action.post?.script && !scriptRunsOnWindows(spec, action.post.script)) return false;
+  if (action.display) {
+    for (const id of [action.display.script, action.display.screenshot, action.display.input]) {
+      if (id && !scriptRunsOnWindows(spec, id)) return false;
+    }
+  }
+  if (action.terminal?.check && !scriptRunsOnWindows(spec, action.terminal.check)) return false;
+  if (action.variants?.length) {
+    return action.variants.some(v => scriptRunsOnWindows(spec, v.script) && scriptRunsOnWindows(spec, v.before?.script));
+  }
+  return true;
+}
+
 /**
  * The part of a spec the browser needs: how to draw the widget and which actions exist, but
  * not the commands that implement them.
@@ -1655,7 +1692,12 @@ export function publicSpec(spec: WidgetSpec): Omit<WidgetSpec, 'data' | 'actions
     actions: spec.actions.map(a => {
       // eslint-disable-next-line @typescript-eslint/no-unused-vars
       const { as, timeoutSec, variants, terminal, post, ...rest } = withoutCommandFields(a);
-      return { ...rest, ...(variants ? { variants: variants.map(v => (v.when ? { when: v.when } : {})) } : {}), ...(terminal ? { terminal: { ref: terminal.ref, refPattern: terminal.refPattern, ...(terminal.session ? { session: terminal.session } : {}) } } : {}) };
+      return {
+        ...rest,
+        ...(variants ? { variants: variants.map(v => (v.when ? { when: v.when } : {})) } : {}),
+        ...(terminal ? { terminal: { ref: terminal.ref, refPattern: terminal.refPattern, ...(terminal.session ? { session: terminal.session } : {}) } } : {}),
+        ...(actionRunsOnWindows(spec, a) ? {} : { unavailable: WINDOWS_UNAVAILABLE }),
+      };
     }),
   };
 }
