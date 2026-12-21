@@ -26,7 +26,7 @@
       "rights": [
         "ReadAndExecute"
       ],
-      "mask": 131241,
+      "mask": 1179817,
       "inherited": true,
       "appliesTo": [
         "Subfolders",
@@ -41,7 +41,7 @@
       "rights": [
         "Write"
       ],
-      "mask": 278,
+      "mask": 1048854,
       "inherited": false,
       "appliesTo": [
         "ThisFolderOnly"

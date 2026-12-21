@@ -1,0 +1,6 @@
+{
+  "ok": false,
+  "path": "C:\\Users\\bosun-user\\fm\\inherited-only",
+  "error": "refusing to change inheritance: it would leave no Allow access for SYSTEM on this item",
+  "message": "refusing to change inheritance: it would leave no Allow access for SYSTEM on this item"
+}

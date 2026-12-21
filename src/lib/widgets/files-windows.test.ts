@@ -935,6 +935,16 @@ describe('the NTFS permission editing actions', () => {
     expect(fixture('acl-owner.json').owner).toBe('BOSUN-VM\\Administrator');
   });
 
+  it('records the inheritance-remove lock-out and its rollback safety net', () => {
+    const lockout = fixture('acl-inheritance-lockout.json');
+    expect(lockout.ok).toBe(false);
+    expect(String(lockout.error)).toContain('would leave no Allow access for SYSTEM');
+    const rollback = fixture('acl-inheritance-rollback.json');
+    expect(rollback.ok).toBe(false);
+    expect(String(rollback.error)).toContain('the change was rolled back');
+    expect(String(rollback.error)).toContain('would leave no Allow access for SYSTEM');
+  });
+
   it('adds etag and the canonical applies_to to every rule the acl dataset returns', () => {
     const text = packageFile('scripts/acl.ps1');
     expect(text).toContain('etag = (Get-BosunAclEtag $acl)');
@@ -990,12 +1000,44 @@ describe('the Windows ACL editing scripts keep the safety rules', () => {
     expect(remove).toContain('that rule is inherited from the parent folder; turn off inheritance first');
   });
 
+  it('normalises the stored SYNCHRONIZE bit and handles file flags', () => {
+    expect(common).toContain('function Get-BosunAclNormalizedMask');
+    expect(common).toContain('Get-BosunAclNormalizedMask ([int]$ace.AccessMask)');
+    expect(common).not.toMatch(/\[int\]\$ace\.AccessMask\s+-ne\s+\$mask/);
+    expect(common).toMatch(/function Test-BosunAclRuleFields[\s\S]*?if \(\$isFile\)[\s\S]*?InheritanceFlags -ne 0/);
+    expect(add).toContain("$itemAppliesTo = 'ThisFolderOnly'");
+    expect(add).toContain('New-BosunAclRule $principal.sid $type $mask $itemAppliesTo');
+    expect(add).toContain('Test-BosunAclRulePresent $check $principal.sid $type $mask $itemAppliesTo $true $itemIsFile');
+    expect(remove).toContain('RemoveAccessRuleSpecific($removeAce)');
+    expect(remove).toContain('Test-BosunAclRuleFields $ace $principal.sid $type $mask $appliesTo $itemIsFile');
+    expect(add).toContain('Get-BosunAclRuleDiff');
+    expect(remove).toContain('Get-BosunAclRuleDiff');
+  });
+
+  it('computes the lock-out guard from the predicted rule set and rolls back a bad write', () => {
+    expect(common).toContain('function New-BosunAclSnapshot');
+    expect(common).toContain('function Set-BosunAclObjectGuarded');
+    expect(common).toContain('function Restore-BosunAclObject');
+    expect(common).toContain('SetSecurityDescriptorSddlForm');
+    expect(common).toContain('the change was rolled back');
+    expect(common).toContain('the change could not be rolled back');
+    expect(inheritance).toContain('New-BosunAclSnapshot $predicted.ToArray()');
+    expect(inheritance).toContain('-not [bool]$ace.IsInherited');
+    expect(inheritance).toContain('Set-BosunAclObjectGuarded $item $acl $after');
+    expect(add).toContain('New-BosunAclSnapshot $predicted.ToArray()');
+    expect(remove).toContain('New-BosunAclSnapshot $predicted.ToArray()');
+    expect(add).toContain('Set-BosunAclObjectGuarded $item $acl $after');
+    expect(remove).toContain('Set-BosunAclObjectGuarded $item $acl $after');
+  });
+
   it('bounds a recursive change at 100000 items and never follows a link', () => {
     expect(common).toMatch(/function Get-BosunAclTargets[\s\S]*?100000/);
     expect(common).toContain("reason = 'link or junction (not followed)'");
     expect(common).toContain('ReparsePoint');
     for (const text of all) expect(text).toContain('Get-BosunAclTargets');
-    expect(add).toContain('a file cannot carry inheritance flags');
+    expect(add).toContain('inheritance flags apply to folders only; a file takes ThisFolderOnly');
+    expect(add).toContain("$itemAppliesTo = 'ThisFolderOnly'");
+    expect(remove).toContain('a file cannot carry inheritance flags');
     expect(inheritance).toContain('SetAccessRuleProtection');
     expect(inheritance).toContain('convert must be copy or remove');
     expect(owner).toContain('SetOwner');

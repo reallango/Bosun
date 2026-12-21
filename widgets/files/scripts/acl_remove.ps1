@@ -48,7 +48,8 @@ try {
 
   foreach ($item in $targets.targets) {
     $itemIsDir = Test-BosunIsDir $item
-    if ((-not $itemIsDir) -and ([int]$flags.inherit -ne 0)) {
+    $itemIsFile = (-not $itemIsDir)
+    if ($itemIsFile -and ([int]$flags.inherit -ne 0)) {
       [void]$skipped.Add([ordered]@{ path = $item; reason = 'a file cannot carry inheritance flags (ThisFolderOnly is the only choice for a file)' })
       continue
     }
@@ -62,9 +63,11 @@ try {
     }
     $explicit = $false
     $inherited = $false
+    $removeAce = $null
     foreach ($ace in $acl.Access) {
-      if (Test-BosunAclRuleFields $ace $principal.sid $type $mask $appliesTo) {
-        if ([bool]$ace.IsInherited) { $inherited = $true } else { $explicit = $true }
+      if (Test-BosunAclRuleFields $ace $principal.sid $type $mask $appliesTo $itemIsFile) {
+        if ([bool]$ace.IsInherited) { $inherited = $true }
+        elseif ($null -eq $removeAce) { $explicit = $true; $removeAce = $ace }
       }
     }
     $root = [string]::Equals($item, $path, [StringComparison]::OrdinalIgnoreCase)
@@ -77,10 +80,15 @@ try {
       else { [void]$skipped.Add([ordered]@{ path = $item; reason = 'no matching explicit rule' }) }
       continue
     }
-    $rule = New-BosunAclRule $principal.sid $type $mask $appliesTo
     $after = Get-BosunAclObject $item
-    $after.RemoveAccessRuleSpecific($rule)
-    try { Assert-BosunAclLockout $acl $after 'remove this rule' } catch {
+    $after.RemoveAccessRuleSpecific($removeAce)
+    $predicted = New-Object System.Collections.Generic.List[object]
+    $dropped = $false
+    foreach ($ace in $acl.Access) {
+      if ((-not $dropped) -and (-not [bool]$ace.IsInherited) -and (Test-BosunAclRuleFields $ace $principal.sid $type $mask $appliesTo $itemIsFile)) { $dropped = $true; continue }
+      [void]$predicted.Add($ace)
+    }
+    try { Assert-BosunAclLockout $acl (New-BosunAclSnapshot $predicted.ToArray()) 'remove this rule' } catch {
       $message = (Get-BosunInnerError $_).Message
       if ($root) { throw $message }
       $failed++
@@ -93,9 +101,10 @@ try {
       continue
     }
     try {
-      Set-BosunAclObject $item $after
-      $check = Get-BosunAclObject $item
-      if (Test-BosunAclRulePresent $check $principal.sid $type $mask $appliesTo $true) { throw 'the rule is still present' }
+      $check = Set-BosunAclObjectGuarded $item $acl $after 'remove this rule'
+      if (Test-BosunAclRulePresent $check $principal.sid $type $mask $appliesTo $true $itemIsFile) {
+        throw ('the rule is still present: ' + (Get-BosunAclRuleDiff $check $principal.sid $type $mask $appliesTo $itemIsFile))
+      }
     } catch {
       $message = (Get-BosunInnerError $_).Message
       if ($root) { throw $message }
@@ -134,8 +143,9 @@ try {
   }
 
   $final = Get-BosunAclObject $path
-  foreach ($ace in $final.Access) {
-    if ((-not [bool]$ace.IsInherited) -and (Test-BosunAclRuleFields $ace $principal.sid $type $mask $appliesTo)) { throw 'the rule is still present' }
+  $rootIsFile = (-not $isDir)
+  if (Test-BosunAclRulePresent $final $principal.sid $type $mask $appliesTo $true $rootIsFile) {
+    throw ('the rule is still present: ' + (Get-BosunAclRuleDiff $final $principal.sid $type $mask $appliesTo $rootIsFile))
   }
   $word = 'items'
   if ($count -eq 1) { $word = 'item' }

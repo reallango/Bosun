@@ -30,7 +30,7 @@
       "rights": [
         "ReadAndExecute"
       ],
-      "mask": 131241,
+      "mask": 1179817,
       "inherited": false,
       "appliesTo": [
         "Subfolders",

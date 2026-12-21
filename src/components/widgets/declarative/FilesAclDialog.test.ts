@@ -8,7 +8,7 @@ import { WINDOWS_ACL } from '../../../../test/fixtures/files-windows';
 const ETAG_AFTER = 'b'.repeat(64);
 const NEW_ACE = {
   principal: 'BOSUN-VM\\auditor', sid: 'S-1-5-21-1111111111-2222222222-3333333333-1003', type: 'allow',
-  rights: ['Read'], mask: 131209, inherited: false, appliesTo: ['ThisFolderOnly'], applies_to: 'ThisFolderOnly',
+  rights: ['Read'], mask: 1179785, inherited: false, appliesTo: ['ThisFolderOnly'], applies_to: 'ThisFolderOnly',
 };
 
 const action = (id: string, label: string) => ({ id, label, permission: 'files.admin', result: 'toast', after: 'refresh', params: {} });

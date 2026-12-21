@@ -564,6 +564,12 @@ function Get-BosunAclRightsMask([string]$rights) {
   throw 'rights must be FullControl, Modify, ReadAndExecute, Read or Write'
 }
 
+# NTFS stores SYNCHRONIZE (0x100000) on many standard rights, while Get-BosunAclRightsMask names the standard mask
+# without it (Read is stored as 0x120089, not 0x20089). Every comparison clears that bit on both sides.
+function Get-BosunAclNormalizedMask([int]$mask) {
+  return ([int]$mask -band (-bnot 0x100000))
+}
+
 # A principal as the canonical DOMAIN\name and its SID. A SID string, a DOMAIN\name, a bare name, BUILTIN\Users and
 # the well-known aliases are accepted; a name that does not resolve is refused.
 function Resolve-BosunPrincipal([string]$raw) {
@@ -730,8 +736,9 @@ function New-BosunAclRule([string]$sid, [string]$type, [int]$mask, [string]$appl
   )
 }
 
-# True when one rule has these fields, inherited or not.
-function Test-BosunAclRuleFields($ace, [string]$sid, [string]$type, [int]$mask, [string]$appliesTo) {
+# True when one rule has these fields, inherited or not. A file cannot carry inheritance or propagation flags, so a
+# file target compares both flag sets with None no matter which applies_to the caller asked for.
+function Test-BosunAclRuleFields($ace, [string]$sid, [string]$type, [int]$mask, [string]$appliesTo, [bool]$isFile) {
   $aceSid = ''
   try { $aceSid = $ace.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { return $false }
   if (-not [string]::Equals($aceSid, $sid, [StringComparison]::OrdinalIgnoreCase)) { return $false }
@@ -739,7 +746,12 @@ function Test-BosunAclRuleFields($ace, [string]$sid, [string]$type, [int]$mask, 
   if ($ace.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow) { $aceType = 'allow' }
   elseif ($ace.AccessControlType -eq [Security.AccessControl.AccessControlType]::Deny) { $aceType = 'deny' }
   if ($aceType -ne $type) { return $false }
-  if ([int]$ace.AccessMask -ne $mask) { return $false }
+  if ((Get-BosunAclNormalizedMask ([int]$ace.AccessMask)) -ne (Get-BosunAclNormalizedMask $mask)) { return $false }
+  if ($isFile) {
+    if ([int]$ace.InheritanceFlags -ne 0) { return $false }
+    if ([int]$ace.PropagationFlags -ne 0) { return $false }
+    return $true
+  }
   $flags = Get-BosunAclAppliesFlags $appliesTo
   if ([int]$ace.InheritanceFlags -ne [int]$flags.inherit) { return $false }
   if ([int]$ace.PropagationFlags -ne [int]$flags.propagate) { return $false }
@@ -747,12 +759,33 @@ function Test-BosunAclRuleFields($ace, [string]$sid, [string]$type, [int]$mask, 
 }
 
 # True when one rule with these fields is in the descriptor, inherited or explicit.
-function Test-BosunAclRulePresent($acl, [string]$sid, [string]$type, [int]$mask, [string]$appliesTo, [bool]$explicitOnly) {
+function Test-BosunAclRulePresent($acl, [string]$sid, [string]$type, [int]$mask, [string]$appliesTo, [bool]$explicitOnly, [bool]$isFile) {
   foreach ($ace in $acl.Access) {
     if ($explicitOnly -and [bool]$ace.IsInherited) { continue }
-    if (Test-BosunAclRuleFields $ace $sid $type $mask $appliesTo) { return $true }
+    if (Test-BosunAclRuleFields $ace $sid $type $mask $appliesTo $isFile) { return $true }
   }
   return $false
+}
+
+# The difference between the rule asked for and the rules the descriptor actually has for that principal and type.
+# A verification failure reports this instead of a bare "not applied".
+function Get-BosunAclRuleDiff($acl, [string]$sid, [string]$type, [int]$mask, [string]$appliesTo, [bool]$isFile) {
+  $wantFlags = $appliesTo
+  if ($isFile) { $wantFlags = 'ThisFolderOnly' }
+  $want = ((Get-BosunAceRights $mask) -join ',') + ' / ' + $wantFlags
+  $seen = New-Object System.Collections.Generic.List[string]
+  foreach ($ace in $acl.Access) {
+    $aceSid = ''
+    try { $aceSid = $ace.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { continue }
+    if (-not [string]::Equals($aceSid, $sid, [StringComparison]::OrdinalIgnoreCase)) { continue }
+    $aceType = 'other'
+    if ($ace.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow) { $aceType = 'allow' }
+    elseif ($ace.AccessControlType -eq [Security.AccessControl.AccessControlType]::Deny) { $aceType = 'deny' }
+    if ($aceType -ne $type) { continue }
+    [void]$seen.Add(((Get-BosunAceRights ([int]$ace.AccessMask)) -join ',') + ' / ' + (Get-BosunAclAppliesName $ace))
+  }
+  if ($seen.Count -eq 0) { return ('expected ' + $want + '; no ' + $type + ' rule for that principal is present') }
+  return ('expected ' + $want + '; found ' + ($seen -join '; '))
 }
 
 # At least one Allow rule still applies to the item itself for one of these SIDs.
@@ -760,7 +793,7 @@ function Test-BosunAclAllowsAny($acl, $sids) {
   foreach ($ace in $acl.Access) {
     if ($ace.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
     if (([int]$ace.PropagationFlags -band [int][Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { continue }
-    if ([int]$ace.AccessMask -eq 0) { continue }
+    if ((Get-BosunAclNormalizedMask ([int]$ace.AccessMask)) -eq 0) { continue }
     $aceSid = ''
     try { $aceSid = $ace.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { continue }
     foreach ($s in $sids) { if ([string]::Equals($aceSid, $s, [StringComparison]::OrdinalIgnoreCase)) { return $true } }
@@ -783,6 +816,36 @@ function Assert-BosunAclLockout($before, $after, [string]$what) {
       throw ('refusing to ' + $what + ': it would leave no Allow access for ' + $t.label + ' on this item')
     }
   }
+}
+
+# An ACL-like object over an explicit rule list, so the lock-out check can run against the predicted result rather
+# than a mutated in-memory descriptor. SetAccessRuleProtection only materialises its effect when Windows writes it.
+function New-BosunAclSnapshot($rules) {
+  return [pscustomobject]@{ Access = @($rules) }
+}
+
+# Apply one descriptor, re-read it and check the lock-out guard against the real result. If the real result lost the
+# last Allow access of a protected account, put the saved SDDL back and say the change was rolled back.
+function Set-BosunAclObjectGuarded([string]$path, $before, $after, [string]$what) {
+  $sddl = [string]$before.Sddl
+  Set-BosunAclObject $path $after
+  $check = Get-BosunAclObject $path
+  try { Assert-BosunAclLockout $before $check $what } catch {
+    $message = (Get-BosunInnerError $_).Message
+    try { Restore-BosunAclObject $path $sddl } catch {
+      $restore = (Get-BosunInnerError $_).Message
+      throw ('the change could not be rolled back: ' + $message + '; restoring the original permissions failed: ' + $restore)
+    }
+    throw ('the change was rolled back: ' + $message)
+  }
+  return $check
+}
+
+# Put a saved SDDL back on one item. The caller only does this after it has just changed that item.
+function Restore-BosunAclObject([string]$path, [string]$sddl) {
+  $acl = Get-BosunAclObject $path
+  $acl.SetSecurityDescriptorSddlForm($sddl, [System.Security.AccessControl.AccessControlSections]::Access)
+  Set-BosunAclObject $path $acl
 }
 
 # An item whose permissions may be edited: inside the jail, not the allowed folder or an ancestor, not a volume mount

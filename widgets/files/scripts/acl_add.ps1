@@ -53,10 +53,9 @@ try {
 
   foreach ($item in $targets.targets) {
     $itemIsDir = Test-BosunIsDir $item
-    if ((-not $itemIsDir) -and ([int]$flags.inherit -ne 0)) {
-      [void]$skipped.Add([ordered]@{ path = $item; reason = 'a file cannot carry inheritance flags (ThisFolderOnly is the only choice for a file)' })
-      continue
-    }
+    $itemIsFile = (-not $itemIsDir)
+    $itemAppliesTo = $appliesTo
+    if ($itemIsFile) { $itemAppliesTo = 'ThisFolderOnly' }
     $acl = $null
     try { $acl = Get-BosunAclObject $item } catch {
       $message = (Get-BosunInnerError $_).Message
@@ -67,17 +66,20 @@ try {
     }
     $already = $false
     foreach ($ace in $acl.Access) {
-      if ((-not [bool]$ace.IsInherited) -and (Test-BosunAclRuleFields $ace $principal.sid $type $mask $appliesTo)) { $already = $true; break }
+      if ((-not [bool]$ace.IsInherited) -and (Test-BosunAclRuleFields $ace $principal.sid $type $mask $itemAppliesTo $itemIsFile)) { $already = $true; break }
     }
     if ($already) {
       [void]$skipped.Add([ordered]@{ path = $item; reason = 'the rule is already present' })
       if ([string]::Equals($item, $path, [StringComparison]::OrdinalIgnoreCase)) { $previewAces = @(Get-BosunAclRules $acl) }
       continue
     }
-    $rule = New-BosunAclRule $principal.sid $type $mask $appliesTo
+    $rule = New-BosunAclRule $principal.sid $type $mask $itemAppliesTo
     $after = Get-BosunAclObject $item
     $after.AddAccessRule($rule)
-    try { Assert-BosunAclLockout $acl $after 'add this rule' } catch {
+    $predicted = New-Object System.Collections.Generic.List[object]
+    foreach ($ace in $acl.Access) { [void]$predicted.Add($ace) }
+    [void]$predicted.Add($rule)
+    try { Assert-BosunAclLockout $acl (New-BosunAclSnapshot $predicted.ToArray()) 'add this rule' } catch {
       $message = (Get-BosunInnerError $_).Message
       if ([string]::Equals($item, $path, [StringComparison]::OrdinalIgnoreCase)) { throw $message }
       $failed++
@@ -90,9 +92,10 @@ try {
       continue
     }
     try {
-      Set-BosunAclObject $item $after
-      $check = Get-BosunAclObject $item
-      if (-not (Test-BosunAclRulePresent $check $principal.sid $type $mask $appliesTo $true)) { throw 'the rule was not applied' }
+      $check = Set-BosunAclObjectGuarded $item $acl $after 'add this rule'
+      if (-not (Test-BosunAclRulePresent $check $principal.sid $type $mask $itemAppliesTo $true $itemIsFile)) {
+        throw ('the rule was not applied: ' + (Get-BosunAclRuleDiff $check $principal.sid $type $mask $itemAppliesTo $itemIsFile))
+      }
     } catch {
       $message = (Get-BosunInnerError $_).Message
       if ([string]::Equals($item, $path, [StringComparison]::OrdinalIgnoreCase)) { throw $message }
@@ -131,11 +134,10 @@ try {
   }
 
   $final = Get-BosunAclObject $path
-  $found = $false
-  foreach ($ace in $final.Access) {
-    if ((-not [bool]$ace.IsInherited) -and (Test-BosunAclRuleFields $ace $principal.sid $type $mask $appliesTo)) { $found = $true; break }
+  $rootIsFile = (-not $isDir)
+  if (-not (Test-BosunAclRulePresent $final $principal.sid $type $mask $appliesTo $true $rootIsFile)) {
+    throw ('the rule was not applied: ' + (Get-BosunAclRuleDiff $final $principal.sid $type $mask $appliesTo $rootIsFile))
   }
-  if (-not $found) { throw 'the rule was not applied' }
   $word = 'items'
   if ($count -eq 1) { $word = 'item' }
   if ($count -eq 0) { $message = 'No change: ' + $type + ' ' + $rights + ' for ' + $principal.name + ' is already present' }

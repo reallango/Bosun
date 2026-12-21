@@ -56,7 +56,11 @@ try {
     if ($enabled) { $after.SetAccessRuleProtection($false, $false) }
     elseif ($convert -eq 'copy') { $after.SetAccessRuleProtection($true, $true) }
     else { $after.SetAccessRuleProtection($true, $false) }
-    try { if (-not $enabled) { Assert-BosunAclLockout $acl $after 'change inheritance' } } catch {
+    $predicted = New-Object System.Collections.Generic.List[object]
+    foreach ($ace in $acl.Access) {
+      if ($enabled -or $convert -eq 'copy' -or (-not [bool]$ace.IsInherited)) { [void]$predicted.Add($ace) }
+    }
+    try { if (-not $enabled) { Assert-BosunAclLockout $acl (New-BosunAclSnapshot $predicted.ToArray()) 'change inheritance' } } catch {
       $message = (Get-BosunInnerError $_).Message
       if ($root) { throw $message }
       $failed++
@@ -67,14 +71,13 @@ try {
       if ($root) {
         if ($enabled) { $previewAces = @(@(Get-BosunAclRules $after -ExplicitOnly) + @(Get-BosunInheritedAclRules $item $itemIsDir)) }
         elseif ($convert -eq 'copy') { $previewAces = @(@(Get-BosunAclRules $after -ExplicitOnly) + @(Get-BosunAclRules $acl -InheritedOnly -AsExplicit)) }
-        else { $previewAces = @(Get-BosunAclRules $after) }
+        else { $previewAces = @(Get-BosunAclRules $acl -ExplicitOnly) }
       }
       $count++
       continue
     }
     try {
-      Set-BosunAclObject $item $after
-      $check = Get-BosunAclObject $item
+      $check = Set-BosunAclObjectGuarded $item $acl $after 'change inheritance'
       if ([bool]$check.AreAccessRulesProtected -ne $wanted) { throw 'the inheritance change was not applied' }
     } catch {
       $message = (Get-BosunInnerError $_).Message

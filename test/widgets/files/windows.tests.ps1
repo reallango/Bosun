@@ -147,6 +147,36 @@ $ace = New-FakeAce 'S-1-5-32-545' $true 0x20089 ([int]$folderFlags.inherit) ([in
 Check 'an explicit rule matches its exact fields' (Test-BosunAclRuleFields $ace 'S-1-5-32-545' 'allow' 0x20089 'ThisFolderSubfoldersFiles')
 Check 'a different type does not match' (-not (Test-BosunAclRuleFields $ace 'S-1-5-32-545' 'deny' 0x20089 'ThisFolderSubfoldersFiles'))
 Check 'different flags do not match' (-not (Test-BosunAclRuleFields $ace 'S-1-5-32-545' 'allow' 0x20089 'ThisFolderOnly'))
+Check 'SYNCHRONIZE is cleared from Read' ((Get-BosunAclNormalizedMask 0x120089) -eq 0x20089)
+Check 'SYNCHRONIZE is cleared from ReadAndExecute' ((Get-BosunAclNormalizedMask 0x1200A9) -eq 0x200A9)
+Check 'SYNCHRONIZE is cleared from Modify' ((Get-BosunAclNormalizedMask 0x1301BF) -eq 0x301BF)
+Check 'SYNCHRONIZE is cleared from FullControl' ((Get-BosunAclNormalizedMask 0x1F01FF) -eq 0xF01FF)
+Check 'SYNCHRONIZE is cleared from Write' ((Get-BosunAclNormalizedMask 0x100116) -eq 0x116)
+$storedRead = New-FakeAce 'S-1-5-32-545' $true 0x120089 ([int]$folderFlags.inherit) ([int]$folderFlags.propagate) $false
+Check 'a stored Read rule matches the named Read mask' (Test-BosunAclRuleFields $storedRead 'S-1-5-32-545' 'allow' 0x20089 'ThisFolderSubfoldersFiles' $false)
+$storedReadExecute = New-FakeAce 'S-1-5-32-545' $true 0x1200A9 ([int]$folderFlags.inherit) ([int]$folderFlags.propagate) $false
+Check 'a stored ReadAndExecute rule matches the named mask' (Test-BosunAclRuleFields $storedReadExecute 'S-1-5-32-545' 'allow' 0x200A9 'ThisFolderSubfoldersFiles' $false)
+$storedModify = New-FakeAce 'S-1-5-32-545' $true 0x1301BF ([int]$folderFlags.inherit) ([int]$folderFlags.propagate) $false
+Check 'a stored Modify rule matches the named mask' (Test-BosunAclRuleFields $storedModify 'S-1-5-32-545' 'allow' 0x1301BF 'ThisFolderSubfoldersFiles' $false)
+$storedFull = New-FakeAce 'S-1-5-32-545' $true 0x1F01FF ([int]$folderFlags.inherit) ([int]$folderFlags.propagate) $false
+Check 'a stored FullControl rule matches the named mask' (Test-BosunAclRuleFields $storedFull 'S-1-5-32-545' 'allow' 0x1F01FF 'ThisFolderSubfoldersFiles' $false)
+$fileStoredRead = New-FakeAce 'S-1-5-32-545' $true 0x120089 0 0 $false
+Check 'a stored file rule matches with flags None' (Test-BosunAclRuleFields $fileStoredRead 'S-1-5-32-545' 'allow' 0x20089 'ThisFolderSubfoldersFiles' $true)
+Check 'a stored file rule is present' (Test-BosunAclRulePresent (New-FakeAcl @($fileStoredRead)) 'S-1-5-32-545' 'allow' 0x20089 'ThisFolderOnly' $true $true)
+Check 'a folder rule is not a file rule' (-not (Test-BosunAclRuleFields $storedRead 'S-1-5-32-545' 'allow' 0x20089 'ThisFolderOnly' $true))
+Check 'a stored Read mask counts as access' (Test-BosunAclAllowsAny (New-FakeAcl @($storedRead)) @('S-1-5-32-545'))
+$diff = Get-BosunAclRuleDiff (New-FakeAcl @($storedRead)) 'S-1-5-32-545' 'allow' 0x116 'ThisFolderOnly' $true
+Check 'the diff names the found rule' ($diff -match 'found Read')
+$diffFull = Get-BosunAclRuleDiff (New-FakeAcl @($storedFull)) 'S-1-5-32-545' 'allow' 0x116 'ThisFolderOnly' $true
+Check 'the diff names a stored FullControl rule' ($diffFull -match 'found FullControl')
+$diffModify = Get-BosunAclRuleDiff (New-FakeAcl @($storedModify)) 'S-1-5-32-545' 'allow' 0x116 'ThisFolderOnly' $true
+Check 'the diff names a stored Modify rule' ($diffModify -match 'found Modify')
+$inheritedSystem = New-FakeAce 'S-1-5-18' $true 0x1F01FF 3 0 $true
+$inheritedAdmins = New-FakeAce 'S-1-5-32-544' $true 0x1F01FF 3 0 $true
+$explicitUsers = New-FakeAce 'S-1-5-32-545' $true 0x20089 0 0 $false
+Throws 'inheritance removal with only inherited protected access is refused' { Assert-BosunAclLockout (New-FakeAcl @($inheritedSystem, $inheritedAdmins, $explicitUsers)) (New-BosunAclSnapshot @($explicitUsers)) 'change inheritance' }
+$explicitSystem = New-FakeAce 'S-1-5-18' $true 0x1F01FF 0 0 $false
+DoesNotThrow 'inheritance removal keeps explicit SYSTEM access' { Assert-BosunAclLockout (New-FakeAcl @($inheritedSystem, $explicitSystem)) (New-BosunAclSnapshot @($explicitSystem)) 'change inheritance' }
 Check 'the applies-to name of ThisFolderOnly' ((Get-BosunAclAppliesName (New-FakeAce 'S-1-5-32-545' $true 0x20089 0 0 $false)) -eq 'ThisFolderOnly')
 Check 'the applies-to name of ThisFolderSubfoldersFiles' ((Get-BosunAclAppliesName (New-FakeAce 'S-1-5-32-545' $true 0x20089 3 0 $false)) -eq 'ThisFolderSubfoldersFiles')
 Check 'the applies-to name of ThisFolderSubfolders' ((Get-BosunAclAppliesName (New-FakeAce 'S-1-5-32-545' $true 0x20089 1 0 $false)) -eq 'ThisFolderSubfolders')
