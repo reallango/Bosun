@@ -632,7 +632,7 @@ function Refuse-BosunDestructive([string]$path, [string]$jail) {
     try { $n = ConvertTo-BosunNormalPath $g } catch { continue }
     if ([string]::Equals($p, $n.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) { throw ('refusing to change ' + $n) }
   }
-  if (Test-BosunIsDir $path -and (Test-BosunMountPoint $path)) { throw 'refusing to change a volume mount point' }
+  if ((Test-BosunIsDir $path) -and (Test-BosunMountPoint $path)) { throw 'refusing to change a volume mount point' }
 }
 
 # One free temporary name in a folder: .bosun-<kind>.<6 random>. It is only a name; New-BosunTempFile creates the file.

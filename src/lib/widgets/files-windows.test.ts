@@ -683,3 +683,22 @@ describe('the PowerShell logic tests', () => {
     expect(r.stdout).toContain('ALL POWERSHELL TESTS PASSED');
   });
 });
+
+describe('PowerShell condition syntax in the Windows scripts', () => {
+  it('never puts -and / -or after a bare function call inside if (...)', () => {
+    // `if (Test-X $a -and (Test-Y $a))` passes `-and (...)` to Test-X as extra arguments and is true whenever Test-X
+    // is. Each call must be parenthesised: `if ((Test-X $a) -and (Test-Y $a))`. This once refused every folder delete.
+    const dir = path.join(process.cwd(), 'widgets/files/scripts');
+    const files = [
+      ...fs.readdirSync(dir).filter(f => f.endsWith('.ps1')).map(f => path.join(dir, f)),
+      ...fs.readdirSync(path.join(dir, 'lib')).filter(f => f.endsWith('.ps1')).map(f => path.join(dir, 'lib', f)),
+    ];
+    const bad: string[] = [];
+    for (const file of files) {
+      fs.readFileSync(file, 'utf8').split('\n').forEach((line, i) => {
+        if (/\b(?:if|elseif|while)\s*\(\s*(?:-not\s+)?[A-Z][A-Za-z]*-[A-Za-z]+\s+[^()]*\s-(?:and|or)\b/.test(line)) bad.push(`${path.basename(file)}:${i + 1}: ${line.trim()}`);
+      });
+    }
+    expect(bad).toEqual([]);
+  });
+});
