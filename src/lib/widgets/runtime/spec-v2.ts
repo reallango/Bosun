@@ -31,7 +31,9 @@ import { mergeScriptFiles, legacyFileFields } from './legacy-keys';
 import { isPlatformId, scriptExtensionFor } from './platform-ids';
 
 export const SCRIPT_FILE_RE = /^[A-Za-z0-9][A-Za-z0-9._-]*(\/[A-Za-z0-9][A-Za-z0-9._-]*)*$/;
-export const MAX_SCRIPTS = 50;
+// Every action that needs the privileged account has its own `_service` script, so the File Manager's read, write,
+// archive, ACL and transfer scripts reach 52 entries.
+export const MAX_SCRIPTS = 60;
 export const MAX_BLOCKS = 60;
 const MAX_BLOCK_DEPTH = 5;
 const BADGE_COLORS = ['green', 'amber', 'red', 'gray', 'blue'] as const;

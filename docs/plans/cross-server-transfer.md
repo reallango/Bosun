@@ -215,7 +215,12 @@ maps it to the host separator and normalises a destination typed with forward sl
 `C:\Backups`, so every path it builds is one native string. Linux mode and owner are not carried to
 Windows. A Linux destination gets whatever ownership policy the File Manager upload action uses.
 Modified time is preserved when the destination provides `setMtime`; otherwise `result.mtimeNotPreserved`
-lists the files and `result.mtimeNotPreservedCount` counts them.
+lists the files and `result.mtimeNotPreservedCount` counts them, and the done message names the count so the
+job row cannot claim a clean copy that silently dropped the times.
+
+Both tree scripts list every item exactly once: a folder's row comes from its parent's listing and the walk
+never emits it again, so the engine never creates a folder twice. The engine refuses a listing that names one
+item twice (folded for a case-insensitive destination) before it writes anything.
 
 On Windows any reparse point - a junction, a symbolic link or a volume mount point - is a link: the tree
 reports it as `kind: "link"`, the hash refuses it, and `delete_verified` never deletes through or into one

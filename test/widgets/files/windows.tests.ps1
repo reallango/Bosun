@@ -342,6 +342,53 @@ Check 'a file larger than the 1 MB buffer hashes the same' ((Get-BosunFileSha256
 Throws 'hashing a folder is refused' { Get-BosunFileSha256 $transferProbe }
 Remove-Item -LiteralPath $transferProbe -Recurse -Force
 
+# ---- the whole tree walk, on any host ---------------------------------------------------------------
+# The tree script needs a drive letter only for three path helpers, so this run replaces those with POSIX
+# pass-throughs and executes the shipped body unchanged: the frame stack, the row builder, the budget, the unreadable
+# patch and the totals. It runs in a child pwsh because a refused listing ends with exit 1. This is the check that
+# caught every folder being listed twice (once from its parent's listing, once when it was walked into), which broke
+# every Windows folder transfer: the engine's second mkdir hit an existing name.
+$walkOverrides = @'
+function Get-BosunJailPath { return '/' }
+function Join-BosunPath([string]$parent, [string]$name) {
+  if ($parent.EndsWith('/')) { return $parent + $name }
+  return $parent + '/' + $name
+}
+function Resolve-BosunItemPath([string]$raw, [string]$jail) {
+  if (-not (Test-Path -LiteralPath $raw)) { throw ($raw + ' does not exist') }
+  return [IO.Path]::GetFullPath($raw)
+}
+'@
+$walkRoot = Join-Path ([IO.Path]::GetTempPath()) ('bosun-walk-' + [guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Force -Path (Join-Path $walkRoot 'sub/deep'), (Join-Path $walkRoot 'empty') | Out-Null
+Set-Content -NoNewline -LiteralPath (Join-Path $walkRoot 'a.txt') -Value 'alpha'
+Set-Content -NoNewline -LiteralPath (Join-Path $walkRoot 'sub/b.bin') -Value 'bb'
+Set-Content -NoNewline -LiteralPath (Join-Path $walkRoot 'sub/deep/c.txt') -Value 'deep'
+Set-Content -NoNewline -LiteralPath (Join-Path $walkRoot 'report [1] $x.txt') -Value 'hostile'
+Set-Content -NoNewline -LiteralPath (Join-Path $walkRoot ' leading.txt') -Value 'space'
+$walkLink = Join-Path $walkRoot 'docs-link'
+try { New-Item -ItemType SymbolicLink -Path $walkLink -Target (Join-Path $walkRoot 'sub') -ErrorAction Stop | Out-Null } catch { }
+$walkProbe = Join-Path ([IO.Path]::GetTempPath()) ('bosun-walk-run-' + [guid]::NewGuid().ToString('N') + '.ps1')
+# The overrides go after the fragment and before the body: the fragment defines the same three names, so anything
+# earlier would be replaced by the Windows versions.
+Set-Content -Encoding UTF8 -LiteralPath $walkProbe -Value ($fragmentText + "`n" + $walkOverrides + "`n" + (Get-Content -Raw -LiteralPath (Join-Path $scripts 'tree.ps1')))
+$env:BOSUN_PARAMS = (ConvertTo-BosunJson ([ordered]@{ path = $walkRoot; jail = '/' }))
+$walkOut = @(& pwsh -NoProfile -NonInteractive -File $walkProbe 2>$null)
+$walkCode = $LASTEXITCODE
+$walk = $null
+if ($walkOut.Count -gt 0) { try { $walk = $walkOut[0] | ConvertFrom-Json } catch { $walk = $null } }
+Remove-Item -LiteralPath $walkProbe -Force
+Remove-Item -LiteralPath $walkRoot -Recurse -Force
+Check 'the walk runs end to end on any host' (($walkCode -eq 0) -and ($null -ne $walk))
+$walkRels = @($walk.entries | ForEach-Object { [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([string]$_.rel_b64)) })
+Check 'the walk lists every item exactly once' (($walkRels | Sort-Object -Unique).Count -eq $walkRels.Count)
+$walkExpected = @(' leading.txt', 'a.txt', 'docs-link', 'empty', 'report [1] $x.txt', 'sub', 'sub/b.bin', 'sub/deep', 'sub/deep/c.txt')
+Check 'the walk lists the whole tree' (($walkRels.Count -eq $walkExpected.Count) -and (@($walkExpected | Where-Object { $walkRels -notcontains $_ }).Count -eq 0))
+Check 'the walk counts the files and their bytes' (($walk.files -eq 5) -and ($walk.bytes -eq 23))
+Check 'the walk reports a link without walking through it' ((@($walk.entries | Where-Object { $_.kind -eq 'link' }).Count -eq 1) -and ($walkRels -notcontains 'docs-link/b.bin'))
+Check 'the walk lists a folder before its children' (([array]::IndexOf($walkRels, 'sub') -ge 0) -and ([array]::IndexOf($walkRels, 'sub/b.bin') -gt [array]::IndexOf($walkRels, 'sub')))
+Check 'every walk rel is /-separated' (@($walkRels | Where-Object { $_.Contains('\') }).Count -eq 0)
+
 # ---- the real scripts, end to end, on a host that uses Windows path rules ---------------------------
 # These run the shipped list.ps1 and search.ps1 against a temporary tree, so a helper that lives in the wrong file or a
 # walk that does not descend fails here and not on a live host. On a POSIX host the path helpers refuse a drive path,
@@ -513,6 +560,8 @@ if ([IO.Path]::DirectorySeparatorChar -eq '\') {
   Check 'tree counts the files and their bytes' (($treeManifest.files -eq 2) -and ($treeManifest.bytes -eq 8))
   Check 'tree is not truncated' ($null -eq $treeManifest.truncated)
   Check 'every tree rel is /-separated' (@($rels | Where-Object { $_.Contains('\') }).Count -eq 0)
+  # A folder listed twice made the engine's second mkdir fail, so no Windows folder transfer worked at all.
+  Check 'tree lists every item exactly once' (($rels | Sort-Object -Unique).Count -eq $rels.Count)
 
   $notePath = Join-Path $transferRoot 'docs\deep\note.md'
   $hashRun = Invoke-BosunTransferScript 'hash' ('{"path":' + (ConvertTo-BosunJsonString $notePath) + ',"jail":' + $transferQuoted + '}')
@@ -530,6 +579,27 @@ if ([IO.Path]::DirectorySeparatorChar -eq '\') {
   $hashHeld = Invoke-BosunTransferScript 'hash' ('{"path":' + (ConvertTo-BosunJsonString $heldPath) + ',"jail":' + $transferQuoted + '}')
   $hold.Dispose()
   Check 'hash names a file another process holds' (($hashHeld.exit -ne 0) -and ($hashHeld.json.error -match 'in use by another process'))
+
+  # ---- set_mtime: the engine's preserve-mtime step ------------------------------------------------
+  $stampPath = Join-Path $transferRoot 'stamp.txt'
+  Set-Content -NoNewline -LiteralPath $stampPath -Value 'stamp'
+  $stampQuoted = ConvertTo-BosunJsonString $stampPath
+  $stampWant = 1797824683
+  $stampRun = Invoke-BosunTransferScript 'set_mtime' ('{"path":' + $stampQuoted + ',"modified":"' + $stampWant + '","jail":' + $transferQuoted + '}')
+  Check 'set_mtime exits 0' ($stampRun.exit -eq 0)
+  Check 'set_mtime answers ok with the path and the moment' (($stampRun.json.ok) -and ($stampRun.json.modified -eq $stampWant) -and ([string]::Equals([string]$stampRun.json.path, $stampPath, [StringComparison]::OrdinalIgnoreCase)))
+  Check 'set_mtime really changed the file' ((Get-BosunEpoch (Get-Item -LiteralPath $stampPath).LastWriteTimeUtc) -eq $stampWant)
+  $stampDir = Invoke-BosunTransferScript 'set_mtime' ('{"path":' + (ConvertTo-BosunJsonString (Join-Path $transferRoot 'docs')) + ',"modified":"1","jail":' + $transferQuoted + '}')
+  Check 'set_mtime refuses a folder' (($stampDir.exit -ne 0) -and ($stampDir.json.error -match 'folder'))
+  $stampLink = Invoke-BosunTransferScript 'set_mtime' ('{"path":' + (ConvertTo-BosunJsonString (Join-Path $transferRoot 'docs-link')) + ',"modified":"1","jail":' + $transferQuoted + '}')
+  Check 'set_mtime refuses a junction' (($stampLink.exit -ne 0) -and ($stampLink.json.error -match 'symbolic link'))
+  (Get-Item -LiteralPath $stampPath).IsReadOnly = $true
+  $stampReadOnly = Invoke-BosunTransferScript 'set_mtime' ('{"path":' + $stampQuoted + ',"modified":"5","jail":' + $transferQuoted + '}')
+  $stampAfter = Get-BosunEpoch (Get-Item -LiteralPath $stampPath).LastWriteTimeUtc
+  (Get-Item -LiteralPath $stampPath).IsReadOnly = $false
+  Check 'set_mtime reports a read-only file and leaves its time alone' (($stampReadOnly.exit -ne 0) -and ($stampReadOnly.json.error -match 'read-only') -and ($stampAfter -eq $stampWant))
+  $stampBad = Invoke-BosunTransferScript 'set_mtime' ('{"path":' + $stampQuoted + ',"modified":"-1","jail":' + $transferQuoted + '}')
+  Check 'set_mtime refuses a negative moment' (($stampBad.exit -ne 0) -and ($stampBad.json.error -match 'seconds since the epoch'))
 
   # ---- delete_verified: verified files go, changed or read-only ones stay --------------------------
   $delRoot = Join-Path $root 'delete-base'
@@ -568,7 +638,8 @@ if ([IO.Path]::DirectorySeparatorChar -eq '\') {
     ((Get-BosunNameB64 'nohash.txt') + "`t3`t" + (Get-BosunEpoch (Get-Item -LiteralPath (Join-Path $delRoot 'nohash.txt')).LastWriteTimeUtc)),
     ((Get-BosunNameB64 'linkdir') + "`t0`t0`t" + ('0' * 64))
   ) -join "`n"
-  $deleteDirs = @((Get-BosunNameB64 'sub/deep'), (Get-BosunNameB64 'keep'), '-') -join "`n"
+  # The same folder twice: the first delete removes it, so the second is "already gone", never a failure.
+  $deleteDirs = @((Get-BosunNameB64 'sub/deep'), (Get-BosunNameB64 'sub/deep'), (Get-BosunNameB64 'keep'), '-') -join "`n"
   $delRun = Invoke-BosunTransferScript 'delete_verified' ('{"base":' + (ConvertTo-BosunJsonString $delRoot) + ',"files":' + (ConvertTo-BosunJsonString $deleteFiles) + ',"dirs":' + (ConvertTo-BosunJsonString $deleteDirs) + ',"jail":' + (ConvertTo-BosunJsonString $delRoot) + '}')
   Check 'delete_verified exits 0' ($delRun.exit -eq 0)
   $deletedRels = @($delRun.json.deleted | ForEach-Object { Get-BosunRelText $_ })
@@ -584,6 +655,7 @@ if ([IO.Path]::DirectorySeparatorChar -eq '\') {
   Check 'a missing file is already gone' ($skippedRels['missing.txt'] -eq 'already gone')
   Check 'a file without a content hash is kept' (($skippedRels['nohash.txt'] -eq 'no content hash') -and (Test-Path -LiteralPath (Join-Path $delRoot 'nohash.txt')))
   Check 'a non-empty folder is skipped' ($skippedRels['keep'] -eq 'not empty')
+  Check 'a folder named twice is already gone the second time' ($skippedRels['sub/deep'] -eq 'already gone')
   Check 'the base folder itself is refused' ($skippedRels[''] -match 'allowed folder')
   Check 'a junction is refused, never deleted' (($failedRels['linkdir'] -eq 'it is now a symbolic link') -and (Test-Path -LiteralPath (Join-Path $delRoot 'linkdir')))
   Check 'the junction target keeps its folder' (Test-Path -LiteralPath (Join-Path $delRoot 'sub'))

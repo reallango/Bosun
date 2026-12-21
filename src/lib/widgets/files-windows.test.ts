@@ -161,6 +161,7 @@ describe('per-platform path and name patterns', () => {
         else if (p.type === 'number') values[name] = String(p.min ?? 0);
         else if (p.type === 'boolean') values[name] = 'false';
         else if (p.type === 'text') values[name] = 'text';
+        else if (typeof p.pattern === 'string' && new RegExp(p.pattern).test('1797824683')) values[name] = '1797824683';
         else if (typeof p.pattern === 'string' && p.pattern.includes('0-9a-fA-F')) values[name] = 'a'.repeat(64);
         else if (typeof p.pattern === 'string' && new RegExp(p.pattern).test('')) values[name] = '';
         else if (p.default !== undefined) values[name] = String(p.default);
@@ -168,7 +169,7 @@ describe('per-platform path and name patterns', () => {
       }
       expect(() => validateParamValues(script.params, values, 'windows'), id).not.toThrow();
     }
-    expect(checked).toBe(40);
+    expect(checked).toBe(42);
   });
 
   it('declares the new write parameters on the action and the script, with no path pattern', () => {
@@ -249,8 +250,8 @@ describe('the Windows surface', () => {
     expect(windows.available).toEqual([
       'archive_create', 'archive_create_service', 'archive_extract', 'archive_extract_service', 'copy', 'copy_service',
       'delete', 'delete_service', 'delete_verified', 'delete_verified_service', 'download', 'download_archive', 'du', 'mkdir',
-      'mkdir_service', 'move', 'move_service', 'preview_stream', 'rename', 'rename_service', 'search', 'touch', 'touch_service',
-      'upload', 'upload_service', 'write', 'write_service',
+      'mkdir_service', 'move', 'move_service', 'preview_stream', 'rename', 'rename_service', 'search', 'set_mtime',
+      'set_mtime_service', 'touch', 'touch_service', 'upload', 'upload_service', 'write', 'write_service',
     ]);
     // chmod/chown/chgrp, the verified delete and the Unraid boot views stay POSIX-only.
     expect(windows.refused).toEqual([
@@ -299,7 +300,7 @@ describe('the Windows surface', () => {
     expect(fragment).toContain('function ConvertTo-BosunNormalPath');
     expect(fragment).toContain('function Test-BosunInJail');
     expect(fragment).toContain('function ConvertTo-BosunJsonString');
-    for (const id of ['capabilities', 'info', 'roots', 'list', 'read', 'search', 'du', 'download', 'preview_stream', 'write', 'write_service', 'mkdir', 'mkdir_service', 'touch', 'touch_service', 'rename', 'rename_service', 'copy', 'copy_service', 'move', 'move_service', 'delete', 'delete_service', 'upload', 'upload_service', 'apply_ownership', 'tree', 'tree_service', 'hash', 'hash_service', 'delete_verified', 'delete_verified_service']) {
+    for (const id of ['capabilities', 'info', 'roots', 'list', 'read', 'search', 'du', 'download', 'preview_stream', 'write', 'write_service', 'mkdir', 'mkdir_service', 'touch', 'touch_service', 'rename', 'rename_service', 'copy', 'copy_service', 'move', 'move_service', 'delete', 'delete_service', 'upload', 'upload_service', 'apply_ownership', 'tree', 'tree_service', 'hash', 'hash_service', 'delete_verified', 'delete_verified_service', 'set_mtime', 'set_mtime_service']) {
       const script = scripts[id] as ScriptSpec;
       const includes = includePathsFor(script, 'windows');
       expect(includes, id).toEqual(['scripts/lib/common.ps1']);
@@ -599,6 +600,24 @@ describe('the Windows transfer scripts keep the POSIX contract and the safety ru
     // The cap the POSIX tree uses, and the dataset's own output budget.
     expect(tree).toContain('200000');
     expect(tree).toContain('Get-BosunOutputBudget');
+    // Exactly one place adds a row, and a folder's own row comes from its parent's listing: a second emission listed
+    // every folder twice, which made the engine's second mkdir fail and broke every Windows folder transfer.
+    expect(tree.match(/\[void\]\$rows\.Add\(/g)?.length).toBe(1);
+    expect(tree).toContain('$stack.Push($children[$i])');
+    expect(tree).toContain('[void]$children.Add(@((Join-BosunPath $dir $name), $rel, ($rows.Count - 1)');
+  });
+
+  it('set_mtime: the file time, a link and a folder refused, a read-only file reported and left alone', () => {
+    const stamp = packageFile('scripts/set_mtime.ps1');
+    expect(stamp).toContain('[IO.File]::SetLastWriteTimeUtc');
+    // The ticks are UTC whatever the DateTime's Kind says, so the Kind is pinned before the call.
+    expect(stamp).toContain('[DateTimeKind]::Utc');
+    expect(stamp).toContain('links are never modified');
+    expect(stamp).toContain('the path is a folder, not a file');
+    expect(stamp).toContain('the file is read-only');
+    expect(stamp).not.toContain('IsReadOnly = $false');
+    expect(stamp).toContain('ok = $true; path = $path; modified = $modified');
+    expect(stamp).toContain('Get-BosunWriteError');
   });
 
   it('hash: a streaming SHA-256 with a 1 MB buffer and FileShare.Read', () => {
@@ -760,7 +779,7 @@ describe('the Windows scripts are self-contained', () => {
     .filter(([, file]) => file !== null);
 
   it('defines every Bosun helper a Windows script calls in that script or in common.ps1', () => {
-    expect(windowsScripts.length).toBe(40);
+    expect(windowsScripts.length).toBe(42);
     const shared = definedIn(common);
     expect(shared.size).toBeGreaterThan(25);
     const missing: string[] = [];
@@ -794,7 +813,7 @@ describe('the Windows scripts are self-contained', () => {
       expect(body, id).toMatch(/^} catch \{$/m);
     }
     // An ordinary script hands the record to the shared last-resort handler.
-    for (const id of ['capabilities', 'info', 'roots', 'list', 'read', 'search', 'du', 'tree', 'hash', 'delete_verified']) {
+    for (const id of ['capabilities', 'info', 'roots', 'list', 'read', 'search', 'du', 'tree', 'hash', 'delete_verified', 'set_mtime']) {
       expect(packageFile(scripts[id].files!.windows!), id).toContain('Exit-BosunFailure $_');
     }
     // A stream script has to answer on $out before the body starts instead.

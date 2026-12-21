@@ -1386,6 +1386,48 @@ BOSUN_PARAM_jail="$TR"; export BOSUN_PARAM_jail
 run_sh "$BIN/hash.sh" > "$OUT/hash-jail.json" 2> "$OUT/hash-jail.err"; check hash-jail 1 $?
 unset BOSUN_PARAM_path BOSUN_PARAM_jail
 
+# set_mtime: the engine's preserve-mtime step. The epoch form, the touch -t fallback, and the refusals.
+MT="$TR/mtime"
+mkdir -p "$MT"
+printf 'stamp\n' > "$MT/stamp.txt"
+printf 'target\n' > "$MT/link-target.txt"
+ln -s link-target.txt "$MT/link"
+mkdir "$MT/folder"
+set_mtime() { # label expected-exit modified path
+  BOSUN_PARAM_path="$4"; export BOSUN_PARAM_path
+  BOSUN_PARAM_modified="$3"; export BOSUN_PARAM_modified
+  BOSUN_PARAM_jail="$ROOT"; export BOSUN_PARAM_jail
+  run_sh "$BIN/set_mtime.sh" > "$OUT/set-mtime-$1.json" 2> "$OUT/set-mtime-$1.err"
+  check "set-mtime-$1" "$2" $?
+}
+set_mtime epoch 0 1700000000 "$MT/stamp.txt"
+"$NODE" "$HERE/helpers.js" mtime "$OUT/set-mtime-epoch.json" "$MT/stamp.txt" 1700000000 || fail_now 'set_mtime epoch'
+
+# a host whose touch has no -d gets a UTC stamp through touch -t, and the read-back proves it worked
+REAL_TOUCH=$(command -v touch)
+mkdir -p "$ROOT/fakebin"
+printf '#!/bin/sh\nfor a in "$@"; do case "$a" in -d) exit 1 ;; esac; done\nexec %s "$@"\n' "$REAL_TOUCH" > "$ROOT/fakebin/touch"
+chmod +x "$ROOT/fakebin/touch"
+PATH="$ROOT/fakebin:$PATH" set_mtime stamp 0 1600000000 "$MT/stamp.txt"
+"$NODE" "$HERE/helpers.js" mtime "$OUT/set-mtime-stamp.json" "$MT/stamp.txt" 1600000000 || fail_now 'set_mtime touch -t fallback'
+
+target_before=$("$NODE" "$HERE/helpers.js" mtime-of "$MT/link-target.txt")
+set_mtime link 1 1700000000 "$MT/link"
+grep -q 'symbolic link' "$OUT/set-mtime-link.err" || fail_now 'set_mtime link message'
+[ "$("$NODE" "$HERE/helpers.js" mtime-of "$MT/link-target.txt")" = "$target_before" ] || fail_now 'set_mtime followed the link'
+set_mtime folder 1 1700000000 "$MT/folder"
+grep -q 'folder' "$OUT/set-mtime-folder.err" || fail_now 'set_mtime folder message'
+set_mtime bad 1 '1700000000x' "$MT/stamp.txt"
+grep -q 'seconds since the epoch' "$OUT/set-mtime-bad.err" || fail_now 'set_mtime bad moment message'
+set_mtime missing 1 1700000000 "$MT/missing.txt"
+grep -q 'does not exist' "$OUT/set-mtime-missing.err" || fail_now 'set_mtime missing message'
+BOSUN_PARAM_path=/etc/passwd; export BOSUN_PARAM_path
+BOSUN_PARAM_modified=1; export BOSUN_PARAM_modified
+BOSUN_PARAM_jail="$MT"; export BOSUN_PARAM_jail
+run_sh "$BIN/set_mtime.sh" > "$OUT/set-mtime-jail.json" 2> "$OUT/set-mtime-jail.err"; check set-mtime-jail 1 $?
+grep -q 'outside the allowed folder' "$OUT/set-mtime-jail.err" || fail_now 'set_mtime jail message'
+unset BOSUN_PARAM_path BOSUN_PARAM_modified BOSUN_PARAM_jail
+
 # delete_verified: only unchanged files go; empty folders go deepest first; links, folders and special files stay
 DB="$TR/del1"
 mkdir -p "$DB/sub/deep" "$DB/empty" "$DB/nonempty"

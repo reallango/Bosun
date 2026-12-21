@@ -126,6 +126,7 @@ function scenarioFor(id: string, root: string): Scenario {
     case 'search': return { extra: { path: root, query: 'alpha', limit: 200 } };
     case 'du': return { extra: { path: root, limit: 200 } };
     case 'delete_verified': return { extra: { base: root, files: '', dirs: '' } };
+    case 'set_mtime': return { target: 'alpha.txt', extra: { modified: '1700000000' } };
     default: return { target: 'alpha.txt' };
   }
 }

@@ -275,6 +275,21 @@ function b64(value) {
   process.stdout.write(Buffer.from(String(value), 'utf8').toString('base64'));
 }
 
+/** Check a set_mtime result: the JSON says what it set, and the file really has that time. */
+function checkMtime(file, target, want) {
+  const d = readJson(file);
+  if (d.ok !== true) fail(`set_mtime result: ${JSON.stringify(d)}`);
+  if (d.path !== target) fail(`set_mtime path ${JSON.stringify(d.path)}, wanted ${JSON.stringify(target)}`);
+  if (Number(d.modified) !== Number(want)) fail(`set_mtime modified ${d.modified}, wanted ${want}`);
+  const got = Math.floor(fs.lstatSync(target).mtimeMs / 1000);
+  if (got !== Number(want)) fail(`set_mtime left ${target} at ${got}, wanted ${want}`);
+}
+
+/** The modified time of one file, in epoch seconds. */
+function mtimeOf(target) {
+  process.stdout.write(String(Math.floor(fs.lstatSync(target).mtimeMs / 1000)));
+}
+
 function touchMtime(file, deltaSec) {
   const st = fs.lstatSync(file);
   const t = Math.floor(st.mtimeMs / 1000) + Number(deltaSec);
@@ -370,6 +385,8 @@ switch (cmd) {
   case 'dir-refs': dirRefs(arg(3), process.argv.slice(4)); break;
   case 'b64': b64(arg(3)); break;
   case 'touch-mtime': touchMtime(arg(3), arg(4)); break;
+  case 'mtime': checkMtime(arg(3), arg(4), arg(5)); break;
+  case 'mtime-of': mtimeOf(arg(3)); break;
   case 'delete-result': checkDeleteResult(arg(3), arg(4), arg(5), arg(6)); break;
   case 'touched': touched(arg(3)); break;
   case 'check-apply': checkApply(arg(3), arg(4)); break;

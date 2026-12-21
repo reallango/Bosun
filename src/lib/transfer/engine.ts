@@ -109,6 +109,13 @@ function noteMtime(state: EngineState, rel: string): void {
   state.result.mtimeNotPreservedCount += 1;
 }
 
+/** A done message has to say when the copy kept the bytes but not the times, or the user never learns it happened. */
+function mtimeNote(result: TransferResult): string {
+  const n = result.mtimeNotPreservedCount;
+  if (!n) return '';
+  return `; modified times were not preserved for ${n} file${n === 1 ? '' : 's'}`;
+}
+
 function fileRefs(manifest: TransferManifest): TransferFileRef[] {
   return manifest.entries.filter(e => e.kind === 'file').map(e => ({ rel: e.rel, size: e.size, modified: e.modified }));
 }
@@ -226,11 +233,11 @@ async function execute(state: EngineState): Promise<TransferOutcome> {
     const where = state.result.destinationRoot ?? request.to.dir;
     if (request.mode === 'move') {
       if (!state.result.sourceKept) {
-        return resultFor('done', state.result, `Moved ${state.result.moved} file${state.result.moved === 1 ? '' : 's'} (${state.result.bytesCopied} bytes) to ${where}; the source was deleted`);
+        return resultFor('done', state.result, `Moved ${state.result.moved} file${state.result.moved === 1 ? '' : 's'} (${state.result.bytesCopied} bytes) to ${where}; the source was deleted${mtimeNote(state.result)}`);
       }
-      return resultFor('done', state.result, `Copied and verified ${state.result.copied} file${state.result.copied === 1 ? '' : 's'} (${state.result.bytesCopied} bytes) to ${where}; the source was kept`);
+      return resultFor('done', state.result, `Copied and verified ${state.result.copied} file${state.result.copied === 1 ? '' : 's'} (${state.result.bytesCopied} bytes) to ${where}; the source was kept${mtimeNote(state.result)}`);
     }
-    return resultFor('done', state.result, `Copied and verified ${state.result.copied} file${state.result.copied === 1 ? '' : 's'} (${state.result.bytesCopied} bytes) to ${where}`);
+    return resultFor('done', state.result, `Copied and verified ${state.result.copied} file${state.result.copied === 1 ? '' : 's'} (${state.result.bytesCopied} bytes) to ${where}${mtimeNote(state.result)}`);
   }
   return resultFor('failed', state.result, 'Failed: the copy was not verified');
 }
@@ -251,6 +258,20 @@ async function preflight(state: EngineState): Promise<PreflightInfo> {
     problems.push(`${entry.rel || 'the source folder'} cannot be read, so the whole tree is not known`);
   }
   if (unreadable.length > 200) problems.push(`and ${unreadable.length - 200} more folders cannot be read`);
+  // The engine creates a folder for every dir entry and uploads every file entry, so a listing that names one item
+  // twice would fail halfway through the copy. Refuse it before anything is written. A destination that ignores case
+  // makes "Sub" and "sub" the same item, so the key is folded there.
+  const seenRels = new Set<string>();
+  const duplicates: string[] = [];
+  for (const entry of manifest.entries) {
+    const key = destination.caseInsensitive ? entry.rel.toLowerCase() : entry.rel;
+    if (seenRels.has(key)) duplicates.push(entry.rel);
+    else seenRels.add(key);
+  }
+  for (const rel of duplicates.slice(0, 200)) {
+    problems.push(`the source listing contains the same item twice: ${rel || 'the source folder'}`);
+  }
+  if (duplicates.length > 200) problems.push(`and ${duplicates.length - 200} more items are listed twice`);
   const rootEntry = manifest.entries.find(e => e.rel === '');
   if (manifest.kind === 'file') {
     if (manifest.entries.length !== 1 || manifest.entries[0].kind !== 'file' || manifest.entries[0].rel !== '') {

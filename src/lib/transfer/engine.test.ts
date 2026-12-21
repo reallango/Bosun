@@ -447,5 +447,48 @@ describe('cross-server transfer engine', () => {
     expect(outcome.status).toBe('done');
     expect(outcome.result.mtimeNotPreservedCount).toBe(1);
     expect(outcome.result.mtimeNotPreserved).toEqual(['a.txt']);
+    // The job row keeps this message: a copy that kept the bytes but not the times has to say so.
+    expect(outcome.message).toContain('modified times were not preserved for 1 file');
+  });
+
+  it('says nothing about modified times when the destination set them all', async () => {
+    const { source, destination } = pair({ initial: { '/data/a.txt': 'a' } }, { initial: { '/dest': { kind: 'dir' } } });
+    const outcome = await run(source, destination);
+    expect(outcome.status).toBe('done');
+    expect(outcome.result.mtimeNotPreservedCount).toBe(0);
+    expect(destination.calls.setMtime).toBe(1);
+    expect(outcome.message).not.toContain('modified times');
+  });
+
+  it('refuses a source listing that names the same item twice, before writing anything', async () => {
+    // A Windows tree that emitted a folder twice made every folder transfer fail at the second mkdir; the engine must
+    // refuse the listing itself instead of creating the same folder twice.
+    const { source, destination } = pair(
+      {
+        initial: { '/data': { kind: 'dir' }, '/data/sub': { kind: 'dir' }, '/data/sub/a.txt': 'a' },
+        extraEntries: [{ rel: 'sub', kind: 'dir', size: 0, modified: 0 }],
+      },
+      { initial: { '/dest': { kind: 'dir' } } },
+    );
+    const outcome = await run(source, destination);
+    expect(outcome.status).toBe('failed');
+    expect(outcome.message).toContain('the source listing contains the same item twice: sub');
+    expect(destination.calls.mkdir).toBe(0);
+    expect(destination.calls.openUpload).toBe(0);
+    expect(destination.nodes.has('/dest/data')).toBe(false);
+  });
+
+  it('folds case when the destination ignores it, so two names that differ only in case are refused', async () => {
+    const { source, destination } = pair(
+      {
+        initial: { '/data': { kind: 'dir' }, '/data/sub': { kind: 'dir' }, '/data/sub/a.txt': 'a' },
+        extraEntries: [{ rel: 'SUB', kind: 'dir', size: 0, modified: 0 }],
+      },
+      { family: 'powershell', caseInsensitive: true, initial: { 'C:\\dest': { kind: 'dir' } } },
+    );
+    const outcome = await run(source, destination, { to: { serverId: 'destination', dir: 'C:\\dest' } });
+    expect(outcome.status).toBe('failed');
+    expect(outcome.message).toContain('the source listing contains the same item twice: SUB');
+    expect(destination.calls.mkdir).toBe(0);
   });
 });

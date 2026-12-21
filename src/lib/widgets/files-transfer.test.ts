@@ -51,6 +51,8 @@ describe('the File Manager transfer wiring', () => {
       ['hash_service', 'service', 3600],
       ['delete_verified', 'shell', 3600],
       ['delete_verified_service', 'service', 3600],
+      ['set_mtime', 'shell', 30],
+      ['set_mtime_service', 'service', 30],
     ];
     for (const [id, as, timeoutSec] of wanted) {
       const script = scripts[id];
@@ -86,7 +88,7 @@ describe('the File Manager transfer wiring', () => {
       default: '^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$',
     };
     const patternOf = (param: unknown) => (param as { pattern?: unknown }).pattern;
-    for (const id of ['tree', 'tree_service', 'hash', 'hash_service', 'delete_verified', 'delete_verified_service']) {
+    for (const id of ['tree', 'tree_service', 'hash', 'hash_service', 'delete_verified', 'delete_verified_service', 'set_mtime', 'set_mtime_service']) {
       const script = scripts[id];
       const pathParam = script.params.path ?? script.params.base;
       expect(patternOf(pathParam), `${id}.path`).toEqual(PATH_PATTERN);
@@ -104,18 +106,49 @@ describe('the File Manager transfer wiring', () => {
       expect(action.params.base, actionId).toEqual(scripts[actionId].params.base);
       expect(action.params.jail, actionId).toEqual(scripts[actionId].params.jail);
     }
+    for (const actionId of ['set_mtime', 'set_mtime_service']) {
+      const action = actions.find(a => a.id === actionId)!;
+      expect(action.params.path, actionId).toEqual(scripts[actionId].params.path);
+      expect(action.params.modified, actionId).toEqual(scripts[actionId].params.modified);
+      expect(action.params.jail, actionId).toEqual(scripts[actionId].params.jail);
+    }
   });
 
   it('is available on every platform the widget supports', () => {
     expect(parsed.value.widgets[0].supports).toEqual(['linux', 'freebsd', 'windows']);
-    for (const id of ['tree', 'tree_service', 'hash', 'hash_service', 'delete_verified', 'delete_verified_service']) {
+    for (const id of ['tree', 'tree_service', 'hash', 'hash_service', 'delete_verified', 'delete_verified_service', 'set_mtime', 'set_mtime_service']) {
       expect(scripts[id]?.files?.windows, id).toBe(`scripts/${id.replace('_service', '')}.ps1`);
     }
   });
 
+  it('declares set_mtime for both accounts with a write permission and a digits-only moment', () => {
+    // The engine calls `set_mtime` to preserve a source file's modified time; without the action every Windows and
+    // POSIX copy reports mtimeNotPreserved. The id, the params and the permission all have to line up.
+    const normal = actions.find(a => a.id === 'set_mtime');
+    const service = actions.find(a => a.id === 'set_mtime_service');
+    expect(normal).toMatchObject({ kind: 'script', permission: 'files.write', as: 'shell', result: 'none' });
+    expect(service).toMatchObject({ kind: 'script', permission: 'files.elevated', as: 'service', result: 'none' });
+    for (const action of [normal, service]) {
+      expect(action?.params).toHaveProperty('path');
+      expect(action?.params).toHaveProperty('jail');
+      expect(action?.params?.modified).toEqual({ type: 'string', maxLength: 20, pattern: '^[0-9]{1,19}$' });
+      expect(action?.variants?.[0].script).toBe(action?.id);
+    }
+    for (const value of ['0', '1797824683']) {
+      expect(validateParamValues(normal!.params, { modified: value }, 'windows').modified).toBe(value);
+      expect(validateParamValues(normal!.params, { modified: value }, 'linux').modified).toBe(value);
+    }
+    for (const value of ['-1', '1797824683.5', '1e9', '']) {
+      expect(() => validateParamValues(normal!.params, { modified: value }, 'linux'), value).toThrow();
+    }
+  });
+
   it('keeps the new entries at the end of their arrays/objects', () => {
-    expect(actions.slice(-2).map(a => a.id)).toEqual(['delete_verified', 'delete_verified_service']);
+    expect(actions.slice(-4).map(a => a.id)).toEqual(['delete_verified', 'delete_verified_service', 'set_mtime', 'set_mtime_service']);
     expect(Object.keys(datasets).slice(-6)).toEqual(['tree', 'tree_service', 'hash', 'hash_service', 'acl', 'acl_service']);
-    expect(Object.keys(scripts).slice(-8)).toEqual(['tree', 'tree_service', 'hash', 'hash_service', 'delete_verified', 'delete_verified_service', 'acl', 'acl_service']);
+    expect(Object.keys(scripts).slice(-10)).toEqual([
+      'tree', 'tree_service', 'hash', 'hash_service', 'delete_verified', 'delete_verified_service', 'acl', 'acl_service',
+      'set_mtime', 'set_mtime_service',
+    ]);
   });
 });

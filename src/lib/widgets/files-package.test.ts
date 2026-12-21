@@ -23,7 +23,7 @@ describe('the File Manager package', () => {
     expect(m.ok, m.ok ? '' : m.error).toBe(true);
     if (!m.ok) return;
     expect(m.value.id).toBe('files');
-    expect(m.value.version).toBe('1.5.0');
+    expect(m.value.version).toBe('1.5.1');
     expect(m.value.requires?.api).toBe(33);
   });
 
@@ -122,6 +122,7 @@ describe('the File Manager package', () => {
       'write', 'write_service', 'mkdir', 'mkdir_service', 'touch', 'touch_service', 'rename', 'rename_service',
       'copy', 'copy_service', 'move', 'move_service', 'delete', 'delete_service', 'upload', 'upload_service',
       'tree', 'tree_service', 'hash', 'hash_service', 'delete_verified', 'delete_verified_service',
+      'set_mtime', 'set_mtime_service',
       'archive_create', 'archive_create_service', 'archive_extract', 'archive_extract_service', 'archive_list',
       'download_archive', 'acl', 'acl_service',
     ];

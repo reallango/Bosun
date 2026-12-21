@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "files",
   "name": "File Manager",
-  "version": "1.5.0",
+  "version": "1.5.1",
   "description": "Browse, preview, edit, upload, download, copy, move, rename, delete and archive files on a server over its SSH connection, with a folder jail and a permission for every change.",
   "author": "Bosun",
   "requires": {
@@ -2962,6 +2962,100 @@
             ],
             "result": "toast",
             "after": "none"
+          },
+          {
+            "id": "set_mtime",
+            "label": "Set modified time",
+            "description": "Set one file's modified time to a given moment; a cross-server transfer uses it to preserve the source's times.",
+            "icon": "rotate-cw",
+            "permission": "files.write",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "allowControl": true,
+                "default": "/"
+              },
+              "modified": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[0-9]{1,19}$"
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "default": "/"
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "set_mtime",
+                "args": {}
+              }
+            ],
+            "result": "none",
+            "after": "none"
+          },
+          {
+            "id": "set_mtime_service",
+            "label": "Set modified time",
+            "description": "Set one file's modified time to a given moment; a cross-server transfer uses it to preserve the source's times.",
+            "icon": "rotate-cw",
+            "permission": "files.elevated",
+            "kind": "script",
+            "as": "service",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "allowControl": true,
+                "default": "/"
+              },
+              "modified": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[0-9]{1,19}$"
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "default": "/"
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "set_mtime_service",
+                "args": {}
+              }
+            ],
+            "result": "none",
+            "after": "none"
           }
         ],
         "scripts": {
@@ -5656,6 +5750,102 @@
             },
             "files": {
               "windows": "scripts/acl.ps1"
+            }
+          },
+          "set_mtime": {
+            "as": "shell",
+            "timeoutSec": 30,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "allowControl": true,
+                "default": "/"
+              },
+              "modified": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[0-9]{1,19}$"
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "default": "/"
+              }
+            },
+            "files": {
+              "linux": "scripts/set_mtime.sh",
+              "freebsd": "scripts/set_mtime.sh",
+              "windows": "scripts/set_mtime.ps1"
+            }
+          },
+          "set_mtime_service": {
+            "as": "service",
+            "timeoutSec": 30,
+            "include": {
+              "linux": [
+                "scripts/lib/common.sh"
+              ],
+              "freebsd": [
+                "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "allowControl": true,
+                "default": "/"
+              },
+              "modified": {
+                "type": "string",
+                "maxLength": 20,
+                "pattern": "^[0-9]{1,19}$"
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "default": "/"
+              }
+            },
+            "files": {
+              "linux": "scripts/set_mtime.sh",
+              "freebsd": "scripts/set_mtime.sh",
+              "windows": "scripts/set_mtime.ps1"
             }
           }
         },

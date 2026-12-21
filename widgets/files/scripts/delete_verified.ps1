@@ -72,6 +72,8 @@ function Invoke-BosunDeleteFile([string]$baseReal, [bool]$baseMissing, [string]$
   if (-not (Test-BosunDeleteRel $rel)) { return (New-BosunDeleteResult 'failed' $relB64 'invalid relative path') }
   if ($baseMissing) { return (New-BosunDeleteResult 'skipped' $relB64 'already gone') }
   $itemPath = Get-BosunDeleteItemPath $baseReal $rel
+  # A `dirs` list that names one folder twice is not a failure: the first delete removed it, so the second is gone.
+  if (-not (Test-BosunExists $itemPath)) { return (New-BosunDeleteResult 'skipped' $relB64 'already gone') }
   $item = $null
   try { $item = Resolve-BosunItemPath $itemPath $jail }
   catch {
@@ -121,6 +123,8 @@ function Invoke-BosunDeleteDir([string]$baseReal, [bool]$baseMissing, [string]$j
   if (-not (Test-BosunDeleteRel $rel)) { return (New-BosunDeleteResult 'failed' $relB64 'invalid relative path') }
   if ($baseMissing) { return (New-BosunDeleteResult 'skipped' $relB64 'already gone') }
   $itemPath = Get-BosunDeleteItemPath $baseReal $rel
+  # A `dirs` list that names one folder twice is not a failure: the first delete removed it, so the second is gone.
+  if (-not (Test-BosunExists $itemPath)) { return (New-BosunDeleteResult 'skipped' $relB64 'already gone') }
   $item = $null
   try { $item = Resolve-BosunItemPath $itemPath $jail }
   catch {

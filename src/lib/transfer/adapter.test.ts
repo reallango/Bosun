@@ -247,3 +247,65 @@ describe('the Windows transfer scripts speak the same JSON as the POSIX ones', (
     expect(result.failed).toContainEqual({ rel: 'locked/deep.txt', reason: 'a folder in the path is now a symbolic link' });
   });
 });
+
+describe('the tree contract every host must meet', () => {
+  const treeFixtures = ['tree.json', 'tree-windows.json', 'tree-file.json', 'tree-link.json', 'tree-windows-link.json', 'tree-unreadable.json'];
+
+  it('never lists the same item twice, on any host', () => {
+    // The Windows tree used to emit a folder once from its parent's listing and again when it walked into it. The
+    // engine then created the folder twice and the second mkdir failed, so no Windows folder transfer worked. The
+    // engine refuses a duplicate listing now, but a listing must never contain one in the first place.
+    for (const name of treeFixtures) {
+      const rels = parseTreeManifest(fixture(name), '/fallback').entries.map(e => e.rel);
+      expect(new Set(rels).size, `${name}: ${JSON.stringify(rels)}`).toBe(rels.length);
+    }
+    // The same holds once case is folded, because a Windows destination treats "Sub" and "sub" as one folder.
+    for (const name of ['tree-windows.json', 'tree-windows-link.json']) {
+      const rels = parseTreeManifest(fixture(name), '/fallback').entries.map(e => e.rel.toLowerCase());
+      expect(new Set(rels).size, `${name}: ${JSON.stringify(rels)}`).toBe(rels.length);
+    }
+  });
+
+  it('keeps every tree fixture to the shape the engine reads', () => {
+    const KINDS = ['file', 'dir', 'link', 'other'];
+    for (const name of treeFixtures) {
+      const m = parseTreeManifest(fixture(name), '/fallback');
+      expect(['dir', 'file'], name).toContain(m.kind);
+      let files = 0;
+      let bytes = 0;
+      const seen = new Set<string>();
+      for (const entry of m.entries) {
+        const where = `${name} ${JSON.stringify(entry.rel)}`;
+        expect(KINDS, where).toContain(entry.kind);
+        // rel is always '/'-separated and relative, whatever the host: only the port's join() adds '\'.
+        expect(entry.rel.startsWith('/'), where).toBe(false);
+        expect(entry.rel, where).not.toContain('\\');
+        expect(Number.isInteger(entry.size) && entry.size >= 0, where).toBe(true);
+        expect(Number.isInteger(entry.modified) && entry.modified >= 0, where).toBe(true);
+        expect(entry.kind === 'file' || entry.size === 0, `${where} size`).toBe(true);
+        if (entry.kind === 'file') { files += 1; bytes += entry.size; }
+        // Parents come before their children, so the engine can create the folders in the order it reads them.
+        const cut = entry.rel.lastIndexOf('/');
+        if (cut > 0) expect(seen.has(entry.rel.slice(0, cut)), `${where} parent`).toBe(true);
+        seen.add(entry.rel);
+      }
+      // The totals the engine charges against its limits are the rows' own sums, never a separate count.
+      expect(m.files, `${name} files`).toBe(files);
+      expect(m.bytes, `${name} bytes`).toBe(bytes);
+    }
+  });
+});
+
+describe('the set_mtime result contract', () => {
+  it('answers with the path and the moment it set, on both platforms', () => {
+    // The engine only needs the action to succeed, but the JSON is the contract both scripts promise, so a change to
+    // one of them has to show up here rather than on a live host.
+    for (const name of ['set-mtime.json', 'set-mtime-windows.json']) {
+      const body = fixture<Record<string, unknown>>(name);
+      expect(Object.keys(body).sort(), name).toEqual(['modified', 'ok', 'path']);
+      expect(body.ok, name).toBe(true);
+      expect(typeof body.path, name).toBe('string');
+      expect(Number.isInteger(body.modified), name).toBe(true);
+    }
+  });
+});

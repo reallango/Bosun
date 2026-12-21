@@ -91,36 +91,28 @@ try {
     $badName = $false
     $rootFailed = $false
 
+    # A frame is (path, rel, row index of the folder's own entry, its modified time). The root has row index -1: it is
+    # not an entry. A sub-folder gets its row from the parent's listing, never again here, so every item appears once.
     $stack = New-Object System.Collections.Stack
-    $stack.Push(@($root, ''))
+    $stack.Push(@($root, '', -1, $rootModified))
     while ($stack.Count -gt 0 -and -not $truncated -and -not $badName) {
       $frame = $stack.Pop()
       $dir = [string]$frame[0]
       $relBase = [string]$frame[1]
+      $rowIndex = [int]$frame[2]
+      $frameModified = [int64]$frame[3]
       $di = $null
       try { $di = New-Object -TypeName System.IO.DirectoryInfo -ArgumentList (Get-BosunLongPath $dir) } catch { $di = $null }
       if ($null -eq $di) {
         if ($relBase.Length -eq 0) { $rootFailed = $true; break }
+        if ($rowIndex -ge 0) {
+          $rows[$rowIndex] = New-BosunTreeRow $relBase 'dir' ([int64]0) $frameModified -Unreadable
+          $used = $used + 17
+        }
         continue
       }
-      $dirModified = [int64]0
-      try { $dirModified = Get-BosunEpoch $di.LastWriteTimeUtc } catch { $dirModified = [int64]0 }
 
-      # The folder's own row (the root is not an entry), emitted before its contents are listed so a folder that
-      # cannot be read can be marked unreadable without a second pass.
-      $rowIndex = -1
-      if ($relBase.Length -gt 0) {
-        if ($emitted -ge $limit) { $truncated = $true; break }
-        $row = New-BosunTreeRow $relBase 'dir' ([int64]0) $dirModified
-        $add = [int64][Text.Encoding]::UTF8.GetByteCount($row)
-        if ($emitted -gt 0) { $add = $add + 1 }
-        if (($used + $add) -gt $budget) { $truncated = $true; break }
-        $rowIndex = $rows.Count
-        [void]$rows.Add($row)
-        $used = $used + $add
-        $emitted = $emitted + 1
-      }
-
+      $children = New-Object System.Collections.Generic.List[object]
       try {
         foreach ($e in $di.EnumerateFileSystemInfos()) {
           if ($emitted -ge $limit) { $truncated = $true; break }
@@ -142,20 +134,24 @@ try {
             $fileCount = $fileCount + 1
             $byteCount = $byteCount + $size
           } elseif ($kind -eq 'dir') {
-            $stack.Push(@((Join-BosunPath $dir $name), $rel))
+            [void]$children.Add(@((Join-BosunPath $dir $name), $rel, ($rows.Count - 1), ([int64]$facts[2])))
           }
         }
       } catch {
         # A folder the account cannot enter is reported instead of being silently left out.
         if ($rowIndex -ge 0) {
-          $rows[$rowIndex] = New-BosunTreeRow $relBase 'dir' ([int64]0) $dirModified -Unreadable
+          $rows[$rowIndex] = New-BosunTreeRow $relBase 'dir' ([int64]0) $frameModified -Unreadable
           $used = $used + 17
-          continue
+        } else {
+          $rootFailed = $true
+          break
         }
-        $rootFailed = $true
-        break
+        continue
       }
       if ($truncated -or $badName) { break }
+      # Pushed in reverse so the folders are expanded in the order their parent listed them: parents before children,
+      # siblings in listing order, the same shape on every run.
+      for ($i = $children.Count - 1; $i -ge 0; $i--) { $stack.Push($children[$i]) }
     }
 
     if ($badName) { throw 'a file name contains a character the manifest cannot represent' }

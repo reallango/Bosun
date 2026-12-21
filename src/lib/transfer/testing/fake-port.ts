@@ -55,6 +55,8 @@ export interface FakePortOptions {
   deleteMismatch?: string[];
   deletePartialFail?: string[];
   noSetMtime?: boolean;
+  /** Rows appended to every manifest, for a listing no real host produces (a duplicate name, a case clash). */
+  extraEntries?: TransferManifestEntry[];
   gates?: Partial<Record<'openDownload' | 'openUpload' | 'hash' | 'deleteVerified' | 'rename' | 'mkdir', Deferred>>;
 }
 
@@ -218,6 +220,7 @@ export class FakePort implements TransferPort {
       walk(root);
     }
     entries.sort((a, b) => a.rel.localeCompare(b.rel));
+    if (this.opts.extraEntries?.length) entries.push(...this.opts.extraEntries.map(e => ({ ...e })));
     return { root: this.native(root), kind: node.kind === 'file' ? 'file' : 'dir', entries, files, bytes, truncated: this.opts.truncated === true };
   }
 
