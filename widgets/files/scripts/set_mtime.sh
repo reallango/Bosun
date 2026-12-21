@@ -34,7 +34,8 @@ utc_stamp() {
 
 if ! touch_epoch -h && ! touch_epoch ''; then
   stamp=$(utc_stamp) || die "cannot set the modified time: this host's touch does not take an epoch"
-  priv touch -t "$stamp" -- "$src" || die "cannot set the modified time"
+  # touch -t reads the stamp in the host's own time zone, so the zone is pinned to UTC for this one call
+  priv env TZ=UTC touch -t "$stamp" -- "$src" || die "cannot set the modified time"
   [ "$(file_mtime "$src")" = "$modified" ] || die "cannot set the modified time"
 fi
 printf '{"ok":true,"path":%s,"modified":%s}\n' "$(json_str "$src")" "$modified"
