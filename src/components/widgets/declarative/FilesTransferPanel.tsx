@@ -234,7 +234,7 @@ function JobCard({ job, speed, nameOf, canDeleteSource, onCancel, onDeleteSource
   onDismiss: (id: string) => void;
 }) {
   const progress = transferProgressView(job);
-  const card: TransferResultCard | null = transferResultCard(job);
+  const card: TransferResultCard | null = transferResultCard(job, nameOf);
   const [cancelling, setCancelling] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<DeleteSourcePlan | null>(null);
@@ -309,6 +309,14 @@ function JobCard({ job, speed, nameOf, canDeleteSource, onCancel, onDeleteSource
           <IssueList label="Skipped" items={card.skipped} />
           <IssueList label="Failed" items={card.failed} />
           <IssueList label="Not deleted" items={[...card.deleteSkipped, ...card.deleteFailed]} />
+          {card.leftovers.length > 0 && (
+            <div>
+              <p className="font-medium">Left at the destination</p>
+              <ul className="list-disc space-y-0.5 pl-4 text-muted-foreground">
+                {card.leftovers.map(line => <li key={line} className="break-words">{line}</li>)}
+              </ul>
+            </div>
+          )}
           {card.warnings.length > 0 && (
             <div>
               <p className="font-medium">Warnings</p>

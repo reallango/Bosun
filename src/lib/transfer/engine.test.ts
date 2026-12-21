@@ -2,7 +2,7 @@ import { createHash } from 'crypto';
 import { describe, expect, it } from 'vitest';
 import { runTransferEngine } from './engine';
 import { deferred, FakePort, type FakePortOptions } from './testing/fake-port';
-import { DEFAULT_TRANSFER_LIMITS, type TransferLimits, type TransferRequest } from './types';
+import { DEFAULT_TRANSFER_LIMITS, type TransferLimits, type TransferRequest, type TransferResult } from './types';
 
 const LIMITS: TransferLimits = { ...DEFAULT_TRANSFER_LIMITS, maxBytes: 1_000_000, maxFiles: 1000, maxFileBytes: 1_000_000, streams: 2 };
 
@@ -23,7 +23,7 @@ function request(overrides: Partial<TransferRequest> = {}): TransferRequest {
   };
 }
 
-const run = (source: FakePort, destination: FakePort, overrides: Partial<TransferRequest> = {}, opts: { signal?: AbortSignal; limits?: TransferLimits; onProgress?: (p: { filesDone: number; bytesDone: number }) => void } = {}) =>
+const run = (source: FakePort, destination: FakePort, overrides: Partial<TransferRequest> = {}, opts: { signal?: AbortSignal; limits?: TransferLimits; onProgress?: (p: { filesDone: number; bytesDone: number }) => void; onResult?: (result: TransferResult) => void } = {}) =>
   runTransferEngine({
     jobId: 'job-1',
     request: request(overrides),
@@ -32,6 +32,7 @@ const run = (source: FakePort, destination: FakePort, overrides: Partial<Transfe
     limits: opts.limits ?? LIMITS,
     signal: opts.signal,
     onProgress: opts.onProgress,
+    onResult: opts.onResult,
   });
 
 async function waitFor(check: () => boolean, timeout = 2000): Promise<void> {
@@ -538,6 +539,54 @@ describe('cross-server transfer engine', () => {
     const outcome = await run(source, destination, { mode: 'copy', from: { serverId: 'source', path: '/data', jail: '/data' } });
     expect(outcome.status).toBe('done');
     expect(file(destination, '/dest/data/a.txt')).toBe('a');
+  });
+
+  it('names the staging folder on the job as soon as it is created, and forgets it once the copy lands', async () => {
+    const { source, destination } = pair({ initial: { '/data': { kind: 'dir' }, '/data/a.txt': 'a' } }, { initial: { '/dest': { kind: 'dir' } } });
+    const snapshots: TransferResult[] = [];
+    const outcome = await run(source, destination, {}, { onResult: result => snapshots.push(structuredClone(result)) });
+    expect(outcome.status).toBe('done');
+    const staging = '/dest/.bosun-transfer-job-1';
+    expect(snapshots.length).toBeGreaterThanOrEqual(1);
+    expect(snapshots[0].leftovers).toEqual([{ serverId: 'destination', path: staging, reason: expect.stringContaining('staging folder') }]);
+    expect(outcome.result.leftovers).toEqual([]);
+    expect(destination.nodes.has(staging)).toBe(false);
+  });
+
+  it('keeps the staging folder in the result when its cleanup could not remove every item', async () => {
+    const { source, destination } = pair(
+      { initial: { '/data': { kind: 'dir' }, '/data/a.txt': 'aaa', '/data/b.txt': 'bbb' } },
+      { initial: { '/dest': { kind: 'dir' } }, corruptUpload: ['a.txt'], deletePartialFail: ['a.txt'] },
+    );
+    const outcome = await run(source, destination);
+    const staging = '/dest/.bosun-transfer-job-1';
+    expect(outcome.status).toBe('failed');
+    expect(outcome.result.leftovers).toEqual([
+      { serverId: 'destination', path: staging, reason: '2 items could not be removed from the staging folder' },
+    ]);
+    expect(outcome.result.warnings.some(warning => warning.includes('the staging folder was not fully removed'))).toBe(true);
+    expect(destination.nodes.get(`${staging}/a.txt`)?.kind).toBe('file');
+  });
+
+  it('keeps the staging folder in the result when the delete itself fails', async () => {
+    const { source, destination } = pair(
+      { initial: { '/data': { kind: 'dir' }, '/data/a.txt': 'aaa' } },
+      { initial: { '/dest': { kind: 'dir' } }, corruptUpload: ['a.txt'], fail: { delete: true } },
+    );
+    const outcome = await run(source, destination);
+    const staging = '/dest/.bosun-transfer-job-1';
+    expect(outcome.status).toBe('failed');
+    expect(outcome.result.leftovers).toEqual([
+      { serverId: 'destination', path: staging, reason: 'the staging folder could not be removed: delete failed' },
+    ]);
+    expect(outcome.result.warnings.some(warning => warning.includes('the staging folder could not be removed'))).toBe(true);
+  });
+
+  it('leaves no leftover when a copy of a folder fails before the staging folder exists', async () => {
+    const { source, destination } = pair({ initial: { '/data': { kind: 'dir' }, '/data/a.txt': 'a' } }, { initial: { '/dest': { kind: 'dir' } }, fail: { mkdir: ['/dest/.bosun-transfer-job-1'] } });
+    const outcome = await run(source, destination);
+    expect(outcome.status).toBe('failed');
+    expect(outcome.result.leftovers).toEqual([]);
   });
 
   it('copies a folder that really is empty', async () => {

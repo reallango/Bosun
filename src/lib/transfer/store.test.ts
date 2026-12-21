@@ -95,6 +95,16 @@ class FakeDb implements TransferDb {
   }
 }
 
+/** A result with nothing in it, for the tests that only care about one field. */
+function interruptedShape(record: Awaited<ReturnType<ReturnType<typeof createTransferStore>['get']>>) {
+  return {
+    verified: false, copied: 0, moved: 0, deleted: [] as string[], verifiedRels: [] as string[], verifiedHashes: {} as Record<string, string>,
+    skipped: [], failed: [], sourceKept: true, sourceRoot: record?.from.path ?? '/data', destinationRoot: null,
+    bytesCopied: 0, filesTotal: 0, bytesTotal: 0, mtimeNotPreserved: [], mtimeNotPreservedCount: 0,
+    deleteSkipped: [], deleteFailed: [], warnings: [] as string[], reason: '',
+  };
+}
+
 const input = {
   ownerUserId: 'user-1',
   from: { serverId: 's1', path: '/data' },
@@ -127,6 +137,32 @@ describe('the transfer store', () => {
     expect(first?.result?.sourceKept).toBe(true);
     expect(first?.message).toContain('Interrupted');
     expect((await store.get(other.id))?.status).toBe('running');
+  });
+
+  it('keeps the staging folder recorded before the restart and names it in the interrupted result', async () => {
+    process.env.BOSUN_NODE_ID = 'node-a';
+    const db = new FakeDb();
+    const store = createTransferStore(db);
+    const job = await store.create(input, 1000);
+    await store.markRunning(job.id, 1001);
+    const record = (await store.get(job.id))!;
+    const staging = '/dest/.bosun-transfer-job-1';
+    // The engine stores the staging folder as soon as it creates it, long before the result is final.
+    await store.setResult(job.id, {
+      ...interruptedShape(record),
+      copied: 3,
+      leftovers: [{ serverId: 's2', path: staging, reason: 'the hidden staging folder of a copy that has not finished' }],
+    });
+
+    await store.recoverInterrupted('node-a', 2000);
+
+    const failed = await store.get(job.id);
+    expect(failed?.status).toBe('failed');
+    expect(failed?.result?.leftovers).toEqual([
+      { serverId: 's2', path: staging, reason: 'the hidden staging folder of a copy that has not finished' },
+    ]);
+    expect(failed?.result?.warnings).toContain(`A partial copy was left at ${staging} on s2; it is safe to delete`);
+    expect(failed?.message).toContain('Interrupted');
   });
 
   it('counts active transfers per server for the concurrency limit', async () => {

@@ -41,6 +41,11 @@ These are not best-effort; each one is covered by `src/lib/transfer/engine.test.
    folder and renamed to its final name only after every file verified. A failed or cancelled transfer
    removes its own staging data. An existing destination is never overwritten except under the
    `overwrite` policy, and then through the upload script's temp-file-then-rename.
+   The staging folder is recorded on the job (`result.leftovers: [{serverId, path, reason}]`) the moment
+   the engine creates it, and again whenever its cleanup fails, so a job that dies before it can write its
+   final result still names the folder. Nothing removes a leftover automatically: it holds unverified
+   bytes and a person decides. The result card shows
+   `A partial copy was left at <path> on <server>; it is safe to delete`.
 5. **Cancel stops both stream sessions, cleans staging, and leaves the source untouched.** Once the
    source deletion has started, cancellation is refused (`TOO_LATE`): stopping a verified delete
    half-way would be worse than finishing it.
@@ -184,9 +189,10 @@ Migration 42 (`cross_server_transfers`) adds `transfers` and three indexes:
   copy verified.
 
 At startup `src/instrumentation.ts` calls `recoverInterruptedTransfers()`. It marks every transfer this
-node was running as `failed` with `Interrupted: Bosun restarted ...; the source was not changed`. A
+node was running as `failed` with `Interrupted: Bosun restarted ...; the source was not changed`, keeps the
+`leftovers` already stored in the result, and adds the leftover sentence to the result's warnings. A
 transfer whose node stopped updating for ten minutes is marked `failed: lost contact` the next time the
-list is read.
+list is read, with the same leftover handling.
 
 ## Limits and defaults
 
@@ -240,11 +246,12 @@ as `skipped: read-only`; the transfer contract has no force flag.
 ## Tests
 
 - `src/lib/transfer/engine.test.ts` — every safety rule, copy/move, folder staging, links, name
-  pre-flight, case collisions, limits, mtime, and cancel at each stage.
+  pre-flight, case collisions, limits, mtime, cancel at each stage, and the staging folder recorded as a
+  leftover (as soon as it is created, and when its cleanup fails).
 - `src/lib/transfer/relay.test.ts` — real Node streams: backpressure, a 2 GiB counting stream, abort
   propagation to both sessions, short streams, sink errors, and the in-flight SHA-256.
-- `src/lib/transfer/store.test.ts` — node-restart recovery, concurrency counts, cross-node cancel, stale
-  expiry.
+- `src/lib/transfer/store.test.ts` — node-restart recovery (including a recorded staging folder kept and
+  named), concurrency counts, cross-node cancel, stale expiry.
 - `src/lib/transfer/runner.test.ts` — both-server audits (no contents), delete-source scopes, too-late
   cancel, interrupted recovery.
 - `src/app/api/transfers/route.test.ts` — permission denials on both sides, same server, limits,

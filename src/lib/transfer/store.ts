@@ -8,6 +8,7 @@
 import crypto from 'crypto';
 import os from 'os';
 import { rqlite } from '@/lib/db/rqlite-client';
+import { leftoverText } from './types';
 import type {
   TransferConflict, TransferJobRecord, TransferManifest, TransferMode, TransferProgress, TransferResult, TransferStatus,
 } from './types';
@@ -229,6 +230,8 @@ export function createTransferStore(db: TransferDb = rqlite): TransferStore {
 
 function interruptedResult(row: TransferJobRecord, why: string): TransferResult {
   const reason = `Interrupted: ${why}; the source was not changed`;
+  // The staging folder was stored the moment the engine created it, so a restart can still name the partial copy.
+  const leftovers = row.result?.leftovers ?? [];
   return {
     verified: false,
     copied: 0,
@@ -248,7 +251,8 @@ function interruptedResult(row: TransferJobRecord, why: string): TransferResult 
     mtimeNotPreservedCount: 0,
     deleteSkipped: [],
     deleteFailed: [],
-    warnings: [why],
+    warnings: [why, ...leftovers.map(leftover => leftoverText(leftover))],
+    leftovers,
     reason,
   };
 }

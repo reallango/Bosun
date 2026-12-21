@@ -3,6 +3,7 @@
  * finished job reads, and when the explicit source delete may be offered. Kept apart from React so every wording rule is
  * testable; nothing here talks to the API or reads a file.
  */
+import { LEFTOVER_TEXT_PREFIX, leftoverText } from '@/lib/transfer/types';
 import type {
   TransferConflict, TransferIssue, TransferMode, TransferProgress, TransferResult, TransferStatus,
 } from '@/lib/transfer/types';
@@ -249,6 +250,8 @@ export interface TransferResultCard {
   skipped: TransferIssue[];
   failed: TransferIssue[];
   warnings: string[];
+  /** "A partial copy was left at <path> on <server>; it is safe to delete", one per folder the job left behind. */
+  leftovers: string[];
   deleted: string[];
   deleteSkipped: Array<{ rel: string; reason: string }>;
   deleteFailed: Array<{ rel: string; reason: string }>;
@@ -259,8 +262,11 @@ export interface TransferResultCard {
 
 const relName = (rel: string) => (rel === '' ? 'the source itself' : rel);
 
-/** How a finished job reads: counts, what was skipped or failed and why, and what happened to a move's source. */
-export function transferResultCard(job: TransferView): TransferResultCard | null {
+/**
+ * How a finished job reads: counts, what was skipped or failed and why, what happened to a move's source, and which
+ * folders it left at the destination. `nameOf` names the server a leftover is on; without it the server id is shown.
+ */
+export function transferResultCard(job: TransferView, nameOf?: (serverId: string) => string | null | undefined): TransferResultCard | null {
   if (isActiveTransfer(job.status) || !job.result) return null;
   const result = job.result;
   const move = job.mode === 'move';
@@ -278,7 +284,9 @@ export function transferResultCard(job: TransferView): TransferResultCard | null
   if (job.status === 'cancelled') summary.push('The transfer was cancelled before it finished; the source was not changed by the cancellation.');
   if (job.status === 'failed' && !result.verified) summary.push('The copy did not pass verification, so the original stays.');
 
-  const warnings = [...result.warnings];
+  // A stored leftover sentence is rebuilt here so it can name the server; drop the stored copy to avoid saying it twice.
+  const leftovers = (result.leftovers ?? []).map(leftover => leftoverText(leftover, nameOf?.(leftover.serverId)));
+  const warnings = result.warnings.filter(warning => !warning.startsWith(LEFTOVER_TEXT_PREFIX));
   if (result.mtimeNotPreservedCount > 0) {
     const names = result.mtimeNotPreserved.slice(0, 5).map(relName).join(', ');
     warnings.push(`The modified time could not be preserved for ${plural(result.mtimeNotPreservedCount, 'file')}${names ? `: ${names}${result.mtimeNotPreservedCount > 5 ? ', and more' : ''}` : ''}.`);
@@ -303,6 +311,7 @@ export function transferResultCard(job: TransferView): TransferResultCard | null
     skipped: result.skipped,
     failed: result.failed,
     warnings,
+    leftovers,
     deleted: result.deleted,
     deleteSkipped: result.deleteSkipped,
     deleteFailed: result.deleteFailed,

@@ -255,6 +255,37 @@ describe('the result card', () => {
     expect(card.deleteSource?.scope).toBe('verified');
   });
 
+  it('says where a partial copy was left, with the server name and no automatic deletion', () => {
+    const leftovers = [{ serverId: 's2', path: '/backups/.bosun-transfer-job-1', reason: 'the hidden staging folder of a copy that has not finished' }];
+    const card = transferResultCard(
+      job({
+        status: 'failed', phase: 'failed',
+        result: result({ verified: false, copied: 1, warnings: ['Bosun restarted before the transfer finished', 'A partial copy was left at /backups/.bosun-transfer-job-1 on s2; it is safe to delete'], leftovers }),
+      }),
+      serverId => (serverId === 's2' ? 'Backup box' : 'unknown'),
+    )!;
+    expect(card.leftovers).toEqual(['A partial copy was left at /backups/.bosun-transfer-job-1 on Backup box; it is safe to delete']);
+    // The stored sentence (which could only name the id) is replaced by the one that names the server, never repeated.
+    expect(card.warnings).toEqual(['Bosun restarted before the transfer finished']);
+    expect(card.tone).toBe('error');
+    expect(card.deleteSource).toBeNull();
+    expect([card.title, ...card.summary, ...card.warnings, ...card.leftovers].join(' ')).not.toMatch(/remov(?:e|ed|ing) it|delete it automatically/i);
+  });
+
+  it('names the server id when the caller cannot resolve a name', () => {
+    const card = transferResultCard(job({
+      status: 'failed',
+      result: result({ verified: false, leftovers: [{ serverId: 's2', path: '/backups/.bosun-transfer-job-1', reason: 'cleanup failed' }] }),
+    }))!;
+    expect(card.leftovers).toEqual(['A partial copy was left at /backups/.bosun-transfer-job-1 on s2; it is safe to delete']);
+  });
+
+  it('shows no leftover section for a job that left nothing behind', () => {
+    const card = transferResultCard(job({ status: 'done', result: result() }))!;
+    expect(card.leftovers).toEqual([]);
+    expect(card.tone).toBe('success');
+  });
+
   it('has no card while the job runs', () => {
     expect(transferResultCard(job())).toBeNull();
   });

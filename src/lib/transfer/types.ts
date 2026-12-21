@@ -151,6 +151,25 @@ export interface TransferIssue {
   stage?: 'copy' | 'verify' | 'delete';
 }
 
+/**
+ * A folder the engine created at the destination and did not remove: a copy that stopped (a restart, a lost node, a
+ * failed cleanup) leaves the hidden staging folder behind. It holds verified and unverified bytes, so nothing deletes it
+ * automatically; the result names it so a person can. `serverId` is the destination server.
+ */
+export interface TransferLeftover {
+  serverId: string;
+  path: string;
+  reason: string;
+}
+
+/** Every leftover sentence starts with this, so a surface can recognise one it already printed. */
+export const LEFTOVER_TEXT_PREFIX = 'A partial copy was left at ';
+
+/** The one sentence every surface shows for a leftover; `<server>` is the name when known, else the server id. */
+export function leftoverText(leftover: TransferLeftover, serverName?: string | null): string {
+  return `${LEFTOVER_TEXT_PREFIX}${leftover.path} on ${serverName || leftover.serverId}; it is safe to delete`;
+}
+
 export interface TransferResult {
   /** Every manifest file was copied and all three hashes agreed, and a folder was renamed into place. */
   verified: boolean;
@@ -178,6 +197,8 @@ export interface TransferResult {
   deleteSkipped: Array<{ rel: string; reason: string }>;
   deleteFailed: Array<{ rel: string; reason: string }>;
   warnings: string[];
+  /** Folders this job created at the destination and left behind. Empty when nothing was left. */
+  leftovers?: TransferLeftover[];
   /** The final message, also stored in the job row. */
   reason: string;
   /** Set when a manual delete-source action has changed the source. */

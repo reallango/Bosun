@@ -173,6 +173,9 @@ export async function runTransferJob(id: string, opts: RunTransferOptions = {}):
       onProgress: progress => { lastProgress = progress; pending = progress; queueFlush(); },
       onPhase: phase => { currentPhase = phase; void deps.store.setPhase(id, phase, deps.now()).catch(() => undefined); },
       onManifest: manifest => deps.store.setManifest(id, manifest),
+      // Store the staging folder as soon as the engine creates it: if this process dies mid-copy, the job row is the only
+      // place that still knows where the partial copy is.
+      onResult: result => deps.store.setResult(id, result).catch(() => undefined),
     });
   } catch (err) {
     const result = newTransferResult(record);

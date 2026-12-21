@@ -127,6 +127,26 @@ describe('the transfer panel', () => {
     expect(host.textContent).toContain('Delete the source myself…');
   });
 
+  it('shows where a partial copy was left behind, with the server name, and offers no cleanup', async () => {
+    await render(createElement(FilesTransferPanel, {
+      jobs: [job({
+        status: 'failed', phase: 'failed', message: 'Interrupted: Bosun restarted before the transfer finished; the source was not changed',
+        result: result({
+          verified: false, copied: 1,
+          warnings: ['Bosun restarted before the transfer finished', 'A partial copy was left at /backups/.bosun-transfer-job-1 on s2; it is safe to delete'],
+          leftovers: [{ serverId: 's2', path: '/backups/.bosun-transfer-job-1', reason: 'the hidden staging folder of a copy that has not finished' }],
+        }),
+      })],
+      nameOf, onCancel: vi.fn(), onDeleteSource: vi.fn(), onDismiss: vi.fn(),
+    }));
+    expect(host.textContent).toContain('Left at the destination');
+    expect(host.textContent).toContain('A partial copy was left at /backups/.bosun-transfer-job-1 on Backup; it is safe to delete');
+    expect(host.textContent).toContain('Interrupted: Bosun restarted before the transfer finished');
+    // Said once, not twice: the stored sentence that could only name the server id is not repeated.
+    expect(host.textContent?.match(/A partial copy was left at /g)).toHaveLength(1);
+    expect(host.textContent).not.toMatch(/clean up|delete the leftover|remove it/i);
+  });
+
   it('shows a move that kept its source with the exact statement and the not-deleted reasons', async () => {
     await render(createElement(FilesTransferPanel, {
       jobs: [job({

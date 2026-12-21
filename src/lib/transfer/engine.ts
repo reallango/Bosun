@@ -13,7 +13,8 @@ import { destinationProblems, stagingNameFor, uniqueName } from './names';
 import {
   TransferCancelled, TransferFatalError, TransferFileError, TransferPreflightError,
   type TransferFileRef, type TransferLimits, type TransferManifest,
-  type TransferManifestEntry, type TransferPort, type TransferProgress, type TransferRequest, type TransferResult,
+  type TransferLeftover, type TransferManifestEntry, type TransferPort, type TransferProgress, type TransferRequest,
+  type TransferResult,
 } from './types';
 
 export interface TransferEngineOptions {
@@ -26,6 +27,11 @@ export interface TransferEngineOptions {
   onProgress?: (progress: TransferProgress) => void;
   onPhase?: (phase: 'running' | 'verifying' | 'deleting') => void;
   onManifest?: (manifest: TransferManifest) => void | Promise<void>;
+  /**
+   * Called whenever the result changes outside progress: today, when a staging folder is recorded as left behind or when
+   * one is removed. The runner stores it, so a restart mid-copy still knows which folder to name.
+   */
+  onResult?: (result: TransferResult) => void | Promise<void>;
 }
 
 export interface TransferOutcome {
@@ -81,8 +87,43 @@ export function newTransferResult(request: TransferRequest): TransferResult {
     deleteSkipped: [],
     deleteFailed: [],
     warnings: [],
+    leftovers: [],
     reason: '',
   };
+}
+
+/**
+ * Record a folder this job created at the destination and did not remove, and store it at once: a process that dies
+ * before the job finishes never gets to write its final result, so the job row has to know about the folder already.
+ */
+async function noteLeftover(state: EngineState, leftover: TransferLeftover): Promise<void> {
+  const list = state.result.leftovers ?? (state.result.leftovers = []);
+  const existing = list.find(l => l.serverId === leftover.serverId && l.path === leftover.path);
+  if (existing) {
+    if (existing.reason === leftover.reason) return;
+    existing.reason = leftover.reason;
+  } else {
+    list.push(leftover);
+  }
+  await persistResult(state);
+}
+
+/** The folder is gone (cleaned up, or renamed into place): forget it. */
+async function clearLeftover(state: EngineState, serverId: string, path: string): Promise<void> {
+  const list = state.result.leftovers;
+  if (!list?.length) return;
+  const kept = list.filter(l => !(l.serverId === serverId && l.path === path));
+  if (kept.length === list.length) return;
+  state.result.leftovers = kept;
+  await persistResult(state);
+}
+
+async function persistResult(state: EngineState): Promise<void> {
+  try {
+    await state.opts.onResult?.(state.result);
+  } catch {
+    // Storing an intermediate result is a convenience; a failure there must never fail the transfer itself.
+  }
 }
 
 function emitProgress(state: EngineState): void {
@@ -379,6 +420,11 @@ async function copyFolder(state: EngineState, info: PreflightInfo): Promise<void
     throw new TransferPreflightError([`the staging folder "${staging}" already exists; nothing was copied`]);
   }
   await destination.mkdir(staging, request.to.jail);
+  await noteLeftover(state, {
+    serverId: request.to.serverId,
+    path: staging,
+    reason: 'the hidden staging folder of a copy that has not finished',
+  });
 
   const dirs = info.manifest.entries.filter(e => e.kind === 'dir').sort((a, b) => depth(a.rel) - depth(b.rel));
   try {
@@ -457,6 +503,7 @@ async function copyFolder(state: EngineState, info: PreflightInfo): Promise<void
   }
   state.result.verified = true;
   state.result.destinationRoot = info.targetPath;
+  await clearLeftover(state, request.to.serverId, staging);
 }
 
 async function copyFile(state: EngineState, info: PreflightInfo): Promise<void> {
@@ -665,9 +712,21 @@ async function cleanupStaging(state: EngineState, staging: string, created: Arra
     if (result.failed.length || result.skipped.length) {
       const left = result.failed.length + result.skipped.length;
       state.result.warnings.push(`the staging folder was not fully removed (${left} item${left === 1 ? '' : 's'} left under ${staging})`);
+      await noteLeftover(state, {
+        serverId: request.to.serverId,
+        path: staging,
+        reason: `${left} item${left === 1 ? '' : 's'} could not be removed from the staging folder`,
+      });
+    } else {
+      await clearLeftover(state, request.to.serverId, staging);
     }
   } catch (err) {
     state.result.warnings.push(`the staging folder could not be removed: ${messageOf(err)}`);
+    await noteLeftover(state, {
+      serverId: request.to.serverId,
+      path: staging,
+      reason: `the staging folder could not be removed: ${messageOf(err)}`,
+    });
   }
 }
 

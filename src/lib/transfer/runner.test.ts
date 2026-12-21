@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { AuditActions, type AuditLogEntry } from '@/lib/audit/logger';
 import { cancelTransfer, deleteTransferSource, DeleteSourceError, recoverInterruptedTransfers, runTransferJob } from './runner';
-import { FakePort } from './testing/fake-port';
+import { deferred, FakePort } from './testing/fake-port';
 import { MemoryTransferStore, transferRecord } from './testing/fake-store';
 import { DEFAULT_TRANSFER_LIMITS, type TransferLimits, type TransferResult } from './types';
 
@@ -133,6 +133,26 @@ describe('the transfer runner', () => {
     const store = new MemoryTransferStore();
     const record = store.add(transferRecord({ status: 'deleting' }));
     expect(await cancelTransfer(record.id, { deps: { store } })).toEqual({ ok: false, reason: 'too-late' });
+  });
+
+  it('stores the staging folder on the job while the copy runs, so a restart can name it', async () => {
+    const gate = deferred();
+    const source = new FakePort({ serverId: 'source', initial: { '/data': { kind: 'dir' }, '/data/a.txt': 'a' } });
+    const destination = new FakePort({ serverId: 'destination', initial: { '/dest': { kind: 'dir' } }, gates: { openUpload: gate } });
+    const store = new MemoryTransferStore();
+    const record = store.add(transferRecord());
+    const audits: AuditLogEntry[] = [];
+    const running = runTransferJob(record.id, { deps: deps(store, source, destination, audits) });
+    let mid: TransferResult | null = null;
+    for (let i = 0; i < 200 && !mid; i += 1) {
+      const row = await store.get(record.id);
+      if (row?.result?.leftovers?.length) mid = row.result;
+      else await new Promise(resolve => setTimeout(resolve, 1));
+    }
+    expect(mid?.leftovers).toEqual([{ serverId: 'destination', path: `/dest/.bosun-transfer-${record.id}`, reason: expect.stringContaining('staging folder') }]);
+    gate.resolve();
+    await running;
+    expect((await store.get(record.id))?.result?.leftovers).toEqual([]);
   });
 
   it('recovers interrupted transfers through the store', async () => {
