@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "files",
   "name": "File Manager",
-  "version": "1.4.1",
+  "version": "1.4.2",
   "description": "Browse, preview, edit, upload, download, copy, move, rename, delete and archive files on a server over its SSH connection, with a folder jail and a permission for every change.",
   "author": "Bosun",
   "requires": {
@@ -2856,7 +2856,11 @@
               "base": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "files": {
@@ -2874,7 +2878,11 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
@@ -2901,7 +2909,11 @@
               "base": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "files": {
@@ -2919,7 +2931,11 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
@@ -5253,26 +5269,38 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true,
                 "default": "/"
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
             "files": {
               "linux": "scripts/tree.sh",
-              "freebsd": "scripts/tree.sh"
+              "freebsd": "scripts/tree.sh",
+              "windows": "scripts/tree.ps1"
             }
           },
           "tree_service": {
@@ -5284,26 +5312,38 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true,
                 "default": "/"
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
             "files": {
               "linux": "scripts/tree.sh",
-              "freebsd": "scripts/tree.sh"
+              "freebsd": "scripts/tree.sh",
+              "windows": "scripts/tree.ps1"
             }
           },
           "hash": {
@@ -5315,25 +5355,37 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
             "files": {
               "linux": "scripts/hash.sh",
-              "freebsd": "scripts/hash.sh"
+              "freebsd": "scripts/hash.sh",
+              "windows": "scripts/hash.ps1"
             }
           },
           "hash_service": {
@@ -5345,25 +5397,37 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
             "files": {
               "linux": "scripts/hash.sh",
-              "freebsd": "scripts/hash.sh"
+              "freebsd": "scripts/hash.sh",
+              "windows": "scripts/hash.ps1"
             }
           },
           "delete_verified": {
@@ -5375,13 +5439,20 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
               "base": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "files": {
@@ -5399,13 +5470,18 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
             "files": {
               "linux": "scripts/delete_verified.sh",
-              "freebsd": "scripts/delete_verified.sh"
+              "freebsd": "scripts/delete_verified.sh",
+              "windows": "scripts/delete_verified.ps1"
             }
           },
           "delete_verified_service": {
@@ -5417,13 +5493,20 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
               "base": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "files": {
@@ -5441,13 +5524,18 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
             "files": {
               "linux": "scripts/delete_verified.sh",
-              "freebsd": "scripts/delete_verified.sh"
+              "freebsd": "scripts/delete_verified.sh",
+              "windows": "scripts/delete_verified.ps1"
             }
           }
         },

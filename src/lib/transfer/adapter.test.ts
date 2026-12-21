@@ -2,7 +2,8 @@ import { describe, expect, it } from 'vitest';
 import fs from 'fs';
 import path from 'path';
 import {
-  chunkDeleteLines, decodeRelB64, deleteFileLine, encodeDeleteRel, parseDeleteResult, parseHashResult, parseTreeManifest,
+  chunkDeleteLines, decodeRelB64, deleteFileLine, encodeDeleteRel, nativeBaseName, nativeDir, nativeDirName, nativeJoin,
+  parseDeleteResult, parseHashResult, parseTreeManifest,
 } from './adapter';
 import type { TransferFileRef, TransferManifest } from './types';
 
@@ -154,5 +155,95 @@ describe('the File Manager transfer adapter encodes the delete parameter', () =>
       const encoded = encodeDeleteRel(rel);
       expect(encoded === '-' ? '' : decodeRelB64(encoded)).toBe(rel);
     }
+  });
+});
+
+describe('the File Manager transfer adapter builds native paths for both families', () => {
+  it('joins a /-separated rel onto a Windows destination as one C:\\ path', () => {
+    expect(nativeJoin('C:\\Backups', 'sub/deep/a.txt', '\\')).toBe('C:\\Backups\\sub\\deep\\a.txt');
+    expect(nativeJoin('C:\\Backups\\', 'sub/a.txt', '\\')).toBe('C:\\Backups\\sub\\a.txt');
+    expect(nativeJoin('C:\\', 'a.txt', '\\')).toBe('C:\\a.txt');
+    expect(nativeJoin('C:\\Backups', '', '\\')).toBe('C:\\Backups');
+    // A destination typed with forward slashes (the manifest allows it) becomes one native string, never a C:/x\y path.
+    expect(nativeJoin('C:/Backups', 'sub/a.txt', '\\')).toBe('C:\\Backups\\sub\\a.txt');
+    expect(nativeJoin('C:/', 'a.txt', '\\')).toBe('C:\\a.txt');
+  });
+
+  it('leaves a POSIX destination alone, where a backslash is part of a name', () => {
+    expect(nativeJoin('/dest', 'sub/a.txt', '/')).toBe('/dest/sub/a.txt');
+    expect(nativeJoin('/', 'a.txt', '/')).toBe('/a.txt');
+    expect(nativeJoin('/dest/', 'a.txt', '/')).toBe('/dest/a.txt');
+    expect(nativeJoin('/dest', 'a\\b', '/')).toBe('/dest/a\\b');
+    expect(nativeDir('/dest', '/')).toBe('/dest');
+  });
+
+  it('takes a Windows parent and leaf apart, including a drive root', () => {
+    expect(nativeDirName('C:\\Backups\\folder\\a.txt', '\\')).toBe('C:\\Backups\\folder');
+    expect(nativeDirName('C:/Backups/folder/a.txt', '\\')).toBe('C:\\Backups\\folder');
+    expect(nativeDirName('C:\\a.txt', '\\')).toBe('C:\\');
+    expect(nativeDirName('C:\\', '\\')).toBe('C:\\');
+    expect(nativeDirName('C:\\Backups', '\\')).toBe('C:\\');
+    expect(nativeBaseName('C:\\Backups\\folder')).toBe('folder');
+    expect(nativeBaseName('C:\\Backups\\folder\\')).toBe('folder');
+    expect(nativeBaseName('C:\\')).toBe('');
+    expect(nativeBaseName('C:\\a.txt')).toBe('a.txt');
+  });
+
+  it('takes a POSIX parent and leaf apart', () => {
+    expect(nativeDirName('/dest/folder/a.txt', '/')).toBe('/dest/folder');
+    expect(nativeDirName('/a.txt', '/')).toBe('/');
+    expect(nativeDirName('/', '/')).toBe('/');
+    expect(nativeBaseName('/dest/folder')).toBe('folder');
+    expect(nativeBaseName('/')).toBe('');
+  });
+});
+
+describe('the Windows transfer scripts speak the same JSON as the POSIX ones', () => {
+  it('decodes a Windows tree with /-separated rels, a junction and an unreadable folder', () => {
+    const m = manifest('tree-windows.json');
+    expect(m.root).toBe('C:\\Users\\bosun-user\\fm');
+    expect(m.kind).toBe('dir');
+    expect(m.truncated).toBe(false);
+    const by = Object.fromEntries(m.entries.map(e => [e.rel, e.kind]));
+    expect(by).toMatchObject({
+      'docs': 'dir',
+      'docs/deep': 'dir',
+      'docs/deep/note.md': 'file',
+      'docs/notes.txt': 'file',
+      'empty': 'dir',
+      'locked': 'dir',
+      'report [1] $x.txt': 'file',
+      'space name.txt': 'file',
+      ' leading.txt': 'file',
+      'ünïcode.txt': 'file',
+      'docs-link': 'link',
+    });
+    // The rel is '/'-separated even on Windows; only the port's join() maps it to '\'.
+    for (const entry of m.entries) expect(entry.rel).not.toContain('\\');
+    expect(m.entries.find(e => e.rel === 'locked')?.unreadable).toBe(true);
+    expect(m.files).toBe(6);
+    expect(m.bytes).toBe(28);
+    expect(nativeJoin(m.root, 'docs/deep/note.md', '\\')).toBe('C:\\Users\\bosun-user\\fm\\docs\\deep\\note.md');
+  });
+
+  it('reports a Windows junction root as one link entry at rel ""', () => {
+    const m = manifest('tree-windows-link.json');
+    expect(m.root).toBe('C:\\Users\\bosun-user\\fm\\docs-link');
+    expect(m.entries).toEqual([expect.objectContaining({ rel: '', kind: 'link' })]);
+  });
+
+  it('reads a Windows hash result', () => {
+    expect(parseHashResult(fixture('hash-windows.json'))).toMatchObject({
+      size: 4096,
+      sha256: 'ad7facb2586fc6e966c004d7d1d16b024f5805ff7cb47c7a85dabd8b48892ca7',
+    });
+  });
+
+  it('decodes a Windows verified delete, including a read-only file and a link in the path', () => {
+    const result = parseDeleteResult(fixture('delete-windows.json'));
+    expect(result.deleted).toContain('docs/deep/note.md');
+    expect(result.deleted).toContain(' leading.txt');
+    expect(result.skipped).toContainEqual({ rel: 'readonly.txt', reason: 'read-only' });
+    expect(result.failed).toContainEqual({ rel: 'locked/deep.txt', reason: 'a folder in the path is now a symbolic link' });
   });
 });
