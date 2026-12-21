@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { visible, visibleBadges, coerceParam, actionApplies, formInitial, formParams, selectParams, selectCurrent, text, jobHeadline, JOB_ACTIVE, tabCount, activeTabId, tabQueryKey, setActiveTabParam, layoutRows, primaryToolbarEntry, confirmTemplateContext, type PublicActionLike } from './layout';
+import { visible, visibleBadges, coerceParam, actionApplies, formInitial, formParams, selectParams, selectCurrent, text, jobHeadline, JOB_ACTIVE, tabCount, activeTabId, tabQueryKey, setActiveTabParam, layoutRows, primaryToolbarEntry, confirmTemplateContext, viewPlatform, type PublicActionLike } from './layout';
 import { fillTemplate } from './spec';
 import type { Block, FormField } from './spec-v2';
 
@@ -19,6 +19,15 @@ describe('visibility', () => {
     expect(visible({ when: { field: 'state.install.kind', equals: 'service' } }, ctx)).toBe(false);
     expect(visible({ when: { field: 'lookups.latest', newerThan: 'state.install.version' } }, ctx)).toBe(true);
     expect(visible({ when: { all: [{ field: 'server.platform', equals: 'linux' }, { not: { field: 'data.n', gt: 5 } }] } }, ctx)).toBe(true);
+  });
+  it('switches a block or field on the host platform family and id', () => {
+    const powershell = { ...ctx, platform: { id: 'windows', family: 'powershell' as const } };
+    const posix = { ...ctx, platform: { id: 'linux', family: 'posix' as const } };
+    expect(visible({ when: { field: 'platform.family', equals: 'powershell' } }, powershell)).toBe(true);
+    expect(visible({ when: { field: 'platform.family', equals: 'powershell' } }, posix)).toBe(false);
+    expect(visible({ when: { field: 'platform.id', equals: 'linux' } }, posix)).toBe(true);
+    // A context without the field (an older data payload) is simply false, never an error.
+    expect(visible({ when: { field: 'platform.family', equals: 'powershell' } }, ctx)).toBe(false);
   });
   it('filters badges by their own conditions', () => {
     const badges = [
@@ -174,5 +183,16 @@ describe('text and jobs', () => {
     expect(JOB_ACTIVE(j())).toBe(true);
     expect(JOB_ACTIVE(j({ status: 'success' }))).toBe(false);
     expect(JOB_ACTIVE(null)).toBe(false);
+  });
+});
+
+
+describe('the platform view-context field', () => {
+  it('reads the server payload and defaults the family to posix', () => {
+    expect(viewPlatform({ platform: 'windows', family: 'powershell' })).toEqual({ id: 'windows', family: 'powershell' });
+    expect(viewPlatform({ platform: 'linux', family: 'posix' })).toEqual({ id: 'linux', family: 'posix' });
+    expect(viewPlatform({ platform: 'windows' })).toEqual({ id: 'windows', family: 'posix' });
+    expect(viewPlatform({})).toBeUndefined();
+    expect(viewPlatform(undefined)).toBeUndefined();
   });
 });

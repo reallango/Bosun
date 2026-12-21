@@ -29,8 +29,8 @@ export function quotePs(v: string): string {
 }
 
 /** Validate caller-supplied params against an action's declarations. Unknown params are rejected. */
-export function validateParams(action: Pick<ActionSpec, 'params'>, input: unknown): Record<string, string> {
-  return validateParamValues(action.params, input);
+export function validateParams(action: Pick<ActionSpec, 'params'>, input: unknown, platform?: PlatformId | null): Record<string, string> {
+  return validateParamValues(action.params, input, platform ?? undefined);
 }
 
 /** Fill the placeholders of a command template with already-validated values, quoted for the platform. */

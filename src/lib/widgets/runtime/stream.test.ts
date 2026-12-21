@@ -4,7 +4,9 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { DEFAULT_STREAM_MAX_BYTES, MAX_STREAM_BYTES, validateWidgetSpec } from './spec';
-import { buildStreamInvocation } from './script-run';
+import {
+  buildStreamInvocation, MAX_STREAM_SCRIPT_BYTES, MAX_STREAM_SCRIPT_BYTES_PS, quotePs, STREAM_PS_BOOTSTRAP, STREAM_PS_COMMAND,
+} from './script-run';
 import { contentDisposition, nameHint, parseStreamError, parseStreamHeader, streamContentType, streamCsp, streamErrorStatus } from './stream';
 
 const perms = ['files.view', 'files.read', 'files.write'];
@@ -55,7 +57,7 @@ describe('stream action validation', () => {
     expect(r.value.actions[0].stream).toEqual({ script: 'upload', maxBytes: 1024, timeoutSec: 60, type: 'image/png' });
   });
 
-  it('refuses a stream action whose script has a PowerShell file', () => {
+  it('accepts a stream action whose script has a POSIX and a PowerShell file', () => {
     const r = validateWidgetSpec({
       version: 2,
       data: { source: 'command', as: 'shell', parse: 'json', script: 'list', permission: 'files.view' },
@@ -66,8 +68,21 @@ describe('stream action validation', () => {
       },
       actions: [{ id: 'get', label: 'Download', permission: 'files.read', kind: 'download', params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$' } }, stream: { script: 'download' } }],
     }, perms);
-    expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.error).toMatch(/POSIX only/);
+    expect(r.ok, r.ok ? '' : r.error).toBe(true);
+  });
+
+  it('accepts a stream action whose script has only a PowerShell file', () => {
+    const r = validateWidgetSpec({
+      version: 2,
+      data: { source: 'command', as: 'shell', parse: 'json', script: 'list', permission: 'files.view' },
+      view: { type: 'layout', blocks: [{ type: 'text', text: 'hi' }] },
+      scripts: {
+        download: { as: 'shell', files: { windows: 'scripts/download.ps1' }, params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$' } } },
+        list: { as: 'shell', files: { linux: 'scripts/list.sh' }, params: {} },
+      },
+      actions: [{ id: 'get', label: 'Download', permission: 'files.read', kind: 'download', params: { path: { type: 'string', maxLength: 4096, pattern: '^[^\\x00]*$' } }, stream: { script: 'download' } }],
+    }, perms);
+    expect(r.ok, r.ok ? '' : r.error).toBe(true);
   });
 
   it('refuses a multi-line text parameter, which would need stdin', () => {
@@ -216,6 +231,76 @@ describe.skipIf(!hasSh)('the launcher keeps stdin free', () => {
     const r = run('#!/bin/sh\nexit 7\n', {}, '');
     expect(r.status).toBe(7);
     expect(r.leftovers).toEqual([]);
+  });
+});
+
+describe('the Windows stream launcher', () => {
+  const jobId = '00000000-0000-4000-8000-000000000002';
+  const bodyOf = (prefix: Buffer) => {
+    const nl = prefix.indexOf(10);
+    return { lengthText: prefix.subarray(0, nl).toString('utf8'), body: prefix.subarray(nl + 1) };
+  };
+
+  it('keeps the bootstrap below the command-line limit and uses the handle-based stdio', () => {
+    expect(STREAM_PS_COMMAND.length).toBeLessThan(4000);
+    expect(STREAM_PS_COMMAND).toContain('-EncodedCommand');
+    expect(STREAM_PS_BOOTSTRAP).not.toContain('OpenStandardInput');
+    expect(STREAM_PS_BOOTSTRAP).not.toContain('OpenStandardOutput');
+    expect(STREAM_PS_BOOTSTRAP).toContain('GetStdHandle(-10)');
+    expect(STREAM_PS_BOOTSTRAP).toContain('GetStdHandle(-11)');
+    expect(STREAM_PS_BOOTSTRAP).toContain('Set-BosunBodyStarted');
+    expect(STREAM_PS_BOOTSTRAP).toContain('$script:BosunBodyStarted');
+    expect(STREAM_PS_BOOTSTRAP).toContain('finally');
+    const encoded = STREAM_PS_COMMAND.split(' ').pop() as string;
+    expect(Buffer.from(encoded, 'base64').toString('utf16le')).toBe(STREAM_PS_BOOTSTRAP);
+  });
+
+  it('frames the script as a UTF-8 byte length, a newline, then the bytes', () => {
+    const script = "Write-Output 'héllo €'\n";
+    const inv = buildStreamInvocation('windows', script, { path: 'C:\\x' }, { jobId });
+    expect(inv.command).toBe(STREAM_PS_COMMAND);
+    expect(inv.stdinPrefix).toBeInstanceOf(Buffer);
+    const { lengthText, body } = bodyOf(inv.stdinPrefix as Buffer);
+    expect(Number(lengthText)).toBe(body.length);
+    // "é" adds one byte and "€" adds two: the length is bytes, not characters.
+    expect(body.length - body.toString('utf8').length).toBe(3);
+    const text = body.toString('utf8');
+    expect(text).toContain("$env:BOSUN_PARAM_path = 'C:\\x'");
+    expect(text).toContain(`bosun-job-${jobId}.pid`);
+    expect(text.endsWith(script)).toBe(true);
+  });
+
+  it('passes hostile parameter values through quotePs, never as code', () => {
+    const value = `a'b"c$d\`e €`;
+    const inv = buildStreamInvocation('windows', 'Write-Output 1\n', { name: value }, { jobId });
+    const text = bodyOf(inv.stdinPrefix as Buffer).body.toString('utf8');
+    expect(quotePs(value)).toContain("''");
+    expect(text).toContain(`$env:BOSUN_PARAM_name = ${quotePs(value)}`);
+    expect(text).toContain("a''b");
+  });
+
+  it('adds the declared upload size and the pid file the cancel path reads', () => {
+    const inv = buildStreamInvocation('windows', 'Write-Output 1\n', {}, { jobId, declaredSize: 12345 });
+    const text = bodyOf(inv.stdinPrefix as Buffer).body.toString('utf8');
+    expect(text).toContain("$env:BOSUN_STREAM_SIZE = '12345'");
+    expect(text).toContain(`Set-BosunPidFile (Join-Path $env:TEMP 'bosun-job-${jobId}.pid')`);
+    expect(STREAM_PS_BOOTSTRAP).toContain('Set-Content -Path $p -Value $PID');
+  });
+
+  it('does not send a body size for a download', () => {
+    const inv = buildStreamInvocation('windows', 'Write-Output 1\n', {}, { jobId });
+    expect(bodyOf(inv.stdinPrefix as Buffer).body.toString('utf8')).not.toContain('BOSUN_STREAM_SIZE');
+  });
+
+  it('refuses a script over the Windows cap and leaves the POSIX cap alone', () => {
+    expect(() => buildStreamInvocation('windows', 'x'.repeat(MAX_STREAM_SCRIPT_BYTES_PS + 1), {}, { jobId })).toThrow(/larger than/);
+    expect(MAX_STREAM_SCRIPT_BYTES_PS).toBeGreaterThan(MAX_STREAM_SCRIPT_BYTES);
+    expect(() => buildStreamInvocation('linux', 'x'.repeat(MAX_STREAM_SCRIPT_BYTES + 1), {}, { jobId })).toThrow(/larger than/);
+  });
+
+  it('keeps the POSIX invocation free of a stdin prefix', () => {
+    const inv = buildStreamInvocation('linux', 'true\n', {}, { jobId });
+    expect(inv.stdinPrefix).toBeUndefined();
   });
 });
 

@@ -63,6 +63,7 @@ beforeEach(() => {
   for (const fn of [db.query, db.execute, hasPermission, permittedResources, serverVisible, visibleServerIds, loadWidgetSpec, requesterOf, executeScheduleRun]) fn.mockReset();
   db.query.mockImplementation(async (sql: string) => {
     if (sql.startsWith('SELECT 1 FROM servers')) return { values: [[1]] };
+    if (sql.startsWith('SELECT platform FROM servers')) return { values: [['linux']] };
     if (sql.startsWith('SELECT * FROM schedules WHERE id = ?')) return { rows: [scheduleRow()] };
     if (sql.startsWith('SELECT * FROM schedules ORDER BY')) return { rows: [scheduleRow()] };
     if (sql.startsWith('SELECT id, name FROM servers')) return { rows: [{ id: 'srv1', name: 'alpha' }] };
@@ -137,6 +138,7 @@ describe('pausing a schedule', () => {
     db.query.mockImplementation(async (sql: string) => {
       if (sql.startsWith('SELECT * FROM schedules WHERE id = ?')) return { rows: [scheduleRow({ enabled: 0, paused_reason: 'Paused by Uma' })] };
       if (sql.startsWith('SELECT 1 FROM servers')) return { values: [[1]] };
+    if (sql.startsWith('SELECT platform FROM servers')) return { values: [['linux']] };
       return { rows: [], values: [] };
     });
     hasPermission.mockImplementation(async (_v: unknown, p: string) => p === 'schedules.manage');
@@ -161,6 +163,7 @@ describe('what a viewer may see', () => {
   it('offers kinds only where the viewer may manage the server and holds the run permission', async () => {
     db.query.mockImplementation(async (sql: string) => {
       if (sql.startsWith('SELECT 1 FROM servers')) return { values: [[1]] };
+    if (sql.startsWith('SELECT platform FROM servers')) return { values: [['linux']] };
       if (sql.includes('FROM custom_widgets')) return { rows: [{ type: 'pkg', display_name: 'Package' }] };
       return { rows: [], values: [] };
     });

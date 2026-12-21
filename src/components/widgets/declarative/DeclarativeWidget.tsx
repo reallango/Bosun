@@ -24,7 +24,7 @@ import { resolveWebUiUrl, safeExternalUrl } from '@/lib/widgets/runtime/external
 import type { Block } from '@/lib/widgets/runtime/spec-v2';
 import type { Density } from '@/lib/widgets/runtime/sizing';
 import type { MenuEntry, ScreenSpec } from '@/lib/widgets/runtime/spec-screens';
-import type { ViewContext } from '@/lib/widgets/runtime/layout';
+import { viewPlatform, type ViewContext } from '@/lib/widgets/runtime/layout';
 import { MetricsChartWidget } from '@/components/widgets/metrics-chart/MetricsChartWidget';
 import { Bar, DOT, Fields, formatValue, ICONS, IconBtn, type Row, type StatToneName } from './parts';
 import { LayoutBlocks, type LayoutUi } from './LayoutView';
@@ -534,6 +534,7 @@ export function DeclarativeWidget({ widgetId, widgetType, serverId }: Props) {
   const rowTitle = useMemo(() => (view?.type === 'list' && view.row ? (r: Row) => fillTemplate(view.row!.title, r) : undefined), [view]);
   const ctx: ViewContext = {
     data, collectedAt: extra.collectedAt, state: extra.state, config: extra.config, lookups: extra.lookups, server: extra.server,
+    platform: viewPlatform(extra.server),
     collect: { notCollected: extra.notCollected === true },
   };
 

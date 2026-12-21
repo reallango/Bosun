@@ -3,13 +3,14 @@ import { requireAuth } from '@/lib/auth/middleware';
 import { serverVisible } from '@/lib/permissions/effective';
 import { ok, fail, failFrom } from '@/lib/api/response';
 import { serverTiming } from '@/lib/api/server-timing';
-import { loadWidgetSpec, RuntimeError } from '@/lib/widgets/runtime/execute';
+import { loadServer, loadWidgetSpec, RuntimeError } from '@/lib/widgets/runtime/execute';
 import { ParamError } from '@/lib/widgets/runtime/command';
 import { validateParamValues } from '@/lib/widgets/runtime/script-run';
 import { takeReveal } from '@/lib/widgets/runtime/dataset-secrets';
 import { viewDatasetResult } from '@/lib/widgets/runtime/dataset-view';
 import { datasetCacheKey, readStoredDatasets } from '@/lib/widgets/runtime/dataset-cache';
 import type { DatasetSpec } from '@/lib/widgets/runtime/spec-screens';
+import type { PlatformId } from '@/lib/os/platforms';
 
 /** One dataset a screen asks for: the alias it is shown under, the dataset id, and the arguments for its script. */
 interface StoredEntry { alias: string; dataset: string; args?: unknown }
@@ -42,6 +43,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
     const loaded = await loadWidgetSpec(widgetType);
     if (!loaded) return timing.apply(fail('Unknown widget type', 404, 'NOT_FOUND'));
     if (!(await serverVisible(auth, serverId))) return timing.apply(fail('Server not found', 404, 'NOT_FOUND'));
+    const { platform } = await loadServer(serverId);
 
     const errors: Record<string, EntryError> = {};
     const wanted: { entry: StoredEntry; args: Record<string, unknown>; key: string }[] = [];
@@ -51,7 +53,7 @@ export async function POST(request: NextRequest, { params }: { params: Promise<{
       const { args, reveal } = takeReveal(entry.args);
       if (reveal) { errors[entry.alias] = { message: 'A stored copy cannot show hidden values', code: 'NOT_CACHED' }; continue; }
       try {
-        const values = validateArgs(loaded, ds, args);
+        const values = validateArgs(loaded, ds, args, platform);
         wanted.push({ entry, args: values, key: datasetCacheKey(serverId, widgetType, entry.dataset, values) });
       } catch (error) {
         errors[entry.alias] = entryError(error);
@@ -93,10 +95,10 @@ function parseEntries(raw: unknown): StoredEntry[] | null {
   return out;
 }
 
-function validateArgs(loaded: LoadedWidget, ds: DatasetSpec, raw: unknown): Record<string, unknown> {
+function validateArgs(loaded: LoadedWidget, ds: DatasetSpec, raw: unknown, platform: PlatformId): Record<string, unknown> {
   const script = loaded.spec.scripts?.[ds.script];
   if (!script) throw new RuntimeError('Unknown dataset', 404, 'NOT_FOUND');
-  return validateParamValues(script.params, raw) as Record<string, unknown>;
+  return validateParamValues(script.params, raw, platform) as Record<string, unknown>;
 }
 
 function entryError(error: unknown): EntryError {

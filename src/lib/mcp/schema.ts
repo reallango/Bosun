@@ -29,10 +29,11 @@ export function paramSchema(p: ParamSpec): JsonSchema {
       ...(description ? { description } : {}),
     };
   }
+  const pattern = typeof p.pattern === 'string' ? p.pattern : p.pattern?.default;
   return {
     type: 'string',
     maxLength: p.maxLength,
-    ...(p.pattern ? { pattern: p.pattern } : {}),
+    ...(pattern ? { pattern } : {}),
     ...(p.values ? { enum: p.values } : {}),
     ...(description ? { description } : {}),
   };

@@ -1,0 +1,129 @@
+{
+  "schema": 1,
+  "id": "stream_probe",
+  "name": "Stream Probe",
+  "version": "1.0.0",
+  "description": "Example package for the Windows stream transport: downloads deterministic bytes and hashes an upload, without touching the file system. Works on Linux and Windows.",
+  "author": "Bosun",
+  "requires": { "api": 33 },
+  "permissions": [
+    {
+      "id": "stream_probe.view",
+      "label": "See Stream Probe widgets",
+      "description": "See the Stream Probe widget and the host name it reads.",
+      "group": "Stream Probe",
+      "defaultLevel": "viewer",
+      "risk": "low",
+      "scope": "server"
+    },
+    {
+      "id": "stream_probe.download",
+      "label": "Run a Stream Probe download",
+      "description": "Download deterministic probe bytes from the host.",
+      "group": "Stream Probe",
+      "defaultLevel": "operator",
+      "risk": "low",
+      "scope": "server"
+    },
+    {
+      "id": "stream_probe.upload",
+      "label": "Run a Stream Probe upload",
+      "description": "Upload bytes to the host to be counted and hashed, then discarded.",
+      "group": "Stream Probe",
+      "defaultLevel": "operator",
+      "risk": "low",
+      "scope": "server"
+    }
+  ],
+  "widgets": [
+    {
+      "type": "stream_probe",
+      "display_name": "Stream Probe",
+      "description": "Downloads deterministic bytes and hashes an upload, without touching the file system",
+      "icon": "download",
+      "category": "utility",
+      "default_size": { "w": 6, "h": 3 },
+      "min_size": { "w": 4, "h": 2 },
+      "refresh_interval": 300,
+      "supports": ["linux", "windows"],
+      "spec": {
+        "version": 2,
+        "scripts": {
+          "info": {
+            "as": "shell",
+            "timeoutSec": 15,
+            "linux": "scripts/info.sh",
+            "windows": "scripts/info.ps1",
+            "params": {}
+          },
+          "probe_down": {
+            "as": "shell",
+            "timeoutSec": 3600,
+            "linux": "scripts/probe_down.sh",
+            "windows": "scripts/probe_down.ps1",
+            "params": {
+              "size": { "type": "number", "min": 0, "max": 2147483648, "integer": true, "default": 1048576, "description": "How many bytes to write" }
+            }
+          },
+          "probe_up": {
+            "as": "shell",
+            "timeoutSec": 3600,
+            "linux": "scripts/probe_up.sh",
+            "windows": "scripts/probe_up.ps1",
+            "params": {}
+          }
+        },
+        "data": {
+          "source": "command",
+          "as": "shell",
+          "command": "",
+          "script": "info",
+          "parse": "json",
+          "cacheSec": 60,
+          "timeoutSec": 15,
+          "permission": "stream_probe.view"
+        },
+        "actions": [
+          {
+            "id": "probe_down",
+            "label": "Download probe bytes",
+            "description": "Download exactly N deterministic bytes (byte i = i mod 251).",
+            "icon": "download",
+            "permission": "stream_probe.download",
+            "kind": "download",
+            "stream": { "script": "probe_down", "maxBytes": 2147483648, "timeoutSec": 3600, "type": "application/octet-stream" },
+            "as": "shell",
+            "command": "",
+            "params": {
+              "size": { "type": "number", "min": 0, "max": 2147483648, "integer": true, "default": 1048576 }
+            },
+            "timeoutSec": 3600,
+            "result": "none",
+            "after": "none"
+          },
+          {
+            "id": "probe_up",
+            "label": "Upload probe bytes",
+            "description": "Count and SHA-256 the request body, then discard it.",
+            "icon": "upload",
+            "permission": "stream_probe.upload",
+            "kind": "upload",
+            "stream": { "script": "probe_up", "maxBytes": 2147483648, "timeoutSec": 3600 },
+            "as": "shell",
+            "command": "",
+            "params": {},
+            "timeoutSec": 3600,
+            "result": "none",
+            "after": "none"
+          }
+        ],
+        "view": {
+          "type": "layout",
+          "blocks": [
+            { "type": "text", "text": "Host: {host}. Use the Download probe bytes and Upload probe bytes actions. See docs/examples/stream_probe/README.md for curl commands." }
+          ]
+        }
+      }
+    }
+  ]
+}

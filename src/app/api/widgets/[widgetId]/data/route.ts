@@ -8,6 +8,7 @@ import { serverVisible } from '@/lib/permissions/effective';
 import { filterRows, viewFilter } from '@/lib/widgets/runtime/resource-check';
 import { widgetTypeApiProblem } from '@/lib/widgets/package-api-level';
 import { serverTiming } from '@/lib/api/server-timing';
+import { findAdapter } from '@/lib/os/registry';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
 
@@ -60,7 +61,8 @@ export async function GET(request: NextRequest, { params }: { params: Promise<{ 
         const rt = view === 'all' ? loadedRt : { ...loadedRt, data: filterRows(loadedRt.data, loaded.spec.data.resources!, view!) };
         // `config.look` is the look's default until someone saves another one, so conditions work from the first render.
         const uiConfig = withLookDefault(loaded.spec.looks, cfg);
-        return timing.apply(NextResponse.json({ ...rt, stale: false, ...(loaded.spec.version >= 2 ? { config: uiConfig } : {}), server: { is_online: !!server.is_online, last_error: server.last_error ?? null, name: server.name, hostname: server.hostname, platform: server.platform || 'linux' } },
+        const platform = server.platform || 'linux';
+        return timing.apply(NextResponse.json({ ...rt, stale: false, ...(loaded.spec.version >= 2 ? { config: uiConfig } : {}), server: { is_online: !!server.is_online, last_error: server.last_error ?? null, name: server.name, hostname: server.hostname, platform, family: findAdapter(platform)?.family ?? 'posix' } },
           { headers: { 'Cache-Control': 'no-store' } }));
       } catch (err) {
         if (err instanceof RuntimeError) return timing.apply(NextResponse.json({ error: { message: err.message, code: err.code } }, { status: err.status }));

@@ -62,3 +62,31 @@ describe('a default the run itself would refuse', () => {
     expect(runsWithoutTheParam({ type: 'string', maxLength: 60, pattern: '^[a-z]+$', default: 'latest' })).toBe(true);
   });
 });
+
+describe('per-platform parameter patterns', () => {
+  const map = (pattern: unknown) => accepts({ type: 'string', maxLength: 40, pattern });
+
+  it('accepts a plain string pattern unchanged', () => {
+    expect(map('^/[\\s\\S]*$')).toBe(true);
+  });
+
+  it('accepts a map keyed by platform id, family or default', () => {
+    expect(map({ posix: '^/[\\s\\S]*$', windows: '^[A-Za-z]:\\\\[\\s\\S]*$', default: '^[\\s\\S]*$' })).toBe(true);
+    expect(map({ linux: '^/[\\s\\S]*$' })).toBe(true);
+    expect(map({ powershell: '^[A-Za-z]:\\\\[\\s\\S]*$' })).toBe(true);
+  });
+
+  it('refuses an unknown selector, an empty map or a non-string value', () => {
+    expect(map({ 'Linux': '^x$' })).toBe(false);
+    expect(map({})).toBe(false);
+    expect(map({ linux: 5 })).toBe(false);
+    expect(map(['^x$'])).toBe(false);
+  });
+
+  it('compiles every regex in the map and keeps the anchored, 200-character rule', () => {
+    expect(map({ linux: '[a-z]+' })).toBe(false);
+    expect(map({ linux: '^x$', windows: '^(a+' + '$' })).toBe(false);
+    expect(map({ linux: `^${'a'.repeat(200)}$` })).toBe(false);
+    expect(map({ linux: '^[a-z]+$', windows: '^[A-Z]+$' })).toBe(true);
+  });
+});

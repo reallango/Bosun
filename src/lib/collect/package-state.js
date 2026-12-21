@@ -113,7 +113,7 @@ async function runScriptCollector(collector, platform, exec) {
   const src = collector.script;
   let inv;
   try {
-    const values = validateParamValues(src.params, resolveArgs(collector.args, src.params, collector.config));
+    const values = validateParamValues(src.params, resolveArgs(collector.args, src.params, collector.config), platform);
     inv = invocationFor(src, platform, values);
   } catch (err) {
     return { ok: false, error: String((err && err.message) || err).slice(0, 300) };

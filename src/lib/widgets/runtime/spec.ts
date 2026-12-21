@@ -114,8 +114,15 @@ export type DataSpec =
 export const PARAM_HASHES = ['sha512-crypt'] as const;
 export type ParamHash = (typeof PARAM_HASHES)[number];
 
+/**
+ * A string parameter's format rule: one regex, or a map from a platform id (`windows`, `linux`), a transport family
+ * (`posix`, `powershell`) or `default` to a regex. The runtime looks a map up by exact platform id, then family, then
+ * `default` (level 33).
+ */
+export type ParamPattern = string | Record<string, string>;
+
 export type ParamSpec =
-  | { type: 'string'; pattern?: string; values?: string[]; maxLength: number; from?: string; default?: string; description?: string; hash?: ParamHash; allowControl?: boolean }
+  | { type: 'string'; pattern?: ParamPattern; values?: string[]; maxLength: number; from?: string; default?: string; description?: string; hash?: ParamHash; allowControl?: boolean }
   | { type: 'number'; min: number; max: number; integer: boolean; from?: string; default?: number; description?: string }
   | { type: 'boolean'; from?: string; default?: boolean; description?: string }
   /** Several lines of text (a settings blob, a compose file) for script actions; newlines are allowed, every other control character is not. */
@@ -890,19 +897,18 @@ function validateAction(raw: unknown, ownPerms: ReadonlySet<string>, v2?: { scri
 
   if (raw.kind === 'download' || raw.kind === 'upload') {
     // Level 30: the script's stdout (download) or stdin (upload) is the HTTP body. Core never buffers it and never sees
-    // the file's content in the audit log. POSIX only: a PowerShell script would need the file on stdin too, which is
-    // where a Windows script travels, so a stream action with a .ps1 file is refused until a later level.
+    // the file's content in the audit log. Level 33: the script may ship a POSIX (.sh) and/or a PowerShell (.ps1) file;
+    // a platform with no file is refused at run time ("not available on X hosts") exactly like an ordinary script.
     if (!v2) return fail(`${where}: stream actions need spec version 2`);
     if (!isObj(raw.stream) || typeof raw.stream.script !== 'string' || !(raw.stream.script in v2.scripts)) {
       return fail(`${where}: "stream" needs "script": one of the package scripts`);
     }
     const script = v2.scripts[raw.stream.script];
     const files = Object.entries(script.files ?? {});
-    if (files.some(([p, f]) => scriptExtensionFor(p) === '.ps1' || f.endsWith('.ps1'))) {
-      return fail(`${where}: a stream action is POSIX only; the script "${raw.stream.script}" has a PowerShell file`);
-    }
-    if (!files.some(([p, f]) => scriptExtensionFor(p) === '.sh' || f.endsWith('.sh'))) {
-      return fail(`${where}: the stream script "${raw.stream.script}" needs a POSIX file`);
+    const hasSh = files.some(([p, f]) => scriptExtensionFor(p) === '.sh' || f.endsWith('.sh'));
+    const hasPs = files.some(([p, f]) => scriptExtensionFor(p) === '.ps1' || f.endsWith('.ps1'));
+    if (!hasSh && !hasPs) {
+      return fail(`${where}: the stream script "${raw.stream.script}" needs a .sh or .ps1 file`);
     }
     if (hasCommandFields(raw) || raw.variants !== undefined || raw.screen !== undefined || raw.job === true
       || raw.stores !== undefined || raw.configMap !== undefined || raw.terminal !== undefined
