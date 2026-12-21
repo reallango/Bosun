@@ -144,11 +144,17 @@ describe('the File Manager transfer wiring', () => {
   });
 
   it('keeps the new entries at the end of their arrays/objects', () => {
-    expect(actions.slice(-4).map(a => a.id)).toEqual(['delete_verified', 'delete_verified_service', 'set_mtime', 'set_mtime_service']);
+    expect(actions.slice(-12).map(a => a.id)).toEqual([
+      'delete_verified', 'delete_verified_service', 'set_mtime', 'set_mtime_service',
+      'acl_add', 'acl_add_service', 'acl_remove', 'acl_remove_service',
+      'acl_inheritance', 'acl_inheritance_service', 'acl_owner', 'acl_owner_service',
+    ]);
     expect(Object.keys(datasets).slice(-6)).toEqual(['tree', 'tree_service', 'hash', 'hash_service', 'acl', 'acl_service']);
-    expect(Object.keys(scripts).slice(-10)).toEqual([
+    expect(Object.keys(scripts).slice(-18)).toEqual([
       'tree', 'tree_service', 'hash', 'hash_service', 'delete_verified', 'delete_verified_service', 'acl', 'acl_service',
       'set_mtime', 'set_mtime_service',
+      'acl_add', 'acl_add_service', 'acl_remove', 'acl_remove_service',
+      'acl_inheritance', 'acl_inheritance_service', 'acl_owner', 'acl_owner_service',
     ]);
   });
 });

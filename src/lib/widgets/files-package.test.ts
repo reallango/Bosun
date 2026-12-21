@@ -23,7 +23,7 @@ describe('the File Manager package', () => {
     expect(m.ok, m.ok ? '' : m.error).toBe(true);
     if (!m.ok) return;
     expect(m.value.id).toBe('files');
-    expect(m.value.version).toBe('1.5.1');
+    expect(m.value.version).toBe('1.6.2');
     expect(m.value.requires?.api).toBe(33);
   });
 
@@ -125,6 +125,8 @@ describe('the File Manager package', () => {
       'set_mtime', 'set_mtime_service',
       'archive_create', 'archive_create_service', 'archive_extract', 'archive_extract_service', 'archive_list',
       'download_archive', 'acl', 'acl_service',
+      'acl_add', 'acl_add_service', 'acl_remove', 'acl_remove_service', 'acl_inheritance', 'acl_inheritance_service',
+      'acl_owner', 'acl_owner_service',
     ];
     for (const id of windows) {
       expect(spec.scripts?.[id]?.files?.windows, id).toMatch(/^scripts\/[a-z_]+\.ps1$/);

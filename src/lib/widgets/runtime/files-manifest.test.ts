@@ -71,6 +71,7 @@ describe('files widget manifest menu', () => {
   it('gives an admin the full row menu', () => {
     const keys = availableFileActions(choices, allowedIds(surface.actions, surface.actions.map(a => a.permission)));
     expect(Array.from(keys).sort()).toEqual([
+      'acl_add', 'acl_inheritance', 'acl_owner', 'acl_remove',
       'archive', 'archive_create', 'archive_extract', 'chgrp', 'chmod', 'chown', 'copy', 'delete', 'download',
       'edit', 'extract', 'move', 'newFile', 'newFolder', 'open', 'preview', 'previewStream', 'rename', 'terminal', 'upload',
     ]);
@@ -83,6 +84,10 @@ describe('files widget manifest menu', () => {
     expect(keys.has('chown')).toBe(false);
     expect(keys.has('chgrp')).toBe(false);
     expect(keys.has('terminal')).toBe(false);
+    expect(keys.has('acl_add')).toBe(false);
+    expect(keys.has('acl_remove')).toBe(false);
+    expect(keys.has('acl_inheritance')).toBe(false);
+    expect(keys.has('acl_owner')).toBe(false);
     for (const key of ['open', 'preview', 'previewStream', 'download', 'edit', 'rename', 'copy', 'move', 'upload', 'newFolder', 'newFile', 'archive', 'extract']) {
       expect(keys.has(key)).toBe(true);
     }

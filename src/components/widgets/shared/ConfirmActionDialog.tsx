@@ -18,6 +18,8 @@ interface ConfirmActionDialogProps {
   requireText?: string;
   /** The caller is already running the action (for example a delete from a list). */
   busy?: boolean;
+  /** Extra advice shown beside a failed action's error, when another account could do it. */
+  hintFor?: (message: string) => string | null;
   onConfirm: () => Promise<void> | void;
 }
 
@@ -28,7 +30,7 @@ interface ConfirmActionDialogProps {
  * inline instead of an alert().
  */
 export function ConfirmActionDialog({
-  open, onOpenChange, title, description, confirmLabel, destructive, requireText, busy, onConfirm,
+  open, onOpenChange, title, description, confirmLabel, destructive, requireText, busy, hintFor, onConfirm,
 }: ConfirmActionDialogProps) {
   const [typed, setTyped] = useState('');
   const [running, setRunning] = useState(false);
@@ -40,6 +42,7 @@ export function ConfirmActionDialog({
   }, [open]);
 
   const allowed = !requireText || typed.trim() === requireText;
+  const hint = error ? hintFor?.(error) : null;
 
   const run = async () => {
     setRunning(true);
@@ -90,6 +93,7 @@ export function ConfirmActionDialog({
             {error && (
               <p role="alert" className="rounded-md border border-destructive/30 bg-destructive/10 px-2 py-1.5 text-sm text-destructive">
                 {error}
+                {hint && <span className="ml-1">{hint}</span>}
               </p>
             )}
           </DialogBody>

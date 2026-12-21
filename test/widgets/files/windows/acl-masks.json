@@ -1,0 +1,95 @@
+{
+  "ok": true,
+  "path": "C:\\Users\\bosun-user\\fm\\masks",
+  "owner": "BOSUN-VM\\bosun-user",
+  "group": "BOSUN-VM\\None",
+  "inheritance": true,
+  "protected": false,
+  "aces": [
+    {
+      "principal": "BUILTIN\\Users",
+      "sid": "S-1-5-32-545",
+      "type": "allow",
+      "rights": [
+        "Read"
+      ],
+      "mask": 131209,
+      "inherited": false,
+      "appliesTo": [
+        "ThisFolderOnly"
+      ],
+      "applies_to": "ThisFolderOnly"
+    },
+    {
+      "principal": "BUILTIN\\Users",
+      "sid": "S-1-5-32-545",
+      "type": "allow",
+      "rights": [
+        "ReadAndExecute"
+      ],
+      "mask": 131241,
+      "inherited": false,
+      "appliesTo": [
+        "ThisFolderOnly"
+      ],
+      "applies_to": "ThisFolderOnly"
+    },
+    {
+      "principal": "BUILTIN\\Users",
+      "sid": "S-1-5-32-545",
+      "type": "allow",
+      "rights": [
+        "Modify"
+      ],
+      "mask": 197055,
+      "inherited": false,
+      "appliesTo": [
+        "ThisFolderOnly"
+      ],
+      "applies_to": "ThisFolderOnly"
+    },
+    {
+      "principal": "BUILTIN\\Users",
+      "sid": "S-1-5-32-545",
+      "type": "allow",
+      "rights": [
+        "Modify"
+      ],
+      "mask": 1245631,
+      "inherited": false,
+      "appliesTo": [
+        "ThisFolderOnly"
+      ],
+      "applies_to": "ThisFolderOnly"
+    },
+    {
+      "principal": "BUILTIN\\Users",
+      "sid": "S-1-5-32-545",
+      "type": "allow",
+      "rights": [
+        "FullControl"
+      ],
+      "mask": 2032127,
+      "inherited": false,
+      "appliesTo": [
+        "ThisFolderOnly"
+      ],
+      "applies_to": "ThisFolderOnly"
+    },
+    {
+      "principal": "BUILTIN\\Users",
+      "sid": "S-1-5-32-545",
+      "type": "allow",
+      "rights": [
+        "Write"
+      ],
+      "mask": 278,
+      "inherited": false,
+      "appliesTo": [
+        "ThisFolderOnly"
+      ],
+      "applies_to": "ThisFolderOnly"
+    }
+  ],
+  "etag": "c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2"
+}
