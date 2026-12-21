@@ -582,7 +582,7 @@ async function hashedRef(port: TransferPort, path: string, rel: string, jail?: s
 
 async function cleanupStaging(state: EngineState, staging: string, created: Array<{ rel: string; path: string }>, manifest: TransferManifest): Promise<void> {
   const { destination, request } = state.opts;
-  let files: TransferFileRef[] = [];
+  const files: TransferFileRef[] = [];
   let dirs = ['', ...manifest.entries.filter(e => e.kind === 'dir').map(e => e.rel)];
   try {
     // List what actually reached staging, so a file that failed after its upload is removed too. Deletion is still
