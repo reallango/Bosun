@@ -108,6 +108,72 @@ Check 'CONOUT$ is reserved' (Test-BosunReservedName 'CONOUT$')
 Check 'CONSOLE is not reserved' (-not (Test-BosunReservedName 'CONSOLE'))
 Check 'COM0 is not reserved' (-not (Test-BosunReservedName 'COM0'))
 
+# ---- the NTFS permission helpers, on any host -----------------------------------------------------
+Check 'FullControl mask' ((Get-BosunAclRightsMask 'FullControl') -eq 0x1F01FF)
+Check 'Modify mask' ((Get-BosunAclRightsMask 'Modify') -eq 0x1301BF)
+Check 'ReadAndExecute mask' ((Get-BosunAclRightsMask 'ReadAndExecute') -eq 0x200A9)
+Check 'Read mask' ((Get-BosunAclRightsMask 'Read') -eq 0x20089)
+Check 'Write mask' ((Get-BosunAclRightsMask 'Write') -eq 0x116)
+Throws 'an unknown right is refused' { Get-BosunAclRightsMask 'Change' }
+Check 'FullControl is named' ((Get-BosunAceRights 0x1F01FF) -join ',') -eq 'FullControl'
+Check 'Modify is named' ((Get-BosunAceRights 0x1301BF) -join ',') -eq 'Modify'
+Check 'ReadAndExecute is named' ((Get-BosunAceRights 0x200A9) -join ',') -eq 'ReadAndExecute'
+Check 'Read is named' ((Get-BosunAceRights 0x20089) -join ',') -eq 'Read'
+Check 'Write is named' ((Get-BosunAceRights 0x116) -join ',') -eq 'Write'
+Check 'an unknown mask is Special' ((Get-BosunAceRights 0x1) -join ',') -eq 'Special'
+Check 'ThisFolderOnly has no flags' (((Get-BosunAclAppliesFlags 'ThisFolderOnly').inherit -eq 0) -and ((Get-BosunAclAppliesFlags 'ThisFolderOnly').propagate -eq 0))
+Check 'ThisFolderSubfoldersFiles inherits to both' (((Get-BosunAclAppliesFlags 'ThisFolderSubfoldersFiles').inherit -eq 3) -and ((Get-BosunAclAppliesFlags 'ThisFolderSubfoldersFiles').propagate -eq 0))
+Check 'FilesOnly inherits only to files' (((Get-BosunAclAppliesFlags 'FilesOnly').inherit -eq 2) -and ((Get-BosunAclAppliesFlags 'FilesOnly').propagate -eq 2))
+Throws 'an unknown applies-to is refused' { Get-BosunAclAppliesFlags 'Everything' }
+
+function New-FakeAce([string]$sid, [bool]$allow, [int]$mask, [int]$inherit, [int]$propagate, [bool]$inherited) {
+  $ref = [pscustomobject]@{ Value = $sid }
+  $ref | Add-Member -MemberType ScriptMethod -Name Translate -Value { param($t) [pscustomobject]@{ Value = $this.Value } }
+  $kind = [Security.AccessControl.AccessControlType]::Allow
+  if (-not $allow) { $kind = [Security.AccessControl.AccessControlType]::Deny }
+  return [pscustomobject]@{
+    IdentityReference = $ref
+    AccessControlType = $kind
+    AccessMask = $mask
+    InheritanceFlags = [Security.AccessControl.InheritanceFlags]$inherit
+    PropagationFlags = [Security.AccessControl.PropagationFlags]$propagate
+    IsInherited = $inherited
+  }
+}
+function New-FakeAcl($aces) { return [pscustomobject]@{ Access = @($aces) } }
+
+$folderFlags = Get-BosunAclAppliesFlags 'ThisFolderSubfoldersFiles'
+$ace = New-FakeAce 'S-1-5-32-545' $true 0x20089 ([int]$folderFlags.inherit) ([int]$folderFlags.propagate) $false
+Check 'an explicit rule matches its exact fields' (Test-BosunAclRuleFields $ace 'S-1-5-32-545' 'allow' 0x20089 'ThisFolderSubfoldersFiles')
+Check 'a different type does not match' (-not (Test-BosunAclRuleFields $ace 'S-1-5-32-545' 'deny' 0x20089 'ThisFolderSubfoldersFiles'))
+Check 'different flags do not match' (-not (Test-BosunAclRuleFields $ace 'S-1-5-32-545' 'allow' 0x20089 'ThisFolderOnly'))
+Check 'the applies-to name of ThisFolderOnly' ((Get-BosunAclAppliesName (New-FakeAce 'S-1-5-32-545' $true 0x20089 0 0 $false)) -eq 'ThisFolderOnly')
+Check 'the applies-to name of ThisFolderSubfoldersFiles' ((Get-BosunAclAppliesName (New-FakeAce 'S-1-5-32-545' $true 0x20089 3 0 $false)) -eq 'ThisFolderSubfoldersFiles')
+Check 'the applies-to name of ThisFolderSubfolders' ((Get-BosunAclAppliesName (New-FakeAce 'S-1-5-32-545' $true 0x20089 1 0 $false)) -eq 'ThisFolderSubfolders')
+Check 'the applies-to name of ThisFolderFiles' ((Get-BosunAclAppliesName (New-FakeAce 'S-1-5-32-545' $true 0x20089 2 0 $false)) -eq 'ThisFolderFiles')
+Check 'the applies-to name of SubfoldersFilesOnly' ((Get-BosunAclAppliesName (New-FakeAce 'S-1-5-32-545' $true 0x20089 3 2 $false)) -eq 'SubfoldersFilesOnly')
+Check 'the applies-to name of SubfoldersOnly' ((Get-BosunAclAppliesName (New-FakeAce 'S-1-5-32-545' $true 0x20089 1 2 $false)) -eq 'SubfoldersOnly')
+Check 'the applies-to name of FilesOnly' ((Get-BosunAclAppliesName (New-FakeAce 'S-1-5-32-545' $true 0x20089 2 2 $false)) -eq 'FilesOnly')
+Check 'NoPropagateInherit is Special' ((Get-BosunAclAppliesName (New-FakeAce 'S-1-5-32-545' $true 0x20089 3 1 $false)) -eq 'Special')
+Check 'the applies-to words name the subfolders and files' (((Get-BosunAceAppliesTo (New-FakeAce 'S-1-5-32-545' $true 0x20089 3 0 $false)) -join ',') -eq 'Subfolders,Files')
+$rules = @(Get-BosunAclRules (New-FakeAcl @($ace)))
+Check 'the rule list has the dataset shape' (($rules.Count -eq 1) -and ($rules[0].principal -eq 'S-1-5-32-545') -and ($rules[0].applies_to -eq 'ThisFolderSubfoldersFiles') -and (($rules[0].rights -join ',') -eq 'Read'))
+Check 'inherited rules are marked' ((@(Get-BosunAclRules (New-FakeAcl @((New-FakeAce 'S-1-5-32-545' $true 0x20089 ([int]$folderFlags.inherit) ([int]$folderFlags.propagate) $true)))))[0].inherited)
+Check 'explicit-only drops inherited rules' ((@(Get-BosunAclRules (New-FakeAcl @((New-FakeAce 'S-1-5-32-545' $true 0x20089 0 0 $true))) -ExplicitOnly)).Count -eq 0)
+Check 'inherited-only keeps inherited rules as explicit' ((@(Get-BosunAclRules (New-FakeAcl @((New-FakeAce 'S-1-5-32-545' $true 0x20089 0 0 $true))) -InheritedOnly -AsExplicit))[0].inherited -eq $false)
+Check 'SYSTEM is protected' (Test-BosunAclProtectedSid 'S-1-5-18')
+Check 'Administrators is protected' (Test-BosunAclProtectedSid 'S-1-5-32-544')
+Check 'Users is not protected' (-not (Test-BosunAclProtectedSid 'S-1-5-32-545'))
+Check 'Everyone is broad' (Test-BosunAclBroadSid 'S-1-1-0')
+Check 'Authenticated Users is broad' (Test-BosunAclBroadSid 'S-1-5-11')
+Check 'Users is broad' (Test-BosunAclBroadSid 'S-1-5-32-545')
+Check 'a normal group is not broad' (-not (Test-BosunAclBroadSid 'S-1-5-21-1-2-3-1001'))
+$system = New-FakeAce 'S-1-5-18' $true 0x1F01FF 0 0 $false
+$users = New-FakeAce 'S-1-5-32-545' $true 0x20089 0 0 $false
+Throws 'the lock-out guard refuses losing SYSTEM' { Assert-BosunAclLockout (New-FakeAcl @($system, $users)) (New-FakeAcl @($users)) 'remove this rule' }
+DoesNotThrow 'the lock-out guard keeps a change that leaves SYSTEM' { Assert-BosunAclLockout (New-FakeAcl @($system, $users)) (New-FakeAcl @($system, $users)) 'remove this rule' }
+Throws 'the lock-out guard refuses losing Administrators' { Assert-BosunAclLockout (New-FakeAcl @((New-FakeAce 'S-1-5-32-544' $true 0x1F01FF 0 0 $false))) (New-FakeAcl @()) 'remove this rule' }
+
 # ---- archive member names -------------------------------------------------------------------------
 # These are pure string rules: a hostile member name is refused before any archive is opened, on any host with pwsh.
 Check 'a member name is relative' ((ConvertTo-BosunMemberPath 'docs/notes.txt') -eq 'docs\notes.txt')

@@ -169,7 +169,7 @@ describe('per-platform path and name patterns', () => {
       }
       expect(() => validateParamValues(script.params, values, 'windows'), id).not.toThrow();
     }
-    expect(checked).toBe(42);
+    expect(checked).toBe(50);
   });
 
   it('declares the new write parameters on the action and the script, with no path pattern', () => {
@@ -248,17 +248,21 @@ describe('the Windows surface', () => {
   it('offers the read, write and archive actions on Windows and refuses ownership and the boot views', () => {
     const windows = scriptActions('windows');
     expect(windows.available).toEqual([
-      'archive_create', 'archive_create_service', 'archive_extract', 'archive_extract_service', 'copy', 'copy_service',
-      'delete', 'delete_service', 'delete_verified', 'delete_verified_service', 'download', 'download_archive', 'du', 'mkdir',
-      'mkdir_service', 'move', 'move_service', 'preview_stream', 'rename', 'rename_service', 'search', 'set_mtime',
-      'set_mtime_service', 'touch', 'touch_service', 'upload', 'upload_service', 'write', 'write_service',
+      'acl_add', 'acl_add_service', 'acl_inheritance', 'acl_inheritance_service', 'acl_owner', 'acl_owner_service',
+      'acl_remove', 'acl_remove_service', 'archive_create', 'archive_create_service', 'archive_extract', 'archive_extract_service',
+      'copy', 'copy_service', 'delete', 'delete_service', 'delete_verified', 'delete_verified_service', 'download',
+      'download_archive', 'du', 'mkdir', 'mkdir_service', 'move', 'move_service', 'preview_stream', 'rename', 'rename_service',
+      'search', 'set_mtime', 'set_mtime_service', 'touch', 'touch_service', 'upload', 'upload_service', 'write', 'write_service',
     ]);
     // chmod/chown/chgrp, the verified delete and the Unraid boot views stay POSIX-only.
     expect(windows.refused).toEqual([
       'chgrp', 'chgrp_service', 'chmod', 'chmod_service', 'chown', 'chown_service', 'download_boot',
     ]);
     const linux = scriptActions('linux');
-    expect(linux.refused).toEqual([]);
+    expect(linux.refused).toEqual([
+      'acl_add', 'acl_add_service', 'acl_inheritance', 'acl_inheritance_service', 'acl_owner', 'acl_owner_service',
+      'acl_remove', 'acl_remove_service',
+    ]);
   });
 
   it('runs the ownership post step on POSIX and never on Windows', () => {
@@ -279,7 +283,7 @@ describe('the Windows surface', () => {
     for (const id of ['chmod', 'chown', 'chgrp', 'download_boot', 'list_boot', 'info_boot', 'read_boot']) {
       expect(scriptFileFor(scripts[id], 'windows'), id).toBeNull();
     }
-    for (const id of ['write', 'write_service', 'mkdir', 'mkdir_service', 'touch', 'touch_service', 'rename', 'rename_service', 'copy', 'copy_service', 'move', 'move_service', 'delete', 'delete_service', 'upload', 'upload_service', 'apply_ownership', 'archive_create', 'archive_create_service', 'archive_extract', 'archive_extract_service', 'archive_list', 'download_archive', 'acl', 'acl_service']) {
+    for (const id of ['write', 'write_service', 'mkdir', 'mkdir_service', 'touch', 'touch_service', 'rename', 'rename_service', 'copy', 'copy_service', 'move', 'move_service', 'delete', 'delete_service', 'upload', 'upload_service', 'apply_ownership', 'archive_create', 'archive_create_service', 'archive_extract', 'archive_extract_service', 'archive_list', 'download_archive', 'acl', 'acl_service', 'acl_add', 'acl_add_service', 'acl_remove', 'acl_remove_service', 'acl_inheritance', 'acl_inheritance_service', 'acl_owner', 'acl_owner_service']) {
       expect(scriptFileFor(scripts[id], 'windows'), id).not.toBeNull();
     }
     for (const [id, script] of Object.entries(scripts)) {
@@ -300,7 +304,7 @@ describe('the Windows surface', () => {
     expect(fragment).toContain('function ConvertTo-BosunNormalPath');
     expect(fragment).toContain('function Test-BosunInJail');
     expect(fragment).toContain('function ConvertTo-BosunJsonString');
-    for (const id of ['capabilities', 'info', 'roots', 'list', 'read', 'search', 'du', 'download', 'preview_stream', 'write', 'write_service', 'mkdir', 'mkdir_service', 'touch', 'touch_service', 'rename', 'rename_service', 'copy', 'copy_service', 'move', 'move_service', 'delete', 'delete_service', 'upload', 'upload_service', 'apply_ownership', 'tree', 'tree_service', 'hash', 'hash_service', 'delete_verified', 'delete_verified_service', 'set_mtime', 'set_mtime_service']) {
+    for (const id of ['capabilities', 'info', 'roots', 'list', 'read', 'search', 'du', 'download', 'preview_stream', 'write', 'write_service', 'mkdir', 'mkdir_service', 'touch', 'touch_service', 'rename', 'rename_service', 'copy', 'copy_service', 'move', 'move_service', 'delete', 'delete_service', 'upload', 'upload_service', 'apply_ownership', 'tree', 'tree_service', 'hash', 'hash_service', 'delete_verified', 'delete_verified_service', 'set_mtime', 'set_mtime_service', 'acl', 'acl_service', 'acl_add', 'acl_add_service', 'acl_remove', 'acl_remove_service', 'acl_inheritance', 'acl_inheritance_service', 'acl_owner', 'acl_owner_service']) {
       const script = scripts[id] as ScriptSpec;
       const includes = includePathsFor(script, 'windows');
       expect(includes, id).toEqual(['scripts/lib/common.ps1']);
@@ -705,7 +709,7 @@ describe('the Windows archive and ACL contract fixtures', () => {
 
   it('acl: owner, primary group, inheritance and each rule as a human flag plus its mask', () => {
     const acl = fixture('acl.json');
-    expect(keys(acl)).toEqual(['aces', 'group', 'inheritance', 'ok', 'owner', 'path', 'protected']);
+    expect(keys(acl)).toEqual(['aces', 'etag', 'group', 'inheritance', 'ok', 'owner', 'path', 'protected']);
     expect(acl.ok).toBe(true);
     expect(String(acl.owner)).toContain('\\');
     expect(typeof acl.group).toBe('string');
@@ -714,7 +718,7 @@ describe('the Windows archive and ACL contract fixtures', () => {
     const aces = acl.aces as Record<string, unknown>[];
     expect(aces.length).toBe(3);
     for (const ace of aces) {
-      expect(keys(ace)).toEqual(['appliesTo', 'inherited', 'mask', 'principal', 'rights', 'type']);
+      expect(keys(ace)).toEqual(['appliesTo', 'applies_to', 'inherited', 'mask', 'principal', 'rights', 'sid', 'type']);
       expect(['allow', 'deny']).toContain(ace.type);
       expect(Array.isArray(ace.rights)).toBe(true);
       expect((ace.rights as string[])[0]).toMatch(/^(FullControl|Modify|ReadAndExecute|Read|Write|Special)$/);
@@ -779,7 +783,7 @@ describe('the Windows scripts are self-contained', () => {
     .filter(([, file]) => file !== null);
 
   it('defines every Bosun helper a Windows script calls in that script or in common.ps1', () => {
-    expect(windowsScripts.length).toBe(42);
+    expect(windowsScripts.length).toBe(50);
     const shared = definedIn(common);
     expect(shared.size).toBeGreaterThan(25);
     const missing: string[] = [];
@@ -816,11 +820,16 @@ describe('the Windows scripts are self-contained', () => {
     for (const id of ['capabilities', 'info', 'roots', 'list', 'read', 'search', 'du', 'tree', 'hash', 'delete_verified', 'set_mtime']) {
       expect(packageFile(scripts[id].files!.windows!), id).toContain('Exit-BosunFailure $_');
     }
+    // The NTFS permission edits put the refusal in both `error` and `message`.
+    for (const id of ['acl_add', 'acl_remove', 'acl_inheritance', 'acl_owner']) {
+      expect(packageFile(scripts[id].files!.windows!), id).toContain('Exit-BosunAclFailure $_');
+    }
     // A stream script has to answer on $out before the body starts instead.
     expect(packageFile('scripts/download.ps1')).toContain('Write-BosunStreamError $out (Get-BosunInnerError $_).Message');
     // Both handlers unwrap the PowerShell wrapper, so the message is the real one.
     expect(common).toMatch(/function Exit-BosunFailure[\s\S]*?Get-BosunInnerError/);
     expect(common).toMatch(/function Exit-BosunError[\s\S]*?ConvertTo-BosunJsonString/);
+    expect(common).toMatch(/function Exit-BosunAclFailure[\s\S]*?ConvertTo-BosunJsonString/);
   });
 });
 
@@ -855,5 +864,141 @@ describe('PowerShell condition syntax in the Windows scripts', () => {
       });
     }
     expect(bad).toEqual([]);
+  });
+});
+
+describe('the NTFS permission editing actions', () => {
+  const ids = ['acl_add', 'acl_remove', 'acl_inheritance', 'acl_owner'];
+
+  it('declares each action and its service variant for Windows only, with identical parameters', () => {
+    for (const id of ids) {
+      const action = actions.find(a => a.id === id);
+      const service = actions.find(a => a.id === `${id}_service`);
+      const script = scripts[id] as ScriptSpec;
+      const serviceScript = scripts[`${id}_service`] as ScriptSpec;
+      expect(action, id).toBeTruthy();
+      expect(service, `${id}_service`).toBeTruthy();
+      expect(action!.permission).toBe('files.admin');
+      expect(service!.permission).toBe('files.elevated');
+      expect(action!.kind).toBe('script');
+      expect(service!.kind).toBe('script');
+      expect(action!.as).toBe('shell');
+      expect(service!.as).toBe('service');
+      expect(script.timeoutSec).toBe(600);
+      expect(serviceScript.timeoutSec).toBe(600);
+      // The service variant once shipped a different default from the shell one; the two must agree exactly.
+      expect(service!.params).toEqual(action!.params);
+      expect(script.params).toEqual(action!.params);
+      expect(serviceScript.params).toEqual(script.params);
+      expect(script.as).toBe('shell');
+      expect(serviceScript.as).toBe('service');
+      expect(script.files?.windows).toBe(`scripts/${id}.ps1`);
+      expect(serviceScript.files?.windows).toBe(`scripts/${id}.ps1`);
+      expect(scriptFileFor(script, 'windows')).toBe(`scripts/${id}.ps1`);
+      expect(scriptFileFor(serviceScript, 'windows')).toBe(`scripts/${id}.ps1`);
+      expect(scriptFileFor(script, 'linux')).toBeNull();
+      expect(scriptFileFor(script, 'freebsd')).toBeNull();
+      expect(script.include?.windows).toEqual(['scripts/lib/common.ps1']);
+      expect(serviceScript.include?.windows).toEqual(['scripts/lib/common.ps1']);
+      // Every action takes the path and the jail; expected is optional for an API caller and the UI sends it.
+      expect(action!.params.path).toBeTruthy();
+      expect(action!.params.jail).toBeTruthy();
+      expect(action!.params.expected).toMatchObject({ type: 'string', default: '', maxLength: 64 });
+      expect(action!.params.preview).toMatchObject({ type: 'boolean', default: false });
+      expect(action!.params.recursive).toMatchObject({ type: 'boolean', default: false });
+    }
+    expect(actions.find(a => a.id === 'acl_add')!.params).toMatchObject({
+      type: { values: ['allow', 'deny'], default: 'allow' },
+      rights: { values: ['FullControl', 'Modify', 'ReadAndExecute', 'Read', 'Write'] },
+      applies_to: { values: ['', 'ThisFolderOnly', 'ThisFolderSubfoldersFiles', 'ThisFolderSubfolders', 'ThisFolderFiles', 'SubfoldersFilesOnly', 'SubfoldersOnly', 'FilesOnly'], default: '' },
+    });
+    expect(actions.find(a => a.id === 'acl_inheritance')!.params).toMatchObject({
+      enabled: { type: 'boolean', default: true },
+      convert: { values: ['copy', 'remove'], default: 'copy' },
+    });
+    expect(actions.find(a => a.id === 'acl_owner')!.params.owner).toBeTruthy();
+  });
+
+  it('records each edit answer with the new etag and the rule list', () => {
+    for (const name of ['acl-add.json', 'acl-add-preview.json', 'acl-remove.json', 'acl-inheritance.json', 'acl-owner.json']) {
+      const result = fixture(name);
+      expect(result.ok, name).toBe(true);
+      expect(Object.keys(result), name).toEqual(expect.arrayContaining(['aces', 'etag', 'group', 'inheritance', 'owner', 'path', 'protected']));
+      expect(String(result.etag), name).toMatch(/^[0-9a-f]{64}$/);
+      for (const ace of result.aces as Record<string, unknown>[]) {
+        expect(Object.keys(ace), name).toEqual(expect.arrayContaining(['appliesTo', 'applies_to', 'inherited', 'mask', 'principal', 'rights', 'sid', 'type']));
+      }
+    }
+    expect(fixture('acl-add-preview.json').preview).toBe(true);
+    expect(fixture('acl-add.json').preview).toBe(false);
+    expect(fixture('acl-inheritance.json').inheritance).toBe(false);
+    expect(fixture('acl-owner.json').owner).toBe('BOSUN-VM\\Administrator');
+  });
+
+  it('adds etag and the canonical applies_to to every rule the acl dataset returns', () => {
+    const text = packageFile('scripts/acl.ps1');
+    expect(text).toContain('etag = (Get-BosunAclEtag $acl)');
+    expect(text).toContain('aces = @(Get-BosunAclRules $acl)');
+    const common = packageFile('scripts/lib/common.ps1');
+    expect(common).toContain('function Get-BosunAclEtag');
+    expect(common).toContain('SHA256');
+    expect(common).toContain('applies_to = (Get-BosunAclAppliesName $ace)');
+    expect(common).toContain('sid = $sid');
+  });
+});
+
+describe('the Windows ACL editing scripts keep the safety rules', () => {
+  const common = packageFile('scripts/lib/common.ps1');
+  const add = packageFile('scripts/acl_add.ps1');
+  const remove = packageFile('scripts/acl_remove.ps1');
+  const inheritance = packageFile('scripts/acl_inheritance.ps1');
+  const owner = packageFile('scripts/acl_owner.ps1');
+  const all = [add, remove, inheritance, owner];
+
+  it('uses the shared jail, destructive and link guards', () => {
+    for (const text of all) {
+      expect(text).toContain('Get-BosunJailPath');
+      expect(text).toContain('Resolve-BosunAclPath');
+      expect(text).not.toContain('icacls');
+    }
+    expect(common).toMatch(/function Resolve-BosunAclPath[\s\S]*?Refuse-BosunDestructive \$path \$jail/);
+    expect(common).toContain('refusing to change the allowed folder itself');
+    expect(common).toContain('refusing to change a volume mount point');
+    expect(common).toContain('refusing to change permissions through a link or junction');
+    expect(common).toContain('Resolve-BosunFinalPath $normal');
+  });
+
+  it('refuses a stale view with the reload message and never applies a partial descriptor', () => {
+    for (const text of all) {
+      expect(text).toContain('permissions changed since you opened them; reload');
+      expect(text).toContain('Get-BosunAclEtag');
+      expect(text).toContain('Set-BosunAclObject');
+    }
+    expect(common).toMatch(/function Set-BosunAclObject[\s\S]*?SetAccessControl/);
+    expect(common).toMatch(/apply a whole security descriptor in one call/i);
+  });
+
+  it('protects SYSTEM, Administrators and the acting account from a lock-out', () => {
+    expect(common).toContain('function Assert-BosunAclLockout');
+    expect(common).toContain('it would leave no Allow access for');
+    expect(common).toContain("'S-1-5-18'");
+    expect(common).toContain("'S-1-5-32-544'");
+    expect(common).toContain('the account running the script');
+    expect(add).toContain('refusing to add a Deny rule for SYSTEM or Administrators');
+    expect(add).toContain('refusing to add a Deny rule for Everyone, Authenticated Users or Users');
+    expect(remove).toContain('refusing to remove SYSTEM or Administrators access');
+    expect(remove).toContain('that rule is inherited from the parent folder; turn off inheritance first');
+  });
+
+  it('bounds a recursive change at 100000 items and never follows a link', () => {
+    expect(common).toMatch(/function Get-BosunAclTargets[\s\S]*?100000/);
+    expect(common).toContain("reason = 'link or junction (not followed)'");
+    expect(common).toContain('ReparsePoint');
+    for (const text of all) expect(text).toContain('Get-BosunAclTargets');
+    expect(add).toContain('a file cannot carry inheritance flags');
+    expect(inheritance).toContain('SetAccessRuleProtection');
+    expect(inheritance).toContain('convert must be copy or remove');
+    expect(owner).toContain('SetOwner');
+    expect(owner).toContain('changing the owner needs the service account');
   });
 });

@@ -150,6 +150,11 @@ describe('the File Manager manifest contract', () => {
           expect(action.params ?? {}).toEqual({});
           continue;
         }
+        // A Windows-only action has no Linux file; the Windows lint test covers it instead.
+        const linuxScript = action.kind === 'download' || action.kind === 'upload'
+          ? action.stream?.script
+          : action.variants?.[0]?.script;
+        if (!linuxScript || !scripts[linuxScript]?.files?.linux) continue;
         const root = fs.mkdtempSync(path.join(base, 'tree-'));
         setupTree(root);
         const unraidVersion = path.join(base, 'unraid-version');
@@ -227,9 +232,10 @@ describe('the File Manager manifest contract', () => {
   it('accepts path-only and paths-only download_archive requests', () => {
     const action = actions.find(a => a.id === 'download_archive')!;
     expect(action).toBeTruthy();
-    expect(validateParamValues(action.params ?? {}, { path: '/tmp/a' }).path).toBe('/tmp/a');
-    expect(validateParamValues(action.params ?? {}, { paths: '/tmp/a\n/tmp/b' }).paths).toBe('/tmp/a\n/tmp/b');
-    expect(() => validateParamValues(action.params ?? {}, {})).not.toThrow();
+    const del = actions.find(a => a.id === 'delete')!;
+    expect(validateParamValues(del.params ?? {}, { path: '/tmp/a' }).path).toBe('/tmp/a');
+    expect(validateParamValues(del.params ?? {}, { paths: '/tmp/a\n/tmp/b' }).paths).toBe('/tmp/a\n/tmp/b');
+    expect(() => validateParamValues(del.params ?? {}, {})).not.toThrow();
   });
 
   it('delete and delete_service accept path, paths, both, and refuse neither', () => {

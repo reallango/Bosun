@@ -151,6 +151,17 @@ function Exit-BosunFailure($errorRecord) {
   Exit-BosunError $message
 }
 
+# The same last-resort failure for the NTFS permission edits: the refusal is in both `error` (the usual field) and
+# `message` (the field every other answer of these actions carries), so a caller can show either one.
+function Exit-BosunAclFailure($errorRecord) {
+  $ex = Get-BosunInnerError $errorRecord
+  $message = $ex.Message
+  if ([string]::IsNullOrWhiteSpace($message)) { $message = $ex.GetType().Name }
+  Write-BosunJson ('{"ok":false,"error":' + (ConvertTo-BosunJsonString $message) + ',"message":' + (ConvertTo-BosunJsonString $message) + '}')
+  [Console]::Error.WriteLine('ERROR: ' + $message)
+  exit 1
+}
+
 # One UTF-8 line (without a BOM) on a stream script's $out, flushed at once.
 function Write-BosunStreamLine($stream, [string]$line) {
   $bytes = [Text.Encoding]::UTF8.GetBytes($line + [char]10)
@@ -477,6 +488,361 @@ function Resolve-BosunReadPath([string]$raw, [string]$jail) {
   if (Test-BosunInJail $real $jail) { return $real }
   if (-not [string]::Equals($normal, $real, [StringComparison]::OrdinalIgnoreCase)) { throw 'link target is outside the allowed folder' }
   throw ($raw + ' is outside the allowed folder')
+}
+
+# ---- NTFS permissions ------------------------------------------------------------------------------------------
+
+# The human flags one access mask stands for. The widest standard right wins, so a Modify rule is not also called Read.
+function Get-BosunAceRights([int]$mask) {
+  if (($mask -band 0x1F01FF) -eq 0x1F01FF) { return @('FullControl') }
+  if (($mask -band 0x1301BF) -eq 0x1301BF) { return @('Modify') }
+  if (($mask -band 0x200A9) -eq 0x200A9) { return @('ReadAndExecute') }
+  if (($mask -band 0x20089) -eq 0x20089) { return @('Read') }
+  if (($mask -band 0x116) -eq 0x116) { return @('Write') }
+  return @('Special')
+}
+
+# The inheritance and propagation flags of one rule, as words.
+function Get-BosunAceAppliesTo($ace) {
+  $flags = New-Object System.Collections.Generic.List[string]
+  $inherit = [Security.AccessControl.InheritanceFlags]$ace.InheritanceFlags
+  $propagate = [Security.AccessControl.PropagationFlags]$ace.PropagationFlags
+  if (($inherit -band [Security.AccessControl.InheritanceFlags]::ContainerInherit) -ne 0) { [void]$flags.Add('Subfolders') }
+  if (($inherit -band [Security.AccessControl.InheritanceFlags]::ObjectInherit) -ne 0) { [void]$flags.Add('Files') }
+  if ($flags.Count -eq 0) { [void]$flags.Add('ThisFolderOnly') }
+  if (($propagate -band [Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { [void]$flags.Add('InheritOnly') }
+  if (($propagate -band [Security.AccessControl.PropagationFlags]::NoPropagateInherit) -ne 0) { [void]$flags.Add('NoPropagateInherit') }
+  return $flags.ToArray()
+}
+
+# The seven names an edit action uses, from one rule's flags. NoPropagateInherit has no name here, so it is "Special".
+function Get-BosunAclAppliesName($ace) {
+  $inherit = [int]$ace.InheritanceFlags
+  $propagate = [int]$ace.PropagationFlags
+  if (($propagate -band [int][Security.AccessControl.PropagationFlags]::NoPropagateInherit) -ne 0) { return 'Special' }
+  $container = (($inherit -band [int][Security.AccessControl.InheritanceFlags]::ContainerInherit) -ne 0)
+  $object = (($inherit -band [int][Security.AccessControl.InheritanceFlags]::ObjectInherit) -ne 0)
+  $only = (($propagate -band [int][Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0)
+  if ($only) {
+    if ($container -and $object) { return 'SubfoldersFilesOnly' }
+    if ($container) { return 'SubfoldersOnly' }
+    if ($object) { return 'FilesOnly' }
+    return 'Special'
+  }
+  if ($container -and $object) { return 'ThisFolderSubfoldersFiles' }
+  if ($container) { return 'ThisFolderSubfolders' }
+  if ($object) { return 'ThisFolderFiles' }
+  return 'ThisFolderOnly'
+}
+
+# The flags one applies_to name asks for.
+function Get-BosunAclAppliesFlags([string]$appliesTo) {
+  $inherit = [Security.AccessControl.InheritanceFlags]::None
+  $propagate = [Security.AccessControl.PropagationFlags]::None
+  switch ($appliesTo) {
+    'ThisFolderOnly' { }
+    'ThisFolderSubfoldersFiles' { $inherit = [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit }
+    'ThisFolderSubfolders' { $inherit = [Security.AccessControl.InheritanceFlags]::ContainerInherit }
+    'ThisFolderFiles' { $inherit = [Security.AccessControl.InheritanceFlags]::ObjectInherit }
+    'SubfoldersFilesOnly' { $inherit = [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor [Security.AccessControl.InheritanceFlags]::ObjectInherit; $propagate = [Security.AccessControl.PropagationFlags]::InheritOnly }
+    'SubfoldersOnly' { $inherit = [Security.AccessControl.InheritanceFlags]::ContainerInherit; $propagate = [Security.AccessControl.PropagationFlags]::InheritOnly }
+    'FilesOnly' { $inherit = [Security.AccessControl.InheritanceFlags]::ObjectInherit; $propagate = [Security.AccessControl.PropagationFlags]::InheritOnly }
+    default { throw 'applies_to must be ThisFolderOnly, ThisFolderSubfoldersFiles, ThisFolderSubfolders, ThisFolderFiles, SubfoldersFilesOnly, SubfoldersOnly or FilesOnly' }
+  }
+  return [ordered]@{ inherit = $inherit; propagate = $propagate }
+}
+
+# The mask one rights name stands for.
+function Get-BosunAclRightsMask([string]$rights) {
+  switch ($rights) {
+    'FullControl' { return 0x1F01FF }
+    'Modify' { return 0x1301BF }
+    'ReadAndExecute' { return 0x200A9 }
+    'Read' { return 0x20089 }
+    'Write' { return 0x116 }
+  }
+  throw 'rights must be FullControl, Modify, ReadAndExecute, Read or Write'
+}
+
+# A principal as the canonical DOMAIN\name and its SID. A SID string, a DOMAIN\name, a bare name, BUILTIN\Users and
+# the well-known aliases are accepted; a name that does not resolve is refused.
+function Resolve-BosunPrincipal([string]$raw) {
+  $text = $raw.Trim()
+  if ($text.Length -eq 0) { throw 'a principal is required' }
+  $aliases = @{
+    'SYSTEM' = 'S-1-5-18'
+    'NT AUTHORITY\SYSTEM' = 'S-1-5-18'
+    'ADMINISTRATORS' = 'S-1-5-32-544'
+    'BUILTIN\ADMINISTRATORS' = 'S-1-5-32-544'
+    'EVERYONE' = 'S-1-1-0'
+    'AUTHENTICATED USERS' = 'S-1-5-11'
+    'USERS' = 'S-1-5-32-545'
+    'BUILTIN\USERS' = 'S-1-5-32-545'
+  }
+  $upper = $text.ToUpperInvariant()
+  $sid = $null
+  try {
+    if ($text -match '^[Ss]-1-[0-9-]+$') {
+      $sid = New-Object -TypeName System.Security.Principal.SecurityIdentifier -ArgumentList $text
+    } elseif ($aliases.ContainsKey($upper)) {
+      $sid = New-Object -TypeName System.Security.Principal.SecurityIdentifier -ArgumentList $aliases[$upper]
+    } else {
+      $account = New-Object -TypeName System.Security.Principal.NTAccount -ArgumentList $text
+      $sid = $account.Translate([System.Security.Principal.SecurityIdentifier])
+    }
+  } catch {
+    throw ('the principal "' + $text + '" does not resolve on this host')
+  }
+  $name = $sid.Value
+  try { $name = $sid.Translate([System.Security.Principal.NTAccount]).Value } catch { }
+  return [ordered]@{ name = $name; sid = $sid.Value }
+}
+
+function Test-BosunAclProtectedSid([string]$sid) {
+  return ($sid -eq 'S-1-5-18' -or $sid -eq 'S-1-5-32-544')
+}
+
+function Test-BosunAclBroadSid([string]$sid) {
+  return ($sid -eq 'S-1-1-0' -or $sid -eq 'S-1-5-11' -or $sid -eq 'S-1-5-32-545')
+}
+
+# The SIDs the acting account holds: its own and the groups in its token. A Deny for one of them can lock it out.
+function Get-BosunCurrentSids {
+  $out = New-Object System.Collections.Generic.List[string]
+  try {
+    $id = [Security.Principal.WindowsIdentity]::GetCurrent()
+    if ($null -ne $id.User) { [void]$out.Add($id.User.Value) }
+    foreach ($g in $id.Groups) { [void]$out.Add($g.Value) }
+  } catch { }
+  return $out.ToArray()
+}
+
+function Get-BosunAclEtag($acl) {
+  $sddl = [string]$acl.Sddl
+  if ([string]::IsNullOrEmpty($sddl)) { return '' }
+  $sha = [Security.Cryptography.SHA256]::Create()
+  try { $digest = $sha.ComputeHash([Text.Encoding]::UTF8.GetBytes($sddl)) } finally { $sha.Dispose() }
+  return [BitConverter]::ToString($digest).Replace('-', '').ToLowerInvariant()
+}
+
+# The security descriptor of one item, through Get-Acl first and the .NET accessor for a long path Get-Acl refuses.
+function Get-BosunAclObject([string]$path) {
+  try { return Get-Acl -LiteralPath (Get-BosunLongPath $path) -ErrorAction Stop }
+  catch {
+    try {
+      if (Test-BosunIsDir $path) { return [System.IO.Directory]::GetAccessControl((Get-BosunLongPath $path)) }
+      return [System.IO.File]::GetAccessControl((Get-BosunLongPath $path))
+    } catch {
+      $ex = Get-BosunInnerError $_
+      $message = $ex.Message
+      if ([string]::IsNullOrWhiteSpace($message)) { $message = $ex.GetType().Name }
+      throw ('cannot read the permissions: ' + $message)
+    }
+  }
+}
+
+# Apply a whole security descriptor in one call: the change either happens or it does not.
+function Set-BosunAclObject([string]$path, $acl) {
+  try {
+    if (Test-BosunIsDir $path) { [System.IO.Directory]::SetAccessControl((Get-BosunLongPath $path), $acl) }
+    else { [System.IO.File]::SetAccessControl((Get-BosunLongPath $path), $acl) }
+  } catch {
+    $ex = Get-BosunInnerError $_
+    if ($ex -is [System.UnauthorizedAccessException] -or $ex -is [System.Security.SecurityException]) { throw 'permission denied while changing the permissions' }
+    if ($ex -is [System.Security.AccessControl.PrivilegeNotHeldException]) { throw 'the account does not hold the privilege this change needs' }
+    throw ('cannot change the permissions: ' + $ex.Message)
+  }
+}
+
+# Every access rule as the read-only `acl` dataset reports it, plus the SID and the seven-name applies_to.
+function Get-BosunAclRules($acl, [switch]$ExplicitOnly, [switch]$InheritedOnly, [switch]$AsExplicit) {
+  $aces = New-Object System.Collections.Generic.List[object]
+  foreach ($ace in $acl.Access) {
+    if ($ExplicitOnly -and [bool]$ace.IsInherited) { continue }
+    if ($InheritedOnly -and (-not [bool]$ace.IsInherited)) { continue }
+    $type = 'other'
+    if ($ace.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow) { $type = 'allow' }
+    elseif ($ace.AccessControlType -eq [Security.AccessControl.AccessControlType]::Deny) { $type = 'deny' }
+    $mask = [int]$ace.AccessMask
+    $sid = ''
+    try { $sid = $ace.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { }
+    [void]$aces.Add([ordered]@{
+      principal = [string]$ace.IdentityReference.Value
+      sid = $sid
+      type = $type
+      rights = @(Get-BosunAceRights $mask)
+      mask = $mask
+      inherited = ([bool]$ace.IsInherited -and (-not $AsExplicit))
+      appliesTo = @(Get-BosunAceAppliesTo $ace)
+      applies_to = (Get-BosunAclAppliesName $ace)
+    })
+  }
+  return $aces.ToArray()
+}
+
+# The rules a parent folder would pass down to one item when inheritance is turned on. It is a preview only: the system
+# materializes the real inherited ACEs when the descriptor is applied. A parent that cannot be read adds nothing.
+function Get-BosunInheritedAclRules([string]$path, [bool]$isDir) {
+  $out = New-Object System.Collections.Generic.List[object]
+  $parent = Get-BosunParentPath $path
+  if ([string]::Equals($parent.TrimEnd('\'), $path.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) { return $out.ToArray() }
+  $pac = $null
+  try { $pac = Get-BosunAclObject $parent } catch { return $out.ToArray() }
+  foreach ($ace in $pac.Access) {
+    $inherit = [int]$ace.InheritanceFlags
+    $propagate = [int]$ace.PropagationFlags
+    if (($propagate -band [int][Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { continue }
+    $applies = $false
+    if ($isDir -and (($inherit -band [int][Security.AccessControl.InheritanceFlags]::ContainerInherit) -ne 0)) { $applies = $true }
+    if ((-not $isDir) -and (($inherit -band [int][Security.AccessControl.InheritanceFlags]::ObjectInherit) -ne 0)) { $applies = $true }
+    if (-not $applies) { continue }
+    $type = 'other'
+    if ($ace.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow) { $type = 'allow' }
+    elseif ($ace.AccessControlType -eq [Security.AccessControl.AccessControlType]::Deny) { $type = 'deny' }
+    $mask = [int]$ace.AccessMask
+    $sid = ''
+    try { $sid = $ace.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { }
+    [void]$out.Add([ordered]@{
+      principal = [string]$ace.IdentityReference.Value
+      sid = $sid
+      type = $type
+      rights = @(Get-BosunAceRights $mask)
+      mask = $mask
+      inherited = $true
+      appliesTo = @(Get-BosunAceAppliesTo $ace)
+      applies_to = (Get-BosunAclAppliesName $ace)
+    })
+  }
+  return $out.ToArray()
+}
+
+# One explicit rule with these exact fields. The caller has already checked applies_to.
+function New-BosunAclRule([string]$sid, [string]$type, [int]$mask, [string]$appliesTo) {
+  $flags = Get-BosunAclAppliesFlags $appliesTo
+  $identity = New-Object -TypeName System.Security.Principal.SecurityIdentifier -ArgumentList $sid
+  $kind = [Security.AccessControl.AccessControlType]::Allow
+  if ($type -eq 'deny') { $kind = [Security.AccessControl.AccessControlType]::Deny }
+  return New-Object -TypeName System.Security.AccessControl.FileSystemAccessRule -ArgumentList @(
+    $identity, [Security.AccessControl.FileSystemRights]$mask,
+    [Security.AccessControl.InheritanceFlags]$flags.inherit,
+    [Security.AccessControl.PropagationFlags]$flags.propagate,
+    $kind
+  )
+}
+
+# True when one rule has these fields, inherited or not.
+function Test-BosunAclRuleFields($ace, [string]$sid, [string]$type, [int]$mask, [string]$appliesTo) {
+  $aceSid = ''
+  try { $aceSid = $ace.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { return $false }
+  if (-not [string]::Equals($aceSid, $sid, [StringComparison]::OrdinalIgnoreCase)) { return $false }
+  $aceType = 'other'
+  if ($ace.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow) { $aceType = 'allow' }
+  elseif ($ace.AccessControlType -eq [Security.AccessControl.AccessControlType]::Deny) { $aceType = 'deny' }
+  if ($aceType -ne $type) { return $false }
+  if ([int]$ace.AccessMask -ne $mask) { return $false }
+  $flags = Get-BosunAclAppliesFlags $appliesTo
+  if ([int]$ace.InheritanceFlags -ne [int]$flags.inherit) { return $false }
+  if ([int]$ace.PropagationFlags -ne [int]$flags.propagate) { return $false }
+  return $true
+}
+
+# True when one rule with these fields is in the descriptor, inherited or explicit.
+function Test-BosunAclRulePresent($acl, [string]$sid, [string]$type, [int]$mask, [string]$appliesTo, [bool]$explicitOnly) {
+  foreach ($ace in $acl.Access) {
+    if ($explicitOnly -and [bool]$ace.IsInherited) { continue }
+    if (Test-BosunAclRuleFields $ace $sid $type $mask $appliesTo) { return $true }
+  }
+  return $false
+}
+
+# At least one Allow rule still applies to the item itself for one of these SIDs.
+function Test-BosunAclAllowsAny($acl, $sids) {
+  foreach ($ace in $acl.Access) {
+    if ($ace.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
+    if (([int]$ace.PropagationFlags -band [int][Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { continue }
+    if ([int]$ace.AccessMask -eq 0) { continue }
+    $aceSid = ''
+    try { $aceSid = $ace.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { continue }
+    foreach ($s in $sids) { if ([string]::Equals($aceSid, $s, [StringComparison]::OrdinalIgnoreCase)) { return $true } }
+  }
+  return $false
+}
+
+# Refuse a change that takes away the last Allow access of SYSTEM, the local Administrators group or the acting account.
+# A rule that did not exist before is not "taken away", so the check compares the old descriptor with the new one.
+function Assert-BosunAclLockout($before, $after, [string]$what) {
+  $currentName = ''
+  try { $currentName = [Security.Principal.WindowsIdentity]::GetCurrent().Name } catch { }
+  $targets = @(
+    @{ label = 'SYSTEM'; sids = @('S-1-5-18') },
+    @{ label = 'the local Administrators group'; sids = @('S-1-5-32-544') },
+    @{ label = ('the account running the script (' + $currentName + ')'); sids = (Get-BosunCurrentSids) }
+  )
+  foreach ($t in $targets) {
+    if ((Test-BosunAclAllowsAny $before $t.sids) -and (-not (Test-BosunAclAllowsAny $after $t.sids))) {
+      throw ('refusing to ' + $what + ': it would leave no Allow access for ' + $t.label + ' on this item')
+    }
+  }
+}
+
+# An item whose permissions may be edited: inside the jail, not the allowed folder or an ancestor, not a volume mount
+# point, and not a link or junction anywhere in the path.
+function Resolve-BosunAclPath([string]$raw, [string]$jail) {
+  $normal = ConvertTo-BosunNormalPath $raw
+  $path = Resolve-BosunItemPath $raw $jail
+  Refuse-BosunDestructive $path $jail
+  $real = $null
+  try { $real = Resolve-BosunFinalPath $normal }
+  catch {
+    if (Test-BosunLink $path) { throw 'refusing to change permissions through a link or junction' }
+    throw
+  }
+  if (-not [string]::Equals($normal.TrimEnd('\'), $real.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) {
+    throw 'refusing to change permissions through a link or junction'
+  }
+  if (Test-BosunLink $path) { throw 'refusing to change permissions through a link or junction' }
+  return $path
+}
+
+# The item and, with recursive, every item inside it, never following a link or junction. The whole list is built
+# before anything is changed, so a tree over the cap is refused without a partial change.
+function Get-BosunAclTargets([string]$path, [bool]$recursive) {
+  $targets = New-Object System.Collections.Generic.List[string]
+  $skipped = New-Object System.Collections.Generic.List[object]
+  [void]$targets.Add($path)
+  if (-not $recursive) { return [ordered]@{ targets = $targets.ToArray(); skipped = $skipped.ToArray() } }
+  if (-not (Test-BosunIsDir $path)) { throw 'recursive applies to a folder only' }
+  $stack = New-Object System.Collections.Stack
+  $stack.Push($path)
+  while ($stack.Count -gt 0) {
+    $dir = [string]$stack.Pop()
+    $entries = $null
+    try {
+      $di = New-Object System.IO.DirectoryInfo -ArgumentList (Get-BosunLongPath $dir)
+      $entries = @($di.EnumerateFileSystemInfos())
+    } catch {
+      $message = (Get-BosunInnerError $_).Message
+      if ([string]::Equals($dir, $path, [StringComparison]::OrdinalIgnoreCase)) { throw ('cannot list the folder: ' + $message) }
+      [void]$skipped.Add([ordered]@{ path = $dir; reason = ('cannot list this folder: ' + $message) })
+      continue
+    }
+    foreach ($e in $entries) {
+      $child = Join-BosunPath $dir $e.Name
+      $attrs = $null
+      try { $attrs = $e.Attributes } catch {
+        [void]$skipped.Add([ordered]@{ path = $child; reason = 'cannot read this item' })
+        continue
+      }
+      if (($attrs -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        [void]$skipped.Add([ordered]@{ path = $child; reason = 'link or junction (not followed)' })
+        continue
+      }
+      if ($targets.Count -ge 100000) { throw 'refusing to change more than 100000 items at once; choose a smaller folder' }
+      [void]$targets.Add($child)
+      if (($attrs -band [IO.FileAttributes]::Directory) -ne 0) { $stack.Push($child) }
+    }
+  }
+  return [ordered]@{ targets = $targets.ToArray(); skipped = $skipped.ToArray() }
 }
 
 # ---- writing ----------------------------------------------------------------------------------------------------

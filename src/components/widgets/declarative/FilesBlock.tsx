@@ -5,7 +5,7 @@ import { usePathname, useRouter, useSearchParams } from 'next/navigation';
 import {
   Archive, ArrowLeft, ArrowRight, ArrowUp, Check, Clipboard, Copy, Disc3, Download, Eye, File, FilePlus, Folder, HardDrive,
   Info, FolderPlus, Grid2X2, Link2, List, Loader2, MemoryStick, MoreVertical, Network, Pencil, RefreshCw, Scissors, Search,
-  Trash2, Unplug, Upload, Usb, X,
+  Settings, Trash2, Unplug, Upload, Usb, X,
 } from 'lucide-react';
 import type { Block } from '@/lib/widgets/runtime/spec-v2';
 import { actionUnavailable, type ViewContext } from '@/lib/widgets/runtime/layout';
@@ -25,6 +25,8 @@ import { FilesPortal } from './FilesPortal';
 import { FilesToolbarMenu } from './FilesToolbarMenu';
 import { FilesTransferDialog } from './FilesTransferDialog';
 import { FilesTransferPanel, useTransferJobs } from './FilesTransferPanel';
+import { FilesAclDialog } from './FilesAclDialog';
+import { apiAction } from '@/components/widgets/shared/ConfirmActionDialog';
 import { useAuth } from '@/hooks/useAuth';
 import { FILES_PERMISSIONS, FILES_WIDGET_TYPE } from '@/lib/transfer/files-package';
 import {
@@ -205,6 +207,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const [acl, setAcl] = useState<AclResult | null>(null);
   const [aclError, setAclError] = useState<string | null>(null);
   const [aclBusy, setAclBusy] = useState(false);
+  const [aclDialog, setAclDialog] = useState<{ item: FileItem } | null>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
   const [searchKind, setSearchKind] = useState<'any' | 'file' | 'dir' | 'link'>('any');
@@ -717,6 +720,24 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     }).finally(() => { if (live) setAclBusy(false); });
     return () => { live = false; };
   }, [sheet, windows, block.acl, block.aclService, capabilities?.acl, loadDataset, elevated, argsFor, state.path, state.style]);
+
+  const aclDataset = elevated ? (block.aclService ?? block.acl) : block.acl;
+  const loadAclFor = useCallback((item: FileItem): Promise<{ ok: true; data: unknown } | { ok: false; error: string }> => {
+    if (!aclDataset || !ui.loadDataset) return Promise.resolve({ ok: false as const, error: 'No permissions dataset is configured.' });
+    return ui.loadDataset(aclDataset, { ...argsFor(), path: joinPath(state.path, item.name, state.style) });
+  }, [aclDataset, ui, argsFor, state.path, state.style]);
+  const runAclAction = useCallback(async (action: PublicActionLike, params: Record<string, unknown>): Promise<Record<string, unknown>> => {
+    const data = await apiAction(fetchWithAuth,
+      `/api/servers/${serverId}/widget-actions/${encodeURIComponent(widgetType)}/${encodeURIComponent(action.id)}`,
+      'POST', { params, ...(ui.widgetId ? { widgetId: ui.widgetId } : {}) }) as { success?: boolean; output?: string; error?: string; message?: string } | null;
+    if (data?.success !== true) throw new Error(data?.message || data?.error || `${action.label} failed`);
+    const line = String(data.output ?? '').trim().split(/\r?\n/).filter(Boolean).pop() ?? '';
+    let parsed: unknown;
+    try { parsed = JSON.parse(line); } catch { throw new Error(`${action.label} did not answer with a permission result`); }
+    const body = parsed as { ok?: boolean; error?: string };
+    if (body.ok !== true) throw new Error(body.error || `${action.label} failed`);
+    return body as Record<string, unknown>;
+  }, [serverId, widgetType, ui.widgetId]);
   useEffect(() => {
     if (!sheet || sheet.mode !== 'preview' || !previewUrl || isImage || isPdf) { setSheetText(null); return; }
     const ctrl = new AbortController();
@@ -1202,6 +1223,13 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     if (bootPath && !['open', 'preview', 'download'].includes(key)) return false;
     return available.has(key);
   }, [available, bootPath]);
+  const aclEditActions = useMemo(() => {
+    const pick = (id: string): PublicActionLike | undefined => {
+      const action = actionOf(id);
+      return action && ui.allowed(action) ? action : undefined;
+    };
+    return { add: pick('acl_add'), remove: pick('acl_remove'), inheritance: pick('acl_inheritance'), owner: pick('acl_owner') };
+  }, [actionOf, ui]);
   // An action the host cannot run is shown disabled with its note, not hidden, when the caller may run it.
   const showAction = useCallback((key: string) => canUse(key) || (permitted(key) && !!noteFor(key)), [canUse, permitted, noteFor]);
   const canPaste = !!state.clipboard && canUse(state.clipboard.mode === 'cut' ? 'move' : 'copy');
@@ -1319,6 +1347,20 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
         add('download', block.download, 'Download', <Download className="size-3.5" aria-hidden />, () => { void download(item); }, { note: blocked ?? undefined });
       }
       add('rename', block.rename, 'Rename', <Pencil className="size-3.5" aria-hidden />, () => setPrompt({ kind: 'rename', item, value: item.name }));
+      if (windows && capabilities?.acl && block.acl) {
+        const aclIds = ['acl_add', 'acl_remove', 'acl_inheritance', 'acl_owner'];
+        const usable = aclIds.filter(id => canUse(id));
+        if (usable.length) {
+          const link = item.kind === 'link' || !!item.link;
+          entries.push({
+            label: 'Permissions…', icon: <Settings className="size-3.5" aria-hidden />,
+            disabled: link, note: link ? 'Permissions cannot be changed through a link or junction' : undefined,
+            run: () => { if (!link) setAclDialog({ item }); },
+          });
+        } else if (aclIds.some(id => permitted(id))) {
+          entries.push({ label: 'Permissions…', icon: <Settings className="size-3.5" aria-hidden />, disabled: true, note: 'You do not have permission to change permissions here.', run: () => {} });
+        }
+      }
     }
     if (opensFolder && state.clipboard?.names.length && canPaste && !blocked) {
       entries.push({ label: 'Paste into', icon: <Clipboard className="size-3.5" aria-hidden />, run: () => { void pasteClipboard(joinPath(state.path, item.name, state.style)); } });
@@ -1331,7 +1373,9 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
       if (transferMoveAvailable) entries.push({ label: 'Move to another server…', icon: <ArrowRight className="size-3.5" aria-hidden />, disabled: !!problem, note: problem, run: () => openServerTransfer('move', targets) });
     }
     for (const id of block.actions ?? []) {
-      // POSIX ownership, the interactive terminal and link creation have no Windows equivalent in this phase.
+      // POSIX ownership, the interactive terminal and link creation have no Windows equivalent in this phase. The ACL
+      // edit actions are offered through the single "Permissions…" entry above, not one row each.
+      if (/^acl_/i.test(id)) continue;
       if (windows && (id === 'chmod' || id === 'chown' || id === 'chgrp' || id === 'terminal' || /link/i.test(id))) continue;
       const a = actionOf(id);
       if (!a || (archiveAction && a.id === archiveAction.id)) continue;
@@ -1759,6 +1803,9 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
                         <div className="mb-1 flex items-center gap-2 text-xs font-semibold">
                           <span>Security</span>
                           {aclBusy && <Loader2 className="size-3 animate-spin motion-reduce:animate-none" aria-label="Reading permissions" />}
+                          {acl && !sheetBlocked && ['acl_add', 'acl_remove', 'acl_inheritance', 'acl_owner'].some(id => canUse(id)) && (
+                            <button type="button" className="ml-auto text-[11px] font-normal underline" onClick={() => setAclDialog({ item: sheet.item })}>Edit permissions…</button>
+                          )}
                         </div>
                         {aclError && <p role="alert" className="text-xs text-destructive">{aclError}</p>}
                         {!aclError && acl && (
@@ -1779,7 +1826,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
                                 ))}
                               </ul>
                             ) : <p className="mt-1 text-xs text-muted-foreground">No access rules.</p>}
-                            <p className="mt-1 text-[10px] text-muted-foreground">Read-only view. Change NTFS permissions in Windows.</p>
+                            <p className="mt-1 text-[10px] text-muted-foreground">Use Permissions… to change these rules.</p>
                           </>
                         )}
                         {!aclBusy && !acl && !aclError && <p className="text-xs text-muted-foreground">Reading permissions…</p>}
@@ -1947,6 +1994,20 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
             setNotice(`${transferRequest.mode === 'move' ? 'Move' : 'Copy'} started. It keeps running if you leave this page; its progress is shown below.`);
           }}
           onError={message => setNotice(message, null, false)}
+        />
+      )}
+
+      {aclDialog && windows && (
+        <FilesAclDialog
+          itemName={aclDialog.item.name}
+          path={joinPath(state.path, aclDialog.item.name, state.style)}
+          isFolder={aclDialog.item.kind === 'dir'}
+          jail={argsFor().jail ?? '/'}
+          actions={aclEditActions}
+          loadAcl={() => loadAclFor(aclDialog.item)}
+          runAction={runAclAction}
+          onClose={() => setAclDialog(null)}
+          onApplied={next => { setAcl(next); void load(true); }}
         />
       )}
     </div>

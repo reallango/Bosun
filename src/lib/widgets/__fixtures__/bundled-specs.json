@@ -10011,7 +10011,11 @@
                 "archive_extract",
                 "chmod",
                 "chown",
-                "chgrp"
+                "chgrp",
+                "acl_add",
+                "acl_remove",
+                "acl_inheritance",
+                "acl_owner"
               ],
               "elevated": {
                 "write": "write_service",
@@ -10026,7 +10030,11 @@
                 "chgrp": "chgrp_service",
                 "archive_create": "archive_create_service",
                 "archive_extract": "archive_extract_service",
-                "upload": "upload_service"
+                "upload": "upload_service",
+                "acl_add": "acl_add_service",
+                "acl_remove": "acl_remove_service",
+                "acl_inheritance": "acl_inheritance_service",
+                "acl_owner": "acl_owner_service"
               },
               "boot": {
                 "setting": "bootAccess",
@@ -12784,6 +12792,646 @@
             ],
             "result": "none",
             "after": "none"
+          },
+          {
+            "id": "acl_add",
+            "label": "Add permission",
+            "description": "Add one NTFS allow or deny rule to a file or folder.",
+            "icon": "settings",
+            "permission": "files.admin",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "default": "/"
+              },
+              "principal": {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "^[^\\x00-\\x1f]+$"
+              },
+              "type": {
+                "type": "string",
+                "maxLength": 5,
+                "values": [
+                  "allow",
+                  "deny"
+                ],
+                "default": "allow"
+              },
+              "rights": {
+                "type": "string",
+                "maxLength": 32,
+                "values": [
+                  "FullControl",
+                  "Modify",
+                  "ReadAndExecute",
+                  "Read",
+                  "Write"
+                ],
+                "default": "Read"
+              },
+              "applies_to": {
+                "type": "string",
+                "maxLength": 32,
+                "values": [
+                  "",
+                  "ThisFolderOnly",
+                  "ThisFolderSubfoldersFiles",
+                  "ThisFolderSubfolders",
+                  "ThisFolderFiles",
+                  "SubfoldersFilesOnly",
+                  "SubfoldersOnly",
+                  "FilesOnly"
+                ],
+                "default": ""
+              },
+              "expected": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^$|^[0-9a-fA-F]{64}$",
+                "default": ""
+              },
+              "preview": {
+                "type": "boolean",
+                "default": false
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "acl_add",
+                "args": {}
+              }
+            ],
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "acl_add_service",
+            "label": "Add permission",
+            "description": "Add one NTFS allow or deny rule to a file or folder.",
+            "icon": "settings",
+            "permission": "files.elevated",
+            "kind": "script",
+            "as": "service",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "default": "/"
+              },
+              "principal": {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "^[^\\x00-\\x1f]+$"
+              },
+              "type": {
+                "type": "string",
+                "maxLength": 5,
+                "values": [
+                  "allow",
+                  "deny"
+                ],
+                "default": "allow"
+              },
+              "rights": {
+                "type": "string",
+                "maxLength": 32,
+                "values": [
+                  "FullControl",
+                  "Modify",
+                  "ReadAndExecute",
+                  "Read",
+                  "Write"
+                ],
+                "default": "Read"
+              },
+              "applies_to": {
+                "type": "string",
+                "maxLength": 32,
+                "values": [
+                  "",
+                  "ThisFolderOnly",
+                  "ThisFolderSubfoldersFiles",
+                  "ThisFolderSubfolders",
+                  "ThisFolderFiles",
+                  "SubfoldersFilesOnly",
+                  "SubfoldersOnly",
+                  "FilesOnly"
+                ],
+                "default": ""
+              },
+              "expected": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^$|^[0-9a-fA-F]{64}$",
+                "default": ""
+              },
+              "preview": {
+                "type": "boolean",
+                "default": false
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "acl_add_service",
+                "args": {}
+              }
+            ],
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "acl_remove",
+            "label": "Remove permission",
+            "description": "Remove one explicit NTFS rule from a file or folder.",
+            "icon": "settings",
+            "permission": "files.admin",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "default": "/"
+              },
+              "principal": {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "^[^\\x00-\\x1f]+$"
+              },
+              "type": {
+                "type": "string",
+                "maxLength": 5,
+                "values": [
+                  "allow",
+                  "deny"
+                ],
+                "default": "allow"
+              },
+              "rights": {
+                "type": "string",
+                "maxLength": 32,
+                "values": [
+                  "FullControl",
+                  "Modify",
+                  "ReadAndExecute",
+                  "Read",
+                  "Write"
+                ],
+                "default": "Read"
+              },
+              "applies_to": {
+                "type": "string",
+                "maxLength": 32,
+                "values": [
+                  "",
+                  "ThisFolderOnly",
+                  "ThisFolderSubfoldersFiles",
+                  "ThisFolderSubfolders",
+                  "ThisFolderFiles",
+                  "SubfoldersFilesOnly",
+                  "SubfoldersOnly",
+                  "FilesOnly"
+                ],
+                "default": ""
+              },
+              "expected": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^$|^[0-9a-fA-F]{64}$",
+                "default": ""
+              },
+              "preview": {
+                "type": "boolean",
+                "default": false
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "acl_remove",
+                "args": {}
+              }
+            ],
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "acl_remove_service",
+            "label": "Remove permission",
+            "description": "Remove one explicit NTFS rule from a file or folder.",
+            "icon": "settings",
+            "permission": "files.elevated",
+            "kind": "script",
+            "as": "service",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "default": "/"
+              },
+              "principal": {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "^[^\\x00-\\x1f]+$"
+              },
+              "type": {
+                "type": "string",
+                "maxLength": 5,
+                "values": [
+                  "allow",
+                  "deny"
+                ],
+                "default": "allow"
+              },
+              "rights": {
+                "type": "string",
+                "maxLength": 32,
+                "values": [
+                  "FullControl",
+                  "Modify",
+                  "ReadAndExecute",
+                  "Read",
+                  "Write"
+                ],
+                "default": "Read"
+              },
+              "applies_to": {
+                "type": "string",
+                "maxLength": 32,
+                "values": [
+                  "",
+                  "ThisFolderOnly",
+                  "ThisFolderSubfoldersFiles",
+                  "ThisFolderSubfolders",
+                  "ThisFolderFiles",
+                  "SubfoldersFilesOnly",
+                  "SubfoldersOnly",
+                  "FilesOnly"
+                ],
+                "default": ""
+              },
+              "expected": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^$|^[0-9a-fA-F]{64}$",
+                "default": ""
+              },
+              "preview": {
+                "type": "boolean",
+                "default": false
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "acl_remove_service",
+                "args": {}
+              }
+            ],
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "acl_inheritance",
+            "label": "Inheritance",
+            "description": "Turn NTFS inheritance on or off for a file or folder.",
+            "icon": "settings",
+            "permission": "files.admin",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "default": "/"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              },
+              "convert": {
+                "type": "string",
+                "maxLength": 8,
+                "values": [
+                  "copy",
+                  "remove"
+                ],
+                "default": "copy"
+              },
+              "expected": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^$|^[0-9a-fA-F]{64}$",
+                "default": ""
+              },
+              "preview": {
+                "type": "boolean",
+                "default": false
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "acl_inheritance",
+                "args": {}
+              }
+            ],
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "acl_inheritance_service",
+            "label": "Inheritance",
+            "description": "Turn NTFS inheritance on or off for a file or folder.",
+            "icon": "settings",
+            "permission": "files.elevated",
+            "kind": "script",
+            "as": "service",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "default": "/"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              },
+              "convert": {
+                "type": "string",
+                "maxLength": 8,
+                "values": [
+                  "copy",
+                  "remove"
+                ],
+                "default": "copy"
+              },
+              "expected": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^$|^[0-9a-fA-F]{64}$",
+                "default": ""
+              },
+              "preview": {
+                "type": "boolean",
+                "default": false
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "acl_inheritance_service",
+                "args": {}
+              }
+            ],
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "acl_owner",
+            "label": "Change owner",
+            "description": "Change the NTFS owner of a file or folder.",
+            "icon": "settings",
+            "permission": "files.admin",
+            "kind": "script",
+            "as": "shell",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "default": "/"
+              },
+              "owner": {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "^[^\\x00-\\x1f]+$"
+              },
+              "expected": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^$|^[0-9a-fA-F]{64}$",
+                "default": ""
+              },
+              "preview": {
+                "type": "boolean",
+                "default": false
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "acl_owner",
+                "args": {}
+              }
+            ],
+            "result": "toast",
+            "after": "none"
+          },
+          {
+            "id": "acl_owner_service",
+            "label": "Change owner",
+            "description": "Change the NTFS owner of a file or folder.",
+            "icon": "settings",
+            "permission": "files.elevated",
+            "kind": "script",
+            "as": "service",
+            "command": "",
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "default": "/"
+              },
+              "owner": {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "^[^\\x00-\\x1f]+$"
+              },
+              "expected": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^$|^[0-9a-fA-F]{64}$",
+                "default": ""
+              },
+              "preview": {
+                "type": "boolean",
+                "default": false
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": false
+              }
+            },
+            "timeoutSec": 30,
+            "variants": [
+              {
+                "script": "acl_owner_service",
+                "args": {}
+              }
+            ],
+            "result": "toast",
+            "after": "none"
           }
         ],
         "scripts": {
@@ -15421,6 +16069,574 @@
                 "default": "/"
               }
             }
+          },
+          "acl_add": {
+            "as": "shell",
+            "timeoutSec": 600,
+            "windows": "scripts/acl_add.ps1",
+            "include": {
+              "windows": [
+                "scripts/lib/common.ps1"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "default": "/"
+              },
+              "principal": {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "^[^\\x00-\\x1f]+$"
+              },
+              "type": {
+                "type": "string",
+                "maxLength": 5,
+                "values": [
+                  "allow",
+                  "deny"
+                ],
+                "default": "allow"
+              },
+              "rights": {
+                "type": "string",
+                "maxLength": 32,
+                "values": [
+                  "FullControl",
+                  "Modify",
+                  "ReadAndExecute",
+                  "Read",
+                  "Write"
+                ],
+                "default": "Read"
+              },
+              "applies_to": {
+                "type": "string",
+                "maxLength": 32,
+                "values": [
+                  "",
+                  "ThisFolderOnly",
+                  "ThisFolderSubfoldersFiles",
+                  "ThisFolderSubfolders",
+                  "ThisFolderFiles",
+                  "SubfoldersFilesOnly",
+                  "SubfoldersOnly",
+                  "FilesOnly"
+                ],
+                "default": ""
+              },
+              "expected": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^$|^[0-9a-fA-F]{64}$",
+                "default": ""
+              },
+              "preview": {
+                "type": "boolean",
+                "default": false
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": false
+              }
+            }
+          },
+          "acl_add_service": {
+            "as": "service",
+            "timeoutSec": 600,
+            "windows": "scripts/acl_add.ps1",
+            "include": {
+              "windows": [
+                "scripts/lib/common.ps1"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "default": "/"
+              },
+              "principal": {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "^[^\\x00-\\x1f]+$"
+              },
+              "type": {
+                "type": "string",
+                "maxLength": 5,
+                "values": [
+                  "allow",
+                  "deny"
+                ],
+                "default": "allow"
+              },
+              "rights": {
+                "type": "string",
+                "maxLength": 32,
+                "values": [
+                  "FullControl",
+                  "Modify",
+                  "ReadAndExecute",
+                  "Read",
+                  "Write"
+                ],
+                "default": "Read"
+              },
+              "applies_to": {
+                "type": "string",
+                "maxLength": 32,
+                "values": [
+                  "",
+                  "ThisFolderOnly",
+                  "ThisFolderSubfoldersFiles",
+                  "ThisFolderSubfolders",
+                  "ThisFolderFiles",
+                  "SubfoldersFilesOnly",
+                  "SubfoldersOnly",
+                  "FilesOnly"
+                ],
+                "default": ""
+              },
+              "expected": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^$|^[0-9a-fA-F]{64}$",
+                "default": ""
+              },
+              "preview": {
+                "type": "boolean",
+                "default": false
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": false
+              }
+            }
+          },
+          "acl_remove": {
+            "as": "shell",
+            "timeoutSec": 600,
+            "windows": "scripts/acl_remove.ps1",
+            "include": {
+              "windows": [
+                "scripts/lib/common.ps1"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "default": "/"
+              },
+              "principal": {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "^[^\\x00-\\x1f]+$"
+              },
+              "type": {
+                "type": "string",
+                "maxLength": 5,
+                "values": [
+                  "allow",
+                  "deny"
+                ],
+                "default": "allow"
+              },
+              "rights": {
+                "type": "string",
+                "maxLength": 32,
+                "values": [
+                  "FullControl",
+                  "Modify",
+                  "ReadAndExecute",
+                  "Read",
+                  "Write"
+                ],
+                "default": "Read"
+              },
+              "applies_to": {
+                "type": "string",
+                "maxLength": 32,
+                "values": [
+                  "",
+                  "ThisFolderOnly",
+                  "ThisFolderSubfoldersFiles",
+                  "ThisFolderSubfolders",
+                  "ThisFolderFiles",
+                  "SubfoldersFilesOnly",
+                  "SubfoldersOnly",
+                  "FilesOnly"
+                ],
+                "default": ""
+              },
+              "expected": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^$|^[0-9a-fA-F]{64}$",
+                "default": ""
+              },
+              "preview": {
+                "type": "boolean",
+                "default": false
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": false
+              }
+            }
+          },
+          "acl_remove_service": {
+            "as": "service",
+            "timeoutSec": 600,
+            "windows": "scripts/acl_remove.ps1",
+            "include": {
+              "windows": [
+                "scripts/lib/common.ps1"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "default": "/"
+              },
+              "principal": {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "^[^\\x00-\\x1f]+$"
+              },
+              "type": {
+                "type": "string",
+                "maxLength": 5,
+                "values": [
+                  "allow",
+                  "deny"
+                ],
+                "default": "allow"
+              },
+              "rights": {
+                "type": "string",
+                "maxLength": 32,
+                "values": [
+                  "FullControl",
+                  "Modify",
+                  "ReadAndExecute",
+                  "Read",
+                  "Write"
+                ],
+                "default": "Read"
+              },
+              "applies_to": {
+                "type": "string",
+                "maxLength": 32,
+                "values": [
+                  "",
+                  "ThisFolderOnly",
+                  "ThisFolderSubfoldersFiles",
+                  "ThisFolderSubfolders",
+                  "ThisFolderFiles",
+                  "SubfoldersFilesOnly",
+                  "SubfoldersOnly",
+                  "FilesOnly"
+                ],
+                "default": ""
+              },
+              "expected": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^$|^[0-9a-fA-F]{64}$",
+                "default": ""
+              },
+              "preview": {
+                "type": "boolean",
+                "default": false
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": false
+              }
+            }
+          },
+          "acl_inheritance": {
+            "as": "shell",
+            "timeoutSec": 600,
+            "windows": "scripts/acl_inheritance.ps1",
+            "include": {
+              "windows": [
+                "scripts/lib/common.ps1"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "default": "/"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              },
+              "convert": {
+                "type": "string",
+                "maxLength": 8,
+                "values": [
+                  "copy",
+                  "remove"
+                ],
+                "default": "copy"
+              },
+              "expected": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^$|^[0-9a-fA-F]{64}$",
+                "default": ""
+              },
+              "preview": {
+                "type": "boolean",
+                "default": false
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": false
+              }
+            }
+          },
+          "acl_inheritance_service": {
+            "as": "service",
+            "timeoutSec": 600,
+            "windows": "scripts/acl_inheritance.ps1",
+            "include": {
+              "windows": [
+                "scripts/lib/common.ps1"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "default": "/"
+              },
+              "enabled": {
+                "type": "boolean",
+                "default": true
+              },
+              "convert": {
+                "type": "string",
+                "maxLength": 8,
+                "values": [
+                  "copy",
+                  "remove"
+                ],
+                "default": "copy"
+              },
+              "expected": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^$|^[0-9a-fA-F]{64}$",
+                "default": ""
+              },
+              "preview": {
+                "type": "boolean",
+                "default": false
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": false
+              }
+            }
+          },
+          "acl_owner": {
+            "as": "shell",
+            "timeoutSec": 600,
+            "windows": "scripts/acl_owner.ps1",
+            "include": {
+              "windows": [
+                "scripts/lib/common.ps1"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "default": "/"
+              },
+              "owner": {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "^[^\\x00-\\x1f]+$"
+              },
+              "expected": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^$|^[0-9a-fA-F]{64}$",
+                "default": ""
+              },
+              "preview": {
+                "type": "boolean",
+                "default": false
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": false
+              }
+            }
+          },
+          "acl_owner_service": {
+            "as": "service",
+            "timeoutSec": 600,
+            "windows": "scripts/acl_owner.ps1",
+            "include": {
+              "windows": [
+                "scripts/lib/common.ps1"
+              ]
+            },
+            "params": {
+              "path": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "allowControl": true
+              },
+              "jail": {
+                "type": "string",
+                "maxLength": 4096,
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
+                "default": "/"
+              },
+              "owner": {
+                "type": "string",
+                "maxLength": 256,
+                "pattern": "^[^\\x00-\\x1f]+$"
+              },
+              "expected": {
+                "type": "string",
+                "maxLength": 64,
+                "pattern": "^$|^[0-9a-fA-F]{64}$",
+                "default": ""
+              },
+              "preview": {
+                "type": "boolean",
+                "default": false
+              },
+              "recursive": {
+                "type": "boolean",
+                "default": false
+              }
+            }
           }
         },
         "datasets": {
@@ -15706,7 +16922,11 @@
                   "archive_extract",
                   "chmod",
                   "chown",
-                  "chgrp"
+                  "chgrp",
+                  "acl_add",
+                  "acl_remove",
+                  "acl_inheritance",
+                  "acl_owner"
                 ],
                 "elevated": {
                   "write": "write_service",
@@ -15721,7 +16941,11 @@
                   "chgrp": "chgrp_service",
                   "archive_create": "archive_create_service",
                   "archive_extract": "archive_extract_service",
-                  "upload": "upload_service"
+                  "upload": "upload_service",
+                  "acl_add": "acl_add_service",
+                  "acl_remove": "acl_remove_service",
+                  "acl_inheritance": "acl_inheritance_service",
+                  "acl_owner": "acl_owner_service"
                 },
                 "boot": {
                   "setting": "bootAccess",

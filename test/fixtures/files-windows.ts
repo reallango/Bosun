@@ -76,8 +76,9 @@ export const WINDOWS_ACL = {
   group: 'BOSUN-VM\\None',
   inheritance: true,
   protected: false,
+  etag: 'a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90',
   aces: [
-    { principal: 'BOSUN-VM\\bosun-user', type: 'allow', rights: ['FullControl'], mask: 2032127, inherited: false, appliesTo: ['ThisFolderOnly'] },
-    { principal: 'BUILTIN\\Users', type: 'allow', rights: ['ReadAndExecute'], mask: 131241, inherited: true, appliesTo: ['Subfolders', 'Files'] },
+    { principal: 'BOSUN-VM\\bosun-user', sid: 'S-1-5-21-1111111111-2222222222-3333333333-1001', type: 'allow', rights: ['FullControl'], mask: 2032127, inherited: false, appliesTo: ['ThisFolderOnly'], applies_to: 'ThisFolderOnly' },
+    { principal: 'BUILTIN\\Users', sid: 'S-1-5-32-545', type: 'allow', rights: ['ReadAndExecute'], mask: 131241, inherited: true, appliesTo: ['Subfolders', 'Files'], applies_to: 'ThisFolderSubfoldersFiles' },
   ],
 };

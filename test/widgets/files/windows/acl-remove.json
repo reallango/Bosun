@@ -1,0 +1,46 @@
+{
+  "ok": true,
+  "path": "C:\\Users\\bosun-user\\fm\\notes.txt",
+  "preview": false,
+  "changed": true,
+  "etag": "b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90a1",
+  "owner": "BOSUN-VM\\bosun-user",
+  "group": "BOSUN-VM\\None",
+  "inheritance": true,
+  "protected": false,
+  "aces": [
+    {
+      "principal": "BOSUN-VM\\bosun-user",
+      "sid": "S-1-5-21-1111111111-2222222222-3333333333-1001",
+      "type": "allow",
+      "rights": [
+        "FullControl"
+      ],
+      "mask": 2032127,
+      "inherited": false,
+      "appliesTo": [
+        "ThisFolderOnly"
+      ],
+      "applies_to": "ThisFolderOnly"
+    },
+    {
+      "principal": "BUILTIN\\Users",
+      "sid": "S-1-5-32-545",
+      "type": "allow",
+      "rights": [
+        "ReadAndExecute"
+      ],
+      "mask": 131241,
+      "inherited": true,
+      "appliesTo": [
+        "Subfolders",
+        "Files"
+      ],
+      "applies_to": "ThisFolderSubfoldersFiles"
+    }
+  ],
+  "count": 1,
+  "skipped": [],
+  "failed": 0,
+  "message": "Removed deny Write for BOSUN-VM\\contractor"
+}
