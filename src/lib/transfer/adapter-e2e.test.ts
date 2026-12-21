@@ -161,4 +161,59 @@ describe('the real transfer adapter and engine over local File Manager scripts',
     }
     expect(fs.existsSync(path.join(tmp, 'PWNED'))).toBe(false);
   });
+
+  it('fails with the script message when the source is outside the allowed folder', async () => {
+    // The live failure: the tree dataset answered {"error":"... is outside the allowed folder"} with HTTP 200, the
+    // adapter read it as an empty manifest, and the job reported "Copied and verified 0 files (0 bytes)".
+    makeSource();
+    const dst = path.join(tmp, 'dst-outside');
+    fs.mkdirSync(dst, { recursive: true });
+    const source = await createFilesTransferPort('src');
+    const destination = await createFilesTransferPort('dst');
+    const outside = path.join(tmp, 'not-in-the-jail');
+    fs.mkdirSync(outside, { recursive: true });
+    const outcome = await runTransferEngine({
+      jobId: crypto.randomUUID(),
+      request: {
+        from: { serverId: 'src', path: outside, jail: folder },
+        to: { serverId: 'dst', dir: dst, jail: tmp },
+        mode: 'copy',
+        conflict: 'skip',
+      },
+      source,
+      destination,
+      limits: DEFAULT_TRANSFER_LIMITS,
+    });
+    expect(outcome.status).toBe('failed');
+    expect(outcome.message).toContain('is outside the allowed folder');
+    expect(outcome.message).not.toContain('0 files');
+    expect(outcome.result.copied).toBe(0);
+    expect(fs.readdirSync(dst)).toEqual([]);
+  });
+
+  it('copies a folder that really is empty, so emptiness is never mistaken for a failure', async () => {
+    const empty = path.join(tmp, 'empty-source');
+    fs.rmSync(empty, { recursive: true, force: true });
+    fs.mkdirSync(empty);
+    const dst = path.join(tmp, 'dst-empty');
+    fs.rmSync(dst, { recursive: true, force: true });
+    fs.mkdirSync(dst, { recursive: true });
+    const source = await createFilesTransferPort('src');
+    const destination = await createFilesTransferPort('dst');
+    const outcome = await runTransferEngine({
+      jobId: crypto.randomUUID(),
+      request: {
+        from: { serverId: 'src', path: empty, jail: tmp },
+        to: { serverId: 'dst', dir: dst, jail: tmp },
+        mode: 'copy',
+        conflict: 'skip',
+      },
+      source,
+      destination,
+      limits: DEFAULT_TRANSFER_LIMITS,
+    });
+    expect(outcome.status, outcome.message).toBe('done');
+    expect(outcome.result.filesTotal).toBe(0);
+    expect(fs.statSync(path.join(dst, 'empty-source')).isDirectory()).toBe(true);
+  });
 });

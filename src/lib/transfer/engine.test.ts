@@ -491,4 +491,62 @@ describe('cross-server transfer engine', () => {
     expect(outcome.message).toContain('the source listing contains the same item twice: SUB');
     expect(destination.calls.mkdir).toBe(0);
   });
+
+  it('refuses a move whose source is the allowed folder itself', async () => {
+    // Live, moving the jail root copied every file, deleted every file, and left only the root folder behind.
+    const { source, destination } = pair({ initial: { '/data': { kind: 'dir' }, '/data/a.txt': 'a' } }, { initial: { '/dest': { kind: 'dir' } } });
+    const outcome = await run(source, destination, { mode: 'move', from: { serverId: 'source', path: '/data', jail: '/data' } });
+    expect(outcome.status).toBe('failed');
+    expect(outcome.message).toContain('the source is the allowed folder itself');
+    expect(source.calls.tree).toBe(0);
+    expect(destination.calls.mkdir).toBe(0);
+    expect(destination.calls.openUpload).toBe(0);
+    expect(source.calls.deleteVerified).toBe(0);
+    expect(file(source, '/data/a.txt')).toBe('a');
+  });
+
+  it('refuses a move of the allowed folder written with a trailing separator', async () => {
+    const { source, destination } = pair({ initial: { '/data': { kind: 'dir' }, '/data/a.txt': 'a' } }, { initial: { '/dest': { kind: 'dir' } } });
+    const outcome = await run(source, destination, { mode: 'move', from: { serverId: 'source', path: '/data/', jail: '/data' } });
+    expect(outcome.status).toBe('failed');
+    expect(outcome.message).toContain('the source is the allowed folder itself');
+    expect(source.calls.deleteVerified).toBe(0);
+  });
+
+  it('refuses a move of the allowed folder on a host that ignores case', async () => {
+    const source = new FakePort({ serverId: 'source', family: 'powershell', caseInsensitive: true, initial: { 'C:\\data': { kind: 'dir' }, 'C:\\data/a.txt': 'a' } });
+    const destination = new FakePort({ serverId: 'destination', family: 'powershell', caseInsensitive: true, initial: { 'C:\\dest': { kind: 'dir' } } });
+    const outcome = await run(source, destination, {
+      mode: 'move',
+      from: { serverId: 'source', path: 'C:\\Data', jail: 'c:\\data' },
+      to: { serverId: 'destination', dir: 'C:\\dest' },
+    });
+    expect(outcome.status).toBe('failed');
+    expect(outcome.message).toContain('the source is the allowed folder itself');
+    expect(source.calls.deleteVerified).toBe(0);
+  });
+
+  it('refuses a move of a filesystem root even when no jail is given', async () => {
+    const { source, destination } = pair({ initial: { '/': { kind: 'dir' }, '/a.txt': 'a' } }, { initial: { '/dest': { kind: 'dir' } } });
+    const outcome = await run(source, destination, { mode: 'move', from: { serverId: 'source', path: '/' } });
+    expect(outcome.status).toBe('failed');
+    expect(outcome.message).toContain('the source is the allowed folder itself');
+  });
+
+  it('still copies the allowed folder itself, because a copy deletes nothing', async () => {
+    const { source, destination } = pair({ initial: { '/data': { kind: 'dir' }, '/data/a.txt': 'a' } }, { initial: { '/dest': { kind: 'dir' } } });
+    const outcome = await run(source, destination, { mode: 'copy', from: { serverId: 'source', path: '/data', jail: '/data' } });
+    expect(outcome.status).toBe('done');
+    expect(file(destination, '/dest/data/a.txt')).toBe('a');
+  });
+
+  it('copies a folder that really is empty', async () => {
+    // An empty folder is a legal transfer; only a failure must never look like one.
+    const { source, destination } = pair({ initial: { '/data': { kind: 'dir' }, '/data/empty': { kind: 'dir' } } }, { initial: { '/dest': { kind: 'dir' } } });
+    const outcome = await run(source, destination, { from: { serverId: 'source', path: '/data/empty' } });
+    expect(outcome.status).toBe('done');
+    expect(outcome.result.filesTotal).toBe(0);
+    expect(outcome.message).toContain('Copied and verified 0 files');
+    expect(destination.nodes.get('/dest/empty')?.kind).toBe('dir');
+  });
 });

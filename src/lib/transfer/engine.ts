@@ -242,8 +242,31 @@ async function execute(state: EngineState): Promise<TransferOutcome> {
   return resultFor('failed', state.result, 'Failed: the copy was not verified');
 }
 
+const trimPath = (path: string): string => {
+  let p = String(path ?? '');
+  while (p.length > 1 && (p.endsWith('/') || p.endsWith('\\'))) p = p.slice(0, -1);
+  return p;
+};
+
+const isRootPath = (path: string): boolean => path === '/' || /^[A-Za-z]:$/.test(trimPath(path));
+
+/**
+ * A move deletes its source once every byte is verified, so the source must be something the user picked *inside* the
+ * allowed folder. Moving the allowed folder itself copied everything and then deleted every file under it, leaving the
+ * jail root behind: a legal-looking result that destroyed the jail.
+ */
+function isJailRoot(path: string, jail: string | undefined, caseInsensitive: boolean): boolean {
+  const source = trimPath(path);
+  if (jail && source && (caseInsensitive ? source.toLowerCase() === trimPath(jail).toLowerCase() : source === trimPath(jail))) return true;
+  // With no jail the scripts fall back to the filesystem root, which is never a legal move source either.
+  return isRootPath(source);
+}
+
 async function preflight(state: EngineState): Promise<PreflightInfo> {
   const { request, source, destination, limits } = state.opts;
+  if (request.mode === 'move' && isJailRoot(request.from.path, request.from.jail, source.caseInsensitive)) {
+    throw new TransferPreflightError(['the source is the allowed folder itself; a move never deletes the allowed folder']);
+  }
   const manifest = await source.tree(request.from.path, request.from.jail);
   state.result.filesTotal = manifest.files;
   state.result.bytesTotal = manifest.bytes;

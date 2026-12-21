@@ -108,8 +108,11 @@ export async function loadLocalDataset(datasetId: string, args: Record<string, u
   const ds = spec.datasets?.[datasetId];
   if (!ds) throw new Error(`the File Manager package has no dataset "${datasetId}"`);
   const result = await runLocalScript(ds.script, args);
-  if (!result.success) throw new Error(result.stderr.trim() || result.stdout.trim() || `dataset "${datasetId}" failed`);
-  return { data: lastJson(result.stdout), collectedAt: new Date().toISOString() };
+  // The runtime parses stdout whatever the exit code, so a refused dataset arrives as `data: {error: "..."}` with HTTP
+  // 200. Mirror that here, or the adapter's handling of a refusal cannot be tested end to end.
+  const data = lastJson(result.stdout);
+  if (data === null) throw new Error(result.stderr.trim() || result.stdout.trim() || `dataset "${datasetId}" failed`);
+  return { data, collectedAt: new Date().toISOString() };
 }
 
 export function prepareLocalScriptAction(action: ActionSpec, args: Record<string, unknown>): { scriptId: string; args: Record<string, unknown> } {

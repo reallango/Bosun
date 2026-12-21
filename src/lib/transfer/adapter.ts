@@ -83,6 +83,27 @@ export function decodeRelB64(value: unknown): string | null {
   return Buffer.from(value, 'base64').toString('utf8');
 }
 
+/**
+ * A dataset script that refuses its work (a path outside the jail, a permission failure, a missing path) exits non-zero
+ * and prints `{"error":"..."}`. The runtime parses stdout anyway and answers HTTP 200 with `data: {error}`, so the
+ * adapter has to treat that payload as a failure; read as a manifest it is an empty tree, and a refused folder then
+ * looked like a copy that verified 0 files.
+ */
+export function datasetError(data: unknown): string | null {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return null;
+  const error = (data as Record<string, unknown>).error;
+  if (typeof error !== 'string') return null;
+  const message = error.trim();
+  return message ? message.slice(0, 500) : null;
+}
+
+/** A message that says the item (or its parent) is not there, as opposed to a refusal to look at it. */
+function absentMessage(message: string): boolean {
+  // A broken jail is a misconfiguration, not a missing item, even though the wording contains "does not exist".
+  if (/allowed folder/i.test(message)) return false;
+  return /does not exist|not a folder|no such file|cannot find|not found|ENOENT/i.test(message);
+}
+
 /** The tree script names each item with rel_b64, so a newline or a non-UTF-8 byte cannot break the JSON. */
 export function parseTreeManifest(raw: unknown, fallbackRoot: string): TransferManifest {
   if (!raw || typeof raw !== 'object') throw new TransferPortError('The File Manager tree dataset returned no manifest');
@@ -235,6 +256,8 @@ class FilesTransferPort implements TransferPort {
   private async datasetJson(id: string, args: Record<string, unknown>): Promise<unknown> {
     if (!datasetOf(this.loaded, id)) throw new TransferPortError(`The File Manager package does not provide the "${id}" dataset; update the package`, 409, 'PACKAGE_OUTDATED');
     const { data } = await loadDataset(this.serverId, this.loaded, id, args, { fresh: true });
+    const failure = datasetError(data);
+    if (failure) throw new TransferPortError(failure, 502, 'TRANSFER_DATASET_FAILED');
     return data;
   }
 
@@ -256,7 +279,10 @@ class FilesTransferPort implements TransferPort {
       const line = result.stderr.trim().split('\n').pop() || result.stdout.trim().split('\n').pop() || `the "${id}" action failed`;
       throw new TransferPortError(line.slice(0, 500), 502, 'TRANSFER_ACTION_FAILED');
     }
-    return lastJson(result.stdout);
+    const payload = lastJson(result.stdout);
+    const failure = datasetError(payload);
+    if (failure) throw new TransferPortError(failure, 502, 'TRANSFER_ACTION_FAILED');
+    return payload;
   }
 
   /** Prefer a dataset, then an action of the same name. */
@@ -278,9 +304,18 @@ class FilesTransferPort implements TransferPort {
   async stat(path: string, jail?: string): Promise<{ kind: TransferEntryKind; size: number; modified: number } | null> {
     const parent = this.dirName(path);
     const name = this.baseName(path);
-    const raw = await this.readJson('list', { path: parent, ...jailArg(jail) });
-    const data = (raw ?? {}) as Record<string, unknown>;
     if (!name) return { kind: 'dir', size: 0, modified: 0 };
+    let raw: unknown;
+    try {
+      raw = await this.readJson('list', { path: parent, ...jailArg(jail) });
+    } catch (err) {
+      // The engine asks about a name that may not exist yet (the copy target, a rename candidate). A parent that is
+      // missing or is not a folder means the item is absent; a path outside the jail or a permission failure must not
+      // look absent, or the engine would treat a refused folder as an empty one.
+      if (err instanceof TransferPortError && absentMessage(err.message)) return null;
+      throw err;
+    }
+    const data = (raw ?? {}) as Record<string, unknown>;
     const items = Array.isArray(data.items) ? data.items : [];
     for (const item of items) {
       const row = (item ?? {}) as Record<string, unknown>;

@@ -48,7 +48,17 @@ These are not best-effort; each one is covered by `src/lib/transfer/engine.test.
    the destination, and `files.delete` on the source for a move. The runner writes `transfer.start`,
    `transfer.complete`, `transfer.cancel` and `transfer.delete_source` audit entries to both servers. The
    details contain counts, bytes, the verification result and what was deleted; never file contents.
-7. **The result says what happened.** `verified`, `copied`, `moved`, `skipped[]`, `failed[]`,
+7. **A refusal is never an empty tree.** A dataset script that refuses its work (a path outside the jail, a
+   permission failure, a missing path) exits non-zero and prints `{"error":"..."}`; the runtime answers HTTP 200 with
+   that payload as `data`. The adapter treats any dataset payload with a string `error` as a failure and fails the job
+   with the script's message. Only `does not exist` and `not a folder` count as "the item is absent" in `stat`, because
+   the engine asks about names that do not exist yet; a refusal there is a failure too. An empty folder is still a
+   legal transfer, so emptiness is never refused - it is just never invented from an error.
+8. **A move never deletes the allowed folder itself.** A move whose source is the jail root is refused before
+   anything is read (`the source is the allowed folder itself`): the copy would succeed, the verified delete would
+   remove every file under the jail, and the job would report a clean move of a folder that is still there. A copy of
+   the jail root is allowed, because a copy deletes nothing.
+9. **The result says what happened.** `verified`, `copied`, `moved`, `skipped[]`, `failed[]`,
    `sourceKept`, `reason`, plus `deleted[]`, `verifiedRels[]`, `deleteSkipped[]`, `deleteFailed[]` and
    `warnings[]`. A move that did not auto-delete its source can be finished later with the explicit
    delete-source endpoint.
