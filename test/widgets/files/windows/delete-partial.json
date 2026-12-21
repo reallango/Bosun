@@ -1,0 +1,13 @@
+{
+  "ok": false,
+  "count": 2,
+  "missing": 0,
+  "message": "Deleted 2 items, 1 failed",
+  "results": [
+    {
+      "path": "C:\\Users\\bosun-user\\fm\\readonly.txt",
+      "ok": false,
+      "error": "\"readonly.txt\" is read-only; choose force_readonly to delete it"
+    }
+  ]
+}

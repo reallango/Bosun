@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  archiveFormatAvailable, archiveFormatOptions, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, isArchiveName, isTypingTarget, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes, formatLimit, isSameOrInside, oversizeNotice, oversizeRowMessage, splitUploadsBySize, uploadFailureMessage, joinPath, jobSuccessMessage,
+  archiveFormatAvailable, archiveFormatOptions, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, isArchiveName, isTypingTarget, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes, formatLimit, isSameOrInside, oversizeNotice, oversizeRowMessage, splitUploadsBySize, uploadFailureMessage, joinPath, jobResultSummary, jobSuccessMessage,
   gridIndex, normalizePath, parentPath, pathFromSearch, pdfFrameLooksBlank, pdfPreviewMode, pdfPreviewStart, searchFilterArgs, shouldCloseOnKey, shouldReclaimFocus, selectedItems, setPathInSearch, sortItems, unraidPathKind, visibleItems,
   type FileItem,
 } from './files';
@@ -720,5 +720,28 @@ describe('windows metadata', () => {
     expect(listingSpace({ free: 5, fs_total: 10 })).toEqual({ free: 5, total: 10 });
     expect(listingSpace({ free: 5, fsTotal: 10 })).toEqual({ free: 5, total: 10 });
     expect(listingSpace(null)).toEqual({ free: undefined, total: undefined });
+  });
+
+  it('summarizes the links and failures a Windows copy reported', () => {
+    const line = (body: Record<string, unknown>) => JSON.stringify(body);
+    const log = [
+      'Copied 2 items; 1 link not copied',
+      line({ ok: true, count: 2, touched: ['C:\\x'], skipped: [{ path: 'C:\\x\\docs-link', reason: 'link (not copied)' }] }),
+    ].join('\n');
+    expect(jobResultSummary(log)).toBe('1 link not copied (docs-link)');
+    expect(jobResultSummary(line({ ok: false, count: 1, results: [{ path: 'C:\\x\\locked.txt', ok: false, error: 'file is in use by another process' }] })))
+      .toBe('1 item failed (locked.txt: file is in use by another process)');
+    const both = line({
+      ok: false, count: 0,
+      skipped: [{ path: 'C:\\x\\a-link', reason: 'link (not copied)' }, { path: 'C:\\x\\b-link', reason: 'link (not copied)' }],
+      results: [{ path: 'C:\\x\\c.txt', ok: false, error: 'permission denied' }, { path: 'C:\\x\\d.txt', ok: false, error: 'permission denied' }],
+    });
+    expect(jobResultSummary(both)).toBe('2 links not copied (a-link, b-link); 2 items failed (c.txt: permission denied and 1 more)');
+    // A POSIX path is named with POSIX rules, and an ordinary job reports nothing extra.
+    expect(jobResultSummary(line({ results: [{ path: '/home/me/x.txt', ok: false, error: 'permission denied' }] })))
+      .toBe('1 item failed (x.txt: permission denied)');
+    expect(jobResultSummary('DONE Copied 2 items')).toBeNull();
+    expect(jobResultSummary(line({ error: 'exists' }))).toBeNull();
+    expect(jobResultSummary('')).toBeNull();
   });
 });

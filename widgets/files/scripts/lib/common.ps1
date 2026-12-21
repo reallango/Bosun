@@ -125,9 +125,13 @@ function ConvertTo-BosunJson($v) {
 
 # UTF-8 without a BOM, as one string through PowerShell's own writer. [Console]::OpenStandardOutput() is never used:
 # on Windows PowerShell 5.1 it stalls after about 0.5 MB when stdout is an SSH pipe.
-function Write-BosunJson([string]$text) {
+function Write-BosunProtocol([string]$text) {
   try { [Console]::OutputEncoding = New-Object -TypeName System.Text.UTF8Encoding -ArgumentList @($false) } catch { }
   Write-Output $text
+}
+
+function Write-BosunJson([string]$text) {
+  Write-BosunProtocol $text
 }
 
 # A failed ordinary script: one {"error":"..."} line on stdout (the dataset result) and "ERROR: ..." on stderr.
@@ -147,12 +151,17 @@ function Exit-BosunFailure($errorRecord) {
   Exit-BosunError $message
 }
 
-# A failed stream script, before the body started: one {"error":"..."} line on $out, UTF-8 without a BOM.
-function Write-BosunStreamError($stream, [string]$message) {
-  $line = '{"error":' + (ConvertTo-BosunJsonString $message) + '}' + [char]10
-  $bytes = [Text.Encoding]::UTF8.GetBytes($line)
+# One UTF-8 line (without a BOM) on a stream script's $out, flushed at once.
+function Write-BosunStreamLine($stream, [string]$line) {
+  $bytes = [Text.Encoding]::UTF8.GetBytes($line + [char]10)
   $stream.Write($bytes, 0, $bytes.Length)
   $stream.Flush()
+}
+
+# A failed stream script: one {"error":"..."} line on $out. A download calls this before the body started; an upload
+# has already started the body, so it writes the same line through Write-BosunStreamLine itself.
+function Write-BosunStreamError($stream, [string]$message) {
+  Write-BosunStreamLine $stream ('{"error":' + (ConvertTo-BosunJsonString $message) + '}')
 }
 
 # The exception a .NET call raised, without PowerShell's MethodInvocationException wrapper: its type decides whether a
@@ -249,6 +258,12 @@ public static class BosunWin32Path {
   private static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr sa, uint disposition, uint flags, IntPtr template);
   [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
   private static extern uint GetFinalPathNameByHandleW(SafeFileHandle handle, StringBuilder path, uint length, uint flags);
+  [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+  private static extern bool MoveFileExW(string from, string to, uint flags);
+  // Rename over an existing file atomically (MOVEFILE_REPLACE_EXISTING): the fallback when File.Replace cannot do it.
+  public static void MoveReplace(string from, string to) {
+    if (!MoveFileExW(from, to, 1 | 8)) { throw new Win32Exception(Marshal.GetLastWin32Error()); }
+  }
   public static string FinalPath(string path) {
     SafeFileHandle h = CreateFileW(path, 0, 7, IntPtr.Zero, 3, 0x02000000, IntPtr.Zero);
     if (h.IsInvalid) { throw new Win32Exception(Marshal.GetLastWin32Error()); }
@@ -460,6 +475,490 @@ function Resolve-BosunReadPath([string]$raw, [string]$jail) {
   if (Test-BosunInJail $real $jail) { return $real }
   if (-not [string]::Equals($normal, $real, [StringComparison]::OrdinalIgnoreCase)) { throw 'link target is outside the allowed folder' }
   throw ($raw + ' is outside the allowed folder')
+}
+
+# ---- writing ----------------------------------------------------------------------------------------------------
+
+# A name a new item may have. A device name (CON, NUL, COM1 ...) is reserved with or without an extension, and a
+# trailing dot or space, a path separator, an alternate-data-stream colon or any of < > : " / \ | ? * is refused.
+function Test-BosunValidName([string]$name) {
+  if ([string]::IsNullOrEmpty($name)) { return $false }
+  if ($name -eq '.' -or $name -eq '..') { return $false }
+  if ($name.Length -gt 255) { return $false }
+  foreach ($c in $name.ToCharArray()) {
+    $code = [int]$c
+    if ($code -lt 32) { return $false }
+    if ($code -eq 92 -or $code -eq 47 -or $code -eq 58 -or $code -eq 42 -or $code -eq 63 -or $code -eq 34 -or $code -eq 60 -or $code -eq 62 -or $code -eq 124) { return $false }
+  }
+  if ($name.EndsWith('.') -or $name.EndsWith(' ')) { return $false }
+  if (Test-BosunReservedName $name) { return $false }
+  return $true
+}
+
+# True for a reparse point (a junction or symbolic link). GetFileAttributes reports the link itself, never its target,
+# so a broken link still answers true.
+function Test-BosunLink([string]$path) {
+  try { $a = [IO.File]::GetAttributes((Get-BosunLongPath $path)) } catch { return $false }
+  return (($a -band [IO.FileAttributes]::ReparsePoint) -ne 0)
+}
+
+function Test-BosunIsDir([string]$path) {
+  try { $a = [IO.File]::GetAttributes((Get-BosunLongPath $path)) } catch { return $false }
+  return (($a -band [IO.FileAttributes]::Directory) -ne 0)
+}
+
+function Test-BosunExists([string]$path) {
+  try { [void][IO.File]::GetAttributes((Get-BosunLongPath $path)); return $true } catch { return $false }
+}
+
+function Test-BosunReadOnly([string]$path) {
+  try { $a = [IO.File]::GetAttributes((Get-BosunLongPath $path)) } catch { return $false }
+  return (($a -band [IO.FileAttributes]::ReadOnly) -ne 0)
+}
+
+function Clear-BosunReadOnly([string]$path) {
+  try {
+    $long = Get-BosunLongPath $path
+    $a = [IO.File]::GetAttributes($long)
+    if (($a -band [IO.FileAttributes]::ReadOnly) -ne 0) {
+      [IO.File]::SetAttributes($long, [IO.FileAttributes]([int]$a -band (-bnot [int][IO.FileAttributes]::ReadOnly)))
+    }
+  } catch { }
+}
+
+# Copy the Hidden and System attributes of the file being replaced onto its replacement, so a replace keeps them.
+function Copy-BosunShellAttributes([string]$from, [string]$to) {
+  try {
+    $a = [IO.File]::GetAttributes((Get-BosunLongPath $from))
+    $keep = [int]($a -band ([IO.FileAttributes]::Hidden -bor [IO.FileAttributes]::System))
+    if ($keep -ne 0) {
+      $b = [IO.File]::GetAttributes((Get-BosunLongPath $to))
+      [IO.File]::SetAttributes((Get-BosunLongPath $to), [IO.FileAttributes]([int]$b -bor $keep))
+    }
+  } catch { }
+}
+
+# The Win32 error behind a .NET call, as a message a person can act on. A sharing or lock violation is "in use"; a
+# long path is named as such; nothing here ever returns a raw PowerShell wrapper.
+function Get-BosunWriteError($ex) {
+  if ($ex -is [System.UnauthorizedAccessException] -or $ex -is [System.Security.SecurityException]) { return 'permission denied' }
+  if ($ex -is [System.IO.PathTooLongException]) { return 'the path is too long for this host' }
+  if ($ex -is [System.IO.DirectoryNotFoundException]) { return 'the parent folder does not exist' }
+  if ($ex -is [System.IO.FileNotFoundException]) { return 'the item does not exist' }
+  if ($ex -is [System.IO.IOException]) {
+    $code = $ex.HResult -band 0xFFFF
+    if ($code -eq 32 -or $code -eq 33) { return 'file is in use by another process' }
+    if ($code -eq 145) { return 'the folder is not empty' }
+  }
+  return $ex.Message
+}
+
+# True when a move failed because the two paths are on different volumes (ERROR_NOT_SAME_DEVICE).
+function Test-BosunCrossDevice($ex) {
+  return ($ex -is [System.IO.IOException]) -and (($ex.HResult -band 0xFFFF) -eq 17)
+}
+
+# The parent of a path a write may target: it must exist and resolve inside the jail. The final component is kept as
+# written, so a link there is never followed; a name that cannot exist on Windows is refused before anything runs.
+function Get-BosunParentInside([string]$raw, [string]$jail) {
+  $normal = ConvertTo-BosunNormalPath $raw
+  $parent = Get-BosunParentPath $normal
+  $name = Get-BosunLeafName $normal
+  if (-not (Test-BosunValidName $name)) { throw 'invalid name' }
+  $realParent = Resolve-BosunFinalPath $parent
+  if (-not (Test-BosunInJail $realParent $jail)) { throw ($raw + ' is outside the allowed folder') }
+  return (Join-BosunPath $realParent $name)
+}
+
+# The path of a file a write creates or replaces. A link as the final component is refused: writing through it would
+# change the file it points at, which is not what the person selected.
+function Resolve-BosunWritePath([string]$raw, [string]$jail) {
+  $path = Get-BosunParentInside $raw $jail
+  if (Test-BosunLink $path) { throw 'refusing to write through a link' }
+  if (Test-BosunIsDir $path) { throw 'not a file' }
+  return $path
+}
+
+# An existing item, kept as selected: a link is an item in its own right here (delete, rename, copy, move).
+function Resolve-BosunItemPath([string]$raw, [string]$jail) {
+  $normal = ConvertTo-BosunNormalPath $raw
+  if ([string]::Equals($normal.TrimEnd('\'), $jail.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) { return $jail }
+  $path = Get-BosunParentInside $raw $jail
+  if (-not (Test-BosunExists $path)) { throw ($raw + ' does not exist') }
+  return $path
+}
+
+# A destination whose name may not exist yet. An existing link is allowed here: a replace removes the link itself.
+function Resolve-BosunDestPath([string]$raw, [string]$jail) {
+  return (Get-BosunParentInside $raw $jail)
+}
+
+# A folder a script works in. A link is followed (the target must stay inside the jail) and must be a real folder.
+function Resolve-BosunFolderPath([string]$raw, [string]$jail) {
+  $real = Resolve-BosunReadPath $raw $jail
+  if (-not (Test-BosunIsDir $real)) { throw 'the destination is not a folder' }
+  return $real
+}
+
+# A volume mount point is a junction to a drive root or to a volume GUID path. Both are refused by the guards.
+function Test-BosunMountPoint([string]$path) {
+  if (-not (Test-BosunLink $path)) { return $false }
+  $info = Get-BosunLinkInfo $path 'C:\'
+  if ($info.kind -eq 'mount') { return $true }
+  if ($info.target.StartsWith('\\?\Volume{')) { return $true }
+  return $false
+}
+
+# The roots a destructive operation never changes: the drive roots, the account's profile, the system folders.
+function Get-BosunGuardRoots {
+  $list = New-Object System.Collections.Generic.List[string]
+  if (-not [string]::IsNullOrEmpty($env:SystemDrive)) { [void]$list.Add($env:SystemDrive + '\') }
+  foreach ($v in @($env:SystemRoot, $env:ProgramFiles, ${env:ProgramFiles(x86)}, $env:ProgramData, $env:USERPROFILE)) {
+    if (-not [string]::IsNullOrEmpty($v)) { [void]$list.Add($v) }
+  }
+  return $list
+}
+
+# Refuse a destructive operation on a drive root, the jail root, an ancestor of the jail, the account's profile, the
+# Windows/Program Files/ProgramData roots or a volume mount point.
+function Refuse-BosunDestructive([string]$path, [string]$jail) {
+  $p = $path.TrimEnd('\')
+  if ($p.Length -eq 0) { throw 'refusing to change the root folder' }
+  if ($p.Length -eq 2 -and $p[1] -eq ':') { throw 'refusing to change a drive root' }
+  if ([string]::Equals($p, $jail.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) { throw 'refusing to change the allowed folder itself' }
+  if (Test-BosunInJail $jail $p) { throw 'refusing to change an ancestor of the allowed folder' }
+  foreach ($g in (Get-BosunGuardRoots)) {
+    $n = $null
+    try { $n = ConvertTo-BosunNormalPath $g } catch { continue }
+    if ([string]::Equals($p, $n.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)) { throw ('refusing to change ' + $n) }
+  }
+  if (Test-BosunIsDir $path -and (Test-BosunMountPoint $path)) { throw 'refusing to change a volume mount point' }
+}
+
+# One free temporary name in a folder: .bosun-<kind>.<6 random>. It is only a name; New-BosunTempFile creates the file.
+function New-BosunTempName([string]$folder, [string]$kind) {
+  $alphabet = 'abcdefghijklmnopqrstuvwxyz0123456789'
+  $bytes = New-Object byte[] 6
+  $rng = [Security.Cryptography.RandomNumberGenerator]::Create()
+  try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+  $sb = New-Object System.Text.StringBuilder
+  foreach ($b in $bytes) { [void]$sb.Append($alphabet[([int]$b % 36)]) }
+  return (Join-BosunPath $folder ('.bosun-' + $kind + '.' + $sb.ToString()))
+}
+
+# Create a new temporary file in the folder with CreateNew and FileShare.None, so two jobs can never share one name.
+function New-BosunTempFile([string]$folder, [string]$kind) {
+  $i = 0
+  while ($i -lt 50) {
+    $path = New-BosunTempName $folder $kind
+    try {
+      $fs = [IO.File]::Open((Get-BosunLongPath $path), [IO.FileMode]::CreateNew, [IO.FileAccess]::Write, [IO.FileShare]::None)
+      $fs.Dispose()
+      return $path
+    } catch {
+      $ex = Get-BosunInnerError $_
+      if ($ex -is [System.IO.IOException]) { $i++; continue }
+      throw ('cannot write in that folder: ' + (Get-BosunWriteError $ex))
+    }
+  }
+  throw 'cannot write in that folder'
+}
+
+# Remove a temporary file a killed job left behind. A name that carries a job id goes as soon as that job's pid file is
+# missing or its process is gone; any other .bosun-* temp is removed after a day. A cancel can SIGKILL the script before
+# its own cleanup runs, so the next listing, write or upload in the folder reaps it.
+function Remove-BosunStaleTemps([string]$folder, [string]$kind) {
+  $di = $null
+  try { $di = New-Object System.IO.DirectoryInfo -ArgumentList (Get-BosunLongPath $folder) } catch { return }
+  $pattern = '.bosun-*'
+  if (-not [string]::IsNullOrEmpty($kind)) { $pattern = '.bosun-' + $kind + '.*' }
+  $files = $null
+  try { $files = @($di.GetFiles($pattern)) } catch { return }
+  $limit = [DateTime]::UtcNow.AddDays(-1)
+  foreach ($f in $files) {
+    try {
+      if (($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+      $dead = $false
+      $m = [regex]::Match($f.Name, '^\.bosun-[a-z]+\.([A-Za-z0-9-]{8,64})\.[a-z0-9]{6}$')
+      if ($m.Success) {
+        $pidFile = Join-Path $env:TEMP ('bosun-job-' + $m.Groups[1].Value + '.pid')
+        if (-not (Test-Path -LiteralPath $pidFile)) { $dead = $true }
+        else {
+          try {
+            $pid = [int](Get-Content -LiteralPath $pidFile -ErrorAction Stop)
+            if ($pid -le 0) { $dead = $true }
+            else { try { [void][System.Diagnostics.Process]::GetProcessById($pid); $dead = $false } catch { $dead = $true } }
+          } catch { $dead = $true }
+        }
+      }
+      if ($dead -or $f.LastWriteTimeUtc -lt $limit) { [IO.File]::Delete($f.FullName) }
+    } catch { }
+  }
+}
+
+# A free name in a folder for the "keep both" conflict choice: "name (1).ext".
+function Get-BosunUniqueName([string]$folder, [string]$name) {
+  $base = $name
+  $ext = ''
+  $dot = $name.LastIndexOf('.')
+  if ($dot -gt 0) { $base = $name.Substring(0, $dot); $ext = $name.Substring($dot) }
+  $i = 1
+  while ($i -le 999) {
+    $candidate = $base + ' (' + [string]$i + ')' + $ext
+    if (-not (Test-BosunExists (Join-BosunPath $folder $candidate))) { return $candidate }
+    $i++
+  }
+  throw 'cannot choose a free name'
+}
+
+# The source paths of a copy, move or delete: one `path` (which may itself hold a newline) or the newline-separated
+# `paths` list, exactly like the POSIX scripts' single_source_path.
+function Get-BosunSourcePaths([string]$single, [string]$many) {
+  $out = New-Object System.Collections.Generic.List[string]
+  if (-not [string]::IsNullOrEmpty($single) -and ([string]::IsNullOrEmpty($many) -or $single -eq $many)) {
+    [void]$out.Add($single)
+    return $out
+  }
+  foreach ($line in [regex]::Split($many, '\r?\n')) {
+    if ($line.Length -eq 0) { continue }
+    [void]$out.Add($line)
+  }
+  return $out
+}
+
+function Get-BosunSha256([string]$path) {
+  $stream = $null
+  try { $stream = [IO.File]::Open((Get-BosunLongPath $path), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite) }
+  catch { throw 'cannot hash the file' }
+  try {
+    $hasher = [Security.Cryptography.SHA256]::Create()
+    try { $digest = $hasher.ComputeHash($stream) } finally { $hasher.Dispose() }
+    return [BitConverter]::ToString($digest).Replace('-', '').ToLowerInvariant()
+  } finally {
+    $stream.Dispose()
+  }
+}
+
+# The text encoding a file already uses, from its byte-order mark; a file with no mark is read as UTF-8.
+function Get-BosunFileEncoding([string]$path) {
+  $buf = New-Object byte[] 3
+  $n = 0
+  $stream = $null
+  try { $stream = [IO.File]::Open((Get-BosunLongPath $path), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite) }
+  catch { return 'utf8' }
+  try { $n = $stream.Read($buf, 0, 3) } finally { $stream.Dispose() }
+  if ($n -ge 3 -and $buf[0] -eq 0xEF -and $buf[1] -eq 0xBB -and $buf[2] -eq 0xBF) { return 'utf8-bom' }
+  if ($n -ge 2 -and $buf[0] -eq 0xFF -and $buf[1] -eq 0xFE) { return 'utf16le' }
+  if ($n -ge 2 -and $buf[0] -eq 0xFE -and $buf[1] -eq 0xFF) { return 'utf16be' }
+  return 'utf8'
+}
+
+# The bytes to write for one encoding. Only utf8-bom and the two UTF-16 encodings carry a byte-order mark.
+function Get-BosunEncodedBytes([string]$text, [string]$encoding) {
+  if ($encoding -eq 'utf8-bom') { $enc = New-Object System.Text.UTF8Encoding -ArgumentList @($true) }
+  elseif ($encoding -eq 'utf16le') { $enc = [Text.Encoding]::Unicode }
+  elseif ($encoding -eq 'utf16be') { $enc = [Text.Encoding]::BigEndianUnicode }
+  else { $enc = New-Object System.Text.UTF8Encoding -ArgumentList @($false) }
+  $body = $enc.GetBytes($text)
+  $pre = $enc.GetPreamble()
+  if ($null -eq $pre -or $pre.Length -eq 0) { return $body }
+  $out = New-Object byte[] ($pre.Length + $body.Length)
+  [Array]::Copy($pre, 0, $out, 0, $pre.Length)
+  [Array]::Copy($body, 0, $out, $pre.Length, $body.Length)
+  return $out
+}
+
+# Rewrite every line ending as asked. "keep" writes exactly what was sent, byte for byte.
+function ConvertTo-BosunNewlines([string]$text, [string]$style) {
+  if ($style -eq 'crlf') { return [regex]::Replace($text, '\r\n|\r|\n', ([string][char]13 + [string][char]10)) }
+  if ($style -eq 'lf') { return [regex]::Replace($text, '\r\n|\r|\n', [string][char]10) }
+  return $text
+}
+
+# Promote a finished temporary file over its target: Replace when the target exists (so a failure never leaves a
+# half-written target and the target's ACLs survive), Move for a new file. File.Move(src, dst, overwrite) is .NET
+# Core only, so it is never used; when Replace cannot do it (FAT32, another volume) MoveFileEx with
+# MOVEFILE_REPLACE_EXISTING still renames in one step, and only a host without that deletes and moves.
+function Move-BosunTempIntoPlace([string]$tmp, [string]$target, [switch]$ForceReadOnly) {
+  $longTmp = Get-BosunLongPath $tmp
+  $longTarget = Get-BosunLongPath $target
+  if (Test-BosunExists $target) {
+    if (Test-BosunLink $target) { throw 'refusing to write through a link' }
+    if (Test-BosunReadOnly $target) {
+      if (-not $ForceReadOnly) { throw ('"' + (Get-BosunLeafName $target) + '" is read-only; choose force_readonly to replace it') }
+      Clear-BosunReadOnly $target
+    }
+    Copy-BosunShellAttributes $target $tmp
+    # The backup argument must be a real null: PowerShell binds $null to an empty string, which Replace rejects.
+    try {
+      [IO.File]::Replace($longTmp, $longTarget, [NullString]::Value)
+      return
+    } catch {
+      $ex = Get-BosunInnerError $_
+      $code = 0
+      if ($ex -is [System.IO.IOException]) { $code = $ex.HResult -band 0xFFFF }
+      if ($code -eq 32 -or $code -eq 33) { throw 'file is in use by another process' }
+      if ($ex -is [System.UnauthorizedAccessException]) { throw 'permission denied' }
+      if ($ex -is [System.IO.PathTooLongException]) { throw 'the path is too long for this host' }
+    }
+    # Replace refuses a pair on another volume or an unusual filesystem; MoveFileEx still replaces atomically.
+    if ('BosunWin32Path' -as [type]) {
+      try { [BosunWin32Path]::MoveReplace($longTmp, $longTarget); return }
+      catch {
+        $ex = Get-BosunInnerError $_
+        if ($ex -is [System.ComponentModel.Win32Exception]) {
+          $code = $ex.NativeErrorCode
+          if ($code -eq 32 -or $code -eq 33) { throw 'file is in use by another process' }
+          if ($code -eq 5) { throw 'permission denied' }
+          if ($code -eq 206) { throw 'the path is too long for this host' }
+        }
+        throw (Get-BosunWriteError $ex)
+      }
+    }
+    try {
+      [IO.File]::Delete($longTarget)
+      [IO.File]::Move($longTmp, $longTarget)
+    } catch {
+      throw (Get-BosunWriteError (Get-BosunInnerError $_))
+    }
+    return
+  }
+  try { [IO.File]::Move($longTmp, $longTarget) }
+  catch { throw (Get-BosunWriteError (Get-BosunInnerError $_)) }
+}
+
+# Move one item within a volume. The inner exception is rethrown, so the caller can tell a cross-volume move
+# (ERROR_NOT_SAME_DEVICE) from a failure and map its own wording.
+function Move-BosunPath([string]$from, [string]$to) {
+  if (Test-BosunIsDir $from) { [IO.Directory]::Move((Get-BosunLongPath $from), (Get-BosunLongPath $to)) }
+  else { [IO.File]::Move((Get-BosunLongPath $from), (Get-BosunLongPath $to)) }
+}
+
+# Copy one file through a temporary file in the destination folder, so a failed copy never leaves a half-written file.
+# LastWriteTime and the Hidden/System attributes are preserved.
+function Copy-BosunFileTo([string]$from, [string]$to, [switch]$ForceReadOnly) {
+  $tmp = New-BosunTempFile (Get-BosunParentPath $to) 'copy'
+  try {
+    $source = [IO.File]::Open((Get-BosunLongPath $from), [IO.FileMode]::Open, [IO.FileAccess]::Read, [IO.FileShare]::ReadWrite)
+    try {
+      $dest = [IO.File]::Open((Get-BosunLongPath $tmp), [IO.FileMode]::Create, [IO.FileAccess]::Write, [IO.FileShare]::None)
+      try {
+        $buffer = New-Object byte[] 1048576
+        while ($true) {
+          $n = $source.Read($buffer, 0, $buffer.Length)
+          if ($n -le 0) { break }
+          $dest.Write($buffer, 0, $n)
+        }
+      } finally { $dest.Dispose() }
+    } finally { $source.Dispose() }
+    try {
+      [IO.File]::SetLastWriteTimeUtc((Get-BosunLongPath $tmp), [IO.File]::GetLastWriteTimeUtc((Get-BosunLongPath $from)))
+    } catch { }
+    Copy-BosunShellAttributes $from $tmp
+    Move-BosunTempIntoPlace $tmp $to -ForceReadOnly:$ForceReadOnly
+  } catch {
+    try { [IO.File]::Delete((Get-BosunLongPath $tmp)) } catch { }
+    throw
+  }
+}
+
+# Copy a folder tree. A link inside it is never followed and never copied: it is reported as skipped and the walk
+# continues. One file that cannot be copied is recorded and does not stop the rest of the tree. Returns the number of
+# failures; every copied path is added to $Touched.
+function Copy-BosunTree {
+  param([string]$Source, [string]$Destination, $Skipped, $Touched, $Results, [switch]$ForceReadOnly)
+  $failures = 0
+  $stack = New-Object System.Collections.Stack
+  $stack.Push(@($Source, $Destination))
+  while ($stack.Count -gt 0) {
+    $frame = $stack.Pop()
+    $from = [string]$frame[0]
+    $to = [string]$frame[1]
+    try {
+      [void][IO.Directory]::CreateDirectory((Get-BosunLongPath $to))
+      [void]$Touched.Add($to)
+    } catch {
+      $failures++
+      [void]$Results.Add([ordered]@{ path = $to; ok = $false; error = (Get-BosunWriteError (Get-BosunInnerError $_)) })
+      continue
+    }
+    $entries = $null
+    try {
+      $di = New-Object System.IO.DirectoryInfo -ArgumentList (Get-BosunLongPath $from)
+      $entries = @($di.EnumerateFileSystemInfos())
+    } catch {
+      $failures++
+      [void]$Results.Add([ordered]@{ path = $from; ok = $false; error = (Get-BosunWriteError (Get-BosunInnerError $_)) })
+      continue
+    }
+    foreach ($e in $entries) {
+      $childFrom = Join-BosunPath $from $e.Name
+      $childTo = Join-BosunPath $to $e.Name
+      if (($e.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+        [void]$Skipped.Add([ordered]@{ path = $childFrom; reason = 'link (not copied)' })
+        continue
+      }
+      if (($e.Attributes -band [IO.FileAttributes]::Directory) -ne 0) {
+        $stack.Push(@($childFrom, $childTo))
+        continue
+      }
+      try {
+        Copy-BosunFileTo $childFrom $childTo -ForceReadOnly:$ForceReadOnly
+        [void]$Touched.Add($childTo)
+      } catch {
+        $failures++
+        [void]$Results.Add([ordered]@{ path = $childFrom; ok = $false; error = (Get-BosunWriteError (Get-BosunInnerError $_)) })
+      }
+    }
+  }
+  return $failures
+}
+
+# Delete one item. A link is removed as a link (Directory.Delete on a directory link removes the reparse point, never
+# the target's contents) and a recursive delete walks into folders, removing each link it meets as a link.
+function Remove-BosunItem([string]$path, [switch]$Recursive, [switch]$ForceReadOnly) {
+  $long = Get-BosunLongPath $path
+  if (Test-BosunLink $path) {
+    try {
+      if (Test-BosunIsDir $path) { [IO.Directory]::Delete($long) }
+      else { [IO.File]::Delete($long) }
+    } catch { throw (Get-BosunWriteError (Get-BosunInnerError $_)) }
+    return
+  }
+  if (Test-BosunIsDir $path) {
+    if ($Recursive) {
+      $entries = $null
+      try {
+        $di = New-Object System.IO.DirectoryInfo -ArgumentList $long
+        $entries = @($di.EnumerateFileSystemInfos())
+      } catch { throw (Get-BosunWriteError (Get-BosunInnerError $_)) }
+      foreach ($e in $entries) {
+        $child = Join-BosunPath $path $e.Name
+        if (($e.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
+          try {
+            if (($e.Attributes -band [IO.FileAttributes]::Directory) -ne 0) { [IO.Directory]::Delete((Get-BosunLongPath $child)) }
+            else { [IO.File]::Delete((Get-BosunLongPath $child)) }
+          } catch { throw (Get-BosunWriteError (Get-BosunInnerError $_)) }
+        } else {
+          Remove-BosunItem $child -Recursive -ForceReadOnly:$ForceReadOnly
+        }
+      }
+    }
+    try { [IO.Directory]::Delete($long, $false) }
+    catch {
+      $ex = Get-BosunInnerError $_
+      if (($ex.HResult -band 0xFFFF) -eq 145) {
+        throw ('Folder "' + (Get-BosunLeafName $path) + '" is not empty. Delete it with its contents to remove it.')
+      }
+      throw (Get-BosunWriteError $ex)
+    }
+    return
+  }
+  if (Test-BosunReadOnly $path) {
+    if (-not $ForceReadOnly) { throw ('"' + (Get-BosunLeafName $path) + '" is read-only; choose force_readonly to delete it') }
+    Clear-BosunReadOnly $path
+  }
+  try { [IO.File]::Delete($long) } catch { throw (Get-BosunWriteError (Get-BosunInnerError $_)) }
 }
 
 # ---- items -----------------------------------------------------------------------------------------------------

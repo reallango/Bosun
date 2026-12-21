@@ -2,7 +2,7 @@
   "schema": 1,
   "id": "files",
   "name": "File Manager",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "description": "Browse, preview, edit, upload, download, copy, move, rename, delete and archive files on a server over its SSH connection, with a folder jail and a permission for every change.",
   "author": "Bosun",
   "requires": {
@@ -462,6 +462,10 @@
                 "maxLength": 20,
                 "pattern": "^[0-9]*$",
                 "default": ""
+              },
+              "force_readonly": {
+                "type": "boolean",
+                "default": false
               }
             },
             "timeoutSec": 3600,
@@ -538,6 +542,33 @@
                 "maxLength": 64,
                 "pattern": "^[0-9a-fA-F]{0,64}$",
                 "default": ""
+              },
+              "encoding": {
+                "type": "string",
+                "maxLength": 10,
+                "values": [
+                  "",
+                  "utf8",
+                  "utf8-bom",
+                  "utf16le",
+                  "utf16be"
+                ],
+                "default": ""
+              },
+              "newlines": {
+                "type": "string",
+                "maxLength": 8,
+                "values": [
+                  "keep",
+                  "crlf",
+                  "lf",
+                  "mixed"
+                ],
+                "default": "keep"
+              },
+              "force_readonly": {
+                "type": "boolean",
+                "default": false
               }
             },
             "timeoutSec": 30,
@@ -879,6 +910,10 @@
                 "maxLength": 10,
                 "pattern": "^(overwrite|skip|keepboth)?$",
                 "default": ""
+              },
+              "force_readonly": {
+                "type": "boolean",
+                "default": false
               }
             },
             "timeoutSec": 30,
@@ -978,6 +1013,10 @@
                 "maxLength": 10,
                 "pattern": "^(overwrite|skip|keepboth)?$",
                 "default": ""
+              },
+              "force_readonly": {
+                "type": "boolean",
+                "default": false
               }
             },
             "timeoutSec": 30,
@@ -1059,6 +1098,10 @@
                 "default": "/"
               },
               "recursive": {
+                "type": "boolean",
+                "default": false
+              },
+              "force_readonly": {
                 "type": "boolean",
                 "default": false
               }
@@ -1707,6 +1750,33 @@
                 "maxLength": 64,
                 "pattern": "^[0-9a-fA-F]{0,64}$",
                 "default": ""
+              },
+              "encoding": {
+                "type": "string",
+                "maxLength": 10,
+                "values": [
+                  "",
+                  "utf8",
+                  "utf8-bom",
+                  "utf16le",
+                  "utf16be"
+                ],
+                "default": ""
+              },
+              "newlines": {
+                "type": "string",
+                "maxLength": 8,
+                "values": [
+                  "keep",
+                  "crlf",
+                  "lf",
+                  "mixed"
+                ],
+                "default": "keep"
+              },
+              "force_readonly": {
+                "type": "boolean",
+                "default": false
               }
             },
             "timeoutSec": 30,
@@ -2048,6 +2118,10 @@
                 "maxLength": 10,
                 "pattern": "^(overwrite|skip|keepboth)?$",
                 "default": ""
+              },
+              "force_readonly": {
+                "type": "boolean",
+                "default": false
               }
             },
             "timeoutSec": 30,
@@ -2147,6 +2221,10 @@
                 "maxLength": 10,
                 "pattern": "^(overwrite|skip|keepboth)?$",
                 "default": ""
+              },
+              "force_readonly": {
+                "type": "boolean",
+                "default": false
               }
             },
             "timeoutSec": 30,
@@ -2228,6 +2306,10 @@
                 "default": "/"
               },
               "recursive": {
+                "type": "boolean",
+                "default": false
+              },
+              "force_readonly": {
                 "type": "boolean",
                 "default": false
               }
@@ -2660,6 +2742,10 @@
                 "maxLength": 20,
                 "pattern": "^[0-9]*$",
                 "default": ""
+              },
+              "force_readonly": {
+                "type": "boolean",
+                "default": false
               }
             },
             "timeoutSec": 3600,
@@ -3189,6 +3275,9 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
@@ -3237,11 +3326,16 @@
                 "maxLength": 20,
                 "pattern": "^[0-9]*$",
                 "default": ""
+              },
+              "force_readonly": {
+                "type": "boolean",
+                "default": false
               }
             },
             "files": {
               "linux": "scripts/upload.sh",
-              "freebsd": "scripts/upload.sh"
+              "freebsd": "scripts/upload.sh",
+              "windows": "scripts/upload.ps1"
             }
           },
           "write": {
@@ -3253,6 +3347,9 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
@@ -3286,11 +3383,39 @@
                 "maxLength": 64,
                 "pattern": "^[0-9a-fA-F]{0,64}$",
                 "default": ""
+              },
+              "encoding": {
+                "type": "string",
+                "maxLength": 10,
+                "values": [
+                  "",
+                  "utf8",
+                  "utf8-bom",
+                  "utf16le",
+                  "utf16be"
+                ],
+                "default": ""
+              },
+              "newlines": {
+                "type": "string",
+                "maxLength": 8,
+                "values": [
+                  "keep",
+                  "crlf",
+                  "lf",
+                  "mixed"
+                ],
+                "default": "keep"
+              },
+              "force_readonly": {
+                "type": "boolean",
+                "default": false
               }
             },
             "files": {
               "linux": "scripts/write.sh",
-              "freebsd": "scripts/write.sh"
+              "freebsd": "scripts/write.sh",
+              "windows": "scripts/write.ps1"
             }
           },
           "mkdir": {
@@ -3302,6 +3427,9 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
@@ -3338,7 +3466,8 @@
             },
             "files": {
               "linux": "scripts/mkdir.sh",
-              "freebsd": "scripts/mkdir.sh"
+              "freebsd": "scripts/mkdir.sh",
+              "windows": "scripts/mkdir.ps1"
             }
           },
           "touch": {
@@ -3350,6 +3479,9 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
@@ -3386,7 +3518,8 @@
             },
             "files": {
               "linux": "scripts/touch.sh",
-              "freebsd": "scripts/touch.sh"
+              "freebsd": "scripts/touch.sh",
+              "windows": "scripts/touch.ps1"
             }
           },
           "rename": {
@@ -3398,6 +3531,9 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
@@ -3434,7 +3570,8 @@
             },
             "files": {
               "linux": "scripts/rename.sh",
-              "freebsd": "scripts/rename.sh"
+              "freebsd": "scripts/rename.sh",
+              "windows": "scripts/rename.ps1"
             }
           },
           "copy": {
@@ -3446,6 +3583,9 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
@@ -3495,11 +3635,16 @@
                 "maxLength": 10,
                 "pattern": "^(overwrite|skip|keepboth)?$",
                 "default": ""
+              },
+              "force_readonly": {
+                "type": "boolean",
+                "default": false
               }
             },
             "files": {
               "linux": "scripts/copy.sh",
-              "freebsd": "scripts/copy.sh"
+              "freebsd": "scripts/copy.sh",
+              "windows": "scripts/copy.ps1"
             }
           },
           "move": {
@@ -3511,6 +3656,9 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
@@ -3560,11 +3708,16 @@
                 "maxLength": 10,
                 "pattern": "^(overwrite|skip|keepboth)?$",
                 "default": ""
+              },
+              "force_readonly": {
+                "type": "boolean",
+                "default": false
               }
             },
             "files": {
               "linux": "scripts/move.sh",
-              "freebsd": "scripts/move.sh"
+              "freebsd": "scripts/move.sh",
+              "windows": "scripts/move.ps1"
             }
           },
           "delete": {
@@ -3576,6 +3729,9 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
@@ -3609,11 +3765,16 @@
               "recursive": {
                 "type": "boolean",
                 "default": false
+              },
+              "force_readonly": {
+                "type": "boolean",
+                "default": false
               }
             },
             "files": {
               "linux": "scripts/delete.sh",
-              "freebsd": "scripts/delete.sh"
+              "freebsd": "scripts/delete.sh",
+              "windows": "scripts/delete.ps1"
             }
           },
           "chmod": {
@@ -3993,6 +4154,9 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
@@ -4025,11 +4189,39 @@
                 "type": "string",
                 "maxLength": 64,
                 "pattern": "^[0-9a-fA-F]{0,64}$"
+              },
+              "encoding": {
+                "type": "string",
+                "maxLength": 10,
+                "values": [
+                  "",
+                  "utf8",
+                  "utf8-bom",
+                  "utf16le",
+                  "utf16be"
+                ],
+                "default": ""
+              },
+              "newlines": {
+                "type": "string",
+                "maxLength": 8,
+                "values": [
+                  "keep",
+                  "crlf",
+                  "lf",
+                  "mixed"
+                ],
+                "default": "keep"
+              },
+              "force_readonly": {
+                "type": "boolean",
+                "default": false
               }
             },
             "files": {
               "linux": "scripts/write.sh",
-              "freebsd": "scripts/write.sh"
+              "freebsd": "scripts/write.sh",
+              "windows": "scripts/write.ps1"
             }
           },
           "mkdir_service": {
@@ -4041,6 +4233,9 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
@@ -4077,7 +4272,8 @@
             },
             "files": {
               "linux": "scripts/mkdir.sh",
-              "freebsd": "scripts/mkdir.sh"
+              "freebsd": "scripts/mkdir.sh",
+              "windows": "scripts/mkdir.ps1"
             }
           },
           "touch_service": {
@@ -4089,6 +4285,9 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
@@ -4125,7 +4324,8 @@
             },
             "files": {
               "linux": "scripts/touch.sh",
-              "freebsd": "scripts/touch.sh"
+              "freebsd": "scripts/touch.sh",
+              "windows": "scripts/touch.ps1"
             }
           },
           "rename_service": {
@@ -4137,6 +4337,9 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
@@ -4173,7 +4376,8 @@
             },
             "files": {
               "linux": "scripts/rename.sh",
-              "freebsd": "scripts/rename.sh"
+              "freebsd": "scripts/rename.sh",
+              "windows": "scripts/rename.ps1"
             }
           },
           "copy_service": {
@@ -4185,6 +4389,9 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
@@ -4231,11 +4438,16 @@
                 "type": "string",
                 "maxLength": 10,
                 "pattern": "^(overwrite|skip|keepboth)?$"
+              },
+              "force_readonly": {
+                "type": "boolean",
+                "default": false
               }
             },
             "files": {
               "linux": "scripts/copy.sh",
-              "freebsd": "scripts/copy.sh"
+              "freebsd": "scripts/copy.sh",
+              "windows": "scripts/copy.ps1"
             }
           },
           "move_service": {
@@ -4247,6 +4459,9 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
@@ -4293,11 +4508,16 @@
                 "type": "string",
                 "maxLength": 10,
                 "pattern": "^(overwrite|skip|keepboth)?$"
+              },
+              "force_readonly": {
+                "type": "boolean",
+                "default": false
               }
             },
             "files": {
               "linux": "scripts/move.sh",
-              "freebsd": "scripts/move.sh"
+              "freebsd": "scripts/move.sh",
+              "windows": "scripts/move.ps1"
             }
           },
           "delete_service": {
@@ -4309,6 +4529,9 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
@@ -4342,11 +4565,16 @@
               "recursive": {
                 "type": "boolean",
                 "default": false
+              },
+              "force_readonly": {
+                "type": "boolean",
+                "default": false
               }
             },
             "files": {
               "linux": "scripts/delete.sh",
-              "freebsd": "scripts/delete.sh"
+              "freebsd": "scripts/delete.sh",
+              "windows": "scripts/delete.ps1"
             }
           },
           "chmod_service": {
@@ -4629,6 +4857,9 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
@@ -4676,11 +4907,16 @@
                 "maxLength": 20,
                 "pattern": "^[0-9]*$",
                 "default": ""
+              },
+              "force_readonly": {
+                "type": "boolean",
+                "default": false
               }
             },
             "files": {
               "linux": "scripts/upload.sh",
-              "freebsd": "scripts/upload.sh"
+              "freebsd": "scripts/upload.sh",
+              "windows": "scripts/upload.ps1"
             }
           },
           "preview_stream": {
@@ -4918,6 +5154,9 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
@@ -4989,7 +5228,8 @@
             },
             "files": {
               "linux": "scripts/apply_ownership.sh",
-              "freebsd": "scripts/apply_ownership.sh"
+              "freebsd": "scripts/apply_ownership.sh",
+              "windows": "scripts/apply_ownership.ps1"
             }
           },
           "tree": {
@@ -5403,7 +5643,9 @@
                       "path": "context.path",
                       "content": "values.content",
                       "jail": "values.jail",
-                      "expected_sha256": "datasets.file.sha256"
+                      "expected_sha256": "datasets.file.sha256",
+                      "encoding": "datasets.file.encoding",
+                      "newlines": "datasets.file.newlines"
                     }
                   }
                 ],

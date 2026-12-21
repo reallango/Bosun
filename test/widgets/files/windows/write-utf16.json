@@ -1,0 +1,12 @@
+{
+  "ok": true,
+  "path": "C:\\Users\\bosun-user\\fm\\utf16.txt",
+  "size": 14,
+  "modified": 1767225600,
+  "sha256": "3267370b8ad2302112f66d6328795acd3ff65337ac3d5e8918c4041855ef1bc2",
+  "encoding": "utf16le",
+  "touched": [
+    "C:\\Users\\bosun-user\\fm\\utf16.txt"
+  ],
+  "message": "Saved utf16.txt"
+}

@@ -23,7 +23,7 @@ describe('the File Manager package', () => {
     expect(m.ok, m.ok ? '' : m.error).toBe(true);
     if (!m.ok) return;
     expect(m.value.id).toBe('files');
-    expect(m.value.version).toBe('1.4.0');
+    expect(m.value.version).toBe('1.4.1');
     expect(m.value.requires?.api).toBe(33);
   });
 
@@ -114,19 +114,23 @@ describe('the File Manager package', () => {
     expect(upload?.stream?.script).toBe('upload');
   });
 
-  it('ships Windows files for the read-only scripts only', () => {
+  it('ships Windows files for the read and write scripts', () => {
     if (!m.ok) return;
     const spec = m.value.widgets[0].spec!;
-    const readOnly = ['capabilities', 'info', 'roots', 'list', 'read', 'search', 'du', 'download', 'preview_stream'];
-    for (const id of readOnly) {
+    const windows = [
+      'capabilities', 'info', 'roots', 'list', 'read', 'search', 'du', 'download', 'preview_stream', 'apply_ownership',
+      'write', 'write_service', 'mkdir', 'mkdir_service', 'touch', 'touch_service', 'rename', 'rename_service',
+      'copy', 'copy_service', 'move', 'move_service', 'delete', 'delete_service', 'upload', 'upload_service',
+    ];
+    for (const id of windows) {
       expect(spec.scripts?.[id]?.files?.windows, id).toMatch(/^scripts\/[a-z_]+\.ps1$/);
       expect(spec.scripts?.[id]?.include?.windows, id).toEqual(['scripts/lib/common.ps1']);
     }
     expect(spec.scripts?.preview_stream.files?.windows).toBe('scripts/download.ps1');
-    // Writes, archives, ACLs, the terminal and the Unraid flash drive stay POSIX-only: a platform with no file is
-    // refused at run time with "not available on Windows hosts".
+    // Archives, ACLs, the terminal and the Unraid flash drive stay POSIX-only: a platform with no file is refused at
+    // run time with "not available on Windows hosts".
     for (const [id, script] of Object.entries(spec.scripts ?? {})) {
-      if (readOnly.includes(id)) continue;
+      if (windows.includes(id)) continue;
       expect(script.files?.windows, id).toBeUndefined();
       expect(script.include?.windows, id).toBeUndefined();
     }
