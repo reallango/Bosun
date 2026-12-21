@@ -2,11 +2,11 @@
   "schema": 1,
   "id": "files",
   "name": "File Manager",
-  "version": "1.3.6",
+  "version": "1.4.0",
   "description": "Browse, preview, edit, upload, download, copy, move, rename, delete and archive files on a server over its SSH connection, with a folder jail and a permission for every change.",
   "author": "Bosun",
   "requires": {
-    "api": 32
+    "api": 33
   },
   "permissions": [
     {
@@ -87,7 +87,8 @@
       "type": "files",
       "supports": [
         "linux",
-        "freebsd"
+        "freebsd",
+        "windows"
       ],
       "display_name": "File Manager",
       "description": "Browse, preview, edit, upload, download, copy, move, rename, delete and archive the files of a server over its SSH connection.",
@@ -336,13 +337,21 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
@@ -369,13 +378,21 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
@@ -403,19 +420,31 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/\\x00]+$",
+                "pattern": {
+                  "posix": "^[^/\\x00]+$",
+                  "windows": "^[^\\\\/:*?\"<>|\\x00-\\x1f]+$",
+                  "default": "^[^/\\x00]+$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "overwrite": {
@@ -482,7 +511,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "content": {
@@ -493,7 +526,11 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "expected_sha256": {
@@ -556,19 +593,31 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/\\x00]+$",
+                "pattern": {
+                  "posix": "^[^/\\x00]+$",
+                  "windows": "^[^\\\\/:*?\"<>|\\x00-\\x1f]+$",
+                  "default": "^[^/\\x00]+$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
@@ -625,19 +674,31 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/\\x00]+$",
+                "pattern": {
+                  "posix": "^[^/\\x00]+$",
+                  "windows": "^[^\\\\/:*?\"<>|\\x00-\\x1f]+$",
+                  "default": "^[^/\\x00]+$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
@@ -694,19 +755,31 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "to": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/\\x00]+$",
+                "pattern": {
+                  "posix": "^[^/\\x00]+$",
+                  "windows": "^[^\\\\/:*?\"<>|\\x00-\\x1f]+$",
+                  "default": "^[^/\\x00]+$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
@@ -763,7 +836,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^$|^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^$|^/[\\s\\S]*$",
+                  "windows": "^$|^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^$|^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true,
                 "default": ""
               },
@@ -776,13 +853,21 @@
               "to": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "overwrite": {
@@ -850,7 +935,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^$|^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^$|^/[\\s\\S]*$",
+                  "windows": "^$|^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^$|^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true,
                 "default": ""
               },
@@ -863,13 +952,21 @@
               "to": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "overwrite": {
@@ -937,7 +1034,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^$|^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^$|^/[\\s\\S]*$",
+                  "windows": "^$|^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^$|^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true,
                 "default": ""
               },
@@ -950,7 +1051,11 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "recursive": {
@@ -985,7 +1090,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "mode": {
@@ -996,7 +1105,11 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "recursive": {
@@ -1027,7 +1140,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^$|^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^$|^/[\\s\\S]*$",
+                  "windows": "^$|^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^$|^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true,
                 "default": ""
               },
@@ -1040,13 +1157,21 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/\\x00]+$",
+                "pattern": {
+                  "posix": "^[^/\\x00]+$",
+                  "windows": "^[^\\\\/:*?\"<>|\\x00-\\x1f]+$",
+                  "default": "^[^/\\x00]+$"
+                },
                 "allowControl": true
               },
               "format": {
@@ -1062,7 +1187,11 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "overwrite": {
@@ -1124,19 +1253,31 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "to": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
@@ -1239,7 +1380,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "owner": {
@@ -1256,7 +1401,11 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "recursive": {
@@ -1287,7 +1436,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "group": {
@@ -1299,7 +1452,11 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "recursive": {
@@ -1330,14 +1487,22 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/",
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "query": {
@@ -1415,7 +1580,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^$|^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^$|^/[\\s\\S]*$",
+                  "windows": "^$|^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^$|^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true,
                 "default": ""
               },
@@ -1429,7 +1598,11 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "format": {
@@ -1458,14 +1631,22 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/",
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "limit": {
@@ -1499,7 +1680,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "content": {
@@ -1510,7 +1695,11 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "expected_sha256": {
@@ -1573,19 +1762,31 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/\\x00]+$",
+                "pattern": {
+                  "posix": "^[^/\\x00]+$",
+                  "windows": "^[^\\\\/:*?\"<>|\\x00-\\x1f]+$",
+                  "default": "^[^/\\x00]+$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
@@ -1642,19 +1843,31 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/\\x00]+$",
+                "pattern": {
+                  "posix": "^[^/\\x00]+$",
+                  "windows": "^[^\\\\/:*?\"<>|\\x00-\\x1f]+$",
+                  "default": "^[^/\\x00]+$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
@@ -1711,19 +1924,31 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "to": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/\\x00]+$",
+                "pattern": {
+                  "posix": "^[^/\\x00]+$",
+                  "windows": "^[^\\\\/:*?\"<>|\\x00-\\x1f]+$",
+                  "default": "^[^/\\x00]+$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
@@ -1780,7 +2005,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^$|^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^$|^/[\\s\\S]*$",
+                  "windows": "^$|^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^$|^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true,
                 "default": ""
               },
@@ -1793,13 +2022,21 @@
               "to": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "overwrite": {
@@ -1867,7 +2104,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^$|^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^$|^/[\\s\\S]*$",
+                  "windows": "^$|^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^$|^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true,
                 "default": ""
               },
@@ -1880,13 +2121,21 @@
               "to": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "overwrite": {
@@ -1954,7 +2203,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^$|^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^$|^/[\\s\\S]*$",
+                  "windows": "^$|^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^$|^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true,
                 "default": ""
               },
@@ -1967,7 +2220,11 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "recursive": {
@@ -2002,7 +2259,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "mode": {
@@ -2013,7 +2274,11 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "recursive": {
@@ -2044,7 +2309,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "owner": {
@@ -2061,7 +2330,11 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "recursive": {
@@ -2092,7 +2365,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "group": {
@@ -2104,7 +2381,11 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "recursive": {
@@ -2135,7 +2416,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^$|^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^$|^/[\\s\\S]*$",
+                  "windows": "^$|^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^$|^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true,
                 "default": ""
               },
@@ -2148,13 +2433,21 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/\\x00]+$",
+                "pattern": {
+                  "posix": "^[^/\\x00]+$",
+                  "windows": "^[^\\\\/:*?\"<>|\\x00-\\x1f]+$",
+                  "default": "^[^/\\x00]+$"
+                },
                 "allowControl": true
               },
               "format": {
@@ -2170,7 +2463,11 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "overwrite": {
@@ -2232,19 +2529,31 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "to": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
@@ -2309,19 +2618,31 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/\\x00]+$",
+                "pattern": {
+                  "posix": "^[^/\\x00]+$",
+                  "windows": "^[^\\\\/:*?\"<>|\\x00-\\x1f]+$",
+                  "default": "^[^/\\x00]+$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "overwrite": {
@@ -2396,13 +2717,21 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
@@ -2436,7 +2765,8 @@
             "params": {},
             "files": {
               "linux": "scripts/info.sh",
-              "freebsd": "scripts/info.sh"
+              "freebsd": "scripts/info.sh",
+              "windows": "scripts/info.ps1"
             },
             "include": {
               "linux": [
@@ -2444,6 +2774,9 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             }
           },
@@ -2456,26 +2789,38 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/",
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
             "files": {
               "linux": "scripts/list.sh",
-              "freebsd": "scripts/list.sh"
+              "freebsd": "scripts/list.sh",
+              "windows": "scripts/list.ps1"
             }
           },
           "roots": {
@@ -2487,6 +2832,9 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
@@ -2499,13 +2847,18 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
             "files": {
               "linux": "scripts/roots.sh",
-              "freebsd": "scripts/roots.sh"
+              "freebsd": "scripts/roots.sh",
+              "windows": "scripts/roots.ps1"
             }
           },
           "read": {
@@ -2517,19 +2870,30 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "maxKb": {
@@ -2542,7 +2906,8 @@
             },
             "files": {
               "linux": "scripts/read.sh",
-              "freebsd": "scripts/read.sh"
+              "freebsd": "scripts/read.sh",
+              "windows": "scripts/read.ps1"
             }
           },
           "search": {
@@ -2554,20 +2919,31 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/",
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "query": {
@@ -2618,7 +2994,8 @@
             },
             "files": {
               "linux": "scripts/search.sh",
-              "freebsd": "scripts/search.sh"
+              "freebsd": "scripts/search.sh",
+              "windows": "scripts/search.ps1"
             }
           },
           "du": {
@@ -2630,20 +3007,31 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/",
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "limit": {
@@ -2656,7 +3044,8 @@
             },
             "files": {
               "linux": "scripts/du.sh",
-              "freebsd": "scripts/du.sh"
+              "freebsd": "scripts/du.sh",
+              "windows": "scripts/du.ps1"
             }
           },
           "download": {
@@ -2668,25 +3057,37 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
             "files": {
               "linux": "scripts/download.sh",
-              "freebsd": "scripts/download.sh"
+              "freebsd": "scripts/download.sh",
+              "windows": "scripts/download.ps1"
             }
           },
           "upload": {
@@ -2704,19 +3105,31 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/\\x00]+$",
+                "pattern": {
+                  "posix": "^[^/\\x00]+$",
+                  "windows": "^[^\\\\/:*?\"<>|\\x00-\\x1f]+$",
+                  "default": "^[^/\\x00]+$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "overwrite": {
@@ -2756,7 +3169,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "content": {
@@ -2767,7 +3184,11 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "expected_sha256": {
@@ -2797,19 +3218,31 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/\\x00]+$",
+                "pattern": {
+                  "posix": "^[^/\\x00]+$",
+                  "windows": "^[^\\\\/:*?\"<>|\\x00-\\x1f]+$",
+                  "default": "^[^/\\x00]+$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
@@ -2833,19 +3266,31 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/\\x00]+$",
+                "pattern": {
+                  "posix": "^[^/\\x00]+$",
+                  "windows": "^[^\\\\/:*?\"<>|\\x00-\\x1f]+$",
+                  "default": "^[^/\\x00]+$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
@@ -2869,19 +3314,31 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "to": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/\\x00]+$",
+                "pattern": {
+                  "posix": "^[^/\\x00]+$",
+                  "windows": "^[^\\\\/:*?\"<>|\\x00-\\x1f]+$",
+                  "default": "^[^/\\x00]+$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
@@ -2905,7 +3362,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^$|^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^$|^/[\\s\\S]*$",
+                  "windows": "^$|^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^$|^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true,
                 "default": ""
               },
@@ -2918,13 +3379,21 @@
               "to": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "overwrite": {
@@ -2958,7 +3427,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^$|^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^$|^/[\\s\\S]*$",
+                  "windows": "^$|^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^$|^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true,
                 "default": ""
               },
@@ -2971,13 +3444,21 @@
               "to": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "overwrite": {
@@ -3011,7 +3492,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^$|^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^$|^/[\\s\\S]*$",
+                  "windows": "^$|^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^$|^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true,
                 "default": ""
               },
@@ -3024,7 +3509,11 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "recursive": {
@@ -3052,7 +3541,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "mode": {
@@ -3063,7 +3556,11 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "recursive": {
@@ -3091,7 +3588,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^$|^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^$|^/[\\s\\S]*$",
+                  "windows": "^$|^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^$|^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true,
                 "default": ""
               },
@@ -3104,13 +3605,21 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/\\x00]+$",
+                "pattern": {
+                  "posix": "^[^/\\x00]+$",
+                  "windows": "^[^\\\\/:*?\"<>|\\x00-\\x1f]+$",
+                  "default": "^[^/\\x00]+$"
+                },
                 "allowControl": true
               },
               "format": {
@@ -3126,7 +3635,11 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "overwrite": {
@@ -3154,19 +3667,31 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "to": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
@@ -3190,13 +3715,21 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
@@ -3220,7 +3753,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "owner": {
@@ -3237,7 +3774,11 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "recursive": {
@@ -3265,7 +3806,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "group": {
@@ -3277,7 +3822,11 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "recursive": {
@@ -3305,7 +3854,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^$|^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^$|^/[\\s\\S]*$",
+                  "windows": "^$|^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^$|^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true,
                 "default": ""
               },
@@ -3319,7 +3872,11 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "format": {
@@ -3352,7 +3909,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "content": {
@@ -3363,7 +3924,11 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "expected_sha256": {
@@ -3392,19 +3957,31 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/\\x00]+$",
+                "pattern": {
+                  "posix": "^[^/\\x00]+$",
+                  "windows": "^[^\\\\/:*?\"<>|\\x00-\\x1f]+$",
+                  "default": "^[^/\\x00]+$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
@@ -3428,19 +4005,31 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/\\x00]+$",
+                "pattern": {
+                  "posix": "^[^/\\x00]+$",
+                  "windows": "^[^\\\\/:*?\"<>|\\x00-\\x1f]+$",
+                  "default": "^[^/\\x00]+$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
@@ -3464,19 +4053,31 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "to": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/\\x00]+$",
+                "pattern": {
+                  "posix": "^[^/\\x00]+$",
+                  "windows": "^[^\\\\/:*?\"<>|\\x00-\\x1f]+$",
+                  "default": "^[^/\\x00]+$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
@@ -3500,7 +4101,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "paths": {
@@ -3511,13 +4116,21 @@
               "to": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "overwrite": {
@@ -3550,7 +4163,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "paths": {
@@ -3561,13 +4178,21 @@
               "to": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "overwrite": {
@@ -3600,7 +4225,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^$|^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^$|^/[\\s\\S]*$",
+                  "windows": "^$|^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^$|^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true,
                 "default": ""
               },
@@ -3613,7 +4242,11 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "recursive": {
@@ -3641,7 +4274,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "mode": {
@@ -3652,7 +4289,11 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "recursive": {
@@ -3680,7 +4321,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "owner": {
@@ -3696,7 +4341,11 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "recursive": {
@@ -3724,7 +4373,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "group": {
@@ -3735,7 +4388,11 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "recursive": {
@@ -3763,7 +4420,11 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "paths": {
@@ -3774,13 +4435,21 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/\\x00]+$",
+                "pattern": {
+                  "posix": "^[^/\\x00]+$",
+                  "windows": "^[^\\\\/:*?\"<>|\\x00-\\x1f]+$",
+                  "default": "^[^/\\x00]+$"
+                },
                 "allowControl": true
               },
               "format": {
@@ -3796,7 +4465,11 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "overwrite": {
@@ -3824,19 +4497,31 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "to": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
@@ -3860,19 +4545,31 @@
               "dir": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "name": {
                 "type": "string",
                 "maxLength": 255,
-                "pattern": "^[^/\\x00]+$",
+                "pattern": {
+                  "posix": "^[^/\\x00]+$",
+                  "windows": "^[^\\\\/:*?\"<>|\\x00-\\x1f]+$",
+                  "default": "^[^/\\x00]+$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "overwrite": {
@@ -3905,25 +4602,37 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             },
             "params": {
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
             "files": {
               "linux": "scripts/download.sh",
-              "freebsd": "scripts/download.sh"
+              "freebsd": "scripts/download.sh",
+              "windows": "scripts/download.ps1"
             }
           },
           "capabilities": {
@@ -3932,7 +4641,8 @@
             "params": {},
             "files": {
               "linux": "scripts/capabilities.sh",
-              "freebsd": "scripts/capabilities.sh"
+              "freebsd": "scripts/capabilities.sh",
+              "windows": "scripts/capabilities.ps1"
             },
             "include": {
               "linux": [
@@ -3940,6 +4650,9 @@
               ],
               "freebsd": [
                 "scripts/lib/common.sh"
+              ],
+              "windows": [
+                "scripts/lib/common.ps1"
               ]
             }
           },
@@ -3958,14 +4671,22 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true,
                 "default": "/boot"
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
@@ -3989,14 +4710,22 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true,
                 "default": "/boot"
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
@@ -4020,14 +4749,22 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true,
                 "default": "/boot"
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               },
               "maxKb": {
@@ -4058,14 +4795,22 @@
               "path": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/[\\s\\S]*$",
+                "pattern": {
+                  "posix": "^/[\\s\\S]*$",
+                  "windows": "^(?:[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "allowControl": true,
                 "default": "/boot"
               },
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },
@@ -4144,7 +4889,11 @@
               "jail": {
                 "type": "string",
                 "maxLength": 4096,
-                "pattern": "^/.*$",
+                "pattern": {
+                  "posix": "^/.*$",
+                  "windows": "^[A-Za-z]:[\\\\/].*$|^\\\\\\\\.*$|^/$",
+                  "default": "^(?:/|[A-Za-z]:[\\\\/]|\\\\\\\\)[\\s\\S]*$"
+                },
                 "default": "/"
               }
             },

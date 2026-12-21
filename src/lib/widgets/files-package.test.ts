@@ -19,12 +19,12 @@ function filesIn(folder: string, base = folder): Record<string, string> {
 
 describe('the File Manager package', () => {
   const m = validateManifest(raw);
-  it('has a valid manifest at widget API level 32', () => {
+  it('has a valid manifest at widget API level 33', () => {
     expect(m.ok, m.ok ? '' : m.error).toBe(true);
     if (!m.ok) return;
     expect(m.value.id).toBe('files');
-    expect(m.value.version).toBe('1.3.6');
-    expect(m.value.requires?.api).toBe(32);
+    expect(m.value.version).toBe('1.4.0');
+    expect(m.value.requires?.api).toBe(33);
   });
 
   it('warns in the view and the manage page when the Unraid array is stopped', () => {
@@ -103,7 +103,7 @@ describe('the File Manager package', () => {
     }
   });
 
-  it('has a download and an upload stream action and no PowerShell script', () => {
+  it('has a download and an upload stream action', () => {
     if (!m.ok) return;
     const spec = m.value.widgets[0].spec!;
     const download = spec.actions.find(a => a.id === 'download');
@@ -112,8 +112,23 @@ describe('the File Manager package', () => {
     expect(upload?.kind).toBe('upload');
     expect(download?.stream?.script).toBe('download');
     expect(upload?.stream?.script).toBe('upload');
-    for (const s of Object.values(spec.scripts ?? {})) {
-      for (const [platform, file] of Object.entries(s.files ?? {})) expect(['linux', 'freebsd'].includes(platform) && !file.endsWith('.ps1')).toBe(true);
+  });
+
+  it('ships Windows files for the read-only scripts only', () => {
+    if (!m.ok) return;
+    const spec = m.value.widgets[0].spec!;
+    const readOnly = ['capabilities', 'info', 'roots', 'list', 'read', 'search', 'du', 'download', 'preview_stream'];
+    for (const id of readOnly) {
+      expect(spec.scripts?.[id]?.files?.windows, id).toMatch(/^scripts\/[a-z_]+\.ps1$/);
+      expect(spec.scripts?.[id]?.include?.windows, id).toEqual(['scripts/lib/common.ps1']);
+    }
+    expect(spec.scripts?.preview_stream.files?.windows).toBe('scripts/download.ps1');
+    // Writes, archives, ACLs, the terminal and the Unraid flash drive stay POSIX-only: a platform with no file is
+    // refused at run time with "not available on Windows hosts".
+    for (const [id, script] of Object.entries(spec.scripts ?? {})) {
+      if (readOnly.includes(id)) continue;
+      expect(script.files?.windows, id).toBeUndefined();
+      expect(script.include?.windows, id).toBeUndefined();
     }
   });
 

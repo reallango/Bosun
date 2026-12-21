@@ -1,0 +1,15 @@
+{
+  "ok": true,
+  "platform": "windows",
+  "pathStyle": "windows",
+  "family": "powershell",
+  "zip": true,
+  "unzip": true,
+  "tar": true,
+  "gzip": true,
+  "acl": true,
+  "linkCreate": false,
+  "chmod": false,
+  "chown": false,
+  "terminal": false
+}

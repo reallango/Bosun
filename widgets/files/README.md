@@ -1,7 +1,8 @@
 # File Manager
 
-Browse and manage a server's files over the SSH connection Bosun already has. Nothing is installed on the host: the
-package runs POSIX `sh` scripts with the tools a normal Linux system (and BusyBox on Alpine) already ships.
+Browse and manage a server's files over the SSH connection Bosun already has. Nothing is installed on the host: on
+Linux and FreeBSD the package runs POSIX `sh` scripts with the tools a normal Linux system (and BusyBox on Alpine)
+already ships; on Windows it runs Windows PowerShell 5.1 scripts read-only (see [Windows](#windows)).
 
 ## What it does
 
@@ -15,6 +16,9 @@ package runs POSIX `sh` scripts with the tools a normal Linux system (and BusyBo
 
 All file knowledge lives here. Core only gained two generic pieces: the `download`/`upload` stream action kinds and
 the `files` layout block.
+
+Windows hosts are read-only for now: browsing, preview, search, folder sizes and download work; every write, archive
+operation, ACL change and the terminal is refused there until a later phase adds a PowerShell file for it.
 
 ## Permissions
 
@@ -88,12 +92,6 @@ value; only absent keys take the new default.
   can change are still applied, and the result carries a clear warning such as
   `Created file g.txt. Ownership was not applied: the user "ghostuser" does not exist on this host.`
 
-### Windows
-
-Windows hosts have no File Manager. This package ships scripts for Linux and FreeBSD only; its manifest does not claim
-Windows support and there is no PowerShell variant of the apply step. Do not add one just for this setting: the
-ownership model above is POSIX.
-
 Each uploaded file is limited to 2 GiB (the upload actions' `maxBytes`); the File Manager skips a larger file before sending it and says so, and nginx and the server refuse one that gets that far. A Cloudflare tunnel caps request bodies at 100 MB on its free plan; an upload through it must stay under that even though Bosun and nginx accept more. There is no chunked upload in v1.
 
 The jail is a guard rail for the browser, not a security boundary. The SSH account can still reach anything its own
@@ -107,6 +105,70 @@ The browser reads the `capabilities` dataset once for the archive dialog. A list
 `truncated: true` (with the real `total`) rather than cutting a row in half; narrow the folder with the filter or
 search. Search stops at its `limit` (default 200, at most 5000) for the same reason. If a package sets a larger
 dataset `maxOutputKb`, core passes the byte cap in `BOSUN_MAX_OUTPUT_BYTES`.
+
+### Windows
+
+Windows hosts get a read-only File Manager: browse, preview, read, search, folder sizes and download. Windows
+PowerShell 5.1 is the minimum (Windows 10 and Windows Server 2016 or later). `scripts/lib/common.ps1` is the shared
+fragment; every script is plain PowerShell 5.1 (no `&&`, no ternary, no `-AsArray`, no `ForEach-Object -Parallel`) and
+writes JSON with its own writer, never `ConvertTo-Json`, which turns a one-element array into an object.
+
+| Area | Windows |
+| --- | --- |
+| `capabilities`, `info`, `roots`, `list`, `read`, `search`, `du` | yes |
+| `download`, `preview_stream` (stream actions) | yes |
+| `preview`, `edit` screens | the screen opens and shows the file; Save is refused because there is no write action |
+| upload, write, mkdir, touch, rename, copy, move, delete | no, a later phase |
+| archives (`archive_create`, `archive_extract`, `archive_list`, `download_archive`) | no, a later phase |
+| `chmod`, `chown`, `chgrp`, ACLs | never: NTFS permissions are changed in Windows, not by this widget |
+| `terminal` | no: the Windows transport has no command terminal |
+| the Unraid flash drive (`list_boot`, `read_boot`, `download_boot`, `preview_boot`) | no |
+
+A script with no Windows file is refused on a Windows host with `This script is not available on Windows hosts` before
+anything runs. The apply-ownership step has no PowerShell variant either: the ownership model above is POSIX, and a
+Windows write phase would use ACLs instead. `capabilities` reports `pathStyle: "windows"`, `family: "powershell"`,
+`acl: true`, `linkCreate: false`, `chmod: false`, `chown: false`, `terminal: false`, and `zip`/`unzip`/`tar`/`gzip`
+when the host has them.
+
+Paths are real Windows paths: `C:\Users\me`, `C:/Users/me`, `\\server\share\x`, and `\\?\C:\x` for a path past
+260 characters. A device path (`\\.\`), an alternate data stream (`file:stream`), a drive-relative path (`C:x`) and a
+component that ends with a dot or a space are refused. Every path is resolved through `GetFinalPathNameByHandle`
+before the jail check, so a junction in the middle of it is followed to its real target; the comparison is
+case-insensitive with a separator boundary, so `C:\Users2` is not inside `C:\Users`. The jail (`jail`, default
+`C:\`) is a guard rail for the browser, not a security boundary: the account's own NTFS permissions decide what it
+can reach. The unchanged POSIX default `/` means `C:\`, so a widget created before Windows support keeps working.
+
+The default `roots` setting (the POSIX default string) lists the ready fixed, removable and network drives that are
+inside the jail. When the jail is a folder on a drive (`C:\Users`) no drive root is inside it, so the jail itself is
+the one place shown. A custom list (`C:\,D:\srv`, comma or newline separated) is filtered the same way, and a place
+that does not exist is left out instead of failing the sidebar.
+
+A junction or symbolic link is shown with `kind: "link"` and `link: "symlink" | "junction" | "mount" | "reparse"`,
+its resolved `target`, `outside: true` when the target leaves the jail or sits on another volume, and `broken: true`
+when it is gone. A link that resolves inside the jail is browsed and read through; one that is outside or broken is
+never followed, and a request for it fails with `link target is outside the allowed folder` or `link is broken`. The
+widget never creates a link.
+
+A listing item carries `name`, `name_b64` (the UTF-8 bytes of the name, base64), `kind`, `size`, `modified` (epoch
+seconds) and empty `mode`/`owner`/`group`, plus `hidden`, `system`, `readonly`, `invalid` (a name whose UTF-16 cannot be
+encoded as UTF-8) and, for a link, `link`/`target`/`outside`/`broken`. A search result adds its full `path`. `list`
+also returns `free` and `fs_total` from `DriveInfo`. A listing is capped at 6000 entries and by the same
+`BOSUN_MAX_OUTPUT_BYTES` budget as the POSIX scripts, with `truncated: true` and the real `total`.
+
+`read` follows the POSIX contract and adds `encoding` (`utf8`, `utf8-bom`, `utf16le`, `utf16be`, `other`) and
+`newlines` (`crlf`, `lf`, `mixed`) so a later editor can round-trip the file. It hashes the whole file with SHA-256 for
+the stale-hash check a later save will need, and writes nothing. A file with a NUL byte or invalid UTF-8 is reported
+as `binary` with no content, like the POSIX script.
+
+Both accounts work: the read-only scripts run as `shell` (the standard-user `bosun-user`, whose NTFS rights decide
+what it sees) and as `service` (the administrator account) with no sudo, because nothing they do needs elevation. Only
+the `*_service` write variants ask for it, and those do not exist on Windows yet.
+
+A download or preview runs through the level-33 Windows stream bootstrap: the script receives `$in`/`$out` (FileStreams
+over the Win32 standard handles), writes the one-line JSON header (`name`, `type`, `size`) first, calls
+`Set-BosunBodyStarted` before the first body byte, and on a failure before that writes one `{"error":"..."}` line. It
+never touches `[Console]::OpenStandardInput/Output`, which stalls after about 0.5 MB over an SSH pipe, and opens the
+file with `FileShare.ReadWrite` so a file another process holds open can still be read when it allows it.
 
 ## Reading the Unraid flash drive
 
@@ -176,8 +238,8 @@ the administrator account, so the shell account gets "permission denied". A copy
 
 ## How it talks to the host
 
-Every script is POSIX `sh` with a shared `scripts/lib/common.sh` fragment (the manifest's `include` inserts it after
-the shebang). Names are untrusted: listings send a UTF-8 display name plus the exact bytes in `name_b64`, JSON is
+On Linux and FreeBSD every script is POSIX `sh` with a shared `scripts/lib/common.sh` fragment (the manifest's
+`include` inserts it after the shebang). Names are untrusted: listings send a UTF-8 display name plus the exact bytes in `name_b64`, JSON is
 escaped by one helper, names are always quoted, `--` comes before names in tools that take options, and nothing is
 evaluated. A name that is not valid UTF-8 is marked `invalid` and shown with a short hash.
 
@@ -187,8 +249,8 @@ parameter validation, rate limit and audit path as a normal action; audit record
 content. An aborted request kills the remote process group. Uploads use a raw request body and write to a temporary
 file in the destination folder, renaming only after the whole body arrived; an overwrite keeps the old mode. A
 `multipart/form-data` upload is refused with 415 rather than buffered. Preview uses a separate inline stream with a
-sandboxing CSP; ordinary downloads are attachments, and HTML is served as `text/plain`. Stream actions with a
-PowerShell file are refused by spec validation, because Windows has no POSIX stdin/exit contract here.
+sandboxing CSP; ordinary downloads are attachments, and HTML is served as `text/plain`. On Windows a
+download or preview runs through the level-33 PowerShell stream bootstrap described above.
 
 Every source and destination is checked with `realpath` before it is touched, so a symbolic link cannot walk out of
 the jail. Destructive operations keep the final component (a symlink is deleted/renamed/moved as a link, never its
@@ -209,3 +271,10 @@ temporary folder. It also fakes an Unraid host and exercises the boot listing an
 8.3 short-name aliases (hard links share an inode in the sandbox), a blocked directory component, `..`, a symlink out
 of `/boot`, a missing `/etc/unraid-version`, and normal files that must stay readable. Run it with `sh` and, when installed, `busybox sh`. The Vitest wrapper is
 `src/lib/widgets/files-scripts.test.ts`.
+
+The Windows scripts are not covered by that harness. `src/lib/widgets/files-windows.test.ts` checks the manifest (the
+read-only set, the per-platform path and name patterns, the composed PowerShell) and the JSON fixtures in
+`test/widgets/files/windows/`; `test/widgets/files/windows.tests.ps1` parses every `.ps1` and runs the pure helpers
+(path normalization where the host uses Windows path rules, the jail check, the JSON escaper, the byte budget) and is
+skipped when `pwsh` is not installed. Nothing in this package has run against a real Windows host in CI: the first
+live run is a Windows VM with `pwsh` for the parse check and Windows PowerShell 5.1 for the scripts.
