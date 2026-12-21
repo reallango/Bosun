@@ -184,7 +184,7 @@ class FilesTransferPort implements TransferPort {
   async stat(path: string, jail?: string): Promise<{ kind: TransferEntryKind; size: number; modified: number } | null> {
     const parent = this.dirName(path);
     const name = this.baseName(path);
-    const raw = await this.datasetJson('list', { path: parent, ...jailArg(jail) });
+    const raw = await this.readJson('list', { path: parent, ...jailArg(jail) });
     const data = (raw ?? {}) as Record<string, unknown>;
     if (!name) return { kind: 'dir', size: 0, modified: 0 };
     const items = Array.isArray(data.items) ? data.items : [];
