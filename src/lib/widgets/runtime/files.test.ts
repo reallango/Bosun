@@ -4,7 +4,12 @@ import {
   gridIndex, normalizePath, parentPath, pathFromSearch, pdfFrameLooksBlank, pdfPreviewMode, pdfPreviewStart, searchFilterArgs, shouldCloseOnKey, shouldReclaimFocus, selectedItems, setPathInSearch, sortItems, unraidPathKind, visibleItems,
   type FileItem,
 } from './files';
+import {
+  attributeBadges, attributesText, driveKindLabel, DRIVES_PATH, fileExtension, isDriveRootPath, isDrivesPath, isFolderRoot, isInside, linkBadge,
+  listingSpace, nameProblem, parentPathInRoots, pathProblem, readResultTextInfo, resolveLinkTarget, rootUsage, sensitivePath,
+} from './files';
 import { validateWidgetSpec } from './spec';
+import { WINDOWS_READ_RESULT } from '../../../../test/fixtures/files-windows';
 
 const items: FileItem[] = [
   { name: 'b.txt', kind: 'file', size: 20, modified: 200 },
@@ -481,5 +486,239 @@ describe('upload failure message', () => {
   it('keeps the plain status for other non-JSON failures', () => {
     expect(uploadFailureMessage(502, '<html>Bad gateway</html>', 2 * GiB)).toBe('HTTP 502');
     expect(uploadFailureMessage(500, '{"error":{}}', 2 * GiB)).toBe('HTTP 500');
+  });
+});
+
+describe('windows paths', () => {
+  const W = 'windows' as const;
+
+  it('normalizes drive and UNC paths with mixed separators', () => {
+    expect(normalizePath('C:\\', W)).toBe('C:\\');
+    expect(normalizePath('c:/Users//me/', W)).toBe('C:\\Users\\me');
+    expect(normalizePath('C:\\Users\\..\\..\\Windows', W)).toBe('C:\\Windows');
+    expect(normalizePath('C:\\..\\..', W)).toBe('C:\\');
+    expect(normalizePath('C:\\Users\\me\\', W)).toBe('C:\\Users\\me');
+    expect(normalizePath('\\\\server\\share\\dir\\..\\x', W)).toBe('\\\\server\\share\\x');
+    expect(normalizePath('\\\\server\\share\\..\\..', W)).toBe('\\\\server\\share');
+    expect(normalizePath('\\\\?\\C:\\Users\\me', W)).toBe('C:\\Users\\me');
+    expect(normalizePath('\\\\?\\UNC\\server\\share\\x', W)).toBe('\\\\server\\share\\x');
+    const long = `C:\\${'a'.repeat(300)}`;
+    expect(normalizePath(long, W)).toBe(long);
+  });
+
+  it('refuses drive-relative, relative and incomplete UNC paths', () => {
+    expect(normalizePath('C:foo', W)).toBe(DRIVES_PATH);
+    expect(normalizePath('C:', W)).toBe(DRIVES_PATH);
+    expect(normalizePath('foo\\bar', W)).toBe(DRIVES_PATH);
+    expect(normalizePath('\\\\server', W)).toBe(DRIVES_PATH);
+    expect(normalizePath('', W)).toBe(DRIVES_PATH);
+    expect(isDrivesPath('')).toBe(true);
+    expect(isDrivesPath('/')).toBe(false);
+  });
+
+  it('walks up without leaving the drive or share', () => {
+    expect(parentPath('C:\\Users\\me', W)).toBe('C:\\Users');
+    expect(parentPath('C:\\Users', W)).toBe('C:\\');
+    expect(parentPath('C:\\', W)).toBe(DRIVES_PATH);
+    expect(parentPath(DRIVES_PATH, W)).toBe(DRIVES_PATH);
+    expect(parentPath('\\\\server\\share\\dir', W)).toBe('\\\\server\\share');
+    expect(parentPath('\\\\server\\share', W)).toBe(DRIVES_PATH);
+  });
+
+  it('joins paths and reads base names', () => {
+    expect(joinPath('C:\\', 'Users', W)).toBe('C:\\Users');
+    expect(joinPath('C:\\Users', 'me', W)).toBe('C:\\Users\\me');
+    expect(joinPath('\\\\server\\share', 'x', W)).toBe('\\\\server\\share\\x');
+    expect(baseName('C:\\Users\\me', W)).toBe('me');
+    expect(baseName('C:\\', W)).toBe('C:');
+    expect(baseName(DRIVES_PATH, W)).toBe('');
+    expect(baseName('\\\\server\\share', W)).toBe('share');
+  });
+
+  it('builds breadcrumbs from This PC', () => {
+    expect(breadcrumbs(DRIVES_PATH, W)).toEqual([{ name: 'This PC', path: DRIVES_PATH }]);
+    expect(breadcrumbs('C:\\Users\\me', W)).toEqual([
+      { name: 'This PC', path: '' },
+      { name: 'C:', path: 'C:\\' },
+      { name: 'Users', path: 'C:\\Users' },
+      { name: 'me', path: 'C:\\Users\\me' },
+    ]);
+    expect(breadcrumbs('\\\\server\\share\\dir', W)).toEqual([
+      { name: 'This PC', path: '' },
+      { name: '\\\\server\\share', path: '\\\\server\\share' },
+      { name: 'dir', path: '\\\\server\\share\\dir' },
+    ]);
+  });
+
+  it('stops Up and breadcrumbs at a folder root', () => {
+    const jail = [{ path: 'C:\\bosun-sweep-scratch' }];
+    expect(isFolderRoot(jail[0], W)).toBe(true);
+    expect(isFolderRoot({ path: 'C:\\' }, W)).toBe(false);
+    expect(isDriveRootPath('C:\\', W)).toBe(true);
+    expect(isDriveRootPath('\\\\server\\share', W)).toBe(true);
+    expect(parentPathInRoots('C:\\bosun-sweep-scratch\\sub', jail, W)).toBe('C:\\bosun-sweep-scratch');
+    expect(parentPathInRoots('C:\\bosun-sweep-scratch', jail, W)).toBe(DRIVES_PATH);
+    expect(parentPathInRoots('C:\\Users', jail, W)).toBe('C:\\');
+    expect(parentPathInRoots('C:\\Users', [{ path: 'C:\\' }], W)).toBe('C:\\');
+    expect(parentPathInRoots('C:\\', [{ path: 'C:\\' }], W)).toBe(DRIVES_PATH);
+    expect(breadcrumbs('C:\\bosun-sweep-scratch\\sub', W, jail)).toEqual([
+      { name: 'This PC', path: DRIVES_PATH },
+      { name: 'bosun-sweep-scratch', path: 'C:\\bosun-sweep-scratch' },
+      { name: 'sub', path: 'C:\\bosun-sweep-scratch\\sub' },
+    ]);
+    expect(breadcrumbs('C:\\Users\\me', W, [{ path: 'C:\\' }])).toHaveLength(4);
+  });
+
+  it('compares case-insensitively with a separator boundary', () => {
+    expect(isSameOrInside('c:\\users\\ME', 'C:\\Users', W)).toBe(true);
+    expect(isSameOrInside('C:\\Users2', 'C:\\Users', W)).toBe(false);
+    expect(isInside('C:\\Users', 'C:\\Users', W)).toBe(false);
+    expect(isInside('C:\\Users\\me', 'C:\\Users', W)).toBe(true);
+    expect(isSameOrInside('C:\\anything', DRIVES_PATH, W)).toBe(true);
+    expect(isSameOrInside('\\\\SERVER\\Share\\x', '\\\\server\\share', W)).toBe(true);
+  });
+
+  it('rejects names Windows cannot store', () => {
+    expect(nameProblem('notes.txt', W)).toBeNull();
+    expect(nameProblem('a:b.txt', W)).toContain('cannot contain');
+    expect(nameProblem('a<b', W)).toContain('cannot contain');
+    expect(nameProblem('trailing.', W)).toContain('dot or a space');
+    expect(nameProblem('trailing ', W)).toContain('dot or a space');
+    expect(nameProblem('CON', W)).toContain('reserved');
+    expect(nameProblem('con.txt', W)).toContain('reserved');
+    expect(nameProblem('LPT9', W)).toContain('reserved');
+    expect(nameProblem('CONSOLE', W)).toBeNull();
+    expect(nameProblem('', W)).toContain('required');
+    expect(nameProblem('a:b', 'posix')).toBeNull();
+  });
+
+  it('validates path input', () => {
+    expect(pathProblem('C:\\Users', W)).toBeNull();
+    expect(pathProblem('c:/Users', W)).toBeNull();
+    expect(pathProblem('\\\\server\\share', W)).toBeNull();
+    expect(pathProblem('C:foo', W)).toContain('backslash');
+    expect(pathProblem('Users', W)).toContain('drive letter');
+    expect(pathProblem('\\\\server', W)).toContain('server and a share');
+    expect(pathProblem('anything', 'posix')).toBeNull();
+  });
+
+  it('reads extensions from Windows names', () => {
+    expect(fileExtension('C:\\x\\archive.TAR.GZ')).toBe('gz');
+    expect(fileExtension('README')).toBe('');
+    expect(isArchiveName('setup.zip')).toBe(true);
+    expect(isArchiveName('C:\\setup.ZIP')).toBe(true);
+  });
+
+  it('resolves link targets, including relative ones', () => {
+    expect(resolveLinkTarget('C:\\Users\\me', 'C:\\Windows', W)).toBe('C:\\Windows');
+    expect(resolveLinkTarget('C:\\Users\\me', '..\\you', W)).toBe('C:\\Users\\you');
+    expect(resolveLinkTarget('C:\\Users\\me', 'docs', W)).toBe('C:\\Users\\me\\docs');
+    expect(resolveLinkTarget('/a', '../b')).toBe('/b');
+  });
+
+  it('sorts Windows names case-insensitively', () => {
+    const state = { sort: 'name' as const, direction: 'asc' as const, foldersFirst: true };
+    const names = sortItems([
+      { name: 'beta', kind: 'file' },
+      { name: 'Alpha', kind: 'file' },
+      { name: 'alpha2', kind: 'file' },
+    ], state, W).map(item => item.name);
+    expect(names).toEqual(['Alpha', 'alpha2', 'beta']);
+  });
+
+  it('hides system files unless hidden entries are shown', () => {
+    const list: FileItem[] = [{ name: 'Windows', kind: 'dir', system: true, hidden: true }, { name: 'Users', kind: 'dir' }];
+    const base = { filter: '', sort: 'name' as const, direction: 'asc' as const, foldersFirst: true };
+    expect(visibleItems(list, { ...base, showHidden: false }, W).map(item => item.name)).toEqual(['Users']);
+    expect(visibleItems(list, { ...base, showHidden: true }, W).map(item => item.name)).toEqual(['Users', 'Windows']);
+  });
+
+  it('builds Windows action parameters', () => {
+    const action = { params: { path: {}, name: {}, paths: {}, to: {}, dir: {} } };
+    expect(filesActionParams(action, {
+      path: 'C:\\Users', selected: [{ name: 'a.txt', kind: 'file' }], target: { name: 'b.txt', kind: 'file' }, style: W,
+    })).toEqual({ path: 'C:\\Users\\b.txt', name: 'b.txt', paths: 'C:\\Users\\b.txt', to: 'C:\\Users', dir: 'C:\\Users' });
+  });
+
+  it('starts at the drives level, navigates and goes up', () => {
+    let state = createFilesState({ style: W });
+    expect(state.path).toBe(DRIVES_PATH);
+    state = filesReducer(state, { type: 'navigate', path: 'c:/Users/me' });
+    expect(state.path).toBe('C:\\Users\\me');
+    state = filesReducer(state, { type: 'up' });
+    expect(state.path).toBe('C:\\Users');
+    state = filesReducer(state, { type: 'setClipboard', names: ['x'], source: 'c:/Users', mode: 'copy' });
+    expect(state.clipboard?.source).toBe('C:\\Users');
+    state = filesReducer(state, { type: 'setStyle', style: 'posix', path: '/' });
+    expect(state.style).toBe('posix');
+    expect(state.path).toBe('/');
+  });
+
+  it('keeps query paths in their style', () => {
+    expect(pathFromSearch('?path=C%3A%5CUsers', W)).toBe('C:\\Users');
+    expect(setPathInSearch('', DRIVES_PATH, true, W)).toBe('');
+    expect(setPathInSearch('', 'C:\\Users', false, W)).toContain('path=C%3A%5CUsers');
+  });
+});
+
+describe('windows metadata', () => {
+  const W = 'windows' as const;
+
+  it('labels drives and reports their usage', () => {
+    expect(driveKindLabel('fixed')).toBe('Local disk');
+    expect(driveKindLabel('removable')).toBe('Removable disk');
+    expect(driveKindLabel('network')).toBe('Network drive');
+    expect(driveKindLabel('cdrom')).toBe('CD/DVD drive');
+    expect(driveKindLabel('ram')).toBe('RAM disk');
+    expect(driveKindLabel(undefined)).toBe('Drive');
+    expect(rootUsage({ free: 50, total: 100 })).toEqual({ percent: 50, text: '50 B free of 100 B' });
+    expect(rootUsage({ free: 0, total: 0 })).toBeNull();
+    expect(rootUsage({})).toBeNull();
+  });
+
+  it('badges links and blocks the ones that cannot open', () => {
+    expect(linkBadge({ link: 'junction', target: 'C:\\x' })).toMatchObject({ text: 'junction', usable: true });
+    expect(linkBadge({ link: 'mount' })?.text).toBe('mount point');
+    expect(linkBadge({ link: 'symlink' })?.text).toBe('link');
+    const outside = linkBadge({ link: 'symlink', target: 'D:\\x', outside: true })!;
+    expect(outside.usable).toBe(false);
+    expect(outside.reason).toContain('outside');
+    expect(outside.title).toContain('won’t open');
+    expect(linkBadge({ link: 'symlink', broken: true })?.reason).toContain('does not exist');
+    expect(linkBadge({ link: 'symlink', invalid: true })?.usable).toBe(false);
+    expect(linkBadge({})).toBeNull();
+  });
+
+  it('shows the Windows attribute letters', () => {
+    expect(attributesText({ readonly: true, hidden: true, system: true })).toBe('R H S');
+    expect(attributeBadges({ hidden: true })).toEqual([{ key: 'H', title: 'Hidden' }]);
+    expect(attributesText({})).toBe('');
+  });
+
+  it('recognises sensitive Windows paths without changing POSIX', () => {
+    expect(sensitivePath('C:\\Users\\me\\.ssh\\id_rsa', W)).toBe(true);
+    expect(sensitivePath('C:\\Users\\me\\id_rsa', W)).toBe(true);
+    expect(sensitivePath('C:\\Windows\\System32\\config\\SAM', W)).toBe(true);
+    expect(sensitivePath('C:\\Windows\\System32\\config\\SAM.bak', W)).toBe(true);
+    expect(sensitivePath('C:\\certs\\site.pfx', W)).toBe(true);
+    expect(sensitivePath('C:\\Users\\me\\NTUSER.DAT', W)).toBe(true);
+    expect(sensitivePath('C:\\Users\\me\\notes.txt', W)).toBe(false);
+    expect(sensitivePath('/etc/shadow')).toBe(true);
+    expect(sensitivePath('/home/me/notes.txt')).toBe(false);
+  });
+
+  it('plumbs the read result encoding and newlines through', () => {
+    expect(readResultTextInfo({ encoding: 'utf16le', newlines: 'crlf' })).toEqual({ encoding: 'utf16le', newline: 'crlf' });
+    expect(readResultTextInfo({ encoding: 'utf8-bom', newlines: 'lf', newline: 'crlf' })).toEqual({ encoding: 'utf8-bom', newline: 'lf' });
+    expect(readResultTextInfo(WINDOWS_READ_RESULT)).toEqual({ encoding: 'utf8-bom', newline: 'crlf' });
+    expect(readResultTextInfo({ encoding: 'utf8', newline: 'crlf' })).toEqual({ encoding: 'utf8', newline: 'crlf' });
+    expect(readResultTextInfo({ encoding: 'other' })).toEqual({ encoding: 'other' });
+    expect(readResultTextInfo(null)).toEqual({});
+  });
+
+  it('accepts the dataset fs_total spelling', () => {
+    expect(listingSpace({ free: 5, fs_total: 10 })).toEqual({ free: 5, total: 10 });
+    expect(listingSpace({ free: 5, fsTotal: 10 })).toEqual({ free: 5, total: 10 });
+    expect(listingSpace(null)).toEqual({ free: undefined, total: undefined });
   });
 });

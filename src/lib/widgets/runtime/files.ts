@@ -6,6 +6,26 @@
 
 export type FileKind = 'dir' | 'file' | 'link' | 'other';
 
+/** How a host writes paths: POSIX (`/srv`) or Windows (`C:\Users`). A dataset with no `pathStyle` is POSIX. */
+export type PathStyle = 'posix' | 'windows';
+
+/**
+ * The Windows "This PC" level: the list of drives. It is not a path any host can list, so the block shows the roots
+ * dataset instead. POSIX paths are always absolute, so no POSIX path is ever equal to it.
+ */
+export const DRIVES_PATH = '';
+
+/** The path style name Windows hosts use. A constant keeps the OS guard rail happy in core code. */
+export const WINDOWS_STYLE: PathStyle = 'windows';
+
+/** Is this path the Windows drives level? POSIX paths are always absolute, so they never are. */
+export function isDrivesPath(path: string): boolean {
+  return path === DRIVES_PATH;
+}
+
+/** How a Windows link row names its target. */
+export type FileLinkKind = 'symlink' | 'junction' | 'mount' | 'reparse';
+
 /** One row of the listing dataset. `name` is the display name; `name_b64` carries a name that is not valid UTF-8. */
 export interface FileItem {
   name: string;
@@ -18,9 +38,15 @@ export interface FileItem {
   mode?: string;
   owner?: string;
   group?: string;
-  /** A symlink's target. */
+  /** A link's target. */
   target?: string;
   hidden?: boolean;
+  system?: boolean;
+  readonly?: boolean;
+  /** A Windows link: a symbolic link, a junction, a mounted volume or another reparse point. */
+  link?: FileLinkKind;
+  /** A Windows link whose target is outside the allowed folder. */
+  outside?: boolean;
   mount?: boolean;
   broken?: boolean;
   /** The real name is not valid UTF-8; `name` is a display form and the row cannot be acted on safely. */
@@ -34,6 +60,8 @@ export interface FileListing {
   /** Free and total bytes of the filesystem, for the footer. */
   free?: number;
   fsTotal?: number;
+  /** The dataset contract's spelling of `fsTotal`. */
+  fs_total?: number;
   /** The number of entries in the folder when the host could count them (even if the listing was cut short). */
   total?: number;
   error?: string;
@@ -122,10 +150,16 @@ export function deleteConfirmation(items: readonly FileItem[], opts: { elevated?
   return { title, text };
 }
 
+/** The extension of a file name, without the dot and lowercased ('' when there is none). */
+export function fileExtension(name: string): string {
+  const base = String(name ?? '').replace(/[\\/]+$/, '');
+  const cut = base.lastIndexOf('.');
+  return cut <= 0 ? '' : base.slice(cut + 1).toLowerCase();
+}
+
 /** A name with an archive extension the preview and extract menu understand. */
 export function isArchiveName(name: string): boolean {
-  const ext = (name.split('.').pop() ?? '').toLowerCase();
-  return ['zip', 'tar', 'gz', 'tgz', 'xz', 'txz'].includes(ext);
+  return ['zip', 'tar', 'gz', 'tgz', 'xz', 'txz'].includes(fileExtension(name));
 }
 
 /** Clipboard names that already exist in the folder shown now; the paste dialog asks how to resolve them. */
@@ -160,6 +194,8 @@ export interface FilesState {
   look: FileLook;
   foldersFirst: boolean;
   clipboard: FileClipboard | null;
+  /** How this browser's host writes paths. */
+  style: PathStyle;
 }
 
 export interface FilesDefaults {
@@ -169,10 +205,12 @@ export interface FilesDefaults {
   showHidden?: boolean;
   look?: FileLook;
   foldersFirst?: boolean;
+  style?: PathStyle;
 }
 
 export function createFilesState(defaults: FilesDefaults = {}): FilesState {
-  const path = normalizePath(defaults.path ?? '/');
+  const style = defaults.style ?? 'posix';
+  const path = normalizePath(defaults.path ?? '/', style);
   return {
     path,
     history: [path],
@@ -186,11 +224,54 @@ export function createFilesState(defaults: FilesDefaults = {}): FilesState {
     look: defaults.look ?? 'list',
     foldersFirst: defaults.foldersFirst ?? true,
     clipboard: null,
+    style,
   };
 }
 
-/** An absolute path with `.`/`..` resolved and no trailing slash (except the root). */
-export function normalizePath(input: string): string {
+/** A Windows path is case-insensitive; compare folded, without a locale's collation. */
+function foldPath(value: string): string {
+  return value.toUpperCase();
+}
+
+function resolveWindowsTail(tail: string): string {
+  const parts: string[] = [];
+  for (const part of tail.split('\\')) {
+    if (!part || part === '.') continue;
+    if (part === '..') { parts.pop(); continue; }
+    parts.push(part);
+  }
+  return parts.join('\\');
+}
+
+const WINDOWS_UNC_RE = /^\\\\([^\\]+)\\([^\\]+)(?:\\(.*))?$/;
+
+/**
+ * A Windows path: `C:\Users\me` or `\\server\share\dir`, with `/` accepted and normalized to `\`, `.`/`..` resolved
+ * without climbing above the drive or share, and no trailing separator except at the root. A drive-relative path
+ * (`C:foo`), a relative path or an incomplete UNC path is refused (returns `DRIVES_PATH`).
+ */
+function normalizeWindowsPath(input: string): string {
+  let s = String(input ?? '').trim().replace(/\//g, '\\');
+  if (!s) return DRIVES_PATH;
+  // The Win32 long-path prefixes name the same paths; drop them so comparisons and joins agree.
+  if (s.startsWith('\\\\?\\UNC\\')) s = `\\\\${s.slice(8)}`;
+  else if (s.startsWith('\\\\?\\')) s = s.slice(4);
+  if (s.startsWith('\\\\')) {
+    const m = WINDOWS_UNC_RE.exec(s);
+    if (!m) return DRIVES_PATH;
+    const root = `\\\\${m[1]}\\${m[2]}`;
+    const tail = resolveWindowsTail(m[3] ?? '');
+    return tail ? `${root}\\${tail}` : root;
+  }
+  const drive = /^([A-Za-z]):(.*)$/.exec(s);
+  if (!drive || !drive[2].startsWith('\\')) return DRIVES_PATH;
+  const tail = resolveWindowsTail(drive[2]);
+  return `${drive[1].toUpperCase()}:\\${tail}`;
+}
+
+/** An absolute path with `.`/`..` resolved and no trailing separator (except the root). */
+export function normalizePath(input: string, style: PathStyle = 'posix'): string {
+  if (style === WINDOWS_STYLE) return normalizeWindowsPath(input);
   const raw = String(input ?? '').trim();
   const absolute = raw.startsWith('/') ? raw : `/${raw}`;
   const parts: string[] = [];
@@ -202,11 +283,64 @@ export function normalizePath(input: string): string {
   return `/${parts.join('/')}`;
 }
 
-export function parentPath(path: string): string {
+/** The Windows drives level is the parent of a drive root; so is the parent of the drives level itself. */
+export function parentPath(path: string, style: PathStyle = 'posix'): string {
+  if (style === WINDOWS_STYLE) {
+    const p = normalizeWindowsPath(path);
+    if (p === DRIVES_PATH) return DRIVES_PATH;
+    if (/^[A-Za-z]:\\$/.test(p)) return DRIVES_PATH;
+    if (WINDOWS_UNC_RE.test(p) && p.split('\\').filter(Boolean).length === 2) return DRIVES_PATH;
+    const cut = p.lastIndexOf('\\');
+    if (cut < 0) return DRIVES_PATH;
+    const head = p.slice(0, cut);
+    return /^[A-Za-z]:$/.test(head) ? `${head}\\` : head;
+  }
   const p = normalizePath(path);
   if (p === '/') return '/';
   const cut = p.lastIndexOf('/');
   return cut <= 0 ? '/' : p.slice(0, cut);
+}
+
+/** Is this path a Windows path that is not rooted (a drive-relative path such as `C:foo`)? */
+export function pathProblem(input: string, style: PathStyle = 'posix'): string | null {
+  if (style !== WINDOWS_STYLE) return null;
+  const raw = String(input ?? '').trim();
+  if (!raw) return null;
+  const s = raw.replace(/\//g, '\\');
+  if (s.startsWith('\\\\')) {
+    return WINDOWS_UNC_RE.test(s) ? null : 'A network path needs a server and a share, like \\\\server\\share.';
+  }
+  const drive = /^([A-Za-z]):(.*)$/.exec(s);
+  if (!drive) return 'A Windows path starts with a drive letter, like C:\\Users.';
+  if (!drive[2].startsWith('\\')) return 'A Windows path needs a backslash after the drive letter, like C:\\Users.';
+  return null;
+}
+
+const WINDOWS_RESERVED_NAME_RE = /^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])$/i;
+
+/** Why a new name cannot be used on this host, or null when it can. POSIX leaves naming to the script. */
+export function nameProblem(name: string, style: PathStyle = 'posix'): string | null {
+  if (style !== WINDOWS_STYLE) return null;
+  const value = String(name ?? '');
+  if (!value) return 'A name is required.';
+  if (/[\u0000-\u001f]/.test(value)) return 'A name cannot contain control characters.';
+  if (/[<>:"/\\|?*]/.test(value)) return 'A Windows name cannot contain < > : " / \\ | ? *';
+  if (/[. ]$/.test(value)) return 'A Windows name cannot end with a dot or a space.';
+  if (WINDOWS_RESERVED_NAME_RE.test(value.split('.')[0])) return `“${value}” is a reserved name on Windows.`;
+  return null;
+}
+
+/**
+ * The target of a link row, as an absolute path. A relative target is resolved against the folder the link is in.
+ */
+export function resolveLinkTarget(dir: string, target: string, style: PathStyle = 'posix'): string {
+  const value = String(target ?? '');
+  if (style === WINDOWS_STYLE) {
+    const s = value.replace(/\//g, '\\');
+    if (/^[A-Za-z]:\\/.test(s) || s.startsWith('\\\\')) return normalizeWindowsPath(s);
+    return normalizeWindowsPath(`${normalizeWindowsPath(dir).replace(/\\$/, '')}\\${s}`);
+  }
+  return normalizePath(value.startsWith('/') ? value : joinPath(dir, value));
 }
 
 /** The action shape this helper reads: only the parameter names matter. */
@@ -224,6 +358,8 @@ export interface FilesParamsInput {
   /** Action parameter -> instance setting key. */
   argMap?: Record<string, string>;
   config?: Record<string, unknown>;
+  /** How the host writes paths (default POSIX). */
+  style?: PathStyle;
 }
 
 /**
@@ -236,6 +372,7 @@ export function filesActionParams(action: FilesActionLike, input: FilesParamsInp
   const extra = input.extra ?? {};
   const argMap = input.argMap ?? {};
   const config = input.config ?? {};
+  const style = input.style ?? 'posix';
   const chosen = input.target ? [input.target] : input.selected;
   for (const name of Object.keys(action.params ?? {})) {
     if (name in extra) {
@@ -246,9 +383,9 @@ export function filesActionParams(action: FilesActionLike, input: FilesParamsInp
       const v = config[argMap[name]];
       if (v !== undefined && v !== null && String(v) !== '') { out[name] = String(v); continue; }
     }
-    if (name === 'path') out[name] = input.target ? joinPath(input.path, input.target.name) : input.path;
+    if (name === 'path') out[name] = input.target ? joinPath(input.path, input.target.name, style) : input.path;
     else if (name === 'name') out[name] = input.target ? input.target.name : chosen[0]?.name;
-    else if (name === 'paths') out[name] = (chosen.length ? chosen : input.target ? [input.target] : []).map(i => joinPath(input.path, i.name)).join('\n');
+    else if (name === 'paths') out[name] = (chosen.length ? chosen : input.target ? [input.target] : []).map(i => joinPath(input.path, i.name, style)).join('\n');
     else if (name === 'to') out[name] = input.path;
     else if (name === 'dir') out[name] = input.path;
     else if (name === 'recursive') out[name] = false;
@@ -257,21 +394,61 @@ export function filesActionParams(action: FilesActionLike, input: FilesParamsInp
   return out;
 }
 
-export function joinPath(dir: string, name: string): string {
+export function joinPath(dir: string, name: string, style: PathStyle = 'posix'): string {
+  if (style === WINDOWS_STYLE) {
+    const base = normalizeWindowsPath(dir);
+    if (base === DRIVES_PATH) return normalizeWindowsPath(name);
+    return base.endsWith('\\') ? `${base}${name}` : `${base}\\${name}`;
+  }
   const base = normalizePath(dir);
   return base === '/' ? `/${name}` : `${base}/${name}`;
 }
 
-/** The base name of a path (`/` has none). */
-export function baseName(path: string): string {
+/** The base name of a path (a POSIX root and the drives level have none; a drive root is its letter). */
+export function baseName(path: string, style: PathStyle = 'posix'): string {
+  if (style === WINDOWS_STYLE) {
+    const p = normalizeWindowsPath(path);
+    if (p === DRIVES_PATH) return '';
+    if (/^[A-Za-z]:\\$/.test(p)) return p.slice(0, 2);
+    const cut = p.lastIndexOf('\\');
+    return cut < 0 ? p : p.slice(cut + 1);
+  }
   const p = normalizePath(path);
   return p === '/' ? '' : p.slice(p.lastIndexOf('/') + 1);
 }
 
 export interface Crumb { name: string; path: string }
 
-/** The breadcrumbs of a path, starting at the root. */
-export function breadcrumbs(path: string): Crumb[] {
+/**
+ * The breadcrumbs of a path, starting at the root: `/` for POSIX, and "This PC" then the drive (or UNC share) for
+ * Windows. The drives crumb's path is `DRIVES_PATH`. When `roots` names a folder root that contains `path`, the crumbs
+ * above that root are left out, so a breadcrumb cannot climb out of a jail folder.
+ */
+export function breadcrumbs(path: string, style: PathStyle = 'posix', roots: readonly Pick<FileRoot, 'path'>[] = []): Crumb[] {
+  if (style === WINDOWS_STYLE) {
+    const p = normalizeWindowsPath(path);
+    const out: Crumb[] = [{ name: 'This PC', path: DRIVES_PATH }];
+    if (p === DRIVES_PATH) return out;
+    const drive = /^([A-Za-z]:\\)(.*)$/.exec(p);
+    if (drive) {
+      let cur = `${p[0].toUpperCase()}:\\`;
+      out.push({ name: `${p[0].toUpperCase()}:`, path: cur });
+      for (const part of drive[2].split('\\').filter(Boolean)) {
+        cur = cur.endsWith('\\') ? `${cur}${part}` : `${cur}\\${part}`;
+        out.push({ name: part, path: cur });
+      }
+      return trimBreadcrumbs(out, p, roots);
+    }
+    const unc = /^\\\\[^\\]+\\[^\\]+/.exec(p);
+    if (!unc) return out;
+    let cur = unc[0];
+    out.push({ name: cur, path: cur });
+    for (const part of p.slice(cur.length).split('\\').filter(Boolean)) {
+      cur = `${cur}\\${part}`;
+      out.push({ name: part, path: cur });
+    }
+    return trimBreadcrumbs(out, p, roots);
+  }
   const p = normalizePath(path);
   const out: Crumb[] = [{ name: '/', path: '/' }];
   let cur = '';
@@ -282,21 +459,56 @@ export function breadcrumbs(path: string): Crumb[] {
   return out;
 }
 
+/** Drop the crumbs above the longest folder root that contains `path`, keeping "This PC" first. */
+function trimBreadcrumbs(crumbs: Crumb[], path: string, roots: readonly Pick<FileRoot, 'path'>[]): Crumb[] {
+  let best: string | null = null;
+  for (const root of roots) {
+    const candidate = normalizeWindowsPath(root.path);
+    if (isDrivesPath(candidate) || isDriveRootPath(candidate, WINDOWS_STYLE)) continue;
+    if (!isSameOrInside(path, candidate, WINDOWS_STYLE)) continue;
+    if (!best || candidate.length > best.length) best = candidate;
+  }
+  if (!best) return crumbs;
+  const index = crumbs.findIndex(crumb => crumb.path.toUpperCase() === best!.toUpperCase());
+  return index > 0 ? [crumbs[0], ...crumbs.slice(index)] : crumbs;
+}
+
 /** Is `candidate` the same as `base` or inside it? Used to refuse copying a folder into itself. */
-export function isSameOrInside(candidate: string, base: string): boolean {
+export function isSameOrInside(candidate: string, base: string, style: PathStyle = 'posix'): boolean {
+  if (style === WINDOWS_STYLE) {
+    const c = foldPath(normalizeWindowsPath(candidate));
+    const b = foldPath(normalizeWindowsPath(base));
+    if (c === b) return true;
+    if (b === DRIVES_PATH) return true;
+    return c.startsWith(b.endsWith('\\') ? b : `${b}\\`);
+  }
   const c = normalizePath(candidate);
   const b = normalizePath(base);
   return c === b || c.startsWith(b === '/' ? '/' : `${b}/`);
 }
 
-export function visibleItems(items: readonly FileItem[], state: Pick<FilesState, 'filter' | 'showHidden' | 'sort' | 'direction' | 'foldersFirst'>): FileItem[] {
+/** Is `candidate` strictly inside `base` (not equal to it)? */
+export function isInside(candidate: string, base: string, style: PathStyle = 'posix'): boolean {
+  if (style === WINDOWS_STYLE) {
+    const c = foldPath(normalizeWindowsPath(candidate));
+    const b = foldPath(normalizeWindowsPath(base));
+    if (c === b) return false;
+    if (b === DRIVES_PATH) return true;
+    return c.startsWith(b.endsWith('\\') ? b : `${b}\\`);
+  }
+  const c = normalizePath(candidate);
+  const b = normalizePath(base);
+  return c !== b && c.startsWith(b === '/' ? '/' : `${b}/`);
+}
+
+export function visibleItems(items: readonly FileItem[], state: Pick<FilesState, 'filter' | 'showHidden' | 'sort' | 'direction' | 'foldersFirst'>, style: PathStyle = 'posix'): FileItem[] {
   const needle = state.filter.trim().toLowerCase();
   const filtered = items.filter(item => {
-    if (!state.showHidden && (item.hidden || item.name.startsWith('.'))) return false;
+    if (!state.showHidden && (item.hidden || item.system || item.name.startsWith('.'))) return false;
     if (needle && !item.name.toLowerCase().includes(needle)) return false;
     return true;
   });
-  return sortItems(filtered, state);
+  return sortItems(filtered, state, style);
 }
 
 function kindRank(item: FileItem): number {
@@ -318,8 +530,16 @@ function compare(a: FileItem, b: FileItem, sort: FileSort): number {
   return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
 }
 
-export function sortItems(items: readonly FileItem[], state: Pick<FilesState, 'sort' | 'direction' | 'foldersFirst'>): FileItem[] {
+export function sortItems(items: readonly FileItem[], state: Pick<FilesState, 'sort' | 'direction' | 'foldersFirst'>, style: PathStyle = 'posix'): FileItem[] {
   const out = [...items];
+  const byName = (a: FileItem, b: FileItem): number => {
+    if (style === WINDOWS_STYLE) {
+      const fa = foldPath(a.name);
+      const fb = foldPath(b.name);
+      if (fa !== fb) return fa < fb ? -1 : 1;
+    }
+    return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+  };
   out.sort((a, b) => {
     if (state.foldersFirst) {
       const rank = kindRank(a) - kindRank(b);
@@ -327,7 +547,7 @@ export function sortItems(items: readonly FileItem[], state: Pick<FilesState, 's
     }
     const c = compare(a, b, state.sort);
     if (c !== 0) return state.direction === 'asc' ? c : -c;
-    return a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: 'base' });
+    return byName(a, b);
   });
   return out;
 }
@@ -348,12 +568,13 @@ export type FilesAction =
   | { type: 'setClipboard'; names: string[]; source: string; mode: ClipboardMode }
   | { type: 'clearClipboard' }
   | { type: 'reconcileSelection'; names: readonly string[] }
+  | { type: 'setStyle'; style: PathStyle; path: string }
   | { type: 'reload' };
 
 export function filesReducer(state: FilesState, action: FilesAction): FilesState {
   switch (action.type) {
     case 'navigate': {
-      const path = normalizePath(action.path);
+      const path = normalizePath(action.path, state.style);
       if (path === state.path) return { ...state, selection: [], anchor: null };
       const history = [...state.history.slice(0, state.index + 1), path];
       return { ...state, path, history, index: history.length - 1, selection: [], anchor: null };
@@ -368,7 +589,11 @@ export function filesReducer(state: FilesState, action: FilesAction): FilesState
       const index = state.index + 1;
       return { ...state, index, path: state.history[index], selection: [], anchor: null };
     }
-    case 'up': return filesReducer(state, { type: 'navigate', path: parentPath(state.path) });
+    case 'up': return filesReducer(state, { type: 'navigate', path: parentPath(state.path, state.style) });
+    case 'setStyle': {
+      const path = normalizePath(action.path, action.style);
+      return { ...state, style: action.style, path, history: [path], index: 0, selection: [], anchor: null, clipboard: null };
+    }
     case 'sort':
       return action.sort === state.sort
         ? { ...state, direction: state.direction === 'asc' ? 'desc' : 'asc' }
@@ -399,7 +624,7 @@ export function filesReducer(state: FilesState, action: FilesAction): FilesState
     }
     case 'selectAll': return { ...state, selection: [...action.order], anchor: action.order[0] ?? null };
     case 'clearSelection': return { ...state, selection: [], anchor: null };
-    case 'setClipboard': return { ...state, clipboard: { names: [...action.names], source: normalizePath(action.source), mode: action.mode } };
+    case 'setClipboard': return { ...state, clipboard: { names: [...action.names], source: normalizePath(action.source, state.style), mode: action.mode } };
     case 'clearClipboard': return { ...state, clipboard: null };
     case 'reconcileSelection': {
       const names = new Set(action.names);
@@ -432,16 +657,18 @@ export function gridIndex(current: number, key: GridMoveKey, length: number, col
 export interface FileActionChoice {
   key: string;
   actionId?: string;
+  /** Why the host cannot run this action (for example a Windows host without a PowerShell script for it). */
+  unavailable?: string;
 }
 
-/** The keys whose backing action the caller may run. */
+/** The keys whose backing action the caller may run. An action the host cannot run is not offered as usable. */
 export function availableFileActions(
   choices: readonly FileActionChoice[],
   allowedActionIds: ReadonlySet<string>,
 ): Set<string> {
   const out = new Set<string>();
   for (const choice of choices) {
-    if (choice.actionId && allowedActionIds.has(choice.actionId)) out.add(choice.key);
+    if (choice.actionId && allowedActionIds.has(choice.actionId) && !choice.unavailable) out.add(choice.key);
   }
   return out;
 }
@@ -494,36 +721,39 @@ export function selectedItems(items: readonly FileItem[], selection: readonly st
 
 /** The full path of each selected name. */
 export function selectedPaths(state: FilesState): string[] {
-  return state.selection.map(name => joinPath(state.path, name));
+  return state.selection.map(name => joinPath(state.path, name, state.style));
 }
 
 /** The directory a drag of `target` lands in: the folder row itself, or the current folder. */
-export function dropDirectory(state: Pick<FilesState, 'path'>, target: { name: string; kind: FileKind } | null): string {
-  return target && target.kind === 'dir' ? joinPath(state.path, target.name) : normalizePath(state.path);
+export function dropDirectory(state: Pick<FilesState, 'path'> & { style?: PathStyle }, target: { name: string; kind: FileKind } | null): string {
+  const style = state.style ?? 'posix';
+  return target && target.kind === 'dir' ? joinPath(state.path, target.name, style) : normalizePath(state.path, style);
 }
 
 /** Why dropping the selection onto `target` is refused, or null when it is allowed. */
-export function dropProblem(state: Pick<FilesState, 'path' | 'selection'>, target: { name: string; kind: FileKind } | null): string | null {
+export function dropProblem(state: Pick<FilesState, 'path' | 'selection'> & { style?: PathStyle }, target: { name: string; kind: FileKind } | null): string | null {
+  const style = state.style ?? 'posix';
   const dest = dropDirectory(state, target);
-  if (dest === normalizePath(state.path)) return 'Drop onto a folder to move the selection there';
+  if (dest === normalizePath(state.path, style)) return 'Drop onto a folder to move the selection there';
   for (const name of state.selection) {
-    const source = joinPath(state.path, name);
-    if (isSameOrInside(dest, source)) return 'A folder cannot be moved into itself';
+    const source = joinPath(state.path, name, style);
+    if (isSameOrInside(dest, source, style)) return 'A folder cannot be moved into itself';
   }
   return null;
 }
 
 /** The `?path=` value of a page screen, or null when there is none. */
-export function pathFromSearch(search: string): string | null {
+export function pathFromSearch(search: string, style: PathStyle = 'posix'): string | null {
   const value = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search).get('path');
-  return value ? normalizePath(value) : null;
+  return value !== null && value !== '' ? normalizePath(value, style) : null;
 }
 
 /** The query string with `path` set (or removed for the root when `dropRoot` is true). */
-export function setPathInSearch(search: string, path: string, dropRoot = false): string {
+export function setPathInSearch(search: string, path: string, dropRoot = false, style: PathStyle = 'posix'): string {
   const params = new URLSearchParams(search.startsWith('?') ? search.slice(1) : search);
-  const p = normalizePath(path);
-  if (dropRoot && p === '/') params.delete('path');
+  const p = normalizePath(path, style);
+  const root = style === WINDOWS_STYLE ? DRIVES_PATH : '/';
+  if (dropRoot && p === root) params.delete('path');
   else params.set('path', p);
   const s = params.toString();
   return s ? `?${s}` : '';
@@ -560,8 +790,38 @@ export function searchFilterArgs(input: {
 
 /** Host tools the archive dialog uses. Unknown means "do not disable it". */
 export interface ArchiveTools { zip?: boolean; tar?: boolean; gzip?: boolean; unzip?: boolean }
-/** What the capabilities dataset adds on an Unraid host. */
-export interface FilesCapabilities extends ArchiveTools { unraid?: boolean; unraid_array?: 'started' | 'stopped' | 'unknown' }
+
+/**
+ * What the capabilities dataset says about the host. `pathStyle` is the switch for Windows behaviour: a dataset that
+ * does not report it describes a POSIX host. The rest names what the host can do, so the UI can hide or disable what
+ * it cannot (ACLs, creating links, chmod/chown, an interactive terminal).
+ */
+export interface FilesCapabilities extends ArchiveTools {
+  ok?: boolean;
+  unraid?: boolean;
+  unraid_array?: 'started' | 'stopped' | 'unknown';
+  platform?: string;
+  pathStyle?: PathStyle;
+  family?: 'posix' | 'powershell';
+  acl?: boolean;
+  linkCreate?: boolean;
+  chmod?: boolean;
+  chown?: boolean;
+  terminal?: boolean;
+}
+
+/** A drive or folder the roots dataset offers. Windows roots carry a drive kind and free/total bytes. */
+export type DriveKind = 'fixed' | 'removable' | 'network' | 'cdrom' | 'ram' | 'unknown';
+export interface FileRoot {
+  name: string;
+  path: string;
+  detail?: string;
+  label?: string;
+  drive?: DriveKind;
+  free?: number;
+  total?: number;
+}
+
 export type ArchiveFormat = 'tar' | 'tar.gz' | 'zip';
 
 export type UnraidPathKind = 'user' | 'array' | 'boot' | 'other';
@@ -603,6 +863,154 @@ export function defaultArchiveFormat(tools: ArchiveTools | null | undefined): Ar
 
 export function archiveFormatAvailable(tools: ArchiveTools | null | undefined, format: ArchiveFormat): boolean {
   return archiveFormatOptions(tools).some(option => option.value === format && option.available);
+}
+
+/** How a drive kind reads in the drives view. */
+export function driveKindLabel(kind: DriveKind | undefined): string {
+  if (kind === 'removable') return 'Removable disk';
+  if (kind === 'network') return 'Network drive';
+  if (kind === 'cdrom') return 'CD/DVD drive';
+  if (kind === 'ram') return 'RAM disk';
+  if (kind === 'fixed') return 'Local disk';
+  return 'Drive';
+}
+
+/** A drive's used space as a percentage and a readable summary; null when the root reports no total. */
+export function rootUsage(root: { free?: number; total?: number }): { percent: number; text: string } | null {
+  const total = root.total;
+  if (typeof total !== 'number' || !Number.isFinite(total) || total <= 0) return null;
+  const free = typeof root.free === 'number' && Number.isFinite(root.free) ? root.free : 0;
+  const used = Math.max(0, Math.min(total, total - free));
+  return { percent: Math.round((used / total) * 100), text: `${formatBytes(free)} free of ${formatBytes(total)}` };
+}
+
+/** Is this a drive or UNC share root, rather than a folder shortcut a roots dataset may offer? */
+export function isDriveRootPath(path: string, style: PathStyle = 'posix'): boolean {
+  if (style !== WINDOWS_STYLE) return path === '/';
+  const p = normalizeWindowsPath(path);
+  return /^[A-Za-z]:\\$/.test(p) || (WINDOWS_UNC_RE.test(p) && p.split('\\').filter(Boolean).length === 2);
+}
+
+/** Does this roots entry point at a folder rather than a whole drive? */
+export function isFolderRoot(root: Pick<FileRoot, 'path'>, style: PathStyle = 'posix'): boolean {
+  if (style !== WINDOWS_STYLE) return false;
+  const path = normalizeWindowsPath(root.path);
+  return !isDrivesPath(path) && !isDriveRootPath(path, style);
+}
+
+/**
+ * The folder Up should open, never climbing above the longest roots entry that contains `path`. At a folder root the
+ * parent is the drives level, so Up cannot escape a jail root such as `C:\bosun-sweep-scratch`.
+ */
+export function parentPathInRoots(path: string, roots: readonly Pick<FileRoot, 'path'>[], style: PathStyle = 'posix'): string {
+  if (style !== WINDOWS_STYLE) return parentPath(path, style);
+  const p = normalizeWindowsPath(path);
+  if (isDrivesPath(p)) return p;
+  let best: string | null = null;
+  for (const root of roots) {
+    const candidate = normalizeWindowsPath(root.path);
+    if (isDrivesPath(candidate)) continue;
+    if (!isSameOrInside(p, candidate, style)) continue;
+    if (!best || candidate.length > best.length) best = candidate;
+  }
+  if (!best) return parentPath(p, style);
+  if (p.toUpperCase() === best.toUpperCase()) return DRIVES_PATH;
+  return parentPath(p, style);
+}
+
+export interface LinkBadge {
+  /** The short badge text: `link`, `junction` or `mount point`. */
+  text: string;
+  /** The tooltip: the kind and its target. */
+  title: string;
+  /** False when the link cannot be opened (outside the allowed folder, broken, or an invalid name). */
+  usable: boolean;
+  /** Why it cannot be opened, when `usable` is false. */
+  reason?: string;
+}
+
+/**
+ * The badge and usability of a Windows link row. A link outside the allowed folder, a broken link and a link whose
+ * name is not valid UTF-8 are shown but cannot be opened, previewed, downloaded or navigated into.
+ */
+export function linkBadge(item: Pick<FileItem, 'link' | 'target' | 'outside' | 'broken' | 'invalid'>): LinkBadge | null {
+  if (!item.link) return null;
+  const text = item.link === 'junction' ? 'junction' : item.link === 'mount' ? 'mount point' : 'link';
+  const target = item.target ? `${text} → ${item.target}` : text;
+  let reason: string | undefined;
+  if (item.invalid) reason = 'Its name is not valid UTF-8, so it cannot be opened here.';
+  else if (item.broken) reason = 'Its target does not exist.';
+  else if (item.outside) reason = 'Its target is outside the allowed folder.';
+  return { text, title: reason ? `${target} — won’t open: ${reason}` : target, usable: !reason, ...(reason ? { reason } : {}) };
+}
+
+/** The Windows attribute letters (R read-only, H hidden, S system) a row shows. */
+export interface AttributeBadge { key: 'R' | 'H' | 'S'; title: string }
+
+export function attributeBadges(item: Pick<FileItem, 'readonly' | 'hidden' | 'system'>): AttributeBadge[] {
+  const out: AttributeBadge[] = [];
+  if (item.readonly) out.push({ key: 'R', title: 'Read-only' });
+  if (item.hidden) out.push({ key: 'H', title: 'Hidden' });
+  if (item.system) out.push({ key: 'S', title: 'System' });
+  return out;
+}
+
+/** The attribute letters as one cell of the list's Attributes column. */
+export function attributesText(item: Pick<FileItem, 'readonly' | 'hidden' | 'system'>): string {
+  return attributeBadges(item).map(badge => badge.key).join(' ');
+}
+
+const POSIX_SENSITIVE_RE = /(^|\/)(etc\/(shadow|sudoers)|\.[^/]*\/\.ssh)(\/|$)/;
+
+/**
+ * Does this path name something an elevated action should ask about again? POSIX keeps the existing shadow/sudoers
+ * and `.ssh` check; Windows looks for `.ssh` folders, the SAM/SYSTEM hives, `*.pfx`, `id_rsa`-like keys and
+ * `NTUSER.DAT`.
+ */
+export function sensitivePath(path: string, style: PathStyle = 'posix'): boolean {
+  if (style !== WINDOWS_STYLE) return POSIX_SENSITIVE_RE.test(path);
+  const p = String(path ?? '').replace(/\//g, '\\');
+  const segments = p.split('\\').filter(Boolean);
+  const lower = segments.map(s => s.toLowerCase());
+  if (lower.includes('.ssh')) return true;
+  if (/\\windows\\system32\\config\\(sam|system|security|software|default)(?:\.[^\\]*)?(?:\\|$)/i.test(p)) return true;
+  if (/\.pfx$/i.test(p)) return true;
+  if (lower.some(s => /^id_(rsa|dsa|ecdsa|ed25519)(\.pub)?$/.test(s))) return true;
+  if (lower.some(s => s === 'ntuser.dat')) return true;
+  return false;
+}
+
+/** What a read dataset answers: the text, its digest and how the bytes were encoded and ended. */
+export interface FileReadResult {
+  path?: string;
+  size?: number;
+  modified?: number | string;
+  mode?: string;
+  content?: string;
+  sha256?: string;
+  binary?: boolean;
+  truncated?: boolean;
+  /** The text encoding the host detected (`utf8`, `utf8-bom`, `utf16le`, `utf16be`, `other`). */
+  encoding?: string;
+  /** The line endings the file uses (`crlf`, `lf`, `mixed`). The Windows scripts report this plural name. */
+  newlines?: string;
+  /** The earlier singular spelling, still accepted from older hosts. */
+  newline?: string;
+}
+
+/** The encoding and newline an editor must preserve; unknown values are left out rather than guessed. */
+export function readResultTextInfo(result: FileReadResult | null | undefined): { encoding?: string; newline?: string } {
+  const out: { encoding?: string; newline?: string } = {};
+  if (result?.encoding) out.encoding = String(result.encoding);
+  const newline = result?.newlines ?? result?.newline;
+  if (newline) out.newline = String(newline);
+  return out;
+}
+
+/** The free and total bytes a listing reports, accepting the dataset's `fs_total` spelling. */
+export function listingSpace(listing: Pick<FileListing, 'free' | 'fsTotal' | 'fs_total'> | null | undefined): { free?: number; total?: number } {
+  const total = listing?.fsTotal ?? listing?.fs_total;
+  return { free: listing?.free, total };
 }
 
 export interface JobActionLike { id: string; label?: string }
