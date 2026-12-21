@@ -1348,7 +1348,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
               </button>
             ))}
             {roots.map(r => {
-              const Icon = DRIVE_ICON[r.drive ?? 'unknown'] ?? HardDrive;
+              const Icon = isFolderRoot(r, state.style) ? Folder : DRIVE_ICON[r.drive ?? 'unknown'] ?? HardDrive;
               return (
                 <button key={r.path} type="button" className={`flex items-center gap-1 rounded px-1 py-0.5 text-left hover:bg-muted ${normalizePath(r.path, state.style) === state.path ? 'bg-muted font-medium' : ''}`}
                   onClick={() => navigate(r.path)} title={r.label ? `${r.path} (${r.label})` : r.path}>
