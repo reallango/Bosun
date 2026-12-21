@@ -24,9 +24,9 @@
       "principal": "BUILTIN\\Users",
       "type": "allow",
       "rights": [
-        "ReadAndExecute"
+        "Modify"
       ],
-      "mask": 1179817,
+      "mask": 1245631,
       "inherited": true,
       "appliesTo": [
         "Subfolders",
@@ -41,7 +41,7 @@
       "rights": [
         "Write"
       ],
-      "mask": 1048854,
+      "mask": 278,
       "inherited": false,
       "appliesTo": [
         "ThisFolderOnly"

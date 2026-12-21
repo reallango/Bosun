@@ -945,6 +945,22 @@ describe('the NTFS permission editing actions', () => {
     expect(String(rollback.error)).toContain('would leave no Allow access for SYSTEM');
   });
 
+  it('names real FileSystemRights masks instead of Special', () => {
+    const masks = fixture('acl-masks.json');
+    const byMask = new Map((masks.aces as { mask: number; rights: string[] }[]).map(a => [a.mask, a.rights]));
+    expect(byMask.get(131209)).toEqual(['Read']);
+    expect(byMask.get(131241)).toEqual(['ReadAndExecute']);
+    expect(byMask.get(197055)).toEqual(['Modify']);
+    expect(byMask.get(1245631)).toEqual(['Modify']);
+    expect(byMask.get(2032127)).toEqual(['FullControl']);
+    expect(byMask.get(278)).toEqual(['Write']);
+    const primary = fixture('acl.json').aces as { rights: string[] }[];
+    expect(primary.map(ace => ace.rights[0])).toEqual(['FullControl', 'Modify', 'Write']);
+    for (const ace of primary) {
+      expect(ace.rights).not.toContain('Special');
+    }
+  });
+
   it('adds etag and the canonical applies_to to every rule the acl dataset returns', () => {
     const text = packageFile('scripts/acl.ps1');
     expect(text).toContain('etag = (Get-BosunAclEtag $acl)');
@@ -1001,8 +1017,11 @@ describe('the Windows ACL editing scripts keep the safety rules', () => {
   });
 
   it('normalises the stored SYNCHRONIZE bit and handles file flags', () => {
+    expect(common).toContain('function Get-BosunAceMask');
+    expect(common).toContain('return [int]$ace.FileSystemRights');
+    expect(common).toContain('$mask = Get-BosunAceMask $ace');
     expect(common).toContain('function Get-BosunAclNormalizedMask');
-    expect(common).toContain('Get-BosunAclNormalizedMask ([int]$ace.AccessMask)');
+    expect(common).toContain('Get-BosunAclNormalizedMask (Get-BosunAceMask $ace)');
     expect(common).not.toMatch(/\[int\]\$ace\.AccessMask\s+-ne\s+\$mask/);
     expect(common).toMatch(/function Test-BosunAclRuleFields[\s\S]*?if \(\$isFile\)[\s\S]*?InheritanceFlags -ne 0/);
     expect(add).toContain("$itemAppliesTo = 'ThisFolderOnly'");
@@ -1012,6 +1031,23 @@ describe('the Windows ACL editing scripts keep the safety rules', () => {
     expect(remove).toContain('Test-BosunAclRuleFields $ace $principal.sid $type $mask $appliesTo $itemIsFile');
     expect(add).toContain('Get-BosunAclRuleDiff');
     expect(remove).toContain('Get-BosunAclRuleDiff');
+  });
+
+  it('never reads the protected AccessMask property from an access rule', () => {
+    const walk = (dir: string): string[] => fs.readdirSync(dir, { withFileTypes: true }).flatMap(entry => {
+      const full = path.join(dir, entry.name);
+      if (entry.isDirectory()) return walk(full);
+      return entry.name.endsWith('.ps1') ? [full] : [];
+    });
+    const files = walk(path.join(pkg, 'scripts'));
+    const bad: string[] = [];
+    for (const file of files) {
+      fs.readFileSync(file, 'utf8').split('\n').forEach((line, i) => {
+        const code = line.replace(/#.*$/, '');
+        if (/\.AccessMask\b/.test(code)) bad.push(`${path.basename(file)}:${i + 1}: ${line.trim()}`);
+      });
+    }
+    expect(bad).toEqual([]);
   });
 
   it('computes the lock-out guard from the predicted rule set and rolls back a bad write', () => {

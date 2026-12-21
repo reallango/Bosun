@@ -492,10 +492,24 @@ function Resolve-BosunReadPath([string]$raw, [string]$jail) {
 
 # ---- NTFS permissions ------------------------------------------------------------------------------------------
 
+# Windows PowerShell 5.1 exposes the mask on FileSystemAccessRule through the public FileSystemRights property. The
+# AccessMask property is protected there and reads as $null, so every caller uses this one helper.
+function Get-BosunAceMask($ace) {
+  return [int]$ace.FileSystemRights
+}
+
+# NTFS stores SYNCHRONIZE (0x100000) on many standard rights, while Get-BosunAclRightsMask names the standard mask
+# without it (Read is stored as 0x120089, not 0x20089). Every comparison clears that bit on both sides.
+function Get-BosunAclNormalizedMask([int]$mask) {
+  return ([int]$mask -band (-bnot 0x100000))
+}
+
 # The human flags one access mask stands for. The widest standard right wins, so a Modify rule is not also called Read.
+# The mask is normalised first so both 197055 and 1245631 name Modify, and both 131209 and 1179785 name Read.
 function Get-BosunAceRights([int]$mask) {
-  if (($mask -band 0x1F01FF) -eq 0x1F01FF) { return @('FullControl') }
-  if (($mask -band 0x1301BF) -eq 0x1301BF) { return @('Modify') }
+  $mask = Get-BosunAclNormalizedMask $mask
+  if (($mask -band 0xF01FF) -eq 0xF01FF) { return @('FullControl') }
+  if (($mask -band 0x301BF) -eq 0x301BF) { return @('Modify') }
   if (($mask -band 0x200A9) -eq 0x200A9) { return @('ReadAndExecute') }
   if (($mask -band 0x20089) -eq 0x20089) { return @('Read') }
   if (($mask -band 0x116) -eq 0x116) { return @('Write') }
@@ -562,12 +576,6 @@ function Get-BosunAclRightsMask([string]$rights) {
     'Write' { return 0x116 }
   }
   throw 'rights must be FullControl, Modify, ReadAndExecute, Read or Write'
-}
-
-# NTFS stores SYNCHRONIZE (0x100000) on many standard rights, while Get-BosunAclRightsMask names the standard mask
-# without it (Read is stored as 0x120089, not 0x20089). Every comparison clears that bit on both sides.
-function Get-BosunAclNormalizedMask([int]$mask) {
-  return ([int]$mask -band (-bnot 0x100000))
 }
 
 # A principal as the canonical DOMAIN\name and its SID. A SID string, a DOMAIN\name, a bare name, BUILTIN\Users and
@@ -669,7 +677,7 @@ function Get-BosunAclRules($acl, [switch]$ExplicitOnly, [switch]$InheritedOnly, 
     $type = 'other'
     if ($ace.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow) { $type = 'allow' }
     elseif ($ace.AccessControlType -eq [Security.AccessControl.AccessControlType]::Deny) { $type = 'deny' }
-    $mask = [int]$ace.AccessMask
+    $mask = Get-BosunAceMask $ace
     $sid = ''
     try { $sid = $ace.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { }
     [void]$aces.Add([ordered]@{
@@ -705,7 +713,7 @@ function Get-BosunInheritedAclRules([string]$path, [bool]$isDir) {
     $type = 'other'
     if ($ace.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow) { $type = 'allow' }
     elseif ($ace.AccessControlType -eq [Security.AccessControl.AccessControlType]::Deny) { $type = 'deny' }
-    $mask = [int]$ace.AccessMask
+    $mask = Get-BosunAceMask $ace
     $sid = ''
     try { $sid = $ace.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { }
     [void]$out.Add([ordered]@{
@@ -746,7 +754,7 @@ function Test-BosunAclRuleFields($ace, [string]$sid, [string]$type, [int]$mask, 
   if ($ace.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow) { $aceType = 'allow' }
   elseif ($ace.AccessControlType -eq [Security.AccessControl.AccessControlType]::Deny) { $aceType = 'deny' }
   if ($aceType -ne $type) { return $false }
-  if ((Get-BosunAclNormalizedMask ([int]$ace.AccessMask)) -ne (Get-BosunAclNormalizedMask $mask)) { return $false }
+  if ((Get-BosunAclNormalizedMask (Get-BosunAceMask $ace)) -ne (Get-BosunAclNormalizedMask $mask)) { return $false }
   if ($isFile) {
     if ([int]$ace.InheritanceFlags -ne 0) { return $false }
     if ([int]$ace.PropagationFlags -ne 0) { return $false }
@@ -782,7 +790,7 @@ function Get-BosunAclRuleDiff($acl, [string]$sid, [string]$type, [int]$mask, [st
     if ($ace.AccessControlType -eq [Security.AccessControl.AccessControlType]::Allow) { $aceType = 'allow' }
     elseif ($ace.AccessControlType -eq [Security.AccessControl.AccessControlType]::Deny) { $aceType = 'deny' }
     if ($aceType -ne $type) { continue }
-    [void]$seen.Add(((Get-BosunAceRights ([int]$ace.AccessMask)) -join ',') + ' / ' + (Get-BosunAclAppliesName $ace))
+    [void]$seen.Add(((Get-BosunAceRights (Get-BosunAceMask $ace)) -join ',') + ' / ' + (Get-BosunAclAppliesName $ace))
   }
   if ($seen.Count -eq 0) { return ('expected ' + $want + '; no ' + $type + ' rule for that principal is present') }
   return ('expected ' + $want + '; found ' + ($seen -join '; '))
@@ -793,7 +801,7 @@ function Test-BosunAclAllowsAny($acl, $sids) {
   foreach ($ace in $acl.Access) {
     if ($ace.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow) { continue }
     if (([int]$ace.PropagationFlags -band [int][Security.AccessControl.PropagationFlags]::InheritOnly) -ne 0) { continue }
-    if ((Get-BosunAclNormalizedMask ([int]$ace.AccessMask)) -eq 0) { continue }
+    if ((Get-BosunAclNormalizedMask (Get-BosunAceMask $ace)) -eq 0) { continue }
     $aceSid = ''
     try { $aceSid = $ace.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value } catch { continue }
     foreach ($s in $sids) { if ([string]::Equals($aceSid, $s, [StringComparison]::OrdinalIgnoreCase)) { return $true } }

@@ -134,7 +134,7 @@ function New-FakeAce([string]$sid, [bool]$allow, [int]$mask, [int]$inherit, [int
   return [pscustomobject]@{
     IdentityReference = $ref
     AccessControlType = $kind
-    AccessMask = $mask
+    FileSystemRights = [Security.AccessControl.FileSystemRights]$mask
     InheritanceFlags = [Security.AccessControl.InheritanceFlags]$inherit
     PropagationFlags = [Security.AccessControl.PropagationFlags]$propagate
     IsInherited = $inherited
@@ -160,6 +160,28 @@ $storedModify = New-FakeAce 'S-1-5-32-545' $true 0x1301BF ([int]$folderFlags.inh
 Check 'a stored Modify rule matches the named mask' (Test-BosunAclRuleFields $storedModify 'S-1-5-32-545' 'allow' 0x1301BF 'ThisFolderSubfoldersFiles' $false)
 $storedFull = New-FakeAce 'S-1-5-32-545' $true 0x1F01FF ([int]$folderFlags.inherit) ([int]$folderFlags.propagate) $false
 Check 'a stored FullControl rule matches the named mask' (Test-BosunAclRuleFields $storedFull 'S-1-5-32-545' 'allow' 0x1F01FF 'ThisFolderSubfoldersFiles' $false)
+$read131209 = New-FakeAce 'S-1-5-32-545' $true 131209 ([int]$folderFlags.inherit) ([int]$folderFlags.propagate) $false
+Check 'Get-BosunAceMask reads FileSystemRights' ((Get-BosunAceMask $read131209) -eq 131209)
+Check 'Read 131209 is named Read' (((Get-BosunAceRights 131209) -join ',') -eq 'Read')
+Check 'ReadAndExecute 131241 is named ReadAndExecute' (((Get-BosunAceRights 131241) -join ',') -eq 'ReadAndExecute')
+Check 'Modify 197055 is named Modify' (((Get-BosunAceRights 197055) -join ',') -eq 'Modify')
+Check 'Modify 1245631 with Synchronize is named Modify' (((Get-BosunAceRights 1245631) -join ',') -eq 'Modify')
+Check 'FullControl 2032127 is named FullControl' (((Get-BosunAceRights 2032127) -join ',') -eq 'FullControl')
+Check 'Read 131209 matches the requested Read mask' (Test-BosunAclRuleFields $read131209 'S-1-5-32-545' 'allow' 0x20089 'ThisFolderSubfoldersFiles' $false)
+$readExecute131241 = New-FakeAce 'S-1-5-32-545' $true 131241 ([int]$folderFlags.inherit) ([int]$folderFlags.propagate) $false
+Check 'ReadAndExecute 131241 matches the requested mask' (Test-BosunAclRuleFields $readExecute131241 'S-1-5-32-545' 'allow' 0x200A9 'ThisFolderSubfoldersFiles' $false)
+$modify197055 = New-FakeAce 'S-1-5-32-545' $true 197055 ([int]$folderFlags.inherit) ([int]$folderFlags.propagate) $false
+Check 'Modify 197055 matches the requested Modify mask' (Test-BosunAclRuleFields $modify197055 'S-1-5-32-545' 'allow' 0x1301BF 'ThisFolderSubfoldersFiles' $false)
+$modify1245631 = New-FakeAce 'S-1-5-32-545' $true 1245631 ([int]$folderFlags.inherit) ([int]$folderFlags.propagate) $false
+Check 'Modify 1245631 with Synchronize matches the requested mask' (Test-BosunAclRuleFields $modify1245631 'S-1-5-32-545' 'allow' 0x1301BF 'ThisFolderSubfoldersFiles' $false)
+$full2032127 = New-FakeAce 'S-1-5-32-545' $true 2032127 ([int]$folderFlags.inherit) ([int]$folderFlags.propagate) $false
+Check 'FullControl 2032127 matches the requested mask' (Test-BosunAclRuleFields $full2032127 'S-1-5-32-545' 'allow' 0x1F01FF 'ThisFolderSubfoldersFiles' $false)
+$maskRules = Get-BosunAclRules (New-FakeAcl @($read131209, $modify197055))
+Check 'the acl dataset names Read 131209' (($maskRules[0].rights -join ',') -eq 'Read')
+Check 'the acl dataset names Modify 197055' (($maskRules[1].rights -join ',') -eq 'Modify')
+Check 'the acl dataset reports the raw mask' ($maskRules[1].mask -eq 197055)
+Check 'Read 131209 counts as access' (Test-BosunAclAllowsAny (New-FakeAcl @($read131209)) @('S-1-5-32-545'))
+Check 'Modify 1245631 counts as access' (Test-BosunAclAllowsAny (New-FakeAcl @($modify1245631)) @('S-1-5-32-545'))
 $fileStoredRead = New-FakeAce 'S-1-5-32-545' $true 0x120089 0 0 $false
 Check 'a stored file rule matches with flags None' (Test-BosunAclRuleFields $fileStoredRead 'S-1-5-32-545' 'allow' 0x20089 'ThisFolderSubfoldersFiles' $true)
 Check 'a stored file rule is present' (Test-BosunAclRulePresent (New-FakeAcl @($fileStoredRead)) 'S-1-5-32-545' 'allow' 0x20089 'ThisFolderOnly' $true $true)
