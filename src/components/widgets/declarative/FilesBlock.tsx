@@ -23,6 +23,14 @@ import { FilesContextMenu } from './FilesContextMenu';
 import { PdfPreviewFallback, PdfPreviewHint } from './PdfPreviewHint';
 import { FilesPortal } from './FilesPortal';
 import { FilesToolbarMenu } from './FilesToolbarMenu';
+import { FilesTransferDialog } from './FilesTransferDialog';
+import { FilesTransferPanel, useTransferJobs } from './FilesTransferPanel';
+import { useAuth } from '@/hooks/useAuth';
+import { FILES_PERMISSIONS, FILES_WIDGET_TYPE } from '@/lib/transfer/files-package';
+import {
+  transferDestinations, transferSelectionProblem,
+  type TransferDestination, type WidgetInstanceLike,
+} from '@/lib/widgets/runtime/transfer-view';
 import { fetchWithAuth } from '@/lib/api/fetchWithAuth';
 import { readJson } from '@/lib/api/readJson';
 import { useWidgetFill } from './fill';
@@ -88,6 +96,7 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
   const serverId = ui.serverId ?? '';
   const widgetType = ui.widgetType ?? '';
   const fill = useWidgetFill();
+  const { user } = useAuth();
   const { size } = useWidgetSize();
   const router = useRouter();
   const pathname = usePathname();
@@ -131,6 +140,9 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     recursive?: boolean;
   } | null>(null);
   const [uploads, setUploads] = useState<UploadTask[]>([]);
+  const [transferApi, setTransferApi] = useState<'unknown' | 'on' | 'off'>('unknown');
+  const [transferTargets, setTransferTargets] = useState<TransferDestination[]>([]);
+  const [transferRequest, setTransferRequest] = useState<{ mode: 'copy' | 'move'; items: FileItem[] } | null>(null);
   const [dragOver, setDragOver] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement | null>(null);
   const gridRef = useRef<HTMLDivElement | null>(null);
@@ -269,6 +281,62 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     return !!preview && ui.allowed(preview);
   }, [boot, capabilities?.unraid, config, ui, windows]);
   const bootPath = bootMode && (state.path === '/boot' || state.path.startsWith('/boot/'));
+  // Cross-server transfers need the source read permission, the destination's write permission and, for a move, the
+  // source delete permission. The API checks all three again; this only decides whether to offer the entries.
+  const mayOnServer = useCallback((permission: string, id: string): boolean => {
+    if (!user) return false;
+    if (user.role === 'admin') return true;
+    const where = user.permissions?.[permission];
+    if (!where) return false;
+    return where === '*' || where.includes(id);
+  }, [user]);
+  const transferCandidate = !!serverId && !bootPath && !drivesView && mayOnServer(FILES_PERMISSIONS.read, serverId);
+  useEffect(() => {
+    if (!transferCandidate) {
+      setTransferApi('off');
+      setTransferTargets([]);
+      return;
+    }
+    let live = true;
+    void (async () => {
+      try {
+        // The list route answers whether the transfer API is deployed at all; a missing route hides the entries.
+        const res = await fetchWithAuth('/api/transfers?limit=1');
+        if (live) setTransferApi(res.ok ? 'on' : 'off');
+      } catch {
+        if (live) setTransferApi('off');
+      }
+    })();
+    return () => { live = false; };
+  }, [transferCandidate]);
+  useEffect(() => {
+    if (transferApi !== 'on' || !serverId) return;
+    let live = true;
+    void (async () => {
+      try {
+        const res = await fetchWithAuth(`/api/widgets/instances?type=${encodeURIComponent(widgetType || FILES_WIDGET_TYPE)}`);
+        const json = await readJson<{ data?: { instances?: WidgetInstanceLike[] } }>(res);
+        if (!live || !res.ok || !json.data) return;
+        setTransferTargets(transferDestinations(json.data.instances ?? [], {
+          sourceServerId: serverId,
+          canWrite: id => mayOnServer(FILES_PERMISSIONS.write, id),
+        }));
+      } catch { /* no destination means the entries stay hidden */ }
+    })();
+    return () => { live = false; };
+  }, [transferApi, serverId, widgetType, mayOnServer]);
+  const transferCopyAvailable = transferApi === 'on' && transferTargets.length > 0;
+  const transferMoveAvailable = transferApi === 'on' && transferTargets.length > 0 && mayOnServer(FILES_PERMISSIONS.delete, serverId);
+  const transferSelectionNote = useMemo(() => transferSelectionProblem(selected), [selected]);
+  const transferServerName = useCallback((id: string): string => {
+    if (id === serverId) return typeof ctx.server?.name === 'string' && ctx.server.name ? ctx.server.name : 'this server';
+    return transferTargets.find(target => target.serverId === id)?.name ?? `Server ${id.slice(0, 8)}`;
+  }, [serverId, ctx.server, transferTargets]);
+  const openServerTransfer = (mode: 'copy' | 'move', targets: FileItem[]) => {
+    const problem = transferSelectionProblem(targets);
+    if (problem) { setNotice(problem); return; }
+    setTransferRequest({ mode, items: targets });
+  };
   const actionOf = useCallback((id: string | undefined): PublicActionLike | undefined => {
     if (!id) return undefined;
     if (bootPath && boot) {
@@ -327,6 +395,14 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
 
   // An action or job has changed the folder: do not let a cached dataset answer this one look.
   const refreshListing = useCallback(() => { void load(true); }, [load]);
+
+  // A transfer outlives this page: the panel polls the small status document, and a finished job refreshes the listing
+  // it changed. The hook is called even when transfers are off so the hook order never changes.
+  const transfers = useTransferJobs({
+    serverId,
+    enabled: transferApi === 'on' && !!serverId,
+    onFinished: () => { void load(true); },
+  });
 
   const run = useCallback((action: PublicActionLike, target?: FileItem | null, extra: Record<string, unknown> = {}) => {
     if (target && !items.some(i => i.name === target.name)) { setNotice('That item is no longer in this folder.'); return; }
@@ -1144,6 +1220,9 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     if (!item) {
       if (state.clipboard?.names.length && canPaste) entries.push({ label: 'Paste', icon: <Clipboard className="size-3.5" aria-hidden />, run: () => { void pasteClipboard(); } });
       entries.push({ label: 'Select all', icon: <Check className="size-3.5" aria-hidden />, run: () => dispatch({ type: 'selectAll', order }) });
+      const paneNote = transferSelectionProblem(selected) ?? undefined;
+      if (transferCopyAvailable) entries.push({ label: 'Copy to another server…', icon: <Copy className="size-3.5" aria-hidden />, disabled: !!paneNote, note: paneNote, run: () => openServerTransfer('copy', selected) });
+      if (transferMoveAvailable) entries.push({ label: 'Move to another server…', icon: <ArrowRight className="size-3.5" aria-hidden />, disabled: !!paneNote, note: paneNote, run: () => openServerTransfer('move', selected) });
       return entries;
     }
     const targets = state.selection.includes(item.name) ? selected : [item];
@@ -1201,6 +1280,11 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
     }
     add('copy', block.copy, 'Copy to…', <Copy className="size-3.5" aria-hidden />, () => openTransfer('copy', targets));
     add('move', block.move, 'Move to…', <ArrowRight className="size-3.5" aria-hidden />, () => openTransfer('move', targets));
+    if (transferCopyAvailable || transferMoveAvailable) {
+      const problem = transferSelectionProblem(targets) ?? undefined;
+      if (transferCopyAvailable) entries.push({ label: 'Copy to another server…', icon: <Copy className="size-3.5" aria-hidden />, disabled: !!problem, note: problem, run: () => openServerTransfer('copy', targets) });
+      if (transferMoveAvailable) entries.push({ label: 'Move to another server…', icon: <ArrowRight className="size-3.5" aria-hidden />, disabled: !!problem, note: problem, run: () => openServerTransfer('move', targets) });
+    }
     for (const id of block.actions ?? []) {
       // POSIX ownership, the interactive terminal and link creation have no Windows equivalent in this phase.
       if (windows && (id === 'chmod' || id === 'chown' || id === 'chgrp' || id === 'terminal' || /link/i.test(id))) continue;
@@ -1283,6 +1367,8 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
         </div>
         <button type="button" className={`${toolbarButtonClass('small', 'outline')} shrink-0`} title="Copy the selection" aria-label="Copy the selection" disabled={!state.selection.length} onClick={() => dispatch({ type: 'setClipboard', names: state.selection, source: state.path, mode: 'copy' })}><Clipboard className="size-3.5" aria-hidden /><span className="hidden @[36rem]:inline">Copy</span></button>
         {((block.copy || block.move) && (canUse('copy') || canUse('move') || noteFor('copy') || noteFor('move'))) && <button type="button" className={`${toolbarButtonClass('small', 'outline')} shrink-0`} title={(!canPaste && (noteFor('copy') ?? noteFor('move'))) || 'Paste into this folder'} aria-label="Paste into this folder" disabled={!canPaste} onClick={() => { void pasteClipboard(); }}><Clipboard className="size-3.5" aria-hidden /><span className="hidden @[36rem]:inline">Paste</span></button>}
+        {transferCopyAvailable && <button type="button" className={`${toolbarButtonClass('small', 'outline')} shrink-0`} title={transferSelectionNote ?? 'Copy the selection to another server'} aria-label="Copy to another server…" disabled={!state.selection.length || !!transferSelectionNote} onClick={() => openServerTransfer('copy', selected)}><Copy className="size-3.5" aria-hidden /><span className="hidden @[48rem]:inline">Copy to another server…</span></button>}
+        {transferMoveAvailable && <button type="button" className={`${toolbarButtonClass('small', 'outline')} shrink-0`} title={transferSelectionNote ?? 'Move the selection to another server'} aria-label="Move to another server…" disabled={!state.selection.length || !!transferSelectionNote} onClick={() => openServerTransfer('move', selected)}><ArrowRight className="size-3.5" aria-hidden /><span className="hidden @[48rem]:inline">Move to another server…</span></button>}
         {block.upload && showAction('upload') && <button type="button" className={`${toolbarButtonClass('small', 'outline')} shrink-0`} disabled={!canUse('upload')} title={noteFor('upload') ?? undefined} onClick={() => fileInput.current?.click()}><Upload className="size-3.5" aria-hidden /> Upload</button>}
         {block.newFolder && showAction('newFolder') && <button type="button" className={`${toolbarButtonClass('small', 'outline')} shrink-0`} disabled={!canUse('newFolder')} title={noteFor('newFolder') ?? undefined} onClick={() => setPrompt({ kind: 'newFolder', value: 'New folder' })}><FolderPlus className="size-3.5" aria-hidden /> Folder</button>}
         {block.newFile && showAction('newFile') && <button type="button" className={`${toolbarButtonClass('small', 'outline')} shrink-0`} disabled={!canUse('newFile')} title={noteFor('newFile') ?? undefined} onClick={() => setPrompt({ kind: 'newFile', value: 'New file' })}><FilePlus className="size-3.5" aria-hidden /> File</button>}
@@ -1531,6 +1617,12 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
         </div>
       )}
 
+      <FilesTransferPanel
+        jobs={transfers.jobs} speeds={transfers.speeds} error={transfers.error} nameOf={transferServerName}
+        canDeleteSource={id => mayOnServer(FILES_PERMISSIONS.delete, id)}
+        onCancel={transfers.cancel} onDeleteSource={transfers.deleteSource} onDismiss={transfers.dismiss} onClearError={transfers.clearError}
+      />
+
       <input ref={fileInput} type="file" multiple className="hidden" onChange={e => { if (e.target.files?.length) addFiles(e.target.files); e.target.value = ''; }} />
 
       {sheet && (
@@ -1740,6 +1832,31 @@ export function FilesBlock({ block, ctx, ui }: { block: FilesBlockSpec; ctx: Vie
           </div>
         </div>
         </FilesPortal>
+      )}
+
+      {transferRequest && transferTargets.length > 0 && (
+        <FilesTransferDialog
+          mode={transferRequest.mode}
+          items={transferRequest.items}
+          sourceFolder={state.path}
+          sourceServerId={serverId}
+          sourceStyle={state.style}
+          sourceJail={argsFor().jail}
+          destinations={transferTargets}
+          widgetType={widgetType || FILES_WIDGET_TYPE}
+          dataset={block.dataset}
+          rootsDataset={block.roots}
+          capabilitiesDataset={block.capabilities}
+          pathParam={pathParam}
+          argMap={block.args}
+          onClose={() => setTransferRequest(null)}
+          onStarted={ids => {
+            setTransferRequest(null);
+            transfers.watch(ids);
+            setNotice(`${transferRequest.mode === 'move' ? 'Move' : 'Copy'} started. It keeps running if you leave this page; its progress is shown below.`);
+          }}
+          onError={message => setNotice(message, null, false)}
+        />
       )}
     </div>
   );
