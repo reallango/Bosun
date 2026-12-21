@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import {
-  archiveFormatAvailable, archiveFormatOptions, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, isArchiveName, isTypingTarget, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes, formatLimit, isSameOrInside, oversizeNotice, oversizeRowMessage, splitUploadsBySize, uploadFailureMessage, joinPath, jobResultSummary, jobSuccessMessage,
+  archiveFormatAvailable, archiveFormatForName, archiveFormatOptions, availableFileActions, baseName, breadcrumbs, conflictingNames, createFilesState, defaultArchiveFormat, deleteConfirmation, isArchiveName, isTypingTarget, dropDirectory, dropProblem, filesActionParams, filesReducer, formatBytes, formatLimit, isSameOrInside, oversizeNotice, oversizeRowMessage, splitUploadsBySize, uploadFailureMessage, joinPath, jobResultSummary, jobSuccessMessage,
   gridIndex, normalizePath, parentPath, pathFromSearch, pdfFrameLooksBlank, pdfPreviewMode, pdfPreviewStart, searchFilterArgs, shouldCloseOnKey, shouldReclaimFocus, selectedItems, setPathInSearch, sortItems, unraidPathKind, visibleItems,
   type FileItem,
 } from './files';
@@ -65,6 +65,16 @@ describe('archive names', () => {
     expect(isArchiveName('a.tar.xz')).toBe(true);
     expect(isArchiveName('a.txt')).toBe(false);
     expect(isArchiveName('archive')).toBe(false);
+  });
+
+  it('maps archive names to the format the Windows scripts read', () => {
+    expect(archiveFormatForName('a.zip')).toBe('zip');
+    expect(archiveFormatForName('a.tar')).toBe('tar');
+    expect(archiveFormatForName('a.tar.gz')).toBe('tar.gz');
+    expect(archiveFormatForName('a.TGZ')).toBe('tar.gz');
+    expect(archiveFormatForName('a.gz')).toBeNull();
+    expect(archiveFormatForName('a.tar.xz')).toBeNull();
+    expect(archiveFormatForName('a.txt')).toBeNull();
   });
 });
 describe('paste conflicts', () => {
@@ -729,6 +739,7 @@ describe('windows metadata', () => {
       line({ ok: true, count: 2, touched: ['C:\\x'], skipped: [{ path: 'C:\\x\\docs-link', reason: 'link (not copied)' }] }),
     ].join('\n');
     expect(jobResultSummary(log)).toBe('1 link not copied (docs-link)');
+    expect(jobResultSummary(line({ ok: true, touched: ['C:\\x'], skipped: [{ name: 'docs/link', reason: 'link (not extracted)' }] }))).toBe('1 entry skipped (link): link (not extracted)');
     expect(jobResultSummary(line({ ok: false, count: 1, results: [{ path: 'C:\\x\\locked.txt', ok: false, error: 'file is in use by another process' }] })))
       .toBe('1 item failed (locked.txt: file is in use by another process)');
     const both = line({

@@ -206,9 +206,13 @@ describe('the File Manager manifest contract', () => {
         tree_service: { path: root, jail: root },
         hash: { path: path.join(root, 'alpha.txt'), jail: root },
         hash_service: { path: path.join(root, 'alpha.txt'), jail: root },
+        acl: { path: path.join(root, 'alpha.txt'), jail: root },
+        acl_service: { path: path.join(root, 'alpha.txt'), jail: root },
       };
       for (const [id, ds] of Object.entries(spec.datasets ?? {})) {
         const script = scripts[ds.script];
+        // A Windows-only dataset has no POSIX file to run here.
+        if (!script.files?.linux) continue;
         const values = validateParamValues(script.params, args[id] ?? {});
         env.BOSUN_BOOT_DIR = ds.script.endsWith('_boot') ? root : path.join(base, 'not-boot');
         const r = runScript(ds.script, values, env);

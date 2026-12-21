@@ -1,0 +1,47 @@
+{
+  "ok": true,
+  "path": "C:\\Users\\bosun-user\\fm\\notes.txt",
+  "owner": "BOSUN-VM\\bosun-user",
+  "group": "BOSUN-VM\\None",
+  "inheritance": true,
+  "protected": false,
+  "aces": [
+    {
+      "principal": "BOSUN-VM\\bosun-user",
+      "type": "allow",
+      "rights": [
+        "FullControl"
+      ],
+      "mask": 2032127,
+      "inherited": false,
+      "appliesTo": [
+        "ThisFolderOnly"
+      ]
+    },
+    {
+      "principal": "BUILTIN\\Users",
+      "type": "allow",
+      "rights": [
+        "ReadAndExecute"
+      ],
+      "mask": 131241,
+      "inherited": true,
+      "appliesTo": [
+        "Subfolders",
+        "Files"
+      ]
+    },
+    {
+      "principal": "BOSUN-VM\\contractor",
+      "type": "deny",
+      "rights": [
+        "Write"
+      ],
+      "mask": 278,
+      "inherited": false,
+      "appliesTo": [
+        "ThisFolderOnly"
+      ]
+    }
+  ]
+}

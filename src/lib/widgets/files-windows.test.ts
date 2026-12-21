@@ -168,7 +168,7 @@ describe('per-platform path and name patterns', () => {
       }
       expect(() => validateParamValues(script.params, values, 'windows'), id).not.toThrow();
     }
-    expect(checked).toBe(32);
+    expect(checked).toBe(40);
   });
 
   it('declares the new write parameters on the action and the script, with no path pattern', () => {
@@ -231,29 +231,30 @@ describe('the Windows surface', () => {
     return { available: available.sort(), refused: refused.sort() };
   }
 
-  it('offers exactly the read-only and transfer datasets (and no archive or boot one) on Windows', () => {
+  it('offers the read-only, transfer, archive and ACL datasets on Windows', () => {
     expect(datasetsOn('windows')).toEqual([
-      'capabilities', 'du', 'hash', 'hash_service', 'list', 'read', 'roots', 'search', 'tree', 'tree_service',
+      'acl', 'acl_service', 'archive_list', 'capabilities', 'du', 'hash', 'hash_service', 'list', 'read', 'roots', 'search', 'tree', 'tree_service',
     ]);
-    // Linux and FreeBSD keep the whole set, including the archive listing and the Unraid flash drive.
+    // Linux and FreeBSD keep the whole POSIX set, including the Unraid flash drive, and have no ACL dataset.
     expect(datasetsOn('linux')).toEqual([
       'archive_list', 'capabilities', 'du', 'hash', 'hash_service', 'info_boot', 'list', 'list_boot', 'read', 'read_boot',
       'roots', 'search', 'tree', 'tree_service',
     ]);
     expect(datasetsOn('freebsd')).toEqual(datasetsOn('linux'));
+    expect(datasetsOn('linux')).not.toContain('acl');
   });
 
-  it('offers the read and write script actions on Windows and refuses archives and ownership', () => {
+  it('offers the read, write and archive actions on Windows and refuses ownership and the boot views', () => {
     const windows = scriptActions('windows');
     expect(windows.available).toEqual([
-      'copy', 'copy_service', 'delete', 'delete_service', 'delete_verified', 'delete_verified_service', 'download', 'du',
-      'mkdir', 'mkdir_service', 'move', 'move_service', 'preview_stream', 'rename', 'rename_service', 'search', 'touch',
-      'touch_service', 'upload', 'upload_service', 'write', 'write_service',
+      'archive_create', 'archive_create_service', 'archive_extract', 'archive_extract_service', 'copy', 'copy_service',
+      'delete', 'delete_service', 'delete_verified', 'delete_verified_service', 'download', 'download_archive', 'du', 'mkdir',
+      'mkdir_service', 'move', 'move_service', 'preview_stream', 'rename', 'rename_service', 'search', 'touch', 'touch_service',
+      'upload', 'upload_service', 'write', 'write_service',
     ]);
-    // Archives, chmod/chown/chgrp, the boot views and the archive download are a later phase (or POSIX-only).
+    // chmod/chown/chgrp, the verified delete and the Unraid boot views stay POSIX-only.
     expect(windows.refused).toEqual([
-      'archive_create', 'archive_create_service', 'archive_extract', 'archive_extract_service', 'chgrp', 'chgrp_service',
-      'chmod', 'chmod_service', 'chown', 'chown_service', 'download_archive', 'download_boot',
+      'chgrp', 'chgrp_service', 'chmod', 'chmod_service', 'chown', 'chown_service', 'download_boot',
     ]);
     const linux = scriptActions('linux');
     expect(linux.refused).toEqual([]);
@@ -274,10 +275,10 @@ describe('the Windows surface', () => {
     expect(getAdapter('windows').manifest.name).toBe('Windows');
     // execute.ts: `if (!file) throw new RuntimeError("This script is not available on ${adapter.manifest.name} hosts")`.
     expect(`This script is not available on ${getAdapter('windows').manifest.name} hosts`).toBe('This script is not available on Windows hosts');
-    for (const id of ['chmod', 'chown', 'chgrp', 'archive_create', 'archive_extract', 'download_archive', 'download_boot', 'list_boot', 'info_boot', 'read_boot']) {
+    for (const id of ['chmod', 'chown', 'chgrp', 'download_boot', 'list_boot', 'info_boot', 'read_boot']) {
       expect(scriptFileFor(scripts[id], 'windows'), id).toBeNull();
     }
-    for (const id of ['write', 'write_service', 'mkdir', 'mkdir_service', 'touch', 'touch_service', 'rename', 'rename_service', 'copy', 'copy_service', 'move', 'move_service', 'delete', 'delete_service', 'upload', 'upload_service', 'apply_ownership']) {
+    for (const id of ['write', 'write_service', 'mkdir', 'mkdir_service', 'touch', 'touch_service', 'rename', 'rename_service', 'copy', 'copy_service', 'move', 'move_service', 'delete', 'delete_service', 'upload', 'upload_service', 'apply_ownership', 'archive_create', 'archive_create_service', 'archive_extract', 'archive_extract_service', 'archive_list', 'download_archive', 'acl', 'acl_service']) {
       expect(scriptFileFor(scripts[id], 'windows'), id).not.toBeNull();
     }
     for (const [id, script] of Object.entries(scripts)) {
@@ -631,6 +632,84 @@ describe('the Windows transfer scripts keep the POSIX contract and the safety ru
   });
 });
 
+describe('the Windows archive and ACL contract fixtures', () => {
+  const keys = (value: Record<string, unknown>) => Object.keys(value).sort();
+
+  it('archive_create: the archive, its size, the items it touched and the links it did not follow', () => {
+    const made = fixture('archive-create.json');
+    expect(keys(made)).toEqual(['message', 'ok', 'path', 'size', 'touched', 'warning']);
+    expect(made.ok).toBe(true);
+    expect(String(made.path)).toMatch(/^[A-Za-z]:\\.*\.(?:zip|tar|tar\.gz)$/);
+    expect(typeof made.size).toBe('number');
+    expect(made.touched).toEqual([made.path]);
+    expect(made.warning).toBe('');
+    expect(String(made.message)).toMatch(/^Created archive /);
+
+    const skipped = fixture('archive-create-skipped.json');
+    expect(skipped.skipped).toEqual([{ path: 'C:\\Users\\bosun-user\\fm\\docs\\note-link', reason: 'link (not archived)' }]);
+    expect(String(skipped.message)).toContain('1 link not archived');
+  });
+
+  it('archive_extract: the folder, the top-level items and a skipped link with its reason', () => {
+    for (const name of ['archive-extract.json', 'archive-extract-skipped.json']) {
+      const done = fixture(name);
+      expect(done.ok, name).toBe(true);
+      expect(String(done.path), name).toMatch(/^[A-Za-z]:\\/);
+      expect((done.touched as string[]).every(p => /^[A-Za-z]:\\/.test(p)), name).toBe(true);
+      expect(String(done.message), name).toMatch(/^Extracted to /);
+    }
+    expect(fixture('archive-extract-skipped.json').skipped).toEqual([{ name: 'docs/link', reason: 'link (not extracted)' }]);
+    expect(String(fixture('archive-extract-skipped.json').message)).toContain('1 entry skipped');
+  });
+
+  it('archive_list: names, kinds and sizes, with the POSIX result shape', () => {
+    for (const name of ['archive-list.json', 'archive-list-zip.json']) {
+      const listing = fixture(name);
+      expect(keys(listing), name).toEqual(['items', 'path']);
+      expect(String(listing.path), name).toMatch(/^[A-Za-z]:\\/);
+      const items = listing.items as Record<string, unknown>[];
+      expect(items.length, name).toBeGreaterThan(0);
+      for (const item of items) {
+        expect(keys(item), name).toEqual(['kind', 'name', 'size']);
+        expect(['file', 'dir']).toContain(item.kind);
+        expect(typeof item.size, name).toBe('number');
+      }
+    }
+    expect((fixture('archive-list-zip.json').items as { size: number }[])[0].size).toBe(12);
+    expect((fixture('archive-list.json').items as { size: number }[])[0].size).toBe(0);
+  });
+
+  it('download_archive: the one-line stream header the route turns into a file', () => {
+    const header = fixture('download-archive.json');
+    expect(header).toEqual({ name: 'files.zip', type: 'application/zip' });
+  });
+
+  it('acl: owner, primary group, inheritance and each rule as a human flag plus its mask', () => {
+    const acl = fixture('acl.json');
+    expect(keys(acl)).toEqual(['aces', 'group', 'inheritance', 'ok', 'owner', 'path', 'protected']);
+    expect(acl.ok).toBe(true);
+    expect(String(acl.owner)).toContain('\\');
+    expect(typeof acl.group).toBe('string');
+    expect(acl.inheritance).toBe(true);
+    expect(acl.protected).toBe(false);
+    const aces = acl.aces as Record<string, unknown>[];
+    expect(aces.length).toBe(3);
+    for (const ace of aces) {
+      expect(keys(ace)).toEqual(['appliesTo', 'inherited', 'mask', 'principal', 'rights', 'type']);
+      expect(['allow', 'deny']).toContain(ace.type);
+      expect(Array.isArray(ace.rights)).toBe(true);
+      expect((ace.rights as string[])[0]).toMatch(/^(FullControl|Modify|ReadAndExecute|Read|Write|Special)$/);
+      expect(typeof ace.mask).toBe('number');
+      expect(typeof ace.inherited).toBe('boolean');
+      expect(Array.isArray(ace.appliesTo)).toBe(true);
+    }
+    expect(aces.map(ace => ace.type)).toContain('deny');
+    expect(aces.map(ace => ace.inherited)).toContain(true);
+    // An unreadable ACL is one clear error, like every other dataset failure.
+    expect(fixture('acl-error.json')).toEqual({ error: 'cannot read the permissions: Access is denied' });
+  });
+});
+
 describe('the Windows scripts are self-contained', () => {
   const common = packageFile('scripts/lib/common.ps1');
   // The level-33 stream bootstrap puts these in scope for a stream script; nothing else is provided from outside.
@@ -640,6 +719,9 @@ describe('the Windows scripts are self-contained', () => {
   /** A comment or a string literal cannot call a function, so neither is read as one. */
   function codeOnly(text: string): string {
     return text
+      // A PowerShell here-string can hold C# char literals; remove it whole before single quotes are paired.
+      .replace(/@'[\s\S]*?'@/g, "''")
+      .replace(/@"[\s\S]*?"@/g, '""')
       .split('\n')
       .map(line => {
         let quote = '';
@@ -678,7 +760,7 @@ describe('the Windows scripts are self-contained', () => {
     .filter(([, file]) => file !== null);
 
   it('defines every Bosun helper a Windows script calls in that script or in common.ps1', () => {
-    expect(windowsScripts.length).toBe(32);
+    expect(windowsScripts.length).toBe(40);
     const shared = definedIn(common);
     expect(shared.size).toBeGreaterThan(25);
     const missing: string[] = [];

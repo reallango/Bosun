@@ -67,3 +67,17 @@ export const WINDOWS_READ_RESULT: FileReadResult = {
   encoding: 'utf8-bom',
   newlines: 'crlf',
 };
+
+/** The read-only NTFS permissions of one file, as the `acl` dataset reports them. */
+export const WINDOWS_ACL = {
+  ok: true,
+  path: 'C:\\notes.txt',
+  owner: 'BOSUN-VM\\bosun-user',
+  group: 'BOSUN-VM\\None',
+  inheritance: true,
+  protected: false,
+  aces: [
+    { principal: 'BOSUN-VM\\bosun-user', type: 'allow', rights: ['FullControl'], mask: 2032127, inherited: false, appliesTo: ['ThisFolderOnly'] },
+    { principal: 'BUILTIN\\Users', type: 'allow', rights: ['ReadAndExecute'], mask: 131241, inherited: true, appliesTo: ['Subfolders', 'Files'] },
+  ],
+};

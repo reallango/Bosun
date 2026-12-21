@@ -115,7 +115,7 @@ describe('the File Manager transfer wiring', () => {
 
   it('keeps the new entries at the end of their arrays/objects', () => {
     expect(actions.slice(-2).map(a => a.id)).toEqual(['delete_verified', 'delete_verified_service']);
-    expect(Object.keys(datasets).slice(-4)).toEqual(['tree', 'tree_service', 'hash', 'hash_service']);
-    expect(Object.keys(scripts).slice(-6)).toEqual(['tree', 'tree_service', 'hash', 'hash_service', 'delete_verified', 'delete_verified_service']);
+    expect(Object.keys(datasets).slice(-6)).toEqual(['tree', 'tree_service', 'hash', 'hash_service', 'acl', 'acl_service']);
+    expect(Object.keys(scripts).slice(-8)).toEqual(['tree', 'tree_service', 'hash', 'hash_service', 'delete_verified', 'delete_verified_service', 'acl', 'acl_service']);
   });
 });

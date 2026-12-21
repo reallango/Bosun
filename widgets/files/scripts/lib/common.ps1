@@ -371,13 +371,15 @@ function Test-BosunReservedName([string]$name) {
   if ($dot -ge 0) { $base = $base.Substring(0, $dot) }
   $base = $base.TrimEnd(' ', '.')
   $upper = $base.ToUpperInvariant()
-  foreach ($n in @('CON', 'PRN', 'AUX', 'NUL')) { if ($upper -eq $n) { return $true } }
+  foreach ($n in @('CON', 'PRN', 'AUX', 'NUL', 'CLOCK$', 'CONIN$', 'CONOUT$')) { if ($upper -eq $n) { return $true } }
   if ($upper -match '^(COM[1-9]|LPT[1-9])$') { return $true }
   return $false
 }
 
 function Get-BosunParentPath([string]$path) {
   $p = $path.TrimEnd('\')
+  if ($p.Length -eq 2 -and $p[1] -eq ':') { return $p + '\' }
+  if ($p -match '^\\\\[^\\]+\\[^\\]+$') { return $p }
   $i = $p.LastIndexOf('\')
   if ($i -lt 0) { return $p }
   if ($i -eq 2 -and $p.Length -ge 2 -and $p[1] -eq ':') { return $p.Substring(0, 3) }
@@ -664,6 +666,25 @@ function New-BosunTempFile([string]$folder, [string]$kind) {
   throw 'cannot write in that folder'
 }
 
+# Create a new temporary directory in the folder with a random name, so an archive is built in a folder of its own
+# instead of a file another job can replace.
+function New-BosunTempDir([string]$folder, [string]$kind) {
+  $i = 0
+  while ($i -lt 50) {
+    $path = New-BosunTempName $folder $kind
+    if (Test-BosunExists $path) { $i++; continue }
+    try {
+      [void][IO.Directory]::CreateDirectory((Get-BosunLongPath $path))
+      return $path
+    } catch {
+      $ex = Get-BosunInnerError $_
+      if ($ex -is [System.IO.IOException]) { $i++; continue }
+      throw ('cannot write in that folder: ' + (Get-BosunWriteError $ex))
+    }
+  }
+  throw 'cannot write in that folder'
+}
+
 # Remove a temporary file a killed job left behind. A name that carries a job id goes as soon as that job's pid file is
 # missing or its process is gone; any other .bosun-* temp is removed after a day. A cancel can SIGKILL the script before
 # its own cleanup runs, so the next listing, write or upload in the folder reaps it.
@@ -672,12 +693,14 @@ function Remove-BosunStaleTemps([string]$folder, [string]$kind) {
   try { $di = New-Object System.IO.DirectoryInfo -ArgumentList (Get-BosunLongPath $folder) } catch { return }
   $pattern = '.bosun-*'
   if (-not [string]::IsNullOrEmpty($kind)) { $pattern = '.bosun-' + $kind + '.*' }
-  $files = $null
-  try { $files = @($di.GetFiles($pattern)) } catch { return }
+  $items = New-Object System.Collections.Generic.List[object]
+  try { foreach ($f in $di.GetFiles($pattern)) { [void]$items.Add($f) } } catch { }
+  try { foreach ($d in $di.GetDirectories($pattern)) { [void]$items.Add($d) } } catch { }
   $limit = [DateTime]::UtcNow.AddDays(-1)
-  foreach ($f in $files) {
+  foreach ($f in $items) {
     try {
       if (($f.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) { continue }
+      if (($f.Attributes -band [IO.FileAttributes]::Directory) -ne 0 -and $f.Name -notmatch '^\.bosun-(?:extract|archive|stream)(?:\.[A-Za-z0-9-]{8,64})?\.[a-z0-9]{6}$') { continue }
       $dead = $false
       $m = [regex]::Match($f.Name, '^\.bosun-[a-z]+\.([A-Za-z0-9-]{8,64})\.[a-z0-9]{6}$')
       if ($m.Success) {
@@ -691,7 +714,10 @@ function Remove-BosunStaleTemps([string]$folder, [string]$kind) {
           } catch { $dead = $true }
         }
       }
-      if ($dead -or $f.LastWriteTimeUtc -lt $limit) { [IO.File]::Delete($f.FullName) }
+      if ($dead -or $f.LastWriteTimeUtc -lt $limit) {
+        if (($f.Attributes -band [IO.FileAttributes]::Directory) -ne 0) { Remove-BosunItem $f.FullName -Recursive -ForceReadOnly }
+        else { [IO.File]::Delete($f.FullName) }
+      }
     } catch { }
   }
 }
@@ -1127,5 +1153,170 @@ function Get-BosunFolderSize([string]$dir) {
     } catch { }
   }
   return $total
+}
+
+# ---- archives --------------------------------------------------------------------------------------------------
+
+# The limits an extract enforces before it writes anything. They mirror the POSIX package's own caps: a listing stops
+# at 2000 members and a download at 2 GiB, so an extract accepts no more than that in total and refuses an archive
+# whose uncompressed size is 1000 times its compressed size once it is past 64 MiB (a compression bomb).
+function Get-BosunArchiveLimits {
+  return @{ entries = 2000; total = [int64]2147483648; ratio = 1000; ratioFloor = [int64]67108864 }
+}
+
+# tar.exe (bsdtar) ships with Windows 10 1803 and Windows Server 2019. It is the only tool that reads and writes tar.
+function Get-BosunTarPath {
+  $command = Get-Command 'tar.exe' -ErrorAction SilentlyContinue
+  if ($null -ne $command -and -not [string]::IsNullOrEmpty($command.Source)) { return [string]$command.Source }
+  if (-not [string]::IsNullOrEmpty($env:SystemRoot)) {
+    $candidate = Join-Path $env:SystemRoot 'System32\tar.exe'
+    if (Test-Path -LiteralPath $candidate) { return $candidate }
+  }
+  return $null
+}
+
+# The archive kind from its name: zip, tar, tar.gz, or the empty string for a name this package does not read.
+function Get-BosunArchiveKind([string]$path) {
+  $name = $path.ToLowerInvariant()
+  if ($name.EndsWith('.zip')) { return 'zip' }
+  if ($name.EndsWith('.tar.gz') -or $name.EndsWith('.tgz')) { return 'tar.gz' }
+  if ($name.EndsWith('.tar')) { return 'tar' }
+  return ''
+}
+
+# System.IO.Compression ships with .NET Framework 4.5; the FileSystem assembly adds ZipFile. Add-Type is used rather
+# than LoadWithPartialName, so a host without the assembly reports a clear message instead of a missing type later.
+function Add-BosunZipAssembly {
+  if ('System.IO.Compression.ZipFile' -as [type]) { return }
+  try { Add-Type -AssemblyName 'System.IO.Compression' -ErrorAction Stop } catch { }
+  try { Add-Type -AssemblyName 'System.IO.Compression.FileSystem' -ErrorAction Stop } catch { }
+  if (-not ('System.IO.Compression.ZipFile' -as [type])) { throw 'zip support is not available on this host' }
+}
+
+# One member name as a relative Windows path, or a refusal. It touches no file: every rule a hostile archive breaks is
+# checked here, so the caller can validate a whole archive before it extracts one byte. Refuses absolute names, drive
+# letters, "..", an alternate-data-stream colon, a reserved device name, a name Windows cannot create, a control
+# character, and a component that ends with a dot or a space.
+function ConvertTo-BosunMemberPath([string]$name) {
+  if ([string]::IsNullOrEmpty($name)) { throw 'the archive contains an empty member name' }
+  if ($name.IndexOf([char]0) -ge 0) { throw 'the archive contains a NUL in a member name' }
+  $p = $name.Replace('/', '\')
+  if ($p.StartsWith('\')) { throw ('the archive contains an absolute path: ' + $name) }
+  if ($p -match '^[A-Za-z]:') { throw ('the archive contains a drive path: ' + $name) }
+  $parts = $p.Split('\')
+  $out = New-Object System.Collections.Generic.List[string]
+  foreach ($part in $parts) {
+    if ($part.Length -eq 0) { continue }
+    if ($part -eq '.') { continue }
+    if ($part -eq '..') { throw ('the archive contains an unsafe path: ' + $name) }
+    if ($part.IndexOf(':') -ge 0) { throw ('the archive contains an alternate data stream: ' + $name) }
+    if (-not (Test-BosunValidName $part)) { throw ('the archive contains a name Windows cannot create: ' + $name) }
+    [void]$out.Add($part)
+  }
+  if ($out.Count -eq 0) {
+    if ($name -eq '.' -or $name -eq './' -or $name -eq '\') { return '' }
+    throw 'the archive contains an empty member name'
+  }
+  return ($out -join '\')
+}
+
+# The full path a member writes to. It must stay inside the extraction folder and inside the jail; the comparison is
+# lexical and case-insensitive, exactly like the jail check the other scripts use.
+function Resolve-BosunMemberPath([string]$root, [string]$name, [string]$jail) {
+  $relative = ConvertTo-BosunMemberPath $name
+  $full = [IO.Path]::GetFullPath((Join-BosunPath $root $relative))
+  $rootFull = [IO.Path]::GetFullPath($root).TrimEnd('\')
+  if (-not [string]::Equals($full, $rootFull, [StringComparison]::OrdinalIgnoreCase)) {
+    if (-not $full.StartsWith($rootFull + '\', [StringComparison]::OrdinalIgnoreCase)) {
+      throw ('the archive contains a path outside the extraction folder: ' + $name)
+    }
+  }
+  if (-not (Test-BosunInJail $full $jail)) { throw ('the archive contains a path outside the allowed folder: ' + $name) }
+  return $full
+}
+
+# One argument of a native command, quoted for CreateProcess. No shell is involved (UseShellExecute is false), so the
+# only special character is a quote, which a Windows path cannot contain.
+function ConvertTo-BosunArg([string]$value) {
+  if ($value.IndexOf('"') -ge 0) { throw 'a path may not contain a quote' }
+  $backslashes = 0
+  $sb = New-Object System.Text.StringBuilder
+  [void]$sb.Append('"')
+  foreach ($c in $value.ToCharArray()) {
+    if ($c -eq '\') { $backslashes++; continue }
+    if ($backslashes -gt 0) {
+      if ($c -eq '"') { [void]$sb.Append(('\' * (($backslashes * 2) + 1))) }
+      else { [void]$sb.Append(('\' * $backslashes)) }
+      $backslashes = 0
+    }
+    if ($c -eq '"') { [void]$sb.Append('\') }
+    [void]$sb.Append($c)
+  }
+  if ($backslashes -gt 0) { [void]$sb.Append(('\' * ($backslashes * 2))) }
+  [void]$sb.Append('"')
+  return $sb.ToString()
+}
+
+# Run tar.exe with one argument line, capturing both streams without a shell. Returns code, stdout and stderr.
+function Invoke-BosunTar([string]$tar, [string]$arguments, [string]$workingDirectory, [int]$MaxLines = 0) {
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $tar
+  $psi.Arguments = $arguments
+  if (-not [string]::IsNullOrEmpty($workingDirectory)) { $psi.WorkingDirectory = $workingDirectory }
+  $psi.UseShellExecute = $false
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.StandardOutputEncoding = [Text.Encoding]::UTF8
+  $psi.StandardErrorEncoding = [Text.Encoding]::UTF8
+  $psi.CreateNoWindow = $true
+  $process = [System.Diagnostics.Process]::Start($psi)
+  $errTask = $process.StandardError.ReadToEndAsync()
+  $truncated = $false
+  $stdout = ''
+  if ($MaxLines -gt 0) {
+    # A listing stops at the cap instead of buffering a hostile archive's millions of names in memory.
+    $lines = New-Object System.Collections.Generic.List[string]
+    while ($true) {
+      $line = $process.StandardOutput.ReadLine()
+      if ($null -eq $line) { break }
+      [void]$lines.Add($line)
+      if ($lines.Count -ge $MaxLines) {
+        $truncated = $true
+        try { if (-not $process.HasExited) { $process.Kill() } } catch { }
+        break
+      }
+    }
+    $process.WaitForExit()
+    $stdout = ($lines -join "`n")
+  } else {
+    $outTask = $process.StandardOutput.ReadToEndAsync()
+    $process.WaitForExit()
+    $stdout = $outTask.Result
+  }
+  return @{ code = $process.ExitCode; stdout = $stdout; stderr = $errTask.Result; truncated = $truncated }
+}
+
+# Every file and folder below one selected item, with the archive name it gets. A link is never followed: it is added
+# to Skipped with a reason and the walk continues. Names use "/" so the archive is the same on any host.
+function Get-BosunArchiveItems {
+  param([string]$Source, [string]$EntryName, $Items, $Skipped)
+  if (Test-BosunLink $Source) {
+    [void]$Skipped.Add([ordered]@{ path = $Source; reason = 'link (not archived)' })
+    return
+  }
+  if (Test-BosunIsDir $Source) {
+    [void]$Items.Add([ordered]@{ path = $Source; name = $EntryName; dir = $true })
+    $di = $null
+    try { $di = New-Object -TypeName System.IO.DirectoryInfo -ArgumentList (Get-BosunLongPath $Source) }
+    catch { throw ((Get-BosunWriteError (Get-BosunInnerError $_))) }
+    try {
+      foreach ($e in $di.EnumerateFileSystemInfos()) {
+        $child = Join-BosunPath $Source $e.Name
+        Get-BosunArchiveItems $child ($EntryName + '/' + $e.Name) $Items $Skipped
+      }
+    } catch { throw ((Get-BosunWriteError (Get-BosunInnerError $_))) }
+    return
+  }
+  [void]$Items.Add([ordered]@{ path = $Source; name = $EntryName; dir = $false })
 }
 # <<< common helpers (paths, jail, JSON, links, budget)
