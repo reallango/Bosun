@@ -1,0 +1,111 @@
+{
+  "path": "C:\\Users\\bosun-user\\docs",
+  "items": [
+    {
+      "name": "report.txt",
+      "name_b64": "cmVwb3J0LnR4dA==",
+      "kind": "file",
+      "size": 1234,
+      "modified": 1767225600,
+      "mode": "",
+      "owner": "",
+      "group": ""
+    },
+    {
+      "name": "Sub",
+      "name_b64": "U3Vi",
+      "kind": "dir",
+      "size": 0,
+      "modified": 1767225600,
+      "mode": "",
+      "owner": "",
+      "group": ""
+    },
+    {
+      "name": ".hidden.txt",
+      "name_b64": "LmhpZGRlbi50eHQ=",
+      "kind": "file",
+      "size": 0,
+      "modified": 1767225600,
+      "mode": "",
+      "owner": "",
+      "group": "",
+      "hidden": true
+    },
+    {
+      "name": "desktop.ini",
+      "name_b64": "ZGVza3RvcC5pbmk=",
+      "kind": "file",
+      "size": 12,
+      "modified": 1767225600,
+      "mode": "",
+      "owner": "",
+      "group": "",
+      "hidden": true,
+      "system": true
+    },
+    {
+      "name": "readonly.txt",
+      "name_b64": "cmVhZG9ubHkudHh0",
+      "kind": "file",
+      "size": 4,
+      "modified": 1767225600,
+      "mode": "",
+      "owner": "",
+      "group": "",
+      "readonly": true
+    },
+    {
+      "name": "docs-link",
+      "name_b64": "ZG9jcy1saW5r",
+      "kind": "link",
+      "size": 0,
+      "modified": 1767225600,
+      "mode": "",
+      "owner": "",
+      "group": "",
+      "link": "junction",
+      "target": "C:\\Users\\bosun-user\\real docs"
+    },
+    {
+      "name": "away",
+      "name_b64": "YXdheQ==",
+      "kind": "link",
+      "size": 0,
+      "modified": 1767225600,
+      "mode": "",
+      "owner": "",
+      "group": "",
+      "link": "symlink",
+      "target": "D:\\elsewhere",
+      "outside": true
+    },
+    {
+      "name": "gone",
+      "name_b64": "Z29uZQ==",
+      "kind": "link",
+      "size": 0,
+      "modified": 1767225600,
+      "mode": "",
+      "owner": "",
+      "group": "",
+      "link": "symlink",
+      "target": "C:\\Users\\bosun-user\\gone",
+      "broken": true
+    },
+    {
+      "name": "bad\ud800name",
+      "name_b64": "YmFk77+9bmFtZQ==",
+      "kind": "file",
+      "size": 0,
+      "modified": 1767225600,
+      "mode": "",
+      "owner": "",
+      "group": "",
+      "invalid": true
+    }
+  ],
+  "total": 9,
+  "free": 123456789,
+  "fs_total": 536870912000
+}

@@ -1,0 +1,54 @@
+{
+  "ok": true,
+  "path": "C:\\Users\\bosun-user\\fm",
+  "query": "note",
+  "items": [
+    {
+      "name": "notes.txt",
+      "name_b64": "bm90ZXMudHh0",
+      "kind": "file",
+      "size": 12,
+      "modified": 1767225600,
+      "mode": "",
+      "owner": "",
+      "group": "",
+      "path": "C:\\Users\\bosun-user\\fm\\notes.txt"
+    },
+    {
+      "name": "noted",
+      "name_b64": "bm90ZWQ=",
+      "kind": "dir",
+      "size": 0,
+      "modified": 1767225600,
+      "mode": "",
+      "owner": "",
+      "group": "",
+      "path": "C:\\Users\\bosun-user\\fm\\docs\\noted"
+    },
+    {
+      "name": "note.md",
+      "name_b64": "bm90ZS5tZA==",
+      "kind": "file",
+      "size": 34,
+      "modified": 1767225600,
+      "mode": "",
+      "owner": "",
+      "group": "",
+      "path": "C:\\Users\\bosun-user\\fm\\docs\\deep\\er\\note.md"
+    },
+    {
+      "name": "note-link",
+      "name_b64": "bm90ZS1saW5r",
+      "kind": "link",
+      "size": 0,
+      "modified": 1767225600,
+      "mode": "",
+      "owner": "",
+      "group": "",
+      "link": "junction",
+      "target": "C:\\Users\\bosun-user\\fm\\docs\\deep\\er",
+      "path": "C:\\Users\\bosun-user\\fm\\note-link"
+    }
+  ],
+  "message": "Search finished"
+}

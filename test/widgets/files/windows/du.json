@@ -1,0 +1,17 @@
+{
+  "ok": true,
+  "path": "C:\\Users\\bosun-user\\docs",
+  "items": [
+    {
+      "name": "Sub",
+      "path": "C:\\Users\\bosun-user\\docs\\Sub",
+      "size": 4096
+    },
+    {
+      "name": "report.txt",
+      "path": "C:\\Users\\bosun-user\\docs\\report.txt",
+      "size": 13
+    }
+  ],
+  "message": "Folder sizes ready"
+}

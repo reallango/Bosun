@@ -213,6 +213,8 @@ const MAX_STREAM_SCRIPT_BYTES_PS = 512 * 1024;
 function psPreludeLines(params, names, opts, extraLines = []) {
   const json = JSON.stringify(Object.fromEntries(names.map((n) => [n, params[n]])));
   const lines = [`$env:BOSUN_PARAMS = ${quotePs(json)}`, `$env:BOSUN_AS = ${quotePs(opts.account || 'shell')}`];
+  // The same stdout cap the POSIX branch passes, so a Windows script can stop before its JSON is clipped.
+  if (opts.maxOutput) lines.push(`$env:BOSUN_MAX_OUTPUT_BYTES = ${quotePs(String(opts.maxOutput))}`);
   if (opts.jobId) {
     const path = `Join-Path $env:TEMP 'bosun-job-${opts.jobId}.pid'`;
     if (opts.pidFunction) lines.push(`${opts.pidFunction} (${path})`);
