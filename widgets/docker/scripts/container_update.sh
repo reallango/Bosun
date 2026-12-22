@@ -45,6 +45,9 @@ if [ "$newid" = "$curid" ]; then
   unraid_set_update_status "$image" "$name"
   echo 'PROGRESS 6/6'; echo "DONE already up to date: $name"; exit 0
 fi
+# The new image's labels are merged into the rebuilt container. An image that carries bosun.own.* labels would forge
+# ownership or overwrite the caller's label, so it is refused for every principal before anything is touched.
+own_refuse_image_labels "$image"
 echo 'PROGRESS 2/6'; echo "[step] The image changed; reading the settings of $name"
 # >>> export collector (the same text in export_run.sh, export_compose.sh, container_update.sh and backup_restore.sh; a test compares them)
 # Docker's own `json` template function prints every string as JSON, so nothing a container contains can break the lines.

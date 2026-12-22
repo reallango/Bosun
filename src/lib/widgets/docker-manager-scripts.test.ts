@@ -310,7 +310,7 @@ describe('container_create flow', () => {
     fake(`case "$1 $2" in "image inspect") exit 1 ;; "create "*) echo ${ID} ;; "inspect "*) echo /web ;; esac`);
     const r = parseScriptOutput(run('container_create.sh', p).stdout);
     expect(r.done).toBe('created web');
-    expect(verbs()).toEqual(['image inspect', 'pull nginx:1', 'create --name=web', 'start ' + ID, 'inspect --format']);
+    expect(verbs()).toEqual(['image inspect', 'pull nginx:1', 'image inspect', 'create --name=web', 'start ' + ID, 'inspect --format']);
     expect(r.progress).toMatchObject({ done: 4, total: 4 });
   });
 
@@ -360,15 +360,15 @@ exit 0`;
     // The background file identity probe may land in the log at any time; it is not part of the action's calls.
     const c = dockerCalls().filter((x) => !x.join(' ').includes('bosun.identity.uid'));
     expect(c.map((x) => x.slice(0, 2).join(' '))).toEqual([
-      'inspect --type', 'image inspect', 'inspect --type', 'rename web', 'create --env=A=1', 'stop web-bosun-old', 'start ' + NEW, 'inspect --type', 'rm -f',
+      'inspect --type', 'image inspect', 'image inspect', 'inspect --type', 'rename web', 'create --env=A=1', 'stop web-bosun-old', 'start ' + NEW, 'inspect --type', 'rm -f',
     ]);
-    expect(c[3]).toEqual(['rename', 'web', 'web-bosun-old']);
-    expect(c[4]).toEqual(expect.arrayContaining([
+    expect(c[4]).toEqual(['rename', 'web', 'web-bosun-old']);
+    expect(c[5]).toEqual(expect.arrayContaining([
       '--env=A=1', '--network=shop_default', '--label=com.docker.compose.project=shop', '--ulimit=nofile=100:200', '--shm-size=134217728', '--group-add=5', '--oom-score-adj=-100',
       '--restart=on-failure:4', '--name=web', 'nginx:new',
     ]));
-    expect(c[4]).not.toContain('--label=other=label');   // only the compose labels are copied; the others are the settings' business
-    expect(c[8]).toEqual(['rm', '-f', 'web-bosun-old']);
+    expect(c[5]).not.toContain('--label=other=label');   // only the compose labels are copied; the others are the settings' business
+    expect(c[9]).toEqual(['rm', '-f', 'web-bosun-old']);
   });
 
   it.skipIf(!hasSh)('keeps the current image and name when the settings do not give them; renaming is possible', () => {
@@ -384,7 +384,7 @@ exit 0`;
     fake(dockerBody({ createFails: true }));
     const r = out('container_recreate.sh', p('image=nginx:new'));
     expect(r.error).toMatch(/creating the new container failed: bad config \(the old container web was restored\)/);
-    expect(verbs().map((v, i) => (i === 4 ? 'create' : v))).toEqual(['inspect --type', 'image inspect', 'inspect --type', 'rename web', 'create', 'rename web-bosun-old', 'start web']);
+    expect(verbs().map((v) => (v.startsWith('create ') ? 'create' : v))).toEqual(['inspect --type', 'image inspect', 'image inspect', 'inspect --type', 'rename web', 'create', 'rename web-bosun-old', 'start web']);
     expect(dockerCalls().some((x) => x[0] === 'rm' && x.includes('web-bosun-old'))).toBe(false);
     expect(dockerCalls().at(-1)).toEqual(['start', 'web']);
   });
@@ -461,7 +461,7 @@ describe('container_update', () => {
     'MEMRES 0',
   ].join('\n');
   const IFACTS = ['ENV "PATH=/usr/bin"', 'CMDJ null', 'EPJ null', 'USER null', 'WORKDIR "/"', 'STOPSIG null', 'HEALTHJ null'].join('\n');
-  const updateFake = (opts: { image?: string; newId?: string; health?: string; backup?: boolean; createFails?: boolean } = {}) => {
+  const updateFake = (opts: { image?: string; newId?: string; health?: string; backup?: boolean; createFails?: boolean; imageLabels?: string } = {}) => {
     const image = opts.image ?? 'nginx:1';
     const newId = opts.newId ?? NEW;
     fs.writeFileSync(path.join(bin, 'facts.txt'), facts(image));
@@ -476,7 +476,7 @@ case "$*" in
   *'{{.Id}}'*) case "$*" in *web-bosun-old*) ${opts.backup ? 'echo x; exit 0' : 'exit 1'} ;; *) printf 'sha256:%s\\n' '${newId}'; exit 0 ;; esac ;;
 esac
 case "$1 $2" in
-  "image inspect") case "$*" in *'{{.Id}}'*) printf 'sha256:%s\\n' '${newId}' ;; *) cat "${sp(path.join(bin, 'ifacts.txt'))}" ;; esac; exit 0 ;;
+  "image inspect") case "$*" in *'Config.Labels'*) printf '%s\\n' '${opts.imageLabels ?? ''}' ;; *'{{.Id}}'*) printf 'sha256:%s\\n' '${newId}' ;; *) cat "${sp(path.join(bin, 'ifacts.txt'))}" ;; esac; exit 0 ;;
   "volume ls") exit 0 ;;
   "network ls") echo bridge; exit 0 ;;
 esac
@@ -547,6 +547,13 @@ exit 0`);
     expect(c.find((x) => x[0] === 'rename' && x[1] === 'web-bosun-old')).toEqual(['rename', 'web-bosun-old', 'web']);
     expect(c.at(-1)).toEqual(['start', 'web']);
     expect(c.some((x) => x[0] === 'rm' && x.includes('web-bosun-old'))).toBe(false);
+  });
+
+  it.skipIf(!hasSh)('refuses an image that carries bosun.own.* labels for every principal', () => {
+    updateFake({ imageLabels: 'bosun.own.id' });
+    const r = out('container_update.sh', P, E);
+    expect(r.error).toMatch(/carries bosun\.own\.\* labels, which are reserved for Bosun/);
+    expect(dockerCalls().some((x) => ['rename', 'create', 'start'].includes(x[0]))).toBe(false);
   });
 
   it.skipIf(!hasSh)('refuses Bosun itself, a leftover backup and a bad timeout before pulling', () => {

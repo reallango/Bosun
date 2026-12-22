@@ -92,6 +92,14 @@ esac`);
       expect(args).toContain('--label=bosun.own.instance=inst1');
     });
 
+    it.skipIf(!hasSh)('refuses an image with bosun.own.* labels in full-permission mode too', () => {
+      restoreFake();
+      writeLabels(`bosun.own.id=${'1'.repeat(32)}\n`, imageLabelsDir());
+      const r = run('container_recreate.sh', { name: 'web', settings: 'name=web\nimage=nginx:1\n' }, { BOSUN_PRINCIPAL_ID: OWN });
+      expect(r.error).toContain('carries bosun.own.* labels, which are reserved for Bosun');
+      expect(calls().some((c) => c.startsWith('create ') || c.startsWith('rename '))).toBe(false);
+    });
+
     it.skipIf(!hasSh)('refuses when the candidate no longer matches the row', () => {
       restoreFake('other');
       const r = restore();
@@ -267,6 +275,18 @@ ${LABEL_CASE}
 esac`);
       const r = create(base);
       expect(r.error).toContain('carries bosun.own.* labels');
+      expect(calls().some((c) => c.startsWith('create '))).toBe(false);
+    });
+
+    it.skipIf(!hasSh)('refuses an image with bosun.own.* labels in full-permission mode too', () => {
+      writeLabels(`bosun.own.id=${'1'.repeat(32)}\n`, imageLabelsDir());
+      fake(`case "$*" in
+  ps*) exit 0 ;;
+${LABEL_CASE}
+  *) exit 0 ;;
+esac`);
+      const r = create(base, { BOSUN_PRINCIPAL_ID: OWN });
+      expect(r.error).toContain('carries bosun.own.* labels, which are reserved for Bosun');
       expect(calls().some((c) => c.startsWith('create '))).toBe(false);
     });
 
