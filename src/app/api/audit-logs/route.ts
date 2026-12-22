@@ -5,7 +5,8 @@ import { internalError } from '@/lib/api/response';
 
 /**
  * Audit log (Full access only). Filters: user_id, action (substring, e.g.
- * "create" or "docker."), category. Rows carry both the raw columns and the
+ * "create" or "docker."), category, instance (the `instance_id` in a secret's
+ * details). Rows carry both the raw columns and the
  * fields the Audit Log page shows (user_email = user or API key name,
  * resource_type = category, resource_id = server).
  */
@@ -18,6 +19,7 @@ export async function GET(request: NextRequest) {
     const userId = searchParams.get('user_id');
     const action = searchParams.get('action');
     const category = searchParams.get('category') || searchParams.get('resource_type');
+    const instance = searchParams.get('instance');
     const limit = Math.min(500, Math.max(1, parseInt(searchParams.get('limit') || '100', 10) || 100));
     const offset = Math.max(0, parseInt(searchParams.get('offset') || '0', 10) || 0);
 
@@ -31,6 +33,8 @@ export async function GET(request: NextRequest) {
     if (userId) { query += ' AND a.user_id = ?'; params.push(userId); }
     if (action) { query += ' AND a.action LIKE ?'; params.push(`%${action}%`); }
     if (category) { query += ' AND a.category = ?'; params.push(category); }
+    // A secret's audit details carry `"instance_id":"<id>"`; instr avoids LIKE wildcards in the id.
+    if (instance) { query += ' AND instr(a.details, ?) > 0'; params.push(`"instance_id":"${instance}"`); }
     query += ' ORDER BY a.created_at DESC LIMIT ? OFFSET ?';
     params.push(limit, offset);
 
