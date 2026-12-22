@@ -1,6 +1,8 @@
 import { describe, expect, it } from 'vitest';
 import fs from 'fs';
 import path from 'path';
+import { resolveScriptArgs } from './runtime/script-action';
+import { buildScriptInvocation } from './runtime/script-run';
 
 const manifest = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'widgets/docker/manifest.json'), 'utf8')) as {
   permissions: Array<Record<string, unknown>>;
@@ -8,6 +10,41 @@ const manifest = JSON.parse(fs.readFileSync(path.join(process.cwd(), 'widgets/do
 };
 const spec = manifest.widgets[0].spec;
 const actions = spec.actions as Array<Record<string, any>>;
+
+describe('script action arguments reach the script environment', () => {
+  const scriptText = (script: Record<string, any>) => fs.readFileSync(path.join(process.cwd(), 'widgets/docker', script.linux), 'utf8');
+
+  it('passes own_cleanup its instance and dry_run parameters through the real argument resolver', () => {
+    const action = actions.find((a) => a.id === 'own_cleanup')!;
+    const variant = action.variants.find((v: Record<string, any>) => v.script === 'own_cleanup')!;
+    const script = spec.scripts.own_cleanup;
+    const args = resolveScriptArgs(variant, script, { param: { instance: 'inst1', dry_run: false } });
+    const inv = buildScriptInvocation('linux', scriptText(script), args);
+    expect(inv.command).toContain('BOSUN_PARAM_instance=');
+    expect(inv.command).toContain('BOSUN_PARAM_dry_run=');
+  });
+
+  it('provides every required BOSUN_PARAM_* a docker action script reads', () => {
+    for (const action of actions) {
+      const params = action.params ?? {};
+      if (!Object.keys(params).length) continue;
+      const param: Record<string, string | number | boolean> = {};
+      for (const [name, pspec] of Object.entries(params) as Array<[string, Record<string, any>]>) {
+        param[name] = pspec.type === 'boolean' ? false : pspec.type === 'number' ? 1 : (pspec.default ?? 'sample');
+      }
+      for (const variant of action.variants ?? []) {
+        const raw = spec.scripts[variant.script];
+        if (!raw?.linux) continue;
+        const script = { ...raw, params: raw.params ?? {} };
+        const text = scriptText(script);
+        const args = resolveScriptArgs({ ...variant, args: variant.args ?? {} }, script, { param });
+        const required = new Set<string>();
+        for (const m of text.matchAll(/\$\{?BOSUN_PARAM_([A-Za-z0-9_]+)(?![A-Za-z0-9_])(?!:-)(?!-)/g)) required.add(m[1]);
+        for (const name of required) expect(args[name], `${action.id}/${variant.script} needs ${name}`).toBeDefined();
+      }
+    }
+  });
+});
 
 describe('the Docker package own permission', () => {
   it('declares docker.own as a separate server-scoped, admin-level, high-risk permission', () => {

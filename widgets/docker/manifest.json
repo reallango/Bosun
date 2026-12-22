@@ -802,7 +802,6 @@
                   "true",
                   "false"
                 ],
-                "maxLength": 20,
                 "default": "false"
               },
               "image": {
@@ -889,6 +888,14 @@
               "insecure": {
                 "type": "boolean",
                 "default": false
+              },
+              "allow_risky": {
+                "type": "string",
+                "values": [
+                  "true",
+                  "false"
+                ],
+                "default": "false"
               }
             },
             "include": {
@@ -1311,7 +1318,23 @@
             },
             "linux": "scripts/own_cleanup.sh",
             "as": "service",
-            "timeoutSec": 300
+            "timeoutSec": 300,
+            "params": {
+              "instance": {
+                "type": "string",
+                "pattern": "^[a-z0-9][a-z0-9._-]{0,63}$",
+                "maxLength": 64
+              },
+              "dry_run": {
+                "type": "string",
+                "values": [
+                  "true",
+                  "false"
+                ],
+                "maxLength": 20,
+                "default": "false"
+              }
+            }
           },
           "own_dismiss": {
             "as": "service",
@@ -2684,7 +2707,11 @@
             "job": true,
             "variants": [
               {
-                "script": "own_cleanup"
+                "script": "own_cleanup",
+                "args": {
+                  "instance": "param.instance",
+                  "dry_run": "param.dry_run"
+                }
               }
             ]
           },
